@@ -17,9 +17,10 @@
  * nothing and answers FEE_CHECK_ASK_AGAIN with the new verdict, and the
  * screen asks again.
  *
- * A Safe's execution or activation that main stopped for its executor's fee
- * (FEE_CHECK_NEEDS_CONFIRMATION) is shown on the signing board or the
- * account card (describeFeeCheck), and confirmed there (confirmOfferedFee).
+ * A Safe's execution or activation that the identity core stopped for its
+ * executor's fee (FEE_CHECK_NEEDS_CONFIRMATION) is shown on the signing
+ * board or the account card (describeFeeCheck), and confirmed there by the
+ * ask's ID (confirmOfferedFee).
  *
  * With the approvals panel on (FREEDOM_APPROVALS_DOCUMENT=1, freedom-core
  * design 0011, APS-4), main asks about a fee above the threshold in the
@@ -27,8 +28,6 @@
  * chrome. The screens then show the verdict and ask nothing themselves
  * (`panelConfirmsFees`): the fee warning is asked once, in the panel.
  */
-
-import { confirmSigning } from './signing-confirmation.js';
 
 /** Main's answer when a fee is newly above the threshold at the press. */
 export const FEE_CHECK_ASK_AGAIN = 'FEE_CHECK_ASK_AGAIN';
@@ -86,32 +85,17 @@ export function describeFeeCheck(verdict, symbol = 'ETH') {
 }
 
 /**
- * The user's confirmation of the fee main stopped a transaction of its own
- * for (FEE_CHECK_NEEDS_CONFIRMATION): an 'executor-send' confirmation of
- * the transaction main offered, with that fee, as main takes it back
- * (`feeConfirmation`). A fee shown above the threshold is confirmed as
- * such. Throws as confirmSigning does: FEE_CHECK_ASK_AGAIN with main's new
- * verdict when the fee is newly above at the press.
- *
- * On the core's Safe backend (freedom-core design 0016, SAFE-3) the offer
- * is the identity core's, held by main as an ask (`feeAskId`): confirmed
- * by that ask's ID, `{ feeAskId }`, which main takes only for the ask it
- * holds, shown on this screen, and only on the second press for a fee
- * above the threshold (the first is asked again, under a new ID, with
- * `feeAskAgain`). No token is minted for it.
+ * The user's confirmation of a Safe executor's fee the identity core's check
+ * stopped (FEE_CHECK_NEEDS_CONFIRMATION; freedom-core design 0016, SAFE-3):
+ * the offer is the core's, held by main as an ask (`feeAskId`), confirmed by
+ * that ask's ID, `{ feeAskId }`, which main takes only for the ask it holds,
+ * shown on this screen, and only on the second press for a fee above the
+ * threshold (the first is asked again, under a new ID, with `feeAskAgain`).
+ * No token is minted for it. Throws for an offer without an ask.
  */
-export async function confirmOfferedFee(offer, verdict) {
-  if (typeof offer?.feeAskId === 'string') return { feeAskId: offer.feeAskId };
-  const { executorIndex, ...payload } = offer;
-  const { confirmation } = await confirmSigning(
-    'executor-send',
-    executorIndex,
-    payload,
-    verdict?.above ? { feeAcknowledged: true } : undefined
-  );
-  const { gasLimit, ...fees } = feeFields(payload);
-  delete fees.chainId;
-  return { confirmation, gasLimit, fees };
+export async function confirmOfferedFee(offer) {
+  if (typeof offer?.feeAskId !== 'string') throw new Error('This fee was not offered for confirmation');
+  return { feeAskId: offer.feeAskId };
 }
 
 /** An amount of wei in whole units, rounded up at 9 decimals (a gwei):

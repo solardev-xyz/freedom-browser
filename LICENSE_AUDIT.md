@@ -31,6 +31,8 @@
 >
 > **integration/rust-core, the Ledger on freedom-cored alone (2026-11-28):** LDG-3's last step (freedom-core design 0016) makes freedom-cored's device lane the only way Freedom drives a Ledger, and removes main's hw-app-eth path, so `@ledgerhq/hw-app-eth` 7.11.1 and `@ledgerhq/hw-transport-node-hid` 6.33.5 (Apache-2.0) are no longer dependencies, nor are the `axios` overrides that held hw-app-eth's `axios`. The HID layer main keeps (`src/main/wallet/ledger/hid-host.js`) uses `@ledgerhq/hw-transport-node-hid-noevents` 6.36.0 (Apache-2.0, no `NOTICE` file) and `node-hid` 2.1.2 (MIT OR X11), which were already shipped through `@ledgerhq/hw-transport-node-hid` and are now direct dependencies at the same versions. With the packages only the removed two reached, the production walk loses 64 entries and gains none: from 359 to 295 (MIT 232 to 178, Apache-2.0 58 to 48). Among them are `axios` 1.21.0 and its helpers, `@ledgerhq/evm-tools`, `@ledgerhq/domain-service`, `@ledgerhq/types-live`, the `@ethersproject/*` 5.8.0 packages, `usb` 2.9.0 and `keccak` 3.0.4 with their native add-ons, `rxjs` and `react`.
 >
+> **integration/rust-core, Safes on freedom-cored alone (2026-11-28):** SAFE-3's removal step (freedom-core design 0016) makes freedom-cored's `safe.*` methods the only way Freedom runs a Safe, and removes main's own Safe path, so `@safe-global/protocol-kit` 8.0.11 (MIT) is no longer a dependency. The packages only it reached leave with it: `@safe-global/safe-deployments` 1.37.66, `@safe-global/safe-modules-deployments` 3.0.13 and `@safe-global/types-kit` 4.0.1 (all MIT, none with a `NOTICE` file). `viem`, `abitype` and `semver`, which protocol-kit also used, stay through their other dependents (`@x402/evm` among them). The production walk loses 4 entries and gains none: from 295 to 291 (MIT 178 to 174). `NOTICES` named none of the four, as their MIT licences don't ask for a notice beyond the package's own.
+>
 > **2026-10-25 update (v0.1.18):** Myotis is now pinned to v0.1.18. `LICENSE` and `NOTICE` are byte-identical to v0.1.16 (`git diff v0.1.16 v0.1.18 -- LICENSE NOTICE` is empty; `NOTICE` sha256 still `ee84afd3…`), so the existing attribution still applies. The addon's Rust lockfile changes only upstream's own crate versions (0.1.16 to 0.1.18) and gives `myotis-engine` a direct dependency on `libc`, already in the lock; no crate is added or removed.
 >
 > **2026-10-16 update (v0.1.16):** Myotis is now pinned to v0.1.16. `LICENSE` and `NOTICE` are byte-identical to v0.1.15 (`git diff v0.1.15 v0.1.16 -- LICENSE NOTICE` is empty; `NOTICE` sha256 still `ee84afd3…`), so the existing attribution still applies. The addon's Rust lockfile changes only upstream's own crate versions (0.1.15 to 0.1.16); no crate is added or removed.
@@ -60,7 +62,7 @@ Whisper Base model (MIT), with the same notices. No npm dependency was added.
 
 | Category                                                                                        | Count       | Status                                                                                                                                            |
 | ----------------------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Production npm packages (unique name@version)                                                   | 295         | See distribution below                                                                                                                            |
+| Production npm packages (unique name@version)                                                   | 291         | See distribution below                                                                                                                            |
 | Dev npm dependencies                                                                            | not bundled | Do not affect the distributed product                                                                                                             |
 | External binaries / native addons shipped in `resources/`                                       | 11          | Ant, freedom-ipfs, libradicle, Myotis, Arti, freedom-cored, freedom-ipfsd, freedom-radicled, freedom-colibrid, Codex Windows sandbox, whisper.cpp |
 | Vendored renderer bundles in `src/renderer/vendor/`                                             | 4           | OpenLV, highlight.js, marked, DOMPurify                                                                                                           |
@@ -324,7 +326,7 @@ Walk of `package.json` `dependencies` and `optionalDependencies` plus their tran
 
 | License                           | Count   |
 | --------------------------------- | ------- |
-| MIT                               | 178     |
+| MIT                               | 174     |
 | Apache-2.0                        | 48      |
 | ISC                               | 22      |
 | BSD-3-Clause                      | 17      |
@@ -341,7 +343,7 @@ Walk of `package.json` `dependencies` and `optionalDependencies` plus their tran
 | BSD-2-Clause                      | 1       |
 | Python-2.0                        | 1       |
 | Unlicense                         | 1       |
-| **Total**                         | **295** |
+| **Total**                         | **291** |
 
 ---
 

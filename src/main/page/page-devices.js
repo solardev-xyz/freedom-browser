@@ -8,7 +8,7 @@
  * `eth.sign` prompt through main, mints the page-kind token for the
  * request's document and the approve's handle, and answers
  * `eip1193.request` with `{ device: { type, kind, account, payload,
- * expected_hash?, handle, token } }` for main to spend as before:
+ * expected_hash?, handle, token } }`, which main hands on:
  *
  *   - **A Ledger** (`ledger`; freedom-core design 0016, D8 and "Approvals:
  *     enforced"; the LDG-3 plan's point 10): the token is
@@ -24,22 +24,19 @@
  *   - **A phone** (`remote`): the token goes with the core's job
  *     (`phone.job`, PHN-2), which spends it, and the core checks the phone's
  *     answer against what the job bound.
- *   - **A Safe** (`safe`, `safe-message`): the token is spent for the Safe
- *     approval its owners present, and the message's session runs as
- *     before: the vault owners sign at once, and a device owner's signature
- *     goes through the Safe's board. On the core's Safe backend
- *     (FREEDOM_SAFE_BACKEND=core; freedom-core design 0016, "Messages";
- *     SAFE-3's PR 5) main spends nothing: the token and the handle it was
- *     minted for, `{ token, handle }` (or a site's rule, `{ standing }`),
- *     go to `safe.message_start` under `page` with the request's
- *     PageContext, which spends the token (or checks the rule) itself and
- *     opens the session; its board's calls are the core's too
- *     (`wallet/safe/core-messages.js`).
+ *   - **A Safe** (`safe`, `safe-message`; freedom-core design 0016,
+ *     "Messages"; SAFE-3's PR 5): main spends nothing. The token and the
+ *     handle it was minted for, `{ token, handle }` (or a site's rule, `{
+ *     standing }`), go to `safe.message_start` under `page` with the
+ *     request's PageContext, which spends the token (or checks the rule)
+ *     itself and opens the session: the vault owners sign at once, and a
+ *     device owner's signature goes through the Safe's board, whose calls
+ *     are the core's too (`wallet/safe/core-messages.js`).
  *
- * Each presents the core's `payload` unchanged, so the spend binds what the
- * core bound for the request. After a device signs, main checks the
- * document's name again itself (a DNS name over IPNS) and that it still
- * holds its key, and withholds the signature otherwise.
+ * A Ledger's and a phone's present the core's `payload` unchanged, so the
+ * spend binds what the core bound for the request. After a device signs,
+ * main checks the document's name again itself (a DNS name over IPNS) and
+ * that it still holds its key, and withholds the signature otherwise.
  *
  * For an approve the Agent's sheet gave, in a tab it holds (design 0012,
  * "The Agent's answer", A7-6), main also checks that the Agent still holds
@@ -47,9 +44,8 @@
  * presented, and as the signer's last step, right before the device is
  * asked (`beforeSign`). A Safe's is never the sheet's (A7-3).
  *
- * The token is a bearer secret: it goes only to the core (its spend, a
- * Ledger's `sign.*`, or a Safe's `safe.message_start` on the core's Safe
- * backend), is never logged or put in an error, and never reaches a
+ * The token is a bearer secret: it goes only to the core (a Ledger's
+ * `sign.*`, a phone's job, or a Safe's `safe.message_start`), is never logged or put in an error, and never reaches a
  * renderer. Main discards it once the step ends, spent or not.
  *
  * A Ledger's signature can be cancelled
@@ -94,16 +90,13 @@ function defaultDeviceDependencies() {
   return {
     walletList: async () => require('../identity-manager').getDerivedWallets(),
     getSigner: (walletIndex, authorized) => require('../wallet/signers').getSigner(walletIndex, authorized),
-    // A Safe message's token, spent through the identity core (design 0012).
-    spendSafe: (confirmation) => require('../wallet/signing-confirmation').spendSafeConfirmation(confirmation),
     discardToken: (token) => require('../wallet/signing-confirmation').discardConfirmation(token),
-    startSafeMessage: (options) => require('../wallet/safe/safe-messages').startSafeMessage(options),
-    completeSafeMessage: (safeIndex, token) => require('../wallet/safe/safe-messages').completeSafeMessage(safeIndex, token),
-    cancelSafeMessage: (safeIndex, token) => require('../wallet/safe/safe-messages').cancelSafeMessage(safeIndex, token),
+    // A Safe's message session, the core's (`safe.message_*`).
+    startSafeMessage: (options) => require('../wallet/safe/core-messages').start(options),
+    completeSafeMessage: (safeIndex, token) => require('../wallet/safe/core-messages').complete(safeIndex, token),
+    cancelSafeMessage: (safeIndex, token) => require('../wallet/safe/core-messages').cancel(safeIndex, token),
     // The boards main runs in the approvals document (APS-3b).
     safeBoards: () => require('../approvals/safe-boards').getSafeBoards(),
-    // Whether a Safe's message opens in the core: the core's Safe backend.
-    safeOnCore: () => require('../wallet/safe/safe-backend-kind').safeBackendKind() === 'core',
   };
 }
 
@@ -114,13 +107,11 @@ function createDeviceSigning(deps = {}) {
   const {
     walletList,
     getSigner,
-    spendSafe,
     discardToken,
     startSafeMessage,
     completeSafeMessage,
     cancelSafeMessage,
     safeBoards,
-    safeOnCore,
   } = { ...defaultDeviceDependencies(), ...deps };
 
   const discard = (token) => {
@@ -173,15 +164,13 @@ function createDeviceSigning(deps = {}) {
   }
 
   /**
-   * A Safe's message, on the Safe approval its token gave (`{ approval }`),
-   * or on the core's Safe backend with what `safe.message_start` presents
-   * (`{ authorization, page }`): a session main owns, bound to the
-   * requester, whose vault owners sign at once. A Safe that needs a device
-   * owner's signature shows its board (`eth.safe_message`, or main's board
-   * in the approvals document), and main completes the session on its
-   * approval. Cancelled if the request ends any other way. The session's
-   * token in the state is main's own on either backend (on the core, never
-   * the core's session ID).
+   * A Safe's message, opened with what `safe.message_start` presents (`{
+   * authorization, page }`): a session main owns, bound to the requester,
+   * whose vault owners sign at once. A Safe that needs a device owner's
+   * signature shows its board (`eth.safe_message`, or main's board in the
+   * approvals document), and main completes the session on its approval.
+   * Cancelled if the request ends any other way. The session's token in
+   * the state is main's own, never the core's session ID.
    */
   async function safeMessage(context, device, authorized) {
     const { requester } = context;
@@ -246,7 +235,7 @@ function createDeviceSigning(deps = {}) {
    * against its request (`page-eip1193.js`): `{ type, kind, account,
    * payload, expectedHash?, handle, token }`, and `page`, the PageContext
    * main sent the request under. `agent`: the Agent's sheet approved it, so
-   * custody is checked again (A7-6). On the core's Safe backend a Safe's
+   * custody is checked again (A7-6). A Safe's
    * `{ device }` with `standing: true` (a site's rule, no token) opens under
    * `{ standing }`, 0016's other form of `safe.message_start`; the relay
    * admits only the token's form today, as the core answers no Safe's
@@ -266,7 +255,7 @@ function createDeviceSigning(deps = {}) {
       }
       if (!holds) throw new Error(CUSTODY_LOST);
     };
-    // The token as `signers.js` and the Safe's spend present it.
+    // The token as `signers.js` presents it.
     const confirmation = {
       token,
       kind: device.kind,
@@ -287,21 +276,11 @@ function createDeviceSigning(deps = {}) {
         }
       }
       context.traceCoreToken?.('spent', device.kind);
-      if (device.type === 'safe' && safeOnCore()) {
+      if (device.type === 'safe') {
         // Spent by the core in `safe.message_start`, for this page and
         // handle; a site's rule checked there instead.
         const authorization = device.standing === true ? { standing: {} } : { token, handle: device.handle };
         return await safeMessage(context, device, { authorization, page });
-      }
-      if (device.type === 'safe') {
-        let approval;
-        try {
-          ({ approval } = await spendSafe(confirmation));
-        } catch (err) {
-          return failure(err);
-        }
-        if (!approval) return failure(new Error('The identity core gave no Safe approval'));
-        return await safeMessage(context, device, { approval });
       }
       let signature;
       try {

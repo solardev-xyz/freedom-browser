@@ -1,16 +1,14 @@
 /**
  * A world for SAFE-3's gates against the real freedom-cored (freedom-core
- * design 0016; the SAFE-3 plan's PR 10): main's own Safe modules on the
- * core's Safe backend (FREEDOM_SAFE_BACKEND=core; the Ledger is always the
- * core's), a real CoreClient serving the pinned
+ * design 0016; the SAFE-3 plan's PR 10): main's own Safe modules (a Safe
+ * and a Ledger are always the core's), a real CoreClient serving the pinned
  * binary, main's chain data over two endpoints (the core's chain config,
  * shell, verified reads and drivers, as core/chain.js attaches them), main's
  * Ledger relay with main's HID layer over a fake node-hid, and the
  * reference's Ledger behind it (ledger-reference-device.js).
  *
  * `mockSafeCoreModules(world)` replaces, before main's modules load, only
- * what isn't main's to run here: Electron, the Safe backend switch (read
- * from `world.safeBackend`, the core's by default), the core process (`world`'s
+ * what isn't main's to run here: Electron, the core process (`world`'s
  * client and relay), identity-manager.js's reads of the wallet list (from
  * the vault-meta.json the core reads and writes, as the app reads it
  * through `accounts.*`), the vault's auto-lock timer, phones, core/chain.js
@@ -24,10 +22,9 @@
  * core's Safe reads need), its JSON-RPC through `fetch`; the vault imported
  * from `mnemonic` (unlocked), and the core's records naming the vault's
  * first two accounts and, with `ledger`, a Ledger account at its path. The
- * core it starts declared `safe3` exactly when `world.safeBackend` is the
- * core's. `restartCore(world)` stops it and starts another on the same
- * directory (main's copy of the pending store reloads), with the backend
- * `world.safeBackend` names then.
+ * core it starts was declared `safe3`, as every core main starts is.
+ * `restartCore(world)` stops it and starts another on the same directory
+ * (main's copy of the pending store reloads).
  *
  * `pageHarness(world)` is a page in a tab of window 1 (main's page
  * requests, documents and EIP-1193 dispatchers, the core's relay with its
@@ -80,7 +77,6 @@ function readWallets(world) {
 }
 
 function mockSafeCoreModules(world) {
-  world.safeBackend ??= 'core';
   world.errors = [];
   jest.doMock(
     'electron',
@@ -101,10 +97,6 @@ function mockSafeCoreModules(world) {
     error: (...args) => world.errors.push(args.map(String).join(' ')),
   }));
   jest.doMock(main('ens-prefetch.js'), () => ({ prefetchGatewayUrl() {} }));
-  jest.doMock(main('wallet/safe/safe-backend-kind.js'), () => ({
-    safeBackendKind: () => world.safeBackend,
-    readSafeBackendKind: () => world.safeBackend,
-  }));
   jest.doMock(main('core/core-process.js'), () => ({
     getCoreClient: () => world.client ?? null,
     getLedgerRelay: () => world.relay ?? null,
@@ -277,7 +269,7 @@ async function startSafeCoreWorld(world, { binary, urls, fetch, mnemonic, passwo
   return world;
 }
 
-/** The core stopped and started again on its directory, on the backend `world.safeBackend` names now. */
+/** The core stopped and started again on its directory. */
 async function restartCore(world) {
   await world.client.stop();
   await startCore(world);

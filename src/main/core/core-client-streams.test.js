@@ -321,7 +321,7 @@ describe('the hello at protocol 2', () => {
       store_moved: [],
       // A core that reports no confinement (before 0.28.0, design 0017).
       confinement: null,
-      // The Safe's backend is js here: no `safe3` declared, none taken.
+      // `safe3` declared (every build), and not echoed by this core: not taken.
       safe3: false,
     });
     expect(core().messages[0].params).toEqual({
@@ -333,6 +333,8 @@ describe('the hello at protocol 2', () => {
       grant_moved: ['dapp', 'swarm', 'radicle', 'x402'],
       // The build's stores (core-client.test.js pins the list).
       store_moved: [...STORE_MOVED],
+      // Freedom's Safes run on the core (design 0016, C1).
+      safe3: true,
     });
     expect(client.streamStats()).toEqual({
       outstanding: 0,

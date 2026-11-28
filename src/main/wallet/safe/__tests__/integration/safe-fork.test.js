@@ -161,7 +161,7 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
     await Promise.all([SINGLETON, PROXY_FACTORY, FALLBACK_HANDLER].map((address) => rpc('eth_getCode', [address, 'latest'])));
     const c = ledgerVectors('ledger.json').cases.find((one) => one.id === LEDGER_CASE);
     ledger = { path: c.record.path, address: deviceKey(c.record.path).address };
-    service = require('../../safe-service');
+    service = require('../../core-accounts');
     transactions = require('../../safe-transactions');
     ({ vaultBackend } = require('../../../../core/vault-backend'));
     createPageRelay(world);

@@ -118,7 +118,7 @@ function standInCore() {
   return core;
 }
 
-function setup({ approvalsDocument = false, deviceDeps = {}, coreSendDeps = {}, coreClient = null, safeOnCore = false } = {}) {
+function setup({ approvalsDocument = false, deviceDeps = {}, coreSendDeps = {}, coreClient = null } = {}) {
   const guests = new Map();
   const names = new Map();
   const state = {
@@ -178,7 +178,6 @@ function setup({ approvalsDocument = false, deviceDeps = {}, coreSendDeps = {}, 
     isVaultUnlocked: async () => state.unlocked,
     discardToken: (token) => state.discarded.push(token),
     // The core's Safe backend, whose hello declares `safe3` (SAFE-3's PR 7).
-    safeOnCore: () => safeOnCore,
   });
   const sent = [];
   const requests = createPageRequests({
@@ -988,7 +987,7 @@ describe('signatures through the relay (0012 APB-4b)', () => {
 describe('{ device } answers (0012 APB-4b)', () => {
   // A stand-in device step's dependencies: what each was asked.
   function deviceSetup(signature = '0x' + 'de'.repeat(65)) {
-    const calls = { signers: [], signed: [], spentSafe: [], safes: [], cancelled: [] };
+    const calls = { signers: [], signed: [], safes: [], cancelled: [] };
     const deviceDeps = {
       getSigner: (index, authorized) => {
         calls.signers.push([index, authorized]);
@@ -1004,10 +1003,6 @@ describe('{ device } answers (0012 APB-4b)', () => {
             return signature;
           },
         };
-      },
-      spendSafe: async (confirmation) => {
-        calls.spentSafe.push(confirmation);
-        return { bound: true, approval: { id: 'e'.repeat(32), page: confirmation.page } };
       },
       startSafeMessage: async (options) => {
         calls.safes.push(options);
@@ -1076,7 +1071,7 @@ describe('{ device } answers (0012 APB-4b)', () => {
     expect(calls.signed[1]).toEqual(['typed', TYPED, { expectedHash: TYPED_HASH }]);
   });
 
-  test('a phone\'s signature goes the same way, its job the signer\'s; a Safe\'s spends its token for the Safe approval and starts the session with the core\'s payload', async () => {
+  test('a phone\'s signature goes the same way, its job the signer\'s; a Safe\'s token and handle open the core\'s session (safe.message_start), main spending nothing', async () => {
     const { env, calls } = deviceSetup();
     const page = env.tab();
     deviceAsk(env, 'personal_sign', PHONE, (answer) => ({
@@ -1101,15 +1096,13 @@ describe('{ device } answers (0012 APB-4b)', () => {
     }));
     const safe = await approveOne(env, page, 'personal_sign', [MESSAGE, SAFE_ADDRESS]);
     expect(safe.answer).toEqual({ result: '0x5afe' });
-    expect(calls.spentSafe).toEqual([
-      expect.objectContaining({ token: TOKEN, kind: 'safe-message', account: SAFE, payload: safePayload, handle: safe.shown.handle }),
-    ]);
     expect(calls.safes[0]).toMatchObject({
       safeIndex: SAFE,
       request: { method: 'personal_sign', params: [MESSAGE, SAFE_ADDRESS] },
       owner: 'main',
-      approval: { id: 'e'.repeat(32) },
+      authorization: { token: TOKEN, handle: safe.shown.handle },
     });
+    expect(calls.safes[0]).not.toHaveProperty('approval');
     expect(calls.signers).toHaveLength(1);
     expect(env.state.discarded).toEqual([TOKEN, TOKEN]);
   });
@@ -1144,7 +1137,7 @@ describe('{ device } answers (0012 APB-4b)', () => {
     deviceAsk(env, 'personal_sign', LEDGER, (answer) => ({ ...base(answer), type: 'remote' }));
     expect((await approveOne(env, page, 'personal_sign', [MESSAGE, SECOND])).answer.error.code).toBe(-32603);
     expect(calls.signers).toEqual([]);
-    expect(calls.spentSafe).toEqual([]);
+    expect(calls.safes).toEqual([]);
     expect(env.state.discarded).toEqual(Array(crossings.length + 1).fill(TOKEN));
     // A `{ device }` with no prompt approved, or for a method that has none.
     env.core.script = async () => ({ device: { ...base({ handle: 'f'.repeat(64) }) } });
@@ -1276,12 +1269,10 @@ function payments() {
       paid.checks.push({ page, request });
       return (typeof paid.rule === 'function' ? paid.rule() : paid.rule) ?? { covered: true, reason: null };
     },
-    reserveSafeSend: () => ({ release: () => {} }),
-    spendSafe: async (confirmation) => {
-      paid.safes.push(confirmation);
-      return { approval: { id: 'f'.repeat(32), page: confirmation.page } };
-    },
-    startSafeSend: async () => {
+    // A Safe's send, proposed under the page (safe/core-sends.js
+    // `proposeForSite`): recorded, then the stand-in stops.
+    proposeSiteSafeSend: async (options) => {
+      paid.safes.push(options);
       throw new Error('The Safe stand-in stops here');
     },
   };
@@ -1474,7 +1465,7 @@ describe('sends through the relay (0012 APB-4c)', () => {
     expect(env.core.sent.at(-1).params.world.paused).toBe(true);
   });
 
-  test('a device\'s send: a Ledger\'s signer presents the core\'s payload with the handle and PageContext, cancellable; a phone\'s job gets the same; a Safe\'s safe-send is spent for its approval; a payload for another send is refused, nothing spent', async () => {
+  test('a device\'s send: a Ledger\'s signer presents the core\'s payload with the handle and PageContext, cancellable; a phone\'s job gets the same; a payload for another send is refused, nothing spent', async () => {
     const { env, paid } = sendSetup();
     const page = env.tab();
     const deviceSend = (type, account) => (answer) => ({
@@ -1503,24 +1494,15 @@ describe('sends through the relay (0012 APB-4c)', () => {
     const phone = await approveSend(env, page);
     expect(phone.answer).toEqual({ result: SEND_HASH });
     expect(paid.signed[1].authorized.confirmation).toMatchObject({ kind: 'dapp-send', account: PHONE, payload: { tx: CORE_TX }, handle: phone.shown.handle });
-    // A Safe's: spent for the Safe approval (the stand-in stops at the start).
-    env.state.grants.set('*', { walletIndex: SAFE });
-    const safePayload = { safe: SAFE_ADDRESS, chain_id: '100', tx: { to: CALL.to, value: '0', data: CALL.data } };
-    sending(env, (id, pc0) => sendAsk(id, pc0, { account: SAFE }), (answer) => ({
-      device: { type: 'safe', kind: 'safe-send', account: SAFE, payload: safePayload, handle: answer.handle, token: TOKEN },
-    }));
-    const safe = await approveSend(env, page);
-    expect(safe.answer).toEqual({ error: { code: -32603, message: 'The Safe stand-in stops here' } });
-    expect(paid.safes).toEqual([
-      { token: TOKEN, kind: 'safe-send', account: SAFE, payload: safePayload, handle: safe.shown.handle, page: env.core.sent.at(-1).context.page },
-    ]);
-    // Crossed: another send's payload, a signature's kind, a ticked Safe, another Safe.
+    // A Safe's (design 0016's safe-send, proposed under the page) is in
+    // describe("a Safe's send on the core..."), crossed payloads included.
+    // Crossed: another send's payload, a signature's kind, a ticked send,
+    // a Safe's kind on a phone.
     const crossed = [
       (a) => ({ device: { ...deviceSend('remote', PHONE)(a).device, payload: { tx: { ...CORE_TX, to: SECOND } } } }),
       (a) => ({ device: { ...deviceSend('remote', PHONE)(a).device, kind: 'sign-message' } }),
       (a) => ({ device: { ...deviceSend('remote', PHONE)(a).device, payload: { tx: CORE_TX, remember: true } } }),
-      (a) => ({ device: { type: 'safe', kind: 'safe-send', account: SAFE, payload: { ...safePayload, safe: SECOND }, handle: a.handle, token: TOKEN } }),
-      (a) => ({ device: { type: 'safe', kind: 'safe-send', account: SAFE, payload: { ...safePayload, chain_id: '1' }, handle: a.handle, token: TOKEN } }),
+      (a) => ({ device: { ...deviceSend('remote', PHONE)(a).device, type: 'safe', kind: 'safe-send' } }),
     ];
     env.state.grants.set('*', { walletIndex: PHONE });
     for (const cross of crossed) {
@@ -1528,7 +1510,7 @@ describe('sends through the relay (0012 APB-4c)', () => {
       expect((await approveSend(env, page)).answer).toEqual({ error: DEVICE_MISMATCH });
     }
     expect(paid.signed).toHaveLength(2);
-    expect(paid.safes).toHaveLength(1);
+    expect(paid.safes).toHaveLength(0);
   });
 
   test('a name moved off its IPNS key: by the approve, the core hears closed and mints nothing; in the send\'s turn, or during the signature, nothing is recorded or sent', async () => {
@@ -1795,19 +1777,48 @@ describe('sends through the relay (0012 APB-4c)', () => {
     const PAYMENT = { to: SECOND, value: '0x2386f26fc10000', data: '0x' };
     // A request's transaction as main checked it (`txOf`).
     const checkedTx = (request) => ({ to: request.to, value: BigInt(request.value).toString(), data: request.data });
-    // The core's eth.send prompt for `request`.
+    // The SafeTx the core builds for a Safe's send of `request` (the hello's
+    // `safe3`, design 0016, C1), and its hash for the Safe.
+    const { safeTxHashOf } = require('../wallet/safe/approval-records');
+    const ZERO = '0x0000000000000000000000000000000000000000';
+    const builtSafeTx = (request) => {
+      const { to, value, data } = checkedTx(request);
+      return {
+        to: require('ethers').getAddress(to),
+        value,
+        data: data.toLowerCase(),
+        operation: 0,
+        baseGas: '0',
+        gasPrice: '0',
+        gasToken: ZERO,
+        refundReceiver: ZERO,
+        nonce: 7,
+        safeTxGas: '0',
+      };
+    };
+    const builtPayload = (request) => {
+      const safeTx = builtSafeTx(request);
+      return { safe: SAFE_ADDRESS, chain_id: '100', safe_tx: safeTx, safe_tx_hash: safeTxHashOf(SAFE_ADDRESS, 100, safeTx) };
+    };
+    // The core's eth.send prompt for `request`: a Safe's carries its SafeTx.
     const askFor = (request, options = {}) => (id, pc) => {
       const ask = sendAsk(id, pc, options);
       ask.view.tx = checkedTx(request);
+      if (options.account === SAFE) {
+        const { safe_tx: safeTx, safe_tx_hash: safeTxHash } = builtPayload(request);
+        ask.view.safeTx = safeTx;
+        ask.view.safeTxHash = safeTxHash;
+      }
       return ask;
     };
-    // The core's `{ device }` for a Safe's send of `request`, with its token.
+    // The core's `{ device }` for a Safe's send of `request`, with its token:
+    // design 0016's safe-send for the SafeTx the prompt showed.
     const safeDevice = (answer, request, token = TOKEN) => ({
       device: {
         type: 'safe',
         kind: 'safe-send',
         account: SAFE,
-        payload: { safe: SAFE_ADDRESS, chain_id: '100', tx: checkedTx(request) },
+        payload: builtPayload(request),
         handle: answer.handle,
         token,
       },
@@ -1815,14 +1826,15 @@ describe('sends through the relay (0012 APB-4c)', () => {
     const PENDING_EXISTS = 'A transaction is already waiting for signatures — finish or discard it first';
 
     /**
-     * Main's Safe steps, stood in as safe-transactions.js runs them: the
-     * Safe's reservation (refused while a SafeTx is pending, `pendingExists`,
-     * or another send holds it), the SafeTx's start (only under that
-     * reservation, still held after `startHold`), its outcomes (`settle`),
-     * the site's guard on its execution, and an execution (`execute`): past
-     * the request's guard, then the executor's waits (its quote, the site's
-     * turn, its signer: `duringWait` runs among them), and the same guard
-     * again at the commit. Not for the site at all when it has no guard.
+     * Main's Safe steps, stood in as safe-transactions.js and core-sends.js
+     * run them: the site's SafeTx proposed under the page (refused while a
+     * SafeTx is pending, `pendingExists`, or another proposal holds the
+     * Safe's reservation, still held after `startHold`), its outcomes
+     * (`settle`), the site's guard on its execution, and an execution
+     * (`execute`): past the request's guard, then the executor's waits (its
+     * quote, the site's turn, its signer: `duringWait` runs among them), and
+     * the same guard again at the commit. Not for the site at all when it
+     * has no guard.
      */
     function safeSetup() {
       const paid = payments();
@@ -1835,20 +1847,19 @@ describe('sends through the relay (0012 APB-4c)', () => {
         startHold: null,
       };
       Object.assign(paid.deps, {
-        reserveSafeSend: (safeIndex) => {
-          if (safe.pendingExists || safe.reserved.has(safeIndex)) {
+        proposeSiteSafeSend: async (options) => {
+          paid.safes.push(options);
+          if (safe.pendingExists || safe.reserved.has(options.safeIndex)) {
             throw Object.assign(new Error(PENDING_EXISTS), { code: 'SAFE_PENDING_EXISTS' });
           }
-          safe.reserved.add(safeIndex);
-          return { safeIndex, release: () => safe.reserved.delete(safeIndex) };
-        },
-        startSafeSend: async ({ reservation, ...options }) => {
-          if (safe.startHold) await safe.startHold;
-          if (reservation?.safeIndex !== options.safeIndex || !safe.reserved.has(options.safeIndex)) {
-            throw new Error('Started without its reservation');
+          safe.reserved.add(options.safeIndex);
+          try {
+            if (safe.startHold) await safe.startHold;
+            safe.started.push(options);
+            return { safeIndex: options.safeIndex, safeTxHash: SAFE_TX_HASH, threshold: 2, collected: 1, status: 'awaiting' };
+          } finally {
+            safe.reserved.delete(options.safeIndex);
           }
-          safe.started.push(options);
-          return { safeIndex: options.safeIndex, safeTxHash: SAFE_TX_HASH, threshold: 2, collected: 1, status: 'awaiting' };
         },
         onSafeSendSettled: (listener) => {
           safe.listeners.add(listener);
@@ -1936,8 +1947,8 @@ describe('sends through the relay (0012 APB-4c)', () => {
       expect(paid.committed).toHaveLength(3);
     });
 
-    test('a Safe\'s SafeTx starts for the requester\'s key, from the Safe approval its token gave, with the board\'s display of a contract call, an ERC-20 transfer and a plain payment; a discarded one answers 4001', async () => {
-      const { env, paid, safe } = safeSetup();
+    test('a Safe\'s SafeTx is proposed for the requester\'s key, with its token and handle, and the board\'s display of a contract call, an ERC-20 transfer and a plain payment; a discarded one answers 4001', async () => {
+      const { env, safe } = safeSetup();
       const page = env.tab();
       const cases = [
         [CALL, { site: KEY_A, asset: null, toAddress: CALL.to, amount: '0', label: 'a contract call to 0x8335…2913' }],
@@ -1956,13 +1967,14 @@ describe('sends through the relay (0012 APB-4c)', () => {
       for (const [request, display] of cases) {
         const { answer, board } = await safeStart(env, page, request);
         const pc = env.core.sent.at(-1).context.page;
-        expect(paid.safes.at(-1)).toMatchObject({ token: TOKEN, kind: 'safe-send', account: SAFE, page: pc });
         expect(safe.started.at(-1)).toEqual({
           safeIndex: SAFE,
-          tx: checkedTx(request),
+          payload: builtPayload(request),
+          token: TOKEN,
+          // The handle main approved the core's prompt on.
+          handle: expect.stringMatching(/^[0-9a-f]{64}$/),
+          page: pc,
           display,
-          chainId: 100,
-          approval: { id: 'f'.repeat(32), page: pc },
         });
         expect(Object.keys(safe.started.at(-1).display)).toEqual(Object.keys(display));
         expect(board.view).toMatchObject({ safeIndex: SAFE, state: { safeTxHash: SAFE_TX_HASH } });
@@ -2098,23 +2110,22 @@ describe('sends through the relay (0012 APB-4c)', () => {
       expect(await late.answer).toEqual({ result: EXEC_HASH });
     });
 
-    // 0012 APB-1c, and #1245's review: one pending SafeTx per Safe, reserved
-    // before the token is spent, since the core's new Safe approval ends the
-    // pending one's. A second send is refused before it spends anything.
-    test('a Safe with a SafeTx pending, or another send holding its reservation while its SafeTx starts: a second send is refused before its token is spent, discarded unspent, and starts no SafeTx; the first starts with its own approval', async () => {
+    // One pending SafeTx per Safe (core-sends.js holds the Safe's
+    // reservation while its proposal runs): a second send is refused, its
+    // token burnt.
+    test('a Safe with a SafeTx pending, or another send holding its reservation while its SafeTx is proposed: a second send is refused, its token burnt, and proposes no SafeTx; the first is proposed', async () => {
       const { env, paid, safe } = safeSetup();
       const SECOND_TOKEN = 'c'.repeat(64);
       const PENDING = { error: { code: -32603, message: PENDING_EXISTS } };
-      const spent = () => paid.safes.map((confirmation) => confirmation.token);
+      const presented = () => safe.started.map((options) => options.token);
       // A SafeTx already pending for the Safe.
       safe.pendingExists = true;
       sending(env, askFor(CALL, { account: SAFE }), (answer) => safeDevice(answer, CALL, SECOND_TOKEN));
       expect((await approveSend(env, env.tab())).answer).toEqual(PENDING);
-      expect(spent()).toEqual([]);
-      expect(safe.started).toEqual([]);
+      expect(presented()).toEqual([]);
       expect(env.state.discarded).toEqual([SECOND_TOKEN]);
       safe.pendingExists = false;
-      // The first send holds the reservation while its SafeTx starts.
+      // The first send holds the reservation while its SafeTx is proposed.
       let start;
       safe.startHold = new Promise((resolve) => (start = resolve));
       sending(env, askFor(CALL, { account: SAFE }), (answer) => safeDevice(answer, CALL));
@@ -2123,17 +2134,15 @@ describe('sends through the relay (0012 APB-4c)', () => {
       env.decide(env.prompts().at(-1).handle, true, {});
       await flush();
       expect(safe.reserved.has(SAFE)).toBe(true);
-      expect(spent()).toEqual([TOKEN]);
       sending(env, askFor(CALL, { account: SAFE }), (answer) => safeDevice(answer, CALL, SECOND_TOKEN));
       expect((await approveSend(env, env.tab())).answer).toEqual(PENDING);
-      expect(spent()).toEqual([TOKEN]);
-      expect(safe.started).toEqual([]);
+      expect(presented()).toEqual([]);
       expect(env.state.discarded).toEqual([SECOND_TOKEN, SECOND_TOKEN]);
       expect(safe.reserved.has(SAFE)).toBe(true);
       start();
       await flush();
-      expect(safe.started).toHaveLength(1);
-      expect(safe.started[0].approval).toEqual({ id: 'f'.repeat(32), page: paid.safes[0].page });
+      expect(presented()).toEqual([TOKEN]);
+      expect(paid.safes.map((options) => options.token)).toEqual([SECOND_TOKEN, TOKEN, SECOND_TOKEN]);
       expect(safe.reserved.size).toBe(0);
       expect(env.state.discarded).toEqual([SECOND_TOKEN, SECOND_TOKEN, TOKEN]);
       safe.settle({ safeIndex: SAFE, safeTxHash: SAFE_TX_HASH, outcome: 'discarded' });
@@ -2550,13 +2559,13 @@ describe('transport_key for a DNS name over IPNS (0012 APR-5f, APB-4e)', () => {
   });
 });
 
-// SAFE-3's PR 7 (freedom-core design 0016, C1): on the core's Safe backend
-// main's hello declares `safe3`, and a Safe's send comes prepared: the
+// SAFE-3's PR 7 (freedom-core design 0016, C1): main's hello declares
+// `safe3`, and a Safe's send comes prepared: the
 // core's eth.send view carries the SafeTx it built before the prompt and
 // its hash, and the approve answers `{ device }` with design 0016's
 // `safe-send`, `{ safe, chain_id, safe_tx, safe_tx_hash }`, for exactly that
 // SafeTx.
-describe("a Safe's send on the core's Safe backend (SAFE-3's PR 7, the hello's safe3)", () => {
+describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
   const { safeTxHashOf } = require('../wallet/safe/approval-records');
   const { getAddress } = require('ethers');
   const ZERO = '0x0000000000000000000000000000000000000000';
@@ -2590,11 +2599,10 @@ describe("a Safe's send on the core's Safe backend (SAFE-3's PR 7, the hello's s
     device: { type: 'safe', kind: 'safe-send', account: SAFE, payload, handle: answer.handle, token: TOKEN },
   });
 
-  function coreSetup({ safeOnCore = true } = {}) {
+  function coreSetup() {
     const paid = payments();
     const safe = { proposed: [], listeners: new Set(), guards: new Map() };
     Object.assign(paid.deps, {
-      safeOnCore: () => safeOnCore,
       proposeSiteSafeSend: async (options) => {
         safe.proposed.push(options);
         return { ...BOARD };
@@ -2609,18 +2617,11 @@ describe("a Safe's send on the core's Safe backend (SAFE-3's PR 7, the hello's s
       },
       siteWithdrawn: () => Object.assign(new Error('withdrawn'), { code: 'SAFE_SITE_WITHDRAWN' }),
       safeBoards: () => null,
-      // Main's own path: never on the core.
-      reserveSafeSend: () => {
-        throw new Error('main reserved a Safe send on the core');
-      },
-      spendSafe: async () => {
-        throw new Error('main spent a Safe token on the core');
-      },
     });
     safe.settle = (event) => {
       for (const listener of [...safe.listeners]) listener(event);
     };
-    const env = setup({ coreSendDeps: paid.deps, safeOnCore });
+    const env = setup({ coreSendDeps: paid.deps });
     env.state.wallets = DEVICE_WALLETS;
     env.state.grants.set('*', { walletIndex: SAFE });
     return { env, paid, safe };
@@ -2690,17 +2691,9 @@ describe("a Safe's send on the core's Safe backend (SAFE-3's PR 7, the hello's s
     expect(env.state.discarded.filter((token) => token === TOKEN)).toHaveLength(crossed.length);
   });
 
-  test("on js the core's prepared form is refused, as the core never sends it without safe3", async () => {
-    const { env, safe } = coreSetup({ safeOnCore: false });
+  test("a Safe's view without the core's SafeTx is refused as a prompt main can't show; nothing proposed", async () => {
+    const { env, safe } = coreSetup();
     const page = env.tab();
-    // A view carrying a SafeTx: refused as a prompt main can't show.
-    asking(env, builtAsk(), (answer) => builtDevice(answer));
-    const viewed = page.ask('eth_sendTransaction', [CALL]);
-    await flush();
-    await flush();
-    expect(env.prompts()).toEqual([]);
-    expect((await viewed).error).toBeDefined();
-    // The legacy view, answered with the prepared form: mismatch.
     asking(env, (id, pc) => {
       const ask = sendAsk(id, pc, { account: SAFE });
       ask.view.tx = { to: CALL.to, value: '0', data: CALL.data };
@@ -2708,25 +2701,24 @@ describe("a Safe's send on the core's Safe backend (SAFE-3's PR 7, the hello's s
     }, (answer) => builtDevice(answer));
     const asked = page.ask('eth_sendTransaction', [CALL]);
     await flush();
-    env.decide(env.prompts().at(-1).handle, true, {});
-    expect(await asked).toEqual({ error: DEVICE_MISMATCH });
+    await flush();
+    expect(env.prompts()).toEqual([]);
+    expect((await asked).error).toBeDefined();
     expect(safe.proposed).toEqual([]);
   });
 
-  test("sendShown: the core's SafeTx checked (Freedom's shape, the view's call, its hash for the Safe shown), shown by its nonce; required on the core, refused anywhere else", () => {
+  test("sendShown: the core's SafeTx checked (Freedom's shape, the view's call, its hash for the Safe shown), shown by its nonce; required for a Safe, refused anywhere else", () => {
     const choices = { alwaysAllow: [false], feeAcknowledged: [false, true] };
     const view = () => builtAsk()(1, null).view;
-    const shown = sendShown(view(), choices, { safeOnCore: true });
+    const shown = sendShown(view(), choices);
     expect(shown.view.safeTx).toEqual({ nonce: 7 });
     expect(shown.view).not.toHaveProperty('safeTxHash');
     expect(shown.safe).toEqual({ safeTx: SAFE_TX, safeTxHash: SAFE_TX_HASH.toLowerCase() });
-    // Not on js, and not for an account that isn't a Safe.
-    expect(() => sendShown(view(), choices)).toThrow();
-    expect(() => sendShown({ ...view(), account: accountOf(0) }, choices, { safeOnCore: true })).toThrow();
-    // On the core a Safe's view without its SafeTx is refused.
+    // Not for an account that isn't a Safe.
+    expect(() => sendShown({ ...view(), account: accountOf(0) }, choices)).toThrow();
+    // A Safe's view without its SafeTx is refused.
     const { safeTx: _safeTx, safeTxHash: _hash, ...bare } = view();
-    expect(() => sendShown(bare, choices, { safeOnCore: true })).toThrow();
-    expect(sendShown(bare, choices).safe).toBeNull();
+    expect(() => sendShown(bare, choices)).toThrow();
     // Each crossed SafeTx, or its hash, is refused.
     const crossed = [
       { safeTxHash: hashOf({ ...SAFE_TX, nonce: 8 }) },
@@ -2746,12 +2738,12 @@ describe("a Safe's send on the core's Safe backend (SAFE-3's PR 7, the hello's s
     for (const overrides of crossed) {
       const changed = builtAsk(overrides)(1, null).view;
       // A changed field with its own hash is still refused unless the call is the view's.
-      expect(() => sendShown(changed, choices, { safeOnCore: true })).toThrow();
+      expect(() => sendShown(changed, choices)).toThrow();
     }
     // Another chain than Gnosis.
-    expect(() => sendShown({ ...view(), chain: { id: 1, name: 'Ethereum', symbol: 'ETH' } }, choices, { safeOnCore: true })).toThrow();
+    expect(() => sendShown({ ...view(), chain: { id: 1, name: 'Ethereum', symbol: 'ETH' } }, choices)).toThrow();
     // A SafeTx without its hash, or the reverse.
     const { safeTxHash: _h, ...noHash } = view();
-    expect(() => sendShown(noHash, choices, { safeOnCore: true })).toThrow();
+    expect(() => sendShown(noHash, choices)).toThrow();
   });
 });

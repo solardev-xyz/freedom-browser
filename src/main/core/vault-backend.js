@@ -992,15 +992,6 @@ const vaultBackend = {
       return (await accountsCall('accounts.record_address_check', { type, index, matched }))
         .address_check;
     },
-    /** A Safe record over existing owners, under the reference's checks. */
-    async addSafe({ name, address, owners, threshold, saltNonce }) {
-      const params = named({ address, owners, threshold, salt_nonce: saltNonce }, name);
-      return (await accountsCall('accounts.add_safe', params)).wallet;
-    },
-    /** A Safe's verified deployment on `chainId`: `{ verified: true }`. */
-    async markSafeDeployed(index, chainId) {
-      await accountsCall('accounts.mark_safe_deployed', { index, chain_id: chainId });
-    },
     async setActive(index, caller = null) {
       await accountsCall('accounts.set_active', { index }, caller);
     },
@@ -1066,15 +1057,15 @@ const vaultBackend = {
    * The pending Safe transactions, `safe-pending.json` (design 0013,
    * "Pending Safe transactions"; cored 0.23.0), which the core keeps once
    * the hello names `safe_pending` (wallet/safe/pending-store.js is main's
-   * copy). Each is main's own (`shell`: the core refuses them from the
-   * chrome or a page), with `requires: requiresStore('safe_pending')`, so a
-   * core that didn't take the store fails it `requirement_unmet` in main,
-   * unsent. `index` is the Safe's wallet index; an entry is any JSON value,
-   * kept as main sent it. A failed write is `storage` (and a set past the
-   * file's 1 MiB bound `invalid_argument`), the store as it was; a write
-   * may answer `durable: false` (written, not yet flushed). Each takes an
-   * optional `mark` (`coreProcess()`): the request then goes to that
-   * process only, and fails `core_unavailable` once it has ended.
+   * read-only copy). Main only reads it: the core writes it through its own
+   * Safe steps (design 0016, `safe.*` below), and main sends no
+   * `safe_pending.set` or `.clear`. Each read is main's own (`shell`: the
+   * core refuses them from the chrome or a page), with `requires:
+   * requiresStore('safe_pending')`, so a core that didn't take the store
+   * fails it `requirement_unmet` in main, unsent. `index` is the Safe's
+   * wallet index. Each takes an optional `mark` (`coreProcess()`): the
+   * request then goes to that process only, and fails `core_unavailable`
+   * once it has ended.
    */
   safePending: {
     /** `getPending(index)`: the entry, or null for none. */
@@ -1085,21 +1076,14 @@ const vaultBackend = {
     async list(mark = null) {
       return (await safePendingCall('safe_pending.list', {}, mark)).indices;
     },
-    /** `setPending(index, entry)` → `{ durable }`. */
-    set(index, entry, mark = null) {
-      return safePendingCall('safe_pending.set', { index, entry }, mark);
-    },
-    /** `clearPending(index)` → `{ cleared, durable }` (`cleared`: it had an entry). */
-    clear(index, mark = null) {
-      return safePendingCall('safe_pending.clear', { index }, mark);
-    },
   },
 
   /**
    * A Safe in the core (freedom-core design 0016, API; SAFE-3's base, the
-   * plan's PR 2): the 16 `safe.*` methods. Main sends them only with
-   * FREEDOM_SAFE_BACKEND=core (wallet/safe/safe-backend-kind.js), from
-   * SAFE-3's PRs 3 to 9 on; nothing calls them yet. `safe` and `owner` are
+   * plan's PR 2): the 16 `safe.*` methods, the only way main runs a Safe
+   * (main records a Safe with `safe.create` and the core marks it deployed
+   * at `safe.deployed`: no `accounts.add_safe` or `mark_safe_deployed`
+   * from main). `safe` and `owner` are
    * wallet indices, and hashes `0x` and 64 hex digits. Each method takes
    * the members the core reads (cored 0.32.0's `safe::methods`), in its
    * names, and sends only those, an optional one only when it is given: the

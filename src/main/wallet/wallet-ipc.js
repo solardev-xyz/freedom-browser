@@ -25,7 +25,6 @@ const { getEffectiveRpcUrls } = require('./rpc-manager');
 const { redactedHandler } = require('./rpc-errors');
 const { forSenderWindow } = require('../windows/request-window');
 const { getSigner } = require('./signers');
-const { safeBackendKind } = require('./safe/safe-backend-kind');
 const { LEDGER_ERROR_CODES, createLedgerError } = require('./ledger/errors');
 const { isVaultLockedError } = require('./vault-errors');
 const {
@@ -36,7 +35,6 @@ const {
   issueConfirmation,
   confirmationFor,
   discardConfirmation,
-  spendSafeConfirmation,
   withConfirmation,
 } = require('./signing-confirmation');
 const {
@@ -89,13 +87,14 @@ function buildTxRecordContext(kind, context = {}) {
   return { ...display, kind };
 }
 
-/** What a Safe screen needs to ask for a fee the fee check stopped for:
- * main's verdict and the transaction offered for confirmation. */
+/** What a Safe board needs to ask for its executor's fee the core's check
+ * stopped (safe/core-sends.js): the core's verdict and the offer, which
+ * carries the ID of the ask main holds. */
 function feeAsk(err) {
   return err?.feeCheck && err?.offer ? { feeCheck: err.feeCheck, offer: err.offer } : {};
 }
 
-/** The same on the core's Safe backend with the approvals document off
+/** The same for a Safe's activation with the approvals document off
  * (safe/core-accounts.js): the core's verdict, and the ID of the ask main
  * holds for it, which the card's confirmation returns (`feeAskAgain`: a
  * fee above the threshold, pressed once), never a token. */
@@ -123,8 +122,8 @@ const CHROME_REFUSED_KINDS = new Set([
   CONFIRM_KINDS.SAFE_MESSAGE,
 ]);
 const PAGE_KIND_REFUSED = 'This request comes from a page: main confirms it itself';
-// An executor's fee on the core's Safe backend: confirmed by the ask main
-// holds for it, never with a token of main's (freedom-core design 0016, C1).
+// A Safe executor's fee: confirmed by the ask main holds for it, never with
+// a token of main's (freedom-core design 0016, C1).
 const EXECUTOR_FEE_ON_CORE = "This fee is confirmed through the identity core's own offer: nothing was minted";
 
 function notAuthorized(reason) {
@@ -173,12 +172,11 @@ const FEE_CHECKED_KINDS = new Set([
   CONFIRM_KINDS.WALLET_SEND,
   CONFIRM_KINDS.DAPP_SEND,
   CONFIRM_KINDS.INTENT_REPLACE,
-  CONFIRM_KINDS.EXECUTOR_SEND,
 ]);
 
 /**
- * `wallet:confirm-signing` for the wallet's own Safe send on the core's Safe
- * backend (freedom-core design 0016, SAFE-3; safe/core-sends.js): the
+ * `wallet:confirm-signing` for the wallet's own Safe send (freedom-core
+ * design 0016, SAFE-3; safe/core-sends.js): the
  * SafeTx prepared by the core, approved in the approvals document, then its
  * token minted. With the document off, the chrome confirms that SafeTx's
  * nonce first: the answer is SAFE_TX_PREPARED with `prepared` (`{ id,
@@ -211,8 +209,8 @@ async function confirmCoreSafeSend(sender, safeIndex, payload) {
 }
 
 /**
- * The SafeTx a step of the chrome's Safe board names, the one it shows, on
- * the core's Safe backend: required, or the step is refused unsent
+ * The SafeTx a step of the chrome's Safe board names, the one it shows:
+ * required, or the step is refused unsent
  * (SAFE_DISCARDED), as for one that was replaced.
  */
 function shownSafeTx(safeTxHash) {
@@ -563,17 +561,17 @@ function registerWalletIpc() {
       if (CHROME_REFUSED_KINDS.has(kind) || isPageKind(kind, payload)) {
         return { success: false, error: PAGE_KIND_REFUSED, code: NOT_CONFIRMED };
       }
-      // The wallet's own Safe send on the core's Safe backend (freedom-core
-      // design 0016, SAFE-3): prepared by the core first, so its approval
-      // shows the SafeTx its token binds (safe/core-sends.js).
-      if (kind === CONFIRM_KINDS.SAFE_SEND && safeBackendKind() === 'core') {
+      // The wallet's own Safe send (freedom-core design 0016, SAFE-3):
+      // prepared by the core first, so its approval shows the SafeTx its
+      // token binds (safe/core-sends.js). Never the legacy form.
+      if (kind === CONFIRM_KINDS.SAFE_SEND) {
         return await confirmCoreSafeSend(event?.sender, accountIndex, payload);
       }
-      // On the core's Safe backend the executor's token is the core's, minted
-      // at `safe.execute` and `safe.deploy` (design 0016, C1: under the
-      // hello's `safe3` the core mints none on `approval.issue`), and its fee
-      // is confirmed by the ask main holds (`feeAskId`): never minted here.
-      if (kind === CONFIRM_KINDS.EXECUTOR_SEND && safeBackendKind() === 'core') {
+      // A Safe executor's token is the core's, minted at `safe.execute` and
+      // `safe.deploy` (design 0016, C1: under the hello's `safe3` the core
+      // mints none on `approval.issue`), and its fee is confirmed by the ask
+      // main holds (`feeAskId`): never minted here.
+      if (kind === CONFIRM_KINDS.EXECUTOR_SEND) {
         return { success: false, error: EXECUTOR_FEE_ON_CORE, code: NOT_CONFIRMED };
       }
       if (kind === CONFIRM_KINDS.X402_PAYMENT && !guestHostedBy(event?.sender, payload?.webContentsId)) {
@@ -688,11 +686,10 @@ function registerWalletIpc() {
     }
   });
 
-  // Safe account lifecycle (chain-touching — see safe/safe-service.js).
-  // Lazily required so wallet-ipc doesn't load protocol-kit at startup.
+  // Safe account lifecycle: the core's (safe/core-accounts.js).
   handle('wallet:create-safe', async (_event, name, ownerIndexes, threshold) => {
     try {
-      const { createSafeAccount } = require('./safe/safe-service');
+      const { createSafeAccount } = require('./safe/core-accounts');
       const wallet = await createSafeAccount({ name, ownerIndexes, threshold });
       return { success: true, wallet };
     } catch (err) {
@@ -702,7 +699,7 @@ function registerWalletIpc() {
 
   handle('wallet:get-safe-status', async (_event, index) => {
     try {
-      const { getSafeStatus } = require('./safe/safe-service');
+      const { getSafeStatus } = require('./safe/core-accounts');
       const status = await getSafeStatus(index);
       return { success: true, status };
     } catch (err) {
@@ -710,32 +707,24 @@ function registerWalletIpc() {
     }
   });
 
-  // `options.feeConfirmation`: an 'executor-send' confirmation of the fee
-  // the fee check stopped for, with that fee (safe-executor.js).
-  //
-  // On the core's Safe backend (freedom-core design 0016, SAFE-3) the core
-  // judges the fee and mints the executor's token itself: the fee is shown
-  // on the card, whose confirmation returns the ask's ID, `options.feeAskId`,
-  // which main checks against the ask it holds for this Safe and this window
+  // The core judges the activation's fee and mints the executor's token
+  // itself (freedom-core design 0016, SAFE-3): the fee is shown on the card,
+  // whose confirmation returns the ask's ID, `options.feeAskId`, which main
+  // checks against the ask it holds for this Safe and this window
   // (`sender`), then asked in this window's approvals document while it is
-  // on (safe/core-accounts.js). A confirmation of the chrome's is burnt
-  // unused.
+  // on (safe/core-accounts.js). A token of the chrome's
+  // (`options.feeConfirmation`) is burnt unused.
   handle('wallet:activate-safe', async (event, index, options) => {
     try {
-      const { activateSafe } = require('./safe/safe-service');
-      const result = await activateSafe(
-        index,
-        safeBackendKind() === 'core'
-          ? {
-              feeAskId: typeof options?.feeAskId === 'string' ? options.feeAskId : null,
-              sender: event?.sender ?? null,
-              feeConfirmation: options?.feeConfirmation,
-              // A held deployment's speed-up (SAFE-3's PR 7): `safe.deploy`'s
-              // send signed at its nonce (safe/core-accounts.js).
-              speedUp: options?.speedUp === true,
-            }
-          : { feeConfirmation: options?.feeConfirmation }
-      );
+      const { activateSafe } = require('./safe/core-accounts');
+      const result = await activateSafe(index, {
+        feeAskId: typeof options?.feeAskId === 'string' ? options.feeAskId : null,
+        sender: event?.sender ?? null,
+        feeConfirmation: options?.feeConfirmation,
+        // A held deployment's speed-up (SAFE-3's PR 7): `safe.deploy`'s
+        // send signed at its nonce (safe/core-accounts.js).
+        speedUp: options?.speedUp === true,
+      });
       return { success: true, ...result };
     } catch (err) {
       // The identity core's errors carry their own code (`vault_locked`);
@@ -745,10 +734,11 @@ function registerWalletIpc() {
     }
   });
 
-  // Safe sends — the signing board's granular API: build (+ silent free
+  // Safe sends — the signing board's granular API, the core's
+  // (safe/core-sends.js): prepare and propose (+ the vault owners' silent
   // signatures), sign one owner per user action, execute as its own
-  // idempotent step, render from state. Half-signed transactions are
-  // persisted main-side; signature failures never destroy them.
+  // idempotent step, render from state. Half-signed transactions are the
+  // core's (safe-pending.json); signature failures never destroy them.
   const safeStateHandler = (fn) => async (_event, ...args) => {
     try {
       const state = await fn(...args);
@@ -766,14 +756,10 @@ function registerWalletIpc() {
   handle(
     'wallet:safe-send',
     safeStateHandler(async (safeIndex, tx, display, chainId, authorization) => {
-      // Creating the SafeTx is the confirmation point: it silently collects
-      // the vault owners' signatures, and every later board step
-      // (safe-sign, safe-execute) only acts on this main-held, confirmed
-      // SafeTx. There is no auto-approve for Safe sends.
-      //
-      // A dApp's SafeTx is confirmed for its site (`display.site`): its
-      // payment is recorded under that site and takes the site's turn
-      // (D12), so the token binds it. A wallet's own SafeTx has none.
+      // Proposing the SafeTx is the confirmation point: the core signs with
+      // the vault owners, and every later board step (safe-sign,
+      // safe-execute) only acts on this SafeTx. There is no auto-approve
+      // for Safe sends.
       const site = display?.site ?? undefined;
       if (site !== undefined) {
         // A site's Safe send is a page's, confirmed for its page by the
@@ -782,90 +768,44 @@ function registerWalletIpc() {
         if (authorization?.confirmation) discardConfirmation(authorization.confirmation);
         throw notAuthorized('request differs from what was confirmed');
       }
-      // On the core's Safe backend: the token's SafeTx, which main prepared
-      // and minted it for, proposed by the core (safe/core-sends.js).
-      if (safeBackendKind() === 'core') {
-        const { proposeSafeSend } = require('./safe/safe-transactions');
-        return proposeSafeSend({ safeIndex, tx, chainId, display, authorization });
-      }
-      const { startSafeSend, reserveSafeSend } = require('./safe/safe-transactions');
-      // One pending SafeTx per Safe: reserved before the token is spent (the
-      // core's new approval for a Safe would end the pending one's), and held
-      // until the SafeTx is pending with its approval. Another send for the
-      // Safe meanwhile is refused, its token burnt, not spent.
-      let reservation;
-      try {
-        reservation = reserveSafeSend(safeIndex);
-      } catch (err) {
-        if (authorization?.confirmation) discardConfirmation(authorization.confirmation);
-        throw err;
-      }
-      try {
-        const confirmation = await authorizeSigning(authorization, CONFIRM_KINDS.SAFE_SEND, safeIndex, { tx, chainId });
-        // Its Safe approval (design 0012, APB-1c): held for the SafeTx, and
-        // presented by each vault owner's signature and the executor's.
-        const { approval } = await spendSafeConfirmation(confirmation);
-        const bound = display;
-        return await startSafeSend({ safeIndex, tx, display: bound, chainId, approval, reservation });
-      } finally {
-        reservation.release();
-      }
+      // The token's SafeTx, which main prepared and minted it for, proposed
+      // by the core (safe/core-sends.js).
+      const { proposeSafeSend } = require('./safe/safe-transactions');
+      return proposeSafeSend({ safeIndex, tx, chainId, display, authorization });
     })
   );
 
-  // On the core's Safe backend (freedom-core design 0016, SAFE-3) each step of
-  // the chrome's board names the SafeTx it shows (`safeTxHash`, from its
-  // state), its sweep included: required, so that a step never acts on one
-  // that replaced it (the core refuses another, SAFE_DISCARDED). On js, as
-  // before.
-  //
-  // `authorization`: with no Safe approval held for the pending SafeTx
-  // (SAFE_APPROVAL_NEEDED: main restarted since it was confirmed, or the
-  // approval ended), the board confirms it again, a wallet 'safe-send'
-  // token for the SafeTx's call (design 0012), spent here for a new one.
+  // Each step of the chrome's board names the SafeTx it shows (`safeTxHash`,
+  // from its state), its sweep included: required, so that a step never acts
+  // on one that replaced it (the core refuses another, SAFE_DISCARDED). No
+  // owner is confirmed again with a token: its proposal authorized them, and
+  // a token presented here is burnt and refused.
   handle(
     'wallet:safe-sign',
     safeStateHandler(async (safeIndex, ownerIndex, authorization, shownHash) => {
-      const { signSafePending, getSafeSendState, pendingCall } = require('./safe/safe-transactions');
-      if (safeBackendKind() === 'core') {
-        // No owner is confirmed again: its proposal authorized them.
-        if (authorization?.confirmation) {
-          discardConfirmation(authorization.confirmation);
-          throw notAuthorized('this transaction needs no new confirmation');
-        }
-        return signSafePending(safeIndex, ownerIndex ?? undefined, { safeTxHash: shownSafeTx(shownHash) });
-      }
-      if (!authorization?.confirmation) return signSafePending(safeIndex, ownerIndex);
-      const safeTxHash = getSafeSendState(safeIndex)?.safeTxHash ?? null;
-      const call = safeTxHash ? pendingCall(safeIndex, safeTxHash) : null;
-      if (!call) {
+      const { signSafePending } = require('./safe/safe-transactions');
+      if (authorization?.confirmation) {
         discardConfirmation(authorization.confirmation);
-        throw new Error('No pending transaction for this account');
+        throw notAuthorized('this transaction needs no new confirmation');
       }
-      const confirmation = await authorizeSigning(authorization, CONFIRM_KINDS.SAFE_SEND, safeIndex, call);
-      const { approval } = await spendSafeConfirmation(confirmation);
-      return signSafePending(safeIndex, ownerIndex, { safeTxHash, approval });
+      return signSafePending(safeIndex, ownerIndex ?? undefined, { safeTxHash: shownSafeTx(shownHash) });
     })
   );
 
+  // The SafeTx the board shows (required, before anything is asked),
+  // executed by the core's prepared send; the executor's fee confirmed by
+  // the ask main showed this chrome, asked in the window's approvals
+  // document when it is on (safe/core-sends.js).
   handle('wallet:safe-execute', (event, safeIndex, options) =>
     safeStateHandler((index, given) => {
-      // On the core's Safe backend: the SafeTx the board shows (required,
-      // before anything is asked), executed by the core's prepared send; the
-      // executor's fee confirmed by the ask main showed this chrome, asked in
-      // the window's approvals document when it is on (safe/core-sends.js).
-      if (safeBackendKind() === 'core') {
-        const { executeChromeSafeSend } = require('./safe/safe-transactions');
-        return executeChromeSafeSend({
-          sender: event?.sender,
-          safeIndex: index,
-          safeTxHash: shownSafeTx(given?.safeTxHash),
-          feeConfirmation: given?.feeConfirmation ?? null,
-          approvals: require('../approvals/wallet-approvals').getWalletApprovals(),
-        });
-      }
-      const { executeSafePending } = require('./safe/safe-transactions');
-      return executeSafePending(index, { feeConfirmation: given?.feeConfirmation });
+      const { executeChromeSafeSend } = require('./safe/safe-transactions');
+      return executeChromeSafeSend({
+        sender: event?.sender,
+        safeIndex: index,
+        safeTxHash: shownSafeTx(given?.safeTxHash),
+        feeConfirmation: given?.feeConfirmation ?? null,
+        approvals: require('../approvals/wallet-approvals').getWalletApprovals(),
+      });
     })(event, safeIndex, options)
   );
 
@@ -881,11 +821,7 @@ function registerWalletIpc() {
     'wallet:safe-cancel-pending',
     safeStateHandler(async (safeIndex, safeTxHash) => {
       const { cancelSafeSend } = require('./safe/safe-transactions');
-      if (safeBackendKind() === 'core') {
-        await cancelSafeSend(safeIndex, { safeTxHash: shownSafeTx(safeTxHash) });
-        return;
-      }
-      await cancelSafeSend(safeIndex);
+      await cancelSafeSend(safeIndex, { safeTxHash: shownSafeTx(safeTxHash) });
     })
   );
 
@@ -911,41 +847,41 @@ function registerWalletIpc() {
   handle('wallet:safe-pending-list', async () => {
     try {
       const { getAllSafeSendStates } = require('./safe/safe-transactions');
-      // On the core, the core's board, read (`safe.pending`).
+      // The core's board, read (`safe.pending`).
       return { success: true, states: await getAllSafeSendStates() };
     } catch (err) {
       return { success: false, error: err.message };
     }
   });
 
-  // SafeMessage sessions — dApp message signing via EIP-1271 (see
-  // safe/safe-messages.js). Same granular board API as sends. A page's Safe
-  // message is main's (page/page-signing.js): main opens its session on the
+  // SafeMessage sessions — dApp message signing via EIP-1271, the core's
+  // (safe/core-messages.js). Same granular board API as sends. A page's Safe
+  // message is main's (page/page-devices.js): main opens its session on the
   // user's decision or the site's rule, and completes it once the board has
   // collected its owners' signatures. Each session is bound to its
-  // requesting page and guarded by a per-session token that every call
+  // requesting page and guarded by main's per-session token that every call
   // here must present.
   handle(
     'wallet:safe-message-sign',
     safeStateHandler((safeIndex, ownerIndex, token) => {
-      const { signSafeMessage } = require('./safe/safe-messages');
-      return signSafeMessage(safeIndex, ownerIndex, token);
+      const { sign } = require('./safe/core-messages');
+      return sign(safeIndex, ownerIndex, token);
     })
   );
 
   handle(
     'wallet:safe-message-state',
     safeStateHandler((safeIndex, token) => {
-      const { getSafeMessageState } = require('./safe/safe-messages');
-      return getSafeMessageState(safeIndex, token);
+      const { state } = require('./safe/core-messages');
+      return state(safeIndex, token);
     })
   );
 
   handle(
     'wallet:safe-message-cancel',
     safeStateHandler(async (safeIndex, token) => {
-      const { cancelSafeMessage } = require('./safe/safe-messages');
-      await cancelSafeMessage(safeIndex, token);
+      const { cancel } = require('./safe/core-messages');
+      await cancel(safeIndex, token);
     })
   );
 

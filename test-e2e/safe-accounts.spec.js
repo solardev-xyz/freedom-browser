@@ -13,8 +13,7 @@
 // design 0011, APS-3 and APS-3b); the summary of an executed send shows in
 // the sidebar.
 //
-// With FREEDOM_SAFE_BACKEND=core (the `e2e-safe` job runs it both ways) the
-// Safe runs on freedom-cored (design 0016, SAFE-3), which judges an
+// The Safe runs on freedom-cored (design 0016, SAFE-3), which judges an
 // executor's fee itself, on the fee evidence it read through the fork's two
 // endpoints: the spec gives it the evidence each case wants through them
 // (safe-fixtures.js `refuseFeeReads`), never through main's fixture.
@@ -27,10 +26,6 @@ test.skip(
   !safeE2eAvailable(),
   'anvil (foundry) or the Gnosis fork RPC not available — Safe E2E needs both'
 );
-
-// The core's Safe backend (wallet/safe/safe-backend-kind.js), as the app
-// launched here reads it (safe-fixtures.js passes the environment on).
-const SAFE_ON_CORE = process.env.FREEDOM_SAFE_BACKEND === 'core';
 
 /**
  * Main asks the core's own `chain.fee_reference` for Gnosis now; the core
@@ -212,14 +207,12 @@ test("a Safe's activation and execution wait for the user to confirm their fee",
 
   // No reference: the activation fee couldn't be compared.
   await setFeeReference({ header: null, lowest_priority: null, quote: null });
-  if (SAFE_ON_CORE) {
-    // The core's evidence: asked while neither endpoint answers a fee read,
-    // it holds no quote, and the activation (within its 60 s) is judged on
-    // it. Then the endpoints answer again, for the activation's own quote.
-    anvil.refuseFeeReads(['first', 'second']);
-    expect((await askCoreFeeReference(electronApp)).quote).toBeNull();
-    anvil.refuseFeeReads([]);
-  }
+  // The core's evidence: asked while neither endpoint answers a fee read,
+  // it holds no quote, and the activation (within its 60 s) is judged on
+  // it. Then the endpoints answer again, for the activation's own quote.
+  anvil.refuseFeeReads(['first', 'second']);
+  expect((await askCoreFeeReference(electronApp)).quote).toBeNull();
+  anvil.refuseFeeReads([]);
   await win.click('#safe-status-activate');
   await expect(win.locator('#sidebar-vault-unlock')).toBeVisible({ timeout: 15_000 });
   await win.fill('#vault-unlock-password-input', VAULT_PASSWORD);
@@ -254,13 +247,11 @@ test("a Safe's activation and execution wait for the user to confirm their fee",
       answered: 1,
     },
   });
-  if (SAFE_ON_CORE) {
-    // The core's evidence: the second endpoint refuses the fee reads from
-    // now on, so what the core holds (asked now, or read again once stale)
-    // is the first endpoint's word alone.
-    anvil.refuseFeeReads(['second']);
-    expect((await askCoreFeeReference(electronApp)).quote).toMatchObject({ answered: 1 });
-  }
+  // The core's evidence: the second endpoint refuses the fee reads from
+  // now on, so what the core holds (asked now, or read again once stale)
+  // is the first endpoint's word alone.
+  anvil.refuseFeeReads(['second']);
+  expect((await askCoreFeeReference(electronApp)).quote).toMatchObject({ answered: 1 });
   await fundSafe(win, anvil, safeAddress);
   const recipient = await sendFromSafe(win, electronApp);
   // The board's execution waits for the executor's fee, asked in the panel.

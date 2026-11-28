@@ -46,7 +46,6 @@ const {
 } = require('./signing-utils');
 const {
   signingAuthorization,
-  safeAuthorization,
   confirmationError,
 } = require('./signing-confirmation');
 
@@ -74,14 +73,13 @@ const {
  * 0012, API): the confirmation's `authorization`, which the core checks and
  * spends before any key is derived; for a page's request a standing rule
  * answers, `{ standing: { paused? } }`, which the core judges against the
- * site's rule; for a Safe's vault owner or its executor, the Safe approval
- * (`{ safe }`) under the caller it was recorded for; and a page's
- * PageContext, under which a page's request is sent. None from main itself.
+ * site's rule; and a page's PageContext, under which a page's request is
+ * sent. None from main itself. A Safe's owners sign through the core's own
+ * Safe steps (design 0016, `safe.sign_owner`, `safe.message_sign`), never
+ * here.
  */
-function signOptions({ confirmation = null, page = null, standing = null, safe = null } = {}) {
+function signOptions({ confirmation = null, page = null, standing = null } = {}) {
   if (confirmation) return signingAuthorization(confirmation);
-  // A Safe's owner or executor: the Safe approval, under its own caller.
-  if (safe) return safeAuthorization(safe);
   if (page && standing) return { authorization: { standing: { ...standing } }, page };
   return { page };
 }
@@ -228,11 +226,9 @@ function createVaultBackend(walletIndex, authorized = {}) {
  *   the first APDU (a page's `{ device }` token under `page` with its
  *   PageContext, page-devices.js; the plan's point 10); a standing rule's
  *   `{ standing }` under `page`, which skips the browser's prompt, never
- *   the device's; a Safe owner's Safe approval under the caller it was
- *   recorded for (point 11, the JS Safe backend's alone: a Ledger owner's
- *   SafeTx or SafeMessage goes as `sign.typed_data`; on the core's Safe
- *   backend it goes through `safe.sign_owner` or `safe.message_sign`,
- *   SAFE-3's PR 8, and this path is refused); main's own, none.
+ *   the device's; main's own, none. A Safe's Ledger owner signs through
+ *   the core's `safe.sign_owner` or `safe.message_sign` (SAFE-3's PR 8,
+ *   safe/ledger-owners.js), never here.
  *   Nothing is spent through `approval.spend` first.
  * - **`beforeSign`**, the caller's last check, is held by the relay before
  *   the first APDU after `B0 01` (point 7): after the lane's queue, the
@@ -452,23 +448,18 @@ function phoneJobTx({
  * chrome.
  *
  * @param {number} walletIndex
- * A Safe's owner or executor carries the Safe approval (`safe`: `{ id,
- * page }`, `safe/safe-approvals.js`): a vault signature presents it to the
- * core (design 0012, APB-1c), and so does a Ledger owner's, its SafeTx or
- * SafeMessage as `sign.typed_data` with the Ledger key (design 0016,
- * "Approvals: enforced"), but only on the JS Safe backend: on the core's
- * (FREEDOM_SAFE_BACKEND=core, SAFE-3's PR 8) a Safe's Ledger owner signs
- * through `safe.sign_owner` or `safe.message_sign` (safe/ledger-owners.js),
- * and a Safe approval here is refused.
+ * A Safe's owners sign through the core's own Safe steps (design 0016:
+ * `safe.sign_owner`, `safe.message_sign`), and its executor with the
+ * core's `executor-send` token as a confirmation.
  *
  * @param {{confirmation?: object, page?: object, standing?: {paused?: boolean},
  *   chainId?: number, onRule?: (rule: object|null) => void,
- *   beforeSign?: () => Promise<void>, safe?: object,
+ *   beforeSign?: () => Promise<void>,
  *   hashOnlySurface?: Function, signal?: AbortSignal}} [authorized]
  *   the confirmation (`signing-confirmation.js`), or a page's PageContext
  *   with, for a rule's answer, `standing` and the page's chain (typed
  *   data's view); `onRule` hears a vault send's `rule` reply (and a
- *   Ledger's, and a phone job's); or a Safe approval. `hashOnlySurface`
+ *   Ledger's, and a phone job's). `hashOnlySurface`
  *   and `signal` are a Ledger's: the hash-only warning's surface
  *   (core/ledger-relay.js) and main's own cancel
  * @returns {Signer}
@@ -510,9 +501,15 @@ function getSigner(walletIndex, authorized = {}) {
   }
   if (record && record.type === WALLET_TYPES.SAFE) {
     // A Safe is a smart-contract account whose owners are other wallet
-    // records — it has no key of its own. Execution goes through the
-    // SafeExecutor (./safe/), which signs with the owners' signers.
+    // records — it has no key of its own. Its steps are the core's
+    // (./safe/core-sends.js), which its owners and executor sign.
     throw new Error('Safe accounts cannot sign directly — execute through the Safe flow');
+  }
+  // A Safe's owners sign only through the core's own Safe steps
+  // (`safe.sign_owner`, `safe.message_sign`; design 0016): no signer here
+  // takes a Safe approval, so none signs a SafeTx or SafeMessage as one.
+  if (authorized?.safe !== undefined) {
+    throw new Error("A Safe's owners sign through the Safe's own steps");
   }
   let backend;
   // The core signs, and checks and spends the authorization as it does: a
@@ -524,11 +521,6 @@ function getSigner(walletIndex, authorized = {}) {
   let coreSigned = false;
   let phoneJob = false;
   if (record && record.type === WALLET_TYPES.LEDGER) {
-    if (authorized?.safe && require('./safe/safe-backend-kind').safeBackendKind() === 'core') {
-      // LDG-3's point-11 path is the JS Safe backend's: on the core's, a
-      // Safe's Ledger owner signs through the core's Safe methods.
-      throw new Error("A Safe's Ledger owner signs through the Safe's own steps here");
-    }
     backend = createCoreLedgerBackend(walletIndex, record, authorized || {});
     coreSigned = true;
   } else if (record && record.type === WALLET_TYPES.REMOTE) {

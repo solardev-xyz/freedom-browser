@@ -1440,8 +1440,12 @@ describe('identity-manager safe accounts', () => {
     ownerIndexes = [0, ledger.index];
   }
 
+  // A Safe record as the identity core writes it (`safe.create`, design
+  // 0016; main writes no record itself): the simulated core's
+  // `accounts.add_safe`.
   const addSafe = (name = 'Joint', overrides = {}) =>
-    identityManager.addSafeWallet(name, {
+    backend.accounts.addSafe({
+      name,
       address: SAFE_ADDRESS,
       owners: ownerIndexes,
       threshold: 1,
@@ -1449,205 +1453,12 @@ describe('identity-manager safe accounts', () => {
       ...overrides,
     });
 
-  test('addSafeWallet appends a typed record with init params frozen in vault-meta', async () => {
-    await seedOwners();
-
-    const wallet = await addSafe();
-
-    expect(wallet).toEqual({
-      index: 1000001,
-      name: 'Joint',
-      address: SAFE_ADDRESS,
-      type: 'safe',
-      owners: ownerIndexes,
-      threshold: 1,
-      saltNonce: SALT,
-      deployed: {},
-    });
-    expect(readVaultMeta().derivedWallets[2]).toMatchObject({
-      type: 'safe',
-      owners: ownerIndexes,
-      threshold: 1,
-      saltNonce: SALT,
-    });
-  });
-
-  test('addSafeWallet refuses a Ledger owner no device has matched, until one does (#1065)', async () => {
-    // A Ledger record from before the device check: the chrome's word.
-    writeVaultMeta({
-      activeWalletIndex: 0,
-      addresses: { userWallet: '0x0000000000000000000000000000000000000001' },
-      derivedWallets: [
-        { index: 0, name: 'Main Wallet', address: '0x0000000000000000000000000000000000000001' },
-        {
-          index: 1000000,
-          name: 'Old Ledger',
-          address: LEDGER_ADDRESS,
-          type: 'ledger',
-          path: "44'/60'/0'/0/0",
-        },
-      ],
-      nextHardwareWalletIndex: 1000001,
-    });
-    ownerIndexes = [0, 1000000];
-
-    await expect(addSafe()).rejects.toMatchObject({
-      code: 'LEDGER_ACCOUNT_UNCHECKED',
-      message: expect.stringMatching(/"Old Ledger" can't own a Safe until it has been checked/),
-    });
-    expect(readVaultMeta().derivedWallets).toHaveLength(2);
-
-    identityManager.recordLedgerAddressCheck(1000000, false);
-    await expect(addSafe()).rejects.toMatchObject({
-      code: 'LEDGER_ACCOUNT_UNCHECKED',
-      message: expect.stringMatching(/the Ledger last connected doesn't hold it/),
-    });
-    expect(readVaultMeta().derivedWallets).toHaveLength(2);
-
-    identityManager.recordLedgerAddressCheck(1000000, true);
-    await expect(addSafe()).resolves.toMatchObject({ type: 'safe', owners: [0, 1000000] });
-  });
-
-  test('addSafeWallet refuses a phone owner its phone has not shown it holds, until it has (#1078)', async () => {
-    // A phone record from before the phone check: the chrome's word.
-    writeVaultMeta({
-      activeWalletIndex: 0,
-      addresses: { userWallet: '0x0000000000000000000000000000000000000001' },
-      derivedWallets: [
-        { index: 0, name: 'Main Wallet', address: '0x0000000000000000000000000000000000000001' },
-        { index: 1000000, name: 'Old Phone', address: phone.wallet.address, type: 'remote' },
-      ],
-      nextHardwareWalletIndex: 1000001,
-    });
-    ownerIndexes = [0, 1000000];
-
-    await expect(addSafe()).rejects.toMatchObject({
-      code: 'REMOTE_ACCOUNT_UNCHECKED',
-      message: expect.stringMatching(
-        /"Old Phone" can't own a Safe until it has been checked on your phone/
-      ),
-    });
-    expect(readVaultMeta().derivedWallets).toHaveLength(2);
-
-    identityManager.recordRemoteAddressCheck(1000000, false);
-    await expect(addSafe()).rejects.toMatchObject({
-      code: 'REMOTE_ACCOUNT_UNCHECKED',
-      message: expect.stringMatching(/your phone last answered from a different account/),
-    });
-    expect(readVaultMeta().derivedWallets).toHaveLength(2);
-
-    // Checked on the phone: it can own the Safe now.
-    await identityManager.checkRemoteWallet(1000000);
-    await expect(addSafe()).resolves.toMatchObject({ type: 'safe', owners: [0, 1000000] });
-  });
-
-  test('addSafeWallet takes a phone owner added through the phone check', async () => {
-    await seedOwners();
-    const added = await identityManager.addRemoteWallet('My Phone', phone.wallet.address);
-
-    await expect(addSafe('Joint', { owners: [0, added.index] })).resolves.toMatchObject({
-      owners: [0, added.index],
-    });
-  });
-
-  test('addSafeWallet refuses unchecked Ledger and phone owners together, and takes them once both match (#1065, #1078)', async () => {
-    // One record of each kind from before the device checks, and a second
-    // Ledger one.
-    writeVaultMeta({
-      activeWalletIndex: 0,
-      addresses: { userWallet: '0x0000000000000000000000000000000000000001' },
-      derivedWallets: [
-        { index: 0, name: 'Main Wallet', address: '0x0000000000000000000000000000000000000001' },
-        {
-          index: 1000000,
-          name: 'Old Ledger',
-          address: LEDGER_ADDRESS,
-          type: 'ledger',
-          path: "44'/60'/0'/0/0",
-        },
-        { index: 1000001, name: 'Old Phone', address: phone.wallet.address, type: 'remote' },
-        {
-          index: 1000002,
-          name: 'Other Ledger',
-          address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
-          type: 'ledger',
-          path: "44'/60'/1'/0/0",
-        },
-      ],
-      nextHardwareWalletIndex: 1000003,
-    });
-    ownerIndexes = [1000000, 1000001];
-    const before = readVaultMeta();
-
-    // Both unchecked: refused, whichever owner comes first, and nothing is written.
-    await expect(addSafe()).rejects.toMatchObject({
-      code: 'LEDGER_ACCOUNT_UNCHECKED',
-      message: expect.stringMatching(/"Old Ledger" can't own a Safe/),
-    });
-    await expect(addSafe('Joint', { owners: [1000001, 1000000] })).rejects.toMatchObject({
-      code: 'REMOTE_ACCOUNT_UNCHECKED',
-      message: expect.stringMatching(/"Old Phone" can't own a Safe/),
-    });
-    expect(readVaultMeta()).toEqual(before);
-
-    // A matched Ledger owner doesn't carry an unchecked phone owner...
-    identityManager.recordLedgerAddressCheck(1000000, true);
-    await expect(addSafe()).rejects.toMatchObject({ code: 'REMOTE_ACCOUNT_UNCHECKED' });
-    // ...and a matched phone owner doesn't carry an unchecked Ledger owner.
-    identityManager.recordRemoteAddressCheck(1000001, true);
-    await expect(addSafe('Joint', { owners: [1000001, 1000002] })).rejects.toMatchObject({
-      code: 'LEDGER_ACCOUNT_UNCHECKED',
-      message: expect.stringMatching(/"Other Ledger" can't own a Safe/),
-    });
-    expect(readVaultMeta().derivedWallets).toHaveLength(4);
-
-    // Both matched: the Safe is added.
-    await expect(addSafe()).resolves.toMatchObject({ type: 'safe', owners: [1000000, 1000001] });
-    expect(readVaultMeta().derivedWallets).toHaveLength(5);
-  });
-
-  test('addSafeWallet auto-names and works with the vault locked', async () => {
-    await seedOwners();
-    const wallet = await addSafe('');
-    expect(wallet.name).toBe('Safe 1');
-  });
-
-  test('addSafeWallet enforces the 1/2 and 2/3 presets only', async () => {
-    await seedOwners();
-    const phone = await identityManager.addRemoteWallet(
-      'My Phone',
-      '0x70997970C51812dc3A010C7d01b50e0d17dc79C8'
-    );
-    const threeOwners = [...ownerIndexes, phone.index];
-
-    // 2/2 is deliberately not offered (lose either device → bricked)
-    await expect(addSafe('Bad', { threshold: 2 })).rejects.toThrow(/1 of 2 or 2 of 3/);
-    await expect(addSafe('Bad', { owners: threeOwners, threshold: 3 })).rejects.toThrow(
-      /1 of 2 or 2 of 3/
-    );
-    await expect(addSafe('Bad', { owners: [0], threshold: 1 })).rejects.toThrow(/1 of 2 or 2 of 3/);
-    // valid 2/3
-    await expect(
-      addSafe('Resilient', { owners: threeOwners, threshold: 2 })
-    ).resolves.toMatchObject({
-      threshold: 2,
-    });
-  });
-
-  test('addSafeWallet rejects unknown, duplicate, and safe owners', async () => {
-    await seedOwners();
-
-    await expect(addSafe('Bad', { owners: [0, 99] })).rejects.toThrow(/99/);
-    await expect(addSafe('Bad', { owners: [0, 0] })).rejects.toThrow(/duplicate/i);
-
-    const safe = await addSafe();
-    await expect(
-      addSafe('Nested', {
-        address: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
-        owners: [0, safe.index],
-      })
-    ).rejects.toThrow(/cannot own/i);
-  });
+  // A pending SafeTx as the core keeps it (its Safe steps write
+  // safe-pending.json; main writes nothing), loaded into main's copy.
+  async function seedPending(index, entry) {
+    fs.writeFileSync(path.join(tmpDir, 'safe-pending.json'), JSON.stringify({ [index]: entry }, null, 2), 'utf-8');
+    await require('./wallet/safe/pending-store').ready;
+  }
 
   test('record seams expose the safe fields', async () => {
     await seedOwners();
@@ -1664,19 +1475,6 @@ describe('identity-manager safe accounts', () => {
 
     const wallets = await identityManager.getDerivedWallets();
     expect(wallets[2]).toMatchObject({ type: 'safe', owners: ownerIndexes, threshold: 1 });
-  });
-
-  test('markSafeDeployed persists per-chain deployment state', async () => {
-    await seedOwners();
-    const wallet = await addSafe();
-
-    await identityManager.markSafeDeployed(wallet.index, 100);
-
-    expect(identityManager.getWalletRecord(wallet.index).deployed).toEqual({ 100: true });
-    // The stored mark says a verified check wrote it (#1066).
-    expect(readVaultMeta().derivedWallets[2].deployed).toEqual({ 100: { verified: true } });
-
-    await expect(identityManager.markSafeDeployed(0, 100)).rejects.toThrow(/not a Safe/i);
   });
 
   test('a deployed mark from a release before #1066 reads as not deployed until marked again', async () => {
@@ -1699,8 +1497,9 @@ describe('identity-manager safe accounts', () => {
       deployed: { 100: true, 8453: true },
     });
 
-    // A verified check marks it again, on that chain only.
-    await identityManager.markSafeDeployed(wallet.index, 100);
+    // A verified check marks it again (the core's, at safe.deployed), on
+    // that chain only.
+    await backend.accounts.markSafeDeployed(wallet.index, 100);
     expect(identityManager.getWalletRecord(wallet.index).deployed).toEqual({ 100: true });
     expect(readVaultMeta().derivedWallets[2].deployed).toEqual({
       100: { verified: true },
@@ -1728,32 +1527,33 @@ describe('identity-manager safe accounts', () => {
     // Half-signed leftovers are keyed by the Safe's WALLET INDEX — they
     // must go with the record, or a later account reusing the index
     // would inherit (or be blocked by) them.
-    const { setPending, getPending } = require('./wallet/safe/pending-store');
-    const messageSessions = require('./wallet/safe/message-sessions');
-    await setPending(safe.index, { safeTxHash: '0xdead', threshold: 1, signatures: [] });
+    const { getPending } = require('./wallet/safe/pending-store');
+    const coreMessages = require('./wallet/safe/core-messages');
+    await seedPending(safe.index, { safeTxHash: '0xdead', threshold: 1, signatures: [] });
+    expect(getPending(safe.index)).not.toBeNull();
     const detach = jest.fn();
-    messageSessions.setSession(safe.index, { token: 'session-token', detach });
+    coreMessages._setSession(safe.index, { token: 'session-token', detach });
 
     await identityManager.deleteDerivedWallet(safe.index);
 
     expect(getPending(safe.index)).toBeNull();
-    expect(messageSessions.getSession(safe.index)).toBeNull();
+    expect(coreMessages.getSession(safe.index)).toBeNull();
     expect(detach).toHaveBeenCalled(); // webContents lifecycle listeners unhooked
     // the on-disk store no longer carries the entry either: the core cleared
     // it in accounts.remove (design 0013, PRF-6(d)), and main sent no clear
     const pendingFile = path.join(tmpDir, 'safe-pending.json');
     expect(JSON.parse(fs.readFileSync(pendingFile, 'utf-8'))).toEqual({});
     const { vaultBackend } = require('./core/vault-backend');
-    // (The list is main's copy loading before its first write.)
+    // Main's copy loading, and nothing written by main.
     expect(vaultBackend.pendingSim.calls.map(([method]) => method)).toEqual([
       'safe_pending.list',
-      'safe_pending.set',
+      'safe_pending.get',
     ]);
   });
 
-  // SAFE-3's PR 6: the core backend's approval record of a Safe's SafeTx (in
-  // memory, by wallet index) goes with the Safe, and with a removal that
-  // failed after the core's cleanup, as its approval slots do.
+  // SAFE-3's PR 6: main's approval record of a Safe's SafeTx (in memory, by
+  // wallet index) goes with the Safe, and with a removal that failed after
+  // the core's cleanup.
   test("a Safe's approval record goes with its deletion, and with a removal that failed after the core's cleanup", async () => {
     await seedOwners();
     const safe = await addSafe();
@@ -1792,41 +1592,28 @@ describe('identity-manager safe accounts', () => {
 
   // Design 0013, "`accounts.remove`" (G12): the core ends a Safe's open
   // approvals, clears its pending entry (PRF-6(d)) and removes its record in
-  // one request; main then drops its own slots, its copy of the pending
-  // entry and the session. A removal that fails after the core's cleanup (a
-  // forget that failed) keeps the account, but main drops its approval
-  // slots, which the core ended (the Safe's next step takes a new approval:
-  // review of #1293, round 1), and reads the pending entry again, which the
-  // core cleared before the forget. A request never sent (requirement_unmet)
-  // keeps them.
-  test("a Safe's approvals are ended by the core's removal; main then drops its own state, and a failed removal drops only what the core ended", async () => {
+  // one request; main then drops its copy of the pending entry. A removal
+  // that fails after the core's cleanup (a forget that failed) keeps the
+  // account, and main reads the pending entry again, which the core cleared
+  // before the forget. A request never sent (requirement_unmet) keeps it.
+  test("a Safe's pending entry is cleared by the core's removal; a failed removal reads it again, one never sent keeps it", async () => {
     await seedOwners();
     const safe = await addSafe();
-    const { setPending, getPending } = require('./wallet/safe/pending-store');
-    const safeApprovals = require('./wallet/safe/safe-approvals');
+    const { getPending } = require('./wallet/safe/pending-store');
     const { vaultBackend } = require('./core/vault-backend');
-    Object.assign(vaultBackend, {
-      approval: { end: jest.fn(async () => ({})) },
-      coreProcess: () => ({ process: 'core' }),
-      coreProcessEnded: () => false,
-    });
-    safeApprovals._reset({ retryDelays: [0, 0] });
-    await setPending(safe.index, { safeTxHash: '0xdead', threshold: 1, signatures: [] });
-    const approval = { id: 'a'.repeat(32), page: null };
-    await safeApprovals.hold('send', safe.index, approval, '0xdead');
+    await seedPending(safe.index, { safeTxHash: '0xdead', threshold: 1, signatures: [] });
 
     vaultBackend.sim.forget = () => {
       throw Object.assign(new Error('Storage error'), { code: 'storage' });
     };
-    // Never sent: the core ended nothing, and main keeps its approval.
+    // Never sent: the core cleared nothing, and main keeps its copy.
     vaultBackend.sim.moved = false;
     await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({
       code: 'requirement_unmet',
     });
-    expect(safeApprovals.held('send', safe.index, '0xdead')).toEqual(approval);
     vaultBackend.sim.moved = true;
-
     expect(getPending(safe.index)).not.toBeNull();
+
     await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({
       code: 'storage',
     });
@@ -1835,21 +1622,14 @@ describe('identity-manager safe accounts', () => {
     expect(getPending(safe.index)).toBeNull();
     expect(vaultBackend.pendingSim.calls.map(([method]) => method)).toEqual([
       'safe_pending.list',
-      'safe_pending.set',
+      'safe_pending.get',
       'safe_pending.get',
     ]);
-    expect(safeApprovals.held('send', safe.index, '0xdead')).toBeNull();
     expect(readVaultMeta().derivedWallets.map((w) => w.index)).toContain(safe.index);
-    // The Safe stays usable: its next step holds a new approval.
-    const renewed = { id: 'b'.repeat(32), page: null };
-    await safeApprovals.hold('send', safe.index, renewed, '0xdead');
-    expect(safeApprovals.held('send', safe.index, '0xdead')).toEqual(renewed);
 
     vaultBackend.sim.forget = null;
     await identityManager.deleteDerivedWallet(safe.index);
     expect(vaultBackend.sim.endedSafes).toEqual([safe.index, safe.index]);
-    expect(vaultBackend.approval.end).not.toHaveBeenCalled();
-    expect(safeApprovals.held('send', safe.index, '0xdead')).toBeNull();
     expect(getPending(safe.index)).toBeNull();
     expect(readVaultMeta().derivedWallets.map((w) => w.index)).not.toContain(safe.index);
   });
@@ -1860,11 +1640,11 @@ describe('identity-manager safe accounts', () => {
   test("a Safe's deletion is refused while a step of it runs, and nothing of it starts while it runs", async () => {
     await seedOwners();
     const safe = await addSafe();
-    const { setPending, getPending } = require('./wallet/safe/pending-store');
+    const { getPending } = require('./wallet/safe/pending-store');
     const safeApprovals = require('./wallet/safe/safe-approvals');
     const { vaultBackend } = require('./core/vault-backend');
-    safeApprovals._reset({ retryDelays: [0, 0] });
-    await setPending(safe.index, { safeTxHash: '0xdead', threshold: 1, signatures: [] });
+    safeApprovals._reset();
+    await seedPending(safe.index, { safeTxHash: '0xdead', threshold: 1, signatures: [] });
     const remove = vaultBackend.accounts.remove;
     let answer;
     vaultBackend.accounts.remove = jest.fn(async (...args) => {
@@ -1886,16 +1666,11 @@ describe('identity-manager safe accounts', () => {
     expect(getPending(safe.index)).not.toBeNull();
     expect(vaultBackend.accounts.remove).not.toHaveBeenCalled();
 
-    // Deleting (the core's answer awaited): no step, send or approval of the Safe starts.
+    // Deleting (the core's answer awaited): no step or send of the Safe starts.
     const deleting = identityManager.deleteDerivedWallet(safe.index);
     await new Promise((resolve) => setImmediate(resolve));
     expect(() => safeApprovals.beginStep(safe.index)).toThrow(/being deleted/);
     expect(() => safeApprovals.reserveSend(safe.index)).toThrow(/being deleted/);
-    await expect(
-      safeApprovals.hold('message', safe.index, { id: 'b'.repeat(32), page: null }, '0xbeef')
-    ).rejects.toMatchObject({
-      code: 'SAFE_BUSY',
-    });
     answer();
     await deleting;
     expect(getPending(safe.index)).toBeNull();
@@ -1910,7 +1685,7 @@ describe('identity-manager safe accounts', () => {
     const safe = await addSafe();
     const safeApprovals = require('./wallet/safe/safe-approvals');
     const { vaultBackend } = require('./core/vault-backend');
-    safeApprovals._reset({ retryDelays: [0, 0] });
+    safeApprovals._reset();
     vaultBackend.sim.moved = false;
     await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({
       code: 'requirement_unmet',
@@ -1924,8 +1699,8 @@ describe('identity-manager safe accounts', () => {
     await seedOwners();
     const safe = await addSafe(); // highest index in the vault
 
-    const { setPending, getPending } = require('./wallet/safe/pending-store');
-    await setPending(safe.index, { safeTxHash: '0xdead', threshold: 1, signatures: [] });
+    const { getPending } = require('./wallet/safe/pending-store');
+    await seedPending(safe.index, { safeTxHash: '0xdead', threshold: 1, signatures: [] });
 
     await identityManager.deleteDerivedWallet(safe.index);
 
@@ -1937,7 +1712,7 @@ describe('identity-manager safe accounts', () => {
     );
     expect(successor.index).toBe(safe.index + 1);
     expect(getPending(successor.index)).toBeNull();
-    expect(require('./wallet/safe/message-sessions').getSession(successor.index)).toBeNull();
+    expect(require('./wallet/safe/core-messages').getSession(successor.index)).toBeNull();
   });
 });
 

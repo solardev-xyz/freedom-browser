@@ -10,8 +10,9 @@
  * real Ledger signer presents it to `sign.*` with the Ledger key instead
  * (design 0016; wallet/ledger/signer.core.test.js), whose device lane
  * needs a device (wallet/ledger/ledger-gates.integration.test.js). A phone's job is the real core's
- * (`phone.job`), and a Safe's message spends its token for the real core's
- * Safe approval. A test seam on the core client's handlers crosses main's
+ * (`phone.job`), and a Safe's message takes its token and handle to
+ * `safe.message_start` (stood in here: wallet/safe/core-messages.js and
+ * safe-core.integration.test.js run it on the real core). A test seam on the core client's handlers crosses main's
  * answers: each is refused, with nothing signed.
  * Skipped unless FREEDOM_CORED_PATH points at a build, e.g.
  *   FREEDOM_CORED_PATH=…/freedom-cored-bin/linux-x64/freedom-cored npx jest src/main/page/page-eip1193-sign.integration
@@ -284,11 +285,6 @@ describeIfBinary('page signatures through the real freedom-cored\'s eip1193.requ
         deviceDeps: {
           walletList: async () => wallets,
           getSigner: (index, { confirmation }) => (index === LEDGER_INDEX ? ledger(confirmation) : phone(confirmation)),
-          // A Safe's token, spent for the core's Safe approval.
-          spendSafe: (confirmation) => {
-            devices.spends.push(withoutToken(confirmation));
-            return sc.spendSafeConfirmation(confirmation);
-          },
           discardToken: (token) => sc.discardConfirmation(token),
           startSafeMessage: async (options) => {
             devices.safes.push(options);
@@ -505,7 +501,7 @@ describeIfBinary('page signatures through the real freedom-cored\'s eip1193.requ
     ]);
   });
 
-  test('a Safe\'s message: its token spent for the core\'s Safe approval, and the session started with the core\'s payload', async () => {
+  test('a Safe\'s message: the core\'s token and handle open the session (safe.message_start), main spending nothing', async () => {
     const site = key('9');
     const page = await env.connected(`${site}/app`, SAFE_INDEX);
     const message = env.asking(page, 'personal_sign', [MESSAGE, SAFE_ADDRESS]);
@@ -513,22 +509,16 @@ describeIfBinary('page signatures through the real freedom-cored\'s eip1193.requ
     expect(shown.view).toMatchObject({ account: { index: SAFE_INDEX, type: 'safe' }, alwaysAllow: false });
     expect(await env.decide(shown.handle, true, {})).toEqual({ ok: true });
     expect(await message.answer).toEqual({ result: '0x' + 'ab'.repeat(65) });
-    expect(devices.spends).toEqual([
-      {
-        kind: 'safe-message',
-        account: SAFE_INDEX,
-        payload: { safe: SAFE_ADDRESS, chain_id: '100', method: 'personal_sign', params: [MESSAGE, SAFE_ADDRESS] },
-        handle: shown.handle,
-        page: expect.objectContaining({ origin: site }),
-      },
-    ]);
     expect(devices.safes).toHaveLength(1);
     expect(devices.safes[0]).toMatchObject({
       safeIndex: SAFE_INDEX,
       request: { method: 'personal_sign', params: [MESSAGE, SAFE_ADDRESS] },
       owner: 'main',
-      approval: { id: expect.stringMatching(/^[0-9a-f]{32}$/), page: expect.objectContaining({ origin: site }) },
+      authorization: { token: expect.any(String), handle: shown.handle },
+      page: expect.objectContaining({ origin: site }),
     });
+    // Nothing spent by main: the core spends it in safe.message_start.
+    expect(devices.safes[0]).not.toHaveProperty('approval');
   });
 
   test('a keyless document gets the core\'s 4100 for a signature, with no prompt', async () => {

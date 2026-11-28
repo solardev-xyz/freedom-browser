@@ -1,5 +1,5 @@
 /**
- * The wallet's own Safe sends on the core's Safe backend (core-sends.js,
+ * The wallet's own Safe sends, the core's (core-sends.js,
  * routed from safe-transactions.js; freedom-core design 0016, SAFE-3's PR
  * 4a), against a scripted core that reads each `safe.*` request as
  * cored-v0.32.0 does (test/helpers/fake-safe-core.js), through the real
@@ -32,8 +32,8 @@
  *   `safe.discard`, on a superseded SafeTx and before `safe.executed`;
  *   nothing written (an fs spy); none after a restart; a crash at each
  *   stage leaves none that binds another SafeTx; a downgraded core;
- * - main's own start of a SafeTx (`reserveSafeSend`, `startSafeSend`)
- *   never runs on the core, nothing sent; a site's SafeTx with no guard of
+ * - main's own start of a SafeTx (`reserveSafeSend`, `startSafeSend`) is
+ *   gone; a site's SafeTx with no guard of
  *   its request is withdrawn from its site, nothing executed (its sends are
  *   core-site-sends.test.js's, PR 7); and the hello declares `safe3`,
  *   under which every step above runs: the scripted core refuses, as cored
@@ -51,10 +51,6 @@ const core = require('../../../renderer/approvals/approvals-core.js');
 
 jest.mock('electron', () => ({
   app: { isPackaged: false, getPath: () => require('os').tmpdir() },
-}));
-jest.mock('./safe-backend-kind', () => ({
-  safeBackendKind: () => 'core',
-  readSafeBackendKind: () => 'core',
 }));
 const mockCore = { client: null };
 jest.mock('../../core/core-process', () => ({
@@ -120,26 +116,13 @@ jest.mock('./pending-store', () => {
   mocked.refreshPending = jest.fn(async () => {});
   return mocked;
 });
-// Today's protocol-kit path: never on the core.
-jest.mock('./safe-executor', () => {
-  const never = () => {
-    throw new Error("main's own Safe path ran on the core");
-  };
-  return {
-    buildSafeTransaction: never,
-    collectOwnerSignature: never,
-    execTransaction: never,
-    withdrawExecutionSite: never,
-    pickDefaultExecutor: never,
-    // The execution's intent key, the one today's path journals under.
-    execIntentKey: jest.requireActual('./safe-executor').execIntentKey,
-  };
-});
-jest.mock('../provider-manager', () => ({
-  getEip1193Provider: () => {
+// Main's own provider pool: a Safe reads no chain outside the core.
+jest.mock('../provider-manager', () => {
+  const outside = () => {
     throw new Error('a Safe read outside the core');
-  },
-}));
+  };
+  return { getProvider: outside, getAllProviders: outside, testProvider: outside, withRetry: outside };
+});
 
 const transactions = require('./safe-transactions');
 const coreSends = require('./core-sends');
@@ -582,7 +565,7 @@ describe("the wallet's own send: prepared, approved, minted, proposed", () => {
       expect(issue.params.payload.tx).toBeUndefined();
       expect(issue.params.payload.safe_tx_hash).toBe(SAFE_TX_HASH);
     }
-    // On the core the legacy form can't be minted at all.
+    // The legacy form can't be minted at all.
     await expect(
       signing.issueConfirmation('safe-send', 5, { tx: REQUEST.tx, chainId: 100 })
     ).rejects.toThrow('Transaction is required');
@@ -601,8 +584,8 @@ describe("the board: the core's", () => {
       ['shell', {}],
     ]);
     expect(coreSends.cachedState(5)).toEqual(BOARD);
-    // No owner is confirmed again on the core.
-    expect(transactions.pendingCall(5, SAFE_TX_HASH)).toBeNull();
+    // No owner is confirmed again with a token: nothing gives the call for one.
+    expect(transactions.pendingCall).toBeUndefined();
   });
 
   test('a board read the core fails rejects, as its code says', async () => {
@@ -1733,14 +1716,11 @@ describe('the approval records (PR 6): recorded at the decision, dropped at each
   });
 });
 
-describe("main's own path never runs on the core; the hello declares safe3", () => {
-  test("main's own start of a SafeTx, refused before anything is spent or sent", async () => {
-    await setup();
-    expect(() => transactions.reserveSafeSend(5)).toThrow("Main's own Safe transactions don't run on the identity core");
-    await expect(transactions.startSafeSend({ safeIndex: 5 })).rejects.toThrow(
-      "Main's own Safe transactions don't run on the identity core"
-    );
-    expect(methods()).toEqual([]);
+describe("main's own path is gone; the hello declares safe3", () => {
+  test("main's own start of a SafeTx is gone, and the execution's intent key is the core path's", () => {
+    expect(transactions.reserveSafeSend).toBeUndefined();
+    expect(transactions.startSafeSend).toBeUndefined();
+    expect(coreSends.execIntentKey(100, SAFE_TX_HASH.toUpperCase().replace('0X', '0x'))).toBe(EXEC_KEY);
   });
 
   test('the hello declares safe3 (PR 7), and the core took it', async () => {
@@ -1779,7 +1759,7 @@ describe("main's own path never runs on the core; the hello declares safe3", () 
       })
     ).rejects.toMatchObject({ code: signing.NOT_CONFIRMED });
     expect(fake.refused.map(({ error }) => error.code)).toEqual(['forbidden']);
-    // The legacy form isn't even built on the core: refused in main, unsent.
+    // The legacy form isn't even built: refused in main, unsent.
     const asked = fake.sent('approval.issue').length;
     await expect(signing.issueConfirmation(signing.KINDS.SAFE_SEND, 5, REQUEST)).rejects.toThrow();
     expect(fake.sent('approval.issue')).toHaveLength(asked);

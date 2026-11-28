@@ -52,22 +52,14 @@
  * it was made for, which waits (parked) as after Reject.
  *
  * A board's decision mints nothing (`page-requests.js`): the Safe's request
- * was approved, and its one token minted, before the board opened. Its
- * Safe approval (freedom-core design 0012, APB-1c) is what each owner's
- * signature presents. A send's owner with none held (main restarted since,
- * or the approval ended: SAFE_APPROVAL_NEEDED) asks for the SafeTx to be
- * confirmed again, as the wallet's own: `wallet.safe_send` in the panel
- * (`wallet-approvals.js`), whose token is spent for a new approval, and
- * the owner signs with it. Its executor with none asks for its fee, as an
- * 'executor-send' token (`wallet.executor_send`).
- *
- * On the core's Safe backend (freedom-core design 0016, SAFE-3) a send
- * board's state and steps are the core's (`coreSends`): its proposal
- * authorized every owner, so no token is minted again, and its executor's
- * fee is the core's offer, confirmed in the panel by the ask main holds for
- * it (`fee_ack`), with no 'executor-send' token. A Ledger owner signs only
- * under main's approval record of the SafeTx (SAFE-3's PR 8): with none
- * (main restarted since the approval), the same "confirm again" step shows
+ * was approved, and its one token minted, before the board opened. A send
+ * board's state and steps are the core's (freedom-core design 0016,
+ * SAFE-3; `coreSends`): its proposal authorized every owner, so no token is
+ * minted again, and its executor's fee is the core's offer, confirmed in
+ * the panel by the ask main holds for it (`fee_ack`), with no
+ * 'executor-send' token. A Ledger owner signs only under main's approval
+ * record of the SafeTx (SAFE-3's PR 8): with none (main restarted since the
+ * approval: SAFE_APPROVAL_NEEDED), the "confirm again" step shows
  * `wallet.safe_send` from the pending entry's fields, and the user's
  * approval there is main's decision alone, which records the SafeTx anew
  * (`confirmLedgerOwnerAgain`); the owner then signs under it.
@@ -77,7 +69,7 @@
  * so no owner signs it) has no sweep and no automatic execution: its board
  * says so and offers its discard, and its execution ("Send") only once it
  * has its threshold. A Safe whose setup changed outside Freedom
- * (`setupChanged`) offers only the discard. On js no state has either.
+ * (`setupChanged`) offers only the discard.
  */
 
 const { withHashOnlyTarget } = require('../wallet/ledger/hash-only-warning');
@@ -190,7 +182,7 @@ function defaultWatchWindow(windowId, onClosed) {
  *   and `tx` read synchronously, `tx` the SafeTx main holds while it is `safeTxHash`'s; `sign`,
  *   `cancel` and `execute` (`options.safeTxHash`) refuse another SafeTx with SAFE_DISCARDED.
  *   `refresh`, where the state is the core's (SAFE-3), reads it again before each turn reads it.
- * @param {object} deps.messages `{ state(i, token), sign(i, owner?, token) }` (`safe-messages.js`).
+ * @param {object} deps.messages `{ state(i, token), sign(i, owner?, token) }` (`core-messages.js`).
  * @param {(err: Error) => boolean} [deps.isVaultLocked]
  * @param {(windowId: number, spec: object) => Promise<object>} deps.walletPrompt
  *   a window's own prompt (`page-requests.js`).
@@ -198,9 +190,9 @@ function defaultWatchWindow(windowId, onClosed) {
  *   a window's own vault unlock (`page-requests.js`).
  * @param {(windowId: number, offer: object) => Promise<object|null>} deps.confirmExecutorFee
  *   the executor's fee asked in the panel: the fee confirmation, or null.
- * @param {(windowId: number, safeIndex: number, call: object) => Promise<string|null>} [deps.confirmSafeSend]
- *   a pending SafeTx confirmed again in the panel, as the wallet's own: the
- *   'safe-send' token, or null.
+ * @param {(windowId: number, safeIndex: number, call: object) => Promise<object|null>} [deps.confirmSafeSend]
+ *   a pending SafeTx confirmed again in the panel for a Ledger owner
+ *   (`confirmLedgerOwnerAgain`): the board's confirmation, or null.
  * @param {(tx: object) => object|null} [deps.transferOf]
  * @param {(windowId: number, onClosed: Function) => (Function|null)} [deps.watchWindow]
  *   a window's close heard, until the stop it returns; null for a window closed already.
@@ -690,66 +682,23 @@ function createSafeBoards({
 
 /**
  * The executor's fee, asked in window `windowId`'s panel as
- * `wallet.executor_send` (`wallet-approvals.js`): main's own offer, the
- * token minted on the user's approval there, and asked again above the
- * threshold; on the core's Safe backend the ask main holds for the core's
- * offer, confirmed by its ID and nothing minted. Resolves with the fee confirmation `executeSafePending`
- * takes, or null.
+ * `wallet.executor_send` (`wallet-approvals.js`): the core's offer
+ * (freedom-core design 0016, SAFE-3; the plan's point 8), the ask main
+ * holds for the Safe, shown with the core's verdict and confirmed by its ID
+ * (`fee_ack`), never minted as an 'executor-send' token. Resolves with the
+ * fee confirmation `executeSafePending` takes, or null.
  */
 async function confirmExecutorFee(windowId, offer) {
   const approvals = require('./wallet-approvals').getWalletApprovals();
   if (!approvals || !Number.isInteger(windowId) || !isPlainObject(offer)) return null;
-  if (typeof offer.feeAskId === 'string') {
-    // The core's offer (freedom-core design 0016, SAFE-3; the plan's point
-    // 8): the ask main holds for the Safe, shown with the core's verdict and
-    // confirmed by its ID (`fee_ack`), never minted as an 'executor-send'
-    // token.
-    if (!Number.isSafeInteger(offer.safeIndex)) return null;
-    const { confirmOfferedFee } = require('../wallet/safe/core-sends');
-    const outcome = await confirmOfferedFee({ approvals, windowId, safeIndex: offer.safeIndex, askId: offer.feeAskId });
-    return outcome.approved ? outcome.feeConfirmation : null;
-  }
-  const signing = require('../wallet/signing-confirmation');
-  const { executorIndex, ...payload } = offer;
-  try {
-    signing.bindingFor(signing.KINDS.EXECUTOR_SEND, executorIndex, payload);
-  } catch {
-    return null;
-  }
-  const outcome = await approvals.confirm(
-    { windowId, kind: signing.KINDS.EXECUTOR_SEND, index: executorIndex, payload, feeChecked: true },
-    ({ feeAcknowledged } = {}) =>
-      signing.issueConfirmation(signing.KINDS.EXECUTOR_SEND, executorIndex, payload, { feeAcknowledged })
-  );
-  if (!outcome?.approved || typeof outcome.token !== 'string') return null;
-  const fees =
-    payload.maxFeePerGas != null && payload.maxPriorityFeePerGas != null
-      ? { maxFeePerGas: payload.maxFeePerGas, maxPriorityFeePerGas: payload.maxPriorityFeePerGas }
-      : { gasPrice: payload.gasPrice };
-  return { confirmation: outcome.token, gasLimit: payload.gasLimit, fees };
+  if (typeof offer.feeAskId !== 'string' || !Number.isSafeInteger(offer.safeIndex)) return null;
+  const { confirmOfferedFee } = require('../wallet/safe/core-sends');
+  const outcome = await confirmOfferedFee({ approvals, windowId, safeIndex: offer.safeIndex, askId: offer.feeAskId });
+  return outcome.approved ? outcome.feeConfirmation : null;
 }
 
 /**
- * A pending SafeTx confirmed again, as the wallet's own (freedom-core design
- * 0012: "an owner that hasn't signed needs a new safe-send token from the
- * board"), in window `windowId`'s panel as `wallet.safe_send`
- * (`wallet-approvals.js`), its token minted on the user's approval there:
- * main's own call of the SafeTx (`{ tx: { to, value, data }, chainId }`),
- * never the chrome's. Resolves with the token, or null.
- */
-async function confirmSafeSend(windowId, safeIndex, call) {
-  const approvals = require('./wallet-approvals').getWalletApprovals();
-  if (!approvals || !Number.isInteger(windowId) || !isPlainObject(call)) return null;
-  const signing = require('../wallet/signing-confirmation');
-  const outcome = await approvals.confirm({ windowId, kind: signing.KINDS.SAFE_SEND, index: safeIndex, payload: call }, () =>
-    signing.issueConfirmation(signing.KINDS.SAFE_SEND, safeIndex, call)
-  );
-  return outcome?.approved && typeof outcome.token === 'string' ? outcome.token : null;
-}
-
-/**
- * A Ledger owner's SafeTx confirmed again on the core's Safe backend
- * (freedom-core design 0016, "Approval records"; SAFE-3's PR 8, the plan's
+ * A Ledger owner's SafeTx confirmed again (freedom-core design 0016, "Approval records"; SAFE-3's PR 8, the plan's
  * point 6), in window `windowId`'s panel as `wallet.safe_send`, shown from
  * the pending entry's fields that main reads itself (`call` names only the
  * board's SafeTx): main's decision only, nothing minted, which records the
@@ -765,8 +714,8 @@ async function confirmLedgerOwnerAgain(windowId, safeIndex, call) {
 }
 
 /**
- * A send board's steps on the core's Safe backend (freedom-core design 0016,
- * SAFE-3; `safe/core-sends.js`): its state the core's board, read again
+ * A send board's steps (freedom-core design 0016, SAFE-3;
+ * `safe/core-sends.js`): its state the core's board, read again
  * before each turn (`refresh`, `safe.pending`) and in between as last read
  * (`state`), its SafeTx's call as the core's state shows it (`tx`), and
  * each step the core's, naming the board's SafeTx. No token is minted
@@ -809,10 +758,8 @@ function getSafeBoards() {
   if (!shared) {
     const registry = () => require('../networks/network-registry').getAllNetworks() || {};
     const transactions = () => require('../wallet/safe/safe-transactions');
-    const safeMessages = () => require('../wallet/safe/safe-messages');
+    const safeMessages = () => require('../wallet/safe/core-messages');
     const pageRequests = () => require('../page/page-requests').getPageRequests();
-    const { safeBackendKind } = require('../wallet/safe/safe-backend-kind');
-    const onCore = safeBackendKind() === 'core';
     shared = createSafeBoards({
       getDerivedWallets: () => require('../identity-manager').getDerivedWallets(),
       chainName: (chainId) => registry()?.[chainId]?.name ?? null,
@@ -820,41 +767,17 @@ function getSafeBoards() {
         const symbol = registry()?.[chainId]?.nativeSymbol;
         return typeof symbol === 'string' ? symbol : null;
       },
-      sends: onCore ? coreSends(transactions) : {
-        state: (safeIndex) => transactions().getSafeSendState(safeIndex),
-        sign: (safeIndex, owner, safeTxHash) => transactions().signSafePending(safeIndex, owner, { safeTxHash }),
-        execute: (safeIndex, options) => transactions().executeSafePending(safeIndex, options),
-        cancel: (safeIndex, safeTxHash) => transactions().cancelSafeSend(safeIndex, { safeTxHash }),
-        // The SafeTx's call, for confirming it again, and an owner's
-        // signature with the new confirmation's Safe approval.
-        call: (safeIndex, safeTxHash) => transactions().pendingCall(safeIndex, safeTxHash),
-        signConfirmed: async (safeIndex, owner, safeTxHash, token) => {
-          const signing = require('../wallet/signing-confirmation');
-          const call = transactions().pendingCall(safeIndex, safeTxHash);
-          if (!call) {
-            signing.discardConfirmation(token);
-            const { codedError } = require('../wallet/safe/errors');
-            throw codedError('This transaction was discarded or replaced', SAFE_DISCARDED);
-          }
-          const confirmation = signing.confirmationFor(token, signing.KINDS.SAFE_SEND, safeIndex, call);
-          const { approval } = await signing.spendSafeConfirmation(confirmation);
-          return transactions().signSafePending(safeIndex, owner, { safeTxHash, approval });
-        },
-        tx: (safeIndex, safeTxHash) => {
-          const pending = require('../wallet/safe/pending-store').getPending(safeIndex);
-          return pending && pending.safeTxHash === safeTxHash ? (pending.safeTxData ?? null) : null;
-        },
-      },
+      sends: coreSends(transactions),
       messages: {
-        state: (safeIndex, token) => safeMessages().getSafeMessageState(safeIndex, token),
-        sign: (safeIndex, owner, token) => safeMessages().signSafeMessage(safeIndex, owner, token),
+        state: (safeIndex, token) => safeMessages().state(safeIndex, token),
+        sign: (safeIndex, owner, token) => safeMessages().sign(safeIndex, owner, token),
       },
       isVaultLocked: (err) =>
         err?.code === 'VAULT_LOCKED' || require('../wallet/vault-errors').isVaultLockedError(err),
       walletPrompt: (windowId, spec) => pageRequests().walletPrompt(windowId, spec),
       walletUnlock: (windowId, view) => pageRequests().walletUnlock(windowId, view),
       confirmExecutorFee,
-      confirmSafeSend: onCore ? confirmLedgerOwnerAgain : confirmSafeSend,
+      confirmSafeSend: confirmLedgerOwnerAgain,
       transferOf: (tx) => require('./wallet-approvals').transferOf(tx),
     });
   }
@@ -869,7 +792,6 @@ module.exports = {
   createSafeBoards,
   confirmExecutorFee,
   confirmLedgerOwnerAgain,
-  confirmSafeSend,
   coreSends,
   getSafeBoards,
 };

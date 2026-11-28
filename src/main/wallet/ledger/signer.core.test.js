@@ -141,47 +141,6 @@ const MAIL = {
   },
 };
 const MAIL_HASH = TypedDataEncoder.hash(MAIL.domain, MAIL.types, MAIL.message);
-const ZERO = '0x' + '00'.repeat(20);
-const SAFE_TX = {
-  types: {
-    EIP712Domain: [
-      { name: 'chainId', type: 'uint256' },
-      { name: 'verifyingContract', type: 'address' },
-    ],
-    SafeTx: [
-      { name: 'to', type: 'address' },
-      { name: 'value', type: 'uint256' },
-      { name: 'data', type: 'bytes' },
-      { name: 'operation', type: 'uint8' },
-      { name: 'safeTxGas', type: 'uint256' },
-      { name: 'baseGas', type: 'uint256' },
-      { name: 'gasPrice', type: 'uint256' },
-      { name: 'gasToken', type: 'address' },
-      { name: 'refundReceiver', type: 'address' },
-      { name: 'nonce', type: 'uint256' },
-    ],
-  },
-  domain: { chainId: 100, verifyingContract: '0x' + 'aa'.repeat(20) },
-  primaryType: 'SafeTx',
-  message: {
-    to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
-    value: '1000',
-    data: '0x',
-    operation: 0,
-    safeTxGas: '0',
-    baseGas: '0',
-    gasPrice: '0',
-    gasToken: ZERO,
-    refundReceiver: ZERO,
-    nonce: '3',
-  },
-};
-const withoutDomain = (types) => {
-  const rest = { ...types };
-  delete rest.EIP712Domain;
-  return rest;
-};
-const SAFE_TX_HASH = TypedDataEncoder.hash(SAFE_TX.domain, withoutDomain(SAFE_TX.types), SAFE_TX.message);
 
 const BAD = {
   code: 'LEDGER_BAD_SIGNATURE',
@@ -615,18 +574,10 @@ describe('on the core', () => {
     });
   });
 
-  test("a Safe's Ledger owner (point 11): its SafeTx as sign.typed_data with the Safe approval, under the caller it was recorded for, never safe.sign_owner", async () => {
+  test("a Safe's Ledger owner (point 11's JS path) is gone: a Safe approval is refused, nothing sent", async () => {
     const id = 'f'.repeat(32);
-    const beforeSign = jest.fn(async () => {});
-    const wallets = await getSigner(LEDGER_INDEX, { safe: { id, page: null }, beforeSign }).signTypedData(SAFE_TX);
-    expect(verifyTypedData(SAFE_TX.domain, withoutDomain(SAFE_TX.types), SAFE_TX.message, wallets)).toBe(deviceWallet.address);
-    const site = await getSigner(LEDGER_INDEX, { safe: { id, page: PAGE } }).signTypedData(SAFE_TX);
-    expect(site).toBe(wallets);
-    const [own, page] = core().requests('sign.typed_data');
-    expect(own).toMatchObject({ context: { caller: 'shell' }, params: { authorization: { safe: id }, expected_hash: SAFE_TX_HASH } });
-    expect(page).toMatchObject({ context: { caller: 'page', page: PAGE }, params: { authorization: { safe: id } } });
-    expect(core().messages.filter((m) => m?.type === 'request' && m.method.startsWith('safe.'))).toEqual([]);
-    expect(beforeSign).toHaveBeenCalledTimes(1);
+    expect(() => getSigner(LEDGER_INDEX, { safe: { id, page: null } })).toThrow("A Safe's owners sign through the Safe's own steps");
+    expect(core().requests('sign.typed_data')).toEqual([]);
   });
 
   test("the relay holds the caller's last check after B0 01, right before the first signing APDU (point 7)", async () => {

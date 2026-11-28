@@ -3,13 +3,12 @@
  * 0013, PRF-6(d)): the core is the file's only writer, and this build's
  * hello names `safe_pending` in `store_moved`.
  *
- * - (T1) pending-store.js and the Safe flows over it (safe-transactions.js,
- *   with the unit suite's stubs for the chain, the devices and the records)
- *   against the pinned core: main's copy loads the file an older build left
- *   at the core's start; a send is saved with its free signature, an
- *   owner's signature joins it, its execution clears it; a discard clears
- *   it; each request is main's own (`shell`) and needs the echo. A deleted
- *   Safe's entry, cleared by the core in `accounts.remove`, is in
+ * - (T1) pending-store.js, main's read-only copy, against the pinned core:
+ *   it loads the file an older build left at the core's start; each read
+ *   is main's own (`shell`), goes to the process the copy is from, and
+ *   needs the echo; main sends no `safe_pending.set` or `.clear` (the
+ *   core's Safe steps write the file: safe-core.integration.test.js). A
+ *   deleted Safe's entry, cleared by the core in `accounts.remove`, is in
  *   src/main/identity-manager.integration.test.js.
  * - (T2) main writes no `safe-pending.json`: a spy on `fs`.
  * - (T3) the reference pending-store.js (test/helpers/reference-pending-store.js,
@@ -19,10 +18,8 @@
  *   reference's file, an unreadable one stays where it is, and no core
  *   request changes the file.
  * - (T4) this step's modules on the previous core release (0.22.0), which
- *   echoes no store: every request fails `requirement_unmet` in main, a send
- *   builds nothing, and no file appears or changes.
- * - Rollback: the reference loads the file the core wrote and sees what the
- *   core's `list` and `get` answer, in the file's key order.
+ *   echoes no store: every read fails `requirement_unmet` in main, and no
+ *   file appears or changes.
  *
  * Skipped without the binaries; FREEDOM_CORED_STORES_TEST=1 requires both
  * (npm run core:download, npm run core:download:previous).
@@ -54,99 +51,20 @@ jest.mock('../../core/core-process', () => ({
   getCoreClient: () => mockClient,
 }));
 
-// The unit suite's stubs (safe-transactions.test.js): wallet records, the
-// chain's nonce, and the build, signatures and execution.
-const MOCK_OWNERS = [ownerWallet(0).address, ownerWallet(2).address, ownerWallet(4).address];
-const MOCK_SAFE_ADDRESS = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
 const SAFE_TX_HASH = `0x${'cd'.repeat(32)}`;
-const MOCK_TX_HASH = `0x${'ab'.repeat(32)}`;
-jest.mock('../../identity-manager', () => {
-  const records = {
-    0: { index: 0, name: 'Main Wallet', address: MOCK_OWNERS[0], type: 'mnemonic' },
-    2: { index: 2, name: 'My Stax', address: MOCK_OWNERS[1], type: 'ledger' },
-    4: { index: 4, name: 'My Phone', address: MOCK_OWNERS[2], type: 'remote' },
-    5: {
-      index: 5,
-      name: 'Joint',
-      address: MOCK_SAFE_ADDRESS,
-      type: 'safe',
-      owners: [0, 2, 4],
-      threshold: 2,
-      saltNonce: '7508',
-      deployed: { 100: true },
-    },
-  };
-  return {
-    getWalletRecord: (index) => records[index] || null,
-    isVaultUnlocked: async () => true,
-    WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
-  };
-});
-const mockSignatureOf = (index) => ({
-  signer: MOCK_OWNERS[index === 0 ? 0 : index === 2 ? 1 : 2],
-  data: `0x${'ee'.repeat(65)}`,
-});
-const builtResult = {
-  safeAddress: MOCK_SAFE_ADDRESS,
-  safeTxData: { to: MOCK_OWNERS[2], value: '1000', data: '0x', nonce: 3 },
-  safeTxHash: SAFE_TX_HASH,
-  typedData: { domain: {}, types: {}, message: {} },
-};
-const mockBuildSafeTransaction = jest.fn(async () => builtResult);
-jest.mock('./safe-executor', () => ({
-  buildSafeTransaction: (...args) => mockBuildSafeTransaction(...args),
-  collectOwnerSignature: async ({ ownerIndex }) => mockSignatureOf(ownerIndex),
-  execTransaction: async () => ({
-    hash: MOCK_TX_HASH,
-    explorerUrl: `https://gnosisscan.io/tx/${MOCK_TX_HASH}`,
-  }),
-  withdrawExecutionSite: async () => true,
-  pickDefaultExecutor: jest.requireActual('./safe-executor').pickDefaultExecutor,
-}));
-jest.mock('../provider-manager', () => ({
-  getEip1193Provider: () => ({ request: async () => '0x3' }),
-}));
+const OWNER = ownerWallet(0).address;
+const mockSignatureOf = () => ({ signer: OWNER, data: `0x${'ee'.repeat(65)}` });
 
 const pendingStore = require('./pending-store');
-const safeTransactions = require('./safe-transactions');
-const safeApprovals = require('./safe-approvals');
 const { vaultBackend } = require('../../core/vault-backend');
 
 const PENDING_FILE = /safe-pending\.json/;
 const shell = { caller: 'shell' };
-const DISPLAY = {
-  toAddress: MOCK_OWNERS[2],
-  asset: null,
-  amount: '1000',
-  symbol: 'xDAI',
-  decimals: 18,
-};
-const TX = { to: MOCK_OWNERS[2], value: '1000', data: '0x' };
-let approvals = 0;
-const newApproval = () => ({ id: (++approvals).toString(16).padStart(32, '0'), page: null });
-
 const errorOf = (promise) =>
   promise.then(
     (result) => ({ result }),
     (err) => ({ code: err.code, data: err.data, message: err.message })
   );
-
-// A send as both routes start one: reserved, then started with its approval.
-async function start() {
-  const reservation = safeTransactions.reserveSafeSend(5);
-  try {
-    return await safeTransactions.startSafeSend({
-      safeIndex: 5,
-      tx: TX,
-      display: DISPLAY,
-      chainId: 100,
-      approval: newApproval(),
-      reservation,
-    });
-  } finally {
-    reservation.release();
-  }
-}
 
 // What an older build, or the test, writes: the spy on main's `fs` doesn't
 // see it (writeFileSync opens through the exported openSync, which it spies).
@@ -203,7 +121,7 @@ function recordCalls(core) {
   return calls;
 }
 
-describeIfCurrent('safe-pending.json through the pinned freedom-cored (T1, T2, rollback)', () => {
+describeIfCurrent('safe-pending.json through the pinned freedom-cored (T1, T2)', () => {
   let p;
   let core;
   let calls;
@@ -244,9 +162,6 @@ describeIfCurrent('safe-pending.json through the pinned freedom-cored (T1, T2, r
 
   beforeEach(() => {
     calls.length = 0;
-    // The approvals' end is the unit suite's stub: no SafeTx here has one in the core.
-    vaultBackend.approval.end = jest.fn(async () => ({}));
-    safeApprovals._reset({ retryDelays: [0, 0] });
     watch = watchWrites(PENDING_FILE);
   });
 
@@ -270,55 +185,15 @@ describeIfCurrent('safe-pending.json through the pinned freedom-cored (T1, T2, r
     expect(p.text()).toBe(JSON.stringify(older, null, 2));
   });
 
-  test('a send is saved with its free signature, an owner joins it, and its execution clears it', async () => {
-    await expect(start()).resolves.toMatchObject({ collected: 1, status: 'awaiting' });
-    const saved = await vaultBackend.safePending.get(5);
-    expect(saved).toEqual(pendingStore.getPending(5));
-    expect(saved).toMatchObject({
-      safeTxHash: SAFE_TX_HASH,
-      signatures: [mockSignatureOf(0)],
-      display: DISPLAY,
-    });
-    // In the reference's text, beside the older entry.
-    expect(p.text()).toBe(JSON.stringify({ ...older, 5: saved }, null, 2));
-
-    const held = pendingStore.getPending(5);
-    await expect(safeTransactions.signSafePending(5, 2)).resolves.toMatchObject({ collected: 2 });
-    expect(pendingStore.getPending(5)).toBe(held);
-    expect((await vaultBackend.safePending.get(5)).signatures).toEqual([
-      mockSignatureOf(0),
-      mockSignatureOf(2),
-    ]);
-
-    await expect(safeTransactions.executeSafePending(5)).resolves.toMatchObject({
-      status: 'executed',
-      executed: { hash: MOCK_TX_HASH },
-    });
-    expect(pendingStore.getPending(5)).toBeNull();
-    await expect(vaultBackend.safePending.get(5)).resolves.toBeNull();
-    expect(await vaultBackend.safePending.list()).toEqual([9]);
-    expect(p.read()).toEqual(older);
-  });
-
-  test('a discard clears it in the core', async () => {
-    await start();
-    expect(await vaultBackend.safePending.list()).toEqual([5, 9]);
-    await safeTransactions.cancelSafeSend(5, { safeTxHash: SAFE_TX_HASH });
-    expect(pendingStore.getPending(5)).toBeNull();
-    expect(await vaultBackend.safePending.list()).toEqual([9]);
-    expect(p.read()).toEqual(older);
-  });
-
-  test("each request is main's own, goes to the process main's copy is from, and needs the core's echo of safe_pending", async () => {
-    await pendingStore.setPending(7, { safeTxHash: '0x07', threshold: 1, signatures: [] });
-    await pendingStore.clearPending(7);
+  test("each read is main's own, goes to the process main's copy is from, and needs the core's echo of safe_pending; main writes nothing", async () => {
+    // Main's copy only reads: it has no writes to send.
+    expect(pendingStore.setPending).toBeUndefined();
+    expect(pendingStore.clearPending).toBeUndefined();
+    expect(vaultBackend.safePending.set).toBeUndefined();
+    expect(vaultBackend.safePending.clear).toBeUndefined();
     await pendingStore.refreshPending(9);
     const store = calls.filter(({ method }) => method.startsWith('safe_pending.'));
-    expect(store.map(({ method }) => method)).toEqual([
-      'safe_pending.set',
-      'safe_pending.clear',
-      'safe_pending.get',
-    ]);
+    expect(store.map(({ method }) => method)).toEqual(['safe_pending.get']);
     for (const { context, options, gen } of store) {
       // To the process whose copy main holds, by name.
       expect(gen).toBe(core.current);
@@ -331,29 +206,6 @@ describeIfCurrent('safe-pending.json through the pinned freedom-cored (T1, T2, r
       cleared: false,
       durable: true,
     });
-  });
-
-  test("rollback: the reference loads the core's file and sees what the core answers, in the file's key order", async () => {
-    const big = 2 ** 40;
-    await pendingStore.setPending(big, { safeTxHash: '0xbig', threshold: 1, signatures: [] });
-    await pendingStore.setPending(3, {
-      safeTxHash: '0x03',
-      threshold: 2,
-      signatures: [mockSignatureOf(0)],
-    });
-    const indices = await vaultBackend.safePending.list();
-    // JS's key order: the array indices ascending, then the larger ones as set.
-    expect(indices).toEqual([3, 9, big]);
-    const reference = freshReference();
-    expect(reference.listPendingIndexes()).toEqual(indices);
-    for (const index of indices) {
-      expect(reference.getPending(index)).toEqual(await vaultBackend.safePending.get(index));
-      expect(reference.getPending(index)).toEqual(pendingStore.getPending(index));
-    }
-    const text = p.text();
-    expect(JSON.stringify(JSON.parse(text), null, 2)).toBe(text);
-    await pendingStore.clearPending(big);
-    await pendingStore.clearPending(3);
   });
 });
 
@@ -471,9 +323,6 @@ describeIfPrevious("this step's pending store on the previous freedom-cored rele
   });
 
   beforeEach(() => {
-    vaultBackend.approval.end = jest.fn(async () => ({}));
-    safeApprovals._reset({ retryDelays: [0, 0] });
-    mockBuildSafeTransaction.mockClear();
     watch = watchWrites(PENDING_FILE);
   });
 
@@ -490,16 +339,11 @@ describeIfPrevious("this step's pending store on the previous freedom-cored rele
     expect(core.hello.store_moved).toEqual([]);
   });
 
-  test('every request fails requirement_unmet in main, a send builds nothing, and no file appears', async () => {
+  test('every read fails requirement_unmet in main, and no file appears', async () => {
     const unmet = { code: 'requirement_unmet' };
     await expect(pendingStore.ready).rejects.toMatchObject(unmet);
-    await expect(pendingStore.setPending(5, older[5])).rejects.toMatchObject(unmet);
-    await expect(pendingStore.clearPending(5)).rejects.toMatchObject(unmet);
     await expect(vaultBackend.safePending.get(5)).rejects.toMatchObject(unmet);
     await expect(vaultBackend.safePending.list()).rejects.toMatchObject(unmet);
-    await expect(start()).rejects.toMatchObject(unmet);
-    await expect(safeTransactions.cancelSafeSend(5)).rejects.toMatchObject(unmet);
-    expect(mockBuildSafeTransaction).not.toHaveBeenCalled();
     expect(pendingStore.getPending(5)).toBeNull();
     expect(fs.existsSync(p.file)).toBe(false);
   });
@@ -508,11 +352,6 @@ describeIfPrevious("this step's pending store on the previous freedom-cored rele
     p.seed(older);
     const text = p.text();
     await expect(pendingStore.ready).rejects.toMatchObject({ code: 'requirement_unmet' });
-    await expect(
-      pendingStore.setPending(5, { ...older[5], superseded: true })
-    ).rejects.toMatchObject({
-      code: 'requirement_unmet',
-    });
     expect(pendingStore.getPending(5)).toBeNull();
     expect(p.text()).toBe(text);
   });

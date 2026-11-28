@@ -45,14 +45,13 @@
  * what decides nothing: the summary with the explorer link once a send has
  * executed, the balances, and the DOM events below.
  *
- * On the core's Safe backend (freedom-core design 0016, SAFE-3's PR 9) main's
+ * The core's board (freedom-core design 0016, SAFE-3's PR 9): main's
  * state can say two things of a send that offer less. `older`: it was
  * started in an older version of Freedom, so no owner signs it here (main
  * refuses, SAFE_NOT_PROPOSED): no sweep and no automatic execution; the
  * board says so and offers Discard, and Send once it already has its
  * threshold. `setupChanged`: the account was changed outside Freedom, so
- * nothing signs or executes for it: the board offers only Discard. A state
- * on js has neither, and the board is as before.
+ * nothing signs or executes for it: the board offers only Discard.
  */
 
 import { walletState, registerScreenHider, hideAllSubscreens } from './wallet-state.js';
@@ -60,11 +59,9 @@ import { escapeHtml, truncateAddress, formatRawTokenBalance, walletRecord, timeA
 import { refreshBalances } from './balance-display.js';
 import { showVaultUnlock } from './vault-unlock.js';
 import { bindExplorerLink } from './explorer-link.js';
-import { confirmSigning } from './signing-confirmation.js';
 import { registerPagePromptRenderer, pagePromptDisplaced } from '../page-prompt-renderers.js';
 import {
   FEE_CHECK,
-  FEE_CHECK_ASK_AGAIN,
   FEE_CHECK_NEEDS_CONFIRMATION,
   confirmOfferedFee,
   describeFeeCheck,
@@ -114,10 +111,10 @@ let boardEpoch = 0;
 const isStale = (epoch) => epoch !== boardEpoch;
 
 // The SafeTx a send board shows, which each of its steps names (main
-// refuses a step for another on the core's Safe backend: SAFE-3).
+// refuses a step for another: SAFE-3).
 const shownSafeTx = () => state?.safeTxHash ?? null;
 
-// A send main's state says offers less (the core's Safe backend, SAFE-3's
+// A send main's state says offers less (the core's board, SAFE-3's
 // PR 9): started in an older version (no owner signs it here), or its
 // account changed outside Freedom (nothing signs or executes for it).
 const olderSend = () => boardKind === 'send' && state?.older === true;
@@ -139,8 +136,7 @@ const SETUP_CHANGES = Object.freeze({
 const KIND_API = {
   send: {
     state: (safeIndex) => window.wallet.safeState(safeIndex),
-    sign: (safeIndex, ownerIndex, authorization) =>
-      window.wallet.safeSign(safeIndex, ownerIndex, authorization, shownSafeTx()),
+    sign: (safeIndex, ownerIndex) => window.wallet.safeSign(safeIndex, ownerIndex, undefined, shownSafeTx()),
     cancel: (safeIndex) => window.wallet.safeCancelPending(safeIndex, shownSafeTx()),
   },
   message: {
@@ -505,31 +501,6 @@ async function maybeFinalize() {
 
 // --- signing ---------------------------------------------------------------
 
-/**
- * A send whose Safe approval main no longer holds (SAFE_APPROVAL_NEEDED:
- * the app restarted since it was confirmed, or the approval ended): the
- * owner the user tapped signs with the SafeTx confirmed again, a
- * 'safe-send' token for main's own call of it (freedom-core design 0012).
- */
-async function signWithNewConfirmation(ownerIndex) {
-  const call = state?.call;
-  if (boardKind !== 'send' || !call?.to) return null;
-  // On the core's Safe backend no token is minted again: a Ledger owner's
-  // SafeTx is confirmed again in the approvals document (SAFE-3's PR 8),
-  // and its row keeps main's answer.
-  if (window.wallet?.safeCoreBackend === true) return null;
-  let confirmation;
-  try {
-    ({ confirmation } = await confirmSigning('safe-send', boardSafeIndex, {
-      tx: { to: call.to, value: call.value, data: call.data },
-      chainId: state.chainId,
-    }));
-  } catch {
-    return null;
-  }
-  return api().sign(boardSafeIndex, ownerIndex, { confirmation });
-}
-
 async function signOwner(ownerIndex) {
   if (signingIndex !== null || phase !== 'board') return;
   const epoch = boardEpoch;
@@ -537,12 +508,11 @@ async function signOwner(ownerIndex) {
   rowNotes.delete(ownerIndex);
   render();
 
-  let result = await api().sign(boardSafeIndex, ownerIndex);
+  // A Ledger owner whose SafeTx main holds no approval record for
+  // (SAFE_APPROVAL_NEEDED) is confirmed again in the approvals document
+  // (SAFE-3's PR 8): no token is minted, and its row keeps main's answer.
+  const result = await api().sign(boardSafeIndex, ownerIndex);
   if (isStale(epoch)) return;
-  if (result.code === 'SAFE_APPROVAL_NEEDED') {
-    result = (await signWithNewConfirmation(ownerIndex)) || result;
-    if (isStale(epoch)) return;
-  }
   signingIndex = null;
   if (result.success) {
     state = result.state;
@@ -666,7 +636,10 @@ async function executeNow(feeConfirmation) {
   render();
 }
 
-/** The user confirms the executor's fee: it is signed with exactly that fee. */
+/**
+ * The user confirms the executor's fee: the ask main holds for the core's
+ * offer, by its ID; the core then signs exactly the send it offered.
+ */
 async function confirmFee() {
   if (!feeAsk || feeAsk.busy || phase !== 'board') return;
   const epoch = boardEpoch;
@@ -675,17 +648,12 @@ async function confirmFee() {
   render();
   let feeConfirmation;
   try {
-    feeConfirmation = await confirmOfferedFee(ask.offer, ask.feeCheck);
+    feeConfirmation = await confirmOfferedFee(ask.offer);
   } catch (err) {
     if (isStale(epoch)) return;
     ask.busy = false;
-    if (err?.code === FEE_CHECK_ASK_AGAIN && err.feeCheck) {
-      // Newly above the threshold at the press: shown, and asked again.
-      ask.feeCheck = err.feeCheck;
-    } else {
-      feeAsk = null;
-      executeError = { message: err?.message || 'Execution failed', needsFunds: false };
-    }
+    feeAsk = null;
+    executeError = { message: err?.message || 'Execution failed', needsFunds: false };
     render();
     return;
   }
@@ -886,7 +854,7 @@ function sendOlder() {
 }
 
 /**
- * A send started in an older version of Freedom (the core's Safe backend):
+ * A send started in an older version of Freedom:
  * no owner signs it here. With its threshold it can still be sent; without,
  * only discarded. Its own Send button stands while no execution's error or
  * fee holds the board (theirs own the retry).
@@ -994,8 +962,8 @@ function renderExecuteError() {
 function renderFeeAsk() {
   const lines = describeFeeCheck(feeAsk.feeCheck, 'xDAI');
   const warning = feeAsk.feeCheck?.above ? ' warning' : '';
-  // Main asked again (a fee above the threshold, on the core's Safe
-  // backend): the next press confirms it.
+  // Main asked again (a fee above the threshold): the next press confirms
+  // it.
   const again = feeAsk.offer?.feeAskAgain === true;
   if (again) lines.push(FEE_CHECK.askAgain);
   return `

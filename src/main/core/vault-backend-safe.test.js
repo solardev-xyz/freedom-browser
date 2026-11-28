@@ -12,9 +12,8 @@
  *   the five that read or write the pending store, refused in main,
  *   unsent;
  * - a site's `safe.propose` (SAFE-3's PR 7) goes only to a core that took
- *   the hello's `safe3`, which main declares only on the core's Safe
- *   backend: on js, and to a core before 0.32.0, it is refused in main,
- *   unsent;
+ *   the hello's `safe3`, which main always declares: to a core before
+ *   0.32.0 it is refused in main, unsent;
  * - a refusal's `data.safe` takes main's code (wallet/safe/errors.js);
  * - a Safe owner's signature goes through `ledgerCall` only, `ledgerOwner`
  *   from main's own record of the owner.
@@ -35,14 +34,6 @@ const {
   readSafe3,
   startSafeCore,
 } = require('../../../test/helpers/fake-safe-core');
-
-// The process's Safe backend (wallet/safe/safe-backend-kind.js): the
-// core's, whose hello declares `safe3`, unless a test says js.
-const mockSafeBackend = { kind: 'core' };
-jest.mock('../wallet/safe/safe-backend-kind', () => ({
-  safeBackendKind: () => mockSafeBackend.kind,
-  readSafeBackendKind: () => mockSafeBackend.kind,
-}));
 
 const ticks = async (n = 5) => {
   for (let i = 0; i < n; i += 1) await new Promise(setImmediate);
@@ -311,7 +302,6 @@ let made = null;
 afterEach(async () => {
   await made?.client.stop();
   made = null;
-  mockSafeBackend.kind = 'core';
   jest.restoreAllMocks();
 });
 
@@ -695,25 +685,19 @@ describe("the safe namespace's params are the core's", () => {
     ]);
   });
 
-  test("main's hello declares safe3 on the core's Safe backend, and only there", async () => {
+  test("main's hello always declares safe3", async () => {
     made = await setup();
     expect(made.core.hello.safe3).toBe(true);
     expect(made.client.hello.safe3).toBe(true);
     expect(made.core.hello.store_moved).toEqual(expect.arrayContaining(BOTH));
-    await made.client.stop();
-    mockSafeBackend.kind = 'js';
-    made = await setup();
-    expect(made.core.hello).not.toHaveProperty('safe3');
-    expect(made.client.hello.safe3).toBe(false);
   });
 
-  test("a site's propose goes only to a core that took safe3: on js, and to a core before 0.32.0, refused in main, unsent", async () => {
+  test("a site's propose goes only to a core that took safe3: to a core before 0.32.0, refused in main, unsent", async () => {
     const site = (s) =>
       s.propose({ safe: 7, safe_tx_hash: TX_HASH, authorization: { token: TOKEN, handle: HANDLE } }, PAGE);
     const wallet = (s) => s.propose({ safe: 7, safe_tx_hash: TX_HASH, authorization: { token: TOKEN } });
-    for (const options of [{ js: true }, { takesSafe3: false }]) {
-      mockSafeBackend.kind = options.js ? 'js' : 'core';
-      made = await setup(options.js ? {} : { takesSafe3: false });
+    for (const options of [{ takesSafe3: false }]) {
+      made = await setup(options);
       const { core, vaultBackend, client } = made;
       expect(client.hello.safe3).toBe(false);
       await expect(site(vaultBackend.safe)).rejects.toMatchObject({

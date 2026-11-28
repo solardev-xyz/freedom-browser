@@ -1021,10 +1021,9 @@ function simulatedApprovals() {
  */
 function coreCheckedSigner(approvals, signer, index, authorized = {}) {
   const { toCoreTransaction } = require('../../src/main/wallet/signing-utils');
-  const { signingAuthorization, safeAuthorization, confirmationError } = require('../../src/main/wallet/signing-confirmation');
+  const { signingAuthorization, confirmationError } = require('../../src/main/wallet/signing-confirmation');
   const presented = () => {
     if (authorized?.confirmation) return signingAuthorization(authorized.confirmation);
-    if (authorized?.safe) return safeAuthorization(authorized.safe);
     const page = authorized?.page ?? null;
     return page && authorized?.standing ? { authorization: { standing: { ...authorized.standing } }, page } : { page };
   };

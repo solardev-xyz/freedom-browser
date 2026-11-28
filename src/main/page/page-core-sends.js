@@ -36,9 +36,9 @@
  *     design 0016), writing the rule "Always allow" asks for as it signs;
  *     cancellable until its signature is committed; a phone's (`remote`) as the core's job
  *     (`phone.job`), which spends the token, and whose phone picks its own
- *     nonce and fee and broadcasts; a Safe's (`safe-send`) spent for a Safe
- *     approval, its SafeTx started, and its board shown, the page getting
- *     the execution's hash.
+ *     nonce and fee and broadcasts; a Safe's (`safe-send`, design 0016's
+ *     form) proposed under the page by the core, which spends it, and its
+ *     board shown, the page getting the execution's hash.
  *
  * Main checks an IPNS-served page's name itself, where the reference did:
  * in the send's turn just before the signature, and after a signer's wait
@@ -380,14 +380,9 @@ function defaultDependencies() {
     inCustody: guestInCustody,
     checkStanding: (page, request) => require('../wallet/signing-confirmation').checkStanding(page, request),
     discardToken: (token) => require('../wallet/signing-confirmation').discardConfirmation(token),
-    spendSafe: (confirmation) => require('../wallet/signing-confirmation').spendSafeConfirmation(confirmation),
-    startSafeSend: (options) => require('../wallet/safe/safe-transactions').startSafeSend(options),
-    reserveSafeSend: (safeIndex) => require('../wallet/safe/safe-transactions').reserveSafeSend(safeIndex),
-    // On the core's Safe backend (SAFE-3's PR 7): the core's token for the
-    // page, recorded and proposed under the page.
+    // A Safe's send (SAFE-3's PR 7): the core's token for the page,
+    // recorded and proposed under the page.
     proposeSiteSafeSend: (options) => require('../wallet/safe/safe-transactions').proposeSiteSafeSend(options),
-    // Whether a Safe runs on the core: the core's Safe backend.
-    safeOnCore: () => require('../wallet/safe/safe-backend-kind').safeBackendKind() === 'core',
     onSafeSendSettled: (listener) => require('../wallet/safe/safe-transactions').onSafeSendSettled(listener),
     guardSiteSafeSend: (safeTxHash, guard) =>
       require('../wallet/safe/safe-transactions').guardSiteSafeSend(safeTxHash, guard),
@@ -681,72 +676,18 @@ function createCoreSends(shared, deps = {}) {
   }
 
   /**
-   * A Safe's send, with the core's `safe-send` token for the site: the
-   * name, the grant and the document checked, the Safe reserved, the token
-   * spent for the Safe approval its owners present, the SafeTx started, and
-   * its board shown (`page-sends.js`'s `safeSend`, its reference, from the
-   * spend on). The page gets the execution's hash.
-   *
-   * On the core's Safe backend (SAFE-3's PR 7; freedom-core design 0016,
-   * C1, the hello's `safe3`) the token binds design 0016's form, `{ safe,
+   * A Safe's send (SAFE-3's PR 7; freedom-core design 0016, C1, the
+   * hello's `safe3`): the token binds design 0016's form, `{ safe,
    * chain_id, safe_tx, safe_tx_hash }`, the SafeTx the core built before
-   * its prompt and the prompt showed (page-eip1193.js checked it): after
-   * the same checks, main records the user's decision for exactly that
-   * SafeTx and presents the token with its handle to `safe.propose` under
-   * the page's PageContext (`proposeSiteSafeSend`, core-sends.js), which
-   * spends it; then the same board. Nothing is spent through
-   * `approval.spend` there, and main builds no SafeTx.
+   * its prompt and the prompt showed (page-eip1193.js checked it). The
+   * name, the grant and the document checked; then main records the user's
+   * decision for exactly that SafeTx and presents the token with its handle
+   * to `safe.propose` under the page's PageContext (`proposeSiteSafeSend`,
+   * core-sends.js), which spends it; then its board. The page gets the
+   * execution's hash. Nothing is spent through `approval.spend`, and main
+   * builds no SafeTx.
    */
   async function safeSend(context, device, page) {
-    if (d.safeOnCore()) return coreSafeSend(context, device, page);
-    const { requester } = context;
-    const safeIndex = device.account;
-    const { tx } = device.payload;
-    const safeTx = { to: tx.to, value: tx.value, data: tx.data };
-    const chainId = Number(device.payload.chain_id);
-    const confirmation = {
-      token: device.token,
-      kind: device.kind,
-      account: safeIndex,
-      payload: device.payload,
-      handle: device.handle,
-      page,
-    };
-    let started;
-    let reservation = null;
-    try {
-      if (!(await context.nameHolds())) return error(NO_ADDRESS);
-      if (!grantExposes(requester.key, safeIndex)) return error(NOT_CONNECTED);
-      if (!context.holdsKey()) return error(NO_ADDRESS);
-      // One pending SafeTx per Safe, reserved before the token is spent.
-      reservation = d.reserveSafeSend(safeIndex);
-      context.traceCoreToken?.('spent', device.kind);
-      const { approval } = await d.spendSafe(confirmation);
-      if (!approval) return failure(new Error('The identity core gave no Safe approval'));
-      started = await d.startSafeSend({
-        safeIndex,
-        tx: safeTx,
-        display: safeDisplay(safeTx, requester.key),
-        chainId,
-        approval,
-        reservation,
-      });
-    } catch (err) {
-      return failure(err);
-    } finally {
-      reservation?.release();
-      discard(device.token);
-    }
-    return safeBoard(context, safeIndex, started);
-  }
-
-  /**
-   * A Safe's send on the core's Safe backend (SAFE-3's PR 7): the name,
-   * the grant and the document checked, then the core's `safe-send` for
-   * the page, its handle and the SafeTx its prompt showed, recorded and
-   * proposed under the page (`proposeSiteSafeSend`), then its board.
-   */
-  async function coreSafeSend(context, device, page) {
     const { requester } = context;
     const safeIndex = device.account;
     const { payload } = device;

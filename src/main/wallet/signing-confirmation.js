@@ -33,24 +33,23 @@
  *     #88): spending the token hands it back, and a vault account's
  *     signature passes it to the core as `expected_hash`, so the core signs
  *     nothing but the confirmed digest.
- *   - safe-send: the Safe, chainId, to, value, data of the SafeTx, and the
- *     site a dApp's SafeTx is for (`origin`, as a permission key), or none
- *     for the wallet's own: adding, removing or changing it refuses. On the
- *     core's Safe backend (FREEDOM_SAFE_BACKEND=core; freedom-core design
- *     0016, SAFE-3) only design 0016's form: the wallet's SafeTx as the core
- *     built it at `safe.prepare`, all ten fields (its nonce included) and its
- *     hash, which `safe.propose` spends (safe/core-sends.js).
- *   - safe-message: the Safe and a digest of the dApp's {method, params}.
+ *   - safe-send: design 0016's form (freedom-core design 0016, D6; SAFE-3):
+ *     the wallet's SafeTx as the core built it at `safe.prepare`, all ten
+ *     fields (its nonce included) and its hash, which `safe.propose` spends
+ *     (safe/core-sends.js). A site's is the core's, minted for its page.
+ *   - safe-message: the Safe and a digest of the dApp's {method, params}
+ *     (minted by the core for a page's prompt, and spent by its
+ *     `safe.message_start`).
  *   - intent-resend: one held wallet intent as the user saw it: its id,
  *     chainId, sender, nonce and the hash of the signed bytes to be sent
  *     again. Nothing is signed; the handler builds the binding from main's
  *     own record of the intent, never from fields the caller submits
  *     (`wallet:intent-resend`).
- *   - executor-send: a transaction main sends on its own account's behalf
- *     (a Safe's execution or activation, paid by its executor) whose fee
- *     the fee check stopped for the user (design 0005, A): the executor's
- *     wallet index, chainId, to, value, data, the gas limit and the fees
- *     shown. Main signs it with exactly those fees, or not at all.
+ *   - executor-send: a Safe's execution or activation, paid by its
+ *     executor: minted by the core itself, at `safe.execute` and
+ *     `safe.deploy` (design 0016), for exactly the send it prepared; main
+ *     presents it to `sign.transaction` and mints none (the chrome's
+ *     `wallet:confirm-signing` refuses the kind).
  *   - intent-replace: a held intent signed again at its nonce with new
  *     fees: its id, chainId, sender, nonce, the payment it keeps (to,
  *     value, data, gasLimit) and the new fees. The handler takes the
@@ -99,13 +98,11 @@
  * signature the core makes presents its token to `sign.*` itself
  * (`signingAuthorization`), and the core spends it there (a Ledger's too,
  * on the core's device lane, freedom-core design 0016); a phone's goes with
- * the core's job (`phone.job`), which spends it; the kinds that sign
- * nothing (a held intent's resend and close, a Safe's send and message,
- * whose owners sign later) spend theirs through `approval.spend`
- * (`spendConfirmation`). A
- * Safe's spend gives a Safe approval (`spendSafeConfirmation`), which each
- * vault owner's signature and the executor's present as `{ safe }`
- * (`safeAuthorization`; `safe/safe-approvals.js` holds them). A
+ * the core's job (`phone.job`), which spends it; a held intent's resend
+ * and close, which sign nothing, spend theirs through `approval.spend`
+ * (`spendConfirmation`); a Safe's send and message tokens are spent by the
+ * core's own Safe steps (`safe.propose`, `safe.message_start`, design
+ * 0016), and main holds no Safe approval. A
  * presented token is burnt whatever the outcome, as before, and main
  * discards one a request ended without presenting (`discardConfirmation`).
  * A send's token names its kind to `sign.transaction`, which refuses it
@@ -274,11 +271,6 @@ function x402Grant(value) {
   return { capAmount: value.capAmount ?? null, windowSeconds: value.windowSeconds ?? null };
 }
 
-/** A Safe payment's site, if it has one (a dApp's), as its permission key. */
-function optionalSite(value) {
-  return value === undefined || value === null ? null : site(value);
-}
-
 /** A dApp payment's site, as its permission key: required. */
 function site(value) {
   const key = typeof value === 'string' ? normalizeOrigin(value) : '';
@@ -330,11 +322,6 @@ function txFields(tx) {
     maxPriorityFeePerGas: quantity(tx.maxPriorityFeePerGas, 'maxPriorityFeePerGas'),
     gasPrice: quantity(tx.gasPrice, 'gasPrice'),
   };
-}
-
-/** Whether the process's Safes run on the core (safe/safe-backend-kind.js). */
-function safeOnCore() {
-  return require('./safe/safe-backend-kind').safeBackendKind() === 'core';
 }
 
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
@@ -426,22 +413,9 @@ function bindingFor(kind, accountIndex, payload) {
         walletIndex: index(accountIndex, 'wallet index'),
         payloadHash: sha256(stableStringify(payload)),
       };
-    case KINDS.SAFE_SEND: {
-      // On the core's Safe backend, design 0016's form only (D6).
-      if (safeOnCore()) return builtSafeSend(accountIndex, payload);
-      const tx = payload?.tx;
-      if (!tx || typeof tx !== 'object') {
-        throw new Error('Transaction is required');
-      }
-      return {
-        safeIndex: index(accountIndex, 'Safe index'),
-        chainId: chain(payload.chainId),
-        to: address(tx.to, 'to'),
-        value: quantity(tx.value, 'value') ?? '0',
-        data: hexData(tx.data),
-        origin: optionalSite(payload.origin),
-      };
-    }
+    case KINDS.SAFE_SEND:
+      // Design 0016's form only (D6): the SafeTx the core built.
+      return builtSafeSend(accountIndex, payload);
     case KINDS.INTENT_RESEND: {
       const sender = address(payload?.sender, 'sender');
       if (!sender) throw new Error('Invalid sender');
@@ -521,7 +495,7 @@ function vault() {
   return require('../core/vault-backend').vaultBackend;
 }
 
-// v1 Safes live on Gnosis (`safe-service.js`, DEPLOY_CHAIN_ID): a Safe
+// v1 Safes live on Gnosis (`safe/core-accounts.js`, DEPLOY_CHAIN_ID): a Safe
 // message's chain, as main reads it from the Safe's record.
 const SAFE_CHAIN_ID = 100;
 
@@ -652,25 +626,15 @@ function corePayload(kind, accountIndex, payload, { chainId, remember } = {}) {
       return { account: facts.walletIndex, payload: body };
     }
     case KINDS.SAFE_SEND:
-      // Design 0016's form (D6), on the core's Safe backend: the SafeTx as
-      // `safe.prepare` answered it, which only `safe.propose` spends.
-      if (facts.safeTx) {
-        return {
-          account: facts.safeIndex,
-          payload: {
-            safe: safeAddress(facts.safeIndex),
-            chain_id: String(facts.chainId),
-            safe_tx: facts.safeTx,
-            safe_tx_hash: facts.safeTxHash,
-          },
-        };
-      }
+      // Design 0016's form (D6): the SafeTx as `safe.prepare` answered it,
+      // which only `safe.propose` spends.
       return {
         account: facts.safeIndex,
         payload: {
           safe: safeAddress(facts.safeIndex),
           chain_id: String(facts.chainId),
-          tx: { to: coreAddress(facts.to, 'to'), value: facts.value, data: facts.data },
+          safe_tx: facts.safeTx,
+          safe_tx_hash: facts.safeTxHash,
         },
       };
     case KINDS.SAFE_MESSAGE:
@@ -838,14 +802,12 @@ function confirmationFor(token, kind, accountIndex, payload, options = {}) {
 
 /**
  * Spend a confirmation through the core (`approval.spend`): for a kind that
- * signs nothing here (a held intent's resend and close, a Safe's send and
- * message, whose owners sign later). Burns the token whatever the outcome.
- * Rejects (SIGNING_NOT_CONFIRMED) unless it was issued for this kind, this
- * request and, for a page's, this document and prompt.
+ * signs nothing (a held intent's resend and close). Burns the token
+ * whatever the outcome. Rejects (SIGNING_NOT_CONFIRMED) unless it was
+ * issued for this kind and this request.
  *
  * @param {Confirmation} confirmation
- * @returns {Promise<{bound: boolean, safe?: string}>}
- *   `safe`: the Safe approval a Safe's send or message gives (design 0012)
+ * @returns {Promise<{bound: boolean}>}
  */
 async function spendConfirmation(confirmation) {
   const { token, kind, account, payload, handle, page } = confirmation || {};
@@ -858,50 +820,6 @@ async function spendConfirmation(confirmation) {
   } catch (err) {
     throw confirmationError(err);
   }
-}
-
-// A Safe approval's id, as the core sends it: 32 lowercase hex digits.
-const SAFE_APPROVAL_ID = /^[0-9a-f]{32}$/;
-
-/**
- * The Safe approval in an `approval.spend` reply (design 0012, "A page's
- * Safe and Swarm signatures"): `{ id, page }`, `page` being the PageContext
- * it was recorded with (a page's, used only under `page` with that same
- * PageContext) or null (the wallet's, under `shell`). Null if the core gave
- * none.
- */
-function safeApprovalOf(spent, page) {
-  return typeof spent?.safe === 'string' && SAFE_APPROVAL_ID.test(spent.safe)
-    ? { id: spent.safe, page: page || null }
-    : null;
-}
-
-/**
- * Spend a Safe's send or message confirmation (`spendConfirmation`), for
- * the Safe approval the core gives for it (APB-1c): each vault owner's
- * signature presents it, and a send's executor's, under the caller kind
- * that minted the token (`safe-approvals.js`). Main ends it at each step
- * that ends its effect.
- *
- * @param {Confirmation} confirmation
- * @returns {Promise<{bound: boolean, approval: {id: string, page: object|null}|null}>}
- */
-async function spendSafeConfirmation(confirmation) {
-  const spent = await spendConfirmation(confirmation);
-  return { bound: spent?.bound === true, approval: safeApprovalOf(spent, confirmation.page) };
-}
-
-/**
- * What a Safe's owner or executor signature presents (design 0012, API):
- * `{ safe }`, the approval's id, under the caller kind it was recorded for:
- * a page's under `page` with its recorded PageContext, the wallet's as main
- * itself.
- *
- * @param {{id: string, page: object|null}} approval
- * @returns {{authorization: {safe: string}, page: object|null}}
- */
-function safeAuthorization(approval) {
-  return { authorization: { safe: approval.id }, page: approval.page || null };
 }
 
 /**
@@ -1052,8 +970,6 @@ module.exports = {
   issueConfirmation,
   confirmationFor,
   spendConfirmation,
-  spendSafeConfirmation,
-  safeAuthorization,
   signingAuthorization,
   discardConfirmation,
   withConfirmation,

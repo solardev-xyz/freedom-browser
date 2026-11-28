@@ -2,8 +2,7 @@
  * A Safe's Ledger owner signing through the core (ledger-owners.js, routed
  * from core-sends.js and core-messages.js; freedom-core design 0016,
  * "Main's typed-data binding", "Approval records", "The device lane",
- * "Typed data on the device (Q23)"; SAFE-3's PR 8), with
- * FREEDOM_SAFE_BACKEND=core (the Ledger is always the core's), against a
+ * "Typed data on the device (Q23)"; SAFE-3's PR 8), against a
  * scripted core that reads each `safe.*` request as cored-v0.32.0 does and
  * drives the device lane as cored does, one `shell.ledger_apdu` per APDU,
  * reading main's replies as its lane does (test/helpers/fake-safe-core.js),
@@ -56,10 +55,6 @@ jest.mock('../../logger', () => ({
   warn: jest.fn(),
   error: jest.fn(),
   debug: jest.fn(),
-}));
-jest.mock('./safe-backend-kind', () => ({
-  safeBackendKind: () => 'core',
-  readSafeBackendKind: () => 'core',
 }));
 const mockCore = { made: null };
 jest.mock('../../core/core-process', () => ({
@@ -841,11 +836,13 @@ describe("the Ledger owner's route (the plan's point 4)", () => {
     }
   });
 
-  test("LDG-3's point-11 path is refused on the core's Safe backend: no Safe approval goes to sign.typed_data", () => {
+  test("LDG-3's point-11 path is gone: no signer takes a Safe approval, a Ledger's or a vault account's", () => {
     const { getSigner } = require('../signers');
-    expect(() => getSigner(LEDGER_INDEX, { safe: { id: 'f'.repeat(32), page: null } })).toThrow(
-      "signs through the Safe's own steps"
-    );
+    for (const index of [LEDGER_INDEX, 0]) {
+      expect(() => getSigner(index, { safe: { id: 'f'.repeat(32), page: null } })).toThrow(
+        "A Safe's owners sign through the Safe's own steps"
+      );
+    }
     // A Ledger account's own signature is as before.
     expect(() => getSigner(LEDGER_INDEX, {})).not.toThrow();
   });

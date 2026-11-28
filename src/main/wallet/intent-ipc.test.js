@@ -95,9 +95,6 @@ jest.mock('../identity-manager', () => ({
 }));
 jest.mock('./provider-manager', () => ({
   testProvider: jest.fn(),
-  getEip1193Provider: () => {
-    throw new Error('unit tests must inject a provider');
-  },
 }));
 jest.mock('better-sqlite3', () => require('../../../test/helpers/fake-better-sqlite3-payments'));
 
@@ -158,8 +155,17 @@ function start() {
   return {
     walletSend: handlers['wallet:send-transaction'],
     store: require('./intent-store').getIntentStore(),
-    safe: require('./safe/safe-executor'),
     confirmations: require('./signing-confirmation'),
+    // A Safe's deployment, journaled under its key as the activation
+    // journals one (safe/core-accounts.js: signAndRecord with the key),
+    // signed by its executor, Alice.
+    deploySafe: (safeAddress) =>
+      require('./tx-recorder').signAndRecord(
+        { chainId: 100, to: '0x' + '4e'.repeat(20), value: '0', data: '0x1688f0b9', gasLimit: '300000', gasPrice: '1000000000' },
+        mockSigners[0],
+        { kind: 'safe-deploy', toAddress: safeAddress, amount: '0', metadata: { safeAddress } },
+        { intentKey: require('./safe/core-accounts').deployIntentKey(100, safeAddress) }
+      ),
   };
 }
 
@@ -169,16 +175,7 @@ async function heldDeployment(running, safeAddress = '0x' + '5a'.repeat(20)) {
   mockBroadcast.mockImplementationOnce(async () => {
     throw Object.assign(new Error('Myotis is not ready'), { outcome: 'not_sent' });
   });
-  await running.safe
-    .deploySafe({
-      owners: [ALICE.address],
-      threshold: 1,
-      saltNonce: '1',
-      chainId: 100,
-      executorIndex: 0,
-      deployment: { safeAddress, to: '0x' + '4e'.repeat(20), data: '0x1688f0b9' },
-    })
-    .catch((error) => expect(error.outcome).toBe('not_sent'));
+  await running.deploySafe(safeAddress).catch((error) => expect(error.outcome).toBe('not_sent'));
   const key = `safe-deploy:100:${safeAddress}`;
   const held = await running.store.byKey(key);
   expect(held).toBeTruthy();
@@ -251,14 +248,7 @@ describe('a wallet send whose context names an intent key', () => {
 
     // The real deployment under that key later creates its own intent.
     const before = mockBroadcast.mock.calls.length;
-    const { tx: deployed } = await running.safe.deploySafe({
-      owners: [ALICE.address],
-      threshold: 1,
-      saltNonce: '1',
-      chainId: 100,
-      executorIndex: 0,
-      deployment: { safeAddress: future, to: '0x' + '4e'.repeat(20), data: '0x1688f0b9' },
-    });
+    const deployed = await running.deploySafe(future);
     expect(deployed).toMatchObject({ outcome: 'sent', from: ALICE.address });
     expect(deployed.resent).toBeUndefined();
     expect(broadcasts()[before].from).toBe(ALICE.address);
@@ -288,7 +278,8 @@ test("a site's Safe execution not sent, then withdrawn: its held intent is the w
   expect(held.context.origin).toBe(SITE);
   await expect(pause.sitePaymentWaiting(SITE)).resolves.toBe(true);
 
-  await expect(running.safe.withdrawExecutionSite(100, safeTxHash)).resolves.toBe(true);
+  // As core-sends.js withdraws it from its site.
+  await expect(running.store.withdrawOrigin(held.intentId)).resolves.toBe(true);
   expect(await running.store.byKey(intentKey)).toMatchObject({ intentId: held.intentId, context: { origin: null } });
   expect((await running.store.get(held.intentId)).hashes).toEqual(held.hashes);
   await expect(pause.sitePaymentWaiting(SITE)).resolves.toBe(false);
@@ -303,7 +294,7 @@ test("a site's Safe execution not sent, then withdrawn: its held intent is the w
   const row = (await require('../payment-history').getRecent({})).find((entry) => entry.txHash === sent.hash);
   expect(row.origin).toBeNull();
   // Nothing more to withdraw.
-  await expect(running.safe.withdrawExecutionSite(100, safeTxHash)).resolves.toBe(false);
+  await expect(running.store.withdrawOrigin(held.intentId)).resolves.toBe(false);
 });
 
 test('the wallet send handler drops a renderer key too', async () => {
@@ -837,24 +828,12 @@ describe("a Safe's held deployment on the core's Safe backend (SAFE-3's PR 7)", 
     mockBroadcast.mockImplementationOnce(async () => {
       throw new Error('freedom-cored exited');
     });
-    await running.safe
-      .deploySafe({
-        owners: [ALICE.address],
-        threshold: 1,
-        saltNonce: '1',
-        chainId: 100,
-        executorIndex: 0,
-        deployment: { safeAddress: SAFE_ADDRESS, to: '0x' + '4e'.repeat(20), data: '0x1688f0b9' },
-      })
-      .catch(() => {});
+    await running.deploySafe(SAFE_ADDRESS).catch(() => {});
   }
 
-  test.each([
-    ['core', 9, 'speed-up'],
-    ['js', null, null],
-  ])("on %s: its summary names its Safe (safeActivation %s), and offers %s", async (backend, safeIndex, offer) => {
-    const saved = process.env.FREEDOM_SAFE_BACKEND;
-    process.env.FREEDOM_SAFE_BACKEND = backend;
+  test('its summary names its Safe (safeActivation 9), and offers speed-up', async () => {
+    const safeIndex = 9;
+    const offer = 'speed-up';
     mockSafeRecord = { index: 9, address: SAFE_ADDRESS, type: 'safe' };
     try {
       const running = start();
@@ -867,21 +846,17 @@ describe("a Safe's held deployment on the core's Safe backend (SAFE-3's PR 7)", 
       expect(intent.safeActivation).toBe(safeIndex);
       expect(intent.replacement).toBe(offer);
       // Its account isn't known to the journal: the intent-replace path
-      // never signs it, whatever the backend.
+      // never signs it.
       const replaced = await handlers['wallet:intent-replace']({}, intent.intentId, { gasPrice: '1' }, {});
       expect(replaced).toMatchObject({ success: false, code: 'INTENT_SIGNER_UNKNOWN' });
     } finally {
       mockSafeRecord = null;
-      if (saved === undefined) delete process.env.FREEDOM_SAFE_BACKEND;
-      else process.env.FREEDOM_SAFE_BACKEND = saved;
     }
   });
 
   test('a deployment key for no Safe in the wallet names none', async () => {
-    const saved = process.env.FREEDOM_SAFE_BACKEND;
-    process.env.FREEDOM_SAFE_BACKEND = 'core';
     mockSafeRecord = null;
-    try {
+    {
       const running = start();
       require('./intent-ipc').registerIntentIpc({ windows: () => [] });
       const handlers = Object.fromEntries(require('electron').ipcMain.handle.mock.calls);
@@ -889,9 +864,6 @@ describe("a Safe's held deployment on the core's Safe backend (SAFE-3's PR 7)", 
       const [intent] = (await handlers['wallet:intents-list']({})).intents;
       expect(intent.safeActivation).toBeNull();
       expect(intent.replacement).toBeNull();
-    } finally {
-      if (saved === undefined) delete process.env.FREEDOM_SAFE_BACKEND;
-      else process.env.FREEDOM_SAFE_BACKEND = saved;
     }
   });
 });

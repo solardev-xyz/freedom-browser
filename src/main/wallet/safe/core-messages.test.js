@@ -1,6 +1,6 @@
 /**
- * A page's Safe messages on the core's Safe backend (core-messages.js,
- * routed from safe-messages.js and page-devices.js; freedom-core design
+ * A page's Safe messages, the core's (core-messages.js,
+ * routed from wallet-ipc.js and page-devices.js; freedom-core design
  * 0016, "Messages (EIP-1271)"; SAFE-3's PR 5), against a scripted core that
  * reads each `safe.*` request as cored-v0.32.0 does
  * (test/helpers/fake-safe-core.js) and keeps message sessions as its S5
@@ -26,10 +26,6 @@ jest.mock('electron', () => ({
   app: { isPackaged: false, getPath: () => require('os').tmpdir() },
   webContents: { fromId: (id) => mockWebContentsById.get(id) || null },
 }));
-jest.mock('./safe-backend-kind', () => ({
-  safeBackendKind: () => 'core',
-  readSafeBackendKind: () => 'core',
-}));
 const mockCore = { client: null, relay: jest.fn(() => null) };
 jest.mock('../../core/core-process', () => ({
   getCoreClient: () => mockCore.client,
@@ -51,16 +47,16 @@ jest.mock('../../identity-manager', () => ({
   getDerivedWallets: async () => Object.values(mockRecords),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
-// Today's protocol-kit path: never on the core.
-jest.mock('./signature-collection', () => {
-  const never = () => {
-    throw new Error("main's own Safe path ran on the core");
-  };
-  return { release: never, acquire: never, isBusy: never, ownersView: never, collectFreeSignatures: never, signEntryOwner: never };
-});
-
-const messages = require('./safe-messages');
-const { getSession, discardSession } = require('./message-sessions');
+const coreMessages = require('./core-messages');
+const { getSession, discardSession } = coreMessages;
+// The calls as the chrome's IPC and page-devices.js make them.
+const messages = {
+  startSafeMessage: (options) => coreMessages.start(options),
+  getSafeMessageState: (safeIndex, token) => coreMessages.state(safeIndex, token),
+  signSafeMessage: (safeIndex, owner, token) => coreMessages.sign(safeIndex, owner, token),
+  completeSafeMessage: (safeIndex, token) => coreMessages.complete(safeIndex, token),
+  cancelSafeMessage: (safeIndex, token) => coreMessages.cancel(safeIndex, token),
+};
 const safeApprovals = require('./safe-approvals');
 const signing = require('../signing-confirmation');
 const { _internal } = require('../../core/vault-backend');
@@ -327,11 +323,10 @@ describe('a session opened by the core', () => {
       complete: true,
     });
     expect(JSON.stringify(state)).not.toContain(sessionId());
-    // Main spent nothing, hashed nothing and holds no Safe approval.
+    // Main spent nothing and hashed nothing.
     expect(methods()).toEqual(['safe.message_start']);
-    expect(safeApprovals.held('message', 5, HASH)).toBeNull();
-    // The hello declares `safe3` on the core's Safe backend (SAFE-3's PR
-    // 7), under which a message's session opens as before.
+    // The hello declares `safe3` (SAFE-3's PR 7), under which a message's
+    // session opens as before.
     expect(fake.hello.safe3).toBe(true);
   });
 
@@ -653,11 +648,7 @@ describe("a page's request through page-devices.js", () => {
     createDeviceSigning({
       walletList: async () => WALLETS,
       discardToken: (token) => signing.discardConfirmation(token),
-      spendSafe: jest.fn(async () => {
-        throw new Error('main spent a Safe token on the core');
-      }),
       safeBoards: () => null,
-      safeOnCore: () => true,
       ...deps,
     });
 
@@ -783,31 +774,5 @@ describe("a page's request through page-devices.js", () => {
     });
     await arrived();
     expect(sent().map((m) => m.method)).toEqual(['safe.message_start', 'approval.discard']);
-  });
-
-  test('on js, as before: the token spent for a Safe approval, and no safe.message_start', async () => {
-    const approval = { id: 'a'.repeat(32), page: PAGE };
-    const spendSafe = jest.fn(async () => ({ approval }));
-    const startSafeMessage = jest.fn(async () => ({ complete: true, token: 'session' }));
-    const answer = await createDeviceSigning({
-      walletList: async () => WALLETS,
-      discardToken: () => {},
-      spendSafe,
-      startSafeMessage,
-      completeSafeMessage: async () => ({ signature: '0xab' }),
-      cancelSafeMessage: async () => {},
-      safeBoards: () => null,
-      safeOnCore: () => false,
-    }).sign(requestContext({ prompt: async () => ({}) }), device(), PAGE);
-    expect(answer).toEqual({ result: '0xab' });
-    expect(spendSafe).toHaveBeenCalledTimes(1);
-    expect(startSafeMessage).toHaveBeenCalledWith({
-      safeIndex: 5,
-      request: { method: 'personal_sign', params: [MESSAGE, SAFE] },
-      display: DISPLAY,
-      requester: TAB,
-      owner: 'main',
-      approval,
-    });
   });
 });

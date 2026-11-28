@@ -34,9 +34,8 @@
  * nothing here: the pane lowers a cap through the core's narrowing, and
  * `wallet:confirm-signing` refuses `x402-cap-update` (X402-2).
  *
- * On the core's Safe backend (freedom-core design 0016, SAFE-3), a Safe
- * activation's executor fee that the core's own check stopped is asked
- * here too, as `wallet.executor_send` (`confirmCoreFee`): the core's
+ * A Safe activation's executor fee that the core's own check stopped
+ * (freedom-core design 0016, SAFE-3) is asked here too, as `wallet.executor_send` (`confirmCoreFee`): the core's
  * verdict shown, and the core's `fee_ack` on the approval, nothing minted
  * by main.
  */
@@ -146,8 +145,8 @@ function transferOf(tx) {
 
 /**
  * What the wallet's Safe-send approval shows of the SafeTx the core built,
- * beyond its recipient, amount and data (freedom-core design 0016, SAFE-3,
- * the core's Safe backend): its nonce, as "Safe transaction #N". This is
+ * beyond its recipient, amount and data (freedom-core design 0016,
+ * SAFE-3): its nonce, as "Safe transaction #N". This is
  * the SAFE-3 plan's [U] #15 option (a), built while the user decides; the
  * one place to change, with `wallet.safe_send`'s template in
  * approvals-kinds.js, for (b), all ten fields, or (c), today's view.

@@ -1,7 +1,6 @@
 /**
- * Main's approval records for the Safe sends on the core's Safe backend
- * (freedom-core design 0016; the SAFE-3 plan's point 5, its PR 6;
- * FREEDOM_SAFE_BACKEND=core, development builds only): for each Safe, by
+ * Main's approval records for the Safe sends (freedom-core design 0016;
+ * the SAFE-3 plan's point 5, its PR 6): for each Safe, by
  * its wallet index, the SafeTx the user approved, `{ address, chainId: 100,
  * hash }`.
  *

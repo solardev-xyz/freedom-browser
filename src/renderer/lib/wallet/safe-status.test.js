@@ -20,16 +20,6 @@ const flushMicrotasks = async () => {
 };
 
 const SAFE = { index: 7, type: 'safe', name: 'Team', deployed: {} };
-const OFFER = {
-  executorIndex: 0,
-  chainId: 100,
-  to: '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67',
-  value: '0',
-  data: '0x1688f0b9',
-  gasLimit: '250000',
-  maxFeePerGas: '2000000000',
-  maxPriorityFeePerGas: '1000000000',
-};
 const VERDICT = {
   maxCost: '500000000000000',
   comparable: false,
@@ -38,18 +28,16 @@ const VERDICT = {
   oneEndpoint: false,
   autoApprove: false,
 };
-const stopped = (feeCheck = VERDICT) => ({
+// The core's fee, with the approvals document off: its verdict, and the ID
+// of the ask main holds for it (safe/core-accounts.js).
+const stopped = (feeCheck = VERDICT, { feeAskId = 'ask-1', feeAskAgain = false } = {}) => ({
   success: false,
   code: 'FEE_CHECK_NEEDS_CONFIRMATION',
   error: "This payment's network fee needs your confirmation.",
   feeCheck,
-  offer: OFFER,
+  feeAskId,
+  feeAskAgain,
 });
-const CONFIRMED = {
-  confirmation: 'token-1',
-  gasLimit: '250000',
-  fees: { maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000' },
-};
 const STATUS = {
   deployed: false,
   chainId: 100,
@@ -61,7 +49,7 @@ const STATUS = {
 const READY = { success: true, status: STATUS };
 const DEPLOYED = {
   success: true,
-  status: { ...STATUS, deployed: true, estimatedCost: null },
+  status: { ...STATUS, deployed: true, estimatedCost: null, setup: { state: 'unchanged' } },
 };
 const UNVERIFIED = {
   success: false,
@@ -84,11 +72,11 @@ function deferred() {
 }
 
 /**
- * `status`: getSafeStatus's answer to the card's first check. `marked`: the
- * Safe's record already says deployed on Gnosis. `core`: main runs the
- * core's Safe backend (preload.js `wallet.safeCoreBackend`).
+ * `status`: getSafeStatus's answer to the card's first check (the core's,
+ * `safe.status`). `marked`: the Safe's record already says deployed on
+ * Gnosis.
  */
-async function loadCard({ status = READY, marked = false, core = false } = {}) {
+async function loadCard({ status = READY, marked = false } = {}) {
   jest.resetModules();
   const buttons = {
     'safe-status-activate': createElement('button'),
@@ -107,7 +95,6 @@ async function loadCard({ status = READY, marked = false, core = false } = {}) {
     activateSafe: jest.fn(async () => stopped()),
     confirmSigning: jest.fn(async () => ({ success: true, token: 'token-1' })),
   };
-  if (core) wallet.safeCoreBackend = true;
   wallet.getSafeStatus.mockResolvedValueOnce(status);
   global.window = { wallet };
   const safe = { ...SAFE, deployed: marked ? { 100: true } : {} };
@@ -173,63 +160,6 @@ afterEach(() => {
   global.window = originalWindow;
   global.document = originalDocument;
   jest.restoreAllMocks();
-});
-
-test("a fee that needs the user: shown, and nothing signed until it's confirmed", async () => {
-  const { wallet, card, click } = await loadCard();
-  await click('safe-status-activate');
-  expect(wallet.activateSafe).toHaveBeenCalledTimes(1);
-  expect(wallet.activateSafe).toHaveBeenCalledWith(7);
-  expect(card.innerHTML).toContain('Confirm the network fee');
-  expect(card.innerHTML).toContain('Up to 0.0005 xDAI.');
-  expect(card.innerHTML).toContain("Couldn't compare this fee with today's network fee.");
-  expect(card.innerHTML).toContain('Confirm fee and activate');
-  expect(wallet.confirmSigning).not.toHaveBeenCalled();
-});
-
-test('the confirmed fee is what main signs', async () => {
-  const { wallet, click } = await loadCard();
-  await click('safe-status-activate');
-  wallet.activateSafe.mockResolvedValueOnce({
-    success: true,
-    safeAddress: '0xsafe',
-    hash: '0xhash',
-  });
-  await click('safe-status-confirm-fee');
-  const { executorIndex: _executor, ...payload } = OFFER;
-  expect(wallet.confirmSigning).toHaveBeenCalledWith('executor-send', 0, payload);
-  expect(wallet.activateSafe).toHaveBeenLastCalledWith(7, { feeConfirmation: CONFIRMED });
-});
-
-test('above the threshold: the ratio, and the confirmation says it was seen', async () => {
-  const { wallet, card, click } = await loadCard();
-  const above = { ...VERDICT, comparable: true, ratio: '20', above: true };
-  wallet.activateSafe.mockResolvedValueOnce(stopped(above));
-  await click('safe-status-activate');
-  expect(card.innerHTML).toContain("This network fee is 20× today's network fee.");
-  await click('safe-status-confirm-fee');
-  expect(wallet.confirmSigning).toHaveBeenCalledWith('executor-send', 0, expect.anything(), {
-    feeAcknowledged: true,
-  });
-});
-
-test('newly above at the press: main asks again, and the card shows it', async () => {
-  const { wallet, card, click } = await loadCard();
-  await click('safe-status-activate');
-  wallet.confirmSigning.mockResolvedValueOnce({
-    success: false,
-    code: 'FEE_CHECK_ASK_AGAIN',
-    error: 'again',
-    feeCheck: { ...VERDICT, comparable: true, ratio: '4', above: true },
-  });
-  await click('safe-status-confirm-fee');
-  expect(wallet.activateSafe).toHaveBeenCalledTimes(1);
-  expect(card.innerHTML).toContain("This network fee is 4× today's network fee.");
-  await click('safe-status-confirm-fee');
-  expect(wallet.confirmSigning).toHaveBeenLastCalledWith('executor-send', 0, expect.anything(), {
-    feeAcknowledged: true,
-  });
-  expect(wallet.activateSafe).toHaveBeenLastCalledWith(7, { feeConfirmation: CONFIRMED });
 });
 
 test('cancel goes back to the card, and Activate is judged again', async () => {
@@ -336,19 +266,12 @@ test("another account shown during Try again: the old check's answer paints noth
   expect(card.innerHTML).not.toContain('Receive-only until activated');
 });
 
-// On the core's Safe backend (freedom-core design 0016, SAFE-3): the core
-// judges the activation's fee, and with the approvals document off main's
+// The core judges the activation's fee (freedom-core design 0016, SAFE-3),
+// and with the approvals document off main's
 // answer carries the ID of the ask main holds, which the card's
 // confirmation returns, with no token minted by the chrome.
-describe("on the core's Safe backend", () => {
-  const coreStopped = (feeCheck = VERDICT, { feeAskId = 'ask-1', feeAskAgain = false } = {}) => ({
-    success: false,
-    code: 'FEE_CHECK_NEEDS_CONFIRMATION',
-    error: "This payment's network fee needs your confirmation.",
-    feeCheck,
-    feeAskId,
-    feeAskAgain,
-  });
+describe("the core's Safe (freedom-core design 0016, SAFE-3)", () => {
+  const coreStopped = stopped;
 
   test("the core's fee: shown, and confirmed with the ask's ID, with no token", async () => {
     const { wallet, card, click } = await loadCard();
@@ -531,7 +454,6 @@ describe("on the core's Safe backend", () => {
       const pending = deferred();
       const { wallet, card, safe, unsettled, lastSendSaw, refresh } = await loadCard({
         marked: true,
-        core: true,
         status: UNCHANGED,
       });
       expect(wallet.getSafeStatus).toHaveBeenCalledTimes(1);
@@ -558,7 +480,6 @@ describe("on the core's Safe backend", () => {
     test("its owners changed: the card says it can't sign, with Try again, and Send is blocked until a check finds it unchanged", async () => {
       const { wallet, card, click, safe, unsettled, lastSendSaw, refresh } = await loadCard({
         marked: true,
-        core: true,
         status: withSetup({ state: 'changed', changed: ['owners'] }),
       });
       expect(wallet.getSafeStatus).toHaveBeenCalledTimes(1);
@@ -593,7 +514,6 @@ describe("on the core's Safe backend", () => {
     test('its owners read unverified: the card says so, with Try again, and Send is blocked', async () => {
       const { wallet, card, click, unsettled, lastSendSaw } = await loadCard({
         marked: true,
-        core: true,
         status: withSetup({ state: 'unverified', read: 'owners', why: 'unverified' }),
       });
       expect(card.classList.contains('hidden')).toBe(false);
@@ -611,7 +531,7 @@ describe("on the core's Safe backend", () => {
         [withSetup({ state: 'unverified', read: 'modules', why: 'failed' }), SETUP_UNVERIFIED],
         [withSetup({ state: 'something new' }), SETUP_UNVERIFIED],
         [withSetup(null), SETUP_UNVERIFIED],
-        [{ success: true, status: { ...DEPLOYED.status } }, SETUP_UNVERIFIED],
+        [{ success: true, status: { ...STATUS, deployed: true, estimatedCost: null } }, SETUP_UNVERIFIED],
         [
           { success: true, status: { ...STATUS, setup: { state: 'not_deployed' } } },
           SETUP_UNVERIFIED,
@@ -631,7 +551,6 @@ describe("on the core's Safe backend", () => {
     test('a failed first check: its error, with Try again, and Send is blocked', async () => {
       const { card, unsettled, lastSendSaw } = await loadCard({
         marked: true,
-        core: true,
         status: UNVERIFIED,
       });
       expect(card.classList.contains('hidden')).toBe(false);
@@ -641,21 +560,4 @@ describe("on the core's Safe backend", () => {
       expect(lastSendSaw()).toBe(UNVERIFIED.error);
     });
   });
-});
-
-test('on js, a Safe already marked deployed: no card, no status check, and Send stays, as before', async () => {
-  const { wallet, card, safe, unsettled, lastSendSaw, updateSendAvailability, refresh } =
-    await loadCard({ marked: true });
-  expect(wallet.safeCoreBackend).toBeUndefined();
-  expect(wallet.getSafeStatus).not.toHaveBeenCalled();
-  expect(card.classList.contains('hidden')).toBe(true);
-  expect(card.innerHTML).toBe('');
-  expect(safe.deployed).toEqual({ 100: true });
-  expect(unsettled()).toBeNull();
-  expect(updateSendAvailability).toHaveBeenCalledTimes(1);
-  expect(lastSendSaw()).toBeNull();
-
-  await refresh();
-  expect(wallet.getSafeStatus).not.toHaveBeenCalled();
-  expect(card.classList.contains('hidden')).toBe(true);
 });

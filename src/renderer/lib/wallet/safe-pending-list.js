@@ -6,7 +6,7 @@
  * overview subscreen listing them, and each entry opens that
  * transaction's signing board.
  *
- * On the core's Safe backend (SAFE-3's PR 9) an entry says when it was
+ * The core's board (SAFE-3's PR 9): an entry says when it was
  * started in an older version of Freedom (`older`), or its account was
  * changed outside Freedom (`setupChanged`): its board offers less
  * (safe-signing.js).
@@ -100,9 +100,8 @@ function renderList(states) {
 }
 
 /**
- * What an entry's row adds when its board offers less (the core's Safe
- * backend): its account changed outside Freedom, or it was started in an
- * older version. Nothing on js.
+ * What an entry's row adds when its board offers less: its account changed
+ * outside Freedom, or it was started in an older version.
  */
 export function standingNote(state) {
   if (Array.isArray(state?.setupChanged)) return ' · account changed outside Freedom';

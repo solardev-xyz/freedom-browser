@@ -1,0 +1,5 @@
+- A multi-signature account is run by Freedom's identity core, which checks the account's owners and settings on verified chain reads before each signature and execution ([#644](https://github.com/solardev-xyz/freedom-browser/issues/644))
+  - A send from the account shows the account's transaction number when you confirm it
+  - A transaction started in an earlier version can be discarded, or sent once it has enough signatures, but takes no new signatures
+  - An account whose owners or settings were changed outside Freedom offers only to discard its waiting transaction
+  - A step Freedom can't check on verified reads (one RPC provider and no other source) says so instead of going ahead

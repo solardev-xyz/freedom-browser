@@ -1,9 +1,8 @@
 /**
- * A Safe account on the core's Safe backend (freedom-core design 0016,
- * SAFE-3's PR 3; FREEDOM_SAFE_BACKEND=core, development builds only:
- * safe-backend-kind.js): its record, its status and its activation, through
- * the core's `safe.*`. safe-service.js routes here on the core, and keeps
- * today's protocol-kit path on js.
+ * A Safe account, run by freedom-cored (freedom-core design 0016, SAFE-3's
+ * PR 3): its record, its status and its activation, through the core's
+ * `safe.*` (`wallet:create-safe`, `wallet:get-safe-status` and
+ * `wallet:activate-safe`, wallet-ipc.js).
  *
  * - **Create** is `safe.create`: the core reads the owners' addresses from
  *   their records, draws the salt and computes the address, and writes the
@@ -24,13 +23,13 @@
  *     exactly `tx` from `account` with `sign.transaction` presenting `{
  *     token, kind: "executor-send" }`, the nonce the only field it adds
  *     (under the account's lock); the signed bytes are journaled under
- *     `deployIntentKey` (safe-executor.js) before the broadcast; and after
+ *     `deployIntentKey` (below) before the broadcast; and after
  *     the receipt `safe.deployed { safe, hash }`, on whose verified evidence
  *     alone the core marks the record. The token is burnt once the send
  *     ends, spent or not.
  *   - `{ fee_check }`, the core's verdict on a fee its check didn't approve
  *     on its own (the SAFE-3 plan's point 8). The chrome's card shows it
- *     first, as it shows main's own verdict on js
+ *     first
  *     (FEE_CHECK_NEEDS_CONFIRMATION with `feeAskId`, the ID of the ask main
  *     holds), and its confirmation returns that ID: main takes it only for
  *     the ask it holds for that Safe, from the chrome it was shown in.
@@ -72,8 +71,8 @@
  *
  * Main never mints `executor-send` here (the plan's point 2): the token is
  * the core's, from `safe.deploy`, and a chrome's confirmation of an
- * executor's fee is burnt unused. Nothing falls back to main's own path:
- * a refusal of the core's keeps its code (wallet/safe/errors.js). The
+ * executor's fee is burnt unused. A refusal of the core's keeps its code
+ * (wallet/safe/errors.js). The
  * token is a bearer secret: never logged, and never in an error.
  */
 
@@ -83,6 +82,28 @@ const { codedError, SAFE_UNVERIFIED } = require('./errors');
 
 /** v1: Safes deploy on Gnosis only (design 0016, Q24). */
 const DEPLOY_CHAIN_ID = 100;
+
+/**
+ * A Safe deployment's intent key (transaction-service's
+ * signAndSendTransaction): a retry of the same Safe's deployment sends the
+ * held intent's own bytes again at its one nonce instead of signing anew,
+ * and its speed-up replaces that intent (intent-ipc.js reads the key back).
+ */
+const deployIntentKey = (chainId, safeAddress) => `safe-deploy:${chainId}:${safeAddress.toLowerCase()}`;
+
+/**
+ * The Safe's executor, which pays its activation's and executions' gas: its
+ * first vault (mnemonic) owner, the core's choice too. Throws when none of
+ * the owners is one.
+ */
+function pickDefaultExecutor(ownerIndexes) {
+  for (const index of ownerIndexes) {
+    if (getWalletRecord(index)?.type === WALLET_TYPES.MNEMONIC) {
+      return index;
+    }
+  }
+  throw new Error('No browser account among the owners to act as executor — choose one that can pay gas');
+}
 
 /** The core's prepared executor send (cored 0.32.0, `safe::methods`). */
 const SEND_KIND = 'executor-send';
@@ -216,7 +237,6 @@ function feeAsked(answer) {
  * here.
  */
 async function executorAddress(record) {
-  const { pickDefaultExecutor } = require('./safe-executor');
   return require('../signers').getSigner(pickDefaultExecutor(record.owners)).getAddress();
 }
 
@@ -246,7 +266,6 @@ function holdAsk(index, verdict, sender, record) {
     asks.delete(index);
     throw new Error("The activation's network fee kept changing. Nothing was sent: try again.");
   }
-  const { pickDefaultExecutor } = require('./safe-executor');
   const ask = {
     id: crypto.randomUUID(),
     asker: askerOf(sender),
@@ -338,8 +357,8 @@ async function askInPanel(index, record, ask, { approvals, sender, deploy }) {
  *   fee the panel asks at once
  * @param {object} [options.sender] - The asking chrome's webContents: its
  *   approvals document asks about a fee, and an ask is bound to it
- * @param {object} [options.feeConfirmation] - A chrome's executor-send
- *   confirmation (today's path): burnt unused
+ * @param {object} [options.feeConfirmation] - A chrome's token for the
+ *   fee, which no chrome is given any more: burnt unused
  * @param {boolean} [options.speedUp] - The held deployment re-signed at its
  *   nonce with `safe.deploy`'s send (`speedUpHeld`), not sent again as it
  *   was; refused when none is held
@@ -350,7 +369,6 @@ async function activateSafe(
 ) {
   const record = getSafeRecord(index);
   if (feeConfirmation?.confirmation) burn(feeConfirmation.confirmation);
-  const { deployIntentKey } = require('./safe-executor');
   const intentKey = deployIntentKey(DEPLOY_CHAIN_ID, record.address);
   const transactions = require('../transaction-service');
   // The deployment to speed up: the one journaled under its key, read
@@ -364,7 +382,7 @@ async function activateSafe(
     vault().safe.deploy(feeAck ? { safe: index, fee_ack: true } : { safe: index });
 
   // The card shows an activation's first fee ask, with the document on as
-  // with it off (as on js); a speed-up's, with the document on, goes to the
+  // with it off; a speed-up's, with the document on, goes to the
   // panel at once (the held-payments list has no card to show it).
   const cardFirst = !approvals || toSpeedUp === null;
   // The fee the user confirmed, which the send must then be.
@@ -389,7 +407,7 @@ async function activateSafe(
       return sendHeld(record, held);
     }
     // A locked vault is unlocked before the fee is asked, not after the
-    // user confirmed it, as today's activation reads the executor first.
+    // user confirmed it.
     await executorAddress(record);
     const ask = holdAsk(index, answer.fee_check, sender, record);
     // The card's, unless the user confirmed one there already and the
@@ -507,6 +525,8 @@ async function finishDeployment(record, hash) {
 module.exports = {
   DEPLOY_CHAIN_ID,
   MAX_FEE_ASKS,
+  deployIntentKey,
+  pickDefaultExecutor,
   createSafeAccount,
   getSafeStatus,
   activateSafe,

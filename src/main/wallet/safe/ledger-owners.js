@@ -2,7 +2,7 @@
  * A Safe's Ledger owner signing through the core (freedom-core design 0016,
  * "Main's typed-data binding", "Approval records", "The device lane",
  * "Typed data on the device (Q23)"; SAFE-3's PR 8, the plan's points 4 to
- * 6; FREEDOM_SAFE_BACKEND=core, development builds only). core-sends.js
+ * 6). core-sends.js
  * routes a Ledger owner's signature of a pending SafeTx here, and
  * core-messages.js one of a page's SafeMessage.
  *
@@ -52,8 +52,8 @@
  *   LEDGER_UNKNOWN; the core's Safe refusals keep their codes.
  *
  * Nothing here signs a Ledger owner's SafeTx or SafeMessage as
- * `sign.typed_data`: that interim path (LDG-3's point 11) is the JS Safe
- * backend's alone (wallet/signers.js refuses it on the core's).
+ * `sign.typed_data`: that interim path (LDG-3's point 11) went with main's
+ * JS Safe path (wallet/signers.js refuses a Safe approval).
  */
 
 const { codedError, SAFE_APPROVAL_NEEDED, SAFE_DISCARDED, SAFE_UNSUPPORTED } = require('./errors');

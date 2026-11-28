@@ -366,7 +366,7 @@
     { optional: ['askAgain'] }
   );
 
-  // `safeTx`, a Safe's send on the core's Safe backend (freedom-core design
+  // `safeTx`, a Safe's send (freedom-core design
   // 0016, C1, the hello's `safe3`): what main shows of the SafeTx the core
   // built before the prompt beyond its call, its nonce (page-eip1193.js
   // `sendShown`, the SAFE-3 plan's [U] #15).
@@ -909,7 +909,7 @@
     },
   });
 
-  // `safeTx`, on the core's Safe backend (design 0016, SAFE-3): what main
+  // `safeTx` (design 0016, SAFE-3): what main
   // shows of the SafeTx the core built beyond its call, its nonce
   // (wallet-approvals.js `builtSafeTxView`, the SAFE-3 plan's [U] #15).
   const walletSafeSend = Object.freeze({
@@ -1113,7 +1113,7 @@
     collected: integer({ min: 0, max: 256 }),
     owners: list(64, BOARD_OWNER),
     notes: list(64, record({ owner: integer({ min: 0 }), note: oneOf('declined', 'failed', 'locked'), message: nullable(text(300)) })),
-    // `older` and `changed`, a send's on the core's Safe backend (SAFE-3's
+    // `older` and `changed`, a send's (SAFE-3's
     // PR 9, safe-boards.js): an entry from an older version, and a Safe
     // changed outside Freedom.
     step: oneOf('collect', 'retry', 'superseded', 'discard', 'older', 'changed'),

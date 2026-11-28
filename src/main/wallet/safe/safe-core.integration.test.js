@@ -1,23 +1,23 @@
 /**
  * SAFE-3's gates against the real freedom-cored (freedom-core design 0016;
- * the SAFE-3 plan's point 12 and PR 10): every Safe flow main drives on the
- * core's Safe backend (FREEDOM_SAFE_BACKEND=core; the Ledger is always the
- * core's), end to end through the binary the build
+ * the SAFE-3 plan's point 12 and PR 10): every Safe flow main drives (a
+ * Safe and a Ledger are always the core's), end to end through the binary
+ * the build
  * pins, over a JSON-RPC stub with two distinct endpoints
  * (test/helpers/safe-chain-stub.js: one Gnosis behind both, so the core's
  * quorum of two agrees and its eight Safe reads are verified, and which
  * runs a deployment and an `execTransaction` as the factory and the Safe
  * check them).
  *
- * What runs is main's own (test/helpers/safe-core-world.js): safe-service.js
- * and core-accounts.js, safe-transactions.js and core-sends.js,
- * safe-messages.js and core-messages.js, ledger-owners.js, approval-records.js,
+ * What runs is main's own (test/helpers/safe-core-world.js):
+ * core-accounts.js, safe-transactions.js and core-sends.js,
+ * core-messages.js, ledger-owners.js, approval-records.js,
  * the signers, the journal, payment history and the pending store's copy,
  * the page's requests, the core's relay and main's device and send steps,
  * main's chain data (the core's chain config, shell and drivers), and main's
  * Ledger relay and HID layer over a fake node-hid, the reference's Ledger
  * behind it (ledger.json's `typed-safe-tx` device, signing the live SafeTx).
- * Only Electron, the backend switches, identity-manager.js's reads of the
+ * Only Electron, identity-manager.js's reads of the
  * wallet list (from the core's vault-meta.json) and phones are stand-ins;
  * the approvals document is off (the chrome's own screens).
  *
@@ -35,9 +35,9 @@
  * - **Sign, a Ledger owner:** through main's binding and relay, the
  *   reference's device signs the SafeTx's digest; no APDU outside its
  *   recording but the live fields.
- * - **Rollback:** on js, main's pending-store.js reads the core's file and
- *   shows the same entry, the mark and both signatures with it; back on
- *   the core, the mark survived the restart.
+ * - **Restart:** main's read-only copy of the pending store reloads the
+ *   core's file and shows the same entry, the mark and both signatures with
+ *   it; the board's, the mark survived the restart.
  * - **Execute:** the executor's send with the core's token, run by the
  *   stub's Safe with both owners' signatures at the Safe's nonce;
  *   `safe.executed` clears the entry.
@@ -158,7 +158,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
     const c = vectors.cases.find((one) => one.id === LEDGER_CASE);
     ledger = { path: c.record.path, address: deviceKey(c.record.path).address };
     expect(ledger.address).toBe(getAddress(c.record.address));
-    service = require('./safe-service');
+    service = require('./core-accounts');
     transactions = require('./safe-transactions');
     records = require('./approval-records');
     pendingStore = require('./pending-store');
@@ -249,7 +249,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
       const receipts = stub.calls.slice(before).filter((c) => c.method === 'eth_getTransactionReceipt' && c.params[0] === result.hash);
       expect(new Set(receipts.map((c) => c.endpoint))).toEqual(new Set([0, 1]));
       expect(world.stored(safe.index).deployed).toEqual({ 100: { verified: true } });
-      expect(service.isMarkedDeployed(world.record(safe.index), 100)).toBe(true);
+      expect(world.record(safe.index).deployed?.[100]).toBe(true);
     }
     const status = await service.getSafeStatus(safeB.index);
     expect(status).toMatchObject({ deployed: true });
@@ -329,30 +329,17 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
     expect(state.owners.filter((owner) => owner.signed).map((owner) => owner.index).sort()).toEqual([0, LEDGER_INDEX]);
   });
 
-  test("rollback: on js, main's pending-store.js reads the file the core wrote and shows the same entry; back on the core, the mark held across the restarts", async () => {
-    const onCore = JSON.parse(JSON.stringify(pendingStore.getPending(safeB.index)));
+  test("restart: main's read-only copy reloads the file the core wrote and shows the same entry; the board's mark held across the restart", async () => {
+    const before = JSON.parse(JSON.stringify(pendingStore.getPending(safeB.index)));
     const file = fs.readFileSync(path.join(world.root, 'safe-pending.json'), 'utf8');
-    world.safeBackend = 'js';
-    try {
-      await restartCore(world);
-      expect(world.hello.safe3).not.toBe(true);
-    // The JS path's copy: the core's entry as written, signatures and mark.
-    expect(pendingStore.listPendingIndexes()).toEqual([safeB.index]);
-    expect(pendingStore.getPending(safeB.index)).toEqual(onCore);
-    // And the JS board shows it: the same SafeTx, both signatures, ready.
-    expect(transactions.getSafeSendState(safeB.index)).toMatchObject({
-      safeIndex: safeB.index,
-      safeTxHash: proposed.safeTxHash,
-      threshold: 2,
-      collected: 2,
-    });
-      // Reading it changed nothing.
-      expect(fs.readFileSync(path.join(world.root, 'safe-pending.json'), 'utf8')).toBe(file);
-    } finally {
-      world.safeBackend = 'core';
-      await restartCore(world);
-    }
+    await restartCore(world);
     expect(world.hello.safe3).toBe(true);
+    await pendingStore.ready;
+    // The copy: the core's entry as written, signatures and mark.
+    expect(pendingStore.listPendingIndexes()).toEqual([safeB.index]);
+    expect(pendingStore.getPending(safeB.index)).toEqual(before);
+    // Reading it changed nothing.
+    expect(fs.readFileSync(path.join(world.root, 'safe-pending.json'), 'utf8')).toBe(file);
     expect(await transactions.getSafeSendState(safeB.index)).toMatchObject({
       safeTxHash: proposed.safeTxHash,
       collected: 2,

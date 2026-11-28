@@ -1,9 +1,6 @@
 /**
- * The wallet's own Safe sends on the core's Safe backend (freedom-core
- * design 0016, SAFE-3's PRs 4a and 4b; FREEDOM_SAFE_BACKEND=core,
- * development builds only: safe-backend-kind.js). safe-transactions.js
- * routes its steps here on the core, and keeps today's protocol-kit path
- * on js.
+ * A Safe's sends, run by freedom-cored (freedom-core design 0016, SAFE-3's
+ * PRs 4a, 4b and 7): safe-transactions.js routes its steps here.
  *
  * - **Prepared, approved, then minted.** A send the chrome composed is
  *   built by the core first, `safe.prepare` as main's own (`shell`): the
@@ -87,14 +84,13 @@
  *   Safe's send reservation and presents `{ token, handle }` to
  *   `safe.propose` under `page`, with the page's PageContext; the page's
  *   board follows (page-core-sends.js). Its execution runs past the site's
- *   guard (`execute`, below), as main's own path's does.
+ *   guard (`execute`, below).
  *
- * Each step holds main's own step exclusion for the Safe, as today's path
- * does, and then reads the core's entry into main's read-only copy
- * (pending-store.js `refreshPending`; the SAFE-3 plan's point 3, the copy
- * a Ledger owner's binding reads, ledger-owners.js). A refusal of the
- * core's keeps its code (wallet/safe/errors.js): nothing here falls back
- * to main's own path.
+ * Each step holds main's own step exclusion for the Safe
+ * (safe-approvals.js), and then reads the core's entry into main's
+ * read-only copy (pending-store.js `refreshPending`; the SAFE-3 plan's
+ * point 3, the copy a Ledger owner's binding reads, ledger-owners.js). A
+ * refusal of the core's keeps its code (wallet/safe/errors.js).
  *
  * - **The approval records** (SAFE-3's PR 6, the plan's point 5;
  *   approval-records.js, in memory only): at the user's decision, before
@@ -124,6 +120,14 @@ const {
 const records = require('./approval-records');
 const ledgerOwners = require('./ledger-owners');
 const safeApprovals = require('./safe-approvals');
+
+/**
+ * A Safe execution's intent key (transaction-service's
+ * signAndSendTransaction): a retry of the same SafeTx's execution sends the
+ * held intent's own bytes again at its one nonce instead of signing anew
+ * (intent-ipc.js takes the Safe's step for a held one by the key).
+ */
+const execIntentKey = (chainId, safeTxHash) => `safe-exec:${chainId}:${safeTxHash.toLowerCase()}`;
 
 // The SafeTxs main minted a wallet `safe-send` for, by token: { safeIndex,
 // payload: { chainId, safeTx, safeTxHash }, expiresAt }. Bounded as the
@@ -1096,7 +1100,7 @@ async function execute(safeIndex, { feeConfirmation = null, safeTxHash = null, a
     if (!Number.isSafeInteger(chainId) || chainId <= 0) {
       throw new Error("The identity core answered no state of this account's transaction");
     }
-    const intentKey = require('./safe-executor').execIntentKey(chainId, named);
+    const intentKey = execIntentKey(chainId, named);
     // A site's SafeTx (SAFE-3's PR 7) executes for the site only past its
     // request's guard (`underSiteGuard`); one withdrawn from its site is
     // the wallet's own.
@@ -1126,8 +1130,8 @@ function siteOf(state) {
 }
 
 /**
- * A site's SafeTx executed for the site (SAFE-3's PR 7), as main's own path
- * runs it (safe-transactions.js `guardSiteSafeSend`): only past its page
+ * A site's SafeTx executed for the site (SAFE-3's PR 7; safe-transactions.js
+ * `guardSiteSafeSend`): only past its page
  * request's guard, which checks the site's name and key, its grant and the
  * requesting document and runs the execution in the same run as its last
  * check, and again after the executor's signature, before the first commit
@@ -1177,7 +1181,7 @@ async function withdrawSite(state, intentKey) {
  * `safe.execute` through the broadcast): `{ superseded }`, the board's
  * state, or `{ executed: { hash, explorerUrl } }`. For a site's SafeTx
  * (`site`, past its `guard`), the site's turn is taken until the commit
- * (D12, as main's own path takes it), the payment is recorded under the
+ * (D12), the payment is recorded under the
  * site, and `guard` runs again before the commit.
  */
 async function executeOnce(safeIndex, { state, record, named, chainId, intentKey, confirmed, site, guard, asker, setToken }) {
@@ -1303,6 +1307,7 @@ function _reset() {
 
 module.exports = {
   SAFE_TX_PREPARED,
+  execIntentKey,
   approvalRecords,
   cachedState,
   MAX_FEE_ASKS,

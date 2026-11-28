@@ -1485,51 +1485,6 @@ function recordRemoteAddressCheck(index, matched) {
 }
 
 /**
- * Add a Safe smart-account record.
- *
- * The init params (owners, threshold, saltNonce) are FROZEN once stored —
- * they are what makes the CREATE2 address reproducible on other chains
- * (retroactive deployment recovers funds sent there), so nothing may ever
- * rewrite them. `owners` are wallet indexes of existing records; the
- * caller (safe-service) resolves their addresses and predicts `address`
- * before storing.
- *
- * Only the shipped presets are accepted: 1-of-2 and 2-of-3. 2-of-2 is
- * deliberately not offered — losing either device bricks the funds. Each
- * device owner must be `matched` (#1065, #1078): in a 1-of-2 Safe an owner
- * address planted by the chrome would control the funds alone.
- *
- * @param {string} name - Display name ('' → auto "Safe N")
- * @param {Object} params
- * @param {string} params.address - Predicted counterfactual address
- * @param {number[]} params.owners - Wallet indexes of the owner records
- * @param {number} params.threshold
- * @param {string} params.saltNonce
- * @returns {Promise<Object>} The stored record
- */
-async function addSafeWallet(name, { address, owners, threshold, saltNonce }) {
-  // The core checks the preset, the owners (existing, no Safe, a device
-  // owner `matched`: LEDGER_ACCOUNT_UNCHECKED, REMOTE_ACCOUNT_UNCHECKED) and
-  // the salt, then stores the record.
-  return vaultBackend.accounts.addSafe({ name, address, owners, threshold, saltNonce });
-}
-
-/**
- * Record that a Safe's contract is now live on a chain. Deployment state
- * is the ONLY mutable part of a safe record — init params stay frozen.
- *
- * The caller must have verified the deployment (#1066): the mark says so
- * (wallet/safe/deployed-mark.js), and replaces a mark of a release before
- * #1066 on that chain.
- *
- * @param {number} index - Wallet index of the safe record
- * @param {number} chainId
- */
-async function markSafeDeployed(index, chainId) {
-  await vaultBackend.accounts.markSafeDeployed(index, chainId);
-}
-
-/**
  * Get the active wallet index, read from the core's file (main's
  * synchronous lookups; the chrome's goes through `accounts.active`)
  * @returns {number}
@@ -1608,21 +1563,19 @@ function removalRefusedBeforeCleanup(err) {
  *
  * A Safe's exclusion is main's: taken before the request, refused
  * (SAFE_BUSY) while one of its steps runs or a send has reserved it, and
- * released after. Its half-signed state in main, keyed by wallet index (the
- * in-memory approval slots, its approval record on the core's Safe backend,
- * the SafeMessage session, and main's copy of its pending entry), goes once
- * the record has: a later account that reuses the index must neither
- * inherit nor be blocked by it.
+ * released after. Its half-signed state in main, keyed by wallet index (its
+ * approval record, the SafeMessage session, and main's copy of its pending
+ * entry), goes once the record has: a later account that reuses the index
+ * must neither inherit nor be blocked by it.
  *
  * A removal that fails after it may have reached the core's cleanup (a
  * `storage` or `not_moved` answer from a later step, or no answer at all)
  * may have ended the Safe's approvals and cleared its pending SafeTx in the
- * core while the account stays: main drops its own approval slots and its
- * approval record too, so the Safe's next step asks for a new approval
- * instead of presenting a token the core ended, and reads the pending entry
- * again. A refusal the core answers before any cleanup (`invalid_argument`,
- * carried as its `data.code`) and a request never sent (`requirement_unmet`)
- * leave them.
+ * core while the account stays: main drops its approval record too, so a
+ * Ledger owner's next step asks for the SafeTx to be confirmed again, and
+ * reads the pending entry again. A refusal the core answers before any
+ * cleanup (`invalid_argument`, carried as its `data.code`) and a request
+ * never sent (`requirement_unmet`) leave them.
  *
  * @param {number} index - Wallet index (cannot be 0)
  * @param {'chrome'|null} [caller] - the chrome's request, or main's own
@@ -1643,16 +1596,14 @@ async function deleteDerivedWallet(index, caller = null) {
       await vaultBackend.accounts.remove(index, references, caller);
     } catch (err) {
       if (isSafe && !removalRefusedBeforeCleanup(err)) {
-        safeApprovals.forgetSafe(index);
         require('./wallet/safe/approval-records').forget(index);
         await require('./wallet/safe/pending-store').refreshPending(index);
       }
       throw err;
     }
     if (isSafe) {
-      safeApprovals.forgetSafe(index);
       require('./wallet/safe/approval-records').forget(index);
-      require('./wallet/safe/message-sessions').discardSession(index);
+      require('./wallet/safe/core-messages').discardSession(index);
       require('./wallet/safe/pending-store').forgetPending(index);
     }
   } finally {
@@ -2070,8 +2021,6 @@ module.exports = {
   ADDRESS_CHECK,
   checkRemoteWallet,
   recordRemoteAddressCheck,
-  addSafeWallet,
-  markSafeDeployed,
   renameDerivedWallet,
   deleteDerivedWallet,
   getActiveWalletAddress,
