@@ -4,7 +4,7 @@ description: Install system libraries required to build the Ledger HID module (n
 runs:
   using: composite
   steps:
-    - name: Install native HID build dependencies (node-hid's libusb driver)
+    - name: Install native HID build dependencies (node-hid builds its hidraw and libusb targets)
       shell: bash
       run: |
         # `install` refreshes the image's package index first; cached entries

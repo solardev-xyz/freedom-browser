@@ -8,7 +8,7 @@ This guide covers local setup, the repository layout, tests, debugging, and deve
 - npm, included with Node.js.
 - Git.
 - Platform build tools required by Electron native modules.
-- On Linux, the udev and libusb development headers for the Ledger HID module (`node-hid`, which main's HID host uses and `npm ci` rebuilds for Electron; its default driver is libusb). On Debian/Ubuntu:
+- On Linux, the udev and libusb development headers for the Ledger HID module (`node-hid`, which main's HID host uses and `npm ci` rebuilds for Electron). At run time `node-hid` uses its hidraw binding on Linux (main never switches it to libusb), but its build compiles the libusb target too, so both header packages are needed. On Debian/Ubuntu:
 
   ```bash
   sudo apt install libudev-dev libusb-1.0-0-dev
