@@ -192,6 +192,65 @@ describeIfVectors("main's grammar against vectors/swarm-grammar.json", () => {
     expect([...rules].sort()).toStrictEqual(RULES.filter((r) => r !== 'ended').sort());
   });
 
+  // Core PR K2 (cored 0.34.0): main's own swarm.feed names the Bee wallet's
+  // owner main showed, and main binds `<o>` to it before the first call, so
+  // a call under another owner is refused even as the first to name one.
+  test("main's own swarm.feed binds <o> to params.owner: a call under another owner is refused at that call, the first to name one included", () => {
+    const OTHER = '11'.repeat(20);
+    /** The scenario played with `params`, each call through `change(call, at)`. */
+    const play = (s, params, change = (call) => call) => {
+      const admission = new Admission({ row: s.row, params, key: null });
+      const references = uploadReferences(s, grammar, swarm);
+      for (const [at, c] of s.calls.entries()) {
+        const verdict = admission.admit(change(coreCall(c, params), at));
+        if (verdict.rule) return { at, rule: verdict.rule };
+        admission.settle(verdict.ticket, replyOf(c, dwebVerify.swarm.chunks, references));
+      }
+      return null;
+    };
+    /** The call under OTHER wherever it names `owner`: its path's `<o>`, its feed annotation's. */
+    const underOther = (call, owner) => ({
+      ...call,
+      path: call.path.replace(`/${owner}/`, `/${OTHER}/`),
+      ...(call.feed && { feed: { ...call.feed, owner: OTHER } }),
+    });
+    const scenarios = grammar.honest.filter((s) => s.row.startsWith('swarm.feed:'));
+    expect(scenarios.map((s) => s.row).sort()).toEqual(
+      expect.arrayContaining(['swarm.feed:create', 'swarm.feed:read', 'swarm.feed:update'])
+    );
+    const forms = new Set();
+    for (const s of scenarios) {
+      const params = scenarioParams(s);
+      const { owner } = params;
+      expect({ id: s.id, owner: /^[0-9a-f]{40}$/.test(owner) }).toEqual({ id: s.id, owner: true });
+      // The calls that name it, by index: feed_manifest, feed_head, soc_up by
+      // their path, the probe's chunks by their annotation.
+      const naming = s.calls
+        .map((c, at) => (c.path.includes(`/${owner}/`) || c.feed?.owner === owner ? at : -1))
+        .filter((at) => at >= 0);
+      expect({ id: s.id, naming: naming.length > 0 }).toEqual({ id: s.id, naming: true });
+      expect({ id: s.id, verdict: play(s, params) }).toEqual({ id: s.id, verdict: null });
+      for (const at of naming) {
+        forms.add(s.calls[at].form);
+        const verdict = play(s, params, (call, i) => (i === at ? underOther(call, owner) : call));
+        expect({ id: s.id, at, verdict }).toEqual({ id: s.id, at, verdict: { at, rule: 'value' } });
+      }
+      // Params that name another owner, or none in `<o>`'s form: the calls
+      // under the vectors' owner are refused at the first that names it.
+      const first = { at: naming[0], rule: 'value' };
+      for (const other of [OTHER, `0x${owner}`, owner.toUpperCase(), undefined, null, 5]) {
+        const bound = { ...params, owner: other };
+        if (other === undefined) delete bound.owner;
+        expect({ id: s.id, other, verdict: play(s, bound) }).toEqual({
+          id: s.id,
+          other,
+          verdict: first,
+        });
+      }
+    }
+    expect([...forms].sort()).toEqual(['chunk', 'feed_head', 'feed_manifest', 'soc_up']);
+  });
+
   test("each scenario's row is the one rowFor gives its method and params", () => {
     for (const s of [...grammar.honest, ...grammar.forbidden]) {
       const params = scenarioParams(s);

@@ -14,9 +14,10 @@
  *   shapes, a member missing, one more or one of another type `internal`;
  * - **one frame:** a `swarm.publish` whose params pass the request frame,
  *   measured as the client frames it with the widest ID;
- * - **the row's insert:** the core's history-store error before any ask
- *   naming the publish is a `HistoryInsertError`; after one, or any other
- *   error, it is the error it was;
+ * - **the row's writes** (core PR K2): the core's `history_insert` for a
+ *   publish with history is a `HistoryInsertError`; `history_update`, the
+ *   history's text with no code (0.33.0's form), or `history_insert`
+ *   without history is the error it was;
  * - **the request:** its watchdog, its pool, its parent opened in the
  *   executor from `onSent` (row, params, backend, signal, deadline,
  *   parts) and closed at its end, the result's charge released once read.
@@ -37,6 +38,8 @@ const { MAX_ID, MAX_PAYLOAD, encodeFrame } = require('./frame');
 const { writeTyped } = require('./swarm-typed');
 const {
   HISTORY_FAILED_MESSAGE,
+  HISTORY_INSERT,
+  HISTORY_UPDATE,
   HistoryInsertError,
   createSwarmOwnCalls,
   publishFits,
@@ -516,7 +519,6 @@ describe('the request and its parent', () => {
   function harness({
     answer = resultOf({ reference: REFERENCE, tag_uid: 1, batch: BATCH, bytes: 5 }),
     open,
-    asked,
   } = {}) {
     const seen = { requests: [], opened: [], closed: 0, released: 0 };
     const client = {
@@ -540,8 +542,6 @@ describe('the request and its parent', () => {
           close: () => {
             seen.closed += 1;
           },
-          // The executor's count of asks naming it, where the test says.
-          ...(asked !== undefined && { asked: () => asked }),
         };
       }),
     };
@@ -651,32 +651,40 @@ describe('the request and its parent', () => {
       deferred: false,
       history: { type: 'data', name: 'Text' },
     };
-    const failed = errorOf({ message: HISTORY_FAILED_MESSAGE });
+    const failed = (code) =>
+      errorOf({ message: HISTORY_FAILED_MESSAGE, ...(code !== undefined && { code }) });
 
-    test('before any ask naming it, the row was never inserted: a HistoryInsertError', async () => {
-      const { calls, seen } = harness({ answer: failed, asked: false });
+    test('history_insert: the row was never inserted, a HistoryInsertError', async () => {
+      expect(HISTORY_INSERT).toBe('history_insert');
+      const { calls, seen } = harness({ answer: failed(HISTORY_INSERT) });
       const thrown = await calls.publish(spec).catch((err) => err);
       expect(thrown).toBeInstanceOf(HistoryInsertError);
       expect(thrown).not.toBeInstanceOf(CoreError);
       expect(thrown.message).toBe('The publish history could not be read or written');
+      expect(thrown.code).toBe('history_insert');
       expect(seen.released).toBe(1);
     });
 
-    test('after an ask, without history, with another member or text, or with no count, it is the error it was', async () => {
-      for (const [options, publish] of [
-        [{ answer: failed, asked: true }, spec],
-        [{ answer: failed, asked: false }, without(spec, 'history')],
-        [{ answer: errorOf({ message: HISTORY_FAILED_MESSAGE, code: 'X' }), asked: false }, spec],
-        [{ answer: errorOf({ message: `${HISTORY_FAILED_MESSAGE}.` }), asked: false }, spec],
-        [{ answer: failed }, spec],
+    test('history_update, no code, another code, or history_insert without history: the error it was', async () => {
+      expect(HISTORY_UPDATE).toBe('history_update');
+      for (const [answer, publish, code] of [
+        // A later write of the row, after the core's retry.
+        [failed(HISTORY_UPDATE), spec, 'history_update'],
+        // 0.33.0's form, the text alone: no longer the insert's.
+        [failed(), spec, undefined],
+        [failed('X'), spec, 'X'],
+        [failed(HISTORY_INSERT), without(spec, 'history'), 'history_insert'],
       ]) {
-        const { calls } = harness(options);
+        const { calls } = harness({ answer });
         const thrown = await calls.publish(publish).catch((err) => err);
         expect(thrown).toBeInstanceOf(Error);
         expect(thrown).not.toBeInstanceOf(HistoryInsertError);
+        expect(thrown).not.toBeInstanceOf(CoreError);
+        expect(thrown.message).toBe(HISTORY_FAILED_MESSAGE);
+        expect(thrown.code).toBe(code);
       }
-      // A malformed answer is the core's fault, whatever the count.
-      const { calls } = harness({ answer: { result_typed: { nonsense: true } }, asked: false });
+      // A malformed answer is the core's fault.
+      const { calls } = harness({ answer: { result_typed: { nonsense: true } } });
       await expect(calls.publish(spec)).rejects.toThrow(INTERNAL);
     });
   });

@@ -5,7 +5,7 @@
  * handlers of publish-service.js and stamp-service.js in a development
  * build on `js` (bee-js, main's own publish-history.sqlite) and on `core`
  * (FREEDOM_SWARM_BACKEND=core: the build's own hello, the real
- * freedom-cored 0.33.0, main's executor as production registers it),
+ * freedom-cored 0.34.0, main's executor as production registers it),
  * against the same node on loopback.
  *
  * - **The IPC cases:** each `shell` case of the pinned core's
@@ -36,6 +36,13 @@
  *   anything is sent, `This folder has too many files to publish through
  *   the core`, its row failed with that text, the node asked nothing; on
  *   `js` bee-js uploads it, and its row is kept.
+ * - **A history row write that fails** (core PR K2's codes): with
+ *   another connection holding publish-history.sqlite's write lock, an
+ *   insert that fails rejects each handler's invoke on both backends
+ *   (`history_insert` on `core`), the node asked nothing; on `core` an
+ *   update after the upload that fails, its retry too, answers `{ success:
+ *   false, error }` (`history_update`), neither later write landing. (js's
+ *   invoke rejects there, the named gap of design 0015's K2 entry.)
  * - **A history row that can't be inserted** (a corrupt
  *   publish-history.sqlite): each handler's invoke rejects on both
  *   backends, as js's `addEntry` throws before the handler's `try`, and
@@ -844,6 +851,103 @@ describeIfCore('freedom://publish on js and on the core (real freedom-cored)', (
         });
       }
 
+      // On a build of its own: another connection holds publish-history.sqlite's
+      // write lock (better-sqlite3, BEGIN IMMEDIATE) while a publish runs, so
+      // each of the row's writes the lock covers fails with SQLITE_BUSY: the
+      // core's after its 500 ms busy timeout, js's after better-sqlite3's 5 s.
+      // On js only the insert: its later writes' failure is design 0015's
+      // named gap (js rejects where the core answers), and two connections
+      // in this one process didn't hold the lock through main's update on
+      // CI's macOS runner (#1397's first run).
+      test(
+        backend === 'core'
+          ? 'a row write the lock fails: the insert (history_insert) rejects the invoke, the update after the upload (history_update) answers { success: false }'
+          : "a row insert the lock fails rejects the invoke (addEntry throws before the handler's try)",
+        async () => {
+          await unload(world.current);
+          await loadBackend(backend);
+          const dir = fs.mkdtempSync(path.join(world.current.dir, 'locked-'));
+          const file = path.join(dir, 'notes.txt');
+          fs.writeFileSync(file, 'notes');
+          const folder = path.join(dir, 'site');
+          fs.mkdirSync(folder);
+          fs.writeFileSync(path.join(folder, 'index.html'), '<h1>site</h1>');
+          // Each handler on core; text alone on js, whose every locked write
+          // waits 5 s.
+          const inputs = [
+            ['swarm:publish-data', async () => 'hello'],
+            ['swarm:publish-file', () => pick('file', file)],
+            ['swarm:publish-directory', () => pick('directory', folder)],
+          ].slice(0, backend === 'core' ? 3 : 1);
+          world.node.state.answer = storingScript;
+          // A publish that opens the history (its schema, WAL) and keeps its row.
+          expect(await invoke('swarm:publish-data', 'opened')).toMatchObject({ success: true });
+          const Database = require('better-sqlite3');
+          const lock = new Database(path.join(world.current.dir, 'publish-history.sqlite'));
+          const played = (channel, arg) =>
+            invoke(channel, arg).then(
+              (answer) => ({ channel, answer }),
+              (error) => ({ channel, error })
+            );
+          try {
+            // The insert, before any node call.
+            for (const [channel, arg] of inputs) {
+              const token = await arg();
+              world.node.state.seen = [];
+              lock.exec('BEGIN IMMEDIATE');
+              const out = await played(channel, token);
+              lock.exec('ROLLBACK');
+              expect({ channel, answer: out.answer }).toEqual({ channel, answer: undefined });
+              expect(out.error).toBeInstanceOf(Error);
+              if (backend === 'core') {
+                expect(out.error.message).toBe(HISTORY_FAILED);
+                expect(out.error.code).toBe('history_insert');
+              } else {
+                expect(out.error.message).toMatch(/database is locked/);
+              }
+              expect(world.node.state.seen).toEqual([]);
+            }
+            // The update after the upload, on core: the lock taken as the node
+            // takes the upload, before it answers, and held until the invoke
+            // ends.
+            for (const [channel, arg] of backend === 'core' ? inputs : []) {
+              const token = await arg();
+              world.node.state.seen = [];
+              world.node.state.onRequest = (request) => {
+                if (request.method === 'POST') lock.exec('BEGIN IMMEDIATE');
+              };
+              const out = await played(channel, token);
+              world.node.state.onRequest = null;
+              const locked = lock.inTransaction;
+              if (locked) lock.exec('ROLLBACK');
+              // history_update: answered as a failure, the invoke kept, the
+              // node having taken the upload under the lock.
+              expect({
+                channel,
+                ...out,
+                locked,
+                asked: world.node.state.seen.map((r) => r.method),
+              }).toEqual({
+                channel,
+                answer: { success: false, error: HISTORY_FAILED },
+                locked: true,
+                asked: ['GET', 'POST'],
+              });
+              // Neither of the row's later writes landed.
+              expect(rowOf(await newestRow())).toMatchObject({ status: 'uploading' });
+            }
+          } finally {
+            world.node.state.onRequest = null;
+            if (lock.inTransaction) lock.exec('ROLLBACK');
+            lock.close();
+          }
+          if (backend === 'core') {
+            expect(world.current.exits).toEqual([]);
+            expect(world.current.shell.stats()).toMatchObject({ parents: 0, calls: 0 });
+          }
+        }
+      );
+
       // Last: on a build of its own, whose profile has a corrupt history.
       test(
         backend === 'core'
@@ -877,8 +981,11 @@ describeIfCore('freedom://publish on js and on the core (real freedom-cored)', (
             // Rejected, never a publish result.
             expect({ channel, answer: played.answer }).toEqual({ channel, answer: undefined });
             expect(played.error).toBeInstanceOf(Error);
-            if (backend === 'core') expect(played.error.message).toBe(HISTORY_FAILED);
-            else expect(played.error.message).toMatch(/not a database/);
+            if (backend === 'core') {
+              // The core's history_insert (core PR K2).
+              expect(played.error.message).toBe(HISTORY_FAILED);
+              expect(played.error.code).toBe('history_insert');
+            } else expect(played.error.message).toMatch(/not a database/);
           }
           expect(world.node.state.seen).toEqual([]);
           if (backend === 'core') {

@@ -21,7 +21,10 @@
  *   main can't bind: a site's own feed owner where the page names none, a
  *   GSOC's mined owner, the signatures, the bodies the core builds (held to
  *   their form and length), and the batch the core chose. The first call
- *   that names `<o>` fixes it for the parent: one feed per request.
+ *   that names `<o>` fixes it for the parent: one feed per request. Main's
+ *   own `swarm.feed` binds it before any call instead, from the `owner` its
+ *   params name (core PR K2), so a call under another owner is refused
+ *   whatever the core asks first.
  * - **The rules** are the design's: the ready check first, then each call
  *   only as the next its row allows (`order`), within the row's counts
  *   (`count`), one open at a time (eight under `readData`); its form, path,
@@ -1330,6 +1333,7 @@ const BINDINGS = {
     setup(a) {
       mainBatch(a);
       a.topic = hexParam(param(a.params, 'topic'), 32);
+      a.bindOwner(mainFeedOwner(a));
     },
     enabled: stampsUnlessBatch,
     required: stampsRequired,
@@ -1341,6 +1345,7 @@ const BINDINGS = {
     setup(a) {
       mainBatch(a);
       a.topic = hexParam(param(a.params, 'topic'), 32);
+      a.bindOwner(mainFeedOwner(a));
       a.reference = referenceParam(param(a.params, 'reference'));
       const minIndex = param(a.params, 'min_index');
       a.lookup = new IndexLookup({
@@ -1364,6 +1369,7 @@ const BINDINGS = {
   'swarm.feed:read': {
     setup(a) {
       a.topic = hexParam(param(a.params, 'topic'), 32);
+      a.bindOwner(mainFeedOwner(a));
       // readFeedState: a 404 alone falls back to the head probe.
       a.lookup = new IndexLookup({ probeOn: [404] });
     },
@@ -1405,6 +1411,18 @@ function feedTopic(a) {
 function feedOwner(a) {
   const owner = param(a.params, 'owner');
   return truthy(owner) ? ownerParam(owner) || '' : null;
+}
+
+/**
+ * Main's own `swarm.feed`'s `<o>`, bound before its first call: `params.owner`,
+ * the Bee wallet's owner main showed, exactly in `<o>`'s form (40
+ * lowercase hex, no `0x`: core PR K2, which refuses any other form
+ * `invalid_argument`). Any other value, or none, binds '', which no call
+ * names.
+ */
+function mainFeedOwner(a) {
+  const owner = param(a.params, 'owner');
+  return typeof owner === 'string' && HEX40.test(owner) ? owner : '';
 }
 
 /** `<uid>`: a tag uid param as the path writes it. */
