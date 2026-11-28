@@ -483,7 +483,10 @@ describe("main's own rows through the core's add and update", () => {
       ['swarm.history', 'add', 'shell'],
       ['swarm.history', 'update', 'shell'],
     ]);
-    const rows = await sim.stores.history('list');
+    // The list is newest first by started_at, and rows started in the same
+    // millisecond have no defined order (ORDER BY started_at DESC alone), so
+    // they are compared by id, newest first.
+    const rows = [...(await sim.stores.history('list'))].sort((a, b) => b.id - a.id);
     expect(rows).toEqual([
       expect.objectContaining({
         id: 3,

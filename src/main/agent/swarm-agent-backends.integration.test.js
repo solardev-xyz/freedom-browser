@@ -562,6 +562,9 @@ async function startWorld(world, backend) {
   const { SwarmPostageReadiness } = require(SRC_PATH('agent/swarm-postage-readiness.js'));
   const { preparePublication } = require(SRC_PATH('agent/publication-scan.js'));
   const history = require(SRC_PATH('swarm/publish-history.js'));
+  // On js the history's SQLite file stays open until closed, and Windows
+  // won't remove a directory holding an open file (stopWorld).
+  world.closeHistory = () => history.closeDb?.();
   world.backendKind = require(SRC_PATH('swarm/swarm-backend-kind.js')).swarmBackendKind;
   world.storesNamed = require(SRC_PATH('core/core-client.js')).swarmStoresNamed;
   world.pool = require(SRC_PATH('core/swarm-io-pool.js')).swarmIoPool;
@@ -643,6 +646,7 @@ async function startWorld(world, backend) {
 }
 
 async function stopWorld(world) {
+  world.closeHistory?.();
   await world.client?.stop();
   await world.node?.close();
   if (world.saved === undefined) delete process.env.FREEDOM_SWARM_BACKEND;
