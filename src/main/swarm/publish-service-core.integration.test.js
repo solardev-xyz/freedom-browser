@@ -39,10 +39,10 @@
  * - **A history row write that fails** (core PR K2's codes): with
  *   another connection holding publish-history.sqlite's write lock, an
  *   insert that fails rejects each handler's invoke on both backends
- *   (`history_insert` on `core`), the node asked nothing; an update after
- *   the upload that fails, its retry too, answers `{ success: false, error
- *   }` on `core` (`history_update`), where js's invoke rejects (the named
- *   gap of design 0015's K2 entry). Neither later write lands on either.
+ *   (`history_insert` on `core`), the node asked nothing; on `core` an
+ *   update after the upload that fails, its retry too, answers `{ success:
+ *   false, error }` (`history_update`), neither later write landing. (js's
+ *   invoke rejects there, the named gap of design 0015's K2 entry.)
  * - **A history row that can't be inserted** (a corrupt
  *   publish-history.sqlite): each handler's invoke rejects on both
  *   backends, as js's `addEntry` throws before the handler's `try`, and
@@ -855,10 +855,14 @@ describeIfCore('freedom://publish on js and on the core (real freedom-cored)', (
       // write lock (better-sqlite3, BEGIN IMMEDIATE) while a publish runs, so
       // each of the row's writes the lock covers fails with SQLITE_BUSY: the
       // core's after its 500 ms busy timeout, js's after better-sqlite3's 5 s.
+      // On js only the insert: its later writes' failure is design 0015's
+      // named gap (js rejects where the core answers), and two connections
+      // in this one process didn't hold the lock through main's update on
+      // CI's macOS runner (#1397's first run).
       test(
         backend === 'core'
           ? 'a row write the lock fails: the insert (history_insert) rejects the invoke, the update after the upload (history_update) answers { success: false }'
-          : 'a row write the lock fails: the insert rejects the invoke, and so does the update after the upload (the named gap: the core answers it)',
+          : "a row insert the lock fails rejects the invoke (addEntry throws before the handler's try)",
         async () => {
           await unload(world.current);
           await loadBackend(backend);
@@ -903,9 +907,10 @@ describeIfCore('freedom://publish on js and on the core (real freedom-cored)', (
               }
               expect(world.node.state.seen).toEqual([]);
             }
-            // The update after the upload: the lock taken as the node takes
-            // the upload, before it answers, and held until the invoke ends.
-            for (const [channel, arg] of inputs) {
+            // The update after the upload, on core: the lock taken as the node
+            // takes the upload, before it answers, and held until the invoke
+            // ends.
+            for (const [channel, arg] of backend === 'core' ? inputs : []) {
               const token = await arg();
               world.node.state.seen = [];
               world.node.state.onRequest = (request) => {
@@ -913,22 +918,22 @@ describeIfCore('freedom://publish on js and on the core (real freedom-cored)', (
               };
               const out = await played(channel, token);
               world.node.state.onRequest = null;
-              expect(lock.inTransaction).toBe(true);
-              lock.exec('ROLLBACK');
-              if (backend === 'core') {
-                // history_update: answered as a failure, the invoke kept.
-                expect({ channel, ...out }).toEqual({
-                  channel,
-                  answer: { success: false, error: HISTORY_FAILED },
-                });
-              } else {
-                // The catch's failed update throws as well: js's invoke
-                // rejects (design 0015's K2 entry, the accepted gap).
-                expect({ channel, answer: out.answer }).toEqual({ channel, answer: undefined });
-                expect(out.error.message).toMatch(/database is locked/);
-              }
-              expect(world.node.state.seen.map((r) => r.method)).toEqual(['GET', 'POST']);
-              // Neither of the row's later writes landed, on either backend.
+              const locked = lock.inTransaction;
+              if (locked) lock.exec('ROLLBACK');
+              // history_update: answered as a failure, the invoke kept, the
+              // node having taken the upload under the lock.
+              expect({
+                channel,
+                ...out,
+                locked,
+                asked: world.node.state.seen.map((r) => r.method),
+              }).toEqual({
+                channel,
+                answer: { success: false, error: HISTORY_FAILED },
+                locked: true,
+                asked: ['GET', 'POST'],
+              });
+              // Neither of the row's later writes landed.
               expect(rowOf(await newestRow())).toMatchObject({ status: 'uploading' });
             }
           } finally {
