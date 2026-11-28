@@ -1,12 +1,12 @@
 /**
- * A page's device steps on the core's Ledger backend (freedom-core design
- * 0016, "Deadlines, cancel and unplugging", deviation `cancel`; LDG-3's PR
- * 10): a Ledger's signature (page-devices.js) and send (page-core-sends.js)
- * say they can be cancelled as they start (`context.deviceWait()`) and sign
- * with the request's `signal`, which main's Reject aborts by answering the
- * request (page-requests.js `cancelIn`). The signer's LEDGER_CANCELLED is
- * the page's 4001. On the JS backend, and for a phone, neither happens: the
- * step is as before.
+ * A page's device steps for a Ledger (freedom-core design 0016, "Deadlines,
+ * cancel and unplugging", deviation `cancel`; LDG-3's PR 10; always, since
+ * PR 14 removed the JS backend): a Ledger's signature (page-devices.js) and
+ * send (page-core-sends.js) say they can be cancelled as they start
+ * (`context.deviceWait()`) and sign with the request's `signal`, which
+ * main's Reject aborts by answering the request (page-requests.js
+ * `cancelIn`). The signer's LEDGER_CANCELLED is the page's 4001. For a
+ * phone neither happens: nothing in main could stop it.
  */
 
 jest.mock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
@@ -54,7 +54,7 @@ describe('a Ledger signature (page-devices.js)', () => {
     token: 'T'.repeat(43),
   });
 
-  function signing(ledgerCancels) {
+  function signing() {
     const getSigner = jest.fn(() => ({
       signMessage: async () => {
         throw cancelled();
@@ -64,13 +64,12 @@ describe('a Ledger signature (page-devices.js)', () => {
       walletList: async () => WALLETS,
       getSigner,
       discardToken: () => {},
-      ledgerCancels: () => ledgerCancels,
     });
     return { steps, getSigner };
   }
 
-  test("on the core's backend: it says so, signs with the request's signal, and the Cancel is the page's 4001", async () => {
-    const { steps, getSigner } = signing(true);
+  test("it says so, signs with the request's signal, and the Cancel is the page's 4001", async () => {
+    const { steps, getSigner } = signing();
     const context = requestContext();
     expect(await steps.sign(context, device(), PAGE)).toEqual(REJECTED);
     expect(context.deviceWait).toHaveBeenCalledTimes(1);
@@ -79,17 +78,12 @@ describe('a Ledger signature (page-devices.js)', () => {
     ]);
   });
 
-  test('on the JS backend, and for a phone: nothing said, no signal', async () => {
-    for (const [ledgerCancels, account, type] of [
-      [false, LEDGER, 'ledger'],
-      [true, PHONE, 'remote'],
-    ]) {
-      const { steps, getSigner } = signing(ledgerCancels);
-      const context = requestContext();
-      await steps.sign(context, device(account, type), PAGE);
-      expect(context.deviceWait).not.toHaveBeenCalled();
-      expect(getSigner.mock.calls[0][1]).not.toHaveProperty('signal');
-    }
+  test('for a phone: nothing said, no signal', async () => {
+    const { steps, getSigner } = signing();
+    const context = requestContext();
+    await steps.sign(context, device(PHONE, 'remote'), PAGE);
+    expect(context.deviceWait).not.toHaveBeenCalled();
+    expect(getSigner.mock.calls[0][1]).not.toHaveProperty('signal');
   });
 });
 
@@ -104,13 +98,13 @@ describe('a Ledger send (page-core-sends.js)', () => {
     remember: false,
   });
 
-  function sends(ledgerCancels) {
+  function sends(walletIndex = LEDGER) {
     const authorizations = [];
     const signAndRecord = jest.fn(async () => {
       throw cancelled();
     });
     const steps = createCoreSends(
-      { getPermission: () => ({ walletIndex: LEDGER }), updateLastUsed: () => {}, walletList: async () => WALLETS },
+      { getPermission: () => ({ walletIndex }), updateLastUsed: () => {}, walletList: async () => WALLETS },
       {
         takeSiteTurn: async () => () => {},
         sitePaymentWaiting: async () => false,
@@ -120,14 +114,13 @@ describe('a Ledger send (page-core-sends.js)', () => {
         },
         signAndRecord,
         discardToken: () => {},
-        ledgerCancels: () => ledgerCancels,
       }
     );
     return { steps, authorizations, signAndRecord };
   }
 
-  test("on the core's backend: it says so, signs with the request's signal, and the Cancel is the page's 4001", async () => {
-    const { steps, authorizations } = sends(true);
+  test("it says so, signs with the request's signal, and the Cancel is the page's 4001", async () => {
+    const { steps, authorizations } = sends();
     const context = requestContext();
     expect(await steps.device(context, checked(), PAGE)).toEqual(REJECTED);
     expect(context.deviceWait).toHaveBeenCalledTimes(1);
@@ -135,10 +128,10 @@ describe('a Ledger send (page-core-sends.js)', () => {
     expect(authorizations[0][1]).toMatchObject({ signal: context.signal });
   });
 
-  test('on the JS backend: nothing said, no signal', async () => {
-    const { steps, authorizations } = sends(false);
+  test('for a phone: nothing said, no signal', async () => {
+    const { steps, authorizations } = sends(PHONE);
     const context = requestContext();
-    expect(await steps.device(context, checked(), PAGE)).toEqual(REJECTED);
+    await steps.device(context, checked(PHONE, 'remote'), PAGE);
     expect(context.deviceWait).not.toHaveBeenCalled();
     expect(authorizations[0][1]).not.toHaveProperty('signal');
   });

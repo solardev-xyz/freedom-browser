@@ -56,14 +56,6 @@ describe('FREEDOM_SAFE_BACKEND', () => {
     }
     expect(readSafeBackendKind({ env })).toBe('core');
   });
-
-  test("the Ledger's switch is its own", () => {
-    const env = { FREEDOM_LEDGER_BACKEND: 'core' };
-    expect(readSafeBackendKind({ packaged: false, env })).toBe('js');
-    expect(readSafeBackendKind({ packaged: false, env: { FREEDOM_SAFE_BACKEND: 'core' } })).toBe(
-      'core'
-    );
-  });
 });
 
 describe('one backend per process', () => {

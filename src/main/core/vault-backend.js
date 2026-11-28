@@ -24,8 +24,8 @@
  *   request that drives a Ledger (design 0016) goes only through
  *   `ledgerCall`, under the device watchdog its params give it, and so
  *   does a Safe owner's signature (SAFE-3), whose watchdog main's record
- *   of the owner decides too. A Ledger key's `sign.*` (LDG-3, on the
- *   core's Ledger backend) is sent so by `deviceCall`, opened in main's
+ *   of the owner decides too. A Ledger key's `sign.*` (LDG-3) is sent so
+ *   by `deviceCall`, opened in main's
  *   relay for the core's `shell.ledger_apdu` (ledger-relay.js) as it is
  *   written.
  */
@@ -209,7 +209,7 @@ function unprepared({ rule, reason }) {
 
 /**
  * A Ledger key's `sign.*` (freedom-core design 0016, "Accounts", API;
- * LDG-3's PR 7), on the core's Ledger backend: `params.key` is `{ kind:
+ * LDG-3's PR 7): `params.key` is `{ kind:
  * 'ledger', index, path, address }`, `path` the account's path from main's
  * own record snapshot (`getWalletRecord`, the LDG-3 plan's point 2). The
  * core builds every APDU and sends each to main as one `shell.ledger_apdu`;
@@ -979,10 +979,6 @@ const vaultBackend = {
     async addMnemonic(name, caller = null) {
       return (await accountsCall('accounts.add_mnemonic', named({}, name), caller)).wallet;
     },
-    /** A Ledger record main read back from the device at `path`, `matched`. */
-    async addLedger({ name, address, path }) {
-      return (await accountsCall('accounts.add_ledger', named({ address, path }, name))).wallet;
-    },
     /** A phone record whose account the phone proved, `matched`. */
     async addRemote({ name, address }) {
       return (await accountsCall('accounts.add_remote', named({ address }, name))).wallet;
@@ -1284,7 +1280,7 @@ const vaultBackend = {
    * `{ kind: 'account', index }` here; Swarm adds `bee_wallet` and
    * `publisher`; design 0016 adds a Ledger's, `{ kind: 'ledger', index,
    * path, address }`, which signs on the core's device lane through main's
-   * relay (`deviceCall`; LDG-3, on the core's Ledger backend). Inputs are
+   * relay (`deviceCall`; LDG-3). Inputs are
    * already in the core's wire form.
    */
   sign: {
@@ -1352,23 +1348,9 @@ const vaultBackend = {
     issue(params, page = null) {
       return call('approval.issue', params, page);
     },
-    /**
-     * `{ token, kind, account?, payload, handle? }` → `{ bound, safe?, receipt? }`.
-     * `receipt`: a flagged `dapp-send` spent under `page` for a device (cored
-     * 0.16.0, design 0012 "A device send's rule"), which `remember` presents.
-     */
+    /** `{ token, kind, account?, payload, handle? }` → `{ bound, safe? }`. */
     spend(params, page = null) {
       return call('approval.spend', params, page);
-    },
-    /**
-     * A device send's "Always allow" (cored 0.16.0, design 0012 "A device
-     * send's rule"): `spend`'s receipt, presented once, always under `page`
-     * with the PageContext the token was spent under, after the device
-     * signed and main recorded the send. `{ receipt }` → `{ rule: { added,
-     * reason?, durable? } }`. The receipt is a bearer secret: never logged.
-     */
-    remember(params, page) {
-      return call('approval.remember', params, page);
     },
     /** Burns a token whatever it was: `{}` for one spent or unknown too. */
     discard(token) {

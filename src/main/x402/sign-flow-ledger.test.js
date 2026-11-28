@@ -1,5 +1,5 @@
 /**
- * x402 from a Ledger account on the core's backend (sign-flow.js
+ * x402 from a Ledger account (sign-flow.js
  * `settledByLedger`, caps.js `settleTypedData`; freedom-core design 0016,
  * "x402 from a Ledger account", D2 option A, and LDG-2's L5 as built;
  * LDG-3's PR 9 and the plan's point 13), end to end through main: the real
@@ -49,7 +49,7 @@
  * Skipped unless the vectors are found (test/helpers/ledger-vectors.js):
  * FREEDOM_CORE_LEDGER_VECTORS names freedom-core's `vectors` directory, as
  * CI does at the pinned commit, and then a missing file fails the suite.
- * The JS backend's path is sign-flow.test.js's, unchanged.
+ * A phone's payment (#392's `{ signature }` form) is sign-flow.test.js's.
  */
 
 const mockState = {
@@ -106,7 +106,6 @@ jest.mock('../core/grants', () => ({
     get: (key) => mockState.caps.get(key) ?? [],
   }),
 }));
-jest.mock('../wallet/ledger/ledger-backend-kind', () => ({ ledgerBackendKind: () => 'core' }));
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: () => 100,
   getWalletRecord: (index) => mockState.records.get(index) ?? null,
@@ -116,10 +115,11 @@ jest.mock('../identity-manager', () => ({
     mockState.addressChecks.push([index, matched]);
   },
 }));
-// The JS backend's signer: never asked for a Ledger on the core's backend.
+// The signer factory (a phone's path, #392's `{ signature }` form): never
+// asked for a Ledger's payment.
 jest.mock('../wallet/signers', () => ({
   getSigner: () => {
-    throw new Error("the JS backend's Ledger signer was asked");
+    throw new Error("a signer was asked for a Ledger's payment");
   },
 }));
 jest.mock('../webrequest-dispatcher', () => ({ registerWebRequestHandler: jest.fn() }));
@@ -1021,7 +1021,7 @@ describeIfVectors('a Ledger payment on the core: whatever ends a sent settle, it
     expect(mockState.addressChecks).toEqual([]);
   });
 
-  test('another device: the record is marked mismatched, as the JS backend marks it', async () => {
+  test('another device: the record is marked mismatched, as a signature marks it', async () => {
     const [, c] = FORMS[0];
     recordFor(c);
     const fc = serveX402({

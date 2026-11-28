@@ -84,8 +84,10 @@ describe('HidSession: one handle, on its channel', () => {
       s.close();
     }
     expect(fake.handles).toHaveLength(3);
+    // Ledger's vendor ID as the HID framing's own package reads it.
+    const framing = require.resolve('@ledgerhq/hw-transport-node-hid-noevents/hid-framing');
     expect(require('./hid-host').LEDGER_VENDOR_ID).toBe(
-      require('@ledgerhq/devices').ledgerUSBVendorId
+      require('module').createRequire(framing)('@ledgerhq/devices').ledgerUSBVendorId
     );
   });
 

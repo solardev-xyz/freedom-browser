@@ -942,7 +942,6 @@ describe('Reject and the commit of a Ledger send (LDG-3 PR 10)', () => {
             guardCommit: options.guardCommit,
           }),
         discardToken: () => {},
-        ledgerCancels: () => true,
       }
     );
     return async (context) => {

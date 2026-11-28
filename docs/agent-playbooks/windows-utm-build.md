@@ -203,9 +203,8 @@ All commands run via the `cmd.exe /c '… > log 2>&1'` + poll pattern from above
    line means the prune did not run.
 
    Other native dependencies are still rebuilt here and are unrelated to
-   `better-sqlite3`: `keccak` (via `@ledgerhq/hw-app-eth`) publishes prebuilds only
-   for `darwin-x64`/`linux-x64`/`win32-x64`, so on Windows-on-ARM it is compiled
-   from source and does need MSVC + Python in the guest.
+   `better-sqlite3`. (`keccak`, which needed MSVC + Python on Windows-on-ARM, left
+   with `@ledgerhq/hw-app-eth` in LDG-3's last step.)
 
 4. **Build the distributable:**
 

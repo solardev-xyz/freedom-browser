@@ -23,7 +23,7 @@ const OWNERS = [ownerWallet(0).address, ownerWallet(2).address, ownerWallet(4).a
 
 const mockWalletRecords = {
   0: { index: 0, name: 'Main Wallet', address: OWNERS[0], type: 'mnemonic' },
-  2: { index: 2, name: 'My Stax', address: OWNERS[1], type: 'ledger' },
+  2: { index: 2, name: 'My Stax', address: OWNERS[1], type: 'ledger', path: "44'/60'/0'/0/0" },
   4: { index: 4, name: 'My Phone', address: OWNERS[2], type: 'remote' },
 };
 
@@ -74,11 +74,14 @@ jest.mock('../tx-recorder', () => ({
 jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockWalletRecords[index] || null,
   isHardwareWalletIndex: () => false,
+  recordLedgerAddressCheck: () => {},
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 // The real signer seam (../signers), for the device owners' tests at the
-// end: its Ledger and phone backends sign with the owners' test keys and
-// record when they are asked, and the core is the simulated one.
+// end: its phone backend signs with the owner's test key and records when
+// it is asked, and the core is the simulated one. A Ledger owner's
+// signature is the core's (`sign.typed_data` with the Ledger key, on its
+// device lane: design 0016, LDG-3's point 11).
 const mockCore = { calls: [] };
 const mockDeviceAsked = jest.fn();
 const mockDeviceBackend = (record) => {
@@ -92,7 +95,6 @@ const mockDeviceBackend = (record) => {
     },
   };
 };
-jest.mock('../ledger/signer', () => ({ createLedgerBackend: (record) => mockDeviceBackend(record) }));
 jest.mock('../remote/signer', () => ({ createRemoteBackend: (record) => mockDeviceBackend(record) }));
 jest.mock('../../core/vault-backend', () => ({
   vaultBackend: require('../../../../test/helpers/simulated-vault-core').simulatedVaultBackend(
@@ -454,12 +456,9 @@ describe('collectOwnerSignature', () => {
   });
 
   // Review of #799 (round 1): a SafeTx is main's own typed data, with no
-  // confirmed hash. Through the real signer seam, a Ledger or phone owner
-  // signs it only after the core has hashed and checked it.
-  describe.each([
-    ['Ledger', 2],
-    ['phone', 4],
-  ])('a %s owner, through the real signer', (_device, ownerIndex) => {
+  // confirmed hash. Through the real signer seam, a phone owner signs it
+  // only after the core has hashed and checked it.
+  describe.each([['phone', 4]])('a %s owner, through the real signer', (_device, ownerIndex) => {
     const { vaultBackend } = require('../../core/vault-backend');
 
     beforeEach(() => {
@@ -489,6 +488,48 @@ describe('collectOwnerSignature', () => {
       );
       await expect(collectOwnerSignature({ typedData, ownerIndex })).rejects.toThrow('invalid typed data');
       expect(mockDeviceAsked).not.toHaveBeenCalled();
+    });
+  });
+
+  // A Ledger owner on this JS Safe path (LDG-3's point 11): the core signs
+  // the SafeTx itself, as `sign.typed_data` with the Ledger key over its own
+  // hash of main's SafeTx, on its device lane (the core's signature is
+  // faked here by the owner's key; the lane is signer.core.test.js's).
+  describe('a Ledger owner, through the real signer', () => {
+    const { vaultBackend } = require('../../core/vault-backend');
+    const LEDGER_KEY = { kind: 'ledger', index: 2, path: "44'/60'/0'/0/0", address: OWNERS[1] };
+
+    beforeEach(() => {
+      mockCore.calls = [];
+      mockGetSigner.mockImplementationOnce((index) => jest.requireActual('../signers').getSigner(index));
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    test("the core signs the SafeTx with the Ledger key, over its own hash of it", async () => {
+      const signs = jest.spyOn(vaultBackend.sign, 'typedData').mockImplementation(async (key, data) =>
+        ownerWallet(2).signTypedData(data.domain, data.types, data.message)
+      );
+      const signature = await collectOwnerSignature({ typedData, ownerIndex: 2 });
+      expect(signature.signer).toBe(OWNERS[1]);
+      expect(signs).toHaveBeenCalledTimes(1);
+      const [key, data, digest] = signs.mock.calls[0];
+      expect(key).toEqual(LEDGER_KEY);
+      const own = TypedDataEncoder.hash(typedData.domain, withoutDomainType(typedData.types), typedData.message);
+      expect(TypedDataEncoder.hash(data.domain, data.types, data.message)).toBe(own);
+      expect(digest).toBe(own);
+      expect(mockCore.calls.filter(([method]) => method === 'typed_data.hash')).toHaveLength(1);
+    });
+
+    test('a SafeTx the core refuses is never signed', async () => {
+      const signs = jest.spyOn(vaultBackend.sign, 'typedData');
+      jest.spyOn(vaultBackend, 'typedDataHash').mockRejectedValueOnce(
+        Object.assign(new Error('invalid typed data'), { code: 'invalid_argument' })
+      );
+      await expect(collectOwnerSignature({ typedData, ownerIndex: 2 })).rejects.toThrow('invalid typed data');
+      expect(signs).not.toHaveBeenCalled();
     });
   });
 

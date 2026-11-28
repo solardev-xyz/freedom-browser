@@ -6,8 +6,8 @@
  * adds the chosen one to the wallet list. No vault unlock involved —
  * the key never leaves the device.
  *
- * On the core's Ledger backend (freedom-core design 0016, `ledger.add`,
- * deviation `discovery-busy`; LDG-3's PRs 8 and 10) the add reads the
+ * The identity core drives the Ledger (freedom-core design 0016,
+ * `ledger.add`, deviation `discovery-busy`; LDG-3's PRs 8 and 10): the add reads the
  * address with the device's display on, and the screen says to confirm it
  * there while it waits; and discovery answers LEDGER_BUSY at once while
  * another request holds the device (a signature waiting, say), which the
@@ -54,8 +54,8 @@ let detectTimer = null;
 let discoveredAccounts = [];
 let selectedAccount = null;
 let accountAdded = false;
-// An add in flight: on the core's backend `ledger.add` waits for the user
-// to confirm the address on the Ledger, and no discovery runs meanwhile.
+// An add in flight: `ledger.add` waits for the user to confirm the address
+// on the Ledger, and no discovery runs meanwhile.
 let adding = false;
 
 export function initConnectLedger() {
@@ -184,8 +184,8 @@ function setStatus(message, { error = false } = {}) {
 const setStatusError = (message) => setStatus(message, { error: true });
 
 /**
- * A detection attempt that failed. A busy Ledger (on the core's backend,
- * another request holds it: a signature waiting, say) is a wait, not a
+ * A detection attempt that failed. A busy Ledger (another request holds
+ * it: a signature waiting, say) is a wait, not a
  * failure: the line says so with its spinner, and the next poll moves on
  * once the device is free.
  */
@@ -287,22 +287,18 @@ function renderAccountList() {
 }
 
 /**
- * How the add names the chosen account. Main lists an account it found on
- * the core's backend with its scheme and index (freedom-core design 0016,
- * `ledger.add`): the chrome sends those, never an address, and the core
- * reads the address from the device for the user to confirm there. An
- * account the JS backend found keeps today's address and path, which main
- * checks against the device.
+ * How the add names the chosen account: main lists each account it found
+ * with its scheme and index (freedom-core design 0016, `ledger.add`), and
+ * the chrome sends those, never an address; the core reads the address
+ * from the device for the user to confirm there.
  */
 function accountToAdd(account) {
-  return Number.isSafeInteger(account.index) && typeof account.scheme === 'string'
-    ? [account.scheme, account.index]
-    : [account.address, account.path];
+  return [account.scheme, account.index];
 }
 
 /**
- * The add waits for the user to confirm `account`'s address on the Ledger
- * (the core's backend), or no longer (null).
+ * The add waits for the user to confirm `account`'s address on the Ledger,
+ * or no longer (null).
  */
 function showConfirmOnDevice(account) {
   confirmEl?.classList.toggle('hidden', !account);
@@ -322,21 +318,20 @@ function setDiscoveryControlsDisabled(disabled) {
 async function handleAddAccount() {
   if (!selectedAccount || adding) return;
 
-  // The add can wait minutes on the device (the core's backend shows the
-  // address there to confirm), and the core answers discovery LEDGER_BUSY
+  // The add can wait minutes on the device (the core shows the address
+  // there to confirm), and the core answers discovery LEDGER_BUSY
   // meanwhile: the screen stops polling until the add settles.
   adding = true;
   stopDetectLoop();
   setDiscoveryControlsDisabled(true);
   // The core reads the address with the display on: the user confirms it
-  // on the device. On the JS backend the add shows nothing there.
-  const onDevice = window.ledger?.coreBackend === true;
+  // on the device.
   if (submitBtn) {
     submitBtn.disabled = true;
-    submitBtn.textContent = onDevice ? CONFIRM_LABEL : 'Adding…';
+    submitBtn.textContent = CONFIRM_LABEL;
   }
   hideError();
-  if (onDevice) showConfirmOnDevice(selectedAccount);
+  showConfirmOnDevice(selectedAccount);
 
   try {
     const result = await window.ledger.addAccount(

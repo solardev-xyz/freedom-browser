@@ -1153,23 +1153,23 @@ describe("a tab the Agent holds: its sheet answers the core's connect and signat
         expect(env.state.signers).toEqual([]);
       } else {
         // The signer was handed the core's token on the sheet's handle, with
-        // main's custody check as its last step.
-        expect(env.state.signers).toEqual([
-          [
-            LEDGER_INDEX,
-            {
-              confirmation: {
-                token: 'tok',
-                kind: 'sign-message',
-                account: LEDGER_INDEX,
-                payload: { message: MESSAGE },
-                handle: asked.answer.handle,
-                page: expect.objectContaining({ origin: KEY_A, agent: true }),
-              },
-              beforeSign: expect.any(Function),
-            },
-          ],
-        ]);
+        // main's custody check as its last step, and the request's signal
+        // (main's own cancel, LDG-3's PR 10).
+        expect(env.state.signers).toHaveLength(1);
+        const [index, { signal, ...authorized }] = env.state.signers[0];
+        expect(index).toBe(LEDGER_INDEX);
+        expect(authorized).toEqual({
+          confirmation: {
+            token: 'tok',
+            kind: 'sign-message',
+            account: LEDGER_INDEX,
+            payload: { message: MESSAGE },
+            handle: asked.answer.handle,
+            page: expect.objectContaining({ origin: KEY_A, agent: true }),
+          },
+          beforeSign: expect.any(Function),
+        });
+        expect(signal).toBeInstanceOf(AbortSignal);
       }
       expect(env.state.signed).toEqual(when ? [] : [['message', MESSAGE]]);
       // The token is burnt once main's step ends, spent or not.

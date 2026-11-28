@@ -654,32 +654,15 @@
       "issues": []
     },
     {
-      "name": "@ledgerhq/hw-app-eth",
-      "version": "7.11.1",
+      "name": "@ledgerhq/hw-transport-node-hid-noevents",
+      "version": "6.36.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/LedgerHQ/ledger-live" },
       "license": {
         "spdx": ["Apache-2.0"],
         "raw": "Apache-2.0",
-        "license_files": ["LICENSE"],
-        "notice_required": true
-      },
-      "bundled_with_app": true,
-      "linking_or_integration": "js-import",
-      "risk": "green",
-      "issues": []
-    },
-    {
-      "name": "@ledgerhq/hw-transport-node-hid",
-      "version": "6.33.5",
-      "type": "direct",
-      "scope": "runtime",
-      "source": { "ecosystem": "npm", "url": "https://github.com/LedgerHQ/ledger-live" },
-      "license": {
-        "spdx": ["Apache-2.0"],
-        "raw": "Apache-2.0",
-        "license_files": ["LICENSE"],
+        "license_files": ["LICENSE.txt"],
         "notice_required": true
       },
       "bundled_with_app": true,
@@ -866,7 +849,7 @@
     {
       "name": "node-hid",
       "version": "2.1.2",
-      "type": "transitive",
+      "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/node-hid/node-hid" },
       "license": {
@@ -967,10 +950,10 @@
     }
   ],
   "production_license_distribution": {
-    "unique_packages": 359,
+    "unique_packages": 295,
     "counts": {
-      "MIT": 232,
-      "Apache-2.0": 58,
+      "MIT": 178,
+      "Apache-2.0": 48,
       "ISC": 22,
       "BSD-3-Clause": 17,
       "MPL-2.0": 10,
@@ -1137,7 +1120,7 @@
     }
   ],
   "summary": {
-    "green": 352,
+    "green": 288,
     "yellow": 3,
     "orange": 5,
     "red": 0,

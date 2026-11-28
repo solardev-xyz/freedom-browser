@@ -55,17 +55,6 @@ describe('mapLedgerError', () => {
     expect(mapped.message).not.toMatch(/reconnect/i);
   });
 
-  test('maps the blind-signing error class hw-app-eth actually throws', () => {
-    // The tx-signing path rewrites 0x6a80 into this named error, which
-    // carries no statusCode of its own.
-    const { EthAppPleaseEnableContractData } = require('@ledgerhq/hw-app-eth/lib/errors');
-    const err = new EthAppPleaseEnableContractData(
-      'Please enable Blind signing or Contract data in the Ethereum app Settings'
-    );
-    expect(err.statusCode).toBeUndefined();
-    expect(mapLedgerError(err).code).toBe(LEDGER_ERROR_CODES.BLIND_SIGNING_REQUIRED);
-  });
-
   test('maps node-hid "cannot open device" message', () => {
     expect(mapLedgerError(new Error('cannot open device with path X')).code)
       .toBe(LEDGER_ERROR_CODES.DEVICE_NOT_FOUND);

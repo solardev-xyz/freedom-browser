@@ -1,14 +1,12 @@
 /**
- * Tests for the Connect Ledger screen, on both Ledger backends
- * (FREEDOM_LEDGER_BACKEND; freedom-core design 0016, LDG-3's PR 8):
- * - `js`: `window.ledger` is a scripted bridge, answering as main's JS
- *   backend does (transport.js, account-checks.js);
- * - `core`: `window.ledger` reaches main's own IPC handlers on the core's
- *   backend (wallet/ledger/ipc.js, identity-manager.js, through
- *   core-accounts.js and vault-backend.js's `ledgerCall`), with a scripted
- *   core that plays `ledger.accounts` and `ledger.add`
- *   (test/helpers/fake-ledger-accounts-core.js), main's relay, and a
- *   seeded device behind it; the core and main share one vault-meta.json.
+ * Tests for the Connect Ledger screen (freedom-core design 0016, LDG-3's
+ * PRs 8 and 14: the core drives the Ledger): `window.ledger` reaches main's
+ * own IPC handlers (wallet/ledger/ipc.js, identity-manager.js, through
+ * core-accounts.js and vault-backend.js's `ledgerCall`), with a scripted
+ * core that plays `ledger.accounts` and `ledger.add`
+ * (test/helpers/fake-ledger-accounts-core.js), main's relay, and a seeded
+ * device behind it; the core and main share one vault-meta.json. A few
+ * cases of the screen alone use a scripted bridge.
  *
  * The detect step: the spinner beside the status text is the screen's only
  * claim that detection is still running. When a detection attempt fails
@@ -84,15 +82,12 @@ async function startCoreWorld() {
 }
 
 /**
- * Main's handlers on the core's backend, loaded into this test's module
+ * Main's handlers, loaded into this test's module
  * registry with the world's client and relay as core-process.js's, and the
  * bridge the chrome's preload gives the screen over them.
  */
 function mainBridge(world) {
   const silentLogger = () => ({ ...silent, log() {} });
-  const unused = () => {
-    throw new Error('the JS backend’s transport is not used on the core’s');
-  };
   process.env.FREEDOM_IDENTITY_DATA = world.identityDir;
   const main = loadMainModule(require.resolve('../../../main/identity-manager'), {
     userDataDir: world.identityDir,
@@ -101,13 +96,6 @@ function mainBridge(world) {
       [require.resolve('../../../main/core/core-process')]: () => ({
         getCoreClient: () => world.client,
         getLedgerRelay: () => world.relay,
-      }),
-      [require.resolve('../../../main/wallet/ledger/ledger-backend-kind')]: () => ({
-        ledgerBackendKind: () => 'core',
-      }),
-      [require.resolve('../../../main/wallet/ledger/transport')]: () => ({
-        listAccounts: unused,
-        readAddresses: unused,
       }),
     },
   });
@@ -178,8 +166,6 @@ const loadScreen = async ({ world = null } = {}) => {
         getAccounts: jest.fn(async () => ({ success: true, accounts: [] })),
         addAccount: jest.fn(),
       };
-  // preload.js's switch: the core drives the Ledger (LDG-3).
-  bridge.coreBackend = Boolean(world);
   global.window = { ledger: bridge };
   global.document = createDocument({ elementsById });
 
@@ -240,67 +226,40 @@ const loadScreen = async ({ world = null } = {}) => {
 };
 
 /**
- * One backend's way to script the device and to let the screen run:
- * `failsLocked()`, `waits()`, `ready()`, and `settled()` once the screen's
- * requests are answered. On `js` a request is the bridge's mock; on `core`
- * it runs through main, the core, the relay and the device, in real turns
- * of the event loop (setTimeout alone is faked, for the poll).
+ * The way to script the device and to let the screen run: `failsLocked()`,
+ * `waits()`, `ready()`, and `settled()` once the screen's requests are
+ * answered. A request runs through main, the core, the relay and the
+ * device, in real turns of the event loop (setTimeout alone is faked, for
+ * the poll).
  */
-const BACKENDS = {
-  js: {
-    useTimers: () => jest.useFakeTimers(),
-    async start() {
-      return { world: null };
-    },
-    failsLocked: (ctx) =>
-      ctx.getAccounts.mockResolvedValue({
-        success: false,
-        error: LOCKED,
-        code: 'LEDGER_DEVICE_LOCKED',
-      }),
-    waits: (ctx) => ctx.getAccounts.mockReturnValue(new Promise(() => {})),
-    failsBusy: (ctx) =>
-      ctx.getAccounts.mockResolvedValue({ success: false, error: BUSY, code: 'LEDGER_BUSY' }),
-    ready: (ctx) =>
-      ctx.getAccounts.mockResolvedValue({
-        success: true,
-        accounts: [{ address: deviceAccount('device-a', live(0)).address, path: live(0) }],
-      }),
-    settled: () => flushMicrotasks(),
+const CORE = {
+  useTimers: () => jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] }),
+  async start() {
+    return { world: await startCoreWorld() };
   },
-  core: {
-    useTimers: () =>
-      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] }),
-    async start() {
-      return { world: await startCoreWorld() };
-    },
-    failsLocked: (ctx) => {
-      ctx.world.device.script = () => '5515';
-    },
-    waits: (ctx) => {
-      ctx.world.device.script = () => ({ hold: true });
-    },
-    failsBusy: (ctx) => {
-      ctx.world.device.script = () => ({ fail: 'busy' });
-    },
-    ready: (ctx) => {
-      ctx.world.device.script = null;
-    },
-    async settled(ctx) {
-      // Every request the screen made has its answer, and the relay holds no parent.
-      await flushMicrotasks();
-      await until(
-        () => ctx.inFlight() === 0 && ctx.world.relay.stats().parents === 0,
-        'the core to answer'
-      );
-      await settle();
-      await flushMicrotasks();
-    },
+  failsLocked: (ctx) => {
+    ctx.world.device.script = () => '5515';
+  },
+  waits: (ctx) => {
+    ctx.world.device.script = () => ({ hold: true });
+  },
+  failsBusy: (ctx) => {
+    ctx.world.device.script = () => ({ fail: 'busy' });
+  },
+  ready: (ctx) => {
+    ctx.world.device.script = null;
+  },
+  async settled(ctx) {
+    // Every request the screen made has its answer, and the relay holds no parent.
+    await flushMicrotasks();
+    await until(() => ctx.inFlight() === 0 && ctx.world.relay.stats().parents === 0, 'the core to answer');
+    await settle();
+    await flushMicrotasks();
   },
 };
 
-describe.each(Object.keys(BACKENDS))('connect ledger on the %s backend', (backend) => {
-  const driver = BACKENDS[backend];
+describe('connect ledger, through main and the core', () => {
+  const driver = CORE;
   let ctx;
 
   const open = async ({ seed } = {}) => {
@@ -354,7 +313,7 @@ describe.each(Object.keys(BACKENDS))('connect ledger on the %s backend', (backen
       driver.waits(ctx);
 
       await ctx.mod.openConnectLedger();
-      if (ctx.world) await until(() => ctx.world.devices.held.length === 1, 'the held APDU');
+      await until(() => ctx.world.devices.held.length === 1, 'the held APDU');
       await flushMicrotasks();
 
       expect(ctx.statusText.textContent).toBe('Looking for your Ledger…');
@@ -363,7 +322,7 @@ describe.each(Object.keys(BACKENDS))('connect ledger on the %s backend', (backen
     });
 
     // LDG-3's PR 10 (design 0016, deviation `discovery-busy`): on the
-    // core's backend discovery answers LEDGER_BUSY at once while another
+    // core's discovery answers LEDGER_BUSY at once while another
     // request holds the device (a signature waiting): a wait, not a failure.
     test('a busy Ledger keeps the spinner, says so, and polls on until it is free', async () => {
       await open();
@@ -403,7 +362,7 @@ describe.each(Object.keys(BACKENDS))('connect ledger on the %s backend', (backen
       await ctx.mod.closeConnectLedger();
       driver.waits(ctx);
       await ctx.mod.openConnectLedger();
-      if (ctx.world) await until(() => ctx.world.devices.held.length === 1, 'the held APDU');
+      await until(() => ctx.world.devices.held.length === 1, 'the held APDU');
       await flushMicrotasks();
 
       expect(ctx.statusText.textContent).toBe('Looking for your Ledger…');
@@ -422,13 +381,6 @@ describe.each(Object.keys(BACKENDS))('connect ledger on the %s backend', (backen
 
     test('the user is told which accounts, and the wallet list is reloaded', async () => {
       await open({ seed: (world) => world.writeMeta([{ ...OLD, type: 'ledger' }]) });
-      if (backend === 'js') {
-        ctx.getAccounts.mockResolvedValue({
-          success: true,
-          accounts: [{ address: '0xabc', path: live(0) }],
-          mismatched: [OLD],
-        });
-      }
 
       await ctx.mod.openConnectLedger();
       await driver.settled(ctx);
@@ -439,25 +391,20 @@ describe.each(Object.keys(BACKENDS))('connect ledger on the %s backend', (backen
           "but can't sign or own a Safe until you connect the Ledger that holds it."
       );
       expect(ctx.loadDerivedWallets).toHaveBeenCalled();
-      if (ctx.world) {
-        // The core checked the record after discovery's APDUs and kept the result.
-        expect(ctx.world.readMeta().derivedWallets[1].addressCheck).toBe('mismatched');
-      }
+      // The core checked the record after discovery's APDUs and kept the result.
+      expect(ctx.world.readMeta().derivedWallets[1].addressCheck).toBe('mismatched');
     });
 
     test('nothing is said when every account matches', async () => {
       const held = { ...OLD, name: 'Held', address: deviceAccount('device-a', live(1)).address };
       await open({ seed: (world) => world.writeMeta([{ ...held, type: 'ledger' }]) });
-      if (backend === 'js') {
-        ctx.getAccounts.mockResolvedValue({ success: true, accounts: [], mismatched: [] });
-      }
 
       await ctx.mod.openConnectLedger();
       await driver.settled(ctx);
 
       expect(ctx.showInlineError).not.toHaveBeenCalled();
       expect(ctx.loadDerivedWallets).not.toHaveBeenCalled();
-      if (ctx.world) expect(ctx.world.readMeta().derivedWallets[1].addressCheck).toBe('matched');
+      expect(ctx.world.readMeta().derivedWallets[1].addressCheck).toBe('matched');
     });
   });
 
@@ -473,12 +420,6 @@ describe.each(Object.keys(BACKENDS))('connect ledger on the %s backend', (backen
       const onDevice = deviceAccount('device-a', live(0)).address;
       await open();
       await toAccountsStep();
-      if (backend === 'js') {
-        ctx.addAccount.mockResolvedValue({
-          success: true,
-          wallet: { index: HARDWARE_INDEX_BASE, name: 'My Stax', address: onDevice },
-        });
-      }
 
       ctx.choose(ctx.listed()[0]);
       ctx.nameInput.value = ' My Stax ';
@@ -486,63 +427,46 @@ describe.each(Object.keys(BACKENDS))('connect ledger on the %s backend', (backen
       await driver.settled(ctx);
       await flushMicrotasks();
 
-      // The JS backend's account by its address and path; the core's by its
-      // scheme and index, never an address.
-      expect(ctx.addAccount).toHaveBeenCalledWith(
-        'My Stax',
-        ...(backend === 'js' ? [onDevice, live(0)] : ['live', 0])
-      );
+      // The account by its scheme and index, never an address.
+      expect(ctx.addAccount).toHaveBeenCalledWith('My Stax', 'live', 0);
       expect(ctx.successView.classList.contains('hidden')).toBe(false);
       expect(ctx.resultName.textContent).toBe('My Stax');
       expect(ctx.resultAddress.textContent).toBe(onDevice);
       expect(ctx.activateAddedWallet).toHaveBeenCalledWith(
         expect.objectContaining({ address: onDevice })
       );
-      if (ctx.world) {
-        // The device showed the address for the user to confirm, and the
-        // core wrote the record.
-        expect(ctx.world.devices.bytes().at(-1).slice(0, 8)).toBe('e0020100');
-        expect(ctx.world.readMeta().derivedWallets[1]).toEqual({
-          index: HARDWARE_INDEX_BASE,
-          name: 'My Stax',
-          address: onDevice,
-          type: 'ledger',
-          path: live(0),
-          addressCheck: 'matched',
-        });
-        expect(ctx.world.core().requests('accounts.add_ledger')).toEqual([]);
-      }
+      // The device showed the address for the user to confirm, and the
+      // core wrote the record.
+      expect(ctx.world.devices.bytes().at(-1).slice(0, 8)).toBe('e0020100');
+      expect(ctx.world.readMeta().derivedWallets[1]).toEqual({
+        index: HARDWARE_INDEX_BASE,
+        name: 'My Stax',
+        address: onDevice,
+        type: 'ledger',
+        path: live(0),
+        addressCheck: 'matched',
+      });
+      expect(ctx.world.core().requests('accounts.add_ledger')).toEqual([]);
     });
 
     test('no discovery while the add waits; the success step stays after it', async () => {
       await open();
       await toAccountsStep();
-      let finish;
-      if (backend === 'js') {
-        ctx.addAccount.mockReturnValue(new Promise((resolve) => (finish = resolve)));
-      } else {
-        // The user hasn't confirmed the address on the device yet.
-        ctx.world.device.script = (apdu) => (apdu[2] === 0x01 ? { hold: true } : undefined);
-      }
+      // The user hasn't confirmed the address on the device yet.
+      ctx.world.device.script = (apdu) => (apdu[2] === 0x01 ? { hold: true } : undefined);
       const asked = ctx.getAccounts.mock.calls.length;
 
       ctx.choose(ctx.listed()[0]);
       ctx.submitBtn.dispatch('click');
-      if (ctx.world)
-        await until(() => ctx.world.devices.held.length === 1, 'the add on the device');
+      await until(() => ctx.world.devices.held.length === 1, 'the add on the device');
       await flushMicrotasks();
 
-      // On the core's backend the device shows the address: the screen says
-      // to confirm it there (LDG-3's PR 10). The JS backend shows nothing.
+      // The device shows the address: the screen says to confirm it there
+      // (LDG-3's PR 10).
       const chosen = ctx.listed()[0].address;
-      if (backend === 'core') {
-        expect(ctx.submitBtn.textContent).toBe('Confirm on your Ledger…');
-        expect(ctx.confirmEl.classList.contains('hidden')).toBe(false);
-        expect(ctx.confirmText.textContent).toBe(`Check that your Ledger shows ${chosen}, and approve it there.`);
-      } else {
-        expect(ctx.submitBtn.textContent).toBe('Adding…');
-        expect(ctx.confirmEl.classList.contains('hidden')).toBe(true);
-      }
+      expect(ctx.submitBtn.textContent).toBe('Confirm on your Ledger…');
+      expect(ctx.confirmEl.classList.contains('hidden')).toBe(false);
+      expect(ctx.confirmText.textContent).toBe(`Check that your Ledger shows ${chosen}, and approve it there.`);
       expect(ctx.schemeSelect.disabled).toBe(true);
       expect(ctx.loadMoreBtn.disabled).toBe(true);
       ctx.schemeSelect.dispatch('change');
@@ -550,20 +474,11 @@ describe.each(Object.keys(BACKENDS))('connect ledger on the %s backend', (backen
       await jest.advanceTimersByTimeAsync(10 * 1500);
       await flushMicrotasks();
       expect(ctx.getAccounts.mock.calls.length).toBe(asked);
-      if (ctx.world) {
-        expect(ctx.world.core().requests('ledger.accounts')).toHaveLength(asked);
-      }
+      expect(ctx.world.core().requests('ledger.accounts')).toHaveLength(asked);
 
       const address = deviceAccount('device-a', live(0)).address;
-      if (backend === 'js') {
-        finish({
-          success: true,
-          wallet: { index: HARDWARE_INDEX_BASE, name: 'Ledger 1', address },
-        });
-      } else {
-        ctx.world.devices.release(addressAnswer('device-a', live(0)).toString('hex'));
-      }
-      await (ctx.world ? driver.settled(ctx) : flushMicrotasks());
+      ctx.world.devices.release(addressAnswer('device-a', live(0)).toString('hex'));
+      await driver.settled(ctx);
       await flushMicrotasks();
       expect(ctx.successView.classList.contains('hidden')).toBe(false);
       expect(ctx.resultAddress.textContent).toBe(address);
@@ -580,15 +495,7 @@ describe.each(Object.keys(BACKENDS))('connect ledger on the %s backend', (backen
     test('a failed add hands the controls back', async () => {
       await open();
       await toAccountsStep();
-      if (backend === 'js') {
-        ctx.addAccount.mockResolvedValue({
-          success: false,
-          error: 'Request rejected on the Ledger device.',
-          code: 'LEDGER_USER_REJECTED',
-        });
-      } else {
-        ctx.world.device.script = (apdu) => (apdu[2] === 0x01 ? '6985' : undefined);
-      }
+      ctx.world.device.script = (apdu) => (apdu[2] === 0x01 ? '6985' : undefined);
 
       ctx.choose(ctx.listed()[0]);
       ctx.submitBtn.dispatch('click');
@@ -604,16 +511,16 @@ describe.each(Object.keys(BACKENDS))('connect ledger on the %s backend', (backen
       expect(ctx.submitBtn.textContent).toBe('Add Account');
       expect(ctx.schemeSelect.disabled).toBe(false);
       expect(ctx.loadMoreBtn.disabled).toBe(false);
-      if (ctx.world) expect(ctx.world.readMeta().derivedWallets).toEqual([MAIN]);
+      expect(ctx.world.readMeta().derivedWallets).toEqual([MAIN]);
     });
   });
 });
 
-describe('connect ledger on the core backend: the address is the device’s', () => {
+describe('connect ledger: the address is the device’s', () => {
   let ctx;
 
   beforeEach(() => {
-    BACKENDS.core.useTimers();
+    CORE.useTimers();
     jest.spyOn(console, 'error').mockImplementation(() => {});
     jest.spyOn(console, 'log').mockImplementation(() => {});
   });
@@ -636,13 +543,13 @@ describe('connect ledger on the core backend: the address is the device’s', ()
     const world = await startCoreWorld();
     ctx = { ...(await loadScreen({ world })), world };
     await ctx.mod.openConnectLedger();
-    await BACKENDS.core.settled(ctx);
+    await CORE.settled(ctx);
     const planted = deviceAccount('device-b', live(0)).address;
     // The account as the chrome holds it, its address changed.
     ctx.choose({ ...ctx.listed()[0], address: planted });
 
     ctx.submitBtn.dispatch('click');
-    await BACKENDS.core.settled(ctx);
+    await CORE.settled(ctx);
     await flushMicrotasks();
 
     const onDevice = deviceAccount('device-a', live(0)).address;

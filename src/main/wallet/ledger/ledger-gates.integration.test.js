@@ -1,7 +1,7 @@
 /**
  * LDG-3's gates (freedom-core design 0016; the LDG-3 plan's PR 12): every
- * Ledger path main drives on the core's backend (FREEDOM_LEDGER_BACKEND=
- * core), end to end through the real freedom-cored the build pins, with a
+ * Ledger path main drives (the core's, the only one since PR 14), end to
+ * end through the real freedom-cored the build pins, with a
  * fake HID Ledger answering from freedom-core's `vectors/ledger.json`.
  *
  * What runs is main's own: the signer factory's core Ledger backend
@@ -74,10 +74,6 @@ jest.mock('../../logger', () => ({
   warn: jest.fn(),
   error: jest.fn(),
   debug: jest.fn(),
-}));
-jest.mock('./ledger-backend-kind', () => ({
-  ledgerBackendKind: () => 'core',
-  readLedgerBackendKind: () => 'core',
 }));
 
 const mockWorld = { current: null };
@@ -220,7 +216,7 @@ function relayClock() {
 
 /**
  * A world: an identity directory holding `meta` as vault-meta.json, the real
- * core serving it with main's relay on the core's backend, and the
+ * core serving it with main's relay, and the
  * reference's device behind main's HID layer.
  */
 async function startWorld(meta) {
@@ -260,7 +256,6 @@ async function startWorld(meta) {
   };
   const relay = registerLedgerRelay(client, {
     log,
-    backendKind: () => 'core',
     openDevice: () => new HidDevice({ host }),
     ...clock.deps,
   });

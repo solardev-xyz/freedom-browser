@@ -6,9 +6,8 @@
  * routes a Ledger owner's signature of a pending SafeTx here, and
  * core-messages.js one of a page's SafeMessage.
  *
- * - **Only on the core's Ledger backend** (point 4: FREEDOM_LEDGER_BACKEND
- *   =core): on the JS one a Ledger owner is refused, unsent
- *   (SAFE_UNSUPPORTED), and its row shows it can't sign here.
+ * - **A Ledger record with a path** (point 4): any other owner is refused
+ *   here, unsent (SAFE_UNSUPPORTED).
  * - **A SafeTx** (`signPending`): at the owner's turn main reads the
  *   pending entry again (`safe_pending.get`, into its read-only copy,
  *   pending-store.js): the SafeTx the board named, for the Safe main's
@@ -97,17 +96,12 @@ function isLedgerOwner(owner) {
 }
 
 /**
- * The Ledger owner's record, on the core's Ledger backend only (point 4):
- * on the JS one, SAFE_UNSUPPORTED, unsent.
+ * The Ledger owner's record (point 4): a record that isn't a Ledger's with
+ * a path is SAFE_UNSUPPORTED, unsent.
  */
 function ledgerOwner(owner) {
-  const { ledgerBackendKind } = require('../ledger/ledger-backend-kind');
   const { record, WALLET_TYPES } = walletRecord(owner);
-  if (
-    ledgerBackendKind() !== 'core' ||
-    record?.type !== WALLET_TYPES.LEDGER ||
-    typeof record.path !== 'string'
-  ) {
+  if (record?.type !== WALLET_TYPES.LEDGER || typeof record.path !== 'string') {
     throw codedError(UNAVAILABLE, SAFE_UNSUPPORTED);
   }
   return record;

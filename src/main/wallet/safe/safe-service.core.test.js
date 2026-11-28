@@ -82,7 +82,6 @@ jest.mock('../../identity-manager', () => ({
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 jest.mock('../../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
-jest.mock('../ledger/signer', () => ({ createLedgerBackend: () => ({}) }));
 jest.mock('../remote/signer', () => ({ createRemoteBackend: () => ({}) }));
 
 // Main's own chain reads, today's path only: none on the core.

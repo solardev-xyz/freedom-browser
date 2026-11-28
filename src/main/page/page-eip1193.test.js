@@ -1037,7 +1037,7 @@ describe('{ device } answers (0012 APB-4b)', () => {
     return { answer: await asked, shown };
   }
 
-  test('a Ledger\'s message and typed data: the token as a confirmation for the request\'s PageContext and handle, the core\'s payload presented, then discarded', async () => {
+  test('a Ledger\'s message and typed data: the token as a confirmation for the request\'s PageContext and handle, the core\'s payload presented, cancellable, then discarded', async () => {
     const { env, calls } = deviceSetup();
     const page = env.tab();
     let pc;
@@ -1047,9 +1047,15 @@ describe('{ device } answers (0012 APB-4b)', () => {
     });
     const { answer, shown } = await approveOne(env, page, 'personal_sign', [MESSAGE, SECOND]);
     expect(answer).toEqual({ result: '0x' + 'de'.repeat(65) });
-    expect(calls.signers).toEqual([
-      [LEDGER, { confirmation: { token: TOKEN, kind: 'sign-message', account: LEDGER, payload: { message: MESSAGE }, handle: shown.handle, page: pc } }],
-    ]);
+    expect(calls.signers).toHaveLength(1);
+    const [index, { signal, ...authorized }] = calls.signers[0];
+    expect(index).toBe(LEDGER);
+    expect(authorized).toEqual({
+      confirmation: { token: TOKEN, kind: 'sign-message', account: LEDGER, payload: { message: MESSAGE }, handle: shown.handle, page: pc },
+    });
+    // The request's signal: main's own cancel of the core's `sign.*` once
+    // the request is answered (LDG-3's PR 10).
+    expect(signal).toBeInstanceOf(AbortSignal);
     expect(calls.signed).toEqual([['message', MESSAGE]]);
     expect(env.state.discarded).toEqual([TOKEN]);
 
@@ -1188,7 +1194,6 @@ const CORE_TX = Object.freeze({
 });
 const FEE = { gasLimit: '21000', gasPrice: '1000000000', estimate: '21000000000000' };
 const SEND_HASH = '0x' + 'ab'.repeat(32);
-const RECEIPT = 'e'.repeat(32);
 const SEND_MISMATCH = { code: -32603, message: "The identity core's send doesn't match the request" };
 const DEVICE_MISMATCH = { code: -32603, message: "The identity core's device answer doesn't match the request" };
 
@@ -1227,7 +1232,6 @@ function payments() {
     turns: [],
     signed: [],
     committed: [],
-    remembered: [],
     safes: [],
     checks: [],
     busy: false,
@@ -1238,9 +1242,9 @@ function payments() {
     afterCommit: null,
     recorded: true,
     rule: null,
-    // A Ledger on the core's backend (design 0016): its signer hears the
-    // core's rule reply, as a vault send's does, and gets no receipt.
-    ledgerOnCore: null,
+    // A Ledger's signer (design 0016) hears the rule the core wrote as it
+    // signed, as a vault send's does: this reply's `rule`, or none.
+    ledgerRule: null,
   };
   paid.deps = {
     takeSiteTurn: async (site, { wait }) => {
@@ -1254,10 +1258,8 @@ function payments() {
       const presented = toCoreTransaction(buildTransaction({ ...tx, nonce: 7 })).tx;
       if (paid.refuse) throw paid.refuse;
       const { authorized } = signer;
-      // A Ledger's spend of a flagged token gives a receipt; on the core's
-      // backend the core writes the rule as it signs, and says so.
-      if (authorized.confirmation?.account === LEDGER && paid.ledgerOnCore) authorized.onRule(paid.ledgerOnCore.rule);
-      else if (authorized.confirmation?.account === LEDGER) authorized.onReceipt({ receipt: RECEIPT, page: authorized.confirmation.page });
+      // A Ledger's: the core writes the rule as it signs, and says so.
+      if (authorized.confirmation?.account === LEDGER) authorized.onRule(paid.ledgerRule);
       paid.signed.push({ index: signer.index, authorized, presented, tx, context });
       await paid.during?.();
       if (paid.failAfterSign) throw paid.failAfterSign;
@@ -1273,10 +1275,6 @@ function payments() {
     checkStanding: async (page, request) => {
       paid.checks.push({ page, request });
       return (typeof paid.rule === 'function' ? paid.rule() : paid.rule) ?? { covered: true, reason: null };
-    },
-    rememberDeviceSend: async (held) => {
-      paid.remembered.push({ ...held });
-      return { added: true };
     },
     reserveSafeSend: () => ({ release: () => {} }),
     spendSafe: async (confirmation) => {
@@ -1476,7 +1474,7 @@ describe('sends through the relay (0012 APB-4c)', () => {
     expect(env.core.sent.at(-1).params.world.paused).toBe(true);
   });
 
-  test('a device\'s send: a Ledger\'s spend presents the core\'s payload with the handle and PageContext, and its receipt is presented once the send is recorded; a phone\'s job gets the same; a Safe\'s safe-send is spent for its approval; a payload for another send is refused, nothing spent', async () => {
+  test('a device\'s send: a Ledger\'s signer presents the core\'s payload with the handle and PageContext, cancellable; a phone\'s job gets the same; a Safe\'s safe-send is spent for its approval; a payload for another send is refused, nothing spent', async () => {
     const { env, paid } = sendSetup();
     const page = env.tab();
     const deviceSend = (type, account) => (answer) => ({
@@ -1497,7 +1495,9 @@ describe('sends through the relay (0012 APB-4c)', () => {
       page: pc,
     });
     expect(paid.signed[0].presented).toEqual({ ...CORE_TX, nonce: '7' });
-    expect(paid.remembered).toEqual([{ receipt: RECEIPT, page: pc }]);
+    // The user's Reject reaches it while the Ledger waits (LDG-3's PR 10).
+    expect(paid.signed[0].authorized.signal).toBeInstanceOf(AbortSignal);
+    expect(paid.signed[0].authorized).not.toHaveProperty('onReceipt');
     env.state.grants.set('*', { walletIndex: PHONE });
     sending(env, (id, pc0) => sendAsk(id, pc0, { account: PHONE }), deviceSend('remote', PHONE));
     const phone = await approveSend(env, page);
@@ -1660,30 +1660,7 @@ describe('sends through the relay (0012 APB-4c)', () => {
     expect(env.state.touched).toEqual([]);
   });
 
-  test('a Ledger\'s send with "Always allow": one not recorded, or one that fails after the device signed, presents no receipt and writes no rule; a recorded one presents it', async () => {
-    const { env, paid } = sendSetup();
-    const page = env.tab();
-    env.state.grants.set('*', { walletIndex: LEDGER });
-    sending(env, (id, pc) => sendAsk(id, pc, { account: LEDGER }), deviceSendOf('ledger', LEDGER));
-    paid.recorded = false;
-    expect((await approveSend(env, page, { alwaysAllow: true })).answer).toEqual({ result: SEND_HASH });
-    expect(paid.committed).toHaveLength(1);
-    expect(paid.remembered).toEqual([]);
-    paid.recorded = true;
-    paid.failAfterSign = new Error('The broadcast failed');
-    expect((await approveSend(env, page, { alwaysAllow: true })).answer).toEqual({
-      error: { code: -32603, message: 'The broadcast failed' },
-    });
-    expect(paid.signed).toHaveLength(2);
-    expect(paid.committed).toHaveLength(1);
-    expect(paid.remembered).toEqual([]);
-    paid.failAfterSign = null;
-    expect((await approveSend(env, page, { alwaysAllow: true })).answer).toEqual({ result: SEND_HASH });
-    expect(paid.remembered).toEqual([{ receipt: RECEIPT, page: env.core.sent.at(-1).context.page }]);
-    expect(env.state.discarded).toEqual([TOKEN, TOKEN, TOKEN]);
-  });
-
-  test('a Ledger\'s send with "Always allow" on the core\'s Ledger backend: the rule the core wrote as it signed is reported, and no receipt is presented', async () => {
+  test('a Ledger\'s send with "Always allow": the rule the core wrote as it signed is reported', async () => {
     const { env, paid } = sendSetup();
     const page = env.tab();
     const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -1691,13 +1668,11 @@ describe('sends through the relay (0012 APB-4c)', () => {
     try {
       env.state.grants.set('*', { walletIndex: LEDGER });
       sending(env, (id, pc) => sendAsk(id, pc, { account: LEDGER }), deviceSendOf('ledger', LEDGER));
-      paid.ledgerOnCore = { rule: { added: true, durable: false } };
+      paid.ledgerRule = { added: true, durable: false };
       expect((await approveSend(env, page, { alwaysAllow: true })).answer).toEqual({ result: SEND_HASH });
-      expect(paid.remembered).toEqual([]);
       expect(warnings.mock.calls.flat().join(' ')).toMatch(/contract rule saved for .*may not survive/);
-      paid.ledgerOnCore = { rule: { added: false, reason: 'not_flagged' } };
+      paid.ledgerRule = { added: false, reason: 'not_flagged' };
       expect((await approveSend(env, page, { alwaysAllow: true })).answer).toEqual({ result: SEND_HASH });
-      expect(paid.remembered).toEqual([]);
       expect(errors.mock.calls.flat().join(' ')).toMatch(/contract rule not saved for .*: not_flagged/);
       expect(errors.mock.calls.flat().join(' ')).not.toMatch(/no receipt/);
     } finally {
@@ -1781,7 +1756,7 @@ describe('sends through the relay (0012 APB-4c)', () => {
     expect(env.state.touched).toHaveLength(3);
   });
 
-  test('a name moved off its IPNS key after the broadcast: the hash is the page\'s, with no last use for a rule\'s send and no receipt for a Ledger\'s', async () => {
+  test('a name moved off its IPNS key after the broadcast: the hash is the page\'s, with no last use for a rule\'s send', async () => {
     const { env, paid } = sendSetup();
     env.names.set(NAME, IPNS_KEY);
     const page = env.tab(`ipns://${IPNS_KEY}/`, { bind: NAME });
@@ -1796,7 +1771,6 @@ describe('sends through the relay (0012 APB-4c)', () => {
     sending(env, (id, pc) => sendAsk(id, pc, { account: LEDGER }), deviceSendOf('ledger', LEDGER));
     expect((await approveSend(env, ledgerPage, { alwaysAllow: true })).answer).toEqual({ result: SEND_HASH });
     expect(paid.committed).toHaveLength(2);
-    expect(paid.remembered).toEqual([]);
   });
 
   // Round 1 of #1284's review: the payment facts main records for a send

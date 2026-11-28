@@ -40,10 +40,6 @@ jest.mock(
   { virtual: true }
 );
 jest.mock('../../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
-jest.mock('./ledger-backend-kind', () => ({
-  ledgerBackendKind: () => 'core',
-  readLedgerBackendKind: () => 'core',
-}));
 const mockRuntime = { started: null };
 jest.mock('../../core/core-process', () => ({
   getCoreClient: () => mockRuntime.started?.client ?? null,

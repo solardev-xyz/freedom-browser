@@ -15,18 +15,16 @@
  * a cap before it signs, writes the cap a payment grants, and builds the
  * payment byte for byte as `@x402/evm` builds it, with the account's vault
  * key. Main signs no x402 payment itself with a key. A Ledger or phone
- * account takes the core's device path (cored 0.19.0, freedom-core #392):
- * `x402.authorize { device }` checks the token or charges the cap and gives
- * the typed data to sign, the device signs it (a Ledger by EIP-712, a phone
- * through its core job, `phone.job`), and `x402.settle { reservation,
- * signature }` checks the device's signature and gives the payment.
- * A Ledger on the core's backend (FREEDOM_LEDGER_BACKEND=core, development
- * builds only; freedom-core design 0016, "x402 from a Ledger account", D2
- * option A; LDG-3's PR 9) sends main's clock with it (`now_s`), checks the
- * core's typed data against main's own rebuild before anything reaches the
- * device, and has the core sign main's copy on its device lane through
- * main's relay (`x402.settle { reservation, typed_data }`); it never takes
- * the `{ signature }` form.
+ * account takes the core's device path: `x402.authorize { device }` checks
+ * the token or charges the cap and gives the typed data to sign. A phone
+ * signs it through its core job (`phone.job`), and `x402.settle {
+ * reservation, signature }` checks the phone's signature and gives the
+ * payment (cored 0.19.0, freedom-core #392). A Ledger (freedom-core design
+ * 0016, "x402 from a Ledger account", D2 option A; LDG-3's PR 9) sends
+ * main's clock with it (`now_s`), checks the core's typed data against
+ * main's own rebuild before anything reaches the device, and has the core
+ * sign main's copy on its device lane through main's relay (`x402.settle {
+ * reservation, typed_data }`); it never takes the `{ signature }` form.
  * Extracting here keeps that sequence in one place and dodges a circular
  * ipc.js ↔ intercept.js dependency.
  */
@@ -59,7 +57,6 @@ const {
 const { checkLedgerAuthorization, nonceOf } = require('./ledger-authorization');
 const { tupleFromAccept } = require('./payment-utils');
 const { holdIfCovered, releaseHold, awaitSpend } = require('./cap-holds');
-const { ledgerBackendKind } = require('../wallet/ledger/ledger-backend-kind');
 const { createLedgerError } = require('../wallet/ledger/errors');
 const { isUserPageId, isAgentPageId } = require('../wallet/agent-tab-custody');
 const { withVaultAccount } = require('../wallet/vault-access');
@@ -102,7 +99,7 @@ function isCapNotCoveredError(err) {
 // it, the tab is in Agent custody, or main couldn't attribute the request.
 const CAP_REFUSALS = new Set(['cap', 'custody', 'no_rule']);
 
-// The core's refusals of a device's signature (`x402.settle { signature }`):
+// The core's refusals of a phone's signature (`x402.settle { signature }`):
 // the reservation is spent, and its charge given back (`data.refunded`).
 const SIGNATURE_REFUSALS = new Set(['wrong_account', 'bad_response']);
 
@@ -138,15 +135,16 @@ function paymentDevice(walletIndex, record) {
 }
 
 /**
- * The device's signature over the typed data the core gave (`typed_data`),
+ * A phone's signature over the typed data the core gave (`typed_data`),
  * which must hash to the core's `hash`: the signer factory checks that
- * with the core before the device is asked, and the device's signature
- * must recover over it (wallet/signers.js). A Ledger signs it by EIP-712
- * on the device; a phone through its core job (`phone.job`, main's own),
- * relayed to the window's chrome. No token goes with it: the core already
- * checked the payment's (`x402.authorize`).
+ * with the core before the phone is asked, and the phone's signature must
+ * recover over it (wallet/signers.js). It goes through the phone's core
+ * job (`phone.job`, main's own), relayed to the window's chrome. No token
+ * goes with it: the core already checked the payment's
+ * (`x402.authorize`). A Ledger's payment never comes here
+ * (`settledByLedger`).
  */
-function signOnDevice(walletIndex, device) {
+function signOnPhone(walletIndex, device) {
   const { getSigner } = require('../wallet/signers');
   return getSigner(walletIndex).signTypedData(device?.typed_data, { expectedHash: device?.hash });
 }
@@ -215,15 +213,15 @@ function authorizationRunwaySeconds(payload) {
  * confirmation token was minted for (x402:approve). Auto-pay omits it and
  * signs with the active account. A device account (a Ledger, a phone)
  * pays through the core's device path: the core checks the token or
- * charges the cap first, then the device signs, then the core checks its
- * signature (`x402.settle { reservation, signature }`). A signature the
+ * charges the cap first. A phone then signs, and the core checks its
+ * signature (`x402.settle { reservation, signature }`): a signature the
  * core refuses spends the reservation and gives the charge back there; a
- * device that refuses or fails leaves the reservation to be settled
- * `withheld` here. A Ledger on the core's backend sends `now_s` instead,
- * and its reservation is settled `withheld` here before its payment is
- * signed only when main refused the core's authorization, or the settle,
- * before the settle was sent: once `x402.settle { reservation, typed_data }`
- * is sent, any end but a signed payment spends it (`settledByLedger`).
+ * phone that refuses or fails leaves the reservation to be settled
+ * `withheld` here. A Ledger sends `now_s` with the authorize, and its
+ * reservation is settled `withheld` here before its payment is signed only
+ * when main refused the core's authorization, or the settle, before the
+ * settle was sent: once `x402.settle { reservation, typed_data }` is sent,
+ * any end but a signed payment spends it (`settledByLedger`).
  *
  * The identity core charges a cap as it signs (#1024, design 0012
  * `x402-at-sign`): an auto-pay (`authorizedBy: CAP`) is signed only if the
@@ -261,7 +259,7 @@ async function signAndQueueRetry(webContentsId, opts = {}) {
   const held = { reservation: null, origin: null, historySlot: null };
   // It runs for the window that hosts the tab (freedom-core design 0011,
   // APS-5): an auto-pay within a cap, which asks nothing, goes there too.
-  // A Ledger's hash-only warning on the core's backend shows over that tab
+  // A Ledger's hash-only warning shows over that tab
   // (freedom-core design 0016, Q23; LDG-3's PR 11, hash-only-warning.js).
   return runInWindow(hostWindowIdOf(webContentsId), () =>
     withHashOnlyTarget({ guest: webContentsId }, async () => {
@@ -322,12 +320,12 @@ async function authorizeAndStash(webContentsId, opts, held, presenting) {
   // A Ledger's or a phone's, or null for the vault's: an account that can't
   // pay (a Safe, a device account deleted) is refused here, unasked.
   const device = paymentDevice(walletIndex, record);
-  // A Ledger on the core's backend (design 0016, D2 option A): main's own
-  // wall-clock reading in whole seconds, taken once for this payment, which
-  // every time in the authorization is built on, and the record's address
-  // and path as main holds them now.
+  // A Ledger (design 0016, D2 option A): main's own wall-clock reading in
+  // whole seconds, taken once for this payment, which every time in the
+  // authorization is built on, and the record's address and path as main
+  // holds them now.
   const ledger =
-    device?.kind === 'ledger' && ledgerBackendKind() === 'core'
+    device?.kind === 'ledger'
       ? { walletIndex, address: record.address, path: record.path, nowS: Math.floor(Date.now() / 1000) }
       : null;
   const params = {
@@ -391,7 +389,7 @@ async function authorizeAndStash(webContentsId, opts, held, presenting) {
   held.origin = origin;
   if (reply?.charged) sendToHost(webContentsId, 'x402:cap-consumed', { origin });
   if (ledger) reply = await settledByLedger(webContentsId, detected, reply, held, ledger);
-  else if (device) reply = await signedByDevice(webContentsId, walletIndex, reply, held);
+  else if (device) reply = await signedByPhone(webContentsId, walletIndex, reply, held);
   if (reply?.grant && reply.grant.added === false) {
     log.warn(`[x402:sign] grant not added (${reply.grant.reason ?? 'unknown'})`);
   }
@@ -488,24 +486,24 @@ async function authorizeAndStash(webContentsId, opts, held, presenting) {
 }
 
 /**
- * A device's payment, after `x402.authorize { device }` answered: the
- * device signs the core's typed data, and `x402.settle { reservation,
- * signature }` checks the signature and gives the payment, `{ payload,
- * charged, grant?, durable? }`, the reservation then waiting for `sent` or
+ * A phone's payment, after `x402.authorize { device }` answered: the phone
+ * signs the core's typed data, and `x402.settle { reservation, signature
+ * }` checks the signature and gives the payment, `{ payload, charged,
+ * grant?, durable? }`, the reservation then waiting for `sent` or
  * `withheld`. Returns the authorize reply with the payment in it.
  *
- * A device that refuses or fails throws, and the caller settles the
+ * A phone that refuses or fails throws, and the caller settles the
  * reservation `withheld` (the charge goes back). A signature the core
  * refuses (`wrong_account`, `bad_response`) has spent the reservation and
  * given its charge back already (`data.refunded`), so nothing is left to
  * settle.
  */
-async function signedByDevice(webContentsId, walletIndex, reply, held) {
+async function signedByPhone(webContentsId, walletIndex, reply, held) {
   const typed = reply?.device;
   if (!typed || typeof typed.hash !== 'string' || !typed.typed_data || !held.reservation) {
     throw new Error('The identity core gave no payment for the device to sign');
   }
-  const signature = await signOnDevice(walletIndex, typed);
+  const signature = await signOnPhone(walletIndex, typed);
   let settled;
   try {
     settled = await settleSignature(held.reservation, signature, held.origin);
@@ -536,9 +534,9 @@ async function signedByDevice(webContentsId, walletIndex, reply, held) {
 
 /**
  * What a Ledger's payment showed about its record, kept by the identity
- * core (`accounts.record_address_check`) as the JS backend keeps it for a
- * Ledger's signature (wallet/signers.js `keepAddressCheck`; the LDG-3
- * plan's point 8), without holding up the payment: a failure is logged.
+ * core (`accounts.record_address_check`) as main keeps it for a Ledger's
+ * signature (wallet/signers.js `keepAddressCheck`; the LDG-3 plan's point
+ * 8), without holding up the payment: a failure is logged.
  */
 function keepLedgerAddressCheck(walletIndex, matched) {
   const warn = (err) => {
@@ -598,11 +596,11 @@ function ledgerEntry(detected, reply, ledger, origin) {
 }
 
 /**
- * A Ledger's payment on the core's backend (freedom-core design 0016, "x402
+ * A Ledger's payment (freedom-core design 0016, "x402
  * from a Ledger account", D2 option A, and LDG-2's L5 as built; the LDG-3
  * plan's point 13), after `x402.authorize { device, now_s }` answered `{
  * device: { typed_data, hash }, reservation, accept_index, charged }`.
- * Returns the authorize reply with the payment in it, as `signedByDevice`.
+ * Returns the authorize reply with the payment in it, as `signedByPhone`.
  *
  * - **Checked before the device:** the reply must name an entry main asked
  *   for (`ledgerEntry`: the token's, or one a cap covers in main's own
@@ -625,8 +623,8 @@ function ledgerEntry(detected, reply, ledger, origin) {
  *   and `data.refunded` says whether the charge's room is back on its cap.
  *   A settle main refused unsent (a stream it can't derive, no core) leaves
  *   the reservation as it was, for the caller to settle `withheld`.
- * - **The address check** is kept as the JS backend keeps it: `matched`
- *   after a signed payment, `mismatched` on LEDGER_WRONG_DEVICE.
+ * - **The address check** is kept as a signature's is (wallet/signers.js):
+ *   `matched` after a signed payment, `mismatched` on LEDGER_WRONG_DEVICE.
  * - **An auto-pay's hold** (cap-holds.js) is let go at once only when the
  *   device's signature never left main, as main's relay saw it
  *   (`handle.signed`: refused before the device or unsent, then settled

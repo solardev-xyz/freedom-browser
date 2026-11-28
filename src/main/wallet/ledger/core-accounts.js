@@ -1,9 +1,8 @@
 /**
  * Ledger account discovery and adding through freedom-cored (freedom-core
  * design 0016, Accounts, `ledger.accounts` and `ledger.add`; the LDG-3
- * plan's PR 8 and its points 2, 3, 9 and 14), for FREEDOM_LEDGER_BACKEND
- * `core` (ledger-backend-kind.js). On `js`, ipc.js and identity-manager.js
- * keep today's path (transport.js, account-checks.js), unchanged.
+ * plan's PR 8 and its points 2, 3 and 9): the only way main discovers and
+ * adds a Ledger account.
  *
  * Each request is one operation on the core's device lane: main prepares
  * the stream it expects from what it holds itself (point 2), sends the
@@ -15,12 +14,11 @@
  * comes, whatever it is.
  *
  * - **Discovery** (`ledger.accounts { scheme, start, count }`): the range
- *   is today's `listAccounts`' (a scheme of the two, `start` at least 0,
- *   1 to 20 accounts). Main's stream includes the check of its own list
+ *   is a scheme of the two, `start` at least 0, 1 to 20 accounts. Main's stream includes the check of its own list
  *   of the Ledger records no device has matched (`getLedgerRecordsToCheck`,
  *   D1, compared strictly by the relay), which the core reads from its own
- *   snapshot after discovery's APDUs and keeps on each record itself, so
- *   account-checks.js isn't run. A stale list costs a failed check, which
+ *   snapshot after discovery's APDUs and keeps on each record itself. A
+ *   stale list costs a failed check, which
  *   the core logs and answers with `mismatched` empty; discovery still
  *   answers. Each account comes back with the path main asked for, and
  *   main adds its `scheme` and `index` from its own request: what the
@@ -34,8 +32,8 @@
  *   doesn't call `accounts.add_ledger`. A refused write keeps its
  *   `accounts.*` code (a duplicate, no vault).
  * - **Errors:** a device's failure is `device_failed` with `data.ledger`,
- *   its `LEDGER_*` code, which becomes errors.js's error for it, so the
- *   chrome gets the same codes and texts as on `js`. An answer that isn't
+ *   its `LEDGER_*` code, which becomes errors.js's error for it, with its
+ *   code and text. An answer that isn't
  *   the one main asked for is `LEDGER_UNKNOWN`.
  */
 
@@ -106,7 +104,10 @@ async function throughRelay(method, params, capture, send) {
   }
 }
 
-/** Discovery's range, as today's `listAccounts` reads it (transport.js). */
+/**
+ * Discovery's range: a scheme of the two (default `live`), `start` at
+ * least 0 (default 0), 1 to 20 accounts (default 5).
+ */
 function discoveryParams(options) {
   const { scheme = 'live', start = 0, count = 5 } = isObject(options) ? options : {};
   if (!Object.hasOwn(SCHEMES, scheme)) {

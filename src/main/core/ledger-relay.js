@@ -2,8 +2,8 @@
  * Main's relay for the core's `shell.ledger_apdu` (freedom-core design
  * 0016, The device lane, `shell.ledger_apdu`, The APDU grammar, Typed data
  * on the device (Q23), Deadlines, cancel and unplugging, and LDG-3's relay
- * rules across operations; the LDG-3 plan's PR 6 and its points 4 to 7, 12
- * and 14). Once the core drives a Ledger, it builds every APDU and sends
+ * rules across operations; the LDG-3 plan's PR 6 and its points 4 to 7 and
+ * 12). The core drives the Ledger: it builds every APDU and sends
  * each to main as one `shell.ledger_apdu { for, apdu, deadline_ms }`;
  * main admits it by the grammar for the parent `for` names (one of main's
  * own requests: a Ledger key's `sign.*`, `ledger.accounts`, `ledger.add`,
@@ -11,12 +11,9 @@
  * `safe.sign_owner` or `safe.message_sign`), carries it to the device in
  * one exchange, and answers the device's bytes.
  *
- * - **The switch** (wallet/ledger/ledger-backend-kind.js, point 14):
- *   `registerLedgerRelay` registers the handler whichever backend runs, so
- *   a stray APDU is refused `parent` (an `unknown_method` would end the
- *   core's connection), and `open()` throws unless FREEDOM_LEDGER_BACKEND
- *   selects `core` in a development build: on `js` the relay opens no
- *   parent, and every APDU is refused `parent`.
+ * - **Registered at every start:** `registerLedgerRelay` registers the
+ *   handler as the core's client starts, so a stray APDU is refused
+ *   `parent` (an `unknown_method` would end the core's connection).
  * - **The parent registry:** `prepare(capture)` builds a parent's
  *   admission (core/ledger-grammar.js) from what main itself holds (plan
  *   point 2), before the parent is sent, and refuses what main can't derive
@@ -64,7 +61,7 @@
  *   as late. Never `cancelled`: the core didn't cancel it.
  * - **`beforeSign`** (point 7): a parent's last check, awaited inside the
  *   APDU's deadline before the parent's first APDU after `B0 01` is
- *   exchanged (signers.js's last check, today `ledger/signer.js`'s). Its
+ *   exchanged (signers.js's last check). Its
  *   refusal is main's own cancel of the parent, nothing reaches the device,
  *   and the handle keeps the error (`stopped`) for the caller to report.
  * - **The hash-only warning** (Q23, point 12): a `6D00` to the operation's
@@ -216,7 +213,6 @@ class LedgerRelay {
    * @param {object} [deps] - test seams
    * @param {object} [deps.client] - the core's client, for `watchdogReset`
    * @param {object} [deps.log]
-   * @param {() => string} [deps.backendKind] - the switch: `core` or `js`
    * @param {() => object} [deps.openDevice] - one operation's device:
    *   `exchange(apdu, ms, signal)` and `detach()` (hid-device.js `HidDevice`)
    * @param {() => number} [deps.now]
@@ -227,7 +223,6 @@ class LedgerRelay {
   constructor({
     client = null,
     log = defaultLog,
-    backendKind = () => require('../wallet/ledger/ledger-backend-kind').ledgerBackendKind(),
     openDevice = defaultOpenDevice,
     now = () => Date.now(),
     setTimer = (fn, ms) => setTimeout(fn, ms),
@@ -236,7 +231,6 @@ class LedgerRelay {
   } = {}) {
     this.client = client;
     this.log = log;
-    this.backendKind = backendKind;
     this.openDevice = openDevice;
     this.now = now;
     this.setTimer = setTimer;
@@ -316,8 +310,7 @@ class LedgerRelay {
   /**
    * A parent main has sent, from its `onSent`: its APDUs are admitted until
    * its end, `close()` (its response, whatever it is), its controller's
-   * abort (main's own cancel), or the core's exit. Throws unless the switch
-   * runs the core's backend.
+   * abort (main's own cancel), or the core's exit.
    *
    * @param {{generation: number, id: number}} sent - as `onSent` reports it
    * @param {object} capture
@@ -334,9 +327,6 @@ class LedgerRelay {
    *   refused: string|null }}
    */
   open({ generation, id } = {}, capture = {}) {
-    if (this.backendKind() !== 'core') {
-      throw new Error('The Ledger runs on its JS backend: the relay opens no parent');
-    }
     if (!Number.isSafeInteger(generation) || !Number.isSafeInteger(id) || id < 1) {
       throw new TypeError('no request ID');
     }
@@ -760,8 +750,8 @@ class LedgerRelay {
 }
 
 /**
- * Registers the relay on the core's client, whichever Ledger backend runs
- * (`race`: the core's cancel is answered `cancelled` at once), and ends its
+ * Registers the relay on the core's client (`race`: the core's cancel is
+ * answered `cancelled` at once), and ends its
  * parents when the core's process exits. Returns the relay, whose
  * `prepare()` and `open()` a Ledger request's sender calls.
  */

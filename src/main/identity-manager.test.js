@@ -201,15 +201,12 @@ function vaultBackendMocks(backend) {
 }
 
 /**
- * A fake Ledger: addLedgerWallet reads the address at the path back from
- * the device (#1065). `device.address` is what it holds there.
+ * A Ledger record as the identity core writes it once the user confirmed
+ * the device's address (`ledger.add`, design 0016; main writes no record
+ * itself): the simulated core's `accounts.add_ledger`, `matched`.
  */
-function makeLedgerDevice(address) {
-  const device = {
-    address,
-    readAddresses: jest.fn(async (paths) => paths.map(() => device.address)),
-  };
-  return device;
+function addLedgerRecord(backend, name, address, path) {
+  return backend.accounts.addLedger({ name, address, path });
 }
 
 // Anvil/Hardhat-default test keys — well-known, never funded on mainnet.
@@ -833,33 +830,31 @@ describe('identity-manager ledger accounts', () => {
   let tmpDir;
   let envSnapshot;
   let identityManager;
-  let device;
+  let backend;
   let phone;
 
   const LEDGER_ADDRESS = '0x209693Bc6afc0C5328bA36FaF03C514EF312287C';
   const LEDGER_PATH = "44'/60'/0'/0/0";
   const HARDWARE_INDEX_BASE = 1000000;
 
-  const loadIdentityManager = () =>
-    loadMainModule(require.resolve('./identity-manager'), {
+  const loadIdentityManager = () => {
+    // Vault locked — ledger ops must not need it.
+    backend = makeVaultBackendMock({ unlocked: false });
+    return loadMainModule(require.resolve('./identity-manager'), {
       userDataDir: tmpDir,
       extraMocks: {
-        // Vault locked — ledger ops must not need it.
-        ...vaultBackendMocks(makeVaultBackendMock({ unlocked: false })),
-        [require.resolve('./wallet/ledger/transport')]: () => ({
-          readAddresses: device.readAddresses,
-        }),
+        ...vaultBackendMocks(backend),
         [require.resolve('./wallet/remote/bridge')]: () => ({
           requestRemoteSignature: phone.requestRemoteSignature,
         }),
       },
     });
+  };
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-manager-ledger-'));
     envSnapshot = snapshotEnv();
     process.env.FREEDOM_IDENTITY_DATA = tmpDir;
-    device = makeLedgerDevice(LEDGER_ADDRESS);
     phone = makePhone();
     identityManager = loadIdentityManager().mod;
   });
@@ -887,76 +882,7 @@ describe('identity-manager ledger accounts', () => {
     });
   }
 
-  test('addLedgerWallet appends a typed record with device address and path', async () => {
-    seedMainWallet();
-
-    const wallet = await identityManager.addLedgerWallet('My Stax', LEDGER_ADDRESS, LEDGER_PATH);
-
-    expect(wallet).toEqual({
-      index: HARDWARE_INDEX_BASE,
-      name: 'My Stax',
-      address: LEDGER_ADDRESS,
-      type: 'ledger',
-      path: LEDGER_PATH,
-      addressCheck: 'matched',
-    });
-    expect(readVaultMeta().derivedWallets).toHaveLength(2);
-    expect(readVaultMeta().derivedWallets[1]).toMatchObject({
-      type: 'ledger',
-      path: LEDGER_PATH,
-      addressCheck: 'matched',
-    });
-    // The address was read back from the device at that path.
-    expect(device.readAddresses).toHaveBeenCalledWith([LEDGER_PATH]);
-  });
-
-  test('addLedgerWallet refuses an address the device does not hold at that path (#1065)', async () => {
-    seedMainWallet();
-    const before = readVaultMeta();
-    device.address = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
-
-    await expect(
-      identityManager.addLedgerWallet('Planted', LEDGER_ADDRESS, LEDGER_PATH)
-    ).rejects.toMatchObject({
-      code: 'LEDGER_ADDRESS_MISMATCH',
-      message: expect.stringMatching(/different address at that path/),
-    });
-    expect(readVaultMeta()).toEqual(before);
-  });
-
-  test('addLedgerWallet adds nothing when the device cannot be read', async () => {
-    seedMainWallet();
-    const before = readVaultMeta();
-    device.readAddresses.mockRejectedValueOnce(
-      Object.assign(new Error('No Ledger device found.'), { code: 'LEDGER_DEVICE_NOT_FOUND' })
-    );
-
-    await expect(
-      identityManager.addLedgerWallet('My Stax', LEDGER_ADDRESS, LEDGER_PATH)
-    ).rejects.toMatchObject({ code: 'LEDGER_DEVICE_NOT_FOUND' });
-    expect(readVaultMeta()).toEqual(before);
-  });
-
-  test('the add IPC answers a mismatch with its code', async () => {
-    seedMainWallet();
-    const { mod, ipcMain } = loadMainModule(require.resolve('./identity-manager'), {
-      userDataDir: tmpDir,
-      extraMocks: {
-        ...vaultBackendMocks(makeVaultBackendMock({ unlocked: false })),
-        [require.resolve('./wallet/ledger/transport')]: () => ({
-          readAddresses: device.readAddresses,
-        }),
-      },
-    });
-    mod.registerIdentityIpc();
-    device.address = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
-
-    await expect(
-      ipcMain.invoke('wallet:add-ledger-wallet', 'Planted', LEDGER_ADDRESS, LEDGER_PATH)
-    ).resolves.toMatchObject({ success: false, code: 'LEDGER_ADDRESS_MISMATCH' });
-  });
-
-  describe('on the core’s backend (FREEDOM_LEDGER_BACKEND=core, design 0016 `ledger.add`)', () => {
+  describe('the add (design 0016 `ledger.add`; the only add since LDG-3’s PR 14)', () => {
     const coreRecord = (name, index) => ({
       index: HARDWARE_INDEX_BASE,
       name,
@@ -967,23 +893,17 @@ describe('identity-manager ledger accounts', () => {
     });
 
     function loadOnCore(addAccount) {
-      const backend = makeVaultBackendMock({ unlocked: false });
-      const addLedger = jest.spyOn(backend.accounts, 'addLedger');
+      const core = makeVaultBackendMock({ unlocked: false });
+      const addLedger = jest.spyOn(core.accounts, 'addLedger');
       const { mod, ipcMain } = loadMainModule(require.resolve('./identity-manager'), {
         userDataDir: tmpDir,
         extraMocks: {
-          ...vaultBackendMocks(backend),
-          [require.resolve('./wallet/ledger/transport')]: () => ({
-            readAddresses: device.readAddresses,
-          }),
-          [require.resolve('./wallet/ledger/ledger-backend-kind')]: () => ({
-            ledgerBackendKind: () => 'core',
-          }),
+          ...vaultBackendMocks(core),
           [require.resolve('./wallet/ledger/core-accounts')]: () => ({ addAccount }),
         },
       });
       mod.registerIdentityIpc();
-      return { ipcMain, addLedger };
+      return { mod, ipcMain, addLedger };
     }
 
     test('the add takes (name, scheme, index) and answers the core’s record; main writes nothing', async () => {
@@ -996,9 +916,25 @@ describe('identity-manager ledger accounts', () => {
         wallet: coreRecord('My Stax', 2),
       });
       expect(addAccount).toHaveBeenCalledWith({ name: 'My Stax', scheme: 'live', index: 2 });
-      // No address read or compared here, and no accounts.add_ledger.
-      expect(device.readAddresses).not.toHaveBeenCalled();
+      // No address taken from the chrome, and no accounts.add_ledger.
       expect(addLedger).not.toHaveBeenCalled();
+      expect(readVaultMeta().derivedWallets).toHaveLength(1);
+    });
+
+    test('an address and a path from the chrome are no add: (name, address, path) goes to the core as a scheme and an index, which it refuses', async () => {
+      seedMainWallet();
+      const addAccount = jest.fn(async () =>
+        Promise.reject(Object.assign(new Error('Unknown derivation scheme'), { code: 'invalid_argument' }))
+      );
+      const { mod, ipcMain, addLedger } = loadOnCore(addAccount);
+      await expect(
+        ipcMain.invoke('wallet:add-ledger-wallet', 'Planted', LEDGER_ADDRESS, LEDGER_PATH)
+      ).resolves.toMatchObject({ success: false });
+      expect(addAccount).toHaveBeenCalledWith({ name: 'Planted', scheme: LEDGER_ADDRESS, index: LEDGER_PATH });
+      expect(addLedger).not.toHaveBeenCalled();
+      // The JS add, which took the chrome's address and checked it on the
+      // device itself, is gone.
+      expect(mod.addLedgerWallet).toBeUndefined();
       expect(readVaultMeta().derivedWallets).toHaveLength(1);
     });
 
@@ -1137,34 +1073,9 @@ describe('identity-manager ledger accounts', () => {
     ]);
   });
 
-  test('addLedgerWallet auto-names and works with the vault locked', async () => {
-    seedMainWallet();
-    const wallet = await identityManager.addLedgerWallet('', LEDGER_ADDRESS, LEDGER_PATH);
-    expect(wallet.name).toBe('Ledger 1');
-  });
-
-  test('addLedgerWallet rejects duplicates and bad input', async () => {
-    seedMainWallet();
-    await identityManager.addLedgerWallet('My Stax', LEDGER_ADDRESS, LEDGER_PATH);
-
-    await expect(
-      identityManager.addLedgerWallet('Again', LEDGER_ADDRESS.toLowerCase(), LEDGER_PATH)
-    ).rejects.toThrow(/already in your wallet list/);
-    await expect(identityManager.addLedgerWallet('Bad', '0x123', LEDGER_PATH)).rejects.toThrow(
-      'Invalid Ledger account address'
-    );
-    // Mixed-case address with a broken EIP-55 checksum must be rejected too
-    await expect(
-      identityManager.addLedgerWallet('Bad', LEDGER_ADDRESS.replace('9', 'a'), LEDGER_PATH)
-    ).rejects.toThrow('Invalid Ledger account address');
-    await expect(
-      identityManager.addLedgerWallet('Bad', '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', '')
-    ).rejects.toThrow('Missing derivation path');
-  });
-
   test('getDerivedWallets returns the stored device address without derivation', async () => {
     seedMainWallet();
-    await identityManager.addLedgerWallet('My Stax', LEDGER_ADDRESS, LEDGER_PATH);
+    await addLedgerRecord(backend, 'My Stax', LEDGER_ADDRESS, LEDGER_PATH);
 
     const wallets = await identityManager.getDerivedWallets();
 
@@ -1181,7 +1092,7 @@ describe('identity-manager ledger accounts', () => {
 
   test('getWalletRecord normalizes type and exposes the ledger path', async () => {
     seedMainWallet();
-    await identityManager.addLedgerWallet('My Stax', LEDGER_ADDRESS, LEDGER_PATH);
+    await addLedgerRecord(backend, 'My Stax', LEDGER_ADDRESS, LEDGER_PATH);
 
     expect(identityManager.getWalletRecord(0)).toMatchObject({ type: 'mnemonic' });
     expect(identityManager.getWalletRecord(HARDWARE_INDEX_BASE)).toMatchObject({
@@ -1194,7 +1105,7 @@ describe('identity-manager ledger accounts', () => {
 
   test('getActiveWalletAddress returns the device address for an active ledger account', async () => {
     seedMainWallet();
-    const wallet = await identityManager.addLedgerWallet('My Stax', LEDGER_ADDRESS, LEDGER_PATH);
+    const wallet = await addLedgerRecord(backend, 'My Stax', LEDGER_ADDRESS, LEDGER_PATH);
     await identityManager.setActiveWalletIndex(wallet.index);
 
     await expect(identityManager.getActiveWalletAddress()).resolves.toBe(LEDGER_ADDRESS);
@@ -1316,7 +1227,7 @@ describe('identity-manager ledger accounts', () => {
 
   test('addRemoteWallet rejects bad addresses and duplicates across account types', async () => {
     seedMainWallet();
-    await identityManager.addLedgerWallet('My Stax', LEDGER_ADDRESS, LEDGER_PATH);
+    await addLedgerRecord(backend, 'My Stax', LEDGER_ADDRESS, LEDGER_PATH);
 
     await expect(identityManager.addRemoteWallet('Bad', '0x123')).rejects.toThrow(
       'Invalid Phone account address'
@@ -1479,7 +1390,7 @@ describe('identity-manager safe accounts', () => {
   let envSnapshot;
   let identityManager;
   let ownerIndexes;
-  let device;
+  let backend;
   let phone;
 
   const SAFE_ADDRESS = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
@@ -1490,16 +1401,13 @@ describe('identity-manager safe accounts', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-manager-safe-'));
     envSnapshot = snapshotEnv();
     process.env.FREEDOM_IDENTITY_DATA = tmpDir;
-    device = makeLedgerDevice(LEDGER_ADDRESS);
     phone = makePhone();
+    // Vault locked — safe ops must not need it.
+    backend = makeVaultBackendMock({ unlocked: false });
     identityManager = loadMainModule(require.resolve('./identity-manager'), {
       userDataDir: tmpDir,
       extraMocks: {
-        // Vault locked — safe ops must not need it.
-        ...vaultBackendMocks(makeVaultBackendMock({ unlocked: false })),
-        [require.resolve('./wallet/ledger/transport')]: () => ({
-          readAddresses: device.readAddresses,
-        }),
+        ...vaultBackendMocks(backend),
         [require.resolve('./wallet/remote/bridge')]: () => ({
           requestRemoteSignature: phone.requestRemoteSignature,
         }),
@@ -1528,11 +1436,7 @@ describe('identity-manager safe accounts', () => {
         { index: 0, name: 'Main Wallet', address: '0x0000000000000000000000000000000000000001' },
       ],
     });
-    const ledger = await identityManager.addLedgerWallet(
-      'My Stax',
-      LEDGER_ADDRESS,
-      "44'/60'/0'/0/0"
-    );
+    const ledger = await addLedgerRecord(backend, 'My Stax', LEDGER_ADDRESS, "44'/60'/0'/0/0");
     ownerIndexes = [0, ledger.index];
   }
 
@@ -2051,7 +1955,7 @@ describe('identity-manager wallet index allocation', () => {
   let tmpDir;
   let envSnapshot;
   let identityManager;
-  let device;
+  let backend;
 
   const LEDGER_A = '0x209693Bc6afc0C5328bA36FaF03C514EF312287C';
   const LEDGER_B = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
@@ -2062,15 +1966,12 @@ describe('identity-manager wallet index allocation', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-manager-index-'));
     envSnapshot = snapshotEnv();
     process.env.FREEDOM_IDENTITY_DATA = tmpDir;
-    device = makeLedgerDevice(null);
+    // Unlocked: the core derives `0xderived<index>`.
+    backend = makeVaultBackendMock();
     identityManager = loadMainModule(require.resolve('./identity-manager'), {
       userDataDir: tmpDir,
       extraMocks: {
-        // Unlocked: the core derives `0xderived<index>`.
-        ...vaultBackendMocks(makeVaultBackendMock()),
-        [require.resolve('./wallet/ledger/transport')]: () => ({
-          readAddresses: device.readAddresses,
-        }),
+        ...vaultBackendMocks(backend),
         [require.resolve('./swarm/feed-store')]: () => ({
           getEthereumWalletIdentityReferences: jest.fn(() => []),
         }),
@@ -2083,10 +1984,9 @@ describe('identity-manager wallet index allocation', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  /** The Ledger the user connects holds the address being added. */
+  /** A Ledger record the core writes once the user confirmed its address. */
   function addLedger(name, address, ledgerPath) {
-    device.address = address;
-    return identityManager.addLedgerWallet(name, address, ledgerPath);
+    return addLedgerRecord(backend, name, address, ledgerPath);
   }
 
   function readVaultMeta() {

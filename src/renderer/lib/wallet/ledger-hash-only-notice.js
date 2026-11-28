@@ -1,7 +1,6 @@
 /**
  * The hash-only warning over a tab (freedom-core design 0016, "Typed data
- * on the device (Q23)"; the LDG-3 plan's points 12 and 19; LDG-3's PR 11),
- * on the core's Ledger backend (FREEDOM_LEDGER_BACKEND=core).
+ * on the device (Q23)"; the LDG-3 plan's points 12 and 19; LDG-3's PR 11).
  *
  * A Ledger that can't show typed data field by field shows only two
  * hashes, and main holds the device until this warning is on screen

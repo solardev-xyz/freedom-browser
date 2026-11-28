@@ -1,7 +1,7 @@
 /**
  * LDG-3's x402 gate (freedom-core design 0016, "x402 from a Ledger
  * account", D2 option A; the LDG-3 plan's PR 12): a Ledger's x402 payment
- * on the core's backend (FREEDOM_LEDGER_BACKEND=core), end to end through
+ * (the core's device lane, its only path since PR 14), end to end through
  * the real freedom-cored the build pins, with a fake HID Ledger answering
  * from freedom-core's `vectors/ledger.json`.
  *
@@ -130,10 +130,6 @@ describeIfReady('LDG-3 gates: an x402 payment from a Ledger on the core, against
       return reply;
     };
     jest.resetModules();
-    jest.doMock('../wallet/ledger/ledger-backend-kind', () => ({
-      ledgerBackendKind: () => 'core',
-      readLedgerBackendKind: () => 'core',
-    }));
     jest.doMock('../core/core-process', () => ({ getCoreClient: () => core, getLedgerRelay: () => relay }));
     jest.doMock('electron', () => ({
       app: { getPath: () => root, isPackaged: false },

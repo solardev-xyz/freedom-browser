@@ -13,8 +13,7 @@
  * **One backend per process** (design 0015's 2026-11-28 amendment, "SWM-6
  * to SWM-9's plan": the store move follows the switch):
  * `swarmBackendKind()` reads the switch once, the first time it is asked,
- * and gives that answer for the rest of the process, as the Ledger's switch
- * does (wallet/ledger/ledger-backend-kind.js). The hello's store list
+ * and gives that answer for the rest of the process. The hello's store list
  * depends on it (core-client.js `storeMovedFor`: `swarm_stores` is named
  * only on `core`), so the stores' writer and the executor's registry can't
  * change during a run, and both backends never run in one process.

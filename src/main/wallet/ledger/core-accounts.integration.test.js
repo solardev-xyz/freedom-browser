@@ -145,7 +145,6 @@ describeIfBinary('Ledger discovery and adding through the real freedom-cored', (
     });
     mockWorld.relay = registerLedgerRelay(mockWorld.client, {
       log,
-      backendKind: () => 'core',
       openDevice: () => devices.openDevice(),
     });
     const hello = await mockWorld.client.start();

@@ -150,8 +150,10 @@ describeIfBinary("the Agent's sheet answers the real freedom-cored's prompts (00
     }
   };
 
-  // A Ledger stand-in: the core's token spent through the core first, then
-  // the caller's last check, and the device asked only after.
+  // A Ledger stand-in: the core's token spent through the core (its binding
+  // checked as `sign.*` checks it; main's real Ledger signer presents it to
+  // `sign.*`, design 0016), then the caller's last check, and the device
+  // asked only after.
   const ledger = ({ confirmation, beforeSign }) => {
     const spend = async () => {
       devices.spends.push(confirmation.kind);

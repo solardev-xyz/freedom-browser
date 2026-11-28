@@ -15,13 +15,12 @@
  * or quoted again), whose prompt the screen shows in place. A Safe's
  * approval takes the screen down at once, for its signing board.
  *
- * On the core's Ledger backend (freedom-core design 0016, deviation
- * `cancel`; LDG-3's PR 10) a Ledger's send can still be rejected while the
+ * A Ledger's send (freedom-core design 0016, deviation `cancel`; LDG-3's
+ * PR 10) can still be rejected while the
  * device waits: once main says so (`page:prompt-waiting`), Reject is
  * enabled again, and pressing it is main's cancel of the device's request
  * (`page:cancel`): the page hears a rejection, nothing is sent, and the
- * screen shows main's notice (point 18) for a moment, or until Back. On
- * the JS backend main never says so, and nothing changes.
+ * screen shows main's notice (point 18) for a moment, or until Back.
  */
 
 import { walletState, registerScreenHider, hideAllSubscreens } from './wallet-state.js';
@@ -149,7 +148,7 @@ export function initDappTx() {
       !dappTxScreen.classList.contains('hidden')
   );
   // The decided send now waits on a Ledger whose request Reject can still
-  // cancel (the core's Ledger backend).
+  // cancel.
   window.pagePrompts?.onWaiting?.((message) => {
     const request = dappTxPending;
     if (!request || !request.signing || request.handle !== message?.handle) return;
@@ -563,7 +562,7 @@ async function decidePageSend(request, approve, choices = {}, { retry = false } 
 }
 
 /**
- * Reject while the Ledger waits (the core's Ledger backend): main cancels
+ * Reject while the Ledger waits: main cancels
  * the device's request and answers the page rejected, which ends the
  * decision above. Not cancelled (the device answered first), Reject comes
  * back while the send still waits.

@@ -136,8 +136,9 @@ test.describe('with the Ledger account in main\'s wallet list', () => {
     await expect(window.locator('#send-pending-view .send-pending-title'))
       .toHaveText('Confirm on your Ledger');
     await expect(window.locator('#send-back')).toBeDisabled();
-    // On the JS backend the device can't be stopped: no Cancel, as before.
-    await expect(window.locator('#send-pending-cancel')).toBeHidden();
+    // The core drives the Ledger, so its wait can be cancelled from here
+    // (LDG-3's PR 10; this spec's last test runs that Cancel end to end).
+    await expect(window.locator('#send-pending-cancel')).toBeVisible();
     await window.screenshot({ path: 'test-results/send-ledger-in-flight.png' });
 
     // Main now shows a page's signature, then its connect, while the device
@@ -260,8 +261,8 @@ test('the send screen refuses to open over another surface\'s device confirmatio
 });
 
 // LDG-3's PR 10 (freedom-core design 0016, "Deadlines, cancel and
-// unplugging", deviation `cancel`): on the core's Ledger backend the send
-// screen's Ledger state gains a Cancel. Here the send is real from the
+// unplugging", deviation `cancel`): the send screen's Ledger state has a
+// Cancel. Here the send is real from the
 // screen to the device: main's own `wallet:send-transaction`, the nonce
 // reservation, the core Ledger backend's signer, the real freedom-cored's
 // `sign.transaction` on its device lane, main's relay, and a fake HID
@@ -313,10 +314,9 @@ function stubQuotesAndNonce(electronApp) {
   }, { root: repoRoot });
 }
 
-test.describe("on the core's Ledger backend (LDG-3)", () => {
+test.describe('a Ledger through the core (LDG-3)', () => {
   test.use({
     vaultWallets: { wallets: [CORE_LEDGER], activeWalletIndex: CORE_LEDGER.index },
-    ledgerBackend: 'core',
   });
 
   test('Cancel while the Ledger waits: the device let go, nothing sent, the nonce released', async ({

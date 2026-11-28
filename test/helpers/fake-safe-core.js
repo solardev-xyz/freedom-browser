@@ -679,7 +679,7 @@ async function startSafeCore({ log, relay: relayDeps = null, ...options } = {}) 
     grantRoot: os.tmpdir(),
   });
   const relay = relayDeps
-    ? registerLedgerRelay(client, { backendKind: () => 'core', ...relayDeps })
+    ? registerLedgerRelay(client, { ...relayDeps })
     : null;
   await client.start();
   return { client, cores, relay };

@@ -1097,26 +1097,14 @@ describe('preload', () => {
     });
   });
 
-  // freedom-core design 0016, LDG-3: the chrome offers a Ledger's Cancel
-  // only when main put the core backend's switch on its command line.
-  describe("the core Ledger backend's switch", () => {
-    const { LEDGER_CORE_RENDERER_ARG } = require('./wallet/ledger/ledger-backend-kind');
-    const originalArgv = process.argv;
-    afterEach(() => {
-      process.argv = originalArgv;
-    });
-
-    test('keys on the same renderer argument ledger-backend-kind.js names', () => {
-      const source = fs.readFileSync(path.join(__dirname, 'preload.js'), 'utf8');
-      expect(source).toContain(`process.argv.includes('${LEDGER_CORE_RENDERER_ARG}')`);
-    });
-
-    test('on with the argument, off without it', () => {
-      process.argv = [...originalArgv, LEDGER_CORE_RENDERER_ARG];
-      expect(loadPreloadModule().exposures.ledger.coreBackend).toBe(true);
-      process.argv = originalArgv.filter((arg) => arg !== LEDGER_CORE_RENDERER_ARG);
-      expect(loadPreloadModule().exposures.ledger.coreBackend).toBe(false);
-    });
+  // freedom-core design 0016, LDG-3's PR 14: the core drives every Ledger,
+  // so the chrome has no switch to read; its Ledger bridge says nothing of
+  // a backend, and main's command line names none.
+  test('the Ledger bridge names no backend switch', () => {
+    const source = fs.readFileSync(path.join(__dirname, 'preload.js'), 'utf8');
+    expect(source).not.toMatch(/freedom-ledger-core|coreBackend/);
+    const { ledger } = loadPreloadModule().exposures;
+    expect(Object.keys(ledger).sort()).toEqual(['addAccount', 'cancelHashOnlyNotice', 'getAccounts', 'hashOnlyNoticeShown', 'onHashOnlyNotice']);
   });
 
   // freedom-core design 0016, SAFE-3: the Safe card reads a deployed Safe's
