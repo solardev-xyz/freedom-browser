@@ -15,9 +15,10 @@
 // No chain runs here: main's quote and its signAndRecord are replaced in
 // main for this app instance (the spec's stubs below): the vault account's
 // sends are signed by the identity core, which checks and spends what each
-// presents (its token, or the site's rule), a Ledger's by main's own Ledger
-// backend over a fake HID device, after its token's spend through the core,
-// and none is broadcast. The fee
+// presents (its token, or the site's rule), a Ledger's too, on the core's
+// device lane (freedom-core design 0016), whose APDUs main's relay carries to
+// a fake HID device that signs (ledger-hid-fixture.js), and none is
+// broadcast. The fee
 // check reads the harness's fee fixture, but where the site's rule answers:
 // there the core judges the fee on evidence of its own (freedom-core design
 // 0012, APB-1b), which main asks the core for, from two loopback endpoints
@@ -31,7 +32,7 @@
 // departures of the core's are named where they show: a fee above today's
 // is set up on the core's own evidence, and a Ledger's send is asked even
 // where the site's rule would have answered it (no standing rule answers a
-// device's account through the core until 0016).
+// device's account's send through the core).
 
 const { _electron: electron } = require('@playwright/test');
 const path = require('path');
@@ -43,6 +44,7 @@ const { closeApp } = require('./close-app');
 const { approvalsPage, approvalsState, chromeWindowId, decideInPanel, panelArmed } = require('./approvals-fixtures');
 const { startFeeRpcStub } = require('./fee-rpc-stub');
 const { connectByPrompt } = require('./dapp-prompts');
+const { fakeLedgerHid, ledgerHidSigned, ledgerHidRefuses } = require('./ledger-hid-fixture');
 const { Wallet } = require('ethers');
 
 const repoRoot = path.resolve(__dirname, '..');
@@ -52,7 +54,7 @@ const VAULT_PASSWORD = 'Freedom-E2E-Page-Sends-2026!';
 const KEY_A = `bzz://${'a'.repeat(64)}`;
 const KEY_B = `bzz://${'b'.repeat(64)}`;
 const KEY_C = `bzz://${'c'.repeat(64)}`;
-// The fake Ledger's key (`fakeLedger`): a test key, never funded.
+// The fake Ledger's key (ledger-hid-fixture.js): a test key, never funded.
 const LEDGER_KEY = '0x' + '4c'.repeat(32);
 const LEDGER = {
   index: 1000000,
@@ -223,9 +225,8 @@ function stubChain(electronApp) {
     recorder.signAndRecord = async (tx, signer, context, options) => {
       globalThis.__sends.push({ tx, context, walletIndex: options?.walletIndex });
       // The vault account's send is signed by the core, which checks and
-      // spends what the signer presents (design 0012); a Ledger's by main's
-      // Ledger backend over the fake device, once its signer has spent the
-      // token through the core (`fakeLedger`).
+      // spends what the signer presents (design 0012); a Ledger's too, on the
+      // core's device lane over the fake HID device (design 0016).
       await signer.signTransaction(service.buildTransaction({ ...tx, nonce: 0 }));
       if (globalThis.__holdDevice) await globalThis.__holdDevice;
       if (options?.guardCommit) await options.guardCommit(async () => ({ intentId: 'intent-e2e' }));
@@ -236,40 +237,6 @@ function stubChain(electronApp) {
 }
 const sends = (electronApp) => electronApp.evaluate(() => globalThis.__sends.slice());
 
-// A Ledger in main over a fake HID device: main's own Ledger backend and
-// transport (its device queue, its open, its address check), and a device
-// that signs with LEDGER_KEY, or refuses as the device's own "reject" while
-// `__ledgerRefuses` is set. ledger/transport.js loads the HID transport and
-// hw-app-eth lazily, so their fakes go into main's module cache first.
-const fakeLedger = (electronApp) =>
-  electronApp.evaluate((_electron, args) => {
-    // Resolved as ledger/transport.js resolves them.
-    const req = process.mainModule.require('module').createRequire(`${args.root}/src/main/wallet/ledger/transport.js`);
-    const { Wallet: KeyWallet, Transaction, Signature } = req('ethers');
-    const key = new KeyWallet(args.key);
-    globalThis.__ledgerSigned = 0;
-    globalThis.__ledgerRefuses = false;
-    const fake = (name, exports) => {
-      const file = req.resolve(name);
-      req.cache[file] = { id: file, filename: file, loaded: true, exports, children: [], paths: [] };
-    };
-    fake('@ledgerhq/hw-transport-node-hid', { default: { open: async () => ({ close: async () => {} }) } });
-    fake('@ledgerhq/hw-app-eth', {
-      default: class FakeEth {
-        async getAddress() {
-          return { address: key.address };
-        }
-        async signTransaction(_path, rawHex) {
-          if (globalThis.__ledgerRefuses) throw Object.assign(new Error('Condition of use not satisfied'), { statusCode: 0x6985 });
-          globalThis.__ledgerSigned += 1;
-          const signed = Transaction.from(await key.signTransaction(Transaction.from('0x' + rawHex)));
-          const sig = Signature.from(signed.signature.serialized);
-          return { r: sig.r.slice(2), s: sig.s.slice(2), v: sig.v };
-        }
-      },
-    });
-  }, { root: repoRoot, key: LEDGER_KEY });
-const ledgerSigned = (electronApp) => electronApp.evaluate(() => globalThis.__ledgerSigned);
 // The fee check's evidence, through the harness (null restores its default).
 const feeReference = (electronApp, reply) =>
   electronApp.evaluate((_electron, value) => globalThis.__FREEDOM_TEST_HARNESS__.setFeeReferenceFixture(value), reply);
@@ -322,7 +289,8 @@ test('sends through main: its prompt and fee check, its own token, the contract 
   await harness.setContentFixture(`${KEY_B}/`, page('dapp b'));
   await harness.setContentFixture(`${KEY_C}/`, page('dapp c'));
   await stubChain(electronApp);
-  await fakeLedger(electronApp);
+  // The identity core's Ledger, behind main's relay: a device that signs.
+  await fakeLedgerHid(electronApp, LEDGER_KEY, { signs: true });
   expect(await win.evaluate((pw) => window.identity.unlock(pw), VAULT_PASSWORD)).toMatchObject({ success: true });
   const account = (await win.evaluate(() => window.wallet.getDerivedWallets())).wallets[0].address;
   await openIn(win, `${KEY_A}/`);
@@ -464,8 +432,10 @@ test('sends through main: its prompt and fee check, its own token, the contract 
     message: 'Not connected. Call eth_requestAccounts first.',
   });
 
-  // A Ledger account: once approved, the panel says where to confirm and
-  // Reject is no way out, until main has the device's answer.
+  // A Ledger account: once approved, the panel says where to confirm, and
+  // keeps Reject while the device step waits (design 0016, deviation
+  // `cancel`: main can stop the core's request; dapp-tx-ledger-confirm.spec.js
+  // presses it). The device signs through the core and main's relay.
   await win.locator('[data-test="new-tab-btn"]').click();
   await openIn(win, `${KEY_C}/`);
   expect(
@@ -480,11 +450,9 @@ test('sends through main: its prompt and fee check, its own token, the contract 
   await expectPanel(panel, 'Confirm Transaction', KEY_C);
   await decideInPanel(electronApp, { panel, windowId });
   await expect(panel.locator('#waiting')).toHaveText('Confirm on your Ledger…');
-  await expect(panel.locator('#reject')).toBeDisabled();
+  await expect(panel.locator('#reject')).toBeEnabled();
   await expect(panel.locator('#approve')).toBeDisabled();
-  await panel.evaluate(() => document.getElementById('reject').click());
   expect((await approvalsState(electronApp))[windowId]).toMatchObject({ visible: true, waiting: 'ledger' });
-  await expect(panel.locator('#waiting')).toHaveText('Confirm on your Ledger…');
   expect(await outcome(win, KEY_C, 'ledger')).toEqual({ pending: true });
   await electronApp.evaluate(() => {
     globalThis.__holdDevice = null;
@@ -493,13 +461,11 @@ test('sends through main: its prompt and fee check, its own token, the contract 
   await expect.poll(async () => (await outcome(win, KEY_C, 'ledger'))?.ok || null, { timeout: 15_000 }).toBe(HASH);
   await expect.poll(async () => (await approvalsState(electronApp))[windowId]).toMatchObject({ visible: false, waiting: null });
   expect((await sends(electronApp)).at(-1)).toMatchObject({ walletIndex: LEDGER.index, context: { origin: KEY_C } });
-  expect(await ledgerSigned(electronApp)).toBe(1);
+  expect(await ledgerHidSigned(electronApp)).toBe(1);
 
-  // "Always allow" on a Ledger's contract call (freedom-core design 0012, "A
-  // device send's rule"): offered. Refused at the device, it leaves no rule.
-  await electronApp.evaluate(() => {
-    globalThis.__ledgerRefuses = true;
-  });
+  // "Always allow" on a Ledger's contract call: offered. Refused at the
+  // device, it leaves no rule.
+  await ledgerHidRefuses(electronApp, true);
   await send(win, KEY_C, 'ledger-refused', CALL);
   await expectPanel(panel, 'Confirm Transaction', KEY_C);
   await expect(panel.getByLabel(ALWAYS_ALLOW)).toHaveCount(1);
@@ -507,28 +473,27 @@ test('sends through main: its prompt and fee check, its own token, the contract 
   await expect.poll(() => outcome(win, KEY_C, 'ledger-refused'), { timeout: 15_000 }).toEqual(REJECTED);
   await expect.poll(async () => (await approvalsState(electronApp))[windowId]).toMatchObject({ visible: false, waiting: null });
   expect(await ruleCovers(electronApp, KEY_C)).toBe(false);
-  await electronApp.evaluate(() => {
-    globalThis.__ledgerRefuses = false;
-  });
-  // Signed by the device: the core's receipt for the spent token, presented
-  // once the send is recorded, wrote the rule for the requester's key.
+  await ledgerHidRefuses(electronApp, false);
+  // Signed by the device: the core, which spent the token as main presented
+  // it to its `sign.transaction`, wrote the rule for the requester's key once
+  // the device's signature passed its checks (design 0016).
   await send(win, KEY_C, 'ledger-call', CALL);
   await expectPanel(panel, 'Confirm Transaction', KEY_C);
   await decideInPanel(electronApp, { check: [ALWAYS_ALLOW], panel, windowId });
   await expect.poll(async () => (await outcome(win, KEY_C, 'ledger-call'))?.ok || null, { timeout: 15_000 }).toBe(HASH);
   await expect.poll(async () => (await approvalsState(electronApp))[windowId]).toMatchObject({ visible: false, waiting: null });
-  expect(await ledgerSigned(electronApp)).toBe(2);
+  expect(await ledgerHidSigned(electronApp)).toBe(2);
   expect(await ruleCovers(electronApp, KEY_C)).toBe(true);
-  // The same call again: through the core (APB-4c) no standing rule answers
-  // a device's account until 0016, so it is asked, and the Ledger signs it
-  // once approved.
+  // The same call again: no standing rule answers a device's account's send
+  // through the core (fc-eip1193's `rule_query`), so it is asked, and the
+  // Ledger signs it once approved.
   const ledgerPrompts = (await promptsOf(electronApp, 'eth.send')).length;
   await send(win, KEY_C, 'ledger-ruled', CALL);
   await expectPanel(panel, 'Confirm Transaction', KEY_C);
   await decideInPanel(electronApp, { panel, windowId });
   await expect.poll(async () => (await outcome(win, KEY_C, 'ledger-ruled'))?.ok || null, { timeout: 15_000 }).toBe(HASH);
   expect((await promptsOf(electronApp, 'eth.send')).length).toBe(ledgerPrompts + 1);
-  expect(await ledgerSigned(electronApp)).toBe(3);
+  expect(await ledgerHidSigned(electronApp)).toBe(3);
 
   // Every send went to main; none took the chrome's old path.
   const methods = (await trace(electronApp))

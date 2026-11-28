@@ -12,8 +12,7 @@
  *   `.message_cancel` and `.message_complete`, each named by main's own
  *   token for the session (the SAFE-3 plan's point 7) and checked against
  *   the session it was issued for before anything is sent;
- * - a Ledger owner on the JS Ledger backend is refused in main, unsent (its
- *   path on the core's is ledger-owners.test.js's);
+ * - a Ledger owner's path is ledger-owners.test.js's;
  * - the core's session ID reaches nothing the renderer or the page gets;
  * - the hello declares `safe3` (SAFE-3's PR 7), and each step above runs
  *   under it as before.
@@ -527,21 +526,6 @@ describe("the board's calls, named by main's token", () => {
     expect(methods()).toEqual(['safe.message_start']);
   });
 
-  test('a Ledger owner on the JS Ledger backend is refused in main before any device is asked', async () => {
-    await setup({ unlocked: false });
-    const { token } = await startByToken();
-    const before = methods().length;
-    await expect(messages.signSafeMessage(5, 2, token)).rejects.toMatchObject({
-      code: 'SAFE_UNSUPPORTED',
-      message: "A Ledger can't sign for a multi-owner account here yet",
-    });
-    expect(methods().length).toBe(before);
-    expect(mockCore.relay).not.toHaveBeenCalled();
-    // A vault owner of the same session still signs.
-    world.unlocked = true;
-    expect(await messages.signSafeMessage(5, 0, token)).toMatchObject({ collected: 1 });
-  });
-
   test('a cancel while a step holds the Safe: the core ends it at once, SAFE_BUSY passed on; the step lands discarded', async () => {
     await setup({ unlocked: false, hold: { 'safe.message_sign': true } });
     const { token } = await startByToken();
@@ -747,9 +731,15 @@ describe("a page's request through page-devices.js", () => {
     });
     const answer = await steps({ safeBoards: () => boards }).sign(context, device(), PAGE);
     expect(answer).toEqual({ result: '0x' + signatureOf(0).slice(2) + signatureOf(1).slice(2) });
-    // The Ledger owner's row noted, with nothing sent for it.
+    // The Ledger owner's row noted, with nothing sent for it: its signature
+    // goes through main's binding of the page's request (ledger-owners.js),
+    // which this stand-in's session doesn't give, so the Ledger isn't asked.
     expect(context.shown[1].view.notes).toEqual([
-      { owner: 2, note: 'failed', message: "A Ledger can't sign for a multi-owner account here yet" },
+      {
+        owner: 2,
+        note: 'failed',
+        message: "The identity core's signature request isn't the page's, so the Ledger wasn't asked",
+      },
     ]);
     expect(sent('safe.message_sign').map((m) => m.params.owner)).toEqual([undefined, 1, 0]);
     expect(mockCore.relay).not.toHaveBeenCalled();

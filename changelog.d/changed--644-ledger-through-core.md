@@ -1,0 +1,4 @@
+- A Ledger is driven by Freedom's identity core, which builds and checks every request sent to the device ([#644](https://github.com/solardev-xyz/freedom-browser/issues/644))
+  - Adding a Ledger account shows its address on the Ledger to confirm there
+  - A send or a site's request waiting on the Ledger can be cancelled from Freedom, which then says to reject it on the Ledger if it still shows it
+  - A Ledger that can show only two hashes for typed data (a Nano S) gets Freedom's warning, with both hashes, before it shows them

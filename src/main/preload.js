@@ -853,8 +853,7 @@ contextBridge.exposeInMainWorld('wallet', {
   sendTransaction: (params, context, authorization) =>
     ipcRenderer.invoke('wallet:send-transaction', params, context, authorization),
   // The send screen's Cancel while a Ledger waits: main's own cancel of
-  // that window's send in flight (core Ledger backend only, see
-  // `ledger.coreBackend`). The send's own answer says how it ended.
+  // that window's send in flight. The send's own answer says how it ended.
   cancelSend: () => ipcRenderer.invoke('wallet:cancel-send'),
   // Held payments (the wallet's intent records). A resend sends the same
   // signed bytes again; `authorization` is an 'intent-resend' confirmation
@@ -936,21 +935,12 @@ contextBridge.exposeInMainWorld('wallet', {
 contextBridge.exposeInMainWorld('ledger', {
   getAccounts: (options) => ipcRenderer.invoke('ledger:get-accounts', options),
   // An account found by getAccounts, by its derivation scheme and index:
-  // the core reads its address from the device, never the chrome's
-  // (FREEDOM_LEDGER_BACKEND=core, freedom-core design 0016, `ledger.add`).
-  // Until the JS backend goes (LDG-3's PR 14), an account it found, which
-  // has no index, is sent as (name, address, path) instead.
+  // the core reads its address from the device, for the user to confirm
+  // there, never the chrome's (freedom-core design 0016, `ledger.add`).
   addAccount: (name, scheme, index) =>
     ipcRenderer.invoke('wallet:add-ledger-wallet', name, scheme, index),
-  // Whether the identity core drives the Ledger (FREEDOM_LEDGER_BACKEND=core,
-  // development builds only, LDG-3): only then can a Ledger's wait be
-  // cancelled, and `ledger.add` asks the user to confirm the address on
-  // the device. Keep the switch in sync with LEDGER_CORE_RENDERER_ARG in
-  // wallet/ledger/ledger-backend-kind.js (a sandboxed preload cannot
-  // require it; preload.test.js pins the two together).
-  coreBackend: process.argv.includes('--freedom-ledger-core'),
-  // The hash-only warning over a tab, on the core's Ledger backend
-  // (freedom-core design 0016, Q23; LDG-3's PR 11): main sends it with the
+  // The hash-only warning over a tab (freedom-core design 0016, Q23;
+  // LDG-3's PR 11): main sends it with the
   // two hashes the device will show, the chrome reports it on screen, and
   // its Cancel (the LDG-3 plan's point 19) cancels the request.
   onHashOnlyNotice: (callback) => {

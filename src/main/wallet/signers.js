@@ -5,11 +5,9 @@
  * private keys. The account's `type` (from vault-meta, see
  * identity-manager's WALLET_TYPES) picks the backend: vault-backed
  * mnemonic accounts sign locally with a borrowed key, Ledger accounts
- * sign on the device. Which drives a Ledger is FREEDOM_LEDGER_BACKEND's
- * (freedom-core design 0016, LDG-3; ledger/ledger-backend-kind.js): `js`,
- * main's own hw-app-eth path (ledger/signer.js), or `core`, the identity
- * core's device lane, whose APDUs main's relay carries to the device
- * (`createCoreLedgerBackend`). Packaged builds always run `js`.
+ * sign on the device through the identity core's device lane, whose APDUs
+ * main's relay carries to the device (freedom-core design 0016, LDG-3;
+ * `createCoreLedgerBackend`).
  *
  * Input normalization (0x-hex personal messages → raw bytes, JSON-string
  * typed data → object) happens once in the factory, so backends always
@@ -34,8 +32,6 @@ const {
   WALLET_TYPES,
 } = require('../identity-manager');
 const { vaultBackend } = require('../core/vault-backend');
-const { createLedgerBackend } = require('./ledger/signer');
-const { ledgerBackendKind } = require('./ledger/ledger-backend-kind');
 const { LEDGER_ERROR_CODES, createLedgerError, fromCoreError } = require('./ledger/errors');
 const { currentHashOnlySurface } = require('./ledger/hash-only-warning');
 const { createRemoteBackend } = require('./remote/signer');
@@ -51,8 +47,6 @@ const {
 const {
   signingAuthorization,
   safeAuthorization,
-  spendConfirmation,
-  finalizeReceiptOf,
   confirmationError,
 } = require('./signing-confirmation');
 
@@ -223,9 +217,8 @@ function createVaultBackend(walletIndex, authorized = {}) {
 }
 
 /**
- * A Ledger account on the core's backend (freedom-core design 0016,
- * "Accounts", "Approvals: enforced"; LDG-3's PR 7; FREEDOM_LEDGER_BACKEND
- * is `core`): the identity core signs with the Ledger key `{ kind:
+ * A Ledger account (freedom-core design 0016, "Accounts", "Approvals:
+ * enforced"; LDG-3's PR 7): the identity core signs with the Ledger key `{ kind:
  * 'ledger', index, path, address }`, the path and address main's record's
  * (the core refuses a key that isn't its record's), on its device lane,
  * through main's relay (vault-backend.js `deviceCall`). It is treated as a
@@ -249,8 +242,8 @@ function createVaultBackend(walletIndex, authorized = {}) {
  *   `LEDGER_*` code, shown with ledger/errors.js's text.
  * - **The address check** (point 8): the core's `sign.*` checks the record's
  *   address on the device first but doesn't keep the result, so main keeps
- *   it (`keepAddressCheck`), as the JS backend does: `matched` after a good
- *   signature, `mismatched` on LEDGER_WRONG_DEVICE.
+ *   it (`keepAddressCheck`): `matched` after a good signature, `mismatched`
+ *   on LEDGER_WRONG_DEVICE.
  * - **Every result is checked again** here before it leaves, as a vault
  *   signature is (the core already recovered the device's): a transaction's
  *   unsigned hash and sender, a message's EIP-191 signer, typed data's
@@ -434,60 +427,49 @@ function phoneJobTx({
  *
  * A signer for a confirmed request carries its confirmation (freedom-core
  * design 0012, APB-1): a vault account's signature presents it to the core,
- * which spends it there; a Ledger's, on the JS backend, spends it through
- * the core first (`approval.spend`), and the device signs only after, and
- * on the core's backend presents it to `sign.*` with the Ledger key, as a
- * vault account's does (design 0016, `createCoreLedgerBackend`); a phone's
- * opens a core job (`phone.job`, PHN-1/PHN-2) with it, and the core checks
- * the phone's answer against what the job bound. A page's request a site's
- * standing rule answers carries the page's PageContext and `{ standing }`,
- * so it is sent under `page`, never as main's own: a vault signature, a
- * Ledger's on the core's backend and a phone job are judged by the core
- * against the site's rule; a Ledger on the JS backend signs it as before
- * (the core's `approval.check` advised the choice).
+ * which spends it there, and so does a Ledger's, to `sign.*` with the
+ * Ledger key (design 0016, `createCoreLedgerBackend`); a phone's opens a
+ * core job (`phone.job`, PHN-1/PHN-2) with it, and the core checks the
+ * phone's answer against what the job bound. Nothing is spent through
+ * `approval.spend` here first. A page's request a site's standing rule
+ * answers carries the page's PageContext and `{ standing }`, so it is sent
+ * under `page`, never as main's own: a vault signature, a Ledger's and a
+ * phone job are judged by the core against the site's rule.
  *
  * `beforeSign`, the caller's last check, is awaited whenever the caller
  * gives one: a page's standing rule read again, with custody, for a
- * signature no token answers (a device's, which the core never judges, and
- * a vault's under `{ standing }`, whose PageContext main read before the
- * signer's own waits) or main's own (a Safe owner's); and the Agent's
- * decision read again (design 0012: its tab, its document, its name) for
- * the token it minted, on any account, whose PageContext main read as the
- * signer was built. It is awaited after every other wait of the signer's
- * (the address, the core's hash, a token's spend), right before the device
+ * signature no token answers (a device's, and a vault's under `{ standing
+ * }`, whose PageContext main read before the signer's own waits) or main's
+ * own (a Safe owner's); and the Agent's decision read again (design 0012:
+ * its tab, its document, its name) for the token it minted, on any
+ * account, whose PageContext main read as the signer was built. It is
+ * awaited after every other wait of the signer's, right before the device
  * is asked or the core signs, and throws to refuse: nothing is signed, and
- * the caller hears its own error. A Ledger's JS backend awaits it inside
- * its device session, after the device queue, the transport's open and the
- * address check, right before each signing APDU (`ledger/signer.js`); on
- * the core's backend the relay holds the first APDU after `B0 01` for it,
- * after the lane's queue, the device's open and the address check
- * (core/ledger-relay.js).
+ * the caller hears its own error. For a Ledger the relay holds the first
+ * APDU after `B0 01` for it, after the lane's queue, the device's open and
+ * the address check (core/ledger-relay.js); for a phone the bridge awaits
+ * it once the core opened the job, right before the request goes to the
+ * chrome.
  *
  * @param {number} walletIndex
  * A Safe's owner or executor carries the Safe approval (`safe`: `{ id,
  * page }`, `safe/safe-approvals.js`): a vault signature presents it to the
- * core (design 0012, APB-1c), and so does a Ledger owner's on the core's
- * backend, its SafeTx or SafeMessage as `sign.typed_data` with the Ledger
- * key (design 0016, "Approvals: enforced"), but only on the JS Safe
- * backend: on the core's (FREEDOM_SAFE_BACKEND=core, SAFE-3's PR 8) a
- * Safe's Ledger owner signs through `safe.sign_owner` or
- * `safe.message_sign` (safe/ledger-owners.js), and a Safe approval here is
- * refused. On the JS Ledger backend a device owner signs as before: the
- * core doesn't make its signature, and has no check of a Safe approval
- * for it.
+ * core (design 0012, APB-1c), and so does a Ledger owner's, its SafeTx or
+ * SafeMessage as `sign.typed_data` with the Ledger key (design 0016,
+ * "Approvals: enforced"), but only on the JS Safe backend: on the core's
+ * (FREEDOM_SAFE_BACKEND=core, SAFE-3's PR 8) a Safe's Ledger owner signs
+ * through `safe.sign_owner` or `safe.message_sign` (safe/ledger-owners.js),
+ * and a Safe approval here is refused.
  *
  * @param {{confirmation?: object, page?: object, standing?: {paused?: boolean},
  *   chainId?: number, onRule?: (rule: object|null) => void,
- *   onReceipt?: (held: {receipt: string, page: object}|null) => void,
  *   beforeSign?: () => Promise<void>, safe?: object,
  *   hashOnlySurface?: Function, signal?: AbortSignal}} [authorized]
  *   the confirmation (`signing-confirmation.js`), or a page's PageContext
  *   with, for a rule's answer, `standing` and the page's chain (typed
  *   data's view); `onRule` hears a vault send's `rule` reply (and a
- *   Ledger's on the core's backend), and `onReceipt` a device's spend's
- *   finalize receipt, with the PageContext it was spent under (null when
- *   it gave none); or a Safe approval. `hashOnlySurface` and `signal` are
- *   a Ledger's on the core's backend: the hash-only warning's surface
+ *   Ledger's, and a phone job's); or a Safe approval. `hashOnlySurface`
+ *   and `signal` are a Ledger's: the hash-only warning's surface
  *   (core/ledger-relay.js) and main's own cancel
  * @returns {Signer}
  */
@@ -534,19 +516,14 @@ function getSigner(walletIndex, authorized = {}) {
   }
   let backend;
   // The core signs, and checks and spends the authorization as it does: a
-  // vault account's signature, and on the core's Ledger backend a Ledger's
-  // (design 0016), whose last check the relay holds before the device is
-  // asked (`createCoreLedgerBackend`).
+  // vault account's signature, and a Ledger's (design 0016), whose last
+  // check the relay holds before the device is asked
+  // (`createCoreLedgerBackend`). A phone's signature is an identity core
+  // job (design 0012, PHN-2): the core checks and spends its authorization
+  // as it opens the job, as `sign.*` would, and runs nothing here first.
   let coreSigned = false;
-  // A phone's signature is an identity core job (design 0012, PHN-2): the
-  // core checks and spends its authorization as it opens the job, as
-  // `sign.*` would, and runs nothing here first.
   let phoneJob = false;
-  // A Ledger's backend runs the caller's last check itself, in its device
-  // session (after the queue, the transport and the address check), right
-  // before each signing APDU (`ledger/signer.js`).
-  let backendChecks = false;
-  if (record && record.type === WALLET_TYPES.LEDGER && ledgerBackendKind() === 'core') {
+  if (record && record.type === WALLET_TYPES.LEDGER) {
     if (authorized?.safe && require('./safe/safe-backend-kind').safeBackendKind() === 'core') {
       // LDG-3's point-11 path is the JS Safe backend's: on the core's, a
       // Safe's Ledger owner signs through the core's Safe methods.
@@ -554,15 +531,6 @@ function getSigner(walletIndex, authorized = {}) {
     }
     backend = createCoreLedgerBackend(walletIndex, record, authorized || {});
     coreSigned = true;
-  } else if (record && record.type === WALLET_TYPES.LEDGER) {
-    backend = createLedgerBackend(record, {
-      // What the device said about a record no device has matched yet
-      // (#1065): kept on the record by the identity core, without holding
-      // up the signature; a failure is logged.
-      onAddressCheck: (matched) => keepAddressCheck(recordLedgerAddressCheck, walletIndex, matched),
-      ...(authorized?.beforeSign ? { beforeSign: authorized.beforeSign } : {}),
-    });
-    backendChecks = true;
   } else if (record && record.type === WALLET_TYPES.REMOTE) {
     backend = createRemoteBackend(record, {
       // What the phone's answer showed about the record (#1078): kept on
@@ -574,19 +542,6 @@ function getSigner(walletIndex, authorized = {}) {
     backend = createVaultBackend(walletIndex, authorized);
     coreSigned = true;
   }
-  // On the JS backend a Ledger signs what it shows, so the core can only
-  // advise: its confirmation is spent first, and the device asked only
-  // after. A phone's confirmation goes with its core job instead
-  // (`phone.job`), and one the core signs with goes to `sign.*`.
-  const confirmation = coreSigned || phoneJob ? null : authorized?.confirmation || null;
-  // The caller's last check (`beforeSign`), after the token's spend: a
-  // device's signature is never judged by the core, so it is awaited right
-  // before the device is asked, after every other wait of the signer's,
-  // whether a token answers it or not. A phone's backend asks the phone in
-  // the same run as it is called; a Ledger's waits on its device session
-  // first, so its backend runs the check there, right before the APDU.
-  const beforeSign =
-    coreSigned || backendChecks || phoneJob ? null : authorized?.beforeSign || null;
   // A phone job's authorization and PageContext (`signOptions`, as a vault
   // signature presents them), `payload` the `sign.*` params without the
   // key, and the caller's last check, which the bridge awaits once the core
@@ -599,18 +554,6 @@ function getSigner(walletIndex, authorized = {}) {
           ...(authorized?.beforeSign ? { beforeSign: authorized.beforeSign } : {}),
         }
       : undefined;
-  // A flagged dApp send's spend for a device gives a finalize receipt
-  // instead of a rule (design 0012, "A device send's rule"): handed to the
-  // caller with the PageContext it was spent under, for it to present once
-  // the device signed and the send is recorded.
-  const spendAndCheck = async () => {
-    if (confirmation) {
-      const spent = await spendConfirmation(confirmation);
-      if (typeof authorized?.onReceipt === 'function')
-        authorized.onReceipt(finalizeReceiptOf(spent, confirmation.page));
-    }
-    if (beforeSign) await beforeSign();
-  };
 
   let address = null;
   const signer = {
@@ -620,23 +563,20 @@ function getSigner(walletIndex, authorized = {}) {
       }
       return address;
     },
-    signTransaction: async (tx) => {
-      await spendAndCheck();
-      return backend.signTransaction(tx);
-    },
+    signTransaction: async (tx) => backend.signTransaction(tx),
     // async: a malformed input rejects like any other signing failure.
     signMessage: async (message) => {
       const normalized = normalizeMessage(message);
-      await spendAndCheck();
       return backend.signMessage(normalized, jobOf(authorized?.confirmation?.payload));
     },
     /**
      * `expectedHash`: the hash the user confirmed (#88). The core refuses a
-     * vault signature over anything else. A device signs what it shows, so
-     * for one the core hashes and checks every request first, main's own
-     * typed data (SafeTx, SafeMessage, x402) included: data the core
-     * refuses, or a request that changed after its confirmation, fails
-     * before the device is asked, and nothing is signed.
+     * vault signature over anything else, and a Ledger's (the core signs
+     * it on its device lane). A phone signs what it shows, so for one the
+     * core hashes and checks every request first, main's own typed data
+     * (SafeTx, SafeMessage, x402) included: data the core refuses, or a request
+     * that changed after its confirmation, fails before the phone is asked,
+     * and nothing is signed.
      */
     signTypedData: async (typedData, { expectedHash } = {}) => {
       const normalized = normalizeTypedData(typedData);
@@ -649,7 +589,6 @@ function getSigner(walletIndex, authorized = {}) {
       if (expectedHash !== undefined && hash !== expectedHash) {
         throw new Error('The typed data changed after it was confirmed');
       }
-      await spendAndCheck();
       // `digest`: the hash a device's signature must recover over (#1063):
       // the one the user confirmed, or the core's own for main's typed
       // data, never one rebuilt from what the device was sent. A phone's
@@ -675,7 +614,6 @@ function getSigner(walletIndex, authorized = {}) {
   // probe for it — see transaction-service's signAndSendTransaction.
   if (typeof backend.sendTransaction === 'function') {
     signer.sendTransaction = async (tx) => {
-      await spendAndCheck();
       // The transaction a token bound, exactly; or the send as main has it,
       // in the core's form (`phoneJobTx`). The core's reply says what became
       // of a flagged dApp send's "Always allow" (`rule`), only once its

@@ -2,8 +2,7 @@
 
 /**
  * The hash-only warning's surfaces (freedom-core design 0016, "Typed data
- * on the device (Q23)"; the LDG-3 plan's points 12 and 19; LDG-3's PR 11),
- * on the core's Ledger backend (FREEDOM_LEDGER_BACKEND=core).
+ * on the device (Q23)"; the LDG-3 plan's points 12 and 19; LDG-3's PR 11).
  *
  * A Ledger that can't show typed data field by field (a Nano S) answers
  * `6D00` to the operation's first `E0 1A`, and then shows only two hashes.

@@ -1,16 +1,16 @@
 /**
  * A world for SAFE-3's gates against the real freedom-cored (freedom-core
  * design 0016; the SAFE-3 plan's PR 10): main's own Safe modules on the
- * core's Safe and Ledger backends (FREEDOM_SAFE_BACKEND=core,
- * FREEDOM_LEDGER_BACKEND=core), a real CoreClient serving the pinned
+ * core's Safe backend (FREEDOM_SAFE_BACKEND=core; the Ledger is always the
+ * core's), a real CoreClient serving the pinned
  * binary, main's chain data over two endpoints (the core's chain config,
  * shell, verified reads and drivers, as core/chain.js attaches them), main's
  * Ledger relay with main's HID layer over a fake node-hid, and the
  * reference's Ledger behind it (ledger-reference-device.js).
  *
  * `mockSafeCoreModules(world)` replaces, before main's modules load, only
- * what isn't main's to run here: Electron, the backend switches (read from
- * `world.safeBackend`, the core's by default), the core process (`world`'s
+ * what isn't main's to run here: Electron, the Safe backend switch (read
+ * from `world.safeBackend`, the core's by default), the core process (`world`'s
  * client and relay), identity-manager.js's reads of the wallet list (from
  * the vault-meta.json the core reads and writes, as the app reads it
  * through `accounts.*`), the vault's auto-lock timer, phones, core/chain.js
@@ -104,10 +104,6 @@ function mockSafeCoreModules(world) {
   jest.doMock(main('wallet/safe/safe-backend-kind.js'), () => ({
     safeBackendKind: () => world.safeBackend,
     readSafeBackendKind: () => world.safeBackend,
-  }));
-  jest.doMock(main('wallet/ledger/ledger-backend-kind.js'), () => ({
-    ledgerBackendKind: () => 'core',
-    readLedgerBackendKind: () => 'core',
   }));
   jest.doMock(main('core/core-process.js'), () => ({
     getCoreClient: () => world.client ?? null,
@@ -212,7 +208,6 @@ async function startCore(world) {
   world.driver = new ChainDriver({ client, config, broadcasts });
   world.relay = registerLedgerRelay(client, {
     log: require(main('logger.js')),
-    backendKind: () => 'core',
     openDevice: () => new HidDevice({ host: world.host }),
   });
   world.client = client;

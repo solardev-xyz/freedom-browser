@@ -28,7 +28,6 @@ const {
 } = require('./profile-paths');
 const { getActiveProfile } = require('./profile-resolver');
 const { VAULT_LOCKED_MESSAGE, isVaultLockedError } = require('./wallet/vault-errors');
-const { LEDGER_ERROR_CODES, createLedgerError } = require('./wallet/ledger/errors');
 const { REMOTE_ERROR_CODES, createRemoteError } = require('./wallet/remote/errors');
 const { forSenderWindow } = require('./windows/request-window');
 const { vaultBackend } = require('./core/vault-backend');
@@ -1370,42 +1369,8 @@ function assertDeviceWalletAddable(type, address) {
 }
 
 /**
- * Add a Ledger hardware-wallet account.
- *
- * The address and path come from the chrome, which read them from the
- * device during discovery. Main doesn't take its word for the address: it
- * asks the attached device for the address at that path (without showing
- * it on the device) and refuses the account unless the two are the same
- * (#1065), so a compromised chrome can't list an address the user's
- * Ledger doesn't hold. This is the JS backend's path; on the core's
- * (FREEDOM_LEDGER_BACKEND=core) the add is `addLedgerWalletFromDevice`.
- *
- * @param {string} name - Display name ('' → auto "Ledger N")
- * @param {string} address - Checksummed address read from the device
- * @param {string} path - Derivation path in device format (e.g. "44'/60'/0'/0/0")
- * @returns {Promise<{index: number, name: string, address: string, type: string, path: string, addressCheck: string}>}
- */
-async function addLedgerWallet(name, address, path) {
-  if (typeof path !== 'string' || !path) {
-    throw new Error('Missing derivation path for Ledger account');
-  }
-  const { isAddress } = require('ethers');
-  if (typeof address !== 'string' || !isAddress(address)) {
-    throw new Error('Invalid Ledger account address');
-  }
-  const { readAddresses } = require('./wallet/ledger/transport');
-  const [onDevice] = await readAddresses([path]);
-  if (typeof onDevice !== 'string' || onDevice.toLowerCase() !== address.toLowerCase()) {
-    throw createLedgerError(LEDGER_ERROR_CODES.ADDRESS_MISMATCH);
-  }
-  // The core adds the record main checked, `matched`, at its next hardware
-  // index (refusing a duplicate or a missing vault).
-  return vaultBackend.accounts.addLedger({ name, address, path });
-}
-
-/**
- * Add a Ledger account through the core (FREEDOM_LEDGER_BACKEND=core;
- * freedom-core design 0016, `ledger.add`, LDG-3).
+ * Add a Ledger account through the core (freedom-core design 0016,
+ * `ledger.add`, LDG-3).
  *
  * The chrome names the account by its derivation scheme and index, never
  * by an address: the core reads the address at that path from the device
@@ -1415,7 +1380,7 @@ async function addLedgerWallet(name, address, path) {
  * here, and takes no address from the chrome.
  *
  * @param {string} name - Display name ('' → auto "Ledger N")
- * @param {string} scheme - 'live' or 'legacy' (transport.js PATH_SCHEMES)
+ * @param {string} scheme - 'live' or 'legacy' (core-accounts.js)
  * @param {number} index - The account's index in that scheme
  * @returns {Promise<{index: number, name: string, address: string, type: string, path: string, addressCheck: string}>}
  */
@@ -1990,18 +1955,12 @@ function registerIdentityIpc() {
     }
   });
 
-  // Add a Ledger hardware-wallet account (address read from the device).
-  // On the core's backend (FREEDOM_LEDGER_BACKEND=core, design 0016) the
-  // chrome sends (name, scheme, index) and the core reads and writes the
-  // address; on the JS backend, (name, address, path), checked against the
-  // device here.
-  ipcMain.handle('wallet:add-ledger-wallet', async (_event, name, ...account) => {
+  // Add a Ledger hardware-wallet account (design 0016, `ledger.add`): the
+  // chrome sends (name, scheme, index), and the core reads the address from
+  // the device, for the user to confirm there, and writes the record.
+  ipcMain.handle('wallet:add-ledger-wallet', async (_event, name, scheme, index) => {
     try {
-      const { ledgerBackendKind } = require('./wallet/ledger/ledger-backend-kind');
-      const wallet =
-        ledgerBackendKind() === 'core'
-          ? await addLedgerWalletFromDevice(name, ...account)
-          : await addLedgerWallet(name, ...account);
+      const wallet = await addLedgerWalletFromDevice(name, scheme, index);
       return { success: true, wallet };
     } catch (err) {
       return { success: false, error: err.message, code: err.code };
@@ -2104,7 +2063,6 @@ module.exports = {
   getActiveWalletIndex,
   setActiveWalletIndex,
   createDerivedWallet,
-  addLedgerWallet,
   addLedgerWalletFromDevice,
   getLedgerRecordsToCheck,
   recordLedgerAddressCheck,

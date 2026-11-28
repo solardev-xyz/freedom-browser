@@ -19,13 +19,6 @@ const mockResetVaultAutoLockTimer = jest.fn();
 
 const mockGetWalletRecord = jest.fn();
 const mockRecordRemoteAddressCheck = jest.fn();
-const mockLedgerBackend = {
-  getAddress: jest.fn(),
-  signTransaction: jest.fn(),
-  signMessage: jest.fn(),
-  signTypedData: jest.fn(),
-};
-const mockCreateLedgerBackend = jest.fn(() => mockLedgerBackend);
 const mockRemoteBackend = {
   getAddress: jest.fn(),
   signTransaction: jest.fn(),
@@ -61,9 +54,6 @@ jest.mock('../identity-manager', () => ({
 }));
 jest.mock('../vault-timer', () => ({
   resetVaultAutoLockTimer: mockResetVaultAutoLockTimer,
-}));
-jest.mock('./ledger/signer', () => ({
-  createLedgerBackend: (...args) => mockCreateLedgerBackend(...args),
 }));
 jest.mock('./remote/signer', () => ({
   createRemoteBackend: (...args) => mockCreateRemoteBackend(...args),
@@ -650,56 +640,6 @@ describe('getSigner: a standing rule, and "Always allow"', () => {
     expect(heard).toEqual([{ added: false, reason: 'not_exposed' }, null]);
   });
 
-  // Design 0012, "A device send's rule" (cored 0.16.0): a Ledger's token is
-  // spent before the device is asked, and a flagged one's spend gives a
-  // finalize receipt, handed on with the PageContext it was spent under.
-  test("a Ledger's flagged dApp send: the spend's receipt reaches `onReceipt`, with the page it was spent under, before the device", async () => {
-    const record = {
-      index: 1000000,
-      type: 'ledger',
-      address: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
-      path: "44'/60'/0'/0/0",
-    };
-    mockGetWalletRecord.mockReturnValue(record);
-    const order = [];
-    mockLedgerBackend.signTransaction.mockReset().mockImplementation(async () => {
-      order.push('device');
-      return '0xdone';
-    });
-    const send = {
-      to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
-      value: '0',
-      data: '0x095ea7b3',
-      gasLimit: '50000',
-      gasPrice: '7',
-      chainId: 100,
-      origin: PAGE.origin,
-    };
-    const page = { handle: 'c'.repeat(64), context: PAGE };
-    const heard = [];
-    for (const remember of [true, false]) {
-      const confirmation = await mintPageToken('dapp-send', record.index, send, page, { remember });
-      const signer = getSigner(record.index, {
-        confirmation,
-        onReceipt: (held) => {
-          order.push('receipt');
-          heard.push(held);
-        },
-      });
-      await signer.signTransaction({ ...send, nonce: 1, type: 0 });
-    }
-    expect(heard).toEqual([{ receipt: expect.stringMatching(/^[0-9a-f]{32}$/), page: PAGE }, null]);
-    expect(order).toEqual(['receipt', 'device', 'receipt', 'device']);
-    // Spent under the page; nothing written (the receipt waits for main).
-    expect(
-      approvals()
-        .calls.filter((call) => call.method === 'approval.spend')
-        .map((call) => call.page)
-    ).toEqual([PAGE, PAGE]);
-    expect(approvals().openReceipts()).toBe(1);
-    expect(approvals().calls.filter((call) => call.method === 'approval.remember')).toEqual([]);
-  });
-
   // Design 0012, PHN-2 ("A phone payment's rule"): a phone's send is a core
   // job. Main spends nothing and holds no receipt; the token goes to the job
   // as its authorization, under the page it was minted for, with the send
@@ -729,7 +669,6 @@ describe('getSigner: a standing rule, and "Always allow"', () => {
     };
     const page = { handle: 'c'.repeat(64), context: PAGE };
     const heard = [];
-    const receipts = [];
     for (const remember of [true, false]) {
       const reply = replies.shift();
       mockRemoteBackend.sendTransaction.mockImplementationOnce(async () => reply);
@@ -741,7 +680,6 @@ describe('getSigner: a standing rule, and "Always allow"', () => {
       const signer = getSigner(record.index, {
         confirmation,
         onRule: (rule) => heard.push(rule),
-        onReceipt: (held) => receipts.push(held),
       });
       await expect(signer.sendTransaction({ ...send, nonce: 1, type: 0 })).resolves.toBe(reply);
       expect(mockRemoteBackend.sendTransaction).toHaveBeenLastCalledWith(
@@ -756,13 +694,12 @@ describe('getSigner: a standing rule, and "Always allow"', () => {
     }
     // The core's word, once its payment showed; none for a send not flagged.
     expect(heard).toEqual([{ added: true }, null]);
-    expect(receipts).toEqual([]);
     expect(approvals().calls.filter((call) => call.method === 'approval.spend')).toEqual([]);
     expect(approvals().calls.filter((call) => call.method === 'approval.remember')).toEqual([]);
   });
 });
 
-describe('getSigner (ledger-backed dispatch)', () => {
+describe('getSigner (a Ledger account)', () => {
   const LEDGER_RECORD = {
     index: 2,
     name: 'My Stax',
@@ -773,101 +710,25 @@ describe('getSigner (ledger-backed dispatch)', () => {
 
   beforeEach(() => {
     mockGetWalletRecord.mockReturnValue(LEDGER_RECORD);
-    mockLedgerBackend.getAddress.mockReset().mockResolvedValue(LEDGER_RECORD.address);
-    mockLedgerBackend.signTransaction.mockReset().mockResolvedValue('0xsignedtx');
-    mockLedgerBackend.signMessage.mockReset().mockResolvedValue('0xsig');
-    mockLedgerBackend.signTypedData.mockReset().mockResolvedValue('0xsig712');
-    mockCreateLedgerBackend.mockClear();
   });
 
-  test('routes to the ledger backend built from the wallet record, never the vault', async () => {
-    const signer = getSigner(2);
-    await expect(signer.getAddress()).resolves.toBe(LEDGER_RECORD.address);
-    await expect(signer.signTransaction({ chainId: 1 })).resolves.toBe('0xsignedtx');
-    expect(mockCreateLedgerBackend).toHaveBeenCalledWith(LEDGER_RECORD, {
-      onAddressCheck: expect.any(Function),
-    });
-    expect(mockCore.calls).toEqual([]);
-  });
-
-  test('what the device says about the record is kept on the record (#1065)', () => {
-    getSigner(2);
-    const [, { onAddressCheck }] = mockCreateLedgerBackend.mock.calls[0];
-    onAddressCheck(false);
-    expect(mockRecordLedgerAddressCheck).toHaveBeenCalledWith(2, false);
-    onAddressCheck(true);
-    expect(mockRecordLedgerAddressCheck).toHaveBeenLastCalledWith(2, true);
-  });
-
-  // PRF-6(a): the identity core keeps it; the signature doesn't wait, and a
-  // failure (a rejection, or a throw) is logged.
-  test("a check the core doesn't keep is logged, never thrown into the signature", async () => {
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      getSigner(2);
-      const [, { onAddressCheck }] = mockCreateLedgerBackend.mock.calls[0];
-      mockRecordLedgerAddressCheck.mockRejectedValueOnce(new Error('Storage error'));
-      expect(onAddressCheck(true)).toBeUndefined();
-      mockRecordLedgerAddressCheck.mockImplementationOnce(() => {
-        throw new Error('requirement_unmet');
-      });
-      expect(() => onAddressCheck(false)).not.toThrow();
-      await new Promise((resolve) => setImmediate(resolve));
-      expect(warn.mock.calls.map(([, message]) => message)).toEqual([
-        'requirement_unmet',
-        'Storage error',
-      ]);
-    } finally {
-      warn.mockRestore();
+  // LDG-3's PR 14: the core drives every Ledger (wallet/signers.js
+  // `createCoreLedgerBackend`, tested against a scripted core, main's relay
+  // and a device in ledger/signer.core.test.js); main's hw-app-eth backend
+  // is gone, so there is nothing else a Ledger's signer could be built on.
+  test('no JS Ledger backend is left to route to', () => {
+    for (const removed of [
+      './ledger/signer',
+      './ledger/transport',
+      './ledger/ledger-backend-kind',
+    ]) {
+      expect(() => require.resolve(removed)).toThrow(/Cannot find module/);
     }
   });
 
-  test('factory-level normalization applies to ledger backends too', async () => {
-    const signer = getSigner(2);
-
-    // 0x-hex message reaches the backend as raw bytes
-    await signer.signMessage('0x48656c6c6f');
-    // No phone job for a Ledger.
-    expect(mockLedgerBackend.signMessage).toHaveBeenCalledWith(
-      Buffer.from('Hello', 'utf8'),
-      undefined
-    );
-
-    // JSON-string typed data reaches the backend parsed
-    const typed = {
-      domain: { name: 'D' },
-      types: { M: [{ name: 'v', type: 'uint8' }] },
-      message: { v: 1 },
-    };
-    await signer.signTypedData(JSON.stringify(typed));
-    // With the core's hash, for the backend to recover the signature over.
-    expect(mockLedgerBackend.signTypedData).toHaveBeenCalledWith(typed, {
-      expectedHash: undefined,
-      digest: TypedDataEncoder.hash(typed.domain, typed.types, typed.message),
-    });
-  });
-
-  // freedom-core #88: a device signs what it shows, so main checks the
-  // request's hash against the confirmed one before the device sees it.
-  test('a device signs typed data only when it hashes to the confirmed digest', async () => {
-    const signer = getSigner(2);
-    const typed = {
-      domain: { name: 'D' },
-      types: { M: [{ name: 'v', type: 'uint8' }] },
-      message: { v: 1 },
-    };
-    const hash = TypedDataEncoder.hash(typed.domain, typed.types, typed.message);
-    await signer.signTypedData(typed, { expectedHash: hash });
-    expect(mockLedgerBackend.signTypedData).toHaveBeenCalledWith(typed, {
-      expectedHash: hash,
-      digest: hash,
-    });
-    mockLedgerBackend.signTypedData.mockClear();
-    const altered = { ...typed, message: { v: 2 } };
-    await expect(signer.signTypedData(altered, { expectedHash: hash })).rejects.toThrow(
-      'changed after it was confirmed'
-    );
-    expect(mockLedgerBackend.signTypedData).not.toHaveBeenCalled();
+  test("a Ledger's signer is built without touching the core or the device", () => {
+    getSigner(2);
+    expect(mockCore.calls).toEqual([]);
   });
 
   test('vault and ledger signers do not advertise the sendTransaction capability', () => {
@@ -884,7 +745,6 @@ describe('getSigner (ledger-backed dispatch)', () => {
     mockGetWalletRecord.mockReturnValue(null);
     expect(() => getSigner(1000000)).toThrow('Device account no longer exists');
     expect(mockCore.calls).toEqual([]);
-    expect(mockCreateLedgerBackend).not.toHaveBeenCalled();
   });
 });
 
@@ -1220,15 +1080,6 @@ describe("getSigner: main's own typed data on a device", () => {
     }),
   };
   const DEVICES = {
-    ledger: [
-      {
-        index: 1000000,
-        name: 'My Stax',
-        address: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
-        type: 'ledger',
-      },
-      mockLedgerBackend,
-    ],
     phone: [
       {
         index: 1000001,
@@ -1334,15 +1185,6 @@ describe("getSigner: the caller's last check, right before the signature", () =>
     type: 0,
   };
   const DEVICES = {
-    ledger: [
-      {
-        index: 1000000,
-        name: 'My Stax',
-        address: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
-        type: 'ledger',
-      },
-      mockLedgerBackend,
-    ],
     phone: [
       {
         index: 1000001,
@@ -1361,31 +1203,6 @@ describe("getSigner: the caller's last check, right before the signature", () =>
     return { promise, resolve };
   };
   const tick = () => new Promise((resolve) => setImmediate(resolve));
-
-  // A Ledger's backend runs the caller's check itself, in its device
-  // session right before the APDU (`ledger/signer.js`, tested there against
-  // a held queue, transport and address check); this one does it as the
-  // real one does, so the order seen here is the signer's.
-  let ledgerChecks;
-  beforeEach(() => {
-    ledgerChecks = [];
-    mockCreateLedgerBackend.mockClear();
-    mockCreateLedgerBackend.mockImplementation((_record, options = {}) => {
-      ledgerChecks.push(typeof options.beforeSign === 'function');
-      const checked =
-        (method) =>
-        async (...args) => {
-          if (options.beforeSign) await options.beforeSign();
-          return mockLedgerBackend[method](...args);
-        };
-      return {
-        getAddress: mockLedgerBackend.getAddress,
-        signTransaction: checked('signTransaction'),
-        signMessage: checked('signMessage'),
-        signTypedData: checked('signTypedData'),
-      };
-    });
-  });
 
   // A phone's backend hands the caller's check to the bridge, which awaits
   // it once the core opened the job, right before the relay
@@ -1416,19 +1233,7 @@ describe("getSigner: the caller's last check, right before the signature", () =>
 
   afterEach(() => {
     jest.restoreAllMocks();
-    mockCreateLedgerBackend.mockImplementation(() => mockLedgerBackend);
     mockCreateRemoteBackend.mockImplementation(() => mockRemoteBackend);
-  });
-
-  test("a Ledger's backend is handed the caller's check; the signer doesn't run it before the device session", async () => {
-    const [record] = DEVICES.ledger;
-    mockGetWalletRecord.mockReturnValue(record);
-    const beforeSign = jest.fn(async () => {});
-    getSigner(record.index, { page: PAGE, standing: {}, chainId: 100, beforeSign });
-    getSigner(record.index, { page: PAGE, standing: {}, chainId: 100 });
-    expect(ledgerChecks).toEqual([true, false]);
-    expect(mockCreateLedgerBackend.mock.calls[0][1].beforeSign).toBe(beforeSign);
-    expect(mockCreateLedgerBackend.mock.calls[1][1]).not.toHaveProperty('beforeSign');
   });
 
   describe.each(Object.keys(DEVICES))('on a %s', (device) => {
@@ -1599,82 +1404,6 @@ describe("getSigner: the caller's last check, right before the signature", () =>
         expect(coreCalls(method)).toHaveLength(1);
         // Never presented: the caller burns it.
         expect(approvals().outstanding()).toBe(1);
-      }
-    );
-
-    test.each(['ledger'])(
-      "on a %s: the check after the core's hash and the token's spend, right before the device; a refusal there: the device never asked",
-      async (device) => {
-        const [record, backend] = DEVICES[device];
-        mockGetWalletRecord.mockReturnValue(record);
-        const order = [];
-        let refusal = null;
-        const beforeSign = jest.fn(async () => {
-          order.push(['check', count('approval.spend')]);
-          if (refusal) throw refusal;
-        });
-        for (const method of [
-          'signTransaction',
-          'signMessage',
-          'signTypedData',
-          'sendTransaction',
-        ]) {
-          backend[method]?.mockReset().mockImplementation(async () => {
-            order.push([method]);
-            return '0xsig';
-          });
-        }
-        const typed = await mint('sign-typed-data', record.index, TYPED, { chainId: 100 });
-        await getSigner(record.index, {
-          confirmation: { ...typed, page: AGENT },
-          beforeSign,
-        }).signTypedData(TYPED, { expectedHash: typed.hash });
-        const message = await mint('sign-message', record.index, 'hello');
-        await getSigner(record.index, {
-          confirmation: { ...message, page: AGENT },
-          beforeSign,
-        }).signMessage('hello');
-        const send = await mint('dapp-send', record.index, SEND, { phone: device === 'phone' });
-        const sender = getSigner(record.index, {
-          confirmation: { ...send, page: AGENT },
-          beforeSign,
-        });
-        await (sender.sendTransaction ? sender.sendTransaction(TX) : sender.signTransaction(TX));
-        const sent = sender.sendTransaction ? 'sendTransaction' : 'signTransaction';
-        expect(order).toEqual([
-          ['check', 1],
-          ['signTypedData'],
-          ['check', 2],
-          ['signMessage'],
-          ['check', 3],
-          [sent],
-        ]);
-        refusal = new Error('Signing was not confirmed: the Agent no longer holds this tab');
-        order.length = 0;
-        const refusedTyped = await mint('sign-typed-data', record.index, TYPED, { chainId: 100 });
-        await expect(
-          getSigner(record.index, {
-            confirmation: { ...refusedTyped, page: AGENT },
-            beforeSign,
-          }).signTypedData(TYPED, { expectedHash: refusedTyped.hash })
-        ).rejects.toBe(refusal);
-        const refusedSend = await mint('dapp-send', record.index, SEND, {
-          phone: device === 'phone',
-        });
-        const refusedSender = getSigner(record.index, {
-          confirmation: { ...refusedSend, page: AGENT },
-          beforeSign,
-        });
-        await expect(
-          refusedSender.sendTransaction
-            ? refusedSender.sendTransaction(TX)
-            : refusedSender.signTransaction(TX)
-        ).rejects.toBe(refusal);
-        // Spent through the core, then refused: no device asked.
-        expect(order).toEqual([
-          ['check', 4],
-          ['check', 5],
-        ]);
       }
     );
 

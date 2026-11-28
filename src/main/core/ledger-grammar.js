@@ -356,8 +356,8 @@ function pathBytes(text) {
 /**
  * The records discovery checks (D1), from main's list of the Ledger records
  * no device has matched (`getLedgerRecordsToCheck`, in the wallet list's
- * order): those account-checks.js reads (a path that is a non-empty string,
- * an address that is a string), each at a scheme's path (`path-strict`), the
+ * order): those with a path that is a non-empty string and an address that
+ * is a string, each at a scheme's path (`path-strict`), the
  * first 20 (`check-bound`).
  */
 function checkedRecords(records) {

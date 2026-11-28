@@ -1,8 +1,8 @@
 /**
  * SAFE-3's gates against the real freedom-cored (freedom-core design 0016;
  * the SAFE-3 plan's point 12 and PR 10): every Safe flow main drives on the
- * core's Safe and Ledger backends (FREEDOM_SAFE_BACKEND=core,
- * FREEDOM_LEDGER_BACKEND=core), end to end through the binary the build
+ * core's Safe backend (FREEDOM_SAFE_BACKEND=core; the Ledger is always the
+ * core's), end to end through the binary the build
  * pins, over a JSON-RPC stub with two distinct endpoints
  * (test/helpers/safe-chain-stub.js: one Gnosis behind both, so the core's
  * quorum of two agrees and its eight Safe reads are verified, and which

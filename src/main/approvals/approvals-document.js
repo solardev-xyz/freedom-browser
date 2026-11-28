@@ -43,7 +43,7 @@
  *                                          waits on a Ledger Reject still reaches
  *   approvals:cancel     document -> main  { handle } -> { ok, notice } | { ok: false, reason }
  *
- * The last two are the core's Ledger backend's (freedom-core design 0016,
+ * The last two are a Ledger's (freedom-core design 0016,
  * "Deadlines, cancel and unplugging", deviation `cancel`; LDG-3's PR 10).
  * While the panel says where to confirm, an approval for a Ledger account
  * whose device step can be cancelled (`page-requests.js` `deviceWait`)
@@ -54,7 +54,7 @@
  * Reject needs no input delay, as a rejection never does.
  *
  * The hash-only warning (freedom-core design 0016, "Typed data on the
- * device (Q23)"; LDG-3's PR 11, on the core's Ledger backend): while an
+ * device (Q23)"; LDG-3's PR 11): while an
  * approval waits on a Ledger (its waiting state below), main's relay may
  * hold the device's `6D00` until the warning that the device shows only
  * two hashes is on screen (`presentHashOnly`, for the approval

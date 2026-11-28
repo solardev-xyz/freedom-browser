@@ -4,9 +4,12 @@
  * core, which shows its `eth.sign` prompt through main (page-eip1193.js) and
  * signs a vault account's itself, answers a site's rule with no prompt (a
  * locked vault's `vault.unlock` first), and gives a Ledger's, a phone's or a
- * Safe's back as `{ device }`, which main spends (page-devices.js). Here a
- * Ledger is a stand-in device that spends the core's token through the real
- * core first (`approval.spend`), a phone's job is the real core's
+ * Safe's back as `{ device }` (page-devices.js). Here a Ledger's signer is
+ * a stand-in that spends the core's token through the real core
+ * (`approval.spend`), which binds it as the core's `sign.*` does: main's
+ * real Ledger signer presents it to `sign.*` with the Ledger key instead
+ * (design 0016; wallet/ledger/signer.core.test.js), whose device lane
+ * needs a device (wallet/ledger/ledger-gates.integration.test.js). A phone's job is the real core's
  * (`phone.job`), and a Safe's message spends its token for the real core's
  * Safe approval. A test seam on the core client's handlers crosses main's
  * answers: each is refused, with nothing signed.
@@ -158,8 +161,9 @@ describeIfBinary('page signatures through the real freedom-cored\'s eip1193.requ
   };
   const withoutToken = ({ token, ...rest }) => (expect(typeof token).toBe('string'), rest);
 
-  // A Ledger stand-in: the core's token spent through the core first, with
-  // the payload main presents, and the device asked only after.
+  // A Ledger stand-in: the core's token spent through the core (its binding
+  // checked as `sign.*` checks it), with the payload main presents, and the
+  // device asked only after.
   const ledger = (confirmation) => {
     const spend = async () => {
       devices.spends.push(withoutToken(confirmation));

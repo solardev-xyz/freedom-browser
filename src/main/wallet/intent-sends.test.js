@@ -66,9 +66,6 @@ jest.mock('../identity-manager', () => ({
   getWalletRecord: () => null,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
-// A fake Ledger, for the test that runs the real Ledger backend.
-const mockLedgerEth = { getAddress: jest.fn(), signTransaction: jest.fn() };
-jest.mock('./ledger/transport', () => ({ withEthApp: (task) => task(mockLedgerEth) }));
 jest.mock('./provider-manager', () => ({
   getEip1193Provider: () => {
     throw new Error('unit tests must inject a provider');
@@ -452,21 +449,21 @@ describe('a new intent', () => {
 
   test('a Ledger signature that is not the account\'s leaves no record, and the nonce free (#1063)', async () => {
     const { tx, store } = start();
-    // The real Ledger backend over a fake device that holds the account's
-    // address but answers with another key's signature.
-    const { createLedgerBackend } = require('./ledger/signer');
-    const otherKey = new Wallet('0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d');
-    mockLedgerEth.getAddress.mockResolvedValue({ address: ALICE.address });
-    mockLedgerEth.signTransaction.mockImplementation(async (_path, rawHex) => {
-      const { signature } = Transaction.from(await otherKey.signTransaction(Transaction.from('0x' + rawHex)));
-      return { r: signature.r.slice(2), s: signature.s.slice(2), v: signature.yParity.toString(16) };
-    });
-    const ledger = createLedgerBackend({ index: 1000000, address: ALICE.address, path: "44'/60'/0'/0/0" });
+    // A Ledger's signer refuses a signature that isn't the account's as
+    // LEDGER_BAD_SIGNATURE (signers.js `createCoreLedgerBackend`, against a
+    // device that signs with another key in ledger/signer.core.test.js).
+    const { createLedgerError, LEDGER_ERROR_CODES } = require('./ledger/errors');
+    const ledger = {
+      getAddress: async () => ALICE.address,
+      signTransaction: jest.fn(async () => {
+        throw createLedgerError(LEDGER_ERROR_CODES.BAD_SIGNATURE);
+      }),
+    };
 
     await expect(tx.signAndSendTransaction(PARAMS, ledger)).rejects.toMatchObject({
       code: 'LEDGER_BAD_SIGNATURE',
     });
-    expect(mockLedgerEth.signTransaction).toHaveBeenCalledTimes(1);
+    expect(ledger.signTransaction).toHaveBeenCalledTimes(1);
     expect(await store.list()).toEqual([]);
     expect(fs.existsSync(intentFile())).toBe(false);
     expect(mockBroadcast).not.toHaveBeenCalled();
@@ -1262,13 +1259,10 @@ describe('the only way to sign, and to read pending', () => {
       if (sites.pending.length) pending[name] = sites.pending;
       if (name === SERVICE) service = sites;
     }
-    // The signer layer itself (signers.js delegates to a backend; the Ledger
-    // backend calls the device) and the intent path: nothing else.
-    expect(Object.keys(signing).sort()).toEqual([
-      'wallet/ledger/signer.js',
-      'wallet/signers.js',
-      SERVICE,
-    ]);
+    // The signer layer itself (signers.js delegates to a backend, a
+    // Ledger's included: the core signs on its device lane) and the intent
+    // path: nothing else.
+    expect(Object.keys(signing).sort()).toEqual(['wallet/signers.js', SERVICE]);
     // The domains flow (main's agent work) reads the pending count too, but
     // only as a floor that refuses a recovery hash (domains/service.js,
     // beforeSend): it signs nothing (it is not in `signing` above), and no

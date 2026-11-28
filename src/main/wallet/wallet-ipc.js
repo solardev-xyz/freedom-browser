@@ -25,7 +25,6 @@ const { getEffectiveRpcUrls } = require('./rpc-manager');
 const { redactedHandler } = require('./rpc-errors');
 const { forSenderWindow } = require('../windows/request-window');
 const { getSigner } = require('./signers');
-const { ledgerBackendKind } = require('./ledger/ledger-backend-kind');
 const { safeBackendKind } = require('./safe/safe-backend-kind');
 const { LEDGER_ERROR_CODES, createLedgerError } = require('./ledger/errors');
 const { isVaultLockedError } = require('./vault-errors');
@@ -252,7 +251,7 @@ async function intentAccount(intentId) {
 // it under the requester's key (page/page-core-sends.js).
 //
 // `cancel` is the user's Cancel (`wallet:cancel-send`, `cancellableSend`),
-// on the core's Ledger backend for a Ledger: its `signal` goes with the
+// for a Ledger: its `signal` goes with the
 // signature (signers.js), and its abort is main's own cancel of the core's
 // `sign.transaction`, the device let go at once; the send then fails
 // before its commit, its nonce released (nonce-reservations.js), with
@@ -302,28 +301,26 @@ async function handleSendTransaction(walletIndex, params, context = {}, authoriz
 /**
  * The user's Cancel for the wallet's own sends (design 0016, "Deadlines,
  * cancel and unplugging", deviation `cancel`; the LDG-3 plan's PR 10 and
- * its point 5), on the core's Ledger backend only: each chrome window has
+ * its point 5), for a Ledger's send: each chrome window has
  * at most one send in flight (the send screen holds the sidebar while it
  * signs, signature-flight.js), keyed here by the window's chrome.
  * `wallet:cancel-send` from that chrome aborts it until its signature is
  * committed: the core's `sign.transaction` is cancelled through the relay,
- * which closes the device at once (ledger-relay.js, main's own cancel). On
- * the JS backend no send is cancellable, as before: hw-app-eth's exchange
- * can't be stopped, and the screen offers no Cancel.
+ * which closes the device at once (ledger-relay.js, main's own cancel).
  */
 const sendCancels = new Map(); // chrome webContents id -> its send's AbortController
 
 /**
  * A send's Cancel, for the chrome `event` came from, sending from wallet
- * `walletIndex`: `{ signal, signed, release }`, or null (the JS backend, an
- * account other than a Ledger, which nothing here could stop). `signed()`
+ * `walletIndex`: `{ signal, signed, release }`, or null (an account other
+ * than a Ledger, which nothing here could stop). `signed()`
  * is the send's commit boundary: true, and from then on the Cancel reaches
  * nothing; false once the Cancel came, and nothing may be committed.
  * `release()` ends it with the send.
  */
 function cancellableSend(event, walletIndex) {
   const id = event?.sender?.id;
-  if (ledgerBackendKind() !== 'core' || !Number.isInteger(id)) return null;
+  if (!Number.isInteger(id)) return null;
   if (getWalletRecord(walletIndex)?.type !== WALLET_TYPES.LEDGER) return null;
   const controller = new AbortController();
   // One send per window at a time; an older one's Cancel no longer reaches.

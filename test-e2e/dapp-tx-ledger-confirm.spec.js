@@ -1,13 +1,12 @@
 // A page's request from a Ledger account, rejected while the Ledger waits
 // (freedom-core design 0016, "Deadlines, cancel and unplugging", deviation
-// `cancel`; the LDG-3 plan's PR 10 and its point 16), on the core's Ledger
-// backend (FREEDOM_LEDGER_BACKEND=core), through the window's approvals
-// document.
+// `cancel`; the LDG-3 plan's PR 10 and its point 16), through the window's
+// approvals document.
 //
-// Today (the JS backend, `page-sends.spec.js`) a Ledger's approval keeps the
-// panel up saying where to confirm, with Reject disabled: hw-app-eth's
-// exchange can't be stopped, so rejecting behind it would tell the page 4001
-// while the device still signs. On the core's backend main can stop it: the
+// The removed JS backend kept the panel up saying where to confirm, with
+// Reject disabled: hw-app-eth's exchange couldn't be stopped, so rejecting
+// behind it would have told the page 4001 while the device still signed.
+// The core drives the Ledger, so main can stop it: the
 // core's `sign.*` is main's own request, whose cancel the core reads first,
 // and main's relay lets go of the device at once. So once the device step
 // says it waits (`page:prompt-waiting`), the panel keeps Reject; pressing it
@@ -65,8 +64,8 @@ const test = base.extend({
     await use(fees);
     await fees.close();
   },
-  // A vault with one account and the Ledger account, the approvals document
-  // on, and the core's Ledger backend.
+  // A vault with one account and the Ledger account, and the approvals
+  // document on.
   electronApp: async ({ fees }, use) => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'f-ledger-cancel-'));
     const userDataDir = path.join(tmpRoot, 'userData');
@@ -116,7 +115,6 @@ const test = base.extend({
         FREEDOM_TEST_USER_DATA: userDataDir,
         FREEDOM_IDENTITY_DATA: identityDir,
         FREEDOM_APPROVALS_DOCUMENT: '1',
-        FREEDOM_LEDGER_BACKEND: 'core',
         ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
         LANG: 'en_US.UTF-8',
         // Test-only seam (src/main/networks/e2e-provider-identities.js):

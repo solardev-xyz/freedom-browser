@@ -509,14 +509,12 @@ function showSendPendingView() {
 }
 
 /**
- * Whether the send in flight can be cancelled from here: a Ledger's, when
- * the identity core drives the Ledger (freedom-core design 0016, deviation
- * `cancel`; development builds with FREEDOM_LEDGER_BACKEND=core until
- * LDG-3 is done). On the JS backend the device can't be stopped, and the
- * screen stays as it was.
+ * Whether the send in flight can be cancelled from here: a Ledger's, whose
+ * request the identity core drives (freedom-core design 0016, deviation
+ * `cancel`).
  */
 function ledgerSendCancels() {
-  return accountType(walletState.activeWalletIndex) === 'ledger' && window.ledger?.coreBackend === true;
+  return accountType(walletState.activeWalletIndex) === 'ledger';
 }
 
 /**

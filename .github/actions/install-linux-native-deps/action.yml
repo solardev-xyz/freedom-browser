@@ -1,10 +1,10 @@
 name: Install Linux native dependencies
-description: Install system libraries required to build Ledger USB dependencies on Linux
+description: Install system libraries required to build the Ledger HID module (node-hid) on Linux
 
 runs:
   using: composite
   steps:
-    - name: Install native USB build dependencies
+    - name: Install native HID build dependencies (node-hid builds its hidraw and libusb targets)
       shell: bash
       run: |
         # `install` refreshes the image's package index first; cached entries
