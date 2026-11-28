@@ -91,9 +91,22 @@ describe('the Ledger runs only through the core (LDG-3 PR 14)', () => {
     ]) {
       expect([name, Object.hasOwn(pkg.overrides || {}, name)]).toEqual([name, false]);
     }
-    // What main's HID host (hid-host.js) requires, as direct dependencies.
-    expect(deps['@ledgerhq/hw-transport-node-hid-noevents']).toBeDefined();
-    expect(deps['node-hid']).toBeDefined();
+    // What main's HID host (hid-host.js) requires: direct production
+    // dependencies, so a production-only install ships them (Codex round 1 on
+    // #1398: a move to devDependencies must fail here).
+    for (const name of ['@ledgerhq/hw-transport-node-hid-noevents', 'node-hid']) {
+      expect([name, Object.hasOwn(pkg.dependencies || {}, name)]).toEqual([name, true]);
+      expect([name, Object.hasOwn(pkg.devDependencies || {}, name)]).toEqual([name, false]);
+    }
+  });
+
+  test("the lockfile's root lists main's HID modules as production dependencies", () => {
+    const lock = JSON.parse(read('package-lock.json'));
+    const root = lock.packages[''];
+    for (const name of ['@ledgerhq/hw-transport-node-hid-noevents', 'node-hid']) {
+      expect([name, Object.hasOwn(root.dependencies || {}, name)]).toEqual([name, true]);
+      expect([name, lock.packages[`node_modules/${name}`]?.dev === true]).toEqual([name, false]);
+    }
   });
 
   test('the lockfile installs no hw-app-eth, evm-tools, domain-service, hw-transport-node-hid or axios', () => {

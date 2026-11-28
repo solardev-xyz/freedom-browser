@@ -8,13 +8,13 @@ This guide covers local setup, the repository layout, tests, debugging, and deve
 - npm, included with Node.js.
 - Git.
 - Platform build tools required by Electron native modules.
-- On Linux, the udev and libusb development headers for the Ledger USB modules (`usb`, pulled in by `@ledgerhq/hw-transport-node-hid`, is rebuilt from source during `npm ci`). On Debian/Ubuntu:
+- On Linux, the udev and libusb development headers for the Ledger HID module (`node-hid`, which main's HID host uses and `npm ci` rebuilds for Electron; its default driver is libusb). On Debian/Ubuntu:
 
   ```bash
   sudo apt install libudev-dev libusb-1.0-0-dev
   ```
 
-  This is the same pair CI installs in [`install-linux-native-deps`](../.github/actions/install-linux-native-deps/action.yml). Without `libudev-dev`, `npm ci` fails in `electron-builder install-app-deps` with `fatal error: libudev.h: No such file or directory` while building `node_modules/usb`; install the packages and run `npm ci` again.
+  This is the same pair CI installs in [`install-linux-native-deps`](../.github/actions/install-linux-native-deps/action.yml). Without them, `npm ci` fails in `electron-builder install-app-deps` while building `node_modules/node-hid`; install the packages and run `npm ci` again.
 
 - Optional, for the bundled Tor client only (`npm run tor:download`): a Rust toolchain at or above the pinned Arti release's MSRV (`MIN_RUST_VERSION` in [`scripts/fetch-arti.js`](../scripts/fetch-arti.js); the script checks before building). Arti is compiled from crates.io rather than downloaded, for the host platform only. On Linux that build also needs OpenSSL development headers, and `libsqlite3-dev` when `pkg-config` is installed; on Windows it needs the x64 MSVC tools (the same developer shell the Myotis supervisor build uses), and the script asks Arti for its `static-sqlite` feature there because Windows ships no system SQLite for `libsqlite3-sys` to link.
 
