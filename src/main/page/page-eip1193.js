@@ -704,8 +704,9 @@ function createEip1193Relay(deps = {}) {
   const remembers = (entry, tx) => entry.remember === true && Boolean(selectorOf(tx.data));
 
   /**
-   * A Safe's `safe-send` (design 0016, C1, the hello's `safe3`), checked: D6's `payload`, `{ safe, chain_id, safe_tx,
-   * safe_tx_hash }`, for the Safe main listed, on the page's chain, binding
+   * A Safe's `safe-send` (design 0016, C1, the hello's `safe3`), checked:
+   * D6's `payload`, `{ safe, chain_id, safe_tx, safe_tx_hash }`, for the
+   * Safe main listed, on the page's chain, binding
    * exactly the SafeTx the approved prompt showed (`entry.approvedSafe`:
    * every field, and its hash), whose call is the page's own. Null for
    * anything else, the legacy form included.
