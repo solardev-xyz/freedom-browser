@@ -5,7 +5,7 @@
  * handlers of publish-service.js and stamp-service.js in a development
  * build on `js` (bee-js, main's own publish-history.sqlite) and on `core`
  * (FREEDOM_SWARM_BACKEND=core: the build's own hello, the real
- * freedom-cored 0.33.0, main's executor as production registers it),
+ * freedom-cored 0.34.0, main's executor as production registers it),
  * against the same node on loopback.
  *
  * - **The IPC cases:** each `shell` case of the pinned core's
