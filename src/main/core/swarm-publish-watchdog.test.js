@@ -15,11 +15,11 @@
  *   for the node's reply plus the margin, and so does its upload's body
  *   terminal, after which the core waits that long for the node's answer.
  * - **Never held, ended by its answer.**
- * - **The row's insert:** the core's history-store error, answered before
- *   it asked anything naming the publish, is the row's insert failing
- *   (`HistoryInsertError`, which freedom://publish lets reject the invoke);
- *   answered after an ask (here a ready check main refuses), it is a later
- *   write's, the error it was. The executor counts the asks.
+ * - **The row's writes** (core PR K2): the core's history-store error
+ *   with `history_insert` is the row's insert failing (`HistoryInsertError`,
+ *   which freedom://publish lets reject the invoke), whether or not the
+ *   core asked anything naming the publish first; with `history_update`, or
+ *   with no code, it is the error it was, even before any ask.
  */
 
 jest.mock('electron', () => ({ app: { isPackaged: false } }), { virtual: true });
@@ -353,41 +353,47 @@ describe("swarm.publish's watchdog: 75 s after its last progress, 315 s for a wh
     hold();
   });
 
-  describe("the core's history-store error: the row's insert before any ask, a later write's after one", () => {
-    const historyFailed = {
-      error_typed: { object: [['message', { string: HISTORY_FAILED_MESSAGE }]] },
-    };
+  describe("the core's history-store error: its code says which write failed (core PR K2), not the asks", () => {
+    const historyFailed = (code) => ({
+      error_typed: {
+        object: [
+          ['message', { string: HISTORY_FAILED_MESSAGE }],
+          ...(code === undefined ? [] : [['code', { string: code }]]),
+        ],
+      },
+    });
 
-    test('answered before the core asked anything naming it: a HistoryInsertError', async () => {
+    test('history_insert: a HistoryInsertError, answered before any ask or after one', async () => {
       await start();
       const core = harness.core();
       const p = await publishing();
-      core.respond(p.id, historyFailed);
+      core.respond(p.id, historyFailed('history_insert'));
       const { error } = await p.answer;
       expect(error).toBeInstanceOf(HistoryInsertError);
       expect(error.message).toBe('The publish history could not be read or written');
+      expect(error.code).toBe('history_insert');
       expect(harness.shell.stats().parents).toBe(0);
+      // After an ask naming it (a ready check main refuses): the same.
+      const q = await publishing();
+      const ready = core.ready(q.id, 'publish');
+      await until(() => core.reply(ready), 'the refusal');
+      core.respond(q.id, historyFailed('history_insert'));
+      expect((await q.answer).error).toBeInstanceOf(HistoryInsertError);
     });
 
-    test('answered after an ask naming it: the error it was', async () => {
+    test('history_update, or the text with no code: the error it was, even before any ask', async () => {
       await start();
       const core = harness.core();
-      const p = await publishing();
-      const ready = core.ready(p.id, 'publish');
-      await until(() => core.reply(ready), 'the refusal');
-      core.respond(p.id, historyFailed);
-      const { error } = await p.answer;
-      expect(error).toBeInstanceOf(Error);
-      expect(error).not.toBeInstanceOf(HistoryInsertError);
-      expect(error.message).toBe(HISTORY_FAILED_MESSAGE);
-      // An ask for another request, here the one that ended (a race),
-      // names this one not.
-      const q = await publishing();
-      const other = core.api(p.id, calls.stamps());
-      await until(() => core.reply(other), 'the other refusal');
-      expect(core.reply(other).error).toMatchObject({ code: 'invalid_argument' });
-      core.respond(q.id, historyFailed);
-      expect((await q.answer).error).toBeInstanceOf(HistoryInsertError);
+      for (const code of ['history_update', undefined]) {
+        const p = await publishing();
+        core.respond(p.id, historyFailed(code));
+        const { error } = await p.answer;
+        expect(error).toBeInstanceOf(Error);
+        expect(error).not.toBeInstanceOf(HistoryInsertError);
+        expect(error.message).toBe(HISTORY_FAILED_MESSAGE);
+        expect(error.code).toBe(code);
+      }
+      expect(harness.shell.stats().parents).toBe(0);
     });
   });
 });

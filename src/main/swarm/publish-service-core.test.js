@@ -17,9 +17,10 @@
  *   through the core's `swarm.history`, as js writes it; so does a picked
  *   folder whose params pass one request frame, refused unsent with
  *   `FOLDER_TOO_LARGE_MESSAGE`;
- * - a row the core couldn't insert (`HistoryInsertError`) rejects the
- *   invoke, as js's `addEntry` throws before the handler's `try`; the same
- *   text from a later write is answered as a failure;
+ * - a row the core couldn't insert (`HistoryInsertError`, the core's
+ *   `history_insert`) rejects the invoke, as js's `addEntry` throws before
+ *   the handler's `try`; a later write's failure (`history_update`) is
+ *   answered as a failure;
  * - the upload status within the reference's 10 s.
  */
 
@@ -411,8 +412,10 @@ describe("a row the core couldn't insert", () => {
     expect(publishHistory.coreOps.updateEntry).not.toHaveBeenCalled();
   });
 
-  test("the same text from a later write of the row (the core's retry) is answered as a failure", async () => {
-    const played = await eachHandler(() => serviceError(HISTORY_FAILED_MESSAGE));
+  test("a later write of the row that failed (history_update, after the core's retry) is answered as a failure", async () => {
+    const played = await eachHandler(() =>
+      serviceError(HISTORY_FAILED_MESSAGE, { code: 'history_update' })
+    );
     for (const { channel, answer } of played) {
       expect({ channel, answer }).toEqual({
         channel,
