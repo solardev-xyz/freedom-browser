@@ -28,10 +28,13 @@
  * it is read shows `Internal error` where bee-js gave its transport's text
  * (`picked-read-text`, U13), and a name over 100 UTF-8 bytes in a folder is
  * kept whole in the tar, where bee-js cut it (`tar-paths`, F-3). A history
- * row the core can't insert rejects the invoke, as js's `addEntry` throws
- * before the handler's `try` (core/swarm-own-calls.js
- * `HistoryInsertError`); a later write of the row that fails is the core's
- * to retry (`history-retry`), and answers its error. One more differs,
+ * row the core can't insert (`history_insert`, core PR K2) rejects the
+ * invoke, as js's `addEntry` throws before the handler's `try`
+ * (core/swarm-own-calls.js `HistoryInsertError`); a later write of the row
+ * that fails is the core's to retry (`history-retry`), and answers its
+ * error (`history_update`) as `{ success: false, error }`. Where both of
+ * those later writes fail, js's invoke rejects instead (its `catch`'s
+ * update throws): a named gap, design 0015's K2 entry. One more differs,
  * pending the user's decision: a picked folder whose parts don't fit one
  * request frame (1 MiB; tens of thousands of files) is refused before
  * anything is sent, `FOLDER_TOO_LARGE_MESSAGE`, its row failed, where

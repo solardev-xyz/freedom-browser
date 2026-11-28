@@ -492,9 +492,11 @@ describeIfNode('main’s Swarm executor against the bundled antd (SWARM_NODE_E2E
         e.request.headers.some(([name]) => name === 'swarm-only-root-chunk')
     );
     const { shell } = executor();
+    // swarm.feed names the owner (core PR K2), and main binds <o> to it.
     const reader = parent(shell, 'swarm.feed:read', {
       op: 'read',
       key: { kind: 'bee_wallet' },
+      owner: feed.owner,
       topic: feed.topic,
     });
     const reply = wholeOf(

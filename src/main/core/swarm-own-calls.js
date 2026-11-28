@@ -43,14 +43,17 @@
  *   the core gives (a member missing, one more, or one of another type).
  *   The protocol's own errors (`cancelled`, `busy`, `core_unavailable`,
  *   `not_moved`, …) stay the client's `CoreError`s.
- * - **The row's insert:** a `swarm.publish` with `history` that the core
- *   answers with its history store's fixed error (`HISTORY_FAILED_MESSAGE`,
- *   no other member) before it asked main anything for it failed at the
- *   row's insert (or the bound's trim that follows it), where js's
- *   `addEntry` throws before the handler's `try`: it is thrown as a
+ * - **The row's writes** (core PR K2, cored 0.34.0): a `swarm.publish`
+ *   with `history` whose row the core couldn't insert (the insert, or the
+ *   bound's trim that follows it, before any node call) answers the
+ *   history's text with `code` `history_insert`, where js's `addEntry`
+ *   throws before the handler's `try`: it is thrown as a
  *   `HistoryInsertError`, which freedom://publish's handlers let reject the
- *   invoke, as on js. The same error after an ask is a later row write's,
- *   which the core retries (`history-retry`): an Error like any other.
+ *   invoke, as on js. A later write of the row that fails after the core's
+ *   one retry (`history-retry`) answers `code` `history_update`: an Error
+ *   like any other, which the handlers answer `{ success: false, error }`.
+ *   Where both of js's later writes throw, its invoke rejects instead: a
+ *   named gap (design 0015's K2 entry).
  *
  * **Parts** (`publish()`): `{ path?, bytes }` (held, a Uint8Array) or
  * `{ path?, file, size }` (a picked file's absolute path and the size main
@@ -82,23 +85,32 @@ const HEX = /^[0-9a-f]+$/;
 /**
  * The core's text for a publish history it can't open, read or write
  * (freedom-cored `swarm/stores.rs` `HISTORY_FAILED`). `swarm.publish`
- * answers it as `{ error_typed: { message } }`, with no `code`, `status`
- * or `capacity`, where its row's insert fails (fc-swarm-provider
- * `shell_publish.rs`: "`addEntry` throws before the handler's `try`"), and
- * where a later write of the row fails as well.
+ * answers it as `{ error_typed: { message, code } }` where a write of its
+ * row fails (fc-swarm-provider `shell_publish.rs`, core PR K2), the code
+ * `HISTORY_INSERT` or `HISTORY_UPDATE`.
  */
 const HISTORY_FAILED_MESSAGE = 'The publish history could not be read or written';
 
 /**
- * `swarm.publish`'s history row not inserted: the core's history store
- * failed the insert, or the bound's trim right after it, before anything
- * else of the publish ran (`readOwnAnswer`'s caller saw no ask naming it).
- * js's `addEntry` throws before the handler's `try` there, so the handlers
- * let this reject the invoke.
+ * `swarm.publish`'s codes for its row's writes (core PR K2):
+ * `history_insert` where the insert, or the bound's trim right after it,
+ * failed before any node call (js's `addEntry` throws before the
+ * handler's `try`); `history_update` where a later update of the row
+ * failed after the core's one retry.
+ */
+const HISTORY_INSERT = 'history_insert';
+const HISTORY_UPDATE = 'history_update';
+
+/**
+ * `swarm.publish`'s history row not inserted: the core answered
+ * `HISTORY_INSERT`, before anything else of the publish ran. js's
+ * `addEntry` throws before the handler's `try` there, so the handlers let
+ * this reject the invoke.
  */
 class HistoryInsertError extends Error {
   constructor(message = HISTORY_FAILED_MESSAGE) {
     super(message);
+    this.code = HISTORY_INSERT;
   }
 }
 
@@ -456,21 +468,15 @@ function readOwnAnswer(method, answer, params = {}) {
 
 /**
  * Whether `err`, what `readOwnAnswer` threw for a `swarm.publish` with
- * `history`, is its row's insert failing: exactly the core's history
- * store error, with no other member, answered before the core asked main
- * anything for the request (`asked` false: the insert, and the bound's
- * trim after it, come before any node call).
+ * `history`, is its row's insert failing: the service's error with the
+ * core's `HISTORY_INSERT` code (core PR K2).
  */
-function isRowInsert(method, params, err, asked) {
+function isRowInsert(method, params, err) {
   return (
     method === 'swarm.publish' &&
     params?.history !== undefined &&
-    !asked &&
     !(err instanceof CoreError) &&
-    err?.message === HISTORY_FAILED_MESSAGE &&
-    !Object.hasOwn(err, 'code') &&
-    !Object.hasOwn(err, 'status') &&
-    !Object.hasOwn(err, 'capacity')
+    err?.code === HISTORY_INSERT
   );
 }
 
@@ -530,9 +536,6 @@ function createSwarmOwnCalls(deps = {}) {
     const life = signal ? AbortSignal.any([signal, own.signal]) : own.signal;
     let parent = null;
     let unheld = false;
-    // Whether the core asked anything naming it (the executor's count),
-    // as it ended; taken as asked where the executor can't say.
-    let asked = true;
     let reply;
     try {
       reply = await client.request(method, params, SHELL, {
@@ -571,7 +574,6 @@ function createSwarmOwnCalls(deps = {}) {
       }
       throw err;
     } finally {
-      if (typeof parent?.asked === 'function') asked = parent.asked();
       parent?.close();
     }
     // Pooled, the result comes with its release (service-client.js): held
@@ -580,7 +582,7 @@ function createSwarmOwnCalls(deps = {}) {
     try {
       return readOwnAnswer(method, result, params);
     } catch (err) {
-      if (isRowInsert(method, params, err, asked)) throw new HistoryInsertError(err.message);
+      if (isRowInsert(method, params, err)) throw new HistoryInsertError(err.message);
       throw err;
     } finally {
       release();
@@ -617,6 +619,8 @@ function swarmOwnCalls() {
 
 module.exports = {
   HISTORY_FAILED_MESSAGE,
+  HISTORY_INSERT,
+  HISTORY_UPDATE,
   HistoryInsertError,
   createSwarmOwnCalls,
   publishFits,

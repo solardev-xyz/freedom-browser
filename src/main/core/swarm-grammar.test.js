@@ -469,7 +469,7 @@ describe("main's own writes without a batch: /stamps first", () => {
         ),
     },
     'swarm.feed:create': {
-      params: { op: 'create', key: { kind: 'bee_wallet' }, topic: TOPIC },
+      params: { op: 'create', key: { kind: 'bee_wallet' }, owner: OWNER, topic: TOPIC },
       call: (batch) =>
         post('feed_manifest', `/feeds/${OWNER}/${TOPIC}`, [['swarm-postage-batch-id', batch]]),
     },
@@ -477,6 +477,7 @@ describe("main's own writes without a batch: /stamps first", () => {
       params: {
         op: 'update',
         key: { kind: 'bee_wallet' },
+        owner: OWNER,
         topic: TOPIC,
         reference: 'ef'.repeat(32),
       },
@@ -503,6 +504,85 @@ describe("main's own writes without a batch: /stamps first", () => {
       expect(given.admit(call(GIVEN)).rule).toBeUndefined();
     }
   );
+});
+
+// Core PR K2 (cored 0.34.0): main's own swarm.feed names the Bee wallet's
+// owner main showed; the Admission binds `<o>` to it before the first call.
+describe("main's own swarm.feed: <o> is params.owner from the start", () => {
+  const TOPIC = 'cd'.repeat(32);
+  const GIVEN = 'b2'.repeat(32);
+  const OTHER = '11'.repeat(20);
+  const head = (owner) =>
+    get('feed_head', `/feeds/${owner}/${TOPIC}`, { headers: [['swarm-only-root-chunk', 'true']] });
+  const manifest = (owner) => ({
+    form: 'feed_manifest',
+    method: 'POST',
+    path: `/feeds/${owner}/${TOPIC}`,
+    query: [],
+    headers: [['swarm-postage-batch-id', GIVEN]],
+    max_bytes: 65536,
+    stream: false,
+  });
+  const params = (op, owner) => ({
+    op,
+    key: { kind: 'bee_wallet' },
+    ...(owner !== undefined && { owner }),
+    topic: TOPIC,
+    ...(op === 'read' ? {} : { batch: GIVEN }),
+    ...(op === 'update' ? { reference: 'ef'.repeat(32) } : {}),
+  });
+  const firstCall = { create: manifest, update: head, read: head };
+
+  test.each(['create', 'update', 'read'])(
+    'swarm.feed:%s: its first call under params.owner is admitted; under another owner, refused value',
+    (op) => {
+      const row = `swarm.feed:${op}`;
+      const call = firstCall[op];
+      expect(
+        new Admission({ row, params: params(op, OWNER) }).admit(call(OWNER)).rule
+      ).toBeUndefined();
+      // Never fixed from the first call that names one.
+      expect(new Admission({ row, params: params(op, OWNER) }).admit(call(OTHER))).toStrictEqual({
+        rule: 'value',
+      });
+    }
+  );
+
+  test.each(['create', 'update', 'read'])(
+    "swarm.feed:%s: params with no owner in <o>'s form bind none: any owner is refused",
+    (op) => {
+      const row = `swarm.feed:${op}`;
+      for (const owner of [
+        undefined,
+        null,
+        '',
+        5,
+        `0x${OWNER}`,
+        OWNER.toUpperCase(),
+        `${OWNER}00`,
+      ]) {
+        for (const named of [OWNER, OTHER]) {
+          const a = new Admission({ row, params: params(op, owner) });
+          expect({ owner, named, verdict: a.admit(firstCall[op](named)) }).toStrictEqual({
+            owner,
+            named,
+            verdict: { rule: 'value' },
+          });
+        }
+      }
+    }
+  );
+
+  test("a page's feed rows still fix <o> from the first call where the page names no owner", () => {
+    const topic = pageTopic(KEY, 'blog');
+    const a = new Admission({ row: 'readFeedEntry_latest', params: { name: 'blog' }, key: KEY });
+    a.ready('reachable');
+    a.readyAnswered(true);
+    const latest = (owner) =>
+      get('feed_latest', `/feeds/${owner}/${topic}`, { max_bytes: 4096, stream: true });
+    expect(a.admit(latest(OTHER)).rule).toBeUndefined();
+    expect(a.owner).toBe(OTHER);
+  });
 });
 
 describe('core-supplied values are refused by a rule, never thrown', () => {
@@ -753,7 +833,7 @@ describe('core-supplied values are refused by a rule, never thrown', () => {
     const topicHex = 'cd'.repeat(32);
     const head = new Admission({
       row: 'swarm.feed:read',
-      params: { op: 'read', key: { kind: 'bee_wallet' }, topic: topicHex },
+      params: { op: 'read', key: { kind: 'bee_wallet' }, owner: OWNER, topic: topicHex },
     });
     const lookup = head.admit(
       get('feed_head', `/feeds/${OWNER}/${topicHex}`, {
