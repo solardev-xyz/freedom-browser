@@ -4,16 +4,14 @@
  * Main's device steps for the identity core's `{ device }` answers
  * (freedom-core design 0012, APR-5d-2; step APB-4b).
  *
- * The core can't make a Ledger's, a phone's or a Safe's signature (until
- * 0016). For a page's signature from one of those accounts it shows its own
+ * For a page's signature from a Ledger, a phone or a Safe the core shows its own
  * `eth.sign` prompt through main, mints the page-kind token for the
  * request's document and the approve's handle, and answers
  * `eip1193.request` with `{ device: { type, kind, account, payload,
  * expected_hash?, handle, token } }` for main to spend as before:
  *
- *   - **A Ledger** (`ledger`): on the core's Ledger backend
- *     (FREEDOM_LEDGER_BACKEND=core; freedom-core design 0016, D8 and
- *     "Approvals: enforced"; the LDG-3 plan's point 10), the token is
+ *   - **A Ledger** (`ledger`; freedom-core design 0016, D8 and "Approvals:
+ *     enforced"; the LDG-3 plan's point 10): the token is
  *     presented to `sign.message` or `sign.typed_data` with the Ledger key,
  *     under `page` with the request's PageContext, as a vault account's
  *     signature presents its own: the core spends it as it is presented,
@@ -21,11 +19,8 @@
  *     main's relay carries to the device (`signers.js`
  *     `createCoreLedgerBackend`). `eip1193.request` itself never drives
  *     the device (L6 is a later step, and main declares no hello field for
- *     it). On the JS backend the token is spent through the core first
- *     (`approval.spend`, under `page` with the request's PageContext), and
- *     the device asked only after. Either way, a typed-data request must
- *     hash to the `expected_hash` the token bound, or nothing is signed
- *     (`signers.js`).
+ *     it). A typed-data request must hash to the `expected_hash` the token
+ *     bound, or nothing is signed.
  *   - **A phone** (`remote`): the token goes with the core's job
  *     (`phone.job`, PHN-2), which spends it, and the core checks the phone's
  *     answer against what the job bound.
@@ -53,12 +48,11 @@
  * asked (`beforeSign`). A Safe's is never the sheet's (A7-3).
  *
  * The token is a bearer secret: it goes only to the core (its spend, a
- * Ledger's `sign.*` on the core's backend, or a Safe's
- * `safe.message_start` on the core's), is never logged or put in an
- * error, and never reaches a renderer. Main discards it
- * once the step ends, spent or not.
+ * Ledger's `sign.*`, or a Safe's `safe.message_start` on the core's Safe
+ * backend), is never logged or put in an error, and never reaches a
+ * renderer. Main discards it once the step ends, spent or not.
  *
- * On the core's Ledger backend a Ledger's signature can be cancelled
+ * A Ledger's signature can be cancelled
  * (freedom-core design 0016, "Deadlines, cancel and unplugging", deviation
  * `cancel`; LDG-3's PR 10): the step says so as it starts
  * (`context.deviceWait()`, so the surface that approved it keeps Reject),
@@ -108,8 +102,6 @@ function defaultDeviceDependencies() {
     cancelSafeMessage: (safeIndex, token) => require('../wallet/safe/safe-messages').cancelSafeMessage(safeIndex, token),
     // The boards main runs in the approvals document (APS-3b).
     safeBoards: () => require('../approvals/safe-boards').getSafeBoards(),
-    // Whether a Ledger's wait can be cancelled: the core's Ledger backend.
-    ledgerCancels: () => require('../wallet/ledger/ledger-backend-kind').ledgerBackendKind() === 'core',
     // Whether a Safe's message opens in the core: the core's Safe backend.
     safeOnCore: () => require('../wallet/safe/safe-backend-kind').safeBackendKind() === 'core',
   };
@@ -128,7 +120,6 @@ function createDeviceSigning(deps = {}) {
     completeSafeMessage,
     cancelSafeMessage,
     safeBoards,
-    ledgerCancels,
     safeOnCore,
   } = { ...defaultDeviceDependencies(), ...deps };
 
@@ -159,17 +150,16 @@ function createDeviceSigning(deps = {}) {
   }
 
   // A Ledger's or a phone's signature, with the core's token (presented to
-  // the core's `sign.*` for a Ledger on the core's backend, spent first on
-  // the JS one), and the caller's last check, if any, right before the
-  // device is asked. On the core's Ledger backend, the hash-only warning
-  // shows in the approvals document's waiting state for the handle the
-  // user approved, where it waits on it, else over the tab
-  // (wallet/ledger/hash-only-warning.js; LDG-3's PR 11).
+  // the core's `sign.*` for a Ledger, with the phone's core job for a
+  // phone), and the caller's last check, if any, right before the device is
+  // asked. A Ledger's hash-only warning shows in the approvals document's
+  // waiting state for the handle the user approved, where it waits on it,
+  // else over the tab (wallet/ledger/hash-only-warning.js; LDG-3's PR 11).
   function deviceSignature(context, device, confirmation, beforeSign) {
     const authorized = beforeSign ? { confirmation, beforeSign } : { confirmation };
-    // A Ledger on the core's backend: cancellable until main answers the
-    // request, whose signal is main's own cancel of the core's `sign.*`.
-    if (device.type === 'ledger' && ledgerCancels()) {
+    // A Ledger: cancellable until main answers the request, whose signal is
+    // main's own cancel of the core's `sign.*`.
+    if (device.type === 'ledger') {
       context.deviceWait?.();
       authorized.signal = context.signal;
     }

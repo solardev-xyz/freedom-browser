@@ -3,7 +3,7 @@
  * from core-sends.js and core-messages.js; freedom-core design 0016,
  * "Main's typed-data binding", "Approval records", "The device lane",
  * "Typed data on the device (Q23)"; SAFE-3's PR 8), with
- * FREEDOM_SAFE_BACKEND=core and FREEDOM_LEDGER_BACKEND=core, against a
+ * FREEDOM_SAFE_BACKEND=core (the Ledger is always the core's), against a
  * scripted core that reads each `safe.*` request as cored-v0.32.0 does and
  * drives the device lane as cored does, one `shell.ledger_apdu` per APDU,
  * reading main's replies as its lane does (test/helpers/fake-safe-core.js),
@@ -60,11 +60,6 @@ jest.mock('../../logger', () => ({
 jest.mock('./safe-backend-kind', () => ({
   safeBackendKind: () => 'core',
   readSafeBackendKind: () => 'core',
-}));
-const mockLedgerKind = { kind: 'core' };
-jest.mock('../ledger/ledger-backend-kind', () => ({
-  ledgerBackendKind: () => mockLedgerKind.kind,
-  readLedgerBackendKind: () => mockLedgerKind.kind,
 }));
 const mockCore = { made: null };
 jest.mock('../../core/core-process', () => ({
@@ -433,7 +428,6 @@ beforeEach(() => {
   safeApprovals._reset();
   pendingStore._reset();
   _internal.reset();
-  mockLedgerKind.kind = 'core';
   mockPanel.approvals = null;
   mockPanel.documents = null;
 });
@@ -840,31 +834,11 @@ describe("a SafeMessage bound to the page's request", () => {
   });
 });
 
-describe("the switch (the plan's point 4)", () => {
-  test('on the JS Ledger backend a Ledger owner is refused, unsent, its SafeTx and its SafeMessage', async () => {
-    mockLedgerKind.kind = 'js';
-    await setup();
-    recordApproval();
-    await expect(
-      coreSends.signOwner(SAFE_INDEX, LEDGER_INDEX, { safeTxHash: SAFE_TX_HASH })
-    ).rejects.toMatchObject({
-      code: 'SAFE_UNSUPPORTED',
-      message: "A Ledger can't sign for a multi-owner account here yet",
-    });
-    const state = await coreMessages.start({
-      safeIndex: SAFE_INDEX,
-      request: MESSAGE_REQUEST,
-      requester: null,
-      authorization: { token: 'tok', handle: 'hdl' },
-      page: PAGE,
-    });
-    await expect(coreMessages.sign(SAFE_INDEX, LEDGER_INDEX, state.token)).rejects.toMatchObject({
-      code: 'SAFE_UNSUPPORTED',
-    });
-    expect(core().methods()).not.toContain('safe_pending.get');
-    expect(ledgerRequests('safe.sign_owner')).toEqual([]);
-    expect(ledgerRequests('safe.message_sign')).toEqual([]);
-    expect(devices.events).toEqual([]);
+describe("the Ledger owner's route (the plan's point 4)", () => {
+  test('no Ledger backend switch is read: the JS Ledger modules are gone', () => {
+    for (const removed of ['../ledger/ledger-backend-kind', '../ledger/signer', '../ledger/transport']) {
+      expect(() => require.resolve(removed)).toThrow(/Cannot find module/);
+    }
   });
 
   test("LDG-3's point-11 path is refused on the core's Safe backend: no Safe approval goes to sign.typed_data", () => {

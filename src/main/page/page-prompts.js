@@ -28,8 +28,8 @@
  *   page:cancel          chrome -> main  { handle } -> { ok, notice } | { ok: false, reason }
  *   page:foreground      chrome -> main  { guest }
  *
- * The last two of these, `page:prompt-waiting` and `page:cancel`, are the
- * core's Ledger backend's (freedom-core design 0016, "Deadlines, cancel
+ * The last two of these, `page:prompt-waiting` and `page:cancel`, are a
+ * Ledger's (freedom-core design 0016, "Deadlines, cancel
  * and unplugging", deviation `cancel`; LDG-3's PR 10): `page-requests.js`
  * sends the first once a decided request's device step can be cancelled,
  * and the second rejects that request while the device waits.

@@ -359,7 +359,7 @@ async function buildSafeTransaction({ chainId, safe, tx, provider }) {
  * A vault owner's signature presents the Safe approval (`approval`, `{ id,
  * page }`: freedom-core design 0012, APB-1c) under the caller it was
  * recorded for; the core signs no SafeTx or SafeMessage without it. So does
- * a Ledger owner's on the core's Ledger backend (design 0016, "Approvals:
+ * a Ledger owner's (design 0016, "Approvals:
  * enforced"; the LDG-3 plan's point 11): its SafeTx goes as
  * `sign.typed_data` with the Ledger key, signed on the core's device lane.
  * That is this JS Safe path's alone: on the core's Safe backend a Ledger

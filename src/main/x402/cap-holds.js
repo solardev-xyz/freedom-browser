@@ -3,7 +3,7 @@
  * spend its mirror of the caps doesn't show yet (freedom-core design 0016,
  * "x402 from a Ledger account", and LDG-2's L5 as built; LDG-3's PR 9).
  *
- * On the core's Ledger backend, an auto-pay's charge is only a hold in the
+ * An auto-pay's charge for a Ledger is only a hold in the
  * core until the device's signature is checked: nothing is written to the
  * cap's file before, so main's mirror (core/grants.js, read again only
  * after each payment, and keeping the old record while it reads) shows the

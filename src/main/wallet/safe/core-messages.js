@@ -29,10 +29,9 @@
  *   or `.message_complete`, as main's own (`shell`).
  * - **Owners:** `safe.message_sign` without an owner is the vault owners'
  *   sweep, with one that owner. A Ledger owner (SAFE-3's PR 8,
- *   ledger-owners.js) signs on the core's Ledger backend only, bound to
- *   main's own SafeMessage for the page's request, which main keeps with
- *   the session (in memory, as the session); on the JS Ledger backend it
- *   is refused, unsent. A phone owner is the core's own refusal.
+ *   ledger-owners.js) signs bound to main's own SafeMessage for the page's
+ *   request, which main keeps with the session (in memory, as the
+ *   session). A phone owner is the core's own refusal.
  * - **One session per Safe, main's** (the core's rule): while one is open
  *   for a live page, another start is SAFE_MESSAGE_EXISTS, unsent. One
  *   whose page has gone is cancelled first, as today's dead leftover is
@@ -51,7 +50,7 @@
  */
 
 const { randomUUID } = require('crypto');
-const { codedError, SAFE_BUSY, SAFE_DISCARDED, SAFE_MESSAGE_EXISTS, SAFE_UNSUPPORTED } = require('./errors');
+const { codedError, SAFE_BUSY, SAFE_DISCARDED, SAFE_MESSAGE_EXISTS } = require('./errors');
 const ledgerOwners = require('./ledger-owners');
 const safeApprovals = require('./safe-approvals');
 const {
@@ -278,8 +277,7 @@ async function start({ safeIndex, request, display, requester, authorization, pa
  * One owner's signature (`ownerIndex`), or the vault owners' sweep (none),
  * through `safe.message_sign`, for the caller holding main's `token`.
  * Resolves the session's state. A Ledger owner signs under main's binding
- * of the page's request (ledger-owners.js `signMessage`), on the core's
- * Ledger backend only.
+ * of the page's request (ledger-owners.js `signMessage`).
  */
 async function sign(safeIndex, ownerIndex, token) {
   const entry = requireSession(safeIndex, token);
@@ -288,11 +286,6 @@ async function sign(safeIndex, ownerIndex, token) {
     throw new Error('That account is not an owner of this Safe');
   }
   const ledger = owner !== undefined && ledgerOwners.isLedgerOwner(owner);
-  if (ledger && require('../ledger/ledger-backend-kind').ledgerBackendKind() !== 'core') {
-    // The SAFE-3 plan's point 4: a Ledger the JS backend drives signs for
-    // no Safe on the core.
-    throw codedError(ledgerOwners.UNAVAILABLE, SAFE_UNSUPPORTED);
-  }
   safeApprovals.beginStep(safeIndex);
   let answer;
   try {

@@ -1,8 +1,8 @@
 /**
  * The send screen's Cancel while a Ledger waits (freedom-core design 0016,
  * "Deadlines, cancel and unplugging", deviation `cancel`; the LDG-3 plan's
- * PR 10 and its point 5), on the core's Ledger backend: `wallet:cancel-send`
- * aborts the window's `wallet:send-transaction` in flight.
+ * PR 10 and its point 5): `wallet:cancel-send` aborts the window's
+ * `wallet:send-transaction` in flight.
  *
  * Main's own pieces run as they do in the app: wallet-ipc.js's handlers,
  * the transaction service's new intent under the account's nonce
@@ -37,11 +37,6 @@ jest.mock('electron', () => ({
 }));
 jest.mock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 
-let mockBackend = 'core';
-jest.mock('./ledger/ledger-backend-kind', () => ({
-  ledgerBackendKind: () => mockBackend,
-  readLedgerBackendKind: () => mockBackend,
-}));
 const mockRuntime = { started: null };
 jest.mock('../core/core-process', () => ({
   getCoreClient: () => mockRuntime.started?.client ?? null,
@@ -77,9 +72,6 @@ jest.mock('./remote/signer', () => ({
     throw new Error('No phone here');
   },
 }));
-// The JS backend's Ledger (hw-app-eth in main), for the one test that runs
-// it: its device answers when the test says.
-const mockJsLedger = { answer: null };
 // The signer factory as main builds it; a test may step in once a
 // signature is back from the signer, before the transaction service
 // commits it (`mockSigned.after`).
@@ -101,15 +93,6 @@ jest.mock('./signers', () => {
     },
   };
 });
-jest.mock('./ledger/signer', () => ({
-  createLedgerBackend: (record) => ({
-    getAddress: async () => record.address,
-    signTransaction: () =>
-      new Promise((resolve, reject) => {
-        mockJsLedger.answer = { resolve, reject };
-      }),
-  }),
-}));
 jest.mock('qrcode', () => ({}));
 jest.mock('./balance-service', () => ({}));
 jest.mock('./provider-manager', () => ({}));
@@ -249,7 +232,6 @@ beforeAll(() => {
 });
 
 beforeEach(async () => {
-  mockBackend = 'core';
   mockActive.index = LEDGER_INDEX;
   mockChain.pending = 5n;
   mockChain.reads = 0;
@@ -351,18 +333,6 @@ test("a phone's send has no Cancel here: nothing in main could stop it", async (
   const pending = send();
   expect(await cancel()).toEqual(NOT_WAITING);
   expect(await pending).toMatchObject({ success: false, error: 'No phone here' });
-  expect(signs()).toEqual([]);
-});
-
-test('on the JS backend no send is cancellable: the Cancel reaches nothing, and the device decides, as before', async () => {
-  mockBackend = 'js';
-  mockJsLedger.answer = null;
-  const pending = send();
-  await until(() => mockJsLedger.answer !== null, 'the JS backend asking its device');
-  expect(await cancel()).toEqual({ success: false, error: 'No send is waiting on a Ledger here' });
-  // The device's own rejection ends it; the core was never asked.
-  mockJsLedger.answer.reject(Object.assign(new Error('Request rejected on the Ledger device.'), { code: 'LEDGER_USER_REJECTED' }));
-  expect(await pending).toEqual({ success: false, error: 'Request rejected on the Ledger device.' });
   expect(signs()).toEqual([]);
 });
 

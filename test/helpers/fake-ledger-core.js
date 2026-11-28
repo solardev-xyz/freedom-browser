@@ -547,7 +547,6 @@ async function startLedgerCore({
   });
   const relay = registerLedgerRelay(client, {
     log,
-    backendKind: () => 'core',
     openDevice: () => devices.openDevice(),
     now: timing.now,
     setTimer: timing.setTimer,

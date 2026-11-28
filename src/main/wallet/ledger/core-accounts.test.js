@@ -6,12 +6,11 @@
  * main's replies is reply.rs's), through a real CoreClient, main's relay
  * and vault-backend.js's `ledgerCall`, with a seeded device behind the
  * relay that records every byte it is sent:
- * - discovery: the range as today's `listAccounts` reads it, each account
- *   with the scheme and index the chrome adds it by; main's unmatched
- *   records checked after discovery's APDUs (D1), the results kept by the
- *   core, `mismatched` the records the device doesn't hold; a stale list
- *   a failed check, discovery still answered; account-checks.js and
- *   transport.js never used;
+ * - discovery: the range (a scheme of the two, `start` at least 0, 1 to 20
+ *   accounts), each account with the scheme and index the chrome adds it
+ *   by; main's unmatched records checked after discovery's APDUs (D1), the
+ *   results kept by the core, `mismatched` the records the device doesn't
+ *   hold; a stale list a failed check, discovery still answered;
  * - adding: `ledger.add { scheme, index, name? }` under `shell`, never an
  *   address, never `accounts.add_ledger`; the device shows the address
  *   (`E0 02 01 00`, `deadline_ms` 300000) and the record the core writes
@@ -42,12 +41,6 @@ jest.mock('../../core/core-process', () => ({
 jest.mock('../../identity-manager', () => ({
   getLedgerRecordsToCheck: () => mockWorld.records(),
 }));
-jest.mock('./transport', () => {
-  throw new Error('the JS backend’s transport is not used on the core’s');
-});
-jest.mock('./account-checks', () => {
-  throw new Error('account-checks.js is not run on the core’s backend');
-});
 
 const fs = require('fs');
 const os = require('os');
@@ -136,7 +129,7 @@ describe('Ledger discovery and adding through the core', () => {
       expect(world.devices.of('detach')).toHaveLength(1);
     });
 
-    test("the range as today's listAccounts reads it", async () => {
+    test('the range: a scheme of the two, start at least 0, 1 to 20 accounts', async () => {
       await discoverAccounts({ scheme: 'legacy', start: -3, count: 50.7 });
       await discoverAccounts({ scheme: 'legacy', start: 4.9, count: 0 });
       await discoverAccounts();

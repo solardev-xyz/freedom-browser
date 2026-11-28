@@ -1,12 +1,9 @@
 /**
- * signer.test.js's cases on both Ledger backends (freedom-core design
- * 0016, LDG-3's PR 7; the switch is FREEDOM_LEDGER_BACKEND,
- * ledger-backend-kind.js), through the signer factory (wallet/signers.js):
- *
- * - **`js`**, today's path: hw-app-eth in main (ledger/signer.js), here
- *   over a stand-in Eth app.
- * - **`core`**: the identity core signs with the Ledger key `{ kind:
- *   'ledger', index, path, address }` on its device lane. Here that core is
+ * A Ledger's signatures (freedom-core design 0016, LDG-3's PR 7; the only
+ * Ledger path since PR 14, which removed main's hw-app-eth backend),
+ * through the signer factory (wallet/signers.js): the identity core signs
+ * with the Ledger key `{ kind: 'ledger', index, path, address }` on its
+ * device lane. Here that core is
  *   scripted (test/helpers/fake-ledger-core.js, whose reader is cored
  *   0.30.0's reply.rs), a real CoreClient carries main's request under the
  *   device watchdog (vault-backend.js `deviceCall`, `ledgerCall`), main's
@@ -18,10 +15,10 @@
  *   hash-only branch) and passes the device's signature on unchecked, so
  *   main's own check of every result is what a faulty signature meets.
  *
- * The same device answers both: one that holds the account and signs
- * honestly, one that holds another address, one that signs with another
- * key, with the wrong `v` or over another request, one that refuses.
- * Then the core's backend alone: the authorization presented to `sign.*`
+ * The device: one that holds the account and signs honestly, one that
+ * holds another address, one that signs with another key, with the wrong
+ * `v` or over another request, one that refuses. Then: the authorization
+ * presented to `sign.*`
  * (a page's `{ device }` token under `page`, the plan's point 10; a dApp
  * send's, whose rule the core writes; a standing rule's; a Safe owner's
  * Safe approval, point 11), the relay's hold for `beforeSign` (point 7),
@@ -40,11 +37,6 @@ jest.mock('../../logger', () => ({
   debug: jest.fn(),
 }));
 
-let mockBackend = 'core';
-jest.mock('./ledger-backend-kind', () => ({
-  ledgerBackendKind: () => mockBackend,
-  readLedgerBackendKind: () => mockBackend,
-}));
 const mockRuntime = { started: null };
 jest.mock('../../core/core-process', () => ({
   getCoreClient: () => mockRuntime.started?.client ?? null,
@@ -64,23 +56,6 @@ jest.mock('../remote/signer', () => ({
   createRemoteBackend: () => {
     throw new Error('No phone here');
   },
-}));
-// The JS backend's Eth app, answering as the device scenario says; errors
-// mapped as transport.js maps them.
-const mockEth = {
-  getAddress: jest.fn(),
-  signTransaction: jest.fn(),
-  signPersonalMessage: jest.fn(),
-  signEIP712Message: jest.fn(),
-  signEIP712HashedMessage: jest.fn(),
-};
-jest.mock('./transport', () => ({
-  withEthApp: (task) =>
-    Promise.resolve()
-      .then(() => task(mockEth))
-      .catch((err) => {
-        throw require('./errors').mapLedgerError(err);
-      }),
 }));
 
 const {
@@ -240,33 +215,6 @@ function deviceSignature(kind, request) {
 /** A transaction's `v` byte as the Ethereum app sends it. */
 function txV(unsigned, parity) {
   return unsigned.type === 0 ? Number(unsigned.chainId) * 2 + 35 + parity : parity;
-}
-
-function statusError(status) {
-  return Object.assign(new Error(`status ${status.toString(16)}`), { statusCode: status });
-}
-
-/** The JS backend's Eth app, from the scenario. */
-function scriptEth() {
-  mockEth.getAddress.mockReset().mockImplementation(async () => ({ address: device.holder.address }));
-  mockEth.signTransaction.mockReset().mockImplementation(async (_path, rawHex) => {
-    if (device.status) throw statusError(device.status);
-    const unsigned = Transaction.from('0x' + rawHex);
-    const { r, s, parity } = deviceSignature('tx', unsigned);
-    return { r: r.slice(2), s: s.slice(2), v: txV(unsigned, parity).toString(16) };
-  });
-  mockEth.signPersonalMessage.mockReset().mockImplementation(async (_path, messageHex) => {
-    if (device.status) throw statusError(device.status);
-    const { r, s, parity } = deviceSignature('message', Buffer.from(messageHex, 'hex'));
-    return { r: r.slice(2), s: s.slice(2), v: 27 + parity };
-  });
-  mockEth.signEIP712Message.mockReset().mockImplementation(async (_path, payload) => {
-    if (device.status) throw statusError(device.status);
-    const digest = TypedDataEncoder.hash(payload.domain, withoutDomain(payload.types), payload.message);
-    const { r, s, parity } = deviceSignature('typed', digest);
-    return { r: r.slice(2), s: s.slice(2), v: 27 + parity };
-  });
-  mockEth.signEIP712HashedMessage.mockReset();
 }
 
 /** The address check's answer: the holder's uncompressed key and address text, then 9000. */
@@ -438,7 +386,6 @@ beforeEach(() => {
   device = honestDevice();
   script = { result: {}, endWith: null };
   answerer.current = () => OK;
-  scriptEth();
 });
 
 afterEach(async () => {
@@ -450,31 +397,15 @@ afterEach(async () => {
 });
 
 // ---------------------------------------------------------------------------
-// signer.test.js's cases, on each backend
+// The signer's cases (the removed JS backend's signer.test.js), on the core
 
-describe.each(['js', 'core'])('on the %s backend', (backend) => {
+describe("a Ledger's signatures", () => {
   beforeEach(async () => {
-    mockBackend = backend;
-    // The JS backend asks the core only for typed data's hash.
     await startCore();
   });
 
-  afterEach(() => {
-    const ledgerSigns = core()
-      .requests('sign.transaction')
-      .concat(core().requests('sign.message'), core().requests('sign.typed_data'))
-      .filter((m) => m.params?.key?.kind === 'ledger');
-    // The JS backend never sends a Ledger key to the core.
-    if (backend === 'js') expect(ledgerSigns).toEqual([]);
-  });
-
   /** Whether the device was asked to sign anything. */
-  const asked = () =>
-    backend === 'js'
-      ? [mockEth.signTransaction, mockEth.signPersonalMessage, mockEth.signEIP712Message].some(
-          (fn) => fn.mock.calls.length > 0
-        )
-      : signingReached();
+  const asked = () => signingReached();
 
   test.each([
     ['type 2', TX_1559],
@@ -484,12 +415,10 @@ describe.each(['js', 'core'])('on the %s backend', (backend) => {
     const parsed = Transaction.from(raw);
     expect(parsed.from).toBe(deviceWallet.address);
     expect(parsed.unsignedHash).toBe(Transaction.from(tx).unsignedHash);
-    if (backend === 'core') {
-      const [request] = core().requests('sign.transaction');
-      expect(request.params.key).toEqual({ kind: 'ledger', index: LEDGER_INDEX, path: PATH, address: RECORD.address });
-      expect(request.context).toEqual({ caller: 'shell' });
-      expect(request.params).not.toHaveProperty('authorization');
-    }
+    const [request] = core().requests('sign.transaction');
+    expect(request.params.key).toEqual({ kind: 'ledger', index: LEDGER_INDEX, path: PATH, address: RECORD.address });
+    expect(request.context).toEqual({ caller: 'shell' });
+    expect(request.params).not.toHaveProperty('authorization');
   });
 
   test('signs UTF-8 string messages (EIP-191)', async () => {
@@ -546,8 +475,8 @@ describe.each(['js', 'core'])('on the %s backend', (backend) => {
   });
 
   /**
-   * #1063: the device's answer is never trusted. On the core's backend the
-   * core checks it first; here it passes it on, so main's own check of the
+   * #1063: the device's answer is never trusted. The real core checks it
+   * first; this scripted one passes it on, so main's own check of the
    * core's result is what refuses it.
    */
   describe('every signature is recovered against the account', () => {
@@ -588,11 +517,11 @@ describe.each(['js', 'core'])('on the %s backend', (backend) => {
 });
 
 // ---------------------------------------------------------------------------
-// The core's backend alone
+// The authorization, the relay's hold, the address check, the refusals, the
+// hash-only warning and main's own cancel
 
-describe('on the core backend', () => {
+describe('on the core', () => {
   beforeEach(async () => {
-    mockBackend = 'core';
     await startCore();
   });
 
@@ -656,13 +585,12 @@ describe('on the core backend', () => {
     expect(discarded).toEqual([TOKEN, TOKEN]);
   });
 
-  test("a dApp send's token: presented to sign.transaction, and the rule the core wrote is heard, no receipt", async () => {
+  test("a dApp send's token: presented to sign.transaction, and the rule the core wrote is heard", async () => {
     script.result = { rule: { added: true } };
     const onRule = jest.fn();
-    const onReceipt = jest.fn();
     const { tx: coreTx } = require('../signing-utils').toCoreTransaction(TX_1559);
     const confirmation = { token: TOKEN, kind: 'dapp-send', account: LEDGER_INDEX, payload: { tx: coreTx, remember: true }, handle: 'h-3', page: PAGE };
-    const raw = await getSigner(LEDGER_INDEX, { confirmation, onRule, onReceipt }).signTransaction(TX_1559);
+    const raw = await getSigner(LEDGER_INDEX, { confirmation, onRule }).signTransaction(TX_1559);
     expect(Transaction.from(raw).from).toBe(deviceWallet.address);
     expect(signRequests()).toEqual([
       expect.objectContaining({
@@ -672,7 +600,7 @@ describe('on the core backend', () => {
       }),
     ]);
     expect(onRule).toHaveBeenCalledWith({ added: true });
-    expect(onReceipt).not.toHaveBeenCalled();
+    expect(core().requests('approval.spend')).toEqual([]);
   });
 
   test("a standing rule's request: { standing } under page, the page's view beside typed data", async () => {

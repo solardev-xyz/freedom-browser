@@ -493,8 +493,7 @@
     "@ensdomains/content-hash": "^3.0.0",
     "@ethersphere/bee-js": "^13.0.0",
     "@ghostery/adblocker": "^2.18.1",
-    "@ledgerhq/hw-app-eth": "^7.10.0",
-    "@ledgerhq/hw-transport-node-hid": "^6.33.5",
+    "@ledgerhq/hw-transport-node-hid-noevents": "^6.36.0",
     "@openlv/core": "^0.2.0",
     "@openlv/session": "^0.2.0",
     "@phala/dcap-qvl": "0.6.5",
@@ -505,6 +504,7 @@
     "electron-log": "^5.4.4",
     "electron-updater": "^6.8.3",
     "ethers": "^6.17.0",
+    "node-hid": "2.1.2",
     "pdfjs-dist": "6.3.289",
     "proper-lockfile": "^4.1.2",
     "qrcode": "^1.5.4"
@@ -512,15 +512,6 @@
   "overrides": {
     "@earendil-works/pi-coding-agent": {
       "undici": "^8.12.3"
-    },
-    "@ledgerhq/domain-service": {
-      "axios": "^1.20.0"
-    },
-    "@ledgerhq/evm-tools": {
-      "axios": "^1.20.0"
-    },
-    "@ledgerhq/hw-app-eth": {
-      "axios": "^1.20.0"
     },
     "@metamask/utils": {
       "uuid": "^14.0.0"

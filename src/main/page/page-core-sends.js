@@ -31,10 +31,10 @@
  *     (`approval.check`) just before it and after it, before the journal;
  *     then, after the broadcast, the key's last use (`approval.touch`).
  *   - **A device's send** (`device`): a Ledger's (`ledger`) as a vault
- *     send, with its token spent through the core (`approval.spend`) before
- *     the device is asked, and, for "Always allow", the finalize receipt
- *     that spend gives presented once the device signed and main recorded
- *     the send (`approval.remember`); a phone's (`remote`) as the core's job
+ *     send, its token presented to the core's `sign.transaction` with the
+ *     Ledger key, which the core signs on its device lane (freedom-core
+ *     design 0016), writing the rule "Always allow" asks for as it signs;
+ *     cancellable until its signature is committed; a phone's (`remote`) as the core's job
  *     (`phone.job`), which spends the token, and whose phone picks its own
  *     nonce and fee and broadcasts; a Safe's (`safe-send`) spent for a Safe
  *     approval, its SafeTx started, and its board shown, the page getting
@@ -49,7 +49,7 @@
  * gone out, its hash is the requesting document's (D13: the hash is a public
  * fact about a payment the user approved for this request, and a site told
  * nothing of a payment made could pay again); a write under the key after it
- * (the last use, a device's rule) waits on the name again.
+ * (the last use) waits on the name again.
  *
  * For a send the Agent's sheet approved, in a tab it holds (design 0012,
  * "The Agent's answer", A7-6), main also checks that the Agent still holds
@@ -62,7 +62,7 @@
  * signature, is never logged or put in an error, and never reaches a
  * renderer. Main discards it once the step ends, spent or not.
  *
- * On the core's Ledger backend a Ledger's send can be cancelled until its
+ * A Ledger's send can be cancelled until its
  * signature is committed (freedom-core design 0016, "Deadlines, cancel and
  * unplugging", deviation `cancel`; LDG-3's PR 10): the step says so as it
  * starts (`context.deviceWait()`, so the surface that approved it keeps
@@ -379,7 +379,6 @@ function defaultDependencies() {
       require('../wallet/tx-recorder').signAndRecord(tx, signer, context, options),
     inCustody: guestInCustody,
     checkStanding: (page, request) => require('../wallet/signing-confirmation').checkStanding(page, request),
-    rememberDeviceSend: (held) => require('../wallet/signing-confirmation').rememberDeviceSend(held),
     discardToken: (token) => require('../wallet/signing-confirmation').discardConfirmation(token),
     spendSafe: (confirmation) => require('../wallet/signing-confirmation').spendSafeConfirmation(confirmation),
     startSafeSend: (options) => require('../wallet/safe/safe-transactions').startSafeSend(options),
@@ -397,8 +396,6 @@ function defaultDependencies() {
       return codedError('The site no longer holds this transaction', SAFE_SITE_WITHDRAWN);
     },
     safeBoards: () => require('../approvals/safe-boards').getSafeBoards(),
-    // Whether a Ledger's wait can be cancelled: the core's Ledger backend.
-    ledgerCancels: () => require('../wallet/ledger/ledger-backend-kind').ledgerBackendKind() === 'core',
   };
 }
 
@@ -472,47 +469,10 @@ function createCoreSends(shared, deps = {}) {
   }
 
   /**
-   * A Ledger's flagged send, once the device signed and main recorded it:
-   * its finalize receipt presented through the core (`approval.remember`),
-   * under the PageContext the token was spent under, only while the name,
-   * the document's key and the grant hold (`page-sends.js`'s
-   * `rememberDeviceSend`, its reference).
-   */
-  async function rememberDeviceSend(context, walletIndex, sent, heldNow) {
-    const { key } = context.requester;
-    if (sent?.recorded !== true) {
-      reportRule(key, { added: false, reason: 'the send was not recorded' });
-      return;
-    }
-    if (!heldNow()) {
-      reportRule(key, { added: false, reason: context.signal.aborted ? 'the site no longer holds the send' : 'no receipt' });
-      return;
-    }
-    let presented = null;
-    await recheckThen(context, walletIndex, () => {
-      const held = heldNow();
-      if (held) presented = d.rememberDeviceSend(held);
-      return presented;
-    });
-    if (!presented) {
-      reportRule(key, { added: false, reason: 'the site no longer holds the send' });
-      return;
-    }
-    let rule;
-    try {
-      rule = await presented;
-    } catch (err) {
-      rule = { added: false, reason: err?.reason || err?.code || 'no reply' };
-    }
-    reportRule(key, rule);
-  }
-
-  /**
    * A send the user approved on the core's prompt, with the core's token:
    * a vault account's, a Ledger's or a phone's (its signer picks the path:
-   * the core's signature, a spend then the device, the core's phone job;
-   * on the core's Ledger backend, a Ledger's is the core's signature on its
-   * device lane, design 0016).
+   * the core's signature, a Ledger's on the core's device lane, design
+   * 0016, or the core's phone job).
    * The site's turn is waited for; just before the signature, and after a
    * signer's wait, the name, the grant and the document's key, in the same
    * run as the effect. `agent`: the Agent's sheet approved it, so custody
@@ -528,10 +488,9 @@ function createCoreSends(shared, deps = {}) {
         return false;
       }
     };
-    // A Ledger on the core's backend: cancellable until its signature is
-    // committed, the request's signal being main's own cancel of the core's
-    // signature.
-    const cancellable = type === 'ledger' && d.ledgerCancels();
+    // A Ledger: cancellable until its signature is committed, the request's
+    // signal being main's own cancel of the core's signature.
+    const cancellable = type === 'ledger';
     const stillHeld = (spending) => async (run) => {
       if (!(await context.nameHolds())) throw withdrawn(error(NO_ADDRESS));
       if (!grantExposes(requester.key, account)) throw withdrawn(error(NOT_CONNECTED));
@@ -547,10 +506,9 @@ function createCoreSends(shared, deps = {}) {
       }
       return run();
     };
-    // The signer's last step, after its own waits (the fee, the nonce, a
-    // device's spend), right before the core or the device is asked: a
-    // refusal the signers pass on unchanged (`SIGNING_NOT_CONFIRMED`), its
-    // message the page's.
+    // The signer's last step, after its own waits (the fee, the nonce),
+    // right before the core or the device is asked: a refusal the signers
+    // pass on unchanged (`SIGNING_NOT_CONFIRMED`), its message the page's.
     const beforeSign = agent
       ? async () => {
           if (!agentHolds()) {
@@ -558,69 +516,46 @@ function createCoreSends(shared, deps = {}) {
           }
         }
       : null;
+    // The core's `rule` reply, which the signer hears: a vault send's and a
+    // Ledger's (design 0016), the core having written it as it signed, and
+    // a phone job's.
     let coreRule = null;
-    // Whether the signer heard the core's `rule` reply: a vault send's, and
-    // on the core's Ledger backend a Ledger's (design 0016), which the core
-    // wrote as it signed, so no receipt is presented for it.
-    let ruleHeard = false;
-    // A Ledger's finalize receipt (its JS backend), erased when the request
-    // ends before the flow does, as on main's own route.
-    let receipt = null;
-    const eraseReceipt = () => {
-      if (receipt) {
-        receipt.receipt = null;
-        receipt.page = null;
-      }
-      receipt = null;
-    };
-    signal.addEventListener('abort', eraseReceipt, { once: true });
     if (cancellable) context.deviceWait?.();
+    let sent;
     try {
-      let sent;
-      try {
-        sent = await sendDappPayment(
-          {
-            walletIndex: account,
-            tx: mainTxOf(tx),
-            site: requester.key,
-            silent: false,
-            guard: stillHeld(true),
-            afterSignature: stillHeld(false),
-            authorized: () => ({
-              confirmation,
-              ...(beforeSign ? { beforeSign } : {}),
-              ...(cancellable ? { signal } : {}),
-              onRule: (rule) => {
-                coreRule = rule;
-                ruleHeard = true;
-              },
-              onReceipt: (held) => {
-                receipt = held;
-                if (signal.aborted) eraseReceipt();
-              },
-            }),
-          },
-          paymentDeps
-        );
-      } catch (err) {
-        return err?.answer ?? failure(err);
-      } finally {
-        // Spent at its presentation; one a send ended before is burnt.
-        discard(confirmation.token);
-      }
-      if (remember && type === 'ledger' && !ruleHeard) await rememberDeviceSend(context, account, sent, () => receipt);
-      else if (remember && type === 'remote' && !coreRule) reportPhoneRuleWaits(requester.key, sent);
-      else if (remember) reportRule(requester.key, coreRule);
-      // The payment's record, for the Agent's receipt only: main's relay
-      // keeps it from the page (`page-eip1193.js`).
-      if (agent && sent?.paymentId !== undefined && sent.paymentId !== null) {
-        return { result: sent.hash, paymentId: sent.paymentId };
-      }
-      return { result: sent.hash };
+      sent = await sendDappPayment(
+        {
+          walletIndex: account,
+          tx: mainTxOf(tx),
+          site: requester.key,
+          silent: false,
+          guard: stillHeld(true),
+          afterSignature: stillHeld(false),
+          authorized: () => ({
+            confirmation,
+            ...(beforeSign ? { beforeSign } : {}),
+            ...(cancellable ? { signal } : {}),
+            onRule: (rule) => {
+              coreRule = rule;
+            },
+          }),
+        },
+        paymentDeps
+      );
+    } catch (err) {
+      return err?.answer ?? failure(err);
     } finally {
-      signal.removeEventListener('abort', eraseReceipt);
-      eraseReceipt();
+      // Spent at its presentation; one a send ended before is burnt.
+      discard(confirmation.token);
     }
+    if (remember && type === 'remote' && !coreRule) reportPhoneRuleWaits(requester.key, sent);
+    else if (remember) reportRule(requester.key, coreRule);
+    // The payment's record, for the Agent's receipt only: main's relay
+    // keeps it from the page (`page-eip1193.js`).
+    if (agent && sent?.paymentId !== undefined && sent.paymentId !== null) {
+      return { result: sent.hash, paymentId: sent.paymentId };
+    }
+    return { result: sent.hash };
   }
 
   /**

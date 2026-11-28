@@ -1433,8 +1433,9 @@ jobs:
         env:
           FREEDOM_CORED_SWARM_TEST: '1'
 
-      # freedom-core design 0016, LDG-3's PR 6: main's Ledger relay with the
-      # switch on, a scripted device behind it, against the pinned core,
+      # freedom-core design 0016, LDG-3's PR 6: main's Ledger relay (the only
+      # Ledger path since PR 14), a scripted device behind it, against the
+      # pinned core,
       # whose strict reader of `shell.ledger_apdu`'s replies ends the
       # connection on any it doesn't take: an `{ answer }` (`ledger.accounts`
       # with the recorded device answer, the account the core checked), a
@@ -1444,14 +1445,14 @@ jobs:
       # wallet/ledger/core-accounts.js sends them, main's unmatched records
       # checked and kept by the core, the record the core writes holding the
       # device's address. The rest of LDG-3's gates are its PR 12's, below.
-      - name: Main's Ledger relay with the switch on (real freedom-cored)
+      - name: Main's Ledger relay (real freedom-cored)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx jest src/main/core/ledger-relay.integration.test.js src/main/wallet/ledger/core-accounts.integration.test.js
         env:
           FREEDOM_CORED_LEDGER_TEST: '1'
 
       # freedom-core design 0016, LDG-3's gates (the plan's PR 12): every
-      # Ledger path main drives with the switch on, end to end through the
+      # Ledger path main drives, end to end through the
       # pinned core, main's relay and main's HID layer over a fake node-hid,
       # whose Ledger answers each APDU with the answer freedom-core's
       # `vectors/ledger.json` recorded for it (so a byte of the core's
@@ -1489,7 +1490,7 @@ jobs:
           FREEDOM_CORE_LEDGER_VECTORS: ${{ github.workspace }}/.freedom-core-ledger/vectors
 
       # freedom-core design 0016, SAFE-3's gates (the plan's PR 10): every
-      # Safe flow main drives on the core's Safe and Ledger backends, end to
+      # Safe flow main drives on the core's Safe backend, end to
       # end through the pinned core, over a JSON-RPC stub with two distinct
       # endpoints (one Gnosis behind both, so the core's quorum agrees and its
       # eight Safe reads are verified; it runs a deployment and an
@@ -2361,10 +2362,10 @@ jobs:
       # behind one. `publish-text-shortcut.spec.js` (#720) pins the page's
       # Cmd/Ctrl+Enter text publish. `dapp-background-tab.spec.js` (#764) keeps a
       # background tab's wallet requests attributed to its own site, with a real
-      # vault and the real main-side signing check. On the core's Ledger
-      # backend (FREEDOM_LEDGER_BACKEND=core, freedom-core design 0016, LDG-3's
-      # PR 10), against the real freedom-cored and a fake HID device behind
-      # main's relay: `send-ledger-confirm`'s last test cancels a send while
+      # vault and the real main-side signing check. A Ledger through the core
+      # (freedom-core design 0016, LDG-3's PR 10), against the real
+      # freedom-cored and a fake HID device behind main's relay:
+      # `send-ledger-confirm`'s last test cancels a send while
       # the Ledger waits (the device let go, nothing sent, the nonce
       # released), and `dapp-tx-ledger-confirm.spec.js` rejects a page's
       # transaction and message from the approvals document's waiting state.
@@ -2441,7 +2442,7 @@ jobs:
             test-e2e/safe-dapp.spec.js \
             test-e2e/approvals-safe.spec.js
 
-      # The Safe specs on the core's Safe and Ledger backends (freedom-core
+      # The Safe specs on the core's Safe backend (freedom-core
       # design 0016, SAFE-3's gates, the plan's PR 10): main's hello declares
       # `safe3`, and every Safe step is the real freedom-cored's, against the
       # same anvil fork through two forwarders (two endpoints for the core's
@@ -2456,12 +2457,11 @@ jobs:
       # (`safe-send-chain`). `safe-phone.spec.js` stays out: the core refuses
       # a phone owner, and whether Safes wait for one is the user's question
       # (the plan's point 13), besides #452.
-      - name: Run Safe E2E on the core's Safe and Ledger backends
+      - name: Run Safe E2E on the core's Safe backend
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         env:
           FREEDOM_SAFE_E2E_REQUIRED: '1'
           FREEDOM_SAFE_BACKEND: core
-          FREEDOM_LEDGER_BACKEND: core
         run: |
           xvfb-run -a npm run test:e2e -- --output=test-results/e2e-safe-core \
             test-e2e/safe-accounts.spec.js \
@@ -2470,8 +2470,8 @@ jobs:
             test-e2e/safe-send-chain.spec.js
 
       # A Safe on the anvil fork through the real freedom-cored (SAFE-3's PR
-      # 10, the plan's point 11): main's own modules on the core's Safe and
-      # Ledger backends, the vault's accounts and the reference's Ledger
+      # 10, the plan's point 11): main's own modules on the core's Safe
+      # backend, the vault's accounts and the reference's Ledger
       # (behind main's relay and HID layer over a fake node-hid) as owners,
       # anvil and a forwarder as chain 100's two endpoints. The core's record
       # names the address the real factory deploys at, and the deployment

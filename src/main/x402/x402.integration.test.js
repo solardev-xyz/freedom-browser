@@ -11,11 +11,11 @@
  * it: a cap is charged as the core signs, so two auto-pays never both sign
  * against headroom for one, and a payment withheld gets its charge back.
  *
- * X402-2b (cored 0.19.0, freedom-core #393): a Ledger's and a phone's
- * payments take the core's device path (`x402.authorize { device }`, the
- * device's signature over the core's typed data, `x402.settle { reservation,
- * signature }`), the Ledger through its signer backend (its device faked by
- * a key) and the phone through main's real bridge and the core's phone job;
+ * X402-2b (cored 0.19.0, freedom-core #393): a phone's payments take the
+ * core's device path (`x402.authorize { device }`, the phone's signature
+ * over the core's typed data, `x402.settle { reservation, signature }`),
+ * through main's real bridge and the core's phone job (a Ledger's take the
+ * core's device lane instead, sign-flow-ledger.integration.test.js);
  * the activity pane lowers a cap through `x402.update` and can't raise one;
  * and a cap's payment whose cap was revoked and granted again since its
  * charge is withheld at its retry (`cap_changed`).
@@ -29,7 +29,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const { Wallet, TypedDataEncoder, recoverAddress } = require('ethers');
+const { Wallet } = require('ethers');
 const { seedAccountRecords } = require('../../../test/helpers/core-account-records');
 
 const required = process.env.FREEDOM_CORED_APPROVALS_TEST === '1';
@@ -63,10 +63,10 @@ const ENTRY = Object.freeze({
 const requirementsFor = (url, accepts = [ENTRY]) => ({ x402Version: 2, resource: { url }, accepts });
 const GRANT = Object.freeze({ capAmount: '20000', windowSeconds: 3600 });
 
-// A Ledger's and a phone's accounts: each device's key, faked.
+// A Ledger's and a phone's accounts (the core's records hold both): each
+// device's key, faked.
 const LEDGER_KEY = new Wallet('0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d');
 const PHONE_KEY = new Wallet('0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a');
-const OTHER_KEY = new Wallet('0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6');
 const LEDGER_INDEX = 1000000;
 const PHONE_INDEX = 1000001;
 const DEVICE_RECORDS = {
@@ -99,8 +99,6 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
   const chrome = { id: 1, send: hostSend, isDestroyed: () => false };
   let activeIndex = 0;
   let seq = 100;
-  // The faked Ledger: what it was asked to sign, and the key it signs with.
-  const ledger = { asked: [], key: LEDGER_KEY, refuse: null };
 
   beforeAll(async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'x402-core-'));
@@ -152,20 +150,6 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
     jest.doMock('../approvals/approvals-document', () => ({ isApprovalsDocumentEnabled: () => false }));
     jest.doMock('../wallet/rpc-manager', () => ({ getKeylessRpcUrls: () => [], cachedApiKeys: () => new Map(), retiredApiKeys: () => [] }));
     jest.doMock('../wallet/chains', () => ({ getChain: () => ({ name: 'Base', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 } }) }));
-    // A Ledger signs the EIP-712 data it is given: faked by a key, which
-    // signs the typed data itself (not the digest), as the device does.
-    jest.doMock('../wallet/ledger/signer', () => ({
-      createLedgerBackend: (record) => ({
-        getAddress: async () => record.address,
-        signTypedData: async (typedData, options = {}) => {
-          ledger.asked.push({ typedData, options });
-          if (ledger.refuse) throw ledger.refuse;
-          const types = { ...typedData.types };
-          delete types.EIP712Domain;
-          return ledger.key.signTypedData(typedData.domain, types, typedData.message);
-        },
-      }),
-    }));
     jest.doMock('../logger', () => ({ info() {}, warn() {}, error() {}, debug() {} }));
     jest.doMock('../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
     jest.doMock('../identity-manager', () => ({
@@ -218,9 +202,6 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
   beforeEach(() => {
     calls.length = 0;
     activeIndex = 0;
-    ledger.asked.length = 0;
-    ledger.key = LEDGER_KEY;
-    ledger.refuse = null;
     hostSend.mockReset();
     tabs.clear();
     for (const id of [41, 42, 43]) {
@@ -613,128 +594,7 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
     });
   });
 
-  describe('X402-2b: a Ledger or a phone pays through the core\'s device path', () => {
-    // A Ledger's payment the panel approved: the core spends the token and
-    // gives typed data, the Ledger signs it, and the core checks that.
-    async function approvedOnLedger({ grant = null } = {}) {
-      activeIndex = LEDGER_INDEX;
-      const stored = await card(41);
-      const token = await approveToken(stored, { tabId: 41, grant, account: LEDGER_INDEX });
-      const result = await approve(41, stored, token, grant ? { grant } : {});
-      return { stored, token, result };
-    }
-
-    test("a Ledger's payment: x402.authorize { device }, the Ledger signs the core's typed data, x402.settle { signature }, and the header is the core's payload", async () => {
-      const { stored, token, result } = await approvedOnLedger({ grant: GRANT });
-      expect(result).toEqual({ success: true });
-      const authorize = calls.find(({ method }) => method === 'x402.authorize');
-      expect(authorize.params).toMatchObject({
-        account: LEDGER_INDEX,
-        device: { kind: 'ledger', address: LEDGER_KEY.address },
-        authorization: { token },
-        accept_index: 0,
-        grant: { cap_amount: '20000', window_seconds: 3600 },
-      });
-      // The Ledger was asked once, with typed data that hashes to the
-      // core's hash, over the paywall's price to its payee.
-      expect(ledger.asked).toHaveLength(1);
-      const [{ typedData, options }] = ledger.asked;
-      const types = { ...typedData.types };
-      delete types.EIP712Domain;
-      expect(TypedDataEncoder.hash(typedData.domain, types, typedData.message)).toBe(options.digest);
-      expect(typedData.message).toMatchObject({ from: LEDGER_KEY.address, to: ENTRY.payTo, value: PRICE });
-      expect(typedData.domain).toMatchObject({ name: 'USD Coin', version: '2', chainId: CHAIN });
-      const settle = calls.find(({ method, params }) => method === 'x402.settle' && params.signature);
-      expect(settle.params.reservation).toEqual(expect.any(String));
-      // The header is the core's payload, the Ledger's signature in it as
-      // the Ledger answered.
-      const injected = retry(41, stored.url);
-      expect(Buffer.from(injected.requestHeaders['PAYMENT-SIGNATURE'], 'base64').toString('utf8')).toBe(
-        JSON.stringify(settle.reply.payload)
-      );
-      // The header carries the Ledger's signature, recovering to it.
-      const header = headerOf(injected);
-      expect(header.payload.signature).toBe(settle.params.signature);
-      expect(recoverAddress(options.digest, header.payload.signature)).toBe(LEDGER_KEY.address);
-      expect(header.payload.authorization.from.toLowerCase()).toBe(LEDGER_KEY.address.toLowerCase());
-      await waitFor(() => calls.some(({ method, params }) => method === 'x402.settle' && params.outcome === 'sent'));
-      // The grant is written after the signature, and the payment charged to
-      // it, which the sidebar is told of.
-      expect(capInFile()).toMatchObject({ capAmount: '20000', spentAmount: PRICE });
-      expect(hostSend).toHaveBeenCalledWith('x402:cap-consumed', { origin: ORIGIN });
-    });
-
-    test("a Ledger's auto-pay: the cap is charged first, and needs no unlocked vault", async () => {
-      const { stored } = await approvedOnLedger({ grant: GRANT });
-      retry(41, stored.url);
-      await waitFor(() => caps.getPermission(ORIGIN, CHAIN, USDC)?.spentAmount === PRICE);
-      calls.length = 0;
-      ledger.asked.length = 0;
-      await vaultBackend.lock();
-      try {
-        const url = `${ORIGIN}/seg/ledger-auto`;
-        const result = await detect(41, { resourceType: 'xhr', url });
-        expect(result.statusLine).toMatch(/307/);
-        expect(calls.find(({ method }) => method === 'x402.authorize').params).toMatchObject({
-          account: LEDGER_INDEX,
-          device: { kind: 'ledger', address: LEDGER_KEY.address },
-          authorization: { cap: { agent: false, attributable: true } },
-        });
-        expect(ledger.asked).toHaveLength(1);
-        expect(capInFile()).toMatchObject({ spentAmount: '20000' });
-        const header = headerOf(await retry(41, url));
-        expect(header.payload.authorization.from.toLowerCase()).toBe(LEDGER_KEY.address.toLowerCase());
-      } finally {
-        await vaultBackend.unlock('testpass1');
-      }
-    });
-
-    test("a signature from another key: the core refuses it, nothing is stashed, and an auto-pay's charge goes back", async () => {
-      const { stored } = await approvedOnLedger({ grant: GRANT });
-      retry(41, stored.url);
-      await waitFor(() => caps.getPermission(ORIGIN, CHAIN, USDC)?.spentAmount === PRICE);
-      calls.length = 0;
-      hostSend.mockReset();
-      ledger.key = OTHER_KEY;
-      const url = `${ORIGIN}/seg/wrong-key`;
-      const err = await signFlow
-        .signAndQueueRetry(41, {
-          detection: { url, requirements: requirementsFor(url), resourceType: 'xhr', detectionId: 'req-wrong' },
-          authorizedBy: 'cap',
-        })
-        .catch((e) => e);
-      expect(err.message).toMatch(/another account/);
-      expect(err.cause?.data).toMatchObject({ reason: 'wrong_account', refunded: true });
-      // The core spent the reservation and gave the charge back: main settles nothing.
-      expect(calls.filter(({ method }) => method === 'x402.settle').map(({ params }) => Object.keys(params).sort())).toEqual([
-        ['reservation', 'signature'],
-      ]);
-      expect(capInFile()).toMatchObject({ spentAmount: PRICE });
-      expect(retry(41, url)).toBeNull();
-      expect(hostSend.mock.calls.filter(([channel]) => channel === 'x402:cap-consumed').length).toBeGreaterThanOrEqual(2);
-    });
-
-    test('a Ledger that refuses: nothing is stashed, the charge is given back (withheld), and the error is the device\'s', async () => {
-      const { stored } = await approvedOnLedger({ grant: GRANT });
-      retry(41, stored.url);
-      await waitFor(() => caps.getPermission(ORIGIN, CHAIN, USDC)?.spentAmount === PRICE);
-      calls.length = 0;
-      const { mapLedgerError } = jest.requireActual('../wallet/ledger/errors');
-      ledger.refuse = mapLedgerError(Object.assign(new Error('status 6a80'), { statusCode: 0x6a80 }));
-      const url = `${ORIGIN}/seg/refused`;
-      const err = await signFlow
-        .signAndQueueRetry(41, {
-          detection: { url, requirements: requirementsFor(url), resourceType: 'xhr', detectionId: 'req-refused' },
-          authorizedBy: 'cap',
-        })
-        .catch((e) => e);
-      expect(err).toBe(ledger.refuse);
-      await waitFor(() => calls.some(({ method }) => method === 'x402.settle'));
-      expect(calls.filter(({ method }) => method === 'x402.settle').map(({ params }) => params.outcome)).toEqual(['withheld']);
-      await waitFor(() => capInFile()?.spentAmount === PRICE);
-      expect(capInFile()).toMatchObject({ spentAmount: PRICE });
-    });
-
+  describe('X402-2b: a phone pays through the core\'s device path', () => {
     test("a phone's payment: the core's phone job relays the core's typed data to the chrome, and the phone's signature pays", async () => {
       activeIndex = PHONE_INDEX;
       const stored = await card(41);

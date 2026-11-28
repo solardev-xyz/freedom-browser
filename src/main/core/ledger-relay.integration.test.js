@@ -93,7 +93,6 @@ describeIfBinary('the relay against the real freedom-cored', () => {
     });
     relay = registerLedgerRelay(client, {
       log,
-      backendKind: () => 'core',
       openDevice: () => devices.openDevice(),
     });
     const hello = await client.start();

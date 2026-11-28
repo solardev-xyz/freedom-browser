@@ -272,10 +272,9 @@ async function startCore() {
   // design 0015's switch) no parent is admitted, and a stray ask is answered
   // `ended`, where no handler would end the connection.
   swarmShell = registerSwarmShell(client);
-  // The core's Ledger APDUs (`shell.ledger_apdu`), whichever backend drives
-  // the Ledger: on the JS backend (FREEDOM_LEDGER_BACKEND, design 0016's
-  // switch, LDG-3) no parent is opened, and a stray APDU is answered
-  // `parent`, where no handler would end the connection.
+  // The core's Ledger APDUs (`shell.ledger_apdu`, design 0016, LDG-3),
+  // carried to the device for the parents main opens; a stray APDU is
+  // answered `parent`, where no handler would end the connection.
   ledgerRelay = registerLedgerRelay(client);
   // The dApp grants, which the core writes (design 0012, APB-2): main's
   // copy read at each handshake, and again for each change the core sends.

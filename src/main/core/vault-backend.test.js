@@ -591,7 +591,6 @@ describe('vaultBackend', () => {
         case 'accounts.record_address_check':
           return { address_check: 'matched' };
         case 'accounts.add_mnemonic':
-        case 'accounts.add_ledger':
         case 'accounts.add_remote':
         case 'accounts.add_safe':
           return { wallet: { index: 7 } };
@@ -607,7 +606,9 @@ describe('vaultBackend', () => {
     await expect(accounts.active()).resolves.toBe(2);
     await expect(accounts.addMnemonic('Spare', 'chrome')).resolves.toEqual({ index: 7 });
     await expect(accounts.addMnemonic(undefined)).resolves.toEqual({ index: 7 });
-    await accounts.addLedger({ name: '', address: '0xA', path: "44'/60'/0'/0/0" });
+    // No Ledger record from main (design 0016: the core writes it in
+    // `ledger.add`), so no `accounts.add_ledger`.
+    expect(accounts.addLedger).toBeUndefined();
     await accounts.addRemote({ address: '0xB' });
     await expect(accounts.recordAddressCheck('remote', 1000000, false)).resolves.toBe('matched');
     await accounts.addSafe({
@@ -630,7 +631,6 @@ describe('vaultBackend', () => {
       ['accounts.active', {}, 'shell'],
       ['accounts.add_mnemonic', { name: 'Spare' }, 'chrome'],
       ['accounts.add_mnemonic', {}, 'shell'],
-      ['accounts.add_ledger', { name: '', address: '0xA', path: "44'/60'/0'/0/0" }, 'shell'],
       ['accounts.add_remote', { address: '0xB' }, 'shell'],
       [
         'accounts.record_address_check',
@@ -1384,7 +1384,6 @@ describe('vaultBackend', () => {
       'accounts.meta',
       'accounts.active',
       'accounts.add_mnemonic',
-      'accounts.add_ledger',
       'accounts.add_remote',
       'accounts.record_address_check',
       'accounts.add_safe',
@@ -1448,7 +1447,6 @@ describe('vaultBackend', () => {
     await vaultBackend.sign.soc(key, { identifier: Buffer.alloc(32), payload: Buffer.alloc(1) });
     await vaultBackend.approval.issue({ kind: 'wallet-send', account: 0, payload: { tx: {} } });
     await vaultBackend.approval.spend({ token: 't', kind: 'intent-close', payload: {} });
-    await vaultBackend.approval.remember({ receipt: 'r' }, { ...page, agent: false });
     await vaultBackend.approval.discard('t');
     await vaultBackend.approval.end('s');
     await vaultBackend.approval.check({ request: {} }, { ...page, agent: false });
@@ -1491,7 +1489,6 @@ describe('vaultBackend', () => {
     await accounts.meta();
     await accounts.active();
     await accounts.addMnemonic('n');
-    await accounts.addLedger({ address: '0xA', path: 'p' });
     await accounts.addRemote({ address: '0xB' });
     await accounts.recordAddressCheck('ledger', 1, true);
     await accounts.addSafe({ address: '0xC', owners: [0, 1], threshold: 1, saltNonce: '1' });
@@ -1628,7 +1625,6 @@ describe('vaultBackend', () => {
       'chrome'
     );
     await vaultBackend.approval.touch({ store: 'radicle' }, page);
-    await vaultBackend.approval.remember({ receipt: 'e'.repeat(32) }, page);
     await vaultBackend.approval.grants({ store: 'swarm' });
     await vaultBackend.approval.radicleWrite({ key: page.origin }, page);
     await vaultBackend.sign.soc({ kind: 'bee_wallet' }, chunk, { page, authorization });
@@ -1640,9 +1636,6 @@ describe('vaultBackend', () => {
       ['approval.grant', { caller: 'shell' }, undefined],
       ['approval.revoke', { caller: 'chrome' }, undefined],
       ['approval.touch', { caller: 'page', page }, undefined],
-      // A device send's receipt (design 0012, "A device send's rule"): under
-      // the page it was spent for.
-      ['approval.remember', { caller: 'page', page }, undefined],
       ['approval.grants', { caller: 'shell' }, undefined],
       // A page's Radicle write, counted in R-6 (design 0012, "A page's
       // Radicle write"): under its page, for its own key.

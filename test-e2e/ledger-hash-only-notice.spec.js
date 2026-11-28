@@ -1,6 +1,6 @@
 // A Ledger's hash-only warning in real Electron (freedom-core design 0016,
 // "Typed data on the device (Q23)"; the LDG-3 plan's points 12 and 19;
-// LDG-3's PR 11). On the core's Ledger backend, main's relay holds a device
+// LDG-3's PR 11). Main's relay holds a device
 // that can show only two hashes until this warning is on screen: in the
 // approvals document's waiting state for the approval that waits on the
 // device, and, for a request no approval waits on (a standing rule's, an

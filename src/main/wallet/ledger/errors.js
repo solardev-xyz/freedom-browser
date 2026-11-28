@@ -1,12 +1,14 @@
 /**
  * Ledger error mapping.
  *
- * Transport and app errors from `@ledgerhq/*` come as TransportStatusError
- * (with a `statusCode` APDU status word), named transport errors, or plain
- * node-hid failures. Map them to stable machine codes + user-facing
- * messages so the renderer can drive the connect/sign UX ("unlock your
- * Ledger", "open the Ethereum app", "request rejected on device") without
- * string-matching library internals.
+ * Stable machine codes + user-facing messages, so the renderer can drive
+ * the connect/sign UX ("unlock your Ledger", "open the Ethereum app",
+ * "request rejected on device") without string-matching library
+ * internals. The identity core reports a device's failure with its code
+ * (`fromCoreError`); `mapLedgerError` classifies a raw device error (an
+ * APDU status word as `statusCode`, a named transport error, or a plain
+ * node-hid failure), as the recorder (scripts/ledger-record.js) reads its
+ * answers.
  */
 
 const LEDGER_ERROR_CODES = {
@@ -107,8 +109,8 @@ const STATUS_TO_CODE = {
   0x5501: LEDGER_ERROR_CODES.USER_REJECTED, // user refused on device
   // "incorrect data" from the Ethereum app while signing means it refused
   // to sign data it cannot decode: blind signing is off. Unavoidable here
-  // because we never resolve clear-signing metadata (see signer.js), and
-  // it is the factory default, so it needs its own actionable message.
+  // because no clear-signing metadata is ever resolved, and it is the
+  // factory default, so it needs its own actionable message.
   0x6a80: LEDGER_ERROR_CODES.BLIND_SIGNING_REQUIRED,
   0x6511: LEDGER_ERROR_CODES.ETH_APP_NOT_OPEN, // app not started
   0x6d00: LEDGER_ERROR_CODES.ETH_APP_NOT_OPEN, // INS not supported (wrong app)
@@ -126,9 +128,6 @@ const NAME_TO_CODE = {
   TransportRaceCondition: LEDGER_ERROR_CODES.BUSY,
   TransportInterfaceNotAvailable: LEDGER_ERROR_CODES.BUSY,
   LockedDeviceError: LEDGER_ERROR_CODES.DEVICE_LOCKED,
-  // hw-app-eth rewrites 0x6a80 from the tx-signing path into this named
-  // error (it carries no statusCode of its own).
-  EthAppPleaseEnableContractData: LEDGER_ERROR_CODES.BLIND_SIGNING_REQUIRED,
 };
 
 /**

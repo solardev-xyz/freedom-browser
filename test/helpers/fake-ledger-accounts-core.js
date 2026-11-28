@@ -454,7 +454,6 @@ async function startAccountsCore({
   });
   const relay = registerLedgerRelay(client, {
     log,
-    backendKind: () => 'core',
     openDevice: () => devices.openDevice(),
     now: () => 0,
     ...never,

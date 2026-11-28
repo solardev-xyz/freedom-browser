@@ -133,7 +133,7 @@ describe('paths (deviation path-strict)', () => {
     expect(() => encodePath({ scheme: 'live', index: 1.5 })).toThrow(GrammarError);
   });
 
-  test("checkedRecords: account-checks.js's records at a scheme's path, the first 20", () => {
+  test("checkedRecords: records with a path and an address, at a scheme's path, the first 20", () => {
     const record = (i, extra = {}) => ({ path: `44'/60'/${i}'/0/0`, address: `0x${i}`, ...extra });
     expect(
       checkedRecords([

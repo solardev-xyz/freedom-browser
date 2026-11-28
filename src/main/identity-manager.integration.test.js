@@ -110,17 +110,14 @@ function profile(prefix) {
 
 /**
  * Main's modules on `core`: identity-manager.js (`mod`) and `ipcMain`, with
- * the device read and the phone proof answering as the device holds the
- * address, and main's feed store answering `swarm.references`.
+ * the phone proof answering as the phone holds the address, and main's feed
+ * store answering `swarm.references`.
  */
 function loadMain(core, root, swarm) {
   const loaded = loadMainModule(require.resolve('./identity-manager'), {
     userDataDir: root,
     extraMocks: {
       [require.resolve('./core/core-process')]: () => ({ getCoreClient: () => core }),
-      [require.resolve('./wallet/ledger/transport')]: () => ({
-        readAddresses: async (paths) => paths.map(() => LEDGER),
-      }),
       [require.resolve('./wallet/remote/account-proof')]: () => ({
         proveRemoteAccount: async () => true,
       }),
@@ -130,6 +127,24 @@ function loadMain(core, root, swarm) {
     },
   });
   return loaded;
+}
+
+/**
+ * A Ledger record written by the core itself (`accounts.add_ledger`, as
+ * `ledger.add` writes one once the user confirmed the device's address;
+ * design 0016): a fixture's request, not main's (main sends `ledger.add`
+ * only, wallet/ledger/core-accounts.js).
+ */
+async function coreAddsLedger(client, name, address, path) {
+  const { requiresStore } = require('./core/core-client');
+  const params = { address, path, ...(name === undefined ? {} : { name }) };
+  const reply = await client.request(
+    'accounts.add_ledger',
+    params,
+    { caller: 'shell' },
+    { requires: requiresStore('vault_meta') }
+  );
+  return reply.wallet;
 }
 
 /**
@@ -156,6 +171,7 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
   let p;
   const swarm = { references: () => [] };
   let core;
+  let client;
   let calls;
   let mod;
   let ipcMain;
@@ -191,7 +207,8 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
     core = await startCore({
       binary: current,
       root: p.root,
-      beforeStart: (client) => {
+      beforeStart: (started) => {
+        client = started;
         calls = recordCalls(client);
         ({ mod, ipcMain } = loadMain(client, p.root, swarm));
         ({ vaultBackend } = require('./core/vault-backend'));
@@ -316,8 +333,11 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
     });
   }, 60_000);
 
-  test('a Ledger and a phone, checked by main, are added matched; a matched record stays matched', async () => {
-    await expect(mod.addLedgerWallet('', LEDGER, LEDGER_PATH)).resolves.toEqual({
+  test('a Ledger the core wrote and a phone checked by main are matched; a matched record stays matched', async () => {
+    // Main adds no Ledger record itself (LDG-3's PR 14): the core writes it
+    // in `ledger.add`, through `accounts.add_ledger`'s store write.
+    expect(mod.addLedgerWallet).toBeUndefined();
+    await expect(coreAddsLedger(client, undefined, LEDGER, LEDGER_PATH)).resolves.toEqual({
       index: HW,
       name: 'Ledger 1',
       address: LEDGER,
@@ -336,16 +356,12 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
     await expect(mod.recordRemoteAddressCheck(HW + 1, false)).resolves.toBe('matched');
     await expect(mod.recordLedgerAddressCheck(HW + 1, true)).resolves.toBeNull();
     await expect(mod.checkRemoteWallet(HW + 1)).resolves.toMatchObject({ addressCheck: 'matched' });
-    // A duplicate is refused before the phone is asked, and by the core.
-    await expect(mod.addLedgerWallet('', LEDGER, LEDGER_PATH)).rejects.toThrow(
+    // A duplicate is refused by the core.
+    await expect(coreAddsLedger(client, undefined, LEDGER, LEDGER_PATH)).rejects.toThrow(
       'This account is already in your wallet list as "Ledger 1"'
     );
     expect(mod.findWalletRecordByAddress(PHONE.toLowerCase())).toMatchObject({ index: HW + 1 });
-    for (const method of [
-      'accounts.add_ledger',
-      'accounts.add_remote',
-      'accounts.record_address_check',
-    ]) {
+    for (const method of ['accounts.add_remote', 'accounts.record_address_check']) {
       expect(
         calls
           .filter((call) => call.method === method)
@@ -780,7 +796,6 @@ describeIfPrevious(
           mod.setActiveWalletIndex(0),
           mod.renameDerivedWallet(0, 'Main'),
           mod.deleteDerivedWallet(1),
-          mod.addLedgerWallet('', LEDGER, LEDGER_PATH),
           mod.addRemoteWallet('', PHONE),
           mod.recordLedgerAddressCheck(HW, true),
           mod.recordRemoteAddressCheck(HW, true),

@@ -16,9 +16,7 @@
  * `readSafeBackendKind()` is the reading itself, for tests.
  *
  * Only with `core` does main send a `safe.*` request, or declare the
- * hello's `safe3` (the plan's section 5); a core Safe whose Ledger runs on
- * `js` (ledger-backend-kind.js) shows its Ledger owners' rows unavailable.
- * SAFE-3's PRs 3 to 9 route by it.
+ * hello's `safe3` (the plan's section 5). SAFE-3's PRs 3 to 9 route by it.
  *
  * **The chrome hears it** through SAFE_CORE_RENDERER_ARG on its command
  * line (mainWindow.js; preload.js's `wallet.safeCoreBackend`): only on the

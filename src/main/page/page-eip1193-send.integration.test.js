@@ -9,9 +9,11 @@
  * or a Safe's. Main adds the nonce, and only the nonce
  * (page-core-sends.js). Here main's signing step is a stand-in that
  * presents the transaction to the real core's `sign.transaction` with the
- * token or `{ standing }`; a Ledger is a stand-in device that spends the
- * core's token through the real core first (`approval.spend`) and presents
- * its receipt (`approval.remember`); a phone's job is the real core's
+ * token or `{ standing }`; a Ledger's signer is a stand-in that takes the
+ * core's token as signers.js's core Ledger backend presents it to the
+ * core's `sign.transaction` (design 0016: nothing spent first; the core's
+ * device lane itself is wallet/ledger/ledger-gates.integration.test.js's),
+ * and signs with the device's key; a phone's job is the real core's
  * (`phone.job`); and a Safe's send spends its token for the real core's
  * Safe approval. A test seam on the core client's handlers crosses main's
  * answers, and one in the signing stand-in changes the transaction: each is
@@ -221,7 +223,7 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
     spends: [],
     jobs: [],
     safes: [],
-    remembered: [],
+    ledger: [],
     touched: [],
     edit: null,
     alter: null,
@@ -269,7 +271,7 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
    * Main's signing and recording step (tx-recorder.js's `signAndRecord`), as
    * a stand-in: the transaction built with the nonce, as main builds every
    * send, then by the signer's account a vault signature from the real
-   * core, a Ledger's spend and device signature, or a phone's job. The
+   * core, a Ledger's (the stand-in below), or a phone's job. The
    * signed bytes are "recorded" (`guardCommit`, then `onCommitted`) and the
    * hash returned.
    */
@@ -319,21 +321,21 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
     return signed;
   }
 
-  // A Ledger stand-in: the core's token spent through the core first, with
-  // the payload main presents (or `alter`'s), its finalize receipt handed to
-  // main, and the device asked only after.
+  // A Ledger's signer, stood in: what main hands it (the core's token, as
+  // signers.js's core Ledger backend presents it to `sign.transaction` with
+  // the Ledger key, and the request's signal, main's own cancel), recorded;
+  // nothing spent through the core first. The device's key signs, as the
+  // core's device lane would have the device sign.
   async function ledgerSigned(built, authorized) {
-    const { confirmation } = authorized;
-    paid.spends.push(withoutToken(confirmation));
-    let spent;
-    try {
-      spent = await sc.spendConfirmation(paid.alter ? paid.alter(confirmation) : confirmation);
-    } catch (err) {
-      paid.refused.push(err.reason || err.code || 'error');
-      throw err;
-    }
-    authorized.onReceipt?.(sc.finalizeReceiptOf(spent, confirmation.page));
-    return Transaction.from(await DEVICE.signTransaction(built));
+    const { confirmation, signal } = authorized;
+    paid.ledger.push({
+      authorization: withoutToken(sc.signingAuthorization(confirmation).authorization),
+      page: confirmation.page,
+      cancellable: signal instanceof AbortSignal,
+    });
+    const signed = Transaction.from(await DEVICE.signTransaction(built));
+    authorized.onRule?.(null);
+    return signed;
   }
 
   // A phone: the core's job opened with the token and the payload main
@@ -498,10 +500,6 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
             const answer = await sc.checkStanding(page, request);
             paid.ruleChecks.push(answer);
             return answer;
-          },
-          rememberDeviceSend: (held) => {
-            paid.remembered.push(held.page);
-            return sc.rememberDeviceSend(held);
           },
           discardToken: (token) => sc.discardConfirmation(token),
           // A Safe's token, spent for the core's Safe approval.
@@ -842,7 +840,7 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
     expect(paid.touched).toHaveLength(5);
   });
 
-  test('a Ledger\'s send: { device } with the core\'s payload, spent through the core before the device signs, and its receipt presented with approval.remember writes the rule; an altered payload\'s spend is refused, nothing signed', async () => {
+  test('a Ledger\'s send: { device } with the core\'s payload; its signer gets the core\'s token for sign.transaction under the page, cancellable, and nothing is spent first', async () => {
     const site = key('f');
     const page = await env.connected(`${site}/app`, LEDGER_INDEX);
     const asked = env.asking(page, 'eth_sendTransaction', [CALL]);
@@ -858,28 +856,14 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
       device: { type: 'ledger', kind: 'dapp-send', account: LEDGER_INDEX, payload: { tx: PREPARED }, handle: shown.handle },
     });
     const page0 = expect.objectContaining({ origin: site, top_origin: site, agent: false });
-    expect(paid.spends).toEqual([
-      { kind: 'dapp-send', account: LEDGER_INDEX, payload: { tx: PREPARED }, handle: shown.handle, page: page0 },
+    expect(paid.ledger).toEqual([
+      { authorization: { kind: 'dapp-send', handle: shown.handle }, page: page0, cancellable: true },
     ]);
+    // Nothing spent through the core first (design 0016: the core spends it
+    // at `sign.transaction`, before the first APDU).
+    expect(paid.spends).toEqual([]);
     expect(paid.signed[0]).toMatchObject({ hash: result, from: DEVICE.address, nonce: NONCE, gasPrice: 20n * GWEI });
-    // The receipt, under the PageContext the token was spent under: the rule.
-    expect(paid.remembered).toEqual([page0]);
-    expect(grants()[site].autoApprove.limited.transactions).toEqual([
-      { to: CONTRACT, selector: SELECTOR, chainId: 100, maxValue: '5', grantedAt: expect.any(Number) },
-    ]);
     expect(paid.presented).toEqual([]);
-
-    // The spend binds the core's payload: another one is refused, and the
-    // device is never asked.
-    paid.alter = (confirmation) => ({
-      ...confirmation,
-      payload: { tx: { ...confirmation.payload.tx, value: '6' } },
-    });
-    const altered = await env.send(page);
-    expect(altered.answer).toEqual({ error: MISMATCH });
-    expect(paid.refused).toEqual(['mismatch']);
-    expect(paid.signed).toHaveLength(1);
-    expect(paid.remembered).toHaveLength(1);
   });
 
   test('a phone\'s send: no fee check, and the core\'s job opened with the token and the core\'s payload; an altered payload opens none', async () => {

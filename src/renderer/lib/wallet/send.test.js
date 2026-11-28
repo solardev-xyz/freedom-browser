@@ -324,7 +324,7 @@ const deferred = () => {
 async function loadSendScreen({
   chains = [{ chainId: 100, name: 'Gnosis' }],
   reverseLookup = null,
-  ledgerCore = false,
+  accountType = 'ledger',
   cancelSend = async () => ({ success: true }),
 } = {}) {
   jest.resetModules();
@@ -365,8 +365,6 @@ async function loadSendScreen({
       formatUnits: jest.fn(() => '0.000021'),
       cancelSend: jest.fn(cancelSend),
     },
-    // Which drives the Ledger (preload.js `ledger.coreBackend`).
-    ledger: { coreBackend: ledgerCore },
     dispatchEvent: jest.fn(),
     CustomEvent: class {},
   };
@@ -392,7 +390,7 @@ async function loadSendScreen({
   // A hardware account: the send waits on a device prompt that cannot be
   // recalled, which is what makes the sidebar lock necessary.
   state.walletState.activeWalletIndex = 0;
-  state.walletState.derivedWallets = [{ index: 0, type: 'ledger' }];
+  state.walletState.derivedWallets = [{ index: 0, type: accountType }];
 
   const mod = await import('./send.js');
   mod.initSend();
@@ -429,8 +427,8 @@ describe('send screen sidebar ownership', () => {
   });
 
   // LDG-3's PR 10 (freedom-core design 0016, deviation `cancel`).
-  test("on the core's Ledger backend the device's wait offers Cancel: main cancels, and the send says so, not sent", async () => {
-    const { mod, flight, elements, send } = await loadSendScreen({ ledgerCore: true });
+  test("a Ledger's wait offers Cancel: main cancels, and the send says so, not sent", async () => {
+    const { mod, flight, elements, send } = await loadSendScreen();
     const cancelBtn = elements['send-pending-cancel'];
 
     await confirmFromReview(mod, elements);
@@ -455,7 +453,6 @@ describe('send screen sidebar ownership', () => {
 
   test('a Cancel main refused (the device answered first) gives Cancel back while the send still waits', async () => {
     const { mod, elements, send } = await loadSendScreen({
-      ledgerCore: true,
       cancelSend: async () => ({ success: false, error: 'No send is waiting on a Ledger here' }),
     });
     const cancelBtn = elements['send-pending-cancel'];
@@ -470,8 +467,8 @@ describe('send screen sidebar ownership', () => {
     expect(elements['send-success-view'].classList.contains('hidden')).toBe(false);
   });
 
-  test('on the JS backend the device\'s wait offers no Cancel, as before', async () => {
-    const { mod, elements, send } = await loadSendScreen();
+  test("a phone's wait offers no Cancel: nothing in main could stop it", async () => {
+    const { mod, elements, send } = await loadSendScreen({ accountType: 'remote' });
     await confirmFromReview(mod, elements);
     await flush();
     expect(elements['send-pending-cancel'].classList.contains('hidden')).toBe(true);

@@ -46,9 +46,11 @@ jest.mock('../identity-manager', () => ({
   isHardwareWalletIndex: (index) => index >= 100,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
-// A device's signature (wallet/signers.js: the Ledger's EIP-712 signature,
-// or the phone's through its core job), faked by a key over the hash the
-// core gave; the signer factory itself runs in x402.integration.test.js.
+// A phone's signature (wallet/signers.js: the phone's through its core
+// job), faked by a key over the hash the core gave; the signer factory
+// itself runs in x402.integration.test.js. A Ledger's payment never asks
+// it: the core signs main's copy on its device lane
+// (sign-flow-ledger.test.js).
 const mockDevice = { asked: [], sign: null };
 jest.mock('../wallet/signers', () => ({
   getSigner: (index) => ({
@@ -59,9 +61,6 @@ jest.mock('../wallet/signers', () => ({
   }),
 }));
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: jest.fn() }));
-// The Ledger's JS backend, as every packaged build runs it: its payments
-// take #392's device path. The core's backend is sign-flow-ledger.test.js's.
-jest.mock('../wallet/ledger/ledger-backend-kind', () => ({ ledgerBackendKind: () => 'js' }));
 
 // Real intercept module: setPendingPayment stashes into the real Map,
 // which the test reads back through the injector.
@@ -570,33 +569,34 @@ describe('signAndQueueRetry — custody', () => {
   });
 });
 
-// cored 0.19.0's device path (X402-2b): a Ledger's or a phone's payment is
-// authorized by the core with no key (`x402.authorize { device }`), signed
-// on the device over the core's typed data, and checked by the core
-// (`x402.settle { reservation, signature }`).
+// cored 0.19.0's device path (X402-2b): a phone's payment is authorized by
+// the core with no key (`x402.authorize { device }`), signed on the phone
+// over the core's typed data, and checked by the core (`x402.settle {
+// reservation, signature }`). A Ledger's never takes that form (design
+// 0016, D2 option A; LDG-3's PR 14 removed main's hw-app-eth backend, the
+// only one that did).
 describe('signAndQueueRetry — device accounts', () => {
   const deviceSettles = () => settles().filter((params) => params.signature !== undefined);
 
-  test("a Ledger's approval: the core spends the token with no key, the Ledger signs the core's typed data, and the core's payment is stashed", async () => {
+  test("a phone's approval: the core spends the token with no key, the phone signs the core's typed data, and the core's payment is stashed", async () => {
     const detection = detectionFor();
-    const confirmation = await approved(detection, { account: 100 });
+    const confirmation = await approved(detection, { account: 101 });
 
-    await signAndQueueRetry(7, { detection, confirmation, walletIndex: 100 });
+    await signAndQueueRetry(7, { detection, confirmation, walletIndex: 101 });
 
     const [{ params }] = corePayments();
     expect(params).toMatchObject({
-      account: 100,
-      device: { kind: 'ledger', address: mockDeviceKey.address },
+      account: 101,
+      device: { kind: 'phone', address: mockDeviceKey.address },
       authorization: { token: confirmation.token },
       accept_index: 0,
     });
-    // On the JS backend no clock goes with it: the core builds #392's
-    // authorization on its own.
+    // No clock goes with it: the core builds #392's authorization on its own.
     expect(params).not.toHaveProperty('now_s');
-    // The device was asked once, for the typed data the core gave, to sign
+    // The phone was asked once, for the typed data the core gave, to sign
     // over the core's hash.
     expect(mockDevice.asked).toHaveLength(1);
-    expect(mockDevice.asked[0].index).toBe(100);
+    expect(mockDevice.asked[0].index).toBe(101);
     expect(mockDevice.asked[0].typedData.message).toMatchObject({ from: mockDeviceKey.address, value: baseAccept.amount });
     expect(mockDevice.asked[0].options.expectedHash).toMatch(/^0x[0-9a-f]{64}$/);
     const [settled] = deviceSettles();
@@ -631,15 +631,15 @@ describe('signAndQueueRetry — device accounts', () => {
     expect(decodedHeader(await consumePending(7, URL_)).payload.authorization.from).toBe(mockDeviceKey.address);
   });
 
-  test("a device that refuses: nothing is stashed, the device's error is the caller's, and the charge goes back (withheld)", async () => {
+  test("a phone that refuses: nothing is stashed, the phone's error is the caller's, and the charge goes back (withheld)", async () => {
     mockCore.seedCap({ origin: ORIGIN, chainId: 8453, asset: BASE_USDC, capAmount: '50000' });
     await loadCaps();
-    const refusal = Object.assign(new Error('Rejected on the device'), { code: 'LEDGER_REJECTED' });
+    const refusal = Object.assign(new Error('Rejected on the phone'), { code: 'REMOTE_USER_REJECTED' });
     mockDevice.sign = () => {
       throw refusal;
     };
 
-    const err = await signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap', walletIndex: 100 }).catch((e) => e);
+    const err = await signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap', walletIndex: 101 }).catch((e) => e);
 
     expect(err).toBe(refusal);
     await flushSettles();
@@ -654,7 +654,7 @@ describe('signAndQueueRetry — device accounts', () => {
     await loadCaps();
     mockDevice.sign = (_typedData, { expectedHash }) => mockOtherKey.signingKey.sign(expectedHash).serialized;
 
-    const err = await signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap', walletIndex: 100 }).catch((e) => e);
+    const err = await signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap', walletIndex: 101 }).catch((e) => e);
 
     expect(err.message).toMatch(/another account/);
     expect(err.cause.data).toEqual({ reason: 'wrong_account', refunded: true });
@@ -667,14 +667,31 @@ describe('signAndQueueRetry — device accounts', () => {
 
   test("a malformed signature: refused (bad_response); a token's payment had charged nothing", async () => {
     const detection = detectionFor();
-    const confirmation = await approved(detection, { account: 100 });
+    const confirmation = await approved(detection, { account: 101 });
     mockDevice.sign = () => '0x1234';
 
-    const err = await signAndQueueRetry(7, { detection, confirmation, walletIndex: 100 }).catch((e) => e);
+    const err = await signAndQueueRetry(7, { detection, confirmation, walletIndex: 101 }).catch((e) => e);
 
     expect(err.message).toMatch(/couldn't be read/);
     expect(err.cause.data).toEqual({ reason: 'bad_response', refunded: false });
     expect(mockHostSend).not.toHaveBeenCalledWith('x402:cap-consumed', expect.anything());
+  });
+
+  test("a Ledger's payment never takes #392's { signature } form: main's clock goes with the authorize, and no signer is asked", async () => {
+    const detection = detectionFor();
+    const confirmation = await approved(detection, { account: 100 });
+
+    // This core's typed data isn't main's rebuild (its record has no path,
+    // and its clock isn't main's), so main refuses it before any device:
+    // what matters here is the path taken.
+    await signAndQueueRetry(7, { detection, confirmation, walletIndex: 100 }).catch(() => {});
+
+    const [{ params }] = corePayments();
+    expect(params).toMatchObject({ account: 100, device: { kind: 'ledger', address: mockDeviceKey.address } });
+    expect(Number.isSafeInteger(params.now_s)).toBe(true);
+    expect(mockDevice.asked).toEqual([]);
+    expect(deviceSettles()).toEqual([]);
+    expect(await consumePending(7, URL_)).toBeNull();
   });
 
   test.each([

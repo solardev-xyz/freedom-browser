@@ -320,16 +320,16 @@ describe('the parent registry', () => {
     expect(devices.bytes()).toEqual([]);
   });
 
-  test('with js, open() throws and every APDU is refused parent', async () => {
+  test('no backend switch: the relay opens every parent main sends, whatever a caller passes (LDG-3 PR 14)', async () => {
+    // A `backendKind` seam, as the JS backend's switch had, is not read.
     await start({ deps: { backendKind: () => 'js' } });
     const parent = open('message');
-    await until(() => parent.id, 'the parent sent');
-    expect(parent.error).toBeInstanceOf(Error);
-    expect(parent.error.message).toMatch(/JS backend/);
-    for (const { apdu, ms } of streamOf(PARENTS.message)) {
-      expect(await ask(parent, apdu, ms)).toEqual({ refused: 'parent' });
-    }
-    expect(devices.events).toEqual([]);
+    await until(() => parent.handle, 'the parent opened');
+    expect(parent.error).toBeNull();
+    const [first] = message();
+    expect(await ask(parent, first.apdu, first.ms)).toMatchObject({ answer: Buffer.from('9000', 'hex') });
+    expect(devices.of('open')).toHaveLength(1);
+    parent.handle.close();
   });
 
   test.each([

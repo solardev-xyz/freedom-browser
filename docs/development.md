@@ -8,13 +8,13 @@ This guide covers local setup, the repository layout, tests, debugging, and deve
 - npm, included with Node.js.
 - Git.
 - Platform build tools required by Electron native modules.
-- On Linux, the udev and libusb development headers for the Ledger USB modules (`usb`, pulled in by `@ledgerhq/hw-transport-node-hid`, is rebuilt from source during `npm ci`). On Debian/Ubuntu:
+- On Linux, the udev and libusb development headers for the Ledger HID module (`node-hid`, which main's HID host uses and `npm ci` rebuilds for Electron). At run time `node-hid` uses its hidraw binding on Linux (main never switches it to libusb), but its build compiles the libusb target too, so both header packages are needed. On Debian/Ubuntu:
 
   ```bash
   sudo apt install libudev-dev libusb-1.0-0-dev
   ```
 
-  This is the same pair CI installs in [`install-linux-native-deps`](../.github/actions/install-linux-native-deps/action.yml). Without `libudev-dev`, `npm ci` fails in `electron-builder install-app-deps` with `fatal error: libudev.h: No such file or directory` while building `node_modules/usb`; install the packages and run `npm ci` again.
+  This is the same pair CI installs in [`install-linux-native-deps`](../.github/actions/install-linux-native-deps/action.yml). Without them, `npm ci` fails in `electron-builder install-app-deps` while building `node_modules/node-hid`; install the packages and run `npm ci` again.
 
 - Optional, for the bundled Tor client only (`npm run tor:download`): a Rust toolchain at or above the pinned Arti release's MSRV (`MIN_RUST_VERSION` in [`scripts/fetch-arti.js`](../scripts/fetch-arti.js); the script checks before building). Arti is compiled from crates.io rather than downloaded, for the host platform only. On Linux that build also needs OpenSSL development headers, and `libsqlite3-dev` when `pkg-config` is installed; on Windows it needs the x64 MSVC tools (the same developer shell the Myotis supervisor build uses), and the script asks Arti for its `static-sqlite` feature there because Windows ships no system SQLite for `libsqlite3-sys` to link.
 
@@ -116,13 +116,9 @@ FREEDOM_CORE_SWARM_VECTORS=../freedom-core/vectors \
 
 ### Ledger through the core (freedom-cored)
 
-The Ledger moves into freedom-cored (freedom-core design 0016, LDG-3): the core builds and checks every APDU, and main carries each one to the device, through its relay for the core's `shell.ledger_apdu` (`src/main/core/ledger-relay.js`) and its HID device (`src/main/wallet/ledger/hid-device.js`). It runs behind a switch, read once per process: `FREEDOM_LEDGER_BACKEND=core` turns it on in a development build, and `js` (the default, and any other value, which is warned of) keeps hw-app-eth in main (`src/main/wallet/ledger/transport.js` and `signer.js`). Packaged builds always run `js` until LDG-3's last step makes the core the default.
+The Ledger runs in freedom-cored (freedom-core design 0016, LDG-3), in every build, packaged included: there is no switch and no other Ledger path. The core builds and checks every APDU, and main carries each one to the device, through its relay for the core's `shell.ledger_apdu` (`src/main/core/ledger-relay.js`) and its HID device (`src/main/wallet/ledger/hid-device.js`). Main has no Ledger library of its own: hw-app-eth and its transport left with LDG-3's last step, and the HID layer uses only `node-hid` and `@ledgerhq/hw-transport-node-hid-noevents`' HID framing.
 
-```bash
-FREEDOM_LEDGER_BACKEND=core npm start
-```
-
-On `core`, discovery and adding (Connect Hardware Wallet), every Ledger signature (the send screen, a page's requests, a Ledger owner's Safe signatures) and a Ledger's x402 payments go through the core; the send screen's Cancel and the approvals panel's Reject stop the device while it waits, and a Ledger that can show only hashes (a Nano S) gets the hash-only warning first.
+Discovery and adding (Connect Hardware Wallet), every Ledger signature (the send screen, a page's requests, a Ledger owner's Safe signatures) and a Ledger's x402 payments go through the core; the send screen's Cancel and the approvals panel's Reject stop the device while it waits, and a Ledger that can show only hashes (a Nano S) gets the hash-only warning first.
 
 The HID device:
 
@@ -154,7 +150,7 @@ The fake can't show what the OS and the device do, so on each OS the probe must 
 7. With hands: a cancel while the device shows an address lets go at once. The next APDU while that prompt shows gets an error status or nothing in 15 s (0016's `LEDGER_BUSY` or `LEDGER_UNRESPONSIVE`; record which). After you reject the prompt on the device, the next operation works.
 8. With hands: an unplug mid-read is `disconnected` right away, not at the deadline. Plugged back in, the next operation works.
 
-A packaged build adds what the probe can't reach (R8): the utility process loading node-hid from `app.asar.unpacked`, and on macOS the helper's signature under the hardened runtime. Check those in a packaged build before LDG-3's last step makes the core the default.
+A packaged build adds what the probe can't reach (R8): the utility process loading node-hid from `app.asar.unpacked`, and on macOS the helper's signature under the hardened runtime. Check those in a packaged build.
 
 **Recording a real Ledger's answers** (`scripts/ledger-record.js`, development only, never packaged) writes one device's file in the form of freedom-core's `vectors/ledger-devices.json`, for the core's replay test. Use a Ledger reset to the public test phrase (`abandon` ×11, `about`) and never funded: the recorder reads the first account before it records anything and refuses any other seed. With Ledger Live closed and the Ledger unlocked in the Ethereum app, blind signing off:
 
@@ -164,7 +160,7 @@ ELECTRON_RUN_AS_NODE=1 npx electron scripts/ledger-record.js --model <nanoSP|nan
 
 It asks for the firmware version (or takes `--firmware <version>`), then says what to do on the device at each step: transactions, a message, typed data field by field, the name-edge cases, adding an account, a rejection, a contract call with blind signing off and then on, an unplug, and a cancel while the old prompt shows; on a Nano S, only the hash-only cases. Each step's APDUs are main's own stream (the core's, by the joint contract), or the reference's for F-2's non-ASCII names; each exchange is timed (R3), and an answer held until the user goes on is marked (R2). The file is written after every step, never over an existing one. `scripts/ledger-record.test.js` runs it whole against the fake node-hid.
 
-**The gates against the real core** (the LDG-3 plan's PR 12). Main's Ledger paths on `core`, end to end through the freedom-cored the build pins, main's relay and its HID layer (the hosts in-process, over `test/helpers/fake-node-hid.js`), with a Ledger answering from freedom-core's `vectors/ledger.json` (`test/helpers/ledger-reference-device.js`: each APDU gets the answer the reference's device gave that very APDU, so a byte of the core's stream the recording doesn't hold fails the case):
+**The gates against the real core** (the LDG-3 plan's PR 12). Main's Ledger paths, end to end through the freedom-cored the build pins, main's relay and its HID layer (the hosts in-process, over `test/helpers/fake-node-hid.js`), with a Ledger answering from freedom-core's `vectors/ledger.json` (`test/helpers/ledger-reference-device.js`: each APDU gets the answer the reference's device gave that very APDU, so a byte of the core's stream the recording doesn't hold fails the case):
 
 - `src/main/wallet/ledger/ledger-gates.integration.test.js`: discovery with records; adding an account; `sign.transaction` type 0 and type 2, `sign.message` and `sign.typed_data`, each result the reference's byte for byte; the hash-only flow with main's own warning (nothing more reaches the device until the notice is on screen; a notice in a hidden window gives `LEDGER_UNKNOWN`); a rejection on the device; Cancel and Reject while the device waits; main's 15 s and 5-minute deadlines; and an unplug.
 - `src/main/x402/sign-flow-ledger.integration.test.js`: an x402 payment the panel approved, from the detector to the header, with main's rebuild checked before the device and `x402.settle { reservation, typed_data }` through the relay.
@@ -181,10 +177,10 @@ FREEDOM_CORED_LEDGER_TEST=1 FREEDOM_CORE_LEDGER_VECTORS=../freedom-core/vectors 
     src/main/x402/sign-flow-ledger.integration.test.js
 ```
 
-**The device session** (the LDG-3 plan's §5: by hand, once, before the core becomes the default) covers what no fake shows: R1's close during a read on each OS, R2's per-field wait, R3's time per APDU, R5, R9, unplugging, cancelling and the hash-only signature.
+**The device session** (the LDG-3 plan's §5, by hand) covers what no fake shows: R1's close during a read on each OS, R2's per-field wait, R3's time per APDU, R5, R9, unplugging, cancelling and the hash-only signature.
 
 1. **Recordings,** with `scripts/ledger-record.js` above, on each model at hand (a Nano S Plus, a Nano X, a Stax or Flex, and a Nano S for the hash-only cases). Update the firmware and the Ethereum app in Ledger Live and note both versions, quit Ledger Live, reset the device and restore the public test phrase, then follow the recorder's prompts; on Linux, install Ledger's udev rules first. The files hold public keys, addresses and signatures of the public phrase only; they become freedom-core's `vectors/ledger-devices.json`, which the core replays.
-2. **Manual checks,** in a development build with `FREEDOM_LEDGER_BACKEND=core` (your own seed is fine: nothing is sent), on each OS at hand:
+2. **Manual checks,** in any build (your own seed is fine: nothing is sent), on each OS at hand:
    - M1: add an account and confirm its address on the device;
    - M2: a dApp's `personal_sign` and typed data;
    - M3: Reject in the panel while the device waits, then reject on the device; the next request works;

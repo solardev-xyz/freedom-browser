@@ -30,11 +30,10 @@
  *   which reads between its steps without waiting (`cachedState`).
  * - **Owners** sign through `safe.sign_owner`: without an owner the vault
  *   owners' sweep, with one that owner. A Ledger owner (SAFE-3's PR 8,
- *   ledger-owners.js) signs on the core's Ledger backend only, under main's
- *   binding of the pending entry's fields to the approval record below,
- *   and with no record the board confirms the SafeTx again first
- *   (SAFE_APPROVAL_NEEDED); on the JS Ledger backend it is refused,
- *   unsent. A phone owner is the core's own refusal.
+ *   ledger-owners.js) signs under main's binding of the pending entry's
+ *   fields to the approval record below, and with no record the board
+ *   confirms the SafeTx again first (SAFE_APPROVAL_NEEDED). A phone owner
+ *   is the core's own refusal.
  * - **A discard** is `safe.discard`, naming the SafeTx the board showed.
  *   Every board step names that SafeTx, its sweep included: one that names
  *   none is refused here, unsent, so a step never acts on a SafeTx that
@@ -121,7 +120,6 @@ const {
   SAFE_NEEDS_FUNDS,
   SAFE_SITE_WITHDRAWN,
   SAFE_NOT_PROPOSED,
-  SAFE_UNSUPPORTED,
 } = require('./errors');
 const records = require('./approval-records');
 const ledgerOwners = require('./ledger-owners');
@@ -705,7 +703,7 @@ function cachedState(safeIndex) {
  * the core would refuse it. A Ledger owner signs under main's binding
  * (ledger-owners.js `signPending`): with no approval record that binds the
  * pending SafeTx, SAFE_APPROVAL_NEEDED, unsent, for the board to confirm it
- * again; on the JS Ledger backend, refused unsent.
+ * again.
  */
 async function signOwner(safeIndex, ownerIndex, { safeTxHash = null, approval = null } = {}) {
   if (approval !== null) throw new Error('This transaction was not confirmed');
@@ -716,11 +714,6 @@ async function signOwner(safeIndex, ownerIndex, { safeTxHash = null, approval = 
     throw codedError(plainText(SAFE_NOT_PROPOSED), SAFE_NOT_PROPOSED);
   }
   const ledger = owner !== undefined && ledgerOwners.isLedgerOwner(owner);
-  if (ledger && require('../ledger/ledger-backend-kind').ledgerBackendKind() !== 'core') {
-    // The plan's point 4: a Ledger the JS backend drives signs for no Safe
-    // on the core.
-    throw codedError(ledgerOwners.UNAVAILABLE, SAFE_UNSUPPORTED);
-  }
   safeApprovals.beginStep(safeIndex);
   try {
     const answer = ledger

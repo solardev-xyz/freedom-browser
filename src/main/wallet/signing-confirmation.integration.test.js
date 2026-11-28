@@ -48,10 +48,10 @@ const OTHER_HANDLE = 'd'.repeat(64);
 const SAFE_INDEX = 5000;
 const SAFE_ADDRESS = '0x' + 'aa'.repeat(20);
 // A Ledger's and a phone's accounts. A phone's backend is a test's fake
-// (`devices.phone`); a Ledger's is main's real backend and transport, over
-// a fake HID device (`devices.ledger`: its open, its address and its
-// signing APDUs), so its device queue, open and address check run as they
-// do in the app.
+// (`devices.phone`). A Ledger's tokens are the core's to check here,
+// through `approval.spend`; its signatures are the core's on its device
+// lane through main's relay (LDG-3), whose gates are
+// wallet/ledger/ledger-gates.integration.test.js's.
 const LEDGER_INDEX = 1000000;
 const PHONE_INDEX = 1000001;
 const DEVICE_ADDRESS = new Wallet(ABANDON_KEY).address;
@@ -72,7 +72,7 @@ const DEVICE_RECORDS = Object.freeze({
   [LEDGER_INDEX]: { index: LEDGER_INDEX, type: 'ledger', address: DEVICE_ADDRESS, path: "44'/60'/0'/0/0" },
   [PHONE_INDEX]: { index: PHONE_INDEX, type: 'remote', address: DEVICE_ADDRESS },
 });
-const devices = { ledger: {}, phone: {} };
+const devices = { phone: {} };
 
 function deferred() {
   let resolve;
@@ -430,25 +430,8 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
     }));
     // Main's own signers (`signers.js`): the vault's through the core, a
-    // device's through a test's fake device, asked after the core's spend.
+    // phone's through the core's job, answered by a test's fake phone.
     jest.doMock('../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
-    jest.doMock('@ledgerhq/hw-transport-node-hid', () => ({ default: { open: (...args) => devices.ledger.open(...args) } }));
-    jest.doMock('@ledgerhq/hw-app-eth', () => ({
-      default: class FakeEth {
-        getAddress(...args) {
-          return devices.ledger.getAddress(...args);
-        }
-        signPersonalMessage(...args) {
-          return devices.ledger.signPersonalMessage(...args);
-        }
-        signEIP712Message(...args) {
-          return devices.ledger.signEIP712Message(...args);
-        }
-        signTransaction(...args) {
-          return devices.ledger.signTransaction(...args);
-        }
-      },
-    }));
     // A phone's signatures and payments are the core's jobs (design 0012,
     // PHN-2): main's real phone backend (`remote/signer.js`), whose bridge
     // here opens each job in the real core and answers it as a chrome would
@@ -934,8 +917,8 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
     // cored 0.22.0 (APR-7): a page's signature token is the core's, on its
     // own prompt, and a vault account's signature the core makes itself,
     // answering the page with it; a device's account's is the one it hands
-    // main, spent with `approval.spend` before the device is asked. Its
-    // binding, the same `sign.*` checks, is checked at a Ledger's spend.
+    // main. Its binding, the same `sign.*` checks, is checked here at the
+    // spend of a Ledger's token (`approval.spend`).
     const spendAs = (confirmation, kind, payload) =>
       vaultBackend.approval.spend(
         { token: confirmation.token, kind, account: confirmation.account, payload, handle: confirmation.handle },
@@ -1198,13 +1181,6 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
         },
       });
     });
-    // Design 0012, "A device send's rule" (cored 0.16.0): a Ledger's or a
-    // phone's flagged dApp send is spent through the core before the device
-    // is asked (main's real signers here, over a fake device). The spend
-    // writes nothing and gives a finalize receipt, which main presents under
-    // the page it was spent under once the device signed and the send is
-    // recorded; only then is the rule written. A send the device refused
-    // presents nothing, and leaves no rule.
     // Design 0012, "A phone payment's rule" (PHN-1, PHN-2): a phone's
     // flagged dApp send presents its token to the core's job, which holds
     // the rule in memory until the payment's transaction shows and matches.
@@ -1221,14 +1197,12 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
           phone: true,
         });
         const rules = [];
-        const receipts = [];
         const signer = getSigner(PHONE_INDEX, {
           confirmation,
           onRule: (rule) => rules.push(rule),
-          onReceipt: (held) => receipts.push(held),
         });
         const sent = await signer.sendTransaction(buildTransaction({ ...(confirmation.sent ?? SEND), nonce: 7 })).catch((err) => err);
-        return { sent, rules, receipts, confirmation };
+        return { sent, rules, confirmation };
       }
       beforeEach(() => {
         refuse = false;
@@ -1240,9 +1214,9 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
         };
       });
 
-      test("the token goes to the core's job under its page; an unverified payment writes no rule, and no receipt is given", async () => {
+      test("the token goes to the core's job under its page; an unverified payment writes no rule", async () => {
         await fixtures.coreConnect(permissions, PHONE_INDEX, 100, PAGE);
-        const { sent, rules, receipts, confirmation } = await flaggedPhoneSend();
+        const { sent, rules, confirmation } = await flaggedPhoneSend();
         expect(sent).toMatchObject({ hash: '0x' + 'ab'.repeat(32), outcome: 'unverified' });
         const job = calls.find((call) => call.method === 'phone.job');
         expect(job).toMatchObject({
@@ -1250,7 +1224,6 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
           params: { account: PHONE_INDEX, method: 'transaction', authorization: { kind: 'dapp-send', handle: confirmation.handle } },
         });
         expect(calls.filter((call) => call.method === 'approval.spend')).toEqual([]);
-        expect(receipts).toEqual([]);
         expect(rules).toEqual([null]);
         expect(await sendCheck()).toEqual({ covered: false, reason: 'no_rule' });
         const file = JSON.parse(fs.readFileSync(path.join(root, 'dapp-permissions.json'), 'utf8'));
@@ -1267,119 +1240,6 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
         expect(sent).toMatchObject({ code: 'REMOTE_USER_REJECTED' });
         expect(rules).toEqual([]);
         expect(await sendCheck()).toEqual({ covered: false, reason: 'no_rule' });
-      });
-    });
-
-    describe.each([
-      ['a Ledger', LEDGER_INDEX, 'ledger'],
-    ])('"Always allow" on %s\'s send: a finalize receipt', (_label, index, type) => {
-      const key = new Wallet(ABANDON_KEY);
-      let refuse;
-      const deviceSend = (confirmation, onReceipt) => {
-        const signer = getSigner(index, { confirmation, onReceipt });
-        const built = buildTransaction({ ...(confirmation.sent ?? SEND), nonce: 7 });
-        return type === 'remote' ? signer.sendTransaction(built) : signer.signTransaction(built);
-      };
-      // Minted flagged for the page, as main's issuer mints a confirmed
-      // send, and spent by the device's signer; the receipt it handed on.
-      async function spentForDevice(page = PAGE) {
-        const confirmation = await pageToken('dapp-send', index, { ...SEND, origin: page.origin }, page, HANDLE, {
-          remember: true,
-          phone: type === 'remote',
-        });
-        let held = null;
-        await deviceSend(confirmation, (receipt) => {
-          held = receipt;
-        }).catch((err) => {
-          if (!refuse) throw err;
-        });
-        return held;
-      }
-      const sendCheck = () =>
-        sc.checkStanding(PAGE, { kind: 'transaction', account: index, accountType: type, payload: SEND, paused: false });
-      // A phone picks its own fee, so the rule alone covers its send; a
-      // Ledger's also needs the core's own fee evidence, which this test has
-      // none of (`fee_check`, past the rule).
-      const COVERED = type === 'remote' ? { covered: true, reason: null } : { covered: false, reason: 'fee_check' };
-
-      beforeEach(() => {
-        refuse = false;
-        devices.ledger = {
-          open: async () => ({ close: async () => {} }),
-          getAddress: async () => ({ address: DEVICE_ADDRESS }),
-          signTransaction: async (_path, rawHex) => {
-            if (refuse) throw Object.assign(new Error('Ledger device: Condition of use not satisfied (0x6985)'), { statusCode: 0x6985 });
-            const signed = Transaction.from(await key.signTransaction(Transaction.from('0x' + rawHex)));
-            const sig = signed.signature;
-            return { r: sig.r.slice(2), s: sig.s.slice(2), v: sig.v };
-          },
-        };
-      });
-
-      test('the spend writes nothing; the receipt presented under its page writes the rule, and the next identical call is covered by it', async () => {
-        await fixtures.coreConnect(permissions, index, 100, PAGE);
-        const held = await spentForDevice();
-        expect(held).toEqual({ receipt: expect.stringMatching(/^[0-9a-f]{32}$/), page: PAGE });
-        const spend = calls.find((call) => call.method === 'approval.spend');
-        expect(spend).toMatchObject({ context: { caller: 'page', page: PAGE }, params: { kind: 'dapp-send', account: index } });
-        expect((await spend.reply).receipt).toBe(held.receipt);
-        // Spent, signed and recorded: still no rule until main presents it.
-        expect(await sendCheck()).toEqual({ covered: false, reason: 'no_rule' });
-        expect(await sc.rememberDeviceSend(held)).toEqual({ added: true });
-        expect(calls.find((call) => call.method === 'approval.remember')).toMatchObject({
-          context: { caller: 'page', page: PAGE },
-          params: { receipt: held.receipt },
-        });
-        // Presented once: taken at its first presentation.
-        expect(await reasonOf(vaultBackend.approval.remember({ receipt: held.receipt }, PAGE))).toBe('unknown_token');
-        // A Ledger's fee evidence: none in a fresh core, past the fixture's send.
-        if (type !== 'remote') await freshCore();
-        expect(await sendCheck()).toEqual(COVERED);
-        // Q9's limited rule, as a vault send's "Always allow" writes it.
-        const file = JSON.parse(fs.readFileSync(path.join(root, 'dapp-permissions.json'), 'utf8'));
-        expect(file[SITE].autoApprove.limited.transactions).toEqual([
-          { to: TX.to.toLowerCase(), selector: SELECTOR, chainId: 100, maxValue: TX.value, grantedAt: expect.any(Number) },
-        ]);
-      });
-
-      test('a send the device refused presents nothing: no rule', async () => {
-        await fixtures.coreConnect(permissions, index, 100, PAGE);
-        refuse = true;
-        const held = await spentForDevice();
-        // The spend gave its receipt; the device refused, so main never
-        // presents it, and nothing is written.
-        expect(held).toEqual({ receipt: expect.stringMatching(/^[0-9a-f]{32}$/), page: PAGE });
-        expect(calls.filter((call) => call.method === 'approval.remember')).toEqual([]);
-        expect(await sendCheck()).toEqual({ covered: false, reason: 'no_rule' });
-        const file = JSON.parse(fs.readFileSync(path.join(root, 'dapp-permissions.json'), 'utf8'));
-        expect(file[SITE].autoApprove.limited?.transactions ?? []).toEqual([]);
-      });
-
-      test('another document, a narrowing, or no grant: nothing written', async () => {
-        await fixtures.coreConnect(permissions, index, 100, PAGE);
-        // Another document of the same site: refused, and the receipt gone.
-        const other = await spentForDevice();
-        expect(await reasonOf(vaultBackend.approval.remember({ receipt: other.receipt }, { ...PAGE, navigation: PAGE.navigation + 1 }))).toBe(
-          'mismatch'
-        );
-        expect(await reasonOf(vaultBackend.approval.remember({ receipt: other.receipt }, PAGE))).toBe('unknown_token');
-        // The chrome or main itself: refused by the method table, the receipt kept for its page.
-        const kept = await spentForDevice();
-        await expect(vaultBackend.approval.remember({ receipt: kept.receipt }, 'chrome')).rejects.toMatchObject({ code: 'forbidden' });
-        await expect(vaultBackend.approval.remember({ receipt: kept.receipt }, null)).rejects.toMatchObject({ code: 'forbidden' });
-        // A narrowing (the signing rule turned off, main's own) drops the
-        // key's receipts.
-        await permissions.setSigningAutoApprove(SITE, false);
-        expect(calls.filter((call) => call.method === 'approval.revoke').at(-1)).toMatchObject({ params: { store: 'dapp', key: SITE, what: 'signing' } });
-        expect(await reasonOf(vaultBackend.approval.remember({ receipt: kept.receipt }, PAGE))).toBe('unknown_token');
-        expect(await sendCheck()).toEqual({ covered: false, reason: 'no_rule' });
-        // A grant that no longer exposes the account (moved to another): not written.
-        const moved = await spentForDevice();
-        await permissions.revokePermission(SITE);
-        await fixtures.coreConnect(permissions, 0, 100, PAGE);
-        expect(await reasonOf(vaultBackend.approval.remember({ receipt: moved.receipt }, PAGE))).toBe('unknown_token');
-        const fresh = await spentForDevice();
-        expect(await sc.rememberDeviceSend(fresh)).toEqual({ added: false, reason: 'not_exposed' });
       });
     });
   });
@@ -1650,37 +1510,12 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       return run;
     }
 
-    // A fake device, as main's signers ask one (`signers.js`): after the
-    // core's hash and spend, and the caller's last check. What it is asked
-    // is recorded; it signs with the test key.
+    // A fake phone, as main's signers ask one (`signers.js`, through the
+    // core's job): after the core's hash, and the caller's last check. What
+    // it is asked is recorded; it signs with the test key.
     function device(name) {
       const key = new Wallet(ABANDON_KEY);
       const asked = (method) => deviceAsked.push([name, method]);
-      if (name === 'ledger') {
-        // The HID device under main's Ledger backend: what hw-app-eth asks.
-        const answer = async (signature) => {
-          const sig = require('ethers').Signature.from(await signature);
-          return { r: sig.r.slice(2), s: sig.s.slice(2), v: sig.v };
-        };
-        return {
-          open: async () => ({ close: async () => {} }),
-          getAddress: async () => ({ address: DEVICE_ADDRESS }),
-          signPersonalMessage: async (_path, hex) => {
-            asked('signMessage');
-            return answer(key.signMessage(Buffer.from(hex, 'hex')));
-          },
-          signEIP712Message: async (_path, payload) => {
-            asked('signTypedData');
-            const { EIP712Domain: _domain, ...types } = payload.types;
-            return answer(key.signTypedData(payload.domain, types, payload.message));
-          },
-          signTransaction: async (_path, rawHex) => {
-            asked('signTransaction');
-            const signed = Transaction.from(await key.signTransaction(Transaction.from('0x' + rawHex)));
-            return answer(signed.signature.serialized);
-          },
-        };
-      }
       // A phone: its answer to the core's relayed job (PHN-2).
       const ASKED = { personal_sign: 'signMessage', eth_signTypedData_v4: 'signTypedData', eth_sendTransaction: 'sendTransaction' };
       return {
@@ -1705,7 +1540,6 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       presented = [];
       committed = [];
       deviceAsked = [];
-      devices.ledger = device('ledger');
       devices.phone = device('phone');
       await fixtures.coreConnect(permissions, 0, 100, pageOf(SITE));
     });
@@ -1874,7 +1708,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       eth_sendTransaction: () => ['eth_sendTransaction', [{ to: TX.to, value: '0x' + BigInt(TX.value).toString(16), data: TX.data }]],
     };
     const KINDS = { personal_sign: 'sign-message', eth_signTypedData_v4: 'sign-typed-data', eth_sendTransaction: 'dapp-send' };
-    const ACCOUNTS = { vault: [0, SIGNER], ledger: [LEDGER_INDEX, DEVICE_ADDRESS], phone: [PHONE_INDEX, DEVICE_ADDRESS] };
+    const ACCOUNTS = { vault: [0, SIGNER], phone: [PHONE_INDEX, DEVICE_ADDRESS] };
 
     // Holds the core's next reply to `method` until released.
     function holdCore(method) {
@@ -1916,8 +1750,6 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
     // its `{ send }` through main's steps (`page-core-sends.js`).
     describe.each([
       ["a vault send, at the transaction service's wait", 'vault', 'eth_sendTransaction', 'service'],
-      ["a Ledger send, at the transaction service's wait", 'ledger', 'eth_sendTransaction', 'service'],
-      ["a Ledger send, at the core's spend", 'ledger', 'eth_sendTransaction', 'approval.spend'],
       // A phone's job spends the token as the core opens it (PHN-2).
       ["a phone send, at the transaction service's wait", 'phone', 'eth_sendTransaction', 'service'],
       ["a phone send, at the core's job", 'phone', 'eth_sendTransaction', 'phone.job'],
@@ -1948,9 +1780,9 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
           if (refused?.gone) {
             // The document gone: main's steps read it in the send's turn and
             // at the commit, not as the signer's last step (A7-6 adds
-            // custody there), as for any page's send (APB-4c). A vault's or
-            // a Ledger's signed send is never committed; a phone's job signs
-            // and broadcasts in one step, with no such point.
+            // custody there), as for any page's send (APB-4c). A vault's
+            // signed send is never committed; a phone's job signs and
+            // broadcasts in one step, with no such point.
             expect(answer).toEqual(refused);
             expect(committed).toEqual([]);
             calls.length = 0;
@@ -1960,8 +1792,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
             // Neither the core nor the device was asked.
             expect(signs).toEqual([]);
             expect(deviceAsked).toEqual([]);
-            // No live token: spent by a device's signer before its last
-            // step, or burnt unspent.
+            // No live token: spent by the core's job, or burnt unspent.
             const { page } = issued;
             expect(
               await reasonOf(
@@ -1981,11 +1812,10 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
             } else {
               expect(signs).toEqual([]);
               expect(deviceAsked).toHaveLength(1);
-              // A Ledger's token spent with approval.spend; a phone's by the
-              // core's job, which checked the phone's answer.
-              const spent = held === 'phone' ? ['phone.job', 'phone.result'] : ['approval.spend'];
-              for (const method of spent) expect(calls.filter((call) => call.method === method)).toHaveLength(1);
-              if (held === 'phone') expect(calls.filter((call) => call.method === 'approval.spend')).toEqual([]);
+              // A phone's token spent by the core's job, which checked the
+              // phone's answer.
+              for (const method of ['phone.job', 'phone.result']) expect(calls.filter((call) => call.method === method)).toHaveLength(1);
+              expect(calls.filter((call) => call.method === 'approval.spend')).toEqual([]);
             }
           }
         } finally {
@@ -2003,9 +1833,6 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
     describe.each([
       ["a vault message, at the sheet's approve", 'vault', 'personal_sign', 'sheet'],
       ["vault typed data, at the sheet's approve", 'vault', 'eth_signTypedData_v4', 'sheet'],
-      ["a Ledger message, at the core's spend", 'ledger', 'personal_sign', 'approval.spend'],
-      ["Ledger typed data, at the core's hash", 'ledger', 'eth_signTypedData_v4', 'typed_data.hash'],
-      ["Ledger typed data, at the core's spend", 'ledger', 'eth_signTypedData_v4', 'approval.spend'],
       // A phone's job spends the token as the core opens it (PHN-2).
       ["a phone message, at the core's job", 'phone', 'personal_sign', 'phone.job'],
       ["phone typed data, at the core's hash", 'phone', 'eth_signTypedData_v4', 'typed_data.hash'],
@@ -2067,11 +1894,10 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
             } else {
               expect(presented).toEqual([expect.objectContaining({ kind: KINDS[method], account: index, page: expect.objectContaining({ agent: true }) })]);
               expect(deviceAsked).toHaveLength(1);
-              // A Ledger's token spent with approval.spend; a phone's by the
-              // core's job, which checked the phone's answer.
-              const spent = held === 'phone' ? ['phone.job', 'phone.result'] : ['approval.spend'];
-              for (const name of spent) expect(calls.filter((call) => call.method === name)).toHaveLength(1);
-              if (held === 'phone') expect(calls.filter((call) => call.method === 'approval.spend')).toEqual([]);
+              // A phone's token spent by the core's job, which checked the
+              // phone's answer.
+              for (const name of ['phone.job', 'phone.result']) expect(calls.filter((call) => call.method === name)).toHaveLength(1);
+              expect(calls.filter((call) => call.method === 'approval.spend')).toEqual([]);
             }
           }
         } finally {
@@ -2080,138 +1906,6 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       });
     });
 
-    // Codex round 2 on #1246: a Ledger's backend waits again after the
-    // signer's own steps (its device queue, the transport's open, the
-    // device's address check), so the caller's last check runs inside that
-    // session, right before the signing APDU. Main's real Ledger backend
-    // and transport here, over a fake HID device.
-    describe("a Ledger's device session: the last check after its queue, its open and its address", () => {
-      const NAME = 'example.com';
-      const IPNS_KEY = 'k51qzi5uqu5dlvj2baxnqndepeb86cbk3ng7n3i46uzyxzyqj2xjonzllnv0v8';
-      const tick = async () => {
-        for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
-      };
-      // The step held, and how to tell the request has reached it: the
-      // device queue held by another device task (the request queued once
-      // its token's spend has settled), the
-      // transport's open, or the device's address check.
-      const HOLDS = {
-        'the device queue': (settled) => {
-          const gate = deferred();
-          const blocker = require('./ledger/transport').withEthApp(() => gate.promise);
-          return { reached: settled().then(tick), release: gate.resolve, done: blocker };
-        },
-        "the transport's open": () => {
-          const gate = deferred();
-          const reached = deferred();
-          const open = devices.ledger.open;
-          devices.ledger.open = async (...args) => {
-            reached.resolve();
-            await gate.promise;
-            return open(...args);
-          };
-          return { reached: reached.promise, release: gate.resolve, done: Promise.resolve() };
-        },
-        "the device's address check": () => {
-          const gate = deferred();
-          const reached = deferred();
-          const getAddress = devices.ledger.getAddress;
-          devices.ledger.getAddress = async (...args) => {
-            reached.resolve();
-            await gate.promise;
-            return getAddress(...args);
-          };
-          return { reached: reached.promise, release: gate.resolve, done: Promise.resolve() };
-        },
-      };
-      // Polled by the clock, not by turns: the core's replies take their
-      // own time, more under load.
-      const until = async (found, ms = 10000) => {
-        const deadline = Date.now() + ms;
-        while (!found() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
-        if (!found()) throw new Error('the request never reached the held step');
-        return found();
-      };
-      // The `nth` call of `method` settled: the last wait before the signer.
-      const settledCall = (method, nth = 1) => async () => {
-        const call = await until(() => calls.filter((entry) => entry.method === method)[nth - 1]);
-        await call.reply.catch(() => {});
-      };
-
-      let ledgerHolds = [];
-      beforeEach(() => {
-        names.set(NAME, IPNS_KEY);
-        ledgerHolds = [];
-      });
-
-      afterEach(async () => {
-        for (const hold of ledgerHolds) hold.release();
-        await Promise.allSettled([...ledgerHolds.map((hold) => hold.done), ...running]);
-        names.clear();
-        await permissions.revokePermission(NAME);
-      });
-
-      const LEFT = ['the Agent leaves the tab', (tab) => custody.delete(tab.guest.id), { error: { code: -32603, message: 'Signing was not confirmed: the Agent no longer holds this tab' } }];
-      const UNCHANGED = ['nothing changes', () => {}, null];
-
-      // Each change at the held step: what the page gets and which APDU the
-      // device was sent.
-      async function atHeldStep(held, method, apdu, changes, { name = null, grantKey = SITE } = {}) {
-        for (const [change, act, refused] of changes) {
-          calls.length = 0;
-          deviceAsked = [];
-          running = [];
-          names.set(NAME, IPNS_KEY);
-          await fixtures.coreConnect(permissions, LEDGER_INDEX, 100, pageOf(grantKey));
-          const tab = agentTab({ name });
-          const hold = HOLDS[held](settledCall('approval.spend'));
-          const asking = tab.ask(...ASKS[method](DEVICE_ADDRESS));
-          // A failure never leaves the device queue held for the next.
-          ledgerHolds.push(hold);
-          await hold.reached;
-          // Past the token's spend, in the device session: no APDU yet.
-          expect({ change, spent: calls.filter((call) => call.method === 'approval.spend').length, asked: deviceAsked }).toEqual({ change, spent: 1, asked: [] });
-          act(tab);
-          hold.release();
-          await hold.done;
-          const answer = await asking;
-          await Promise.allSettled(running);
-          if (refused) {
-            expect({ change, answer }).toEqual({ change, answer: refused });
-            expect({ change, asked: deviceAsked }).toEqual({ change, asked: [] });
-          } else {
-            expect({ change, answer }).toEqual({ change, answer: { result: expect.stringMatching(/^0x[0-9a-f]+$/) } });
-            expect({ change, asked: deviceAsked }).toEqual({ change, asked: [['ledger', apdu]] });
-          }
-          expect(calls.filter((call) => call.method.startsWith('sign.'))).toEqual([]);
-          // The device is free for the next.
-          await expect(require('./ledger/transport').withEthApp(async () => 'free')).resolves.toBe('free');
-        }
-      }
-
-      describe.each(Object.keys(HOLDS))('%s held', (held) => {
-        // A send since APB-5b: the `{ send }` the core hands main after the
-        // sheet's approve, through main's steps (`page-core-sends.js`) and
-        // its own Ledger backend, with custody read again inside the device
-        // session (A7-6), in a plain tab as the signatures'. The document and
-        // the name are any page's send's (APB-4c, APB-4e): read in the
-        // send's turn and at the commit.
-        test("the Agent's eth_sendTransaction, the sheet's: the tab left there sends no signing APDU; unchanged, one", async () => {
-          await atHeldStep(held, 'eth_sendTransaction', 'signTransaction', [LEFT, UNCHANGED]);
-        });
-
-        // A signature since APB-5a: the `{ device }` the core hands main
-        // after the sheet's approve, through main's own Ledger backend, with
-        // custody read again inside the device session (A7-6). The document
-        // and the name are any page's device step's (APB-4c).
-        test.each([
-          ['personal_sign', 'signMessage'],
-          ['eth_signTypedData_v4', 'signTypedData'],
-        ])("the Agent's %s, the sheet's: the tab left there sends no signing APDU; unchanged, one", async (method, apdu) => {
-          await atHeldStep(held, method, apdu, [LEFT, UNCHANGED]);
-        });
-      });
-    });
   });
 
   // APB-1c: the Safe approval a Safe's spend gives, presented by each vault
@@ -2578,7 +2272,6 @@ describeIfBinary('the dApp file, the core\'s from APB-2 (real freedom-cored)', (
       WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
     }));
     jest.doMock('../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
-    jest.doMock('./ledger/signer', () => ({ createLedgerBackend: () => ({}) }));
     jest.doMock('./remote/signer', () => ({ createRemoteBackend: () => ({}) }));
     // The reference reads the file where the core writes it.
     jest.doMock('../freedom-root', () => ({ getFreedomDataPath: (name) => path.join(root, name) }));

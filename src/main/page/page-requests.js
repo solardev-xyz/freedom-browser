@@ -102,9 +102,8 @@
  * document's `approvals:cancel`, `cancelInWindow`) answers the request
  * rejected (4001) at once, which aborts the record's `signal`, the device
  * step's: main cancels the core's `sign.*` and the relay lets go of the
- * device. Before the step says so, or on the JS backend, where the device
- * can't be stopped, nothing is cancellable and the surface keeps Reject
- * off, as before. A send's wait ends at its commit (`context.endDeviceWait()`,
+ * device. Before the step says so, nothing is cancellable and the surface
+ * keeps Reject off. A send's wait ends at its commit (`context.endDeviceWait()`,
  * in the same run as the commit of its signed bytes): a Reject that came
  * first wins and nothing is committed; one after it is refused
  * `not-waiting`, and the page hears the send's own outcome.
@@ -716,8 +715,8 @@ function createPageRequests({
       pageContext: () => pageContextOf(record),
       agentPrompt: (spec) => agentPrompt(record, spec),
       leaveWalletSlot: () => leaveWalletSlot(record),
-      // The device step of an approved request can be cancelled now (the
-      // core's Ledger backend): Reject reaches it until main answers, or
+      // The device step of an approved request can be cancelled now (a
+      // Ledger's): Reject reaches it until main answers, or
       // until its signature is committed (`endDeviceWait`).
       deviceWait: () => deviceWait(record),
       endDeviceWait: () => endDeviceWait(record),
