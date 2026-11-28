@@ -28,12 +28,14 @@ const { CoreError } = require('../core/service-client');
 const { idleWatchdogMs, watchdogMs } = require('../core/core-deadlines');
 const { writeTyped } = require('../core/swarm-typed');
 const { startFakeHttpNode } = require('../../../test/helpers/fake-http-node');
-const { chooseBatch, createAgentSwarmCore, topicHex } = require('./swarm-agent-core');
+const { IDENTITY_CHANGED_MESSAGE, chooseBatch, createAgentSwarmCore, topicHex } = require('./swarm-agent-core');
 
 const BATCH = 'a1'.repeat(32);
 const REFERENCE = 'b2'.repeat(32);
 const OWNER = '0x9858EfFD232B4033E47d90003D41EC34EcaEda94';
 const OTHER = '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0';
+// swarm.feed's `owner`: 40 lowercase hex, no 0x (cored 0.34.0).
+const OWNER_HEX = OWNER.slice(2).toLowerCase();
 const NOW = 1_000_000;
 
 const typed = (value) => ({ result_typed: writeTyped(value) });
@@ -340,11 +342,12 @@ describe('swarm.feed under the Bee wallet key', () => {
     expect(await h.core.readFeedState(OWNER.toLowerCase(), TOPIC)).toEqual({ exists: true, index: 3 });
     const key = { kind: 'bee_wallet' };
     const topic = topicHex(TOPIC);
+    const owner = OWNER_HEX;
     expect(h.sent.map((s) => s.params)).toEqual([
-      { op: 'create', key, topic, batch: BATCH },
-      { op: 'update', key, topic, reference: REFERENCE, min_index: 3, batch: BATCH },
-      { op: 'update', key, topic, reference: REFERENCE },
-      { op: 'read', key, topic },
+      { op: 'create', key, owner, topic, batch: BATCH },
+      { op: 'update', key, owner, topic, reference: REFERENCE, min_index: 3, batch: BATCH },
+      { op: 'update', key, owner, topic, reference: REFERENCE },
+      { op: 'read', key, owner, topic },
     ]);
     expect(h.opened.map((o) => o.capture.row)).toEqual([
       'swarm.feed:create',
@@ -358,22 +361,45 @@ describe('swarm.feed under the Bee wallet key', () => {
   test('the signer is the Bee wallet’s owner; a locked vault is refused with swarm-signer’s text', async () => {
     const h = harness(async () => typed({}));
     expect(await h.core.feedSigner()).toEqual({ address: OWNER, signer: { owner: OWNER } });
-    const locked = harness(async () => typed({}), { owner: null });
+    const locked = harness(async () => thrown({ message: 'Vault is locked' }), { owner: null });
     await expect(locked.core.feedSigner()).rejects.toThrow('Vault is locked');
+    // The core reads the vault itself: its refusal, the same text.
     await expect(locked.core.updateFeed({ owner: OWNER }, TOPIC, REFERENCE)).rejects.toThrow('Vault is locked');
-    expect(locked.sent).toEqual([]);
+    expect(locked.sent.map((s) => s.params.owner)).toEqual([OWNER_HEX]);
   });
 
-  test('nothing is written for another owner than the signer’s, and a manifest for another owner is refused', async () => {
-    const h = harness(async () => typed({}), { owner: OTHER });
-    await expect(h.core.updateFeed({ owner: OWNER }, TOPIC, REFERENCE, BATCH)).rejects.toThrow('identity changed');
-    await expect(h.core.createFeed({ owner: OWNER }, TOPIC, BATCH)).rejects.toThrow('identity changed');
-    await expect(h.core.readFeedState(OWNER, TOPIC)).rejects.toThrow('identity changed');
-    expect(h.sent).toEqual([]);
+  test('each op names the owner it was given, not the vault’s now; the core’s owner_changed is the controller’s identity-changed text', async () => {
+    const OWNER_CHANGED = { message: "The Bee wallet this feed request names is no longer the vault's", code: 'owner_changed' };
+    // The vault's Bee wallet is OTHER now; the signer the controller froze is OWNER's.
+    const h = harness(async () => thrown(OWNER_CHANGED), { owner: OTHER });
+    expect(IDENTITY_CHANGED_MESSAGE).toBe('Your Swarm identity changed after approval, so the stable address was not updated');
+    for (const run of [
+      () => h.core.updateFeed({ owner: OWNER }, TOPIC, REFERENCE, BATCH),
+      () => h.core.createFeed({ owner: OWNER }, TOPIC, BATCH),
+      () => h.core.readFeedState(OWNER.toLowerCase(), TOPIC),
+    ]) {
+      const err = await run().catch((e) => e);
+      expect(err).not.toBeInstanceOf(CoreError);
+      expect(err.message).toBe(IDENTITY_CHANGED_MESSAGE);
+      expect(err.cause).toMatchObject(OWNER_CHANGED);
+    }
+    expect(h.sent.map((s) => [s.params.op, s.params.owner])).toEqual([
+      ['update', OWNER_HEX],
+      ['create', OWNER_HEX],
+      ['read', OWNER_HEX],
+    ]);
+    // Another error of the core's, and the protocol's own, as they are.
+    const other = harness(async () => thrown({ message: 'Not Found', status: 404 }));
+    await expect(other.core.readFeedState(OWNER, TOPIC)).rejects.toMatchObject({ message: 'Not Found', status: 404 });
+    const busy = harness(async () => {
+      throw new CoreError('owner_changed', 'not the service’s');
+    });
+    await expect(busy.core.updateFeed({ owner: OWNER }, TOPIC, REFERENCE)).rejects.toMatchObject({ name: 'CoreError' });
+    // A manifest the core made for another owner than the one named.
     const moved = harness(async () =>
       typed({ topic: topicHex(TOPIC), owner: OTHER, manifestReference: REFERENCE, bzzUrl: `bzz://${REFERENCE}` })
     );
-    await expect(moved.core.createFeed({ owner: OWNER }, TOPIC, BATCH)).rejects.toThrow('identity changed');
+    await expect(moved.core.createFeed({ owner: OWNER }, TOPIC, BATCH)).rejects.toThrow(IDENTITY_CHANGED_MESSAGE);
   });
 });
 

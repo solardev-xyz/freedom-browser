@@ -31,6 +31,12 @@
  * each case also leaves the same core running, the executor empty and the
  * Swarm I/O pool at 0.
  *
+ * Then a vault replaced between the controller's read of its owner and
+ * the feed request (cored 0.34.0, core PR K2): on `core` each feed op
+ * names the owner it was given, and the core refuses `owner_changed`
+ * before any node call; on both backends the publication completes with
+ * its stable address not updated and nothing written to the feed.
+ *
  * Skipped without the binary; FREEDOM_CORED_SWARM_TEST=1 requires it (npm
  * run core:download), as FREEDOM_CORED_PATH names one.
  */
@@ -64,6 +70,12 @@ const describeIfCore = BINARY ? describe : describe.skip;
 const PASSWORD = 'swarm-agent-pass-1';
 const ABANDON =
   'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+// Another vault's words, for the vault replaced mid-publication.
+const LEGAL = 'legal winner thank year wave sausage worth useful legal winner thank yellow';
+// The controller's text for an identity changed after approval.
+const IDENTITY_CHANGED = 'Your Swarm identity changed after approval, so the stable address was not updated';
+// swarm.feed's refusal (cored 0.34.0, fc-swarm-provider OWNER_CHANGED).
+const OWNER_CHANGED = { message: "The Bee wallet this feed request names is no longer the vault's", code: 'owner_changed' };
 const b64 = (text) => Buffer.from(text, 'utf8').toString('base64');
 const SILENT = { info() {}, warn() {}, error() {}, debug() {}, log() {}, verbose() {} };
 
@@ -489,6 +501,8 @@ async function startWorld(world, backend) {
   world.sent = [];
   world.sleeps = [];
   world.parallel = [];
+  world.feeds = [];
+  world.feedAnswers = [];
   world.beeLoaded = [];
   world.backend = backend;
   world.saved = process.env.FREEDOM_SWARM_BACKEND;
@@ -514,12 +528,26 @@ async function startWorld(world, backend) {
     grantRoot: world.dir,
     userDataDir: world.dir,
   });
-  // Each request main sends the core, by its method.
+  // Each request main sends the core, by its method; each swarm.feed's
+  // op and owner, and its answer.
   const request = world.client.request.bind(world.client);
-  world.client.request = (method, ...rest) => {
+  world.client.request = (method, params, ...rest) => {
     world.sent.push(method);
-    return request(method, ...rest);
+    const reply = request(method, params, ...rest);
+    if (method !== 'swarm.feed') return reply;
+    world.feeds.push({ op: params?.op, owner: params?.owner });
+    return reply.then((answer) => {
+      world.feedAnswers.push(answer?.result ?? answer);
+      return answer;
+    });
   };
+  /** The vault replaced by one of `mnemonic`'s words, as an import over it does. */
+  world.replaceVault = (mnemonic) =>
+    world.client.request(
+      'vault.import',
+      { password_b64: b64(PASSWORD), mnemonic_b64: b64(mnemonic), overwrite: true, user_knows_password: true },
+      { caller: 'shell' }
+    );
   // As index.js registers it, on either backend.
   world.swarmShell = require(SRC_PATH('core/swarm-shell.js')).registerSwarmShell(world.client);
   await world.client.start();
@@ -568,7 +596,7 @@ async function startWorld(world, backend) {
    * `{ input, source?, conversationId? }`, `source` the attachment an
    * input's `resourceId` names. Records what the two backends must share.
    */
-  world.publish = async (steps, { publicationId = 'd' } = {}) => {
+  world.publish = async (steps, { publicationId = 'd', prepare = null } = {}) => {
     const cards = [];
     const states = [];
     let source = null;
@@ -591,6 +619,7 @@ async function startWorld(world, backend) {
         return new Promise((resolve) => setTimeout(resolve, ms));
       },
     });
+    prepare?.(controller);
     const outcomes = [];
     for (const step of steps) {
       source = step.source ?? null;
@@ -664,6 +693,8 @@ for (const backend of ['js', 'core']) {
       world.sent.length = 0;
       world.sleeps.length = 0;
       world.parallel.length = 0;
+      world.feeds.length = 0;
+      world.feedAnswers.length = 0;
     });
 
     test(`the switch reads ${backend}; the hello names swarm_stores only on core`, () => {
@@ -713,6 +744,113 @@ for (const backend of ['js', 'core']) {
     test(`bee-js ${backend === 'core' ? 'was never loaded' : 'did the work'}`, () => {
       if (backend === 'core') expect(world.beeLoaded).toEqual([]);
       else expect(world.beeLoaded.length).toBeGreaterThan(0);
+    });
+
+    // ---- A vault replaced after the controller read its owner (core PR K2) ----
+
+    /** The core's answers to swarm.feed, read from the typed form. */
+    const feedAnswersRead = () => {
+      const { readPlain } = require(SRC_PATH('core/swarm-typed.js'));
+      return world.feedAnswers.map((answer) =>
+        answer.error_typed ? { error: readPlain(answer.error_typed) } : { result: readPlain(answer.result_typed) }
+      );
+    };
+
+    /** On core: the same core, nothing held, nothing refused in main. */
+    async function expectCoreClean() {
+      await until(() => world.pool.held === 0 && world.swarmShell.stats().parents === 0);
+      expect(world.exits).toEqual([]);
+      expect(world.client.current?.child?.pid).toBe(world.pid);
+      expect(world.swarmShell.stats()).toEqual({ parents: 0, calls: 0, walks: 0, uploads: 0, parts: 0 });
+      expect(world.warnings).toEqual([]);
+    }
+
+    if (backend === 'core') {
+      test('each feed op names the owner it was given: a replaced vault is refused owner_changed before any node call', async () => {
+        const core = require(SRC_PATH('agent/swarm-agent-core.js')).agentSwarmCore();
+        const { signer } = await core.feedSigner();
+        try {
+          await world.replaceVault(LEGAL);
+          const now = await core.feedSigner();
+          expect(now.signer.owner).not.toBe(signer.owner);
+          world.node.calls.length = 0;
+          const topic = 'freedom-agent/stable-address/replaced';
+          const reference = 'c4'.repeat(32);
+          const outcomes = [];
+          outcomes.push(await settle(core.createFeed(signer, topic, BATCH)));
+          outcomes.push(await settle(core.updateFeed(signer, topic, reference, BATCH)));
+          outcomes.push(await settle(core.updateFeed(signer, topic, reference)));
+          outcomes.push(await settle(core.readFeedState(signer.owner.toLowerCase(), topic)));
+          expect(outcomes).toEqual(Array(4).fill({ error: { message: IDENTITY_CHANGED } }));
+          // The owner the controller holds, refused by the core itself, and
+          // nothing reached the node: no /stamps, no feed_manifest, feed_head,
+          // probe or soc_up.
+          const frozen = signer.owner.slice(2).toLowerCase();
+          expect(world.feeds).toEqual([
+            { op: 'create', owner: frozen },
+            { op: 'update', owner: frozen },
+            { op: 'update', owner: frozen },
+            { op: 'read', owner: frozen },
+          ]);
+          expect(feedAnswersRead()).toEqual(Array(4).fill({ error: OWNER_CHANGED }));
+          expect(world.node.calls).toEqual([]);
+          expect(world.node.chunks.size).toBe(0);
+          // Under the vault's owner now, the same read goes to the node.
+          expect(await core.readFeedState(now.signer.owner, topic)).toEqual({ exists: false });
+          expect(world.node.calls.length).toBeGreaterThan(0);
+          await expectCoreClean();
+        } finally {
+          await world.replaceVault(ABANDON);
+        }
+      });
+    }
+
+    test('the controller: a vault replaced after its owner read leaves the stable address not updated, nothing written to the feed', async () => {
+      try {
+        const { outcomes } = await world.publish([{ input: { ...TEXT, stableAddress: 'replaced' } }], {
+          prepare(controller) {
+            const read = controller.feedSigner;
+            let reads = 0;
+            controller.feedSigner = async (...args) => {
+              const signer = await read(...args);
+              // The second read is the update's, after the upload: the vault
+              // is replaced once it has the owner the card showed.
+              if (++reads === 2) await world.replaceVault(LEGAL);
+              return signer;
+            };
+          },
+        });
+        const { publication } = outcomes[0].value;
+        // On js the vault's signature under the new key is refused by
+        // swarm-signer.js's check, after bee-js's lookup; on core the core
+        // refuses owner_changed before any node call.
+        expect(publication).toMatchObject({
+          state: 'completed',
+          verified: true,
+          stableAddress: {
+            name: 'replaced',
+            updated: false,
+            error: backend === 'core' ? IDENTITY_CHANGED : 'The identity core returned a chunk signature that does not match',
+          },
+        });
+        expect(publication.stableAddress.reference).toBeUndefined();
+        const afterUpload = world.node.calls.slice(world.node.calls.indexOf('POST /bzz') + 1);
+        expect(afterUpload.filter((call) => /^POST \/(soc|feeds)\//.test(call))).toEqual([]);
+        expect(world.node.chunks.size).toBe(0);
+        if (backend === 'core') {
+          const owner = publication.stableAddress.owner.slice(2);
+          // The card's read and the update, both under the owner the card showed.
+          expect(world.feeds).toEqual([
+            { op: 'read', owner },
+            { op: 'update', owner },
+          ]);
+          expect(feedAnswersRead()).toEqual([{ result: { exists: false } }, { error: OWNER_CHANGED }]);
+          expect(afterUpload.filter((call) => /\/(feeds|soc|chunks)\//.test(call))).toEqual([]);
+          await expectCoreClean();
+        }
+      } finally {
+        await world.replaceVault(ABANDON);
+      }
     });
   });
 }

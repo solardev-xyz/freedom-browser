@@ -25,10 +25,18 @@
  * - `createFeed`, `updateFeed`, `readFeedState`: `swarm.feed` under the Bee
  *   wallet key (SW-1), its topic `Topic.fromString(topic)`'s 32 bytes,
  *   keccak256 of the string's UTF-8; `min_index` as `updateFeed`'s
- *   `minIndex`. The core signs with the vault's Bee wallet key, so each is
- *   sent only while that key's owner is still the one the caller's signer
- *   names (`feedSigner`), and a manifest the core made for another owner is
- *   refused. Each is cancelled once the controller stops waiting for it
+ *   `minIndex`. Each names `owner` (cored 0.34.0, core PR K2): the owner
+ *   the controller showed and approved, its signer's frozen `owner` (the
+ *   reader's `owner` for a read), as 40 lowercase hex. The core signs with
+ *   the vault's Bee wallet key and compares the vault's owner with it
+ *   before any node call: another one (a vault replaced or imported since)
+ *   is refused `owner_changed`, nothing asked of the node, nothing signed,
+ *   and main's grammar binds the row's `<o>` to it, so no call under
+ *   another owner is admitted either. `owner_changed` is thrown as the
+ *   controller's own text for an identity changed after approval, so the
+ *   stable address reads not updated, as when the controller's check
+ *   finds it. A manifest the core made for another owner is refused the
+ *   same way. Each is cancelled once the controller stops waiting for it
  *   (60 s for a write, 10 s for a read).
  * - `feedSigner()`: the Bee wallet's owner (identity-manager.js), a locked
  *   vault refused with swarm-signer.js's text; it signs nothing in main.
@@ -67,6 +75,13 @@ const FEED_READ_TIMEOUT_MS = 10_000;
 // swarm-service.js's selectBestBatch.
 const SIZE_SAFETY_MARGIN = 1.5;
 const VAULT_LOCKED_MESSAGE = 'Vault is locked';
+// swarm.feed's refusal of an owner that is no longer the vault's (cored
+// 0.34.0, fc-swarm-provider machine/shell.rs OWNER_CHANGED).
+const OWNER_CHANGED = 'owner_changed';
+// The controller's text where its own check finds the identity changed
+// after approval (swarm-publication-controller.js #updateStableAddress).
+const IDENTITY_CHANGED_MESSAGE =
+  'Your Swarm identity changed after approval, so the stable address was not updated';
 const BEE_WALLET = Object.freeze({ kind: 'bee_wallet' });
 
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
@@ -75,6 +90,11 @@ const nonEmpty = (value) => typeof value === 'string' && value.length > 0;
 /** `Topic.fromString(text)`: keccak256 of its UTF-8, as 64 hex. */
 function topicHex(text) {
   return keccak256(toUtf8Bytes(String(text))).slice(2);
+}
+
+/** `swarm.feed`'s `owner`: an address as 40 lowercase hex, no 0x. */
+function ownerHex(owner) {
+  return getAddress(String(owner || '')).slice(2).toLowerCase();
 }
 
 /**
@@ -186,10 +206,18 @@ function createAgentSwarmCore(deps = {}) {
     return getAddress(owner);
   }
 
-  /** Throws unless the Bee wallet's owner is still `signer`'s. */
-  async function sameOwner(owner) {
-    if ((await walletOwner()) !== getAddress(String(owner || ''))) {
-      throw new Error('Your Swarm identity changed, so the feed was not written');
+  /**
+   * `swarm.feed` with `params`, its `owner_changed` thrown as the
+   * controller's identity-changed text.
+   */
+  async function feed(params, timeoutMs) {
+    try {
+      return await own.call('swarm.feed', params, { signal: AbortSignal.timeout(timeoutMs) });
+    } catch (err) {
+      if (err?.name !== 'CoreError' && err?.code === OWNER_CHANGED) {
+        throw new Error(IDENTITY_CHANGED_MESSAGE, { cause: err });
+      }
+      throw err;
     }
   }
 
@@ -240,46 +268,46 @@ function createAgentSwarmCore(deps = {}) {
       return { address: owner, signer: { owner } };
     },
 
-    /** feed-service.js's `createFeed(signer, topicString, batchId)`. */
+    /** feed-service.js's `createFeed(signer, topicString, batchId)`, under `signer.owner`. */
     async createFeed(signer, topicString, batchId) {
-      await sameOwner(signer?.owner);
-      const result = await own.call(
-        'swarm.feed',
-        { op: 'create', key: BEE_WALLET, topic: topicHex(topicString), ...(batchId && { batch: batchId }) },
-        { signal: AbortSignal.timeout(FEED_WRITE_TIMEOUT_MS) }
+      const owner = ownerHex(signer?.owner);
+      const result = await feed(
+        { op: 'create', key: BEE_WALLET, owner, topic: topicHex(topicString), ...(batchId && { batch: batchId }) },
+        FEED_WRITE_TIMEOUT_MS
       );
-      if (getAddress(String(result?.owner || '')) !== getAddress(signer.owner)) {
-        throw new Error('Your Swarm identity changed, so the feed was not written');
-      }
+      if (ownerHex(result?.owner) !== owner) throw new Error(IDENTITY_CHANGED_MESSAGE);
       return result;
     },
 
-    /** feed-service.js's `updateFeed(signer, topicString, reference, batchId, { minIndex })`. */
+    /**
+     * feed-service.js's `updateFeed(signer, topicString, reference, batchId,
+     * { minIndex })`, under `signer.owner`.
+     */
     async updateFeed(signer, topicString, contentReference, batchId, options = {}) {
       const minIndex =
         Number.isSafeInteger(options.minIndex) && options.minIndex > 0 ? options.minIndex : 0;
-      await sameOwner(signer?.owner);
-      return own.call(
-        'swarm.feed',
+      return feed(
         {
           op: 'update',
           key: BEE_WALLET,
+          owner: ownerHex(signer?.owner),
           topic: topicHex(topicString),
           reference: contentReference,
           ...(minIndex > 0 && { min_index: minIndex }),
           ...(batchId && { batch: batchId }),
         },
-        { signal: AbortSignal.timeout(FEED_WRITE_TIMEOUT_MS) }
+        FEED_WRITE_TIMEOUT_MS
       );
     },
 
-    /** feed-service.js's `readFeedState(owner, topicString)`, for the Bee wallet's owner. */
+    /**
+     * feed-service.js's `readFeedState(owner, topicString)`, for an `owner`
+     * that is still the Bee wallet's.
+     */
     async readFeedState(owner, topicString) {
-      await sameOwner(owner);
-      return own.call(
-        'swarm.feed',
-        { op: 'read', key: BEE_WALLET, topic: topicHex(topicString) },
-        { signal: AbortSignal.timeout(FEED_READ_TIMEOUT_MS) }
+      return feed(
+        { op: 'read', key: BEE_WALLET, owner: ownerHex(owner), topic: topicHex(topicString) },
+        FEED_READ_TIMEOUT_MS
       );
     },
 
@@ -305,6 +333,7 @@ function agentSwarmCore() {
 }
 
 module.exports = {
+  IDENTITY_CHANGED_MESSAGE,
   READ_TIMEOUT_MS,
   agentSwarmCore,
   chooseBatch,
