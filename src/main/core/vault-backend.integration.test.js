@@ -68,9 +68,6 @@ describeIfBinary('vault-backend with the real freedom-cored', () => {
     const derived = await vaultBackend.addresses({ accounts: [0, 1], publishers: [0] });
     expect(derived.user_wallets[0]).toEqual({ account: 0, address: ABANDON_WALLET });
     expect(derived.radicle.did).toMatch(/^did:key:z6Mk/);
-    await expect(
-      vaultBackend.radicleDid(Buffer.from(derived.radicle.public_key, 'hex'))
-    ).resolves.toBe(derived.radicle.did);
 
     await expect(vaultBackend.exportPrivateKey('testpass1', 0)).resolves.toBe(ABANDON_KEY);
     await expect(vaultBackend.exportMnemonic('testpass1')).resolves.toBe(ABANDON);

@@ -442,21 +442,9 @@ function getProfileCrashDir() {
   return ensureDir(path.join(app.getPath('userData'), 'crash-reports'));
 }
 
-function getProfileTempDir() {
-  return ensureDir(path.join(app.getPath('userData'), 'tmp'));
-}
-
-function createProfileTempDir(prefix) {
-  const safePrefix = String(prefix || 'tmp')
-    .replace(/[^a-z0-9_-]+/gi, '-')
-    .replace(/^-+|-+$/g, '') || 'tmp';
-  return fs.mkdtempSync(path.join(getProfileTempDir(), `${safePrefix}-`));
-}
-
 module.exports = {
   RADICLE_STAGING_INFIX,
   RADICLED_HOME_DIR,
-  createProfileTempDir,
   getAgentDataDir,
   getAntDataDir,
   getAntDataPath,
@@ -470,7 +458,6 @@ module.exports = {
   getIpfsDataDir,
   getMyotisDataDir,
   getProfileCrashDir,
-  getProfileTempDir,
   getProfileUserDataDir,
   getQuickUnlockCredentialPath,
   getRadicleDataDir,

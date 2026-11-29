@@ -18,7 +18,7 @@ consent and origin-scoped permissions.
 Unlike `window.swarm`, this provider deliberately has **no read methods**
 for repository data. Freedom Browser resolves the `rad:` URL scheme
 directly: any page can `fetch('rad:<rid>/tree/<sha>/…')` and receive JSON
-from the user's in-process Radicle storage (repo-scoped, `GET`/`HEAD` only,
+from the user's Radicle storage, streamed by the freedom-radicled service (repo-scoped, `GET`/`HEAD` only,
 CORS-open — see `src/main/radicle/rad-protocol.js`). Public
 repo data needs no consent: it is world-readable P2P content, and the same
 bytes are obtainable from any seed.

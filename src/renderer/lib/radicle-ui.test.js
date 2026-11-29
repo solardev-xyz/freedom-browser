@@ -369,7 +369,7 @@ describe('radicle-ui', () => {
     expect(ctx.elements.radicleStatusRow.classList.contains('visible')).toBe(true);
   });
 
-  test('keeps Radicle visible and disables controls when the addon is unavailable', async () => {
+  test('keeps Radicle visible and disables controls when the freedom-radicled binary is missing', async () => {
     const ctx = await loadRadicleModule({
       antMenuOpen: true,
       currentRadicleStatus: 'stopped',

@@ -737,12 +737,6 @@ function loadBridge(world, constants, service) {
     },
     './radicle-embedded': embedded,
     './profile-paths': {
-      // The profile's clone directory, the add-on's, which the import on
-      // the service must not use (recorded in `temp`).
-      createProfileTempDir: (prefix) => {
-        world.temp.push(prefix);
-        return constants.temp;
-      },
       prepareRadicleDataDir: async () => constants.radicle_home,
     },
     './fs-offload': {

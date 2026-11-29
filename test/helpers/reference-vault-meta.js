@@ -58,7 +58,7 @@ const {
   restoreNodeWrite,
 } = require('../../src/main/core/node-identity-guard');
 const { withRadicleGate } = require('../../src/main/radicle/radicled-gate');
-const { radicleBackendKind } = require('./reference-vault-meta-hooks');
+const { radicleBackendKind, radicleDid } = require('./reference-vault-meta-hooks');
 const { withPrivateDir } = require('../../src/main/private-files');
 const keystorePassword = require('../../src/main/swarm/ant-keystore-password');
 const {
@@ -467,7 +467,7 @@ async function readRadicleDid() {
     const pubkeyLen = blob.readUInt32BE(pubkeyOffset);
     const publicKey = blob.slice(pubkeyOffset + 4, pubkeyOffset + 4 + pubkeyLen);
 
-    return await vaultBackend.radicleDid(publicKey);
+    return await radicleDid(publicKey);
   } catch (err) {
     console.error('[IdentityManager] Failed to read Radicle DID:', err.message);
     return null;
