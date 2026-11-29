@@ -1170,7 +1170,9 @@ jobs:
       # freedom-core design 0015, SWM-7 (the SWM-6 to SWM-9 plan's PR 7.4):
       # window.swarm on the core, the only Swarm backend, in a development
       # build as main runs it. The build's own hello names `swarm_stores`
-      # and the pinned core takes it; page-swarm.js's default deps send
+      # and the pinned core takes it; the core offers no `swarm.sign_soc`
+      # and answers it `unknown_method` for every caller (core PR K3,
+      # cored 0.36.0; PR 9.4); page-swarm.js's default deps send
       # every window.swarm method but swarm_unsubscribe to the core as one
       # swarm.request. A whole session against a node on loopback that
       # stores what it is sent, a method of each family: connect,
@@ -1405,7 +1407,7 @@ jobs:
           FREEDOM_CORED_APPROVALS_TEST: '1'
 
       # freedom-core design 0012, APB-3: the Swarm and Radicle permission
-      # files written by the core, and a page's SOC under `page`.
+      # files written by the core.
       - name: Swarm and Radicle grant files (real freedom-cored)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx jest src/main/core/grants.integration.test.js

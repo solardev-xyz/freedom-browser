@@ -652,7 +652,7 @@ describe('private draft links, stable addresses and postage on the card (#741 E,
   const STRIPE = `sk_live_${'4eC39HqLyjWDarjtT1zdp7dc'}`;
   const encryptedUpload = jest.fn(async () => ({ reference: ENCRYPTED, bzzUrl: `bzz://${ENCRYPTED}`, tagUid: null, bytesSize: 12 }));
   // A feed signer stand-in (the core signs): no key in main.
-  const SWARM_SIGNER = { owner: OWNER, signSoc: jest.fn(), secret: `0x${'9'.repeat(64)}` };
+  const SWARM_SIGNER = { owner: OWNER, secret: `0x${'9'.repeat(64)}` };
   const signer = () => jest.fn(async () => ({ address: OWNER, signer: SWARM_SIGNER }));
   const feeds = () => ({
     updateFeed: jest.fn(async () => ({ index: 3 })),
