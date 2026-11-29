@@ -613,6 +613,23 @@ describe("owners: safe.sign_owner", () => {
     expect(coreSends.cachedState(5).collected).toBe(2);
   });
 
+  // Codex r2 on #1403: a step names its SafeTx, so it takes only that
+  // SafeTx's state; another (a faulty core's) is kept and shown nowhere.
+  test.each([
+    ['another SafeTx', { ...BOARD, safeTxHash: '0x' + 'ab'.repeat(32) }],
+    ['no hash', { ...BOARD, safeTxHash: undefined }],
+  ])("an owner's step answered with %s's state: refused, the board's cache unchanged", async (_, answer) => {
+    let asked = 0;
+    await setup({ 'safe.sign_owner': () => (asked++ === 0 ? BOARD : answer) });
+    await transactions.signSafePending(5, 1, { safeTxHash: SAFE_TX_HASH });
+    const before = coreSends.cachedState(5);
+    expect(before).toMatchObject({ safeTxHash: SAFE_TX_HASH });
+    await expect(transactions.signSafePending(5, 1, { safeTxHash: SAFE_TX_HASH })).rejects.toThrow(
+      "The identity core answered no state of this account's transaction"
+    );
+    expect(coreSends.cachedState(5)).toEqual(before);
+  });
+
   test("one step at a time: another of the Safe's meanwhile is SAFE_BUSY, unsent", async () => {
     await setup({ 'safe.sign_owner': () => undefined });
     const first = transactions.signSafePending(5, undefined, { safeTxHash: SAFE_TX_HASH });
