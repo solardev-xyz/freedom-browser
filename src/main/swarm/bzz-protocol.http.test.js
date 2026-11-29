@@ -943,6 +943,51 @@ describe('bzz: a streamed upload to the bundled node over HTTP', () => {
     await expect(res.json()).resolves.toEqual({ reference: 'ab' });
   });
 
+  // Electron 45.2.1's own undici (7.30.1, Node 24.22.1) decodes zstd too,
+  // and fails a fetch whose answer names more than five codings
+  // (loopback-upload.js `decoders`).
+  test("a zstd answer is decoded, as Electron's undici decodes one", async () => {
+    const zlib = require('zlib');
+    answering(201, { 'Content-Encoding': 'zstd', 'Content-Type': 'application/json' }, zlib.zstdCompressSync('{"reference":"ab"}'));
+    const res = await upload(pulled(2).stream);
+    await expect(res.json()).resolves.toEqual({ reference: 'ab' });
+  });
+
+  test.each([
+    ['five gzip', ['gzip', 'gzip', 'gzip', 'gzip', 'gzip']],
+    ['each coding once', ['zstd', 'gzip', 'br', 'deflate', 'x-gzip']],
+  ])('five codings (%s) are decoded, last first', async (_label, codings) => {
+    const zlib = require('zlib');
+    const encode = {
+      zstd: zlib.zstdCompressSync,
+      gzip: zlib.gzipSync,
+      'x-gzip': zlib.gzipSync,
+      br: zlib.brotliCompressSync,
+      deflate: zlib.deflateSync,
+    };
+    const body = codings.reduce((bytes, coding) => encode[coding](bytes), Buffer.from('{"reference":"ab"}'));
+    answering(201, { 'Content-Encoding': codings.join(', '), 'Content-Type': 'application/json' }, body);
+    const res = await upload(pulled(2).stream);
+    await expect(res.json()).resolves.toEqual({ reference: 'ab' });
+  });
+
+  test.each([
+    ['six gzip', 'gzip, gzip, gzip, gzip, gzip, gzip'],
+    ['six empty', ',,,,,'],
+  ])("more than five codings (%s) fail the dial as Electron's undici fails it", async (_label, contentEncoding) => {
+    answering(201, { 'Content-Encoding': contentEncoding }, 'x');
+    let cancelled = null;
+    const body = pulled(2, { onCancel: (reason) => (cancelled = reason) });
+    await expect(upload(body.stream)).rejects.toMatchObject({
+      name: 'TypeError',
+      message: 'fetch failed',
+      cause: { message: 'too many content-encodings in response: 6, maximum allowed is 5' },
+    });
+    expect(ant.requests).toHaveLength(1);
+    // The body was sent whole before the answer: nothing left to cancel.
+    expect(cancelled).toBeNull();
+  });
+
   test("an answer before the whole body went: the rest is cancelled, never drained, once the answer's over", async () => {
     ant.handle((req, res) => {
       res.writeHead(413, { 'Content-Type': 'text/plain' });
