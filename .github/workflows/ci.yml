@@ -1760,7 +1760,8 @@ jobs:
           SWARM_NODE_E2E: '1'
           FREEDOM_CORE_SWARM_VECTORS: ${{ github.workspace }}/.freedom-core/vectors
 
-      # The window.swarm e2e's node that keeps an upload (the next step):
+      # The node that keeps an upload for the window.swarm e2e and the
+      # agent's publication e2e (the next two steps):
       # Bee v2.8.0 in its dev mode, offline, with a real local store. Its
       # SHA-256 per OS is pinned in the script; the binary is the host's only
       # and never packaged.
@@ -1801,6 +1802,29 @@ jobs:
         run: npx jest src/main/page/page-swarm-node.integration.test.js
         env:
           SWARM_CORE_NODE_E2E: '1'
+
+      # freedom-core design 0015, the SWM-6 to SWM-9 plan's row 8.5: the
+      # agent's Swarm publication on the core, swarm-publication-controller.js
+      # and swarm-postage-readiness.js wired as agent/runtime.js wires them,
+      # the pinned freedom-cored behind main's executor, and the bee dev
+      # downloaded above in front. Readiness: bee dev's batch on the card,
+      # ready ten blocks after its first confirmed read, a size past its room
+      # refused. Text with a stable address, then a folder from another
+      # conversation under it: each receipt, its states in order, done
+      # through upload_status, verified, the core's history rows; the stable
+      # address created at index 0 and moved to the folder's reference at
+      # index 1; each version's bytes back from bee dev's /bzz, and the
+      # stable address's latest update naming the folder. Main reaches bee
+      # dev through a test relay that stands in only where Bee v2.8.0's dev
+      # mode can't serve (no GET /batches/<id>, a chain at block 0, no direct
+      # upload, tags never synced, no SOC upload); the suite's header names
+      # each. All three OSes; the suite fails, never skips, without bee dev
+      # or freedom-cored.
+      - name: The agent's publication on the core against bee dev (SWARM_AGENT_NODE_E2E)
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npx jest src/main/agent/swarm-agent-publication.node.integration.test.js
+        env:
+          SWARM_AGENT_NODE_E2E: '1'
 
       - name: Download freedom-ipfsd binaries
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
