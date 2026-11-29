@@ -1870,7 +1870,8 @@ describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
 
   /** radicled-node.js, faked: each node's start and stop are the test's.
    * `module.created` resolves once a node is made, and each node's
-   * `stopAsked` once its stop is first asked for. */
+   * `stopAsked` once its stop is first asked for. As the real node's, a
+   * stop after one that rejected runs again, settling as `stopped` then. */
   function fakeNodeModule() {
     const module = { nodes: [], available: true, DEFAULT_ALIAS: 'FreedomBrowser' };
     module.created = deferred();
@@ -1910,9 +1911,14 @@ describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
       stop() {
         this.stopCalls += 1;
         this.stopAsked.resolve();
-        if (!this.stopping) {
+        if (!this.stopping || this.stopFailed) {
           this.resolveStart(false);
-          this.stopping = this.autoStop ? Promise.resolve() : this.stopped;
+          this.stopFailed = false;
+          const stopping = this.autoStop ? Promise.resolve() : this.stopped;
+          this.stopping = stopping;
+          stopping.catch(() => {
+            if (this.stopping === stopping) this.stopFailed = true;
+          });
         }
         return this.stopping;
       }
@@ -2806,6 +2812,47 @@ describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
       await ctx.mod.stopRadicle();
     });
 
+    test('a write that fails before the replacement leaves the old config.json whole, and the node starts again on it', async () => {
+      const ctx = load();
+      const old = { preferredSeeds: [], node: { alias: 'old', connect: [] } };
+      fs.writeFileSync(configPath(ctx), JSON.stringify(old));
+      await running(ctx);
+      // The disk fills mid-write: part of the new text lands, then the
+      // write throws.
+      const realWrite = fs.writeFileSync;
+      const write = jest.spyOn(fs, 'writeFileSync').mockImplementation((target, data, ...rest) => {
+        if (typeof data === 'string' && data.includes('"renamed"')) {
+          realWrite(target, data.slice(0, 12), ...rest);
+          throw Object.assign(new Error('ENOSPC: no space left on device, write'), {
+            code: 'ENOSPC',
+          });
+        }
+        return realWrite(target, data, ...rest);
+      });
+      let renamed;
+      try {
+        renamed = await ctx.mod.setNodeAlias('renamed');
+      } finally {
+        write.mockRestore();
+      }
+
+      expect(renamed).toEqual({
+        success: false,
+        error: { code: 'ALIAS_WRITE_FAILED', message: 'ENOSPC: no space left on device, write' },
+      });
+      // The old file, complete, and nothing left beside it.
+      expect(JSON.parse(fs.readFileSync(configPath(ctx), 'utf8'))).toEqual(old);
+      expect(fs.readdirSync(ctx.dataDir).filter((name) => name.startsWith('config.json'))).toEqual([
+        'config.json',
+      ]);
+      // The node started again, on the old file: its alias is the old one.
+      expect(ctx.radicledNode.nodes).toHaveLength(2);
+      expect(ctx.node().options.switchAlias()).toBe('old');
+      expect(ctx.mod.getNodeAlias()).toBe('old');
+      expect(ctx.mod.getCurrentStatus()).toEqual({ status: 'running', error: null });
+      await ctx.mod.stopRadicle();
+    });
+
     test('a stop that proves nothing: nothing is written or started, and the error stays', async () => {
       const ctx = load();
       const first = await running(ctx);
@@ -2824,6 +2871,58 @@ describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
         status: 'error',
         error: 'freedom-radicled did not exit',
       });
+    });
+
+    test('a stop that proved nothing keeps its node: a later stop asks it again, and only its proof publishes stopped', async () => {
+      const profile = { metadata: { nodes: { radicle: { mode: 'managed' } } } };
+      const ctx = load({ profile });
+      const first = await running(ctx);
+      first.autoStop = false;
+      first.stopped = Promise.reject(new Error('freedom-radicled did not exit'));
+      first.stopped.catch(() => {});
+      await expect(ctx.mod.setNodeAlias('renamed')).resolves.toEqual({
+        success: false,
+        error: { code: 'RADICLE_NOT_STOPPED', message: 'freedom-radicled did not exit' },
+      });
+      expect(first.stopCalls).toBe(1);
+
+      // Disabling the profile asks the same node again; that stop proves
+      // nothing either, so it is published neither stopped nor disabled.
+      profile.metadata.nodes.radicle.mode = 'disabled';
+      await expect(ctx.mod.syncProfileMode()).resolves.toEqual({
+        status: 'error',
+        error: 'freedom-radicled did not exit',
+      });
+      expect(first.stopCalls).toBe(2);
+      expect(ctx.registry.updateService).not.toHaveBeenCalledWith('radicle', {
+        api: null,
+        gateway: null,
+        mode: 'disabled',
+      });
+      profile.metadata.nodes.radicle.mode = 'managed';
+
+      // The retried stop asks the same node again, and waits for its exit.
+      first.stopped = new Promise((resolve) => {
+        first.resolveStop = resolve;
+      });
+      const retried = ctx.mod.stopRadicle();
+      await flush();
+      expect(first.stopCalls).toBe(3);
+      expect(ctx.mod.getCurrentStatus()).toEqual({ status: 'stopping', error: null });
+      first.resolveStop();
+      await expect(retried).resolves.toEqual({ status: 'stopped', error: null });
+
+      // Proved: the alias is written, nothing asks the old node again, and a
+      // new node starts.
+      await expect(ctx.mod.setNodeAlias('renamed')).resolves.toEqual({
+        success: true,
+        alias: 'renamed',
+        restarted: false,
+      });
+      expect(writtenAlias(ctx)).toBe('renamed');
+      await expect(ctx.mod.startRadicle()).resolves.toEqual({ status: 'running', error: null });
+      expect(first.stopCalls).toBe(3);
+      expect(ctx.radicledNode.nodes).toHaveLength(2);
     });
 
     test('a stop asked for during the write gives up the start after it', async () => {
@@ -2845,6 +2944,28 @@ describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
       await expect(stopped).resolves.toEqual({ status: 'stopped', error: null });
       expect(writtenAlias(ctx)).toBe('renamed');
       expect(ctx.radicledNode.nodes).toHaveLength(1);
+    });
+
+    test('a stop asked for while the alias change waits in the queue, behind a start: nothing starts after it, and nothing seeds', async () => {
+      const ctx = load();
+      const started = ctx.mod.startRadicle();
+      // The start waits (for the vault's unlock, say); a node started from
+      // here on would come up at once.
+      const waiting = await ctx.radicledNode.created.promise;
+      ctx.radicledNode.autoStart = true;
+      const renamed = ctx.mod.setNodeAlias('renamed');
+      const stopped = ctx.mod.stopRadicle();
+      await started;
+
+      await expect(renamed).resolves.toEqual({ success: true, alias: 'renamed', restarted: false });
+      await expect(stopped).resolves.toEqual({ status: 'stopped', error: null });
+      await flush();
+      expect(waiting.stopCalls).toBeGreaterThan(0);
+      expect(writtenAlias(ctx)).toBe('renamed');
+      expect(ctx.radicledNode.nodes).toHaveLength(1);
+      expect(broadcastStatuses(ctx)).not.toContain('running');
+      expect(ctx.embedded.connectSeeds).not.toHaveBeenCalled();
+      expect(ctx.mod.getCurrentStatus()).toEqual({ status: 'stopped', error: null });
     });
 
     test.each([

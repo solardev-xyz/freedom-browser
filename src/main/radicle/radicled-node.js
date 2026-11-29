@@ -396,6 +396,8 @@ class RadicledNode {
     this.started = null;
     this.resolveStart = null;
     this.stopping = null;
+    // The last stop rejected: the next one runs again.
+    this.stopFailed = false;
     // The clones waiting for their answer whose progress main reads:
     // `${generation}:${id}` -> the callback for each event's text.
     this.progress = new Map();
@@ -505,9 +507,18 @@ class RadicledNode {
     client.start().catch(() => {});
   }
 
-  /** Stops the node: its process's exit is the proof. Idempotent. */
+  /** Stops the node: its process's exit is the proof. Idempotent, but for
+   * a stop that rejected: it proved nothing, so the next stop runs again.
+   * The node stays stopping meanwhile, and nothing starts it again. */
   stop() {
-    if (!this.stopping) this.stopping = this.stopNode();
+    if (!this.stopping || this.stopFailed) {
+      this.stopFailed = false;
+      const stopping = this.stopNode();
+      this.stopping = stopping;
+      stopping.catch(() => {
+        if (this.stopping === stopping) this.stopFailed = true;
+      });
+    }
     return this.stopping;
   }
 

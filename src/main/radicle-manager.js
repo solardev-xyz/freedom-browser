@@ -10,6 +10,7 @@ const { getActiveProfile } = require('./profile-resolver');
 const embedded = require('./radicle-embedded');
 const { nodeBlockReason } = require('./core/node-identity-guard');
 const { withPrivateDir } = require('./private-files');
+const { writeFileAtomicSync } = require('./lib/atomic-file');
 const { isPrivateSender } = require('./private/private-sender');
 const { classifyWebContents } = require('./private/private-windows');
 // PRIVATE MODE GUARD (#1073): window.radicle requests reach the log lines
@@ -273,8 +274,8 @@ async function syncProfileMode() {
     // A stop that wasn't proved (R-8): the node may still run, so it is
     // not published as disabled and stopped. The failed stop's error stays,
     // and a later stop can still recover. The service's stop is proved by
-    // its process's exit.
-    if (!onService() && embedded.isStarted()) return stopped;
+    // its process's exit; until then its node stays the last one.
+    if (onService() ? lastServiceNode !== null : embedded.isStarted()) return stopped;
     updateService('radicle', { api: null, gateway: null, mode: MODE.DISABLED });
     setStatusMessage('radicle', 'Disabled for this profile');
     updateState(STATUS.STOPPED);
@@ -657,16 +658,19 @@ function handleServiceNodeChange(state, node) {
 
 // Stops the service node: resolves once its process has exited, the proof
 // it stopped, which the add-on's `isStarted()` gave (R-8). `error` is what
-// the stop leaves as the status's error, if anything. A stop that rejects
-// proved nothing: as the add-on's, it records the error and throws, and the
-// home's gate, which the process holds while it lives, keeps every other
-// writer out.
+// the stop leaves as the status's error, if anything. The node stays the
+// last one until that proof. A stop that rejects proved nothing: as the
+// add-on's, it records the error and throws, and the node stays the last
+// one, so a later stop asks it again (RadicledNode's stop runs again after
+// one that rejected), and a start or an alias change waits for that proof
+// first. The home's gate, which the process holds while it lives, keeps
+// every other writer out meanwhile.
 async function stopServiceNode({ error = null } = {}) {
   const node = serviceNode ?? lastServiceNode;
   if (!node && currentState === STATUS.STOPPED) return;
   updateState(STATUS.STOPPING);
   serviceNode = null;
-  lastServiceNode = null;
+  lastServiceNode = node;
   quarantineView.stopped();
   try {
     await node?.stop();
@@ -675,6 +679,7 @@ async function stopServiceNode({ error = null } = {}) {
     updateState(STATUS.ERROR, err?.message || UNPROVED_STOP_MESSAGE);
     throw err;
   }
+  if (lastServiceNode === node) lastServiceNode = null;
   clearService('radicle');
   updateState(error ? STATUS.ERROR : STATUS.STOPPED, error);
 }
@@ -1159,8 +1164,10 @@ function setNodeAlias(alias) {
  * under the home's gate alone (freedom-core design 0008, "Identity changes"
  * and the parity table's `alias`): no other writer of the home, the service
  * among them, runs while the alias is rewritten, and the core isn't
- * involved. Throws if it wrote nothing: the gate refused (another writer
- * holds the home) or lost before the write.
+ * involved. The file is replaced whole (lib/atomic-file.js), never written
+ * in place: a write that fails leaves the old file, complete, for the start
+ * after it. Throws if it wrote nothing: the gate refused (another writer
+ * holds the home) or lost before the write, or the write failed.
  */
 async function writeAlias(radHome, alias) {
   const configPath = path.join(radHome, 'config.json');
@@ -1172,7 +1179,8 @@ async function writeAlias(radHome, alias) {
     if (gate.gated && !gate.held()) {
       throw new Error("The Radicle home's lock was lost; the alias was not written");
     }
-    fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+    const { durable } = writeFileAtomicSync(configPath, JSON.stringify(config, null, 2));
+    if (!durable) log.warn('[Radicle] The alias is written, but its flush to disk failed');
   });
 }
 
@@ -1188,40 +1196,43 @@ async function writeAlias(radHome, alias) {
  *  - The node that ran starts again, whatever the write answered. Its start
  *    is a new process, and `rad.start`'s alias names only a home that has
  *    none, so the node reads the new alias from config.json (its
- *    `identity.alias`). A stop asked for from here on gives the start up,
- *    as a re-key's (withServiceStopped).
+ *    `identity.alias`). The start's cancel is registered with the request,
+ *    as a re-key's (withServiceStopped): a stop asked for from then on,
+ *    while this op still waits in the queue (behind a start, say) as much
+ *    as once it runs, gives the start up.
  * `restarted` says whether the node is running again.
  */
 function setServiceNodeAlias(alias) {
-  return enqueueLifecycle(async () => {
+  // A node runs, or a start is asked for and not yet settled (each holds a
+  // cancel until it settles): there may be one to start again.
+  const mayRestart = currentState === STATUS.RUNNING || serviceNode !== null || gateWaits.size > 0;
+  const restart = mayRestart ? startCancel() : null;
+  const changed = enqueueLifecycle(async () => {
     const wasUp = currentState === STATUS.RUNNING || serviceNode !== null;
-    const restart = wasUp ? startCancel() : null;
     try {
-      try {
-        if (wasUp) await stopNode();
-        else await lastServiceNode?.stop();
-      } catch (err) {
-        return failure('RADICLE_NOT_STOPPED', err?.message || UNPROVED_STOP_MESSAGE);
-      }
-      let written;
-      try {
-        await writeAlias(await prepareRadicleDataDir(), alias);
-        written = success({ alias, restarted: false });
-      } catch (err) {
-        written = failure('ALIAS_WRITE_FAILED', err.message);
-      }
-      if (restart && !restart.signal.aborted) {
-        const restarted = await startRadicleInternal({ signal: restart.signal });
-        if (restarted.status !== STATUS.RUNNING && !restart.signal.aborted) {
-          log.warn('[Radicle] Node did not restart after the alias change:', restarted.error);
-        }
-        if (written.success) written.restarted = restarted.status === STATUS.RUNNING;
-      }
-      return written;
-    } finally {
-      restart?.done();
+      if (wasUp) await stopNode();
+      else await lastServiceNode?.stop();
+    } catch (err) {
+      return failure('RADICLE_NOT_STOPPED', err?.message || UNPROVED_STOP_MESSAGE);
     }
+    let written;
+    try {
+      await writeAlias(await prepareRadicleDataDir(), alias);
+      written = success({ alias, restarted: false });
+    } catch (err) {
+      written = failure('ALIAS_WRITE_FAILED', err.message);
+    }
+    if (wasUp && restart && !restart.signal.aborted) {
+      const restarted = await startRadicleInternal({ signal: restart.signal });
+      if (restarted.status !== STATUS.RUNNING && !restart.signal.aborted) {
+        log.warn('[Radicle] Node did not restart after the alias change:', restarted.error);
+      }
+      if (written.success) written.restarted = restarted.status === STATUS.RUNNING;
+    }
+    return written;
   });
+  if (restart) changed.then(restart.done, restart.done);
+  return changed;
 }
 
 // PRIVATE MODE GUARD (R-9): seeding writes a lasting seeding policy and
