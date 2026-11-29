@@ -579,10 +579,7 @@ const { registerSwarmIpc } = require('./swarm/stamp-service');
 const { registerPublishSetupIpc } = require('./swarm/publish-setup-service');
 const { registerBrowsingCreditIpc } = require('./swarm/browsing-credit-service');
 const { registerPublishIpc } = require('./swarm/publish-service');
-const {
-  registerPublishHistoryIpc,
-  closeDb: closePublishHistoryDb,
-} = require('./swarm/publish-history');
+const { registerPublishHistoryIpc } = require('./swarm/publish-history');
 const paymentHistory = require('./payment-history');
 const { getTransactionStatus: getTxStatus } = require('./wallet/transaction-service');
 const { resumePhoneChecks } = require('./wallet/tx-recorder');
@@ -1307,7 +1304,6 @@ async function windDown() {
   log.info('[App] Closing history databases...');
   closeHistoryDb();
   closeDownloadsDb();
-  closePublishHistoryDb();
 
   // Clean up any GitHub bridge temp directories
   cleanupTempDirs();

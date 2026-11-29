@@ -1106,10 +1106,10 @@ jobs:
           FREEDOM_CORED_STORES_TEST: '1'
 
       # freedom-core design 0015, D3, D7 and D8 (the SWM-6 to SWM-9 plan's
-      # PR 6.2): with a hello the test chooses naming `swarm_stores` (no
-      # build names it before PR 7.4), main's feed store is a client of the
-      # pinned core's `swarm.identities`: feed-store.test.js's store cases
-      # through the chrome's handlers and main's own ops, each answer equal
+      # PR 6.2 and row 9.3): every build's hello names `swarm_stores`, and
+      # main's feed store is only a client of the pinned core's
+      # `swarm.identities`: the feed store's cases through the chrome's
+      # handlers and main's own ops, each answer equal
       # to the reference's for the same sequence and swarm-feeds.json ending
       # as the reference's; an fs spy shows main opens no feed-store file;
       # the references come in the core's ICU root order.
@@ -1121,16 +1121,14 @@ jobs:
 
       # freedom-core design 0015, `swarm.history` with core PR K1's add and
       # update (cored 0.33.0), D3, D7 and D10 (the SWM-6 to SWM-9 plan's PR
-      # 6.4 and point 2): with a hello the test chooses naming
-      # `swarm_stores`, main's publish history is a client of the pinned
-      # core's `swarm.history`: publish-history.test.js's cases through the
-      # chrome's handlers and main's own calls, each answer equal to the
-      # reference's and the rows and legacy files ending as the reference's;
-      # an fs and better-sqlite3 spy shows main opens no publish-history
-      # file; js→core→js leaves no row twice, in both profile layouts, and
-      # so does core→js, main retiring a legacy file the core's hand-over
-      # imported; the agent's freedom://agent row is the core's before the
-      # upload and updated after it.
+      # 6.4 and row 9.3): every build's hello names `swarm_stores`, and
+      # main's publish history is only a client of the pinned core's
+      # `swarm.history`: the history's cases through the chrome's handlers
+      # and main's own calls, each answer equal to the reference's and the
+      # rows and legacy files ending as the reference's; an fs and
+      # better-sqlite3 spy shows main opens no publish-history file; the
+      # agent's freedom://agent row is the core's before the upload and
+      # updated after it.
       - name: The publish history through the core (real freedom-cored, a chosen hello)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx jest src/main/swarm/publish-history.integration.test.js
@@ -1138,26 +1136,28 @@ jobs:
           FREEDOM_CORED_STORES_TEST: '1'
 
       # freedom-core design 0015, SWM-6's Done-when and the 2026-11-28
-      # amendment (the SWM-6 to SWM-9 plan's PR 6.5, points 1, 2 and 5): the
-      # gates of the store move, with a hello the test chooses naming
-      # `swarm_stores`. The feed store's, the manifest store's and the
-      # publish history's suites against the pinned core, each answer and
-      # file equal to the reference's (the manifest store's .bak too); an fs
-      # and better-sqlite3 spy over the whole run, every path-taking call and
-      # the stack it came from, shows main touches none of the three stores'
-      # files (.bak, temporary, -wal, -shm and the legacy
-      # publish-history.json included), and on Linux holds none open;
-      # rollback both ways, in both profile layouts:
-      # one core run makes identities, a page's feed (swarm_createFeed
-      # through main's dispatcher, a node on loopback), grants, manifest
-      # records and history rows with the legacy file imported, and the next
-      # start on js (this build's modules, then the reference's) gives the
-      # core's answers; the core gives the answers of what the reference
-      # wrote; the whole Swarm grant document compared at each boundary (the
-      # core's grant store, the file, the next start's read); no row twice,
-      # js→core→js or core→js; history-bound's trim, store-shapes' repairs
-      # and D10's import each asserted as that difference, and a restart
-      # recovering again from the manifest .bak a recovery left.
+      # amendment (the SWM-6 to SWM-9 plan's PR 6.5, points 1, 2 and 5, and
+      # row 9.3): the gates of the store move. Every build's hello names
+      # `swarm_stores`, and main has no writer of its own for the three
+      # stores. The feed store's, the manifest store's and the publish
+      # history's suites against the pinned core, each answer and file equal
+      # to the reference's (the manifest store's .bak too); an fs and
+      # better-sqlite3 spy over the whole run, every path-taking call and the
+      # stack it came from, shows main touches none of the three stores'
+      # files (.bak, temporary, -wal, -shm and the legacy publish-history.json
+      # included), and on Linux holds none open; both ways with the reference
+      # (the released build's stores), in both profile layouts: one core run
+      # makes identities, a page's feed (swarm_createFeed through main's
+      # dispatcher, a node on loopback), grants, manifest records and history
+      # rows with the legacy file imported, and the reference gives the
+      # core's answers (in the Freedom root layout after the core's next
+      # start retires the profile root's legacy file); the core gives the
+      # answers of what the reference wrote; the whole Swarm grant document
+      # compared at each boundary (the core's grant store, the file, the next
+      # start's read); no row twice, reference→core→reference or
+      # core→reference; history-bound's trim, store-shapes' repairs and D10's
+      # import each asserted as that difference, and a restart recovering
+      # again from the manifest .bak a recovery left.
       - name: The Swarm stores' move gates (real freedom-cored, a chosen hello)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx jest src/main/swarm/swarm-stores.integration.test.js
@@ -1435,7 +1435,8 @@ jobs:
       # it was deleted (test/fixtures/swarm-agent). The agent
       # sends swarm.publish (without history), swarm.feed, swarm.stamps and
       # swarm.upload_status, reads /batches, /chainstate and /bytes on the
-      # node's transport, and never loads bee-js; the same core throughout.
+      # node's transport, and loads no JS Swarm client; the same core
+      # throughout.
       # A vault replaced after the controller read its owner: each feed op
       # naming that owner is refused owner_changed before any node call,
       # and the stable address is left not updated.

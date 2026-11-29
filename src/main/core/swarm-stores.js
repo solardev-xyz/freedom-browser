@@ -12,7 +12,8 @@
  * `requires: requiresStore('swarm_stores')`, and on any process whose hello
  * didn't echo the name it fails `requirement_unmet` in main, unsent. PRs
  * 6.2 to 6.4 made feed-store.js, permission-manifests.js and
- * publish-history.js clients of these on the core's backend.
+ * publish-history.js clients of these, and row 9.3 removed main's own
+ * writers: these are the stores' only path.
  *
  * **The wire form** (D5, D7; fc-swarm-provider's `ops::Members`): params
  * are `{ op, ...members }`, `op` a string naming the op and each member a

@@ -503,7 +503,6 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
   });
 
   test("the build's hello names swarm_stores, and the core takes it", () => {
-    expect(main.coreClient.swarmStoresNamed()).toBe(true);
     const sent = world.client.service.helloParams(world.client).store_moved;
     expect(sent).toEqual([...main.coreClient.STORE_MOVED]);
     expect(sent).toContain('swarm_stores');

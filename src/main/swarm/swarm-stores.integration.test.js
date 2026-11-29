@@ -4,7 +4,8 @@
  * plan's PR 6.5, with its points 1, 2 and 5): the three Swarm stores,
  * swarm-feeds.json, swarm-manifest-grants.json and publish-history.sqlite,
  * on the real freedom-cored. Every build's hello names `swarm_stores`
- * (`STORE_MOVED`), and main's `swarmStoresNamed()` says so.
+ * (`STORE_MOVED`), and main has no writer of its own for any of them
+ * (the plan's row 9.3).
  *
  * - **Each module's suite against the core:** feed-store.js's,
  *   permission-manifests.js's and publish-history.js's store cases
@@ -23,35 +24,31 @@
  *   on Linux it also holds no descriptor of one (`/proc/self/fd`) after each
  *   of its runs. The reference modules' touches and the test's own are told
  *   apart by their stacks.
- * - **Rollback both ways** (point 2), in the profile's root layout and in
- *   the Freedom root layout (a moved profile, the legacy file at the
- *   profile's root): one run on the real core makes identities, feed
+ * - **Both ways with the reference** (point 2), in the profile's root
+ *   layout and in the Freedom root layout (a moved profile, the legacy file
+ *   at the profile's root): one run on the real core makes identities, feed
  *   records (a page's `swarm_createFeed` through main's dispatcher on the
  *   core, page-swarm-core.js, against a node on loopback), grants (a feed
  *   grant, and a manifest's projections), manifest records and history rows
  *   (completed, failed, and the legacy publish-history.json the core
- *   imports at its start, D10); then the next start on `js`, this build's
- *   own modules on the JS backend and then the reference modules
- *   (test/helpers/reference-*.js), loads those files and gives the core's
- *   answers (`get-all-origins`, `get-origin-identities`, manifest `get`,
- *   history `list`) and its feed's record. The other way, the core loads
- *   what the reference wrote and gives the same answers, and the next start
- *   on `js` reads back what the core then wrote, a grant it changed among
- *   it. At each boundary the Swarm grants (swarm-permissions.json, the
- *   core's grant store on both backends) are compared whole: as the core
- *   holds them (`approval.grants`), as the file has them, and as the next
- *   start reads them (a core with the JS backend's hello). Each row comes
- *   back once:
- *   js→core→js, and core→js where the core was the first to import the
- *   legacy file (in the Freedom root layout the build's own start retires
- *   the profile root's original, #1386's fix of what the core's hand-over
- *   leaves there until its next start). Only the deviations the amendment
- *   names differ, each asserted as that difference: `history-bound`'s
- *   trim, `store-shapes`' repairs, and D10's import. After the manifest
- *   store's recovery from its .bak, that .bak is left as it was (the
- *   journal still pending, the primary past it), and a restart that finds
- *   the primary torn recovers from it again, the core and the reference to
- *   the same record, grants and files.
+ *   imports at its start, D10); then the reference modules
+ *   (test/helpers/reference-*.js, the released build's stores) load those
+ *   files and give the core's answers (`get-all-origins`,
+ *   `get-origin-identities`, manifest `get`, history `list`) and its feed's
+ *   record. The other way, the core loads what the reference wrote and
+ *   gives the same answers, and the reference reads back what the core then
+ *   wrote, a grant it changed among it. At each boundary the Swarm grants
+ *   (swarm-permissions.json, the core's grant store) are compared whole: as
+ *   the core holds them (`approval.grants`), as the file has them, and as
+ *   the next start reads them (a core with set A's hello). Each row comes
+ *   back once: reference→core→reference, and core→reference where the core
+ *   was the first to import the legacy file. Only the deviations the
+ *   amendment names differ, each asserted as that difference:
+ *   `history-bound`'s trim, `store-shapes`' repairs, and D10's import.
+ *   After the manifest store's recovery from its .bak, that .bak is left as
+ *   it was (the journal still pending, the primary past it), and a restart
+ *   that finds the primary torn recovers from it again, the core and the
+ *   reference to the same record, grants and files.
  *
  * Skipped without the binary; FREEDOM_CORED_STORES_TEST=1 requires it (npm
  * run core:download, npm run core:download:previous).
@@ -159,13 +156,8 @@ function ownersOf(state) {
  *   `startNamed`; their hello names `swarm_stores`), and the reference
  *   modules beside them on `userDataDir`'s Freedom root, for the module
  *   suites;
- * - `'js'`: main's three store modules on the JS backend (this build's
- *   next start on `js`), keeping their own files, alone;
- * - `'reference'`: the reference modules alone (a build before SWM-6, or
- *   the JS backend as the plan's point 2 reads it).
- * Main's modules and the reference's never share a registry on `js`: both
- * would keep the same files and set swarm-permissions.js's one hook. A
- * manifest's fetch answers `serving.spec` (permission-manifest-cases.js
+ * - `'reference'`: the reference modules alone (a build before SWM-6).
+ * A manifest's fetch answers `serving.spec` (permission-manifest-cases.js
  * `responseFor`) and is kept in `fetched`; the node's API is `nodeUrl`.
  */
 function loadWorld({ userDataDir, kind = 'core', owners, nodeUrl = null }) {
@@ -191,10 +183,6 @@ function loadWorld({ userDataDir, kind = 'core', owners, nodeUrl = null }) {
     },
     extraMocks: {
       [require.resolve('../core/core-process')]: () => ({ getCoreClient: () => world.core }),
-      [require.resolve('../core/core-client')]: () => ({
-        ...jest.requireActual('../core/core-client'),
-        swarmStoresNamed: () => kind === 'core',
-      }),
       [require.resolve('../identity-manager')]: () => owners,
       [require.resolve('../logger')]: quietLog,
       'electron-log': quietLog,
@@ -228,8 +216,8 @@ function loadWorld({ userDataDir, kind = 'core', owners, nodeUrl = null }) {
   };
   let main = null;
   let mainHandlers = null;
-  let reference = null;
-  let referenceHandlers = null;
+  let reference;
+  let referenceHandlers;
   if (kind !== 'reference') {
     main = {
       feeds: require('./feed-store'),
@@ -238,14 +226,12 @@ function loadWorld({ userDataDir, kind = 'core', owners, nodeUrl = null }) {
     };
     mainHandlers = register(main);
   }
-  if (kind !== 'js') {
-    reference = {
-      feeds: require('../../../test/helpers/reference-feed-store'),
-      manifests: require('../../../test/helpers/reference-permission-manifests'),
-      history: require('../../../test/helpers/reference-publish-history'),
-    };
-    referenceHandlers = register(reference);
-  }
+  reference = {
+    feeds: require('../../../test/helpers/reference-feed-store'),
+    manifests: require('../../../test/helpers/reference-permission-manifests'),
+    history: require('../../../test/helpers/reference-publish-history'),
+  };
+  referenceHandlers = register(reference);
   return Object.assign(world, {
     main,
     reference,
@@ -579,7 +565,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
         expect(world.main.manifests._manifestAskCountForTests()).toBe(0);
         const mainFetched = world.fetched.splice(0);
 
-        // The reference's run, today's main on its own files, its Swarm
+        // The reference's run, on its own files, its Swarm
         // grants on a simulated grant core.
         const grantCore = await useSimulatedGrantCore({ swarm: grantSeed ?? {} });
         const referenceRun = await playOn(
@@ -731,10 +717,10 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
   }
 
   /**
-   * The Swarm grants the next start on `js` reads on `place`: the grant
-   * store is the core's on both backends (APB-3), so a core whose hello is
-   * the JS backend's (no `swarm_stores`) loads swarm-permissions.json and
-   * answers `approval.grants`.
+   * The Swarm grants the next start reads on `place`: the grant store is
+   * the core's in every build since APB-3, so a core whose hello names set
+   * A but no `swarm_stores` (the released build's) loads
+   * swarm-permissions.json and answers `approval.grants`.
    */
   async function grantsAtNextStart(place) {
     const { SET_A_STORES } = jest.requireActual('../core/core-client');
@@ -753,37 +739,30 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
     }
   }
 
-  /** A js world on `profile` (`loadWorld`'s `'js'` or `'reference'`). */
-  function jsWorld(profile, kind = 'reference') {
-    return loadWorld({ userDataDir: profile, kind, owners: unlockedOwners() });
+  /** A reference world on `profile` (`loadWorld`'s `'reference'`). */
+  function referenceWorld(profile) {
+    return loadWorld({ userDataDir: profile, kind: 'reference', owners: unlockedOwners() });
   }
 
-  /** A js world's own modules: main's on the JS backend, or the reference's. */
-  const modulesOf = (world) => world.main ?? world.reference;
-
   /**
-   * The next start on `js`, on `place`: first this build's own modules on
-   * the JS backend (main is the files' writer there, so its touches are
-   * kept apart), then the reference modules, each in a registry of its
-   * own. Resolves `{ js, reference }`, each `{ answers, read }`: the
-   * chrome's reads, and `read(modules)`'s.
+   * The next start on the reference modules, on `place`, in a registry of
+   * their own. Resolves `{ answers, read }`: the chrome's reads, and
+   * `read(modules)`'s.
    */
-  async function nextStartOnJs(place, read = () => null) {
-    const out = {};
-    for (const kind of ['js', 'reference']) {
-      out[kind] = await watch.allowed(async () => {
-        const world = jsWorld(place.profile, kind);
-        try {
-          const handlers = world.mainHandlers ?? world.referenceHandlers;
-          return { answers: await answersOf(handlers), read: await read(modulesOf(world)) };
-        } finally {
-          modulesOf(world).history.closeDb();
-          // Registration's own reads (an interrupted change's recovery) end first.
-          await pause(20);
-        }
-      });
-    }
-    return out;
+  async function nextStartOnReference(place, read = () => null) {
+    return watch.allowed(async () => {
+      const world = referenceWorld(place.profile);
+      try {
+        return {
+          answers: await answersOf(world.referenceHandlers),
+          read: await read(world.reference),
+        };
+      } finally {
+        world.reference.history.closeDb();
+        // Registration's own reads (an interrupted change's recovery) end first.
+        await pause(20);
+      }
+    });
   }
 
   /** No row twice: each id once, and no two rows alike but for their id. */
@@ -918,8 +897,8 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
     };
   }
 
-  /** The reference's calls, as the JS backend makes them, for `makeState`. */
-  function jsOps(world) {
+  /** The reference's calls, as the released build makes them, for `makeState`. */
+  function referenceOps(world) {
     const { feeds, manifests, history } = world.reference;
     return {
       grantFeedAccess: async (key) => feeds.grantFeedAccess(key, { source: 'user' }),
@@ -966,7 +945,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
     ['root', "the profile's root layout"],
     ['freedom', 'the Freedom root layout'],
   ])('rollback in %s (%s)', (layout) => {
-    test('core → js: the next start on js loads what the core wrote and gives its answers', async () => {
+    test('core → reference: the reference loads what the core wrote and gives its answers', async () => {
       const place = profileIn(layout, 'core-js', LEGACY_TEXT);
 
       // One run on the core, its swarm thread importing the legacy file
@@ -1044,36 +1023,38 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       } else {
         expect(historyCases.legacyFiles(place.root)).toEqual({ legacy: false, migrated: true });
         expect(historyCases.legacyFiles(place.profile)).toEqual({ legacy: true, migrated: false });
-      }
 
-      // The next start on js: this build's own modules, then the
-      // reference's, each give the core's answers, each row once (the
-      // legacy entries' too), and the feed's record the core answered.
-      const back = await nextStartOnJs(place, (modules) => modules.feeds.getFeed(APP, 'notes'));
-      for (const kind of ['js', 'reference']) {
-        expect([kind, back[kind].answers]).toEqual([kind, answers]);
-        expectNoRowTwice(back[kind].answers.history.entries);
-        expect(legacyRows(back[kind].answers.history.entries)).toEqual(ONCE);
-        expect(back[kind].read).toMatchObject({
-          topic: feed.topic,
-          owner: feed.owner,
-          manifestReference: FEED_MANIFEST,
-          identityId: appIdentity.id,
-        });
-      }
-      // In the Freedom root layout the build's own start retired the
-      // profile root's original, as the core's next start would have.
-      if (layout === 'freedom') {
-        expect(historyCases.legacyFiles(place.profile)).toEqual({
-          legacy: false,
-          migrated: false,
-        });
+        // The core's next start retires the profile root's original before
+        // anything else reads it, and gives the same answers.
+        const again = loadWorld({ userDataDir: tempDir('unused'), owners: unlockedOwners() });
+        const restarted = await startOnProfile(place, again);
+        const restartMark = watch.mark();
+        try {
+          await importVault(restarted);
+          expect(await answersOf(again.mainHandlers)).toEqual(answers);
+        } finally {
+          await restarted.stop();
+        }
+        expect(mainTouchesSince(restartMark)).toEqual([]);
+        expect(historyCases.legacyFiles(place.profile)).toEqual({ legacy: false, migrated: false });
         expect(historyCases.legacyFiles(place.root)).toEqual({ legacy: false, migrated: true });
       }
 
+      // The reference gives the core's answers, each row once (the legacy
+      // entries' too), and the feed's record the core answered.
+      const back = await nextStartOnReference(place, (modules) => modules.feeds.getFeed(APP, 'notes'));
+      expect(back.answers).toEqual(answers);
+      expectNoRowTwice(back.answers.history.entries);
+      expect(legacyRows(back.answers.history.entries)).toEqual(ONCE);
+      expect(back.read).toMatchObject({
+        topic: feed.topic,
+        owner: feed.owner,
+        manifestReference: FEED_MANIFEST,
+        identityId: appIdentity.id,
+      });
       // The grants: the manifest's connection and its feeds and publish
       // rules, as the core's grant store held them, are the file it wrote
-      // and what the next start on js reads (its grant store the core's).
+      // and what the next start reads (its grant store the core's).
       expect(grants).toEqual({
         [APP]: expect.objectContaining({
           origin: APP,
@@ -1084,7 +1065,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       expect(await grantsAtNextStart(place)).toEqual(grants);
     });
 
-    test('js → core → js: the core loads what the reference wrote, and no row comes back twice', async () => {
+    test('reference → core → reference: the core loads what the reference wrote, and no row comes back twice', async () => {
       const place = profileIn(layout, 'js-core', LEGACY_TEXT);
 
       // The reference makes the state, its legacy file imported at the
@@ -1092,10 +1073,10 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       // store (a simulated one here, whose file the core then loads).
       let feed;
       await watch.allowed(async () => {
-        const js = jsWorld(place.profile);
+        const js = referenceWorld(place.profile);
         const grantCore = await useSimulatedGrantCore();
         try {
-          feed = await makeState(js, js.referenceHandlers, jsOps(js));
+          feed = await makeState(js, js.referenceHandlers, referenceOps(js));
         } finally {
           js.reference.history.closeDb();
         }
@@ -1104,11 +1085,12 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
         });
       });
       expect(historyCases.legacyFiles(place.profile)).toEqual({ legacy: false, migrated: true });
-      // What the next start on js reads.
-      const written = await nextStartOnJs(place, (modules) => modules.feeds.getFeed(APP, 'notes'));
-      const before = written.reference.answers;
-      const record = written.reference.read;
-      expect(written.js).toEqual(written.reference);
+      // What the reference's next start reads.
+      const written = await nextStartOnReference(place, (modules) =>
+        modules.feeds.getFeed(APP, 'notes')
+      );
+      const before = written.answers;
+      const record = written.read;
       expect(legacyRows(before.history.entries)).toEqual(ONCE);
       expect(record).toMatchObject({ lastReference: 'ef'.repeat(32) });
       // The grants the reference wrote: the manifest's connection with its
@@ -1176,17 +1158,17 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
         expect(historyCases.legacyFiles(place.root)).toEqual({ legacy: false, migrated: false });
       }
 
-      // The next start on js again: the core's answers, the feed's record
-      // as the reference wrote it, each row once.
-      const back = await nextStartOnJs(place, (modules) => modules.feeds.getFeed(APP, 'notes'));
-      for (const kind of ['js', 'reference']) {
-        expect([kind, back[kind].answers]).toEqual([kind, after]);
-        expectNoRowTwice(back[kind].answers.history.entries);
-        expect(legacyRows(back[kind].answers.history.entries)).toEqual(ONCE);
-        expect([kind, back[kind].read]).toEqual([kind, record]);
-      }
-      // The grants the core left are the file and what the next start on
-      // js reads.
+      // The reference again: the core's answers, the feed's record as the
+      // reference wrote it, each row once.
+      const back = await nextStartOnReference(place, (modules) =>
+        modules.feeds.getFeed(APP, 'notes')
+      );
+      expect(back.answers).toEqual(after);
+      expectNoRowTwice(back.answers.history.entries);
+      expect(legacyRows(back.answers.history.entries)).toEqual(ONCE);
+      expect(back.read).toEqual(record);
+      // The grants the core left are the file and what the next start
+      // reads.
       expect(grantsAfter).toEqual({
         [APP]: {
           ...grantsBefore[APP],
@@ -1200,7 +1182,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
 
   // ---- The differences the amendment names, each as that difference ----
 
-  describe('what may differ, each as that difference (js → core)', () => {
+  describe('what may differ, each as that difference (reference → core)', () => {
     /** The core's answers on `place`, its vault imported; its grants in `out.grants`. */
     async function coreAnswers(place, out = {}) {
       const world = loadWorld({ userDataDir: tempDir('unused'), owners: unlockedOwners() });
@@ -1217,17 +1199,15 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       }
     }
 
-    /** The next start on js's answers on `place`: the build's own and the reference's alike. */
-    async function jsAnswers(place) {
-      const { js, reference } = await nextStartOnJs(place);
-      expect(js.answers).toEqual(reference.answers);
-      return reference.answers;
+    /** The reference's answers on `place`. */
+    async function referenceAnswers(place) {
+      return (await nextStartOnReference(place)).answers;
     }
 
     test('history-bound: the core keeps 10,000 rows, the oldest finished ones trimmed at its open', async () => {
       const place = profileIn('root', 'bound');
       await watch.allowed(() => {
-        const { history } = jsWorld(place.profile).reference;
+        const { history } = referenceWorld(place.profile).reference;
         try {
           history.getDb().transaction(() => {
             for (let n = 0; n < 10_003; n++) {
@@ -1243,7 +1223,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
           history.closeDb();
         }
       });
-      const rows = (await jsAnswers(place)).history.entries;
+      const rows = (await referenceAnswers(place)).history.entries;
       expect(rows).toHaveLength(10_003);
 
       const answers = await coreAnswers(place);
@@ -1255,11 +1235,11 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
         entries: rows.filter((row) => !trimmed.includes(row.id)),
       });
       expect(readRows(place.root)).toHaveLength(10_000);
-      // And the next start on js reads the core's 10,000.
-      expect((await jsAnswers(place)).history).toEqual(answers.history);
+      // And the reference reads the core's 10,000.
+      expect((await referenceAnswers(place)).history).toEqual(answers.history);
     });
 
-    test('history-bound: a legacy publish-history.json past 16 MiB stays unimported by the core, and the next start on js imports it', async () => {
+    test('history-bound: a legacy publish-history.json past 16 MiB stays unimported by the core, and the reference imports it', async () => {
       const name = 'x'.repeat(16 * 1024 * 1024);
       const text = JSON.stringify({ version: 1, entries: [{ ...LEGACY_ENTRIES[0], name }] });
       expect(Buffer.byteLength(text)).toBeGreaterThan(16 * 1024 * 1024);
@@ -1269,28 +1249,26 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       expect(answers.history).toEqual({ success: true, entries: [] });
       expect(historyCases.legacyFiles(place.profile)).toEqual({ legacy: true, migrated: false });
 
-      // The build's own start imports it (the core's hand-over never read
-      // it), as the reference does: the core's answers but for that row.
-      const back = await nextStartOnJs(place);
-      for (const kind of ['js', 'reference']) {
-        const { history, ...rest } = back[kind].answers;
-        const { history: _history, ...core } = answers;
-        expect([kind, rest]).toEqual([kind, core]);
-        expect(history.entries.map((row) => [row.id, row.status, row.name.length])).toEqual([
-          [1, 'completed', name.length],
-        ]);
-      }
+      // The reference imports it (the core's hand-over never read it): the
+      // core's answers but for that row.
+      const back = await nextStartOnReference(place);
+      const { history, ...rest } = back.answers;
+      const { history: _history, ...core } = answers;
+      expect(rest).toEqual(core);
+      expect(history.entries.map((row) => [row.id, row.status, row.name.length])).toEqual([
+        [1, 'completed', name.length],
+      ]);
       expect(historyCases.legacyFiles(place.profile)).toEqual({ legacy: false, migrated: true });
     });
 
     test("store-shapes: a feed map that isn't one of objects is rebuilt, and an identity under another key left out", async () => {
       const place = profileIn('root', 'shapes-feeds');
       await watch.allowed(async () => {
-        const js = jsWorld(place.profile);
+        const js = referenceWorld(place.profile);
         try {
           await js.referenceHandlers.get(IPC.SWARM_CREATE_APP_SCOPED_IDENTITY)({}, BLOG, {});
           js.reference.feeds.grantFeedAccess(BLOG, { source: 'user' });
-          await jsOps(js).feed(BLOG, 'notes');
+          await referenceOps(js).feed(BLOG, 'notes');
           await js.referenceHandlers.get(IPC.SWARM_CREATE_APP_SCOPED_IDENTITY)({}, SHOP, {});
         } finally {
           js.reference.history.closeDb();
@@ -1309,8 +1287,8 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       };
       fs.writeFileSync(file, JSON.stringify(store, null, 2));
 
-      const expected = await jsAnswers(place);
-      // The next start on js counts the broken feed and lists both identities.
+      const expected = await referenceAnswers(place);
+      // The reference counts the broken feed and lists both identities.
       expect(expected.origins.find((entry) => entry.origin === BLOG)).toMatchObject({
         feedCount: 2,
       });
@@ -1358,11 +1336,11 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       let first;
       let individual;
       await watch.allowed(async () => {
-        const js = jsWorld(place.profile);
+        const js = referenceWorld(place.profile);
         const jsGrants = await useSimulatedGrantCore();
         try {
           js.serving.spec = APP_MANIFEST;
-          const ops = jsOps(js);
+          const ops = referenceOps(js);
           const consent = await ops.check({
             key: APP,
             url: `bzz://${APP}/`,
@@ -1402,7 +1380,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       store.records[APP].revision = '2';
       fs.writeFileSync(file, JSON.stringify(store, null, 2));
 
-      const expected = await jsAnswers(place);
+      const expected = await referenceAnswers(place);
       expect(expected.manifests[APP]).toEqual({ ...individual, revision: '2' });
 
       // The core reads the .bak instead and completes its journal: its
@@ -1436,7 +1414,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       let recovered;
       let grantCore;
       await watch.allowed(async () => {
-        const js = jsWorld(twin.profile);
+        const js = referenceWorld(twin.profile);
         grantCore = await useSimulatedGrantCore({ swarm: grantsFileOf(twin) });
         try {
           recovered = await js.referenceHandlers.get(IPC.SWARM_MANIFEST_GET)({}, APP);
@@ -1463,12 +1441,14 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       touches.filter((touch) => touch.main).map(({ name, path: file }) => [name, file])
     ).toEqual([]);
     // The watch saw the reference's touches of each store's files, its
-    // database's opens among them, and main's on the JS backend apart.
+    // database's opens among them.
     for (const stem of STORE_STEMS) {
       expect(touches.some((touch) => touch.path.split(/[\\/]/).pop().startsWith(stem))).toBe(true);
     }
     expect(touches.some((touch) => touch.name === 'better-sqlite3')).toBe(true);
-    expect(watch.allowedTouches().length).toBeGreaterThan(0);
+    // Main has no writer of its own: it touched none even while the
+    // reference ran.
+    expect(watch.allowedTouches()).toEqual([]);
   });
 });
 
