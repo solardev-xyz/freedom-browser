@@ -947,6 +947,13 @@ node wallet, shared with every site that asks. App-scoped owners need a node
 that stamps with more than one key (freedom-hq/ant#349); until then
 `storageOwnerModes` is `['bee-wallet']`.
 
+Freedom answers only while Ant stamps with that key: it compares Ant's
+`/addresses` with the identity's node wallet. A node that started before the
+identity was set up, or one whose re-keying failed, has a key of its own, and
+a batch bought for the identity's address would be one it can't use. Then
+the answer is `4900 node-not-ready`, as it is for `swarm_addBatch` and
+`swarm_signIn`; `node-stopped` when Ant isn't running.
+
 #### `swarm_addBatch { batchId, relay? }` → `{ added: true, batch }` (storage tier, prompts per call)
 
 Freedom reads the batch from Gnosis through the chain-data router:

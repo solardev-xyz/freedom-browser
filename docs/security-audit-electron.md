@@ -403,6 +403,10 @@ postage stamp. That makes it worth guarding like a stamp signer:
   or another site's sign-in;
 - only web origins (`https`, or `http` on loopback) can ask, and each call
   prompts unless the site holds the storage grant's auto-approve.
+- it signs only while Ant's own address (`/addresses`) is that key, so a
+  sign-in always proves the address that owns the node's batches. The same
+  check guards `swarm_getStorageOwner`, so a site can't be told to buy for a
+  key the node doesn't stamp with.
 `swarm_addBatch` is checked by main on chain, through the chain-data router,
 before its prompt. The prompt shows main's reading of the batch, not the
 page's text.

@@ -3,8 +3,8 @@
  * storage for the user's own node.
  *
  * - swarm_getStorageOwner: the address the site should buy batches for. The
- *   node wallet (`bee-wallet`); app-scoped owners need a node that stamps with
- *   more than one key (freedom-hq/ant#349).
+ *   node wallet (`bee-wallet`), and only while Ant stamps with it; app-scoped
+ *   owners need a node that stamps with more than one key (freedom-hq/ant#349).
  * - swarm_addBatch: the site hands over a batch it paid for. Main reads the
  *   batch from Gnosis through the chain-data router, checks it is owned by
  *   that address and still funded, then has antd adopt it
@@ -57,14 +57,42 @@ function fail(code, reason, message) {
 
 const invalid = (reason, message) => fail(-32602, reason, message);
 
+const NODE_KEY_TIMEOUT_MS = 5_000;
+
+function checksummed(address) {
+  try {
+    return getAddress(address);
+  } catch {
+    return null;
+  }
+}
+const NODE_KEY_MISMATCH_MESSAGE =
+  "The node isn't using this identity's node key yet; set up the identity again, then retry";
+
 /**
- * The storage owner for this origin: the node wallet.
- * @returns {{ ok: true, value: { owner: string, identityMode: string } } | Object}
+ * The storage owner for this origin: the vault's node wallet, but only while
+ * Ant stamps with that key. Freedom gives Ant the key when the identity is
+ * set up. A node that started before then, whose re-keying failed, or an
+ * external node, runs with a key of its own. A batch bought for the vault's
+ * address would then be one the node can't use, and a sign-in would prove an
+ * address that owns nothing. So the node's own address (`GET /addresses`)
+ * must match.
+ * @returns {Promise<{ ok: true, value: { owner: string, identityMode: string } } | Object>}
  */
-function getStorageOwner() {
+async function getStorageOwner() {
   const keys = getDerivedKeys();
   if (!keys?.beeWallet?.address) return fail(4100, 'vault_locked', VAULT_LOCKED_MESSAGE);
-  return { ok: true, value: { owner: getAddress(keys.beeWallet.address), identityMode: 'bee-wallet' } };
+  const owner = getAddress(keys.beeWallet.address);
+  const res = await antApi.getAddresses({ timeoutMs: NODE_KEY_TIMEOUT_MS });
+  if (!res.ok) {
+    return res.unreachable || res.notSent
+      ? fail(4900, 'node-stopped', 'The node is not running')
+      : fail(4900, 'node-not-ready', res.message || 'The node is not ready');
+  }
+  if (checksummed(res.data?.ethereum) !== owner) {
+    return fail(4900, 'node-not-ready', NODE_KEY_MISMATCH_MESSAGE);
+  }
+  return { ok: true, value: { owner, identityMode: 'bee-wallet' } };
 }
 
 /**
@@ -84,7 +112,13 @@ function validateRelay(relay) {
   if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && loopback)) {
     return invalid('invalid_relay', 'relay must be a wss:// URL');
   }
-  if (!url.pathname.endsWith('/chunks/stream') || url.search || url.hash || url.username || url.password) {
+  if (
+    !url.pathname.endsWith('/chunks/stream') ||
+    url.search ||
+    url.hash ||
+    url.username ||
+    url.password
+  ) {
     return invalid('invalid_relay', 'relay must be a …/chunks/stream endpoint');
   }
   return { ok: true, value: url.href };
@@ -112,14 +146,17 @@ async function readBatch(batchId) {
   const batch = await call(POSTAGE_INTERFACE.encodeFunctionData('batches', [id]));
   const [owner, depth, bucketDepth, immutableFlag] = POSTAGE_INTERFACE.decodeFunctionResult(
     'batches',
-    batch.result,
+    batch.result
   );
   if (owner === ZERO_ADDRESS) return { exists: false, verified: batch.verified };
   const [remainingCall, priceCall] = await Promise.all([
     call(POSTAGE_INTERFACE.encodeFunctionData('remainingBalance', [id])),
     call(POSTAGE_INTERFACE.encodeFunctionData('lastPrice')),
   ]);
-  const [remaining] = POSTAGE_INTERFACE.decodeFunctionResult('remainingBalance', remainingCall.result);
+  const [remaining] = POSTAGE_INTERFACE.decodeFunctionResult(
+    'remainingBalance',
+    remainingCall.result
+  );
   const [price] = POSTAGE_INTERFACE.decodeFunctionResult('lastPrice', priceCall.result);
   const ttlSeconds = price > 0n ? Number((remaining / price) * BigInt(BLOCK_SECONDS)) : 0;
   return {
@@ -151,7 +188,7 @@ async function describeAddBatch(params) {
   if (!batchId) return invalid('invalid_batch_id', 'batchId must be 64 hex characters');
   const relay = validateRelay(p.relay);
   if (!relay.ok) return relay;
-  const owner = getStorageOwner();
+  const owner = await getStorageOwner();
   if (!owner.ok) return owner;
 
   let batch;
@@ -270,9 +307,11 @@ async function signIn(pageUrl, params) {
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname))) {
     return invalid('unsupported_origin', 'Only https pages can sign in');
   }
+  const owner = await getStorageOwner();
+  if (!owner.ok) return owner;
   const keys = getDerivedKeys();
   if (!keys?.beeWallet?.privateKey) return fail(4100, 'vault_locked', VAULT_LOCKED_MESSAGE);
-  const address = getAddress(keys.beeWallet.address);
+  const address = owner.value.owner;
   const message = buildSiweMessage({
     scheme: url.protocol === 'http:' ? 'http' : 'https',
     domain: url.host.toLowerCase(),

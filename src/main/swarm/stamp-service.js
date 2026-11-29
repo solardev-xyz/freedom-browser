@@ -122,6 +122,7 @@ function registerSwarmIpc() {
 }
 
 module.exports = {
+  getStamps,
   normalizeBatch,
   registerSwarmIpc,
 };

@@ -35,7 +35,7 @@ jest.mock('./ant-storage-api', () => ({
   getStamps: (...args) => mockRawStamps(...args),
 }));
 
-const { normalizeBatch, registerSwarmIpc } = require('./stamp-service');
+const { getStamps, normalizeBatch, registerSwarmIpc } = require('./stamp-service');
 
 // Register handlers once
 registerSwarmIpc();
@@ -220,6 +220,20 @@ describe('stamp-service', () => {
         ['aa11', true],
         ['bb22', false],
       ]);
+    });
+
+    // The Swarm provider's storage status reads the same list in main
+    // (swarm-provider-ipc.js), with each batch's relay from Ant's /stamps.
+    test('getStamps is the same list for main, with the relay a batch uploads through', async () => {
+      mockGetPostageBatches.mockResolvedValue([makeBatch()]);
+      mockRawStamps.mockResolvedValue({
+        ok: true,
+        data: { stamps: [{ batchID: 'abc123', usable: true, relay: 'wss://relay.example/chunks/stream' }] },
+      });
+
+      const stamps = await getStamps();
+      expect(stamps).toEqual((await invokeIpc('swarm:get-stamps')).stamps);
+      expect(stamps[0]).toMatchObject({ batchId: 'abc123', relay: 'wss://relay.example/chunks/stream' });
     });
 
     test('swarm:get-stamps still lists batches when the raw /stamps read fails', async () => {

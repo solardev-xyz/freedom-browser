@@ -735,16 +735,15 @@ function storageError(failure) {
   return { error: { ...ERRORS.INTERNAL_ERROR, message: failure.message } };
 }
 
-function handleGetStorageOwner(origin) {
+async function handleGetStorageOwner(origin) {
   if (!hasStorageGrant(origin)) return storageNotGranted();
-  const owner = storageService.getStorageOwner();
+  const owner = await storageService.getStorageOwner();
   return owner.ok ? { result: owner.value } : storageError(owner);
 }
 
 /** The origin's batches as the node reports them now. */
 async function storageStatusFor(origin) {
-  const owner = storageService.getStorageOwner();
-  const stamps = await getStamps();
+  const [owner, stamps] = await Promise.all([storageService.getStorageOwner(), getStamps()]);
   return storageService.storageStatus(getStorageBatches(origin), stamps, owner.ok ? owner.value.owner : null);
 }
 
