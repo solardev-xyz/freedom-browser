@@ -8,16 +8,16 @@
 // "phone" (the bridge page in a plain Chromium context, signing with a
 // real test key over openlv via a local relay) switches chain and signs;
 // the core checks the signature and adds it; the board executes. Covers
-// the signing board's QR row end to end.
+// the signing board's phone owner end to end; since APS-3b the board is in
+// the window's approvals panel, where the phone owner is picked.
 //
-// Not in CI (ci.yml's e2e-not-in-ci list): the freedom-bridge page still
-// speaks openlv 0.0.3, so the phone never pairs and the co-signature never
-// arrives (#452). Until it does, the real-core Safe suite
-// (safe-core.integration.test.js) and safe-fork.test.js gate a phone
-// owner in CI, with a scripted phone at main's `remote-signer:*` IPC.
+// CI's e2e-settings-wallet job runs it against a pinned freedom-bridge
+// checkout (the page speaks openlv 0.2.0 since freedom-bridge#2, #452),
+// with FREEDOM_PHONE_E2E_REQUIRED=1: a missing checkout, anvil or fork RPC
+// fails the spec there instead of skipping it.
 
 const { Wallet, getAddress, getBytes, parseEther } = require('ethers');
-const { bridgeAvailable } = require('../scripts/serve-bridge');
+const { bridgeE2eAvailable } = require('../scripts/serve-bridge');
 const {
   test,
   expect,
@@ -28,7 +28,7 @@ const {
 const { approvalsPage, approvalsState, chromeWindowId, decideInPanel } = require('./approvals-fixtures');
 
 test.skip(
-  !bridgeAvailable() || !safePhoneE2eAvailable(),
+  !bridgeE2eAvailable() || !safePhoneE2eAvailable(),
   'needs the freedom-bridge sibling checkout, anvil (foundry), and Gnosis fork RPC access'
 );
 
@@ -159,19 +159,21 @@ test('a phone owner co-signs a Safe send through the bridge page', async ({
   await expect(panel.locator('#body')).toContainText(recipient);
   await decideInPanel(electronApp, { panel });
 
-  // The board: 1 of 2 collected (the vault owner's, signed by the core as it
-  // proposed), phone row waiting.
-  await expect(win.locator('#sidebar-safe-signing')).toBeVisible({ timeout: 30_000 });
-  await expect(win.locator('#safe-signing-content')).toContainText('1 of 2 signatures', {
-    timeout: 30_000,
-  });
+  // The board, in the approvals panel since APS-3b (main's wallet.safe_board):
+  // 1 of 2 collected (the vault owner's, signed by the core as it proposed),
+  // the phone owner picked there.
+  await expect(panel.locator('#heading')).toHaveText('Collect signatures', { timeout: 30_000 });
+  const signatures = panel
+    .locator('#body .field.own')
+    .filter({ has: panel.locator('.field-label', { hasText: /^Signatures$/ }) })
+    .locator('.field-value');
+  await expect(signatures).toHaveText('1 of 2');
+  await expect(panel.locator('#body')).toContainText('E2E Phone');
+  await expect(win.locator('#sidebar-safe-signing')).toBeHidden();
 
   // --- The phone signs through the bridge page ----------------------------
 
-  const phoneRow = win
-    .locator('.safe-signing-row', { hasText: 'E2E Phone' })
-    .locator('button[data-sign-owner]');
-  await phoneRow.click();
+  await decideInPanel(electronApp, { panel, heading: 'Collect signatures', check: ['Sign with E2E Phone'] });
 
   // The QR panel publishes its bridge URL for machines.
   await expect(win.locator('#sidebar-remote-signing')).toBeVisible({ timeout: 30_000 });

@@ -11,13 +11,15 @@
 // own since PRQ-9, so the round-trip it once drove from the chrome is gone.
 
 const { Wallet, getBytes } = require('ethers');
-const { bridgeAvailable } = require('../scripts/serve-bridge');
+const { bridgeE2eAvailable } = require('../scripts/serve-bridge');
 const { test, expect } = require('./remote-signing-fixtures');
 
 // The "phone" side is the bridge page, which lives in its own repo —
-// skip (don't fail) for contributors without the sibling checkout.
+// skip (don't fail) for contributors without the sibling checkout. CI's
+// e2e-settings-wallet job checks out a pinned freedom-bridge commit and sets
+// FREEDOM_PHONE_E2E_REQUIRED=1, which turns a missing checkout into a failure.
 test.skip(
-  !bridgeAvailable(),
+  !bridgeE2eAvailable(),
   'freedom-bridge checkout not found — clone github.com/solardev-xyz/freedom-bridge next to this repo'
 );
 
