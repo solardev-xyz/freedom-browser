@@ -47,6 +47,10 @@
  *   once can't both start past the read budget: the size is reserved
  *   before the join, so the other is refused `rate_limited` before its
  *   body is read.
+ * - **page-upload** (the reference's uploads, which followed no redirect):
+ *   a node's 3xx on an upload the core streams (a `publishData` past the
+ *   inline body) is the reference's text for its status, as the vectors
+ *   record it for an inline one, and its Location is never dialled.
  */
 
 const crypto = require('crypto');
@@ -428,6 +432,38 @@ async function contractCases(swarm, keys) {
         }
         // Each read's requests, exactly, made at once.
         problems.push(...stepAtOnce(record, 0, [forBlob(kase.steps[0].requests, refs[i]), forBlob(reserveRefused.requests, refs[1 - i])]));
+        return problems;
+      },
+    });
+  }
+
+  // page-upload.js (the reference's uploads): a node's 3xx is its text for
+  // the status, and no redirect is followed, as the vectors record it for an
+  // inline body. A body past INLINE_BODY the core streams (`swarm.body`),
+  // which main pipes into the node's request on loopback-upload.js: the
+  // node's 307 must reach the core as its status, not as a transport
+  // failure, for the core to give that text (design 0015,
+  // `session-transport`), and the Location is never dialled.
+  {
+    const kase = base('publish-data-node-redirect');
+    const recorded = kase.steps[0];
+    const data = 'x'.repeat(70_000);
+    const wanted = recorded.requests.map((r) =>
+      r.method === 'POST' ? { ...r, body: { bytes: data.length, sha256: sha256(Buffer.from(data)) } } : r
+    );
+    const rows = kase.after.history.map((row) => ({ ...row, bytesSize: data.length }));
+    cases.push({
+      ...kase,
+      id: 'contract/publish-data-streamed-node-redirect',
+      suite: 'page-upload',
+      steps: [{ method: 'swarm_publishData', plain: { data, contentType: 'text/plain' } }],
+      check: (record, { fixAt }) => {
+        const step = record.steps[0];
+        const problems = stepAsVectors(record, 0, wanted);
+        if (!('error' in step) || !sameAnswer({ error: step.error }, { error: recorded.error })) {
+          problems.push(`answered ${show(step.error ?? step.result)} against ${show({ error: recorded.error })}`);
+        }
+        if (show(fixAt(record.after.history, rows)) !== show(rows)) problems.push(`history ${show(record.after.history)} against ${show(rows)}`);
         return problems;
       },
     });

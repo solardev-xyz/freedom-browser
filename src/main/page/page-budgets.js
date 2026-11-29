@@ -52,7 +52,7 @@ const BUDGETS = Object.freeze({
 // largest, measured in Electron 45 (Node 24.22, undici 7.30) on the real
 // path (test-e2e/page-swarm-publish.spec.js), and a feed entry's write
 // streams the same way. The loopback dial adds no copy of the body
-// (bzz-protocol.js `dialWithUpload`). Every other method: the IPC value (two bytes a
+// (loopback-upload.js). Every other method: the IPC value (two bytes a
 // character), its JSON for the core or a node and that JSON's bytes. V8
 // holds the JSON of a string with any character past U+00FF at two bytes a
 // character, so a control character takes 12 bytes there and 6 in its
