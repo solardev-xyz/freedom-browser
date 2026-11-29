@@ -4,10 +4,9 @@
  * The agent's Swarm calls on the core's Swarm backend (freedom-core design
  * 0015, "Methods main calls" and "Every bee-js call, mapped"; the SWM-6 to
  * SWM-9 plan's PR 8.4): what swarm-publication-controller.js and
- * swarm-postage-readiness.js call in a process whose Swarm backend is
- * `core` (swarm/swarm-backend-kind.js, read once), in place of the JS
- * backend's publish-service.js, feed-service.js, swarm-signer.js and
- * swarm-service.js. Each answers as the function it replaces answers, so
+ * swarm-postage-readiness.js call, in place of the deleted JS backend's
+ * publish-service.js, feed-service.js, swarm-signer.js and
+ * swarm-service.js over bee-js. Each answers as the function it replaced, so
  * the agent's modules run unchanged:
  *
  * - `publishData(data, options)`, `publishCollection(files, options)`:

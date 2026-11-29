@@ -39,58 +39,22 @@ function isThenable(value) {
 
 /**
  * The agent's own history writers (`addEntry`, `updateEntry`): its rows,
- * origin `freedom://agent`, written before the upload and updated after it.
- * publish-history.js's own functions, answered in the run, while main
- * writes publish-history.sqlite; once the history is the core's (this
- * process's hello names `swarm_stores`, freedom-core design 0015, D3; the
- * SWM-6 to SWM-9 plan's PR 6.4), its `swarm.history` `add` and `update`, as
- * `shell` (publish-history.js `coreOps`), each a promise. The controller
- * awaits a promise where it can wait, logs the failure of one where it
- * can't (`historyWritten`), and never awaits a plain answer, so on main's
- * own store it runs as it always has.
+ * origin `freedom://agent`, written before the upload and updated after it,
+ * in the core's history (the hello names `swarm_stores`, freedom-core design
+ * 0015, D3): its `swarm.history` `add` and `update`, as `shell`
+ * (publish-history.js `coreOps`), each a promise. The controller awaits a
+ * promise where it can wait, logs the failure of one where it can't
+ * (`historyWritten`), and never awaits a plain answer (a test's writers).
  */
 function mainHistoryWriters() {
   const history = require('../swarm/publish-history');
-  const writer = (name) => (...args) => {
-    const ops = require('../core/core-client').swarmStoresNamed() ? history.coreOps : history;
-    return ops[name](...args);
-  };
+  const writer = (name) => (...args) => history.coreOps[name](...args);
   return { addEntry: writer('addEntry'), updateEntry: writer('updateEntry') };
 }
 
 /**
- * The agent's Swarm calls on the JS backend: publish-service.js's uploads
- * and tag reads, feed-service.js's feeds, swarm-signer.js's Bee wallet
- * signer and bee-js's `data.download`, each loaded at its first call.
- */
-function jsSwarmCalls() {
-  const publishService = () => require('../swarm/publish-service');
-  const feedService = () => require('../swarm/feed-service');
-  return {
-    publishData: (...args) => publishService().publishData(...args),
-    publishCollection: (...args) => publishService().publishCollection(...args),
-    getUploadStatus: (...args) => publishService().getUploadStatus(...args),
-    createFeed: (...args) => feedService().createFeed(...args),
-    updateFeed: (...args) => feedService().updateFeed(...args),
-    readFeedState: (...args) => feedService().readFeedState(...args),
-    // The user's Swarm identity: the Ant node's wallet, whose key stays in
-    // the identity core, which signs each feed update (swarm/swarm-signer.js).
-    // Its address needs the unlocked vault, so a locked vault is refused here.
-    async feedSigner() {
-      const signer = await require('../swarm/swarm-signer').resolveSwarmSigner({ mode: 'bee-wallet' });
-      return { address: signer.owner, signer };
-    },
-    async verifyPublication(reference) {
-      const { getBee } = require('../swarm/swarm-service');
-      await getBee().data.download(reference);
-      return true;
-    },
-  };
-}
-
-/**
- * The agent's Swarm calls on the core's backend (freedom-core design 0015;
- * the SWM-6 to SWM-9 plan's PR 8.4): `swarm.publish` without history (the
+ * The agent's Swarm calls, on the core (freedom-core design 0015; the SWM-6
+ * to SWM-9 plan's PR 8.4): `swarm.publish` without history (the
  * row is the agent's own, above), `swarm.upload_status` and `swarm.feed`
  * under the Bee wallet key (swarm-agent-core.js, whose signer is the Bee
  * wallet's owner: the core signs), and the retrieval check, `GET /bytes`,
@@ -111,23 +75,9 @@ function coreSwarmCalls() {
 }
 
 /**
- * The agent's Swarm calls on the process's Swarm backend
- * (swarm/swarm-backend-kind.js, read once), chosen at each call: the JS
- * backend's services over bee-js on `js`, the core's on `core`. Each
- * answers as the JS backend's does, so the controller runs the same on
- * both.
- */
-function backendSwarmCalls() {
-  const js = jsSwarmCalls();
-  const core = coreSwarmCalls();
-  const pick = () => (require('../swarm/swarm-backend-kind').swarmBackendKind() === 'core' ? core : js);
-  return Object.fromEntries(Object.keys(js).map((name) => [name, (...args) => pick()[name](...args)]));
-}
-
-/**
- * A history update no caller waits for (inside a step that can't): main's
- * own store has answered in the run, or thrown there as it always has; the
- * core's answer is a promise, and its failure is logged. Each such update
+ * A history update no caller waits for (inside a step that can't): the
+ * core's answer is a promise, and its failure is logged (a test's writer
+ * may answer in the run, or throw there). Each such update
  * is followed by another, sent after it (the core applies them in order)
  * and awaited.
  */
@@ -303,8 +253,8 @@ class SwarmPublicationController {
     ) {
       throw new TypeError('Swarm publications require an attachment source resolver');
     }
-    // The process's backend's calls, unless a caller gives its own.
-    const swarm = backendSwarmCalls();
+    // The core's calls, unless a caller gives its own.
+    const swarm = coreSwarmCalls();
     const publishService = options.publishService || {};
     const publishHistory =
       options.publishHistory ||

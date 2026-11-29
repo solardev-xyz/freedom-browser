@@ -60,12 +60,10 @@
  *   to main: the core then writes nothing in it, and older builds still read
  *   it (Q10).
  * - **`store_moved`** (design 0013, "One writer per store") names the
- *   stores (`STORES`) whose only writer is the core: set A's
- *   (`STORE_MOVED`), a property of the build, and on the core's Swarm
- *   backend from SWM-7's flip the Swarm stores (`swarm_stores`, design
- *   0015, D3), so the list is `storeMovedFor` the backend the process read
- *   once at its start (`swarmBackendKind()`). Set A's: `vault_meta` from
- *   PRF-6(a), `intents` (PRF-6(b2)), whose every write main sends to the
+ *   stores (`STORES`) whose only writer is the core, a property of the
+ *   build (`STORE_MOVED`): set A's and the Swarm stores (`swarm_stores`,
+ *   design 0015, D3; the core is the only Swarm backend). Set A's:
+ *   `vault_meta` from PRF-6(a), `intents` (PRF-6(b2)), whose every write main sends to the
  *   core's `intents.*` (wallet/intent-store.js), `payments` (PRF-6(c)),
  *   whose every read and
  *   write main sends to the core's `payments.*` (payment-history.js),
@@ -177,8 +175,8 @@ const SWARM_STORES = 'swarm_stores';
 const STORES = Object.freeze([...SET_A_STORES, SWARM_STORES]);
 
 /**
- * The set-A stores every hello of this build names in `store_moved`,
- * whatever serves Swarm, whose only writer is then the core. Each PRF-6
+ * The stores every hello of this build names in `store_moved`, whose only
+ * writer is then the core: set A and the Swarm stores. Each PRF-6
  * step added its store's name in the change that deleted main's writer for
  * it, in `STORES` order. `vault_meta` from PRF-6(a): identity-manager.js
  * writes `vault-meta.json` nowhere. `intents` from PRF-6(b2): the intent
@@ -187,71 +185,21 @@ const STORES = Object.freeze([...SET_A_STORES, SWARM_STORES]);
  * through the core. `safe_pending` from PRF-6(d): main keeps a copy of
  * `safe-pending.json` and writes it nowhere. `rpc_api_keys` from PRF-6(e):
  * the RPC API keys are the core's (wallet/rpc-manager.js). With it, every
- * set-A store is the core's.
+ * set-A store is the core's. `swarm_stores` since the core became the only
+ * Swarm backend (design 0015, D3): main writes none of the three files.
  */
-const STORE_MOVED = Object.freeze([...SET_A_STORES]);
+const STORE_MOVED = Object.freeze([...SET_A_STORES, SWARM_STORES]);
 
 /**
- * Whether a hello names `swarm_stores` on the core's Swarm backend: true
- * from SWM-7's flip (the SWM-6 to SWM-9 plan's PR 7.4), the change that
- * sends window.swarm through the core (page/page-swarm.js's default deps
- * select page/page-swarm-core.js's there) and makes main's writers of the
- * three files unable to run on `core`: the JS provider
- * (swarm/swarm-provider-ipc.js `executeSwarmMethod`) and the store modules'
- * own paths refuse there, unrun. On `js` no hello names them until SWM-9.
- * Tests may still choose another list (`storeMovedFor(backend, {
- * swarmStores })`).
- */
-const SWARM_STORES_NAMED = true;
-
-/**
- * The stores a hello names in `store_moved` for a process whose Swarm
- * backend is `backend` (`js` or `core`, swarm/swarm-backend-kind.js).
+ * Whether this process's hello names `swarm_stores`: always, since the core
+ * is the only Swarm backend (design 0015, D3), so the Swarm stores are the
+ * core's and main never opens their files. Main's store modules still ask
+ * it until their own file writers go (the plan's row 9.3).
  *
- * Set A's names are a property of the build (`STORE_MOVED`). The Swarm
- * stores' name depends on the backend, and so is not: on `js` the JS
- * provider writes the feed store and the history through functions the
- * core has no op for (feed-store.js's `setFeed`, `updateFeedReference`,
- * and the rest; publish-history.js's `addEntry` and `updateEntry`), so the
- * stores move with the switch (design 0015's 2026-11-28 amendment, "SWM-6
- * to SWM-9's plan", point 1). It is still never a run-time switch: the
- * backend is read once, at the process's first ask
- * (`swarmBackendKind()`), so the list is fixed for the process, and every
- * hello it sends names the same stores. `swarm_stores` is named only for
- * `core`, and only while `swarmStores` is true (`SWARM_STORES_NAMED` by
- * default: from PR 7.4, every development build on `core`; a packaged
- * build always runs `js` until SWM-9). Throws a TypeError for another
- * backend.
- *
- * @param {'js'|'core'} backend
- * @param {{ swarmStores?: boolean }} [options]
- * @returns {readonly string[]} frozen, in `STORES` order
- */
-function storeMovedFor(backend, { swarmStores = SWARM_STORES_NAMED } = {}) {
-  if (backend !== 'js' && backend !== 'core') {
-    throw new TypeError(`unknown Swarm backend ${backend}`);
-  }
-  return backend === 'core' && swarmStores === true
-    ? Object.freeze([...STORE_MOVED, SWARM_STORES])
-    : STORE_MOVED;
-}
-
-/**
- * Whether this process's hello names `swarm_stores`: the Swarm stores are
- * then the core's, and main never opens their files (design 0015, D3; the
- * SWM-6 to SWM-9 plan, point 1 and section 5). Main's store modules ask it
- * to pick their writer: their own file on the JS backend, the core's typed
- * calls (core/swarm-stores.js) once it is true. It is the hello's own
- * list, `storeMovedFor` the latched backend, so it is fixed for the
- * process: true exactly on `core` (from PR 7.4), false on `js`. Asking it
- * latches the switch if nothing has yet.
- *
- * @returns {boolean}
+ * @returns {true}
  */
 function swarmStoresNamed() {
-  if (!SWARM_STORES_NAMED) return false;
-  const backend = require('../swarm/swarm-backend-kind').swarmBackendKind();
-  return storeMovedFor(backend).includes(SWARM_STORES);
+  return true;
 }
 
 /**
@@ -376,8 +324,7 @@ function validNodeRecovery(value) {
 
 /**
  * freedom-cored, as the shared client supervises it, with the hello naming
- * `storeMoved` (the process's `storeMovedFor(swarmBackendKind())`; tests
- * name others) and taking an echo of those names only, and declaring
+ * `storeMoved` (`STORE_MOVED`; tests name others) and taking an echo of those names only, and declaring
  * `safe3` only when `safe3` is true (the process's Safe backend is the
  * core's), taking its echo only then.
  */
@@ -407,8 +354,7 @@ function coreService(storeMoved = STORE_MOVED, { safe3 = false } = {}) {
       // The stores the core writes from then on: set A (design 0013):
       // vault-meta.json (PRF-6(a)), the intent journal (PRF-6(b2)), the
       // payment history (PRF-6(c)), safe-pending.json (PRF-6(d)) and the RPC
-      // API keys (PRF-6(e)); and, on the core's Swarm backend from SWM-7's
-      // flip, the Swarm stores (design 0015, D3; `storeMovedFor`). The core
+      // API keys (PRF-6(e)); and the Swarm stores (design 0015, D3). The core
       // echoes those it took; 0.22.0 ignores the field.
       store_moved: [...storeMoved],
       // SAFE-3's field (design 0016, C1): only on the core's Safe backend.
@@ -501,14 +447,10 @@ class CoreClient extends ServiceClient {
     const userData = userDataDir === undefined ? null : path.resolve(userDataDir);
     const grantArgs = options.grantArgs !== false;
     const args = grantArgs ? withGrantArgs(options.args, root, userData) : options.args;
-    // The hello's stores: set A, and the Swarm stores for a process the
-    // switch, read once, runs on the core (`storeMovedFor`; from SWM-7's
-    // flip).
-    const backend = require('../swarm/swarm-backend-kind').swarmBackendKind();
     // SAFE-3's `safe3` (design 0016, C1): for a process the Safe switch,
     // read once, runs on the core, and never on js.
     const safe3 = require('../wallet/safe/safe-backend-kind').safeBackendKind() === 'core';
-    super({ ...options, args, service: coreServiceFor(storeMovedFor(backend), safe3) });
+    super({ ...options, args, service: coreServiceFor(STORE_MOVED, safe3) });
     this.autoLockMs = options.autoLockMs ?? 15 * 60 * 1000;
     this.grantRoot = root;
     this.userDataDir = userData;
@@ -553,7 +495,6 @@ module.exports = {
   SWARM_STORES,
   STORES,
   STORE_MOVED,
-  storeMovedFor,
   swarmStoresNamed,
   requiresStore,
   requiresSafe3,

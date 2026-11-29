@@ -8,11 +8,9 @@
  * freedom-cored as `swarm.request` in place of the JS backend's
  * `executeSwarmMethod`.
  *
- * **On the core's backend from SWM-7's flip** (PR 7.4): page-swarm.js's
- * default deps select this one (`swarmCoreDependencies`) in a process
- * whose Swarm backend is `core` (swarm/swarm-backend-kind.js, read once),
- * whose hello names `swarm_stores`; on `js` its `execute` is the JS
- * provider's (swarm-provider-ipc.js), which refuses to run on `core`.
+ * **The only Swarm backend:** page-swarm.js's default deps are this one's
+ * (`swarmCoreDependencies`) in every build; the hello always names
+ * `swarm_stores`.
  *
  *   - **The request** goes as `swarm.request { method, params, approval,
  *     deadline_ms }` under `page`, with the request's PageContext and, for a

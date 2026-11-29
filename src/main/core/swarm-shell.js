@@ -14,12 +14,10 @@
  * anything is dialled, and dialled once on the node's transport the parent
  * captured (`antBackend()`, swarm/ant-api-call.js).
  *
- * - **The switch** (swarm/swarm-backend-kind.js): `registerSwarmShell`
- *   registers the handlers whichever backend runs, so a stray ask is
- *   answered `ended` (an `unknown_method` would end the core's
- *   connection), and `open()` throws unless FREEDOM_SWARM_BACKEND selects
- *   `core`: on `js` no parent is ever admitted. The switch is read once,
- *   at the process's first ask, and kept (one backend per process).
+ * - **The only backend:** the core is the only Swarm backend, so every
+ *   build registers the handlers (`registerSwarmShell`) and admits its
+ *   parents; an ask for a parent it doesn't hold is answered `ended` (an
+ *   `unknown_method` would end the core's connection).
  * - **The parent registry:** `open({ generation, id }, capture)`, called
  *   from the parent's `onSent` (service-client.js), before the core can
  *   ask anything for it. A parent keeps its row's `Admission` (built from
@@ -1097,7 +1095,6 @@ class SwarmShell {
    * @param {object} [deps] - test seams
    * @param {object} [deps.log]
    * @param {object} [deps.pool] - the Swarm I/O pool (swarm-io-pool.js)
-   * @param {() => string} [deps.backendKind] - the switch: `core` or `js`
    * @param {() => string|null} [deps.nodeUrl] - the node's API URL now, or
    *   null while it has none
    * @param {() => Promise<object>} [deps.publishReadiness] -
@@ -1125,7 +1122,6 @@ class SwarmShell {
     openFile = (path) => fs.promises.open(path, 'r'),
     log = defaultLog,
     pool = swarmIoPool,
-    backendKind = () => require('../swarm/swarm-backend-kind').swarmBackendKind(),
     nodeUrl = () => require('../service-registry').getAntApiUrl() || null,
     publishReadiness = () => require('../swarm/publish-setup-service').getPublishReadiness(),
     subscriptions = () => require('../swarm/subscription-registry'),
@@ -1138,7 +1134,6 @@ class SwarmShell {
   } = {}) {
     this.log = log;
     this.pool = pool;
-    this.backendKind = backendKind;
     this.nodeUrl = nodeUrl;
     this.publishReadiness = publishReadiness;
     this.subscriptions = subscriptions;
@@ -1164,7 +1159,6 @@ class SwarmShell {
    * A parent main has sent, from its `onSent`: its calls may be asked for
    * until `close()`, which its end calls (its response, its cancel), and
    * which its signal, its session's stop and its deadline make themselves.
-   * Throws unless the switch runs the core's backend.
    *
    * @param {{generation: number, id: number}} sent - as `onSent` reports it
    * @param {object} capture
@@ -1201,9 +1195,6 @@ class SwarmShell {
       subscriber = null,
     } = {}
   ) {
-    if (this.backendKind() !== 'core') {
-      throw new Error("Swarm runs on its JS backend: the core's executor admits no request");
-    }
     if (!Number.isSafeInteger(generation) || !Number.isSafeInteger(id) || id < 1) {
       throw new TypeError('no request ID');
     }
@@ -1829,8 +1820,7 @@ function partRule(entry, number) {
 }
 
 /**
- * Registers the Swarm asks on `client`, whichever backend runs (the
- * switch): `shell.swarm_ready`; `shell.swarm_subscribe` and
+ * Registers the Swarm asks on `client`: `shell.swarm_ready`; `shell.swarm_subscribe` and
  * `shell.swarm_unsubscribe`; `shell.swarm_api` twice, its whole calls
  * (`stream: false`, uploads among them) on the client's own replies, which
  * a large one (a `/stamps` reply's base64 passes one frame) may fragment,
