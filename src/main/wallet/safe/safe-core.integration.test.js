@@ -50,7 +50,8 @@
  *   under the page; executed past the site's guard, the hash to the page.
  * - **A site's send as the core starts:** with the core's first chain
  *   configuration held, the send waits for it, unwritten; once it goes,
- *   the core reads the Safe and prompts.
+ *   the core reads the Safe and prompts. The core restarting meanwhile,
+ *   the send fails, and the replacement never gets it.
  *
  * Skipped unless FREEDOM_CORED_PATH points at a build, or
  * FREEDOM_CORED_SAFE_TEST=1 asks for the binary `npm run core:download`
@@ -136,6 +137,19 @@ function safeReads(calls, address) {
   }
   for (const reads of byEndpoint.values()) reads.sort();
   return byEndpoint;
+}
+
+/** Each method main writes to the world's core from now on, by either of the client's sends. */
+function recordWrites() {
+  const written = [];
+  for (const name of ['request', 'requestTo']) {
+    const send = mockWorld.client[name].bind(mockWorld.client);
+    mockWorld.client[name] = (...args) => {
+      written.push(name === 'request' ? args[0] : args[1]);
+      return send(...args);
+    };
+  }
+  return written;
 }
 
 const hashOf = (safeAddress, safeTx) =>
@@ -465,19 +479,14 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
     // send from a Safe written to the core before it would find no Gnosis
     // endpoint for the Safe's reads, and fail unverified with no prompt (r1
     // of #1399): it waits for the chain data (page-eip1193.js, core/chain.js
-    // whenChainServing), then the core reads the Safe and prompts.
+    // chainServingGeneration), then the core reads the Safe and prompts.
     test("as the core starts, a site's send waits for the core's chain data: then the core reads the Safe and its prompt shows the SafeTx", async () => {
       let release;
       const held = new Promise((resolve) => {
         release = resolve;
       });
       await restartCore(world, { chainHeld: held });
-      const written = [];
-      const request = world.client.request.bind(world.client);
-      world.client.request = (method, ...rest) => {
-        written.push(method);
-        return request(method, ...rest);
-      };
+      const written = recordWrites();
       const to = Wallet.createRandom().address;
       const before = stub.calls.length;
       let settled = null;
@@ -501,6 +510,46 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
       expect(await env.decide(shown.handle, false, {})).toEqual({ ok: true });
       expect((await asked.answer).error).toMatchObject({ code: 4001 });
       expect(await transactions.getSafeSendState(safeA.index)).toBeNull();
+    });
+
+    // Codex r2 on #1399: the core restarting while a site's send waits for
+    // its chain data. The send belongs to the process it waited on: it
+    // fails, and the replacement, whose own chain data isn't configured yet
+    // (its chain.configure held too), never gets it (core/chain.js
+    // `servingGeneration`).
+    test("the core restarting while a site's send waits for its chain data: the page gets -32603, and the replacement gets nothing", async () => {
+      let release;
+      const held = new Promise((resolve) => {
+        release = resolve;
+      });
+      await restartCore(world, { chainHeld: held });
+      const written = recordWrites();
+      const first = world.client.current;
+      let settled = null;
+      const asked = env.asking(page, 'eth_sendTransaction', [
+        { from: safeA.address, to: Wallet.createRandom().address, value: '0x1' },
+      ]);
+      asked.answer.then((answer) => {
+        settled = answer;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      expect(settled).toBeNull();
+      // The process exits while the send waits; the client starts the next.
+      first.child.kill('SIGKILL');
+      await until(() => world.client.current !== first && world.client.state === 'ready', 'the replacement');
+      expect((await asked.answer).error).toEqual({
+        code: -32603,
+        message: 'The identity core restarted before its chain data was configured',
+      });
+      expect(written).not.toContain('eip1193.request');
+      // The replacement serves once its own chain data is configured.
+      release();
+      expect(await world.chainConfig.whenServing()).toBe(world.client.current);
+      expect(written).not.toContain('eip1193.request');
+      // The restart was this test's own: its one exit is expected.
+      expect(world.exits).toHaveLength(1);
+      world.exits.length = 0;
+      world.pid = world.client.current.child.pid;
     });
   });
 });

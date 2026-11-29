@@ -114,11 +114,18 @@ function standInCore() {
       return () => core.released.push([generation, id]);
     }),
     handle: jest.fn(),
+    // The process the client writes to now, and a request to that one alone
+    // (the client's `requestTo`): another fails unsent.
+    generation: { number: GENERATION },
+    requestTo: jest.fn(async (gen, method, params, context, options) => {
+      if (gen !== core.generation) throw new CoreError('core_unavailable', 'The identity core is not running');
+      return core.request(method, params, context, options);
+    }),
   };
   return core;
 }
 
-function setup({ approvalsDocument = false, deviceDeps = {}, coreSendDeps = {}, coreClient = null } = {}) {
+function setup({ approvalsDocument = false, deviceDeps = {}, coreSendDeps = {}, coreClient = null, chainServing = null } = {}) {
   const guests = new Map();
   const names = new Map();
   const state = {
@@ -141,10 +148,13 @@ function setup({ approvalsDocument = false, deviceDeps = {}, coreSendDeps = {}, 
     // waits on before it reads `names`.
     resolutions: [],
     nameHold: null,
-    // The running core's chain data (core/chain.js `whenChainServing`):
-    // while set, a promise each wait for it waits on; each wait counted.
+    // The running core's chain data (core/chain.js
+    // `chainServingGeneration`): while set, a promise each wait for it waits
+    // on; each wait counted; then the process it names (`chainGen`), or
+    // none.
     chainHold: null,
     chainWaits: 0,
+    chainGen: null,
   };
   const networks = {
     1: { name: 'Ethereum', nativeSymbol: 'ETH' },
@@ -181,10 +191,13 @@ function setup({ approvalsDocument = false, deviceDeps = {}, coreSendDeps = {}, 
     }),
     isVaultUnlocked: async () => state.unlocked,
     discardToken: (token) => state.discarded.push(token),
-    whenChainServing: async () => {
-      state.chainWaits += 1;
-      await state.chainHold;
-    },
+    chainServingGeneration:
+      chainServing ??
+      (async () => {
+        state.chainWaits += 1;
+        await state.chainHold;
+        return state.chainGen;
+      }),
     // The core's Safe backend, whose hello declares `safe3` (SAFE-3's PR 7).
   });
   const sent = [];
@@ -2644,6 +2657,7 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
     env.state.chainHold = new Promise((resolve) => {
       release = resolve;
     });
+    env.state.chainGen = env.core.generation;
     const page = env.tab();
     asking(env, builtAsk());
     const asked = page.ask('eth_sendTransaction', [CALL]);
@@ -2659,6 +2673,9 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
     await flush();
     expect(env.core.sent).toHaveLength(1);
     expect(env.core.sent[0].method).toBe('eip1193.request');
+    // To the process whose chain data is configured, alone.
+    expect(env.core.requestTo).toHaveBeenCalledTimes(1);
+    expect(env.core.requestTo.mock.calls[0][0]).toBe(env.core.generation);
     expect(env.core.sent[0].params.world.wallets.find((wallet) => wallet.index === SAFE).name).toBe('Treasury');
     const [shown] = env.prompts();
     expect(shown).toMatchObject({ kind: 'eth.send', view: { safeTx: { nonce: 7 } } });
@@ -2686,6 +2703,135 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
       'eth_sendTransaction',
     ]);
     expect(env.state.chainWaits).toBe(0);
+    expect(env.core.requestTo).not.toHaveBeenCalled();
+  });
+
+  // Codex r2 on #1399: the core restarting while the send waits for its
+  // chain data. The send belongs to the process it waited on: it fails, and
+  // the replacement, whose own chain data isn't configured yet, never gets
+  // it (core/chain.js `servingGeneration`).
+  test("the core restarting while a Safe's send waits for its chain data: the page gets -32603, and the replacement gets nothing", async () => {
+    const { ChainConfig } = require('../core/chain-config');
+    const { servingGeneration } = require('../core/chain');
+    // A freedom-cored process for a real CoreClient: it answers the hello,
+    // leaves its chain.configure unanswered (its endpoints not checked
+    // yet), and answers anything else.
+    class HeldChainProcess extends EventEmitter {
+      constructor() {
+        super();
+        this.pid = 4243;
+        this.stdout = new PassThrough();
+        this.stderr = new PassThrough();
+        this.methods = [];
+        const decoder = new FrameDecoder();
+        this.stdin = new Writable({
+          write: (chunk, _encoding, callback) => {
+            for (const frame of decoder.push(chunk)) {
+              if (frame.kind !== KIND_JSON || frame.message?.type !== 'request') continue;
+              const { id, method } = frame.message;
+              this.methods.push(method);
+              if (method === 'chain.configure') continue;
+              const result =
+                method === 'core.hello'
+                  ? { protocol: 2, core_version: '0.34.0', capabilities: ['streams'], safe3: true }
+                  : method === 'eip1193.request'
+                    ? { result: '0x' + '77'.repeat(32) }
+                    : {};
+              this.stdout.write(encodeFrame({ type: 'response', id, result }));
+            }
+            callback();
+          },
+          final: (callback) => {
+            setImmediate(() => this.exit(0));
+            callback();
+          },
+        });
+      }
+
+      exit(code) {
+        this.emit('exit', code, null);
+        setImmediate(() => {
+          this.stdout.end();
+          this.emit('close', code, null);
+        });
+      }
+
+      kill() {
+        setImmediate(() => this.exit(null));
+        return true;
+      }
+    }
+    const children = [];
+    const timers = [];
+    const client = new CoreClient({
+      spawn: jest.fn(() => {
+        const child = new HeldChainProcess();
+        children.push(child);
+        return child;
+      }),
+      command: '/bin/freedom-cored',
+      args: ['serve'],
+      log: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
+      grantRoot: os.tmpdir(),
+      setTimer: (fn, ms) => {
+        const timer = { fn, ms, cleared: false };
+        timers.push(timer);
+        return timer;
+      },
+      clearTimer: (timer) => {
+        if (timer) timer.cleared = true;
+      },
+    });
+    const config = new ChainConfig({
+      client,
+      sources: {
+        registry: {
+          getAllNetworks: () => ({
+            100: {
+              name: 'Gnosis Chain',
+              nativeSymbol: 'xDAI',
+              access: { readOrder: ['direct'], broadcastOrder: ['direct'] },
+              quorum: { k: 2, m: 2, timeoutMs: 5000 },
+            },
+          }),
+          getEndpoints: (chainId, role) => (Number(chainId) === 100 && role === 'rpc' ? ['https://rpc.example/'] : []),
+          getEndpointSources: () => [],
+          getEndpointSourceList: () => [],
+        },
+        myotis: { NETWORKS: new Map() },
+        logIndexUrls: {},
+      },
+      log: { info() {}, warn() {}, error() {}, debug() {} },
+      checks: null,
+    });
+    const paid = payments();
+    const env = setup({ coreSendDeps: paid.deps, coreClient: client, chainServing: () => servingGeneration(config) });
+    env.state.wallets = DEVICE_WALLETS;
+    env.state.grants.set('*', { walletIndex: SAFE });
+    await client.start();
+    await flush();
+    expect(children[0].methods).toEqual(['core.hello', 'chain.configure']);
+    const page = env.tab();
+    let settled = null;
+    const asked = page.ask('eth_sendTransaction', [CALL]).then((answer) => (settled = answer));
+    await flush();
+    await flush();
+    expect(settled).toBeNull();
+    // The first process exits while the send waits; the next starts, its
+    // own chain.configure unanswered.
+    children[0].exit(1);
+    await flush();
+    for (const timer of timers.splice(0)) if (!timer.cleared && timer.ms === RESTART_DELAYS_MS[0]) timer.fn();
+    for (let i = 0; i < 50 && children[1]?.methods.length !== 2; i += 1) await flush();
+    expect(children[1].methods).toEqual(['core.hello', 'chain.configure']);
+    await asked;
+    expect(settled).toEqual({
+      error: { code: -32603, message: 'The identity core restarted before its chain data was configured' },
+    });
+    await flush();
+    expect(children.map((child) => child.methods.filter((method) => method === 'eip1193.request'))).toEqual([[], []]);
+    config.dispose();
+    await client.stop();
   });
 
   test("the prompt shows the core's SafeTx by its nonce; its approve's safe-send for exactly that SafeTx is proposed under the page with its handle, its board shown; the page gets the execution's hash", async () => {

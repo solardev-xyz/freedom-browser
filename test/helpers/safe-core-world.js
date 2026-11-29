@@ -126,10 +126,10 @@ function mockSafeCoreModules(world) {
   jest.doMock(main('core/chain.js'), () => ({
     chainDriver: () => world.driver ?? null,
     chainSettingsChanged() {},
-    // The world's chain configuration (startCore's), as core/chain.js's.
-    whenChainServing: async () => {
-      await world.chainConfig?.whenServing();
-    },
+    // The world's chain configuration (startCore's) in core/chain.js's own
+    // barrier: the process whose chain data is configured.
+    chainServingGeneration: () =>
+      jest.requireActual(main('core/chain.js')).servingGeneration(world.chainConfig ?? null),
   }));
   jest.doMock(main('approvals/wallet-approvals.js'), () => ({
     ...jest.requireActual(main('approvals/wallet-approvals.js')),
@@ -162,7 +162,9 @@ function gnosisRegistry(urls) {
  * Starts the world's core. `chainHeld`, a promise: the chain
  * configuration's `chain.configure` waits on it, as the app's first one
  * waits for the endpoints' checks, so the running core has no chain data
- * until it settles; the start doesn't wait for it.
+ * until it settles; the start doesn't wait for it. A process that exits
+ * meanwhile ends its own wait, its `chain.configure` then failing as one
+ * in flight to it would; its replacement's waits on `chainHeld` again.
  */
 async function startCore(world, { chainHeld = null } = {}) {
   const { CoreClient, PROTOCOL_VERSION_STREAMS } = require(main('core/core-client.js'));
@@ -201,7 +203,16 @@ async function startCore(world, { chainHeld = null } = {}) {
   if (chainHeld) {
     const requestTo = client.requestTo.bind(client);
     client.requestTo = async (gen, method, ...rest) => {
-      if (method === 'chain.configure') await chainHeld;
+      if (method === 'chain.configure') {
+        await new Promise((resolve) => {
+          const done = () => {
+            client.off('exit', done);
+            resolve();
+          };
+          client.on('exit', done);
+          chainHeld.then(done);
+        });
+      }
       return requestTo(gen, method, ...rest);
     };
   }

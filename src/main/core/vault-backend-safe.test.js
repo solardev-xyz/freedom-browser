@@ -727,15 +727,23 @@ describe("the safe namespace's params are the core's", () => {
 // A Safe's card asks its status as the app starts, before the core's chain
 // data may be configured (core/chain-config.js sends its first snapshot once
 // the endpoints' checks settle): a request whose reads the core makes itself
-// waits for that (core/chain.js `whenChainServing`), or the core would find
-// no endpoint and answer the read unverified. The board's reads don't wait.
+// waits for that and goes to that process alone (core/chain.js
+// `chainServingGeneration`), or the core would find no endpoint and answer
+// the read unverified. The board's reads don't wait.
 describe("a Safe's chain reads wait for the core's chain data", () => {
-  test('safe.status, deploy, prepare, propose, execute, message_start and the owners\' signatures wait; the board and the store calls go at once', async () => {
+  // Each test here mocks the barrier; the suites after it get core/chain.js
+  // itself (no chain configuration: no wait), as those before it do.
+  afterEach(() => {
+    jest.dontMock('./chain');
+  });
+
+  test('safe.status, deploy, prepare, propose, execute, message_start and the owners\' signatures wait, then go to that process alone; the board and the store calls go at once', async () => {
     made = await setup();
     let configured;
     const serving = new Promise((resolve) => (configured = resolve));
-    const whenChainServing = jest.fn(() => serving);
-    jest.doMock('./chain', () => ({ whenChainServing }));
+    const chainServingGeneration = jest.fn(() => serving);
+    jest.doMock('./chain', () => ({ chainServingGeneration }));
+    const requestTo = jest.spyOn(made.client, 'requestTo');
     const { vaultBackend, core } = made;
     const s = vaultBackend.safe;
     const waiting = [
@@ -754,7 +762,7 @@ describe("a Safe's chain reads wait for the core's chain data", () => {
     const safeSent = () => core.requests.map((m) => m.method).filter((method) => method.startsWith('safe.'));
     const sentNow = safeSent();
     expect(sentNow.sort()).toEqual(['safe.discard', 'safe.message_state', 'safe.pending']);
-    configured();
+    configured(made.client.current);
     await Promise.allSettled(waiting);
     expect(safeSent().sort()).toEqual(
       [
@@ -769,7 +777,82 @@ describe("a Safe's chain reads wait for the core's chain data", () => {
         'safe.message_sign',
       ].sort()
     );
-    expect(whenChainServing).toHaveBeenCalledTimes(waiting.length);
+    expect(chainServingGeneration).toHaveBeenCalledTimes(waiting.length);
+    expect(requestTo.mock.calls.map(([gen, method]) => [gen === made.client.current, method]).sort()).toEqual(
+      [
+        'safe.status',
+        'safe.deploy',
+        'safe.prepare',
+        'safe.propose',
+        'safe.execute',
+        'safe.message_start',
+        'safe.sign_owner',
+        'safe.message_sign',
+      ]
+        .sort()
+        .map((method) => [true, method])
+    );
+  });
+
+  // Codex r2 on #1399: the core restarting while a Safe's request waits for
+  // its chain data. The request belongs to the process it waited on: it
+  // fails core_unavailable, and the replacement, whose own chain data isn't
+  // configured yet, never gets it (core/chain.js `servingGeneration`, on
+  // the real chain configuration).
+  test('the core restarting while they wait: each fails core_unavailable, and the replacement gets none before its own chain data', async () => {
+    const { ChainConfig } = require('./chain-config');
+    const { servingGeneration } = jest.requireActual('./chain');
+    const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    // Each process leaves its chain.configure unanswered (its endpoints not
+    // checked yet) and answers the rest as the scripted core does.
+    const held = (message) => (message.method === 'chain.configure' ? undefined : DEFAULT_RESULTS[message.method] ?? {});
+    made = await setup({ script: held, log });
+    const config = new ChainConfig({
+      client: made.client,
+      sources: {
+        registry: {
+          getAllNetworks: () => ({
+            100: {
+              name: 'Gnosis Chain',
+              nativeSymbol: 'xDAI',
+              access: { readOrder: ['direct'], broadcastOrder: ['direct'] },
+              quorum: { k: 2, m: 2, timeoutMs: 5000 },
+            },
+          }),
+          getEndpoints: (chainId, role) => (Number(chainId) === 100 && role === 'rpc' ? ['https://rpc.example/'] : []),
+          getEndpointSources: () => [],
+          getEndpointSourceList: () => [],
+        },
+        myotis: { NETWORKS: new Map() },
+        logIndexUrls: {},
+      },
+      log: { info() {}, warn() {}, error() {}, debug() {} },
+      checks: null,
+    });
+    jest.doMock('./chain', () => ({ chainServingGeneration: () => servingGeneration(config) }));
+    const { vaultBackend, cores } = made;
+    await ticks();
+    expect(cores[0].methods()).toEqual(['chain.configure']);
+    const s = vaultBackend.safe;
+    const waiting = [
+      s.status({ safe: 7 }),
+      s.prepare({ safe: 7, chain_id: 100, tx: { to: TO, value: '0', data: '0x' } }, PAGE),
+      s.propose({ safe: 7, safe_tx_hash: TX_HASH, authorization: { token: TOKEN, handle: HANDLE } }, PAGE),
+      s.messageStart({ safe: 7, request: { method: 'personal_sign', params: [] }, authorization: { token: TOKEN, handle: HANDLE } }, PAGE),
+      s.signOwner({ safe: 7 }),
+    ].map((p) => p.then(() => 'answered', (err) => err.code));
+    await ticks();
+    // The first process exits while they wait; the client starts the next
+    // (after its first restart delay), whose chain.configure goes unanswered.
+    cores[0].kill('SIGKILL');
+    for (let i = 0; i < 400 && !(cores[1] && cores[1].methods().includes('chain.configure')); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(cores[1].methods()).toEqual(['chain.configure']);
+    expect(await Promise.all(waiting)).toEqual(Array(5).fill('core_unavailable'));
+    await ticks();
+    expect(cores.map((core) => core.methods().filter((method) => method.startsWith('safe.')))).toEqual([[], []]);
+    config.dispose();
   });
 });
 

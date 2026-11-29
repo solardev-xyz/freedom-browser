@@ -99,6 +99,16 @@ function client() {
 }
 
 /**
+ * Sends to the process `to` names (a client generation, core/chain.js
+ * `chainServingGeneration`), failing unsent if it no longer serves, or,
+ * with none, to the current one (waiting for one that is starting).
+ */
+function sendTo(to, method, params, context, options) {
+  const core = client();
+  return to ? core.requestTo(to, method, params, context, options) : core.request(method, params, context, options);
+}
+
+/**
  * Whether `page` is a PageContext the core can decode (fc-protocol's
  * `PageContext`): `origin` and `top_origin` strings, `frame` and
  * `navigation` unsigned integers, `agent` a boolean or absent, and
@@ -163,8 +173,11 @@ function backendError(err) {
  * owner's signature (`safe.sign_owner`, `safe.message_sign`), whose
  * watchdog is the chain reads' at the least and main's record of the
  * owner decides the rest.
+ *
+ * `to`: the process it goes to alone (`sendTo`), for a Safe's request whose
+ * reads the core makes itself (`safeProcess`); by default the current one.
  */
-async function call(method, params = {}, page = null, { requires = null } = {}) {
+async function call(method, params = {}, page = null, { requires = null, to = null } = {}) {
   const context = contextOf(page);
   try {
     if (isDeviceMethod(method) && drivesDevice(method, params)) {
@@ -176,7 +189,7 @@ async function call(method, params = {}, page = null, { requires = null } = {}) 
         "A Safe owner's signature goes through ledgerCall"
       );
     }
-    return await client().request(method, params, context, {
+    return await sendTo(to, method, params, context, {
       watchdogMs: watchdogMs(method),
       requires,
     });
@@ -266,7 +279,7 @@ async function relayedCall(
   method,
   params,
   page,
-  { capture, ledgerOwner = false, requires, beforeSign = null, hashOnlySurface = null, signal = null }
+  { capture, ledgerOwner = false, requires, beforeSign = null, hashOnlySurface = null, signal = null, to = null }
 ) {
   const relay = getLedgerRelay();
   if (!relay) throw new VaultBackendError(CORE_UNAVAILABLE, 'The identity core is not running');
@@ -283,6 +296,7 @@ async function relayedCall(
       ledgerOwner,
       signal: controller.signal,
       requires,
+      to,
       onSent: (id, generation) => {
         try {
           handle = relay.open({ id, generation }, { prepared, controller, beforeSign, hashOnlySurface });
@@ -316,15 +330,15 @@ async function relayedCall(
  * its plain watchdog. LDG-3's Ledger flows send through this.
  *
  * `ledgerOwner`: whether a `safe.sign_owner` or `safe.message_sign`
- * names a Ledger owner, from main's record of it. `page` and `requires`
- * are `call`'s; `onSent` and `signal` the client's (service-client.js
+ * names a Ledger owner, from main's record of it. `page`, `requires` and
+ * `to` are `call`'s; `onSent` and `signal` the client's (service-client.js
  * `requestTo`).
  */
 async function ledgerCall(
   method,
   params,
   page = null,
-  { ledgerOwner = false, onSent = null, signal = null, requires = null } = {}
+  { ledgerOwner = false, onSent = null, signal = null, requires = null, to = null } = {}
 ) {
   const context = contextOf(page);
   try {
@@ -332,7 +346,7 @@ async function ledgerCall(
     const watchdog = drivesDevice(method, params, { ledgerOwner })
       ? { deviceWatchdogMs: ms }
       : { watchdogMs: ms };
-    return await client().request(method, params, context, {
+    return await sendTo(to, method, params, context, {
       ...watchdog,
       onSent,
       signal,
@@ -471,10 +485,11 @@ function safeError(err) {
  */
 // The `safe.*` methods whose reads the core makes itself, on chain 100
 // (core-deadlines.js's session and device rows): each waits for the running
-// core's chain data to be configured first (core/chain.js
-// `whenChainServing`), as main's own chain requests wait for it. Sent before
-// (a Safe's card asked as the app starts), the core would find no endpoint
-// and answer the read unverified.
+// core's chain data to be configured first, as main's own chain requests
+// wait for it, and goes to that process alone (`safeProcess`). Sent before
+// (a Safe's card asked as the app starts), or to a replacement whose chain
+// data isn't configured yet, the core would find no endpoint and answer
+// the read unverified.
 const SAFE_CHAIN_READS = new Set([
   'safe.status',
   'safe.deploy',
@@ -487,14 +502,26 @@ const SAFE_CHAIN_READS = new Set([
   'safe.sign_owner',
 ]);
 
-async function whenSafeReads(method) {
-  if (SAFE_CHAIN_READS.has(method)) await require('./chain').whenChainServing();
+/**
+ * The process a `safe.*` request of `method` goes to (`call`'s `to`): for
+ * one whose reads the core makes itself, the one whose chain data is
+ * configured (core/chain.js `chainServingGeneration`), which it waits for;
+ * that process gone meanwhile (a restart), it fails `core_unavailable`,
+ * unsent. Null for any other, or while the core runs no chain data.
+ */
+async function safeProcess(method) {
+  if (!SAFE_CHAIN_READS.has(method)) return null;
+  try {
+    return await require('./chain').chainServingGeneration();
+  } catch (err) {
+    throw backendError(err);
+  }
 }
 
 async function safeCall(method, params, caller, requires) {
   try {
-    await whenSafeReads(method);
-    return await call(method, params, caller, { requires });
+    const to = await safeProcess(method);
+    return await call(method, params, caller, { requires, to });
   } catch (err) {
     throw safeError(err);
   }
@@ -542,12 +569,13 @@ function ledgerOwner(owner) {
  */
 async function safeOwnerCall(method, params, caller, { onSent, signal, requires }) {
   try {
-    await whenSafeReads(method);
+    const to = await safeProcess(method);
     return await ledgerCall(method, params, caller, {
       ledgerOwner: ledgerOwner(params.owner),
       onSent,
       signal,
       requires,
+      to,
     });
   } catch (err) {
     throw safeError(err);
@@ -568,13 +596,14 @@ async function safeOwnerCall(method, params, caller, { onSent, signal, requires 
 async function safeDeviceCall(method, params, caller, device, requires) {
   const { path, typedData, expectedHash, hashOnlySurface = null, signal = null } = device;
   try {
-    await whenSafeReads(method);
+    const to = await safeProcess(method);
     return await relayedCall(method, params, caller, {
       capture: { path, typedData, expectedHash },
       ledgerOwner: true,
       requires,
       hashOnlySurface,
       signal,
+      to,
     });
   } catch (err) {
     throw safeError(err);

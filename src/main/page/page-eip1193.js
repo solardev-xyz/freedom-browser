@@ -291,7 +291,7 @@ function defaultDependencies() {
       require('../wallet/selected-chain').selectChainForPage(windowId, chainId),
     agentPrompt: async (guestId, prompt, options) =>
       (agentPromptRoute ? agentPromptRoute(guestId, prompt, options) : { handled: false }),
-    whenChainServing: () => require('../core/chain').whenChainServing(),
+    chainServingGeneration: () => require('../core/chain').chainServingGeneration(),
   };
 }
 
@@ -538,7 +538,7 @@ function createEip1193Relay(deps = {}) {
     isVaultUnlocked,
     discardToken,
     agentPrompt,
-    whenChainServing,
+    chainServingGeneration,
     coreRequests,
   } = { ...defaultDependencies(), ...deps };
 
@@ -873,16 +873,20 @@ function createEip1193Relay(deps = {}) {
     let world = await worldFor(context, method);
     // A Safe's send (`maySendFromSafe`) reads the Safe in the core before its
     // prompt: sent before the running core's chain data is configured (as
-    // the app starts), the core would find no Gnosis endpoint and refuse it
-    // unverified, with no prompt. It waits for that first (core/chain.js
-    // `whenChainServing`, which resolves at once once configured), as main's
-    // own Safe requests do (vault-backend.js `SAFE_CHAIN_READS`), and the
-    // world is read again after the wait.
+    // the app starts), or to a replacement process whose chain data isn't
+    // configured yet, the core would find no Gnosis endpoint and refuse it
+    // unverified, with no prompt. It waits for the process whose chain data
+    // is configured and goes to it alone (core/chain.js
+    // `chainServingGeneration`, at once once configured; `to`), as main's
+    // own Safe requests do (vault-backend.js `safeProcess`); that process
+    // gone meanwhile, the page gets -32603, nothing sent. The world is read
+    // again after the wait.
+    let to = null;
     if (maySendFromSafe(method, world)) {
       try {
-        await whenChainServing();
-      } catch {
-        // The request goes, and the core answers it.
+        to = await chainServingGeneration();
+      } catch (err) {
+        return failure(err);
       }
       world = await worldFor(context, method);
     }
@@ -923,7 +927,7 @@ function createEip1193Relay(deps = {}) {
     let answer;
     let reply = null;
     try {
-      reply = await client.request('eip1193.request', body, { caller: 'page', page }, {
+      const options = {
         watchdogMs: read(watchdogMs, null),
         signal: context.signal,
         requires,
@@ -932,7 +936,11 @@ function createEip1193Relay(deps = {}) {
           entry.generation = generation;
           remove = running.add(generation, id, entry);
         },
-      });
+      };
+      const pageContext = { caller: 'page', page };
+      reply = await (to
+        ? client.requestTo(to, 'eip1193.request', body, pageContext, options)
+        : client.request('eip1193.request', body, pageContext, options));
     } catch (err) {
       // Refused in main, unsent: the process it would go to checks no name.
       answer = requires && err?.code === REQUIREMENT_UNMET ? keylessAnswer(method) : failure(err);
