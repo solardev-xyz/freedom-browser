@@ -29,8 +29,15 @@ module.exports = {
   // ../../src/main/core/vault-backend's radicleDid, which left main with the
   // add-on: a key file's did:key, from its raw Ed25519 public key (0xed01
   // multicodec prefix, base58btc), as the core's keys.radicle_did answers.
-  radicleDid: async (publicKey) =>
-    `did:key:z${require('ethers').encodeBase58(Buffer.concat([Buffer.from([0xed, 0x01]), Buffer.from(publicKey)]))}`,
+  // Like the core, it refuses a key that isn't exactly 32 bytes.
+  radicleDid: async (publicKey) => {
+    const key = Buffer.from(publicKey);
+    if (key.length !== 32) {
+      throw Object.assign(new Error('public_key must be 32 bytes'), { code: 'invalid_argument' });
+    }
+    const multicodec = Buffer.concat([Buffer.from([0xed, 0x01]), key]);
+    return `did:key:z${require('ethers').encodeBase58(multicodec)}`;
+  },
   // ./wallet/ledger/transport
   readAddresses: async (paths) => paths.map(() => state.device),
   // ./wallet/remote/account-proof
