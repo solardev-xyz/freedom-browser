@@ -13,6 +13,7 @@
 const path = require('path');
 const { test, expect } = require('./fixtures');
 const { approvalsPage, approvalsState, chromeWindowId, decideInPanel } = require('./approvals-fixtures');
+const { startFakeRadicle, stopFakeRadicle, radicleState, finishClone } = require('./fake-radicle');
 
 const repoRoot = path.resolve(__dirname, '..');
 
@@ -38,87 +39,6 @@ const page = (title) => ({
     }
   </script><h1>${title}</h1>`,
 });
-
-/** Main's Radicle manager, started over the add-on's calls stubbed in main. */
-const startFakeRadicle = (electronApp) =>
-  electronApp.evaluate(async (_electron, root) => {
-    const load = process.mainModule.require;
-    const embedded = load(`${root}/src/main/radicle-embedded`);
-    const state = { clones: [], unseeded: [], seeded: [], finish: [] };
-    const saved = {};
-    const patch = (name, fn) => {
-      saved[name] = embedded[name];
-      embedded[name] = fn;
-    };
-    let started = false;
-    patch('isAvailable', () => true);
-    patch('isStarted', () => started);
-    patch('start', async () => {
-      started = true;
-      return { did: 'did:key:z6MkE2e' };
-    });
-    patch('shutdown', async () => {
-      started = false;
-      return { ok: true };
-    });
-    patch('connectSeeds', async () => ({ connected: 0, target: 0, targetReached: true }));
-    // The clone writes the seeding policy as it starts, as the native one
-    // does, and finishes when a test says so.
-    patch('cloneRepoWithProgress', (rid, _timeout, onProgress) =>
-      new Promise((resolve) => {
-        state.clones.push(rid);
-        if (!state.seeded.includes(rid)) state.seeded.push(rid);
-        onProgress({ phase: 'connecting', nid: 'z6MkPeer' });
-        state.finish.push(() => resolve({ ok: true }));
-      })
-    );
-    patch('cancelClone', async () => ({ cancelled: true }));
-    patch('unseedRepo', async (rid) => {
-      state.unseeded.push(rid);
-      state.seeded = state.seeded.filter((r) => r !== rid);
-      return { unseeded: true };
-    });
-    patch('listSeededRepos', async () => state.seeded.map((rid) => ({ rid })));
-    patch('seeders', async () => ({ seeding: 2 }));
-    patch('repoInfo', async () => {
-      throw new Error('not found');
-    });
-    patch('status', async () => ({ connectedPeers: 1 }));
-    patch('listRepos', async () => []);
-    patch('identity', async () => ({ did: 'did:key:z6MkE2e', nid: 'z6MkE2e', alias: 'e2e' }));
-    globalThis.__fakeRadicle = { state, saved, embedded };
-    // The add-on, development builds' rollback (FREEDOM_RADICLE_BACKEND=addon),
-    // runs the stubbed node: under freedom-radicled's hold-lock (the job
-    // downloads it), on a home with the key file the core writes for a vault
-    // (radicle/radicled-gate.js, addonHomeRefusal).
-    process.env.FREEDOM_RADICLE_BACKEND = 'addon';
-    const fs = load('fs');
-    const path = load('path');
-    const home = await load(`${root}/src/main/profile-paths`).prepareRadicleDataDir();
-    const keys = path.join(home, 'keys');
-    if (!fs.existsSync(path.join(keys, 'radicle'))) {
-      fs.mkdirSync(keys, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(path.join(keys, 'radicle'), 'e2e key', { mode: 0o600 });
-    }
-    return load(`${root}/src/main/radicle-manager`).startRadicle();
-  }, repoRoot);
-
-const stopFakeRadicle = (electronApp) =>
-  electronApp.evaluate(async (_electron, root) => {
-    const fake = globalThis.__fakeRadicle;
-    if (!fake) return;
-    for (const finish of fake.state.finish) finish();
-    await process.mainModule.require(`${root}/src/main/radicle-manager`).stopRadicle();
-    Object.assign(fake.embedded, fake.saved);
-    delete process.env.FREEDOM_RADICLE_BACKEND;
-    globalThis.__fakeRadicle = null;
-  }, repoRoot);
-
-const radicleState = (electronApp) =>
-  electronApp.evaluate(() => {
-    const { clones, unseeded, seeded } = globalThis.__fakeRadicle.state;
-    return { clones: clones.slice(), unseeded: unseeded.slice(), seeded: seeded.slice() };
-  });
 
 function inTab(win, url, script) {
   return win.evaluate(
@@ -238,7 +158,7 @@ test('seeding through main: main\'s node prompt in the sidebar, each node action
   expect((await radicleState(electronApp)).clones).toEqual([RID]);
   // The fetch's statuses reach the page from main; then the clone finishes.
   await expect.poll(() => seedStates(win, DAPP)).toContain(`${RID} fetching`);
-  await electronApp.evaluate(() => globalThis.__fakeRadicle.state.finish.shift()());
+  await finishClone(electronApp);
   await expect.poll(() => seedStates(win, DAPP)).toContain(`${RID} fetched`);
 
   // A sync restarts the seeded repository's fetch, with no prompt.
@@ -247,7 +167,7 @@ test('seeding through main: main\'s node prompt in the sidebar, each node action
   expect((await radicleState(electronApp)).clones).toEqual([RID, RID]);
   await start(win, DAPP, 'status', 'radicle_getSeedStatus', { rid: RID });
   await expect.poll(() => outcome(win, DAPP, 'status')).toMatchObject({ ok: { rid: RID, state: 'fetching' } });
-  await electronApp.evaluate(() => globalThis.__fakeRadicle.state.finish.shift()());
+  await finishClone(electronApp);
 
   // An unseed: main's prompt again.
   await start(win, DAPP, 'unseed', 'radicle_unseed', { rid: RID });
