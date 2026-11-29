@@ -71,7 +71,9 @@ const READ_TIMEOUT_MS = 10_000;
 // a feed read (its interactive timeout).
 const FEED_WRITE_TIMEOUT_MS = 60_000;
 const FEED_READ_TIMEOUT_MS = 10_000;
-// swarm-service.js's selectBestBatch.
+// The room `chooseBatch` asks of a batch beyond the upload's size, as the
+// deleted JS backend's selectBestBatch asked (fc-swarm-provider stamps.rs's
+// SIZE_SAFETY_MARGIN is the same 1.5).
 const SIZE_SAFETY_MARGIN = 1.5;
 const VAULT_LOCKED_MESSAGE = 'Vault is locked';
 // swarm.feed's refusal of an owner that is no longer the vault's (cored
