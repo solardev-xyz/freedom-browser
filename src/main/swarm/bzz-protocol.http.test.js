@@ -953,6 +953,23 @@ describe('bzz: a streamed upload to the bundled node over HTTP', () => {
     await expect(res.json()).resolves.toEqual({ reference: 'ab' });
   });
 
+  // A zstd frame names its window; one past 8 MiB (RFC 9659's limit, undici
+  // 8.x's ZSTD_d_windowLogMax 23) fails the answer's body, as the decoder's
+  // memory isn't charged (Codex round 3 on #1400). Hand-made frames: magic,
+  // a header with a window descriptor and no content size, one raw block.
+  const zstdFrame = (windowDescriptor, body) =>
+    Buffer.concat([Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x00, windowDescriptor, (body.length << 3) | 1, 0, 0]), body]);
+
+  test('a zstd frame naming an 8 MiB window decodes; one naming 128 MiB fails its body', async () => {
+    const json = Buffer.from('{"reference":"ab"}');
+    answering(201, { 'Content-Encoding': 'zstd', 'Content-Type': 'application/json' }, zstdFrame(0x68, json));
+    const ok = await upload(pulled(2).stream);
+    await expect(ok.json()).resolves.toEqual({ reference: 'ab' });
+    answering(201, { 'Content-Encoding': 'zstd', 'Content-Type': 'application/json' }, zstdFrame(0x88, json));
+    const big = await upload(pulled(2).stream);
+    await expect(big.arrayBuffer()).rejects.toThrow();
+  });
+
   test.each([
     ['five gzip', ['gzip', 'gzip', 'gzip', 'gzip', 'gzip']],
     ['each coding once', ['zstd', 'gzip', 'br', 'deflate', 'x-gzip']],

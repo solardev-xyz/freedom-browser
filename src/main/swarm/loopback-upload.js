@@ -89,6 +89,8 @@ function terminated(cause) {
 const MAX_CONTENT_ENCODINGS = 5;
 // Whether this Node has Zstandard (undici's runtime feature `zstd`).
 const HAS_ZSTD = typeof zlib.createZstdDecompress === 'function';
+// zstd's largest window this decoder takes (RFC 9659's 8 MiB, undici 8.x's `ZSTD_d_windowLogMax: 23`).
+const ZSTD_WINDOW_LOG_MAX = 23;
 
 /**
  * undici's inflate (`InflateStream`): zlib's wrapper when the first byte
@@ -173,10 +175,16 @@ function decoders(contentEncoding) {
         })
       );
     } else if (coding === 'zstd' && HAS_ZSTD) {
+      // Electron's bundled undici (7.30.1) leaves zstd's window at libzstd's
+      // default, 2^27 bytes; here it is bounded at 8 MiB (2^23), as undici
+      // 8.x bounds it after RFC 9659, since the decoder's native memory is
+      // outside the Swarm I/O charge (Codex round 3 on #1400). A frame that
+      // needs more fails the answer's body.
       out.push(
         zlib.createZstdDecompress({
           flush: zlib.constants.ZSTD_e_continue,
           finishFlush: zlib.constants.ZSTD_e_end,
+          params: { [zlib.constants.ZSTD_d_windowLogMax]: ZSTD_WINDOW_LOG_MAX },
         })
       );
     } else {
