@@ -48,6 +48,7 @@ const {
   coredBinaries,
   digests,
   openFiles,
+  takePreviousHello,
   watchWrites,
 } = require('../../../test/helpers/store-handover');
 const { createIpcMainMock } = require('../../../test/helpers/main-process-test-utils');
@@ -188,6 +189,7 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
       grantArgs: binary !== previous,
     });
     if (storeMoved) client.service = _internal.coreService(storeMoved);
+    if (binary === previous) takePreviousHello(client);
     if (keychain) {
       const { createHelperRunner, registerKeystoreShell } = require('../core/keystore-shell');
       registerKeystoreShell(client, { runner: createHelperRunner({ command: binary }) });

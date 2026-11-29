@@ -141,6 +141,10 @@ function setup({ approvalsDocument = false, deviceDeps = {}, coreSendDeps = {}, 
     // waits on before it reads `names`.
     resolutions: [],
     nameHold: null,
+    // The running core's chain data (core/chain.js `whenChainServing`):
+    // while set, a promise each wait for it waits on; each wait counted.
+    chainHold: null,
+    chainWaits: 0,
   };
   const networks = {
     1: { name: 'Ethereum', nativeSymbol: 'ETH' },
@@ -177,6 +181,10 @@ function setup({ approvalsDocument = false, deviceDeps = {}, coreSendDeps = {}, 
     }),
     isVaultUnlocked: async () => state.unlocked,
     discardToken: (token) => state.discarded.push(token),
+    whenChainServing: async () => {
+      state.chainWaits += 1;
+      await state.chainHold;
+    },
     // The core's Safe backend, whose hello declares `safe3` (SAFE-3's PR 7).
   });
   const sent = [];
@@ -2416,7 +2424,7 @@ describe('transport_key for a DNS name over IPNS (0012 APR-5f, APB-4e)', () => {
               const { id, method, params, context } = frame.message;
               this.requests.push({ method, params, context });
               let result = {};
-              if (method === 'core.hello') result = { protocol: 2, core_version: version, capabilities: ['streams'] };
+              if (method === 'core.hello') result = { protocol: 2, core_version: version, capabilities: ['streams'], safe3: true };
               else if (method === 'eip1193.request') result = { result: params.method === 'personal_sign' ? '0x5167' : [ACCOUNT] };
               this.stdout.write(encodeFrame({ type: 'response', id, result }));
             }
@@ -2626,6 +2634,59 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
     env.state.grants.set('*', { walletIndex: SAFE });
     return { env, paid, safe };
   }
+
+  // Under `safe3` the core reads the Safe inside the page's request, before
+  // its prompt: as the app starts, before the running core's chain data is
+  // configured, it would find no Gnosis endpoint (r1 of #1399).
+  test("as the app starts, a send that may be a Safe's waits for the core's chain data before it goes; then it goes, with the world read again, and prompts", async () => {
+    const { env } = coreSetup();
+    let release;
+    env.state.chainHold = new Promise((resolve) => {
+      release = resolve;
+    });
+    const page = env.tab();
+    asking(env, builtAsk());
+    const asked = page.ask('eth_sendTransaction', [CALL]);
+    await flush();
+    await flush();
+    expect(env.state.chainWaits).toBe(1);
+    expect(env.core.sent).toEqual([]);
+    expect(env.prompts()).toEqual([]);
+    // Meanwhile the Safe was renamed: the world sent is the one read after.
+    env.state.wallets = DEVICE_WALLETS.map((wallet) => (wallet.index === SAFE ? { ...wallet, name: 'Treasury' } : wallet));
+    release();
+    await flush();
+    await flush();
+    expect(env.core.sent).toHaveLength(1);
+    expect(env.core.sent[0].method).toBe('eip1193.request');
+    expect(env.core.sent[0].params.world.wallets.find((wallet) => wallet.index === SAFE).name).toBe('Treasury');
+    const [shown] = env.prompts();
+    expect(shown).toMatchObject({ kind: 'eth.send', view: { safeTx: { nonce: 7 } } });
+    expect(await env.decide(shown.handle, false, {})).toEqual({ ok: true });
+    expect((await asked).error.code).toBe(4001);
+  });
+
+  test("no other request waits for the core's chain data: a send on another chain, a send while no Safe is listed, a Safe's signature, a read", async () => {
+    const { env } = coreSetup();
+    env.state.chainHold = new Promise(() => {});
+    env.core.script = async () => ({ result: '0x1' });
+    const page = env.tab();
+    // Chain 1 (the window's): a Safe signs on Gnosis only.
+    env.state.selected.set(1, 1);
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: '0x1' });
+    env.state.selected.delete(1);
+    expect(await page.ask('personal_sign', [MESSAGE, SAFE_ADDRESS])).toEqual({ result: '0x1' });
+    expect(await page.ask('eth_chainId', [])).toEqual({ result: '0x1' });
+    env.state.wallets = DEVICE_WALLETS.filter((wallet) => wallet.type !== 'safe');
+    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: '0x1' });
+    expect(env.core.sent.map(({ params }) => params.method)).toEqual([
+      'eth_sendTransaction',
+      'personal_sign',
+      'eth_chainId',
+      'eth_sendTransaction',
+    ]);
+    expect(env.state.chainWaits).toBe(0);
+  });
 
   test("the prompt shows the core's SafeTx by its nonce; its approve's safe-send for exactly that SafeTx is proposed under the page with its handle, its board shown; the page gets the execution's hash", async () => {
     const { env, safe } = coreSetup();

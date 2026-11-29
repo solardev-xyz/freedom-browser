@@ -11,9 +11,9 @@
  * - the stores' requirements: `vault_meta` for all, `safe_pending` too for
  *   the five that read or write the pending store, refused in main,
  *   unsent;
- * - a site's `safe.propose` (SAFE-3's PR 7) goes only to a core that took
- *   the hello's `safe3`, which main always declares: to a core before
- *   0.32.0 it is refused in main, unsent;
+ * - main always declares the hello's `safe3` (SAFE-3's PR 7), and a core
+ *   that doesn't echo it (before 0.32.0) fails the handshake: no Safe
+ *   request reaches it;
  * - a refusal's `data.safe` takes main's code (wallet/safe/errors.js);
  * - a Safe owner's signature goes through `ledgerCall` only, `ledgerOwner`
  *   from main's own record of the owner.
@@ -27,6 +27,7 @@ const { METHOD_CLASSES } = require('./core-deadlines');
 const { CORE_SAFE_CODES } = require('../wallet/safe/errors');
 const {
   DEFAULT_RESULTS,
+  FakeSafeCore,
   SAFE_ROWS,
   SESSION_ID,
   PROXY_FACTORY,
@@ -692,25 +693,34 @@ describe("the safe namespace's params are the core's", () => {
     expect(made.core.hello.store_moved).toEqual(expect.arrayContaining(BOTH));
   });
 
-  test("a site's propose goes only to a core that took safe3: to a core before 0.32.0, refused in main, unsent", async () => {
-    const site = (s) =>
-      s.propose({ safe: 7, safe_tx_hash: TX_HASH, authorization: { token: TOKEN, handle: HANDLE } }, PAGE);
-    const wallet = (s) => s.propose({ safe: 7, safe_tx_hash: TX_HASH, authorization: { token: TOKEN } });
-    for (const options of [{ takesSafe3: false }]) {
-      made = await setup(options);
-      const { core, vaultBackend, client } = made;
-      expect(client.hello.safe3).toBe(false);
-      await expect(site(vaultBackend.safe)).rejects.toMatchObject({
-        name: 'VaultBackendError',
-        code: 'requirement_unmet',
-      });
-      expect(core.sent('safe.propose')).toEqual([]);
-      // The wallet's own goes as before.
-      await expect(wallet(vaultBackend.safe)).resolves.toEqual(DEFAULT_RESULTS['safe.propose']);
-      expect(core.sent('safe.propose')).toHaveLength(1);
-      await made.client.stop();
-      made = null;
-    }
+  test('a core before 0.32.0 (its hello without the safe3 echo) fails the handshake: no Safe request reaches it', async () => {
+    const { CoreClient } = require('./core-client');
+    const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const cores = [];
+    const client = new CoreClient({
+      spawn: () => {
+        const core = new FakeSafeCore({ takesSafe3: false });
+        cores.push(core);
+        return core;
+      },
+      command: '/bin/freedom-cored',
+      args: ['serve'],
+      log,
+      grantRoot: require('os').tmpdir(),
+    });
+    const started = client.start().then(
+      () => 'started',
+      () => 'refused'
+    );
+    for (let i = 0; i < 200 && log.error.mock.calls.length === 0; i += 1) await ticks();
+    expect(log.error).toHaveBeenCalledWith('[Core] invalid core.hello result');
+    expect(cores[0].hello.safe3).toBe(true);
+    // Nothing after the hello (the fake lists the requests past it).
+    expect(cores[0].methods()).toEqual([]);
+    expect(client.hello?.safe3).not.toBe(true);
+    await client.stop();
+    expect(await started).toBe('refused');
+    for (const core of cores) expect(core.methods().filter((method) => method.startsWith('safe.'))).toEqual([]);
   });
 });
 

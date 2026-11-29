@@ -86,10 +86,10 @@
  *   legacy `safe-send`, `approval.spend` spends no legacy `safe-send`, and
  *   `sign.transaction` under `shell` signs a Safe's deployment only with
  *   its `executor-send` token. A core that took it echoes `safe3: true`
- *   (cored 0.32.0); one before it ignores the field, and its answer,
- *   without it, reads as not taken (`safe3: false`), so a site's
- *   `safe.propose` (`requiresSafe3`) fails `requirement_unmet` in main. An
- *   echo that isn't `true` fails the hello.
+ *   (cored 0.32.0). With no Safe path left in main, the echo is required:
+ *   an answer without it (a core before 0.32.0, which ignores the field)
+ *   or with anything but `true` fails the hello, so no Safe request ever
+ *   goes to a process that runs Safes another way.
  * - **The protocol** is 2 (design 0009), the only one the client speaks.
  *   Main and the core ship pinned together (0001), and the pinned core
  *   (0.34.0) speaks only 2: it answers a hello at any other protocol,
@@ -269,21 +269,11 @@ function validStoreEcho(value, sent) {
   return value;
 }
 
-/**
- * The hello answer's `safe3` (design 0016, C1): `true` once the core took
- * the field main declares, `false` for an answer without it (a core before
- * 0.32.0); undefined for a malformed one: anything but `true`.
- */
-function validSafe3Echo(value) {
-  if (value === undefined) return false;
-  return value === true ? true : undefined;
-}
-
 /** The public part of a valid hello result, or null: protocol 2, the
  * core's capabilities say `streams`, its `store_moved` echo names only
- * stores in `sent` (the hello's own `store_moved`), each once, its `safe3`
- * echo, if any, is `true`, and its `confinement`, when it sends one, is a
- * report. */
+ * stores in `sent` (the hello's own `store_moved`), each once, it echoes
+ * `safe3: true` (design 0016, C1: a core before 0.32.0 sends none), and
+ * its `confinement`, when it sends one, is a report. */
 function validHello(result, sent = STORE_MOVED) {
   if (!isObject(result) || result.protocol !== PROTOCOL_VERSION) return null;
   if (typeof result.core_version !== 'string' || !CORE_VERSION.test(result.core_version)) {
@@ -304,8 +294,7 @@ function validHello(result, sent = STORE_MOVED) {
   if (storeMoved === undefined) return null;
   const confinement = validCoreConfinement(result.confinement);
   if (confinement === undefined) return null;
-  const tookSafe3 = validSafe3Echo(result.safe3);
-  if (tookSafe3 === undefined) return null;
+  if (result.safe3 !== true) return null;
   return {
     protocol: PROTOCOL_VERSION,
     core_version: result.core_version,
@@ -313,7 +302,7 @@ function validHello(result, sent = STORE_MOVED) {
     node_recovery: nodeRecovery,
     store_moved: Object.freeze([...storeMoved]),
     confinement,
-    safe3: tookSafe3,
+    safe3: true,
   };
 }
 
@@ -436,9 +425,9 @@ function coreServiceFor(storeMoved) {
 
 /**
  * A site's `safe.propose`'s `requires` (design 0016, C1): only to a
- * process whose hello's `safe3` the core took, so a core that didn't (one
- * before 0.32.0) never gets one, and the request fails `requirement_unmet`
- * in main.
+ * process whose hello's `safe3` the core took. The hello itself requires
+ * the echo (`validHello`), so every process main writes to took it; this
+ * stays the request's own check.
  */
 function requiresSafe3(hello) {
   return hello?.safe3 === true;

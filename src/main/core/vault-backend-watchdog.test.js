@@ -57,6 +57,7 @@ class FakeChild extends EventEmitter {
       result = {
         protocol: 2,
         core_version: '0.1.0',
+        safe3: true,
         capabilities: ['streams'],
         store_moved: ['vault_meta'],
       };

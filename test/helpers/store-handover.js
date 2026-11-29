@@ -90,8 +90,32 @@ async function startCore({
     grantArgs,
   });
   if (storeMoved) client.service = _internal.coreService(storeMoved);
+  if (!grantArgs) takePreviousHello(client);
   if (beforeStart) await beforeStart(client);
   await client.start();
+  return client;
+}
+
+/**
+ * Takes the previous release's hello on `client`, for design 0013's
+ * handover tests. 0.22.0 predates SAFE-3's `safe3` echo (cored 0.32.0),
+ * which main's hello requires (core-client.js `validHello`): the app
+ * refuses it. Here it runs only to write and read the stores in its own
+ * format, so its hello, which has no `safe3`, is taken as if it echoed it.
+ * Call after any change to `client.service`; `startCore` calls it for a
+ * client made with `grantArgs: false`, as the previous release is.
+ */
+function takePreviousHello(client) {
+  const service = client.service;
+  client.service = {
+    ...service,
+    validHello: (result) =>
+      service.validHello(
+        result !== null && typeof result === 'object' && result.safe3 === undefined
+          ? { ...result, safe3: true }
+          : result
+      ),
+  };
   return client;
 }
 
@@ -494,6 +518,7 @@ const SET_A_WRITES = Object.freeze(
 module.exports = {
   coredBinaries,
   startCore,
+  takePreviousHello,
   watchWrites,
   watchFileTouches,
   digests,

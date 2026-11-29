@@ -436,7 +436,7 @@ async function confirmWalletSend({ sender, safeIndex, request, approvals }) {
   if (!approvals) return confirmOnChrome(safeIndex, request);
   const payload = await prepare(safeIndex, request);
   const outcome = await approvals.confirm(
-    { sender, kind: signing().KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false, built: true },
+    { sender, kind: signing().KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false },
     () => mint(safeIndex, payload)
   );
   return outcome.approved

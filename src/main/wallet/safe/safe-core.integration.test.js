@@ -48,6 +48,9 @@
  * - **A site's send:** the core reads the Safe before its prompt, which
  *   shows the SafeTx by its nonce; the `{ device }` recorded and proposed
  *   under the page; executed past the site's guard, the hash to the page.
+ * - **A site's send as the core starts:** with the core's first chain
+ *   configuration held, the send waits for it, unwritten; once it goes,
+ *   the core reads the Safe and prompts.
  *
  * Skipped unless FREEDOM_CORED_PATH points at a build, or
  * FREEDOM_CORED_SAFE_TEST=1 asks for the binary `npm run core:download`
@@ -454,6 +457,49 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
       expect(executed).toMatchObject({ safe: getAddress(safeA.address), safeTxHash, ok: true });
       expect(stub.sent.at(-1).hash).toBe(answer.result);
       expect(stub.balanceOf(to)).toBe(value);
+      expect(await transactions.getSafeSendState(safeA.index)).toBeNull();
+    });
+
+    // As the app starts, the core's chain data waits for chain-config.js's
+    // first chain.configure (once the endpoints' checks settle). A site's
+    // send from a Safe written to the core before it would find no Gnosis
+    // endpoint for the Safe's reads, and fail unverified with no prompt (r1
+    // of #1399): it waits for the chain data (page-eip1193.js, core/chain.js
+    // whenChainServing), then the core reads the Safe and prompts.
+    test("as the core starts, a site's send waits for the core's chain data: then the core reads the Safe and its prompt shows the SafeTx", async () => {
+      let release;
+      const held = new Promise((resolve) => {
+        release = resolve;
+      });
+      await restartCore(world, { chainHeld: held });
+      const written = [];
+      const request = world.client.request.bind(world.client);
+      world.client.request = (method, ...rest) => {
+        written.push(method);
+        return request(method, ...rest);
+      };
+      const to = Wallet.createRandom().address;
+      const before = stub.calls.length;
+      let settled = null;
+      const asked = env.asking(page, 'eth_sendTransaction', [{ from: safeA.address, to, value: '0x1' }]);
+      asked.answer.then((answer) => {
+        settled = answer;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      // Held: no answer (written early, the core would refuse it, finding
+      // no Gnosis endpoint), nothing written to the core, no read.
+      expect(settled).toBeNull();
+      expect(written).not.toContain('eip1193.request');
+      expect(safeReads(stub.calls.slice(before), safeA.address).size).toBe(0);
+      release();
+      const shown = await asked.prompt();
+      expect(shown).toMatchObject({ kind: 'eth.send' });
+      expect(shown.view.safeTx).toEqual({ nonce: 1 });
+      const reads = safeReads(stub.calls.slice(before), safeA.address);
+      expect(reads.get(0)).toEqual(EIGHT);
+      expect(reads.get(1)).toEqual(EIGHT);
+      expect(await env.decide(shown.handle, false, {})).toEqual({ ok: true });
+      expect((await asked.answer).error).toMatchObject({ code: 4001 });
       expect(await transactions.getSafeSendState(safeA.index)).toBeNull();
     });
   });

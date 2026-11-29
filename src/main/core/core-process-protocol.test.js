@@ -60,6 +60,7 @@ const HELLO = {
   core_version: '0.34.0',
   capabilities: ['streams', 'fragments'],
   node_recovery: null,
+  safe3: true,
 };
 
 afterEach(() => jest.restoreAllMocks());

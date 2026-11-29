@@ -532,17 +532,6 @@ describe('refused: nothing proposed or recorded, the token burnt', () => {
     safeApprovals.reserveSend(5).release();
   });
 
-  test("a core that didn't take safe3 (before 0.32.0) never gets a site's propose: refused in main, unsent", async () => {
-    await setup({}, { takesSafe3: false });
-    expect(fake.hello.safe3).toBe(true);
-    expect(made.client.hello.safe3).toBe(false);
-    const { context, sends } = pageRequest();
-    const answer = await sends.device(context, DEVICE, PAGE);
-    expect(answer.error.code).toBe(-32603);
-    expect(fake.sent('safe.propose')).toEqual([]);
-    expect(records.recordFor(5)).toBeNull();
-  });
-
   test("main's own start of a site's SafeTx (the legacy path) is gone", () => {
     expect(transactions.reserveSafeSend).toBeUndefined();
     expect(transactions.startSafeSend).toBeUndefined();

@@ -158,7 +158,13 @@ function gnosisRegistry(urls) {
 }
 
 /** A CoreClient for the core at `world.identityDir`, its chain data and relay attached; started. */
-async function startCore(world) {
+/**
+ * Starts the world's core. `chainHeld`, a promise: the chain
+ * configuration's `chain.configure` waits on it, as the app's first one
+ * waits for the endpoints' checks, so the running core has no chain data
+ * until it settles; the start doesn't wait for it.
+ */
+async function startCore(world, { chainHeld = null } = {}) {
   const { CoreClient, PROTOCOL_VERSION_STREAMS } = require(main('core/core-client.js'));
   const { ChainConfig } = require(main('core/chain-config.js'));
   const { BroadcastRecords } = require(main('core/chain-broadcasts.js'));
@@ -192,6 +198,13 @@ async function startCore(world) {
   });
   const exits = [];
   client.on('exit', (exit) => exits.push(exit));
+  if (chainHeld) {
+    const requestTo = client.requestTo.bind(client);
+    client.requestTo = async (gen, method, ...rest) => {
+      if (method === 'chain.configure') await chainHeld;
+      return requestTo(gen, method, ...rest);
+    };
+  }
   const config = new ChainConfig({
     client,
     sources: { registry: gnosisRegistry(world.urls), myotis: { NETWORKS: new Map() }, logIndexUrls: {} },
@@ -214,7 +227,7 @@ async function startCore(world) {
   require(main('wallet/dapp-permissions.js')).attachCore(client);
   world.pageRelay?.attach(client);
   world.hello = await client.start();
-  await config.whenServing();
+  if (!chainHeld) await config.whenServing();
   world.pid = client.current?.child?.pid;
   await require(main('wallet/safe/pending-store.js')).ready;
   return client;
@@ -275,9 +288,9 @@ async function startSafeCoreWorld(world, { binary, urls, fetch, mnemonic, passwo
 }
 
 /** The core stopped and started again on its directory. */
-async function restartCore(world) {
+async function restartCore(world, options = {}) {
   await world.client.stop();
-  await startCore(world);
+  await startCore(world, options);
   const { vaultBackend } = require(main('core/vault-backend.js'));
   if (!(await vaultBackend.status()).unlocked) await vaultBackend.unlock(world.password);
   return world.client;

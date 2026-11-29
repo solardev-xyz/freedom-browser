@@ -1,6 +1,7 @@
 // The wallet's own approvals in the approvals document (freedom-core design
-// 0011, APS-3): the chrome's `wallet:confirm-signing` for one of the six
-// wallet kinds asks in the window's panel, with main's view of exactly the
+// 0011, APS-3): the chrome's `wallet:confirm-signing` for one of the
+// wallet's kinds (and main's own Safe send, the SafeTx the core built) asks
+// in the window's panel, with main's view of exactly the
 // request the token binds, and is answered yes only on the user's approval
 // there; a fee above the threshold is asked again in the panel itself.
 
@@ -22,11 +23,29 @@ const ABOVE = { ...BELOW, ratio: '4.5', above: true, autoApprove: false };
 const SEND = { chainId: 100, to: TO, value: '1000000000000000000', data: '0x', gasLimit: '21000', maxFeePerGas: '1000000000', maxPriorityFeePerGas: '1000000' };
 const PAYLOADS = {
   'wallet-send': [null, SEND],
-  'safe-send': [1000, { tx: { to: TO, value: '0', data: '0x' }, chainId: 100 }],
+  // The SafeTx the core built (safe/core-sends.js), its token's binding.
+  'safe-send': [
+    1000,
+    {
+      chainId: 100,
+      safeTx: {
+        to: TO,
+        value: '0',
+        data: '0x',
+        operation: 0,
+        safeTxGas: '0',
+        baseGas: '0',
+        gasPrice: '0',
+        gasToken: '0x0000000000000000000000000000000000000000',
+        refundReceiver: '0x0000000000000000000000000000000000000000',
+        nonce: 3,
+      },
+      safeTxHash: HASH,
+    },
+  ],
   'intent-resend': [null, { intentId: 'intent-123', chainId: 100, sender: ACTIVE, nonce: 7, hash: HASH }],
   'intent-replace': [null, { intentId: 'intent-123', chainId: 100, sender: ACTIVE, nonce: 7, to: TO, value: '0', data: '0x', gasLimit: '21000', gasPrice: '3000000000' }],
   'intent-close': [null, { intentId: 'intent-123', chainId: 100, sender: ACTIVE, nonce: 7, hashes: [HASH] }],
-  'executor-send': [0, { chainId: 100, to: SAFE, value: '0', data: '0x6a761202', gasLimit: '90000', gasPrice: '2000000000' }],
 };
 
 // x402 (APS-5): main's token list, its reading of an entry and the paid
@@ -69,11 +88,11 @@ function setup({ verdict = BELOW, atPress = [], wallets = async () => WALLETS, n
 const chrome = { id: 501 };
 const message = (kind, view) => ({ handle: 'c'.repeat(64), revision: 1, guest: null, kind, site: { key: 'freedom:wallet', label: 'Your wallet' }, view });
 
-describe('the six wallet kinds ask in the window\'s panel', () => {
+describe('the wallet kinds ask in the window\'s panel', () => {
   test.each(Object.keys(PAYLOADS))('%s: main\'s view fits its template\'s schema, and an approval says yes', async (kind) => {
     const env = setup();
     const [index, payload] = PAYLOADS[kind];
-    const feeChecked = ['wallet-send', 'intent-replace', 'executor-send'].includes(kind);
+    const feeChecked = ['wallet-send', 'intent-replace'].includes(kind);
     expect(await env.approvals.confirm({ sender: chrome, kind, index: kind === 'wallet-send' ? 0 : index, payload, feeChecked })).toEqual({
       approved: true,
     });
@@ -184,7 +203,7 @@ describe('each decision is released once what it started is done', () => {
 // Codex, #1210: a token that binds an account's index is asked for only
 // with that account, as main's wallet list has it, in the panel.
 describe('an index-bound kind whose account main can\'t show asks nothing', () => {
-  test.each(['wallet-send', 'safe-send', 'executor-send'])('%s: the wallet list unreadable, or no account at its index', async (kind) => {
+  test.each(['wallet-send', 'safe-send'])('%s: the wallet list unreadable, or no account at its index', async (kind) => {
     const [index, payload] = PAYLOADS[kind];
     const bound = kind === 'wallet-send' ? 0 : index;
     const feeChecked = kind !== 'safe-send';
@@ -236,28 +255,55 @@ describe('main\'s views', () => {
   });
 });
 
-describe('a step main runs in a window: a Safe board\'s executor fee (APS-3b)', () => {
-  test('asked in the window named, with no sender; above the threshold, asked again there; minted on the second press', async () => {
-    const env = setup({ verdict: ABOVE });
-    const [index, payload] = PAYLOADS['executor-send'];
-    const minted = jest.fn(() => ({ token: 'executor-token' }));
-    expect(await env.approvals.confirm({ windowId: 4, kind: 'executor-send', index, payload, feeChecked: true }, minted)).toEqual({
+describe("a step main runs in a window: a Safe owner's signature of the SafeTx the core built (safe/ledger-owners.js)", () => {
+  test("asked in the window named, with no sender: the SafeTx's call and its nonce; recorded on the approval", async () => {
+    const env = setup();
+    const [index, payload] = PAYLOADS['safe-send'];
+    const recorded = jest.fn(() => ({ recorded: true }));
+    expect(await env.approvals.confirm({ windowId: 4, kind: 'safe-send', index, payload, feeChecked: false }, recorded)).toEqual({
       approved: true,
-      token: 'executor-token',
+      recorded: true,
     });
-    expect(env.prompts.map((prompt) => [prompt.windowId, prompt.kind, prompt.view.feeAskAgain])).toEqual([
-      [4, 'wallet.executor_send', false],
-      [4, 'wallet.executor_send', true],
-    ]);
-    expect(minted).toHaveBeenCalledTimes(1);
+    expect(env.prompts.map((prompt) => [prompt.windowId, prompt.kind])).toEqual([[4, 'wallet.safe_send']]);
+    expect(env.prompts[0].view).toMatchObject({ tx: { to: TO, value: '0', data: '0x' }, safeTx: { nonce: 3 } });
+    expect(recorded).toHaveBeenCalledTimes(1);
   });
 
   test('a window id wins over a sender; neither is no window', async () => {
     const env = setup();
-    const [index, payload] = PAYLOADS['executor-send'];
-    await env.approvals.confirm({ windowId: 4, sender: chrome, kind: 'executor-send', index, payload, feeChecked: true });
+    const [index, payload] = PAYLOADS['safe-send'];
+    await env.approvals.confirm({ windowId: 4, sender: chrome, kind: 'safe-send', index, payload });
     expect(env.prompts.map((prompt) => prompt.windowId)).toEqual([4]);
-    expect((await env.approvals.confirm({ kind: 'executor-send', index, payload, feeChecked: true })).code).toBe('NO_WINDOW');
+    expect((await env.approvals.confirm({ kind: 'safe-send', index, payload })).code).toBe('NO_WINDOW');
+  });
+});
+
+// The legacy routes are gone (r1 of #1399): no executor fee main mints a
+// token for (the core's own is `confirmCoreFee`), and no Safe send but the
+// SafeTx the core built.
+describe('no legacy Safe route in confirm', () => {
+  test("executor-send isn't a kind confirm asks: it throws, nothing asked, nothing minted", async () => {
+    const env = setup();
+    const minted = jest.fn(() => ({ token: 'executor-token' }));
+    const payload = { chainId: 100, to: SAFE, value: '0', data: '0x6a761202', gasLimit: '90000', gasPrice: '2000000000' };
+    await expect(
+      env.approvals.confirm({ windowId: 4, kind: 'executor-send', index: 0, payload, feeChecked: true }, minted)
+    ).rejects.toThrow('not a wallet kind');
+    expect(PROMPT_KINDS['executor-send']).toBeUndefined();
+    expect(env.prompts).toEqual([]);
+    expect(minted).not.toHaveBeenCalled();
+  });
+
+  test("a Safe send without the core's SafeTx (the old call-only view) throws: nothing asked, nothing minted", async () => {
+    const env = setup();
+    const minted = jest.fn(() => ({ token: 'safe-token' }));
+    for (const payload of [{ tx: { to: TO, value: '0', data: '0x' }, chainId: 100 }, { chainId: 100, safeTx: null }]) {
+      await expect(env.approvals.confirm({ sender: chrome, kind: 'safe-send', index: 1000, payload }, minted)).rejects.toThrow(
+        'only the SafeTx the core built'
+      );
+    }
+    expect(env.prompts).toEqual([]);
+    expect(minted).not.toHaveBeenCalled();
   });
 });
 

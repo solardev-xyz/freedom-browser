@@ -38,7 +38,7 @@
  *   `serve.rs` hello, `approvals.rs`'s `issue`, `spend` and
  *   `deployment_check`): a hello that declares `safe3: true` is taken and
  *   answered with `safe3: true` (unless `takesSafe3` is false: a core
- *   before 0.32.0, which ignores it). Under it, before the script:
+ *   before 0.32.0, which ignores it, and whose hello main refuses). Under it, before the script:
  *   `approval.issue` of `executor-send`, or of a `safe-send` without
  *   `safe_tx` (APR-4's legacy form), is `forbidden`, nothing minted;
  *   `approval.spend` of a legacy `safe-send` is `not_authorized`
@@ -466,7 +466,7 @@ class FakeSafeCore extends EventEmitter {
    * @param {string[]} [options.storeMoved] - the stores it takes, of those main names
    * @param {(message: object, core: FakeSafeCore) => any} [options.script]
    * @param {boolean} [options.takesSafe3] - false for a core before 0.32.0,
-   *   which ignores the hello's `safe3`
+   *   which ignores the hello's `safe3` (main refuses its hello)
    */
   constructor({ storeMoved = ['vault_meta', 'safe_pending'], script = defaultScript, takesSafe3 = true } = {}) {
     super();

@@ -222,6 +222,7 @@ class LedgerAccountsCore extends FakeLedgerCore {
         result: {
           protocol: 2,
           core_version: '0.30.0',
+          safe3: true,
           capabilities: ['vault.status', 'fragments', 'streams', 'ledger.accounts', 'ledger.add'],
           store_moved: echo,
         },

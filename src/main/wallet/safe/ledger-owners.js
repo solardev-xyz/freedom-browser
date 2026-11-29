@@ -255,7 +255,7 @@ async function confirmAgain({ approvals, windowId, safeIndex, safeTxHash }) {
   const payload = { chainId: facts.chainId, safeTx: facts.safeTx, safeTxHash: facts.safeTxHash };
   const { KINDS } = require('../signing-confirmation');
   const outcome = await approvals.confirm(
-    { windowId, kind: KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false, built: true },
+    { windowId, kind: KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false },
     async () => {
       // The entry read again at the decision (Codex round 1 on #1383): one
       // discarded or replaced while the prompt waited records nothing, so a

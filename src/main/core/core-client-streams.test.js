@@ -175,7 +175,8 @@ class FakeCore extends EventEmitter {
 }
 
 function hello(protocol, capabilities = ['vault.status', 'fragments', 'streams']) {
-  return { protocol, core_version: '0.34.0', capabilities };
+  // The core took the hello's `safe3` (design 0016, C1), which main requires.
+  return { protocol, core_version: '0.34.0', capabilities, safe3: true };
 }
 
 /** Answers the hello at `protocol` (with `result` if given), shutdown, and
@@ -321,8 +322,8 @@ describe('the hello at protocol 2', () => {
       store_moved: [],
       // A core that reports no confinement (before 0.28.0, design 0017).
       confinement: null,
-      // `safe3` declared (every build), and not echoed by this core: not taken.
-      safe3: false,
+      // `safe3` declared (every build), and taken.
+      safe3: true,
     });
     expect(core().messages[0].params).toEqual({
       protocol: 2,

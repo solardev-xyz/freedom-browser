@@ -291,7 +291,23 @@ function defaultDependencies() {
       require('../wallet/selected-chain').selectChainForPage(windowId, chainId),
     agentPrompt: async (guestId, prompt, options) =>
       (agentPromptRoute ? agentPromptRoute(guestId, prompt, options) : { handled: false }),
+    whenChainServing: () => require('../core/chain').whenChainServing(),
   };
+}
+
+/**
+ * Whether a page's request may be a Safe's send (`world`, `worldFor`'s):
+ * `eth_sendTransaction` on Gnosis, the page's chain as the core reads it
+ * (its own, else its window's, else Gnosis), while main's wallet list holds
+ * a Safe. Under the hello's `safe3` (freedom-core design 0016, C1) the core
+ * runs `safe.prepare`'s eight chain reads inside that request before its
+ * prompt. Which account sends is the site's grant's, read by the core: any
+ * other request, and any send while no Safe is listed, is none.
+ */
+function maySendFromSafe(method, world) {
+  if (method !== SEND_METHOD) return false;
+  if ((world.chain || world.window_chain || FALLBACK_CHAIN_ID) !== SAFE_CHAIN_ID) return false;
+  return world.wallets.some((wallet) => wallet?.type === 'safe');
 }
 
 /**
@@ -522,6 +538,7 @@ function createEip1193Relay(deps = {}) {
     isVaultUnlocked,
     discardToken,
     agentPrompt,
+    whenChainServing,
     coreRequests,
   } = { ...defaultDependencies(), ...deps };
 
@@ -853,7 +870,22 @@ function createEip1193Relay(deps = {}) {
     const client = read(coreClient, null);
     if (!client) return { error: { code: INTERNAL_ERROR_CODE, message: 'The identity core is not running' } };
     const page = pageOf(context);
-    const world = await worldFor(context, method);
+    let world = await worldFor(context, method);
+    // A Safe's send (`maySendFromSafe`) reads the Safe in the core before its
+    // prompt: sent before the running core's chain data is configured (as
+    // the app starts), the core would find no Gnosis endpoint and refuse it
+    // unverified, with no prompt. It waits for that first (core/chain.js
+    // `whenChainServing`, which resolves at once once configured), as main's
+    // own Safe requests do (vault-backend.js `SAFE_CHAIN_READS`), and the
+    // world is read again after the wait.
+    if (maySendFromSafe(method, world)) {
+      try {
+        await whenChainServing();
+      } catch {
+        // The request goes, and the core answers it.
+      }
+      world = await worldFor(context, method);
+    }
     // A bound document's name is the core's to check (APR-5f): only a core
     // that checks it gets the request, by the hello of the process it is
     // written to (`requires`, checked as the frame is written). Otherwise,
