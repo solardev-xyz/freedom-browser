@@ -33,7 +33,7 @@ module.exports = {
   radicleDid: async (publicKey) => {
     const key = Buffer.from(publicKey);
     if (key.length !== 32) {
-      throw Object.assign(new Error('public_key must be 32 bytes'), { code: 'invalid_argument' });
+      throw Object.assign(new Error('Invalid public key'), { code: 'invalid_argument' });
     }
     const multicodec = Buffer.concat([Buffer.from([0xed, 0x01]), key]);
     return `did:key:z${require('ethers').encodeBase58(multicodec)}`;

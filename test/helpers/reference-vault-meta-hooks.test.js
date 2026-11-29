@@ -27,6 +27,7 @@ describe('reference radicleDid', () => {
   test.each([0, 31, 33])('a %i-byte key is refused, as the core refuses it', async (length) => {
     await expect(radicleDid(Buffer.alloc(length, 1))).rejects.toMatchObject({
       code: 'invalid_argument',
+      message: 'Invalid public key',
     });
   });
 });
