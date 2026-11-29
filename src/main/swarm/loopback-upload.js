@@ -24,8 +24,12 @@
  * - The request carries `init.headers`, in their order, and the
  *   transport's own (`host`, `connection`, `transfer-encoding`); a value's
  *   characters go one byte each, as undici sends them.
- * - A body sent with a `content-encoding` is decoded as undici decodes it
- *   (gzip, deflate, br), so its decoded bytes are what the caller bounds.
+ * - A body sent with a `content-encoding` is decoded as Electron's own
+ *   undici decodes it (`decoders`: gzip, deflate, br and zstd, at most five
+ *   codings, else `fetch failed`), so its decoded bytes are what the caller
+ *   bounds, with one deliberate difference: zstd's window is held to 8 MiB
+ *   (RFC 9659's limit), where that undici leaves libzstd's 128 MiB default.
+ *   The bound is a security limit, not drift: keep it.
  * - `init.signal` ends the dial while its head is awaited: the request is
  *   destroyed, the body cancelled, and the promise rejects with the
  *   signal's reason. Once the head is in, the signal isn't watched: the
@@ -83,49 +87,78 @@ function terminated(cause) {
   return new TypeError('terminated', { cause });
 }
 
-/** undici's inflate: zlib's wrapper when the first byte says so, raw otherwise. */
-function inflater() {
-  const options = { flush: zlib.constants.Z_SYNC_FLUSH, finishFlush: zlib.constants.Z_SYNC_FLUSH };
-  let inner = null;
-  return new Transform({
-    transform(chunk, _encoding, callback) {
-      if (!inner) {
-        if (chunk.length === 0) {
-          callback();
-          return;
-        }
-        inner =
-          (chunk[0] & 0x0f) === 0x08 ? zlib.createInflate(options) : zlib.createInflateRaw(options);
-        inner.on('data', (data) => this.push(data));
-        inner.on('error', (err) => this.destroy(err));
-      }
-      inner.write(chunk, callback);
-    },
-    flush(callback) {
-      if (!inner) {
+// The content codings undici decodes at most; past them it fails the fetch.
+const MAX_CONTENT_ENCODINGS = 5;
+// Whether this Node has Zstandard (undici's runtime feature `zstd`).
+const HAS_ZSTD = typeof zlib.createZstdDecompress === 'function';
+// zstd's largest window this decoder takes (RFC 9659's 8 MiB, undici 8.x's `ZSTD_d_windowLogMax: 23`).
+const ZSTD_WINDOW_LOG_MAX = 23;
+
+/**
+ * undici's inflate (`InflateStream`): zlib's wrapper when the first byte
+ * says so, raw deflate otherwise.
+ */
+class InflateStream extends Transform {
+  #zlibOptions;
+  #inflateStream = null;
+
+  constructor(zlibOptions) {
+    super();
+    this.#zlibOptions = zlibOptions;
+  }
+
+  _transform(chunk, encoding, callback) {
+    if (!this.#inflateStream) {
+      if (chunk.length === 0) {
         callback();
         return;
       }
-      inner.once('end', () => callback());
-      inner.end();
-    },
-  });
+      this.#inflateStream =
+        (chunk[0] & 0x0f) === 0x08
+          ? zlib.createInflate(this.#zlibOptions)
+          : zlib.createInflateRaw(this.#zlibOptions);
+      this.#inflateStream.on('data', this.push.bind(this));
+      this.#inflateStream.on('end', () => this.push(null));
+      this.#inflateStream.on('error', (err) => this.destroy(err));
+    }
+    this.#inflateStream.write(chunk, encoding, callback);
+  }
+
+  _final(callback) {
+    if (this.#inflateStream) {
+      this.#inflateStream.end();
+      this.#inflateStream = null;
+    }
+    callback();
+  }
 }
 
 /**
- * The decoders for `content-encoding`, last coding first, as undici's
- * fetch picks them; none when a coding is one it doesn't decode.
+ * The decoders for an answer's `content-encoding` (its lines joined, as a
+ * Headers' `get` joins them), as Electron's own undici picks them
+ * (Electron 45.2.1: Node 24.22.1, undici 7.30.1,
+ * `lib/internal/deps/undici/undici.js`, fetch's `onHeaders`): the value
+ * lower-cased and split at every comma; more than five codings throw
+ * undici's error (`fetch failed` once wrapped), before any decoder is made;
+ * then, last coding first, each trimmed: gzip or x-gzip, deflate, br, and
+ * zstd where this Node has Zstandard; at any other coding (identity, an
+ * empty one) none is decoded. The one intended difference is zstd's window:
+ * held to 8 MiB (`ZSTD_d_windowLogMax` 23, RFC 9659, as undici 8.x holds
+ * it), where undici 7.30.1 sets no bound and libzstd allows 2^27, because
+ * the decoder's native memory is outside the Swarm I/O charge. Don't remove
+ * it to match the bundled undici.
  */
 function decoders(contentEncoding) {
-  if (!contentEncoding) return [];
+  const codings = contentEncoding ? contentEncoding.toLowerCase().split(',') : [];
+  if (codings.length > MAX_CONTENT_ENCODINGS) {
+    throw new Error(
+      `too many content-encodings in response: ${codings.length}, maximum allowed is ${MAX_CONTENT_ENCODINGS}`
+    );
+  }
   const out = [];
-  const codings = contentEncoding
-    .toLowerCase()
-    .split(',')
-    .map((coding) => coding.trim());
   for (let i = codings.length - 1; i >= 0; i -= 1) {
-    const coding = codings[i];
-    if (coding === 'gzip' || coding === 'x-gzip') {
+    const coding = codings[i].trim();
+    if (coding === 'x-gzip' || coding === 'gzip') {
       out.push(
         zlib.createGunzip({
           flush: zlib.constants.Z_SYNC_FLUSH,
@@ -133,7 +166,12 @@ function decoders(contentEncoding) {
         })
       );
     } else if (coding === 'deflate') {
-      out.push(inflater());
+      out.push(
+        new InflateStream({
+          flush: zlib.constants.Z_SYNC_FLUSH,
+          finishFlush: zlib.constants.Z_SYNC_FLUSH,
+        })
+      );
     } else if (coding === 'br') {
       out.push(
         zlib.createBrotliDecompress({
@@ -141,8 +179,22 @@ function decoders(contentEncoding) {
           finishFlush: zlib.constants.BROTLI_OPERATION_FLUSH,
         })
       );
+    } else if (coding === 'zstd' && HAS_ZSTD) {
+      // Electron's bundled undici (7.30.1) leaves zstd's window at libzstd's
+      // default, 2^27 bytes; here it is bounded at 8 MiB (2^23), as undici
+      // 8.x bounds it after RFC 9659, since the decoder's native memory is
+      // outside the Swarm I/O charge (Codex round 3 on #1400). A frame that
+      // needs more fails the answer's body.
+      out.push(
+        zlib.createZstdDecompress({
+          flush: zlib.constants.ZSTD_e_continue,
+          finishFlush: zlib.constants.ZSTD_e_end,
+          params: { [zlib.constants.ZSTD_d_windowLogMax]: ZSTD_WINDOW_LOG_MAX },
+        })
+      );
     } else {
-      return [];
+      out.length = 0;
+      break;
     }
   }
   return out;
@@ -268,7 +320,10 @@ function uploadOnLoopback(url, { method, headers, body, signal }) {
         if (nullBody) {
           response = new Response(null, init);
         } else {
-          answer = answerBody(res, { onOver: finish, onFail: fail });
+          answer = answerBody(res, init.headers.get('content-encoding'), {
+            onOver: finish,
+            onFail: fail,
+          });
           response = new Response(answer.stream, init);
         }
       } catch (err) {
@@ -331,12 +386,13 @@ function uploadOnLoopback(url, { method, headers, body, signal }) {
 
 /**
  * The answer's body as a web stream, pulled from `res` only when read and
- * decoded as its `content-encoding` says. `onOver(reason)` runs once it is
+ * decoded as `contentEncoding` (its `content-encoding`) says (`decoders`,
+ * which throws for more than five codings). `onOver(reason)` runs once it is
  * over: its end, its consumer's cancel, or its failure, at once whether
  * read or not (then `onFail(err)` too). `fail(err)` errors it.
  */
-function answerBody(res, { onOver, onFail }) {
-  const coders = decoders(res.headers['content-encoding']);
+function answerBody(res, contentEncoding, { onOver, onFail }) {
+  const coders = decoders(contentEncoding);
   let source = res;
   for (const coder of coders) {
     source.on('error', (err) => coder.destroy(err));
