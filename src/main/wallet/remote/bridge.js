@@ -63,6 +63,17 @@
  * authoritative. `requestRemoteSignature` remains for the account check
  * alone (./account-proof.js), main's own challenge for an account that may
  * have no record yet.
+ *
+ * A Safe owner's job (freedom-core design 0016, "Phone owners"; cored
+ * 0.35.0) is opened by the Safe's own step, `safe.sign_owner` or
+ * `safe.message_sign` with the `target` main names (`phoneTarget`), rather
+ * than by `phone.job`: its caller relays the job the step answered with
+ * `relayPhoneJob`, which `requestPhoneJob` uses for the jobs it opens
+ * itself, under the same IPC, sender checks and backstop. The core answers
+ * such a job's `phone.result` with the board's or session's state, `{
+ * state }`, and refuses it with the Safe's own codes, which the caller reads
+ * (`refusalOf`). `endPhoneRelay` ends main's relay of a job early (a page's
+ * Safe message cancelled while its phone waits), as main's timeout does.
  */
 
 const { randomUUID } = require('crypto');
@@ -142,6 +153,20 @@ function getTargetWindow() {
     }
   }
   return BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0] || null;
+}
+
+/**
+ * The window whose chrome gets a core job now (`getTargetWindow`), or
+ * REMOTE_NO_UI, nothing delivered: its webContents' id is the job's
+ * `target`, which a caller whose step opens the job names to the core
+ * before `relayPhoneJob` relays it there.
+ */
+function phoneTarget() {
+  const win = getTargetWindow();
+  if (!win || win.webContents.isDestroyed()) {
+    throw markDelivery(createRemoteError(REMOTE_ERROR_CODES.NO_UI));
+  }
+  return win;
 }
 
 function settleJob(jobId, settle) {
@@ -302,6 +327,10 @@ function coreErrorOf(error) {
  * (`transaction`), never the confirmed payment.
  */
 function answerRefusal(job, err) {
+  // The caller's own reading of the core's refusal (a Safe owner's job:
+  // the Safe's codes, freedom-core design 0016, "Phone owners").
+  const own = job.refusalOf ? job.refusalOf(err) : null;
+  if (own) return markDelivery(own, job);
   const reason = reasonOf(err);
   const payment = job.method === PAYMENT_METHOD;
   let refused;
@@ -337,10 +366,17 @@ function answerRefusal(job, err) {
  * its record saved; `unknown` with `durable: false`, its record not saved)
  * and the job's id, for the payment's later `phone.checked`; or the
  * phone's refusal (`failed`), or an answer that shows nothing (`unknown`).
+ * A Safe owner's job (freedom-core design 0016, "Phone owners") resolves
+ * `{ state }`: the signature checked and added to the pending entry or the
+ * message session, and the board's or session's state, with no signature.
  */
 function settleCoreReply(jobId, job, reply, { resolve, reject }) {
   if (typeof reply?.signature === 'string') {
     resolve(reply.signature);
+    return;
+  }
+  if (reply?.state !== null && typeof reply?.state === 'object' && !Array.isArray(reply.state)) {
+    resolve({ state: reply.state });
     return;
   }
   const outcome = reply?.outcome;
@@ -415,23 +451,21 @@ async function endCoreJob(jobId, job, code) {
 /**
  * A phone account's signature or payment, as an identity core job: the
  * core checks `authorization` (or takes main's own on its word, with none)
- * and opens the job for the target window's chrome; main relays the core's
- * request and returns the core's judgement of the answer.
+ * and opens the job for the target window's chrome (`phone.job`); main
+ * relays the core's request and returns the core's judgement of the answer
+ * (`relayPhoneJob`).
  *
  * @param {{walletIndex: number, address: string, method: 'message'|'typed_data'|'transaction',
  *   payload: object, authorization?: object, page?: object|null, chain?: object, purpose?: string,
- *   beforeRelay?: () => Promise<void>}} request - `payload` is the `sign.*` method's params
- *   without the key; `beforeRelay`, the caller's last check, awaited after the core opened the
- *   job, right before the request goes to the chrome
+ *   beforeRelay?: (request: object) => Promise<void>}} request - `payload` is the `sign.*`
+ *   method's params without the key; `beforeRelay`, the caller's last check, awaited after the
+ *   core opened the job, right before the request goes to the chrome
  * @param {number} [timeoutMs] - main's backstop; the core's own life is the bound
  * @returns {Promise<string|{hash: string, outcome: string, job: string, rule?: object, durable?: false}>}
  *   a signature, or a payment's hash and outcome
  */
 async function requestPhoneJob(request, timeoutMs = DEFAULT_TIMEOUT_MS) {
-  const win = getTargetWindow();
-  if (!win || win.webContents.isDestroyed()) {
-    throw markDelivery(createRemoteError(REMOTE_ERROR_CODES.NO_UI));
-  }
+  const win = phoneTarget();
   const { walletIndex, address, method, payload, authorization, page = null, chain, purpose, beforeRelay } = request;
   const params = { account: walletIndex, address, method, payload, target: win.webContents.id };
   if (authorization) params.authorization = authorization;
@@ -441,13 +475,43 @@ async function requestPhoneJob(request, timeoutMs = DEFAULT_TIMEOUT_MS) {
   } catch (err) {
     throw markDelivery(jobRefusal(err));
   }
-  const jobId = opened.job;
+  return relayPhoneJob(opened, { win, walletIndex, address, chain, purpose, beforeRelay }, timeoutMs);
+}
+
+/**
+ * A job the core opened, relayed to `win`'s chrome, the window whose
+ * webContents was the job's `target` (`phoneTarget`): `opened` is
+ * `phone.job`'s reply, or a Safe step's `phone` (freedom-core design 0016,
+ * "Phone owners"), `{ job, expires_in_ms, request }`. `beforeRelay(request)`,
+ * the caller's last check of the core's request, is awaited before
+ * anything goes to the chrome; its refusal ends the job as main's own
+ * (REMOTE_USER_CANCELLED) and is the caller's error. Then the request goes
+ * as the core gave it, under the core's job id, with `chain` (an EIP-3085
+ * descriptor the broker switches the phone's wallet to first) and
+ * `purpose`. Main's backstop is the smaller of `timeoutMs` and the job's
+ * `expires_in_ms`. `refusalOf(err)`, the caller's reading of the core's
+ * refusal of an answer (a Safe step's codes), or null for the bridge's.
+ *
+ * @returns {Promise<string|object>} a signature, a payment's hash and
+ *   outcome, or a Safe owner's job's `{ state }`
+ */
+async function relayPhoneJob(
+  opened,
+  { win, walletIndex, address, chain, purpose, beforeRelay, refusalOf } = {},
+  timeoutMs = DEFAULT_TIMEOUT_MS
+) {
+  const jobId = opened?.job;
+  if (typeof jobId !== 'string' || jobId.length === 0 || !win) {
+    throw markDelivery(createRemoteError(REMOTE_ERROR_CODES.UNKNOWN, 'The identity core opened no phone job'));
+  }
+  const request = opened.request;
   const job = {
     core: true,
     answering: false,
     webContents: win.webContents,
-    method: opened.request?.method,
+    method: request?.method,
     requestSent: false,
+    ...(refusalOf ? { refusalOf } : {}),
   };
   const ended = async (code, cause = null) => {
     const err = await endCoreJob(jobId, job, code);
@@ -455,7 +519,7 @@ async function requestPhoneJob(request, timeoutMs = DEFAULT_TIMEOUT_MS) {
   };
   if (beforeRelay) {
     try {
-      await beforeRelay();
+      await beforeRelay(request);
     } catch (err) {
       return ended(REMOTE_ERROR_CODES.USER_CANCELLED, err);
     }
@@ -466,25 +530,55 @@ async function requestPhoneJob(request, timeoutMs = DEFAULT_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     job.resolve = resolve;
     job.reject = reject;
-    job.timer = setTimeout(() => {
-      // An answer already with the core decides.
-      if (job.answering) return;
-      settleJob(jobId, (settled) => {
-        if (!settled.webContents.isDestroyed()) settled.webContents.send('remote-signer:abort', { jobId });
-        endCoreJob(jobId, settled, REMOTE_ERROR_CODES.TIMEOUT).then(reject);
-      });
-    }, wait);
+    job.timer = setTimeout(() => endRelay(jobId, REMOTE_ERROR_CODES.TIMEOUT), wait);
     pendingJobs.set(jobId, job);
     win.webContents.send('remote-signer:request', {
       jobId,
       walletIndex,
       address,
-      method: opened.request?.method,
-      params: opened.request?.params,
+      method: request?.method,
+      params: request?.params,
       ...(chain ? { chain } : {}),
       ...(purpose ? { purpose } : {}),
     });
   });
 }
 
-module.exports = { requestPhoneJob, requestRemoteSignature, registerRemoteSignerIpc };
+/**
+ * Main's own end of its relay of core job `jobId` (`code`): its QR closed
+ * (`remote-signer:abort`), the core told (`endCoreJob`), and the relay
+ * rejected with the core's answer. An answer already with the core decides
+ * instead. Resolves once the core was told, or null when main's relay had
+ * already ended (or an answer is with the core).
+ */
+function endRelay(jobId, code) {
+  const job = pendingJobs.get(jobId);
+  if (!job?.core || job.answering) return null;
+  pendingJobs.delete(jobId);
+  clearTimeout(job.timer);
+  if (!job.webContents.isDestroyed()) job.webContents.send('remote-signer:abort', { jobId });
+  return endCoreJob(jobId, job, code).then((err) => job.reject(err));
+}
+
+/**
+ * Ends main's relay of core job `jobId` now, as main's own
+ * (REMOTE_USER_CANCELLED unless `code`): a page's Safe message cancelled
+ * while its phone owner's job waits (freedom-core design 0016, "Phone
+ * owners": main ends its relay first, then sends the cancel). Resolves,
+ * once the core was told, whether it ended a relay main still held.
+ */
+async function endPhoneRelay(jobId, code = REMOTE_ERROR_CODES.USER_CANCELLED) {
+  const told = endRelay(jobId, code);
+  if (!told) return false;
+  await told;
+  return true;
+}
+
+module.exports = {
+  endPhoneRelay,
+  phoneTarget,
+  registerRemoteSignerIpc,
+  relayPhoneJob,
+  requestPhoneJob,
+  requestRemoteSignature,
+};

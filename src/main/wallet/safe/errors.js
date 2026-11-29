@@ -20,7 +20,8 @@ const CODES = {
   SAFE_NEEDS_FUNDS: 'SAFE_NEEDS_FUNDS',
   /** No pinned Safe deployment (proxy code) for this chain or version; on
    * the core, anything else Freedom doesn't sign for a Safe (another chain
-   * than Gnosis, a phone owner): the core's `unsupported`. */
+   * than Gnosis, an owner whose record is no vault account's, Ledger's or
+   * phone's): the core's `unsupported`. */
   SAFE_UNSUPPORTED: 'SAFE_UNSUPPORTED',
   /** The Safe's code was read, but no verified source confirmed it; on the
    * core, any read a step that signs or executes rests on (its `unverified`,
@@ -34,9 +35,11 @@ const CODES = {
   /** The same, but the records couldn't yet be rewritten to say so: the
    * SafeTx still names its site, and the next attempt finishes the move. */
   SAFE_SITE_WITHDRAWING: 'SAFE_SITE_WITHDRAWING',
-  /** No Safe approval is held for the pending item (freedom-core design
-   * 0012): main restarted since it was confirmed, or the approval ended, so
-   * no owner signs it until the user confirms it again. */
+  /** No approval record main holds binds the pending SafeTx (freedom-core
+   * design 0016, "Approval records"): main restarted since it was
+   * confirmed, or the record ended, so no Ledger or phone owner signs it
+   * until the user confirms it again; on the core, also a SafeMessage at
+   * its threshold. */
   SAFE_APPROVAL_NEEDED: 'SAFE_APPROVAL_NEEDED',
   /** The identity core didn't confirm the end of the pending item's Safe
    * approval (`approval.end`), and the process that gave it is still

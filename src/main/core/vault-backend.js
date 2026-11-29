@@ -1157,7 +1157,10 @@ const vaultBackend = {
    *   and 15 s for a Ledger owner until its first `shell.ledger_apdu`, by
    *   main's own record of the owner. A Ledger owner's goes with `device`,
    *   main's binding of the SafeTx or SafeMessage (`safeDeviceCall`), and
-   *   is opened in main's relay as it is sent (SAFE-3's PR 8).
+   *   is opened in main's relay as it is sent (SAFE-3's PR 8). A phone
+   *   owner's goes with `target` and keeps the vault owners' 135 s: the
+   *   core answers it once the owner's phone job is open, which then has
+   *   its own 5 minutes (design 0016, "Phone owners"; cored 0.35.0).
    * - **Refusals:** `invalid_argument` with `data.safe` takes the code
    *   wallet/safe/errors.js gives it (`safeError`); `create`'s with
    *   `data.code` that code, as `accounts.*`'s do.
@@ -1260,11 +1263,14 @@ const vaultBackend = {
       );
     },
     /**
-     * `{ safe, session, owner? }` → the state; `owner` signs, or the vault
-     * owners' sweep. `device`: a Ledger owner's binding (`safeDeviceCall`).
+     * `{ safe, session, owner?, target? }` → the state; `owner` signs, or
+     * the vault owners' sweep. `device`: a Ledger owner's binding
+     * (`safeDeviceCall`). `target`: a phone owner's, the webContents id main
+     * relays its job to; the answer is then `{ phone: { job, expires_in_ms,
+     * request } }` (cored 0.35.0; wallet/safe/phone-owners.js).
      */
-    messageSign({ safe, session, owner }, { caller = null, onSent = null, signal = null, device = null } = {}) {
-      const params = given({ safe, session, owner });
+    messageSign({ safe, session, owner, target }, { caller = null, onSent = null, signal = null, device = null } = {}) {
+      const params = given({ safe, session, owner, target });
       if (device) return safeDeviceCall('safe.message_sign', params, caller, device, VAULT_META);
       return safeOwnerCall('safe.message_sign', params, caller, {
         onSent,
@@ -1285,12 +1291,15 @@ const vaultBackend = {
       return safeCall('safe.message_complete', { safe, session }, caller, VAULT_META);
     },
     /**
-     * `{ safe, owner?, safe_tx_hash? }` → the board's state: a proposed
-     * SafeTx signed by `owner`, or by the vault owners' sweep. `device`: a
-     * Ledger owner's binding (`safeDeviceCall`).
+     * `{ safe, owner?, safe_tx_hash?, target? }` → the board's state: a
+     * proposed SafeTx signed by `owner`, or by the vault owners' sweep.
+     * `device`: a Ledger owner's binding (`safeDeviceCall`). `target`: a
+     * phone owner's, the webContents id main relays its job to; the answer
+     * is then `{ phone: { job, expires_in_ms, request } }` (cored 0.35.0;
+     * wallet/safe/phone-owners.js).
      */
-    signOwner({ safe, owner, safe_tx_hash }, { caller = null, onSent = null, signal = null, device = null } = {}) {
-      const params = given({ safe, owner, safe_tx_hash });
+    signOwner({ safe, owner, safe_tx_hash, target }, { caller = null, onSent = null, signal = null, device = null } = {}) {
+      const params = given({ safe, owner, safe_tx_hash, target });
       if (device) return safeDeviceCall('safe.sign_owner', params, caller, device, SAFE_RECORD_AND_PENDING);
       return safeOwnerCall('safe.sign_owner', params, caller, {
         onSent,

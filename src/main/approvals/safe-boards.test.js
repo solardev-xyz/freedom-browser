@@ -513,15 +513,37 @@ describe('a Safe send\'s board, a page\'s or the wallet\'s own', () => {
 // freedom-core design 0012, APB-1c: an owner with no Safe approval held asks
 // for the SafeTx to be confirmed again, as the wallet's own, in the panel.
 describe("a send board's owner with no Safe approval held", () => {
-  test('the SafeTx confirmed again in the window, then the owner signs with that confirmation', async () => {
+  // A Ledger owner (SAFE-3's PR 8) and a phone owner (the phone-owners
+  // plan's P1) alike: main's approval record binds what either signs.
+  test.each([
+    ['a Ledger', 5],
+    ['a phone', 6],
+  ])('the SafeTx confirmed again in the window, then the owner (%s) signs with that confirmation', async (_label, owner) => {
     const env = setup();
-    env.state.signFails.set(5, coded('confirm again', 'SAFE_APPROVAL_NEEDED'));
+    env.state.signFails.set(owner, coded('confirm again', 'SAFE_APPROVAL_NEEDED'));
     const run = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
     await flush();
-    await env.panel.decide(true, { action: 'sign', owner: 5 });
+    await env.panel.decide(true, { action: 'sign', owner });
     expect((await run).outcome).toBe('executed');
     expect(env.state.safeConfirms).toEqual([[WINDOW, SAFE_INDEX, { tx: { to: SAFE, value: '0', data: '0x' }, chainId: 100 }]]);
-    expect(env.state.confirmedWith).toEqual([[5, 'safe-send-token']]);
+    expect(env.state.confirmedWith).toEqual([[owner, 'safe-send-token']]);
+  });
+
+  test.each([
+    ['declined on the phone', 'REMOTE_USER_REJECTED', [{ owner: 6, note: 'declined', message: null }]],
+    ['the QR closed', 'REMOTE_USER_CANCELLED', []],
+    ['the phone silent', 'REMOTE_TIMEOUT', [{ owner: 6, note: 'failed', message: 'no answer' }]],
+  ])("a phone owner's row (%s): its note, and the board again", async (_label, code, notes) => {
+    const env = setup();
+    env.state.signFails.set(6, coded(code === 'REMOTE_TIMEOUT' ? 'no answer' : code, code));
+    const run = env.boards.runSendBoard(env.context, { safeIndex: SAFE_INDEX });
+    await flush();
+    await env.panel.decide(true, { action: 'sign', owner: 6 });
+    await flush();
+    expect(env.panel.last().view.notes).toEqual(notes);
+    expect(env.state.signed.has(6)).toBe(false);
+    await env.panel.decide(false);
+    expect((await run).outcome).toBe('parked');
   });
 
   test('not confirmed: a note on the row, nothing signed', async () => {

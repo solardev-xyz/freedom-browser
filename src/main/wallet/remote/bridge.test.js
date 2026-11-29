@@ -41,7 +41,14 @@ jest.mock('electron', () => ({
 const mockPhone = { job: jest.fn(), sent: jest.fn(), result: jest.fn() };
 jest.mock('../../core/vault-backend', () => ({ vaultBackend: { phone: mockPhone } }));
 
-const { requestPhoneJob, requestRemoteSignature, registerRemoteSignerIpc } = require('./bridge');
+const {
+  endPhoneRelay,
+  phoneTarget,
+  relayPhoneJob,
+  requestPhoneJob,
+  requestRemoteSignature,
+  registerRemoteSignerIpc,
+} = require('./bridge');
 
 registerRemoteSignerIpc();
 const respond = (senderId, payload) =>
@@ -1004,6 +1011,225 @@ describe('requestPhoneJob', () => {
       expect(mockWebContents.send).not.toHaveBeenCalledWith('remote-signer:abort', { jobId });
       judged({ signature: '0xsig' });
       await expect(pending).resolves.toBe('0xsig');
+    });
+  });
+});
+
+// A Safe owner's job (freedom-core design 0016, "Phone owners"; cored
+// 0.35.0; the phone-owners plan's P1): the Safe's step opens it, naming the
+// window main picked (`phoneTarget`), and main relays the job it answered
+// (`relayPhoneJob`) under the same IPC, sender checks and backstop as
+// `phone.job`'s; `phone.result` answers `{ state }`, or refuses with the
+// Safe's codes, which the caller reads (`refusalOf`). `endPhoneRelay` ends
+// main's relay early, as main's timeout does.
+describe('relayPhoneJob: a job a Safe step opened', () => {
+  const SAFE_REQUEST = { method: 'eth_signTypedData_v4', params: ['0xabc', '{"primaryType":"SafeTx"}'] };
+  const STATE = { safeIndex: 5, safeTxHash: '0x' + '5a'.repeat(32), collected: 2, owners: [] };
+  const CHAIN = { chainId: '0x64', chainName: 'Gnosis' };
+  let jobs = 0;
+  const opened = (extra = {}) => {
+    jobs += 1;
+    return { job: `safe-job-${jobs}`, expires_in_ms: 300_000, request: SAFE_REQUEST, ...extra };
+  };
+  const safeRefusal = (err) => (err?.data?.safe ? Object.assign(new Error(err.message), { code: err.data.safe }) : null);
+  async function settle() {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  }
+  async function relayedTo() {
+    await settle();
+    const calls = mockWebContents.send.mock.calls.filter(([ch]) => ch === 'remote-signer:request');
+    return calls.length ? calls[calls.length - 1][1] : null;
+  }
+  const relay = (job, options = {}, timeoutMs) =>
+    relayPhoneJob(job, { win: mockWindow, walletIndex: 6, address: '0xabc', chain: CHAIN, ...options }, timeoutMs);
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    console.warn.mockRestore();
+  });
+
+  test("phoneTarget: the window main relays to, whose id the step names; none is REMOTE_NO_UI", () => {
+    expect(phoneTarget()).toBe(mockWindow);
+    mockFocusedWindow = null;
+    mockAllWindows = [];
+    expect(() => phoneTarget()).toThrow(expect.objectContaining({ code: 'REMOTE_NO_UI', requestDelivered: false }));
+  });
+
+  test("relays the step's job as the core gave it, under its id, with the chain, never asking phone.job", async () => {
+    const job = opened();
+    const order = [];
+    const pending = relay(job, { beforeRelay: async (request) => order.push(request) });
+    await expect(relayedTo()).resolves.toEqual({
+      jobId: job.job,
+      walletIndex: 6,
+      address: '0xabc',
+      method: 'eth_signTypedData_v4',
+      params: SAFE_REQUEST.params,
+      chain: CHAIN,
+    });
+    // The caller's last check sees the core's own request, before the relay.
+    expect(order).toEqual([SAFE_REQUEST]);
+    expect(mockPhone.job).not.toHaveBeenCalled();
+    mockPhone.result.mockResolvedValue({ state: STATE });
+    respond(7, { jobId: job.job, result: '0xsig' });
+    await expect(pending).resolves.toEqual({ state: STATE });
+    expect(mockPhone.result).toHaveBeenCalledWith({ job: job.job, sender: 7, result: '0xsig' });
+  });
+
+  test("its handshake is phone.sent with the IPC sender's id, as phone.job's", async () => {
+    const job = opened();
+    relay(job);
+    await relayedTo();
+    mockPhone.sent.mockResolvedValue({});
+    await expect(requestSent(7, job.job)).resolves.toEqual({ allowed: true });
+    expect(mockPhone.sent).toHaveBeenCalledWith({ job: job.job, sender: 7 });
+    // Another webContents is never asked about, nor marks it.
+    await expect(requestSent(999, job.job)).resolves.toEqual({ allowed: false });
+    expect(mockPhone.sent).toHaveBeenCalledTimes(1);
+  });
+
+  test('an answer from another webContents never reaches the core; its own chrome still answers', async () => {
+    const job = opened();
+    const pending = relay(job);
+    await relayedTo();
+    respond(999, { jobId: job.job, result: '0xforged' });
+    await settle();
+    expect(mockPhone.result).not.toHaveBeenCalled();
+    mockPhone.result.mockResolvedValue({ state: STATE });
+    respond(7, { jobId: job.job, result: '0xreal' });
+    await expect(pending).resolves.toEqual({ state: STATE });
+  });
+
+  test("a refusal of the caller's last check ends the job as main's own and relays nothing", async () => {
+    const job = opened();
+    const refused = new Error("The identity core's request isn't the one approved, so the phone wasn't asked");
+    mockPhone.result.mockResolvedValue({ outcome: 'failed', code: 'REMOTE_USER_CANCELLED' });
+    await expect(
+      relay(job, {
+        beforeRelay: async () => {
+          throw refused;
+        },
+      })
+    ).rejects.toBe(refused);
+    expect(mockPhone.result).toHaveBeenCalledWith(
+      { job: job.job, sender: 7, error: { code: 'REMOTE_USER_CANCELLED' } },
+      null
+    );
+    expect(await relayedTo()).toBeNull();
+  });
+
+  test.each([
+    ['the job has the shorter life', 1000, 1000],
+    ["main's 5 minutes are shorter", 10 * 60 * 1000, 5 * 60 * 1000],
+  ])("main's backstop is the smaller of 5 minutes and expires_in_ms (%s)", async (_name, life, backstop) => {
+    const job = opened({ expires_in_ms: life });
+    const pending = relay(job);
+    await relayedTo();
+    mockPhone.result.mockResolvedValue({ outcome: 'failed', code: 'REMOTE_TIMEOUT' });
+    jest.advanceTimersByTime(backstop - 1);
+    expect(mockPhone.result).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1);
+    await expect(pending).rejects.toMatchObject({ code: 'REMOTE_TIMEOUT' });
+    expect(mockPhone.result).toHaveBeenCalledWith({ job: job.job, sender: 7, error: { code: 'REMOTE_TIMEOUT' } }, null);
+    expect(mockWebContents.send).toHaveBeenCalledWith('remote-signer:abort', { jobId: job.job });
+  });
+
+  test("the core's refusal of the answer is the caller's reading of it (a Safe's code)", async () => {
+    const job = opened();
+    const pending = relay(job, { refusalOf: safeRefusal });
+    await relayedTo();
+    mockPhone.result.mockRejectedValue(
+      Object.assign(new Error('The request was discarded while the signature was being made'), {
+        code: 'invalid_argument',
+        data: { safe: 'SAFE_DISCARDED' },
+      })
+    );
+    respond(7, { jobId: job.job, result: '0xsig' });
+    await expect(pending).rejects.toMatchObject({
+      code: 'SAFE_DISCARDED',
+      message: 'The request was discarded while the signature was being made',
+      requestDelivered: false,
+    });
+  });
+
+  test("a refusal the caller doesn't read is the bridge's, as for phone.job's (wrong_account)", async () => {
+    const job = opened();
+    const pending = relay(job, { refusalOf: safeRefusal });
+    await relayedTo();
+    mockPhone.result.mockRejectedValue(
+      Object.assign(new Error('wrong account'), { code: 'not_authorized', data: { reason: 'wrong_account' } })
+    );
+    respond(7, { jobId: job.job, result: '0xsig' });
+    await expect(pending).rejects.toMatchObject({ code: 'REMOTE_WRONG_ACCOUNT' });
+  });
+
+  test("the phone's refusal (a refused chain switch) ends the job: the core's failure", async () => {
+    const job = opened();
+    const pending = relay(job);
+    await relayedTo();
+    mockPhone.result.mockResolvedValue({ outcome: 'failed', code: 'REMOTE_USER_REJECTED' });
+    // The broker's chain switch refused, before the request went.
+    respond(7, { jobId: job.job, attempt: 1, error: { rpcCode: 4001, message: 'User rejected the switch' } });
+    await expect(pending).rejects.toMatchObject({ code: 'REMOTE_USER_REJECTED', requestDelivered: false });
+    expect(mockPhone.result).toHaveBeenCalledWith({
+      job: job.job,
+      sender: 7,
+      error: { rpc_code: 4001, message: 'User rejected the switch' },
+    });
+  });
+
+  test.each([
+    ['no job', { expires_in_ms: 1, request: SAFE_REQUEST }],
+    ['an empty job', { job: '', request: SAFE_REQUEST }],
+    ['a job that is no string', { job: 7, request: SAFE_REQUEST }],
+  ])('%s: refused, nothing relayed, nothing asked', async (_name, job) => {
+    await expect(relay(job)).rejects.toMatchObject({ code: 'REMOTE_UNKNOWN', requestDelivered: false });
+    expect(await relayedTo()).toBeNull();
+    expect(mockPhone.result).not.toHaveBeenCalled();
+  });
+
+  describe('endPhoneRelay', () => {
+    test("closes the QR, tells the core as main's own, and rejects the relay with the core's answer", async () => {
+      const job = opened();
+      const pending = relay(job);
+      await relayedTo();
+      mockPhone.result.mockResolvedValue({ outcome: 'failed', code: 'REMOTE_USER_CANCELLED' });
+      await expect(endPhoneRelay(job.job)).resolves.toBe(true);
+      expect(mockWebContents.send).toHaveBeenCalledWith('remote-signer:abort', { jobId: job.job });
+      expect(mockPhone.result).toHaveBeenCalledWith(
+        { job: job.job, sender: 7, error: { code: 'REMOTE_USER_CANCELLED' } },
+        null
+      );
+      await expect(pending).rejects.toMatchObject({ code: 'REMOTE_USER_CANCELLED' });
+      // A late answer for the ended job never reaches the core, nor a second end.
+      mockPhone.result.mockClear();
+      respond(7, { jobId: job.job, result: '0xlate' });
+      await expect(endPhoneRelay(job.job)).resolves.toBe(false);
+      await settle();
+      expect(mockPhone.result).not.toHaveBeenCalled();
+    });
+
+    test('an answer already with the core decides: nothing ended', async () => {
+      const job = opened();
+      const pending = relay(job);
+      await relayedTo();
+      let judged;
+      mockPhone.result.mockReturnValue(new Promise((resolve) => (judged = resolve)));
+      respond(7, { jobId: job.job, result: '0xsig' });
+      await expect(endPhoneRelay(job.job)).resolves.toBe(false);
+      expect(mockWebContents.send).not.toHaveBeenCalledWith('remote-signer:abort', { jobId: job.job });
+      judged({ state: STATE });
+      await expect(pending).resolves.toEqual({ state: STATE });
+    });
+
+    test('an unknown job: nothing to end', async () => {
+      await expect(endPhoneRelay('no-such-job')).resolves.toBe(false);
+      expect(mockPhone.result).not.toHaveBeenCalled();
     });
   });
 });

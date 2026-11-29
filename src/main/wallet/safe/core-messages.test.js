@@ -39,6 +39,7 @@ const mockRecords = {
   0: { index: 0, name: 'Main Wallet', address: OWNERS[0], type: 'mnemonic' },
   1: { index: 1, name: 'Second', address: OWNERS[1], type: 'mnemonic' },
   2: { index: 2, name: 'My Stax', address: OWNERS[2], type: 'ledger', path: "44'/60'/0'/0/0" },
+  3: { index: 3, name: 'Phone', address: '0x' + '0d'.repeat(20), type: 'remote' },
   5: { index: 5, name: 'Joint', address: SAFE, type: 'safe', owners: [0, 1, 2], threshold: 2, deployed: { 100: { verified: true } } },
   7: { index: 7, name: 'Backup', address: OTHER_SAFE, type: 'safe', owners: [0, 2], threshold: 1, deployed: { 100: { verified: true } } },
 };
@@ -58,6 +59,7 @@ const messages = {
   cancelSafeMessage: (safeIndex, token) => coreMessages.cancel(safeIndex, token),
 };
 const safeApprovals = require('./safe-approvals');
+const phoneOwners = require('./phone-owners');
 const signing = require('../signing-confirmation');
 const { _internal } = require('../../core/vault-backend');
 const { createDeviceSigning } = require('../../page/page-devices');
@@ -442,6 +444,50 @@ describe("the board's calls, named by main's token", () => {
     const { token } = await startByToken();
     await expect(messages.signSafeMessage(5, 0, token)).rejects.toMatchObject({ code: 'vault_locked' });
     expect(getSession(5)).not.toBeNull();
+  });
+
+  // The phone-owners plan's P1: a phone owner, by main's own record, signs
+  // through its phone job (phone-owners.js; its binding and relay are
+  // phone-owners.test.js's), and a cancel ends main's relay of the job first.
+  test("a phone owner signs through phone-owners.js, by main's record, with the page's request main holds", async () => {
+    await setup();
+    const { token } = await startByToken();
+    const signMessage = jest.spyOn(phoneOwners, 'signMessage').mockImplementation(async (_safe, _owner, entry) => {
+      expect(safeApprovals.stepRunning(5)).toBe(true);
+      // The core's `{ state }` after the phone's signature: the session's.
+      return { safeIndex: 5, kind: 'message', chainId: 100, hash: entry.hash, threshold: 2, collected: 1, owners: [], complete: false };
+    });
+    try {
+      await expect(messages.signSafeMessage(5, 3, token)).resolves.toMatchObject({ token, collected: 1 });
+      expect(signMessage).toHaveBeenCalledTimes(1);
+      const [safe, owner, entry] = signMessage.mock.calls[0];
+      expect([safe, owner]).toEqual([5, 3]);
+      expect(entry).toMatchObject({ session: sessionId(), token, request: { method: REQUEST.method, params: REQUEST.params } });
+      expect(sent('safe.message_sign')).toEqual([]);
+      // A vault owner never takes the phone's path.
+      await messages.signSafeMessage(5, 1, token);
+      expect(signMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      signMessage.mockRestore();
+    }
+    expect(safeApprovals.stepRunning(5)).toBe(false);
+  });
+
+  test("a cancel while a phone owner's job waits: main's relay ended first, then safe.message_cancel", async () => {
+    await setup();
+    const { token } = await startByToken();
+    const order = [];
+    const endRelay = jest.spyOn(phoneOwners, 'endRelay').mockImplementation(async (entry) => {
+      order.push(['endRelay', entry.session === sessionId()]);
+      return true;
+    });
+    try {
+      await messages.cancelSafeMessage(5, token);
+      order.push(...sent('safe.message_cancel').map((m) => [m.method]));
+      expect(order).toEqual([['endRelay', true], ['safe.message_cancel']]);
+    } finally {
+      endRelay.mockRestore();
+    }
   });
 
   test('discard: safe.message_cancel, the session gone; again is fine', async () => {

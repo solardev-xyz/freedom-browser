@@ -278,6 +278,21 @@ const CALLS = [
     CHROME,
     { safe: 7, owner: 2, safe_tx_hash: TX_HASH },
   ],
+  // A phone owner's `target`, the chrome main relays its job to (cored 0.35.0).
+  [
+    'signOwner, a phone owner, its target',
+    (s) => s.signOwner({ safe: 7, owner: 3, safe_tx_hash: TX_HASH, target: 42 }),
+    'safe.sign_owner',
+    SHELL,
+    { safe: 7, owner: 3, safe_tx_hash: TX_HASH, target: 42 },
+  ],
+  [
+    'messageSign, a phone owner, its target',
+    (s) => s.messageSign({ safe: 7, session: SESSION_ID, owner: 3, target: 42 }),
+    'safe.message_sign',
+    SHELL,
+    { safe: 7, session: SESSION_ID, owner: 3, target: 42 },
+  ],
 ];
 
 /** The vault backend on a real CoreClient against FakeSafeCores (`options`). */

@@ -68,6 +68,7 @@ const mockRecords = {
   0: { index: 0, name: 'Main Wallet', address: OWNERS[0], type: 'mnemonic' },
   1: { index: 1, name: 'Second', address: OWNERS[1], type: 'mnemonic' },
   2: { index: 2, name: 'My Stax', address: OWNERS[2], type: 'ledger', path: "44'/60'/0'/0/0" },
+  3: { index: 3, name: 'Phone', address: '0x' + '0d'.repeat(20), type: 'remote' },
   5: { index: 5, name: 'Joint', address: SAFE, type: 'safe', owners: [0, 1, 2], threshold: 2, deployed: { 100: { verified: true } } },
 };
 jest.mock('../../identity-manager', () => ({
@@ -129,6 +130,7 @@ const coreSends = require('./core-sends');
 const records = require('./approval-records');
 const safeApprovals = require('./safe-approvals');
 const pendingStore = require('./pending-store');
+const phoneOwners = require('./phone-owners');
 const signing = require('../signing-confirmation');
 const { _internal } = require('../../core/vault-backend');
 const { createWalletApprovals } = require('../../approvals/wallet-approvals');
@@ -639,6 +641,54 @@ describe("owners: safe.sign_owner", () => {
   test('a locked vault is the core\'s vault_locked', async () => {
     await setup({ 'safe.sign_owner': { error: { code: 'vault_locked', message: 'The vault is locked' } } });
     await expect(transactions.signSafePending(5, 1, { safeTxHash: SAFE_TX_HASH })).rejects.toMatchObject({ code: 'vault_locked' });
+  });
+
+  // The phone-owners plan's P1: a phone owner, by main's own record, signs
+  // through its phone job (phone-owners.js; its binding and relay are
+  // phone-owners.test.js's), with the Safe's step held through the wait.
+  test("a phone owner signs through phone-owners.js, by main's record, the Safe's step held meanwhile", async () => {
+    await setup();
+    const signPending = jest.spyOn(phoneOwners, 'signPending').mockImplementation(async () => {
+      expect(safeApprovals.stepRunning(5)).toBe(true);
+      return BOARD;
+    });
+    try {
+      await expect(transactions.signSafePending(5, 3, { safeTxHash: SAFE_TX_HASH })).resolves.toEqual(BOARD);
+      expect(signPending.mock.calls).toEqual([[5, 3, SAFE_TX_HASH]]);
+      expect(fake.sent('safe.sign_owner')).toEqual([]);
+      // A vault owner and the sweep never take the phone's path.
+      await transactions.signSafePending(5, 1, { safeTxHash: SAFE_TX_HASH });
+      await transactions.signSafePending(5, undefined, { safeTxHash: SAFE_TX_HASH });
+      expect(signPending).toHaveBeenCalledTimes(1);
+    } finally {
+      signPending.mockRestore();
+    }
+    expect(safeApprovals.stepRunning(5)).toBe(false);
+  });
+
+  test('a phone owner with no approval record: SAFE_APPROVAL_NEEDED, nothing sent, the step ended', async () => {
+    // Main's copy loads (`ready`), then reads the entry again.
+    await setup({ 'safe_pending.list': { indices: [] } });
+    const getPending = jest.spyOn(pendingStore, 'getPending').mockImplementation((index) =>
+      index === 5
+        ? {
+            chainId: 100,
+            safeAddress: SAFE,
+            safeTxData: { ...SAFE_TX },
+            safeTxHash: SAFE_TX_HASH,
+            coreProposal: { chainId: 100, safeAddress: SAFE, safeTxHash: SAFE_TX_HASH },
+          }
+        : null
+    );
+    try {
+      await expect(transactions.signSafePending(5, 3, { safeTxHash: SAFE_TX_HASH })).rejects.toMatchObject({
+        code: 'SAFE_APPROVAL_NEEDED',
+      });
+    } finally {
+      getPending.mockRestore();
+    }
+    expect(fake.sent('safe.sign_owner')).toEqual([]);
+    expect(safeApprovals.stepRunning(5)).toBe(false);
   });
 
   test('no owner takes a confirmation of its own on the core', async () => {
