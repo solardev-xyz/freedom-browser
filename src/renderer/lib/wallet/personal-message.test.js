@@ -1,0 +1,52 @@
+/**
+ * Cross-process parity for personal_sign validation.
+ *
+ * The renderer cannot require() the CommonJS src/shared module, so it keeps
+ * an ESM mirror. Both must agree or a message can pass the dialog and be
+ * refused by the signer (or the other way round).
+ */
+
+import * as renderer from './personal-message.js';
+const shared = require('../../../shared/personal-message');
+
+const INPUTS = [
+  'hello freedom',
+  '0x',
+  '0x0',
+  '0xabc',
+  '0xdeadbeef',
+  '0xdeadZZbeef',
+  '0xhello',
+  '0x',
+  '',
+  null,
+  undefined,
+  new Uint8Array([1, 2, 3]),
+  new Uint8Array(0),
+];
+
+function outcome(fn, input) {
+  try {
+    return { ok: true, value: fn(input) };
+  } catch (err) {
+    return { ok: false, message: err.message };
+  }
+}
+
+test.each(INPUTS)('renderer and shared validation agree on %p', (input) => {
+  expect(outcome(renderer.assertSignableMessage, input)).toEqual(
+    outcome(shared.assertSignableMessage, input)
+  );
+  expect(renderer.isHexMessage(input)).toBe(shared.isHexMessage(input));
+});
+
+test.each([
+  ['0xdeadZZbeef', 'Invalid hex message: expected 0x followed by an even number of hex digits'],
+  ['0xhello', 'Invalid hex message: expected 0x followed by an even number of hex digits'],
+  ['0xabc', 'Invalid hex message: expected 0x followed by an even number of hex digits'],
+  ['0x', 'Empty messages cannot be signed'],
+  ['', 'Empty messages cannot be signed'],
+])('refuses %s with the shared error', (message, expected) => {
+  expect(() => renderer.assertSignableMessage(message)).toThrow(expected);
+  expect(() => shared.assertSignableMessage(message)).toThrow(expected);
+});

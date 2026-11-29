@@ -35,6 +35,7 @@ const {
 const { createLedgerBackend } = require('./ledger/signer');
 const { createRemoteBackend } = require('./remote/signer');
 const { normalizeMessage, normalizeTypedData, withoutDomainType } = require('./signing-utils');
+const { assertSignableMessage } = require('../../shared/personal-message');
 
 /**
  * @typedef {Object} Signer
@@ -172,7 +173,12 @@ function getSigner(walletIndex) {
       return address;
     },
     signTransaction: (tx) => backend.signTransaction(tx),
-    signMessage: (message) => backend.signMessage(normalizeMessage(message)),
+    signMessage: async (message) => {
+      // One gate for every backend: malformed hex would sign a truncated
+      // prefix, and an empty message signs the same bytes for every site.
+      assertSignableMessage(message);
+      return backend.signMessage(normalizeMessage(message));
+    },
     signTypedData: (typedData) => backend.signTypedData(normalizeTypedData(typedData)),
   };
   // Optional capability: backends that sign AND broadcast through their
