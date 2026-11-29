@@ -7,11 +7,10 @@
  * methods, a page's under `page` for its own key, the chrome's narrowing as
  * `chrome`, a manifest's projection as `shell`, and read the core's records
  * back (core/grants.js). The file stays in the reference's format, so an
- * older build reads the same grants (rollback, Q10). A page's SOC goes under
- * `page` with `{ swarm, soc }`, checked against the core's Swarm store. A
- * page's rule-answered Radicle write goes through main's provider, which
- * asks the core (`approval.radicle_write`, cored 0.16.0) to judge it and
- * count it in R-6.
+ * older build reads the same grants (rollback, Q10). A page's
+ * rule-answered Radicle write goes through main's provider, which asks the
+ * core (`approval.radicle_write`, cored 0.16.0) to judge it and count it in
+ * R-6.
  * Skipped unless FREEDOM_CORED_PATH points at a build, e.g.
  *   FREEDOM_CORED_PATH=…/freedom-cored-bin/linux-x64/freedom-cored npx jest src/main/core/grants.integration
  * or FREEDOM_CORED_APPROVALS_TEST=1 asks for the binary `npm run core:download`

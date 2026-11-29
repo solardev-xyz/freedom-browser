@@ -1053,10 +1053,6 @@ function createSwarmDispatchers(deps = {}) {
         copied: (label) => context.copied(label),
         // Aborted once main answers the request: the write's node calls stop.
         signal: context.signal,
-        // A SOC the write signs goes to the identity core under `page`, with
-        // the PageContext read as it is sent, and how main approved it: the
-        // site's rule, or its prompt (design 0012, "A page's SOC").
-        soc: { pageContext: () => context.pageContext(), approval: ruled ? 'auto' : 'user' },
       },
     });
     routeSetupFailure(context, out);

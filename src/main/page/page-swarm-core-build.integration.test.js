@@ -6,6 +6,10 @@
  *
  * - **The build's own hello** (core-client.js `STORE_MOVED`) names
  *   `swarm_stores`, and the pinned core takes it.
+ * - **No `swarm.sign_soc`** (core PR K3, cored 0.36.0; the plan's PR 9.4):
+ *   the core's hello doesn't offer it, and with the vault unlocked the core
+ *   answers it `unknown_method` for every caller, `shell`, `chrome` and
+ *   `page`.
  * - **page-swarm.js's default deps** are page-swarm-core.js's backend:
  *   every window.swarm method but `swarm_unsubscribe` reaches the core as
  *   one `swarm.request`. Only the UI's boundaries are the test's (the document, its prompts, custody, the
@@ -507,6 +511,43 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     expect(sent).toEqual([...main.coreClient.STORE_MOVED]);
     expect(sent).toContain('swarm_stores');
     expect(world.hello.store_moved).toEqual(sent);
+  });
+
+  // Core PR K3 (cored 0.36.0; design 0015, the plan's PR 9.4): the core
+  // signs every SOC inside its own Swarm machine, so `swarm.sign_soc` is
+  // gone. The hello doesn't offer it, and with the vault unlocked every
+  // caller gets `unknown_method`: a well-formed request of the old shape
+  // (one cored 0.35.0 signed for `shell`) and a bare one.
+  test('swarm.sign_soc is gone: the hello offers it to no one, and every caller gets unknown_method', async () => {
+    expect(world.hello.capabilities).toContain('swarm.feed');
+    expect(world.hello.capabilities).not.toContain('swarm.sign_soc');
+    await expect(world.client.request('vault.status', {}, shell)).resolves.toMatchObject({ unlocked: true });
+    const page = { origin: KEY, top_origin: KEY, frame: 1, navigation: 1, agent: false };
+    const chunk = {
+      identifier: `0x${'11'.repeat(32)}`,
+      payload: `0x${Buffer.from('hello soc', 'utf8').toString('hex')}`,
+    };
+    const asks = [
+      ['shell', { key: { kind: 'bee_wallet' }, ...chunk }, shell],
+      ['chrome', { key: { kind: 'bee_wallet' }, ...chunk }, { caller: 'chrome' }],
+      [
+        'page',
+        { key: { kind: 'publisher', origin_index: 0 }, ...chunk, authorization: { swarm: 'user', soc: 'feed' } },
+        { caller: 'page', page },
+      ],
+      ['shell, bare', {}, shell],
+      ['page, bare', {}, { caller: 'page', page }],
+    ];
+    const answers = await Promise.all(
+      asks.map(async ([who, params, context]) => [
+        who,
+        await world.client.request('swarm.sign_soc', params, context).then(
+          (result) => ({ result }),
+          (error) => error.code
+        ),
+      ])
+    );
+    expect(answers).toEqual(asks.map(([who]) => [who, 'unknown_method']));
   });
 
   // The session: each step's answer, and one swarm.request for each method
