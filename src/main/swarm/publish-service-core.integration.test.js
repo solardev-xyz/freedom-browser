@@ -1,52 +1,46 @@
 /**
- * freedom://publish on both Swarm backends (freedom-core design 0015,
- * "Methods main calls", Uploads, Bounds, SWM-8's Done-when and the
- * 2026-11-28 amendment; the SWM-6 to SWM-9 plan's PR 8.3): the IPC
- * handlers of publish-service.js and stamp-service.js in a development
- * build on `js` (bee-js, main's own publish-history.sqlite) and on `core`
- * (FREEDOM_SWARM_BACKEND=core: the build's own hello, the real
- * freedom-cored 0.34.0, main's executor as production registers it),
- * against the same node on loopback.
+ * freedom://publish on the core (freedom-core design 0015, "Methods main
+ * calls", Uploads, Bounds, SWM-8's Done-when and the 2026-11-28 amendment;
+ * the SWM-6 to SWM-9 plan's PR 8.3): the IPC handlers of publish-service.js
+ * and stamp-service.js as production registers them (the build's own hello,
+ * the real freedom-cored 0.34.0, main's executor), against a node on
+ * loopback.
  *
  * - **The IPC cases:** each `shell` case of the pinned core's
  *   `vectors/swarm.json` that records freedom://publish's handler
  *   (`swarm:publish-data`, `-file`, `-directory`), its node scripted with
- *   the case's replies: on each backend the handler's answer is the
- *   reference's (on `core`, a case marked `picked-read-text` answers the
- *   core's text), the newest history row is the reference's (the core's
- *   for `picked-read-text`), and the node took the reference's requests
- *   (method, path, query, the headers bee-js sends, the body; a tar by its
- *   entries). On `core` main sent the case's `swarm.publish` params
- *   exactly, and kept no row itself. The `swarm.stamps` and
- *   `swarm.upload_status` cases through `swarm:get-stamps` and
- *   `swarm:get-upload-status` answer the same on both backends, and as the
- *   reference read them. The handlers' own refusals (no data, no file, no
- *   folder, a spent token) answer the same.
+ *   the case's replies: the handler's answer is the JS reference's (a case
+ *   marked `picked-read-text` answers the core's text), the newest history
+ *   row is the reference's (the core's for `picked-read-text`), the node
+ *   took the reference's requests (method, path, query, the headers that
+ *   say what it is to do, the body; a tar by its entries), and main sent
+ *   the case's `swarm.publish` params exactly, keeping no row itself. The
+ *   `swarm.stamps` cases through `swarm:get-stamps` answer each batch in
+ *   the Freedom batch model of the reference's batch and the node's raw
+ *   entry, and the `swarm.upload_status` cases through
+ *   `swarm:get-upload-status` the reference's status. The handlers' own
+ *   refusals (no data, no file, no folder, a spent token) answer fixed
+ *   texts.
  * - **F-3:** a picked folder named in 124 UTF-8 bytes, holding a file and
- *   a subfolder each named in 124 bytes: on `core` every path reaches the
- *   node whole in the tar and the row keeps the folder's name; on `js`
- *   bee-js's tar writer cuts both names to 100 bytes (upstream's bug,
- *   design 0015's `tar-paths`).
+ *   a subfolder each named in 124 bytes: every path reaches the node whole
+ *   in the tar and the row keeps the folder's name (bee-js's tar writer
+ *   cut both to 100 bytes, design 0015's `tar-paths`).
  * - **U13:** a picked file that grows, or shrinks, after main read its size
- *   and before the upload reads it: on `core` freedom://publish answers
- *   `Internal error` and the row keeps that text; on `js` bee-js's
- *   transport text shows instead.
- * - **A folder past one request frame** (26,200 empty files, a named
- *   difference pending the user's decision): on `core` refused before
- *   anything is sent, `This folder has too many files to publish through
- *   the core`, its row failed with that text, the node asked nothing; on
- *   `js` bee-js uploads it, and its row is kept.
+ *   and before the upload reads it: freedom://publish answers `Internal
+ *   error` and the row keeps that text.
+ * - **A folder past one request frame** (26,200 empty files): refused
+ *   before anything is sent, `This folder has too many files to publish
+ *   through the core`, its row failed with that text, the node asked
+ *   nothing.
  * - **A history row write that fails** (core PR K2's codes): with
  *   another connection holding publish-history.sqlite's write lock, an
- *   insert that fails rejects each handler's invoke on both backends
- *   (`history_insert` on `core`), the node asked nothing; on `core` an
- *   update after the upload that fails, its retry too, answers `{ success:
- *   false, error }` (`history_update`), neither later write landing. (js's
- *   invoke rejects there, the named gap of design 0015's K2 entry.)
+ *   insert that fails rejects each handler's invoke (`history_insert`),
+ *   the node asked nothing; an update after the upload that fails, its
+ *   retry too, answers `{ success: false, error }` (`history_update`),
+ *   neither later write landing.
  * - **A history row that can't be inserted** (a corrupt
- *   publish-history.sqlite): each handler's invoke rejects on both
- *   backends, as js's `addEntry` throws before the handler's `try`, and
- *   the node is asked nothing.
+ *   publish-history.sqlite): each handler's invoke rejects
+ *   (`history_insert`), and the node is asked nothing.
  *
  * Skipped without the binary; FREEDOM_CORED_STORES_TEST=1 requires it (npm
  * run core:download), as FREEDOM_CORED_PATH names one. The vector cases
@@ -124,12 +118,12 @@ const STATUS_CASES = CASES.filter((c) => c.method === 'swarm.upload_status');
 const b64 = (base64) => Buffer.from(base64, 'base64');
 /** A recorded body: `{ bytes, base64 }`. */
 const bodyOf = (body) => (body ? b64(body.base64 ?? '') : Buffer.alloc(0));
-/** The headers bee-js's requests carry that say what the node is to do. */
+/** The headers that say what the node is to do. */
 const SAID = (name) => name === 'content-type' || name.startsWith('swarm-');
 
 /**
- * The entries of a tar as bee-js's TarStream or the core's writer makes
- * it: each file's path (a GNU long link's, else the ustar prefix and name,
+ * The entries of a tar as the core's writer (or bee-js's TarStream, in the
+ * vectors) makes it: each file's path (a GNU long link's, else the ustar prefix and name,
  * read as UTF-8), and its bytes.
  */
 function tarEntries(buf) {
@@ -273,7 +267,7 @@ function storingScript(request) {
 const world = {
   root: null,
   node: null,
-  // The backend loaded now: its IPC handlers, its profile, its core.
+  // The build loaded now: its IPC handlers, its profile, its core.
   current: null,
 };
 
@@ -338,71 +332,57 @@ function mockBoundaries() {
 }
 
 /**
- * The build on `backend`, as main runs it: the switch read once from
- * FREEDOM_SWARM_BACKEND, the IPC handlers registered as index.js does, and
- * on `core` the pinned core started with the build's own hello and main's
- * executor registered on it. Each request main sends the core is kept in
- * `sent` (`{ method, params }`). `beforeStart(dir)` sees the profile's
- * directory first.
+ * The build, as main runs it: the pinned core started with the build's own
+ * hello, main's executor registered on it, and the IPC handlers registered
+ * as index.js does. Each request main sends the core is kept in `sent`
+ * (`{ method, params }`). `beforeStart(dir)` sees the profile's directory
+ * first.
  */
-async function loadBackend(backend, { beforeStart = null } = {}) {
-  const dir = fs.mkdtempSync(path.join(world.root, `${backend}-`));
+async function loadBuild({ beforeStart = null } = {}) {
+  const dir = fs.mkdtempSync(path.join(world.root, 'build-'));
   // The profile as it is before the build starts (its stores' files).
   beforeStart?.(dir);
-  const current = { backend, dir, ipc: new Map(), pick: null, client: null, shell: null, sent: [] };
+  const current = { dir, ipc: new Map(), pick: null, client: null, shell: null, sent: [] };
   world.current = current;
-  process.env.FREEDOM_SWARM_BACKEND = backend;
   jest.resetModules();
   mockBoundaries();
-  if (backend === 'core') {
-    const { CoreClient } = require(SRC_PATH('core/core-client.js'));
-    const client = new CoreClient({
-      spawn,
-      command: BINARY,
-      args: [
-        'serve',
-        '--data-dir',
-        path.join(dir, 'identity'),
-        '--lock-dir',
-        path.join(dir, 'locks'),
-      ],
-      log: SILENT,
-      shellVersion: 'jest',
-      grantRoot: dir,
-      userDataDir: dir,
-    });
-    const request = client.request.bind(client);
-    client.request = (method, params, ...rest) => {
-      current.sent.push({ method, params });
-      return request(method, params, ...rest);
-    };
-    current.client = client;
-    current.shell = require(SRC_PATH('core/swarm-shell.js')).registerSwarmShell(client);
-    current.hello = await client.start();
-    current.exits = [];
-    client.current.child.on('exit', (code, signal) => current.exits.push(code ?? signal));
-  }
+  const { CoreClient } = require(SRC_PATH('core/core-client.js'));
+  const client = new CoreClient({
+    spawn,
+    command: BINARY,
+    args: [
+      'serve',
+      '--data-dir',
+      path.join(dir, 'identity'),
+      '--lock-dir',
+      path.join(dir, 'locks'),
+    ],
+    log: SILENT,
+    shellVersion: 'jest',
+    grantRoot: dir,
+    userDataDir: dir,
+  });
+  const request = client.request.bind(client);
+  client.request = (method, params, ...rest) => {
+    current.sent.push({ method, params });
+    return request(method, params, ...rest);
+  };
+  current.client = client;
+  current.shell = require(SRC_PATH('core/swarm-shell.js')).registerSwarmShell(client);
+  current.hello = await client.start();
+  current.exits = [];
+  client.current.child.on('exit', (code, signal) => current.exits.push(code ?? signal));
   require(SRC_PATH('swarm/publish-service.js')).registerPublishIpc();
   require(SRC_PATH('swarm/stamp-service.js')).registerSwarmIpc();
   require(SRC_PATH('swarm/publish-history.js')).registerPublishHistoryIpc();
-  current.kind = require(SRC_PATH('swarm/swarm-backend-kind.js')).swarmBackendKind();
-  current.storesNamed = require(SRC_PATH('core/core-client.js')).swarmStoresNamed();
   return current;
 }
 
 async function unload(current) {
-  if (!current) return;
-  if (current.backend === 'js') {
-    try {
-      require(SRC_PATH('swarm/publish-history.js')).closeDb();
-    } catch {
-      // Never opened.
-    }
-  }
-  await current.client?.stop();
+  await current?.client?.stop();
 }
 
-/** An IPC handler of the backend loaded now, as the chrome's invoke reaches it. */
+/** An IPC handler of the build loaded now, as the chrome's invoke reaches it. */
 function invoke(channel, ...args) {
   const handler = world.current.ipc.get(channel);
   if (!handler) throw new Error(`no handler for ${channel}`);
@@ -454,9 +434,9 @@ async function inputOf(c, dir) {
 }
 
 /**
- * Plays handler case `c` on the backend loaded now: `{ answer, row,
- * requests, sent }`, the requests the node took and, on `core`, the
- * `swarm.publish` params main sent.
+ * Plays handler case `c` on the build loaded now: `{ answer, row,
+ * requests, sent }`, the requests the node took and the `swarm.publish`
+ * params main sent.
  */
 async function playHandlerCase(c) {
   await invoke('swarm:clear-publish-history');
@@ -515,519 +495,417 @@ function manyFilesFolder() {
   return folder;
 }
 
-/** The answers both backends gave, by case. */
-const answers = { js: new Map(), core: new Map() };
+/**
+ * A batch of a `swarm.stamps` case in the Freedom batch model, from the
+ * vector alone: the reference's batch (bee-js's `mapPostageBatch` fields)
+ * and the node's raw `/stamps` entry, whose `propagating` (else `exists`
+ * and `batchTTL`) says whether a batch that isn't usable is on its way.
+ * `expiresApprox` is the read's own clock plus the batch's time left.
+ */
+function batchModelOf(batch, raw) {
+  const onItsWay =
+    typeof raw.propagating === 'boolean'
+      ? raw.propagating
+      : raw.exists !== false && Number(raw.batchTTL) > 0;
+  return {
+    batchId: batch.batchID,
+    depth: batch.depth,
+    usable: batch.usable,
+    pending: batch.usable !== true && onItsWay,
+    isMutable: batch.immutableFlag === false,
+    sizeBytes: batch.size,
+    remainingBytes: batch.remainingSize,
+    usagePercent: Math.round(batch.usage * 100),
+    ttlSeconds: batch.duration,
+  };
+}
 
-describeIfCore('freedom://publish on js and on the core (real freedom-cored)', () => {
-  let savedBackend;
-
+describeIfCore('freedom://publish on the core (real freedom-cored)', () => {
   beforeAll(async () => {
-    savedBackend = process.env.FREEDOM_SWARM_BACKEND;
     world.root = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-core-'));
     world.node = await startScriptedNode();
+    await loadBuild();
   });
 
   afterAll(async () => {
     await unload(world.current);
     await world.node?.close();
-    if (savedBackend === undefined) delete process.env.FREEDOM_SWARM_BACKEND;
-    else process.env.FREEDOM_SWARM_BACKEND = savedBackend;
     fs.rmSync(world.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
-  for (const backend of ['js', 'core']) {
-    describe(`on ${backend}`, () => {
-      beforeAll(async () => {
-        await unload(world.current);
-        await loadBackend(backend);
-      });
+  test("the build's hello names swarm_stores", () => {
+    expect(world.current.hello.store_moved).toContain('swarm_stores');
+  });
 
-      test("the switch and the hello are the build's own", () => {
-        expect(world.current.kind).toBe(backend);
-        expect(world.current.storesNamed).toBe(backend === 'core');
-        if (backend === 'core') expect(world.current.hello.store_moved).toContain('swarm_stores');
-      });
-
-      testIfVectors(
-        "each of freedom://publish's handler cases answers the reference's, its row the reference's, its requests the reference's",
-        async () => {
-          expect(HANDLER_CASES.map((c) => c.id).sort()).toEqual([
-            'publish-data-history',
-            'publish-data-history-no-stamps',
-            'publish-data-history-node-500',
-            'publish-data-history-not-yet-known',
-            'publish-directory-history',
-            'publish-directory-history-not-yet-known',
-            'publish-file-history',
-            'publish-file-history-node-500',
-            'publish-file-history-not-yet-known',
-            'publish-file-history-unreadable',
-          ]);
-          for (const c of HANDLER_CASES) {
-            const [step] = c.steps;
-            const played = await playHandlerCase(c);
-            const coreText = backend === 'core' && c.deviation === 'picked-read-text';
-            const expected = coreText
-              ? { success: false, error: c.core.answers[0].error_typed.object[0][1].string }
-              : step.handler.answer;
-            expect({ id: c.id, answer: played.answer }).toEqual({ id: c.id, answer: expected });
-            const row = (coreText ? c.core.history : c.after.history)[0];
-            expect({ id: c.id, row: rowOf(played.row) }).toEqual({ id: c.id, row: rowOf(row) });
-            // The core made its upload call for picked-read-text, which main's
-            // part ended; bee-js's fetch failed before the node took it.
-            const expectedRequests = step.requests.map(recorded);
-            if (c.deviation === 'picked-read-text') {
-              expect(played.requests.slice(0, expectedRequests.length)).toEqual(expectedRequests);
-            } else {
-              expect({ id: c.id, requests: played.requests }).toEqual({
-                id: c.id,
-                requests: expectedRequests,
-              });
-            }
-            if (backend === 'core') {
-              // Main sent the case's params; a folder picked as a file is the size its stat gave.
-              const params = structuredClone(step.params);
-              if (c.deviation === 'picked-read-text') {
-                params.parts[0].bytes = fs.statSync(world.current.pick).size;
-              }
-              expect({ id: c.id, sent: played.sent }).toEqual({
-                id: c.id,
-                sent: [{ method: 'swarm.publish', params }],
-              });
-            }
-            answers[backend].set(c.id, played.answer);
-          }
+  testIfVectors(
+    "each of freedom://publish's handler cases answers the reference's, its row the reference's, its requests the reference's",
+    async () => {
+      expect(HANDLER_CASES.map((c) => c.id).sort()).toEqual([
+        'publish-data-history',
+        'publish-data-history-no-stamps',
+        'publish-data-history-node-500',
+        'publish-data-history-not-yet-known',
+        'publish-directory-history',
+        'publish-directory-history-not-yet-known',
+        'publish-file-history',
+        'publish-file-history-node-500',
+        'publish-file-history-not-yet-known',
+        'publish-file-history-unreadable',
+      ]);
+      for (const c of HANDLER_CASES) {
+        const [step] = c.steps;
+        const played = await playHandlerCase(c);
+        const coreText = c.deviation === 'picked-read-text';
+        const expected = coreText
+          ? { success: false, error: c.core.answers[0].error_typed.object[0][1].string }
+          : step.handler.answer;
+        expect({ id: c.id, answer: played.answer }).toEqual({ id: c.id, answer: expected });
+        const row = (coreText ? c.core.history : c.after.history)[0];
+        expect({ id: c.id, row: rowOf(played.row) }).toEqual({ id: c.id, row: rowOf(row) });
+        // The core made its upload call for picked-read-text, which main's
+        // part ended; bee-js's fetch failed before the node took it.
+        const expectedRequests = step.requests.map(recorded);
+        if (coreText) {
+          expect(played.requests.slice(0, expectedRequests.length)).toEqual(expectedRequests);
+        } else {
+          expect({ id: c.id, requests: played.requests }).toEqual({
+            id: c.id,
+            requests: expectedRequests,
+          });
         }
-      );
+        // Main sent the case's params; a folder picked as a file is the size its stat gave.
+        const params = structuredClone(step.params);
+        if (coreText) params.parts[0].bytes = fs.statSync(world.current.pick).size;
+        expect({ id: c.id, sent: played.sent }).toEqual({
+          id: c.id,
+          sent: [{ method: 'swarm.publish', params }],
+        });
+      }
+    }
+  );
 
-      testIfVectors(
-        'the stamps and the upload status answer as the reference read them',
-        async () => {
-          expect(STAMPS_CASES.length).toBeGreaterThanOrEqual(3);
-          for (const c of STAMPS_CASES) {
-            const [step] = c.steps;
-            world.node.state.answer = scriptOf(step.requests);
-            const answer = await invoke('swarm:get-stamps');
-            const reference = step.reference;
-            if (reference.error) {
-              expect({ id: c.id, answer }).toEqual({
-                id: c.id,
-                answer: { success: false, error: reference.error.message },
-              });
-            } else {
-              expect(answer.success).toBe(true);
-              expect(
-                answer.stamps.map(({ batchId, sizeBytes, remainingBytes, ttlSeconds, usable }) => ({
-                  batchId,
-                  sizeBytes,
-                  remainingBytes,
-                  ttlSeconds,
-                  usable,
-                }))
-              ).toEqual(
-                reference.result.map((b) => ({
-                  batchId: b.batchID,
-                  sizeBytes: b.size,
-                  remainingBytes: b.remainingSize,
-                  ttlSeconds: b.duration,
-                  usable: b.usable,
-                }))
-              );
-            }
-            answers[backend].set(c.id, answer);
-          }
-          expect(STATUS_CASES.length).toBeGreaterThanOrEqual(3);
-          for (const c of STATUS_CASES) {
-            const [step] = c.steps;
-            world.node.state.answer = scriptOf(step.requests);
-            const answer = await invoke('swarm:get-upload-status', step.params.tag_uid);
-            const expected = step.reference.error
-              ? { success: false, error: step.reference.error.message }
-              : { success: true, ...step.reference.result };
-            expect({ id: c.id, answer }).toEqual({ id: c.id, answer: expected });
-            answers[backend].set(c.id, answer);
-          }
+  testIfVectors(
+    'the stamps answer each batch in the Freedom batch model of the vector, the upload status as the reference read it',
+    async () => {
+      expect(STAMPS_CASES.length).toBeGreaterThanOrEqual(3);
+      for (const c of STAMPS_CASES) {
+        const [step] = c.steps;
+        world.node.state.answer = scriptOf(step.requests);
+        const readFrom = Date.now();
+        const answer = await invoke('swarm:get-stamps');
+        const readTo = Date.now();
+        const reference = step.reference;
+        if (reference.error) {
+          expect({ id: c.id, answer }).toEqual({
+            id: c.id,
+            answer: { success: false, error: reference.error.message },
+          });
+          continue;
         }
-      );
-
-      test("the handlers' own refusals answer the same", async () => {
-        expect(await invoke('swarm:publish-data', null)).toEqual({
-          success: false,
-          error: 'Data is required',
-        });
-        const dir = fs.mkdtempSync(path.join(world.current.dir, 'gone-'));
-        const file = path.join(dir, 'gone.txt');
-        fs.writeFileSync(file, 'soon gone');
-        const fileToken = await pick('file', file);
-        fs.rmSync(file);
-        expect(await invoke('swarm:publish-file', fileToken)).toEqual({
-          success: false,
-          error: 'File not found: gone.txt',
-        });
-        // Spent.
-        expect(await invoke('swarm:publish-file', fileToken)).toEqual({
-          success: false,
-          error: 'That selection is no longer valid. Choose the file or folder again.',
-        });
-        const folder = path.join(dir, 'site');
-        fs.mkdirSync(folder);
-        const folderToken = await pick('directory', folder);
-        fs.rmSync(folder, { recursive: true });
-        expect(await invoke('swarm:publish-directory', folderToken)).toEqual({
-          success: false,
-          error: 'Directory not found: site',
-        });
-        expect(await invoke('swarm:get-upload-status', 'x')).toEqual({
-          success: false,
-          error: 'Tag UID is required',
-        });
-      });
-
-      test('an empty folder goes as an empty tar, and its row is kept', async () => {
-        const empty = path.join(fs.mkdtempSync(path.join(world.current.dir, 'empty-')), 'nothing');
-        fs.mkdirSync(empty);
-        const token = await pick('directory', empty);
-        await invoke('swarm:clear-publish-history');
-        world.node.state.seen = [];
-        world.node.state.answer = storingScript;
-        const answer = await invoke('swarm:publish-directory', token);
-        expect(answer).toEqual({
-          success: true,
-          reference: REFERENCE,
-          bzzUrl: `bzz://${REFERENCE}`,
-          tagUid: TAG,
-        });
-        const upload = world.node.state.seen.find((r) => r.method === 'POST');
-        expect(upload.body).toEqual(Buffer.alloc(1024));
-        expect(rowOf(await newestRow())).toMatchObject({
-          type: 'directory',
-          name: 'nothing',
-          status: 'completed',
-          bytesSize: 0,
-        });
-        answers[backend].set('empty-folder', answer);
-      });
-
-      test(
-        backend === 'core'
-          ? 'F-3: a folder with 124-byte names reaches the node with every name whole'
-          : "F-3: bee-js's tar writer cuts a folder's 124-byte names to 100 bytes",
-        async () => {
-          expect(Buffer.byteLength(LONG_FILE)).toBe(124);
-          expect(Buffer.byteLength(LONG_DIR)).toBe(124);
-          const folder = longNamedFolder(world.current.dir);
-          const token = await pick('directory', folder);
-          await invoke('swarm:clear-publish-history');
-          world.node.state.seen = [];
-          world.node.state.answer = storingScript;
-          const answer = await invoke('swarm:publish-directory', token);
-          expect(answer).toEqual({
+        const raw = c.world.node.stamps.stamps;
+        expect({ id: c.id, answer }).toEqual({
+          id: c.id,
+          answer: {
             success: true,
-            reference: REFERENCE,
-            bzzUrl: `bzz://${REFERENCE}`,
-            tagUid: TAG,
-          });
-          const upload = world.node.state.seen.find((r) => r.method === 'POST');
-          const entries = tarEntries(upload.body).map((e) => [e.path, e.data.toString('utf8')]);
-          const whole = [
-            [`${LONG_DIR}/index.html`, '<h1>f3</h1>'],
-            [LONG_FILE, 'a long name'],
-          ];
-          if (backend === 'core') {
-            expect(entries.sort()).toEqual(whole.sort());
-          } else {
-            // Upstream's bug, design 0015's tar-paths: each cut to 100 bytes.
-            for (const [name] of entries) expect(Buffer.byteLength(name)).toBe(100);
-            expect(entries.map(([name]) => name)).not.toContain(LONG_FILE);
-          }
-          expect(rowOf(await newestRow())).toMatchObject({
-            type: 'directory',
-            name: LONG_DIR,
-            status: 'completed',
-            reference: REFERENCE,
-          });
-        }
-      );
-
-      for (const change of ['grows', 'shrinks']) {
-        test(
-          backend === 'core'
-            ? `U13: a picked file that ${change} mid-upload shows "Internal error"`
-            : `U13: a picked file that ${change} mid-upload shows bee-js's transport text`,
-          async () => {
-            const { answer, row } = await publishChangingFile(change);
-            expect(answer.success).toBe(false);
-            if (backend === 'core') {
-              expect(answer).toEqual({ success: false, error: 'Internal error' });
-              expect(rowOf(row)).toMatchObject({
-                type: 'file',
-                name: 'draft.txt',
-                status: 'failed',
-                errorMessage: 'Internal error',
-              });
-            } else {
-              expect(answer.error).not.toBe('Internal error');
-              expect(rowOf(row)).toMatchObject({
-                type: 'file',
-                name: 'draft.txt',
-                status: 'failed',
-                errorMessage: answer.error,
-              });
-            }
-          }
-        );
-      }
-
-      test(
-        backend === 'core'
-          ? `a folder of ${MANY_FILES} files, past one request frame: refused before anything is sent, its row failed (a named difference)`
-          : `a folder of ${MANY_FILES} files: bee-js uploads it, and its row is kept`,
-        async () => {
-          const folder = manyFilesFolder();
-          const token = await pick('directory', folder);
-          await invoke('swarm:clear-publish-history');
-          world.node.state.seen = [];
-          world.node.state.answer = storingScript;
-          const before = world.current.sent.length;
-          const answer = await invoke('swarm:publish-directory', token);
-          const row = rowOf(await newestRow());
-          if (backend === 'core') {
-            expect(answer).toEqual({ success: false, error: FOLDER_TOO_LARGE });
-            expect(row).toMatchObject({
-              type: 'directory',
-              name: 'many',
-              status: 'failed',
-              errorMessage: FOLDER_TOO_LARGE,
-              origin: 'freedom://publish',
-            });
-            expect(world.node.state.seen).toEqual([]);
-            // No swarm.publish went; the row is the core's swarm.history's.
-            const sent = world.current.sent.slice(before).map((s) => s.method);
-            expect(sent).not.toContain('swarm.publish');
-            expect(sent).toContain('swarm.history');
-            // Its request, as the client would have framed it, passes 1 MiB.
-            const own = require(SRC_PATH('core/swarm-own-calls.js'));
-            const parts = (await own.walkDirectory(folder)).map(({ path: p, file, size }) => ({
-              path: p,
-              file,
-              size,
-            }));
-            expect(parts).toHaveLength(MANY_FILES);
-            const { params } = own.publishParams({
-              kind: 'collection',
-              parts,
-              deferred: true,
-              history: { type: 'directory', name: 'many' },
-            });
-            expect(own.requestBytes('swarm.publish', params)).toBeGreaterThan(1024 * 1024);
-          } else {
-            expect(answer).toEqual({
-              success: true,
-              reference: REFERENCE,
-              bzzUrl: `bzz://${REFERENCE}`,
-              tagUid: TAG,
-            });
-            const upload = world.node.state.seen.find((r) => r.method === 'POST');
-            expect(tarEntries(upload.body)).toHaveLength(MANY_FILES);
-            expect(row).toMatchObject({
-              type: 'directory',
-              name: 'many',
-              status: 'completed',
-              reference: REFERENCE,
-            });
-          }
-        }
-      );
-
-      if (backend === 'core') {
-        test('the core never restarted, and every request went with its parent', () => {
-          expect(world.current.exits).toEqual([]);
-          expect(world.current.shell.stats()).toMatchObject({
-            parents: 0,
-            calls: 0,
-            uploads: 0,
-            parts: 0,
-          });
+            stamps: reference.result.map((batch, i) => ({
+              ...batchModelOf(batch, raw[i]),
+              expiresApprox: batch.duration > 0 ? expect.any(String) : null,
+            })),
+          },
+        });
+        // A batch's rough expiry is counted from the read's own clock.
+        reference.result.forEach((batch, i) => {
+          if (batch.duration <= 0) return;
+          const expires = Date.parse(answer.stamps[i].expiresApprox);
+          expect(expires).toBeGreaterThanOrEqual(readFrom + batch.duration * 1000);
+          expect(expires).toBeLessThanOrEqual(readTo + batch.duration * 1000);
         });
       }
+      expect(STAMPS_CASES.some((c) => c.steps[0].reference.result?.length)).toBe(true);
+      expect(STATUS_CASES.length).toBeGreaterThanOrEqual(3);
+      for (const c of STATUS_CASES) {
+        const [step] = c.steps;
+        world.node.state.answer = scriptOf(step.requests);
+        const answer = await invoke('swarm:get-upload-status', step.params.tag_uid);
+        const expected = step.reference.error
+          ? { success: false, error: step.reference.error.message }
+          : { success: true, ...step.reference.result };
+        expect({ id: c.id, answer }).toEqual({ id: c.id, answer: expected });
+      }
+    }
+  );
 
-      // On a build of its own: another connection holds publish-history.sqlite's
-      // write lock (better-sqlite3, BEGIN IMMEDIATE) while a publish runs, so
-      // each of the row's writes the lock covers fails with SQLITE_BUSY: the
-      // core's after its 500 ms busy timeout, js's after better-sqlite3's 5 s.
-      // On js only the insert: its later writes' failure is design 0015's
-      // named gap (js rejects where the core answers), and two connections
-      // in this one process didn't hold the lock through main's update on
-      // CI's macOS runner (#1397's first run).
-      test(
-        backend === 'core'
-          ? 'a row write the lock fails: the insert (history_insert) rejects the invoke, the update after the upload (history_update) answers { success: false }'
-          : "a row insert the lock fails rejects the invoke (addEntry throws before the handler's try)",
-        async () => {
-          await unload(world.current);
-          await loadBackend(backend);
-          const dir = fs.mkdtempSync(path.join(world.current.dir, 'locked-'));
-          const file = path.join(dir, 'notes.txt');
-          fs.writeFileSync(file, 'notes');
-          const folder = path.join(dir, 'site');
-          fs.mkdirSync(folder);
-          fs.writeFileSync(path.join(folder, 'index.html'), '<h1>site</h1>');
-          // Each handler on core; text alone on js, whose every locked write
-          // waits 5 s.
-          const inputs = [
-            ['swarm:publish-data', async () => 'hello'],
-            ['swarm:publish-file', () => pick('file', file)],
-            ['swarm:publish-directory', () => pick('directory', folder)],
-          ].slice(0, backend === 'core' ? 3 : 1);
-          world.node.state.answer = storingScript;
-          // A publish that opens the history (its schema, WAL) and keeps its row.
-          expect(await invoke('swarm:publish-data', 'opened')).toMatchObject({ success: true });
-          const Database = require('better-sqlite3');
-          const lock = new Database(path.join(world.current.dir, 'publish-history.sqlite'));
-          const played = (channel, arg) =>
-            invoke(channel, arg).then(
-              (answer) => ({ channel, answer }),
-              (error) => ({ channel, error })
-            );
-          try {
-            // The insert, before any node call.
-            for (const [channel, arg] of inputs) {
-              const token = await arg();
-              world.node.state.seen = [];
-              lock.exec('BEGIN IMMEDIATE');
-              const out = await played(channel, token);
-              lock.exec('ROLLBACK');
-              expect({ channel, answer: out.answer }).toEqual({ channel, answer: undefined });
-              expect(out.error).toBeInstanceOf(Error);
-              if (backend === 'core') {
-                expect(out.error.message).toBe(HISTORY_FAILED);
-                expect(out.error.code).toBe('history_insert');
-              } else {
-                expect(out.error.message).toMatch(/database is locked/);
-              }
-              expect(world.node.state.seen).toEqual([]);
-            }
-            // The update after the upload, on core: the lock taken as the node
-            // takes the upload, before it answers, and held until the invoke
-            // ends.
-            for (const [channel, arg] of backend === 'core' ? inputs : []) {
-              const token = await arg();
-              world.node.state.seen = [];
-              world.node.state.onRequest = (request) => {
-                if (request.method === 'POST') lock.exec('BEGIN IMMEDIATE');
-              };
-              const out = await played(channel, token);
-              world.node.state.onRequest = null;
-              const locked = lock.inTransaction;
-              if (locked) lock.exec('ROLLBACK');
-              // history_update: answered as a failure, the invoke kept, the
-              // node having taken the upload under the lock.
-              expect({
-                channel,
-                ...out,
-                locked,
-                asked: world.node.state.seen.map((r) => r.method),
-              }).toEqual({
-                channel,
-                answer: { success: false, error: HISTORY_FAILED },
-                locked: true,
-                asked: ['GET', 'POST'],
-              });
-              // Neither of the row's later writes landed.
-              expect(rowOf(await newestRow())).toMatchObject({ status: 'uploading' });
-            }
-          } finally {
-            world.node.state.onRequest = null;
-            if (lock.inTransaction) lock.exec('ROLLBACK');
-            lock.close();
-          }
-          if (backend === 'core') {
-            expect(world.current.exits).toEqual([]);
-            expect(world.current.shell.stats()).toMatchObject({ parents: 0, calls: 0 });
-          }
-        }
-      );
+  test("the handlers' own refusals answer their fixed texts", async () => {
+    expect(await invoke('swarm:publish-data', null)).toEqual({
+      success: false,
+      error: 'Data is required',
+    });
+    const dir = fs.mkdtempSync(path.join(world.current.dir, 'gone-'));
+    const file = path.join(dir, 'gone.txt');
+    fs.writeFileSync(file, 'soon gone');
+    const fileToken = await pick('file', file);
+    fs.rmSync(file);
+    expect(await invoke('swarm:publish-file', fileToken)).toEqual({
+      success: false,
+      error: 'File not found: gone.txt',
+    });
+    // Spent.
+    expect(await invoke('swarm:publish-file', fileToken)).toEqual({
+      success: false,
+      error: 'That selection is no longer valid. Choose the file or folder again.',
+    });
+    const folder = path.join(dir, 'site');
+    fs.mkdirSync(folder);
+    const folderToken = await pick('directory', folder);
+    fs.rmSync(folder, { recursive: true });
+    expect(await invoke('swarm:publish-directory', folderToken)).toEqual({
+      success: false,
+      error: 'Directory not found: site',
+    });
+    expect(await invoke('swarm:get-upload-status', 'x')).toEqual({
+      success: false,
+      error: 'Tag UID is required',
+    });
+  });
 
-      // Last: on a build of its own, whose profile has a corrupt history.
-      test(
-        backend === 'core'
-          ? "a row the core can't insert rejects each handler's invoke, as js's addEntry throws, and the node is asked nothing"
-          : "a row main can't insert rejects each handler's invoke (addEntry throws before the handler's try)",
-        async () => {
-          await unload(world.current);
-          await loadBackend(backend, {
-            beforeStart: (dir) =>
-              fs.writeFileSync(path.join(dir, 'publish-history.sqlite'), Buffer.alloc(4096, 0x78)),
-          });
-          const dir = fs.mkdtempSync(path.join(world.current.dir, 'unkept-'));
-          const file = path.join(dir, 'notes.txt');
-          fs.writeFileSync(file, 'notes');
-          const folder = path.join(dir, 'site');
-          fs.mkdirSync(folder);
-          fs.writeFileSync(path.join(folder, 'index.html'), '<h1>site</h1>');
-          const inputs = [
-            ['swarm:publish-data', 'hello'],
-            ['swarm:publish-file', await pick('file', file)],
-            ['swarm:publish-directory', await pick('directory', folder)],
-          ];
-          world.node.state.seen = [];
-          world.node.state.answer = storingScript;
-          const before = world.current.sent.length;
-          for (const [channel, arg] of inputs) {
-            const played = await invoke(channel, arg).then(
-              (answer) => ({ channel, answer }),
-              (error) => ({ channel, error })
-            );
-            // Rejected, never a publish result.
-            expect({ channel, answer: played.answer }).toEqual({ channel, answer: undefined });
-            expect(played.error).toBeInstanceOf(Error);
-            if (backend === 'core') {
-              // The core's history_insert (core PR K2).
-              expect(played.error.message).toBe(HISTORY_FAILED);
-              expect(played.error.code).toBe('history_insert');
-            } else expect(played.error.message).toMatch(/not a database/);
-          }
-          expect(world.node.state.seen).toEqual([]);
-          if (backend === 'core') {
-            // Each went as its swarm.publish with history, which the core
-            // answered before it asked main anything.
-            const sent = world.current.sent.slice(before);
-            expect(sent.map((s) => [s.method, s.params.history?.type])).toEqual([
-              ['swarm.publish', 'data'],
-              ['swarm.publish', 'file'],
-              ['swarm.publish', 'directory'],
-            ]);
-            expect(world.current.exits).toEqual([]);
-            expect(world.current.shell.stats()).toMatchObject({ parents: 0, calls: 0 });
-          }
-        }
-      );
+  test('an empty folder goes as an empty tar, and its row is kept', async () => {
+    const empty = path.join(fs.mkdtempSync(path.join(world.current.dir, 'empty-')), 'nothing');
+    fs.mkdirSync(empty);
+    const token = await pick('directory', empty);
+    await invoke('swarm:clear-publish-history');
+    world.node.state.seen = [];
+    world.node.state.answer = storingScript;
+    const answer = await invoke('swarm:publish-directory', token);
+    expect(answer).toEqual({
+      success: true,
+      reference: REFERENCE,
+      bzzUrl: `bzz://${REFERENCE}`,
+      tagUid: TAG,
+    });
+    const upload = world.node.state.seen.find((r) => r.method === 'POST');
+    expect(upload.body).toEqual(Buffer.alloc(1024));
+    expect(rowOf(await newestRow())).toMatchObject({
+      type: 'directory',
+      name: 'nothing',
+      status: 'completed',
+      bytesSize: 0,
+    });
+  });
+
+  test('F-3: a folder with 124-byte names reaches the node with every name whole', async () => {
+    expect(Buffer.byteLength(LONG_FILE)).toBe(124);
+    expect(Buffer.byteLength(LONG_DIR)).toBe(124);
+    const folder = longNamedFolder(world.current.dir);
+    const token = await pick('directory', folder);
+    await invoke('swarm:clear-publish-history');
+    world.node.state.seen = [];
+    world.node.state.answer = storingScript;
+    const answer = await invoke('swarm:publish-directory', token);
+    expect(answer).toEqual({
+      success: true,
+      reference: REFERENCE,
+      bzzUrl: `bzz://${REFERENCE}`,
+      tagUid: TAG,
+    });
+    const upload = world.node.state.seen.find((r) => r.method === 'POST');
+    const entries = tarEntries(upload.body).map((e) => [e.path, e.data.toString('utf8')]);
+    expect(entries.sort()).toEqual(
+      [
+        [`${LONG_DIR}/index.html`, '<h1>f3</h1>'],
+        [LONG_FILE, 'a long name'],
+      ].sort()
+    );
+    expect(rowOf(await newestRow())).toMatchObject({
+      type: 'directory',
+      name: LONG_DIR,
+      status: 'completed',
+      reference: REFERENCE,
+    });
+  });
+
+  for (const change of ['grows', 'shrinks']) {
+    test(`U13: a picked file that ${change} mid-upload shows "Internal error"`, async () => {
+      const { answer, row } = await publishChangingFile(change);
+      expect(answer).toEqual({ success: false, error: 'Internal error' });
+      expect(rowOf(row)).toMatchObject({
+        type: 'file',
+        name: 'draft.txt',
+        status: 'failed',
+        errorMessage: 'Internal error',
+      });
     });
   }
 
-  testIfVectors('both backends gave every case the same answer', () => {
-    expect(answers.core.size).toBe(answers.js.size);
-    for (const [id, js] of answers.js) {
-      const core = answers.core.get(id);
-      const c = CASES.find((x) => x.id === id);
-      if (c?.deviation === 'picked-read-text') continue;
-      if (Array.isArray(js?.stamps)) {
-        // A batch's rough expiry is counted from each read's own clock.
-        const strip = (a) => ({
-          ...a,
-          stamps: a.stamps.map(({ expiresApprox: _expires, ...s }) => s),
-        });
-        expect({ id, answer: strip(core) }).toEqual({ id, answer: strip(js) });
-        js.stamps.forEach((s, i) => {
-          if (s.expiresApprox === null) expect(core.stamps[i].expiresApprox).toBeNull();
-          else
-            expect(
-              Math.abs(Date.parse(core.stamps[i].expiresApprox) - Date.parse(s.expiresApprox))
-            ).toBeLessThan(60_000);
-        });
-        continue;
+  test(`a folder of ${MANY_FILES} files, past one request frame: refused before anything is sent, its row failed`, async () => {
+    const folder = manyFilesFolder();
+    const token = await pick('directory', folder);
+    await invoke('swarm:clear-publish-history');
+    world.node.state.seen = [];
+    world.node.state.answer = storingScript;
+    const before = world.current.sent.length;
+    const answer = await invoke('swarm:publish-directory', token);
+    const row = rowOf(await newestRow());
+    expect(answer).toEqual({ success: false, error: FOLDER_TOO_LARGE });
+    expect(row).toMatchObject({
+      type: 'directory',
+      name: 'many',
+      status: 'failed',
+      errorMessage: FOLDER_TOO_LARGE,
+      origin: 'freedom://publish',
+    });
+    expect(world.node.state.seen).toEqual([]);
+    // No swarm.publish went; the row is the core's swarm.history's.
+    const sent = world.current.sent.slice(before).map((s) => s.method);
+    expect(sent).not.toContain('swarm.publish');
+    expect(sent).toContain('swarm.history');
+    // Its request, as the client would have framed it, passes 1 MiB.
+    const own = require(SRC_PATH('core/swarm-own-calls.js'));
+    const parts = (await own.walkDirectory(folder)).map(({ path: p, file, size }) => ({
+      path: p,
+      file,
+      size,
+    }));
+    expect(parts).toHaveLength(MANY_FILES);
+    const { params } = own.publishParams({
+      kind: 'collection',
+      parts,
+      deferred: true,
+      history: { type: 'directory', name: 'many' },
+    });
+    expect(own.requestBytes('swarm.publish', params)).toBeGreaterThan(1024 * 1024);
+  });
+
+  test('the core never restarted, and every request went with its parent', () => {
+    expect(world.current.exits).toEqual([]);
+    expect(world.current.shell.stats()).toMatchObject({
+      parents: 0,
+      calls: 0,
+      uploads: 0,
+      parts: 0,
+    });
+  });
+
+  // On a build of its own: another connection holds publish-history.sqlite's
+  // write lock (better-sqlite3, BEGIN IMMEDIATE) while a publish runs, so
+  // each of the row's writes the lock covers fails with SQLITE_BUSY after
+  // the core's 500 ms busy timeout.
+  test('a row write the lock fails: the insert (history_insert) rejects the invoke, the update after the upload (history_update) answers { success: false }', async () => {
+    await unload(world.current);
+    await loadBuild();
+    const dir = fs.mkdtempSync(path.join(world.current.dir, 'locked-'));
+    const file = path.join(dir, 'notes.txt');
+    fs.writeFileSync(file, 'notes');
+    const folder = path.join(dir, 'site');
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, 'index.html'), '<h1>site</h1>');
+    const inputs = [
+      ['swarm:publish-data', async () => 'hello'],
+      ['swarm:publish-file', () => pick('file', file)],
+      ['swarm:publish-directory', () => pick('directory', folder)],
+    ];
+    world.node.state.answer = storingScript;
+    // A publish that opens the history (its schema, WAL) and keeps its row.
+    expect(await invoke('swarm:publish-data', 'opened')).toMatchObject({ success: true });
+    const Database = require('better-sqlite3');
+    const lock = new Database(path.join(world.current.dir, 'publish-history.sqlite'));
+    const played = (channel, arg) =>
+      invoke(channel, arg).then(
+        (answer) => ({ channel, answer }),
+        (error) => ({ channel, error })
+      );
+    try {
+      // The insert, before any node call.
+      for (const [channel, arg] of inputs) {
+        const token = await arg();
+        world.node.state.seen = [];
+        lock.exec('BEGIN IMMEDIATE');
+        const out = await played(channel, token);
+        lock.exec('ROLLBACK');
+        expect({ channel, answer: out.answer }).toEqual({ channel, answer: undefined });
+        expect(out.error).toBeInstanceOf(Error);
+        expect(out.error.message).toBe(HISTORY_FAILED);
+        expect(out.error.code).toBe('history_insert');
+        expect(world.node.state.seen).toEqual([]);
       }
-      expect({ id, answer: core }).toEqual({ id, answer: js });
+      // The update after the upload: the lock taken as the node takes the
+      // upload, before it answers, and held until the invoke ends.
+      for (const [channel, arg] of inputs) {
+        const token = await arg();
+        world.node.state.seen = [];
+        world.node.state.onRequest = (request) => {
+          if (request.method === 'POST') lock.exec('BEGIN IMMEDIATE');
+        };
+        const out = await played(channel, token);
+        world.node.state.onRequest = null;
+        const locked = lock.inTransaction;
+        if (locked) lock.exec('ROLLBACK');
+        // history_update: answered as a failure, the invoke kept, the
+        // node having taken the upload under the lock.
+        expect({
+          channel,
+          ...out,
+          locked,
+          asked: world.node.state.seen.map((r) => r.method),
+        }).toEqual({
+          channel,
+          answer: { success: false, error: HISTORY_FAILED },
+          locked: true,
+          asked: ['GET', 'POST'],
+        });
+        // Neither of the row's later writes landed.
+        expect(rowOf(await newestRow())).toMatchObject({ status: 'uploading' });
+      }
+    } finally {
+      world.node.state.onRequest = null;
+      if (lock.inTransaction) lock.exec('ROLLBACK');
+      lock.close();
     }
+    expect(world.current.exits).toEqual([]);
+    expect(world.current.shell.stats()).toMatchObject({ parents: 0, calls: 0 });
+  });
+
+  // Last: on a build of its own, whose profile has a corrupt history.
+  test("a row the core can't insert rejects each handler's invoke, and the node is asked nothing", async () => {
+    await unload(world.current);
+    await loadBuild({
+      beforeStart: (dir) =>
+        fs.writeFileSync(path.join(dir, 'publish-history.sqlite'), Buffer.alloc(4096, 0x78)),
+    });
+    const dir = fs.mkdtempSync(path.join(world.current.dir, 'unkept-'));
+    const file = path.join(dir, 'notes.txt');
+    fs.writeFileSync(file, 'notes');
+    const folder = path.join(dir, 'site');
+    fs.mkdirSync(folder);
+    fs.writeFileSync(path.join(folder, 'index.html'), '<h1>site</h1>');
+    const inputs = [
+      ['swarm:publish-data', 'hello'],
+      ['swarm:publish-file', await pick('file', file)],
+      ['swarm:publish-directory', await pick('directory', folder)],
+    ];
+    world.node.state.seen = [];
+    world.node.state.answer = storingScript;
+    const before = world.current.sent.length;
+    for (const [channel, arg] of inputs) {
+      const played = await invoke(channel, arg).then(
+        (answer) => ({ channel, answer }),
+        (error) => ({ channel, error })
+      );
+      // Rejected, never a publish result: the core's history_insert (core PR K2).
+      expect({ channel, answer: played.answer }).toEqual({ channel, answer: undefined });
+      expect(played.error).toBeInstanceOf(Error);
+      expect(played.error.message).toBe(HISTORY_FAILED);
+      expect(played.error.code).toBe('history_insert');
+    }
+    expect(world.node.state.seen).toEqual([]);
+    // Each went as its swarm.publish with history, which the core
+    // answered before it asked main anything.
+    const sent = world.current.sent.slice(before);
+    expect(sent.map((s) => [s.method, s.params.history?.type])).toEqual([
+      ['swarm.publish', 'data'],
+      ['swarm.publish', 'file'],
+      ['swarm.publish', 'directory'],
+    ]);
+    expect(world.current.exits).toEqual([]);
+    expect(world.current.shell.stats()).toMatchObject({ parents: 0, calls: 0 });
   });
 });

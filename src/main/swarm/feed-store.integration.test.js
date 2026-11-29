@@ -2,7 +2,7 @@
  * feed-store.js on the real freedom-cored's feed store (freedom-core design
  * 0015, D3, D7 and D8; the SWM-6 to SWM-9 plan's PR 6.2). No build's hello
  * names `swarm_stores` before PR 7.4: here the hello is the test's
- * (`storeMovedFor('core', { swarmStores: true })`, as
+ * (`STORE_MOVED`, as
  * store-handover.integration.test.js chooses it), and main's
  * `swarmStoresNamed()` says so.
  *
@@ -96,8 +96,7 @@ describeIfCurrent(
     let chosen;
 
     beforeAll(() => {
-      ({ storeMovedFor: chosen } = jest.requireActual('../core/core-client'));
-      chosen = chosen('core', { swarmStores: true });
+      ({ STORE_MOVED: chosen } = jest.requireActual('../core/core-client'));
     });
 
     afterAll(() => {

@@ -479,7 +479,7 @@ describe("main's own manifest store is off once the core has it", () => {
  * real client whose hello names `swarm_stores`.
  */
 async function startStoresCore({ pool = new SwarmIoPool() } = {}) {
-  const { CoreClient, _internal, storeMovedFor } = jest.requireActual('../core/core-client');
+  const { CoreClient, _internal, STORE_MOVED } = jest.requireActual('../core/core-client');
   const { FakeSwarmCore } = require('../../../test/helpers/fake-swarm-core');
   const { CORE_STREAM_KINDS } = require('../core/frame');
   class StoresCore extends FakeSwarmCore {
@@ -515,7 +515,7 @@ async function startStoresCore({ pool = new SwarmIoPool() } = {}) {
     setTimer: (fn, ms) => ({ fn, ms }),
     clearTimer: () => {},
   });
-  client.service = _internal.coreService(storeMovedFor('core', { swarmStores: true }));
+  client.service = _internal.coreService(STORE_MOVED);
   registerSwarmShell(client, { log: quiet, pool });
   await client.start();
   return { client, pool, core: () => children[children.length - 1] };

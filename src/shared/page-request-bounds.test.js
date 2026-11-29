@@ -32,18 +32,11 @@ describe('the size walk (freedom-core design 0011, "The size and the charge")', 
     expect(block(shared).length).toBeGreaterThan(2000);
   });
 
-  test('the three payload classes are today\'s payload limits plus 64 KiB; every other method 1 MiB', () => {
-    const swarm = fs.readFileSync(path.join(__dirname, '..', 'main', 'swarm', 'swarm-provider-ipc.js'), 'utf8');
-    expect(swarm).toContain('maxDataBytes: 10 * 1024 * 1024,');
-    expect(swarm).toContain('maxFilesBytes: 50 * 1024 * 1024,');
-    // Each oversized error is the one the method gives today, a feed
-    // entry's in its own handler (publishData's, #1233; freedom-core design
-    // 0015, F-4 and question 3).
-    const handler = (name) => swarm.slice(swarm.indexOf(`async function ${name}(`), swarm.indexOf('\n}\n', swarm.indexOf(`async function ${name}(`)));
-    const dataTooLarge = 'message: `Payload exceeds maximum size of ${LIMITS.maxDataBytes} bytes`';
-    expect(handler('handlePublishData')).toContain(dataTooLarge);
-    expect(handler('handleWriteFeedEntry')).toContain(dataTooLarge);
-    expect(handler('handlePublishFiles')).toContain('message: `Total size exceeds maximum of ${LIMITS.maxFilesBytes} bytes`');
+  test('the three payload classes are window.swarm\'s payload limits plus 64 KiB; every other method 1 MiB', () => {
+    // Each oversized error is the one the method gave before the core
+    // served window.swarm (the JS provider's limits: publishData's 10 MiB,
+    // a feed entry's the same, #1233; freedom-core design 0015, F-4 and
+    // question 3; publishFiles' 50 MiB).
     expect(PAGE_REQUEST_PAYLOADS['swarm:swarm_publishData'].message).toBe(`Payload exceeds maximum size of ${10 * MiB} bytes`);
     expect(PAGE_REQUEST_PAYLOADS['swarm:swarm_writeFeedEntry']).toEqual(PAGE_REQUEST_PAYLOADS['swarm:swarm_publishData']);
     expect(PAGE_REQUEST_PAYLOADS['swarm:swarm_publishFiles'].message).toBe(`Total size exceeds maximum of ${50 * MiB} bytes`);

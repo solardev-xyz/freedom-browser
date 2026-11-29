@@ -30,8 +30,6 @@ if (required && !fs.existsSync(binary)) {
 }
 const describeIfBinary = binary ? describe : describe.skip;
 const quietLog = { info() {}, warn() {}, error() {} };
-const ABANDON =
-  'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 
 const SITE = 'https://app.example';
 const RID = 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5';
@@ -321,61 +319,6 @@ describeIfBinary('the Swarm and Radicle files with the real freedom-cored (APB-3
       // The chrome and main itself: the method table's refusal.
       await expect(vaultBackend.approval.radicleWrite({ key: SITE }, 'chrome')).rejects.toMatchObject({ code: 'forbidden' });
       await expect(vaultBackend.approval.radicleWrite({ key: SITE })).rejects.toMatchObject({ code: 'forbidden' });
-    });
-  });
-
-  describe("a page's SOC, under page with its approval", () => {
-    const KEY = { kind: 'bee_wallet' };
-    const chunk = { identifier: Buffer.alloc(32, 7), payload: Buffer.from('chunk') };
-    const signs = (options) => vaultBackend.sign.soc(KEY, chunk, options);
-    const refusal = async (promise) => {
-      try {
-        await promise;
-      } catch (err) {
-        return { code: err.code, reason: err.data?.reason };
-      }
-      throw new Error('expected a refusal');
-    };
-
-    beforeAll(async () => {
-      await vaultBackend.importVault('testpass1', ABANDON);
-    });
-
-    test('user signs for a connected site, and for no other; auto needs the rule and no custody; main\'s own as shell', async () => {
-      const connected = page(SITE);
-      await swarm.grantPermission(SITE, { page: connected });
-      const user = (soc) => ({ page: connected, authorization: { swarm: 'user', soc } });
-      expect((await signs(user('feed'))).signature).toMatch(/^0x[0-9a-f]{130}$/);
-      expect((await signs(user('raw'))).signature).toMatch(/^0x[0-9a-f]{130}$/);
-      // Another site has no grant.
-      expect(await refusal(signs({ page: page(OTHER), authorization: { swarm: 'user', soc: 'raw' } }))).toEqual({
-        code: 'not_authorized',
-        reason: expect.any(String),
-      });
-      // `auto`: the request's flag, outside custody.
-      const auto = (soc, context = connected) => ({ page: context, authorization: { swarm: 'auto', soc } });
-      expect((await refusal(signs(auto('raw')))).code).toBe('not_authorized');
-      expect(await swarm.setAutoApprove(SITE, 'signing', true, { page: connected })).toBe(true);
-      expect((await signs(auto('raw'))).signature).toMatch(/^0x/);
-      expect((await refusal(signs(auto('feed')))).code).toBe('not_authorized');
-      expect((await refusal(signs(auto('raw', page(SITE, { agent: true }))))).code).toBe('not_authorized');
-      // Revoked: nothing signs for it.
-      expect(await swarm.revokePermission(SITE)).toBe(true);
-      expect((await refusal(signs(user('raw')))).code).toBe('not_authorized');
-      // Main's own SOC, with no page behind it.
-      expect((await signs()).signature).toMatch(/^0x/);
-      const socs = calls.filter(({ method }) => method === 'swarm.sign_soc');
-      expect(socs.map(({ context }) => context.caller)).toEqual([
-        'page',
-        'page',
-        'page',
-        'page',
-        'page',
-        'page',
-        'page',
-        'page',
-        'shell',
-      ]);
     });
   });
 

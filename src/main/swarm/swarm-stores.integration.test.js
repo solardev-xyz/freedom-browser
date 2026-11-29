@@ -3,9 +3,8 @@
  * Done-when, D3, D10 and the 2026-11-28 amendment; the SWM-6 to SWM-9
  * plan's PR 6.5, with its points 1, 2 and 5): the three Swarm stores,
  * swarm-feeds.json, swarm-manifest-grants.json and publish-history.sqlite,
- * on the real freedom-cored. No build's hello names `swarm_stores` before
- * PR 7.4: here the hello is the test's (`storeMovedFor('core', {
- * swarmStores: true })`), and main's `swarmStoresNamed()` says so.
+ * on the real freedom-cored. Every build's hello names `swarm_stores`
+ * (`STORE_MOVED`), and main's `swarmStoresNamed()` says so.
  *
  * - **Each module's suite against the core:** feed-store.js's,
  *   permission-manifests.js's and publish-history.js's store cases
@@ -388,8 +387,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
 
   beforeAll(async () => {
     watch = watchFileTouches(isStoreFile, { skip: [__filename] });
-    ({ storeMovedFor: chosen } = jest.requireActual('../core/core-client'));
-    chosen = chosen('core', { swarmStores: true });
+    ({ STORE_MOVED: chosen } = jest.requireActual('../core/core-client'));
     const core = await startCore({ binary: current, root: tempDir('addresses') });
     try {
       await importVault(core);
@@ -739,11 +737,11 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
    * answers `approval.grants`.
    */
   async function grantsAtNextStart(place) {
-    const { storeMovedFor } = jest.requireActual('../core/core-client');
+    const { SET_A_STORES } = jest.requireActual('../core/core-client');
     const core = await startCore({
       binary: current,
       root: place.profile,
-      storeMoved: storeMovedFor('js'),
+      storeMoved: SET_A_STORES,
       grantRoot: place.root,
       userDataDir: place.profile,
     });

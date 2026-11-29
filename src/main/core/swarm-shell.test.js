@@ -1,9 +1,9 @@
 /**
  * Main's Swarm executor (core/swarm-shell.js; freedom-core design 0015,
  * Node access, Main's Swarm I/O pool, and SWM-5's calls):
- * - **the switch:** FREEDOM_SWARM_BACKEND's states, read once for the
- *   process, the registry admitting nothing on `js`, and the handlers
- *   registered either way, so a stray ask is `ended`;
+ * - **the only backend:** every build's executor admits its parents, and a
+ *   stray ask (a parent it doesn't hold) is `ended`, never
+ *   `unknown_method`;
  * - **the registry:** a parent's ends (`close()`, its signal, its session's
  *   stop, its deadline), `ended` for a race and a fault for a `for` never
  *   sent, and a ready check of an ended parent answered `cancelled` only;
@@ -49,7 +49,6 @@ const {
 const { SwarmIoPool } = require('./swarm-io-pool');
 const { feedUpdateAddress, pageTopic, topicOf } = require('./swarm-grammar');
 const { SwarmData } = require('./swarm-typed');
-const { readSwarmBackendKind } = require('../swarm/swarm-backend-kind');
 const { antBackend } = require('../swarm/bzz-protocol');
 const {
   coreCall,
@@ -433,7 +432,6 @@ async function outcome(pending) {
 function makeShell(deps = {}) {
   return new SwarmShell({
     log: quietLog(),
-    backendKind: () => 'core',
     nodeUrl: () => LOOPBACK,
     publishReadiness: async () => ({ ok: true, reason: undefined, message: undefined }),
     ...deps,
@@ -481,84 +479,17 @@ function parsed(result) {
   );
 }
 
-describe('the switch (FREEDOM_SWARM_BACKEND)', () => {
-  test.each([
-    ['a development build, by default', 'js', false, undefined],
-    ['a development build, the JS backend named', 'js', false, 'js'],
-    ["a development build, the core's named", 'core', false, 'core'],
-    ['a development build, an unknown value', 'js', false, 'rust'],
-    ['a packaged build, by default', 'js', true, undefined],
-    ["a packaged build, the core's named", 'js', true, 'core'],
-  ])('%s: runs %s', (_label, runs, packaged, value) => {
-    const log = require('../logger');
-    log.warn.mockClear();
-    const env = value === undefined ? {} : { FREEDOM_SWARM_BACKEND: value };
-    expect(readSwarmBackendKind({ packaged, env })).toBe(runs);
-    if (value === 'rust') {
-      expect(log.warn).toHaveBeenCalledWith(
-        '[Swarm] Unknown FREEDOM_SWARM_BACKEND=rust; using the JS backend'
-      );
-    } else {
-      expect(log.warn).not.toHaveBeenCalled();
-    }
-  });
-
-  test('an unknown value is warned of once', () => {
-    const log = require('../logger');
-    log.warn.mockClear();
-    const env = { FREEDOM_SWARM_BACKEND: 'bee-js' };
-    expect(readSwarmBackendKind({ packaged: false, env })).toBe('js');
-    expect(readSwarmBackendKind({ packaged: false, env })).toBe('js');
-    expect(log.warn).toHaveBeenCalledTimes(1);
-  });
-
-  test("the registry's open() throws unless the switch runs the core; with it, a parent opens", () => {
-    const node = scriptedNode();
-    const capture = { row: 'readChunk', params: { reference: A }, backend: node.backend };
-    for (const kind of ['js', 'anything']) {
-      const shell = makeShell({ backendKind: () => kind });
-      expect(() => shell.open({ generation: 1, id: 1 }, capture)).toThrow(/JS backend/);
-      expect(shell.stats().parents).toBe(0);
-    }
+describe('the only backend', () => {
+  test('the executor admits a parent with no switch to ask', () => {
     const shell = makeShell();
-    shell.open({ generation: 1, id: 1 }, capture);
+    const { backend } = scriptedNode();
+    shell.open({ generation: 1, id: 1 }, { row: 'readChunk', params: { reference: A }, backend });
     expect(shell.stats().parents).toBe(1);
   });
 
-  test("the default switch is the process's, read once: a development build without the variable runs js, and admits nothing for the rest of the process", () => {
-    const saved = process.env.FREEDOM_SWARM_BACKEND;
-    const open = (Shell, node, id) =>
-      new Shell({ log: quietLog() }).open(
-        { generation: 1, id },
-        { row: 'readChunk', params: { reference: A }, backend: node.backend }
-      );
-    try {
-      jest.isolateModules(() => {
-        const { SwarmShell: Shell } = require('./swarm-shell');
-        const node = scriptedNode();
-        delete process.env.FREEDOM_SWARM_BACKEND;
-        expect(() => open(Shell, node, 1)).toThrow(/JS backend/);
-        // Set later, it changes nothing: the switch was read once.
-        process.env.FREEDOM_SWARM_BACKEND = 'core';
-        expect(() => open(Shell, node, 2)).toThrow(/JS backend/);
-      });
-      jest.isolateModules(() => {
-        const { SwarmShell: Shell } = require('./swarm-shell');
-        const node = scriptedNode();
-        process.env.FREEDOM_SWARM_BACKEND = 'core';
-        expect(() => open(Shell, node, 1)).not.toThrow();
-        delete process.env.FREEDOM_SWARM_BACKEND;
-        expect(() => open(Shell, node, 2)).not.toThrow();
-      });
-    } finally {
-      if (saved === undefined) delete process.env.FREEDOM_SWARM_BACKEND;
-      else process.env.FREEDOM_SWARM_BACKEND = saved;
-    }
-  });
-
-  test('on js the handlers are registered still: a stray ask of the core is answered ended, never unknown_method', async () => {
+  test('a stray ask of the core, for a parent never opened, is answered ended, never unknown_method', async () => {
     const log = quietLog();
-    const { client, core } = await startSwarmCore({ log, deps: { backendKind: () => 'js' } });
+    const { client, core } = await startSwarmCore({ log });
     try {
       const api = core().api(7, calls.chunk(A));
       const ready = core().ready(7, 'reachable');
@@ -1428,7 +1359,7 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
     pool = deps.pool ?? new SwarmIoPool();
     harness = await startSwarmCore({
       log: quietLog(),
-      deps: { backendKind: () => 'core', nodeUrl: () => mockRegistry.url, ...deps, pool },
+      deps: { nodeUrl: () => mockRegistry.url, ...deps, pool },
     });
     return harness;
   }
@@ -2395,7 +2326,7 @@ describe('bodies in one-byte chunks: O(blocks) held, never O(chunks) (Codex roun
     const total = 200 * KIB;
     const harness = await startSwarmCore({
       log: quietLog(),
-      deps: { backendKind: () => 'core', nodeUrl: () => LOOPBACK },
+      deps: { nodeUrl: () => LOOPBACK },
     });
     try {
       const node = scriptedNode((init) =>
@@ -2515,8 +2446,7 @@ describe('shell.swarm_ready', () => {
     const harness = await startSwarmCore({
       log: quietLog(),
       deps: {
-        backendKind: () => 'core',
-        nodeUrl: () => LOOPBACK,
+            nodeUrl: () => LOOPBACK,
         publishReadiness: async () => ({ ok: false, reason: 'node-not-ready', message: 'm' }),
       },
     });

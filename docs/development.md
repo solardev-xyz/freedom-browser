@@ -95,7 +95,7 @@ COLIBRI_SERVICE_E2E=1 FREEDOM_CORE_COLIBRI_VECTORS=../freedom-core/vectors/colib
 
 ### Swarm through the core (freedom-cored)
 
-Swarm moves from bee-js in main to freedom-cored's swarm thread (freedom-core design 0015). Main's executor for the core's node calls (`src/main/core/swarm-shell.js`) is built, behind a switch: `FREEDOM_SWARM_BACKEND=core` turns it on in a development build, `js` (the default) keeps today's bee-js modules, and packaged builds always run `js` until SWM-9. Nothing sends the core a Swarm request yet: SWM-7 and SWM-8 move `window.swarm` and main's own Swarm calls over.
+Swarm runs on freedom-cored's swarm thread (freedom-core design 0015), the only Swarm backend in every build, packaged included: `window.swarm` (`src/main/page/page-swarm-core.js`), freedom://publish, the Storage screen's batches and the agent's publication send the core `swarm.*` requests, and main's executor (`src/main/core/swarm-shell.js`) makes the core's node calls on main's transport. The Swarm stores (the feed store, the manifest grants and the publish history) are the core's: every hello names `swarm_stores`. Main keeps only the subscription sockets the core's `shell.swarm_subscribe` opens.
 
 Its gates, beside the executor's unit suites (`swarm-shell`, `swarm-shell-uploads`, `swarm-grammar.vectors`, `swarm-tree.vectors`):
 

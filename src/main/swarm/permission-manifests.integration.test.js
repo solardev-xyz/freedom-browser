@@ -1,10 +1,8 @@
 /**
  * permission-manifests.js on the real freedom-cored's manifest store
  * (freedom-core design 0015, D3, D6 and D17; the SWM-6 to SWM-9 plan's
- * PR 6.3, points 5 and 6). No build's hello names `swarm_stores` before
- * PR 7.4: here the hello is the test's (`storeMovedFor('core', {
- * swarmStores: true })`, as store-handover.integration.test.js chooses it),
- * and main's `swarmStoresNamed()` says so.
+ * PR 6.3, points 5 and 6). Every build's hello names `swarm_stores`
+ * (`STORE_MOVED`), and main's `swarmStoresNamed()` says so.
  *
  * - permission-manifests' store cases (test/helpers/permission-manifest-cases.js),
  *   played through main's page path and the chrome's handlers against the
@@ -93,12 +91,12 @@ describeIfCurrent(
   () => {
     const { app } = require('electron');
     const { handleBzzRequest } = require('./bzz-protocol');
-    const { storeMovedFor } = jest.requireActual('../core/core-client');
+    const { STORE_MOVED } = jest.requireActual('../core/core-client');
     const { registerSwarmShell } = require('../core/swarm-shell');
     const manifests = require('./permission-manifests');
     const reference = require('../../../test/helpers/reference-permission-manifests');
     const referenceFeeds = require('../../../test/helpers/reference-feed-store');
-    const chosen = storeMovedFor('core', { swarmStores: true });
+    const chosen = STORE_MOVED;
     const serving = { spec: undefined };
     const fetched = [];
     const dirs = [];

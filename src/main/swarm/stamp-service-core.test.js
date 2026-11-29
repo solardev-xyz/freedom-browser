@@ -1,14 +1,14 @@
 /**
- * `swarm:get-stamps` on the core's backend (stamp-service.js; freedom-core
- * design 0015, "Methods main calls": `swarm.stamps`, "Main's own node
- * methods' params"; the SWM-6 to SWM-9 plan's PR 8.3): one `swarm.stamps`
- * through main's own calls (core/swarm-own-calls.js, the test's here), no
- * bee-js and no raw `/stamps` read of main's, each batch normalized to the
- * Freedom batch model as the JS backend normalizes bee-js's. Against the
- * pinned core's `vectors/swarm.json` (FREEDOM_CORE_SWARM_VECTORS), the
- * core's recorded answer normalizes as the reference's batches do.
- * publish-service-core.integration.test.js compares both backends against
- * the real core.
+ * `swarm:get-stamps` (stamp-service.js; freedom-core design 0015, "Methods
+ * main calls": `swarm.stamps`, "Main's own node methods' params"; the SWM-6
+ * to SWM-9 plan's PR 8.3; the core is the only Swarm backend): one
+ * `swarm.stamps` through main's own calls (core/swarm-own-calls.js, the
+ * test's here), no raw `/stamps` read of main's, each batch normalized to
+ * the Freedom batch model as bee-js's batches were. Against the pinned
+ * core's `vectors/swarm.json` (FREEDOM_CORE_SWARM_VECTORS), the core's
+ * recorded answer normalizes as the reference's batches do.
+ * publish-service-core.integration.test.js plays the handler against the
+ * real core.
  */
 
 const ipcHandlers = {};
@@ -22,12 +22,7 @@ jest.mock('electron', () => ({
 }));
 jest.mock('electron-log', () => ({ info: jest.fn(), error: jest.fn() }));
 jest.mock('../service-registry', () => ({ getAntApiUrl: () => 'http://127.0.0.1:1633' }));
-jest.mock('./swarm-backend-kind', () => ({ swarmBackendKind: () => 'core' }));
-// bee-js's path and main's raw read are the JS backend's: never asked on core.
-const mockBeeJs = { getAll: jest.fn() };
-jest.mock('@ethersphere/bee-js', () => ({
-  Bee: jest.fn().mockImplementation(() => ({ stamp: { getAll: mockBeeJs.getAll } })),
-}));
+// Main's own raw read of the node's /stamps: never asked, the core reads it.
 const mockRawStamps = jest.fn();
 jest.mock('./ant-storage-api', () => ({ getStamps: (...args) => mockRawStamps(...args) }));
 const mockCalls = { stamps: jest.fn() };
@@ -67,7 +62,6 @@ const coreBatch = (overrides = {}) => ({
 
 beforeEach(() => jest.clearAllMocks());
 afterEach(() => {
-  expect(mockBeeJs.getAll).not.toHaveBeenCalled();
   expect(mockRawStamps).not.toHaveBeenCalled();
 });
 
@@ -150,7 +144,7 @@ test("pending is read from the batch's own exists, propagating and batchTTL, as 
   expect(normalizeCoreBatch(coreBatch({ duration: 0, batchTTL: 0 })).expiresApprox).toBeNull();
 });
 
-test("the core's error, or an answer that isn't a list, fails the handler as bee-js's did", async () => {
+test("the core's error, or an answer that isn't a list, fails the handler", async () => {
   mockCalls.stamps.mockRejectedValueOnce(
     Object.assign(new Error('Internal Server Error: {"code":500,"message":"stamps failed"}'), {
       status: 500,

@@ -8,10 +8,11 @@
  * result's charge released. The requests are core/swarm-own-calls.js's
  * (PR 8.3), so a result of `swarm.publish`, `swarm.stamps` or
  * `swarm.upload_status` not exactly in the core's shape, and a parent main
- * can't open, are `CoreError` `internal`. The batch choice over the core's list is
- * swarm-service.js's: for each node's `/stamps`, bee-js's choice (the JS
- * backend's) and this one over the same batches as the core normalizes
- * them pick the same batch, or throw the same error.
+ * can't open, are `CoreError` `internal`. The batch choice over the core's
+ * list is the deleted JS backend's (swarm-service.js `selectBestBatch` over
+ * bee-js): for each node's `/stamps`, this one over the batches as the
+ * core normalizes them picks the batch that one picked, or throws its
+ * error, recorded.
  */
 
 const mockNode = { url: null };
@@ -403,7 +404,7 @@ describe('swarm.feed under the Bee wallet key', () => {
   });
 });
 
-describe("the batch choice over the core's list is swarm-service.js's", () => {
+describe("the batch choice over the core's list is the JS backend's", () => {
   const stamp = (id, fields = {}) => ({
     batchID: id.repeat(32),
     utilization: 0,
@@ -452,43 +453,42 @@ describe("the batch choice over the core's list is swarm-service.js's", () => {
     }));
   }
 
+  // What the deleted JS backend's choice (swarm-service.js `selectBestBatch`
+  // over bee-js) answered for each list, with `requireCapacity` and without:
+  // a batch ID, null, or its error. The core's choice must answer the same.
+  const NONE = {
+    message: 'No usable postage batch is available. Check your stamps before publishing.',
+    code: 'POSTAGE_UNAVAILABLE',
+    capacity: { uploadBytes: 1000, requiredBytes: 1500, largestRemainingBytes: 0 },
+  };
+  const NO_ROOM = {
+    message: 'No postage batch has enough capacity for this upload. Select or purchase a suitable batch.',
+    code: 'POSTAGE_CAPACITY_INSUFFICIENT',
+    capacity: { uploadBytes: 4_000_000, requiredBytes: 6_000_000, largestRemainingBytes: 40890 },
+  };
+  const id = (hex) => ({ value: hex.repeat(32) });
   const cases = [
-    ['the usable batch with room and the longest time', [stamp('a1', { batchTTL: 100 }), stamp('b2', { batchTTL: 900 }), stamp('c3', { batchTTL: 500 })], 1000],
-    ['the first of equal times', [stamp('a1'), stamp('b2')], 1000],
-    ['room for 1.5 times the upload only', [stamp('a1', { depth: 17, batchTTL: 900 }), stamp('b2', { batchTTL: 100 })], 4_000_000],
-    ['a propagating batch when no usable one has room', [stamp('a1', { depth: 17 }), stamp('b2', { usable: false, propagating: true, batchTTL: 50 })], 4_000_000],
-    ['never one the node says won’t become usable', [stamp('a1', { usable: false, propagating: false })], 1000],
-    ['none usable', [stamp('a1', { usable: false, exists: true })], 1000],
-    ['usable, without room', [stamp('a1', { depth: 17 }), stamp('b2', { depth: 17, utilization: 2 })], 4_000_000],
-    ['no batch at all', [], 1000],
+    ['the usable batch with room and the longest time', [stamp('a1', { batchTTL: 100 }), stamp('b2', { batchTTL: 900 }), stamp('c3', { batchTTL: 500 })], 1000, id('b2'), id('b2')],
+    ['the first of equal times', [stamp('a1'), stamp('b2')], 1000, id('a1'), id('a1')],
+    ['room for 1.5 times the upload only', [stamp('a1', { depth: 17, batchTTL: 900 }), stamp('b2', { batchTTL: 100 })], 4_000_000, id('b2'), id('b2')],
+    ['a propagating batch when no usable one has room', [stamp('a1', { depth: 17 }), stamp('b2', { usable: false, propagating: true, batchTTL: 50 })], 4_000_000, id('b2'), id('b2')],
+    ['never one the node says won’t become usable', [stamp('a1', { usable: false, propagating: false })], 1000, { error: NONE }, { value: null }],
+    ['none usable', [stamp('a1', { usable: false, exists: true })], 1000, { error: NONE }, { value: null }],
+    ['usable, without room', [stamp('a1', { depth: 17 }), stamp('b2', { depth: 17, utilization: 2 })], 4_000_000, { error: NO_ROOM }, { value: null }],
+    ['no batch at all', [], 1000, { error: NONE }, { value: null }],
   ];
-  test.each(cases)('%s', async (_name, list, bytes) => {
+  test.each(cases)('%s', async (_name, list, bytes, withCapacity, without) => {
     stamps = list;
-    jest.resetModules();
-    const service = require('../swarm/swarm-service');
-    for (const requireCapacity of [true, false]) {
-      const js = await service.selectBestBatch(bytes, { requireCapacity }).then(
-        (value) => ({ value }),
-        (error) => ({ error })
-      );
+    for (const [requireCapacity, expected] of [[true, withCapacity], [false, without]]) {
       const batches = await coreList();
       const core = (() => {
         try {
           return { value: chooseBatch(batches, bytes, { requireCapacity }) };
         } catch (error) {
-          return { error };
+          return { error: { message: error.message, code: error.code, capacity: error.capacity } };
         }
       })();
-      if (js.error) {
-        expect(core.error).toBeDefined();
-        expect({ message: core.error.message, code: core.error.code, capacity: core.error.capacity }).toEqual({
-          message: js.error.message,
-          code: js.error.code,
-          capacity: js.error.capacity,
-        });
-      } else {
-        expect(core).toEqual(js);
-      }
+      expect(core).toEqual(expected);
     }
   });
 });
