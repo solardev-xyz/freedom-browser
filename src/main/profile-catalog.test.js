@@ -1701,8 +1701,10 @@ describe('profile catalog', () => {
       // Windows won't remove a file a process holds open, and a core
       // started on the identity directory holds its publish history open
       // from its start. Only that refusal of the core's own open files,
-      // under the core gate lost, spares them; any other failure fails the
-      // delete as itself. fs-offload's removal here refuses as Windows does.
+      // under the core gate lost, on Windows, spares them; any other failure
+      // fails the delete as itself. fs-offload's removal here refuses as
+      // Windows does, and the delete is told the platform (win32 unless a
+      // test names another).
       describe('a removal Windows refuses', () => {
         const PUBLISH_HISTORY = 'publish-history.sqlite';
         const refusal = (target, code) =>
@@ -1734,9 +1736,14 @@ describe('profile catalog', () => {
 
         // A full profile, with the publish history and its WAL a core left
         // at the root and a browser file beside them (and what `setup`
-        // adds), deleted under both gates, `lose` called at the first
-        // removal.
-        async function deleteRefusing(refuse, lose = () => {}, setup = () => {}) {
+        // adds), deleted under both gates on `platform`, `lose` called at
+        // the first removal.
+        async function deleteRefusing(
+          refuse,
+          lose = () => {},
+          setup = () => {},
+          platform = 'win32'
+        ) {
           const profile = fullWorkProfile();
           for (const name of [PUBLISH_HISTORY, `${PUBLISH_HISTORY}-wal`, 'Cookies']) {
             fs.writeFileSync(path.join(profile.record.dir, name), 'old');
@@ -1750,6 +1757,7 @@ describe('profile catalog', () => {
               ...profile.options,
               withCoreGate: gates.withCoreGate,
               withIpfsGate: gates.withIpfsGate,
+              platform,
             }).then(
               () => null,
               (err) => err
@@ -1797,6 +1805,26 @@ describe('profile catalog', () => {
             expect(fs.existsSync(profile.radicleDir)).toBe(false);
             expect(fs.existsSync(profile.staging)).toBe(false);
             expect(loadCatalog(profile.appRoot).profiles.map((p) => p.id)).toEqual(['default']);
+          }
+        );
+
+        // Linux and macOS remove a file a process holds open: the same
+        // refusal there is some other failure, and fails the delete as
+        // itself, the file and the rest after it left.
+        test.each(['linux', 'darwin'])(
+          "on %s, under the core gate lost, the core's database refused (EPERM): the delete fails as that refusal",
+          async (platform) => {
+            const { profile, error, refused } = await deleteRefusing(
+              (name) => (name === PUBLISH_HISTORY ? 'EPERM' : null),
+              coreStarts,
+              () => {},
+              platform
+            );
+
+            expect(refused).toHaveLength(1);
+            expect(path.basename(refused[0].path)).toBe(PUBLISH_HISTORY);
+            expect(error).toBe(refused[0]);
+            expect(fs.existsSync(path.join(profile.record.dir, PUBLISH_HISTORY))).toBe(true);
           }
         );
 
@@ -1898,6 +1926,7 @@ describe('profile catalog', () => {
               withCoreGate,
               withIpfsGate,
               withRadicleGate: async (_dir, fn) => fn({ gated: true, held: () => radicleHeld }),
+              platform: 'win32',
             }).then(
               () => null,
               (err) => err

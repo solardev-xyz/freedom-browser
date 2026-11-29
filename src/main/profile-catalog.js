@@ -1401,6 +1401,8 @@ async function deleteProfile(appRoot, profileId, expectedDisplayName, options = 
       ? assertPathInside(radicleRoot, radicleDir, 'Radicle data')
       : null;
     const withCoreGate = options.withCoreGate ?? ((_dir, fn) => fn(UNGATED));
+    // Whose filesystem rules the removal meets (tests name one).
+    const platform = options.platform ?? process.platform;
     const withIpfsGate = options.withIpfsGate ?? ((_dir, fn) => fn(UNGATED));
     const withRadicleGate = options.withRadicleGate ?? ((_dir, fn) => fn(UNGATED));
     const removeUnderGates = async (coreGate, ipfsGate, radicleGate) => {
@@ -1433,15 +1435,18 @@ async function deleteProfile(appRoot, profileId, expectedDisplayName, options = 
       const gates = { coreGate, ipfsGate, radicleGate };
       // Under the core gate lost, a core may have started on the identity
       // directory, and it opens its publish history at the data root at
-      // once: on Windows the walk can't remove a file the core holds open
-      // (Linux and macOS remove it). Such a refusal of one of those files
-      // (CORE_HELD_FILES), and only that, spares the file, and the loss
-      // names it (reportLostGates). Any other failure fails the delete as
-      // itself, whatever gate was lost: an IPFS service started since keeps
-      // all it opens in its own directory, which the walk never removes.
+      // once: on Windows the walk can't remove a file the core holds open.
+      // Such a refusal of one of those files (CORE_HELD_FILES), and only
+      // that, on Windows only, spares the file, and the loss names it
+      // (reportLostGates). Linux and macOS remove an open file, so there
+      // such a refusal is some other failure. Any other failure fails the
+      // delete as itself, whatever gate was lost: an IPFS service started
+      // since keeps all it opens in its own directory, which the walk never
+      // removes.
       const kept = { names: [], cause: undefined };
       const spareRefused = (err, { index, name, stat }) => {
         const held =
+          platform === 'win32' &&
           gateLost(coreGate) &&
           IN_USE_CODES.has(err?.code) &&
           index === 0 &&

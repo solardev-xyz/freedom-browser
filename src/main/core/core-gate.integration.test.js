@@ -165,7 +165,7 @@ describeIfBinary("profile delete and the real freedom-cored's gate", () => {
   // and the loss is still reported, naming it, the refusal as its cause.
   // Linux removes an open file, so each moment is also played with
   // fs-offload refusing the replacement's open publish history as Windows
-  // does.
+  // does, and the delete told it runs on Windows.
   const PUBLISH_HISTORY = 'publish-history.sqlite';
   const MOMENTS = [
     [
@@ -257,6 +257,8 @@ describeIfBinary("profile delete and the real freedom-cored's gate", () => {
         error = await deleteProfile(appRoot, 'work', 'Work', {
           ...options,
           withCoreGate: gate,
+          // Windows's refusal, under Windows's rules.
+          ...(refuseOpen ? { platform: 'win32' } : {}),
         }).then(
           () => null,
           (err) => err
