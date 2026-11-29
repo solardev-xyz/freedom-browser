@@ -11,7 +11,9 @@
  * what isn't main's to run here: Electron, the core process (`world`'s
  * client and relay), identity-manager.js's reads of the wallet list (from
  * the vault-meta.json the core reads and writes, as the app reads it
- * through `accounts.*`), the vault's auto-lock timer, phones, core/chain.js
+ * through `accounts.*`), the vault's auto-lock timer, a phone account's
+ * own backend (a Safe's phone owner goes through main's bridge to
+ * phoneChrome instead), core/chain.js
  * (`world.driver`), and the approvals document's wallet prompts
  * (`world.approvals`, none: the chrome's own screens, a development build's
  * FREEDOM_APPROVALS_DOCUMENT=0). Call it first, then require main's modules.
@@ -21,10 +23,14 @@
  * `endpoints` (a quorum of k = 2, m = 2: two endpoints that agree, as the
  * core's Safe reads need), its JSON-RPC through `fetch`; the vault imported
  * from `mnemonic` (unlocked), and the core's records naming the vault's
- * first two accounts and, with `ledger`, a Ledger account at its path. The
+ * first two accounts and, with `ledger`, a Ledger account at its path, and
+ * with `phone` a phone's account (PHONE_INDEX) at that address. The
  * core it starts was declared `safe3`, as every core main starts is.
  * `restartCore(world)` stops it and starts another on the same directory
  * (main's copy of the pending store reloads).
+ *
+ * `phoneChrome(world)` is the chrome a Safe's phone owner's job goes to,
+ * and `phoneSignature(wallet, request)` a phone's answer to it.
  *
  * `pageHarness(world)` is a page in a tab of window 1 (main's page
  * requests, documents and EIP-1193 dispatchers, the core's relay with its
@@ -40,13 +46,15 @@ const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
 const { spawn } = require('child_process');
-const { HDNodeWallet } = require('ethers');
+const { HDNodeWallet, Signature, TypedDataEncoder } = require('ethers');
 
 const SRC = path.join(__dirname, '..', '..', 'src', 'main');
 const main = (relative) => path.join(SRC, relative);
 
 const HARDWARE_INDEX_BASE = 1000000;
 const LEDGER_INDEX = HARDWARE_INDEX_BASE;
+// A phone's account (a `remote` record), when the world has one.
+const PHONE_INDEX = HARDWARE_INDEX_BASE + 1;
 const WALLET_TYPES = Object.freeze({ MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' });
 const CHROME_URL = 'file:///app/src/renderer/index.html';
 
@@ -78,12 +86,23 @@ function readWallets(world) {
 
 function mockSafeCoreModules(world) {
   world.errors = [];
+  // Main's IPC handlers by channel (phoneChrome answers through the bridge's).
+  world.ipc = new Map();
+  // Each phone account's address check main recorded (#1078): [index, matched].
+  world.addressChecks = [];
   jest.doMock(
     'electron',
     () => ({
       app: { isPackaged: false, getPath: () => world.root ?? os.tmpdir(), getVersion: () => '0.0.0-test' },
-      ipcMain: { handle() {}, on() {}, removeHandler() {}, removeAllListeners() {} },
-      BrowserWindow: { fromId: () => null, getFocusedWindow: () => null, getAllWindows: () => [] },
+      ipcMain: {
+        handle: (channel, fn) => world.ipc.set(channel, fn),
+        on: (channel, fn) => world.ipc.set(channel, fn),
+        removeHandler() {},
+        removeAllListeners() {},
+      },
+      // The focused window: phoneChrome's, once a test has one (the bridge's
+      // target with the approvals document off).
+      BrowserWindow: { fromId: () => null, getFocusedWindow: () => world.chrome ?? null, getAllWindows: () => [] },
       // A page's tab, by its id (pageHarness's guests): main watches the
       // requesting page of a Safe message through it.
       webContents: { fromId: (id) => world.guests?.get(id) ?? null, getAllWebContents: () => [] },
@@ -113,12 +132,16 @@ function mockSafeCoreModules(world) {
       isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= HARDWARE_INDEX_BASE,
       isVaultUnlocked: async () => (await require(main('core/vault-backend.js')).vaultBackend.status()).unlocked === true,
       recordLedgerAddressCheck() {},
-      recordRemoteAddressCheck() {},
+      recordRemoteAddressCheck: (index, matched) => world.addressChecks.push([index, matched]),
       WALLET_TYPES,
     };
   });
   jest.doMock(main('vault-timer.js'), () => ({ resetVaultAutoLockTimer() {} }));
+  // A Safe's phone owner signs through the core's job and main's bridge
+  // (phoneChrome), never a phone account's own backend; Gnosis's EIP-3085
+  // descriptor is main's.
   jest.doMock(main('wallet/remote/signer.js'), () => ({
+    buildChainDescriptor: (...args) => jest.requireActual(main('wallet/remote/signer.js')).buildChainDescriptor(...args),
     createRemoteBackend: () => {
       throw new Error('No phone here');
     },
@@ -254,8 +277,12 @@ async function startCore(world, { chainHeld = null } = {}) {
  * @param {string} options.password
  * @param {object} [options.ledger] - `{ path, address }`: a Ledger account
  * @param {object} [options.vectors] - ledger.json, for the reference's device
+ * @param {string} [options.phone] - a phone account's address (PHONE_INDEX)
  */
-async function startSafeCoreWorld(world, { binary, urls, fetch, mnemonic, password, ledger = null, vectors = null }) {
+async function startSafeCoreWorld(
+  world,
+  { binary, urls, fetch, mnemonic, password, ledger = null, vectors = null, phone = null }
+) {
   const { createFakeNodeHid, inProcessHosts } = require('./fake-node-hid');
   const { referenceLedger } = require('./ledger-reference-device');
   const { HidHost } = require(main('wallet/ledger/hid-device.js'));
@@ -284,6 +311,10 @@ async function startSafeCoreWorld(world, { binary, urls, fetch, mnemonic, passwo
       path: ledger.path,
       addressCheck: 'matched',
     });
+  }
+  if (phone) {
+    // A phone account, added through the phone check (#1078).
+    wallets.push({ index: PHONE_INDEX, name: 'My Phone', address: phone, type: 'remote', addressCheck: 'matched' });
   }
   await seedAccountRecords(world.client, world.identityDir, wallets);
   if (!(await vaultBackend.status()).unlocked) await vaultBackend.unlock(password);
@@ -316,6 +347,56 @@ const until = async (check, what = 'a condition', ms = 15_000) => {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 };
+
+/**
+ * The chrome a Safe's phone owner's job goes to (freedom-core design 0016,
+ * "Phone owners"; the phone-owners plan's P2), in place of the renderer's
+ * openlv session and the phone: the window main's bridge relays to (the
+ * focused one, the approvals document off; its webContents' id the job's
+ * `target`), recording what main sends it, and main's own `remote-signer:*`
+ * handlers (bridge.js `registerRemoteSignerIpc`) to answer through, each
+ * from the chrome's webContents unless `sender` names another.
+ */
+function phoneChrome(world, { id = 701 } = {}) {
+  const sent = [];
+  const webContents = { id, isDestroyed: () => false, send: (channel, payload) => sent.push({ channel, payload }) };
+  world.chrome = { id: 1, isDestroyed: () => false, webContents };
+  require(main('wallet/remote/bridge.js')).registerRemoteSignerIpc();
+  const from = (sender) => ({ sender: { id: sender ?? id } });
+  const of = (channel) => sent.filter((one) => one.channel === channel).map((one) => one.payload);
+  return {
+    id,
+    sent,
+    requests: () => of('remote-signer:request'),
+    aborts: () => of('remote-signer:abort').map((one) => one.jobId),
+    /** The request relayed after the first `seen`, once main has sent it. */
+    request: async (seen) => {
+      await until(() => of('remote-signer:request').length > seen, 'the phone job relayed to the chrome');
+      return of('remote-signer:request')[seen];
+    },
+    markSent: (jobId, sender) => world.ipc.get('remote-signer:request-sent')(from(sender), { jobId }),
+    respond: (jobId, answer, sender) => world.ipc.get('remote-signer:response')(from(sender), { jobId, ...answer }),
+  };
+}
+
+/** A relayed eth_signTypedData_v4's typed data, as the phone's wallet reads it (JSON text or an object). */
+function relayedTypedData(request) {
+  const typed = request.params[1];
+  return typeof typed === 'string' ? JSON.parse(typed) : typed;
+}
+
+/**
+ * A phone wallet's answer to a relayed eth_signTypedData_v4: `wallet`'s
+ * signature over its typed data's hash, v 27/28, or 0/1 with `v01` (as
+ * some wallets send it).
+ */
+function phoneSignature(wallet, request, { v01 = false } = {}) {
+  const typed = relayedTypedData(request);
+  const types = { ...typed.types };
+  delete types.EIP712Domain;
+  const signature = Signature.from(wallet.signingKey.sign(TypedDataEncoder.hash(typed.domain, types, typed.message)));
+  return signature.r + signature.s.slice(2) + (v01 ? signature.yParity : signature.v).toString(16).padStart(2, '0');
+}
 
 let nextGuest = 1;
 
@@ -479,6 +560,10 @@ function pageHarness(world) {
 
 module.exports = {
   LEDGER_INDEX,
+  PHONE_INDEX,
+  phoneChrome,
+  phoneSignature,
+  relayedTypedData,
   createPageRelay,
   mockSafeCoreModules,
   pageHarness,

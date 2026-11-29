@@ -1394,7 +1394,8 @@ jobs:
       # signer.test.js's cases against the binary: an answer from another
       # webContents refused by the core as well as the bridge; a payment
       # verified, refused as another transaction, or unverified until the
-      # core's phone.checked, which the payment history then shows.
+      # core's phone.checked, which the payment history then shows. Under
+      # safe3 (0016 "Phone owners") a `{ safe }` on phone.job is unknown_token.
       - name: Phone jobs (real freedom-cored)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx jest src/main/wallet/remote/phone-jobs.integration.test.js
@@ -1529,8 +1530,18 @@ jobs:
       # core's file and shows the same entry, mark and signatures); the
       # execution; a discard; a page's personal_sign through the core's
       # prompt; and a site's send, read before its prompt, proposed under the
-      # page and executed past the site's guard. Only Electron and
-      # identity-manager.js's reads of the wallet list are stand-ins.
+      # page and executed past the site's guard. A phone owner (0016 "Phone
+      # owners", the phone-owners plan's P2): a 2-of-3 of a vault owner, a
+      # phone and the Ledger, the core's phone job bound by main and relayed
+      # by main's bridge to a fake chrome at the remote-signer:* IPC, where a
+      # scripted phone signs with a test key: a pending SafeTx signed (v 0/1
+      # kept as 27/28) and executed, a site's SafeMessage signed by both; the
+      # Safe held through the phone's wait (main's steps and the core's own
+      # answer SAFE_BUSY); a refusal, another key, another webContents, a
+      # scripted core's changed request (refused before the chrome), main's
+      # backstop, a cancel, and a late answer. Only Electron,
+      # identity-manager.js's reads of the wallet list and the phone (with
+      # its openlv session) are stand-ins.
       - name: SAFE-3's gates, Safes on the core (real freedom-cored, two-endpoint stub)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         timeout-minutes: 10
@@ -2245,7 +2256,7 @@ jobs:
   # e2e-not-in-ci: agent-ollama-live.spec.js — requires an explicitly configured local Ollama model; exercised manually
   # e2e-not-in-ci: claude-subscription.spec.js — opt-in qualification with a locally authenticated Claude subscription
   # e2e-not-in-ci: claude-subscription-spike.spec.js — opt-in experiment using an authenticated local Claude subscription; no account credentials in CI
-  # e2e-not-in-ci: safe-phone.spec.js — the freedom-bridge page it pairs through still speaks openlv 0.0.3, so the co-signature never arrives, #452
+  # e2e-not-in-ci: safe-phone.spec.js — on the core path, but the freedom-bridge page it pairs through still speaks openlv 0.0.3, so the co-signature never arrives, #452 (safe-core.integration and safe-fork gate a phone owner meanwhile)
   # e2e-not-in-ci: remote-signing.spec.js — the freedom-bridge page it pairs through still speaks openlv 0.0.3, so the handshake never completes, #452
 
   # Grouped job; see the note above `native-addons`.
@@ -2431,7 +2442,9 @@ jobs:
       # https://rpc.gnosischain.com, a public endpoint this job cannot pin; the
       # harness project's CI retries absorb a blip, and
       # FREEDOM_SAFE_E2E_REQUIRED=1 turns an outage into a failure rather than a
-      # green skip. `safe-phone.spec.js` stays on the not-in-CI list for #452.
+      # green skip. `safe-phone.spec.js` (on the core path) stays on the
+      # not-in-CI list for #452 only; the real-core Safe suite and the fork
+      # test below gate a phone owner meanwhile.
       #
       # The fixtures read Gnosis from the fork only (a proof source verifies the
       # live chain), so the specs no longer pass through Colibri on chain 100;
@@ -2488,6 +2501,10 @@ jobs:
       # keeps funds sent there before it; a 2-of-3 SafeTx the Ledger and a
       # vault owner signed, executed by the real Safe with the core's token,
       # moves them; a page's personal_sign passes the real Safe's
+      # isValidSignature. A phone owner (the phone-owners plan's P2): a
+      # 2-of-3 SafeTx the vault owner and a scripted phone signed through the
+      # core's job and main's bridge (v 0/1 from the phone), executed by the
+      # real Safe, and a page's message both signed, accepted by its
       # isValidSignature. FREEDOM_SAFE_FORK_REQUIRED=1 turns a missing anvil,
       # fork RPC, binary or vector into a failure, not a green skip.
       - name: Safe on the fork through the core (real freedom-cored, anvil)
