@@ -319,6 +319,25 @@ async function relayedJob() {
   await until(() => requestsToChrome().length > 0, 'the relay to the chrome');
   return requestsToChrome().at(-1).payload;
 }
+/**
+ * A step main refuses before the chrome: it settles with nothing relayed.
+ * One whose request reached the chrome fails at once (its job answered, so
+ * the step ends) rather than waiting out the phone. Resolves its error.
+ */
+async function refusedUnrelayed(step) {
+  let settled = false;
+  const outcome = step.then(
+    () => null,
+    (err) => err
+  );
+  outcome.then(() => (settled = true));
+  await until(() => settled || requestsToChrome().length > 0, 'the step to end or relay');
+  const relayed = requestsToChrome();
+  if (relayed.length) respond(relayed[0].payload.jobId, { error: { code: 'REMOTE_USER_CANCELLED' } });
+  expect(relayed).toEqual([]);
+  return outcome;
+}
+
 /** The phone answers the relayed job with a signature (the core checks it). */
 async function phoneSigns() {
   const job = await relayedJob();
@@ -475,16 +494,16 @@ describe("a phone owner's SafeTx", () => {
     ['a third param', (r) => r.params.push('extra')],
     ['one param', (r) => r.params.splice(0, 1)],
     ['typed data that is no JSON', (r) => (r.params[1] = '{not json')],
+    // The same 20 bytes, but a checksum ethers refuses: no hash to compare.
+    ['an address with a wrong checksum', (_r, p) => (p.message.to = '0x58A57ed9d8d624cBD12e2C467D34787555bB1B25')],
   ];
 
   test.each(TX_CHANGES)('the core\'s request with %s: refused before the chrome, the job ended as main\'s own', async (_name, edit) => {
     await setup();
     recordApproval();
     world.txRequest = jobRequest(TX_PAYLOAD, edit);
-    await expect(coreSends.signOwner(SAFE_INDEX, PHONE_INDEX, { safeTxHash: SAFE_TX_HASH })).rejects.toThrow(
-      "The identity core's request isn't the one approved, so the phone wasn't asked"
-    );
-    expect(requestsToChrome()).toEqual([]);
+    const err = await refusedUnrelayed(coreSends.signOwner(SAFE_INDEX, PHONE_INDEX, { safeTxHash: SAFE_TX_HASH }));
+    expect(err?.message).toBe("The identity core's request isn't the one approved, so the phone wasn't asked");
     const [{ params: ended, context }] = core().sent('phone.result');
     expect(ended).toMatchObject({ sender: CHROME, error: { code: 'REMOTE_USER_CANCELLED' } });
     expect(context.caller).toBe('shell');
@@ -508,12 +527,12 @@ describe("a phone owner's SafeTx", () => {
 
   test('no approval record: SAFE_APPROVAL_NEEDED, nothing sent', async () => {
     await setup();
-    await expect(coreSends.signOwner(SAFE_INDEX, PHONE_INDEX, { safeTxHash: SAFE_TX_HASH })).rejects.toMatchObject({
+    const err = await refusedUnrelayed(coreSends.signOwner(SAFE_INDEX, PHONE_INDEX, { safeTxHash: SAFE_TX_HASH }));
+    expect(err).toMatchObject({
       code: 'SAFE_APPROVAL_NEEDED',
       message: 'Confirm this transaction again before this phone signs it',
     });
     expect(coreMethods()).not.toContain('safe.sign_owner');
-    expect(requestsToChrome()).toEqual([]);
   });
 
   test('confirmed again in the approvals document, nothing minted: the phone owner then signs', async () => {
@@ -647,10 +666,8 @@ describe("a phone owner's SafeMessage", () => {
     await setup();
     const session = await startSession();
     world.messageRequest = jobRequest(MESSAGE_PAYLOAD, edit);
-    await expect(coreMessages.sign(SAFE_INDEX, PHONE_INDEX, session.token)).rejects.toThrow(
-      "The identity core's signature request isn't the page's, so the phone wasn't asked"
-    );
-    expect(requestsToChrome()).toEqual([]);
+    const err = await refusedUnrelayed(coreMessages.sign(SAFE_INDEX, PHONE_INDEX, session.token));
+    expect(err?.message).toBe("The identity core's signature request isn't the page's, so the phone wasn't asked");
     expect(core().sent('phone.result').map((m) => [m.params.error, m.context.caller])).toEqual([
       [{ code: 'REMOTE_USER_CANCELLED' }, 'shell'],
     ]);
@@ -661,11 +678,9 @@ describe("a phone owner's SafeMessage", () => {
     await setup();
     world.messageHash = safeMessageTypedData({ safeAddress: SAFE, digest: '0x' + 'ab'.repeat(32) }).hash;
     const session = await startSession();
-    await expect(coreMessages.sign(SAFE_INDEX, PHONE_INDEX, session.token)).rejects.toThrow(
-      "The identity core's signature request isn't the page's, so the phone wasn't asked"
-    );
+    const err = await refusedUnrelayed(coreMessages.sign(SAFE_INDEX, PHONE_INDEX, session.token));
+    expect(err?.message).toBe("The identity core's signature request isn't the page's, so the phone wasn't asked");
     expect(coreMethods()).not.toContain('safe.message_sign');
-    expect(requestsToChrome()).toEqual([]);
   });
 
   test("a cancel while the phone waits ends main's relay first (the QR closed, the job ended), then goes to the core", async () => {
