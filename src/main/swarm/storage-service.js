@@ -1,0 +1,303 @@
+/**
+ * Storage extension of the Swarm provider (#1404, #1405): a site funds
+ * storage for the user's own node.
+ *
+ * - swarm_getStorageOwner: the address the site should buy batches for. The
+ *   node wallet (`bee-wallet`); app-scoped owners need a node that stamps with
+ *   more than one key (freedom-hq/ant#349).
+ * - swarm_addBatch: the site hands over a batch it paid for. Main reads the
+ *   batch from Gnosis through the chain-data router, checks it is owned by
+ *   that address and still funded, then has antd adopt it
+ *   (`POST /v0/storage/connect`), optionally bound to the site's relay so the
+ *   node uploads through it and needs no tokens (freedom-hq/ant#345).
+ * - swarm_getStorageStatus: the batches this origin added, from antd.
+ * - swarm_signIn: an ERC-4361 sign-in with the storage-owner key, built here
+ *   from the origin; the page only supplies the nonce and an expiry.
+ *
+ * Results are `{ ok: true, value }` or `{ ok: false, code, reason, message }`;
+ * swarm-provider-ipc.js turns them into provider errors.
+ */
+
+const { Interface, Wallet, getAddress } = require('ethers');
+// Loaded on first use: the chain-data router pulls in the logger and the
+// network stack, which the provider's tests don't stand up.
+const chainData = () => require('../networks/chain-data-router');
+const antApi = require('./ant-storage-api');
+const { buildSiweMessage } = require('../siwe-auth/message');
+const { isLoopbackHost } = require('../siwe-auth/challenge');
+const { getDerivedKeys } = require('../identity-manager');
+const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
+
+const GNOSIS_CHAIN_ID = 100;
+const POSTAGE_STAMP = '0x45a1502382541Cd610CC9068e88727426b696293';
+const BLOCK_SECONDS = 5;
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
+
+const POSTAGE_INTERFACE = new Interface([
+  'function batches(bytes32) view returns (address owner, uint8 depth, uint8 bucketDepth, bool immutableFlag, uint256 normalisedBalance, uint256 lastUpdatedBlockNumber)',
+  'function remainingBalance(bytes32) view returns (uint256)',
+  'function lastPrice() view returns (uint64)',
+]);
+
+/** Batches one origin may add (swarm_getCapabilities().limits). */
+const MAX_STORAGE_BATCHES_PER_ORIGIN = 16;
+
+/** The fixed sign-in statement and resource (SWIP storage extension). */
+const SIGN_IN_STATEMENT = 'Sign in with the key that owns your Swarm storage.';
+const SIGN_IN_RESOURCE = 'urn:swarm-provider:storage-owner';
+const NONCE = /^[A-Za-z0-9]{8,}$/;
+const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
+const BATCH_ID = /^(0x)?[0-9a-fA-F]{64}$/;
+
+function fail(code, reason, message) {
+  return { ok: false, code, reason, message };
+}
+
+const invalid = (reason, message) => fail(-32602, reason, message);
+
+/**
+ * The storage owner for this origin: the node wallet.
+ * @returns {{ ok: true, value: { owner: string, identityMode: string } } | Object}
+ */
+function getStorageOwner() {
+  const keys = getDerivedKeys();
+  if (!keys?.beeWallet?.address) return fail(4100, 'vault_locked', VAULT_LOCKED_MESSAGE);
+  return { ok: true, value: { owner: getAddress(keys.beeWallet.address), identityMode: 'bee-wallet' } };
+}
+
+/**
+ * A relay URL the storage extension accepts: `wss://…/chunks/stream`, or
+ * `ws://` on a loopback host (a relay on this machine, tests).
+ */
+function validateRelay(relay) {
+  if (relay === undefined || relay === null) return { ok: true, value: null };
+  if (typeof relay !== 'string') return invalid('invalid_relay', 'relay must be a string');
+  let url;
+  try {
+    url = new URL(relay);
+  } catch {
+    return invalid('invalid_relay', 'relay is not a URL');
+  }
+  const loopback = isLoopbackHost(url.hostname);
+  if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && loopback)) {
+    return invalid('invalid_relay', 'relay must be a wss:// URL');
+  }
+  if (!url.pathname.endsWith('/chunks/stream') || url.search || url.hash || url.username || url.password) {
+    return invalid('invalid_relay', 'relay must be a …/chunks/stream endpoint');
+  }
+  return { ok: true, value: url.href };
+}
+
+function normalizeBatchId(batchId) {
+  if (typeof batchId !== 'string' || !BATCH_ID.test(batchId)) return null;
+  return batchId.replace(/^0x/, '').toLowerCase();
+}
+
+async function call(data) {
+  const { result, verified } = await chainData().request(GNOSIS_CHAIN_ID, 'eth_call', [
+    { to: POSTAGE_STAMP, data },
+    'latest',
+  ]);
+  return { result, verified };
+}
+
+/**
+ * A batch as the PostageStamp contract has it, with its expiry at today's
+ * storage price. `exists: false` for a batch the contract doesn't hold.
+ */
+async function readBatch(batchId) {
+  const id = `0x${batchId}`;
+  const batch = await call(POSTAGE_INTERFACE.encodeFunctionData('batches', [id]));
+  const [owner, depth, bucketDepth, immutableFlag] = POSTAGE_INTERFACE.decodeFunctionResult(
+    'batches',
+    batch.result,
+  );
+  if (owner === ZERO_ADDRESS) return { exists: false, verified: batch.verified };
+  const [remainingCall, priceCall] = await Promise.all([
+    call(POSTAGE_INTERFACE.encodeFunctionData('remainingBalance', [id])),
+    call(POSTAGE_INTERFACE.encodeFunctionData('lastPrice')),
+  ]);
+  const [remaining] = POSTAGE_INTERFACE.decodeFunctionResult('remainingBalance', remainingCall.result);
+  const [price] = POSTAGE_INTERFACE.decodeFunctionResult('lastPrice', priceCall.result);
+  const ttlSeconds = price > 0n ? Number((remaining / price) * BigInt(BLOCK_SECONDS)) : 0;
+  return {
+    exists: true,
+    owner: getAddress(owner),
+    depth: Number(depth),
+    bucketDepth: Number(bucketDepth),
+    immutable: immutableFlag,
+    funded: remaining > 0n,
+    expiresAt: ttlSeconds > 0 ? new Date(Date.now() + ttlSeconds * 1000).toISOString() : null,
+    verified: batch.verified && remainingCall.verified && priceCall.verified,
+  };
+}
+
+/**
+ * What swarm_addBatch would do, checked against the chain: main's own
+ * reading of the batch, which is all the prompt shows. Run again before
+ * the batch is handed to the node.
+ * @returns {Promise<{ ok: true, value: Object } | Object>}
+ */
+async function describeAddBatch(params) {
+  const p = params || {};
+  for (const key of Object.keys(p)) {
+    if (key !== 'batchId' && key !== 'relay') {
+      return { ...invalid('unsupported_option', `unknown parameter "${key}"`), option: key };
+    }
+  }
+  const batchId = normalizeBatchId(p.batchId);
+  if (!batchId) return invalid('invalid_batch_id', 'batchId must be 64 hex characters');
+  const relay = validateRelay(p.relay);
+  if (!relay.ok) return relay;
+  const owner = getStorageOwner();
+  if (!owner.ok) return owner;
+
+  let batch;
+  try {
+    batch = await readBatch(batchId);
+  } catch (err) {
+    return fail(4900, 'node-not-ready', `Could not read the batch from Gnosis: ${err.message}`);
+  }
+  if (!batch.exists) return invalid('batch_not_found', 'No such batch on chain');
+  if (batch.owner !== owner.value.owner) {
+    return invalid('not_batch_owner', 'The batch is owned by another address');
+  }
+  if (!batch.funded) return invalid('batch_expired', "The batch's balance has run out");
+  return {
+    ok: true,
+    value: {
+      batchId,
+      owner: batch.owner,
+      depth: batch.depth,
+      bucketDepth: batch.bucketDepth,
+      immutable: batch.immutable,
+      expiresAt: batch.expiresAt,
+      relay: relay.value,
+      relayHost: relay.value ? new URL(relay.value).host : null,
+      verified: batch.verified,
+    },
+  };
+}
+
+/**
+ * Hand a described batch to the node (`POST /v0/storage/connect`).
+ * @returns {Promise<{ ok: true } | Object>}
+ */
+async function connectBatch({ batchId, relay }) {
+  const res = await antApi.connectBatch({ batchId, relay });
+  if (res.ok) return { ok: true };
+  if (res.status === 403) return invalid('not_batch_owner', 'The node does not own this batch');
+  if (res.status === 404 && /batch not found/i.test(res.message || '')) {
+    return invalid('batch_not_found', 'No such batch on chain');
+  }
+  if (res.status === 404 || res.status === 405 || res.status === 501) {
+    // An Ant without the connect route (before freedom-hq/ant#354).
+    return fail(4900, 'node-not-ready', 'This node cannot adopt batches yet; update Ant');
+  }
+  if (res.status === 410) return invalid('batch_expired', "The batch's balance has run out");
+  if (res.status === 400 && /relay/i.test(res.message || '')) {
+    return invalid('invalid_relay', res.message);
+  }
+  if (res.unreachable || res.refused || res.timedOut || res.status === 503) {
+    return fail(4900, 'node-not-ready', res.message || 'The node is not ready');
+  }
+  return fail(-32603, 'internal_error', res.message || 'The node could not adopt the batch');
+}
+
+/**
+ * The batches an origin added, as the node reports them now.
+ * @param {Array<{ batchId: string, relay: string|null }>} added
+ * @param {Array<Object>} stamps - stamp-service getStamps() output
+ */
+function storageStatus(added, stamps, owner) {
+  const byId = new Map(stamps.map((s) => [String(s.batchId).replace(/^0x/, '').toLowerCase(), s]));
+  return added.map(({ batchId, relay }) => {
+    const s = byId.get(batchId);
+    const usable = !!s?.usable;
+    let reason = null;
+    if (!s) reason = 'not-on-node';
+    else if (!usable && s.ttlSeconds === 0) reason = 'expired';
+    else if (!usable && s.remainingBytes === 0) reason = 'full';
+    else if (!usable) reason = 'not-usable';
+    return {
+      batchId,
+      owner,
+      depth: s?.depth ?? null,
+      capacityBytes: s?.sizeBytes ?? 0,
+      usedBytes: s ? Math.max(0, s.sizeBytes - s.remainingBytes) : 0,
+      expiresAt: s?.expiresApprox ?? null,
+      relay: s?.relay ?? relay ?? null,
+      usable,
+      reason,
+    };
+  });
+}
+
+/**
+ * The sign-in message for `pageUrl`, signed with the storage-owner key.
+ * Only web origins (https, http on loopback) sign in: a server checks the
+ * message's domain and URI against its own.
+ */
+async function signIn(pageUrl, params) {
+  const p = params || {};
+  for (const key of Object.keys(p)) {
+    if (key !== 'nonce' && key !== 'expirationTime') {
+      return { ...invalid('unsupported_option', `unknown parameter "${key}"`), option: key };
+    }
+  }
+  if (typeof p.nonce !== 'string' || !NONCE.test(p.nonce)) {
+    return invalid('invalid_params', 'nonce must be at least 8 alphanumeric characters');
+  }
+  if (p.expirationTime !== undefined) {
+    if (typeof p.expirationTime !== 'string' || !RFC3339.test(p.expirationTime)) {
+      return invalid('invalid_params', 'expirationTime must be an RFC 3339 time');
+    }
+    if (Date.parse(p.expirationTime) <= Date.now()) {
+      return invalid('invalid_params', 'expirationTime is in the past');
+    }
+  }
+  let url;
+  try {
+    url = new URL(pageUrl);
+  } catch {
+    return invalid('unsupported_origin', 'Only web pages can sign in');
+  }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname))) {
+    return invalid('unsupported_origin', 'Only https pages can sign in');
+  }
+  const keys = getDerivedKeys();
+  if (!keys?.beeWallet?.privateKey) return fail(4100, 'vault_locked', VAULT_LOCKED_MESSAGE);
+  const address = getAddress(keys.beeWallet.address);
+  const message = buildSiweMessage({
+    scheme: url.protocol === 'http:' ? 'http' : 'https',
+    domain: url.host.toLowerCase(),
+    address,
+    statement: SIGN_IN_STATEMENT,
+    uri: url.origin,
+    version: '1',
+    chainId: GNOSIS_CHAIN_ID,
+    nonce: p.nonce,
+    // Whole seconds, as in the SWIP's test vector.
+    issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    expirationTime: p.expirationTime,
+    resources: [SIGN_IN_RESOURCE],
+  });
+  const signature = await new Wallet(keys.beeWallet.privateKey).signMessage(message);
+  return { ok: true, value: { message, signature, address } };
+}
+
+module.exports = {
+  GNOSIS_CHAIN_ID,
+  POSTAGE_STAMP,
+  MAX_STORAGE_BATCHES_PER_ORIGIN,
+  SIGN_IN_STATEMENT,
+  SIGN_IN_RESOURCE,
+  getStorageOwner,
+  validateRelay,
+  readBatch,
+  describeAddBatch,
+  connectBatch,
+  storageStatus,
+  signIn,
+};

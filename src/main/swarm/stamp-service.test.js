@@ -81,6 +81,7 @@ describe('stamp-service', () => {
         usagePercent: 26,
         ttlSeconds: 2592000,
         expiresApprox: '2026-04-14T00:00:00.000Z',
+        relay: null,
       });
     });
 
@@ -119,6 +120,7 @@ describe('stamp-service', () => {
         usagePercent: 50,
         ttlSeconds: 86400,
         expiresApprox: null,
+        relay: null,
       });
     });
 
@@ -194,6 +196,7 @@ describe('stamp-service', () => {
         usagePercent: 26,
         ttlSeconds: 2592000,
         expiresApprox: '2026-04-14T00:00:00.000Z',
+        relay: null,
       });
     });
 

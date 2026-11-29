@@ -44,6 +44,11 @@ const {
   grantMessaging,
   revokeMessaging,
   hasMessagingGrant,
+  grantStorage,
+  revokeStorage,
+  hasStorageGrant,
+  recordStorageBatch,
+  getStorageBatches,
   onRevoke,
   registerSwarmPermissionsIpc,
   _resetCache,
@@ -65,7 +70,7 @@ describe('swarm-permissions', () => {
         origin: 'myapp.eth',
         connectedAt: expect.any(Number),
         lastUsed: expect.any(Number),
-        autoApprove: { publish: false, feeds: false, signing: false, messaging: false },
+        autoApprove: { publish: false, feeds: false, signing: false, messaging: false, storage: false },
       });
     });
 
@@ -93,6 +98,35 @@ describe('swarm-permissions', () => {
 
       revokePermission('myapp.eth');
       expect(hasMessagingGrant('myapp.eth')).toBe(false);
+    });
+
+    test('storage grant requires connection; batches are recorded and dropped with it', () => {
+      expect(grantStorage('shop.example')).toBe(false);
+      grantPermission('shop.example');
+      expect(recordStorageBatch('shop.example', 'ab'.repeat(32), null)).toBe(false);
+
+      expect(grantStorage('shop.example')).toBe(true);
+      expect(hasStorageGrant('shop.example')).toBe(true);
+      expect(recordStorageBatch('shop.example', 'ab'.repeat(32), 'wss://r.example/chunks/stream')).toBe(true);
+      expect(recordStorageBatch('shop.example', 'cd'.repeat(32), null)).toBe(true);
+      expect(getStorageBatches('shop.example').map((b) => [b.batchId, b.relay])).toEqual([
+        ['ab'.repeat(32), 'wss://r.example/chunks/stream'],
+        ['cd'.repeat(32), null],
+      ]);
+      // Re-granting keeps the record.
+      expect(grantStorage('shop.example')).toBe(true);
+      expect(getStorageBatches('shop.example')).toHaveLength(2);
+
+      const listener = jest.fn();
+      onRevoke(listener);
+      setAutoApprove('shop.example', 'storage', true);
+      expect(revokeStorage('shop.example')).toBe(true);
+      expect(listener).toHaveBeenCalledWith('shop.example', { scope: 'storage' });
+      expect(hasStorageGrant('shop.example')).toBe(false);
+      expect(getAutoApprove('shop.example', 'storage')).toBe(false);
+      expect(getStorageBatches('shop.example')).toEqual([]);
+      expect(getPermission('shop.example')).not.toBeNull();
+      onRevoke(null);
     });
 
     test('revocation notifies the registered revoke listener', () => {

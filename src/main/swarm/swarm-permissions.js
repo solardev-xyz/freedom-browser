@@ -200,12 +200,13 @@ function updateLastUsed(origin) {
   return false;
 }
 
-const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging']);
+const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging', 'storage']);
 const DEFAULT_AUTO_APPROVE = () => ({
   publish: false,
   feeds: false,
   signing: false,
   messaging: false,
+  storage: false,
 });
 
 /**
@@ -290,6 +291,85 @@ function revokeMessaging(origin, { source = 'user' } = {}) {
 function hasMessagingGrant(origin) {
   const permission = getPermission(origin);
   return !!permission?.messaging;
+}
+
+/**
+ * Grant the storage tier (site-funded batches, #1405) to an already-connected
+ * origin. Batches it added before keep being listed.
+ * @param {string} origin
+ * @returns {boolean} True if granted
+ */
+function grantStorage(origin, { source = 'user' } = {}) {
+  const permissions = loadPermissions();
+  const key = normalizeOrigin(origin);
+
+  if (!permissions[key]) return false;
+
+  permissions[key].storage = {
+    grantedAt: Date.now(),
+    batches: permissions[key].storage?.batches || {},
+  };
+  permissionsCache = permissions;
+  savePermissions();
+  if (source === 'user') notifyManifestMutation(key, 'storageGrant');
+
+  console.log('[SwarmPermissions] Storage granted for:', key);
+  return true;
+}
+
+/**
+ * Revoke the storage tier. The batches the origin added stay with the node
+ * (the user owns them); the origin just stops seeing them.
+ */
+function revokeStorage(origin, { source = 'user' } = {}) {
+  const permissions = loadPermissions();
+  const key = normalizeOrigin(origin);
+  if (!permissions[key]?.storage) return false;
+
+  delete permissions[key].storage;
+  if (permissions[key].autoApprove) permissions[key].autoApprove.storage = false;
+  permissionsCache = permissions;
+  savePermissions();
+  notifyRevokeListeners(key, 'storage');
+  if (source === 'user') notifyManifestMutation(key, 'storageGrant');
+  return true;
+}
+
+/**
+ * Check whether an origin holds the storage-tier grant.
+ * @param {string} origin
+ * @returns {boolean}
+ */
+function hasStorageGrant(origin) {
+  const permission = getPermission(origin);
+  return !!permission?.storage;
+}
+
+/**
+ * Remember that an origin added a batch (swarm_addBatch), with its relay.
+ * @returns {boolean} True if recorded
+ */
+function recordStorageBatch(origin, batchId, relay) {
+  const permissions = loadPermissions();
+  const key = normalizeOrigin(origin);
+  const storage = permissions[key]?.storage;
+  if (!storage) return false;
+  storage.batches = storage.batches || {};
+  storage.batches[batchId] = { relay: relay || null, addedAt: Date.now() };
+  permissionsCache = permissions;
+  savePermissions();
+  return true;
+}
+
+/**
+ * The batches an origin added, oldest first.
+ * @returns {Array<{ batchId: string, relay: string|null, addedAt: number }>}
+ */
+function getStorageBatches(origin) {
+  const batches = getPermission(origin)?.storage?.batches || {};
+  return Object.entries(batches)
+    .map(([batchId, entry]) => ({ batchId, relay: entry?.relay || null, addedAt: Number(entry?.addedAt) || 0 }))
+    .sort((a, b) => a.addedAt - b.addedAt);
 }
 
 /**
@@ -452,6 +532,25 @@ function registerSwarmPermissionsIpc() {
     return withOriginLock(origin, () => revokeMessaging(origin));
   });
 
+  ipcMain.handle(IPC.SWARM_GRANT_STORAGE, (_event, origin) => {
+    return withOriginLock(origin, () => grantStorage(origin));
+  });
+
+  ipcMain.handle(IPC.SWARM_HAS_STORAGE_GRANT, (_event, origin) => {
+    return hasStorageGrant(origin);
+  });
+
+  ipcMain.handle(IPC.SWARM_REVOKE_STORAGE, (_event, origin) => {
+    return withOriginLock(origin, () => revokeStorage(origin));
+  });
+
+  // What the swarm_addBatch prompt shows: main's own reading of the batch on
+  // chain (storage-service.js), never the page's text. A request main would
+  // refuse gets its error and no prompt.
+  ipcMain.handle(IPC.SWARM_DESCRIBE_STORAGE_BATCH, (_event, params) => {
+    return require('./storage-service').describeAddBatch(params);
+  });
+
   // A private window gets no lasting ACT grant (#648). It has no
   // window.swarm to ask from, so this refusal is defence in depth; an
   // unclassifiable sender counts as private (private-sender.js).
@@ -495,6 +594,11 @@ module.exports = {
   grantMessaging,
   revokeMessaging,
   hasMessagingGrant,
+  grantStorage,
+  revokeStorage,
+  hasStorageGrant,
+  recordStorageBatch,
+  getStorageBatches,
   grantActPublisher,
   revokeActPublisher,
   hasActGrant,

@@ -79,6 +79,9 @@ function normalizeBatch(batch, raw = null) {
     usagePercent: Math.round(usageRaw * 100),
     ttlSeconds,
     expiresApprox,
+    // The relay the node uploads this batch's chunks through (Ant's relay
+    // upload mode, freedom-hq/ant#345), or null when it pushes them itself.
+    relay: typeof raw?.relay === 'string' ? raw.relay : null,
   };
 }
 

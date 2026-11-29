@@ -23,11 +23,39 @@ jest.mock('electron-log', () => ({
 const mockGetPermission = jest.fn();
 const mockHasMessagingGrant = jest.fn();
 const mockOnRevoke = jest.fn();
+const mockHasStorageGrant = jest.fn(() => false);
+const mockRecordStorageBatch = jest.fn(() => true);
+const mockGetStorageBatches = jest.fn(() => []);
 jest.mock('./swarm-permissions', () => ({
   getPermission: mockGetPermission,
   hasMessagingGrant: mockHasMessagingGrant,
+  hasStorageGrant: (...args) => mockHasStorageGrant(...args),
+  recordStorageBatch: (...args) => mockRecordStorageBatch(...args),
+  getStorageBatches: (...args) => mockGetStorageBatches(...args),
   onRevoke: mockOnRevoke,
 }));
+
+// Storage extension: storage-service is tested on its own
+// (storage-service.test.js); here only how the provider routes to it.
+const mockStorage = {
+  getStorageOwner: jest.fn(),
+  describeAddBatch: jest.fn(),
+  connectBatch: jest.fn(),
+  signIn: jest.fn(),
+};
+jest.mock('./storage-service', () => {
+  const actual = jest.requireActual('./storage-service');
+  return {
+    MAX_STORAGE_BATCHES_PER_ORIGIN: actual.MAX_STORAGE_BATCHES_PER_ORIGIN,
+    storageStatus: actual.storageStatus,
+    getStorageOwner: (...args) => mockStorage.getStorageOwner(...args),
+    describeAddBatch: (...args) => mockStorage.describeAddBatch(...args),
+    connectBatch: (...args) => mockStorage.connectBatch(...args),
+    signIn: (...args) => mockStorage.signIn(...args),
+  };
+});
+const mockGetStamps = jest.fn(async () => []);
+jest.mock('./stamp-service', () => ({ getStamps: (...args) => mockGetStamps(...args) }));
 
 const mockGetMessagingIdentity = jest.fn();
 const mockDeriveGsoc = jest.fn();
@@ -307,7 +335,8 @@ describe('swarm-provider-ipc', () => {
         canPublish: true,
         reason: null,
         publisherIdentityModes: ['app-scoped', 'bee-wallet', 'ethereum-wallet'],
-        features: ['messaging', 'encryption-key'],
+        storageOwnerModes: ['bee-wallet'],
+        features: ['messaging', 'encryption-key', 'storage'],
         extensions: {
           ethereumWalletPublisherIdentity: true,
           publisherSigning: true,
@@ -325,6 +354,7 @@ describe('swarm-provider-ipc', () => {
           maxTargetDepth: LIMITS.maxTargetDepth,
           maxSubscriptions: LIMITS.maxSubscriptions,
           maxSharedSecretKeys: LIMITS.maxSharedSecretKeys,
+          maxStorageBatchesPerOrigin: LIMITS.maxStorageBatchesPerOrigin,
         },
       });
     });
@@ -395,6 +425,7 @@ describe('swarm-provider-ipc', () => {
         maxTargetDepth: LIMITS.maxTargetDepth,
         maxSubscriptions: LIMITS.maxSubscriptions,
         maxSharedSecretKeys: LIMITS.maxSharedSecretKeys,
+        maxStorageBatchesPerOrigin: LIMITS.maxStorageBatchesPerOrigin,
       });
       expect(result.result.specVersion).toBe('1.0');
     });
@@ -2985,6 +3016,144 @@ describe('swarm-provider-ipc', () => {
       mockGetAllFeeds.mockReturnValue({});
       await invokeProvider('swarm_listFeeds', {}, 'specific-origin.eth');
       expect(mockGetAllFeeds).toHaveBeenCalledWith('specific-origin.eth');
+    });
+  });
+
+  describe('storage extension (#1405)', () => {
+    const ORIGIN = 'https://storage.example';
+    const BATCH = 'ab'.repeat(32);
+    const RELAY = 'wss://relay.storage.example/chunks/stream';
+    const OWNER = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266';
+
+    beforeEach(() => {
+      mockGetPermission.mockReturnValue({ origin: ORIGIN });
+      mockHasStorageGrant.mockReset().mockReturnValue(true);
+      mockGetStorageBatches.mockReset().mockReturnValue([]);
+      mockRecordStorageBatch.mockReset().mockReturnValue(true);
+      mockGetStamps.mockReset().mockResolvedValue([]);
+      mockStorage.getStorageOwner.mockReset().mockReturnValue({
+        ok: true,
+        value: { owner: OWNER, identityMode: 'bee-wallet' },
+      });
+      mockStorage.describeAddBatch.mockReset().mockResolvedValue({
+        ok: true,
+        value: { batchId: BATCH, owner: OWNER, depth: 22, expiresAt: null, relay: RELAY },
+      });
+      mockStorage.connectBatch.mockReset().mockResolvedValue({ ok: true });
+      mockStorage.signIn.mockReset();
+    });
+
+    test('every method needs the storage grant', async () => {
+      mockHasStorageGrant.mockReturnValue(false);
+      for (const method of ['swarm_getStorageOwner', 'swarm_addBatch', 'swarm_getStorageStatus', 'swarm_signIn']) {
+        const result = await invokeProvider(method, {}, ORIGIN);
+        expect(result.error).toMatchObject({ code: 4100, data: { reason: 'storage_not_granted' } });
+      }
+      expect(mockStorage.connectBatch).not.toHaveBeenCalled();
+    });
+
+    test('swarm_getStorageOwner answers the node wallet', async () => {
+      const result = await invokeProvider('swarm_getStorageOwner', undefined, ORIGIN);
+      expect(result.result).toEqual({ owner: OWNER, identityMode: 'bee-wallet' });
+    });
+
+    test('swarm_addBatch has the node adopt a checked batch and remembers it', async () => {
+      mockGetStamps.mockResolvedValue([
+        {
+          batchId: BATCH,
+          depth: 22,
+          usable: true,
+          sizeBytes: 7_700_000_000,
+          remainingBytes: 7_000_000_000,
+          expiresApprox: '2026-12-31T00:00:00.000Z',
+          relay: RELAY,
+        },
+      ]);
+      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH, relay: RELAY }, ORIGIN);
+      expect(mockStorage.connectBatch).toHaveBeenCalledWith({ batchId: BATCH, relay: RELAY });
+      expect(mockRecordStorageBatch).toHaveBeenCalledWith(ORIGIN, BATCH, RELAY);
+      expect(result.result.added).toBe(true);
+      // The status as the node reports it right after.
+      mockGetStorageBatches.mockReturnValue([{ batchId: BATCH, relay: RELAY }]);
+      const status = await invokeProvider('swarm_getStorageStatus', undefined, ORIGIN);
+      expect(status.result.batches).toEqual([
+        {
+          batchId: BATCH,
+          owner: OWNER,
+          depth: 22,
+          capacityBytes: 7_700_000_000,
+          usedBytes: 700_000_000,
+          expiresAt: '2026-12-31T00:00:00.000Z',
+          relay: RELAY,
+          usable: true,
+          reason: null,
+        },
+      ]);
+    });
+
+    test('swarm_addBatch refuses what the chain check refuses, before the node sees it', async () => {
+      mockStorage.describeAddBatch.mockResolvedValue({
+        ok: false,
+        code: -32602,
+        reason: 'not_batch_owner',
+        message: 'The batch is owned by another address',
+      });
+      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN);
+      expect(result.error).toMatchObject({ code: -32602, data: { reason: 'not_batch_owner' } });
+      expect(mockStorage.connectBatch).not.toHaveBeenCalled();
+      expect(mockRecordStorageBatch).not.toHaveBeenCalled();
+    });
+
+    test('swarm_addBatch maps a node that cannot adopt batches to 4900', async () => {
+      mockStorage.connectBatch.mockResolvedValue({
+        ok: false,
+        code: 4900,
+        reason: 'node-not-ready',
+        message: 'This node cannot adopt batches yet; update Ant',
+      });
+      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN);
+      expect(result.error).toMatchObject({ code: 4900, data: { reason: 'node-not-ready' } });
+      expect(mockRecordStorageBatch).not.toHaveBeenCalled();
+    });
+
+    test('an origin may add at most maxStorageBatchesPerOrigin batches', async () => {
+      mockGetStorageBatches.mockReturnValue(
+        Array.from({ length: LIMITS.maxStorageBatchesPerOrigin }, (_, i) => ({
+          batchId: i.toString(16).padStart(64, '0'),
+          relay: null,
+        })),
+      );
+      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN);
+      expect(result.error).toMatchObject({ code: -32602, data: { reason: 'limit_exceeded' } });
+      expect(mockStorage.connectBatch).not.toHaveBeenCalled();
+    });
+
+    test('swarm_signIn signs for the origin it was asked from', async () => {
+      mockStorage.signIn.mockResolvedValue({
+        ok: true,
+        value: { message: 'm', signature: '0x00', address: OWNER },
+      });
+      const result = await invokeProvider('swarm_signIn', { nonce: 'abcdefgh1234' }, ORIGIN);
+      expect(mockStorage.signIn).toHaveBeenCalledWith(ORIGIN, { nonce: 'abcdefgh1234' });
+      expect(result.result.address).toBe(OWNER);
+    });
+
+    test('a usable relay-backed batch makes canPublish true in ultra-light mode', async () => {
+      mockGetBeeApiUrl.mockReturnValue('http://127.0.0.1:1633');
+      mockGetPublishReadiness.mockResolvedValue({ ok: false, reason: 'ultra-light-mode' });
+      mockGetStorageBatches.mockReturnValue([{ batchId: BATCH, relay: RELAY }]);
+      mockGetStamps.mockResolvedValue([
+        { batchId: BATCH, usable: true, sizeBytes: 1, remainingBytes: 1, relay: RELAY },
+      ]);
+      const result = await invokeProvider('swarm_getCapabilities', {}, ORIGIN);
+      expect(result.result).toMatchObject({ canPublish: true, reason: null });
+
+      // Not for a batch without a relay, nor for another reason.
+      mockGetStorageBatches.mockReturnValue([{ batchId: BATCH, relay: null }]);
+      expect((await invokeProvider('swarm_getCapabilities', {}, ORIGIN)).result.canPublish).toBe(false);
+      mockGetStorageBatches.mockReturnValue([{ batchId: BATCH, relay: RELAY }]);
+      mockGetPublishReadiness.mockResolvedValue({ ok: false, reason: 'node-not-ready' });
+      expect((await invokeProvider('swarm_getCapabilities', {}, ORIGIN)).result.reason).toBe('node-not-ready');
     });
   });
 

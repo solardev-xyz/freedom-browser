@@ -166,6 +166,19 @@ function extendStorage({ batchId, amountPerChunk, depth }, opts = {}) {
   });
 }
 
+/**
+ * Adopt a batch someone else paid for this node, optionally bound to a relay
+ * (Ant's `POST /v0/storage/connect`, freedom-hq/ant#354): the node checks
+ * on chain that it owns the batch and it is funded.
+ */
+function connectBatch({ batchId, relay }, opts = {}) {
+  return antRequest('POST', '/v0/storage/connect', {
+    timeoutMs: WRITE_TIMEOUT_MS,
+    ...opts,
+    body: relay ? { batchId, relay } : { batchId },
+  });
+}
+
 function getSettlementDeposit(opts = {}) {
   return antRequest('GET', '/v0/settlement/deposit', { timeoutMs: QUOTE_TIMEOUT_MS, ...opts });
 }
@@ -289,6 +302,7 @@ module.exports = {
   getStorageQuote,
   buyStorage,
   extendStorage,
+  connectBatch,
   getSettlementDeposit,
   topUpSettlementDeposit,
   setSwapEnabled,

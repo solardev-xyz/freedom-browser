@@ -33,7 +33,18 @@
 const { ipcMain, webContents } = require('electron');
 const IPC = require('../../shared/ipc-channels');
 const { normalizeOrigin } = require('../../shared/origin-utils');
-const { getPermission, hasMessagingGrant, hasActGrant, onRevoke } = require('./swarm-permissions');
+const {
+  getPermission,
+  hasMessagingGrant,
+  hasActGrant,
+  hasStorageGrant,
+  recordStorageBatch,
+  getStorageBatches,
+  onRevoke,
+} = require('./swarm-permissions');
+const storageService = require('./storage-service');
+// Loaded on first use, like storage-service's chain reads.
+const getStamps = (...args) => require('./stamp-service').getStamps(...args);
 const { validateActRequest } = require('./act-request');
 const { validateSharedSecretsRequest, MAX_SHARED_SECRET_KEYS } = require('./shared-secrets-request');
 const { openActShare } = require('./act-service');
@@ -102,6 +113,8 @@ const LIMITS = {
   maxSubscriptions: 32,
   // Public keys per swarm_deriveSharedSecrets call (shared-secrets-request.js).
   maxSharedSecretKeys: MAX_SHARED_SECRET_KEYS,
+  // Storage extension: batches one origin may add (storage-service.js).
+  maxStorageBatchesPerOrigin: storageService.MAX_STORAGE_BATCHES_PER_ORIGIN,
 };
 
 const SPEC_VERSION = '1.0';
@@ -192,6 +205,10 @@ const KNOWN_METHODS = [
   'swarm_sendPss',
   'swarm_sendGsoc',
   'swarm_openAct',
+  'swarm_getStorageOwner',
+  'swarm_addBatch',
+  'swarm_getStorageStatus',
+  'swarm_signIn',
 ];
 
 // Tag ownership: tagUid → origin. Session-scoped, not persisted.
@@ -252,6 +269,8 @@ const AUTO_APPROVABLE_METHODS = new Set([
   // Its "always allow" is per publisher (#648), but it is still a rule
   // answering for the user, so an Agent-held tab is prompted instead.
   'swarm_openAct',
+  'swarm_addBatch',
+  'swarm_signIn',
 ]);
 
 function agentCustodyRefusal(sender, method, meta) {
@@ -272,6 +291,10 @@ function notConnected() {
 
 function feedNotGranted() {
   return notAuthorized('feed_not_granted');
+}
+
+function storageNotGranted() {
+  return notAuthorized('storage_not_granted');
 }
 
 function validateEmptyOptions(options) {
@@ -593,6 +616,25 @@ async function executeSwarmMethod(method, params, origin, meta, context = {}) {
       return handleOpenAct(params, normalizedOrigin, meta, context.sender);
     }
 
+    // Storage extension (#1405): batches a site pays for, owned by the node.
+    if (method === 'swarm_getStorageOwner') {
+      return handleGetStorageOwner(normalizedOrigin);
+    }
+
+    if (method === 'swarm_addBatch') {
+      return handleAddBatch(params, normalizedOrigin);
+    }
+
+    if (method === 'swarm_getStorageStatus') {
+      return handleGetStorageStatus(normalizedOrigin);
+    }
+
+    if (method === 'swarm_signIn') {
+      const result = await handleSignIn(params, normalizedOrigin, meta);
+      if (result.result) resetVaultAutoLockTimer();
+      return result;
+    }
+
     return { error: ERRORS.INTERNAL_ERROR };
   } catch (err) {
     log.error('[SwarmProvider] executeSwarmMethod failed:', err.message);
@@ -614,16 +656,29 @@ async function handleGetCapabilities(origin) {
 
   // A status read: answers at once, `node-not-ready` while the node restarts.
   const preFlight = await checkSwarmPreFlight({ waitForNode: false });
+  let canPublish = isConnected && preFlight.ok;
+  let reason = !isConnected ? 'not-connected' : (preFlight.ok ? null : preFlight.reason);
+  // Storage extension: a relay pushes for a batch this origin added, so the
+  // node can publish without stamps or tokens of its own.
+  if (isConnected && !preFlight.ok && RELAY_COVERED_REASONS.has(preFlight.reason)) {
+    if (await hasUsableRelayBatch(origin)) {
+      canPublish = true;
+      reason = null;
+    }
+  }
 
   return {
     result: {
       specVersion: SPEC_VERSION,
-      canPublish: isConnected && preFlight.ok,
-      reason: !isConnected ? 'not-connected' : (preFlight.ok ? null : preFlight.reason),
+      canPublish,
+      reason,
       publisherIdentityModes: ['app-scoped', 'bee-wallet', 'ethereum-wallet'],
+      // Storage extension: the node stamps with one key, its wallet, so
+      // batches are owned by it (app-scoped owners need freedom-hq/ant#349).
+      storageOwnerModes: ['bee-wallet'],
       // Extensions a page can detect, named as in the Swarm provider SWIP's
-      // companion drafts (messaging, encryption key).
-      features: ['messaging', 'encryption-key'],
+      // companion drafts (messaging, encryption key, storage).
+      features: ['messaging', 'encryption-key', 'storage'],
       extensions: {
         ethereumWalletPublisherIdentity: true,
         publisherSigning: true,
@@ -643,9 +698,118 @@ async function handleGetCapabilities(origin) {
         maxTargetDepth: LIMITS.maxTargetDepth,
         maxSubscriptions: LIMITS.maxSubscriptions,
         maxSharedSecretKeys: LIMITS.maxSharedSecretKeys,
+        maxStorageBatchesPerOrigin: LIMITS.maxStorageBatchesPerOrigin,
       },
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Storage extension (#1404, #1405; storage-service.js)
+// ---------------------------------------------------------------------------
+
+/** Readiness reasons a relay-backed batch makes moot. */
+const RELAY_COVERED_REASONS = new Set(['ultra-light-mode', 'no-usable-stamps']);
+
+/** Whether a batch this origin added uploads through a relay and is usable. */
+async function hasUsableRelayBatch(origin) {
+  if (!hasStorageGrant(origin)) return false;
+  const added = getStorageBatches(origin).filter((b) => b.relay);
+  if (added.length === 0) return false;
+  try {
+    const status = storageService.storageStatus(added, await getStamps(), null);
+    return status.some((b) => b.usable && b.relay);
+  } catch {
+    return false;
+  }
+}
+
+/** A storage-service failure as a provider error. */
+function storageError(failure) {
+  if (failure.code === -32602) {
+    return invalidParams(failure.message, failure.reason, failure.option ? { option: failure.option } : {});
+  }
+  if (failure.code === 4900) {
+    return { error: { ...ERRORS.NODE_UNAVAILABLE, message: failure.message, data: { reason: failure.reason } } };
+  }
+  return { error: { ...ERRORS.INTERNAL_ERROR, message: failure.message } };
+}
+
+function handleGetStorageOwner(origin) {
+  if (!hasStorageGrant(origin)) return storageNotGranted();
+  const owner = storageService.getStorageOwner();
+  return owner.ok ? { result: owner.value } : storageError(owner);
+}
+
+/** The origin's batches as the node reports them now. */
+async function storageStatusFor(origin) {
+  const owner = storageService.getStorageOwner();
+  const stamps = await getStamps();
+  return storageService.storageStatus(getStorageBatches(origin), stamps, owner.ok ? owner.value.owner : null);
+}
+
+/**
+ * Handle swarm_addBatch: check the batch on chain (owner = this origin's
+ * storage owner, still funded), have the node adopt it with the relay, and
+ * remember that this origin added it. The chrome prompted with main's own
+ * description of the same request (SWARM_DESCRIBE_STORAGE_BATCH).
+ */
+async function handleAddBatch(params, origin) {
+  if (!hasStorageGrant(origin)) return storageNotGranted();
+  const described = await storageService.describeAddBatch(params);
+  if (!described.ok) return storageError(described);
+  const { batchId, relay } = described.value;
+  const added = getStorageBatches(origin);
+  if (!added.some((b) => b.batchId === batchId) && added.length >= LIMITS.maxStorageBatchesPerOrigin) {
+    return invalidParams('This origin has added as many batches as it may', 'limit_exceeded', {
+      limit: LIMITS.maxStorageBatchesPerOrigin,
+      actual: added.length + 1,
+    });
+  }
+  const connected = await storageService.connectBatch({ batchId, relay });
+  if (!connected.ok) return storageError(connected);
+  recordStorageBatch(origin, batchId, relay);
+  let batch;
+  try {
+    batch = (await storageStatusFor(origin)).find((b) => b.batchId === batchId);
+  } catch {
+    batch = null;
+  }
+  return {
+    result: {
+      added: true,
+      batch: batch || {
+        batchId,
+        owner: described.value.owner,
+        depth: described.value.depth,
+        capacityBytes: 0,
+        usedBytes: 0,
+        expiresAt: described.value.expiresAt,
+        relay,
+        usable: false,
+        reason: 'not-on-node',
+      },
+    },
+  };
+}
+
+async function handleGetStorageStatus(origin) {
+  if (!hasStorageGrant(origin)) return storageNotGranted();
+  try {
+    return { result: { batches: await storageStatusFor(origin) } };
+  } catch (err) {
+    return { error: { ...ERRORS.NODE_UNAVAILABLE, message: err.message, data: { reason: 'node-stopped' } } };
+  }
+}
+
+/**
+ * Handle swarm_signIn: the ERC-4361 message storage-service builds for this
+ * origin, signed with the storage-owner key. The chrome prompted first.
+ */
+async function handleSignIn(params, origin) {
+  if (!hasStorageGrant(origin)) return storageNotGranted();
+  const signed = await storageService.signIn(origin, params);
+  return signed.ok ? { result: signed.value } : storageError(signed);
 }
 
 /**
