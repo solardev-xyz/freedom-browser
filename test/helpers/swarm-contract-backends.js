@@ -670,7 +670,7 @@ async function runCase(kase, env) {
   // permission-manifests.js log there) stay out of the run's output.
   const consoleWas = { log: console.log, warn: console.warn, error: console.error, info: console.info };
   Object.assign(console, { log() {}, warn() {}, error() {}, info() {} });
-  const undo = world.node.install({ wrapTransports: false });
+  const undo = world.node.install();
   let loaded = null;
   const record = { steps: [], window: { from: Date.now(), to: null } };
   world.node.retime = {

@@ -42,14 +42,15 @@
  * - **The row's writes** (core PR K2, cored 0.34.0): a `swarm.publish`
  *   with `history` whose row the core couldn't insert (the insert, or the
  *   bound's trim that follows it, before any node call) answers the
- *   history's text with `code` `history_insert`, where js's `addEntry`
- *   throws before the handler's `try`: it is thrown as a
+ *   history's text with `code` `history_insert`, where the reference's
+ *   `addEntry` threw before the handler's `try`: it is thrown as a
  *   `HistoryInsertError`, which freedom://publish's handlers let reject the
- *   invoke, as on js. A later write of the row that fails after the core's
- *   one retry (`history-retry`) answers `code` `history_update`: an Error
- *   like any other, which the handlers answer `{ success: false, error }`.
- *   Where both of js's later writes throw, its invoke rejects instead: a
- *   named gap (design 0015's K2 entry).
+ *   invoke, as the reference's did. A later write of the row that fails
+ *   after the core's one retry (`history-retry`) answers `code`
+ *   `history_update`: an Error like any other, which the handlers answer
+ *   `{ success: false, error }`. Where both of the reference's later writes
+ *   threw, its invoke rejected instead: a named gap (design 0015's K2
+ *   entry).
  *
  * **Parts** (`publish()`): `{ path?, bytes }` (held, a Uint8Array) or
  * `{ path?, file, size }` (a picked file's absolute path and the size main
@@ -90,18 +91,18 @@ const HISTORY_FAILED_MESSAGE = 'The publish history could not be read or written
 /**
  * `swarm.publish`'s codes for its row's writes (core PR K2):
  * `history_insert` where the insert, or the bound's trim right after it,
- * failed before any node call (js's `addEntry` throws before the
- * handler's `try`); `history_update` where a later update of the row
- * failed after the core's one retry.
+ * failed before any node call (where the reference's `addEntry` threw
+ * before the handler's `try`); `history_update` where a later update of
+ * the row failed after the core's one retry.
  */
 const HISTORY_INSERT = 'history_insert';
 const HISTORY_UPDATE = 'history_update';
 
 /**
  * `swarm.publish`'s history row not inserted: the core answered
- * `HISTORY_INSERT`, before anything else of the publish ran. js's
- * `addEntry` throws before the handler's `try` there, so the handlers let
- * this reject the invoke.
+ * `HISTORY_INSERT`, before anything else of the publish ran. The
+ * reference's `addEntry` threw before the handler's `try` there, so the
+ * handlers let this reject the invoke.
  */
 class HistoryInsertError extends Error {
   constructor(message = HISTORY_FAILED_MESSAGE) {

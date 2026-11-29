@@ -48,9 +48,9 @@ const UPLOAD_STATUS_MS = 10_000;
  * What freedom://publish answers on the core for a picked folder whose
  * `swarm.publish` params don't fit one request frame (1 MiB; each file is
  * a part named in them): refused before anything is sent, its row failed
- * with this text. The JS backend uploaded it. A named difference until the
- * user decides between a designed folder limit on both backends and a
- * parts list streamed through the core.
+ * with this text. The deleted JS backend uploaded it. A named difference
+ * until the user decides between a designed folder limit and a parts list
+ * streamed through the core.
  */
 const FOLDER_TOO_LARGE_MESSAGE = 'This folder has too many files to publish through the core';
 
@@ -98,12 +98,12 @@ function publishedOnCore(result) {
 }
 
 /**
- * The row of a freedom://publish upload that failed on the core's backend
- * before `swarm.publish` was sent (its text not readable as bytes, its
- * file or folder not read, a folder past one frame): the core's
- * `swarm.history` `add` and `update`,
- * as `shell` (publish-history.js `coreOps`), the row the handler keeps on
- * `js`, where it is written before the upload. `message` is its text.
+ * The row of a freedom://publish upload that failed before `swarm.publish`
+ * was sent (its text not readable as bytes, its file or folder not read, a
+ * folder past one frame), which no `history` member brings to the core:
+ * written through the core's `swarm.history` `add` and `update`, as
+ * `shell` (publish-history.js `coreOps`), uploading and then failed.
+ * `message` is its text.
  */
 async function unsentRowOnCore(type, name, message) {
   const row = await publishHistory.coreOps.addEntry({
@@ -130,8 +130,9 @@ function dataBytes(data) {
 
 /**
  * A core publish's failure, rethrown where its history row wasn't
- * inserted (core/swarm-own-calls.js `HistoryInsertError`): js's `addEntry`
- * throws before the handler's `try`, so the invoke rejects there, as here.
+ * inserted (core/swarm-own-calls.js `HistoryInsertError`): the invoke
+ * rejects, as the reference's did when its `addEntry` threw before the
+ * handler's `try`.
  */
 function rethrowRowInsert(err) {
   if (err instanceof coreCalls().HistoryInsertError) throw err;

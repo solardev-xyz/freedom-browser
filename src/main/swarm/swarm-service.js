@@ -47,10 +47,11 @@ function isPropagatingStamp(batch) {
  * Whether an immutable batch has no room left, from the node's raw `/stamps`
  * JSON: its fullest bucket holds `2^(depth - bucketDepth)` chunks, and an
  * immutable batch refuses a stamp once it is reached. The core's normalized
- * batch reports its remainingSize as 0, so selectBestBatch never picks it;
+ * batch reports its remainingSize as 0, so the core's batch choice
+ * (fc-swarm-provider `stamps.rs` `select_best_batch`) never picks it;
  * readiness must not count it as storage either. A full *mutable* batch keeps
- * stamping by overwriting its oldest stamps (see selectBestBatch), so only
- * the immutable kind is full here.
+ * stamping by overwriting its oldest stamps (the same choice takes it), so
+ * only the immutable kind is full here.
  */
 function isFullImmutableStamp(batch) {
   if (batch?.immutableFlag !== true) return false;

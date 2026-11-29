@@ -4,10 +4,8 @@
  * SWM-7, and its 2026-11-28 amendment): freedom-core's
  * `vectors/generator/swarm-node.js` and `swarm-run.js`'s `nodeWorld`, the
  * fake node the vectors were recorded against, on test/helpers/
- * fake-http-node.js, so both backends dial the same loopback node: the JS
- * backend over global fetch and `http.request` (the JS Swarm client,
- * page-upload.js), the core's through main's executor (core/swarm-shell.js,
- * the node's transport).
+ * fake-http-node.js: a loopback node the core dials through main's executor
+ * (core/swarm-shell.js, the node's transport).
  *
  * A case's `node` is declarative: `stamps` (or `stamps_label_bytes`),
  * `addresses`, `tags` and `node` are JSON answers; `data` is stored as its
@@ -19,14 +17,12 @@
  * updates 0 to `head` exist); `rules` are answers tried first, each with
  * the world change its request makes as it arrives. What the node computes
  * (content and SOC addresses, trees) is core-sdk's, the reference's own:
- * nothing either backend is tested on is computed here.
+ * nothing the core is tested on is computed here.
  *
  * Every request is recorded as it reached the node: its method, path,
- * query, body, the status it was answered with, and its headers: on the JS
- * backend as the caller set them (the fetch and `http.request` wrappers,
- * `install()`, tag each request with a sequence number, as the generator
- * did), on the core's as main's transport sent them, without the
- * transport's own. Global WebSocket is a fake that records the URL it was
+ * query, body, the status it was answered with, how the body was framed,
+ * and its headers as main's transport sent them, without the transport's
+ * own. Global WebSocket is a fake (`install()`) that records the URL it was
  * opened for.
  */
 
@@ -35,7 +31,6 @@ const http = require('http');
 const { startFakeHttpNode } = require('./fake-http-node');
 const { dataOf } = require('./swarm-vectors');
 
-const SEQ_HEADER = 'x-swarm-contract-seq';
 // Header names a transport adds on its own, never a caller's.
 const TRANSPORT_HEADERS = new Set([
   'host',
@@ -46,7 +41,6 @@ const TRANSPORT_HEADERS = new Set([
   'user-agent',
   'accept-language',
   'sec-fetch-mode',
-  SEQ_HEADER,
 ]);
 // The node's URL in every recorded text.
 const NODE_URL = 'http://127.0.0.1:1633';
@@ -170,14 +164,11 @@ function framingOf(headers) {
   return 'none';
 }
 
-/** A headers value as fetch or http.request take it, as `[name, value]` pairs, names lower-cased. */
-function headerPairs(headers) {
-  if (!headers) return [];
-  if (typeof headers.entries === 'function' && !Array.isArray(headers)) {
-    return [...headers.entries()].map(([name, value]) => [name.toLowerCase(), String(value)]);
-  }
-  if (Array.isArray(headers)) return headers.map(([name, value]) => [String(name).toLowerCase(), String(value)]);
-  return Object.entries(headers).map(([name, value]) => [name.toLowerCase(), String(value)]);
+/** A request's raw headers (`req.rawHeaders`) as `[name, value]` pairs, names lower-cased. */
+function headerPairs(rawHeaders) {
+  const pairs = [];
+  for (let i = 0; i < rawHeaders.length; i += 2) pairs.push([rawHeaders[i].toLowerCase(), rawHeaders[i + 1]]);
+  return pairs;
 }
 
 /** A scripted reply from its JSON form. */
@@ -365,15 +356,14 @@ class ContractNode {
     this.nodeInfo = world.node || { beeMode: 'light', chequebookEnabled: true, swapEnabled: true };
     this.feedIndex = world.feedIndex;
     this.requests = [];
-    this.client = new Map();
-    this.frames = new Map();
-    this.seq = 0;
     this.websockets = [];
     this.sockets = [];
     this.socketClose = null;
     this.bzzTag = 101;
     this.onWorld = null;
     this.abortPage = null;
+    // `{ from, to }`: a remote node URL the case names, which main's remote
+    // dials (swarm-contract-backends.js's netGatewayFetch) reach this node at.
     this.alias = null;
     // `{ seconds, from, now }`: the case's clock, the run's start and the
     // real clock, for a tar the core's clock wrote (`retimeTar`).
@@ -397,39 +387,13 @@ class ContractNode {
     return text.split(`127.0.0.1:${this.port}`).join(NODE_URL.slice('http://'.length));
   }
 
-  noteClient(via, method, url, headers) {
-    this.seq += 1;
-    const pairs = headerPairs(headers).filter(([name]) => !TRANSPORT_HEADERS.has(name));
-    this.client.set(this.seq, { via, method, headers: pairs, url: String(url) });
-    return this.seq;
-  }
-
   /**
-   * The JS backend's transports, wrapped as the generator wrapped them:
-   * global fetch and `http.request` note the headers the caller set; a node
-   * the world places elsewhere than loopback reaches this one. Global
-   * WebSocket records the URL it is opened for, on both backends. Returns
-   * the undo.
+   * Global WebSocket as a fake that records the URL it is opened for.
+   * Returns the undo.
    */
-  install({ wrapTransports }) {
+  install() {
     const node = this;
-    const realFetch = globalThis.fetch;
-    const realRequest = http.request;
     const realWebSocket = globalThis.WebSocket;
-    if (wrapTransports) {
-      globalThis.fetch = function fetch(input, init = {}) {
-        let url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
-        if (node.alias && url.startsWith(`${node.alias.from}/`)) url = node.alias.to + url.slice(node.alias.from.length);
-        const method = (init.method || 'GET').toUpperCase();
-        const seq = node.noteClient('fetch', method, url, init.headers);
-        const headers = [...headerPairs(init.headers), [SEQ_HEADER, String(seq)]];
-        return realFetch(url, { ...init, headers }).then((response) => node.reframe(seq, response));
-      };
-      http.request = function request(url, options, callback) {
-        const seq = node.noteClient('http', (options?.method || 'GET').toUpperCase(), url, options?.headers);
-        return realRequest.call(http, url, { ...options, headers: { ...options?.headers, [SEQ_HEADER]: String(seq) } }, callback);
-      };
-    }
     globalThis.WebSocket = class FakeWebSocket {
       constructor(url) {
         this.url = url;
@@ -460,17 +424,14 @@ class ContractNode {
       removeEventListener() {}
     };
     return () => {
-      globalThis.fetch = realFetch;
-      http.request = realRequest;
       globalThis.WebSocket = realWebSocket;
     };
   }
 
   /**
    * A node-side gate: holds `request`'s answer until a later request that
-   * `other` takes has reached the node, or for at most 1,000 turns of 5 ms
-   * (turns, not Date: the JS backend's runs freeze it), and notes on the
-   * request which ended the hold (`held`: the releasing request's path, or
+   * `other` takes has reached the node, or for at most 1,000 turns of 5 ms,
+   * and notes on the request which ended the hold (`held`: the releasing request's path, or
    * `timed out`).
    */
   async holdUntil(request, other) {
@@ -498,59 +459,10 @@ class ContractNode {
     for (const socket of open) {
       socket.onmessage?.({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) });
     }
-    // Counted in turns, not by Date: the JS backend's runs freeze it.
     for (let turn = 0; turn < 1000 && delivered() < before + open.length; turn++) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
     return open.length;
-  }
-
-  /** A chunked reply's body as the caller reads it: one frame per scripted piece (swarm-node.js `reframe`). */
-  reframe(seq, response) {
-    const lengths = (this.frames.get(seq) || []).filter((n) => n > 0);
-    if (!lengths.length || !response.body) return response;
-    const reader = response.body.getReader();
-    let held = Buffer.alloc(0);
-    let failure = null;
-    const body = new ReadableStream(
-      {
-        async pull(controller) {
-          if (failure) return controller.error(failure.err);
-          for (;;) {
-            if (lengths.length && held.length >= lengths[0]) {
-              const n = lengths.shift();
-              controller.enqueue(new Uint8Array(held.subarray(0, n)));
-              held = held.subarray(n);
-              return undefined;
-            }
-            let read;
-            try {
-              read = await reader.read();
-            } catch (err) {
-              if (!held.length) return controller.error(err);
-              failure = { err };
-              controller.enqueue(new Uint8Array(held));
-              held = Buffer.alloc(0);
-              return undefined;
-            }
-            if (read.done) {
-              if (held.length) {
-                controller.enqueue(new Uint8Array(held));
-                held = Buffer.alloc(0);
-                return undefined;
-              }
-              return controller.close();
-            }
-            held = Buffer.concat([held, Buffer.from(read.value)]);
-          }
-        },
-        cancel(reason) {
-          return reader.cancel(reason);
-        },
-      },
-      { highWaterMark: 0 }
-    );
-    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
   }
 
   handle(req, res) {
@@ -561,26 +473,16 @@ class ContractNode {
       let body = Buffer.concat(parts);
       const tar = /application\/x-tar/.test(String(req.headers['content-type'] || ''));
       if (tar && req.method === 'POST' && this.retime) body = retimeTar(body, this.retime);
-      const seq = Number(req.headers[SEQ_HEADER]);
-      const client = this.client.get(seq);
       const url = new URL(req.url, this.url);
       const request = {
-        seq,
-        via: client ? client.via : 'main',
         method: req.method,
         path: url.pathname,
         query: [...url.searchParams.entries()],
-        // The caller's headers on the JS backend; main's transport's on the
-        // core's, without the transport's own.
-        headers: client
-          ? client.headers
-          : headerPairs(req.rawHeaders.reduce((out, v, i, all) => (i % 2 ? out : [...out, [v, all[i + 1]]]), [])).filter(
-              ([name]) => !TRANSPORT_HEADERS.has(name)
-            ),
+        // Main's transport's headers, without the transport's own.
+        headers: headerPairs(req.rawHeaders).filter(([name]) => !TRANSPORT_HEADERS.has(name)),
         body,
-        // How the body was framed on the wire, whichever backend sent it
-        // (the headers above leave the transport's own out): compared on
-        // its own (swarm-contract-compare.js `framingProblem`).
+        // How the body was framed on the wire (the headers above leave the
+        // transport's own out): compared on its own (swarm-contract-compare.js `framingProblem`).
         framing: framingOf(req.headers),
       };
       if (request.method === 'POST' && request.path.startsWith('/soc/')) request.socValid = this.socValid(request);
@@ -622,7 +524,6 @@ class ContractNode {
     const headers = { ...(reply.headers || {}) };
     if (reply.json !== undefined && !headers['content-type']) headers['content-type'] = 'application/json; charset=utf-8';
     if (reply.chunked) {
-      this.frames.set(request.seq, (reply.pieces || [body]).map((piece) => piece.length));
       res.writeHead(reply.status, reply.statusText || http.STATUS_CODES[reply.status] || '', headers);
       for (const piece of reply.pieces || [body]) res.write(piece);
       if (reply.cutAfterPieces) {
@@ -832,7 +733,7 @@ class ContractNode {
  * it (`holdUntil`).
  */
 function requestRecord(r, node) {
-  const out = { via: r.via, method: r.method, path: r.path };
+  const out = { method: r.method, path: r.path };
   if (r.query.length) out.query = r.query;
   if (r.headers.length) out.headers = r.headers;
   if (r.body.length) {

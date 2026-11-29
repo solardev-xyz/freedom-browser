@@ -1072,9 +1072,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
 
       # freedom-core design 0015, D3, D6 and D17 (the SWM-6 to SWM-9 plan's
-      # PR 6.3): with a hello the test chooses naming `swarm_stores` (no
-      # build names it before PR 7.4), main's permission manifests are a
-      # client of the pinned core's `swarm.manifest`: the store cases of
+      # PR 6.3 and row 9.3): every build's hello names `swarm_stores`, and
+      # main's permission manifests are only a client of the pinned core's
+      # `swarm.manifest`: the store cases of
       # permission-manifests' two suites through the page path and the
       # chrome's handlers, each check's manifest fetched by main's own
       # `shell.swarm_manifest` handler, each answer and fetch equal to the
@@ -1082,7 +1082,7 @@ jobs:
       # grants and feed store ending as the reference's; site keys given
       # unnormalized among them; an fs spy shows main opens no
       # manifest-store file.
-      - name: The permission manifests through the core (real freedom-cored, a chosen hello)
+      - name: The permission manifests through the core (real freedom-cored, the build's hello)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx jest src/main/swarm/permission-manifests.integration.test.js
         env:
@@ -1113,7 +1113,7 @@ jobs:
       # to the reference's for the same sequence and swarm-feeds.json ending
       # as the reference's; an fs spy shows main opens no feed-store file;
       # the references come in the core's ICU root order.
-      - name: The feed store through the core (real freedom-cored, a chosen hello)
+      - name: The feed store through the core (real freedom-cored, the build's hello)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx jest src/main/swarm/feed-store.integration.test.js
         env:
@@ -1129,7 +1129,7 @@ jobs:
       # better-sqlite3 spy shows main opens no publish-history file; the
       # agent's freedom://agent row is the core's before the upload and
       # updated after it.
-      - name: The publish history through the core (real freedom-cored, a chosen hello)
+      - name: The publish history through the core (real freedom-cored, the build's hello)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx jest src/main/swarm/publish-history.integration.test.js
         env:
@@ -1158,7 +1158,7 @@ jobs:
       # core→reference; history-bound's trim, store-shapes' repairs and D10's
       # import each asserted as that difference, and a restart recovering
       # again from the manifest .bak a recovery left.
-      - name: The Swarm stores' move gates (real freedom-cored, a chosen hello)
+      - name: The Swarm stores' move gates (real freedom-cored, the build's hello)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx jest src/main/swarm/swarm-stores.integration.test.js
         env:

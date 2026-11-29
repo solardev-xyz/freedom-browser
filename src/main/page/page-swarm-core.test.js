@@ -14,9 +14,8 @@
  * - `approval.recheck` live, with the Agent's custody, and crossed;
  * - a result's charge held until the page has its answer;
  * - a page's request naming only its own parent;
- * - `swarm_unsubscribe` main's own, the setup screen on a `4900`, the vault
- *   timer, and the JS path unchanged (its `execute` gets its four
- *   arguments, and the core's path never reaches it).
+ * - `swarm_unsubscribe` main's own, the setup screen on a `4900`, and the
+ *   vault timer.
  */
 
 jest.mock('electron', () => ({ app: { isPackaged: false } }), { virtual: true });

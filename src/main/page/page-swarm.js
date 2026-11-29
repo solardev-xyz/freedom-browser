@@ -951,10 +951,9 @@ function createSwarmDispatchers(deps = {}) {
    * exactly the key the prompt showed (it throws `identity_taken`, with
    * nothing written, if another identity took that key meanwhile), or one
    * the site already has. A stored identity of the removed mode is never
-   * granted (#89). While main writes the feed store it is synchronous: it
-   * runs in the run of the checks before it, and returns nothing. Once the
-   * store is the core's, each op is a request (feed-store.js `coreOps`):
-   * it returns a promise, each op sent once the one before it has answered.
+   * granted (#89). The feed store is the core's, so each op is a request
+   * (feed-store.js `coreOps`): it returns a promise, each op sent once the
+   * one before it has answered.
    */
   function grantFeedIdentity(key, picked, view, preview) {
     let chosen;

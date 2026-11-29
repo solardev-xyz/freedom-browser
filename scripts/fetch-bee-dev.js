@@ -10,8 +10,8 @@
  * and chain and a real local store: it accepts an upload, answers it with
  * its reference and serves it back (`/bzz`, `/bytes`, `/chunks`). The
  * window.swarm e2e (src/main/page/page-swarm-node.integration.test.js) uses
- * it for its upload-success leg, where both backends' references and what
- * the node actually stored are compared.
+ * it for its upload-success leg, where the core's upload succeeds and the
+ * reference it answers, and what the node actually stored, are checked.
  *
  * Pinned: Bee v2.8.0, the last release with `bee dev` (v2.8.1 removed it,
  * ethersphere/bee#5436). Each asset's SHA-256 is the release's

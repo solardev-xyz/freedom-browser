@@ -40,8 +40,9 @@
  *   vault refused with swarm-signer.js's text; it signs nothing in main.
  * - `getStamp(id)`: `swarm.stamps { id }`, the core's normalized batch
  *   (sizes in bytes, the duration in seconds);
- *   `selectBestBatch(bytes, { requireCapacity })`: swarm-service.js's choice
- *   over `swarm.stamps {}`'s list, with its errors, codes and capacity.
+ *   `selectBestBatch(bytes, { requireCapacity })`: the deleted JS
+ *   backend's choice (`chooseBatch`) over `swarm.stamps {}`'s list, with
+ *   its errors, codes and capacity.
  *
  * **The request** is core/swarm-own-calls.js's (PR 8.3), as freedom://publish
  * sends its own: `swarm.publish`'s params from `publishParams`, each request
@@ -118,8 +119,8 @@ function bytesOf(data) {
 }
 
 /**
- * swarm-service.js's `selectBestBatch` over the core's normalized batches
- * (`swarm.stamps {}`): usable, `remainingSize` at least 1.5 times the
+ * The deleted JS backend's `selectBestBatch` over the core's normalized
+ * batches (`swarm.stamps {}`): usable, `remainingSize` at least 1.5 times the
  * upload, the longest `duration`; else a propagating one with that room
  * (`propagating: true`, the node's own flag, which the core keeps). With
  * `requireCapacity`, none is its error, with `code` and `capacity`.
@@ -314,7 +315,7 @@ function createAgentSwarmCore(deps = {}) {
       return own.stamps({ id }, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
     },
 
-    /** swarm-service.js's `selectBestBatch(bytes, { requireCapacity })` over the core's list. */
+    /** The deleted JS backend's `selectBestBatch(bytes, { requireCapacity })` over the core's list. */
     async selectBestBatch(estimatedSizeBytes, options = {}) {
       const batches = await own.stamps({}, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
       return chooseBatch(batches, estimatedSizeBytes, options, log);
