@@ -411,6 +411,9 @@ function strip(request) {
   return rest;
 }
 
+/** A refusal's text's wait, in whole seconds: "Retry in 60 s." */
+const RETRY_IN = /Retry in (\d+) s/g;
+
 /**
  * The core's clock writes the times the reference's fixed clock did
  * (`clocks`: the case's and its steps'): a number or an ISO time the run
@@ -421,6 +424,30 @@ function clockFixer(clocks, window) {
   const iso = new Set(clocks.map((t) => new Date(t).toISOString()));
   const within = (t) => t >= window.from - 1000 && t <= window.to + 1000;
   const spent = window.to - window.from + 1000;
+  /*
+   * An error's text with the wait its `data.retryAfterMs` gives, which the
+   * same running clock shortened (`fixed`: the error with that wait taken
+   * as the reference's): the text differs from the reference's in its one
+   * "Retry in N s" alone, N is the core's wait in seconds rounded up, as
+   * the core writes it, and N is within the run's seconds of the
+   * reference's (which that wait taken as the reference's implies; the
+   * text is held to it all the same). Taken as the reference's text;
+   * anything else stays.
+   */
+  const fixRetryText = (fixed, got, want) => {
+    const gotMs = got.data?.retryAfterMs;
+    const wantMs = want.data?.retryAfterMs;
+    if (typeof got.message !== 'string' || typeof want.message !== 'string') return fixed;
+    if (typeof gotMs !== 'number' || typeof wantMs !== 'number' || fixed.data?.retryAfterMs !== wantMs) return fixed;
+    const waits = [...want.message.matchAll(RETRY_IN)];
+    if (waits.length !== 1) return fixed;
+    const [{ 0: text, 1: wantSeconds, index }] = waits;
+    const n = Math.ceil(gotMs / 1000);
+    const reference = Number(wantSeconds);
+    if (reference !== Math.ceil(wantMs / 1000) || n > reference || n < reference - Math.ceil(spent / 1000)) return fixed;
+    const shortened = `${want.message.slice(0, index)}Retry in ${n} s${want.message.slice(index + text.length)}`;
+    return got.message === shortened ? { ...fixed, message: want.message } : fixed;
+  };
   const fix = (got, want, key) => {
     if (typeof want === 'number' && clocks.includes(want) && typeof got === 'number' && within(got)) return want;
     // A wait the core's running clock has shortened since its window began.
@@ -430,7 +457,8 @@ function clockFixer(clocks, window) {
     if (typeof want === 'string' && iso.has(want) && typeof got === 'string' && within(Date.parse(got))) return want;
     if (Array.isArray(got) && Array.isArray(want)) return got.map((item, i) => fix(item, want[i]));
     if (got && want && typeof got === 'object' && typeof want === 'object' && !Array.isArray(got)) {
-      return Object.fromEntries(Object.entries(got).map(([name, value]) => [name, fix(value, want[name], name)]));
+      const fixed = Object.fromEntries(Object.entries(got).map(([name, value]) => [name, fix(value, want[name], name)]));
+      return fixRetryText(fixed, got, want);
     }
     return got;
   };

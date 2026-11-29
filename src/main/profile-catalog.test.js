@@ -1698,6 +1698,248 @@ describe('profile catalog', () => {
         NEW_HOLDERS.core.expectKept(profile);
       });
 
+      // Windows won't remove a file a process holds open, and a core
+      // started on the identity directory holds its publish history open
+      // from its start. Only that refusal of the core's own open files,
+      // under the core gate lost, on Windows, spares them; any other failure
+      // fails the delete as itself. fs-offload's removal here refuses as
+      // Windows does, and the delete is told the platform (win32 unless a
+      // test names another).
+      describe('a removal Windows refuses', () => {
+        const PUBLISH_HISTORY = 'publish-history.sqlite';
+        const refusal = (target, code) =>
+          Object.assign(new Error(`${code}, refused: '${target}'`), { code, path: target });
+
+        // At the first removal, `atFirst()`; from then on, each removal
+        // `refuse(name, target)` names a code for is refused with it.
+        function refusingRemoval(refuse, atFirst = () => {}) {
+          const realRemovePath = fsOffload.removePath;
+          const refused = [];
+          let first = true;
+          const spy = jest
+            .spyOn(fsOffload, 'removePath')
+            .mockImplementation(async (target, opts) => {
+              if (first) {
+                first = false;
+                atFirst();
+              }
+              const code = refuse(path.basename(target), target);
+              if (code) {
+                const err = refusal(target, code);
+                refused.push(err);
+                throw err;
+              }
+              return realRemovePath(target, opts);
+            });
+          return { spy, refused };
+        }
+
+        // A full profile, with the publish history and its WAL a core left
+        // at the root and a browser file beside them (and what `setup`
+        // adds), deleted under both gates on `platform`, `lose` called at
+        // the first removal.
+        async function deleteRefusing(
+          refuse,
+          lose = () => {},
+          setup = () => {},
+          platform = 'win32'
+        ) {
+          const profile = fullWorkProfile();
+          for (const name of [PUBLISH_HISTORY, `${PUBLISH_HISTORY}-wal`, 'Cookies']) {
+            fs.writeFileSync(path.join(profile.record.dir, name), 'old');
+          }
+          setup(profile);
+          const gates = losableGates();
+          const { spy, refused } = refusingRemoval(refuse, () => lose(gates, profile));
+          let error;
+          try {
+            error = await deleteProfile(profile.appRoot, 'work', 'Work', {
+              ...profile.options,
+              withCoreGate: gates.withCoreGate,
+              withIpfsGate: gates.withIpfsGate,
+              platform,
+            }).then(
+              () => null,
+              (err) => err
+            );
+          } finally {
+            spy.mockRestore();
+          }
+          return { profile, error, refused };
+        }
+
+        const coreStarts = ({ lose }, profile) => {
+          lose('core');
+          NEW_HOLDERS.core.start(profile);
+        };
+        const ipfsStarts = ({ lose }, profile) => {
+          lose('ipfs');
+          NEW_HOLDERS.ipfs.start(profile);
+        };
+
+        test.each(['EPERM', 'EBUSY', 'EACCES'])(
+          "under the core gate lost, the new core's open database refused (%s): kept and named, the rest goes",
+          async (code) => {
+            const { profile, error, refused } = await deleteRefusing(
+              (name) => (name.startsWith(PUBLISH_HISTORY) ? code : null),
+              coreStarts
+            );
+
+            expect(refused.map((err) => path.basename(err.path)).sort()).toEqual([
+              PUBLISH_HISTORY,
+              `${PUBLISH_HISTORY}-wal`,
+            ]);
+            expect(error?.message).toBe(
+              `${CORE_LOCK_LOST}. A process may have taken it since, so its identity directory, ` +
+                'if made again, was left alone. A core started since had publish-history.sqlite ' +
+                'and publish-history.sqlite-wal open, so they were kept.'
+            );
+            expect(refused).toContain(error.cause);
+            expect(fs.readdirSync(profile.record.dir).sort()).toEqual([
+              'identity',
+              PUBLISH_HISTORY,
+              `${PUBLISH_HISTORY}-wal`,
+            ]);
+            expect(fs.readdirSync(profile.identityDir)).toEqual(['vault.json']);
+            // The walk went on, and so did the delete after it.
+            expect(fs.existsSync(profile.radicleDir)).toBe(false);
+            expect(fs.existsSync(profile.staging)).toBe(false);
+            expect(loadCatalog(profile.appRoot).profiles.map((p) => p.id)).toEqual(['default']);
+          }
+        );
+
+        // Linux and macOS remove a file a process holds open: the same
+        // refusal there is some other failure, and fails the delete as
+        // itself, the file and the rest after it left.
+        test.each(['linux', 'darwin'])(
+          "on %s, under the core gate lost, the core's database refused (EPERM): the delete fails as that refusal",
+          async (platform) => {
+            const { profile, error, refused } = await deleteRefusing(
+              (name) => (name === PUBLISH_HISTORY ? 'EPERM' : null),
+              coreStarts,
+              () => {},
+              platform
+            );
+
+            expect(refused).toHaveLength(1);
+            expect(path.basename(refused[0].path)).toBe(PUBLISH_HISTORY);
+            expect(error).toBe(refused[0]);
+            expect(fs.existsSync(path.join(profile.record.dir, PUBLISH_HISTORY))).toBe(true);
+          }
+        );
+
+        // Each fails the delete with the refusal itself.
+        test.each([
+          [
+            "the core gate lost, the core's database refused otherwise (EIO)",
+            (name) => (name === PUBLISH_HISTORY ? 'EIO' : null),
+            coreStarts,
+            PUBLISH_HISTORY,
+          ],
+          [
+            "the core gate lost, a file of the browser's refused (EPERM)",
+            (name) => (name === 'Cookies' ? 'EPERM' : null),
+            coreStarts,
+            'Cookies',
+          ],
+          [
+            "the core gate lost, the old identity directory's removal refused (EPERM)",
+            (name) => (name.startsWith('.identity.deleting-') ? 'EPERM' : null),
+            coreStarts,
+            '.identity.deleting-',
+          ],
+          [
+            "the core gate lost, the old IPFS data's removal refused (EPERM)",
+            (name) => (name.startsWith('.freedom-ipfs.deleting-') ? 'EPERM' : null),
+            coreStarts,
+            '.freedom-ipfs.deleting-',
+          ],
+          [
+            "the IPFS gate lost, the core's database refused (EPERM): no core started",
+            (name) => (name === PUBLISH_HISTORY ? 'EPERM' : null),
+            ipfsStarts,
+            PUBLISH_HISTORY,
+          ],
+          [
+            "the IPFS gate lost, the old IPFS data's removal refused (EPERM)",
+            (name) => (name.startsWith('.freedom-ipfs.deleting-') ? 'EPERM' : null),
+            ipfsStarts,
+            '.freedom-ipfs.deleting-',
+          ],
+          [
+            "every gate held, the core's database refused (EPERM)",
+            (name) => (name === PUBLISH_HISTORY ? 'EPERM' : null),
+            () => {},
+            PUBLISH_HISTORY,
+          ],
+          [
+            "the core gate lost, a file of a core database's name below the root refused (EPERM)",
+            (name, target) =>
+              name === PUBLISH_HISTORY && path.basename(path.dirname(target)) === 'ipfs-data'
+                ? 'EPERM'
+                : null,
+            coreStarts,
+            PUBLISH_HISTORY,
+            (profile) =>
+              fs.writeFileSync(path.join(profile.record.dir, 'ipfs-data', PUBLISH_HISTORY), 'x'),
+          ],
+          [
+            "the core gate lost, a directory of a core database's name refused (EPERM)",
+            (name) => (name === 'payment-history.sqlite' ? 'EPERM' : null),
+            coreStarts,
+            'payment-history.sqlite',
+            (profile) => {
+              const dir = path.join(profile.record.dir, 'payment-history.sqlite');
+              fs.mkdirSync(dir);
+              fs.writeFileSync(path.join(dir, 'x'), 'x');
+            },
+          ],
+        ])(
+          '%s: the delete fails as that refusal',
+          async (_how, refuse, lose, refusedName, setup = () => {}) => {
+            const { error, refused } = await deleteRefusing(refuse, lose, setup);
+
+            expect(refused).toHaveLength(1);
+            expect(path.basename(refused[0].path).startsWith(refusedName)).toBe(true);
+            expect(error).toBe(refused[0]);
+          }
+        );
+
+        // A lost gate of none of the walk's directories: the Radicle
+        // home's holder has nothing in the profile's directory.
+        test("under the Radicle home's gate lost alone: the refusal fails the delete as itself", async () => {
+          const profile = fullWorkProfile();
+          fs.writeFileSync(path.join(profile.record.dir, PUBLISH_HISTORY), 'history');
+          const { withCoreGate, withIpfsGate } = losableGates();
+          let radicleHeld = true;
+          const { spy, refused } = refusingRemoval(
+            (name) => (name === PUBLISH_HISTORY ? 'EPERM' : null),
+            () => {
+              radicleHeld = false;
+            }
+          );
+
+          let error;
+          try {
+            error = await deleteProfile(profile.appRoot, 'work', 'Work', {
+              ...profile.options,
+              withCoreGate,
+              withIpfsGate,
+              withRadicleGate: async (_dir, fn) => fn({ gated: true, held: () => radicleHeld }),
+              platform: 'win32',
+            }).then(
+              () => null,
+              (err) => err
+            );
+          } finally {
+            spy.mockRestore();
+          }
+
+          expect(radicleHeld).toBe(false);
+          expect(error).toBe(refused[0]);
+        });
+      });
+
       test('with the gates held throughout: the tombstones are removed, and nothing by a gated path', async () => {
         const profile = fullWorkProfile();
         const profileDir = realpathOf(profile.record.dir);
