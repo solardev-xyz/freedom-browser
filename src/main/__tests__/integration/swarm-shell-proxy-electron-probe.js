@@ -4,12 +4,10 @@
  * every call goes through the proxy").
  *
  * Runs inside a real Electron main process and drives main's *real* Swarm
- * executor (`core/swarm-shell.js`), with the switch on
- * (FREEDOM_SWARM_BACKEND=core, which the test sets), against a remote node
- * on the default session's stack: the *real* Ant backend
- * (`antBackend({ session })`, `swarm/bzz-protocol.js`) and the *real* Ant
- * API guard on the session's webRequest dispatcher, as index.js installs
- * it. Every honest scenario of freedom-core's `vectors/swarm-grammar.json`
+ * executor (`core/swarm-shell.js`), against a remote node on the default
+ * session's stack: the *real* Ant backend (`antBackend({ session })`,
+ * `swarm/bzz-protocol.js`) and the *real* Ant API guard on the session's
+ * webRequest dispatcher, as index.js installs it. Every honest scenario of freedom-core's `vectors/swarm-grammar.json`
  * is played through the executor as `swarm-shell.test.js` plays it, the
  * node answering each call with the scenario's reply, and one
  * `swarm.stamps { id }` besides (the `stamp` form, which no scenario
@@ -79,7 +77,6 @@ const {
 const { updateService } = require('../../service-registry');
 const { ShellError, StreamedReply } = require('../../core/core-client');
 const { SwarmShell } = require('../../core/swarm-shell');
-const { swarmBackendKind } = require('../../swarm/swarm-backend-kind');
 const vectors = require('../../../../test/helpers/swarm-vectors');
 const { bodyClient, unreadParts } = require('../../../../test/helpers/swarm-upload-fixtures');
 
@@ -836,7 +833,6 @@ async function main() {
 
   const results = {
     remote,
-    switch: swarmBackendKind(),
     resolveProxy: await ses.resolveProxy(`${remote}/bzz`),
     played: 0,
     wrong: [],

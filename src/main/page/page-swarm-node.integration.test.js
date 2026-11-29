@@ -1,9 +1,9 @@
 /**
- * window.swarm against the bundled antd, on the core's backend (freedom-core
- * design 0015, SWM-7's Done-when: "e2e on three OSes against the bundled
- * node"; the SWM-6 to SWM-9 plan's PR 7.7): a development build with
- * FREEDOM_SWARM_BACKEND=core, as main runs it after the flip (PR 7.4), the
- * pinned freedom-cored behind it, and the antd `npm run ant:download`
+ * window.swarm against the bundled antd, on the core's backend, the only
+ * Swarm backend (freedom-core design 0015, SWM-7's Done-when: "e2e on three
+ * OSes against the bundled node"; the SWM-6 to SWM-9 plan's PR 7.7): a
+ * development build as main runs it, the pinned freedom-cored behind it,
+ * and the antd `npm run ant:download`
  * fetched in front, offline (test/helpers/antd-node.js). Each page request
  * goes through main's page-requests (its documents, tickets and answers),
  * main's page dispatcher with its default deps (the grants, the stores'
@@ -20,25 +20,25 @@
  * test/helpers/bee-dev-node.js), one offline process with a real local
  * store, behind a tap of its own.
  *
- * - **A nested `publishFiles`** gives the reference the JS backend gives for
- *   the same files: the JS backend's run (bee-js, the reference) first, then
- *   the core's, the same files under nested paths with an index document.
- *   - **Offline, against antd:** antd assembles the same manifest root from
- *     both tars, and it is the root of a manifest naming exactly the page's
- *     nested paths (antd's own writer, `collectionManifest`). With the
- *     chunks the push would have stored put in antd's cache, every nested
- *     file resolves through the node: its manifest walked with core-sdk's
+ * - **A nested `publishFiles`**, the same files under nested paths with an
+ *   index document, gives the reference of exactly the page's files, held
+ *   to fixed values (the JS backend, which these were once compared with,
+ *   is gone; it gave the same):
+ *   - **Offline, against antd:** antd assembles the manifest root of a
+ *     manifest naming exactly the page's nested paths (antd's own writer,
+ *     `collectionManifest`), which is `NESTED_ROOT`. With the chunks the
+ *     push would have stored put in antd's cache, every nested file
+ *     resolves through the node: its manifest walked with core-sdk's
  *     mantaray reader over window.swarm's `readChunk` through the core,
  *     each file's bytes and metadata as antd stores them.
- *   - **To a node that keeps it (bee dev):** each backend's page call
- *     succeeds, and window.swarm on the core answers the reference the JS
- *     backend's call got: the manifest of exactly the page's paths, bytes
- *     and index document with the types the node gives them (Bee takes a
- *     file's type from Go's table and the host's, so on Windows a `.js`
- *     file is `application/javascript`), which is the root antd assembled
- *     exactly where those types are antd's (Linux, macOS). From that
- *     uploaded root every nested path resolves with the chunks the node
- *     stored, nothing seeded (only the two uploads ever wrote to it):
+ *   - **To a node that keeps it (bee dev):** the page's call succeeds with
+ *     the manifest of exactly the page's paths, bytes and index document
+ *     with the types the node gives them (Bee takes a file's type from Go's
+ *     table and the host's, so on Windows a `.js` file is
+ *     `application/javascript`), which is the root antd assembled
+ *     (`NESTED_ROOT`) exactly where those types are antd's (Linux, macOS).
+ *     From that uploaded root every nested path resolves with the chunks
+ *     the node stored, nothing seeded (only the upload ever wrote to it):
  *     the manifest walked over window.swarm's `readChunk` through the core
  *     (each file's `Content-Type` and `Filename`, its bytes by `readChunk`
  *     and by `readData`, the index document at `/`, a missing path
@@ -164,6 +164,11 @@ const NESTED = [
   ['docs/guide/intro.txt', 'three levels down & <still> here'],
 ].map(([filePath, text]) => ({ path: filePath, bytes: new TextEncoder().encode(text) }));
 const INDEX = 'index.html';
+// The manifest root of exactly those files and index document, each typed
+// as antd types it (test/helpers/antd-node.js `collectionManifest`): what
+// antd assembles from the core's tar, and bee dev where its types are
+// antd's.
+const NESTED_ROOT = '5c6f8767b4539772f8f206114b95b2ba5bc201c403e232974e9a03ffeb1cb97c';
 
 // A feed no site of this run owns: entries signed by a test key.
 const FEED_KEY = '22'.repeat(32);
@@ -284,11 +289,10 @@ async function until(check, what, ms = 20_000) {
 
 describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NODE_E2E=1)', () => {
   const shared = { gnosis: null, node: null, tap: null, nodeDir: null, bee: null, beeTap: null };
-  // The manifest root antd assembled from each backend's nested tar.
-  const roots = {};
-  // The reference each backend's nested publishFiles got from bee dev, and
-  // the Content-Type bee dev gives each nested path.
-  const refs = {};
+  // The manifest root antd assembled from the nested tar, the reference
+  // the nested publishFiles got from bee dev, and the Content-Type bee dev
+  // gives each nested path.
+  const nested = { root: null, ref: null };
   const beeTypes = {};
 
   beforeAll(async () => {
@@ -314,17 +318,16 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
   });
 
   /**
-   * Main on `backend` (`js` or `core`), as a development build runs it:
-   * the switch read once, the build's own hello, a real freedom-cored with
-   * the vault imported, main's modules fresh and its boundaries scripted
-   * (Electron, the service registry, the session's proxy, the setup
-   * screen), page-requests over page-swarm.js's default dispatchers.
+   * Main as a development build runs it: the build's own hello, a real
+   * freedom-cored with the vault imported, main's modules fresh and its
+   * boundaries scripted (Electron, the service registry, the session's
+   * proxy, the setup screen), page-requests over page-swarm.js's default
+   * dispatchers.
    */
-  async function loadWorld(backend) {
+  async function loadWorld() {
     const now = Date.now();
     const world = {
-      backend,
-      dir: fs.mkdtempSync(path.join(os.tmpdir(), `swarm-node-e2e-${backend}-`)),
+      dir: fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-node-e2e-core-')),
       nodeUrl: shared.tap.url,
       nodeKind: 'bundled',
       tor: false,
@@ -385,7 +388,6 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
     // permission-manifests.js log there) stay out of the run's output.
     const consoleWas = { log: console.log, info: console.info };
     Object.assign(console, { log() {}, info() {} });
-    process.env.FREEDOM_SWARM_BACKEND = backend;
     jest.resetModules();
     const mock = (rel, factory) => jest.doMock(SRC_PATH(rel), factory);
     jest.doMock(
@@ -540,14 +542,13 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
       },
       shell
     );
-    // As index.js registers them, on either backend.
+    // As index.js registers them.
     require(SRC_PATH('swarm/swarm-provider-ipc.js')).registerSwarmProviderIpc();
     require(SRC_PATH('swarm/feed-store.js')).registerFeedStoreIpc();
     require(SRC_PATH('swarm/permission-manifests.js')).registerPermissionManifestIpc();
     require(SRC_PATH('swarm/publish-history.js')).registerPublishHistoryIpc();
     expect(await require(SRC_PATH('swarm/swarm-permissions.js')).whenLoaded()).toBe(true);
     world.registry = require(SRC_PATH('swarm/subscription-registry.js'));
-    world.backendKind = require(SRC_PATH('swarm/swarm-backend-kind.js')).swarmBackendKind;
     world.coreClient = require(SRC_PATH('core/core-client.js'));
     world.stores = require(SRC_PATH('core/swarm-stores.js'));
 
@@ -656,14 +657,10 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
     world.close = async () => {
       try {
         world.registry._reset?.();
-        // The JS backend's publish history holds its database open, which
-        // Windows won't let the directory's removal past.
-        require(SRC_PATH('swarm/publish-history.js')).closeDb();
       } finally {
         Object.assign(console, consoleWas);
         world.restoreWebSocket();
         await world.client?.stop();
-        delete process.env.FREEDOM_SWARM_BACKEND;
         fs.rmSync(world.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
       }
     };
@@ -744,73 +741,14 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
     }
   }
 
-  describe('the JS backend, the reference', () => {
+  describe('main on the core, as a development build runs it', () => {
     let world;
     beforeAll(async () => {
-      world = await loadWorld('js');
-    });
-    afterAll(async () => world?.close());
-
-    test("a nested publishFiles: antd takes bee-js's tar whole and assembles its manifest", async () => {
-      expect(world.backendKind()).toBe('js');
-      expect(world.coreClient.swarmStoresNamed()).toBe(false);
-      const page = world.tab(APP);
-      const from = shared.tap.requests.length;
-      const rootsFrom = shared.node.manifestRoots().length;
-      const answer = await page.ask('swarm_publishFiles', nestedParams());
-      // antd has no peers: its push fails, after it assembled the manifest.
-      expect(answer.error).toBeDefined();
-      const upload = crossedSince(from).find(
-        (r) => r.method === 'POST' && r.target.startsWith('/bzz')
-      );
-      expect(upload).toMatchObject({ whole: true, status: 502 });
-      expect(upload.headers['swarm-index-document']).toBe(INDEX);
-      [roots.js] = await newRoots(rootsFrom);
-      expect(world.prompts).toEqual([]);
-      expect(world.exits).toEqual([]);
-    });
-
-    test("a nested publishFiles to a node that keeps it (bee dev): the reference it answers is the manifest of exactly the page's files, antd's root where the node types them as antd does", async () => {
-      const { answer, upload } = await publishToBee(world);
-      expect(answer.error).toBeUndefined();
-      expect(answer.result.reference).toMatch(/^[0-9a-f]{64}$/);
-      expect(answer.result.bzzUrl).toBe(`bzz://${answer.result.reference}`);
-      // The node took the body whole, on its own batch, and kept it (201).
-      expect(upload).toMatchObject({ whole: true, status: 201 });
-      expect(upload.headers['swarm-postage-batch-id']).toBe(shared.bee.batch);
-      expect(upload.headers['swarm-index-document']).toBe(INDEX);
-      // The type the node gives each path, from its extension: Go's table
-      // and the host's (antd's on Linux and macOS; on Windows the registry's,
-      // where `.js` is application/javascript).
-      for (const file of NESTED) {
-        const res = await fetch(`${shared.beeTap.url}/bzz/${answer.result.reference}/${file.path}`);
-        expect(res.status).toBe(200);
-        beeTypes[file.path] = res.headers.get('content-type');
-        expect(beeTypes[file.path]).toMatch(/^[a-z]+\/[a-z0-9.+-]+/);
-      }
-      // The manifest of exactly the page's paths, bytes and index document,
-      // with those types; and the root antd assembled from the same tar
-      // exactly where the node's types are antd's.
-      expect(answer.result.reference).toBe(
-        collectionManifest(NESTED, INDEX, (filePath) => beeTypes[filePath]).root
-      );
-      expect(answer.result.reference === roots.js).toBe(
-        NESTED.every((file) => beeTypes[file.path] === contentTypeOf(file.path))
-      );
-      refs.js = answer.result.reference;
-      expect(world.prompts).toEqual([]);
-    });
-  });
-
-  describe('the core backend (the flip)', () => {
-    let world;
-    beforeAll(async () => {
-      world = await loadWorld('core');
+      world = await loadWorld();
     });
     afterAll(async () => world?.close());
 
     test("the build's hello names swarm_stores, the core takes it, and the node lists its batch usable", async () => {
-      expect(world.backendKind()).toBe('core');
       expect(world.coreClient.swarmStoresNamed()).toBe(true);
       expect(world.hello.store_moved).toContain('swarm_stores');
       const stamps = await (await fetch(`${shared.tap.url}/stamps`)).json();
@@ -820,7 +758,7 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
     describe('a nested publishFiles', () => {
       const manifest = collectionManifest(NESTED, INDEX);
 
-      test("gives the JS backend's reference: antd assembles the same manifest root, the one naming the page's nested paths", async () => {
+      test("antd assembles the manifest root naming exactly the page's nested paths", async () => {
         const page = world.tab(APP);
         const from = shared.tap.requests.length;
         const rootsFrom = shared.node.manifestRoots().length;
@@ -832,32 +770,31 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
         // The core's tar, streamed chunked through main's executor, whole.
         expect(upload).toMatchObject({ framing: 'chunked', whole: true, status: 502 });
         expect(upload.headers['swarm-index-document']).toBe(INDEX);
-        [roots.core] = await newRoots(rootsFrom);
-        expect(roots.js).toMatch(/^[0-9a-f]{64}$/);
-        expect(roots.core).toBe(roots.js);
-        expect(roots.core).toBe(manifest.root);
+        [nested.root] = await newRoots(rootsFrom);
+        expect(manifest.root).toBe(NESTED_ROOT);
+        expect(nested.root).toBe(NESTED_ROOT);
         expect(world.prompts).toEqual([]);
       });
 
       test('its nested files resolve through the node: the manifest walked over readChunk, each file as antd stores it', async () => {
-        expect(roots.core).toBe(manifest.root);
+        expect(nested.root).toBe(NESTED_ROOT);
         // What the push would have stored, in antd's cache.
         seedChunks(path.join(shared.nodeDir, 'chunks.sqlite'), manifest.chunks);
         const page = world.tab(APP);
         const { reads, readChunk, resolve } = manifestWalker(page);
         for (const file of NESTED) {
-          const found = await resolve(roots.core, file.path);
+          const found = await resolve(nested.root, file.path);
           expect(found?.metadata).toEqual({
             'Content-Type': contentTypeOf(file.path),
             Filename: file.path.split('/').pop(),
           });
           expect((await readChunk(found.target)).equals(Buffer.from(file.bytes))).toBe(true);
         }
-        expect(await resolve(roots.core, '/')).toEqual({
+        expect(await resolve(nested.root, '/')).toEqual({
           target: '00'.repeat(32),
           metadata: { 'website-index-document': INDEX },
         });
-        expect(await resolve(roots.core, 'assets/missing.js')).toBeNull();
+        expect(await resolve(nested.root, 'assets/missing.js')).toBeNull();
         // Each read went to the node, as a single chunk.
         const chunkReads = shared.tap.requests.filter(
           (r) => r.method === 'GET' && r.target.startsWith('/chunks/')
@@ -869,26 +806,43 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
         }
       });
 
-      test("to a node that keeps it (bee dev): window.swarm gives the JS backend's reference", async () => {
+      test("to a node that keeps it (bee dev): the reference is the manifest of exactly the page's files, antd's root where the node types them as antd does", async () => {
         const { answer, upload } = await publishToBee(world);
         expect(answer.error).toBeUndefined();
         // What the core's upload gave the page, which the next test resolves
         // whatever it is.
-        refs.core = answer.result.reference;
+        nested.ref = answer.result.reference;
+        expect(nested.ref).toMatch(/^[0-9a-f]{64}$/);
+        expect(answer.result.bzzUrl).toBe(`bzz://${nested.ref}`);
         // The core's tar, streamed chunked through main's executor, whole,
-        // on the node's batch, and kept.
+        // on the node's batch, and kept (201).
         expect(upload).toMatchObject({ framing: 'chunked', whole: true, status: 201 });
         expect(upload.headers['swarm-postage-batch-id']).toBe(shared.bee.batch);
         expect(upload.headers['swarm-index-document']).toBe(INDEX);
-        expect(refs.js).toMatch(/^[0-9a-f]{64}$/);
-        expect(answer.result.reference).toBe(refs.js);
-        expect(answer.result.bzzUrl).toBe(`bzz://${refs.js}`);
+        // The type the node gives each path, from its extension: Go's table
+        // and the host's (antd's on Linux and macOS; on Windows the
+        // registry's, where `.js` is application/javascript).
+        for (const file of NESTED) {
+          const res = await fetch(`${shared.beeTap.url}/bzz/${nested.ref}/${file.path}`);
+          expect(res.status).toBe(200);
+          beeTypes[file.path] = res.headers.get('content-type');
+          expect(beeTypes[file.path]).toMatch(/^[a-z]+\/[a-z0-9.+-]+/);
+        }
+        // The manifest of exactly the page's paths, bytes and index document,
+        // with those types; and the root antd assembled from the same files,
+        // NESTED_ROOT, exactly where the node's types are antd's.
+        expect(nested.ref).toBe(
+          collectionManifest(NESTED, INDEX, (filePath) => beeTypes[filePath]).root
+        );
+        expect(nested.ref === NESTED_ROOT).toBe(
+          NESTED.every((file) => beeTypes[file.path] === contentTypeOf(file.path))
+        );
         expect(world.prompts).toEqual([]);
       });
 
       test('its nested files resolve from the uploaded root through the node that kept them: window.swarm over the core, and the node itself', async () => {
-        expect(refs.core).toMatch(/^[0-9a-f]{64}$/);
-        const root = refs.core;
+        expect(nested.ref).toMatch(/^[0-9a-f]{64}$/);
+        const root = nested.ref;
         const page = world.tab(APP);
         const from = shared.beeTap.requests.length;
         world.nodeUrl = shared.beeTap.url;
@@ -945,10 +899,9 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
         expect(index.res.status).toBe(200);
         expect(index.body.equals(Buffer.from(NESTED[0].bytes))).toBe(true);
         expect((await bzz('assets/missing.js')).res.status).toBe(404);
-        // Nothing reached the node's store but the two backends' uploads:
-        // every chunk read here is one they stored, none seeded.
+        // Nothing reached the node's store but the upload: every chunk read
+        // here is one it stored, none seeded.
         expect(shared.beeTap.requests.filter((r) => r.method !== 'GET').map(line)).toEqual([
-          'POST /bzz',
           'POST /bzz',
         ]);
       });

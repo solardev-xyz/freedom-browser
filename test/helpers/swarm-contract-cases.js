@@ -2,24 +2,25 @@
  * window.swarm's contract cases beyond the vectors
  * (src/main/page/page-swarm.contract.test.js; freedom-core design 0015,
  * SWM-7's Done-when, the SWM-6 to SWM-9 plan's point 9 and PR 7.6b): the
- * behaviour the five provider suites check that `vectors/swarm.json`'s
- * `methods` cases don't record, in the same form, through main's
- * dispatcher, which both backends must pass with the same answers.
+ * behaviour the JS reference's five provider suites checked that
+ * `vectors/swarm.json`'s `methods` cases don't record, in the same form,
+ * through main's dispatcher, which the core's backend must pass with the
+ * answers the reference gave.
  *
  * Each case starts from a vectors case's world (`from`: its grants, feed
  * store, node and clock) and replaces its steps. A step is a page's
  * request as the vectors write one (`plain` params in place of the typed
  * form), `{ concurrent: [...] }` for requests a page makes at once, or
  * `{ socket: { message } }` for a frame the node sends on every open
- * subscription socket. `check(record, { backend, fixAt })` lists each way
- * a run on `backend` differs from what the suite's behaviour wants (empty
- * when it holds); `fixAt(got, want)` takes a time the core's clock wrote
- * within the run as the case's.
+ * subscription socket. `check(record, { fixAt })` lists each way a run
+ * differs from what the suite's behaviour wants (empty when it holds);
+ * `fixAt(got, want)` takes a time the core's clock wrote within the run as
+ * the case's.
  *
  * Each check also holds every step's requests to what the reference makes,
- * in the wire form compareCase compares (`referenceWants`: `coreWants` on
- * `core`) and with no clock adjusted (none of these requests carries a
- * time): a step that is a vectors step unchanged, to that step's requests
+ * in the wire form compareCase compares (`coreWants`) and with no clock
+ * adjusted (none of these requests carries a time): a step that is a
+ * vectors step unchanged, to that step's requests
  * as compareCase does (`stepAsVectors`); a step of calls made at once, to
  * each call's requests from the vectors case that records that call, its
  * paths re-derived for the call's own feed, index or blob and its SOC
@@ -27,6 +28,8 @@
  * calls but each call's in its own (`stepAtOnce`). The test applies
  * compareCase's per-request checks (`requestProblems`) to every step and
  * compares the WebSockets opened with the base case's.
+ *
+ * The reference's suites, each case labelled with its own (`suite`):
  *
  * - **feed-service** (`withWriteLock`): two writes to one feed at once get
  *   consecutive indexes, never the same one; writes to two feeds go
@@ -49,7 +52,7 @@
 const crypto = require('crypto');
 const { content } = require('./swarm-vectors');
 const { feedIdentifier, libraries, splitTree } = require('./swarm-contract-node');
-const { interleaves, referenceWants, sameAnswer, sameRequestsOn, wire } = require('./swarm-contract-compare');
+const { coreWants, interleaves, sameAnswer, sameRequests, wire } = require('./swarm-contract-compare');
 
 const OTHER = 'https://other.example';
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -86,28 +89,27 @@ function socUpload(template, { identifier, key, data }) {
 
 /**
  * Step `k`'s requests against `wanted` (the reference's, as the vectors
- * record them) on `backend`, as compareCase compares a vectors step: no
- * problem, or the difference as text.
+ * record them), as compareCase compares a vectors step: no problem, or the
+ * difference as text.
  */
-function stepAsVectors(backend, record, k, wanted) {
+function stepAsVectors(record, k, wanted) {
   const ran = record.steps[k];
-  const got = ran.requests.map((r) => wire(r, backend));
-  const wants = referenceWants(backend, wanted);
-  return sameRequestsOn(backend, got, wants, { window: record.window, walks: ran.walks })
+  const got = ran.requests.map((r) => wire(r));
+  const wants = coreWants(wanted);
+  return sameRequests(got, wants, { window: record.window, walks: ran.walks })
     ? []
     : [`step ${k} requests: ${show(got)} against ${show(wants)}`];
 }
 
 /**
  * Step `k`'s requests against `sequences` (the reference's for each call
- * the step makes at once, as the vectors record them) on `backend`: every
- * request one of theirs, exactly, each call's in its own order
- * (`interleaves`).
+ * the step makes at once, as the vectors record them): every request one
+ * of theirs, exactly, each call's in its own order (`interleaves`).
  */
-function stepAtOnce(backend, record, k, sequences) {
+function stepAtOnce(record, k, sequences) {
   const ran = record.steps[k];
-  const got = ran.requests.map((r) => wire(r, backend));
-  const wants = sequences.map((sequence) => referenceWants(backend, sequence));
+  const got = ran.requests.map((r) => wire(r));
+  const wants = sequences.map((sequence) => coreWants(sequence));
   return interleaves(got, wants, { walks: ran.walks })
     ? []
     : [`step ${k} requests: ${show(got)} against these made at once: ${show(wants)}`];
@@ -166,7 +168,7 @@ async function contractCases(swarm, keys) {
       id: 'contract/feed-writes-one-feed-at-once',
       suite: 'feed-service',
       steps: [{ concurrent: [write('first'), write('second')] }],
-      check: (record, { backend }) => {
+      check: (record) => {
         const problems = [];
         const got = answers(record.steps[0]);
         const indexes = got.map((one) => one.result?.index).sort();
@@ -177,25 +179,24 @@ async function contractCases(swarm, keys) {
         if (rows.length !== 2) problems.push(`history ${show(record.after.history)}`);
         // Each write's requests at the index it answered, exactly.
         const sequences = ['first', 'second'].map((data, i) => writeRequests('blog', data, got[i]?.result?.index));
-        if (!sequences.includes(null)) problems.push(...stepAtOnce(backend, record, 0, sequences));
+        if (!sequences.includes(null)) problems.push(...stepAtOnce(record, 0, sequences));
         return problems;
       },
     });
   }
 
   // feed-service: writes to two topics go in parallel, each at its own index.
-  // The node holds the first SOC upload (inside its write's lock on both
-  // backends) until the other feed's reaches it, as the provider test holds
-  // one write while the other starts and ends: a lock shared by both topics
+  // The node holds the first SOC upload (inside its write's lock) until the
+  // other feed's reaches it, as the reference's provider test held one
+  // write while the other started and ended: a lock shared by both topics
   // would keep the second write from its upload until the hold timed out.
   {
     const kase = base('write-feed-rule');
-    const beeJs = require('@ethersphere/bee-js');
     const feeds = JSON.parse(kase.feeds);
     const site = feeds.origins[kase.origin];
     site.feeds.news = {
       ...site.feeds.blog,
-      topic: beeJs.Topic.fromString(`${kase.origin}/news`).toHex(),
+      topic: libs.beeJs.Topic.fromString(`${kase.origin}/news`).toHex(),
       manifestReference: 'ce'.repeat(32),
     };
     kase.node.rules = [
@@ -219,14 +220,14 @@ async function contractCases(swarm, keys) {
           concurrent: [write('blog entry'), { method: 'swarm_writeFeedEntry', plain: { name: 'news', data: 'news entry' } }],
         },
       ],
-      check: (record, { backend }) => {
+      check: (record) => {
         const problems = [];
         const got = answers(record.steps[0]);
         if (show(got) !== show([{ result: { index: 0 } }, { result: { index: 0 } }])) {
           problems.push(`answers ${show(got)}, against index 0 for each feed`);
         }
         // Each write's requests at index 0 of its own feed, exactly.
-        problems.push(...stepAtOnce(backend, record, 0, [writeRequests('blog', 'blog entry', 0), writeRequests('news', 'news entry', 0)]));
+        problems.push(...stepAtOnce(record, 0, [writeRequests('blog', 'blog entry', 0), writeRequests('news', 'news entry', 0)]));
         const socs = record.steps[0].requests.filter(isSoc);
         const held = socs.filter((r) => r.held !== undefined);
         const other = socs.find((r) => !held.includes(r));
@@ -249,9 +250,9 @@ async function contractCases(swarm, keys) {
       id: 'contract/subscribe-frames-delivered',
       suite: 'messaging-service',
       steps: [kase.steps[0], ...frames.map((message) => ({ socket: { message } }))],
-      check: (record, { backend, fixAt }) => {
+      check: (record, { fixAt }) => {
         // The subscribe is the vectors' step; a frame asks the node nothing.
-        const problems = stepAsVectors(backend, record, 0, kase.steps[0].requests);
+        const problems = stepAsVectors(record, 0, kase.steps[0].requests);
         frames.forEach((_data, i) => {
           if (record.steps[i + 1].requests.length) problems.push(`frame ${i}: requests ${show(record.steps[i + 1].requests)}`);
         });
@@ -283,7 +284,7 @@ async function contractCases(swarm, keys) {
       suite: 'messaging-service',
       websocket_close: { code: 1013, reason: 'Try Again Later' },
       steps: [kase.steps[0]],
-      check: (record, { backend }) => {
+      check: (record) => {
         const want = {
           error: {
             code: 4900,
@@ -293,7 +294,7 @@ async function contractCases(swarm, keys) {
         };
         // The vectors' subscribe step: its node probe, then the socket the
         // node refuses.
-        const problems = stepAsVectors(backend, record, 0, kase.steps[0].requests);
+        const problems = stepAsVectors(record, 0, kase.steps[0].requests);
         const got = { error: record.steps[0].error, result: record.steps[0].result };
         if (show({ error: got.error }) !== show(want) || got.result !== undefined) {
           problems.push(`answered ${show(got)} against ${show(want)}`);
@@ -309,9 +310,9 @@ async function contractCases(swarm, keys) {
     kase.grants[OTHER] = { ...kase.grants[kase.origin], origin: OTHER };
     const spent = kase.steps.length - 1;
     // The other site's new topic is one the vectors' GSOC derivations hold
-    // (`gsoc`: mined as messaging-service.js mines), so its signer's key,
-    // SOC address and identifier are the vectors'; none of the budget
-    // case's topics is it. Its requests: step 0's stamps read, and its own
+    // (`gsoc`: mined as the reference's messaging-service.js mined), so its
+    // signer's key, SOC address and identifier are the vectors'; none of
+    // the budget case's topics is it. Its requests: step 0's stamps read, and its own
     // SOC of the same message, signed by that key.
     const derived = (swarm.gsoc || []).find((one) => one.id === 'gsoc-topic-chat');
     if (!derived) throw new Error('no GSOC derivation gsoc-topic-chat in the vectors');
@@ -331,7 +332,7 @@ async function contractCases(swarm, keys) {
         { method: 'swarm_sendGsoc', plain: { topic: 'room 4', data: 'hi' } },
         { method: 'swarm_sendGsoc', origin: OTHER, plain: { topic: derived.topic, data: 'hi' } },
       ],
-      check: (record, { backend }) => {
+      check: (record) => {
         const problems = [];
         const refused = record.steps[spent].error;
         if (refused?.data?.reason !== 'rate_limited') problems.push(`the 17th new topic answered ${show(record.steps[spent])}`);
@@ -344,9 +345,9 @@ async function contractCases(swarm, keys) {
         }
         // Steps 0 to 16 are the vectors' own; the mined topic again makes
         // step 0's requests again (the same SOC: no time in it).
-        kase.steps.forEach((step, k) => problems.push(...stepAsVectors(backend, record, k, step.requests || [])));
-        problems.push(...stepAsVectors(backend, record, spent + 1, mined.requests));
-        problems.push(...stepAsVectors(backend, record, spent + 2, otherRequests));
+        kase.steps.forEach((step, k) => problems.push(...stepAsVectors(record, k, step.requests || [])));
+        problems.push(...stepAsVectors(record, spent + 1, mined.requests));
+        problems.push(...stepAsVectors(record, spent + 2, otherRequests));
         return problems;
       },
     });
@@ -363,10 +364,10 @@ async function contractCases(swarm, keys) {
       ...kase,
       id: 'contract/read-feed-node-unreachable',
       suite: 'swarm-provider-ipc',
-      check: (record, { backend }) => {
+      check: (record) => {
         const want = { code: 4900, message: 'Node not available: node-stopped', data: { reason: 'node-stopped' } };
         const step = record.steps[0];
-        const problems = stepAsVectors(backend, record, 0, wanted);
+        const problems = stepAsVectors(record, 0, wanted);
         if (show(step.error) !== show(want)) problems.push(`answered ${show(step)} against ${show({ error: want })}`);
         if (step.requests.some((r) => r.path.startsWith('/feeds/'))) problems.push('a feed request to a node that is down');
         return problems;
@@ -406,7 +407,7 @@ async function contractCases(swarm, keys) {
           joins: refs.map((root) => ({ root, status: join.status })),
         },
       ],
-      check: (record, { backend }) => {
+      check: (record) => {
         const step = record.steps[0];
         const got = answers(step);
         const read = got.filter((one) => one.result);
@@ -426,7 +427,7 @@ async function contractCases(swarm, keys) {
           problems.push(`the refused blob's requests ${show(ofRefused)}, against its root chunk alone`);
         }
         // Each read's requests, exactly, made at once.
-        problems.push(...stepAtOnce(backend, record, 0, [forBlob(kase.steps[0].requests, refs[i]), forBlob(reserveRefused.requests, refs[1 - i])]));
+        problems.push(...stepAtOnce(record, 0, [forBlob(kase.steps[0].requests, refs[i]), forBlob(reserveRefused.requests, refs[1 - i])]));
         return problems;
       },
     });
@@ -440,9 +441,9 @@ async function contractCases(swarm, keys) {
  * the Bee wallet, an app-scoped index another site's identity holds, an
  * index only this site holds, an app-scoped identity with no index, and a
  * stored Ethereum wallet identity first. Each reaches the backend (the
- * reference's `service` event); on `core` the step must have gone to the
- * core as one `swarm.request` that the core answered, so the refusal is the
- * core's own check, through the pipe, not main's.
+ * reference's `service` event), and must have gone to the core as one
+ * `swarm.request` that the core answered, so the refusal is the core's own
+ * check, through the pipe, not main's.
  */
 const SW1 = Object.freeze({
   'write-soc-bee-wallet-shared': 'the Bee wallet: always shared, refused shared_identity',
