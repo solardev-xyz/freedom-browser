@@ -1579,6 +1579,10 @@ jobs:
 
       - name: Key store through main (real freedom-cored)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        # Normally under a minute. A macOS keychain hang once ran this step
+        # into the job's 55-minute cancel (#1394, run 46198983217), whose log
+        # GitHub doesn't keep; this fails the step fast instead.
+        timeout-minutes: 10
         run: npx jest src/main/keystore.integration.test.js src/main/quick-unlock.integration.test.js
         env:
           FREEDOM_CORED_KEYSTORE_TEST: '1'
