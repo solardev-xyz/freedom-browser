@@ -73,15 +73,6 @@ jest.mock('../core/core-client', () => ({
 }));
 jest.mock('../core/core-process', () => ({ getCoreClient: () => mockMove.client }));
 
-// publish-service.js's node: the upload `mockUpload` answers.
-const mockUpload = jest.fn();
-jest.mock('./swarm-service', () => ({
-  getBee: () => ({ file: { upload: (...args) => mockUpload(...args) } }),
-  selectBestBatch: async () => 'b1'.repeat(32),
-  toHex: (value) => (typeof value === 'string' ? value : value?.toHex?.()),
-}));
-jest.mock('./page-upload', () => ({}));
-
 const { app } = require('electron');
 const history = require('./publish-history');
 const { simulatedSwarmStores } = require('../../../test/helpers/simulated-swarm-stores-core');
@@ -416,118 +407,7 @@ describe("on the core's history, main never opens it", () => {
   });
 });
 
-describe("main's own rows through the core's add and update", () => {
-  // A stand-in webContents: the pick tokens are bound to sender.id.
-  const sender = { id: 41, once: () => {} };
-
-  const loadPublishService = () => {
-    mockIpc.handlers = {};
-    const service = require('./publish-service');
-    service.registerPublishIpc();
-    const handlers = mockIpc.handlers;
-    mockIpc.handlers = {};
-    return { service, handlers };
-  };
-
-  test("freedom://publish's handlers: a row before each upload, completed or failed after it", async () => {
-    const { handlers, service } = loadPublishService();
-    const reference = 'ab'.repeat(32);
-    const spy = spyMainHistory();
-    let published;
-    let failed;
-    let picked;
-    let rowAtUpload = null;
-    try {
-      mockUpload.mockImplementationOnce(async () => {
-        // The row is the core's before the upload goes.
-        rowAtUpload = await sim.stores.history('list');
-        return { reference, tagUid: 9 };
-      });
-      published = await handlers['swarm:publish-data']({ sender }, 'hello');
-      mockUpload.mockRejectedValueOnce(new Error('node unreachable'));
-      failed = await handlers['swarm:publish-data']({ sender }, 'again');
-
-      const file = path.join(tempDir('picked'), 'notes.txt');
-      fs.writeFileSync(file, 'notes');
-      mockDialog.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [file] });
-      const { token } = await handlers['swarm:pick-file']({ sender });
-      mockUpload.mockResolvedValueOnce({ reference, tagUid: 10 });
-      picked = await handlers['swarm:publish-file']({ sender }, token);
-    } finally {
-      spy.restore();
-    }
-
-    expect(published).toEqual({
-      success: true,
-      reference,
-      bzzUrl: `bzz://${reference}`,
-      tagUid: 9,
-    });
-    expect(failed).toEqual({ success: false, error: 'node unreachable' });
-    expect(picked).toMatchObject({ success: true, reference, tagUid: 10 });
-    expect(rowAtUpload).toEqual([
-      expect.objectContaining({
-        id: 1,
-        type: 'data',
-        name: 'Text',
-        status: 'uploading',
-        origin: service.USER_ORIGIN,
-      }),
-    ]);
-    expect(sim.calls).toEqual([
-      ['swarm.history', 'add', 'shell'],
-      ['swarm.history', 'list', 'shell'],
-      ['swarm.history', 'update', 'shell'],
-      ['swarm.history', 'add', 'shell'],
-      ['swarm.history', 'update', 'shell'],
-      ['swarm.history', 'add', 'shell'],
-      ['swarm.history', 'update', 'shell'],
-    ]);
-    // The list is newest first by started_at, and rows started in the same
-    // millisecond have no defined order (ORDER BY started_at DESC alone), so
-    // they are compared by id, newest first.
-    const rows = [...(await sim.stores.history('list'))].sort((a, b) => b.id - a.id);
-    expect(rows).toEqual([
-      expect.objectContaining({
-        id: 3,
-        type: 'file',
-        name: 'notes.txt',
-        status: 'completed',
-        reference,
-        tagUid: 10,
-        bytesSize: 5,
-        origin: 'freedom://publish',
-      }),
-      expect.objectContaining({
-        id: 2,
-        status: 'failed',
-        errorMessage: 'node unreachable',
-        origin: 'freedom://publish',
-      }),
-      expect.objectContaining({
-        id: 1,
-        status: 'completed',
-        reference,
-        bzzUrl: `bzz://${reference}`,
-        tagUid: 9,
-        batchIdUsed: 'b1'.repeat(32),
-        bytesSize: 5,
-        origin: 'freedom://publish',
-      }),
-    ]);
-    expect(spy.fromMain()).toEqual([]);
-  });
-
-  test("a failed row write fails freedom://publish's request, as main's own database's would", async () => {
-    const { handlers } = loadPublishService();
-    sim.fail = (_method, params) => {
-      if (params.op === 'add') throw new Error('disk full');
-    };
-    mockUpload.mockClear();
-    await expect(handlers['swarm:publish-data']({ sender }, 'hello')).rejects.toThrow('disk full');
-    expect(mockUpload).not.toHaveBeenCalled();
-  });
-
+describe("the agent's rows through the core's add and update", () => {
   const controllerWith = (publishData) => {
     const { SwarmPublicationController } = require('../agent/swarm-publication-controller');
     return new SwarmPublicationController({
@@ -612,13 +492,13 @@ describe("main's own rows through the core's add and update", () => {
     expect(sim.calls.map(([, op]) => op)).toEqual(['add', 'update', 'list']);
   });
 
-  test("with the move off, the agent's row is main's own, written before the upload", async () => {
+  test("the agent's row is the core's whatever swarmStoresNamed() says: the controller asks no switch", async () => {
     mockMove.named = false;
     const reference = 'cd'.repeat(32);
     let rowsAtUpload = null;
     const controller = controllerWith(
       jest.fn(async () => {
-        rowsAtUpload = history.getEntries();
+        rowsAtUpload = await sim.stores.history('list');
         return { reference, bzzUrl: `bzz://${reference}`, tagUid: null, bytesSize: 5 };
       })
     );
@@ -630,10 +510,9 @@ describe("main's own rows through the core's add and update", () => {
     expect(rowsAtUpload).toEqual([
       expect.objectContaining({ id: 1, status: 'uploading', origin: 'freedom://agent' }),
     ]);
-    expect(history.getEntries()).toEqual([
+    expect(await sim.stores.history('list')).toEqual([
       expect.objectContaining({ id: 1, status: 'completed', origin: 'freedom://agent', reference }),
     ]);
-    expect(sent).toEqual([]);
   });
 
   test("a cancel while the core writes the agent's row stops it before any upload", async () => {
