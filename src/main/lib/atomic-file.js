@@ -22,6 +22,11 @@
  *   defaults. On POSIX the files become owner-only (0600), which costs
  *   nothing: only Freedom, as this user, opens them. Windows ignores the
  *   mode; there the profile directory's ACL protects them.
+ * - **The Radicle home's `config.json`**, whose `node.alias` main rewrites
+ *   with the node stopped, under the home's gate (radicle-manager.js's
+ *   `writeAlias`; freedom-core design 0008, "Identity changes"). The node's
+ *   start right after reads it, so a write that fails must leave the old
+ *   file whole.
  * - **The reference dApp store.** From the APR-3 pin on, freedom-cored reads
  *   the four permission files at each of its checks (design 0012, "The files
  *   (Q10)"), and each has since moved to the core, which is its only writer

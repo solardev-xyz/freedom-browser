@@ -67,6 +67,7 @@ const {
 } = require('../radicle-manager');
 const cob = require('./cob-service');
 const permissions = require('./radicle-permissions');
+const { radicleBackendKind } = require('./radicle-backend-kind');
 const { redactForLog } = require('../private/private-log-context');
 
 const SPEC_VERSION = '0.2';
@@ -314,9 +315,22 @@ async function handleGetNodeStatus(origin) {
   return result;
 }
 
+/**
+ * The repositories the node seeds, as the add-on's `listSeededRepos` lists
+ * them. Under the freedom-radicled service, the collected
+ * `list_seeded_repos` (freedom-core design 0008, "JSON results": the
+ * provider is one of its callers), the add-on's own text, parsed in its
+ * scope: the listing can't leave the scope, so the page's reply is a copy
+ * of it, made there, of the same shape.
+ */
+function listSeededRepos() {
+  if (radicleBackendKind() !== 'service') return embedded.listSeededRepos();
+  return embedded.callScoped('list_seeded_repos', {}, async (repos) => structuredClone(repos));
+}
+
 async function handleListSeededRepos() {
   try {
-    return await embedded.listSeededRepos();
+    return await listSeededRepos();
   } catch (err) {
     logAddonError('radicle_listSeededRepos', err.message);
     throw providerError(

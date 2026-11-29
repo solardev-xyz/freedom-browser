@@ -37,7 +37,9 @@ jest.mock('../logger', () => ({
   debug: jest.fn(),
 }));
 jest.mock('../radicle-embedded', () => ({
-  listSeededRepos: jest.fn(async () => []),
+  // radicle_listSeededRepos on the service, the default: the collected
+  // `list_seeded_repos`, handed to the provider's scope.
+  callScoped: jest.fn(async (_op, _args, scope) => scope([], { signal: null, bytes: 2 })),
   identity: jest.fn(async () => ({ did: 'did:key:z6MkTest', nid: 'z6MkTest', alias: 'me' })),
   createIssue: jest.fn(async () => ({ id: 'a'.repeat(40) })),
   commentIssue: jest.fn(async () => ({ id: 'b'.repeat(40) })),
@@ -207,7 +209,7 @@ const PATHS = [
     label: 'radicle_listSeededRepos',
     method: 'radicle_listSeededRepos',
     texts: ['missing', 'storage', 'git'],
-    fail: (text) => embedded.listSeededRepos.mockRejectedValueOnce(new Error(text)),
+    fail: (text) => embedded.callScoped.mockRejectedValueOnce(new Error(text)),
     want: (text) => ({ error: { code: -32603, message: category(text, READ_FAILED) } }),
   },
   ...COB_WRITES.map(([method, call, params]) => ({
@@ -486,7 +488,7 @@ describe('add-on error texts (#1073)', () => {
       null,
     ],
   ])('%s gets its category, with its code', async (_label, text, fixed) => {
-    embedded.listSeededRepos.mockRejectedValueOnce(new Error(text));
+    embedded.callScoped.mockRejectedValueOnce(new Error(text));
     await expect(execute(publicChrome, 'radicle_listSeededRepos')).resolves.toEqual({
       error: { code: -32603, message: fixed || READ_FAILED },
     });
@@ -506,7 +508,7 @@ const LOG_SITES = [
   {
     label: 'radicle_listSeededRepos',
     method: 'radicle_listSeededRepos',
-    fail: (text) => embedded.listSeededRepos.mockRejectedValueOnce(new Error(text)),
+    fail: (text) => embedded.callScoped.mockRejectedValueOnce(new Error(text)),
   },
   {
     label: 'radicle_getIdentity',

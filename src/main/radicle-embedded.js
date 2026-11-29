@@ -43,7 +43,9 @@
  * - **every other export** answers "Not available on the Radicle service
  *   yet" (`RADICLE_SERVICE_UNSUPPORTED`) until its own step moves it: the
  *   other collected results as values (`repoInfo`, `seeders`,
- *   `listSeededRepos`, `listRepos`), whose callers move into scopes; the
+ *   `listSeededRepos`, `listRepos`), whose callers read them through
+ *   `callScoped` on the service instead (the manager, the provider's
+ *   `radicle_listSeededRepos` and the GitHub bridge's lookup); the
  *   handlers' parsed and `*Raw` reads, which the `rad:` and `radapi:`
  *   handlers don't call on the service (they read through `callStream`
  *   and `callScoped`, in their request's dweb admission); and the import.

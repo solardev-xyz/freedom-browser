@@ -51,7 +51,14 @@ jest.mock('../radicle-manager', () => ({
   setNodeAlias: jest.fn(),
   STATUS: { STOPPED: 'stopped', STARTING: 'starting', RUNNING: 'running', ERROR: 'error' },
 }));
-jest.mock('../radicle-embedded', () => ({ listSeededRepos: jest.fn(async () => mockNode.seeded) }));
+// The node's seeded repositories, as the Radicle service (the default) hands
+// its collected `list_seeded_repos` to the provider's scope.
+jest.mock('../radicle-embedded', () => ({
+  callScoped: jest.fn(async (op, _args, scope) => {
+    if (op !== 'list_seeded_repos') throw new Error(`unexpected collected read ${op}`);
+    return scope(mockNode.seeded, { signal: null, bytes: 1 });
+  }),
+}));
 // The profile's settings, for Allow seeding from private windows (freedom-core
 // design 0008, question 11), which a page's requests never read.
 const mockSettings = { allowPrivateRadicleSeeding: false };
@@ -328,7 +335,7 @@ describe('the methods main serves (0011 PRQ-8a)', () => {
       expect(await page.ask('radicle_listSeededRepos')).toEqual(NOT_CONNECTED);
       expect(await page.ask('radicle_disconnect')).toEqual(NOT_CONNECTED);
       expect(manager.getConnections).not.toHaveBeenCalled();
-      expect(embedded.listSeededRepos).not.toHaveBeenCalled();
+      expect(embedded.callScoped).not.toHaveBeenCalled();
       await connect(key);
       await permissions.grantSigning(key, { page: testPage(key) });
       expect({ url, answer: await page.ask('radicle_getCapabilities') }).toEqual({ url, answer: { result: CAPABILITIES(null) } });
@@ -352,7 +359,7 @@ describe('the methods main serves (0011 PRQ-8a)', () => {
       expect({ method, answer: await page.ask(method) }).toEqual({ method, answer: NO_ADDRESS });
     }
     expect(manager.getConnections).not.toHaveBeenCalled();
-    expect(embedded.listSeededRepos).not.toHaveBeenCalled();
+    expect(embedded.callScoped).not.toHaveBeenCalled();
     expect(env.trace.filter((e) => e.kind === 'handle-opened')).toEqual([]);
   });
 
@@ -396,7 +403,7 @@ describe('the methods main serves (0011 PRQ-8a)', () => {
       manager.refetchRepository,
       manager.getSeedFetchStatus,
       manager.getConnections,
-      embedded.listSeededRepos,
+      embedded.callScoped,
       cob.getIdentity,
     ]) {
       expect(fn).not.toHaveBeenCalled();
@@ -468,7 +475,7 @@ describe('a DNS name over IPNS (0011 PRQ-8a)', () => {
     // No node id, nothing read, no prompt, nothing given up.
     expect(manager.getConnections).not.toHaveBeenCalled();
     expect(cob.getIdentity).not.toHaveBeenCalled();
-    expect(embedded.listSeededRepos).not.toHaveBeenCalled();
+    expect(embedded.callScoped).not.toHaveBeenCalled();
     expect(env.trace.filter((e) => e.kind === 'handle-opened')).toEqual([]);
     expect(env.resolutions).toEqual([]);
     expect(permissions.getPermission(NAME)).not.toBeNull();
@@ -533,7 +540,7 @@ describe('a DNS name over IPNS (0011 PRQ-8a)', () => {
     }
     expect(manager.getConnections).not.toHaveBeenCalled();
     expect(cob.getIdentity).not.toHaveBeenCalled();
-    expect(embedded.listSeededRepos).not.toHaveBeenCalled();
+    expect(embedded.callScoped).not.toHaveBeenCalled();
   });
 
   test('a name that moves while the node status waits: the answer, node id and all, is withheld', async () => {

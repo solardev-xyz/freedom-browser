@@ -617,6 +617,20 @@ jobs:
         env:
           FREEDOM_RADICLED_PATH: ${{ github.workspace }}/freedom-radicled-bin/${{ matrix.radicled }}
 
+      # The last features only the add-on served, on the same binary (design
+      # 0008, "Identity changes" and "JSON results"), through main's manager,
+      # radicle-embedded.js, the provider and the GitHub bridge, on the
+      # contract fixture's home: a page's listSeededRepos is the add-on's own
+      # listing; the bridge finds an imported repository by its description;
+      # and the Nodes tab's alias change stops the node, rewrites config.json
+      # under hold-lock, and the node started again runs as the new alias.
+      # Nothing leaves the runner.
+      - name: freedom-radicled alias and listings (real binary)
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npx jest src/main/radicle/radicled-parity.integration.test.js
+        env:
+          FREEDOM_RADICLED_PATH: ${{ github.workspace }}/freedom-radicled-bin/${{ matrix.radicled }}
+
       # window.swarm's contract (freedom-core design 0015, SWM-7; the SWM-6
       # to SWM-9 plan's point 9 and PR 7.6): the pinned core's
       # vectors/swarm.json `methods` cases replayed through main's dispatcher

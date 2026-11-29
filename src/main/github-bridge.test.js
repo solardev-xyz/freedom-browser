@@ -279,3 +279,108 @@ describe('a node running with a throwaway key (radicled B10)', () => {
     expect(fs.readdirSync(mockTempRoot)).toEqual([]);
   });
 });
+
+// The "already bridged" lookup by description (freedom-core design 0008,
+// "JSON results": the bridge is the caller of the collected `list_repos`).
+// On the Radicle service the listing is matched in its scope, from which
+// only the RID leaves; on either backend a listing that can't be read is a
+// failure, not "not bridged".
+describe('the lookup by description', () => {
+  const check = (url) => mockHandlers.get(IPC.GITHUB_BRIDGE_CHECK_EXISTING)(null, url);
+  const remembered = () => {
+    const mapPath = path.join(mockDataDir, 'github-bridge-map.json');
+    return fs.existsSync(mapPath) ? JSON.parse(fs.readFileSync(mapPath, 'utf8')) : {};
+  };
+  const READ_FAILED = {
+    success: false,
+    error: {
+      code: 'BRIDGE_CHECK_FAILED',
+      message: 'Could not read the Radicle repositories to check for an existing bridge',
+    },
+  };
+  // A read's failure, as the service or the add-on words it: it can name
+  // the Radicle storage.
+  const readError = () =>
+    Object.assign(new Error("failed to open '/home/alice/.radicle/storage': Permission denied"), {
+      code: 'failed',
+    });
+  let warn;
+  beforeEach(() => {
+    warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => warn.mockRestore());
+
+  describe('on the service', () => {
+    /** The answers the bridge's scope gave, in order. */
+    let answers;
+    beforeEach(() => {
+      process.env.FREEDOM_RADICLE_BACKEND = 'service';
+      answers = [];
+      mockEmbedded.callScoped = jest.fn();
+    });
+    afterEach(() => {
+      delete mockEmbedded.callScoped;
+    });
+    /** The collected `list_repos` holding `repos`, handed to the scope. */
+    const listing = (repos) =>
+      mockEmbedded.callScoped.mockImplementationOnce(async (_op, _args, scope) => {
+        const answer = await scope(repos, { signal: null, bytes: 1 });
+        answers.push(answer);
+        return answer;
+      });
+
+    test('a repository whose map entry is missing is found by its description, matched in the scope, and remembered', async () => {
+      listing([
+        { rid: 'rad:z6mkt4svcother123', description: 'Imported from github.com/svc/other' },
+        // No RID: passed over, as before.
+        { description: 'Imported from github.com/svc/mirror' },
+        { rid: 'rad:z6mkt4svcmirror123', description: 'Imported from GitHub.com/Svc/Mirror' },
+        { rid: 'rad:z6mkt4svcsecond123', description: 'github.com/svc/mirror, again' },
+      ]);
+
+      await expect(check('https://github.com/svc/mirror')).resolves.toEqual({
+        success: true,
+        bridged: true,
+        rid: 'z6mkt4svcmirror123',
+      });
+      expect(mockEmbedded.callScoped).toHaveBeenCalledWith('list_repos', {}, expect.any(Function));
+      expect(mockEmbedded.listRepos).not.toHaveBeenCalled();
+      // Only the RID left the scope.
+      expect(answers).toEqual(['z6mkt4svcmirror123']);
+      expect(remembered()).toMatchObject({ 'svc/mirror': 'z6mkt4svcmirror123' });
+      // Remembered: the next lookup reads nothing.
+      await expect(check('https://github.com/Svc/Mirror')).resolves.toEqual({
+        success: true,
+        bridged: true,
+        rid: 'z6mkt4svcmirror123',
+      });
+      expect(mockEmbedded.callScoped).toHaveBeenCalledTimes(1);
+    });
+
+    test('a listing that names no such repository: not bridged', async () => {
+      listing([{ rid: 'rad:z6mkt4svcother123', description: 'Imported from github.com/svc/other' }]);
+      await expect(check('https://github.com/svc/absent')).resolves.toEqual({
+        success: true,
+        bridged: false,
+      });
+      expect(answers).toEqual([null]);
+    });
+
+    test('a listing that fails to read is a failure, with only its code logged, and nothing remembered', async () => {
+      mockEmbedded.callScoped.mockRejectedValueOnce(readError());
+      await expect(check('https://github.com/svc/unread')).resolves.toEqual(READ_FAILED);
+      expect(warn).toHaveBeenCalledWith(
+        '[GitHubBridge] Could not list the Radicle repositories:',
+        'failed'
+      );
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('/home/alice');
+      expect(remembered()).not.toHaveProperty('svc/unread');
+    });
+  });
+
+  test('on the add-on, a listing that fails to read is a failure too', async () => {
+    mockEmbedded.listRepos.mockRejectedValueOnce(readError());
+    await expect(check('https://github.com/addon/unread')).resolves.toEqual(READ_FAILED);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('/home/alice');
+  });
+});

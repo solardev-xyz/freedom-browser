@@ -801,6 +801,26 @@ describe('stop', () => {
     await stopped;
     expect(child(0).killedWith).toBe('SIGKILL');
   });
+
+  test("a stop that rejected proved nothing: the next stop runs again, and its process's exit is the proof", async () => {
+    const node = await running();
+    jest.spyOn(node.client, 'stop').mockRejectedValueOnce(new Error('not proved'));
+    await expect(node.stop()).rejects.toThrow('not proved');
+    // The node stays stopping, and its process still runs.
+    expect(node.stopping).not.toBeNull();
+    expect(child(0).exited).toBe(false);
+    expect(child(0).sent('rad.shutdown')).toHaveLength(0);
+
+    const stopped = node.stop();
+    await settle();
+    expect(child(0).sent('rad.shutdown')).toHaveLength(1);
+    await stopped;
+    expect(child(0).exited).toBe(true);
+    expect(node.state).toBe('stopped');
+    // Proved: the stop is idempotent again.
+    expect(node.stop()).toBe(stopped);
+    expect(events.filter((e) => e === 'spawn')).toHaveLength(1);
+  });
 });
 
 describe('the network calls the manager runs once the node is up', () => {
