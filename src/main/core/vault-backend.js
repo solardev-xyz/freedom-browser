@@ -1763,7 +1763,8 @@ const vaultBackend = {
   /**
    * Writes a node identity through the core's journal. `spec` is
    * `{ node: 'bee', data_dir, api_port, p2p_port }`,
-   * `{ node: 'radicle', home, alias }` (the key file, for the add-on), or
+   * `{ node: 'radicle', home, alias }` (the key file, which main no longer
+   * asks for), or
    * `{ node: 'radicle', home, alias, custody: 'sealed', wipe? }` (no key
    * file; any is removed: freedom-core design 0008, "The switch" and
    * "Identity changes"). A lost reply is resolved with `nodes.op_status`.

@@ -6,13 +6,14 @@
 // by handle (design 0011, APS-2), writes the grant and the "always allow writes" rule itself, and
 // runs each write under its guard. The chrome has no Radicle route left,
 // and its signing grant and rule writes are refused. The harness runs no
-// Radicle node: main's real manager runs over the add-on's calls stubbed in
-// main (the rollback, FREEDOM_RADICLE_BACKEND=addon, under freedom-radicled's
-// hold-lock).
+// Radicle node: main's real manager runs on the freedom-radicled path over a
+// fake service in main (fake-radicle.js), whose node holds a vault key, and
+// which records each COB write (`rad.write`) it takes.
 
 const path = require('path');
 const { test, expect } = require('./fixtures');
 const { approvalsPage, approvalsState, chromeWindowId, decideInPanel } = require('./approvals-fixtures');
+const { startFakeRadicle, stopFakeRadicle, signedWrites } = require('./fake-radicle');
 
 const repoRoot = path.resolve(__dirname, '..');
 
@@ -39,90 +40,6 @@ const page = (title) => ({
   </script><h1>${title}</h1>`,
 });
 
-/** Main's Radicle manager, started over the add-on's calls stubbed in main. */
-const startFakeRadicle = (electronApp) =>
-  electronApp.evaluate(async (_electron, root) => {
-    const load = process.mainModule.require;
-    const embedded = load(`${root}/src/main/radicle-embedded`);
-    const state = { clones: [], unseeded: [], seeded: [], finish: [] };
-    const saved = {};
-    const patch = (name, fn) => {
-      saved[name] = embedded[name];
-      embedded[name] = fn;
-    };
-    let started = false;
-    patch('isAvailable', () => true);
-    patch('isStarted', () => started);
-    patch('start', async () => {
-      started = true;
-      return { did: 'did:key:z6MkE2e' };
-    });
-    patch('shutdown', async () => {
-      started = false;
-      return { ok: true };
-    });
-    patch('connectSeeds', async () => ({ connected: 0, target: 0, targetReached: true }));
-    // The clone writes the seeding policy as it starts, as the native one
-    // does, and finishes when a test says so.
-    patch('cloneRepoWithProgress', (rid, _timeout, onProgress) =>
-      new Promise((resolve) => {
-        state.clones.push(rid);
-        if (!state.seeded.includes(rid)) state.seeded.push(rid);
-        onProgress({ phase: 'connecting', nid: 'z6MkPeer' });
-        state.finish.push(() => resolve({ ok: true }));
-      })
-    );
-    patch('cancelClone', async () => ({ cancelled: true }));
-    patch('unseedRepo', async (rid) => {
-      state.unseeded.push(rid);
-      state.seeded = state.seeded.filter((r) => r !== rid);
-      return { unseeded: true };
-    });
-    patch('listSeededRepos', async () => state.seeded.map((rid) => ({ rid })));
-    patch('seeders', async () => ({ seeding: 2 }));
-    patch('repoInfo', async () => {
-      throw new Error('not found');
-    });
-    patch('status', async () => ({ connectedPeers: 1 }));
-    patch('listRepos', async () => []);
-    patch('identity', async () => ({ did: 'did:key:z6MkE2e', nid: 'z6MkE2e', alias: 'e2e' }));
-    // The add-on's signed writes, which it signs and publishes in one call.
-    state.writes = [];
-    for (const name of ['createIssue', 'commentIssue', 'editIssueState', 'commentPatch']) {
-      patch(name, async (...args) => {
-        state.writes.push([name, ...args]);
-        return { id: 'c'.repeat(40) };
-      });
-    }
-    globalThis.__fakeRadicle = { state, saved, embedded };
-    // The add-on, development builds' rollback (FREEDOM_RADICLE_BACKEND=addon),
-    // runs the stubbed node: under freedom-radicled's hold-lock (the job
-    // downloads it), on a home with the key file the core writes for a vault
-    // (radicle/radicled-gate.js, addonHomeRefusal).
-    process.env.FREEDOM_RADICLE_BACKEND = 'addon';
-    const fs = load('fs');
-    const path = load('path');
-    const home = await load(`${root}/src/main/profile-paths`).prepareRadicleDataDir();
-    const keys = path.join(home, 'keys');
-    if (!fs.existsSync(path.join(keys, 'radicle'))) {
-      fs.mkdirSync(keys, { recursive: true, mode: 0o700 });
-      fs.writeFileSync(path.join(keys, 'radicle'), 'e2e key', { mode: 0o600 });
-    }
-    return load(`${root}/src/main/radicle-manager`).startRadicle();
-  }, repoRoot);
-
-const stopFakeRadicle = (electronApp) =>
-  electronApp.evaluate(async (_electron, root) => {
-    const fake = globalThis.__fakeRadicle;
-    if (!fake) return;
-    for (const finish of fake.state.finish) finish();
-    await process.mainModule.require(`${root}/src/main/radicle-manager`).stopRadicle();
-    Object.assign(fake.embedded, fake.saved);
-    delete process.env.FREEDOM_RADICLE_BACKEND;
-    globalThis.__fakeRadicle = null;
-  }, repoRoot);
-
-const signedWrites = (electronApp) => electronApp.evaluate(() => globalThis.__fakeRadicle.state.writes.slice());
 const radicleGrant = (electronApp, key) =>
   electronApp.evaluate((_electron, args) => {
     const permission = process.mainModule.require(`${args.root}/src/main/radicle/radicle-permissions`).getPermission(args.key);
@@ -250,14 +167,16 @@ test('signing through main: main\'s grant and per-write prompts in the sidebar, 
   expect(await signedWrites(electronApp)).toEqual([]);
   await approve(electronApp, 'page-radicle-sign-prompt.png', [ALWAYS]);
   await expect.poll(() => outcome(win, DAPP, 'issue')).toEqual({ ok: { id: 'c'.repeat(40) } });
-  expect(await signedWrites(electronApp)).toEqual([['createIssue', RID, 'Bug', 'Steps', ['ui']]]);
+  expect(await signedWrites(electronApp)).toEqual([
+    { op: 'create_issue', args: { rid: RID, title: 'Bug', description: 'Steps', labels: ['ui'] } },
+  ]);
   expect(await radicleGrant(electronApp, DAPP)).toEqual({ signing: true, rule: true });
 
   // The rule, written by main, answers the next write with no prompt.
   await start(win, DAPP, 'comment', 'radicle_commentIssue', { rid: RID, issueId: 'a'.repeat(40), body: 'Same here' });
   await expect.poll(() => outcome(win, DAPP, 'comment')).toEqual({ ok: { id: 'c'.repeat(40) } });
   await expect.poll(panelShows).toBeNull();
-  expect((await signedWrites(electronApp)).map(([name]) => name)).toEqual(['createIssue', 'commentIssue']);
+  expect((await signedWrites(electronApp)).map(({ op }) => op)).toEqual(['create_issue', 'comment_issue']);
 
   const served = (await trace(electronApp)).filter((e) => e.kind === 'recorded' && e.provider === 'radicle');
   expect(served.map((e) => e.method)).toEqual(['radicle_getIdentity', 'radicle_createIssue', 'radicle_commentIssue']);

@@ -104,8 +104,8 @@ async function sweepOrphanedRadicleStagingDirs(radicleDir) {
 //
 // It writes the home, so it runs under the home's gate (freedom-core design
 // 0008, "Spawn and lock"; radicle/radicled-gate.js), from its check that the
-// home is empty to its rename into place: a service or another build's
-// add-on holding even a new, empty home fails the carry-over, with nothing
+// home is empty to its rename into place: a service holding even a new,
+// empty home fails the carry-over, with nothing
 // replaced, rather than having its home renamed away under it. A later
 // prepareRadicleDataDir() tries again. The quick checks before the gate only
 // skip it where there is nothing to carry over.

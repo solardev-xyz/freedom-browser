@@ -811,8 +811,9 @@ async function bootstrap() {
   // (which it holds a LevelDB lock on) and restart it with the new key. Without
   // this, the wipe fails with EPERM on Windows during onboarding (issue #90).
   setBeeLifecycle(createAntLifecycle());
-  // Same for Radicle: a re-key stops the embedded node, and waits for it,
-  // before wiping node/, cobs/ and storage/ (R-8).
+  // Same for Radicle: a re-key stops the node, and waits for its process
+  // to exit, before the core's identity change wipes node/, cobs/ and
+  // storage/ (R-8).
   setRadicleLifecycle(createRadicleLifecycle());
   registerTokenRegistryIpc();
   registerNetworkConfigIpc();
@@ -1220,7 +1221,7 @@ let shutdownSettled = false;
 // budget underneath it, or the watchdog fires while a manager is still inside
 // its own budget and the quit proceeds with the wind-down unfinished. Longest
 // first, as of this commit: Tor SIGKILLs arti 10s after the SIGTERM
-// (tor-manager.js); on the Radicle service, the default, freedom-radicled
+// (tor-manager.js); freedom-radicled
 // is killed 10s after rad.shutdown, and its leg ends 1s after that whatever
 // happened (radicle-manager.js stopRadicleAtQuit, freedom-core design 0008:
 // Radicle's 10 s leg equals Tor's); Ant SIGKILLs antd after 5s

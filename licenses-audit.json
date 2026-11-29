@@ -8,7 +8,7 @@
     "bundles_node_modules": true,
     "bundles_in_asar": true,
     "ships_external_binaries": true,
-    "native_addons": ["better-sqlite3", "libradicle.node", "myotis-node.node"],
+    "native_addons": ["better-sqlite3", "myotis-node.node"],
     "external_binaries": ["antd", "arti", "myotis-supervisor", "whisper-cli"],
     "vendored_renderer_bundles": [
       "src/renderer/vendor/openlv.esm.js",
@@ -16,7 +16,7 @@
       "src/renderer/vendor/marked.min.js",
       "src/renderer/vendor/purify.min.js"
     ],
-    "notes": "Electron desktop app bundled as DMG/DEB/AppImage/pacman/NSIS. Node modules bundled in app.asar. Native addons better-sqlite3, libradicle.node and myotis-node.node ship under resources/. Ant (antd) and, on macOS, Linux and Windows x64, Arti ship as external binaries in resources/. myotis-supervisor is compiled from Freedom's own C sources (src/main/myotis/native/) and is not third-party. Pre-built third-party renderer libraries are committed under src/renderer/vendor/ and ship inside app.asar via the src/**/* files pattern, which also ships every other committed file under src/ — see the assets array for the media it carries. Since 0.8.8 the agent's npm stack ships in app.asar too, including pdfjs-dist with its WebAssembly decoders. build.files leaves out pdfjs-dist's standard_fonts/ and its optional @napi-rs/canvas Skia addon (#962), and scripts/check-asar-contents.js fails a build that packs either."
+    "notes": "Electron desktop app bundled as DMG/DEB/AppImage/pacman/NSIS. Node modules bundled in app.asar. Native addons better-sqlite3 and myotis-node.node ship under resources/. Ant (antd) and, on macOS, Linux and Windows x64, Arti ship as external binaries in resources/. myotis-supervisor is compiled from Freedom's own C sources (src/main/myotis/native/) and is not third-party. Pre-built third-party renderer libraries are committed under src/renderer/vendor/ and ship inside app.asar via the src/**/* files pattern, which also ships every other committed file under src/ — see the assets array for the media it carries. Since 0.8.8 the agent's npm stack ships in app.asar too, including pdfjs-dist with its WebAssembly decoders. build.files leaves out pdfjs-dist's standard_fonts/ and its optional @napi-rs/canvas Skia addon (#962), and scripts/check-asar-contents.js fails a build that packs either."
   },
   "dependencies": [
     {
@@ -105,7 +105,7 @@
       "issues": [
         {
           "kind": "missing-license",
-          "details": "freedom-radicled is released from freedom-core, which has no license yet (the maintainer's decision). Every build ships it and runs it as its Radicle node, the service, and as hold-lock, the Radicle home's gate (freedom-core design 0008, step 7). A development build can still select the libradicle add-on with FREEDOM_RADICLE_BACKEND=addon, which then runs under hold-lock (Rollback). The notices of the third-party code it statically links ship beside the binary (THIRD-PARTY-NOTICES, THIRD-PARTY-NOTICES-rust-std.html).",
+          "details": "freedom-radicled is released from freedom-core, which has no license yet (the maintainer's decision). Every build ships it and runs it as its Radicle node, the service, and as hold-lock, the Radicle home's gate (freedom-core design 0008, step 7). The notices of the third-party code it statically links ship beside the binary (THIRD-PARTY-NOTICES, THIRD-PARTY-NOTICES-rust-std.html).",
           "recommended_fix": "Choose freedom-core's license, then ship a release that carries it."
         },
         {
@@ -240,30 +240,6 @@
       "linking_or_integration": "separate-process",
       "risk": "green",
       "issues": []
-    },
-    {
-      "name": "libradicle",
-      "version": "0.8.0",
-      "type": "native-addon",
-      "scope": "runtime",
-      "source": { "ecosystem": "github", "url": "https://github.com/solardev-xyz/libradicle" },
-      "license": {
-        "spdx": ["MIT", "Apache-2.0"],
-        "raw": "MIT OR Apache-2.0",
-        "license_files": [],
-        "notice_required": true
-      },
-      "version_pin": "src/shared/radicle-addon-version.js RADICLE_ADDON_VERSION",
-      "bundled_with_app": true,
-      "linking_or_integration": "native-addon",
-      "risk": "green",
-      "issues": [
-        {
-          "kind": "notice",
-          "details": "The upstream repository publishes no LICENSE file; the MIT OR Apache-2.0 claim rests on the license field in its Cargo.toml, verified at tag v0.8.0. It statically links Radicle Heartwood (solardev-xyz/heartwood), also MIT OR Apache-2.0 per its workspace Cargo.toml.",
-          "recommended_fix": "Ask upstream to commit LICENSE-MIT and LICENSE-APACHE so the claim has a file to point at."
-        }
-      ]
     },
     {
       "name": "myotis",
@@ -1123,11 +1099,6 @@
       "priority": "required",
       "action": "Keep the AppImage runtime's attribution and source pointer current",
       "details": "The static AppImage runtime (AppImage/type2-runtime 20251108, via build.toolsets.appimage) links a patched libfuse 3.15.0 into every Linux .AppImage. The maintainer decided that NOTICES' pointer to upstream's published source meets LGPL-2.1 section 6. On every build.toolsets.appimage or electron-builder bump, re-read the runtime's component list and point NOTICES at the release that actually ships."
-    },
-    {
-      "priority": "recommended",
-      "action": "Ask libradicle upstream for LICENSE files",
-      "details": "solardev-xyz/libradicle declares MIT OR Apache-2.0 in Cargo.toml but commits no license text."
     },
     {
       "priority": "required",

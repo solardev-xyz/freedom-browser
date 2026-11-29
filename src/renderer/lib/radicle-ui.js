@@ -58,8 +58,8 @@ const applyRadicleInfo = (info) => {
 };
 
 // The confinement the freedom-radicled process got (freedom-core design
-// 0010, "Reporting"). Only the service reports one: the add-on runs in main,
-// which has no sandbox of its own, so its panel shows no row.
+// 0010, "Reporting"). A node that reports none (not yet running) shows no
+// row.
 const renderRadicleSandbox = (confinement) => {
   if (!radicleSandboxRow) return;
   const reported = Boolean(confinement) && typeof confinement === 'object';
@@ -157,7 +157,7 @@ const updateToggleAvailability = () => {
     radicleToggleBtn.setAttribute('disabled', 'true');
     radicleToggleBtn.setAttribute(
       'title',
-      profileDisabled ? 'Disabled for this profile in Settings' : 'libradicle addon not found'
+      profileDisabled ? 'Disabled for this profile in Settings' : 'freedom-radicled binary not found'
     );
   } else {
     radicleToggleBtn.classList.remove('disabled');
@@ -172,7 +172,7 @@ const refreshRadicleBinaryAvailability = () => {
     radicleBinaryAvailable = available;
     updateToggleAvailability();
     if (!available) {
-      pushDebug('libradicle addon not found - toggle disabled');
+      pushDebug('freedom-radicled binary not found - toggle disabled');
     }
   });
 };

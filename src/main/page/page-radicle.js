@@ -80,7 +80,7 @@
  *     for a tab in Agent custody, read live. A rule-answered write past the
  *     limit falls back to the prompt. "Always allow", the
  *     prompt's one choice outside custody, sets or clears the rule, by main.
- *   - Each write is its effect: the add-on signs and publishes in one call,
+ *   - Each write is its effect: the node signs and publishes in one call,
  *     so the guard runs just before it, after every wait main controls, and
  *     checks the name, the connection and the signing grant, custody and the
  *     rule for a rule-answered write, and the document's key, in the same run

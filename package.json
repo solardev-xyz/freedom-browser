@@ -78,8 +78,8 @@
     "dist:mac:notary-status": "dotenv -- node scripts/macos-notary.js status",
     "dist:mac:notary-log": "dotenv -- node scripts/macos-notary.js log",
     "dist:mac:staple-notary": "dotenv -- node scripts/macos-notary.js staple",
-    "dist:linux:arm64:docker": "docker run --rm -v \"$PWD\":/app -v /app/node_modules -v \"${ELECTRON_CACHE:-$HOME/Library/Caches/electron}\":/root/.cache/electron -w /app -e USE_SYSTEM_FPM=true --platform linux/arm64 node:24-trixie bash -c \"apt-get update && apt-get install -y ruby ruby-dev build-essential cmake xz-utils libarchive-tools curl git ca-certificates && gem install fpm --no-document && npm ci && npm run radicle:download && npm run ipfsd:download && npm run myotis:download && npm run dist -- --linux --arm64\"",
-    "dist:linux:x64:docker": "docker run --rm -v \"$PWD\":/app -v /app/node_modules -v \"${ELECTRON_CACHE:-$HOME/Library/Caches/electron}\":/root/.cache/electron -w /app -e USE_SYSTEM_FPM=true --platform linux/amd64 node:24-trixie bash -c \"apt-get update && apt-get install -y ruby ruby-dev build-essential cmake xz-utils libarchive-tools curl git ca-certificates && gem install fpm --no-document && npm ci && npm run radicle:download && npm run ipfsd:download && npm run myotis:download && npm run dist -- --linux --x64\"",
+    "dist:linux:arm64:docker": "docker run --rm -v \"$PWD\":/app -v /app/node_modules -v \"${ELECTRON_CACHE:-$HOME/Library/Caches/electron}\":/root/.cache/electron -w /app -e USE_SYSTEM_FPM=true --platform linux/arm64 node:24-trixie bash -c \"apt-get update && apt-get install -y ruby ruby-dev build-essential cmake xz-utils libarchive-tools curl git ca-certificates && gem install fpm --no-document && npm ci && npm run radicled:download && npm run ipfsd:download && npm run myotis:download && npm run dist -- --linux --arm64\"",
+    "dist:linux:x64:docker": "docker run --rm -v \"$PWD\":/app -v /app/node_modules -v \"${ELECTRON_CACHE:-$HOME/Library/Caches/electron}\":/root/.cache/electron -w /app -e USE_SYSTEM_FPM=true --platform linux/amd64 node:24-trixie bash -c \"apt-get update && apt-get install -y ruby ruby-dev build-essential cmake xz-utils libarchive-tools curl git ca-certificates && gem install fpm --no-document && npm ci && npm run radicled:download && npm run ipfsd:download && npm run myotis:download && npm run dist -- --linux --x64\"",
     "adblock:download": "node scripts/fetch-adblock-lists.js",
     "ant:download": "node scripts/fetch-ant.js",
     "bee-dev:download": "node scripts/fetch-bee-dev.js",
@@ -108,7 +108,6 @@
     "natives:download": "node scripts/prebuilt-natives.js fetch",
     "natives:pin": "node scripts/prebuilt-natives.js pin",
     "tor:reset": "rm -rf tor-data && echo 'Tor data reset.'",
-    "radicle:download": "node scripts/fetch-radicle-addon.js",
     "radicle:reset": "rm -rf radicle-data && echo 'Legacy repo-root Radicle data removed; managed profile data was not changed.'",
     "identity:reset": "rm -rf ant-data ipfs-data radicle-data identity-data && echo 'Legacy repo-root Ant/IPFS/Radicle/identity data removed; managed profile data was not changed.'",
     "dapp:reset": "node scripts/reset-dapp-permissions.js",
@@ -118,7 +117,6 @@
     "serve:updates": "node scripts/serve-updates.js",
     "start:test-updater": "ENABLE_DEV_UPDATER=true npm start",
     "postinstall": "install-electron && node scripts/better-sqlite3-prebuilds.js && electron-builder install-app-deps",
-    "radicle:build-addon": "node scripts/build-radicle-addon.js",
     "prestart": "node scripts/prepare-native-supervisors.js",
     "build:workspace-supervisor": "node scripts/build-macos-workspace-supervisor.js",
     "build:linux-workspace-supervisor": "node scripts/build-linux-workspace-supervisor.js",
@@ -188,13 +186,6 @@
       ],
       "extraResources": [
         {
-          "from": "radicle-bin/${os}-${arch}/",
-          "to": "radicle-bin",
-          "filter": [
-            "libradicle.node"
-          ]
-        },
-        {
           "from": "arti-bin/${os}-${arch}/",
           "to": "arti-bin",
           "filter": [
@@ -250,13 +241,6 @@
           "from": "out/linux-workspace-owner/${arch}/",
           "to": "linux-workspace-owner",
           "filter": ["freedom-linux-workspace-owner", "manifest.json"]
-        },
-        {
-          "from": "radicle-bin/${os}-${arch}/",
-          "to": "radicle-bin",
-          "filter": [
-            "libradicle.node"
-          ]
         },
         {
           "from": "arti-bin/${os}-${arch}/",
@@ -325,13 +309,6 @@
           "from": "out/windows-workspace/${arch}/",
           "to": "windows-workspace",
           "filter": ["*.exe", "manifest.json", "CODEX-*.txt", "CODEX-*.json"]
-        },
-        {
-          "from": "radicle-bin/${os}-${arch}/",
-          "to": "radicle-bin",
-          "filter": [
-            "libradicle.node"
-          ]
         },
         {
           "from": "arti-bin/${os}-${arch}/",

@@ -29,7 +29,6 @@ ipfs-bin/
 ipfs-data/
 dev-scripts/
 helios-bin/
-radicle-bin/
 radicle-data/
 arti-bin/
 tor-data/

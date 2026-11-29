@@ -1,7 +1,6 @@
 /**
  * The profile's Radicle node on the freedom-radicled service process
- * (freedom-core design 0008, step 6), in place of the add-on's in-process
- * node, for radicle-manager.js on the service, the default backend. The
+ * (freedom-core design 0008, step 6), for radicle-manager.js. The
  * process is radicled-client.js's; this is the node's life on it.
  *
  * - **The start** (0008, "Start, stop and reconciliation" and "The sealed
@@ -33,7 +32,8 @@
  *   down and the start waits again; once the reply has arrived, a lock stops
  *   nothing, and the start completes.
  * - **`key_file_present`** (0008, "The switch"): the home still holds
- *   `keys/radicle`, from the add-on. Once the process has exited, so the
+ *   `keys/radicle`, from an older build's in-process node (the libradicle
+ *   add-on, since removed). Once the process has exited, so the
  *   home's gate is free, the core runs the switch, `nodes.write_identity {
  *   node: 'radicle', home, alias, custody: 'sealed' }` with no wipe, which
  *   removes the key files and names the old identity in `node/dirty`. Only
@@ -57,8 +57,7 @@
  *   memory cap"), is a crash too; when the third is one, the node's failure
  *   says so.
  * - **Stop** is the process's end: `rad.shutdown`, and the kill 10 s after
- *   it. The exit is the proof that the node stopped, in place of the
- *   add-on's `isStarted()` (R-8).
+ *   it. The exit is the proof that the node stopped (R-8).
  * - **Reads** (`read`, `rad.read`) go to the running generation only, as
  *   radicle-service-backend.js sends them: none while it starts or after
  *   it ended (`stopped`).
@@ -95,10 +94,10 @@
  *   offers one. Tor going down under `socks5` is no change: the process
  *   stays, and fails closed. Generation numbers go on across processes, so
  *   a new policy's process is never taken for an older one.
- * - **Before the first spawn of each start**, a control socket the add-on
- *   left at `<home>/node/control.sock` is removed under the home's gate
- *   (`removeStaleControlSocket`), so the grant check doesn't refuse a home
- *   the add-on crashed on.
+ * - **Before the first spawn of each start**, a control socket an older
+ *   build's in-process node left at `<home>/node/control.sock` is removed
+ *   under the home's gate (`removeStaleControlSocket`), so the grant check
+ *   doesn't refuse a home that node crashed on.
  * - **Diagnostics** (design 0010, step 5): hello's confinement is logged at
  *   each spawn, and the build info and confinement are kept for the nodes
  *   panel.
@@ -127,8 +126,7 @@ const { policySource, supersedes } = require('./radicle-network');
 
 const HEALTH_INTERVAL_MS = 5_000;
 const STATS_FRESH_MS = 15_000;
-// rad.start's alias, as the add-on passes it: the service sets it only on a
-// home that has none yet.
+// rad.start's alias: the service sets it only on a home that has none yet.
 const DEFAULT_ALIAS = 'FreedomBrowser';
 const UNAVAILABLE = 'radicle_unavailable';
 const DIRECT = Object.freeze({ mode: 'direct' });

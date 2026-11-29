@@ -383,7 +383,7 @@ describe('radicle-ui', () => {
     expect(ctx.elements.radicleNodesSection.classList.contains('hidden')).toBe(false);
     expect(ctx.elements.radicleToggleBtn.classList.contains('disabled')).toBe(true);
     expect(ctx.debugMocks.pushDebug).toHaveBeenCalledWith(
-      'libradicle addon not found - toggle disabled'
+      'freedom-radicled binary not found - toggle disabled'
     );
     expect(ctx.radicleApi.onStatusUpdate).toHaveBeenCalledWith(expect.any(Function));
     expect(ctx.radicleApi.getStatus).not.toHaveBeenCalled();

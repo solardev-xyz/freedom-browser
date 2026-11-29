@@ -9,22 +9,18 @@ const { getLockDir } = require('./service-locks');
 const { getActiveProfile } = require('./profile-resolver');
 const embedded = require('./radicle-embedded');
 const { nodeBlockReason } = require('./core/node-identity-guard');
-const { withPrivateDir } = require('./private-files');
 const { writeFileAtomicSync } = require('./lib/atomic-file');
 const { isPrivateSender } = require('./private/private-sender');
 const { classifyWebContents } = require('./private/private-windows');
 // PRIVATE MODE GUARD (#1073): window.radicle requests reach the log lines
-// below inside the provider's private log context. The add-on's text can
+// below inside the provider's private log context. The node's text can
 // name its storage path, and a RID names the repository, so each goes
 // through redactForLog. The context alone redacts nothing.
 const { redactForLog, runWithPrivateLogContext } = require('./private/private-log-context');
 const { OUTCOME_UNKNOWN_MESSAGE } = require('./radicle/radicle-service-backend');
 const seedStatus = require('./radicle/seed-status');
 const { QuarantineView } = require('./radicle/radicle-quarantine');
-// What runs the node (plan B6): the freedom-radicled service, the default
-// since plan B16, or the add-on, development builds' rollback.
-const { radicleBackendKind } = require('./radicle/radicle-backend-kind');
-const { takeRadicleGate, withRadicleGate, addonHomeRefusal } = require('./radicle/radicled-gate');
+const { withRadicleGate } = require('./radicle/radicled-gate');
 const {
   MODE,
   updateService,
@@ -47,24 +43,11 @@ let lastError = null;
 let useInjectedIdentity = false;
 let lifecycleTail = Promise.resolve();
 let infoUpdatePromise = null;
-// The Radicle home's gate (freedom-core design 0008, "Spawn and lock" and
-// Rollback; radicle/radicled-gate.js), held for the add-on from before its
-// start until its shutdown proves it stopped: `{ hold, lost }`, `hold` null
-// in a development build without freedom-radicled (ungated). Null while no
-// node can hold the home. A stop that wasn't proved keeps it: the node may
-// still write the home (R-8).
-let homeGate = null;
-// The gate waits of the starts asked for and not yet past their gate. A
-// stop gives each up at once, begun or not, so it never waits out another
-// writer's hold (0008, Rollback). Under the service, every start asked for
-// and not yet settled: a stop, or a re-key, gives it up at once, at any of
-// its waits.
+// Every start asked for and not yet settled: a stop, or a re-key, gives it
+// up at once, at any of its waits.
 const gateWaits = new Set();
-// The failure a node reports when the holder of its home's gate ends under
-// it (0008, Rollback).
-const GATE_LOST = 'freedom-radicled hold-lock exited';
 
-// ---- the backend: the add-on, or the freedom-radicled service ----
+// ---- the node: the freedom-radicled service ----
 
 // The node on the service (radicle/radicled-node.js) while it starts, runs
 // or restarts; null otherwise. The last one, until its stop is proved, so a
@@ -72,12 +55,9 @@ const GATE_LOST = 'freedom-radicled hold-lock exited';
 let serviceNode = null;
 let lastServiceNode = null;
 
-const onService = () => radicleBackendKind() === 'service';
-
-// Radicle's repair as the chrome shows it, under the service (0008, "The
-// deadline" and "The escape", Main's view; plan B13): "still repairing"
-// with Retry, and the quarantined repositories with Remove
-// (radicle/radicle-quarantine.js). Empty under the add-on.
+// Radicle's repair as the chrome shows it (0008, "The deadline" and "The
+// escape", Main's view; plan B13): "still repairing" with Retry, and the
+// quarantined repositories with Remove (radicle/radicle-quarantine.js).
 const quarantineView = new QuarantineView({
   broadcast: (snapshot) => {
     for (const win of BrowserWindow.getAllWindows()) {
@@ -106,8 +86,7 @@ function quarantineNames(rids) {
 // repairing its data" (radicled-node.js's REPAIRING), with Retry.
 const stillRepairing = (node) => node?.failureCode === 'deadline';
 
-// Required when the service runs, not before: a run on the add-on (the
-// rollback) loads none of it.
+// Required at the node's first start, not when this module loads.
 function radicledNodeModule() {
   return require('./radicle/radicled-node');
 }
@@ -123,30 +102,12 @@ function routesRadicleThroughTor(settings = require('./settings-store').loadSett
   return require('./radicle/radicle-network').routesRadicleThroughTor(settings);
 }
 
-// The add-on, the rollback, has no network policy: it connects directly,
-// as it always has, whatever Route Radicle through Tor says (plan B18: the
-// setting is the service's). This says so in the log, and is only that: a
-// settings read that fails leaves the line out, and changes nothing.
-function warnAddonConnectsDirectly() {
-  let routed;
-  try {
-    routed = routesRadicleThroughTor();
-  } catch {
-    return;
-  }
-  if (routed) {
-    log.warn(
-      '[Radicle] The add-on backend connects directly: Route Radicle through Tor applies to freedom-radicled only'
-    );
-  }
-}
-
 // The network policy the service's process runs under (freedom-core design
 // 0008, "Modes"; plan B18): `direct`, or `socks5` through the endpoint
 // tor-manager offers Radicle when the profile routes Radicle through Tor
 // (radicle/radicle-network.js). Made at the service's first start, with
-// the setting's hook: a run on the add-on makes none of it, and tor-manager
-// is required when first asked, so a `direct` profile never loads it.
+// the setting's hook, and tor-manager is required when first asked, so a
+// `direct` profile never loads it.
 let radicleNetwork = null;
 
 function profileRadicleNetwork() {
@@ -171,13 +132,12 @@ function profileRadicleNetwork() {
   return network;
 }
 
-// The imports asked for on the service and not yet over (plan B14): the
+// The imports asked for and not yet over (plan B14): the
 // node is stopped for each, and the GitHub bridge's check doesn't require
 // it running meanwhile.
 let importsPending = 0;
 
-// Under the service, what the bound of the quit's Radicle leg adds to the
-// service's own: the kill 10 s after `rad.shutdown`, and up to 1 s for its
+// What the bound of the quit's Radicle leg adds to the service's own: the kill 10 s after `rad.shutdown`, and up to 1 s for its
 // exit to be reaped.
 const QUIT_REAP_MS = 1_000;
 
@@ -275,7 +235,7 @@ async function syncProfileMode() {
     // not published as disabled and stopped. The failed stop's error stays,
     // and a later stop can still recover. The service's stop is proved by
     // its process's exit; until then its node stays the last one.
-    if (onService() ? lastServiceNode !== null : embedded.isStarted()) return stopped;
+    if (lastServiceNode !== null) return stopped;
     updateService('radicle', { api: null, gateway: null, mode: MODE.DISABLED });
     setStatusMessage('radicle', 'Disabled for this profile');
     updateState(STATUS.STOPPED);
@@ -289,10 +249,9 @@ async function syncProfileMode() {
   return getCurrentStatus();
 }
 
-// The node's network, for the background start below: the add-on's, or,
-// under the service, `radicle-embedded.js`'s network operations on it
-// (`rad.connect_seeds` and `rad.clone`, as any other caller's), with the
-// peer count of the node's last stats.
+// The node's network, for the background start below: `radicle-embedded.js`'s
+// network operations on it (`rad.connect_seeds` and `rad.clone`, as any
+// other caller's), with the peer count of the node's last stats.
 function serviceNetwork(node) {
   return {
     connectSeeds: (timeoutMs) => embedded.connectSeeds(timeoutMs),
@@ -301,12 +260,12 @@ function serviceNetwork(node) {
   };
 }
 
-async function connectAndSeedDefault(network = embedded) {
+async function connectAndSeedDefault(network) {
   try {
     const bootstrap = await network.connectSeeds(15000);
     const connected = Number.isFinite(bootstrap.connected) ? bootstrap.connected : 0;
-    // v0.6.x returned only `{ connected }`; require at least one live peer
-    // while an older addon is still installed instead of treating 0/0 as ready.
+    // A reply with only `{ connected }` requires at least one live peer
+    // instead of treating 0/0 as ready.
     const target = Number.isFinite(bootstrap.target) ? bootstrap.target : 1;
     const attempted = Number.isFinite(bootstrap.attempted) ? bootstrap.attempted : connected;
     const elapsedMs = Number.isFinite(bootstrap.elapsedMs) ? bootstrap.elapsedMs : 0;
@@ -340,158 +299,9 @@ async function connectAndSeedDefault(network = embedded) {
   }
 }
 
-// A node whose stop was never proved (its shutdown rejected) may still be
-// running on the home: the add-on still counts it as started. Until a later
-// shutdown proves it stopped, only a stop (the recovery) may run; a start
-// or an alias change is refused, and the shutdown's error stays (R-8).
-function stopUnproved() {
-  return currentState !== STATUS.RUNNING && embedded.isStarted();
-}
-
+// What a stop that proved nothing leaves as the error (R-8): the node may
+// still run on the home until a later stop proves it stopped.
 const UNPROVED_STOP_MESSAGE = 'The Radicle node did not stop; stop it again before starting it';
-
-/** Takes the home's gate for the add-on about to start; `signal` gives up
- * the wait. The add-on, the rollback, runs only under it (0008, Rollback):
- * a development build without freedom-radicled is refused too. Rejects
- * with a RadicleGateError. */
-async function takeHomeGate(home, signal) {
-  const gate = { hold: null, lost: false };
-  gate.hold = await takeRadicleGate(home, {
-    signal,
-    required: true,
-    onLost: () => onHomeGateLost(gate),
-  });
-  homeGate = gate;
-  return gate;
-}
-
-async function releaseHomeGate() {
-  const gate = homeGate;
-  homeGate = null;
-  await gate?.hold?.release();
-}
-
-/**
- * The gate's holder ended under the node: another gated writer (the
- * service, a profile delete, the core's identity write) could now take the
- * home while the add-on writes to it. A running node stops, with the loss as
- * its error, and the user starts it again, which takes the gate again. A
- * start still under way checks for the loss itself, before its node starts
- * and once it has.
- */
-function onHomeGateLost(gate) {
-  gate.lost = true;
-  if (homeGate !== gate || currentState !== STATUS.RUNNING) return;
-  void enqueueLifecycle(async () => {
-    if (homeGate !== gate) return;
-    try {
-      await stopNode({ error: GATE_LOST });
-    } catch {
-      // Reported through the status.
-    }
-  });
-}
-
-function startRadicleInternal(options = {}) {
-  return onService() ? startServiceInternal(options) : startAddonInternal(options);
-}
-
-async function startAddonInternal({ signal = null } = {}) {
-  if (currentState === STATUS.RUNNING) return getCurrentStatus();
-  if (stopUnproved()) {
-    // Before prepareRadicleDataDir() or embedded.start(): nothing touches
-    // the home a node may still hold.
-    if (currentState !== STATUS.ERROR) updateState(STATUS.ERROR, UNPROVED_STOP_MESSAGE);
-    log.warn('[Radicle] Not starting: the last stop was never proved');
-    return getCurrentStatus();
-  }
-  if (isDisabledForProfile()) {
-    updateService('radicle', { api: null, gateway: null, mode: MODE.DISABLED });
-    setStatusMessage('radicle', 'Node disabled for this profile');
-    updateState(STATUS.STOPPED);
-    return getCurrentStatus();
-  }
-  const identityBlock = nodeBlockReason('radicle');
-  if (identityBlock) {
-    clearService('radicle');
-    updateState(STATUS.ERROR, identityBlock);
-    return getCurrentStatus();
-  }
-  if (!embedded.isAvailable()) {
-    const message = 'libradicle addon is not installed';
-    clearService('radicle');
-    updateState(STATUS.ERROR, message);
-    return getCurrentStatus();
-  }
-
-  updateState(STATUS.STARTING);
-  try {
-    // A legacy home's carry-over, if one is due, runs under the gate of its
-    // own (profile-paths.js) and is done by now.
-    const radHome = await prepareRadicleDataDir();
-    // The home's gate, before anything here reads or writes the home's
-    // files (0008, Rollback): the add-on is a writer the gate excludes, as
-    // the service is, and runs only under it. Held until a shutdown proves
-    // the node stopped (stopNode); a start that leaves no node lets it go
-    // (below).
-    const gate = await takeHomeGate(radHome, signal);
-    // Under the gate, so no service switches the home meanwhile: without
-    // keys/radicle, the add-on would start as a new identity.
-    const refused = addonHomeRefusal(radHome);
-    if (refused) {
-      log.warn('[Radicle] Not starting the add-on: its home has no keys/radicle');
-      clearService('radicle');
-      updateState(STATUS.ERROR, refused);
-      return getCurrentStatus();
-    }
-    // The home is owner-only now (profile-paths). Its keys/ is opened
-    // through the home's handle, never through a link. The node opens
-    // keys/radicle by its path, following a link there: a key that is a
-    // link, not a regular file of ours, or not owner-only once narrowed
-    // stops the start, and so does such a home or keys/. Keys an older
-    // build left with the umask's modes are narrowed (K-3).
-    withPrivateDir(radHome, (home) =>
-      home.openDir('keys', { create: false })?.requirePrivate('radicle')
-    );
-    // Again at the boundary: an identity write may have begun meanwhile.
-    const blockedNow = nodeBlockReason('radicle');
-    if (blockedNow) {
-      clearService('radicle');
-      updateState(STATUS.ERROR, blockedNow);
-      return getCurrentStatus();
-    }
-    if (gate.lost) throw new Error(GATE_LOST);
-    warnAddonConnectsDirectly();
-    const result = await embedded.start(radHome, 'FreedomBrowser');
-    // The gate went while the node started: it never runs ungated.
-    if (gate.lost) {
-      await stopNode({ error: GATE_LOST });
-      return getCurrentStatus();
-    }
-    updateService('radicle', {
-      api: 'radapi://local',
-      gateway: 'radapi://local',
-      mode: MODE.EMBEDDED,
-    });
-    setStatusMessage('radicle', null);
-    updateState(STATUS.RUNNING);
-    log.info('[Radicle] Embedded node started:', result.did);
-    void connectAndSeedDefault();
-    return getCurrentStatus();
-  } catch (err) {
-    clearService('radicle');
-    // A wait for the gate a stop gave up: nothing started, nothing failed.
-    if (err?.name === 'RadicleGateError' && err.code === 'cancelled') {
-      updateState(STATUS.STOPPED);
-    } else {
-      updateState(STATUS.ERROR, err.message);
-    }
-    return getCurrentStatus();
-  } finally {
-    // A start that left no node holds no gate.
-    if (!embedded.isStarted()) await releaseHomeGate();
-  }
-}
 
 /**
  * The node on the freedom-radicled service (radicle/radicled-node.js;
@@ -503,7 +313,7 @@ async function startAddonInternal({ signal = null } = {}) {
  * changing nothing, and the stop's own op, queued after it, publishes the
  * state. So a stop never waits for an unlock.
  */
-async function startServiceInternal({ signal = null } = {}) {
+async function startRadicleInternal({ signal = null } = {}) {
   if (signal?.aborted) return getCurrentStatus();
   // One node at a time: one that is starting, waiting for the unlock or
   // restarting is this start already.
@@ -656,16 +466,15 @@ function handleServiceNodeChange(state, node) {
   }
 }
 
-// Stops the service node: resolves once its process has exited, the proof
-// it stopped, which the add-on's `isStarted()` gave (R-8). `error` is what
-// the stop leaves as the status's error, if anything. The node stays the
-// last one until that proof. A stop that rejects proved nothing: as the
-// add-on's, it records the error and throws, and the node stays the last
-// one, so a later stop asks it again (RadicledNode's stop runs again after
-// one that rejected), and a start or an alias change waits for that proof
-// first. The home's gate, which the process holds while it lives, keeps
-// every other writer out meanwhile.
-async function stopServiceNode({ error = null } = {}) {
+// Stops the node: resolves once its process has exited, the proof it
+// stopped (R-8). `error` is what the stop leaves as the status's error, if
+// anything. The node stays the last one until that proof. A stop that
+// rejects proved nothing: it records the error and throws, and the node
+// stays the last one, so a later stop asks it again (RadicledNode's stop
+// runs again after one that rejected), and a start or an alias change waits
+// for that proof first. The home's gate, which the process holds while it
+// lives, keeps every other writer out meanwhile.
+async function stopNode({ error = null } = {}) {
   const node = serviceNode ?? lastServiceNode;
   if (!node && currentState === STATUS.STOPPED) return;
   updateState(STATUS.STOPPING);
@@ -686,39 +495,11 @@ async function stopServiceNode({ error = null } = {}) {
 
 function startRadicle() {
   // Made as the start is asked for, so a stop asked for after it gives up
-  // its gate wait (the add-on's) or the start itself (the service's) even
-  // before the start has begun.
+  // the start even before it has begun.
   const { signal, done } = startCancel();
   const started = enqueueLifecycle(() => startRadicleInternal({ signal }));
   started.then(done, done);
   return started;
-}
-
-// Stop the node, on its backend.
-function stopNode(options = {}) {
-  return onService() ? stopServiceNode(options) : stopAddonNode(options);
-}
-
-// Stop the add-on's node. Resolves once the add-on proved it stopped (its
-// shutdown joined the node's thread), and its home's gate is let go;
-// otherwise records the error and throws, the gate still held. `error` is
-// what a proved stop leaves as the status's error (the gate's loss), if
-// anything.
-async function stopAddonNode({ error = null } = {}) {
-  // Stopped, and proved stopped: the add-on no longer counts it as started.
-  if (currentState === STATUS.STOPPED && !embedded.isStarted()) return;
-  updateState(STATUS.STOPPING);
-  try {
-    await embedded.shutdown();
-  } catch (err) {
-    clearService('radicle');
-    updateState(STATUS.ERROR, err.message);
-    throw err;
-  }
-  // Proved stopped: the gate goes last.
-  await releaseHomeGate();
-  clearService('radicle');
-  updateState(error ? STATUS.ERROR : STATUS.STOPPED, error);
 }
 
 async function stopRadicleInternal() {
@@ -731,7 +512,7 @@ async function stopRadicleInternal() {
 }
 
 function stopRadicle() {
-  // A start still waiting for the home's gate gives up at once.
+  // A start still under way gives up at once.
   for (const gateWait of gateWaits) gateWait.abort();
   // The service node stops at once too, whatever it waits for (an unlock, a
   // restart's back-off, its start steps): `rad.shutdown` goes now, and its
@@ -741,16 +522,14 @@ function stopRadicle() {
 }
 
 /**
- * The Radicle leg of the quit's wind-down (index.js). Under the service,
- * 0008's 10 s leg ("Start, stop and reconciliation", Quit): `rad.shutdown`
- * goes at once, the process is killed 10 s after it, and the leg ends once
- * it has exited, or 1 s after the kill whatever happened, which keeps it
- * under SHUTDOWN_WATCHDOG_MS's 20 s beside Tor's equal leg. The add-on's
- * stop is today's.
+ * The Radicle leg of the quit's wind-down (index.js), 0008's 10 s leg
+ * ("Start, stop and reconciliation", Quit): `rad.shutdown` goes at once, the
+ * process is killed 10 s after it, and the leg ends once it has exited, or
+ * 1 s after the kill whatever happened, which keeps it under
+ * SHUTDOWN_WATCHDOG_MS's 20 s beside Tor's equal leg.
  */
 function stopRadicleAtQuit({ setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   const stopped = stopRadicle();
-  if (!onService()) return stopped;
   const { SHUTDOWN_GRACE_MS } = require('./radicle/radicled-client');
   return new Promise((resolve) => {
     const timer = setTimer(() => {
@@ -769,17 +548,15 @@ function stopRadicleAtQuit({ setTimer = setTimeout, clearTimer = clearTimeout } 
 // ---- the running generation's identity, and write admission ----
 
 /**
- * The running node's identity under the service (freedom-core design 0008,
- * Main's side, "The active identity belongs to the generation"):
+ * The running node's identity (freedom-core design 0008, Main's side, "The
+ * active identity belongs to the generation"):
  * `rad.identity`'s reply for the generation that runs now, `{ did, nid,
  * alias, ephemeral }`, kept and dropped with it (radicle/radicled-node.js).
  * The same frozen object while that generation runs, so a value kept for it
  * (cob-service.js's identity) can be told from one kept for another. Null
- * with no generation running, and under the add-on, whose paths are
- * today's.
+ * with no generation running.
  */
 function activeRadicleIdentity() {
-  if (!onService()) return null;
   return serviceNode?.activeIdentity() ?? null;
 }
 
@@ -792,16 +569,15 @@ const NEEDS_VAULT_MESSAGE =
 
 /**
  * Whether main may send a COB write or the import now (0008, Main's side):
- * `{ reason: 'needs_vault', message }` while the service's running
- * generation is `ephemeral`, else null. Main refuses such a write before
+ * `{ reason: 'needs_vault', message }` while the running generation is
+ * `ephemeral`, else null. Main refuses such a write before
  * anything is sent, and the service would refuse it again.
  *
  * The running generation alone decides: creating, locking, unlocking or
  * deleting the vault changes nothing until the next start, so a throwaway
  * node keeps refusing after a vault is created, and a node with the derived
  * key keeps admitting after a lock or a delete. With no generation running
- * the write's own path answers (the node isn't running). Under the add-on,
- * null: today's paths.
+ * the write's own path answers (the node isn't running).
  */
 function radicleWriteRefusal() {
   return activeRadicleIdentity()?.ephemeral === true
@@ -815,27 +591,22 @@ function requireRunning() {
     : failure('RADICLE_NOT_RUNNING', 'Radicle node is not running');
 }
 
-// The seed paths' reads. Under the service each is collected, its value
-// used inside its scope (0008, "JSON results"): none leaves it.
+// The seed paths' reads. Each is collected, its value used inside its
+// scope (0008, "JSON results"): none leaves it.
 async function repoExists(rid) {
   try {
-    if (onService()) await embedded.callScoped('repo_info', { rid }, async () => {});
-    else await embedded.repoInfo(rid);
+    await embedded.callScoped('repo_info', { rid }, async () => {});
     return true;
   } catch {
     return false;
   }
 }
 
-async function getSeederCount(rid) {
-  if (onService()) {
-    return embedded.callScoped('seeders', { rid }, async (info) => info?.seeding);
-  }
-  return (await embedded.seeders(rid)).seeding;
+function getSeederCount(rid) {
+  return embedded.callScoped('seeders', { rid }, async (info) => info?.seeding);
 }
 
-// The fetch: the add-on's clone, or under the service `rad.clone` with its
-// `rad.progress` events (radicle-embedded.js), whose peer failures past 8
+// The fetch: `rad.clone` with its `rad.progress` events (radicle-embedded.js), whose peer failures past 8
 // may come folded into one summary (seed-status.js).
 function startTrackedFetch(rid, onStatus) {
   const publishStatus = (status) => {
@@ -874,10 +645,7 @@ async function seedRepository(rid, onStatus) {
 async function isSeeded(fullRid) {
   const seeded = (repos) => Array.isArray(repos) && repos.some((repo) => repo?.rid === fullRid);
   try {
-    if (onService()) {
-      return await embedded.callScoped('list_seeded_repos', {}, async (repos) => seeded(repos));
-    }
-    return seeded(await embedded.listSeededRepos());
+    return await embedded.callScoped('list_seeded_repos', {}, async (repos) => seeded(repos));
   } catch (err) {
     log.warn(
       `[Radicle] Could not read seeding policies for ${redactForLog(fullRid)}:`,
@@ -952,12 +720,12 @@ async function cancelCloneWithRetry(rid) {
   return false;
 }
 
-/** Whether `err` is a write's `outcome_unknown` on the service: an unseed
- * it took and didn't confirm (0008, Writes), which may have been made. */
+/** Whether `err` is a write's `outcome_unknown`: an unseed the service
+ * took and didn't confirm (0008, Writes), which may have been made. */
 const outcomeUnknown = (err) => err?.code === 'outcome_unknown';
 
 /**
- * Stop seeding `rid`. Under the service it is `rad.unseed` (0008, Writes),
+ * Stop seeding `rid`: `rad.unseed` (0008, Writes),
  * on the generation running when it is asked: a write, so one whose outcome
  * main can't know answers OUTCOME_UNKNOWN and is never sent again, not even
  * as the re-apply after a fetch in flight.
@@ -974,15 +742,13 @@ async function unseedRepository(rid) {
   // cancellation can only be observed when that call returns. Re-apply
   // the policy afterward to prevent a late clone from leaving the repo
   // seeded after the user explicitly unseeded it, even if the immediate
-  // unseed attempt fails. On the service, not after an unseed whose outcome
-  // is unknown: that would send it again.
+  // unseed attempt fails. Not after an unseed whose outcome is unknown:
+  // that would send it again.
   if (fetchDone) {
-    const again = onService()
-      ? unseeded.then(
-          () => true,
-          (err) => !outcomeUnknown(err)
-        )
-      : true;
+    const again = unseeded.then(
+      () => true,
+      (err) => !outcomeUnknown(err)
+    );
     void Promise.all([fetchDone, cancellation, again])
       .then(([, , reapply]) => (reapply ? embedded.unseedRepo(fullRid) : undefined))
       .catch((err) =>
@@ -1004,13 +770,12 @@ async function unseedRepository(rid) {
   }
 }
 
-// Under the service (0008, "JSON results"): the counts from the composed
-// `node_info`, collected, beside the libradicle build the process links and
+// The counts from the composed `node_info` (0008, "JSON results"), collected, beside the libradicle build the process links and
 // the confinement it got, for the nodes panel (design 0010, step 5). Its
 // `repos_total` is null when the service couldn't list the repositories,
 // as today's count is; a `node_info` that fails, `status` with it, is
 // GET_CONNECTIONS_FAILED.
-async function getServiceConnections() {
+async function getConnections() {
   const node = serviceNode;
   const diagnostics = {
     version: node?.version ?? null,
@@ -1038,40 +803,6 @@ async function getServiceConnections() {
       count: 0,
       reposCount: null,
       ...diagnostics,
-    });
-  }
-}
-
-async function getConnections() {
-  if (onService()) return getServiceConnections();
-  const unavailable = requireRunning();
-  if (unavailable) {
-    return {
-      ...unavailable,
-      count: 0,
-      reposCount: null,
-      version: embedded.getVersion(),
-    };
-  }
-  try {
-    const { connectedPeers } = await embedded.status();
-    let reposCount = null;
-    try {
-      const repos = await embedded.listRepos();
-      reposCount = Array.isArray(repos) ? repos.length : null;
-    } catch (err) {
-      log.warn('[Radicle] Could not read seeded repository count:', redactForLog(err.message));
-    }
-    return success({
-      count: connectedPeers,
-      reposCount,
-      version: embedded.getVersion(),
-    });
-  } catch (err) {
-    return failure('GET_CONNECTIONS_FAILED', err.message, undefined, {
-      count: 0,
-      reposCount: null,
-      version: embedded.getVersion(),
     });
   }
 }
@@ -1106,7 +837,7 @@ function hasInjectedIdentity() {
 }
 
 function checkBinary() {
-  return onService() ? radicledNodeModule().RadicledNode.isAvailable() : embedded.isAvailable();
+  return radicledNodeModule().RadicledNode.isAvailable();
 }
 
 function getNodeAlias() {
@@ -1137,26 +868,7 @@ function setNodeAlias(alias) {
       'Alias must be 1–32 bytes with no whitespace or control characters'
     ));
   }
-  if (onService()) return setServiceNodeAlias(alias);
-  return enqueueLifecycle(async () => {
-    if (stopUnproved()) {
-      return failure('RADICLE_NOT_STOPPED', UNPROVED_STOP_MESSAGE);
-    }
-    const restart = currentState === STATUS.RUNNING;
-    if (restart) {
-      await stopRadicleInternal();
-      // A stop that wasn't proved: nothing is written or restarted.
-      if (stopUnproved()) return failure('RADICLE_NOT_STOPPED', lastError || UNPROVED_STOP_MESSAGE);
-    }
-    const radHome = await prepareRadicleDataDir();
-    try {
-      await writeAlias(radHome, alias);
-    } catch (err) {
-      return failure('ALIAS_WRITE_FAILED', err.message);
-    }
-    if (restart) await startRadicleInternal();
-    return success({ alias, restarted: restart });
-  });
+  return changeNodeAlias(alias);
 }
 
 /**
@@ -1185,9 +897,8 @@ async function writeAlias(radHome, alias) {
 }
 
 /**
- * setNodeAlias under the service (freedom-core design 0008, "Identity
- * changes" and the parity table's `alias`): the add-on's steps, in one
- * lifecycle-queue operation.
+ * setNodeAlias's change (freedom-core design 0008, "Identity changes" and
+ * the parity table's `alias`), in one lifecycle-queue operation.
  *  - A node that runs, or restarts after a crash, stops, and its process's
  *    exit proves it; a stop that proves nothing answers RADICLE_NOT_STOPPED,
  *    with nothing written or started. A node that failed may still be
@@ -1197,12 +908,12 @@ async function writeAlias(radHome, alias) {
  *    is a new process, and `rad.start`'s alias names only a home that has
  *    none, so the node reads the new alias from config.json (its
  *    `identity.alias`). The start's cancel is registered with the request,
- *    as a re-key's (withServiceStopped): a stop asked for from then on,
+ *    as a re-key's (withRadicleStopped): a stop asked for from then on,
  *    while this op still waits in the queue (behind a start, say) as much
  *    as once it runs, gives the start up.
  * `restarted` says whether the node is running again.
  */
-function setServiceNodeAlias(alias) {
+function changeNodeAlias(alias) {
   // A node runs, or a start is asked for and not yet settled (each holds a
   // cancel until it settles): there may be one to start again.
   const mayRestart = currentState === STATUS.RUNNING || serviceNode !== null || gateWaits.size > 0;
@@ -1418,59 +1129,29 @@ async function seedFromPrivateWindow(event, rid, onStatus) {
 }
 
 /**
- * Run `work` with the node stopped (R-8): the wipe and key write of an
- * identity re-injection, which must never run under a live node. Under the
- * service, the identity change: the core's write, which takes the home's
+ * Run `work` with the node stopped (R-8): the identity change, which must
+ * never run under a live node: the core's write, which takes the home's
  * gate the stopped process let go (freedom-core design 0008, "Identity
  * changes"; identity-manager.js changeRadicleIdentityOnService).
  *
  * One lifecycle-queue operation, so every start, stop, alias change and
- * other re-key queues behind it. Inside it, once the earlier operations
- * have run:
- *  - it notes whether the node is running,
- *  - stops it and requires proof that it stopped: the add-on's (a stop
- *    without that proof throws, and `work` never runs), or under the
- *    service the process's exit,
- *  - awaits `work`,
- *  - and in `finally` starts the node again if it was running: as the new
- *    identity, or as the old one when `work` failed before its key write.
- *    A start the identity write left blocked (node-identity-guard.js) is
- *    refused with its reason: the node stays stopped.
+ * other re-key queues behind it. When it is asked for, a start asked
+ * for and not yet settled, and the node, stop at once, as for stopRadicle:
+ * the start may be waiting for the vault, and this op would otherwise queue
+ * behind it. Inside the op, the stop requires its proof, the process's
+ * exit (a stop without it throws, and `work` never runs), then `work` runs.
+ * If the node was running or starting, it starts again after the work: as
+ * the new identity, or as the old one when `work` failed before its write;
+ * a start the identity write left blocked (node-identity-guard.js) is
+ * refused with its reason, and the node stays stopped.
+ * That restart's cancel is registered now, with the re-key's request: a
+ * stop asked for at any point of the re-key, its work included, gives the
+ * restart up, before it has begun or once it has.
  * @template T
  * @param {() => Promise<T>} work
  * @returns {Promise<T>} work's result
  */
 function withRadicleStopped(work) {
-  if (onService()) return withServiceStopped(work);
-  return enqueueLifecycle(async () => {
-    const wasRunning = currentState === STATUS.RUNNING || embedded.isStarted();
-    await stopNode();
-    if (embedded.isStarted()) {
-      throw new Error('The Radicle node did not stop, so its data was not reset');
-    }
-    try {
-      return await work();
-    } finally {
-      if (wasRunning) {
-        const restarted = await startRadicleInternal();
-        if (restarted.status !== STATUS.RUNNING) {
-          log.warn('[Radicle] Node did not restart after the re-key:', restarted.error);
-        }
-      }
-    }
-  });
-}
-
-/**
- * withRadicleStopped under the service. When it is asked for, a start asked
- * for and not yet settled, and the node, stop at once, as for stopRadicle:
- * the start may be waiting for the vault, and this op would otherwise queue
- * behind it. If either was running or starting, the node starts again after
- * the work, and that restart's cancel is registered now, with the re-key's
- * request: a stop asked for at any point of the re-key, its work included,
- * gives the restart up, before it has begun or once it has.
- */
-function withServiceStopped(work) {
   const startPending = gateWaits.size > 0;
   for (const start of gateWaits) start.abort();
   const wasRunning = currentState === STATUS.RUNNING || serviceNode !== null || startPending;
@@ -1524,7 +1205,7 @@ const importRefusal = (code, message) => Object.assign(new Error(message), { cod
 function importRepoOnService(source, name, description, defaultBranch) {
   importsPending += 1;
   // Registered now, with the request: a stop asked for at any point
-  // aborts it (stopRadicle, withServiceStopped).
+  // aborts it (stopRadicle, withRadicleStopped).
   const cancel = startCancel();
   const imported = enqueueLifecycle(async () => {
     if (cancel.signal.aborted) {
@@ -1623,7 +1304,6 @@ function registerRadicleIpc() {
 module.exports = {
   registerRadicleIpc,
   createRadicleLifecycle,
-  radicleBackendKind,
   startRadicle,
   stopRadicle,
   stopRadicleAtQuit,

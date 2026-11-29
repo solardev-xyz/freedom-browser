@@ -3,8 +3,7 @@ const os = require('os');
 const path = require('path');
 const { EventEmitter: MockEventEmitter } = require('events');
 
-const mockDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-github-bridge-'));
-const mockTempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-github-import-'));
+const mockDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-bridge-data-'));
 const mockHandlers = new Map();
 const mockIpcMain = { handle: jest.fn((channel, fn) => mockHandlers.set(channel, fn)) };
 
@@ -16,29 +15,38 @@ const mockExecFile = jest.fn((command, args, options, callback) => {
   cb(null, { stdout, stderr: '' });
 });
 
+// The node's calls (radicle-embedded.js): its collected `list_repos`, the
+// value handed to the bridge's scope (`mockRepos` unless a test answers),
+// and the import, radicle-manager's one-shot import process.
+let mockRepos = [];
 const mockEmbedded = {
-  isAvailable: jest.fn(() => true),
-  listRepos: jest.fn(async () => []),
+  callScoped: jest.fn(async (op, _args, scope) => {
+    if (op !== 'list_repos') throw new Error(`unexpected collected read ${op}`);
+    return scope(mockRepos, { signal: null, bytes: 1 });
+  }),
   importRepo: jest.fn(async () => ({ rid: 'rad:z6mkt4nativeimport123' })),
 };
 
 jest.mock('electron', () => ({ ipcMain: mockIpcMain }));
 jest.mock('child_process', () => ({ execFile: mockExecFile }));
 jest.mock('./radicle-manager', () => ({
-  // The add-on: no service generation, so no write refusal (plan B10).
-  activeRadicleIdentity: jest.fn(() => null),
+  // freedom-radicled is there, its node runs, and no generation runs with a
+  // throwaway key (plan B10).
+  checkBinary: jest.fn(() => true),
+  radicleImportPending: jest.fn(() => false),
   radicleWriteRefusal: jest.fn(() => null),
-  getRadicleDataPath: jest.fn(() => mockDataDir),
   getCurrentStatus: jest.fn(() => ({ status: 'running', error: null })),
   isDisabledForProfile: jest.fn(() => false),
   STATUS: { RUNNING: 'running' },
 }));
 jest.mock('./radicle-embedded', () => mockEmbedded);
 jest.mock('./profile-paths', () => ({
-  createProfileTempDir: jest.fn(() =>
-    require('fs').mkdtempSync(require('path').join(mockTempRoot, 'run-'))
-  ),
   prepareRadicleDataDir: jest.fn(async () => mockDataDir),
+}));
+// The private-window refusal of imports is radicle-service-import.test.js's;
+// here a sender is private only when the test says so.
+jest.mock('./private/private-sender', () => ({
+  isPrivateSender: (event) => event?.private === true,
 }));
 jest.mock('https', () => ({
   request: jest.fn((_url, _opts, callback) => {
@@ -61,27 +69,25 @@ jest.mock('https', () => ({
 
 const IPC = require('../shared/ipc-channels');
 const { registerGithubBridgeIpc, validateGitHubUrl, cleanupTempDirs } = require('./github-bridge');
-
-// The add-on's tests select it (FREEDOM_RADICLE_BACKEND=addon, development
-// builds' rollback): freedom-radicled is the default (freedom-core design
-// 0008, step 7; the radicled step-5 plan's B16). The service's own tests are
-// radicle-service-*.test.js.
-const originalRadicleBackend = process.env.FREEDOM_RADICLE_BACKEND;
-beforeEach(() => {
-  process.env.FREEDOM_RADICLE_BACKEND = 'addon';
-});
-afterAll(() => {
-  if (originalRadicleBackend === undefined) delete process.env.FREEDOM_RADICLE_BACKEND;
-  else process.env.FREEDOM_RADICLE_BACKEND = originalRadicleBackend;
-});
+const manager = require('./radicle-manager');
 
 beforeAll(() => registerGithubBridgeIpc());
-afterEach(() => jest.clearAllMocks());
+afterEach(() => {
+  jest.clearAllMocks();
+  mockRepos = [];
+});
 afterAll(() => {
   cleanupTempDirs();
   fs.rmSync(mockDataDir, { recursive: true, force: true });
-  fs.rmSync(mockTempRoot, { recursive: true, force: true });
 });
+
+/** The clone directory the import's `git clone` wrote into, if it ran. */
+const cloneDir = () => {
+  const call = mockExecFile.mock.calls.find(
+    ([command, args]) => command === 'git' && args[0] === 'clone'
+  );
+  return call ? path.dirname(call[1][2]) : null;
+};
 
 test('validates GitHub URLs and shorthand', () => {
   expect(validateGitHubUrl('https://github.com/openai/project')).toMatchObject({
@@ -149,31 +155,63 @@ test('bridge check keeps a repo named .git instead of stripping it to empty', as
   expect(validateGitHubUrl('https://github.com/x/.git')).toMatchObject({
     valid: true, owner: 'x', repo: '.git',
   });
-  mockEmbedded.listRepos.mockResolvedValueOnce([
+  mockRepos = [
     { rid: 'rad:z6mkt4unrelated123', description: 'Imported from github.com/x/other' },
-  ]);
+  ];
   await expect(
     mockHandlers.get(IPC.GITHUB_BRIDGE_CHECK_EXISTING)(null, 'https://github.com/x/.git')
   ).resolves.toEqual({ success: true, bridged: false });
+  expect(mockEmbedded.callScoped).toHaveBeenCalledWith('list_repos', {}, expect.any(Function));
 });
 
-test('native addon is the only Radicle import prerequisite', async () => {
-  await expect(mockHandlers.get(IPC.GITHUB_BRIDGE_CHECK_PREREQUISITES)()).resolves.toMatchObject({
-    success: true,
-    gitVersion: 'git version 2.50.0',
+// The bridge's availability (plan B14): git, the freedom-radicled binary and
+// a running node, which an import in progress stops for its while.
+describe('the import prerequisites', () => {
+  const prerequisites = () => mockHandlers.get(IPC.GITHUB_BRIDGE_CHECK_PREREQUISITES)({});
+  afterEach(() => {
+    manager.checkBinary.mockReturnValue(true);
+    manager.radicleImportPending.mockReturnValue(false);
+    manager.getCurrentStatus.mockReturnValue({ status: 'running', error: null });
+  });
+
+  test('git, the freedom-radicled binary and a running node', async () => {
+    await expect(prerequisites()).resolves.toMatchObject({
+      success: true,
+      gitVersion: 'git version 2.50.0',
+    });
+  });
+
+  test('without the freedom-radicled binary: refused, at the Radicle step', async () => {
+    manager.checkBinary.mockReturnValue(false);
+    await expect(prerequisites()).resolves.toEqual({
+      success: false,
+      error: { code: 'RADICLE_BINARY_MISSING', message: 'freedom-radicled binary not found' },
+      step: 'checking-radicle',
+    });
+  });
+
+  test('a node that is not running is refused, unless an import has stopped it', async () => {
+    manager.getCurrentStatus.mockReturnValue({ status: 'stopped', error: null });
+    await expect(prerequisites()).resolves.toEqual({
+      success: false,
+      error: { code: 'RADICLE_NOT_RUNNING', message: 'Radicle node is not running' },
+      step: 'checking-radicle',
+    });
+    manager.radicleImportPending.mockReturnValue(true);
+    await expect(prerequisites()).resolves.toMatchObject({ success: true });
   });
 });
 
-test('detects native repositories by the persisted source description', async () => {
-  mockEmbedded.listRepos.mockResolvedValueOnce([
+test('detects repositories by the persisted source description', async () => {
+  mockRepos = [
     { rid: 'rad:z6mkt4existing123', description: 'Imported from github.com/openai/project' },
-  ]);
+  ];
   await expect(
     mockHandlers.get(IPC.GITHUB_BRIDGE_CHECK_EXISTING)(null, 'https://github.com/openai/project')
   ).resolves.toMatchObject({ success: true, bridged: true, rid: 'z6mkt4existing123' });
 });
 
-test('imports a GitHub checkout directly through libradicle', async () => {
+test("imports a GitHub checkout through the node's import, cloned outside the profile", async () => {
   const sender = { isDestroyed: () => false, send: jest.fn() };
   await expect(
     mockHandlers.get(IPC.GITHUB_BRIDGE_IMPORT)(
@@ -193,12 +231,18 @@ test('imports a GitHub checkout directly through libradicle', async () => {
     'Native project',
     'main'
   );
+  // The clone is in the OS's temporary directory, named by its real path
+  // (freedom-core design 0010, D5), and the import is handed its checkout.
+  const [repoDir] = mockEmbedded.importRepo.mock.calls[0];
+  expect(path.dirname(repoDir)).toBe(cloneDir());
+  expect(path.dirname(cloneDir())).toBe(fs.realpathSync.native(os.tmpdir()));
+  expect(path.basename(cloneDir())).toMatch(/^freedom-github-bridge-/);
   // The clone's temp dir is removed (asynchronously, #513) before the import
   // resolves.
-  expect(fs.readdirSync(mockTempRoot)).toEqual([]);
+  expect(fs.existsSync(cloneDir())).toBe(false);
 });
 
-test('does not report success or persist a bridge when native import returns an invalid RID', async () => {
+test('does not report success or persist a bridge when the import returns an invalid RID', async () => {
   mockEmbedded.importRepo.mockResolvedValueOnce({ rid: 'not-a-radicle-id' });
   const sender = { isDestroyed: () => false, send: jest.fn() };
   await expect(
@@ -216,11 +260,10 @@ test('does not report success or persist a bridge when native import returns an 
   );
 });
 
-// Plan B10 (freedom-core design 0008, `needs_vault`): under the Radicle
-// service, while the running generation has a throwaway key, the import is
-// refused in main before anything is sent.
+// Plan B10 (freedom-core design 0008, `needs_vault`): while the running
+// generation has a throwaway key, the import is refused in main before
+// anything is sent.
 describe('a node running with a throwaway key (radicled B10)', () => {
-  const manager = require('./radicle-manager');
   const THROWAWAY_KEY = {
     reason: 'needs_vault',
     message: "Radicle is running with a throwaway key and can't publish. Restart Radicle once your identity is set up.",
@@ -276,15 +319,14 @@ describe('a node running with a throwaway key (radicled B10)', () => {
       step: 'error',
       message: THROWAWAY_KEY.message,
     });
-    expect(fs.readdirSync(mockTempRoot)).toEqual([]);
+    expect(fs.existsSync(cloneDir())).toBe(false);
   });
 });
 
 // The "already bridged" lookup by description (freedom-core design 0008,
 // "JSON results": the bridge is the caller of the collected `list_repos`).
-// On the Radicle service the listing is matched in its scope, from which
-// only the RID leaves; on either backend a listing that can't be read is a
-// failure, not "not bridged".
+// The listing is matched in its scope, from which only the RID leaves; a
+// listing that can't be read is a failure, not "not bridged".
 describe('the lookup by description', () => {
   const check = (url) => mockHandlers.get(IPC.GITHUB_BRIDGE_CHECK_EXISTING)(null, url);
   const remembered = () => {
@@ -298,8 +340,8 @@ describe('the lookup by description', () => {
       message: 'Could not read the Radicle repositories to check for an existing bridge',
     },
   };
-  // A read's failure, as the service or the add-on words it: it can name
-  // the Radicle storage.
+  // A read's failure, as the node words it: it can name the Radicle
+  // storage.
   const readError = () =>
     Object.assign(new Error("failed to open '/home/alice/.radicle/storage': Permission denied"), {
       code: 'failed',
@@ -310,16 +352,11 @@ describe('the lookup by description', () => {
   });
   afterEach(() => warn.mockRestore());
 
-  describe('on the service', () => {
+  describe('the listing, matched in its scope', () => {
     /** The answers the bridge's scope gave, in order. */
     let answers;
     beforeEach(() => {
-      process.env.FREEDOM_RADICLE_BACKEND = 'service';
       answers = [];
-      mockEmbedded.callScoped = jest.fn();
-    });
-    afterEach(() => {
-      delete mockEmbedded.callScoped;
     });
     /** The collected `list_repos` holding `repos`, handed to the scope. */
     const listing = (repos) =>
@@ -344,7 +381,6 @@ describe('the lookup by description', () => {
         rid: 'z6mkt4svcmirror123',
       });
       expect(mockEmbedded.callScoped).toHaveBeenCalledWith('list_repos', {}, expect.any(Function));
-      expect(mockEmbedded.listRepos).not.toHaveBeenCalled();
       // Only the RID left the scope.
       expect(answers).toEqual(['z6mkt4svcmirror123']);
       expect(remembered()).toMatchObject({ 'svc/mirror': 'z6mkt4svcmirror123' });
@@ -376,11 +412,5 @@ describe('the lookup by description', () => {
       expect(JSON.stringify(warn.mock.calls)).not.toContain('/home/alice');
       expect(remembered()).not.toHaveProperty('svc/unread');
     });
-  });
-
-  test('on the add-on, a listing that fails to read is a failure too', async () => {
-    mockEmbedded.listRepos.mockRejectedValueOnce(readError());
-    await expect(check('https://github.com/addon/unread')).resolves.toEqual(READ_FAILED);
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('/home/alice');
   });
 });

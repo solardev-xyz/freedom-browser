@@ -115,7 +115,7 @@ describe('bundleVcRuntime', () => {
       fakePe(['kernel32.dll', 'VCRUNTIME140.dll'])
     );
     write(
-      path.join(app, 'resources/radicle-bin/libradicle.node'),
+      path.join(app, 'resources/myotis-node/myotis-node.node'),
       fakePe(['vcruntime140.dll', 'api-ms-win-crt-heap-l1-1-0.dll'])
     );
     write(
@@ -132,15 +132,15 @@ describe('bundleVcRuntime', () => {
       [
         path.join('resources', 'addon', 'x.node'),
         path.join('resources', 'arti-bin', 'arti.exe'),
-        path.join('resources', 'radicle-bin', 'libradicle.node'),
+        path.join('resources', 'myotis-node', 'myotis-node.node'),
       ].sort()
     );
     expect(fs.readdirSync(path.join(app, 'resources/arti-bin')).sort()).toEqual([
       'arti.exe',
       'vcruntime140.dll',
     ]);
-    expect(fs.readdirSync(path.join(app, 'resources/radicle-bin')).sort()).toEqual([
-      'libradicle.node',
+    expect(fs.readdirSync(path.join(app, 'resources/myotis-node')).sort()).toEqual([
+      'myotis-node.node',
       'vcruntime140.dll',
     ]);
     expect(fs.readdirSync(path.join(app, 'resources/addon')).sort()).toEqual([

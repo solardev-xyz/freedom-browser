@@ -37,8 +37,6 @@ const {
   nodeWriteStatus,
   restoreNodeWrite,
 } = require('./core/node-identity-guard');
-const { withRadicleGate } = require('./radicle/radicled-gate');
-const { radicleBackendKind } = require('./radicle/radicle-backend-kind');
 const { withPrivateDir } = require('./private-files');
 const keystorePassword = require('./swarm/ant-keystore-password');
 const { verifiedDeployments } = require('./wallet/safe/deployed-mark');
@@ -343,15 +341,6 @@ function isIpfsIdentityInjected() {
 }
 
 /**
- * Check if Radicle identity has been injected
- */
-function isRadicleIdentityInjected() {
-  const dataDir = getRadicleDataDir();
-  const keyPath = path.join(dataDir, 'keys', 'radicle');
-  return fs.existsSync(keyPath);
-}
-
-/**
  * Read the active native IPFS PeerID (no unlock required).
  *
  * Native freedom-ipfs uses ephemeral libp2p identities for retrieval today and
@@ -360,46 +349,6 @@ function isRadicleIdentityInjected() {
  */
 function readIpfsPeerId() {
   return null;
-}
-
-/**
- * Read Radicle DID from public key file (no unlock required)
- * The file is in OpenSSH format: "ssh-ed25519 <base64> <comment>"
- * @returns {Promise<string|null>}
- */
-async function readRadicleDid() {
-  const dataDir = await prepareRadicleDataDir();
-  const pubKeyPath = path.join(dataDir, 'keys', 'radicle.pub');
-
-  if (!fs.existsSync(pubKeyPath)) {
-    return null;
-  }
-
-  try {
-    // Read the OpenSSH format public key
-    const pubKeyContent = fs.readFileSync(pubKeyPath, 'utf-8').trim();
-    // Format: "ssh-ed25519 <base64> <comment>"
-    const parts = pubKeyContent.split(' ');
-    if (parts.length < 2 || parts[0] !== 'ssh-ed25519') {
-      console.error('[IdentityManager] Invalid Radicle public key format');
-      return null;
-    }
-
-    // Decode base64 blob
-    const blob = Buffer.from(parts[1], 'base64');
-    // OpenSSH blob format: uint32 keytype_len, keytype, uint32 pubkey_len, pubkey
-    // Skip keytype (4 bytes len + 11 bytes "ssh-ed25519" = 15 bytes)
-    // Then read pubkey (4 bytes len + 32 bytes key)
-    const keytypeLen = blob.readUInt32BE(0);
-    const pubkeyOffset = 4 + keytypeLen;
-    const pubkeyLen = blob.readUInt32BE(pubkeyOffset);
-    const publicKey = blob.slice(pubkeyOffset + 4, pubkeyOffset + 4 + pubkeyLen);
-
-    return await vaultBackend.radicleDid(publicKey);
-  } catch (err) {
-    console.error('[IdentityManager] Failed to read Radicle DID:', err.message);
-    return null;
-  }
 }
 
 function getBeeApiPortForIdentityConfig() {
@@ -791,9 +740,8 @@ async function injectIpfsIdentity() {
 }
 
 /**
- * Inject Radicle identity: on the add-on, the key file the add-on loads; on
- * the freedom-radicled service, an identity change, which writes no key
- * (changeRadicleIdentityOnService).
+ * Inject Radicle identity: on the freedom-radicled service, an identity
+ * change, which writes no key (changeRadicleIdentityOnService).
  * @param {string} alias - Node alias
  * @returns {Promise<{did: string}>}
  */
@@ -816,79 +764,11 @@ async function injectRadicleIdentityNow(alias) {
   const expected = await deriveAddresses();
   if (!expected) throw new Error(VAULT_LOCKED_MESSAGE);
 
-  if (radicleBackendKind() === 'service') {
-    await changeRadicleIdentityOnService(dataDir, alias);
-    // The sealed form returns no DID: the node runs as the derived one,
-    // released sealed at its next start.
-    const did = expected.radicle.did;
-    console.log(`[IdentityManager] Radicle identity changed: ${did}`);
-    return { did };
-  }
-
-  // The wipe and the key write, with the node stopped (R-8). blockNode keeps
-  // new starts out, but it does not stop a node that is already running, so
-  // they run inside one operation of the node's lifecycle queue: the node is
-  // stopped, with the add-on's proof, before the first removal, and nothing
-  // starts it again until the key is written (or the write fails); then it
-  // restarts if it was running. A stop without proof throws before any of
-  // this, and the data is left alone. Only an installed write unblocks the
-  // node, so after a failed one the restart is refused with its reason. The
-  // core refuses the write while the vault is locked.
-  //
-  // The wipe runs under the home's gate (freedom-core design 0008, "Spawn
-  // and lock"; radicle/radicled-gate.js): the add-on's proved stop shows
-  // only that this process's node stopped, not that no other writer (a
-  // freedom-radicled service, another build's add-on) holds the home. A
-  // gate held elsewhere refuses the re-key before anything is removed, and
-  // blocks nothing. The gate is let go before the core's write, which takes
-  // the same gate itself: main never holds it while the core needs it (0008,
-  // "Identity changes").
-  const rekey = async () => {
-    // Set once the gate is held and the wipe may begin.
-    let begun = false;
-    let written;
-    try {
-      // When re-injecting with a new key, Radicle's persisted node state
-      // (fingerprint, routing db, etc.) becomes invalid. Remove stale state
-      // directories.
-      await withRadicleGate(dataDir, async (gate) => {
-        blockNode('radicle', 'writing');
-        begun = true;
-        const staleDirs = ['node', 'cobs', 'storage'];
-        for (const dir of staleDirs) {
-          if (gate.gated && !gate.held()) {
-            throw new Error("The Radicle home's lock was lost; its data was not fully reset");
-          }
-          if (await removePathWithRetry(path.join(dataDir, dir))) {
-            console.log(`[IdentityManager] Removed old ${dir} (identity change)`);
-          }
-        }
-      });
-      // The core writes keys/radicle, keys/radicle.pub and the config.json
-      // alias together, through its journal, under the home's gate.
-      written = await vaultBackend.writeNodeIdentity(
-        { node: 'radicle', home: dataDir, alias },
-        crypto.randomUUID()
-      );
-    } catch (err) {
-      if (begun) blockNode('radicle', 'pending_recovery');
-      throw err;
-    }
-    if (written.status !== 'installed') {
-      blockNode('radicle', written.status);
-      throw new Error(`The Radicle identity write did not finish (${written.status})`);
-    }
-    unblockNode('radicle');
-
-    injectedNodes.radicle = true;
-    return written;
-  };
-  const result = radicleLifecycle.withStopped
-    ? await radicleLifecycle.withStopped(rekey)
-    : await rekey();
-
-  const did = result.did || expected.radicle.did;
-  console.log(`[IdentityManager] Radicle identity injected: ${did}`);
+  await changeRadicleIdentityOnService(dataDir, alias);
+  // The sealed form returns no DID: the node runs as the derived one,
+  // released sealed at its next start.
+  const did = expected.radicle.did;
+  console.log(`[IdentityManager] Radicle identity changed: ${did}`);
   return { did };
 }
 
@@ -1023,34 +903,23 @@ async function injectAllIdentities(radicleAlias = 'FreedomBrowser', force = fals
   // intentional identity mode rather than a failed injection.
   results.ipfs = await injectIpfsIdentity();
 
-  // Inject Radicle (only if not already injected OR force). Finish any pending
-  // carry-over of an older profile's Radicle home first: judged against a
-  // short home still being migrated, the identity would read as missing and
-  // re-injection would wipe the node/cobs/storage that are on their way in.
+  // Radicle. Finish any pending carry-over of an older profile's Radicle home
+  // first, so a forced identity change below wipes the home that is in place,
+  // not a short home whose node/cobs/storage are still on their way in.
   await prepareRadicleDataDir();
-  if (radicleBackendKind() === 'service') {
-    // Under the freedom-radicled service no key is injected: the derived
-    // identity arrives sealed at each start. Only a forced re-injection is an
-    // identity change, which wipes the node's state (freedom-core design
-    // 0008, "Identity changes": "When"). The service writes no key file, so
-    // keys/ says nothing either way and isn't read.
-    if (force) {
-      results.radicle = await injectRadicleIdentity(radicleAlias);
-      results.radicle.reinjected = true;
-    } else {
-      results.radicle = { did: addresses.radicle.did };
-    }
-  } else if (force || !isRadicleIdentityInjected()) {
-    const wasInjected = isRadicleIdentityInjected();
+  // Under the freedom-radicled service no key is injected: the derived
+  // identity arrives sealed at each start. Only a forced re-injection is an
+  // identity change, which wipes the node's state (freedom-core design
+  // 0008, "Identity changes": "When"). The service writes no key file, so
+  // keys/ says nothing either way and isn't read. Radicle's restart is
+  // owned by injectRadicleIdentity (the lifecycle hook stops the node before
+  // the change and restarts it after), so it is not in needsRestart: the
+  // renderer would restart it a second time.
+  if (force) {
     results.radicle = await injectRadicleIdentity(radicleAlias);
-    if (wasInjected && force) {
-      // Radicle's restart is owned by injectRadicleIdentity (the lifecycle
-      // hook stops the node before the wipe and restarts it after), so it is
-      // not in needsRestart: the renderer would restart it a second time.
-      results.radicle.reinjected = true;
-    }
+    results.radicle.reinjected = true;
   } else {
-    results.radicle = { did: addresses.radicle.did, alreadyInjected: true };
+    results.radicle = { did: addresses.radicle.did };
   }
 
   console.log('[IdentityManager] All identities injected/verified');
@@ -1062,22 +931,18 @@ async function injectAllIdentities(radicleAlias = 'FreedomBrowser', force = fals
  * Returns addresses without requiring vault unlock by reading from:
  * - vault-meta.json for wallet addresses (stored at vault creation)
  * - native IPFS mode (ephemeral; no durable PeerID today)
- * - Radicle public key for DID (the add-on); under the freedom-radicled
- *   service, the running generation's identity (see radicleServiceStatus)
+ * - the freedom-radicled service's running generation for the Radicle DID
+ *   (see radicleServiceStatus)
  * @returns {Promise<Object>}
  */
 async function getIdentityStatus() {
-  const onRadicleService = radicleBackendKind() === 'service';
-  // The add-on's DID is read from the home's keys/, once a pending
-  // carry-over of an older profile's home has landed. The service's isn't.
-  if (!onRadicleService) await prepareRadicleDataDir();
   const hasVaultResult = await hasVault();
   const isUnlocked = await isVaultUnlocked();
 
   // Try to get addresses - works even when vault is locked
   let addresses = null;
   const derived = isUnlocked ? await deriveAddresses({ accounts: [0] }) : null;
-  const radicle = onRadicleService ? radicleServiceStatus(derived) : null;
+  const radicle = radicleServiceStatus(derived);
 
   if (derived) {
     // Vault is unlocked - from the core (most accurate)
@@ -1085,7 +950,7 @@ async function getIdentityStatus() {
       userWallet: derived.user_wallets[0].address,
       beeWallet: derived.bee_wallet,
       ipfsPeerId: null,
-      radicleDid: radicle ? (radicle.active?.did ?? null) : derived.radicle.did,
+      radicleDid: radicle.active?.did ?? null,
     };
   } else if (hasVaultResult) {
     // Vault is locked - read from stored metadata and node config files
@@ -1095,7 +960,7 @@ async function getIdentityStatus() {
       userWallet: meta?.addresses?.userWallet || null,
       beeWallet: meta?.addresses?.beeWallet || null,
       ipfsPeerId: readIpfsPeerId(),
-      radicleDid: radicle ? (radicle.active?.did ?? null) : await readRadicleDid(),
+      radicleDid: radicle.active?.did ?? null,
     };
   }
 
@@ -1108,11 +973,11 @@ async function getIdentityStatus() {
     ipfsIdentityMode: 'ephemeral',
     ipfsStableIdentitySupported: false,
     ipfsNativeIdentityActive: false,
-    // Under the service no key file is ever written, so its absence says
-    // nothing (0008, "Main no longer reads keys/"): not consulted there.
-    radicleInjected: onRadicleService ? false : isRadicleIdentityInjected(),
+    // The service never writes a key file, so its absence says nothing
+    // (0008, "Main no longer reads keys/"): not consulted.
+    radicleInjected: false,
     addresses,
-    ...(radicle ? { radicle } : {}),
+    radicle,
   };
 }
 
@@ -2035,7 +1900,6 @@ module.exports = {
   isBeeIdentityInjected,
   isIpfsIdentityInjected,
   isIpfsIdentityPrepared,
-  isRadicleIdentityInjected,
 
   // Data directories
   getIdentityDataDir,

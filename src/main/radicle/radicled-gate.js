@@ -1,6 +1,6 @@
 /**
  * The Radicle home's gate, held from main (freedom-core design 0008, "Spawn
- * and lock" and "Rollback"): `freedom-radicled hold-lock --home …
+ * and lock"): `freedom-radicled hold-lock --home …
  * --lock-dir …` takes the same OS lock the service takes on the home,
  * `<lock-dir>/radicle-<sha256(canonical home)>.lock`, writes `locked` once
  * it holds it, and holds it until its stdin closes. The kernel releases it
@@ -8,13 +8,11 @@
  *
  * - **Who takes it:** the service, for its whole life; the core, for an
  *   identity write on the home (so main never holds it while the core may
- *   need it); the add-on, from before its start until its shutdown proves
- *   it stopped, so it is a writer the gate excludes too; the alias rewrite,
- *   with the node stopped; an identity re-key's wipe of the home's state,
- *   let go before the core's write takes the gate; a legacy home's
+ *   need it); the alias rewrite, with the node stopped; a legacy home's
  *   carry-over into the short home (profile-paths.js); the removal of a
- *   control socket the add-on left, before the service's first spawn on the
- *   home (`removeStaleControlSocket`); and profile delete, on a catalog
+ *   control socket an older build's in-process node left, before the
+ *   service's first spawn on the home (`removeStaleControlSocket`); and
+ *   profile delete, on a catalog
  *   profile's `R/<slot>` home, while it removes it (design 0013,
  *   "Deletion", in main until the core deletes profiles).
  * - **Its answers** (fc-service's `hold_lock`) are the core's and
@@ -24,20 +22,9 @@
  * - **Without the binary:** a packaged build ships it (check-binaries
  *   requires it), so its absence there is a broken installation, and what
  *   needs the gate fails. In a development build without `npm run
- *   radicled:download`, the add-on, the rollback, doesn't start: it runs
- *   only under the gate (0008, Rollback; `takeRadicleGate`'s `required`).
- *   The other callers go on ungated there, with a warning: only a service
- *   run from the same checkout could share the home, and that needs the
- *   binary.
- *
- * **The add-on on a home without its key file** (0008, "The switch" and
- * Rollback): the service's first start on a home removes `keys/radicle`,
- * and the add-on's start on a home without one generates a key of its own,
- * a new identity with a key at rest again. So the add-on, the development
- * builds' rollback since the service became the default (0008, step 7),
- * starts only on a home that still has `keys/radicle` (`addonHomeRefusal`):
- * one the service never switched, whose key the core wrote for a vault, or
- * libradicle generated before the switch.
+ *   radicled:download`, the callers go on ungated, with a warning: only a
+ *   service run from the same checkout could share the home, and that
+ *   needs the binary.
  */
 
 const fs = require('fs');
@@ -53,9 +40,6 @@ const MESSAGES = {
   storage: "The Radicle home's lock can't be taken on this storage",
   usage: 'freedom-radicled refused the hold-lock command',
   missing: 'freedom-radicled is missing from this installation. Reinstall Freedom.',
-  // A development build's add-on, which runs only under the gate.
-  addonMissing:
-    "The Radicle add-on runs only under freedom-radicled's hold-lock: run npm run radicled:download",
   cancelled: "Taking the Radicle home's lock was cancelled",
   failed: "freedom-radicled couldn't hold the Radicle home's lock",
 };
@@ -118,17 +102,11 @@ function holdRadicleGate({
 /**
  * The gate of `home` for a caller that must hold it, under this build's
  * rule for a missing binary: a hold, or null in a development build
- * without freedom-radicled (logged); a RadicleGateError otherwise. With
- * `required` (the add-on's start, 0008 Rollback), a development build
- * without the binary rejects too, with `missing` and the download to run.
+ * without freedom-radicled (logged); a RadicleGateError otherwise.
  */
-async function takeRadicleGate(
-  home,
-  { onLost = null, log = defaultLog, required = false, ...options } = {}
-) {
+async function takeRadicleGate(home, { onLost = null, log = defaultLog, ...options } = {}) {
   if (!isRadicledAvailable()) {
     if (app.isPackaged) throw new RadicleGateError('missing');
-    if (required) throw new RadicleGateError('missing', MESSAGES.addonMissing);
     log.warn(
       "[Radicle] freedom-radicled isn't downloaded (npm run radicled:download): going on without the Radicle home's gate"
     );
@@ -146,32 +124,6 @@ async function takeRadicleGate(
  */
 async function withRadicleGate(home, fn, { onLost = null, ...options } = {}) {
   return withHold((lost) => takeRadicleGate(home, { ...options, onLost: lost }), fn, onLost);
-}
-
-const ADDON_HOME_MESSAGE =
-  'The Radicle add-on starts only on a home that still has its key file (keys/radicle): ' +
-  'without one it would start as a new identity. freedom-radicled removes the key file at its ' +
-  'first start on a home.';
-
-// Whether anything is at `target`, as lstat sees it: a link counts, even a
-// dangling one, as the service counts it (0008, "No fallback").
-function isThere(target) {
-  try {
-    fs.lstatSync(target);
-    return true;
-  } catch (err) {
-    if (err.code === 'ENOENT' || err.code === 'ENOTDIR') return false;
-    throw err;
-  }
-}
-
-/**
- * Why the add-on mustn't start on `home`, or null: it has no `keys/radicle`
- * (see the module's doc). Read under the home's gate, so no service can
- * switch it meanwhile.
- */
-function addonHomeRefusal(home) {
-  return isThere(path.join(home, 'keys', 'radicle')) ? null : ADDON_HOME_MESSAGE;
 }
 
 // Whether `target` is a socket, as lstat sees it: a link to one isn't.
@@ -193,14 +145,15 @@ function isRealDir(dir) {
 }
 
 /**
- * Removes the control socket heartwood in the add-on left in `home` if it
- * ended without unbinding it (a crash, a kill): `<home>/node/control.sock`,
+ * Removes the control socket an older build's in-process node (heartwood in
+ * the libradicle add-on) left in `home` if it ended without unbinding it (a
+ * crash, a kill): `<home>/node/control.sock`,
  * exactly that path, only when it is a socket, and only under the home's
  * gate, before the service's first spawn on the home. The service binds no
  * control socket (0008, deviation `control-socket`), and main's check of its
  * grant refuses a home that holds a special file (design 0010, step 7), so a
- * home the add-on crashed on would never start on the service. Under the
- * gate no other gated writer, the add-on among them, can be using it.
+ * home that node crashed on would never start on the service. Under the
+ * gate no other gated writer can be using it.
  *
  * Nothing is taken or removed when there is no socket there. Nothing is
  * removed without the gate: in a development build without the binary
@@ -234,13 +187,13 @@ async function removeStaleControlSocket(
         // Again under the gate, with nothing awaited before the removal.
         if (!gate.held() || !isRealDir(nodeDir) || !isSocketAt(socket)) return false;
         fs.unlinkSync(socket);
-        log.info('[Radicle] Removed the control socket the add-on left in the Radicle home');
+        log.info('[Radicle] Removed a stale control socket from the Radicle home');
         return true;
       },
       { signal, log }
     );
   } catch (err) {
-    log.warn("[Radicle] The add-on's control socket wasn't removed from the Radicle home", {
+    log.warn("[Radicle] A stale control socket wasn't removed from the Radicle home", {
       code: err?.code || 'error',
     });
     return false;
@@ -253,9 +206,7 @@ module.exports = {
   isRadicledAvailable,
   takeRadicleGate,
   withRadicleGate,
-  addonHomeRefusal,
   removeStaleControlSocket,
-  ADDON_HOME_MESSAGE,
   LOCK_TIMEOUT_MS,
   RELEASE_KILL_MS,
 };

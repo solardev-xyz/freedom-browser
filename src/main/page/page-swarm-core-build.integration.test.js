@@ -417,7 +417,6 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
       setRecoveryUnknown() {},
     }));
     mock('radicle/radicled-gate.js', () => ({ withRadicleGate: (fn) => fn() }));
-    mock('radicle/radicle-backend-kind.js', () => ({ radicleBackendKind: () => 'service' }));
     mock('private-files.js', () => ({ withPrivateDir() {} }));
     mock('swarm/ant-keystore-password.js', () => ({}));
     // The core's process is the test's (core-process.js would spawn its own).

@@ -6,8 +6,7 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // releases it beside the core, on tags of its own, with the same archive
 // layout and SHA256SUMS; scripts/lib/freedom-core-release.js fetches and
 // verifies all three. Radicle runs on it (0008, step 7), and its
-// `hold-lock` is the Radicle home's gate, under which the libradicle
-// add-on, development builds' rollback, runs.
+// `hold-lock` is the Radicle home's gate.
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_RADICLED_RELEASE_TAG for local testing.

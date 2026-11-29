@@ -2,9 +2,9 @@
  * The network operations on the real freedom-radicled (freedom-core design
  * 0008, Methods `rad.connect_seeds` and `rad.clone`, Progress; the radicled
  * step-5 plan's B9), through the production manager, `radicle-embedded.js`
- * and `seed-status.js` under `FREEDOM_RADICLE_BACKEND=service`: the contract
- * suite's radicled backend (test/helpers/radicle-contract-backends.js), its
- * fixture's home, and its key sealed to the process. Skipped unless
+ * and `seed-status.js`: the contract suite's backend
+ * (test/helpers/radicle-contract-backends.js), its fixture's home, and its
+ * key sealed to the process. Skipped unless
  * FREEDOM_RADICLED_PATH names a build, e.g.
  *   FREEDOM_RADICLED_PATH=freedom-radicled-bin/linux-x64/freedom-radicled \
  *     npx jest src/main/radicle/radicled-network.integration
@@ -111,13 +111,13 @@ describeIfBinary('the network operations on the real freedom-radicled', () => {
   let seedStatus;
 
   beforeAll(async () => {
-    const { BACKENDS } = require('../../../test/helpers/radicle-contract-backends');
+    const { loadRadicledBackend } = require('../../../test/helpers/radicle-contract-backends');
     const { restoreSnapshot } = require('../../../test/helpers/radicle-fixture');
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'radicled-network-'));
     restoreSnapshot(home);
     addSeeders(home, STUCK, [randomNid()]);
     addSeeders(home, BURST, Array.from({ length: BURST_SEEDERS }, randomNid));
-    backend = await BACKENDS.radicled.load({ home, networkOnBinary: true });
+    backend = await loadRadicledBackend({ home, networkOnBinary: true });
     await backend.start();
     // The registry the manager loaded with.
     embedded = backend.embedded;

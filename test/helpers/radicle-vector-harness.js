@@ -1,47 +1,37 @@
 /**
  * Test-only harness for freedom-core's Radicle vectors
  * (`vectors/radicle-*.json`), which `src/main/radicle/radicle-vectors.test.js`
- * replays against today's main.
+ * replays through main's service path.
  *
  * freedom-core's generator (`vectors/generator/radicle-*.js`) recorded each
  * vector's `main` from this repository's own modules at its reference
  * commit: `radicle-embedded.js`, `radicle-api-protocol.js`,
- * `radicle-manager.js`, `radicle/seed-status.js` and `github-bridge.js`, over
- * a scripted add-on. This harness rebuilds the same world around the same
- * modules as they are now, so a case's answer can be compared with the
- * recorded one:
+ * `radicle-manager.js`, `radicle/seed-status.js` and `github-bridge.js`,
+ * over a scripted add-on. This harness rebuilds the same world around the
+ * same modules as they are now, with a fake service node where the add-on
+ * was, so a case's answer can be compared with the recorded one:
  *
  * - each module is loaded from its source with the generator's stubs for its
  *   own requires, and with the functions the generator calls appended to its
  *   exports (`__internals`), as the generator's `loadWithInternals`
  *   (`vectors/generator/naming.js`) does. Nothing else it requires is
  *   stubbed: those modules load as they are, through jest's registry;
- * - the add-on is scripted: each export main calls, its arguments, and the
- *   JSON text it returns, synchronously, as the generator's add-on answers.
- *   An unscripted call answers `{"error": "unscripted <name>"}` and is
- *   recorded; so is a scripted answer never read;
  * - the logs, `Date.now`, `git`, GitHub's API and the profile's directories
  *   are the generator's, file by file (see each loader).
  *
- * The world has to be the generator's to the microtask: the vectors pin the
- * order of main's add-on calls, which concurrent work interleaves. So the
- * add-on answers synchronously, as the generator's does, and the loaders keep
- * its load order (a file's first case loads the add-on, and logs it).
- *
- * **On the service path** (the radicled plan's B7 on): the same modules with
- * `FREEDOM_RADICLE_BACKEND=service`, over a fake service node whose
- * `rad.read` answers each op with the vector's service text (its `expect`,
- * or the reference's body for the other ops): `loadServiceReadsMain`, with
- * `runServiceNodeInfo` for `node_info`'s `connections` (B7), and
- * `runServiceRead` and `runServiceBlob` for the radapi handlers' answers
- * (B8), and `runServiceRaw` for the raw endpoint's, over the same node's
- * `rad.blob` answering each `radicle-blob.json` case's `expect` (B17); and
- * `loadServiceNetworkMain`, a fake service node whose
- * `rad.connect_seeds` and `rad.clone` answer what each `radicle-network.json`
- * case scripts, the clone's progress as the texts of its `rad.progress`
- * events (B9: `runServiceReport`, `runServiceProgress`, `runServiceQueue`
- * and `runServiceResult`); and `runServiceImport`, the GitHub bridge's
- * import whole over main's import on the one-shot import process
+ * The loaders: `loadServiceReadsMain`, a fake service node whose `rad.read`
+ * answers each op with the vector's service text (its `expect`, or the
+ * reference's body for the other ops), with `runServiceNodeInfo` for
+ * `node_info`'s `connections` (the radicled plan's B7), `runServiceRead` and
+ * `runServiceBlob` for the radapi handlers' answers (B8), and
+ * `runServiceRaw` for the raw endpoint's, over the same node's `rad.blob`
+ * answering each `radicle-blob.json` case's `expect` (B17);
+ * `loadServiceNetworkMain`, a fake service node whose `rad.connect_seeds`
+ * and `rad.clone` answer what each `radicle-network.json` case scripts, the
+ * clone's progress as the texts of its `rad.progress` events (B9:
+ * `runServiceReport`, `runServiceProgress`, `runServiceQueue` and
+ * `runServiceResult`); and `runServiceImport`, the GitHub bridge's import
+ * whole over main's import on the one-shot import process
  * (radicle/radicled-import.js), a fake freedom-radicled
  * (`test/helpers/fake-radicled.js`) answering `rad.import_repo` with each
  * `radicle-import.json` case's `expect` (B14).
@@ -57,19 +47,11 @@ const { EventEmitter } = require('node:events');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 
-/** Where main looks for the add-on: FREEDOM_RADICLE_ADDON, which the stubbed
- * `fs` says exists, and whose `require` answers with the script. */
-const ADDON = '/freedom-core-vectors/libradicle.node';
-
 /** The generators' fixture repository and revision (`radicle-reads.json`'s
  * `constants`), which `radicle-blob.json` and `radicle-network.json` use
  * too. */
 const RID = 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5';
 const REV = 'a'.repeat(40);
-/** The repository `connectAndSeedDefault` clones. */
-const FREEDOM_BROWSER_RID = 'rad:z3QXuMvMmSeEX3ZgoUidZC1v5MkKE';
-
-const errorText = (message) => JSON.stringify({ error: message });
 const join = (parts) => parts.map((part) => String(part)).join(' ');
 /** What JSON keeps of a value: the form the vectors record. */
 const asJson = (value) => (value === undefined ? undefined : JSON.parse(JSON.stringify(value)));
@@ -105,49 +87,9 @@ function loadWithInternals(rel, internals, stubs, extra = '') {
   return mod.exports;
 }
 
-/**
- * The scripted add-on: every export is a function of `world.script`.
- * - `reuse`: an entry answers every matching call (`radicle-reads.js`), or
- *   only the first one not yet answered (`radicle-network.js`,
- *   `radicle-import.js`);
- * - `background`: answers for exports the script doesn't list
- *   (`radicle-network.js`'s peer count and repositories).
- * A function argument is recorded as `<callback>`; an entry with `events`
- * hands each to it before the call returns, as the add-on's
- * ThreadsafeFunction delivers a clone's progress.
- */
-function scriptedAddon(world, { reuse = false, background = null } = {}) {
-  const answer = (name, args) => {
-    const shown = args.map((arg) => (typeof arg === 'function' ? '<callback>' : arg));
-    world.calls.push({ export: name, args: shown });
-    const found = world.script.find(
-      (entry) =>
-        entry.export === name && util.isDeepStrictEqual(entry.args, shown) && (reuse || !entry.used)
-    );
-    if (!found) {
-      if (background && Object.hasOwn(background, name)) return background[name];
-      world.unscripted.push({ export: name, args: shown });
-      return errorText(`unscripted ${name}`);
-    }
-    found.used = true;
-    if (found.events) {
-      const callback = args.at(-1);
-      for (const event of found.events) callback(event);
-    }
-    return found.text;
-  };
-  return new Proxy(
-    {},
-    { get: (_, name) => (typeof name === 'string' ? (...args) => answer(name, args) : undefined) }
-  );
-}
-
-function loadEmbedded(log, addon) {
-  return loadWithInternals('src/main/radicle-embedded.js', [], {
-    './logger': log,
-    fs: { ...fs, existsSync: (p) => p === ADDON || fs.existsSync(p) },
-    [ADDON]: addon,
-  });
+/** Main's `radicle-embedded.js`, its log `log`. */
+function loadEmbedded(log) {
+  return loadWithInternals('src/main/radicle-embedded.js', [], { './logger': log });
 }
 
 const managerStubs = (log, embedded, seedStatus) => ({
@@ -165,49 +107,16 @@ const managerStubs = (log, embedded, seedStatus) => ({
   './radicle/seed-status': seedStatus,
   './service-registry': { MODE: {}, updateService() {}, setStatusMessage() {}, clearService() {} },
 });
-const SET_RUNNING = 'module.exports.__setRunning = () => { currentState = STATUS.RUNNING; };';
 
-/** The add-on calls left over from a case: unscripted ones, and scripted
- * answers never read. */
-const leftovers = (world) => ({
-  unscripted: world.unscripted,
-  unread: world.script
-    .filter((entry) => !entry.used)
-    .map(({ export: name, args }) => ({ export: name, args })),
-});
-
-function resetWorld(world, script) {
-  world.script = script.map((entry) => ({ ...entry }));
+/** A case's world, emptied of the last case's calls and log lines. */
+function resetWorld(world) {
   world.calls = [];
   world.warnings = [];
   world.infos = [];
   world.unscripted = [];
 }
 
-// ---- radicle-reads.json and radicle-blob.json (radicle-reads.js' loadMain) ----
-
-/** Main's radapi handlers and manager over a scripted add-on; the log keeps
- * warnings only. */
-function loadReadsMain() {
-  const world = { script: [], calls: [], warnings: [], infos: [], unscripted: [] };
-  const addon = scriptedAddon(world, { reuse: true });
-  const log = {
-    info() {},
-    debug() {},
-    error() {},
-    log() {},
-    warn: (...parts) => world.warnings.push(join(parts)),
-  };
-  const embedded = loadEmbedded(log, addon);
-  const protocol = loadProtocol(log, embedded);
-  const manager = loadWithInternals(
-    'src/main/radicle-manager.js',
-    [],
-    managerStubs(log, embedded, {}),
-    SET_RUNNING
-  );
-  return { world, protocol, manager };
-}
+// ---- the radapi handlers, as the generator asks them (radicle-reads.js) ----
 
 /** Main's radapi handlers (`radicle-api-protocol.js`) over `embedded`, the
  * generator's stubs around them. */
@@ -231,7 +140,7 @@ function loadProtocol(log, embedded) {
 const answered = async (response) => ({ status: response.status, body: await response.text() });
 
 /**
- * A `radicle-reads.json` case's handler answer, as the generator asks for
+ * A `radicle-reads.json` case's handler answer, as the generator asked for
  * it: the radapi endpoint of its op (serveRepoApi with allowPrivate, or the
  * `/api/v1/repos` listing), `{ status, body }`; for `node_info`, `{ root,
  * stats }` (serveNodeApi's `/` and `/api/v1/stats`).
@@ -265,29 +174,15 @@ async function throughHandlers(protocol, c) {
     case 'repo_stats':
       return repo(`/stats/tree/${c.args.revision}`);
     case 'node_info': {
-      const root = await protocol.serveNodeApi('/').then(answered);
-      const stats = await protocol.serveNodeApi('/api/v1/stats').then(answered);
+      // As the radapi handler asks, its request's signal none here.
+      const life = { signal: null };
+      const root = await protocol.serveNodeApi('/', life).then(answered);
+      const stats = await protocol.serveNodeApi('/api/v1/stats', life).then(answered);
       return { root, stats };
     }
     default:
       throw new Error(`no op ${c.op}`);
   }
-}
-
-/** A `radicle-reads.json` case through main: its `main`, and the add-on
- * calls left over. */
-async function runRead(main, c) {
-  const { world, protocol, manager } = main;
-  resetWorld(world, c.addon);
-  let result = await throughHandlers(protocol, c);
-  if (c.op === 'node_info') {
-    manager.__setRunning();
-    result = { ...result, connections: await manager.getConnections() };
-  }
-  return {
-    main: asJson({ ...result, calls: world.calls, warnings: world.warnings }),
-    ...leftovers(world),
-  };
 }
 
 // ---- radicle-reads.json on the service path (the radicled plan's B7) ----
@@ -317,12 +212,10 @@ function readReply(text) {
  * Main's manager and radapi handlers on the service path, its node running:
  * a fake service node whose `rad.read` answers what `world.reads` scripts,
  * by op (`{ body }`, or `{ error: { code, message } }`, `code` `failed`
- * unless given); the log keeps warnings only. Call within
- * FREEDOM_RADICLE_BACKEND=service.
+ * unless given); the log keeps warnings only.
  */
 function loadServiceReadsMain() {
   const world = {
-    script: [],
     calls: [],
     warnings: [],
     infos: [],
@@ -331,7 +224,6 @@ function loadServiceReadsMain() {
     blob: null,
     blobs: [],
   };
-  const addon = scriptedAddon(world, { reuse: true });
   const log = {
     info() {},
     debug() {},
@@ -339,7 +231,7 @@ function loadServiceReadsMain() {
     log() {},
     warn: (...parts) => world.warnings.push(join(parts)),
   };
-  const embedded = loadEmbedded(log, addon);
+  const embedded = loadEmbedded(log);
   const { CoreError } = require(path.join(ROOT, 'src/main/core/service-client.js'));
   const node = {
     generation: 1,
@@ -387,7 +279,7 @@ function loadServiceReadsMain() {
  * and what it logged. */
 async function runServiceNodeInfo(main, c) {
   const { world, manager } = main;
-  resetWorld(world, []);
+  resetWorld(world);
   world.reads = { node_info: c.expect };
   const connections = await manager.getConnections();
   return asJson({
@@ -420,7 +312,8 @@ function serviceAnswer(recorded) {
 
 /**
  * A `radicle-reads.json` case through main's radapi handlers on the
- * service: the same endpoint as `runRead`, over a fake service node that
+ * service: the endpoint the generator asked (`throughHandlers`), over a fake
+ * service node that
  * answers the case's op as the service would (`serviceAnswer`), and, for
  * `node_info`, its `status` as the add-on's text (a pass-through op) and
  * `node_info` as the case's `expect`. The answer, the reads sent, and what
@@ -428,7 +321,7 @@ function serviceAnswer(recorded) {
  */
 async function runServiceRead(main, c) {
   const { world, protocol } = main;
-  resetWorld(world, []);
+  resetWorld(world);
   if (c.op === 'node_info') {
     const status = c.addon.find((entry) => entry.export === 'status');
     const value = JSON.parse(status.text);
@@ -453,7 +346,7 @@ async function runServiceRead(main, c) {
  * { code, message } }`), and the reads sent. */
 async function runServiceBlob(main, answer, filePath) {
   const { world, protocol } = main;
-  resetWorld(world, []);
+  resetWorld(world);
   world.reads = { blob_at: answer };
   const response = await protocol.serveRepoApi(RID, `/blob/${REV}/${filePath}`, {
     allowPrivate: true,
@@ -498,7 +391,7 @@ function chunkedStream(bytes, chunk = 64 * 1024) {
  */
 async function runServiceRaw(main, c) {
   const { world, protocol } = main;
-  resetWorld(world, []);
+  resetWorld(world);
   world.blob = c.expect;
   world.blobs = [];
   const response = await protocol.serveRepoApi(RID, `/raw/${REV}/${c.path}`, {
@@ -521,8 +414,9 @@ async function runServiceRaw(main, c) {
   };
 }
 
-/** The add-on's `blobAt` text for a `radicle-blob.json` file (libradicle's
- * `json::blob`): its name, and its content as UTF-8 unless it is binary. */
+/** The `blob_at` text for a `radicle-blob.json` file, as the add-on's
+ * `blobAt` gave it and the service gives it (libradicle's `json::blob`): its
+ * name, and its content as UTF-8 unless it is binary. */
 function blobText(file) {
   const name = file.path.split('/').pop();
   return file.binary
@@ -534,144 +428,10 @@ function blobText(file) {
       });
 }
 
-/** Main's `/blob/<rev>/<path>` answer over one scripted `blobAt`. */
-async function runBlob(main, addonText, filePath) {
-  const { world, protocol } = main;
-  resetWorld(world, [{ export: 'blobAt', args: [RID, REV, filePath], text: addonText }]);
-  const response = await protocol.serveRepoApi(RID, `/blob/${REV}/${filePath}`, {
-    allowPrivate: true,
-  });
-  return { main: await answered(response), ...leftovers(world) };
-}
-
-// ---- radicle-network.json and radicle-stats.json (radicle-network.js' loadMain) ----
-
-/** What main asks besides a case's own calls: its peer count and its
- * repositories, for the node info it publishes. */
-const BACKGROUND = { status: JSON.stringify({ connectedPeers: 2 }), listRepos: '[]' };
-
-/** Main's manager and seed status over a scripted add-on, its node running;
- * the log keeps info and warning lines. */
-function loadNetworkMain() {
-  const world = { script: [], calls: [], warnings: [], infos: [], unscripted: [] };
-  const addon = scriptedAddon(world, { background: BACKGROUND });
-  const log = {
-    debug() {},
-    error() {},
-    log() {},
-    info: (...parts) => world.infos.push(join(parts)),
-    warn: (...parts) => world.warnings.push(join(parts)),
-  };
-  const embedded = loadEmbedded(log, addon);
-  const seedStatus = loadWithInternals('src/main/radicle/seed-status.js', [], { '../logger': log });
-  const manager = loadWithInternals(
-    'src/main/radicle-manager.js',
-    ['connectAndSeedDefault', 'seedRepository', 'getConnections'],
-    managerStubs(log, embedded, seedStatus),
-    SET_RUNNING
-  );
-  manager.__setRunning();
-  return { world, manager: manager.__internals, seedStatus };
-}
-
 /** Lets every queued callback and timer of main's run. */
 const settle = async () => {
   for (let n = 0; n < 20; n++) await new Promise((resolve) => setImmediate(resolve));
 };
-
-/** Runs `run` over `script`, `Date.now` counting up by one from
- * 1700000000000; what it returned with the calls and log lines, and the add-on
- * calls left over. */
-async function runNetwork(main, script, run) {
-  const { world } = main;
-  // Each case starts with no fetch on record.
-  main.seedStatus._reset();
-  resetWorld(world, script);
-  const realNow = Date.now;
-  let now = 1700000000000;
-  Date.now = () => (now += 1);
-  try {
-    const result = await run();
-    await settle();
-    return {
-      main: asJson({ ...result, calls: world.calls, infos: world.infos, warnings: world.warnings }),
-      ...leftovers(world),
-    };
-  } finally {
-    Date.now = realNow;
-  }
-}
-
-/** A `radicle-network.json` report: `connectAndSeedDefault` over the
- * report's text, the default repository's clone and the live count. */
-function runReport(main, c) {
-  const script = [{ export: 'connectSeeds', args: [15000], text: c.text }];
-  if (!c.libradicle) {
-    script.push({ export: 'cloneRepo', args: [FREEDOM_BROWSER_RID, 120000], text: '{"ok":true}' });
-  }
-  if (c.status !== undefined) {
-    script.push({ export: 'status', args: [], text: JSON.stringify({ connectedPeers: c.status }) });
-  }
-  return runNetwork(main, script, async () => {
-    await main.manager.connectAndSeedDefault();
-    return {};
-  });
-}
-
-const cloneEntry = (text, events) => ({
-  export: 'cloneRepoWithProgress',
-  args: [RID, 120000, '<callback>'],
-  text,
-  events,
-});
-
-/** A `radicle-network.json` clone's progress: every status `seedRepository`
- * published. */
-function runProgress(main, c) {
-  const script = [
-    cloneEntry(
-      c.result_text,
-      c.events.map((event) => event.text)
-    ),
-  ];
-  if (JSON.parse(c.result_text).ok) {
-    script.push({ export: 'seeders', args: [RID], text: JSON.stringify({ seeding: 2 }) });
-  }
-  const statuses = [];
-  return runNetwork(main, script, async () => {
-    const started = await main.manager.seedRepository(RID, (status) =>
-      statuses.push(asJson(status))
-    );
-    if (started.success !== true) throw new Error(`${c.id}: seedRepository refused`);
-    await started.status.done;
-    return { statuses };
-  });
-}
-
-/** A `radicle-network.json` clone's end: the last status `seedRepository`
- * published. */
-function runResult(main, c) {
-  const script = [cloneEntry(c.result_text ?? c.text, [])];
-  if (c.result_text !== undefined) {
-    script.push({ export: 'seeders', args: [RID], text: JSON.stringify({ seeding: 1 }) });
-  }
-  const statuses = [];
-  return runNetwork(main, script, async () => {
-    const started = await main.manager.seedRepository(RID, (status) =>
-      statuses.push(asJson(status))
-    );
-    await started.status.done;
-    return { final: statuses.at(-1) };
-  });
-}
-
-/** A `radicle-stats.json` connection count: `getConnections` over the
- * add-on's `status`. */
-function runConnections(main, c) {
-  return runNetwork(main, [{ export: 'status', args: [], text: c.status_text }], async () => ({
-    connections: await main.manager.getConnections(),
-  }));
-}
 
 // ---- radicle-network.json on the service path (the radicled plan's B9) ----
 
@@ -709,11 +469,10 @@ function cloneAnswer(text) {
  * them), and `rad.read` the node info (`world.peers` connected, no
  * repository) and `seeders` (`world.seeding`). The peer count after the
  * seeds is the node's stats', `world.peers`. The log keeps info and warning
- * lines. Call within FREEDOM_RADICLE_BACKEND=service.
+ * lines.
  */
 function loadServiceNetworkMain() {
   const world = {
-    script: [],
     calls: [],
     warnings: [],
     infos: [],
@@ -723,8 +482,6 @@ function loadServiceNetworkMain() {
     peers: 2,
     seeding: 2,
   };
-  // An add-on that must never be called: any call is unscripted.
-  const addon = scriptedAddon(world);
   const log = {
     debug() {},
     error() {},
@@ -732,7 +489,7 @@ function loadServiceNetworkMain() {
     info: (...parts) => world.infos.push(join(parts)),
     warn: (...parts) => world.warnings.push(join(parts)),
   };
-  const embedded = loadEmbedded(log, addon);
+  const embedded = loadEmbedded(log);
   const seedStatus = loadWithInternals('src/main/radicle/seed-status.js', [], { '../logger': log });
   const { CoreError } = require(path.join(ROOT, 'src/main/core/service-client.js'));
   const answer = (scripted) =>
@@ -792,12 +549,13 @@ function loadServiceNetworkMain() {
 }
 
 /** Runs `run` on the service path with `setup(world)` applied, `Date.now`
- * counting as `runNetwork`'s does: what it returned with the calls and log
- * lines, and what was unscripted or left unanswered. */
+ * counting up by one from 1700000000000, and every queued callback and timer
+ * of main's let run: what it returned with the calls and log lines, and what
+ * was unscripted or left unanswered. */
 async function runServiceNetwork(main, setup, run) {
   const { world } = main;
   main.seedStatus._reset();
-  resetWorld(world, []);
+  resetWorld(world);
   Object.assign(world, { seeds: null, clones: [], peers: 2, seeding: 2 });
   setup(world);
   const realNow = Date.now;
@@ -910,15 +668,14 @@ function runServiceResult(main, c, ending = null) {
 
 // ---- radicle-import.json (radicle-import.js) ----
 
-/** Main's GitHub bridge over its own embedded module and a scripted add-on,
- * `git`, GitHub and profile; loaded afresh for each case. With `service`,
- * main's import on the service (`serviceImporter`), and the OS's temporary
- * directory the bridge clones into there, scripted as the profile's is. */
-function loadBridge(world, constants, { service = null } = {}) {
-  const addon = scriptedAddon(world);
+/** Main's GitHub bridge over its own embedded module, its import main's on
+ * the service (`service`: `serviceImporter`), and a scripted `git`, GitHub
+ * and profile, the OS's temporary directory the bridge clones into scripted
+ * as the profile's was; loaded afresh for each case. */
+function loadBridge(world, constants, service) {
   const log = { debug() {}, error() {}, log() {}, info() {}, warn() {} };
-  const embedded = loadEmbedded(log, addon);
-  if (service) embedded.setServiceImport(service);
+  const embedded = loadEmbedded(log);
+  embedded.setServiceImport(service);
   // `execFileAsync = promisify(execFile)`: the scripted git, in order.
   const execFile = () => {
     throw new Error('the callback form of execFile is not used');
@@ -973,12 +730,15 @@ function loadBridge(world, constants, { service = null } = {}) {
       getCurrentStatus: () => ({ status: 'running' }),
       isDisabledForProfile: () => false,
       radicleImportPending: () => false,
-      // The vectors are the add-on's, which never refuses with needs_vault.
+      // The vectors were recorded over the add-on, which never refused with
+      // needs_vault.
       radicleWriteRefusal: () => null,
       STATUS: { RUNNING: 'running' },
     },
     './radicle-embedded': embedded,
     './profile-paths': {
+      // The profile's clone directory, the add-on's, which the import on
+      // the service must not use (recorded in `temp`).
       createProfileTempDir: (prefix) => {
         world.temp.push(prefix);
         return constants.temp;
@@ -991,61 +751,6 @@ function loadBridge(world, constants, { service = null } = {}) {
       },
     },
   }).__internals;
-}
-
-/** A `radicle-import.json` import: `importGitHubRepo(url)` whole, and
- * what main did. */
-async function runImport(c, constants) {
-  const world = {
-    script: [{ export: 'importRepo', args: c.addon.args, text: c.addon.text }],
-    gitScript: [
-      { command: '--version', stdout: 'git version 2.43.0\n' },
-      { command: 'clone' },
-      c.default_branch === null
-        ? { command: 'symbolic-ref', error: 'fatal: ref HEAD is not a symbolic ref' }
-        : { command: 'symbolic-ref', stdout: `${c.default_branch}\n` },
-    ],
-    description: c.description_body,
-    calls: [],
-    unscripted: [],
-    git: [],
-    https: [],
-    temp: [],
-    writes: [],
-    removed: [],
-    progress: [],
-    console: [],
-  };
-  const bridge = loadBridge(world, constants);
-  const sender = {
-    isDestroyed: () => false,
-    send: (channel, data) => world.progress.push({ channel, data }),
-  };
-  const saved = { log: console.log, warn: console.warn, error: console.error };
-  for (const level of Object.keys(saved)) {
-    console[level] = (...parts) => world.console.push({ level, line: parts.map(String).join(' ') });
-  }
-  let result;
-  try {
-    result = await bridge.importGitHubRepo(c.url, sender);
-  } finally {
-    Object.assign(console, saved);
-  }
-  return {
-    main: asJson({
-      result,
-      calls: world.calls,
-      git: world.git,
-      https: world.https,
-      temp: world.temp,
-      progress: world.progress,
-      writes: world.writes,
-      removed: world.removed,
-      console: world.console,
-    }),
-    ...leftovers(world),
-    gitLeft: world.gitScript.length,
-  };
 }
 
 /**
@@ -1095,11 +800,13 @@ function serviceImporter(service, ownHome) {
 
 /**
  * A `radicle-import.json` import on main's service path (the radicled
- * plan's B14): `importGitHubRepo(url)` whole under
- * `FREEDOM_RADICLE_BACKEND=service`, its import on the one-shot import
- * process, whose `rad.import_repo` answers the case's `expect`. What main did
- * (`main`, as `runImport` gives it), the import processes' arguments and
- * `rad.import_repo` params, and the temporary directories it made.
+ * plan's B14): `importGitHubRepo(url)` whole, its import on the one-shot
+ * import process, whose `rad.import_repo` answers the case's `expect`. What
+ * main did (`main`: its result, `git` and GitHub calls, profile temporary
+ * directories, progress, writes, removals and console lines, as the vector
+ * records them), the import processes' arguments and `rad.import_repo`
+ * params, the temporary directories it made, and the `git` steps left
+ * unasked (`gitLeft`).
  */
 async function runServiceImport(c, constants) {
   const { fakeRadicled } = require('./fake-radicled');
@@ -1111,7 +818,6 @@ async function runServiceImport(c, constants) {
   });
   const ownHome = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'radicle-vectors-'));
   const world = {
-    script: [],
     gitScript: [
       { command: '--version', stdout: 'git version 2.43.0\n' },
       { command: 'clone' },
@@ -1120,8 +826,6 @@ async function runServiceImport(c, constants) {
         : { command: 'symbolic-ref', stdout: `${c.default_branch}\n` },
     ],
     description: c.description_body,
-    calls: [],
-    unscripted: [],
     git: [],
     https: [],
     temp: [],
@@ -1131,9 +835,7 @@ async function runServiceImport(c, constants) {
     progress: [],
     console: [],
   };
-  const bridge = loadBridge(world, constants, {
-    service: serviceImporter(service, ownHome),
-  });
+  const bridge = loadBridge(world, constants, serviceImporter(service, ownHome));
   const sender = {
     isDestroyed: () => false,
     send: (channel, data) => world.progress.push({ channel, data }),
@@ -1152,7 +854,6 @@ async function runServiceImport(c, constants) {
   return {
     main: asJson({
       result,
-      calls: world.calls,
       git: world.git,
       https: world.https,
       temp: world.temp,
@@ -1166,18 +867,14 @@ async function runServiceImport(c, constants) {
       .flatMap((child) => child.sent('rad.import_repo'))
       .map((m) => m.params),
     mkdtemp: world.mkdtemp,
-    ...leftovers(world),
     gitLeft: world.gitScript.length,
   };
 }
 
 module.exports = {
-  ADDON,
   RID,
   REV,
   loadWithInternals,
-  loadReadsMain,
-  runRead,
   loadServiceReadsMain,
   runServiceNodeInfo,
   runServiceRead,
@@ -1188,18 +885,11 @@ module.exports = {
   TOO_LARGE_TEXT,
   SERVICE_LIBRADICLE,
   blobText,
-  runBlob,
-  loadNetworkMain,
-  runReport,
-  runProgress,
-  runResult,
-  runConnections,
   loadServiceNetworkMain,
   runServiceReport,
   runServiceProgress,
   runServiceQueue,
   runServiceResult,
   SERVICE_ENDINGS,
-  runImport,
   runServiceImport,
 };

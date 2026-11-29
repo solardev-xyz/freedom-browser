@@ -38,7 +38,6 @@
 - Ensure Git is installed and available on `PATH` — it is needed for GitHub repository imports
 - Check terminal output for specific error messages
 - For a fresh Radicle identity and repository store, create a new browser profile
-- With `FREEDOM_RADICLE_BACKEND=addon`, a development build runs the `libradicle` addon instead, the rollback: it needs `npm run radicle:download` and `npm run radicled:download` (it runs under freedom-radicled's `hold-lock`), and it refuses a home without `keys/radicle`, such as one freedom-radicled has already run on, since it would start there as a new identity
 
 ## The `rad` command line can't reach Freedom's Radicle node
 

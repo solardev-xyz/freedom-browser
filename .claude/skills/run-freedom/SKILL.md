@@ -63,8 +63,9 @@ adds two profiles. `launch(seed)` accepts any settings key (`theme`, `showBookma
 
 To tell a regression from a pre-existing quirk, run the same script against
 an older tag: `git worktree add /tmp/fb-base v0.8.0`, symlink `node_modules`,
-`ant-bin`, `arti-bin`, `myotis-bin`, `radicle-bin`, `native` into it, and run
-with `FB_ROOT=/tmp/fb-base`. Remove the worktree afterwards.
+`ant-bin`, `arti-bin`, `myotis-bin`, the `freedom-*-bin` directories and
+`native` into it, and run with `FB_ROOT=/tmp/fb-base`. Remove the worktree
+afterwards.
 
 ## Gotchas (all hit in practice)
 

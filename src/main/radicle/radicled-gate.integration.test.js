@@ -1,32 +1,24 @@
 /**
  * The Radicle home's gate against the real freedom-radicled (freedom-core
- * design 0008, "Spawn and lock" and Rollback). Skipped unless
- * FREEDOM_RADICLED_PATH points at a build, e.g.
+ * design 0008, "Spawn and lock"). Skipped unless FREEDOM_RADICLED_PATH
+ * points at a build, e.g.
  *   FREEDOM_RADICLED_PATH=freedom-radicled-bin/linux-x64/freedom-radicled npx jest src/main/radicle/radicled-gate
  *
  * - a second owner gets `lock_held` (75), and takes the gate once the first
  *   lets it go;
  * - while a service (`freedom-radicled serve`) holds the home, `hold-lock`
- *   from main is refused, and so is the add-on's start;
+ *   from main is refused;
  * - a profile delete while another process holds the profile's Radicle home
  *   fails, and removes nothing; once the home is free, it goes through;
  * - the alias rewrite is refused while another process holds the home, and
  *   written under the gate once it is free;
- * - an identity re-key while another process holds the home touches
- *   nothing, and blocks nothing; once the home is free, it wipes and asks
- *   the core for the key;
  * - a legacy home's carry-over to a new, empty short home another process
- *   holds replaces nothing; once the home is free, it carries it over;
- * - with the add-on downloaded too (`npm run radicle:download`), the add-on
- *   runs under hold-lock: a second owner is refused while it runs, and
- *   takes the gate once it has stopped; and an add-on start waiting out
- *   another writer's gate gives up at a stop, at once.
+ *   holds replaces nothing; once the home is free, it carries it over.
  *
- * The manager's tests other than the add-on's stand a fake in for the
- * add-on, so they run wherever the binary does. Each refusal waits out the
- * binary's 5 s of contention retries. Nothing here touches the network: the
- * service runs no node without its handshake, and the add-on's home names
- * no peer (`radicle-fixture.js`).
+ * The alias rewrite runs through the production manager with its node
+ * stopped, so nothing but the binary's gate is needed. Each refusal waits
+ * out the binary's 5 s of contention retries. Nothing here touches the
+ * network: the service runs no node without its handshake.
  */
 
 const fs = require('fs');
@@ -37,7 +29,6 @@ const { holdRadicleGate, withRadicleGate } = require('./radicled-gate');
 const { scrubbedEnv } = require('../core/service-client');
 const { deleteProfile, ensureProfile, loadCatalog } = require('../profile-catalog');
 const { loadMainModule } = require('../../../test/helpers/main-process-test-utils');
-const { writeIdentity } = require('../../../test/helpers/radicle-fixture');
 
 const binary = process.env.FREEDOM_RADICLED_PATH;
 const describeIfBinary = binary ? describe : describe.skip;
@@ -46,9 +37,8 @@ const quietLog = { info() {}, warn() {}, error() {}, debug() {} };
 // Past the binary's 5 s of retries, with room to spare on a slow runner.
 const REFUSAL_MS = 30_000;
 const LOCK_HELD = 'The Radicle data is in use by another process. Close it and try again.';
-// The add-on's control socket lives in its home (`node/control.sock`), and
-// macOS's temporary directory is too long for a socket's path: a short root
-// there.
+// macOS's temporary directory is too long for a socket's path (an older
+// build's add-on kept its control socket in the home): a short root there.
 const TMP_ROOT = process.platform === 'darwin' ? '/tmp' : os.tmpdir();
 // What the loaders below stand in for: a stand-in one test registers
 // outlives resetModules, so each loader lets go of every one first.
@@ -57,21 +47,10 @@ const STAND_INS = [
   'profile-paths.js',
   'profile-resolver.js',
   path.join('core', 'node-identity-guard.js'),
-  path.join('core', 'vault-backend.js'),
   'service-registry.js',
   'service-locks.js',
-  'radicle-embedded.js',
 ].map((rel) => path.join(SRC, rel));
 const withoutStandIns = () => STAND_INS.forEach((file) => jest.dontMock(file));
-
-function addonAvailable() {
-  let available = false;
-  jest.isolateModules(() => {
-    available = require('../radicle-embedded').isAvailable();
-  });
-  return available;
-}
-const testIfAddon = binary && addonAvailable() ? test : test.skip;
 
 describeIfBinary("the Radicle home's gate with the real freedom-radicled", () => {
   let root;
@@ -87,14 +66,13 @@ describeIfBinary("the Radicle home's gate with the real freedom-radicled", () =>
 
   afterEach(async () => {
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-    // Windows may hold the add-on's files a moment after it stops.
+    // Windows may hold a process's files a moment after it ends.
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
   const hold = (dir = home) => holdRadicleGate({ home: dir, lockDir, log: quietLog });
 
-  /** Another process holding the home's gate, as the service or another
-   * build's add-on would. */
+  /** Another process holding the home's gate, as the service would. */
   async function heldElsewhere(dir = home) {
     const held = await hold(dir);
     cleanups.push(() => held.release());
@@ -131,27 +109,8 @@ describeIfBinary("the Radicle home's gate with the real freedom-radicled", () =>
   }
 
   /** The production radicle-manager on `home`, its gate the real binary's,
-   * with a fake for the add-on. */
-  function managerWithFakeAddon() {
-    const node = { started: false };
-    const embedded = {
-      isAvailable: () => true,
-      isStarted: () => node.started,
-      start: jest.fn(async () => {
-        node.started = true;
-        return { did: 'did:key:z6MkFake' };
-      }),
-      shutdown: jest.fn(async () => {
-        node.started = false;
-        return { ok: true };
-      }),
-      connectSeeds: async () => ({ connected: 0, target: 1, targetReached: false }),
-      status: async () => ({ connectedPeers: 0 }),
-      cloneRepo: async () => ({ ok: true }),
-      listRepos: async () => [],
-      listSeededRepos: async () => [],
-      getVersion: () => '0.8.0',
-    };
+   * its node never started. */
+  function stoppedManager() {
     withoutStandIns();
     const { mod: manager } = loadMainModule(path.join(SRC, 'radicle-manager.js'), {
       extraMocks: {
@@ -174,15 +133,10 @@ describeIfBinary("the Radicle home's gate with the real freedom-radicled", () =>
           clearService() {},
         }),
         [path.join(SRC, 'service-locks.js')]: () => ({ getLockDir: () => lockDir }),
-        [path.join(SRC, 'radicle-embedded.js')]: () => embedded,
-        // The add-on, development builds' rollback (FREEDOM_RADICLE_BACKEND=addon).
-        [path.join(SRC, 'radicle', 'radicle-backend-kind.js')]: () => ({
-          radicleBackendKind: () => 'addon',
-        }),
       },
     });
     cleanups.push(() => manager.stopRadicle());
-    return { manager, embedded };
+    return manager;
   }
 
   test(
@@ -210,24 +164,16 @@ describeIfBinary("the Radicle home's gate with the real freedom-radicled", () =>
   );
 
   test(
-    "while a service holds the home, hold-lock is refused, and so is the add-on's start",
+    'while a service holds the home, hold-lock from main is refused',
     async () => {
       await service();
-      const { manager, embedded } = managerWithFakeAddon();
-
-      // Both wait out the binary's retries together, inside the service's
-      // 10 s wait for its handshake.
-      const [held, started] = await Promise.all([
-        hold().then(
-          () => null,
-          (err) => err
-        ),
-        manager.startRadicle(),
-      ]);
-
-      expect(held).toMatchObject({ name: 'RadicleGateError', code: 'lock_held' });
-      expect(started).toEqual({ status: 'error', error: LOCK_HELD });
-      expect(embedded.start).not.toHaveBeenCalled();
+      // It waits out the binary's retries inside the service's 10 s wait for
+      // its handshake.
+      await expect(hold()).rejects.toMatchObject({
+        name: 'RadicleGateError',
+        code: 'lock_held',
+        message: LOCK_HELD,
+      });
     },
     REFUSAL_MS
   );
@@ -265,7 +211,7 @@ describeIfBinary("the Radicle home's gate with the real freedom-radicled", () =>
   test(
     'the alias rewrite is refused while another process holds the home, and written under the gate once it is free',
     async () => {
-      const { manager } = managerWithFakeAddon();
+      const manager = stoppedManager();
       const configPath = path.join(home, 'config.json');
       const other = await heldElsewhere();
 
@@ -279,91 +225,6 @@ describeIfBinary("the Radicle home's gate with the real freedom-radicled", () =>
       await expect(manager.setNodeAlias('renamed')).resolves.toMatchObject({ success: true });
       expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).node.alias).toBe('renamed');
       // The gate went with the write: it can be had again at once.
-      const after = await hold();
-      await after.release();
-    },
-    REFUSAL_MS
-  );
-
-  /** The production identity-manager, its gate the real binary's, on `home`
-   * (FREEDOM_RADICLE_DATA), with a fake for the core's vault: unlocked, and
-   * writing a key as the core would for the add-on (the rollback,
-   * FREEDOM_RADICLE_BACKEND=addon). */
-  function identityManager() {
-    const radicleBefore = process.env.FREEDOM_RADICLE_DATA;
-    const backendBefore = process.env.FREEDOM_RADICLE_BACKEND;
-    process.env.FREEDOM_RADICLE_DATA = home;
-    process.env.FREEDOM_RADICLE_BACKEND = 'addon';
-    cleanups.push(() => {
-      if (radicleBefore === undefined) delete process.env.FREEDOM_RADICLE_DATA;
-      else process.env.FREEDOM_RADICLE_DATA = radicleBefore;
-      if (backendBefore === undefined) delete process.env.FREEDOM_RADICLE_BACKEND;
-      else process.env.FREEDOM_RADICLE_BACKEND = backendBefore;
-    });
-    const vaultBackend = {
-      status: async () => ({ exists: true, unlocked: true, epoch: null, fingerprint: null }),
-      addresses: async () => ({
-        user_wallets: [],
-        bee_wallet: '0xbee',
-        publishers: [],
-        radicle: { public_key: '00', did: 'did:key:zTest', node_id: 'zTest' },
-      }),
-      writeNodeIdentity: jest.fn(async ({ home: dir }) => {
-        fs.mkdirSync(path.join(dir, 'keys'), { recursive: true });
-        fs.writeFileSync(path.join(dir, 'keys', 'radicle'), 'the new key');
-        return { status: 'installed', did: 'did:key:zTest', node_id: 'zTest' };
-      }),
-    };
-    withoutStandIns();
-    const userDataDir = path.join(root, 'profile');
-    fs.mkdirSync(userDataDir, { recursive: true });
-    const { mod } = loadMainModule(path.join(SRC, 'identity-manager.js'), {
-      userDataDir,
-      extraMocks: {
-        [path.join(SRC, 'logger.js')]: () => quietLog,
-        [path.join(SRC, 'service-locks.js')]: () => ({ getLockDir: () => lockDir }),
-        [path.join(SRC, 'core', 'vault-backend.js')]: () => ({ vaultBackend }),
-      },
-    });
-    const guard = require(path.join(SRC, 'core', 'node-identity-guard.js'));
-    guard.setStartupRecovery(null);
-    return { mod, vaultBackend, guard };
-  }
-
-  test(
-    'an identity re-key while another process holds the home touches nothing; once free, it wipes and asks the core',
-    async () => {
-      const files = {
-        'keys/radicle': 'the old key',
-        'node/node.db': 'routing',
-        'cobs/cache.db': 'cobs',
-        'storage/repo/obj': 'seeded',
-      };
-      for (const [rel, content] of Object.entries(files)) {
-        fs.mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
-        fs.writeFileSync(path.join(home, rel), content);
-      }
-      const { mod, vaultBackend, guard } = identityManager();
-      const other = await heldElsewhere();
-
-      await expect(mod.injectRadicleIdentity('Alias')).rejects.toMatchObject({
-        name: 'RadicleGateError',
-        code: 'lock_held',
-      });
-      for (const [rel, content] of Object.entries(files)) {
-        expect(fs.readFileSync(path.join(home, rel), 'utf8')).toBe(content);
-      }
-      expect(vaultBackend.writeNodeIdentity).not.toHaveBeenCalled();
-      expect(guard.nodeBlockReason('radicle')).toBeNull();
-
-      await other.release();
-      await expect(mod.injectRadicleIdentity('Alias')).resolves.toEqual({ did: 'did:key:zTest' });
-      for (const dir of ['node', 'cobs', 'storage']) {
-        expect(fs.existsSync(path.join(home, dir))).toBe(false);
-      }
-      expect(vaultBackend.writeNodeIdentity).toHaveBeenCalledTimes(1);
-      expect(fs.readFileSync(path.join(home, 'keys', 'radicle'), 'utf8')).toBe('the new key');
-      // The gate went before the core's write: it can be had at once.
       const after = await hold();
       await after.release();
     },
@@ -406,56 +267,6 @@ describeIfBinary("the Radicle home's gate with the real freedom-radicled", () =>
         'public-key'
       );
       expect(fs.readdirSync(path.dirname(shortHome))).toEqual(['1']);
-    },
-    REFUSAL_MS
-  );
-
-  /** The production radicle-manager on the real add-on, on a home with the
-   * fixture's identity and no peer (radicle-contract-backends.js). */
-  async function managerWithAddon() {
-    const { BACKENDS } = require('../../../test/helpers/radicle-contract-backends');
-    withoutStandIns();
-    writeIdentity(home);
-    const backend = await BACKENDS.addon.load({ home });
-    cleanups.push(() => backend.close());
-    return backend;
-  }
-
-  testIfAddon(
-    'the add-on runs under hold-lock: a second owner is refused while it runs, and takes the gate once it has stopped',
-    async () => {
-      const backend = await managerWithAddon();
-      await backend.start();
-      expect(backend.embedded.isStarted()).toBe(true);
-
-      await expect(
-        holdRadicleGate({ home, lockDir: backend.lockDir, log: quietLog })
-      ).rejects.toMatchObject({ code: 'lock_held' });
-
-      await backend.stop();
-      expect(backend.embedded.isStarted()).toBe(false);
-      const after = await holdRadicleGate({ home, lockDir: backend.lockDir, log: quietLog });
-      await after.release();
-    },
-    REFUSAL_MS * 2
-  );
-
-  testIfAddon(
-    "an add-on start waiting out another writer's gate gives up at a stop, at once",
-    async () => {
-      const backend = await managerWithAddon();
-      const other = await holdRadicleGate({ home, lockDir: backend.lockDir, log: quietLog });
-      cleanups.push(() => other.release());
-
-      const starting = backend.manager.startRadicle();
-      // hold-lock is retrying against the other holder.
-      await new Promise((resolve) => setTimeout(resolve, 500));
-      const stopped = Date.now();
-      await backend.manager.stopRadicle();
-
-      await expect(starting).resolves.toEqual({ status: 'stopped', error: null });
-      expect(Date.now() - stopped).toBeLessThan(2_000);
-      expect(backend.embedded.isStarted()).toBe(false);
     },
     REFUSAL_MS
   );

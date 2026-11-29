@@ -10,8 +10,7 @@
 //   It passes back the entry main showed, its `rid` and `qid`, and main
 //   refuses any pair it didn't show.
 //
-// Main sends the state (`window.radicle.onRepairUpdate`); under the add-on
-// it is always empty. Names are the repositories' own data, so they are
+// Main sends the state (`window.radicle.onRepairUpdate`). Names are the repositories' own data, so they are
 // untrusted: every entry is built with createElement and textContent, never
 // markup, and a name loses its control and bidi characters before it shows.
 import { pushDebug } from './debug.js';

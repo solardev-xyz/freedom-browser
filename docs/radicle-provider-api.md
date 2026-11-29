@@ -92,14 +92,14 @@ provider:
 | -32602 | Invalid params (`data.reason` gives a machine-readable cause)          |
 | -32603 | Internal error                                                         |
 
-An error that comes from the Radicle add-on carries a fixed message for its
-kind, never the add-on's own text, which can name files in the user's
+An error that comes from the Radicle node carries a fixed message for its
+kind, never the node's own text, which can name files in the user's
 profile: `not found`, `repository data too large to serve here`,
 `request cancelled`, or else `the read failed`, `the write failed`, or
 `Internal error` for a failure outside a read or a write. A seed status's
 `lastError`, `progress.reason` and `recentAttempts[].error` follow the same
 rule, with `the fetch failed` for a failure of no other kind. The code and
-`data.reason` are decided on the add-on's text, as before.
+`data.reason` are decided on the node's text, as before.
 
 `data.reason` values include: `invalid_rid`, `invalid_id`, `invalid_title`,
 `invalid_body`, `not_seeded`, `repo_not_found`, `announce_failed`,
@@ -304,13 +304,12 @@ The user's Radicle identity. Bootstrap path for the signing grant, like
 ## Backend mapping (implementation note)
 
 Every method calls the profile's Radicle node: freedom-radicled, a service
-process speaking framed calls over its pipes (freedom-core design 0008), or,
-in a development build with `FREEDOM_RADICLE_BACKEND=addon`, the `libradicle`
-napi addon in the main process. Repository reads and lists, seed policy
-changes, network fetches, identity disclosure, and COB writes all operate
-against that node and the profile's storage. No Radicle CLI, HTTP daemon,
-loopback port, output parsing, or executable fallback is involved.
-Successful COB mutations announce their updated refs before returning.
+process speaking framed calls over its pipes (freedom-core design 0008).
+Repository reads and lists, seed policy changes, network fetches, identity
+disclosure, and COB writes all operate against that node and the profile's
+storage. No Radicle CLI, HTTP daemon, loopback port, output parsing, or
+executable fallback is involved. Successful COB mutations announce their
+updated refs before returning.
 
 ## Design decisions (v1)
 
@@ -339,7 +338,7 @@ Successful COB mutations announce their updated refs before returning.
 - Origin identification comes from the browser's display URL, never from
   page-controlled values (same trust model as the Swarm provider).
 - The provider MUST validate RIDs (`z` + base58, 20–60 chars) and COB ids
-  (hex, 6–40 chars) before crossing the addon boundary.
+  (hex, 6–40 chars) before they reach the node.
 - Writes are irrevocable once announced. The signing-grant prompt MUST
   make clear that the site will be able to author content as the user on
   the Radicle network.

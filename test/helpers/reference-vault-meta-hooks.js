@@ -41,4 +41,7 @@ module.exports = {
   clearPending: (index) => state.onClearPending?.(index),
   // ./wallet/dapp-permissions
   revokePermissionsForWalletIndex: async (index) => state.onForget?.(index),
+  // ./radicle/radicle-backend-kind (removed with the Radicle add-on): what a
+  // packaged build of the reference commit always ran.
+  radicleBackendKind: () => 'service',
 };

@@ -1,11 +1,9 @@
 /**
  * Radicle COB (collaborative object) write service.
  *
- * Backend for the window.radicle provider's signing-tier methods. Writes
- * go directly through the in-process libradicle addon and its COB stores.
- *
- * Under the freedom-radicled service (freedom-core design 0008, Main's
- * side, "The active identity belongs to the generation"):
+ * Backend for the window.radicle provider's signing-tier methods, on the
+ * freedom-radicled service (freedom-core design 0008, Main's side, "The
+ * active identity belongs to the generation"):
  * - **a write is admitted by the running generation alone:** while its key
  *   is a throwaway one, each write is refused (`needs_vault`, a
  *   CobAdmissionError) before anything is sent, before its guard and again
@@ -83,14 +81,14 @@ const SERVICE_REFUSALS = Object.freeze({
 });
 const SERVICE_INVALID = "Radicle refused the write's parameters";
 // The service's other refusals of a write before it started: libradicle's
-// text, or the protocol's, answered by its category as the add-on's was.
+// text, or the protocol's, answered by its category.
 const SERVICE_FAILED = new Set(['failed', 'not_found', 'cancelled', 'unknown_method']);
 
 /**
  * A write's error from the Radicle service, by its code, as cob-service's
  * own (0008, Errors): its outcome unknown, a refusal, or for the others
- * (`failed`, `not_found`, …) the message, answered by its category as the
- * add-on's text was. Null for any other error: the add-on's, as before.
+ * (`failed`, `not_found`, …) the message, answered by its category. Null
+ * for any other error.
  */
 function serviceWriteError(err) {
   const code = typeof err?.code === 'string' ? err.code : null;
@@ -216,8 +214,8 @@ function validateWrite(method, params) {
 }
 
 /**
- * The add-on's signed write, under a page's guard (freedom-core design 0011,
- * PRQ-8c): the add-on signs and publishes in one call, so `guard(write)`
+ * The node's signed write, under a page's guard (freedom-core design 0011,
+ * PRQ-8c): the node signs and publishes in one call, so `guard(write)`
  * checks the page again and makes the call in the same run, or resolves
  * null to write nothing. With no guard, it writes.
  *
@@ -279,12 +277,11 @@ async function commentPatch(params = {}, { guard } = {}) {
 /**
  * The user's Radicle identity. Memoized while the node is running.
  *
- * Under the service, it is kept for the generation it was read from, and
- * dropped with it (0008, Main's side): `generation` is that generation's
- * identity (activeRadicleIdentity), and a value read while another
- * generation took over is not kept. (With none running, the service's read
- * fails `stopped`.) Under the add-on, `generation` is always null, and the
- * value is kept until cleared, as before.
+ * It is kept for the generation it was read from, and dropped with it
+ * (0008, Main's side): `generation` is that generation's identity
+ * (activeRadicleIdentity), and a value read while another generation took
+ * over is not kept. (With none running, the service's read fails
+ * `stopped`.)
  * @returns {Promise<{did, nid, alias}>}
  */
 let identityCache = null; // { value, generation }

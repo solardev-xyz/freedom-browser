@@ -1,7 +1,6 @@
 // The Radicle card's DID (plan B10; freedom-core design 0008, Main's side,
-// deviation `locked-did`): on the add-on the status's DID as before; on the
-// freedom-radicled service the running node's, a throwaway key's marked,
-// and the next start's apart.
+// deviation `locked-did`): the freedom-radicled service's running node's, a
+// throwaway key's marked, and the next start's apart.
 
 const DERIVED = 'did:key:z6MkderivedIdentityFromTheVault0123456789';
 const THROWAWAY = 'did:key:z6MkthrowawayKeyOfThisGeneration987654321';
@@ -18,19 +17,15 @@ describe('describeRadicleIdentity', () => {
     return `${key.slice(0, 8)}…${key.slice(-6)}`;
   };
 
-  test("the add-on: the status's DID, as before, and no next-start row", () => {
-    expect(mod.describeRadicleIdentity({ addresses: { radicleDid: KEY_FILE } })).toEqual({
-      did: KEY_FILE,
-      text: short(KEY_FILE),
-      title: KEY_FILE,
-      next: null,
-    });
-    expect(mod.describeRadicleIdentity({ addresses: null })).toEqual({
-      did: null,
-      text: '--',
-      title: '',
-      next: null,
-    });
+  test("a status without the service's identities (none read): no DID, whatever addresses says", () => {
+    for (const status of [{ addresses: { radicleDid: KEY_FILE } }, { addresses: null }, null]) {
+      expect(mod.describeRadicleIdentity(status)).toEqual({
+        did: null,
+        text: '--',
+        title: 'No Radicle node is running',
+        next: null,
+      });
+    }
   });
 
   test("the service, a node with the derived key: its DID, and no next-start row when it's the same", () => {

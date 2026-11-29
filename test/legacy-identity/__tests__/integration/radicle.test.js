@@ -1,8 +1,8 @@
 /**
  * Integration test: Radicle key injection
  *
- * Tests that a derived Ed25519 key can be injected into Radicle and
- * the identity is correctly recognized.
+ * Tests that a derived Ed25519 key is written as the Radicle key files and
+ * config, and that its identity is derived as expected.
  */
 
 const fs = require('fs');
@@ -16,89 +16,17 @@ const { injectRadicleKey } = require('../../injection');
 const TEST_MNEMONIC =
   'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 
-function getRadicleAddonPath() {
-  const arch = process.arch;
-  const platformMap = {
-    darwin: 'mac',
-    linux: 'linux',
-    win32: 'win',
-  };
-  const platform = platformMap[process.platform] || process.platform;
-  const projectRoot = path.resolve(__dirname, '../../../..');
-  const addonPath = path.join(
-    projectRoot,
-    'radicle-bin',
-    `${platform}-${arch}`,
-    'libradicle.node'
-  );
-
-  return fs.existsSync(addonPath) ? addonPath : null;
-}
-
 describe('Radicle Integration', () => {
-  const addonPath = getRadicleAddonPath();
-  const addon = addonPath ? require(addonPath) : null;
   let tempDir;
-  let addonStarted = false;
-
-  const callAddon = async (name, ...args) => {
-    const value = JSON.parse(await addon[name](...args));
-    if (value.error) throw new Error(value.error);
-    return value;
-  };
-
-  const startAddon = async (alias) => {
-    const result = await callAddon('start', tempDir, alias);
-    addonStarted = true;
-    return result;
-  };
-
-  beforeAll(() => {
-    if (!addon) {
-      console.log('libradicle addon not found, skipping native integration tests');
-    }
-  });
 
   beforeEach(() => {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'radicle-test-'));
   });
 
-  afterEach(async () => {
-    if (addonStarted) {
-      await callAddon('shutdown');
-      addonStarted = false;
-    }
+  afterEach(() => {
     if (tempDir && fs.existsSync(tempDir)) {
       fs.rmSync(tempDir, { recursive: true, force: true });
     }
-  });
-
-  const maybeNativeTest = addon ? test : test.skip;
-
-  maybeNativeTest('native addon reports the injected DID', async () => {
-    // 1. Derive keys
-    const keys = deriveAllKeys(TEST_MNEMONIC);
-    const expectedIdentity = createRadicleIdentity(
-      keys.radicleKey.privateKey,
-      keys.radicleKey.publicKey,
-      'TestNode'
-    );
-
-    console.log(`[Test] Expected DID: ${expectedIdentity.did}`);
-
-    // 2. Inject identity
-    injectRadicleKey(tempDir, keys.radicleKey.privateKey, keys.radicleKey.publicKey, 'TestNode');
-
-    // Verify files were created
-    expect(fs.existsSync(path.join(tempDir, 'keys', 'radicle'))).toBe(true);
-    expect(fs.existsSync(path.join(tempDir, 'keys', 'radicle.pub'))).toBe(true);
-
-    const started = await startAddon('TestNode');
-    const identity = await callAddon('identity');
-
-    expect(started.did).toBe(expectedIdentity.did);
-    expect(identity.did).toBe(expectedIdentity.did);
-    expect(identity.alias).toBe('TestNode');
   });
 
   test('nodeId matches the DID suffix', () => {

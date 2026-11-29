@@ -108,16 +108,6 @@ const EXTRA_RESOURCES = {
     noticeMatch: /^Ant \(antd, Swarm node\)$/m,
     pin: { file: 'scripts/fetch-ant.js', re: /PINNED_RELEASE_TAG = '([^']+)'/ },
   },
-  'radicle-bin/${os}-${arch}/': {
-    thirdParty: true,
-    label: 'libradicle',
-    auditName: 'libradicle',
-    noticeMatch: /^libradicle$/m,
-    pin: {
-      file: 'src/shared/radicle-addon-version.js',
-      re: /RADICLE_ADDON_VERSION = '([^']+)'/,
-    },
-  },
   'myotis-bin/${os}-${arch}/': {
     thirdParty: true,
     label: 'Myotis',

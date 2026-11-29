@@ -53,7 +53,7 @@ freedom-ipfsd (IPFS service)
 freedom-radicled (Radicle service)
   https://github.com/solardev-xyz/freedom-core
   License: not chosen yet (pending the maintainer's decision).
-  Runs the profile's Radicle node in every packaged build.
+  Runs the profile's Radicle node in every build.
   Statically links third-party Rust crates, among them libradicle's and
   Radicle Heartwood's (MIT OR Apache-2.0), the C libraries libgit2 1.9.6,
   zlib 1.4 (Zlib) and SQLite 3.49.1 (public domain), and the Rust
@@ -129,13 +129,6 @@ Ant (antd, Swarm node)
   License: MIT OR Apache-2.0
   Copyright (c) solardev-xyz contributors
   https://github.com/freedom-hq/ant
-
-libradicle
-  License: MIT OR Apache-2.0
-  Copyright (c) solardev-xyz contributors
-  https://github.com/solardev-xyz/libradicle
-  Statically links Radicle Heartwood (MIT OR Apache-2.0),
-  https://github.com/solardev-xyz/heartwood
 
 Myotis (trustless Ethereum wallet engine)
   License: Apache-2.0

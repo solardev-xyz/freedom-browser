@@ -15,7 +15,7 @@
  *   collected `list_repos`, matched in its scope; a listing that can't be
  *   read is a failure, not "not bridged".
  *
- * Main's own modules run here, under FREEDOM_RADICLE_BACKEND=service:
+ * Main's own modules run here:
  * radicle-manager.js with a real RadicledNode on an in-process fake service
  * (fake-radicled.js), radicle-embedded.js and its service backend, the
  * provider's IPC and executeRadicleForPage with the real Radicle permission
@@ -101,16 +101,11 @@ beforeEach(async () => {
   home = path.join(root, 'R');
   fs.mkdirSync(home, { recursive: true });
   saved = {
-    backend: process.env.FREEDOM_RADICLE_BACKEND,
     data: process.env.FREEDOM_RADICLE_DATA,
     identity: process.env.FREEDOM_IDENTITY_DATA,
-    addon: process.env.FREEDOM_RADICLE_ADDON,
   };
-  process.env.FREEDOM_RADICLE_BACKEND = 'service';
   process.env.FREEDOM_RADICLE_DATA = home;
   process.env.FREEDOM_IDENTITY_DATA = path.join(root, 'identity');
-  // An add-on that must never load.
-  process.env.FREEDOM_RADICLE_ADDON = path.join(root, 'no-such', 'libradicle.node');
   listings = { list_seeded_repos: '[]', list_repos: '[]' };
   jest.spyOn(console, 'log').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -122,10 +117,8 @@ afterEach(async () => {
   manager = null;
   jest.restoreAllMocks();
   for (const [key, name] of [
-    ['backend', 'FREEDOM_RADICLE_BACKEND'],
     ['data', 'FREEDOM_RADICLE_DATA'],
     ['identity', 'FREEDOM_IDENTITY_DATA'],
-    ['addon', 'FREEDOM_RADICLE_ADDON'],
   ]) {
     if (saved[key] === undefined) delete process.env[name];
     else process.env[name] = saved[key];

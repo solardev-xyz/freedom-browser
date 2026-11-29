@@ -156,9 +156,9 @@ export function initWalletUi() {
   // Initial state check
   updateIdentityState();
 
-  // On the Radicle service the DID shown is the running node's, which a
-  // start, a restart or a stop changes (freedom-core design 0008, Main's
-  // side): shown again at each Radicle status. The add-on's is read once.
+  // The Radicle DID shown is the running node's, which a start, a restart
+  // or a stop changes (freedom-core design 0008, Main's side): shown again
+  // at each Radicle status.
   window.radicle?.onStatusUpdate?.(() => {
     if (walletState.viewMode === 'identity' && walletState.identityData?.radicle) {
       void refreshRadicleIdentity();
@@ -333,8 +333,8 @@ async function loadIdentityData() {
 }
 
 /**
- * The Radicle card's DID (wallet/radicle-identity.js): the running node's on
- * the service, with the next start's apart; the add-on's as before.
+ * The Radicle card's DID (wallet/radicle-identity.js): the running node's,
+ * with the next start's apart.
  */
 function renderRadicleIdentity(status) {
   const view = describeRadicleIdentity(status);

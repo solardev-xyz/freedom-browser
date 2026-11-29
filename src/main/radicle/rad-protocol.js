@@ -3,7 +3,7 @@
  *
  * Registers a main-process handler for the `rad:` scheme so any page —
  * including dweb pages served from `bzz://` — can `fetch()` public Radicle
- * repo data through the in-process Radicle node. Both URL forms are
+ * repo data through the profile's Radicle node. Both URL forms are
  * supported: `rad://<rid>/<path>` and the canonical URN form
  * `rad:<rid>/<path>`.
  *
@@ -29,22 +29,14 @@
  *    data is public P2P content; the sensitive surface is excluded above.
  *  - Gated on the active profile's Radicle node mode (403 when disabled),
  *    checked per-request like every other Radicle consumer in main.
- *  - Bounded (R-3): reads go through rad-read-admission.js (concurrency,
- *    per-requester queue, wait and run timeouts, abort when the page goes
- *    away), a read that has ended starts no further native call, and a
- *    response over MAX_RESPONSE_CHARS is refused.
- *  - On the freedom-radicled service (the default; the add-on with
- *    `FREEDOM_RADICLE_BACKEND=addon` in development builds; freedom-core
- *    design 0008, "Reads take
- *    admission and cancel", deviations `rad-admission`, `read-deadline` and
- *    `size-caps`): reads take main's dweb admission in place of
- *    rad-read-admission.js (radicle-api-protocol.js's `serveAdmitted`), for
- *    the request's whole life, its streamed body included. The page going
- *    away (the handoff token's abort, below) or its session closing sends
- *    the service `cancel`, before the head or during the body. The service
- *    bounds each read (60 s to its head, its caps), so main's
- *    MAX_RESPONSE_CHARS and run timeout are the add-on's only.
- *  - Raw files (0008, "The raw endpoint"; the service only):
+ *  - Bounded (freedom-core design 0008, "Reads take admission and cancel",
+ *    deviations `rad-admission`, `read-deadline` and `size-caps`): reads
+ *    take main's dweb admission (radicle-api-protocol.js's `serveAdmitted`),
+ *    for the request's whole life, its streamed body included. The page
+ *    going away (the handoff token's abort, below) or its session closing
+ *    sends the service `cancel`, before the head or during the body. The
+ *    service bounds each read (60 s to its head, its caps).
+ *  - Raw files (0008, "The raw endpoint"):
  *    `rad://<rid>/raw/<commit>/<path>` serves a blob's bytes, with one
  *    `bytes=` Range, under `nosniff` and `Content-Security-Policy:
  *    sandbox`, typed by an allowlist of inert types
@@ -67,14 +59,7 @@ const {
   isRawRepoPath,
   rawAnswer,
 } = require('../radicle-api-protocol');
-const { createRadReadAdmission, RadReadRefused } = require('./rad-read-admission');
-const { radicleBackendKind } = require('./radicle-backend-kind');
 const { registerWebRequestHandler } = require('../webrequest-dispatcher');
-
-// The most JSON text one `rad:` response carries (a blob, a diff, a tree).
-const MAX_RESPONSE_CHARS = 16 * 1024 * 1024;
-
-const admission = createRadReadAdmission();
 
 // Each request's webRequest id and tab, handed to the protocol handler.
 //
@@ -174,21 +159,6 @@ function claimRead(request, webSession) {
   };
 }
 
-// Who a read is counted against: its tab, within its session (each private
-// window has its own session). Without a tab (a request webRequest did not
-// attribute), the referrer's origin, else one bucket for the session.
-function requesterKey(request, session, webContentsId) {
-  if (webContentsId !== null && webContentsId !== undefined) return `${session}|tab:${webContentsId}`;
-  let origin = '';
-  try {
-    const referrer = new URL(request.referrer);
-    origin = referrer.host ? `${referrer.protocol}//${referrer.host}` : referrer.protocol;
-  } catch {
-    // No referrer
-  }
-  return `${session}|${origin}`;
-}
-
 // Same RID shape the request-rewriter enforces: z + base58btc.
 const RID_RE = /^z[1-9A-HJ-NP-Za-km-z]{20,60}$/;
 
@@ -275,10 +245,9 @@ function jsonErrorResponse(status, message) {
 }
 
 /**
- * Core handler, exported for testability. `session` names the requester's
- * session for the add-on's admission; `partition` is a private session's
- * partition (null for the default session), whose dweb admission the read
- * takes on the service.
+ * Core handler, exported for testability. `partition` is a private
+ * session's partition (null for the default session), whose dweb admission
+ * the read takes.
  *
  * Whether the request is a raw one (`/raw/`) is decided first, from its URL
  * alone: every answer to it, the method's, the reference's, the profile
@@ -296,7 +265,7 @@ async function handleRadRequest(request, options = {}) {
 async function answerRadRequest(
   request,
   method,
-  { session = 'default', webSession = null, partition = null } = {}
+  { webSession = null, partition = null } = {}
 ) {
   if (!ALLOWED_METHODS.has(method)) {
     return jsonErrorResponse(405, 'method not allowed');
@@ -318,47 +287,26 @@ async function answerRadRequest(
 
   const claim = claimRead(request, webSession);
   if (claim.ended) return jsonErrorResponse(503, 'request cancelled');
-  const { signal, webContentsId, release } = claim;
-  if (radicleBackendKind() === 'service') {
-    // The read's abort matters until its body is over, so its token is kept
-    // until then (`onEnd`), not just until the answer is made.
-    try {
-      return await serveAdmitted(
-        { partition, signal, onEnd: release },
-        (admitted) =>
-          serveRepoApi(built.rid, built.path, {
-            method,
-            search: built.search,
-            admitted,
-            // `/raw/` reads one `bytes=` range (0008, Ranges).
-            range: request.headers?.get?.('range') ?? null,
-          }),
-        jsonErrorResponse
-      );
-    } catch (err) {
-      // The page is gone; nobody reads this.
-      if (err?.name === 'AbortError') return jsonErrorResponse(503, 'request cancelled');
-      throw err;
-    }
-  }
+  const { signal, release } = claim;
+  // The read's abort matters until its body is over, so its token is kept
+  // until then (`onEnd`), not just until the answer is made.
   try {
-    // `work` ends when the page goes away or the run deadline passes: the
-    // serving pipeline then starts no further native call (R-3).
-    return await admission.run(requesterKey(request, session, webContentsId), signal, (work) =>
-      serveRepoApi(built.rid, built.path, {
-        method,
-        search: built.search,
-        maxResponseChars: MAX_RESPONSE_CHARS,
-        signal: work,
-      })
+    return await serveAdmitted(
+      { partition, signal, onEnd: release },
+      (admitted) =>
+        serveRepoApi(built.rid, built.path, {
+          method,
+          search: built.search,
+          admitted,
+          // `/raw/` reads one `bytes=` range (0008, Ranges).
+          range: request.headers?.get?.('range') ?? null,
+        }),
+      jsonErrorResponse
     );
   } catch (err) {
-    if (err instanceof RadReadRefused) return jsonErrorResponse(err.status, err.message);
     // The page is gone; nobody reads this.
     if (err?.name === 'AbortError') return jsonErrorResponse(503, 'request cancelled');
     throw err;
-  } finally {
-    release();
   }
 }
 
@@ -389,11 +337,9 @@ function registerRadProtocol(targetSession, { privatePartition = null } = {}) {
     trackerRegistered = true;
   }
   try {
-    const session = privatePartition || 'default';
     targetSession.protocol.handle('rad', (request) =>
       runWithPrivateLogContext(isPrivate, () =>
         handleRadRequest(request, {
-          session,
           webSession: targetSession,
           partition: privatePartition,
         })
@@ -412,5 +358,4 @@ module.exports = {
   tagRadRequest,
   endRadRequest,
   HANDOFF_HEADER,
-  MAX_RESPONSE_CHARS,
 };

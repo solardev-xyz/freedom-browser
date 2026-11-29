@@ -8,8 +8,6 @@ const CORE_BIN_DIR = path.join(__dirname, '..', 'freedom-cored-bin');
 const IPFSD_BIN_DIR = path.join(__dirname, '..', 'freedom-ipfsd-bin');
 const RADICLED_BIN_DIR = path.join(__dirname, '..', 'freedom-radicled-bin');
 const COLIBRID_BIN_DIR = path.join(__dirname, '..', 'freedom-colibrid-bin');
-const RADICLE_BIN_DIR = path.join(__dirname, '..', 'radicle-bin');
-const RADICLE_EMBEDDED_ADDON = 'libradicle.node';
 const MYOTIS_BIN_DIR = path.join(__dirname, '..', 'myotis-bin');
 // Targets published by the pinned official Myotis release addon.
 // Anything else (e.g. win-arm64) is skipped with a notice — the app degrades
@@ -127,11 +125,6 @@ function checkBinaries(platforms) {
       }
     }
 
-    const addonPath = path.join(RADICLE_BIN_DIR, platformDir, RADICLE_EMBEDDED_ADDON);
-    if (!fs.existsSync(addonPath)) {
-      missing.push(`libradicle embedded addon for ${platformDir}: ${addonPath}`);
-    }
-
     // Myotis: required where the release publishes an addon; electron-builder
     // would otherwise silently skip the missing extraResources dir and ship a
     // build with the feature permanently unavailable.
@@ -213,9 +206,6 @@ function main() {
     console.error('  npm run ipfsd:download');
     console.error('  npm run radicled:download');
     console.error('  npm run colibrid:download');
-    for (const { os, arch } of platforms) {
-      console.error(`  npm run radicle:download -- --${os} --${arch}`);
-    }
     console.error('  npm run myotis:download');
     console.error('  npm run adblock:download\n');
     process.exit(1);
