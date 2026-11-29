@@ -1698,6 +1698,134 @@ describe('profile catalog', () => {
         NEW_HOLDERS.core.expectKept(profile);
       });
 
+      // Windows won't remove a file a process has open, and a core started
+      // on the identity directory opens the profile's publish history at
+      // once. fs-offload's removal here refuses that file, as Windows does,
+      // once the new core is up.
+      describe("a removal refused as Windows refuses a new core's open file", () => {
+        const PUBLISH_HISTORY = 'publish-history.sqlite';
+        const refusal = (target) =>
+          Object.assign(new Error(`EPERM, Permission denied: '${target}'`), {
+            code: 'EPERM',
+            path: target,
+          });
+
+        // At the first removal, `atFirst()`; from then on, the publish
+        // history's removal is refused.
+        function refusingOpenHistory(atFirst) {
+          const realRemovePath = fsOffload.removePath;
+          const refused = [];
+          let first = true;
+          const spy = jest
+            .spyOn(fsOffload, 'removePath')
+            .mockImplementation(async (target, opts) => {
+              if (first) {
+                first = false;
+                atFirst();
+              }
+              if (path.basename(target) === PUBLISH_HISTORY) {
+                refused.push(target);
+                throw refusal(target);
+              }
+              return realRemovePath(target, opts);
+            });
+          return { spy, refused };
+        }
+
+        test.each(Object.keys(NEW_HOLDERS))(
+          'under the %s gate lost: the refused file stays, the rest goes, and the loss is reported with the refusal as its cause',
+          async (gateName) => {
+            const profile = fullWorkProfile();
+            fs.writeFileSync(path.join(profile.record.dir, PUBLISH_HISTORY), 'history');
+            const holder = NEW_HOLDERS[gateName];
+            const { lose, withCoreGate, withIpfsGate } = losableGates();
+            const { spy, refused } = refusingOpenHistory(() => {
+              lose(gateName);
+              holder.start(profile);
+            });
+
+            let error;
+            try {
+              error = await deleteProfile(profile.appRoot, 'work', 'Work', {
+                ...profile.options,
+                withCoreGate,
+                withIpfsGate,
+              }).then(
+                () => null,
+                (err) => err
+              );
+            } finally {
+              spy.mockRestore();
+            }
+
+            expect(error?.message).toContain(holder.message);
+            expect(refused).toHaveLength(1);
+            expect(error.cause).toMatchObject({ code: 'EPERM', path: refused[0] });
+            const kept = gateName === 'core' ? 'identity' : 'ipfs-data';
+            expect(fs.readdirSync(profile.record.dir).sort()).toEqual([kept, PUBLISH_HISTORY]);
+            // The walk went on, and so did the delete after it.
+            expect(fs.existsSync(profile.radicleDir)).toBe(false);
+            expect(fs.existsSync(profile.staging)).toBe(false);
+            expect(loadCatalog(profile.appRoot).profiles.map((p) => p.id)).toEqual(['default']);
+          }
+        );
+
+        test('under every gate held: the refusal fails the delete as itself', async () => {
+          const profile = fullWorkProfile();
+          fs.writeFileSync(path.join(profile.record.dir, PUBLISH_HISTORY), 'history');
+          const { withCoreGate, withIpfsGate } = losableGates();
+          const { spy, refused } = refusingOpenHistory(() => {});
+
+          let error;
+          try {
+            error = await deleteProfile(profile.appRoot, 'work', 'Work', {
+              ...profile.options,
+              withCoreGate,
+              withIpfsGate,
+            }).then(
+              () => null,
+              (err) => err
+            );
+          } finally {
+            spy.mockRestore();
+          }
+
+          expect(refused).toHaveLength(1);
+          expect(error).toMatchObject({ code: 'EPERM', path: refused[0] });
+          expect(error.message).toBe(`EPERM, Permission denied: '${refused[0]}'`);
+        });
+
+        // A lost gate of none of the walk's directories: the Radicle
+        // home's holder has nothing in the profile's directory.
+        test("under the Radicle home's gate lost alone: the refusal fails the delete as itself", async () => {
+          const profile = fullWorkProfile();
+          fs.writeFileSync(path.join(profile.record.dir, PUBLISH_HISTORY), 'history');
+          const { withCoreGate, withIpfsGate } = losableGates();
+          let radicleHeld = true;
+          const { spy, refused } = refusingOpenHistory(() => {
+            radicleHeld = false;
+          });
+
+          let error;
+          try {
+            error = await deleteProfile(profile.appRoot, 'work', 'Work', {
+              ...profile.options,
+              withCoreGate,
+              withIpfsGate,
+              withRadicleGate: async (_dir, fn) => fn({ gated: true, held: () => radicleHeld }),
+            }).then(
+              () => null,
+              (err) => err
+            );
+          } finally {
+            spy.mockRestore();
+          }
+
+          expect(radicleHeld).toBe(false);
+          expect(error).toMatchObject({ code: 'EPERM', path: refused[0] });
+        });
+      });
+
       test('with the gates held throughout: the tombstones are removed, and nothing by a gated path', async () => {
         const profile = fullWorkProfile();
         const profileDir = realpathOf(profile.record.dir);

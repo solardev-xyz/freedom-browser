@@ -846,11 +846,15 @@ function isAppRootSharedEntry(name) {
 // Delete a packaged default profile whose data lives directly in the app data
 // root: remove every top-level entry except the app-wide ones above. The root
 // itself (and so every other profile) survives. `place` (gatedPlace) is the
-// gated directories', which the removal spares.
-async function removeDefaultProfileDataFromAppRoot(appRoot, { place = null } = {}) {
+// gated directories', which the removal spares; `refused` is removeSparing's.
+async function removeDefaultProfileDataFromAppRoot(appRoot, { place = null, refused = null } = {}) {
   const resolvedAppRoot = path.resolve(appRoot);
   if (place) {
-    await removeSparing(resolvedAppRoot, place, 0, { skip: isAppRootSharedEntry, keepRoot: true });
+    await removeSparing(resolvedAppRoot, place, 0, {
+      skip: isAppRootSharedEntry,
+      keepRoot: true,
+      refused,
+    });
     return;
   }
   for (const name of await fs.promises.readdir(resolvedAppRoot)) {
@@ -1058,7 +1062,15 @@ function stepOf(place, stat) {
 // walked into, and any other (a gated directory, or one created or replaced
 // since) is spared.
 // Directories on the way are only removed if they end up empty.
-async function removeSparing(dir, place, index, { skip = null, keepRoot = false } = {}) {
+// An entry whose removal fails is spared, and the walk goes on, when
+// `refused(err)` says so (deleteProfile's: under a gate lost, the entry may
+// be a new holder's); otherwise the failure fails the walk.
+async function removeSparing(
+  dir,
+  place,
+  index,
+  { skip = null, keepRoot = false, refused = null } = {}
+) {
   const next = place.nodes.filter((node) => node.parent === index);
   let names;
   try {
@@ -1070,26 +1082,31 @@ async function removeSparing(dir, place, index, { skip = null, keepRoot = false 
   for (const name of names) {
     if (skip?.(name)) continue;
     const target = path.join(dir, name);
-    const stat = await lstatIfThere(target);
-    if (!stat) continue;
-    const step = stat.isDirectory() ? stepOf(place, stat) : -1;
-    if (step > index) {
-      await removeSparing(target, place, step);
-    } else if (
-      step >= 0 ||
-      (stat.isDirectory() && next.some((node) => sameEntryName(name, node.name)))
-    ) {
-      // A directory on the way met again (a mount that loops back), or one
-      // named as a next step but not that directory: spared.
-    } else {
-      await fsOffload.removePath(target, { recursive: true, force: true });
+    try {
+      const stat = await lstatIfThere(target);
+      if (!stat) continue;
+      const step = stat.isDirectory() ? stepOf(place, stat) : -1;
+      if (step > index) {
+        await removeSparing(target, place, step, { refused });
+      } else if (
+        step >= 0 ||
+        (stat.isDirectory() && next.some((node) => sameEntryName(name, node.name)))
+      ) {
+        // A directory on the way met again (a mount that loops back), or one
+        // named as a next step but not that directory: spared.
+      } else {
+        await fsOffload.removePath(target, { recursive: true, force: true });
+      }
+    } catch (err) {
+      if (!refused?.(err)) throw err;
     }
   }
   if (keepRoot) return;
   try {
     await fs.promises.rmdir(dir);
   } catch (err) {
-    if (err.code !== 'ENOENT' && err.code !== 'ENOTEMPTY' && err.code !== 'EEXIST') throw err;
+    if (err.code === 'ENOENT' || err.code === 'ENOTEMPTY' || err.code === 'EEXIST') return;
+    if (!refused?.(err)) throw err;
   }
 }
 
@@ -1229,7 +1246,9 @@ function listed(names) {
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
 }
 
-function reportLostGates(gates) {
+// `cause`: the first failure the walk spared under a lost gate
+// (deleteProfile's `refused`), if any.
+function reportLostGates(gates, cause = undefined) {
   const lost = LOST_GATES.filter(([key]) => gateLost(gates[key]));
   if (lost.length === 0) return;
   const locks = listed(lost.map(([, lock]) => lock));
@@ -1237,7 +1256,8 @@ function reportLostGates(gates) {
   const [were, them] = lost.length > 1 ? ['were', 'them'] : ['was', 'it'];
   throw new Error(
     `The profile was deleted, but its ${locks} ${were} lost during the delete. A process ` +
-      `may have taken ${them} since, so its ${dirs}, if made again, ${were} left alone.`
+      `may have taken ${them} since, so its ${dirs}, if made again, ${were} left alone.`,
+    cause === undefined ? undefined : { cause }
   );
 }
 
@@ -1377,6 +1397,21 @@ async function deleteProfile(appRoot, profileId, expectedDisplayName, options = 
         radicleGate.gated && radicle ? await radicleHomeFence(radicle, radicleGate) : null;
       const fences = [...(place?.fences ?? []), ...(radicleFence ? [radicleFence] : [])];
       const gates = { coreGate, ipfsGate, radicleGate };
+      // Under a lost gate of a directory the walk spares, its new holder
+      // may have open what the walk can't remove: on Windows, a core
+      // started on the identity directory opens the profile's
+      // publish-history.sqlite at once, and an open file can't be removed
+      // (Linux and macOS remove it). So the walk spares what it can't
+      // remove, as it spares anything such a holder may own, goes on, and
+      // the loss is reported (reportLostGates) with the first such failure
+      // as its cause. Under every such gate held, a failure fails the
+      // delete as itself.
+      const refusals = [];
+      const refused = (err) => {
+        if (!place?.fences.some((fence) => gateLost(fence.gate))) return false;
+        refusals.push(err);
+        return true;
+      };
       const moves = await fenceAndCommit(fences, gates, () => {
         catalog.profiles.splice(recordIndex, 1);
         try {
@@ -1387,9 +1422,9 @@ async function deleteProfile(appRoot, profileId, expectedDisplayName, options = 
         }
       });
       if (sharesAppRoot) {
-        await removeDefaultProfileDataFromAppRoot(appRoot, { place });
+        await removeDefaultProfileDataFromAppRoot(appRoot, { place, refused });
       } else if (place) {
-        await removeSparing(resolvedProfileDir, place, 0);
+        await removeSparing(resolvedProfileDir, place, 0, { refused });
       } else {
         await fsOffload.removePath(resolvedProfileDir, { recursive: true, force: true });
       }
@@ -1434,7 +1469,7 @@ async function deleteProfile(appRoot, profileId, expectedDisplayName, options = 
           // Not there, or not empty.
         }
       }
-      reportLostGates(gates);
+      reportLostGates(gates, refusals[0]);
       return {
         catalog,
         record,
