@@ -441,11 +441,6 @@ describe("page-swarm.js's feed prompt on the core's feed store", () => {
     return { state, first, second };
   }
 
-  const resultOf = ({ out, execute }) => ({
-    out,
-    executed: execute.mock.calls.map(([method, params, key]) => [method, params, key]),
-  });
-
   const takeKey = () =>
     mockHandlers[IPC.SWARM_CREATE_APP_SCOPED_IDENTITY]({}, 'other.eth', { activate: true });
 
@@ -486,7 +481,7 @@ describe("page-swarm.js's feed prompt on the core's feed store", () => {
       { activeIdentityId: 'bee-wallet', feedGranted: true },
     ],
   ])(
-    "%s: the views, the state and the writes equal main's own store's",
+    "%s: the core's ops, the write and the end state",
     async (_name, pick, asked, ends) => {
       // On the core's store.
       const coreDir = tempDir('prompt-core');
@@ -502,23 +497,12 @@ describe("page-swarm.js's feed prompt on the core's feed store", () => {
       expect(sim.calls.map(([, op, caller]) => `${caller} ${op}`)).toEqual(asked);
       const coreState = normalized(await feeds.coreOps.getOriginIdentityStateWithOwners(KEY));
 
-      // On main's own store: today's path.
-      mockMove.named = false;
-      const ownDir = tempDir('prompt-own');
-      app.getPath.mockReturnValue(ownDir);
-      feeds._resetCache();
-      const onMain = await promptRun(pick, takeKey);
-      const mainState = normalized(await feeds.getOriginIdentityStateWithOwners(KEY));
-
-      expect(onCore.state.views).toEqual(onMain.state.views);
-      expect([...onCore.state.rules]).toEqual([...onMain.state.rules]);
-      expect(resultOf(onCore.first)).toEqual(resultOf(onMain.first));
-      expect(resultOf(onCore.second)).toEqual(resultOf(onMain.second));
+      // Main's own store (the JS path) is gone: the prompt's write is the
+      // core's ops above, and its end state the fixed one the JS path
+      // reached.
       expect(onCore.first.execute).toHaveBeenCalledTimes(1);
       expect(onCore.first.out.error).toBeUndefined();
-      expect(coreState).toEqual(mainState);
       expect(coreState).toMatchObject(ends);
-      expect(readStore(coreDir)).toEqual(readStore(ownDir));
     }
   );
 

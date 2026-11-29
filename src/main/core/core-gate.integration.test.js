@@ -227,7 +227,12 @@ describeIfBinary("profile delete and the real freedom-cored's gate", () => {
       await expect(replacement.request('vault.status')).resolves.toMatchObject({ exists: false });
       expect(fs.readFileSync(path.join(identityDir, 'new-marker'), 'utf-8')).toBe('the new core');
       expect(fs.existsSync(path.join(identityDir, 'old-marker'))).toBe(false);
-      expect(fs.readdirSync(record.dir)).toEqual(['identity']);
+      // The replacement core runs on: its hello names swarm_stores (the core
+      // is the only Swarm backend), so the publish history it opened in the
+      // profile's directory is its own; nothing of the deleted profile's is.
+      expect(
+        fs.readdirSync(record.dir).filter((name) => !name.startsWith('publish-history.sqlite'))
+      ).toEqual(['identity']);
       expect(loadCatalog(appRoot).profiles.map((p) => p.id)).toEqual(['default']);
     },
     REFUSAL_MS
