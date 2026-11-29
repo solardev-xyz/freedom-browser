@@ -228,8 +228,11 @@ jobs:
           persist-credentials: false
           # signing.json: fc-evm's typed-data vectors, which
           # `apdu-binding.vectors.test.js` runs through main's Ledger binding.
+          # safe.json: its `phoneOwners` (cored 0.35.0), the core's own phone
+          # owner requests, which `phone-owners.test.js` holds main's binding to.
           sparse-checkout: |
             vectors/approvals.json
+            vectors/safe.json
             vectors/streams.json
             vectors/signing.json
             vectors/radicle-reads.json
