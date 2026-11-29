@@ -703,6 +703,36 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         expect(phoneSigned(safeC.index)).not.toBeNull();
       });
 
+      // Codex r2 on #1403: the phone signed already, so the core answers
+      // safe.sign_owner with the board's state itself (no job); a scripted
+      // core substitutes another SafeTx's or Safe's state, or neither a job
+      // nor a state. Refused, nothing relayed, the board's cache unchanged.
+      test.each([
+        ['another SafeTx', (state) => ({ ...state, safeTxHash: '0x' + 'ab'.repeat(32) })],
+        ["another Safe's", (state) => ({ ...state, safeIndex: safeA.index })],
+        ['neither a job nor a state', () => ({ ok: true })],
+      ])("a faulty core's answer to safe.sign_owner itself, the phone signed already (%s): refused, nothing relayed, the cache unchanged", async (_, edit) => {
+        const coreSends = require('./core-sends');
+        expect(phoneSigned(safeC.index)).not.toBeNull();
+        const cached = coreSends.cachedState(safeC.index);
+        const checks = world.addressChecks.length;
+        const seen = chrome.requests().length;
+        let genuine = null;
+        scripts.set('safe.sign_owner', (reply) => {
+          genuine = reply;
+          return edit(reply);
+        });
+        await expect(transactions.signSafePending(safeC.index, PHONE_INDEX, { safeTxHash })).rejects.toThrow(
+          "The identity core answered no state for the phone's signature"
+        );
+        // The core's own answer was the state, this SafeTx's: no job opened.
+        expect(genuine).toMatchObject({ safeIndex: safeC.index, safeTxHash });
+        expect(genuine).not.toHaveProperty('phone');
+        expect(chrome.requests()).toHaveLength(seen);
+        expect(world.addressChecks).toHaveLength(checks);
+        expect(coreSends.cachedState(safeC.index)).toEqual(cached);
+      });
+
       test('the SafeTx discarded once the phone is done: nothing pending', async () => {
         await transactions.cancelSafeSend(safeC.index, { safeTxHash });
         expect(pendingStore.getPending(safeC.index)).toBeNull();
@@ -773,6 +803,38 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
           [PHONE.address, world.accounts[0].address].sort((a, b) => (lower(a) < lower(b) ? -1 : 1))
         );
         expect(parts.map((part) => parseInt(part.slice(130), 16)).every((v) => v === 27 || v === 28)).toBe(true);
+      });
+
+      // Codex r2 on #1403: the phone signed the session already, so the
+      // core answers safe.message_sign with the session's state itself; a
+      // scripted core substitutes another session's or Safe's. Refused.
+      test("a faulty core's answer to safe.message_sign itself, the phone signed already: refused, nothing relayed", async () => {
+        const text = 'freedom phone owner, signed already';
+        const { asked, decided, board, signing, request } = await asking(text);
+        await chrome.markSent(request.jobId);
+        chrome.respond(request.jobId, { result: phoneSignature(PHONE, request) });
+        expect(await signing).toMatchObject({ collected: 2, complete: true });
+        for (const edit of [
+          (state) => ({ ...state, hash: '0x' + 'cd'.repeat(32) }),
+          (state) => ({ ...state, safeIndex: safeA.index }),
+        ]) {
+          let genuine = null;
+          scripts.set('safe.message_sign', (reply) => {
+            genuine = reply;
+            return edit(reply);
+          });
+          const seen = chrome.requests().length;
+          await expect(messages.sign(safeC.index, PHONE_INDEX, board.view.state.token)).rejects.toThrow(
+            "The identity core answered no state for the phone's signature"
+          );
+          expect(genuine).toMatchObject({ safeIndex: safeC.index, kind: 'message', hash: safeMessageHash(text) });
+          expect(chrome.requests()).toHaveLength(seen);
+        }
+        scripts.clear();
+        // The page's request ends with the board refused; the session goes.
+        expect(await env.decide(board.handle, false, {})).toEqual({ ok: true });
+        expect((await asked.answer).error).toMatchObject({ code: 4001 });
+        await within(decided);
       });
 
       test("cancelled while the phone waits: main's relay ends first (the QR closed), the page refused, the late answer kept by no one, the Safe free", async () => {

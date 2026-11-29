@@ -222,17 +222,23 @@ function safeRefusal(err) {
   return code ? codedError(err.message, code) : null;
 }
 
+const noState = () => new Error("The identity core answered no state for the phone's signature");
+
 /**
- * The step's answer: the state as it is (the owner signed already), or the
- * owner's phone job relayed under main's binding (`own`, `notBound`) and the
- * core's `{ state }` after it, which must be the step's own (`stateOf`:
- * the Safe and the SafeTx's hash, or the session's). Another state is a
- * faulty core's, refused: nothing of it is kept or shown, and the phone's
- * address check isn't reported matched by it. `entry`, a message session's,
- * keeps the job's id meanwhile, for `endRelay`.
+ * The step's answer: the state (the owner signed already), or the owner's
+ * phone job relayed under main's binding (`own`, `notBound`) and the core's
+ * `{ state }` after it. Either state must be the step's own (`stateOf`: the
+ * Safe and the SafeTx's hash, or the session's); another, or an answer
+ * that is neither a job nor a state, is a faulty core's, refused: nothing
+ * of it is kept or shown, and the phone's address check isn't reported
+ * matched by it. `entry`, a message session's, keeps the job's id
+ * meanwhile, for `endRelay`.
  */
 async function relayed(answer, { win, owner, phone, own, notBound, stateOf, entry = null }) {
-  if (!isRecord(answer) || !Object.hasOwn(answer, 'phone')) return answer;
+  if (!isRecord(answer) || !Object.hasOwn(answer, 'phone')) {
+    if (!isRecord(answer) || !stateOf(answer)) throw noState();
+    return answer;
+  }
   const opened = answer.phone;
   if (!isRecord(opened) || typeof opened.job !== 'string') {
     throw new Error('The identity core opened no phone job for this owner');
@@ -259,9 +265,7 @@ async function relayed(answer, { win, owner, phone, own, notBound, stateOf, entr
   } finally {
     if (entry && entry.phoneJob === opened.job) entry.phoneJob = null;
   }
-  if (!isRecord(reply?.state) || !stateOf(reply.state)) {
-    throw new Error("The identity core answered no state for the phone's signature");
-  }
+  if (!isRecord(reply?.state) || !stateOf(reply.state)) throw noState();
   reportAddressCheck(owner, true);
   return reply.state;
 }

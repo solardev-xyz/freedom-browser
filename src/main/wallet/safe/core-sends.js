@@ -386,9 +386,17 @@ function readUnchanged(safeIndex) {
   setups.delete(safeIndex);
 }
 
-/** A step's answer, the board's state: kept for the Safe, and returned as main shows it. */
-function remember(safeIndex, answer) {
-  if (!isState(answer) || answer.safeIndex !== safeIndex) {
+/**
+ * A step's answer, the board's state: kept for the Safe, and returned as
+ * main shows it. A step that named its SafeTx (`safeTxHash`) takes only
+ * that SafeTx's state: another is a faulty core's, kept nowhere.
+ */
+function remember(safeIndex, answer, safeTxHash = null) {
+  if (
+    !isState(answer) ||
+    answer.safeIndex !== safeIndex ||
+    (safeTxHash !== null && !sameHash(answer.safeTxHash, safeTxHash))
+  ) {
     throw new Error("The identity core answered no state of this account's transaction");
   }
   const { durable, ...state } = answer;
@@ -573,7 +581,7 @@ async function propose({ safeIndex, tx, chainId, display, authorization }) {
     // The core read the Safe and marked the entry it wrote.
     readUnchanged(safeIndex);
     unmarked.delete(safeIndex);
-    return remember(safeIndex, answer);
+    return remember(safeIndex, answer, safeTxHash);
   } catch (err) {
     await approvalRecords.dropped(safeIndex, safeTxHash, 'propose_failed');
     // Burnt by the core however its propose ended; one never sent is burnt here.
@@ -666,7 +674,7 @@ async function proposeForSite({ safeIndex, payload, token, handle, page, display
     // A fresh site proposal is the site's, whatever an earlier one with the
     // same hash was withdrawn from.
     withdrawn.delete(String(safeTxHash).toLowerCase());
-    return remember(safeIndex, answer);
+    return remember(safeIndex, answer, safeTxHash);
   } catch (err) {
     await approvalRecords.dropped(safeIndex, safeTxHash, 'propose_failed');
     // Burnt by the core however its propose ended; one never sent is burnt here.
@@ -732,7 +740,7 @@ async function signOwner(safeIndex, ownerIndex, { safeTxHash = null, approval = 
     if (ledger) answer = await ledgerOwners.signPending(safeIndex, owner, named);
     else if (phone) answer = await phoneOwners.signPending(safeIndex, owner, named);
     else answer = await vault().safe.signOwner({ safe: safeIndex, owner, safe_tx_hash: named });
-    return remember(safeIndex, answer);
+    return remember(safeIndex, answer, named);
   } catch (err) {
     throw learned(safeIndex, named, err);
   } finally {

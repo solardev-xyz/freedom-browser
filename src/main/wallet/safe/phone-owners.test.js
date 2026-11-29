@@ -236,6 +236,8 @@ function resetWorld() {
     result: null,
     // What the phone signs: the SafeTx, or the session's message.
     signing: null,
+    // A step's own answer, in place of the scripted core's (a faulty core's).
+    stepAnswer: undefined,
   });
 }
 
@@ -264,10 +266,12 @@ function script(message) {
     case 'safe.pending':
       return { states: world.entry ? [world.board] : [] };
     case 'safe.sign_owner':
+      if (world.stepAnswer !== undefined) return world.stepAnswer;
       return phone && !world.phoneSigned ? phoneJob(world.txRequest) : world.board;
     case 'safe.message_start':
       return { session: SESSION_ID, state: messageState() };
     case 'safe.message_sign':
+      if (world.stepAnswer !== undefined) return world.stepAnswer;
       return phone ? phoneJob(world.messageRequest) : messageState();
     case 'safe.message_cancel':
       return {};
@@ -626,6 +630,28 @@ describe("a phone owner's SafeTx", () => {
     expect(safeApprovals.stepRunning(SAFE_INDEX)).toBe(false);
   });
 
+  // Codex r2 on #1403: the same with safe.sign_owner's own answer, the
+  // owner-signed-already path (no job), and one that is neither.
+  test.each([
+    ['another SafeTx', () => ({ ...board(true), safeTxHash: '0x' + 'ab'.repeat(32) })],
+    ['another Safe', () => ({ ...board(true), safeIndex: SAFE_INDEX + 1 })],
+    ['no hash', () => ({ ...board(true), safeTxHash: undefined })],
+    ['neither a job nor a state', () => ({ ok: true })],
+    ['nothing', () => null],
+  ])("a faulty core's answer to safe.sign_owner itself (%s): refused, nothing relayed or kept, no address check", async (_, answer) => {
+    await setup();
+    recordApproval();
+    const before = coreSends.cachedState(SAFE_INDEX);
+    world.stepAnswer = answer();
+    await expect(coreSends.signOwner(SAFE_INDEX, PHONE_INDEX, { safeTxHash: SAFE_TX_HASH })).rejects.toThrow(
+      "The identity core answered no state for the phone's signature"
+    );
+    expect(requestsToChrome()).toEqual([]);
+    expect(mockChecks).toEqual([]);
+    expect(coreSends.cachedState(SAFE_INDEX)).toEqual(before);
+    expect(safeApprovals.stepRunning(SAFE_INDEX)).toBe(false);
+  });
+
   test("a failed flush: the board's state with durable: false, as the core answered it", async () => {
     await setup();
     recordApproval();
@@ -678,6 +704,22 @@ describe("a phone owner's SafeMessage", () => {
     const signed = coreMessages.sign(SAFE_INDEX, PHONE_INDEX, session.token);
     await phoneSigns();
     await expect(signed).rejects.toThrow("The identity core answered no state for the phone's signature");
+    expect(mockChecks).toEqual([]);
+  });
+
+  test.each([
+    ['another hash', () => ({ ...messageState(), hash: '0x' + 'cd'.repeat(32) })],
+    ['another Safe', () => ({ ...messageState(), safeIndex: SAFE_INDEX + 1 })],
+    ['not a message', () => ({ ...messageState(), kind: 'tx' })],
+    ['neither a job nor a state', () => ({ ok: true })],
+  ])("a faulty core's answer to safe.message_sign itself (%s): refused in the module's words, nothing relayed", async (_, answer) => {
+    await setup();
+    const session = await startSession();
+    world.stepAnswer = answer();
+    await expect(coreMessages.sign(SAFE_INDEX, PHONE_INDEX, session.token)).rejects.toThrow(
+      "The identity core answered no state for the phone's signature"
+    );
+    expect(requestsToChrome()).toEqual([]);
     expect(mockChecks).toEqual([]);
   });
 
