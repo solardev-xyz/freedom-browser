@@ -225,10 +225,13 @@ function safeRefusal(err) {
 /**
  * The step's answer: the state as it is (the owner signed already), or the
  * owner's phone job relayed under main's binding (`own`, `notBound`) and the
- * core's `{ state }` after it. `entry`, a message session's, keeps the job's
- * id meanwhile, for `endRelay`.
+ * core's `{ state }` after it, which must be the step's own (`stateOf`:
+ * the Safe and the SafeTx's hash, or the session's). Another state is a
+ * faulty core's, refused: nothing of it is kept or shown, and the phone's
+ * address check isn't reported matched by it. `entry`, a message session's,
+ * keeps the job's id meanwhile, for `endRelay`.
  */
-async function relayed(answer, { win, owner, phone, own, notBound, entry = null }) {
+async function relayed(answer, { win, owner, phone, own, notBound, stateOf, entry = null }) {
   if (!isRecord(answer) || !Object.hasOwn(answer, 'phone')) return answer;
   const opened = answer.phone;
   if (!isRecord(opened) || typeof opened.job !== 'string') {
@@ -256,7 +259,9 @@ async function relayed(answer, { win, owner, phone, own, notBound, entry = null 
   } finally {
     if (entry && entry.phoneJob === opened.job) entry.phoneJob = null;
   }
-  if (!isRecord(reply?.state)) throw new Error("The identity core answered no state for the phone's signature");
+  if (!isRecord(reply?.state) || !stateOf(reply.state)) {
+    throw new Error("The identity core answered no state for the phone's signature");
+  }
   reportAddressCheck(owner, true);
   return reply.state;
 }
@@ -295,6 +300,8 @@ async function signPending(safeIndex, owner, safeTxHash) {
     phone,
     own: { typedData: bound.typedData, hash: facts.safeTxHash },
     notBound: pendingNotBound,
+    // The board's state of this Safe's SafeTx, the one the phone signed.
+    stateOf: (state) => state.safeIndex === safeIndex && sameText(state.safeTxHash, facts.safeTxHash),
   });
 }
 
@@ -330,6 +337,9 @@ async function signMessage(safeIndex, owner, entry) {
     phone,
     own: { typedData: bound.typedData, hash: bound.hash },
     notBound: messageNotBound,
+    // The session's state of this Safe's SafeMessage (core-messages.js
+    // checks it again).
+    stateOf: (state) => state.safeIndex === safeIndex && state.kind === 'message' && sameText(state.hash, bound.hash),
     entry,
   });
 }

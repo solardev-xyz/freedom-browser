@@ -677,6 +677,32 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         expect(phoneSigned(safeC.index)).toBeNull();
       });
 
+      // Codex r1 on #1403: a scripted core that relays the right request,
+      // takes the phone's valid signature, and answers another SafeTx's
+      // state. Main refuses that state: the board's cache keeps this SafeTx,
+      // and the phone's address check isn't reported matched by it.
+      test("a faulty core's state after the phone's valid signature (another SafeTx's): refused, the board's cache unchanged, no address check", async () => {
+        const coreSends = require('./core-sends');
+        const other = '0x' + 'ab'.repeat(32);
+        const checks = world.addressChecks.length;
+        const cached = coreSends.cachedState(safeC.index);
+        expect(cached).toMatchObject({ safeTxHash });
+        scripts.set('phone.result', (reply) =>
+          reply?.state ? { ...reply, state: { ...reply.state, safeTxHash: other } } : reply
+        );
+        const { signing, request } = await askPhone(safeTxHash);
+        await chrome.markSent(request.jobId);
+        chrome.respond(request.jobId, { result: phoneSignature(PHONE, request) });
+        await expect(within(signing)).rejects.toThrow("The identity core answered no state for the phone's signature");
+        expect(callsOf('phone.result').at(-1).params).toMatchObject({ job: request.jobId, sender: chrome.id });
+        expect(world.addressChecks).toHaveLength(checks);
+        expect(coreSends.cachedState(safeC.index)).toEqual(cached);
+        // The core kept the signature on this SafeTx (only its answer was
+        // substituted): main's copy of the core's file shows it there.
+        expect(pendingStore.getPending(safeC.index)).toMatchObject({ safeTxHash });
+        expect(phoneSigned(safeC.index)).not.toBeNull();
+      });
+
       test('the SafeTx discarded once the phone is done: nothing pending', async () => {
         await transactions.cancelSafeSend(safeC.index, { safeTxHash });
         expect(pendingStore.getPending(safeC.index)).toBeNull();
