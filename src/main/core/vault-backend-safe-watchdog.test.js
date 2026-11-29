@@ -31,10 +31,11 @@ const PAGE = {
 };
 const HASH = '0x' + '1a'.repeat(32);
 const TO = '0x' + '33'.repeat(20);
-// Main's own records: index 2 is a Ledger's account, 0 the vault's.
+// Main's own records: index 2 is a Ledger's account, 3 a phone's, 0 the vault's.
 const RECORDS = {
   0: { index: 0, type: 'mnemonic' },
   2: { index: 2, type: 'ledger', path: "44'/60'/0'/0/0" },
+  3: { index: 3, type: 'remote', address: '0x' + '0d'.repeat(20) },
 };
 
 /** Each `safe.*` row, as the namespace sends it. */
@@ -147,6 +148,18 @@ describe("the safe namespace's hang watchdogs", () => {
       'safe.message_sign, a vault owner',
       'safe.message_sign',
       (s) => s.messageSign({ safe: 7, session: SESSION_ID, owner: 0 }),
+    ],
+    // A phone owner's (cored 0.35.0) answers once its phone job is open: no
+    // device request, the vault owners' 135 s (design 0016, "Phone owners").
+    [
+      'safe.sign_owner, a phone owner (its target named)',
+      'safe.sign_owner',
+      (s) => s.signOwner({ safe: 7, owner: 3, safe_tx_hash: HASH, target: 42 }),
+    ],
+    [
+      'safe.message_sign, a phone owner (its target named)',
+      'safe.message_sign',
+      (s) => s.messageSign({ safe: 7, session: SESSION_ID, owner: 3, target: 42 }),
     ],
   ];
 

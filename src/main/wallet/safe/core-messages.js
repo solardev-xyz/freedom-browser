@@ -33,7 +33,12 @@
  *   sweep, with one that owner. A Ledger owner (SAFE-3's PR 8,
  *   ledger-owners.js) signs bound to main's own SafeMessage for the page's
  *   request, which main keeps with the session (in memory, as the
- *   session). A phone owner is the core's own refusal.
+ *   session). A phone owner (phone-owners.js; cored 0.35.0) the same way:
+ *   `safe.message_sign` opens its phone job, which main relays to the
+ *   chrome only once the core's request is main's own SafeMessage, and the
+ *   core's `phone.result` answers the session's state. A cancel while the
+ *   phone waits ends main's relay of the job first (the QR closes), then
+ *   goes to the core, which settles the job.
  * - **One session per Safe, main's** (the core's rule): while one is open
  *   for a live page, another start is SAFE_MESSAGE_EXISTS, unsent. One
  *   whose page has gone is cancelled first, as a dead leftover.
@@ -53,6 +58,7 @@
 const { randomUUID } = require('crypto');
 const { codedError, SAFE_BUSY, SAFE_DISCARDED, SAFE_MESSAGE_EXISTS } = require('./errors');
 const ledgerOwners = require('./ledger-owners');
+const phoneOwners = require('./phone-owners');
 const safeApprovals = require('./safe-approvals');
 
 // Main's session entry for each Safe, by wallet index (one session per
@@ -237,6 +243,9 @@ function endAndDrop(safeIndex, entry) {
   if (!entry.dropping) {
     entry.dropping = (async () => {
       let busy = null;
+      // A phone owner's job waiting: main's relay ends first (design 0016,
+      // "Phone owners"), so its QR closes and nothing more reaches the phone.
+      await phoneOwners.endRelay(entry);
       if (!vault().coreProcessEnded(entry.core)) {
         try {
           await vault().safe.messageCancel({ safe: safeIndex, session: entry.session });
@@ -325,8 +334,8 @@ async function start({ safeIndex, request, display, requester, authorization, pa
       session,
       safeIndex,
       hash: typeof answer.state?.hash === 'string' && HASH.test(answer.state.hash) ? answer.state.hash : null,
-      // The page's request as sent: a Ledger owner's SafeMessage is main's
-      // own of it (ledger-owners.js `signMessage`).
+      // The page's request as sent: a Ledger or phone owner's SafeMessage
+      // is main's own of it (ledger-owners.js, phone-owners.js).
       request: { method: request?.method, params: request?.params },
       requester: requester
         ? { origin: requester.origin ?? null, webContentsId: requester.webContentsId ?? null }
@@ -358,7 +367,9 @@ async function start({ safeIndex, request, display, requester, authorization, pa
  * One owner's signature (`ownerIndex`), or the vault owners' sweep (none),
  * through `safe.message_sign`, for the caller holding main's `token`.
  * Resolves the session's state. A Ledger owner signs under main's binding
- * of the page's request (ledger-owners.js `signMessage`).
+ * of the page's request (ledger-owners.js `signMessage`), and a phone owner
+ * through its phone job under the same binding (phone-owners.js
+ * `signMessage`), each by main's own record of the owner.
  */
 async function sign(safeIndex, ownerIndex, token) {
   const entry = requireSession(safeIndex, token);
@@ -367,12 +378,13 @@ async function sign(safeIndex, ownerIndex, token) {
     throw new Error('That account is not an owner of this Safe');
   }
   const ledger = owner !== undefined && ledgerOwners.isLedgerOwner(owner);
+  const phone = owner !== undefined && !ledger && phoneOwners.isPhoneOwner(owner);
   safeApprovals.beginStep(safeIndex);
   let answer;
   try {
-    answer = ledger
-      ? await ledgerOwners.signMessage(safeIndex, owner, entry)
-      : await vault().safe.messageSign({ safe: safeIndex, session: entry.session, owner });
+    if (ledger) answer = await ledgerOwners.signMessage(safeIndex, owner, entry);
+    else if (phone) answer = await phoneOwners.signMessage(safeIndex, owner, entry);
+    else answer = await vault().safe.messageSign({ safe: safeIndex, session: entry.session, owner });
   } finally {
     safeApprovals.endStep(safeIndex);
   }

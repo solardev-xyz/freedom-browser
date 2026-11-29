@@ -508,9 +508,11 @@ async function signOwner(ownerIndex) {
   rowNotes.delete(ownerIndex);
   render();
 
-  // A Ledger owner whose SafeTx main holds no approval record for
+  // A Ledger or phone owner whose SafeTx main holds no approval record for
   // (SAFE_APPROVAL_NEEDED) is confirmed again in the approvals document
   // (SAFE-3's PR 8): no token is minted, and its row keeps main's answer.
+  // A phone owner's row waits while main relays its phone job to this
+  // window's QR (the phone-owners plan's P1); a closed QR leaves no note.
   const result = await api().sign(boardSafeIndex, ownerIndex);
   if (isStale(epoch)) return;
   signingIndex = null;

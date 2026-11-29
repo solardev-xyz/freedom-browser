@@ -451,6 +451,53 @@ describe("safe signing board — a page's Safe send (0011 PRQ-5b)", () => {
     expect(content.innerHTML).toContain('confirm again');
   });
 
+  // The phone-owners plan's P1: a phone owner's row on the core's board
+  // offers its QR; main relays the owner's phone job to this window, and
+  // the row waits for the step. A closed QR leaves no note; a refusal on
+  // the phone is a quiet one; the signed state is the board's.
+  test("a phone owner's row: \"Show QR code\", the step named for the SafeTx shown; a closed QR is no note, a refusal a quiet one", async () => {
+    const { walletMocks, show } = await loadSendBoard();
+    const content = global.document.getElementById('safe-signing-content');
+    // (The fake DOM keeps a planted button; render() wires [data-sign-owner].)
+    const signButton = createElement('button', { dataset: { signOwner: '1' } });
+    content.appendChild(signButton);
+    const state = sendState();
+    walletMocks.safeState.mockResolvedValue({ success: true, state });
+    walletMocks.safeSign.mockResolvedValue({ success: true, state });
+    show('h1', { safeIndex: 5, state });
+    await flushMicrotasks();
+    expect(content.innerHTML).toContain('data-sign-owner="1"');
+    expect(content.innerHTML).toContain('Show QR code');
+    walletMocks.safeSign.mockClear();
+
+    walletMocks.safeSign.mockResolvedValueOnce({ success: false, code: 'REMOTE_USER_CANCELLED', error: 'Request cancelled.' });
+    signButton.dispatch('click');
+    await flushMicrotasks();
+    expect(walletMocks.safeSign.mock.calls).toEqual([[5, 1, undefined, '0xsafetx']]);
+    expect(content.innerHTML).not.toContain('Request cancelled.');
+
+    walletMocks.safeSign.mockResolvedValueOnce({ success: false, code: 'REMOTE_USER_REJECTED', error: 'Request rejected on your phone.' });
+    signButton.dispatch('click');
+    await flushMicrotasks();
+    expect(content.innerHTML).toContain('Declined on the device');
+
+    // (Below the threshold, so the board doesn't go on to execute.)
+    const signed = sendState({
+      collected: 2,
+      threshold: 3,
+      owners: [
+        { index: 0, type: 'mnemonic', signed: true },
+        { index: 1, type: 'remote', signed: true },
+        { index: 2, type: 'ledger', signed: false },
+      ],
+    });
+    walletMocks.safeSign.mockResolvedValueOnce({ success: true, state: signed });
+    walletMocks.safeState.mockResolvedValue({ success: true, state: signed });
+    signButton.dispatch('click');
+    await flushMicrotasks();
+    expect(content.innerHTML).toContain('✓ Signed');
+  });
+
   // SAFE-3: a step acts only on the SafeTx the board shows. Main refuses
   // one naming another (wallet-ipc.js, the core's Safe backend).
   test('the sweep and the discard name the SafeTx the board shows', async () => {

@@ -203,4 +203,4 @@ function createRemoteBackend(record, { onAddressCheck } = {}) {
   };
 }
 
-module.exports = { createRemoteBackend, verifiedSignature };
+module.exports = { buildChainDescriptor, createRemoteBackend, verifiedSignature };

@@ -48,6 +48,15 @@
  *   `intent`. Design 0016's `safe-send` (with `safe_tx`) is never spent by
  *   `approval.spend`, field or not. Each refusal is kept in `refused`.
  *
+ * - **A phone owner** (cored 0.35.0, C2; design 0016, "Phone owners"):
+ *   `safe.sign_owner` and `safe.message_sign` also take `target`, the
+ *   webContents id main relays the owner's phone job to, absent, null or a
+ *   non-negative integer (owners.rs `target_of`; whose owner may name it is
+ *   the script's, as the record is). A script answers a phone owner's step
+ *   with `{ phone: { job, expires_in_ms, request } }` (`phoneJob(request)`
+ *   makes one), and the job's `phone.sent` and `phone.result`, which aren't
+ *   Safe rows, as the core would (`{}`, then `{ state }`).
+ *
  * Then `script(message, core)` answers: a result, `{ error }` for an error
  * body, or undefined to hold the request unanswered (`answer()` and
  * `fail()` reply later). The default script answers each method with a
@@ -180,6 +189,17 @@ function index(params, key) {
 /** An optional index: absent or null is none. */
 function optionalIndex(params, key) {
   return params[key] == null ? null : index(params, key);
+}
+
+/**
+ * owners.rs `target_of` (cored 0.35.0, C2): a phone owner's webContents id,
+ * absent or null for none, else a non-negative integer (`as_u64`).
+ */
+function optionalTarget(params) {
+  const value = params.target;
+  if (value == null) return null;
+  if (!Number.isSafeInteger(value) || value < 0) throw invalid();
+  return value;
 }
 
 /** `hash_param`: `0x` (or `0X`) and 32 bytes of hex. */
@@ -393,19 +413,23 @@ function readSafe(method, params, context, moved) {
       messageAuthorization(p.authorization, context);
       return;
     }
-    case 'safe.message_sign':
-      optionalIndex(board(params, ['safe', 'session', 'owner']), 'owner');
+    case 'safe.message_sign': {
+      const p = board(params, ['safe', 'session', 'owner', 'target']);
+      optionalIndex(p, 'owner');
+      optionalTarget(p);
       return;
+    }
     case 'safe.message_state':
     case 'safe.message_cancel':
     case 'safe.message_complete':
       board(params, ['safe', 'session']);
       return;
     case 'safe.sign_owner': {
-      const p = members(params, ['safe', 'owner', 'safe_tx_hash']);
+      const p = members(params, ['safe', 'owner', 'safe_tx_hash', 'target']);
       index(p, 'safe');
       optionalIndex(p, 'owner');
       optionalHash(p, 'safe_tx_hash');
+      optionalTarget(p);
       return;
     }
     default:
@@ -524,9 +548,9 @@ class FakeSafeCore extends EventEmitter {
       this.safe3 = this.takesSafe3 && message.params?.safe3 === true;
       this.answer(message.id, {
         protocol: 2,
-        // The pinned core (0.34.0) when it takes safe3; a core from before
+        // The pinned core (0.35.0) when it takes safe3; a core from before
         // C1 (0.31.0) when it doesn't (SAFE-3's PR 7).
-        core_version: this.takesSafe3 ? '0.34.0' : '0.31.0',
+        core_version: this.takesSafe3 ? '0.35.0' : '0.31.0',
         capabilities: ['vault.status', 'streams'],
         store_moved: this.moved,
         ...(this.safe3 ? { safe3: true } : {}),
@@ -685,12 +709,26 @@ async function startSafeCore({ log, relay: relayDeps = null, ...options } = {}) 
   return { client, cores, relay };
 }
 
+/**
+ * A phone owner's step answered as cored 0.35.0 answers it once the job is
+ * open: `{ phone: { job, expires_in_ms, request } }`, `job` 16 bytes of hex
+ * (`job`, or a fresh one), `request` the one to relay.
+ */
+let jobs = 0;
+function phoneJob(request, { job, expiresInMs = 300_000 } = {}) {
+  jobs += 1;
+  return {
+    phone: { job: job ?? jobs.toString(16).padStart(32, '0'), expires_in_ms: expiresInMs, request },
+  };
+}
+
 module.exports = {
   DEFAULT_RESULTS,
   PROXY_FACTORY,
   FakeSafeCore,
   SAFE_ROWS,
   SESSION_ID,
+  phoneJob,
   readSafe,
   readSafe3,
   startSafeCore,

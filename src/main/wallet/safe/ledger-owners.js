@@ -121,9 +121,10 @@ function safeAddressOf(safeIndex) {
  * into main's copy (`safe_pending.get`; the SAFE-3 plan's point 3): `{
  * address, chainId, safeTx, safeTxHash }`, the Safe's address main's
  * record's. Another SafeTx pending, or none, is SAFE_DISCARDED; an entry
- * for another Safe or chain is refused.
+ * for another Safe or chain is refused (`notBound`'s error: the Ledger's
+ * text, or a phone owner's, phone-owners.js).
  */
-async function pendingFacts(safeIndex, safeTxHash) {
+async function pendingFacts(safeIndex, safeTxHash, notBound = pendingNotBound) {
   const store = require('./pending-store');
   await store.ready;
   await store.refreshPending(safeIndex);
@@ -132,7 +133,7 @@ async function pendingFacts(safeIndex, safeTxHash) {
     throw discarded();
   const address = safeAddressOf(safeIndex);
   if (!sameText(entry.safeAddress, address) || entry.chainId !== records.SAFE_CHAIN_ID)
-    throw pendingNotBound();
+    throw notBound();
   return {
     address,
     chainId: entry.chainId,
@@ -270,4 +271,14 @@ async function confirmAgain({ approvals, windowId, safeIndex, safeTxHash }) {
   return outcome?.approved === true;
 }
 
-module.exports = { UNAVAILABLE, confirmAgain, isLedgerOwner, signMessage, signPending };
+module.exports = {
+  UNAVAILABLE,
+  confirmAgain,
+  isLedgerOwner,
+  signMessage,
+  signPending,
+  // A phone owner's binding reads the same facts (phone-owners.js).
+  pendingFacts,
+  recordBinds,
+  safeAddressOf,
+};

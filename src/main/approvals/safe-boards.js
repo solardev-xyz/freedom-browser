@@ -57,8 +57,9 @@
  * SAFE-3; `coreSends`): its proposal authorized every owner, so no token is
  * minted again, and its executor's fee is the core's offer, confirmed in
  * the panel by the ask main holds for it (`fee_ack`), with no
- * 'executor-send' token. A Ledger owner signs only under main's approval
- * record of the SafeTx (SAFE-3's PR 8): with none (main restarted since the
+ * 'executor-send' token. A Ledger or phone owner signs only under main's
+ * approval record of the SafeTx (SAFE-3's PR 8; the phone-owners plan's
+ * P1): with none (main restarted since the
  * approval: SAFE_APPROVAL_NEEDED), the "confirm again" step shows
  * `wallet.safe_send` from the pending entry's fields, and the user's
  * approval there is main's decision alone, which records the SafeTx anew
@@ -698,7 +699,7 @@ async function confirmExecutorFee(windowId, offer) {
 }
 
 /**
- * A Ledger owner's SafeTx confirmed again (freedom-core design 0016, "Approval records"; SAFE-3's PR 8, the plan's
+ * A Ledger or phone owner's SafeTx confirmed again (freedom-core design 0016, "Approval records"; SAFE-3's PR 8, the plan's
  * point 6), in window `windowId`'s panel as `wallet.safe_send`, shown from
  * the pending entry's fields that main reads itself (`call` names only the
  * board's SafeTx): main's decision only, nothing minted, which records the
@@ -719,8 +720,8 @@ async function confirmLedgerOwnerAgain(windowId, safeIndex, call) {
  * before each turn (`refresh`, `safe.pending`) and in between as last read
  * (`state`), its SafeTx's call as the core's state shows it (`tx`), and
  * each step the core's, naming the board's SafeTx. No token is minted
- * again: its proposal authorized every owner. A Ledger owner with no
- * approval record main holds (SAFE_APPROVAL_NEEDED) is confirmed again
+ * again: its proposal authorized every owner. A Ledger or phone owner with
+ * no approval record main holds (SAFE_APPROVAL_NEEDED) is confirmed again
  * (`call` names the board's SafeTx for `confirmLedgerOwnerAgain`), and
  * then signs (`signConfirmed`) under the record that decision made.
  */

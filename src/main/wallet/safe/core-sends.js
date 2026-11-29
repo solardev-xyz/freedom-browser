@@ -30,7 +30,11 @@
  *   ledger-owners.js) signs under main's binding of the pending entry's
  *   fields to the approval record below, and with no record the board
  *   confirms the SafeTx again first (SAFE_APPROVAL_NEEDED). A phone owner
- *   is the core's own refusal.
+ *   (phone-owners.js; cored 0.35.0) the same way: `safe.sign_owner` opens
+ *   the owner's phone job, which main relays to the chrome under that
+ *   binding, and the core's `phone.result` answers the board's state. Main
+ *   holds the Safe's step through the phone's wait, as the core holds the
+ *   Safe.
  * - **A discard** is `safe.discard`, naming the SafeTx the board showed.
  *   Every board step names that SafeTx, its sweep included: one that names
  *   none is refused here, unsent, so a step never acts on a SafeTx that
@@ -100,9 +104,10 @@
  *   prepare too, so a SafeTx that doesn't hash to it is never shown). The
  *   record is dropped on a failed mint or propose, before `safe.discard`,
  *   when `safe.execute` answers the SafeTx superseded, and before
- *   `safe.executed` (`approvalRecords`, below). A Ledger owner's
- *   signature is bound to it (ledger-owners.js), and the board's "confirm
- *   again" step for a Ledger owner records it anew (`confirmAgain`).
+ *   `safe.executed` (`approvalRecords`, below). A Ledger or phone owner's
+ *   signature is bound to it (ledger-owners.js, phone-owners.js), and the
+ *   board's "confirm again" step for either records it anew
+ *   (`confirmAgain`).
  */
 
 const crypto = require('crypto');
@@ -119,6 +124,7 @@ const {
 } = require('./errors');
 const records = require('./approval-records');
 const ledgerOwners = require('./ledger-owners');
+const phoneOwners = require('./phone-owners');
 const safeApprovals = require('./safe-approvals');
 
 /**
@@ -705,9 +711,10 @@ function cachedState(safeIndex) {
  * proposal authorized them, so `approval` is refused. An entry from an
  * older version (`olderEntry`) is refused, unsent, SAFE_NOT_PROPOSED, as
  * the core would refuse it. A Ledger owner signs under main's binding
- * (ledger-owners.js `signPending`): with no approval record that binds the
- * pending SafeTx, SAFE_APPROVAL_NEEDED, unsent, for the board to confirm it
- * again.
+ * (ledger-owners.js `signPending`), and a phone owner through its phone
+ * job under the same binding (phone-owners.js `signPending`), each by main's
+ * own record of the owner: with no approval record that binds the pending
+ * SafeTx, SAFE_APPROVAL_NEEDED, unsent, for the board to confirm it again.
  */
 async function signOwner(safeIndex, ownerIndex, { safeTxHash = null, approval = null } = {}) {
   if (approval !== null) throw new Error('This transaction was not confirmed');
@@ -718,11 +725,13 @@ async function signOwner(safeIndex, ownerIndex, { safeTxHash = null, approval = 
     throw codedError(plainText(SAFE_NOT_PROPOSED), SAFE_NOT_PROPOSED);
   }
   const ledger = owner !== undefined && ledgerOwners.isLedgerOwner(owner);
+  const phone = owner !== undefined && !ledger && phoneOwners.isPhoneOwner(owner);
   safeApprovals.beginStep(safeIndex);
   try {
-    const answer = ledger
-      ? await ledgerOwners.signPending(safeIndex, owner, named)
-      : await vault().safe.signOwner({ safe: safeIndex, owner, safe_tx_hash: named });
+    let answer;
+    if (ledger) answer = await ledgerOwners.signPending(safeIndex, owner, named);
+    else if (phone) answer = await phoneOwners.signPending(safeIndex, owner, named);
+    else answer = await vault().safe.signOwner({ safe: safeIndex, owner, safe_tx_hash: named });
     return remember(safeIndex, answer);
   } catch (err) {
     throw learned(safeIndex, named, err);
@@ -1279,9 +1288,9 @@ async function executeOnce(safeIndex, { state, record, named, chainId, intentKey
 }
 
 /**
- * The board's "confirm again" for a Ledger owner of Safe `safeIndex` with
- * no approval record (the SAFE-3 plan's point 6; ledger-owners.js
- * `confirmAgain`): the pending SafeTx `safeTxHash` shown in window
+ * The board's "confirm again" for a Ledger or phone owner of Safe
+ * `safeIndex` with no approval record (the SAFE-3 plan's point 6;
+ * ledger-owners.js `confirmAgain`, which records it for either): the pending SafeTx `safeTxHash` shown in window
  * `windowId`'s approvals document from the entry's fields, recorded on the
  * user's approval, nothing minted. Refused (SAFE_BUSY) while a step of the
  * Safe runs. Resolves whether it was approved.
