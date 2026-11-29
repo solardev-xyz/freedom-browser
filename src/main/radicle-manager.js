@@ -65,10 +65,6 @@ const GATE_LOST = 'freedom-radicled hold-lock exited';
 
 // ---- the backend: the add-on, or the freedom-radicled service ----
 
-// What a manager export answers under the service until it is moved there
-// (freedom-core design 0008, step 6 on).
-const NOT_ON_SERVICE = 'Not available on the Radicle service yet';
-const notOnService = () => failure('RADICLE_SERVICE_UNSUPPORTED', NOT_ON_SERVICE);
 // The node on the service (radicle/radicled-node.js) while it starts, runs
 // or restarts; null otherwise. The last one, until its stop is proved, so a
 // new one starts only after it.
@@ -661,7 +657,10 @@ function handleServiceNodeChange(state, node) {
 
 // Stops the service node: resolves once its process has exited, the proof
 // it stopped, which the add-on's `isStarted()` gave (R-8). `error` is what
-// the stop leaves as the status's error, if anything.
+// the stop leaves as the status's error, if anything. A stop that rejects
+// proved nothing: as the add-on's, it records the error and throws, and the
+// home's gate, which the process holds while it lives, keeps every other
+// writer out.
 async function stopServiceNode({ error = null } = {}) {
   const node = serviceNode ?? lastServiceNode;
   if (!node && currentState === STATUS.STOPPED) return;
@@ -669,7 +668,13 @@ async function stopServiceNode({ error = null } = {}) {
   serviceNode = null;
   lastServiceNode = null;
   quarantineView.stopped();
-  await node?.stop();
+  try {
+    await node?.stop();
+  } catch (err) {
+    clearService('radicle');
+    updateState(STATUS.ERROR, err?.message || UNPROVED_STOP_MESSAGE);
+    throw err;
+  }
   clearService('radicle');
   updateState(error ? STATUS.ERROR : STATUS.STOPPED, error);
 }
@@ -1127,7 +1132,7 @@ function setNodeAlias(alias) {
       'Alias must be 1–32 bytes with no whitespace or control characters'
     ));
   }
-  if (onService()) return Promise.resolve(notOnService());
+  if (onService()) return setServiceNodeAlias(alias);
   return enqueueLifecycle(async () => {
     if (stopUnproved()) {
       return failure('RADICLE_NOT_STOPPED', UNPROVED_STOP_MESSAGE);
@@ -1139,26 +1144,83 @@ function setNodeAlias(alias) {
       if (stopUnproved()) return failure('RADICLE_NOT_STOPPED', lastError || UNPROVED_STOP_MESSAGE);
     }
     const radHome = await prepareRadicleDataDir();
-    const configPath = path.join(radHome, 'config.json');
     try {
-      // With the node stopped, under the home's gate alone (freedom-core
-      // design 0008, "Identity changes"): no other writer of the home, the
-      // service among them, runs while the alias is rewritten.
-      await withRadicleGate(radHome, (gate) => {
-        let config = {};
-        if (fs.existsSync(configPath)) config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-        config.node = config.node || {};
-        config.node.alias = alias;
-        if (gate.gated && !gate.held()) {
-          throw new Error("The Radicle home's lock was lost; the alias was not written");
-        }
-        fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
-      });
+      await writeAlias(radHome, alias);
     } catch (err) {
       return failure('ALIAS_WRITE_FAILED', err.message);
     }
     if (restart) await startRadicleInternal();
     return success({ alias, restarted: restart });
+  });
+}
+
+/**
+ * Rewrites `node.alias` in the home's config.json, with the node stopped,
+ * under the home's gate alone (freedom-core design 0008, "Identity changes"
+ * and the parity table's `alias`): no other writer of the home, the service
+ * among them, runs while the alias is rewritten, and the core isn't
+ * involved. Throws if it wrote nothing: the gate refused (another writer
+ * holds the home) or lost before the write.
+ */
+async function writeAlias(radHome, alias) {
+  const configPath = path.join(radHome, 'config.json');
+  await withRadicleGate(radHome, (gate) => {
+    let config = {};
+    if (fs.existsSync(configPath)) config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    config.node = config.node || {};
+    config.node.alias = alias;
+    if (gate.gated && !gate.held()) {
+      throw new Error("The Radicle home's lock was lost; the alias was not written");
+    }
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+  });
+}
+
+/**
+ * setNodeAlias under the service (freedom-core design 0008, "Identity
+ * changes" and the parity table's `alias`): the add-on's steps, in one
+ * lifecycle-queue operation.
+ *  - A node that runs, or restarts after a crash, stops, and its process's
+ *    exit proves it; a stop that proves nothing answers RADICLE_NOT_STOPPED,
+ *    with nothing written or started. A node that failed may still be
+ *    ending: the write waits for its exit.
+ *  - The alias is written under the home's gate (`writeAlias`).
+ *  - The node that ran starts again, whatever the write answered. Its start
+ *    is a new process, and `rad.start`'s alias names only a home that has
+ *    none, so the node reads the new alias from config.json (its
+ *    `identity.alias`). A stop asked for from here on gives the start up,
+ *    as a re-key's (withServiceStopped).
+ * `restarted` says whether the node is running again.
+ */
+function setServiceNodeAlias(alias) {
+  return enqueueLifecycle(async () => {
+    const wasUp = currentState === STATUS.RUNNING || serviceNode !== null;
+    const restart = wasUp ? startCancel() : null;
+    try {
+      try {
+        if (wasUp) await stopNode();
+        else await lastServiceNode?.stop();
+      } catch (err) {
+        return failure('RADICLE_NOT_STOPPED', err?.message || UNPROVED_STOP_MESSAGE);
+      }
+      let written;
+      try {
+        await writeAlias(await prepareRadicleDataDir(), alias);
+        written = success({ alias, restarted: false });
+      } catch (err) {
+        written = failure('ALIAS_WRITE_FAILED', err.message);
+      }
+      if (restart && !restart.signal.aborted) {
+        const restarted = await startRadicleInternal({ signal: restart.signal });
+        if (restarted.status !== STATUS.RUNNING && !restart.signal.aborted) {
+          log.warn('[Radicle] Node did not restart after the alias change:', restarted.error);
+        }
+        if (written.success) written.restarted = restarted.status === STATUS.RUNNING;
+      }
+      return written;
+    } finally {
+      restart?.done();
+    }
   });
 }
 
@@ -1581,7 +1643,6 @@ module.exports = {
   isDisabledForProfile,
   syncProfileMode,
   STATUS,
-  NOT_ON_SERVICE,
   QUIT_REAP_MS,
   // The running generation's identity, and write admission (plan B10).
   activeRadicleIdentity,

@@ -20,9 +20,15 @@ jest.mock('./radicle-manager', () => ({
   isDisabledForProfile: jest.fn(() => false),
   STATUS: { RUNNING: 'running' },
 }));
+// The stored repositories, as the Radicle service's collected `list_repos`
+// (the default backend) hands them to the bridge's scope.
+let mockRepos = [];
 jest.mock('./radicle-embedded', () => ({
   isAvailable: jest.fn(() => true),
-  listRepos: jest.fn(async () => []),
+  callScoped: jest.fn(async (op, _args, scope) => {
+    if (op !== 'list_repos') throw new Error(`unexpected collected read ${op}`);
+    return scope(mockRepos, { signal: null, bytes: 1 });
+  }),
 }));
 jest.mock('./profile-paths', () => ({
   createProfileTempDir: jest.fn(),
@@ -30,7 +36,6 @@ jest.mock('./profile-paths', () => ({
 }));
 
 const IPC = require('../shared/ipc-channels');
-const embedded = require('./radicle-embedded');
 let registerGithubBridgeIpc;
 
 const mapPath = path.join(mockDataDir, 'github-bridge-map.json');
@@ -83,9 +88,7 @@ test('reads and writes wait for the Radicle home instead of racing its carry-ove
     finishMigration = () => resolve(mockDataDir);
   });
   mockPrepare = () => ready;
-  embedded.listRepos.mockResolvedValueOnce([
-    { rid: 'rad:z6mkt4two', description: 'Imported from github.com/a/two' },
-  ]);
+  mockRepos = [{ rid: 'rad:z6mkt4two', description: 'Imported from github.com/a/two' }];
 
   // The lookup misses, finds the repo by description, and has to persist —
   // neither may touch the home before it is ready.

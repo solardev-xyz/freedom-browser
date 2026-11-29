@@ -40,6 +40,15 @@ jest.mock('../radicle-embedded', () => ({
       description: 'hw',
     },
   ]),
+  // The service's collected reads (the default backend): the value is
+  // handed to the caller's scope, and the scope's answer is the call's.
+  callScoped: jest.fn(async (op, _args, scope) => {
+    if (op !== 'list_seeded_repos') throw new Error(`unexpected collected read ${op}`);
+    return scope(
+      [{ rid: 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5', name: 'heartwood', description: 'hw' }],
+      { signal: null, bytes: 1 }
+    );
+  }),
 }));
 
 const mockSeedFetchStatus = {
@@ -127,6 +136,7 @@ const {
   registerRadicleProviderIpc,
 } = require('./radicle-provider-ipc');
 const manager = require('../radicle-manager');
+const embedded = require('../radicle-embedded');
 const cob = require('./cob-service');
 const permissions = require('./radicle-permissions');
 
@@ -383,9 +393,43 @@ describe('node actions', () => {
     expect(manager.seedRepository).not.toHaveBeenCalled();
   });
 
-  test('radicle_listSeededRepos reads native seeding policies', async () => {
-    const repos = await executeRadicleMethod('radicle_listSeededRepos', {}, ORIGIN);
+  /** Runs `fn` with FREEDOM_RADICLE_BACKEND=`kind`. */
+  async function onBackend(kind, fn) {
+    const saved = process.env.FREEDOM_RADICLE_BACKEND;
+    process.env.FREEDOM_RADICLE_BACKEND = kind;
+    try {
+      return await fn();
+    } finally {
+      if (saved === undefined) delete process.env.FREEDOM_RADICLE_BACKEND;
+      else process.env.FREEDOM_RADICLE_BACKEND = saved;
+    }
+  }
+
+  // freedom-core design 0008, "JSON results": the provider is a caller of
+  // the collected `list_seeded_repos`, whose value can't leave its scope.
+  test('radicle_listSeededRepos on the service: the collected list_seeded_repos, a copy of it made in its scope', async () => {
+    let scoped = null;
+    embedded.callScoped.mockImplementationOnce(async (_op, _args, scope) => {
+      scoped = [{ rid: RID, name: 'heartwood', description: 'hw', extra: { kept: [1, null] } }];
+      return scope(scoped, { signal: null, bytes: 1 });
+    });
+    const repos = await onBackend('service', () =>
+      executeRadicleMethod('radicle_listSeededRepos', {}, ORIGIN)
+    );
+    expect(embedded.callScoped).toHaveBeenCalledWith('list_seeded_repos', {}, expect.any(Function));
+    expect(embedded.listSeededRepos).not.toHaveBeenCalled();
+    // The listing's own shape, every field of it, but not the value itself.
+    expect(repos).toStrictEqual(scoped);
+    expect(repos).not.toBe(scoped);
+    expect(repos[0]).not.toBe(scoped[0]);
+  });
+
+  test('radicle_listSeededRepos on the add-on (FREEDOM_RADICLE_BACKEND=addon) reads its listSeededRepos', async () => {
+    const repos = await onBackend('addon', () =>
+      executeRadicleMethod('radicle_listSeededRepos', {}, ORIGIN)
+    );
     expect(repos).toEqual([{ rid: RID, name: 'heartwood', description: 'hw' }]);
+    expect(embedded.callScoped).not.toHaveBeenCalled();
   });
 });
 

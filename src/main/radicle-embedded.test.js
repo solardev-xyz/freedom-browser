@@ -633,7 +633,9 @@ describe('on the freedom-radicled service', () => {
   });
 
   test.each([
-    // Collected, but used only inside a scope: their callers move into one.
+    // Collected, and used only inside a scope: on the service their callers
+    // call callScoped instead (the manager for all four, the provider for
+    // listSeededRepos, the GitHub bridge for listRepos).
     'repoInfo',
     'seeders',
     'listSeededRepos',

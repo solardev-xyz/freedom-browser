@@ -344,24 +344,50 @@ async function checkExistingBridge(url) {
   }
 
   const marker = `github.com/${parsed.owner}/${parsed.repo}`.toLowerCase();
-  let repos;
+  let rid;
   try {
-    repos = await embedded.listRepos();
-  } catch {
-    return success({ bridged: false });
+    rid = await findBridgedByDescription(marker);
+  } catch (err) {
+    // A read that failed proves nothing either way: the chrome shows the
+    // bridge button for any answer but `bridged`, and the import itself
+    // still finds a repository already in storage. The read's own text can
+    // name the Radicle storage, so only its code is logged.
+    console.warn('[GitHubBridge] Could not list the Radicle repositories:', err?.code || 'error');
+    return failure(
+      'BRIDGE_CHECK_FAILED',
+      'Could not read the Radicle repositories to check for an existing bridge'
+    );
   }
-  for (const repo of repos) {
-    const description = repo?.description || '';
-    if (description.toLowerCase().includes(marker)) {
-      const rid = normalizeRid(repo?.rid || '');
-      if (rid) {
-        await rememberBridge(parsed.owner, parsed.repo, rid);
-        return success({ bridged: true, rid });
-      }
-    }
+  if (rid) {
+    await rememberBridge(parsed.owner, parsed.repo, rid);
+    return success({ bridged: true, rid });
   }
 
   return success({ bridged: false });
+}
+
+/**
+ * The first stored repository whose description names `marker`
+ * (`github.com/<owner>/<repo>`, lowercased) and whose RID is valid, as its
+ * RID without `rad:`; null if none. Under the freedom-radicled service, the
+ * collected `list_repos` (freedom-core design 0008, "JSON results": the
+ * bridge is its caller), matched in its scope, from which only the RID
+ * leaves; under the add-on, `listRepos`. Rejects if the listing can't be
+ * read.
+ */
+async function findBridgedByDescription(marker) {
+  const match = (repos) => {
+    for (const repo of repos) {
+      const description = repo?.description || '';
+      if (description.toLowerCase().includes(marker)) {
+        const rid = normalizeRid(repo?.rid || '');
+        if (rid) return rid;
+      }
+    }
+    return null;
+  };
+  if (onService()) return embedded.callScoped('list_repos', {}, async (repos) => match(repos));
+  return match(await embedded.listRepos());
 }
 
 function getFriendlyImportError(err, fallbackMessage) {
