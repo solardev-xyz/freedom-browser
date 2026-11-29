@@ -62,6 +62,23 @@ function chainDriver() {
   return driver;
 }
 
+/**
+ * Resolves once the running core process's chain data is configured (the
+ * chain configuration's `whenServing`: its first snapshot sent and each
+ * Myotis chain's readiness told), or at once while the core runs no chain
+ * data. For requests whose reads the core makes itself (a Safe's `safe.*`,
+ * wallet/safe/): sent before, they would find no endpoint, and fail as
+ * unverified. Never rejects.
+ */
+async function whenChainServing() {
+  if (!config) return;
+  try {
+    await config.whenServing();
+  } catch {
+    // The request goes, and fails as the core answers it.
+  }
+}
+
 /** A registry change (network-ipc's refreshDownstream): the core gets
  * every chain's snapshot again, ahead of the calls made after it. */
 function chainSettingsChanged() {
@@ -86,4 +103,5 @@ module.exports = {
   chainDriver,
   chainSettingsChanged,
   checkEndpointChain,
+  whenChainServing,
 };

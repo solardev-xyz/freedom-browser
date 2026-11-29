@@ -126,6 +126,10 @@ function mockSafeCoreModules(world) {
   jest.doMock(main('core/chain.js'), () => ({
     chainDriver: () => world.driver ?? null,
     chainSettingsChanged() {},
+    // The world's chain configuration (startCore's), as core/chain.js's.
+    whenChainServing: async () => {
+      await world.chainConfig?.whenServing();
+    },
   }));
   jest.doMock(main('approvals/wallet-approvals.js'), () => ({
     ...jest.requireActual(main('approvals/wallet-approvals.js')),
@@ -198,6 +202,7 @@ async function startCore(world) {
   registerChainShell(client, config, { broadcasts, hop: makeHop({ fetch: world.fetch }) });
   registerChainVerified(client, config, { broadcasts, adapters: {} });
   world.driver = new ChainDriver({ client, config, broadcasts });
+  world.chainConfig = config;
   world.relay = registerLedgerRelay(client, {
     log: require(main('logger.js')),
     openDevice: () => new HidDevice({ host: world.host }),

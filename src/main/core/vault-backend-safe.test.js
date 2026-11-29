@@ -714,6 +714,55 @@ describe("the safe namespace's params are the core's", () => {
   });
 });
 
+// A Safe's card asks its status as the app starts, before the core's chain
+// data may be configured (core/chain-config.js sends its first snapshot once
+// the endpoints' checks settle): a request whose reads the core makes itself
+// waits for that (core/chain.js `whenChainServing`), or the core would find
+// no endpoint and answer the read unverified. The board's reads don't wait.
+describe("a Safe's chain reads wait for the core's chain data", () => {
+  test('safe.status, deploy, prepare, propose, execute, message_start and the owners\' signatures wait; the board and the store calls go at once', async () => {
+    made = await setup();
+    let configured;
+    const serving = new Promise((resolve) => (configured = resolve));
+    const whenChainServing = jest.fn(() => serving);
+    jest.doMock('./chain', () => ({ whenChainServing }));
+    const { vaultBackend, core } = made;
+    const s = vaultBackend.safe;
+    const waiting = [
+      s.status({ safe: 7 }),
+      s.deploy({ safe: 7 }),
+      s.prepare({ safe: 7, chain_id: 100, tx: { to: TO, value: '0', data: '0x' } }, PAGE),
+      s.propose({ safe: 7, safe_tx_hash: TX_HASH, authorization: { token: TOKEN } }),
+      s.execute({ safe: 7, safe_tx_hash: TX_HASH }),
+      s.messageStart({ safe: 7, request: { method: 'personal_sign', params: [] }, authorization: { token: TOKEN, handle: HANDLE } }, PAGE),
+      s.signOwner({ safe: 7 }),
+      s.messageSign({ safe: 7, session: SESSION_ID }),
+    ];
+    const immediate = [s.pending(), s.discard({ safe: 7, safe_tx_hash: TX_HASH }), s.messageState({ safe: 7, session: SESSION_ID })];
+    await Promise.allSettled(immediate);
+    await ticks();
+    const safeSent = () => core.requests.map((m) => m.method).filter((method) => method.startsWith('safe.'));
+    const sentNow = safeSent();
+    expect(sentNow.sort()).toEqual(['safe.discard', 'safe.message_state', 'safe.pending']);
+    configured();
+    await Promise.allSettled(waiting);
+    expect(safeSent().sort()).toEqual(
+      [
+        ...sentNow,
+        'safe.status',
+        'safe.deploy',
+        'safe.prepare',
+        'safe.propose',
+        'safe.execute',
+        'safe.message_start',
+        'safe.sign_owner',
+        'safe.message_sign',
+      ].sort()
+    );
+    expect(whenChainServing).toHaveBeenCalledTimes(waiting.length);
+  });
+});
+
 describe("the stores' requirements", () => {
   const NEEDS_PENDING = [
     'safe.discard',

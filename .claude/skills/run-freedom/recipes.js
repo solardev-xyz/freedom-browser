@@ -435,21 +435,33 @@ const SAFE = {
   threshold: 2,
   deployed: {},
 };
+// A fee the identity core's check stopped (freedom-core design 0016,
+// SAFE-3): its verdict, and the ID of the ask main holds for it. An
+// execution's comes as the board's offer (safe/core-sends.js), an
+// activation's on the card's answer itself (safe/core-accounts.js).
+const verdictOf = (feeCheck) => ({ maxCost: '310000000000000', oneEndpoint: false, autoApprove: false, ...feeCheck });
 const feeStop = (to, feeCheck) => ({
   success: false,
   code: 'FEE_CHECK_NEEDS_CONFIRMATION',
   error: "This payment's network fee needs your confirmation.",
-  feeCheck: { maxCost: '310000000000000', oneEndpoint: false, autoApprove: false, ...feeCheck },
+  feeCheck: verdictOf(feeCheck),
   offer: {
+    feeAskId: 'ask-1',
+    feeAskAgain: false,
+    safeIndex: SAFE.index,
     executorIndex: SAFE_OWNER.index,
     chainId: 100,
     to,
     value: '0',
-    data: '0x6a761202',
-    gasLimit: '155000',
-    maxFeePerGas: '2000000000',
-    maxPriorityFeePerGas: '1000000000',
   },
+});
+const activationFeeStop = (feeCheck) => ({
+  success: false,
+  code: 'FEE_CHECK_NEEDS_CONFIRMATION',
+  error: "This payment's network fee needs your confirmation.",
+  feeCheck: verdictOf(feeCheck),
+  feeAskId: 'ask-1',
+  feeAskAgain: false,
 });
 
 // The signing board, every signature in: the executor's fee is far above
@@ -495,7 +507,7 @@ async function safeExecuteFee({ app, win }) {
 // The account card's activation: its fee couldn't be compared with today's
 // network fee.
 async function safeActivateFee({ app, win }) {
-  const stop = feeStop('0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67', {
+  const stop = activationFeeStop({
     comparable: false,
     ratio: null,
     above: false,

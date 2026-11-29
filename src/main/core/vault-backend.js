@@ -469,8 +469,31 @@ function safeError(err) {
  * `SAFE_RECORD_AND_PENDING`), its refusals with main's codes
  * (`safeError`).
  */
+// The `safe.*` methods whose reads the core makes itself, on chain 100
+// (core-deadlines.js's session and device rows): each waits for the running
+// core's chain data to be configured first (core/chain.js
+// `whenChainServing`), as main's own chain requests wait for it. Sent before
+// (a Safe's card asked as the app starts), the core would find no endpoint
+// and answer the read unverified.
+const SAFE_CHAIN_READS = new Set([
+  'safe.status',
+  'safe.deploy',
+  'safe.deployed',
+  'safe.prepare',
+  'safe.propose',
+  'safe.execute',
+  'safe.message_start',
+  'safe.message_sign',
+  'safe.sign_owner',
+]);
+
+async function whenSafeReads(method) {
+  if (SAFE_CHAIN_READS.has(method)) await require('./chain').whenChainServing();
+}
+
 async function safeCall(method, params, caller, requires) {
   try {
+    await whenSafeReads(method);
     return await call(method, params, caller, { requires });
   } catch (err) {
     throw safeError(err);
@@ -519,6 +542,7 @@ function ledgerOwner(owner) {
  */
 async function safeOwnerCall(method, params, caller, { onSent, signal, requires }) {
   try {
+    await whenSafeReads(method);
     return await ledgerCall(method, params, caller, {
       ledgerOwner: ledgerOwner(params.owner),
       onSent,
@@ -544,6 +568,7 @@ async function safeOwnerCall(method, params, caller, { onSent, signal, requires 
 async function safeDeviceCall(method, params, caller, device, requires) {
   const { path, typedData, expectedHash, hashOnlySurface = null, signal = null } = device;
   try {
+    await whenSafeReads(method);
     return await relayedCall(method, params, caller, {
       capture: { path, typedData, expectedHash },
       ledgerOwner: true,
