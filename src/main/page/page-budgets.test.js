@@ -22,15 +22,19 @@ describe('the charge (freedom-core design 0011, "The size and the charge")', () 
       browser: { requests: 1024, bytes: 384 * MiB },
     });
     expect(TICKETS).toEqual({ turns: 2, waiting: 16, unusedMs: 30_000, bytes: 32 });
-    // A feed entry's are the JS backend's: the IPC value (a string two bytes
-    // a character), a string's UTF-8, and bee-js's fetch's three copies of
-    // the body (measured in Electron 45); the core's backend holds three.
-    expect(COPIES).toEqual({ 'swarm:swarm_publishFiles': 2, 'swarm:swarm_publishData': 3, 'swarm:swarm_writeFeedEntry': 6 });
+    // A data upload's and a feed entry's, on the core's path: the IPC value
+    // (a string two bytes a character) and a string's whole UTF-8.
+    expect(COPIES).toEqual({ 'swarm:swarm_publishFiles': 2, 'swarm:swarm_publishData': 3, 'swarm:swarm_writeFeedEntry': 3 });
     // The design's 16 for every other method is 2 + 6 + 6; V8 holds a JSON
     // string with any character past U+00FF at two bytes a character, so
     // the measured worst is 2 + 12 + 6 = 20 (test-e2e/page-budgets.spec.js).
     expect(DEFAULT_COPIES).toBe(24);
-    expect(STREAM_BYTES).toEqual({ 'swarm:swarm_publishFiles': MiB });
+    // Each upload's windows as it streams to the core and on to the node.
+    expect(STREAM_BYTES).toEqual({
+      'swarm:swarm_publishFiles': MiB,
+      'swarm:swarm_publishData': MiB,
+      'swarm:swarm_writeFeedEntry': MiB,
+    });
     expect(VALUE_BYTES).toBe(128);
     // Main's own bookkeeping of every request (its record, context, promises
     // and IPC event), which the uploads' exact copies leave no room for.
@@ -41,8 +45,8 @@ describe('the charge (freedom-core design 0011, "The size and the charge")', () 
     const measured = { size: 1000, values: 10, names: 4 };
     const bookkeeping = 64 * KiB;
     expect(chargeOf('swarm', 'swarm_publishFiles', measured)).toBe(2 * 1000 + 128 * 14 + MiB + bookkeeping);
-    expect(chargeOf('swarm', 'swarm_publishData', measured)).toBe(3 * 1000 + 128 * 14 + bookkeeping);
-    expect(chargeOf('swarm', 'swarm_writeFeedEntry', measured)).toBe(6 * 1000 + 128 * 14 + bookkeeping);
+    expect(chargeOf('swarm', 'swarm_publishData', measured)).toBe(3 * 1000 + 128 * 14 + MiB + bookkeeping);
+    expect(chargeOf('swarm', 'swarm_writeFeedEntry', measured)).toBe(3 * 1000 + 128 * 14 + MiB + bookkeeping);
     expect(chargeOf('ethereum', 'eth_call', measured)).toBe(24 * 1000 + 128 * 14 + bookkeeping);
     expect(chargeOf('swarm', '__proto__', measured)).toBe(24 * 1000 + 128 * 14 + bookkeeping);
     // Every request is charged at least the bookkeeping.
@@ -58,8 +62,8 @@ describe('the charge (freedom-core design 0011, "The size and the charge")', () 
     const entry = largestChargeOf('swarm', 'swarm_writeFeedEntry', 10 * MiB + 64 * KiB);
     const other = largestChargeOf('ethereum', 'eth_call', MiB);
     expect(files / MiB).toBeCloseTo(103.63, 2);
-    expect(data / MiB).toBeCloseTo(32.69, 2);
-    expect(entry / MiB).toBeCloseTo(62.88, 2);
+    expect(data / MiB).toBeCloseTo(33.69, 2);
+    expect(entry / MiB).toBeCloseTo(33.69, 2);
     expect(other / MiB).toBeCloseTo(26.5, 2);
     // The largest feed entry is within a collection's: a document holds one,
     // and a window and the browser the two the browser runs at once.

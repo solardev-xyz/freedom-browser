@@ -317,6 +317,14 @@ function endingWith(response, end) {
  * as the socket takes it, and ended with the dial (`endableBody`): at the
  * attempt's abort, the dial's failure, or its reply's end, cancel or
  * failure, so an upload left behind is cancelled, never drained.
+ *
+ * It follows no redirect, and refuses one (`redirect: 'error'`): undici
+ * (7.x, Electron's own Node's) clones a request for any other mode, and the
+ * clone tees its body, whose other branch, never read, keeps every chunk
+ * until the dial ends: a whole copy of the upload in main, past the page
+ * request's charge (page-budgets.js). So a node that answers an upload with
+ * a 3xx fails the dial (`fetch failed`, "unexpected redirect"), as the JS
+ * backend's own uploads refused one.
  */
 async function dialWithUpload(url, init, fetchImpl) {
   const upload = endableBody(init.body);
@@ -325,7 +333,12 @@ async function dialWithUpload(url, init, fetchImpl) {
   if (signal.aborted) onAbort();
   else signal.addEventListener('abort', onAbort, { once: true });
   try {
-    const response = await fetchImpl(url, { ...init, body: upload.stream, duplex: 'half' });
+    const response = await fetchImpl(url, {
+      ...init,
+      body: upload.stream,
+      duplex: 'half',
+      redirect: 'error',
+    });
     return endingWith(response, upload.end);
   } catch (err) {
     upload.end(err);

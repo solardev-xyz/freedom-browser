@@ -47,7 +47,7 @@ const mockDriver = createFakeDwebDriver({
 });
 jest.mock('../core/naming', () => ({ namingDriver: () => mockDriver }));
 
-const { registerBzzProtocol } = require('./bzz-protocol');
+const { antBackend, registerBzzProtocol } = require('./bzz-protocol');
 const {
   closedLoopbackPort,
   nextTurn,
@@ -766,6 +766,87 @@ describe('bzz: backpressure over HTTP', () => {
       received += value.byteLength;
     }
     expect(received).toBe(TOTAL);
+  });
+});
+
+// A streamed upload to the bundled node (the core's `swarm.body`, which
+// swarm-shell.js's Upload pipes through `antBackend().request`): Node's
+// fetch, undici, clones a request whose redirect mode isn't 'error', and the
+// clone tees the body; the branch the original keeps is never read and holds
+// every chunk until the dial ends, a whole copy of the upload in main past
+// its charge (design 0011, "Measured, not assumed";
+// test-e2e/page-swarm-publish.spec.js measures it). So the dial refuses a
+// redirect: a node's 3xx fails it, and nothing follows it.
+describe('bzz: a streamed upload to the bundled node over HTTP', () => {
+  const CHUNK = 64 * 1024;
+  const pulled = (chunks) => {
+    let n = 0;
+    return new ReadableStream(
+      {
+        pull(controller) {
+          n += 1;
+          if (n > chunks) controller.close();
+          else controller.enqueue(new Uint8Array(CHUNK).fill(n));
+        },
+      },
+      { highWaterMark: 0 }
+    );
+  };
+  const upload = (body, fetchImpl) =>
+    antBackend({ fetchImpl }).request({
+      path: '/bzz?name=site.tar',
+      method: 'POST',
+      headers: new Headers({ 'content-type': 'application/x-tar' }),
+      body,
+      signal: new AbortController().signal,
+      headersTimeoutMs: null,
+    });
+  // The real fetch, each init it was given kept.
+  const spiedFetch = () => {
+    const inits = [];
+    return { inits, fetchImpl: (url, init) => (inits.push(init), realFetch(url, init)) };
+  };
+
+  test('goes half duplex with redirects refused, and its answer comes back', async () => {
+    let received = 0;
+    ant.handle((req, res) => {
+      req.on('data', (chunk) => (received += chunk.length));
+      req.on('end', () => {
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end('{"reference":"ab"}');
+      });
+    });
+    const { inits, fetchImpl } = spiedFetch();
+
+    const res = await upload(pulled(8), fetchImpl);
+    expect(res.status).toBe(201);
+    await expect(res.json()).resolves.toEqual({ reference: 'ab' });
+    expect(received).toBe(8 * CHUNK);
+    expect(inits.map((init) => [init.method, init.duplex, init.redirect])).toEqual([['POST', 'half', 'error']]);
+  });
+
+  test.each([301, 302, 303, 307, 308])('a %i answer fails the dial, and its Location is never dialled', async (status) => {
+    const elsewhere = await startFakeHttpNode();
+    try {
+      ant.handle((req, res) => {
+        req.resume();
+        req.on('end', () => {
+          res.writeHead(status, { Location: `${elsewhere.origin}/bzz?name=site.tar` });
+          res.end();
+        });
+      });
+      const { inits, fetchImpl } = spiedFetch();
+
+      await expect(upload(pulled(4), fetchImpl)).rejects.toMatchObject({
+        name: 'TypeError',
+        cause: { message: 'unexpected redirect' },
+      });
+      expect(inits).toHaveLength(1);
+      expect(ant.requests).toHaveLength(1);
+      expect(elsewhere.requests).toHaveLength(0);
+    } finally {
+      await elsewhere.close();
+    }
   });
 });
 
