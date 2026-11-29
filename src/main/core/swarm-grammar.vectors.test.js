@@ -267,7 +267,7 @@ describeIfVectors("main's grammar against vectors/swarm-grammar.json", () => {
 describeIfVectors("the values main derives against vectors/swarm.json's feeds", () => {
   const feeds = () => swarm.feeds;
 
-  test("topics and feed identifiers are bee-js's", () => {
+  test("topics and feed identifiers are the vectors' reference values", () => {
     const topics = feeds().filter((f) => f.kind === 'topic');
     const identifiers = feeds().filter((f) => f.kind === 'identifier');
     expect(topics.length).toBeGreaterThan(0);

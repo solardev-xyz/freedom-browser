@@ -4,11 +4,11 @@
  * Whether the postage batch an agent publication uses can stamp it yet, and
  * what the approval card shows about it.
  *
- * Its reads are the core's (freedom-core design 0015, "Every bee-js call,
- * mapped"; the SWM-6 to SWM-9 plan's PR 8.4): the core's `swarm.stamps` for
- * the batch list (swarm-agent-core.js's choice) and for one batch (`{ id
- * }`), and `GET /batches/<id>` and `GET /chainstate` on the node's
- * transport (swarm-node-reads.js). The batch reads as `{ usable, amount,
+ * Its reads are the core's (freedom-core design 0015; the SWM-6 to SWM-9
+ * plan's PR 8.4): the core's `swarm.stamps` for the batch list
+ * (swarm-agent-core.js's choice) and for one batch (`{ id }`), and `GET
+ * /batches/<id>` and `GET /chainstate` on the node's transport
+ * (swarm-node-reads.js). The batch reads as `{ usable, amount,
  * ttlSeconds, remainingBytes }`.
  */
 
@@ -34,8 +34,8 @@ function estimateChunks(bytes, { encrypted = false, files = 1 } = {}) {
   return data + intermediate + Math.max(1, files);
 }
 
+// The core's duration, in seconds.
 function durationSeconds(duration) {
-  if (duration && typeof duration.toSeconds === 'function') return duration.toSeconds();
   return Number.isFinite(duration) ? duration : 0;
 }
 

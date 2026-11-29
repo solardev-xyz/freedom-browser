@@ -4,9 +4,9 @@
  * to SWM-9 plan's PR 8.3; the core is the only Swarm backend): one
  * `swarm.stamps` through main's own calls (core/swarm-own-calls.js, the
  * test's here), no raw `/stamps` read of main's, each batch normalized to
- * the Freedom batch model as bee-js's batches were. Against the pinned
- * core's `vectors/swarm.json` (FREEDOM_CORE_SWARM_VECTORS), the core's
- * recorded answer normalizes as the reference's batches do.
+ * the Freedom batch model. Against the pinned core's `vectors/swarm.json`
+ * (FREEDOM_CORE_SWARM_VECTORS), the core's recorded answer normalizes as
+ * the reference's batches do.
  * publish-service-core.integration.test.js plays the handler against the
  * real core.
  */
@@ -173,7 +173,7 @@ testIfVectors(
       const raw = c.world.node.stamps.stamps;
       const answered = readPlain(step.answer.result_typed);
       const fromCore = answered.map((batch) => normalizeCoreBatch(batch, now));
-      // The reference's batches, as bee-js mapped them, with the node's own entries.
+      // The vectors' reference batches, with the node's own entries.
       const fromReference = step.reference.result.map((batch, i) => ({
         ...normalizeBatch(batch, raw[i]),
         expiresApprox:

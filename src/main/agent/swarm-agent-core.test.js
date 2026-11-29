@@ -9,26 +9,22 @@
  * (PR 8.3), so a result of `swarm.publish`, `swarm.stamps` or
  * `swarm.upload_status` not exactly in the core's shape, and a parent main
  * can't open, are `CoreError` `internal`. The batch choice over the core's
- * list is the deleted JS backend's (swarm-service.js `selectBestBatch` over
- * bee-js): for each node's `/stamps`, this one over the batches as the
- * core normalizes them picks the batch that one picked, or throws its
- * error, recorded.
+ * list keeps the deleted JS backend's (swarm-service.js `selectBestBatch`):
+ * for each list of batches as the core normalizes them, it picks the batch
+ * that one picked, or throws its error, as recorded.
  */
 
-const mockNode = { url: null };
 jest.mock('../service-registry', () => ({
   MODE: { BUNDLED: 'bundled', EXTERNAL: 'external', REUSED: 'reused' },
-  getAntApiUrl: () => mockNode.url,
+  getAntApiUrl: () => null,
   getService: () => ({ mode: 'bundled' }),
 }));
 jest.mock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock('electron-log', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 
-const { Bee, Topic } = require('@ethersphere/bee-js');
 const { CoreError } = require('../core/service-client');
 const { idleWatchdogMs, watchdogMs } = require('../core/core-deadlines');
 const { writeTyped } = require('../core/swarm-typed');
-const { startFakeHttpNode } = require('../../../test/helpers/fake-http-node');
 const { IDENTITY_CHANGED_MESSAGE, chooseBatch, createAgentSwarmCore, topicHex } = require('./swarm-agent-core');
 
 const BATCH = 'a1'.repeat(32);
@@ -327,9 +323,9 @@ describe('swarm.upload_status and swarm.stamps', () => {
 describe('swarm.feed under the Bee wallet key', () => {
   const TOPIC = 'freedom-agent/stable-address/my-site';
 
-  test('the topic is Topic.fromString’s; create, update with min_index, read', async () => {
-    expect(topicHex(TOPIC)).toBe(Topic.fromString(TOPIC).toHex());
-    expect(topicHex('tópic😀')).toBe(Topic.fromString('tópic😀').toHex());
+  test('the topic is keccak256 of its UTF-8, the Swarm topic hash; create, update with min_index, read', async () => {
+    expect(topicHex(TOPIC)).toBe('c5d14588050ac9ce8339ac232899892ee8c96954f54cff0a20966f3e2d8a96bf');
+    expect(topicHex('tópic😀')).toBe('3dffac9ec07aee277c021487eb82095ab4cf60430aefcc0329bb01ef29fd4e5e');
     const answers = {
       create: { topic: topicHex(TOPIC), owner: OWNER, manifestReference: REFERENCE, bzzUrl: `bzz://${REFERENCE}` },
       update: { index: 3 },
@@ -405,56 +401,28 @@ describe('swarm.feed under the Bee wallet key', () => {
 });
 
 describe("the batch choice over the core's list is the JS backend's", () => {
-  const stamp = (id, fields = {}) => ({
+  // An empty batch's room in bytes, at depth 22 and at depth 17.
+  const DEPTH_22 = 7_070_000_000;
+  const DEPTH_17 = 40_890;
+  /**
+   * A batch as the core's `swarm.stamps {}` gives it, the members the choice
+   * reads: its room in bytes and its time left in seconds, beside the node's
+   * own `exists`, `propagating` and `batchTTL`.
+   */
+  const batch = (id, fields = {}) => ({
     batchID: id.repeat(32),
-    utilization: 0,
     usable: true,
-    label: '',
-    depth: 22,
-    amount: '100000000000',
-    bucketDepth: 16,
-    blockNumber: 1000,
     immutableFlag: true,
+    remainingSize: DEPTH_22,
+    duration: 864000,
     exists: true,
     batchTTL: 864000,
     ...fields,
   });
-  let node;
-  let stamps = [];
-  beforeAll(async () => {
-    node = await startFakeHttpNode({
-      handler: (req, res) => {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ stamps }));
-      },
-    });
-    mockNode.url = node.origin;
-  });
-  afterAll(async () => {
-    await node?.close();
-  });
+  const ttl = (seconds) => ({ duration: seconds, batchTTL: seconds });
 
-  /**
-   * The batches as the core's `swarm.stamps {}` gives them: bee-js's
-   * `mapPostageBatch` (sizes in bytes, the duration in seconds) beside the
-   * node's own `exists`, `propagating` and `batchTTL`.
-   */
-  async function coreList() {
-    const mapped = await new Bee(node.origin).stamp.getAll();
-    return mapped.map((batch, k) => ({
-      batchID: batch.batchID.toHex(),
-      usable: batch.usable,
-      immutableFlag: batch.immutableFlag,
-      remainingSize: batch.remainingSize.toBytes(),
-      duration: batch.duration.toSeconds(),
-      ...(typeof stamps[k].exists === 'boolean' && { exists: stamps[k].exists }),
-      ...(typeof stamps[k].propagating === 'boolean' && { propagating: stamps[k].propagating }),
-      batchTTL: stamps[k].batchTTL,
-    }));
-  }
-
-  // What the deleted JS backend's choice (swarm-service.js `selectBestBatch`
-  // over bee-js) answered for each list, with `requireCapacity` and without:
+  // What the deleted JS backend's choice (swarm-service.js `selectBestBatch`)
+  // answered for each list, with `requireCapacity` and without:
   // a batch ID, null, or its error. The core's choice must answer the same.
   const NONE = {
     message: 'No usable postage batch is available. Check your stamps before publishing.',
@@ -468,19 +436,17 @@ describe("the batch choice over the core's list is the JS backend's", () => {
   };
   const id = (hex) => ({ value: hex.repeat(32) });
   const cases = [
-    ['the usable batch with room and the longest time', [stamp('a1', { batchTTL: 100 }), stamp('b2', { batchTTL: 900 }), stamp('c3', { batchTTL: 500 })], 1000, id('b2'), id('b2')],
-    ['the first of equal times', [stamp('a1'), stamp('b2')], 1000, id('a1'), id('a1')],
-    ['room for 1.5 times the upload only', [stamp('a1', { depth: 17, batchTTL: 900 }), stamp('b2', { batchTTL: 100 })], 4_000_000, id('b2'), id('b2')],
-    ['a propagating batch when no usable one has room', [stamp('a1', { depth: 17 }), stamp('b2', { usable: false, propagating: true, batchTTL: 50 })], 4_000_000, id('b2'), id('b2')],
-    ['never one the node says won’t become usable', [stamp('a1', { usable: false, propagating: false })], 1000, { error: NONE }, { value: null }],
-    ['none usable', [stamp('a1', { usable: false, exists: true })], 1000, { error: NONE }, { value: null }],
-    ['usable, without room', [stamp('a1', { depth: 17 }), stamp('b2', { depth: 17, utilization: 2 })], 4_000_000, { error: NO_ROOM }, { value: null }],
+    ['the usable batch with room and the longest time', [batch('a1', ttl(100)), batch('b2', ttl(900)), batch('c3', ttl(500))], 1000, id('b2'), id('b2')],
+    ['the first of equal times', [batch('a1'), batch('b2')], 1000, id('a1'), id('a1')],
+    ['room for 1.5 times the upload only', [batch('a1', { remainingSize: DEPTH_17, ...ttl(900) }), batch('b2', ttl(100))], 4_000_000, id('b2'), id('b2')],
+    ['a propagating batch when no usable one has room', [batch('a1', { remainingSize: DEPTH_17 }), batch('b2', { usable: false, propagating: true, ...ttl(50) })], 4_000_000, id('b2'), id('b2')],
+    ['never one the node says won’t become usable', [batch('a1', { usable: false, propagating: false })], 1000, { error: NONE }, { value: null }],
+    ['none usable', [batch('a1', { usable: false })], 1000, { error: NONE }, { value: null }],
+    ['usable, without room: one empty at depth 17, one full', [batch('a1', { remainingSize: DEPTH_17 }), batch('b2', { remainingSize: 0 })], 4_000_000, { error: NO_ROOM }, { value: null }],
     ['no batch at all', [], 1000, { error: NONE }, { value: null }],
   ];
-  test.each(cases)('%s', async (_name, list, bytes, withCapacity, without) => {
-    stamps = list;
+  test.each(cases)('%s', (_name, batches, bytes, withCapacity, without) => {
     for (const [requireCapacity, expected] of [[true, withCapacity], [false, without]]) {
-      const batches = await coreList();
       const core = (() => {
         try {
           return { value: chooseBatch(batches, bytes, { requireCapacity }) };

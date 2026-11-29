@@ -42,14 +42,15 @@
  * - **The row's writes** (core PR K2, cored 0.34.0): a `swarm.publish`
  *   with `history` whose row the core couldn't insert (the insert, or the
  *   bound's trim that follows it, before any node call) answers the
- *   history's text with `code` `history_insert`, where js's `addEntry`
- *   throws before the handler's `try`: it is thrown as a
+ *   history's text with `code` `history_insert`, where the reference's
+ *   `addEntry` threw before the handler's `try`: it is thrown as a
  *   `HistoryInsertError`, which freedom://publish's handlers let reject the
- *   invoke, as on js. A later write of the row that fails after the core's
- *   one retry (`history-retry`) answers `code` `history_update`: an Error
- *   like any other, which the handlers answer `{ success: false, error }`.
- *   Where both of js's later writes throw, its invoke rejects instead: a
- *   named gap (design 0015's K2 entry).
+ *   invoke, as the reference's did. A later write of the row that fails
+ *   after the core's one retry (`history-retry`) answers `code`
+ *   `history_update`: an Error like any other, which the handlers answer
+ *   `{ success: false, error }`. Where both of the reference's later writes
+ *   threw, its invoke rejected instead: a named gap (design 0015's K2
+ *   entry).
  *
  * **Parts** (`publish()`): `{ path?, bytes }` (held, a Uint8Array) or
  * `{ path?, file, size }` (a picked file's absolute path and the size main
@@ -57,7 +58,7 @@
  * }`); every other part streams (`{ bytes, part }`, numbered in order),
  * so a collection's params stay one frame whatever its files hold, as the
  * vectors' `shell` cases send them. `walkDirectory()` gives a picked
- * folder's parts as bee-js's `makeCollectionFromFS` finds its files.
+ * folder's files as its parts.
  *
  * **One frame:** the params still name every part, so a folder of many
  * files can pass the request frame (frame.js `MAX_PAYLOAD`, 1 MiB), which
@@ -90,18 +91,18 @@ const HISTORY_FAILED_MESSAGE = 'The publish history could not be read or written
 /**
  * `swarm.publish`'s codes for its row's writes (core PR K2):
  * `history_insert` where the insert, or the bound's trim right after it,
- * failed before any node call (js's `addEntry` throws before the
- * handler's `try`); `history_update` where a later update of the row
- * failed after the core's one retry.
+ * failed before any node call (where the reference's `addEntry` threw
+ * before the handler's `try`); `history_update` where a later update of
+ * the row failed after the core's one retry.
  */
 const HISTORY_INSERT = 'history_insert';
 const HISTORY_UPDATE = 'history_update';
 
 /**
  * `swarm.publish`'s history row not inserted: the core answered
- * `HISTORY_INSERT`, before anything else of the publish ran. js's
- * `addEntry` throws before the handler's `try` there, so the handlers let
- * this reject the invoke.
+ * `HISTORY_INSERT`, before anything else of the publish ran. The
+ * reference's `addEntry` threw before the handler's `try` there, so the
+ * handlers let this reject the invoke.
  */
 class HistoryInsertError extends Error {
   constructor(message = HISTORY_FAILED_MESSAGE) {
@@ -196,14 +197,12 @@ function publishParams({
 }
 
 /**
- * A picked folder's files, as bee-js 13.2.0's `makeCollectionFromFS` finds
- * them for `uploadFromDirectory`: each regular file under `dir` (a symlink,
- * which the folder's entry doesn't say is a file, is left out, as are
- * sockets and devices), in the order `opendir` gives, a subfolder's files
- * ahead of those found before it, each with its size from `stat`. Paths
- * are joined with `/` on every platform (bee-js joins them with the
- * platform's separator, which on Windows sent `sub\file`, as #1052 found
- * for a page's files).
+ * A picked folder's files: each regular file under `dir` (a symlink, which
+ * the folder's entry doesn't say is a file, is left out, as are sockets and
+ * devices), in the order `opendir` gives, a subfolder's files ahead of
+ * those found before it, each with its size from `stat`. Paths are joined
+ * with `/` on every platform (the platform's separator would send
+ * `sub\file` from Windows, as #1052 found for a page's files).
  *
  * @param {string} dir - the picked folder's absolute path
  * @returns {Promise<Array<{path: string, file: string, size: number}>>}
@@ -341,9 +340,9 @@ function shaped(value, required, optional) {
 
 /**
  * A `swarm.stamps` batch (fc-swarm-provider `shell_stamps.rs`
- * `batch_value`): bee-js's `mapPostageBatch` fields, as numbers and
- * strings, then the node's own `exists`, `propagating` and `batchTTL`
- * where it sent them.
+ * `batch_value`): the core's normalized batch fields (sizes in bytes, the
+ * duration in seconds), as numbers and strings, then the node's own
+ * `exists`, `propagating` and `batchTTL` where it sent them.
  */
 const BATCH = Object.freeze({
   batchID: isBatchId,

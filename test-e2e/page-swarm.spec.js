@@ -124,9 +124,9 @@ const startFakeAnt = (electronApp) =>
   electronApp.evaluate(async (_electron, args) => {
     const load = process.mainModule.require;
     const http = load('http');
-    const { Bee } = load(`${args.root}/node_modules/@ethersphere/bee-js`);
+    const { makeContentAddressedChunk } = load(`${args.root}/node_modules/@ethersphere/core-sdk`);
     const payload = 'hello from a swarm chunk';
-    const chunk = new Bee('http://127.0.0.1:1633').makeContentAddressedChunk(new TextEncoder().encode(payload));
+    const chunk = makeContentAddressedChunk(new TextEncoder().encode(payload));
     const reference = chunk.address.toHex();
     const hex16 = (n) => n.toString(16).padStart(16, '0');
     const requests = [];

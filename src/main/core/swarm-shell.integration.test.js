@@ -125,7 +125,7 @@ const STAMPS = JSON.stringify({ stamps: [STAMP] });
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
 /**
- * Reads a ustar archive as bee-js's TarStream writes it (512-byte headers,
+ * Reads a ustar archive as a collection uploads it (512-byte headers,
  * each entry padded to 512 bytes, the name in the first 100 bytes, its size
  * in octal): each entry's name, length and SHA-256.
  */
@@ -419,7 +419,7 @@ describeIfBinary("main's Swarm executor with the real freedom-cored", () => {
   test('swarm.stamps: the list, one GET /stamps, read by the core from the node', async () => {
     const answer = await send(client, shell, 'swarm.stamps', {});
     expect(answer.error).toBeUndefined();
-    // bee-js's getAllPostageBatch, in the typed form.
+    // The core's normalized batches, in the typed form.
     const [stamp, ...others] = readTyped(answer.result.result_typed);
     expect(others).toEqual([]);
     expect(stamp).toMatchObject({ batchID: BATCH, usable: true, depth: 22, duration: 864000 });

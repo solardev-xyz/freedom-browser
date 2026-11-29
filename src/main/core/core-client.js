@@ -29,10 +29,10 @@
  *   doesn't know, and reads the receipts under `grant_root`. From 0.29.0
  *   (freedom-core design 0015 D10), so the pinned 0.34.0 too, the core
  *   copies a moved profile's legacy `publish-history.json` into the
- *   Freedom root the same way, and imports the copy only once a hello
- *   names `swarm_stores` in
- *   `store_moved`; until then main's own history (publish-history.js)
- *   imports the profile's file, as before.
+ *   Freedom root the same way, and imports the copy, since every hello
+ *   names `swarm_stores` in `store_moved` (`STORE_MOVED`): main has no
+ *   history of its own to import it (publish-history.js is the core's
+ *   client).
  * - **The grant's arguments** (design 0017, C1): for a `serve` command the
  *   client appends `--grant-root <grant_root>` and, with `user_data_dir`,
  *   `--user-data-dir <user_data_dir>` to the spawn's arguments itself,
@@ -189,18 +189,6 @@ const STORES = Object.freeze([...SET_A_STORES, SWARM_STORES]);
  * Swarm backend (design 0015, D3): main writes none of the three files.
  */
 const STORE_MOVED = Object.freeze([...SET_A_STORES, SWARM_STORES]);
-
-/**
- * Whether this process's hello names `swarm_stores`: always, since the core
- * is the only Swarm backend (design 0015, D3), so the Swarm stores are the
- * core's and main never opens their files. Main's store modules still ask
- * it until their own file writers go (the plan's row 9.3).
- *
- * @returns {true}
- */
-function swarmStoresNamed() {
-  return true;
-}
 
 /**
  * The hello answer's `store_moved`: the names of `sent` whose store the core
@@ -495,7 +483,6 @@ module.exports = {
   SWARM_STORES,
   STORES,
   STORE_MOVED,
-  swarmStoresNamed,
   requiresStore,
   requiresSafe3,
   // For tests.

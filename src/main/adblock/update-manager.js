@@ -101,19 +101,18 @@ function withInactivityTimeout(start, ms) {
 // with Node's fetch; a remote one on the default session's stack, through
 // its proxy and Tor, each GET announced to the Ant API guard for its dial.
 // One dial each, never retried, and a redirect is answered, never followed.
-// They read the node as bee-js 13 did, with no bee-js.
 
-// What bee-js's client asks for; the feed read also asks for the body as it
-// is, so a declared length is the entry's (feed-service.js's latest read).
+// The Accept header each read sends; the feed read also asks for the body as
+// it is, with no content coding, so a declared length is the entry's.
 const ACCEPT = 'application/json, text/plain, */*';
 const FEED_HEADERS = { accept: ACCEPT, 'accept-encoding': 'identity' };
 
-/** The topic as bee-js's `Topic.fromString` makes it: keccak256 of its UTF-8, as hex. */
+/** The Swarm topic hash of `topic`: keccak256 of its UTF-8, as hex. */
 function feedTopicHex(topic) {
   return keccak256(new TextEncoder().encode(topic)).slice(2);
 }
 
-/** 20 bytes of hex, `0x` optional, any case, as bee-js's `EthAddress` takes them. */
+/** An address as 20 bytes of hex, `0x` optional, any case: as lowercase hex without 0x. */
 function addressHex(address) {
   if (typeof address !== 'string' || !/^(0x)?[0-9a-f]{40}$/i.test(address)) {
     throw new Error(`the feed owner is not an Ethereum address: ${address}`);
@@ -121,7 +120,7 @@ function addressHex(address) {
   return address.replace(/^0x/i, '').toLowerCase();
 }
 
-/** A 32- or 64-byte reference in hex, `0x` optional, any case, as bee-js's `Reference` takes it. */
+/** A 32- or 64-byte reference in hex, `0x` optional, any case: as lowercase hex without 0x. */
 function referenceHex(ref) {
   if (typeof ref !== 'string' || !/^(0x)?(?:[0-9a-f]{64}){1,2}$/i.test(ref)) {
     throw new Error(`not a Swarm reference: ${ref}`);
@@ -129,7 +128,7 @@ function referenceHex(ref) {
   return ref.replace(/^0x/i, '').toLowerCase();
 }
 
-// A feed index header as bee-js's `FeedIndex` reads it: 8 bytes of hex.
+// A feed index header: 8 bytes of hex, `0x` optional, any case.
 const FEED_INDEX = /^(0x)?[0-9a-f]{16}$/i;
 
 /** The body's declared length, or null when it has none it can be held to. */
@@ -168,8 +167,7 @@ function nodeRefused(response, path) {
 
 /**
  * The feed's latest entry, as the node resolves it (`GET /feeds/<owner>/
- * <topic>`), parsed as the manifest's JSON: the reply bee-js's feed reader
- * took (feed-service.js's `readFeedPayload`), checked as it checked it.
+ * <topic>`), parsed as the manifest's JSON:
  *
  * - A 404 or a 500 is an empty feed; any other failure status fails too.
  * - Both index headers (`swarm-feed-index`, `swarm-feed-index-next`) must be

@@ -7,8 +7,8 @@
  *
  * - `batches`: `GET /batches/<id>`. Bee 2.8.0 has no such route (only the
  *   list, `GET /batches`), so it is answered with bee dev's own entry for
- *   the batch from that list, the fields bee-js's `getGlobalPostageBatch`
- *   reads; 404 when bee dev doesn't list it.
+ *   the batch from that list, the fields swarm-node-reads.js's
+ *   `getGlobalBatch` reads; 404 when bee dev doesn't list it.
  * - `chainstate`: `GET /chainstate`. Dev mode's mock chain stays at block
  *   0, so bee dev's own reply is answered with `block` and `chainTip` moved
  *   forward `stride` blocks on every read, from 1 past bee dev's block.

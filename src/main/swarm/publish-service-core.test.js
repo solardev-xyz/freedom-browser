@@ -267,7 +267,7 @@ describe('swarm:publish-file', () => {
 });
 
 describe('swarm:publish-directory', () => {
-  test('a picked folder goes as a collection of its files as bee-js finds them, each streamed from its file', async () => {
+  test("a picked folder goes as a collection of its files as main's walk finds them, each streamed from its file", async () => {
     const folder = path.join(dir, 'site');
     fs.mkdirSync(path.join(folder, 'assets'), { recursive: true });
     fs.writeFileSync(path.join(folder, 'index.html'), '<h1>hi</h1>');

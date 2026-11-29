@@ -298,7 +298,7 @@ test('feeds and signing through main: the vault unlocked on main\'s prompt, the 
       decide: typeof window.swarmManifest?.decide,
       feedsRule: await tryIt(() => window.swarmPermissions.setAutoApprove(key, 'feeds', true)),
       // PRQ-9: no feed grant in the chrome's preload; main refuses the
-      // channel too (feed-store.test.js).
+      // channel too (the core refuses `set-feed-identity`, swarm-stores.test.js).
       feedGrant: typeof window.swarmFeedStore.setFeedIdentity,
       off: await tryIt(() => window.swarmPermissions.setAutoApprove(key, 'signing', false)),
     };

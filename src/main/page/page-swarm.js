@@ -288,10 +288,9 @@ function isThenable(value) {
 
 /**
  * `next(value)`: in this run for a plain value, once it resolves for a
- * promise. The feed store's ops answer in the run while main writes
- * swarm-feeds.json, and with promises once the store is the core's
- * (feed-store.js `coreOps`); a plain answer is never awaited, so main's own
- * store keeps its checks and writes in one run.
+ * promise. The feed store's ops answer with promises (feed-store.js
+ * `coreOps`, the core's store); a plain answer (a test's stub) is never
+ * awaited, so its checks and writes stay in one run.
  */
 function andThen(value, next) {
   return isThenable(value) ? value.then(next) : next(value);
@@ -952,10 +951,9 @@ function createSwarmDispatchers(deps = {}) {
    * exactly the key the prompt showed (it throws `identity_taken`, with
    * nothing written, if another identity took that key meanwhile), or one
    * the site already has. A stored identity of the removed mode is never
-   * granted (#89). While main writes the feed store it is synchronous: it
-   * runs in the run of the checks before it, and returns nothing. Once the
-   * store is the core's, each op is a request (feed-store.js `coreOps`):
-   * it returns a promise, each op sent once the one before it has answered.
+   * granted (#89). The feed store is the core's, so each op is a request
+   * (feed-store.js `coreOps`): it returns a promise, each op sent once the
+   * one before it has answered.
    */
   function grantFeedIdentity(key, picked, view, preview) {
     let chosen;
@@ -1084,7 +1082,7 @@ function createSwarmDispatchers(deps = {}) {
   };
   // The reads no grant decides run without the grants: the permission-free
   // reads (a missing grant only puts them on the unconnected budget, never a
-  // larger one), and the feed records' reads, which read swarm-feeds.json,
+  // larger one), and the feed records' reads, which read the feed store,
   // not a grant. A failed load can't make them answer more than the core
   // holds, so it doesn't refuse them.
   const servePublic = (answer) => async (context) => {

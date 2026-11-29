@@ -583,7 +583,7 @@ describe('CoreClient', () => {
         const { client, isolated } = built(packaged);
         const sent = client.service.helloParams(client).store_moved;
         expect(sent).toEqual([...SET_A_STORES, 'swarm_stores']);
-        expect(isolated.swarmStoresNamed()).toBe(true);
+        expect(isolated.swarmStoresNamed).toBeUndefined();
         // The core's echo of both is a valid hello; an echo without the Swarm
         // stores reads as their not being taken, and their requests fail
         // requirement_unmet in main.

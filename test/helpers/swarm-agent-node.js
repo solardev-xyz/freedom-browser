@@ -1,7 +1,7 @@
 /**
  * A Swarm node on loopback for the agent's publications (the SWM-6 to SWM-9
  * plan's PR 8.4): what swarm-publication-controller.js and
- * swarm-postage-readiness.js reach, on either backend, answered as Bee and
+ * swarm-postage-readiness.js reach through the core, answered as Bee and
  * Ant answer, from state a test sets.
  *
  * - `GET /stamps`, `/stamps/<id>`: `state.stamps`, the node's raw batches;

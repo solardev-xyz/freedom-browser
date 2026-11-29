@@ -24,8 +24,9 @@ function isUsableStamp(batch) {
  * bee's "exists, awaiting confirmations" shape instead, which cannot tell a
  * fresh batch from a rejected one.
  *
- * Takes the node's raw `/stamps` JSON: bee-js drops `exists` and
- * `propagating` and clamps `batchTTL` to at least 1.
+ * Takes the node's own `exists`, `propagating` and `batchTTL`: its raw
+ * `/stamps` JSON, or a batch of the core's `swarm.stamps`, which carries
+ * them beside its normalized fields.
  */
 function isPendingStamp(batch) {
   if (!batch || batch.usable === true) return false;
@@ -45,11 +46,12 @@ function isPropagatingStamp(batch) {
 /**
  * Whether an immutable batch has no room left, from the node's raw `/stamps`
  * JSON: its fullest bucket holds `2^(depth - bucketDepth)` chunks, and an
- * immutable batch refuses a stamp once it is reached. bee-js reports such a
- * batch's remainingSize as 0, so selectBestBatch never picks it; readiness
- * must not count it as storage either. A full *mutable* batch keeps
- * stamping by overwriting its oldest stamps (see selectBestBatch), so only
- * the immutable kind is full here.
+ * immutable batch refuses a stamp once it is reached. The core's normalized
+ * batch reports its remainingSize as 0, so the core's batch choice
+ * (fc-swarm-provider `stamps.rs` `select_best_batch`) never picks it;
+ * readiness must not count it as storage either. A full *mutable* batch keeps
+ * stamping by overwriting its oldest stamps (the same choice takes it), so
+ * only the immutable kind is full here.
  */
 function isFullImmutableStamp(batch) {
   if (batch?.immutableFlag !== true) return false;

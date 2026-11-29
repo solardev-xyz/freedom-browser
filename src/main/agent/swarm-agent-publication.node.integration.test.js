@@ -232,7 +232,7 @@ describeIfNode("the agent's publication on the core against bee dev (SWARM_AGENT
     };
     // As index.js registers it.
     world.swarmShell = require(SRC_PATH('core/swarm-shell.js')).registerSwarmShell(world.client);
-    await world.client.start();
+    world.hello = await world.client.start();
     world.pid = world.client.current.child.pid;
     world.client.current.child.on('exit', (code, signal) => world.exits.push(code ?? signal));
     await world.client.request(
@@ -240,7 +240,6 @@ describeIfNode("the agent's publication on the core against bee dev (SWARM_AGENT
       { password_b64: b64(PASSWORD), mnemonic_b64: b64(ABANDON), overwrite: false, user_knows_password: true },
       { caller: 'shell' }
     );
-    world.storesNamed = require(SRC_PATH('core/core-client.js')).swarmStoresNamed;
     world.history = require(SRC_PATH('swarm/publish-history.js'));
     world.pool = require(SRC_PATH('core/swarm-io-pool.js')).swarmIoPool;
     const { SwarmPostageReadiness } = require(SRC_PATH('agent/swarm-postage-readiness.js'));
@@ -259,7 +258,8 @@ describeIfNode("the agent's publication on the core against bee dev (SWARM_AGENT
   const standInsSince = (from) => [...new Set(world.relay.requests.slice(from).map((r) => r.standIn).filter(Boolean))];
 
   test('the hello names swarm_stores: the history and feeds are the core’s', () => {
-    expect(world.storesNamed()).toBe(true);
+    expect(world.client.service.helloParams(world.client).store_moved).toContain('swarm_stores');
+    expect(world.hello.store_moved).toContain('swarm_stores');
   });
 
   test("readiness: bee dev's batch on the card, ready ten blocks after its first confirmed read; a size past its room refused", async () => {

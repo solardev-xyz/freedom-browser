@@ -1,8 +1,9 @@
 {
   "description": [
-    "What each case of src/main/agent/swarm-agent-core.integration.test.js recorded on the JS Swarm backend (FREEDOM_SWARM_BACKEND=js: publish-service.js, feed-service.js, swarm-signer.js and swarm-service.js over bee-js 13.2.0, main's own publish-history.sqlite), the reference the core's backend matched, recorded at freedom-browser b2f1f939e (swarm-agent-backends.integration.test.js, PR #1394) before freedom-core design 0015's SWM-8 deleted the JS backend. There the core's record equalled each of these field by field, in CI.",
+    "What each case of src/main/agent/swarm-agent-core.integration.test.js recorded on the JS Swarm backend (FREEDOM_SWARM_BACKEND=js: publish-service.js, feed-service.js, swarm-signer.js and swarm-service.js, main's own publish-history.sqlite), the reference the core's backend matched, recorded at freedom-browser b2f1f939e (swarm-agent-backends.integration.test.js, PR #1394) before freedom-core design 0015's SWM-8 deleted the JS backend. There the core's record equalled each of these field by field, in CI.",
     "Each record, by the case's name: the case's own answers (the readiness's, or the controller's outcomes, approval cards and progress states), the history rows (each time as whether it has one), each upload the node took, the sleeps between the controller's polls, and every call the node took in order, the readiness's three reads sent at once as one sorted group.",
-    "Dropped from the JS record: the one call bee-js alone made, a second GET /stamps in the third readiness case (swarm-service.js getPropagatingBatchIds reread the list for a batch that isn't usable; the core's list carries propagating)."
+    "Dropped from the JS record: the one call the JS backend alone made, a second GET /stamps in the third readiness case (swarm-service.js getPropagatingBatchIds reread the list for a batch that isn't usable; the core's list carries propagating).",
+    "Changed since the recording: in the case \"readiness: a genuine start; an expired batch and one without room are permanent; a chain out of schema is not\", the unread error's message is swarm-node-reads.js's own for a /chainstate reply out of schema. The JS backend threw its schema library's (zod's) list of issues; swarm-node-reads.js no longer parses with it."
   ],
   "records": {
     "readiness: Ant’s start=0 needs ten advancing blocks after the first confirmed read": {
@@ -72,7 +73,7 @@
       },
       "unread": {
         "error": {
-          "message": "[\n  {\n    \"expected\": \"number\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"block\"\n    ],\n    \"message\": \"Invalid input: expected number, received string\"\n  }\n]"
+          "message": "The Swarm node's /chainstate reply is out of schema: block: expected a number"
         }
       },
       "history": [],
@@ -1527,7 +1528,7 @@
         "POST /bzz"
       ]
     },
-    "retrieval that fails: completed, unverified, with bee-js’s text": {
+    "retrieval that fails: completed, unverified, with the node’s status and body as its text": {
       "outcomes": [
         {
           "value": {

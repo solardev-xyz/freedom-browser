@@ -1,23 +1,23 @@
 /**
  * feed-store.js on the core's feed store (freedom-core design 0015, D3, D7
- * and D8; the SWM-6 to SWM-9 plan's PR 6.2), against the simulated core
- * (test/helpers/simulated-swarm-stores-core.js), through main's real client
- * (core/swarm-stores.js). The hello naming `swarm_stores` is the test's
- * choice (core-client.js `swarmStoresNamed`, mocked); no build names it
- * before PR 7.4. feed-store.integration.test.js plays the same cases on
- * the real core.
+ * and D8; the SWM-6 to SWM-9 plan's PR 6.2 and row 9.3), against the
+ * simulated core (test/helpers/simulated-swarm-stores-core.js), through
+ * main's real client (core/swarm-stores.js). The store is always the
+ * core's: main has no writer of its own. feed-store.integration.test.js
+ * plays the same cases on the real core.
  *
- * - feed-store.test.js's store cases (test/helpers/feed-store-cases.js):
+ * - the feed store's cases (test/helpers/feed-store-cases.js):
  *   each answer of main's equals the reference's
  *   (test/helpers/reference-feed-store.js, on a root of its own) for the
  *   same sequence, the core asked the op the channel or function names, as
  *   `chrome` or `shell`, and the store's files end the same.
  * - An `fs` spy: main's feed-store.js opens no feed-store file (the
  *   simulated core's reference, in this process, does).
- * - Every function that reads or writes the file throws unrun, the JS
- *   provider's direct calls among them.
- * - page-swarm.js's feed prompt on the core's store gives what it gives on
- *   main's own: the prompt's views, the store's state and the write.
+ * - main's module offers only the core's paths: no function reads or
+ *   writes the file.
+ * - page-swarm.js's feed prompt on the core's store gives what it gave on
+ *   main's own (the reference's): the prompt's views, the store's state and
+ *   the write.
  */
 
 const fs = require('fs');
@@ -52,12 +52,8 @@ jest.mock('../identity-manager', () => ({
   getDerivedWallets: async () => [],
 }));
 
-// The test chooses the hello (`swarm_stores` named or not) and the core.
-const mockMove = { named: false, client: null };
-jest.mock('../core/core-client', () => ({
-  ...jest.requireActual('../core/core-client'),
-  swarmStoresNamed: () => mockMove.named,
-}));
+// The test chooses the core main's requests go to.
+const mockMove = { client: null };
 jest.mock('../core/core-process', () => ({ getCoreClient: () => mockMove.client }));
 
 const IPC = require('../../shared/ipc-channels');
@@ -113,7 +109,6 @@ afterAll(() => {
 
 beforeEach(() => {
   mockVault.unlocked = true;
-  mockMove.named = true;
   mockMove.client = { request: sim.request };
   sim.calls.length = 0;
   sim.unnormalized.length = 0;
@@ -122,7 +117,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  mockMove.named = false;
   mockMove.client = null;
 });
 
@@ -174,7 +168,7 @@ const mainSide = {
   },
 };
 
-/** The reference, today's main on its own file: its handlers and functions. */
+/** The reference (test/helpers/reference-feed-store.js) on its own file: its handlers and functions. */
 const referenceSide = {
   chrome: (channel, args) => referenceHandlers[channel]({}, ...args),
   main: (op, args) => referenceFeeds[op](...mainOpArgs(op, args)[1]),
@@ -217,9 +211,8 @@ describe("feed-store.js's store cases on the simulated core", () => {
         between: () => {
           fromMain = spy.fromMain();
           coreTouches = spy.all().length;
-          // The reference's run: the module on its own root, the vault as
-          // the case starts.
-          mockMove.named = false;
+          // The reference's run: on its own root, the vault as the case
+          // starts.
           referenceFeeds._resetCache();
           app.getPath.mockReturnValue(referenceDir);
           mockVault.unlocked = kase.vault !== 'locked';
@@ -258,92 +251,22 @@ describe("feed-store.js's store cases on the simulated core", () => {
   });
 });
 
-describe("main never opens the feed store's file once it is the core's", () => {
-  test("every function that reads or writes it throws, unrun, the JS provider's calls among them", async () => {
-    const dir = tempDir('refused');
-    const seeded = JSON.stringify({ version: 2, nextPublisherKeyIndex: 0, origins: {} });
-    fs.writeFileSync(path.join(dir, FEEDS_FILE), seeded);
-    app.getPath.mockReturnValue(dir);
-    feeds._resetCache();
-    const refused = "swarm-feeds.json is the identity core's: main doesn't open it";
-    const calls = [
-      // swarm-provider-ipc.js's direct calls (the plan's point 1: no core
-      // op; unreachable on the core from PR 7.4).
-      ['getOriginEntry', () => feeds.getOriginEntry('site.eth')],
-      ['getFeed', () => feeds.getFeed('site.eth', 'blog')],
+describe("the feed store is the core's: main never opens its file", () => {
+  test("main's module offers only the core's paths: no function reads or writes the file", () => {
+    expect(Object.keys(feeds).sort()).toEqual(['coreOps', 'registerFeedStoreIpc']);
+    expect(Object.keys(feeds.coreOps).sort()).toEqual(
       [
-        'setFeed',
-        () => feeds.setFeed('site.eth', 'blog', { topic: 't', owner: 'o', manifestReference: 'm' }),
-      ],
-      ['updateFeedReference', () => feeds.updateFeedReference('site.eth', 'blog', 'ref')],
-      ['getAllFeeds', () => feeds.getAllFeeds('site.eth')],
-      [
-        'isIdentitySharedWithOtherOrigins',
-        () =>
-          feeds.isIdentitySharedWithOtherOrigins('site.eth', {
-            mode: 'app-scoped',
-            publisherKeyIndex: 0,
-          }),
-      ],
-      ['hasFeedGrant', () => feeds.hasFeedGrant('site.eth')],
-      // permission-manifests.js's projections (PR 6.3 makes it a client).
-      ['grantFeedAccess', () => feeds.grantFeedAccess('site.eth', { source: 'manifest' })],
-      ['revokeFeedAccess', () => feeds.revokeFeedAccess('site.eth', { source: 'manifest' })],
-      [
-        'createAppScopedIdentity',
-        () => feeds.createAppScopedIdentity('site.eth', { source: 'manifest' }),
-      ],
-      ['hasIdentityMode', () => feeds.hasIdentityMode('site.eth')],
-      ['hasUnavailableIdentity', () => feeds.hasUnavailableIdentity('site.eth')],
-      // The file's other functions, main's own ops' among them.
-      ['setOriginEntry', () => feeds.setOriginEntry('site.eth', { identityMode: 'bee-wallet' })],
-      ['allocatePublisherKeyIndex', () => feeds.allocatePublisherKeyIndex()],
-      ['getOriginIdentityState', () => feeds.getOriginIdentityState('site.eth')],
-      ['getAllOriginEntries', () => feeds.getAllOriginEntries()],
-      ['createAppScopedIdentityAt', () => feeds.createAppScopedIdentityAt('site.eth', 0)],
-      ['ensureAntWalletIdentity', () => feeds.ensureAntWalletIdentity('site.eth')],
-      ['activateIdentity', () => feeds.activateIdentity('site.eth', 'bee-wallet')],
-      ['assertFeedGrantable', () => feeds.assertFeedGrantable('site.eth')],
-      ['getEthereumWalletIdentityReferences', () => feeds.getEthereumWalletIdentityReferences(0)],
-      [
+        'activateIdentity',
+        'assertFeedGrantable',
+        'createAppScopedIdentityAt',
+        'ensureAntWalletIdentity',
+        'getEthereumWalletIdentityReferences',
         'getOriginIdentityStateWithOwners',
-        () => feeds.getOriginIdentityStateWithOwners('site.eth'),
-      ],
-      ['previewAppScopedIdentity', () => feeds.previewAppScopedIdentity('site.eth')],
-    ];
-    const spy = spyMainFeedStore();
-    const outcomes = [];
-    try {
-      for (const [name, call] of calls) {
-        try {
-          await call();
-          outcomes.push([name, 'ran']);
-        } catch (err) {
-          outcomes.push([name, err.message]);
-        }
-      }
-    } finally {
-      spy.restore();
-    }
-    expect(outcomes).toEqual(calls.map(([name]) => [name, refused]));
-    expect(spy.all()).toEqual([]);
-    expect(sim.calls).toEqual([]);
-    expect(fs.readFileSync(path.join(dir, FEEDS_FILE), 'utf8')).toBe(seeded);
-  });
-
-  test("with the move off, the chrome's handlers write main's own file and ask the core nothing", async () => {
-    mockMove.named = false;
-    const dir = tempDir('off');
-    app.getPath.mockReturnValue(dir);
-    feeds._resetCache();
-    const state = await mockHandlers[IPC.SWARM_CREATE_APP_SCOPED_IDENTITY]({}, 'off.eth', {
-      label: 'Mine',
-    });
-    expect(state.identities.map(({ id }) => id)).toEqual(['app-scoped:0', 'bee-wallet']);
-    expect(
-      Object.keys(JSON.parse(fs.readFileSync(path.join(dir, FEEDS_FILE), 'utf8')).origins)
-    ).toEqual(['off.eth']);
-    expect(sim.calls).toEqual([]);
+        'grantFeedAccess',
+        'hasFeedGrant',
+        'previewAppScopedIdentity',
+      ].sort()
+    );
   });
 
   test("a protocol error reaches the chrome as the core's, and main writes nothing", async () => {
@@ -506,7 +429,7 @@ describe("page-swarm.js's feed prompt on the core's feed store", () => {
     }
   );
 
-  test("a failed op fails the prompt's write as main's own store's does, nothing granted", async () => {
+  test("a failed op fails the prompt's write, nothing granted", async () => {
     const dir = tempDir('prompt-failed');
     app.getPath.mockReturnValue(dir);
     sim.fail = async (_method, params) => {

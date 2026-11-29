@@ -10,9 +10,10 @@
  * `swarm.stamps`; SWM-8, the SWM-6 to SWM-9 plan's PR 8.3; the core is the
  * only Swarm backend): `swarm:get-stamps` reads the batches through the
  * core's `swarm.stamps` (core/swarm-own-calls.js), one `/stamps` read whose
- * batches carry bee-js's `mapPostageBatch` fields as plain numbers and
- * strings beside the node's own `exists`, `propagating` and `batchTTL`, and
- * normalizes each (`normalizeCoreBatch`).
+ * batches carry the core's normalized batch fields (sizes in bytes, the
+ * duration in seconds) as plain numbers and strings beside the node's own
+ * `exists`, `propagating` and `batchTTL`, and normalizes each
+ * (`normalizeCoreBatch`).
  */
 
 const { ipcMain } = require('electron');
@@ -20,48 +21,21 @@ const { isPendingStamp } = require('./swarm-service');
 const log = require('electron-log');
 
 /**
- * Normalize a bee-js PostageBatch to the Freedom batch model.
- * Uses public bee-js class methods (toBytes, toSeconds) rather than
- * private properties. `raw` is the same batch from the node's own `/stamps`
- * JSON, when it could be read: bee-js drops `exists` and `propagating` and
- * clamps an expired `batchTTL` to 1, so whether a batch is still on its way
- * is read from there.
+ * One of the core's batches in the Freedom batch model: its ID a string,
+ * its sizes in bytes and its duration in seconds plain numbers, anything
+ * else read as none.
+ * `raw` is the same batch from the node's own `/stamps` JSON, when it could
+ * be read; whether a batch is still on its way is read from there (its
+ * `exists`, `propagating` and `batchTTL`). Its rough expiry is left null:
+ * `normalizeCoreBatch` counts it from now.
  */
 function normalizeBatch(batch, raw = null) {
-  let sizeBytes = 0;
-  if (batch.size && typeof batch.size.toBytes === 'function') {
-    sizeBytes = batch.size.toBytes();
-  } else if (typeof batch.size === 'number') {
-    sizeBytes = batch.size;
-  }
-
-  let remainingBytes = 0;
-  if (batch.remainingSize && typeof batch.remainingSize.toBytes === 'function') {
-    remainingBytes = batch.remainingSize.toBytes();
-  } else if (typeof batch.remainingSize === 'number') {
-    remainingBytes = batch.remainingSize;
-  }
-
-  let ttlSeconds = 0;
-  if (batch.duration && typeof batch.duration.toSeconds === 'function') {
-    ttlSeconds = batch.duration.toSeconds();
-  } else if (typeof batch.duration === 'number') {
-    ttlSeconds = batch.duration;
-  }
-
-  const usageRaw = typeof batch.usage === 'number' ? batch.usage : 0;
-
-  const rawId = batch.batchID;
-  const batchId = rawId && typeof rawId.toHex === 'function' ? rawId.toHex() : String(rawId || '');
-
-  let expiresApprox = null;
-  if (ttlSeconds > 0 && batch.duration && typeof batch.duration.toEndDate === 'function') {
-    try {
-      expiresApprox = batch.duration.toEndDate().toISOString();
-    } catch {
-      // Duration.toEndDate may fail for edge cases
-    }
-  }
+  const plainNumber = (value) => (typeof value === 'number' ? value : 0);
+  const sizeBytes = plainNumber(batch.size);
+  const remainingBytes = plainNumber(batch.remainingSize);
+  const ttlSeconds = plainNumber(batch.duration);
+  const usageRaw = plainNumber(batch.usage);
+  const batchId = typeof batch.batchID === 'string' ? batch.batchID : '';
 
   return {
     batchId,
@@ -74,16 +48,15 @@ function normalizeBatch(batch, raw = null) {
     remainingBytes,
     usagePercent: Math.round(usageRaw * 100),
     ttlSeconds,
-    expiresApprox,
+    expiresApprox: null,
   };
 }
 
 /**
- * One of the core's `swarm.stamps` batches (mapPostageBatch's fields as
- * numbers and strings, with the node's `exists`, `propagating` and
- * `batchTTL`) as `normalizeBatch` gives bee-js's: the batch is its own raw
- * `/stamps` entry, and its rough expiry is `ttlSeconds` from `now`, as
- * bee-js's `Duration.toEndDate()` counts it.
+ * One of the core's `swarm.stamps` batches (its normalized fields as numbers
+ * and strings, with the node's `exists`, `propagating` and `batchTTL`) in
+ * the Freedom batch model: the batch is its own raw `/stamps` entry, and its
+ * rough expiry is `ttlSeconds` from `now`.
  */
 function normalizeCoreBatch(batch, now = Date.now()) {
   const normalized = normalizeBatch(batch, batch);

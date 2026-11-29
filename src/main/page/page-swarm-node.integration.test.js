@@ -749,7 +749,6 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
     afterAll(async () => world?.close());
 
     test("the build's hello names swarm_stores, the core takes it, and the node lists its batch usable", async () => {
-      expect(world.coreClient.swarmStoresNamed()).toBe(true);
       expect(world.hello.store_moved).toContain('swarm_stores');
       const stamps = await (await fetch(`${shared.tap.url}/stamps`)).json();
       expect(stamps.stamps).toEqual([expect.objectContaining({ batchID: BATCH, usable: true })]);

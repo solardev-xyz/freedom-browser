@@ -4,8 +4,9 @@
  * the core's manifest store: permission-manifests-core.test.js on the
  * simulated core (test/helpers/simulated-swarm-stores-core.js),
  * permission-manifests.integration.test.js on the real one. Each case is
- * one of permission-manifests.test.js's or
- * permission-manifests.recovery.test.js's store cases, written as the page
+ * one of the store cases of main's former JS suites
+ * (permission-manifests.test.js and permission-manifests.recovery.test.js,
+ * deleted with main's writer in row 9.3), written as the page
  * path and the chrome reach the store: a page's check, decide and release
  * (`checkPageManifest`, `decidePageManifest`, `releasePageManifest`) and
  * the chrome's get, use-individual and disconnect (their IPC handlers). A

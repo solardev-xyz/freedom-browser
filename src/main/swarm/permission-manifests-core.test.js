@@ -1,9 +1,8 @@
 /**
  * permission-manifests.js on the core's manifest store (freedom-core design
- * 0015, D3, D6 and D17; the SWM-6 to SWM-9 plan's PR 6.3, points 5 and 6),
- * through main's real client (core/swarm-stores.js). The hello naming
- * `swarm_stores` is the test's choice (core-client.js `swarmStoresNamed`,
- * mocked); no build names it before PR 7.4.
+ * 0015, D3, D6 and D17; the SWM-6 to SWM-9 plan's PR 6.3, points 5 and 6,
+ * and row 9.3), through main's real client (core/swarm-stores.js). The
+ * store is always the core's: main has no writer of its own.
  *
  * - permission-manifests' store cases (test/helpers/permission-manifest-cases.js)
  *   against the simulated core (test/helpers/simulated-swarm-stores-core.js),
@@ -15,9 +14,9 @@
  *   every op goes as `shell`. permission-manifests.integration.test.js
  *   plays the same cases on the real core.
  * - An `fs` spy: main's permission-manifests.js opens no manifest-store
- *   file (the simulated core's reference, in this process, does), every
- *   function that reads or writes the file throws unrun, and main's detach
- *   hooks and journal replay are off.
+ *   file (the simulated core's reference, in this process, does), has no
+ *   function that reads or writes it, and neither replays a journal nor
+ *   listens for the grants' changes (D17 is the core's).
  * - `shell.swarm_manifest` on a real client against a scripted core
  *   (test/helpers/fake-swarm-core.js): the check main sent names the window
  *   whose session fetches (a private window's own); never a fetch of a URL
@@ -72,12 +71,8 @@ jest.mock('../identity-manager', () => ({
 // Every manifest fetch, main's and the reference's.
 jest.mock('./bzz-protocol', () => ({ handleBzzRequest: jest.fn() }));
 
-// The test chooses the hello (`swarm_stores` named or not) and the core.
-const mockMove = { named: false, client: null };
-jest.mock('../core/core-client', () => ({
-  ...jest.requireActual('../core/core-client'),
-  swarmStoresNamed: () => mockMove.named,
-}));
+// The test chooses the core main's requests go to.
+const mockMove = { client: null };
 jest.mock('../core/core-process', () => ({ getCoreClient: () => mockMove.client }));
 
 const IPC = require('../../shared/ipc-channels');
@@ -209,10 +204,8 @@ const reference = sim.references().manifests;
 // Main's handlers on the core's store, and the reference's on its own file.
 const mainHandlers = {};
 const referenceHandlers = {};
-mockMove.named = true;
 mockIpc.handlers = mainHandlers;
 manifests.registerPermissionManifestIpc();
-mockMove.named = false;
 app.getPath.mockReturnValue(tempDir('register'));
 mockIpc.handlers = referenceHandlers;
 reference.registerPermissionManifestIpc();
@@ -319,16 +312,14 @@ const referenceWorld = {
 
 describe("permission-manifests' store cases on the simulated core", () => {
   afterEach(() => {
-    mockMove.named = false;
     mockMove.client = null;
   });
 
   test.each(PERMISSION_MANIFEST_CASES.map((kase) => [kase.name, kase]))(
     '%s',
     async (_name, kase) => {
-      // Main, its hello naming swarm_stores: every change goes to the core.
+      // Main: every change goes to the core.
       const mainSide = await freshWorld(kase, 'main');
-      mockMove.named = true;
       mockMove.client = { request: sim.request };
       const spy = spyMainManifestStore();
       let mainRun;
@@ -337,7 +328,6 @@ describe("permission-manifests' store cases on the simulated core", () => {
       } finally {
         spy.restore();
       }
-      mockMove.named = false;
       mockMove.client = null;
       const mainFetched = [...fetched];
       const asked = [...sim.calls];
@@ -347,7 +337,8 @@ describe("permission-manifests' store cases on the simulated core", () => {
       expect(manifests._manifestAskCountForTests()).toBe(0);
       expect(shellPool.held).toBe(0);
 
-      // The reference, today's main, on a root of its own.
+      // The reference (test/helpers/reference-permission-manifests.js), on a
+      // root of its own.
       const referenceSide = await freshWorld(kase, 'reference');
       const referenceRun = await playPermissionManifestCase(kase, referenceWorld);
 
@@ -364,42 +355,35 @@ describe("permission-manifests' store cases on the simulated core", () => {
   );
 });
 
-describe("main's own manifest store is off once the core has it", () => {
+describe("main has no manifest store of its own", () => {
   beforeEach(async () => {
     await freshWorld({}, 'off');
-    mockMove.named = true;
     mockMove.client = { request: sim.request };
   });
 
   afterEach(() => {
-    mockMove.named = false;
     mockMove.client = null;
   });
 
-  test('every function that reads or writes the file throws, unrun, opening nothing', async () => {
-    const spy = spyMainManifestStore();
-    try {
-      const refused = /swarm-manifest-grants\.json is the identity core's: main doesn't open it/;
-      await expect(manifests.getRecord(SITE)).rejects.toThrow(refused);
-      await expect(manifests.disconnect(SITE)).rejects.toThrow(refused);
-      await expect(manifests.useIndividual(SITE, 'publish')).rejects.toThrow(refused);
-      await expect(manifests.detachManaged(SITE, 'autoApprove.publish')).rejects.toThrow(refused);
-      await expect(manifests.decideManifest('token', 'allow')).rejects.toThrow(refused);
-      await expect(
-        manifests.checkManifest({ origin: SITE, committedUrl: `bzz://${SITE}/`, eager: true })
-      ).rejects.toThrow(refused);
-    } finally {
-      spy.restore();
-    }
-    expect(spy.all()).toEqual([]);
-    expect(handleBzzRequest).not.toHaveBeenCalled();
+  test("main's module offers only the core's paths: no function reads or writes the file", () => {
+    expect(Object.keys(manifests).sort()).toEqual(
+      [
+        'BODY_IDLE_TIMEOUT_MS',
+        'answerManifestAsk',
+        'checkPageManifest',
+        'decidePageManifest',
+        'registerPermissionManifestIpc',
+        'releasePageManifest',
+        '_manifestAskCountForTests',
+        '_readAskedBodyForTests',
+        '_resetForTests',
+      ].sort()
+    );
   });
 
   test("registering the chrome's handlers replays no journal and listens for no change: D17 is the core's", () => {
     const permissions = require('./swarm-permissions');
-    const feeds = require('./feed-store');
     const onPermissions = jest.spyOn(permissions, 'onManifestMutation');
-    const onFeeds = jest.spyOn(feeds, 'onManifestMutation');
     const spy = spyMainManifestStore();
     const handlers = {};
     mockIpc.handlers = handlers;
@@ -415,10 +399,28 @@ describe("main's own manifest store is off once the core has it", () => {
       IPC.SWARM_MANIFEST_USE_INDIVIDUAL,
     ]);
     expect(onPermissions).not.toHaveBeenCalled();
-    expect(onFeeds).not.toHaveBeenCalled();
+    // The feed store has no hook to listen on: its writes are the core's.
+    expect(require('./feed-store').onManifestMutation).toBeUndefined();
     expect(spy.all()).toEqual([]);
     onPermissions.mockRestore();
-    onFeeds.mockRestore();
+  });
+
+  test("the chrome's handlers send the core's op, the site as its key, and open nothing", async () => {
+    const spy = spyMainManifestStore();
+    try {
+      expect(await mainHandlers[IPC.SWARM_MANIFEST_GET]({}, 'HTTPS://App.Example/x')).toBeNull();
+      await mainHandlers[IPC.SWARM_MANIFEST_DISCONNECT]({}, SITE);
+    } finally {
+      spy.restore();
+    }
+    // The simulated core's reference, in this process, writes the file; main
+    // touches none of it.
+    expect(spy.fromMain()).toEqual([]);
+    expect(sim.calls.map(([method, op, caller]) => [method, op, caller])).toEqual([
+      ['swarm.manifest', 'get', 'shell'],
+      ['swarm.manifest', 'disconnect', 'shell'],
+    ]);
+    expect(sim.unnormalized).toEqual([]);
   });
 
   test("the page path's release never fails its caller, even with no core", async () => {
@@ -443,6 +445,25 @@ describe("main's own manifest store is off once the core has it", () => {
       kind: 'unresolved',
     });
     expect(sim.calls).toEqual([]);
+  });
+
+  test("a check queued behind the site's lock sends the core nothing once its window has gone", async () => {
+    const { withOriginLock } = require('./origin-mutation-lock');
+    let release;
+    const gate = new Promise((resolve) => (release = resolve));
+    const held = withOriginLock(SITE, () => gate);
+    mockPrivate.partition = 'private-1';
+    const guest = liveGuest();
+    const request = { key: SITE, url: `bzz://${SITE}/`, eager: true };
+    const queued = manifests.checkPageManifest({ ...request, guest });
+    // The private window closes while its check waits for the lock.
+    guest.destroyed = true;
+    mockPrivate.partition = null;
+    release();
+    await held;
+    await expect(queued).resolves.toEqual({ kind: 'unresolved' });
+    expect(sim.calls).toEqual([]);
+    expect(fetched).toEqual([]);
   });
 
   test('a refused guard reads holds() only after a passing recheck, and sends live: false', async () => {
@@ -528,13 +549,11 @@ describe("shell.swarm_manifest: main fetches a running check's manifest on its w
   const body = JSON.stringify(manifest({ publish: { why: 'Publish releases' } }));
 
   beforeEach(() => {
-    mockMove.named = true;
     mockPrivate.partition = null;
     manifests._resetForTests();
   });
 
   afterEach(async () => {
-    mockMove.named = false;
     mockMove.client = null;
     mockPrivate.partition = null;
     await started?.client.stop();
@@ -853,12 +872,10 @@ describe("shell.swarm_manifest: main fetches a running check's manifest on its w
 describe('shell.swarm_manifest: a body that stalls', () => {
   afterEach(() => {
     jest.useRealTimers();
-    mockMove.named = false;
     mockMove.client = null;
   });
 
   test('15 s without a byte answers { failed: true }, and cancels the body', async () => {
-    mockMove.named = true;
     let onSent = null;
     let finish;
     mockMove.client = {

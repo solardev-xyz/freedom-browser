@@ -3,8 +3,9 @@
  * 0015, D3, D7 and D8; the SWM-6 to SWM-9 plan's PR 6.2), played through
  * main with its hello naming `swarm_stores` and through the reference
  * (test/helpers/reference-feed-store.js) on a root of its own, the same
- * sequence on each: feed-store.test.js's cases for what the move hands to
- * the core, in the forms main sends them.
+ * sequence on each: the cases of main's former JS feed-store suite
+ * (feed-store.test.js, deleted with main's writer in row 9.3) for what the
+ * move handed to the core, in the forms main sends them.
  *
  * Each case is a world (`seed`, swarm-feeds.json's text before the store
  * loads, or none; the vault `unlocked` unless `locked`) and its steps:
