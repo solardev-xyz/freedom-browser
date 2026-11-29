@@ -846,14 +846,18 @@ function isAppRootSharedEntry(name) {
 // Delete a packaged default profile whose data lives directly in the app data
 // root: remove every top-level entry except the app-wide ones above. The root
 // itself (and so every other profile) survives. `place` (gatedPlace) is the
-// gated directories', which the removal spares; `refused` is removeSparing's.
-async function removeDefaultProfileDataFromAppRoot(appRoot, { place = null, refused = null } = {}) {
+// gated directories', which the removal spares; `spareRefused` is
+// removeSparing's.
+async function removeDefaultProfileDataFromAppRoot(
+  appRoot,
+  { place = null, spareRefused = null } = {}
+) {
   const resolvedAppRoot = path.resolve(appRoot);
   if (place) {
     await removeSparing(resolvedAppRoot, place, 0, {
       skip: isAppRootSharedEntry,
       keepRoot: true,
-      refused,
+      spareRefused,
     });
     return;
   }
@@ -1062,14 +1066,14 @@ function stepOf(place, stat) {
 // walked into, and any other (a gated directory, or one created or replaced
 // since) is spared.
 // Directories on the way are only removed if they end up empty.
-// An entry whose removal fails is spared, and the walk goes on, when
-// `refused(err)` says so (deleteProfile's: under a gate lost, the entry may
-// be a new holder's); otherwise the failure fails the walk.
+// An entry whose removal fails is spared when `spareRefused(err, { index,
+// name, stat })` says so (deleteProfile's: a file a core started since
+// holds open); otherwise the failure fails the walk.
 async function removeSparing(
   dir,
   place,
   index,
-  { skip = null, keepRoot = false, refused = null } = {}
+  { skip = null, keepRoot = false, spareRefused = null } = {}
 ) {
   const next = place.nodes.filter((node) => node.parent === index);
   let names;
@@ -1082,31 +1086,30 @@ async function removeSparing(
   for (const name of names) {
     if (skip?.(name)) continue;
     const target = path.join(dir, name);
-    try {
-      const stat = await lstatIfThere(target);
-      if (!stat) continue;
-      const step = stat.isDirectory() ? stepOf(place, stat) : -1;
-      if (step > index) {
-        await removeSparing(target, place, step, { refused });
-      } else if (
-        step >= 0 ||
-        (stat.isDirectory() && next.some((node) => sameEntryName(name, node.name)))
-      ) {
-        // A directory on the way met again (a mount that loops back), or one
-        // named as a next step but not that directory: spared.
-      } else {
+    const stat = await lstatIfThere(target);
+    if (!stat) continue;
+    const step = stat.isDirectory() ? stepOf(place, stat) : -1;
+    if (step > index) {
+      await removeSparing(target, place, step, { spareRefused });
+    } else if (
+      step >= 0 ||
+      (stat.isDirectory() && next.some((node) => sameEntryName(name, node.name)))
+    ) {
+      // A directory on the way met again (a mount that loops back), or one
+      // named as a next step but not that directory: spared.
+    } else {
+      try {
         await fsOffload.removePath(target, { recursive: true, force: true });
+      } catch (err) {
+        if (!spareRefused?.(err, { index, name, stat })) throw err;
       }
-    } catch (err) {
-      if (!refused?.(err)) throw err;
     }
   }
   if (keepRoot) return;
   try {
     await fs.promises.rmdir(dir);
   } catch (err) {
-    if (err.code === 'ENOENT' || err.code === 'ENOTEMPTY' || err.code === 'EEXIST') return;
-    if (!refused?.(err)) throw err;
+    if (err.code !== 'ENOENT' && err.code !== 'ENOTEMPTY' && err.code !== 'EEXIST') throw err;
   }
 }
 
@@ -1124,6 +1127,30 @@ function gateLost(gate) {
 // Windows refuses a rename while a scanner or indexer has a file open; those
 // clear in a moment.
 const FENCE_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+// How Windows refuses to remove a file a process holds open.
+const IN_USE_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+// The files a core holds open at the root of a profile's data, where its
+// stores are: its SQLite databases (design 0015's publish history, which a
+// core opens as it starts, its hello naming `swarm_stores`; 0013's payment
+// history, at its first payments call; core-client.js STORE_MOVED), each
+// with the companions SQLite opens beside it. SQLite opens them without
+// FILE_SHARE_DELETE, so Windows won't remove them while the core runs. The
+// core's other stores there are JSON files, opened only to be read or
+// replaced, as Rust's std opens files: with FILE_SHARE_DELETE, so a
+// removal goes through. Its identity directory is spared by name already.
+const CORE_DATABASES = ['publish-history.sqlite', 'payment-history.sqlite'];
+const CORE_HELD_FILES = CORE_DATABASES.flatMap((db) => [
+  db,
+  `${db}-journal`,
+  `${db}-wal`,
+  `${db}-shm`,
+]);
+
+function isCoreHeldFile(name) {
+  return CORE_HELD_FILES.some((file) => sameEntryName(name, file));
+}
 const FENCE_ATTEMPTS = 10;
 const FENCE_RETRY_MS = 100;
 
@@ -1246,18 +1273,25 @@ function listed(names) {
   return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
 }
 
-// `cause`: the first failure the walk spared under a lost gate
-// (deleteProfile's `refused`), if any.
-function reportLostGates(gates, cause = undefined) {
+// `kept`: the files a core started since held open, which the removal
+// spared (deleteProfile's `spareRefused`), with the first refusal as the
+// report's cause.
+function reportLostGates(gates, kept = { names: [], cause: undefined }) {
   const lost = LOST_GATES.filter(([key]) => gateLost(gates[key]));
   if (lost.length === 0) return;
   const locks = listed(lost.map(([, lock]) => lock));
   const dirs = listed(lost.map(([, , dir]) => dir));
   const [were, them] = lost.length > 1 ? ['were', 'them'] : ['was', 'it'];
+  const names = [...new Set(kept.names)].sort();
+  const held =
+    names.length === 0
+      ? ''
+      : ` A core started since had ${listed(names)} open, so ` +
+        `${names.length > 1 ? 'they were' : 'it was'} kept.`;
   throw new Error(
     `The profile was deleted, but its ${locks} ${were} lost during the delete. A process ` +
-      `may have taken ${them} since, so its ${dirs}, if made again, ${were} left alone.`,
-    cause === undefined ? undefined : { cause }
+      `may have taken ${them} since, so its ${dirs}, if made again, ${were} left alone.${held}`,
+    kept.cause === undefined ? undefined : { cause: kept.cause }
   );
 }
 
@@ -1397,19 +1431,25 @@ async function deleteProfile(appRoot, profileId, expectedDisplayName, options = 
         radicleGate.gated && radicle ? await radicleHomeFence(radicle, radicleGate) : null;
       const fences = [...(place?.fences ?? []), ...(radicleFence ? [radicleFence] : [])];
       const gates = { coreGate, ipfsGate, radicleGate };
-      // Under a lost gate of a directory the walk spares, its new holder
-      // may have open what the walk can't remove: on Windows, a core
-      // started on the identity directory opens the profile's
-      // publish-history.sqlite at once, and an open file can't be removed
-      // (Linux and macOS remove it). So the walk spares what it can't
-      // remove, as it spares anything such a holder may own, goes on, and
-      // the loss is reported (reportLostGates) with the first such failure
-      // as its cause. Under every such gate held, a failure fails the
-      // delete as itself.
-      const refusals = [];
-      const refused = (err) => {
-        if (!place?.fences.some((fence) => gateLost(fence.gate))) return false;
-        refusals.push(err);
+      // Under the core gate lost, a core may have started on the identity
+      // directory, and it opens its publish history at the data root at
+      // once: on Windows the walk can't remove a file the core holds open
+      // (Linux and macOS remove it). Such a refusal of one of those files
+      // (CORE_HELD_FILES), and only that, spares the file, and the loss
+      // names it (reportLostGates). Any other failure fails the delete as
+      // itself, whatever gate was lost: an IPFS service started since keeps
+      // all it opens in its own directory, which the walk never removes.
+      const kept = { names: [], cause: undefined };
+      const spareRefused = (err, { index, name, stat }) => {
+        const held =
+          gateLost(coreGate) &&
+          IN_USE_CODES.has(err?.code) &&
+          index === 0 &&
+          stat.isFile() &&
+          isCoreHeldFile(name);
+        if (!held) return false;
+        kept.names.push(name);
+        kept.cause ??= err;
         return true;
       };
       const moves = await fenceAndCommit(fences, gates, () => {
@@ -1422,9 +1462,9 @@ async function deleteProfile(appRoot, profileId, expectedDisplayName, options = 
         }
       });
       if (sharesAppRoot) {
-        await removeDefaultProfileDataFromAppRoot(appRoot, { place, refused });
+        await removeDefaultProfileDataFromAppRoot(appRoot, { place, spareRefused });
       } else if (place) {
-        await removeSparing(resolvedProfileDir, place, 0, { refused });
+        await removeSparing(resolvedProfileDir, place, 0, { spareRefused });
       } else {
         await fsOffload.removePath(resolvedProfileDir, { recursive: true, force: true });
       }
@@ -1469,7 +1509,7 @@ async function deleteProfile(appRoot, profileId, expectedDisplayName, options = 
           // Not there, or not empty.
         }
       }
-      reportLostGates(gates, refusals[0]);
+      reportLostGates(gates, kept);
       return {
         catalog,
         record,

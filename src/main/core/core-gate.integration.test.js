@@ -18,8 +18,8 @@
  * - a delete whose `hold-lock` is killed mid-delete, as the old identity
  *   directory's removal or the walk begins, leaves a core started then its
  *   new identity directory, and reports the loss; also when the walk can't
- *   remove the publish history that core opened (Windows), which it spares,
- *   giving that refusal as the loss's cause.
+ *   remove the publish history that core opened (Windows), which it spares
+ *   and names, giving that refusal as the loss's cause.
  */
 
 const fs = require('fs');
@@ -162,9 +162,10 @@ describeIfBinary("profile delete and the real freedom-cored's gate", () => {
   // makes a new one, which the removal leaves alone. It opens the profile's
   // publish history at once (its hello names swarm_stores), which Windows
   // won't let the walk remove while it is open: that file is spared too,
-  // and the loss is still reported, the refusal as its cause. Linux removes
-  // an open file, so each moment is also played with fs-offload refusing
-  // the replacement's open publish history as Windows does.
+  // and the loss is still reported, naming it, the refusal as its cause.
+  // Linux removes an open file, so each moment is also played with
+  // fs-offload refusing the replacement's open publish history as Windows
+  // does.
   const PUBLISH_HISTORY = 'publish-history.sqlite';
   const MOMENTS = [
     [
@@ -271,8 +272,11 @@ describeIfBinary("profile delete and the real freedom-cored's gate", () => {
       if (refuseOpen) {
         expect(refused.length).toBeGreaterThan(0);
         expect(error.cause).toMatchObject({ code: 'EPERM', path: refused[0] });
-        // Spared: the replacement has it open.
+        // Spared, and named: the replacement has it open.
         expect(fs.existsSync(path.join(record.dir, PUBLISH_HISTORY))).toBe(true);
+        expect(error.message).toMatch(
+          / A core started since had publish-history\.sqlite.* open, so /
+        );
       }
       expect(replacement).not.toBeNull();
       await expect(replacement.request('vault.status')).resolves.toMatchObject({ exists: false });
