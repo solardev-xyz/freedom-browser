@@ -142,7 +142,7 @@ async function contractCases(swarm, keys) {
   const writeRequests = (name, data, index) => {
     const recorded = byIndex[index];
     if (!recorded) return null;
-    const topic = libs.beeJs.Topic.fromString(`${written[index].origin}/${name}`);
+    const topic = libs.core.Topic.fromString(`${written[index].origin}/${name}`);
     const probe = (n) => libs.core.makeSOCAddress(feedIdentifier(libs, topic, n), new libs.core.EthAddress(owner)).toHex();
     return recorded.map((r) => {
       if (r.method === 'GET' && r.path.startsWith('/feeds/')) return { ...r, path: `/feeds/${owner}/${topic.toHex()}` };
@@ -196,7 +196,7 @@ async function contractCases(swarm, keys) {
     const site = feeds.origins[kase.origin];
     site.feeds.news = {
       ...site.feeds.blog,
-      topic: libs.beeJs.Topic.fromString(`${kase.origin}/news`).toHex(),
+      topic: libs.core.Topic.fromString(`${kase.origin}/news`).toHex(),
       manifestReference: 'ce'.repeat(32),
     };
     kase.node.rules = [

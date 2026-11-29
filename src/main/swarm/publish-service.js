@@ -41,14 +41,14 @@ const { createPickTokenStore } = require('./publish-pick-tokens');
 // first call.
 const coreCalls = () => require('../core/swarm-own-calls');
 
-/** `swarm:get-upload-status`'s bound on the core, as bee-js's `tag.get` had it. */
+/** `swarm:get-upload-status`'s bound on the core. */
 const UPLOAD_STATUS_MS = 10_000;
 
 /**
  * What freedom://publish answers on the core for a picked folder whose
  * `swarm.publish` params don't fit one request frame (1 MiB; each file is
  * a part named in them): refused before anything is sent, its row failed
- * with this text. On js bee-js uploads it. A named difference until the
+ * with this text. The JS backend uploaded it. A named difference until the
  * user decides between a designed folder limit on both backends and a
  * parts list streamed through the core.
  */
@@ -117,8 +117,8 @@ async function unsentRowOnCore(type, name, message) {
 
 /**
  * The bytes of `swarm.publish`'s one `data` part: a string's UTF-8, or a
- * buffer's own bytes, as `publishData`'s `Buffer.byteLength` and bee-js
- * read them; anything else throws what `Buffer.byteLength` throws.
+ * buffer's own bytes, as `publishData`'s `Buffer.byteLength` reads them;
+ * anything else throws what `Buffer.byteLength` throws.
  */
 function dataBytes(data) {
   if (typeof data === 'string') return Buffer.from(data, 'utf8');

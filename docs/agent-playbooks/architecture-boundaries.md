@@ -27,7 +27,8 @@ The bundled Swarm node is `antd` (**Ant**), a drop-in that speaks the **Bee HTTP
 API**. The UI, tooling, manager (`src/main/ant-manager.js`), binary dir
 (`ant-bin/antd`), data dir (`ant-data`), and config file (`config/ant.yaml`) all
 use the **Ant** name. But a load-bearing core stays **bee**-shaped because it is
-the wire/identity contract that `@ethersphere/bee-js` and the node depend on.
+the wire/identity contract that freedom-cored's Swarm client and the node
+depend on.
 Renaming anything below breaks protocol or identity compatibility — leave it.
 
 **Ring 0 — protocol/wire contract (never rename):**
@@ -36,12 +37,11 @@ Renaming anything below breaks protocol or identity compatibility — leave it.
   `/chainstate`, `/wallet`, `/chequebook/*`, `/health`. Default API port `1633`;
   `GET /health` must return `200` + JSON. If a node already answers `/health` on
   `1633`, Freedom reuses it instead of spawning its own.
-- The `@ethersphere/bee-js@^13` dependency (the client library Ant answers).
-  Internal wrappers (e.g. `fetchAntJson`) are renamed; the package is not. The
-  major shown here tracks `package.json` (guarded by
-  `architecture-boundaries.test.js`) — it records which client major currently
-  speaks the contract, not a pin: bumping bee-js is allowed, swapping the
-  package out is not.
+- The Bee HTTP API as freedom-cored's Swarm client speaks it (freedom-core
+  design 0015). Since the SWM plan's row 9.3 main has no JS Swarm client: the
+  `@ethersphere/bee-js` dependency is gone and must not come back (guarded by
+  `architecture-boundaries.test.js`). Internal wrappers (e.g. `fetchAntJson`)
+  are Ant-named; the endpoints they call are not.
 - Bee **YAML config keys**: `api-addr`, `cors-allowed-origins`,
   `blockchain-rpc-endpoint`, `swap-enable`, `mainnet`, `full-node`, `data-dir`,
   `password`, … Ant's parser expects these. The config *file name* changed

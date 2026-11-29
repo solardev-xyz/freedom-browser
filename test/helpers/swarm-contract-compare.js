@@ -111,8 +111,8 @@ function sqliteName(row) {
 }
 
 // Main's own headers, which it sends first on every node call
-// (core/swarm-grammar.js `MAIN_HEADERS`); the reference's bee-js sent the
-// first of them on most.
+// (core/swarm-grammar.js `MAIN_HEADERS`); the reference's Swarm client sent
+// the first of them on most.
 const MAIN_HEADERS = [
   ['accept', 'application/json, text/plain, */*'],
   ['accept-encoding', 'identity'],
@@ -158,8 +158,8 @@ function streamedOnCore(request) {
 /**
  * How a request's body must be framed on the wire, which the recorded
  * headers leave out with the rest of the transport's own (Codex round 5
- * on #1390): `null` when it is. The reference (bee-js's fetch, and
- * page-upload.js's `http.request`, which set `content-length` themselves)
+ * on #1390): `null` when it is. The reference (its Swarm client's fetch,
+ * and page-upload.js's `http.request`, which set `content-length` themselves)
  * gave every call but a GET a `content-length` of its body, an empty one
  * 0, and a GET none. So does the core's executor for a call whose body is
  * base64 bytes; a streamed upload (swarm-shell.js "A streamed upload")

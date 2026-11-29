@@ -335,7 +335,7 @@ function streamOf(bytes) {
   );
 }
 
-/** A ustar archive of `files` as bee-js's TarStream writes one. */
+/** A ustar archive of `files`, as a collection uploads. */
 function tarOf(files) {
   const blocks = [];
   for (const { name, bytes } of files) {

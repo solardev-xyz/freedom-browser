@@ -5,9 +5,9 @@
  * `vectors/generator/swarm-node.js` and `swarm-run.js`'s `nodeWorld`, the
  * fake node the vectors were recorded against, on test/helpers/
  * fake-http-node.js, so both backends dial the same loopback node: the JS
- * backend over global fetch and `http.request` (bee-js, page-upload.js),
- * the core's through main's executor (core/swarm-shell.js, the node's
- * transport).
+ * backend over global fetch and `http.request` (the JS Swarm client,
+ * page-upload.js), the core's through main's executor (core/swarm-shell.js,
+ * the node's transport).
  *
  * A case's `node` is declarative: `stamps` (or `stamps_label_bytes`),
  * `addresses`, `tags` and `node` are JSON answers; `data` is stored as its
@@ -195,13 +195,12 @@ function replyOf(reply) {
 }
 
 /**
- * The libraries the node world is computed with, the reference's own:
- * bee-js 13.2.0's Topic and FeedIndex, core-sdk's chunks and SOCs.
+ * The library the node world is computed with, the reference's own:
+ * core-sdk's Topic and FeedIndex, its chunks and SOCs.
  */
 function libraries() {
-  const beeJs = require('@ethersphere/bee-js');
   const core = require('@ethersphere/core-sdk');
-  return { beeJs, core };
+  return { core };
 }
 
 /**
@@ -228,9 +227,9 @@ async function splitTree(core, data, piece = 4096) {
   return { root, chunks: [...chunks, root] };
 }
 
-/** The feed identifier keccak256(topic ‖ index as 8 bytes big-endian), by bee-js's FeedIndex. */
+/** The feed identifier keccak256(topic ‖ index as 8 bytes big-endian), by core-sdk's FeedIndex. */
 function feedIdentifier(libs, topic, index) {
-  const feedIndex = libs.beeJs.FeedIndex.fromBigInt(BigInt(index));
+  const feedIndex = libs.core.FeedIndex.fromBigInt(BigInt(index));
   return new libs.core.Identifier(
     libs.core.keccak256(Buffer.concat([Buffer.from(topic.toUint8Array()), Buffer.from(feedIndex.toUint8Array())]))
   );
@@ -259,7 +258,7 @@ function candidateIndexes(targets) {
  */
 async function nodeWorld(spec = {}, { keyOf, trees }) {
   const libs = libraries();
-  const { core, beeJs } = libs;
+  const { core } = libs;
   const world = {
     stamps: spec.stamps_label_bytes ? { stamps: [batch({ label: 'l'.repeat(spec.stamps_label_bytes) })] } : spec.stamps,
     addresses: spec.addresses,
@@ -285,7 +284,7 @@ async function nodeWorld(spec = {}, { keyOf, trees }) {
   for (const c of spec.chunks || []) world.chunks.set(c.address, dataOf(c));
   for (const e of spec.entries || []) {
     const key = keyOf(e.key);
-    const topic = beeJs.Topic.fromString(e.topic);
+    const topic = core.Topic.fromString(e.topic);
     const identifier = feedIdentifier(libs, topic, e.index);
     let cac;
     if (e.wrap) {
@@ -302,12 +301,12 @@ async function nodeWorld(spec = {}, { keyOf, trees }) {
   }
   for (const l of spec.latest || []) {
     const owner = keyOf(l.key).address.slice(2).toLowerCase();
-    const topic = beeJs.Topic.fromString(l.topic).toHex();
+    const topic = core.Topic.fromString(l.topic).toHex();
     world.feeds.push({ owner, topic, latest: replyOf(l.reply) });
   }
   for (const p of spec.probes || []) {
     const ownerHex = keyOf(p.key).address.slice(2).toLowerCase();
-    const topic = beeJs.Topic.fromString(p.topic);
+    const topic = core.Topic.fromString(p.topic);
     const table = new Map();
     for (const index of candidateIndexes(p.targets || [])) {
       const id = feedIdentifier(libs, topic, index);

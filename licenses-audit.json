@@ -637,23 +637,6 @@
       "issues": []
     },
     {
-      "name": "@ethersphere/bee-js",
-      "version": "13.2.0",
-      "type": "direct",
-      "scope": "runtime",
-      "source": { "ecosystem": "npm", "url": "https://github.com/ethersphere/bee-js" },
-      "license": {
-        "spdx": ["BSD-3-Clause"],
-        "raw": "BSD-3-Clause",
-        "license_files": ["LICENSE"],
-        "notice_required": true
-      },
-      "bundled_with_app": true,
-      "linking_or_integration": "js-import",
-      "risk": "green",
-      "issues": []
-    },
-    {
       "name": "@ledgerhq/hw-transport-node-hid-noevents",
       "version": "6.36.0",
       "type": "direct",
@@ -950,12 +933,12 @@
     }
   ],
   "production_license_distribution": {
-    "unique_packages": 295,
+    "unique_packages": 291,
     "counts": {
-      "MIT": 178,
+      "MIT": 176,
       "Apache-2.0": 48,
       "ISC": 22,
-      "BSD-3-Clause": 17,
+      "BSD-3-Clause": 15,
       "MPL-2.0": 10,
       "LGPL-3.0-only": 4,
       "LGPL-3.0": 1,
@@ -1120,7 +1103,7 @@
     }
   ],
   "summary": {
-    "green": 288,
+    "green": 284,
     "yellow": 3,
     "orange": 5,
     "red": 0,

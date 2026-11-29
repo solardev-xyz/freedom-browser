@@ -8,9 +8,9 @@ const {
   makeGatewayOfferHandler,
 } = require('./gateway-offer');
 
-// CIDs as bee-js 13.2.0's `Reference#toCid` wrote them, and what its
+// CIDs as core-sdk 0.2.2's `Reference#toCid` wrote them, and what its
 // `Reference` alone read from labels that aren't one (swarm-cid.test.js).
-const CID_FIXTURE = require('../../test/fixtures/swarm-cid/bee-js-13.2.0.json');
+const CID_FIXTURE = require('../../test/fixtures/swarm-cid/reference-13.2.0.json');
 
 const HEX = 'ab'.repeat(32);
 const { manifest: MANIFEST_CID, feed: FEED_CID } = CID_FIXTURE.references.find(
@@ -64,7 +64,7 @@ describe('decodeSwarmCid', () => {
     expect(decodeSwarmCid(FEED_CID)).toBe(HEX);
   });
 
-  test('rejects a CID one character short or long (bee-js alone would accept both)', () => {
+  test('rejects a CID one character short or long (Reference alone would accept both)', () => {
     // The premise: Reference decoded these to a *different* reference.
     expect(beeJsRead(MANIFEST_CID.slice(0, -1))).toMatchObject({ decodes: true });
     expect(beeJsRead(MANIFEST_CID.slice(0, -1)).hex).not.toBe(HEX);

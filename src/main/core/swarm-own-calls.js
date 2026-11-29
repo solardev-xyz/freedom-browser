@@ -57,7 +57,7 @@
  * }`); every other part streams (`{ bytes, part }`, numbered in order),
  * so a collection's params stay one frame whatever its files hold, as the
  * vectors' `shell` cases send them. `walkDirectory()` gives a picked
- * folder's parts as bee-js's `makeCollectionFromFS` finds its files.
+ * folder's files as its parts.
  *
  * **One frame:** the params still name every part, so a folder of many
  * files can pass the request frame (frame.js `MAX_PAYLOAD`, 1 MiB), which
@@ -196,14 +196,12 @@ function publishParams({
 }
 
 /**
- * A picked folder's files, as bee-js 13.2.0's `makeCollectionFromFS` finds
- * them for `uploadFromDirectory`: each regular file under `dir` (a symlink,
- * which the folder's entry doesn't say is a file, is left out, as are
- * sockets and devices), in the order `opendir` gives, a subfolder's files
- * ahead of those found before it, each with its size from `stat`. Paths
- * are joined with `/` on every platform (bee-js joins them with the
- * platform's separator, which on Windows sent `sub\file`, as #1052 found
- * for a page's files).
+ * A picked folder's files: each regular file under `dir` (a symlink, which
+ * the folder's entry doesn't say is a file, is left out, as are sockets and
+ * devices), in the order `opendir` gives, a subfolder's files ahead of
+ * those found before it, each with its size from `stat`. Paths are joined
+ * with `/` on every platform (the platform's separator would send
+ * `sub\file` from Windows, as #1052 found for a page's files).
  *
  * @param {string} dir - the picked folder's absolute path
  * @returns {Promise<Array<{path: string, file: string, size: number}>>}
@@ -341,9 +339,9 @@ function shaped(value, required, optional) {
 
 /**
  * A `swarm.stamps` batch (fc-swarm-provider `shell_stamps.rs`
- * `batch_value`): bee-js's `mapPostageBatch` fields, as numbers and
- * strings, then the node's own `exists`, `propagating` and `batchTTL`
- * where it sent them.
+ * `batch_value`): the core's normalized batch fields (sizes in bytes, the
+ * duration in seconds), as numbers and strings, then the node's own
+ * `exists`, `propagating` and `batchTTL` where it sent them.
  */
 const BATCH = Object.freeze({
   batchID: isBatchId,

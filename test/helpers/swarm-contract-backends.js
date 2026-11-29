@@ -229,12 +229,11 @@ function electronOf(world) {
  * modules (for its requires only, as the generator loads it).
  */
 // The packages main's modules and the scripted node load (the node's
-// `libraries()`, swarm-contract-node.js, requires bee-js and core-sdk as
-// each case's world is built, in the registry of the moment), loaded once
-// and shared by every case's registry: they hold no state a case could
-// leave behind, and loading them per case would hold a copy per registry
-// (the suite's peak memory nearly doubles).
-const PACKAGES = ['@ethersphere/bee-js', '@ethersphere/core-sdk', 'ethers', 'cafe-utility'];
+// `libraries()`, swarm-contract-node.js, requires core-sdk as each case's
+// world is built, in the registry of the moment), loaded once and shared by
+// every case's registry: they hold no state a case could leave behind, and
+// loading them per case would hold a copy per registry.
+const PACKAGES = ['@ethersphere/core-sdk', 'ethers'];
 let packages = null;
 
 function mockBoundaries(world) {

@@ -272,7 +272,6 @@ Protocol and privileged logic belongs in the main process. The renderer talks to
 | `npm run tor:download`           | Build the Arti Tor binary for the current platform                                 |
 | `npm run adblock:download`       | Download the packaged ad-blocking lists and scriptlet resources                    |
 | `npm run ipfs:native:smoke`      | Smoke-test the IPFS node and retrieval path (`FREEDOM_IPFS_BACKEND=addon`: addon)  |
-| `npm run ant:smoke-upload`       | Exercise a Swarm buy/upload/download round trip                                    |
 
 The scripts in `package.json` are the authoritative list. Destructive reset scripts remove local development data; inspect their targets before using them.
 

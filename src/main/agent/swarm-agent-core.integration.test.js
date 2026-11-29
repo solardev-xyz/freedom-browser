@@ -24,8 +24,8 @@
  * and every call the node took, in order and as often as it came. Only the
  * readiness's three reads, sent at once, are a group whose order is free
  * (sorted). Each case also names, in order, every `swarm.*` request main
- * sends the core, and leaves the same core running, the executor empty, the
- * Swarm I/O pool at 0 and bee-js never loaded.
+ * sends the core, and leaves the same core running, the executor empty and
+ * the Swarm I/O pool at 0.
  *
  * Then a vault replaced between the controller's read of its owner and
  * the feed request (cored 0.34.0, core PR K2): each feed op names the owner
@@ -211,7 +211,7 @@ const CASES = [
       const full = await settle(readiness.inspect(BATCH, 1_000_000));
       Object.assign(world.node.state.stamps[0], { depth: 22, utilization: 16 });
       world.node.state.chain = { block: '100', chainTip: 100, totalAmount: '5000', currentPrice: '24000' };
-      // Thrown where bee-js's schema threw, with zod's text.
+      // Refused by swarm-node-reads.js's check of the reply, the member named.
       const unread = await settle(readiness.inspect(BATCH, 10));
       return { genuine, expired, full, unread };
     },
@@ -219,8 +219,7 @@ const CASES = [
       expect(record.genuine.value).toMatchObject({ ready: true, firstConfirmedBlock: 80 });
       expect(record.expired.error).toMatchObject({ code: 'POSTAGE_UNAVAILABLE', permanent: true });
       expect(record.full.error).toMatchObject({ code: 'POSTAGE_CAPACITY_INSUFFICIENT', permanent: true });
-      expect(record.unread.error).toEqual({ message: expect.stringContaining('expected number, received string') });
-      expect(JSON.parse(record.unread.error.message)).toMatchObject([{ path: ['block'], code: 'invalid_type' }]);
+      expect(record.unread.error).toEqual({ message: "The Swarm node's /chainstate reply is out of schema: block: expected a number" });
     },
   },
   {
@@ -378,7 +377,7 @@ const CASES = [
     },
   },
   {
-    name: 'retrieval that fails: completed, unverified, with bee-js’s text',
+    name: 'retrieval that fails: completed, unverified, with the node’s status and body as its text',
     sent: PUBLISH,
     async run(world) {
       world.node.state.serveBytes = false;
@@ -425,12 +424,6 @@ function mockBoundaries(world) {
     shell: {},
   }), { virtual: true });
   jest.doMock('electron-log', () => SILENT);
-  // Each load of bee-js, from where it came: the agent's modules load none
-  // of it.
-  jest.doMock('@ethersphere/bee-js', () => {
-    world.beeLoaded.push(new Error('bee-js loaded').stack);
-    return jest.requireActual('@ethersphere/bee-js');
-  });
   mock('logger.js', () => ({
     ...SILENT,
     warn: (...args) => world.warnings.push(args.map(String).join(' ')),
@@ -490,7 +483,6 @@ async function startWorld(world) {
   world.parallel = [];
   world.feeds = [];
   world.feedAnswers = [];
-  world.beeLoaded = [];
   jest.resetModules();
   mockBoundaries(world);
   const { CoreClient } = require(SRC_PATH('core/core-client.js'));
@@ -712,13 +704,8 @@ describeIfCore("the agent's Swarm modules on the core (real freedom-cored)", () 
       expect(record).toEqual(REFERENCE.records[name]);
       // The same core throughout, nothing refused, nothing held.
       await expectCoreClean();
-      expect(world.beeLoaded).toEqual([]);
     });
   }
-
-  test('bee-js was never loaded', () => {
-    expect(world.beeLoaded).toEqual([]);
-  });
 
   // ---- A vault replaced after the controller read its owner (core PR K2) ----
 

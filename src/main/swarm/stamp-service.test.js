@@ -20,28 +20,24 @@ jest.mock('electron-log', () => ({
 
 const { normalizeBatch } = require('./stamp-service');
 
-// Helper to create batch objects that mimic bee-js class instances
-function makeBatchId(hex) {
-  return { toHex: () => hex, toString: () => hex };
-}
-
+// A batch as the core's swarm.stamps gives it: sizes in bytes, the duration in seconds.
 function makeBatch(overrides = {}) {
   return {
-    batchID: makeBatchId('abc123'),
+    batchID: 'abc123',
     depth: 22,
     usable: true,
     immutableFlag: true,
-    size: { toBytes: () => 5368709120 },
-    remainingSize: { toBytes: () => 4000000000 },
+    size: 5368709120,
+    remainingSize: 4000000000,
     usage: 0.255,
-    duration: { toSeconds: () => 2592000, toEndDate: () => new Date('2026-04-14T00:00:00Z') },
+    duration: 2592000,
     ...overrides,
   };
 }
 
 describe('stamp-service', () => {
   describe('normalizeBatch', () => {
-    test('normalizes a bee-js batch using public class methods', () => {
+    test("normalizes the core's batch; the expiry is left to normalizeCoreBatch", () => {
       const batch = makeBatch({ immutableFlag: false });
 
       expect(normalizeBatch(batch)).toEqual({
@@ -54,7 +50,7 @@ describe('stamp-service', () => {
         remainingBytes: 4000000000,
         usagePercent: 26,
         ttlSeconds: 2592000,
-        expiresApprox: '2026-04-14T00:00:00.000Z',
+        expiresApprox: null,
       });
     });
 
@@ -63,33 +59,31 @@ describe('stamp-service', () => {
       expect(normalizeBatch(batch).isMutable).toBe(false);
     });
 
-    test('falls back to plain numbers when class methods are absent', () => {
-      const batch = {
-        batchID: 'def456',
-        usable: false,
-        immutableFlag: true,
-        size: 1000,
-        remainingSize: 500,
-        usage: 0.5,
-        duration: 86400,
-      };
+    test('reads an ID that is not a string, or a size, usage or duration that is not a plain number, as none', () => {
+      const batch = makeBatch({
+        batchID: { toHex: () => 'def456' },
+        size: { toBytes: () => 1000 },
+        remainingSize: '500',
+        usage: '0.5',
+        duration: { toSeconds: () => 86400, toEndDate: () => new Date('2026-04-14T00:00:00Z') },
+      });
 
       expect(normalizeBatch(batch)).toEqual({
-        batchId: 'def456',
-        depth: null,
-        usable: false,
+        batchId: '',
+        depth: 22,
+        usable: true,
         pending: false,
         isMutable: false,
-        sizeBytes: 1000,
-        remainingBytes: 500,
-        usagePercent: 50,
-        ttlSeconds: 86400,
+        sizeBytes: 0,
+        remainingBytes: 0,
+        usagePercent: 0,
+        ttlSeconds: 0,
         expiresApprox: null,
       });
     });
 
-    // bee-js drops `exists` and `propagating` and clamps an expired batchTTL
-    // to 1, so these batches look alike to it; the node's raw entry decides.
+    // These batches look alike in their normalized fields; the node's raw
+    // entry (its exists, propagating and batchTTL) decides.
     test.each([
       [
         'propagating (Ant v0.5.52+)',
@@ -111,8 +105,8 @@ describe('stamp-service', () => {
       ['expired (no flag)', { usable: false, exists: true, batchTTL: 0 }, false],
       ['not on chain (no flag)', { usable: false, exists: false, batchTTL: -1 }, false],
     ])('a not-usable batch the node reports as %s: pending is %s', (_, raw, pending) => {
-      const beeJs = makeBatch({ usable: false, duration: { toSeconds: () => 1 } });
-      expect(normalizeBatch(beeJs, raw).pending).toBe(pending);
+      const batch = makeBatch({ usable: false, duration: 1 });
+      expect(normalizeBatch(batch, raw).pending).toBe(pending);
     });
 
     test('a not-usable batch without a raw entry is not pending', () => {

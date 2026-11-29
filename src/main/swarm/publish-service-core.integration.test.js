@@ -23,8 +23,8 @@
  *   texts.
  * - **F-3:** a picked folder named in 124 UTF-8 bytes, holding a file and
  *   a subfolder each named in 124 bytes: every path reaches the node whole
- *   in the tar and the row keeps the folder's name (bee-js's tar writer
- *   cut both to 100 bytes, design 0015's `tar-paths`).
+ *   in the tar and the row keeps the folder's name (the JS backend's tar
+ *   writer cut both to 100 bytes, design 0015's `tar-paths`).
  * - **U13:** a picked file that grows, or shrinks, after main read its size
  *   and before the upload reads it: freedom://publish answers `Internal
  *   error` and the row keeps that text.
@@ -122,7 +122,7 @@ const bodyOf = (body) => (body ? b64(body.base64 ?? '') : Buffer.alloc(0));
 const SAID = (name) => name === 'content-type' || name.startsWith('swarm-');
 
 /**
- * The entries of a tar as the core's writer (or bee-js's TarStream, in the
+ * The entries of a tar as the core's writer (or the JS reference's, in the
  * vectors) makes it: each file's path (a GNU long link's, else the ustar prefix and name,
  * read as UTF-8), and its bytes.
  */
@@ -497,7 +497,7 @@ function manyFilesFolder() {
 
 /**
  * A batch of a `swarm.stamps` case in the Freedom batch model, from the
- * vector alone: the reference's batch (bee-js's `mapPostageBatch` fields)
+ * vector alone: the reference's batch (the normalized batch fields)
  * and the node's raw `/stamps` entry, whose `propagating` (else `exists`
  * and `batchTTL`) says whether a batch that isn't usable is on its way.
  * `expiresApprox` is the read's own clock plus the batch's time left.
@@ -563,7 +563,7 @@ describeIfCore('freedom://publish on the core (real freedom-cored)', () => {
         const row = (coreText ? c.core.history : c.after.history)[0];
         expect({ id: c.id, row: rowOf(played.row) }).toEqual({ id: c.id, row: rowOf(row) });
         // The core made its upload call for picked-read-text, which main's
-        // part ended; bee-js's fetch failed before the node took it.
+        // part ended; the JS reference's fetch failed before the node took it.
         const expectedRequests = step.requests.map(recorded);
         if (coreText) {
           expect(played.requests.slice(0, expectedRequests.length)).toEqual(expectedRequests);
