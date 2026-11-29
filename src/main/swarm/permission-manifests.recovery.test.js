@@ -2,6 +2,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+// The JS file writers under test, which the plan's row 9.3 deletes: every
+// build's hello names swarm_stores, so only here does main's own file run.
+jest.mock('../core/core-client', () => ({
+  ...jest.requireActual('../core/core-client'),
+  swarmStoresNamed: () => false,
+}));
 jest.mock('electron', () => ({
   app: { getPath: jest.fn() },
   ipcMain: { handle: jest.fn() },

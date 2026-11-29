@@ -11,12 +11,14 @@
 // (src/main/page/page-requests.js) route every method through main for this
 // spec and serve them with a dispatcher that makes the copies design 0011's
 // "Copies" table counts for each: for `swarm_publishFiles` normalizeBytes'
-// copy and 1 MiB of stream buffers, for `swarm_publishData` normalizeBytes'
-// copy and fetch's copy of the body, for `swarm_writeFeedEntry` (publishData's
-// size class, freedom-core design 0015's amendment to 0011) its JS backend's:
-// a string's UTF-8 and bee-js's fetch's three copies of the body
-// (page-budgets.js), and for every other method the JSON for the core and
-// that JSON's bytes.
+// copy and 1 MiB of stream buffers; for `swarm_publishData` and
+// `swarm_writeFeedEntry` (publishData's size class, freedom-core design
+// 0015's amendment to 0011) the core's path's (page-swarm-core.js): a
+// string's whole UTF-8 for the typed form (`typed-data`, swarm-typed.js
+// `writePageParams`), none for binary bytes, which go to the core as a part,
+// and 1 MiB of stream windows (page-budgets.js); and for every other method
+// the JSON for the core and that JSON's bytes. The real path's uploads are
+// measured in page-swarm-publish.spec.js.
 
 const path = require('path');
 const { test, expect } = require('./fixtures');
@@ -91,8 +93,9 @@ async function instrument(electronApp) {
       if (raw instanceof ArrayBuffer) return Buffer.from(raw).toString('hex');
       return value;
     };
-    // As swarm-provider-ipc.js's normalizeBytes: a Uint8Array copied into a
-    // Buffer, an ArrayBuffer viewed.
+    // As the JS backend's normalizeBytes, the second copy page-budgets.js
+    // still charges swarm_publishFiles: a Uint8Array copied into a Buffer,
+    // an ArrayBuffer viewed.
     const normalizeBytes = (bytes) => (Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes));
     const isBinary = (value) => value instanceof Uint8Array || value instanceof ArrayBuffer;
     // What V8 holds a value in: a string at one or two bytes a character,
@@ -121,33 +124,14 @@ async function instrument(electronApp) {
         context.copied(label);
       };
       state.served.push({ method, data: Buffer.isBuffer(data) ? 'Buffer' : data instanceof Uint8Array ? 'Uint8Array' : typeof data });
-      if (method === 'swarm_publishData') {
-        if (typeof data === 'string') {
-          copy('fetch', Buffer.from(data, 'utf8'));
-        } else if (isBinary(data)) {
-          // A view of an ArrayBuffer, or a Buffer, is no copy.
-          const bytes = normalizeBytes(data);
-          copy('normalizeBytes', bytes, bytes === data || !(data instanceof Uint8Array) ? 0 : bytes.byteLength);
-          copy('fetch', Buffer.from(bytes));
-        } else {
-          copy('validated', null, 0);
-        }
-      } else if (method === 'swarm_writeFeedEntry') {
-        // feed-service.js: a string's UTF-8; normalizeBytes' view of binary
-        // data; then fetch's three copies of the body as it is sent.
-        let bytes = null;
-        if (typeof data === 'string') {
-          bytes = Buffer.from(data, 'utf8');
-          copy('payload', bytes);
-        } else if (isBinary(data)) {
-          bytes = data instanceof ArrayBuffer ? Buffer.from(data) : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-          copy('normalizeBytes', bytes, 0);
-        }
-        if (bytes) {
-          for (let i = 0; i < 3; i += 1) copy('upload', Buffer.from(bytes));
-        } else {
-          copy('validated', null, 0);
-        }
+      if (method === 'swarm_publishData' || method === 'swarm_writeFeedEntry') {
+        // The core's path: a string's whole UTF-8 for the typed form; binary
+        // bytes, a view of an ArrayBuffer and a Buffer among them, go to the
+        // core as a part, uncopied. Then the windows the upload streams
+        // through, to the core and on to the node.
+        if (typeof data === 'string') copy('typed-data', Buffer.from(data, 'utf8'));
+        if (typeof data === 'string' || isBinary(data)) copy('stream', Buffer.alloc(1024 * 1024));
+        else copy('validated', null, 0);
       } else if (method === 'swarm_publishFiles') {
         if (isBinary(data)) {
           const bytes = normalizeBytes(data);
@@ -242,9 +226,9 @@ test('a request\'s size is checked in the preload and again in main, and a large
   expect(run.entries).toEqual([]);
 
   // A large upload of exactly its size reserves a turn, gets a ticket, and
-  // spends it.
+  // spends it. Its bytes go uncopied; its one live copy is the stream's.
   run = await traced(electronApp, () => ask(win, 'swarm', 'swarm_publishData', 'u8', 10 * MiB + REST));
-  expect(run.value).toEqual({ result: 2 });
+  expect(run.value).toEqual({ result: 1 });
   expect(run.entries.map((e) => e.kind)).toEqual([
     'reservation-waiting',
     'ticket-granted',
@@ -367,17 +351,18 @@ test('every method\'s largest legal request, in each worst form, stays within it
     }
   }
 
-  // The measurement sees an unpaid copy: the largest swarm_publishData with
-  // one more live copy, of 128 KiB and of 96 KiB, that its charge doesn't
-  // pay for, measures over its charge. Main's 64 KiB bookkeeping allowance
-  // sets the floor: a smaller unpaid copy can hide in what main's own record
-  // leaves of it.
+  // The measurement sees an unpaid copy: the largest swarm_publishData as a
+  // two-byte string (its IPC value at two bytes a character, its UTF-8 and
+  // its stream windows: its charge exactly), with one more live copy, of
+  // 128 KiB and of 96 KiB, that its charge doesn't pay for, measures over
+  // its charge. Main's 64 KiB bookkeeping allowance sets the floor: a
+  // smaller unpaid copy can hide in what main's own record leaves of it.
   const unpaid = {};
   for (const bytes of [128 * 1024, 96 * 1024]) {
     await electronApp.evaluate((_electron, n) => {
       globalThis.__budgets.unpaid = n;
     }, bytes);
-    const { answer, copies } = await measured(electronApp, win, 'swarm', 'swarm_publishData', 'u8', 10 * MiB + REST);
+    const { answer, copies } = await measured(electronApp, win, 'swarm', 'swarm_publishData', 'two-byte', 10 * MiB + REST);
     await electronApp.evaluate(() => {
       globalThis.__budgets.unpaid = 0;
     });

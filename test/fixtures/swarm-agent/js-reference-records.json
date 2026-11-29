@@ -1,0 +1,1716 @@
+{
+  "description": [
+    "What each case of src/main/agent/swarm-agent-core.integration.test.js recorded on the JS Swarm backend (FREEDOM_SWARM_BACKEND=js: publish-service.js, feed-service.js, swarm-signer.js and swarm-service.js over bee-js 13.2.0, main's own publish-history.sqlite), the reference the core's backend matched, recorded at freedom-browser b2f1f939e (swarm-agent-backends.integration.test.js, PR #1394) before freedom-core design 0015's SWM-8 deleted the JS backend. There the core's record equalled each of these field by field, in CI.",
+    "Each record, by the case's name: the case's own answers (the readiness's, or the controller's outcomes, approval cards and progress states), the history rows (each time as whether it has one), each upload the node took, the sleeps between the controller's polls, and every call the node took in order, the readiness's three reads sent at once as one sorted group.",
+    "Dropped from the JS record: the one call bee-js alone made, a second GET /stamps in the third readiness case (swarm-service.js getPropagatingBatchIds reread the list for a batch that isn't usable; the core's list carries propagating)."
+  ],
+  "records": {
+    "readiness: Ant’s start=0 needs ten advancing blocks after the first confirmed read": {
+      "first": {
+        "value": {
+          "firstConfirmedBlock": 100,
+          "ready": false,
+          "blocksRemaining": 10
+        }
+      },
+      "again": {
+        "value": {
+          "firstConfirmedBlock": 100,
+          "ready": false,
+          "blocksRemaining": 10
+        }
+      },
+      "later": {
+        "value": {
+          "firstConfirmedBlock": 100,
+          "ready": true,
+          "blocksRemaining": 0
+        }
+      },
+      "history": [],
+      "uploads": [],
+      "sleeps": [],
+      "calls": [
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ]
+      ]
+    },
+    "readiness: a genuine start; an expired batch and one without room are permanent; a chain out of schema is not": {
+      "genuine": {
+        "value": {
+          "firstConfirmedBlock": 80,
+          "ready": true,
+          "blocksRemaining": 0
+        }
+      },
+      "expired": {
+        "error": {
+          "message": "The postage batch has expired. Inspect postage before publishing.",
+          "code": "POSTAGE_UNAVAILABLE",
+          "permanent": true
+        }
+      },
+      "full": {
+        "error": {
+          "message": "The selected postage batch lacks sufficient effective capacity. Inspect postage; do not repeat a purchase automatically.",
+          "code": "POSTAGE_CAPACITY_INSUFFICIENT",
+          "permanent": true
+        }
+      },
+      "unread": {
+        "error": {
+          "message": "[\n  {\n    \"expected\": \"number\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"block\"\n    ],\n    \"message\": \"Invalid input: expected number, received string\"\n  }\n]"
+        }
+      },
+      "history": [],
+      "uploads": [],
+      "sleeps": [],
+      "calls": [
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ]
+      ]
+    },
+    "readiness: the card’s batch, time left, cost and room; no usable batch, and none with room": {
+      "preview": {
+        "value": {
+          "status": "ready",
+          "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "usable": true,
+          "ttlSeconds": 864000,
+          "estimatedChunks": 6,
+          "estimatedCostPlur": "600000000000",
+          "remainingBytes": 5302500000,
+          "expiry": "ok"
+        }
+      },
+      "tight": {
+        "error": {
+          "message": "No postage batch has enough capacity for this upload. Select or purchase a suitable batch.",
+          "code": "POSTAGE_CAPACITY_INSUFFICIENT"
+        }
+      },
+      "none": {
+        "error": {
+          "message": "No usable postage batch is available. Check your stamps before publishing.",
+          "code": "POSTAGE_UNAVAILABLE"
+        }
+      },
+      "history": [],
+      "uploads": [],
+      "sleeps": [],
+      "calls": [
+        "GET /stamps",
+        "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "GET /stamps",
+        "GET /stamps"
+      ]
+    },
+    "publishes text: the row before the upload, the batch on the card, the tag confirmed, retrieval verified": {
+      "outcomes": [
+        {
+          "value": {
+            "publication": {
+              "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+              "state": "completed",
+              "applicationState": "applied",
+              "kind": "text",
+              "name": "Text",
+              "target": "public",
+              "public": true,
+              "bytes": 29,
+              "progress": 100,
+              "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+              "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+              "verified": true,
+              "message": "Published · retrieval verified",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "prepublishScan": {
+                "findings": 0,
+                "rules": [],
+                "excludedFiles": 0,
+                "metadataStripped": 0,
+                "excludedByUser": 0
+              }
+            },
+            "summary": {
+              "publication": {
+                "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+                "state": "completed",
+                "applicationState": "applied",
+                "kind": "text",
+                "name": "Text",
+                "target": "public",
+                "public": true,
+                "bytes": 29,
+                "progress": 100,
+                "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+                "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+                "verified": true,
+                "message": "Published · retrieval verified",
+                "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "prepublishScan": {
+                  "findings": 0,
+                  "rules": [],
+                  "excludedFiles": 0,
+                  "metadataStripped": 0,
+                  "excludedByUser": 0
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cards": [
+        {
+          "action": "swarm_publish",
+          "operation": "swarm_publish",
+          "label": "Text",
+          "publication": {
+            "kind": "text",
+            "name": "Text",
+            "target": "public",
+            "public": true,
+            "postage": {
+              "status": "ready",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "usable": true,
+              "ttlSeconds": 864000,
+              "estimatedChunks": 2,
+              "estimatedCostPlur": "200000000000",
+              "remainingBytes": 5302500000,
+              "expiry": "ok"
+            },
+            "text": "<h1>hello from the agent</h1>",
+            "bytes": 29,
+            "contentType": "text/html"
+          }
+        }
+      ],
+      "states": ["waiting_postage", "uploading", "confirming", "verifying", "completed"],
+      "history": [
+        {
+          "id": 1,
+          "type": "data",
+          "name": "Text",
+          "status": "completed",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+          "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+          "tagUid": 41,
+          "batchIdUsed": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "origin": "freedom://agent",
+          "bytesSize": 29,
+          "timestamp": true,
+          "completedAt": true,
+          "errorMessage": null,
+          "createdAt": false
+        }
+      ],
+      "uploads": [
+        {
+          "name": "data",
+          "headers": {
+            "content-type": "text/html",
+            "swarm-postage-batch-id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "swarm-pin": "true",
+            "swarm-deferred-upload": "false"
+          },
+          "sha256": "3b958c4af4fcdbd4f44f7cd0937beefe639edd6e2ca6ef631c6983167ed1d1ef",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210"
+        }
+      ],
+      "sleeps": [],
+      "calls": [
+        "GET /stamps",
+        "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        "POST /bzz",
+        "GET /tags/41",
+        "GET /bytes/0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210"
+      ]
+    },
+    "publishes one attached file with its name and type": {
+      "outcomes": [
+        {
+          "value": {
+            "publication": {
+              "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+              "state": "completed",
+              "applicationState": "applied",
+              "kind": "file",
+              "name": "notes.md",
+              "target": "public",
+              "public": true,
+              "bytes": 21,
+              "progress": 100,
+              "reference": "35c6fe6443f0de3e513e598e39a4964909d4e08724bcd2a15181c5dd26347372",
+              "bzzUrl": "bzz://35c6fe6443f0de3e513e598e39a4964909d4e08724bcd2a15181c5dd26347372",
+              "verified": true,
+              "message": "Published · retrieval verified",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "prepublishScan": {
+                "findings": 0,
+                "rules": [],
+                "excludedFiles": 0,
+                "metadataStripped": 0,
+                "excludedByUser": 0
+              }
+            },
+            "summary": {
+              "publication": {
+                "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+                "state": "completed",
+                "applicationState": "applied",
+                "kind": "file",
+                "name": "notes.md",
+                "target": "public",
+                "public": true,
+                "bytes": 21,
+                "progress": 100,
+                "reference": "35c6fe6443f0de3e513e598e39a4964909d4e08724bcd2a15181c5dd26347372",
+                "bzzUrl": "bzz://35c6fe6443f0de3e513e598e39a4964909d4e08724bcd2a15181c5dd26347372",
+                "verified": true,
+                "message": "Published · retrieval verified",
+                "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "prepublishScan": {
+                  "findings": 0,
+                  "rules": [],
+                  "excludedFiles": 0,
+                  "metadataStripped": 0,
+                  "excludedByUser": 0
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cards": [
+        {
+          "action": "swarm_publish",
+          "operation": "swarm_publish",
+          "label": "notes.md",
+          "publication": {
+            "kind": "file",
+            "name": "notes.md",
+            "target": "public",
+            "public": true,
+            "postage": {
+              "status": "ready",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "usable": true,
+              "ttlSeconds": 864000,
+              "estimatedChunks": 2,
+              "estimatedCostPlur": "200000000000",
+              "remainingBytes": 5302500000,
+              "expiry": "ok"
+            },
+            "bytes": 21,
+            "contentType": "text/markdown"
+          }
+        }
+      ],
+      "states": ["waiting_postage", "uploading", "confirming", "verifying", "completed"],
+      "history": [
+        {
+          "id": 2,
+          "type": "file",
+          "name": "notes.md",
+          "status": "completed",
+          "reference": "35c6fe6443f0de3e513e598e39a4964909d4e08724bcd2a15181c5dd26347372",
+          "bzzUrl": "bzz://35c6fe6443f0de3e513e598e39a4964909d4e08724bcd2a15181c5dd26347372",
+          "tagUid": 41,
+          "batchIdUsed": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "origin": "freedom://agent",
+          "bytesSize": 21,
+          "timestamp": true,
+          "completedAt": true,
+          "errorMessage": null,
+          "createdAt": false
+        }
+      ],
+      "uploads": [
+        {
+          "name": "notes.md",
+          "headers": {
+            "content-type": "text/markdown",
+            "swarm-postage-batch-id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "swarm-pin": "true",
+            "swarm-deferred-upload": "false"
+          },
+          "sha256": "852e1e8e88e3f3e3df1125b82f43ac89fcd27b7c54104346715eb3ded87b1440",
+          "reference": "35c6fe6443f0de3e513e598e39a4964909d4e08724bcd2a15181c5dd26347372"
+        }
+      ],
+      "sleeps": [],
+      "calls": [
+        "GET /stamps",
+        "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        "POST /bzz",
+        "GET /tags/41",
+        "GET /bytes/35c6fe6443f0de3e513e598e39a4964909d4e08724bcd2a15181c5dd26347372"
+      ]
+    },
+    "publishes a folder with nested files and a nested index document": {
+      "outcomes": [
+        {
+          "value": {
+            "publication": {
+              "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+              "state": "completed",
+              "applicationState": "applied",
+              "kind": "folder",
+              "name": "site",
+              "target": "public",
+              "public": true,
+              "bytes": 108,
+              "progress": 100,
+              "indexDocument": "about/index.html",
+              "reference": "4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd",
+              "bzzUrl": "bzz://4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd",
+              "verified": true,
+              "message": "Published · retrieval verified",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "prepublishScan": {
+                "findings": 0,
+                "rules": [],
+                "excludedFiles": 0,
+                "metadataStripped": 0,
+                "excludedByUser": 0
+              }
+            },
+            "summary": {
+              "publication": {
+                "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+                "state": "completed",
+                "applicationState": "applied",
+                "kind": "folder",
+                "name": "site",
+                "target": "public",
+                "public": true,
+                "bytes": 108,
+                "progress": 100,
+                "indexDocument": "about/index.html",
+                "reference": "4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd",
+                "bzzUrl": "bzz://4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd",
+                "verified": true,
+                "message": "Published · retrieval verified",
+                "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "prepublishScan": {
+                  "findings": 0,
+                  "rules": [],
+                  "excludedFiles": 0,
+                  "metadataStripped": 0,
+                  "excludedByUser": 0
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cards": [
+        {
+          "action": "swarm_publish",
+          "operation": "swarm_publish",
+          "label": "site",
+          "publication": {
+            "kind": "folder",
+            "name": "site",
+            "target": "public",
+            "public": true,
+            "postage": {
+              "status": "ready",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "usable": true,
+              "ttlSeconds": 864000,
+              "estimatedChunks": 4,
+              "estimatedCostPlur": "400000000000",
+              "remainingBytes": 5302500000,
+              "expiry": "ok"
+            },
+            "files": [
+              {
+                "path": "index.html",
+                "bytes": 71
+              },
+              {
+                "path": "assets/app.js",
+                "bytes": 25
+              },
+              {
+                "path": "about/index.html",
+                "bytes": 12
+              }
+            ],
+            "bytes": 108,
+            "indexDocument": "about/index.html"
+          }
+        }
+      ],
+      "states": ["waiting_postage", "uploading", "confirming", "verifying", "completed"],
+      "history": [
+        {
+          "id": 3,
+          "type": "directory",
+          "name": "site",
+          "status": "completed",
+          "reference": "4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd",
+          "bzzUrl": "bzz://4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd",
+          "tagUid": 41,
+          "batchIdUsed": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "origin": "freedom://agent",
+          "bytesSize": 108,
+          "timestamp": true,
+          "completedAt": true,
+          "errorMessage": null,
+          "createdAt": false
+        }
+      ],
+      "uploads": [
+        {
+          "name": null,
+          "headers": {
+            "content-type": "application/x-tar",
+            "swarm-collection": "true",
+            "swarm-postage-batch-id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "swarm-pin": "true",
+            "swarm-deferred-upload": "true",
+            "swarm-index-document": "about/index.html"
+          },
+          "entries": [
+            {
+              "name": "index.html",
+              "bytes": 71,
+              "sha256": "ea621158b4cac2c6f7fed12fd05df2a4995ea41d56921d48ba0db16d875357a1"
+            },
+            {
+              "name": "assets/app.js",
+              "bytes": 25,
+              "sha256": "bbea59d38449ce0c9a02a183fa0031e059e50cc10a5df0e88bfd84d3611bce37"
+            },
+            {
+              "name": "about/index.html",
+              "bytes": 12,
+              "sha256": "8e51c618700793e12480a382ab90b29557cea85c5c65366a1e2e439a6b5a0001"
+            }
+          ],
+          "reference": "4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd"
+        }
+      ],
+      "sleeps": [],
+      "calls": [
+        "GET /stamps",
+        "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        "POST /bzz",
+        "GET /tags/41",
+        "GET /bytes/4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd"
+      ]
+    },
+    "a private draft link: encrypted, confirmed by its root’s tag": {
+      "outcomes": [
+        {
+          "value": {
+            "publication": {
+              "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+              "state": "completed",
+              "applicationState": "applied",
+              "kind": "folder",
+              "name": "site",
+              "target": "draft",
+              "public": false,
+              "encrypted": true,
+              "bytes": 108,
+              "progress": 100,
+              "reference": "4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd124cb1ca9e807acda103a3471d9fbbd43f78166e19cc57dd6554f9fa95499237",
+              "bzzUrl": "bzz://4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd124cb1ca9e807acda103a3471d9fbbd43f78166e19cc57dd6554f9fa95499237",
+              "verified": true,
+              "message": "Private draft link ready · retrieval verified",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "prepublishScan": {
+                "findings": 0,
+                "rules": [],
+                "excludedFiles": 0,
+                "metadataStripped": 0,
+                "excludedByUser": 0
+              }
+            },
+            "summary": {
+              "publication": {
+                "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+                "state": "completed",
+                "applicationState": "applied",
+                "kind": "folder",
+                "name": "site",
+                "target": "draft",
+                "public": false,
+                "encrypted": true,
+                "bytes": 108,
+                "progress": 100,
+                "reference": "4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd124cb1ca9e807acda103a3471d9fbbd43f78166e19cc57dd6554f9fa95499237",
+                "bzzUrl": "bzz://4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd124cb1ca9e807acda103a3471d9fbbd43f78166e19cc57dd6554f9fa95499237",
+                "verified": true,
+                "message": "Private draft link ready · retrieval verified",
+                "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "prepublishScan": {
+                  "findings": 0,
+                  "rules": [],
+                  "excludedFiles": 0,
+                  "metadataStripped": 0,
+                  "excludedByUser": 0
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cards": [
+        {
+          "action": "swarm_publish",
+          "operation": "swarm_publish",
+          "label": "site",
+          "publication": {
+            "kind": "folder",
+            "name": "site",
+            "target": "draft",
+            "public": false,
+            "encrypted": true,
+            "postage": {
+              "status": "ready",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "usable": true,
+              "ttlSeconds": 864000,
+              "estimatedChunks": 4,
+              "estimatedCostPlur": "400000000000",
+              "remainingBytes": 5302500000,
+              "expiry": "ok"
+            },
+            "files": [
+              {
+                "path": "index.html",
+                "bytes": 71
+              },
+              {
+                "path": "assets/app.js",
+                "bytes": 25
+              },
+              {
+                "path": "about/index.html",
+                "bytes": 12
+              }
+            ],
+            "bytes": 108
+          }
+        }
+      ],
+      "states": ["waiting_postage", "uploading", "confirming", "verifying", "completed"],
+      "history": [
+        {
+          "id": 4,
+          "type": "directory",
+          "name": "site (private draft link)",
+          "status": "completed",
+          "reference": "4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd124cb1ca9e807acda103a3471d9fbbd43f78166e19cc57dd6554f9fa95499237",
+          "bzzUrl": "bzz://4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd124cb1ca9e807acda103a3471d9fbbd43f78166e19cc57dd6554f9fa95499237",
+          "tagUid": 41,
+          "batchIdUsed": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "origin": "freedom://agent",
+          "bytesSize": 108,
+          "timestamp": true,
+          "completedAt": true,
+          "errorMessage": null,
+          "createdAt": false
+        }
+      ],
+      "uploads": [
+        {
+          "name": null,
+          "headers": {
+            "content-type": "application/x-tar",
+            "swarm-collection": "true",
+            "swarm-postage-batch-id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "swarm-pin": "true",
+            "swarm-encrypt": "true",
+            "swarm-deferred-upload": "true",
+            "swarm-index-document": "index.html"
+          },
+          "entries": [
+            {
+              "name": "index.html",
+              "bytes": 71,
+              "sha256": "ea621158b4cac2c6f7fed12fd05df2a4995ea41d56921d48ba0db16d875357a1"
+            },
+            {
+              "name": "assets/app.js",
+              "bytes": 25,
+              "sha256": "bbea59d38449ce0c9a02a183fa0031e059e50cc10a5df0e88bfd84d3611bce37"
+            },
+            {
+              "name": "about/index.html",
+              "bytes": 12,
+              "sha256": "8e51c618700793e12480a382ab90b29557cea85c5c65366a1e2e439a6b5a0001"
+            }
+          ],
+          "reference": "4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd124cb1ca9e807acda103a3471d9fbbd43f78166e19cc57dd6554f9fa95499237"
+        }
+      ],
+      "sleeps": [],
+      "calls": [
+        "GET /stamps",
+        "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        "POST /bzz",
+        "GET /tags/41",
+        "GET /bytes/4d17944502b9bd8f016184ee3d9ffcc83558cfa764692d9acf630cfad04f46bd124cb1ca9e807acda103a3471d9fbbd43f78166e19cc57dd6554f9fa95499237"
+      ]
+    },
+    "a draft the node didn’t encrypt fails with its public reference": {
+      "outcomes": [
+        {
+          "error": {
+            "message": "The node did not encrypt this upload: it returned the unencrypted reference 0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210. Treat the content as public, and do not share it as a private draft link.",
+            "code": "CAPABILITY_UNAVAILABLE",
+            "suggestedAction": "Check this publication and existing stamps; compare effective remaining capacity. Do not repeat a completed purchase or an upload with unknown outcome."
+          }
+        }
+      ],
+      "cards": [
+        {
+          "action": "swarm_publish",
+          "operation": "swarm_publish",
+          "label": "Text",
+          "publication": {
+            "kind": "text",
+            "name": "Text",
+            "target": "draft",
+            "public": false,
+            "encrypted": true,
+            "postage": {
+              "status": "ready",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "usable": true,
+              "ttlSeconds": 864000,
+              "estimatedChunks": 2,
+              "estimatedCostPlur": "200000000000",
+              "remainingBytes": 5302500000,
+              "expiry": "ok"
+            },
+            "text": "<h1>hello from the agent</h1>",
+            "bytes": 29,
+            "contentType": "text/html"
+          }
+        }
+      ],
+      "states": ["waiting_postage", "uploading", "failed"],
+      "history": [
+        {
+          "id": 5,
+          "type": "data",
+          "name": "Text (private draft link)",
+          "status": "failed",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+          "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+          "tagUid": null,
+          "batchIdUsed": null,
+          "origin": "freedom://agent",
+          "bytesSize": 29,
+          "timestamp": true,
+          "completedAt": true,
+          "errorMessage": "The node did not encrypt this upload: it returned the unencrypted reference 0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210. Treat the content as public, and do not share it as a private draft link.",
+          "createdAt": false
+        }
+      ],
+      "uploads": [
+        {
+          "name": "data",
+          "headers": {
+            "content-type": "text/html",
+            "swarm-postage-batch-id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "swarm-pin": "true",
+            "swarm-encrypt": "true",
+            "swarm-deferred-upload": "false"
+          },
+          "sha256": "3b958c4af4fcdbd4f44f7cd0937beefe639edd6e2ca6ef631c6983167ed1d1ef",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210"
+        }
+      ],
+      "sleeps": [],
+      "calls": [
+        "GET /stamps",
+        "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        "POST /bzz"
+      ]
+    },
+    "a stable address: created at index 0, then moved to the next version from another conversation": {
+      "outcomes": [
+        {
+          "value": {
+            "publication": {
+              "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+              "state": "completed",
+              "applicationState": "applied",
+              "kind": "text",
+              "name": "Text",
+              "target": "public",
+              "public": true,
+              "stableAddress": {
+                "name": "my-site",
+                "owner": "0x6fac4d18c912343bf86fa7049364dd4e424ab9c0",
+                "reference": "48155293598f757daa417d41d1e173627c473e6af2a0d8895c8eb78cf7b2e41b",
+                "bzzUrl": "bzz://48155293598f757daa417d41d1e173627c473e6af2a0d8895c8eb78cf7b2e41b",
+                "index": 0,
+                "updated": true
+              },
+              "bytes": 29,
+              "progress": 100,
+              "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+              "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+              "verified": true,
+              "message": "Published · retrieval verified",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "prepublishScan": {
+                "findings": 0,
+                "rules": [],
+                "excludedFiles": 0,
+                "metadataStripped": 0,
+                "excludedByUser": 0
+              }
+            },
+            "summary": {
+              "publication": {
+                "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+                "state": "completed",
+                "applicationState": "applied",
+                "kind": "text",
+                "name": "Text",
+                "target": "public",
+                "public": true,
+                "stableAddress": {
+                  "name": "my-site",
+                  "owner": "0x6fac4d18c912343bf86fa7049364dd4e424ab9c0",
+                  "reference": "48155293598f757daa417d41d1e173627c473e6af2a0d8895c8eb78cf7b2e41b",
+                  "bzzUrl": "bzz://48155293598f757daa417d41d1e173627c473e6af2a0d8895c8eb78cf7b2e41b",
+                  "index": 0,
+                  "updated": true
+                },
+                "bytes": 29,
+                "progress": 100,
+                "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+                "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+                "verified": true,
+                "message": "Published · retrieval verified",
+                "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "prepublishScan": {
+                  "findings": 0,
+                  "rules": [],
+                  "excludedFiles": 0,
+                  "metadataStripped": 0,
+                  "excludedByUser": 0
+                }
+              }
+            }
+          }
+        },
+        {
+          "value": {
+            "publication": {
+              "publicationId": "swarm_pub_ddddddddddddddddddddddd1",
+              "state": "completed",
+              "applicationState": "applied",
+              "kind": "text",
+              "name": "Text",
+              "target": "public",
+              "public": true,
+              "stableAddress": {
+                "name": "my-site",
+                "owner": "0x6fac4d18c912343bf86fa7049364dd4e424ab9c0",
+                "reference": "48155293598f757daa417d41d1e173627c473e6af2a0d8895c8eb78cf7b2e41b",
+                "bzzUrl": "bzz://48155293598f757daa417d41d1e173627c473e6af2a0d8895c8eb78cf7b2e41b",
+                "index": 1,
+                "updated": true
+              },
+              "bytes": 15,
+              "progress": 100,
+              "reference": "bb3d93519a68975c2f4c3da79da444200f8915fbe0c246a7e88a7210f862da80",
+              "bzzUrl": "bzz://bb3d93519a68975c2f4c3da79da444200f8915fbe0c246a7e88a7210f862da80",
+              "verified": true,
+              "message": "Published · retrieval verified",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "prepublishScan": {
+                "findings": 0,
+                "rules": [],
+                "excludedFiles": 0,
+                "metadataStripped": 0,
+                "excludedByUser": 0
+              }
+            },
+            "summary": {
+              "publication": {
+                "publicationId": "swarm_pub_ddddddddddddddddddddddd1",
+                "state": "completed",
+                "applicationState": "applied",
+                "kind": "text",
+                "name": "Text",
+                "target": "public",
+                "public": true,
+                "stableAddress": {
+                  "name": "my-site",
+                  "owner": "0x6fac4d18c912343bf86fa7049364dd4e424ab9c0",
+                  "reference": "48155293598f757daa417d41d1e173627c473e6af2a0d8895c8eb78cf7b2e41b",
+                  "bzzUrl": "bzz://48155293598f757daa417d41d1e173627c473e6af2a0d8895c8eb78cf7b2e41b",
+                  "index": 1,
+                  "updated": true
+                },
+                "bytes": 15,
+                "progress": 100,
+                "reference": "bb3d93519a68975c2f4c3da79da444200f8915fbe0c246a7e88a7210f862da80",
+                "bzzUrl": "bzz://bb3d93519a68975c2f4c3da79da444200f8915fbe0c246a7e88a7210f862da80",
+                "verified": true,
+                "message": "Published · retrieval verified",
+                "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "prepublishScan": {
+                  "findings": 0,
+                  "rules": [],
+                  "excludedFiles": 0,
+                  "metadataStripped": 0,
+                  "excludedByUser": 0
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cards": [
+        {
+          "action": "swarm_publish",
+          "operation": "swarm_publish",
+          "label": "Text",
+          "publication": {
+            "kind": "text",
+            "name": "Text",
+            "target": "public",
+            "public": true,
+            "stableAddress": {
+              "name": "my-site",
+              "owner": "0x6fac4d18c912343bf86fa7049364dd4e424ab9c0",
+              "existing": "no"
+            },
+            "postage": {
+              "status": "ready",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "usable": true,
+              "ttlSeconds": 864000,
+              "estimatedChunks": 2,
+              "estimatedCostPlur": "200000000000",
+              "remainingBytes": 5302500000,
+              "expiry": "ok"
+            },
+            "text": "<h1>hello from the agent</h1>",
+            "bytes": 29,
+            "contentType": "text/html"
+          }
+        },
+        {
+          "action": "swarm_publish",
+          "operation": "swarm_publish",
+          "label": "Text",
+          "publication": {
+            "kind": "text",
+            "name": "Text",
+            "target": "public",
+            "public": true,
+            "stableAddress": {
+              "name": "my-site",
+              "owner": "0x6fac4d18c912343bf86fa7049364dd4e424ab9c0",
+              "existing": "yes",
+              "currentBzzUrl": "bzz://48155293598f757daa417d41d1e173627c473e6af2a0d8895c8eb78cf7b2e41b"
+            },
+            "postage": {
+              "status": "ready",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "usable": true,
+              "ttlSeconds": 864000,
+              "estimatedChunks": 2,
+              "estimatedCostPlur": "200000000000",
+              "remainingBytes": 5302500000,
+              "expiry": "ok"
+            },
+            "text": "<h1>second</h1>",
+            "bytes": 15,
+            "contentType": "text/html"
+          }
+        }
+      ],
+      "states": [
+        "waiting_postage",
+        "uploading",
+        "confirming",
+        "verifying",
+        "completed",
+        "waiting_postage",
+        "uploading",
+        "confirming",
+        "verifying",
+        "completed"
+      ],
+      "history": [
+        {
+          "id": 7,
+          "type": "data",
+          "name": "Text",
+          "status": "completed",
+          "reference": "bb3d93519a68975c2f4c3da79da444200f8915fbe0c246a7e88a7210f862da80",
+          "bzzUrl": "bzz://bb3d93519a68975c2f4c3da79da444200f8915fbe0c246a7e88a7210f862da80",
+          "tagUid": 41,
+          "batchIdUsed": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "origin": "freedom://agent",
+          "bytesSize": 15,
+          "timestamp": true,
+          "completedAt": true,
+          "errorMessage": null,
+          "createdAt": false
+        },
+        {
+          "id": 6,
+          "type": "data",
+          "name": "Text",
+          "status": "completed",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+          "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+          "tagUid": 41,
+          "batchIdUsed": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "origin": "freedom://agent",
+          "bytesSize": 29,
+          "timestamp": true,
+          "completedAt": true,
+          "errorMessage": null,
+          "createdAt": false
+        }
+      ],
+      "uploads": [
+        {
+          "name": "data",
+          "headers": {
+            "content-type": "text/html",
+            "swarm-postage-batch-id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "swarm-pin": "true",
+            "swarm-deferred-upload": "false"
+          },
+          "sha256": "3b958c4af4fcdbd4f44f7cd0937beefe639edd6e2ca6ef631c6983167ed1d1ef",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210"
+        },
+        {
+          "name": "data",
+          "headers": {
+            "content-type": "text/html",
+            "swarm-postage-batch-id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "swarm-pin": "true",
+            "swarm-deferred-upload": "false"
+          },
+          "sha256": "bc4c2bdb566594e77f6a49264f4ba870c8588b728e2a90e05ebdc34cf291f678",
+          "reference": "bb3d93519a68975c2f4c3da79da444200f8915fbe0c246a7e88a7210f862da80"
+        }
+      ],
+      "sleeps": [],
+      "calls": [
+        "GET /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/c5d14588050ac9ce8339ac232899892ee8c96954f54cff0a20966f3e2d8a96bf",
+        "GET /chunks/2c99ac1f25b22ec446411401e17faff6cb1347fc6e60f6944fc73ac03716b778",
+        "GET /stamps",
+        "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        "POST /bzz",
+        "GET /tags/41",
+        "GET /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/c5d14588050ac9ce8339ac232899892ee8c96954f54cff0a20966f3e2d8a96bf",
+        "GET /chunks/2c99ac1f25b22ec446411401e17faff6cb1347fc6e60f6944fc73ac03716b778",
+        "POST /soc/6fac4d18c912343bf86fa7049364dd4e424ab9c0/8d88493417692ca1687ed55f37edb971aae2af56fcc72ac6d60b0fa854317350",
+        "GET /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/c5d14588050ac9ce8339ac232899892ee8c96954f54cff0a20966f3e2d8a96bf",
+        "POST /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/c5d14588050ac9ce8339ac232899892ee8c96954f54cff0a20966f3e2d8a96bf",
+        "GET /bytes/0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+        "GET /stamps",
+        "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        "POST /bzz",
+        "GET /tags/41",
+        "GET /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/c5d14588050ac9ce8339ac232899892ee8c96954f54cff0a20966f3e2d8a96bf",
+        "POST /soc/6fac4d18c912343bf86fa7049364dd4e424ab9c0/3e1e0e36b2e488df31a7ff3c95127ce657253788d6711fc034924c4f5e86161c",
+        "GET /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/c5d14588050ac9ce8339ac232899892ee8c96954f54cff0a20966f3e2d8a96bf",
+        "POST /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/c5d14588050ac9ce8339ac232899892ee8c96954f54cff0a20966f3e2d8a96bf",
+        "GET /bytes/bb3d93519a68975c2f4c3da79da444200f8915fbe0c246a7e88a7210f862da80"
+      ]
+    },
+    "a stable address the network already has: the card reads its version, the update goes above it": {
+      "outcomes": [
+        {
+          "value": {
+            "publication": {
+              "publicationId": "swarm_pub_ccccccccccccccccccccccc0",
+              "state": "completed",
+              "applicationState": "applied",
+              "kind": "text",
+              "name": "Text",
+              "target": "public",
+              "public": true,
+              "stableAddress": {
+                "name": "kept",
+                "owner": "0x6fac4d18c912343bf86fa7049364dd4e424ab9c0",
+                "reference": "3ecf45b0db3476224688d53dd46f3e6622e874ff243c50ab5fcde19d4f7bd400",
+                "bzzUrl": "bzz://3ecf45b0db3476224688d53dd46f3e6622e874ff243c50ab5fcde19d4f7bd400",
+                "index": 1,
+                "updated": true
+              },
+              "bytes": 5,
+              "progress": 100,
+              "reference": "53e98f3d4582c63a30476b897ac7000fa1d81701ca42f52cc2dd3f6f1bb91198",
+              "bzzUrl": "bzz://53e98f3d4582c63a30476b897ac7000fa1d81701ca42f52cc2dd3f6f1bb91198",
+              "verified": true,
+              "message": "Published · retrieval verified",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "prepublishScan": {
+                "findings": 0,
+                "rules": [],
+                "excludedFiles": 0,
+                "metadataStripped": 0,
+                "excludedByUser": 0
+              }
+            },
+            "summary": {
+              "publication": {
+                "publicationId": "swarm_pub_ccccccccccccccccccccccc0",
+                "state": "completed",
+                "applicationState": "applied",
+                "kind": "text",
+                "name": "Text",
+                "target": "public",
+                "public": true,
+                "stableAddress": {
+                  "name": "kept",
+                  "owner": "0x6fac4d18c912343bf86fa7049364dd4e424ab9c0",
+                  "reference": "3ecf45b0db3476224688d53dd46f3e6622e874ff243c50ab5fcde19d4f7bd400",
+                  "bzzUrl": "bzz://3ecf45b0db3476224688d53dd46f3e6622e874ff243c50ab5fcde19d4f7bd400",
+                  "index": 1,
+                  "updated": true
+                },
+                "bytes": 5,
+                "progress": 100,
+                "reference": "53e98f3d4582c63a30476b897ac7000fa1d81701ca42f52cc2dd3f6f1bb91198",
+                "bzzUrl": "bzz://53e98f3d4582c63a30476b897ac7000fa1d81701ca42f52cc2dd3f6f1bb91198",
+                "verified": true,
+                "message": "Published · retrieval verified",
+                "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "prepublishScan": {
+                  "findings": 0,
+                  "rules": [],
+                  "excludedFiles": 0,
+                  "metadataStripped": 0,
+                  "excludedByUser": 0
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cards": [
+        {
+          "action": "swarm_publish",
+          "operation": "swarm_publish",
+          "label": "Text",
+          "publication": {
+            "kind": "text",
+            "name": "Text",
+            "target": "public",
+            "public": true,
+            "stableAddress": {
+              "name": "kept",
+              "owner": "0x6fac4d18c912343bf86fa7049364dd4e424ab9c0",
+              "existing": "yes",
+              "latestIndex": 0
+            },
+            "postage": {
+              "status": "ready",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "usable": true,
+              "ttlSeconds": 864000,
+              "estimatedChunks": 2,
+              "estimatedCostPlur": "200000000000",
+              "remainingBytes": 5302500000,
+              "expiry": "ok"
+            },
+            "text": "again",
+            "bytes": 5,
+            "contentType": "text/plain"
+          }
+        }
+      ],
+      "states": ["waiting_postage", "uploading", "confirming", "verifying", "completed"],
+      "history": [
+        {
+          "id": 9,
+          "type": "data",
+          "name": "Text",
+          "status": "completed",
+          "reference": "53e98f3d4582c63a30476b897ac7000fa1d81701ca42f52cc2dd3f6f1bb91198",
+          "bzzUrl": "bzz://53e98f3d4582c63a30476b897ac7000fa1d81701ca42f52cc2dd3f6f1bb91198",
+          "tagUid": 41,
+          "batchIdUsed": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "origin": "freedom://agent",
+          "bytesSize": 5,
+          "timestamp": true,
+          "completedAt": true,
+          "errorMessage": null,
+          "createdAt": false
+        },
+        {
+          "id": 8,
+          "type": "data",
+          "name": "Text",
+          "status": "completed",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+          "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+          "tagUid": 41,
+          "batchIdUsed": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "origin": "freedom://agent",
+          "bytesSize": 29,
+          "timestamp": true,
+          "completedAt": true,
+          "errorMessage": null,
+          "createdAt": false
+        }
+      ],
+      "uploads": [
+        {
+          "name": "data",
+          "headers": {
+            "content-type": "text/html",
+            "swarm-postage-batch-id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "swarm-pin": "true",
+            "swarm-deferred-upload": "false"
+          },
+          "sha256": "3b958c4af4fcdbd4f44f7cd0937beefe639edd6e2ca6ef631c6983167ed1d1ef",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210"
+        },
+        {
+          "name": "data",
+          "headers": {
+            "content-type": "text/plain",
+            "swarm-postage-batch-id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "swarm-pin": "true",
+            "swarm-deferred-upload": "false"
+          },
+          "sha256": "b4c9e14061c2fd453b36700e3b0da008db2189c711ac629f0f583089164e267d",
+          "reference": "53e98f3d4582c63a30476b897ac7000fa1d81701ca42f52cc2dd3f6f1bb91198"
+        }
+      ],
+      "sleeps": [],
+      "calls": [
+        "GET /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/1e8ab944e09cedb2494e73aec7e65f3a58f5fde5897f502188f7f15da795929a",
+        "GET /chunks/1cce3658f7eb383e90e0e5ada468a18fdad1d7961531555afd1e691aa1beca6b",
+        "GET /stamps",
+        "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        "POST /bzz",
+        "GET /tags/41",
+        "GET /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/1e8ab944e09cedb2494e73aec7e65f3a58f5fde5897f502188f7f15da795929a",
+        "GET /chunks/1cce3658f7eb383e90e0e5ada468a18fdad1d7961531555afd1e691aa1beca6b",
+        "POST /soc/6fac4d18c912343bf86fa7049364dd4e424ab9c0/0e75067c92bbd3b84c41ea41b3c2862e387506d17d9ee86f70673671903d97db",
+        "GET /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/1e8ab944e09cedb2494e73aec7e65f3a58f5fde5897f502188f7f15da795929a",
+        "POST /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/1e8ab944e09cedb2494e73aec7e65f3a58f5fde5897f502188f7f15da795929a",
+        "GET /bytes/0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+        "GET /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/1e8ab944e09cedb2494e73aec7e65f3a58f5fde5897f502188f7f15da795929a",
+        "GET /stamps",
+        "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        "POST /bzz",
+        "GET /tags/41",
+        "GET /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/1e8ab944e09cedb2494e73aec7e65f3a58f5fde5897f502188f7f15da795929a",
+        "POST /soc/6fac4d18c912343bf86fa7049364dd4e424ab9c0/048d8556eb3f95b7d186ccced4f5b91f8ba7a1807ec5bd909c4caeccea398743",
+        "GET /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/1e8ab944e09cedb2494e73aec7e65f3a58f5fde5897f502188f7f15da795929a",
+        "POST /feeds/6fac4d18c912343bf86fa7049364dd4e424ab9c0/1e8ab944e09cedb2494e73aec7e65f3a58f5fde5897f502188f7f15da795929a",
+        "GET /bytes/53e98f3d4582c63a30476b897ac7000fa1d81701ca42f52cc2dd3f6f1bb91198"
+      ]
+    },
+    "peers that don’t know the batch yet: the same upload again with the same batch": {
+      "outcomes": [
+        {
+          "value": {
+            "publication": {
+              "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+              "state": "completed",
+              "applicationState": "applied",
+              "kind": "text",
+              "name": "Text",
+              "target": "public",
+              "public": true,
+              "bytes": 29,
+              "progress": 100,
+              "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+              "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+              "verified": true,
+              "message": "Published · retrieval verified",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "prepublishScan": {
+                "findings": 0,
+                "rules": [],
+                "excludedFiles": 0,
+                "metadataStripped": 0,
+                "excludedByUser": 0
+              }
+            },
+            "summary": {
+              "publication": {
+                "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+                "state": "completed",
+                "applicationState": "applied",
+                "kind": "text",
+                "name": "Text",
+                "target": "public",
+                "public": true,
+                "bytes": 29,
+                "progress": 100,
+                "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+                "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+                "verified": true,
+                "message": "Published · retrieval verified",
+                "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "prepublishScan": {
+                  "findings": 0,
+                  "rules": [],
+                  "excludedFiles": 0,
+                  "metadataStripped": 0,
+                  "excludedByUser": 0
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cards": [
+        {
+          "action": "swarm_publish",
+          "operation": "swarm_publish",
+          "label": "Text",
+          "publication": {
+            "kind": "text",
+            "name": "Text",
+            "target": "public",
+            "public": true,
+            "postage": {
+              "status": "ready",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "usable": true,
+              "ttlSeconds": 864000,
+              "estimatedChunks": 2,
+              "estimatedCostPlur": "200000000000",
+              "remainingBytes": 5302500000,
+              "expiry": "ok"
+            },
+            "text": "<h1>hello from the agent</h1>",
+            "bytes": 29,
+            "contentType": "text/html"
+          }
+        }
+      ],
+      "states": [
+        "waiting_postage",
+        "uploading",
+        "waiting_postage",
+        "uploading",
+        "confirming",
+        "verifying",
+        "completed"
+      ],
+      "history": [
+        {
+          "id": 10,
+          "type": "data",
+          "name": "Text",
+          "status": "completed",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+          "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+          "tagUid": 41,
+          "batchIdUsed": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "origin": "freedom://agent",
+          "bytesSize": 29,
+          "timestamp": true,
+          "completedAt": true,
+          "errorMessage": null,
+          "createdAt": false
+        }
+      ],
+      "uploads": [
+        {
+          "name": "data",
+          "headers": {
+            "content-type": "text/html",
+            "swarm-postage-batch-id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "swarm-pin": "true",
+            "swarm-deferred-upload": "false"
+          },
+          "sha256": "3b958c4af4fcdbd4f44f7cd0937beefe639edd6e2ca6ef631c6983167ed1d1ef",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210"
+        },
+        {
+          "name": "data",
+          "headers": {
+            "content-type": "text/html",
+            "swarm-postage-batch-id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "swarm-pin": "true",
+            "swarm-deferred-upload": "false"
+          },
+          "sha256": "3b958c4af4fcdbd4f44f7cd0937beefe639edd6e2ca6ef631c6983167ed1d1ef",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210"
+        }
+      ],
+      "sleeps": ["retry"],
+      "calls": [
+        "GET /stamps",
+        "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        "POST /bzz",
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        "POST /bzz",
+        "GET /tags/41",
+        "GET /bytes/0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210"
+      ]
+    },
+    "a refused upload is a known failure, the batch kept": {
+      "outcomes": [
+        {
+          "error": {
+            "message": "Bad Request: {\"code\":400,\"message\":\"invalid content type\"}",
+            "code": "CAPABILITY_UNAVAILABLE",
+            "suggestedAction": "Check this publication and existing stamps; compare effective remaining capacity. Do not repeat a completed purchase or an upload with unknown outcome."
+          }
+        }
+      ],
+      "cards": [
+        {
+          "action": "swarm_publish",
+          "operation": "swarm_publish",
+          "label": "Text",
+          "publication": {
+            "kind": "text",
+            "name": "Text",
+            "target": "public",
+            "public": true,
+            "postage": {
+              "status": "ready",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "usable": true,
+              "ttlSeconds": 864000,
+              "estimatedChunks": 2,
+              "estimatedCostPlur": "200000000000",
+              "remainingBytes": 5302500000,
+              "expiry": "ok"
+            },
+            "text": "<h1>hello from the agent</h1>",
+            "bytes": 29,
+            "contentType": "text/html"
+          }
+        }
+      ],
+      "states": ["waiting_postage", "uploading", "failed"],
+      "history": [
+        {
+          "id": 11,
+          "type": "data",
+          "name": "Text",
+          "status": "failed",
+          "reference": null,
+          "bzzUrl": null,
+          "tagUid": null,
+          "batchIdUsed": null,
+          "origin": "freedom://agent",
+          "bytesSize": 29,
+          "timestamp": true,
+          "completedAt": true,
+          "errorMessage": "Bad Request: {\"code\":400,\"message\":\"invalid content type\"}",
+          "createdAt": false
+        }
+      ],
+      "uploads": [
+        {
+          "name": "data",
+          "headers": {
+            "content-type": "text/html",
+            "swarm-postage-batch-id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "swarm-pin": "true",
+            "swarm-deferred-upload": "false"
+          },
+          "sha256": "3b958c4af4fcdbd4f44f7cd0937beefe639edd6e2ca6ef631c6983167ed1d1ef",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210"
+        }
+      ],
+      "sleeps": [],
+      "calls": [
+        "GET /stamps",
+        "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        "POST /bzz"
+      ]
+    },
+    "retrieval that fails: completed, unverified, with bee-js’s text": {
+      "outcomes": [
+        {
+          "value": {
+            "publication": {
+              "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+              "state": "completed",
+              "applicationState": "applied",
+              "kind": "text",
+              "name": "Text",
+              "target": "public",
+              "public": true,
+              "bytes": 29,
+              "progress": 100,
+              "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+              "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+              "verified": false,
+              "error": "Not Found: {\"code\":404,\"message\":\"Not Found\"}",
+              "message": "Published · retrieval verification unavailable",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "prepublishScan": {
+                "findings": 0,
+                "rules": [],
+                "excludedFiles": 0,
+                "metadataStripped": 0,
+                "excludedByUser": 0
+              }
+            },
+            "summary": {
+              "publication": {
+                "publicationId": "swarm_pub_ddddddddddddddddddddddd0",
+                "state": "completed",
+                "applicationState": "applied",
+                "kind": "text",
+                "name": "Text",
+                "target": "public",
+                "public": true,
+                "bytes": 29,
+                "progress": 100,
+                "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+                "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+                "verified": false,
+                "error": "Not Found: {\"code\":404,\"message\":\"Not Found\"}",
+                "message": "Published · retrieval verification unavailable",
+                "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "prepublishScan": {
+                  "findings": 0,
+                  "rules": [],
+                  "excludedFiles": 0,
+                  "metadataStripped": 0,
+                  "excludedByUser": 0
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cards": [
+        {
+          "action": "swarm_publish",
+          "operation": "swarm_publish",
+          "label": "Text",
+          "publication": {
+            "kind": "text",
+            "name": "Text",
+            "target": "public",
+            "public": true,
+            "postage": {
+              "status": "ready",
+              "batchId": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "usable": true,
+              "ttlSeconds": 864000,
+              "estimatedChunks": 2,
+              "estimatedCostPlur": "200000000000",
+              "remainingBytes": 5302500000,
+              "expiry": "ok"
+            },
+            "text": "<h1>hello from the agent</h1>",
+            "bytes": 29,
+            "contentType": "text/html"
+          }
+        }
+      ],
+      "states": ["waiting_postage", "uploading", "confirming", "verifying", "completed"],
+      "history": [
+        {
+          "id": 12,
+          "type": "data",
+          "name": "Text",
+          "status": "completed",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+          "bzzUrl": "bzz://0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210",
+          "tagUid": 41,
+          "batchIdUsed": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "origin": "freedom://agent",
+          "bytesSize": 29,
+          "timestamp": true,
+          "completedAt": true,
+          "errorMessage": null,
+          "createdAt": false
+        }
+      ],
+      "uploads": [
+        {
+          "name": "data",
+          "headers": {
+            "content-type": "text/html",
+            "swarm-postage-batch-id": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "swarm-pin": "true",
+            "swarm-deferred-upload": "false"
+          },
+          "sha256": "3b958c4af4fcdbd4f44f7cd0937beefe639edd6e2ca6ef631c6983167ed1d1ef",
+          "reference": "0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210"
+        }
+      ],
+      "sleeps": [],
+      "calls": [
+        "GET /stamps",
+        "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        [
+          "GET /batches/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "GET /chainstate",
+          "GET /stamps/a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+        ],
+        "POST /bzz",
+        "GET /tags/41",
+        "GET /bytes/0cd9103113476626c8137d15d31867e9bec1eb119bb5c3dd789f0a77392cb210"
+      ]
+    },
+    "no batch with room: refused before any upload, with the capacity": {
+      "outcomes": [
+        {
+          "error": {
+            "message": "No postage batch has enough capacity for this upload. Select or purchase a suitable batch. Upload: 100000 bytes; required with safety margin: 150000 bytes; largest usable batch remaining: 40890 bytes.",
+            "code": "POSTAGE_CAPACITY_INSUFFICIENT",
+            "suggestedAction": "Check this publication and existing stamps; compare effective remaining capacity. Do not repeat a completed purchase or an upload with unknown outcome."
+          }
+        }
+      ],
+      "cards": [
+        {
+          "action": "swarm_publish",
+          "operation": "swarm_publish",
+          "label": "site",
+          "publication": {
+            "kind": "folder",
+            "name": "site",
+            "target": "public",
+            "public": true,
+            "postage": {
+              "status": "unknown"
+            },
+            "files": [
+              {
+                "path": "big.bin",
+                "bytes": 100000
+              }
+            ],
+            "bytes": 100000
+          }
+        }
+      ],
+      "states": ["waiting_postage", "failed"],
+      "history": [
+        {
+          "id": 13,
+          "type": "directory",
+          "name": "site",
+          "status": "failed",
+          "reference": null,
+          "bzzUrl": null,
+          "tagUid": null,
+          "batchIdUsed": null,
+          "origin": "freedom://agent",
+          "bytesSize": 100000,
+          "timestamp": true,
+          "completedAt": true,
+          "errorMessage": "No postage batch has enough capacity for this upload. Select or purchase a suitable batch. Upload: 100000 bytes; required with safety margin: 150000 bytes; largest usable batch remaining: 40890 bytes.",
+          "createdAt": false
+        }
+      ],
+      "uploads": [],
+      "sleeps": [],
+      "calls": ["GET /stamps", "GET /stamps"]
+    }
+  }
+}

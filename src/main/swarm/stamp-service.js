@@ -1,26 +1,22 @@
 /**
  * Stamp Service
  *
- * Lists the node's postage batches via bee-js, plus the node's raw `/stamps`
- * for the fields bee-js drops. All bee-js types stay behind this boundary —
- * the renderer receives normalized Freedom batch model objects. Buying, extending and resizing batches, and the chequebook
- * deposit, go through the node's xDAI storage routes instead
+ * Lists the node's postage batches, normalized to the Freedom batch model
+ * the renderer receives. Buying, extending and resizing batches, and the
+ * chequebook deposit, go through the node's xDAI storage routes instead
  * (publish-setup-service.js), which price and pay for them in one step.
  *
- * **On the core's backend** (freedom-core design 0015, "Methods main
- * calls": `swarm.stamps`; SWM-8, the SWM-6 to SWM-9 plan's PR 8.3): in a
- * process whose Swarm backend is `core` (swarm-backend-kind.js, read once),
- * `swarm:get-stamps` reads the batches through the core's `swarm.stamps`
- * (core/swarm-own-calls.js), one `/stamps` read whose batches carry
- * bee-js's `mapPostageBatch` fields as plain numbers and strings beside the
- * node's own `exists`, `propagating` and `batchTTL`, and normalizes each to
- * the same Freedom batch model (`normalizeCoreBatch`). On `js` nothing
- * changes.
+ * **On the core** (freedom-core design 0015, "Methods main calls":
+ * `swarm.stamps`; SWM-8, the SWM-6 to SWM-9 plan's PR 8.3; the core is the
+ * only Swarm backend): `swarm:get-stamps` reads the batches through the
+ * core's `swarm.stamps` (core/swarm-own-calls.js), one `/stamps` read whose
+ * batches carry bee-js's `mapPostageBatch` fields as plain numbers and
+ * strings beside the node's own `exists`, `propagating` and `batchTTL`, and
+ * normalizes each (`normalizeCoreBatch`).
  */
 
 const { ipcMain } = require('electron');
-const { getBee, isPendingStamp, batchIdKey } = require('./swarm-service');
-const antApi = require('./ant-storage-api');
+const { isPendingStamp } = require('./swarm-service');
 const log = require('electron-log');
 
 /**
@@ -106,32 +102,12 @@ async function getStampsFromCore() {
 }
 
 /**
- * List all postage batches, normalized to the Freedom batch model.
- */
-async function getStamps() {
-  if (require('./swarm-backend-kind').swarmBackendKind() === 'core') return getStampsFromCore();
-  const bee = getBee();
-  const [batches, rawRes] = await Promise.all([bee.stamp.getAll(), antApi.getStamps()]);
-  const raw = new Map();
-  if (rawRes.ok && Array.isArray(rawRes.data?.stamps)) {
-    for (const entry of rawRes.data.stamps) {
-      raw.set(batchIdKey(entry.batchID), entry);
-    }
-  }
-  return batches.map((batch) => {
-    const id = batch.batchID;
-    const hex = id && typeof id.toHex === 'function' ? id.toHex() : String(id || '');
-    return normalizeBatch(batch, raw.get(batchIdKey(hex)) || null);
-  });
-}
-
-/**
  * Register IPC handlers for stamp operations.
  */
 function registerSwarmIpc() {
   ipcMain.handle('swarm:get-stamps', async () => {
     try {
-      const stamps = await getStamps();
+      const stamps = await getStampsFromCore();
       return { success: true, stamps };
     } catch (err) {
       log.error('[StampService] Failed to get stamps:', err.message);

@@ -1571,20 +1571,15 @@ async function renameDerivedWallet(index, newName, caller = null) {
 
 /**
  * The Swarm publisher identities that still name account `walletIndex`:
- * main's feed store answers in the run while it writes swarm-feeds.json;
- * once the store is the core's (its hello names `swarm_stores`, design
- * 0015, D3 and D8), the core's `getEthereumWalletIdentityReferences` shell
- * op answers with a promise, in the core's order (ICU root collation),
- * which main keeps.
+ * the feed store is the core's (every hello names `swarm_stores`, design
+ * 0015, D3 and D8), so the core's `getEthereumWalletIdentityReferences`
+ * shell op answers with a promise, in the core's order (ICU root
+ * collation), which main keeps.
  * @param {number} walletIndex
- * @returns {Array|Promise<Array>}
+ * @returns {Promise<Array>}
  */
 function getSwarmPublisherIdentityReferences(walletIndex) {
-  const feeds = require('./swarm/feed-store');
-  if (require('./core/core-client').swarmStoresNamed()) {
-    return feeds.coreOps.getEthereumWalletIdentityReferences(walletIndex);
-  }
-  return feeds.getEthereumWalletIdentityReferences(walletIndex);
+  return require('./swarm/feed-store').coreOps.getEthereumWalletIdentityReferences(walletIndex);
 }
 
 /**
@@ -1628,11 +1623,9 @@ function removalRefusedBeforeCleanup(err) {
  * @param {'chrome'|null} [caller] - the chrome's request, or main's own
  */
 async function deleteDerivedWallet(index, caller = null) {
-  let references =
-    Number.isInteger(index) && index >= 0 ? getSwarmPublisherIdentityReferences(index) : [];
-  // The core's feed store answers with a promise; main's own in this run,
-  // which is never awaited.
-  if (typeof references?.then === 'function') references = await references;
+  // The core's feed store answers with a promise.
+  const references =
+    Number.isInteger(index) && index >= 0 ? await getSwarmPublisherIdentityReferences(index) : [];
   const isSafe = getWalletRecord(index)?.type === WALLET_TYPES.SAFE;
   // Lazy requires (the Safe modules are dependency-light) keep the Safe
   // stack out of ordinary wallet operations.

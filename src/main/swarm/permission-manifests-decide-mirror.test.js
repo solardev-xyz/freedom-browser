@@ -13,7 +13,7 @@
  * The scripted core here answers the decide and holds the grant reads; on
  * the real core, the window.swarm contract suite's
  * `request-access-manifest-allow` and `request-access-manifest-individual`
- * (page-swarm.contract.test.js, FREEDOM_SWARM_CONTRACT_BACKEND=core) play
+ * (page-swarm.contract.test.js) play
  * the same consent.
  */
 

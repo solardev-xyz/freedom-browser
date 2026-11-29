@@ -268,9 +268,8 @@ async function startCore() {
   attachDwebVerify(client, dwebShell);
   // The core's Swarm asks (`shell.swarm_ready`, `shell.swarm_api`,
   // `shell.swarm_part`, `shell.swarm_subscribe`, `shell.swarm_unsubscribe`),
-  // whichever backend serves Swarm: on the JS backend (FREEDOM_SWARM_BACKEND,
-  // design 0015's switch) no parent is admitted, and a stray ask is answered
-  // `ended`, where no handler would end the connection.
+  // for the parents main opens (the core is the only Swarm backend); a stray
+  // ask is answered `ended`, where no handler would end the connection.
   swarmShell = registerSwarmShell(client);
   // The core's Ledger APDUs (`shell.ledger_apdu`, design 0016, LDG-3),
   // carried to the device for the parents main opens; a stray APDU is

@@ -166,7 +166,8 @@ describe('callAnt: one dial per admitted call', () => {
     ).catch((error) => error);
     expect(err?.message).toBe('fetch failed');
     await nextTurn(50);
-    expect(calls).toHaveLength(1);
+    // A stream goes on loopback-upload.js, not fetch: dialled once.
+    expect(calls).toHaveLength(0);
     expect(node.requests).toHaveLength(1);
   });
 
@@ -360,7 +361,7 @@ describe("the backend's request(): a POST body", () => {
     expect(seen.digest).toBe(crypto.createHash('sha256').update(bytes).digest('hex'));
   });
 
-  test("a stream goes chunked, pulled as the socket takes it, with undici's half duplex", async () => {
+  test("a stream goes chunked, pulled as the socket takes it, on Node's http client (loopback-upload.js), not fetch", async () => {
     const seen = readingNode();
     const body = pulledBody({ chunks: 40 });
     const { calls, fetchImpl } = countedFetch();
@@ -370,8 +371,8 @@ describe("the backend's request(): a POST body", () => {
       call({ path: '/bzz?name=site.tar', method: 'POST', body: body.stream })
     );
     expect(reply.status).toBe(201);
-    expect(calls[0].init.duplex).toBe('half');
-    expect(typeof calls[0].init.body.getReader).toBe('function');
+    expect(calls).toHaveLength(0);
+    expect(node.requests).toHaveLength(1);
     expect(node.requests[0].url).toBe('/bzz?name=site.tar');
     expect(node.requests[0].headers['transfer-encoding']).toBe('chunked');
     expect(seen.bytes).toBe(40 * 64 * KIB);

@@ -1780,7 +1780,7 @@ const PAGE_REQUEST_LIMITS = Object.freeze({
   ticketAbove: 1024 * 1024,
 });
 
-// Today's Swarm payload limits (`LIMITS` in swarm-provider-ipc.js), which
+// window.swarm's payload limits (the JS provider's `LIMITS` were these), which
 // the three methods that carry data or files may fill, plus 64 KiB for the
 // rest of the request. A feed entry has publishData's limit, `maxDataBytes`,
 // and its error (freedom-core design 0015, F-4 and question 3, and its

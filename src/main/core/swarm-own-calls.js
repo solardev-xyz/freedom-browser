@@ -10,10 +10,6 @@
  * from PR 8.4, the agent's publication controller and postage readiness;
  * `call()` takes any method with a grammar row (`swarm.feed`'s among them).
  *
- * Only on the core's backend: the executor admits no parent on `js`
- * (`open()` throws there), and the callers pick these by
- * `swarmBackendKind()`.
- *
  * - **The request:** `method` with main's own JSON params (design 0015,
  *   "Main's own node methods' params"), under its watchdog:
  *   `swarm.publish` is an idle method, sent with its idle watchdog

@@ -6,10 +6,9 @@
  * `swarm-manifest-grants.json`, with its projections onto the Swarm grants)
  * and `swarm.history` (the publish history, `publish-history.sqlite`).
  *
- * **On the core's backend from SWM-7's flip.** The core serves these only
- * once a hello names `swarm_stores` (D3; `not_moved` before), which a
- * build's hello does on the core's Swarm backend from PR 7.4, and never on
- * `js` (core-client.js `storeMovedFor`). So every call goes with
+ * **On the core.** The core serves these only once a hello names
+ * `swarm_stores` (D3; `not_moved` before), which every build's hello does
+ * (core-client.js `STORE_MOVED`). So every call goes with
  * `requires: requiresStore('swarm_stores')`, and on any process whose hello
  * didn't echo the name it fails `requirement_unmet` in main, unsent. PRs
  * 6.2 to 6.4 made feed-store.js, permission-manifests.js and

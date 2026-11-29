@@ -185,6 +185,32 @@ function setup({ grantsLoaded } = {}) {
   return { requests, state, execute, timers, trace, tab, named, names, resolutions, resolver };
 }
 
+// window.swarm's methods: the 21 the deleted JS provider knew
+// (swarm-provider-ipc.js `KNOWN_METHODS`), which the core serves.
+const SWARM_KNOWN_METHODS = Object.freeze([
+  'swarm_requestAccess',
+  'swarm_getCapabilities',
+  'swarm_publishData',
+  'swarm_publishFiles',
+  'swarm_getUploadStatus',
+  'swarm_createFeed',
+  'swarm_updateFeed',
+  'swarm_writeFeedEntry',
+  'swarm_readFeedEntry',
+  'swarm_listFeeds',
+  'swarm_publishChunk',
+  'swarm_readChunk',
+  'swarm_readData',
+  'swarm_writeSingleOwnerChunk',
+  'swarm_readSingleOwnerChunk',
+  'swarm_getSigningIdentity',
+  'swarm_getMessagingIdentity',
+  'swarm_subscribe',
+  'swarm_unsubscribe',
+  'swarm_sendPss',
+  'swarm_sendGsoc',
+]);
+
 describe('Swarm reads through main (freedom-core design 0011, PRQ-7a)', () => {
   test('the dispatcher serves every window.swarm method, and the preload sends them all to main', () => {
     expect(SWARM_CONNECT_METHODS).toEqual(['swarm_requestAccess']);
@@ -195,13 +221,8 @@ describe('Swarm reads through main (freedom-core design 0011, PRQ-7a)', () => {
       ...SWARM_PUBLISH_METHODS,
       ...SWARM_FEED_METHODS,
     ]);
-    // Every method main's provider knows: all of window.swarm is main's.
-    const provider = fs.readFileSync(path.join(__dirname, '../swarm/swarm-provider-ipc.js'), 'utf-8');
-    const known = /const KNOWN_METHODS = \[([\s\S]*?)\];/
-      .exec(provider)[1]
-      .match(/'[^']+'/g)
-      .map((m) => m.slice(1, -1));
-    expect([...SWARM_PAGE_METHODS].sort()).toEqual(known.sort());
+    // Every method of window.swarm is main's.
+    expect([...SWARM_PAGE_METHODS].sort()).toEqual([...SWARM_KNOWN_METHODS].sort());
     expect(Object.keys(createSwarmDispatchers({ identityWalletEnabled: () => true, execute: jest.fn() })).sort()).toEqual(
       SWARM_PAGE_METHODS.map((m) => `swarm:${m}`).sort()
     );

@@ -29,7 +29,6 @@ jest.mock('electron-log', () => ({ info: jest.fn(), warn: jest.fn(), error: jest
 jest.mock('../profile-resolver', () => ({ getActiveProfile: () => null }));
 jest.mock('./dweb-verify', () => ({ dwebVerifier: () => null }));
 jest.mock('./naming', () => ({ namingDriver: () => null }));
-jest.mock('../swarm/gsoc-miner', () => ({ mineSigner: jest.fn(), joinJob: jest.fn() }));
 
 const { ShellError } = require('./core-client');
 const { SwarmShell } = require('./swarm-shell');

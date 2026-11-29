@@ -15,7 +15,7 @@ module.exports = {
   collectCoverageFrom: ['src/**/*.js', '!src/**/*.test.js', '!src/renderer/vendor/**'],
   // Coverage thresholds are intentionally below typical "healthy" targets.
   // The Swarm publishing feature landed with heavily-tested services
-  // (swarm-provider-ipc, feed-service, stamp-service, publish-service,
+  // (stamp-service, publish-service,
   // feed-store, swarm-permissions, origin-utils) but a lot of renderer
   // UI glue (stamp-manager, publish-setup, node-status, balance-display)
   // that is manually smoke-tested rather than covered by unit tests.

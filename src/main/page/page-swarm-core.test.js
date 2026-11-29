@@ -31,13 +31,6 @@ jest.mock('../core/dweb-verify', () => ({ dwebVerifier: () => null }));
 jest.mock('../core/naming', () => ({ namingDriver: () => null }));
 // The page's errors leave with no stored API key in them: none here.
 jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => String(text) }));
-// The JS backend: reached only by the JS path's own `execute`.
-const mockSpi = {
-  executeSwarmMethod: jest.fn(async () => ({ result: 'js' })),
-  endDocumentSubscriptions: jest.fn(),
-  endDocumentSubscription: jest.fn(),
-};
-jest.mock('../swarm/swarm-provider-ipc', () => mockSpi);
 
 const { EventEmitter } = require('events');
 const { KIND_ABORT } = require('../core/frame');
@@ -150,7 +143,6 @@ afterEach(async () => {
     harness.core().release();
     await harness.client.stop();
   }
-  mockSpi.executeSwarmMethod.mockClear();
 });
 
 /**
@@ -421,8 +413,6 @@ describe("each window.swarm method goes to the core as swarm.request (0015's pro
     expect(env.shell.stats().parents).toBe(0);
     expect(env.coreRequests.size()).toBe(0);
     expect(env.vaultTimer).toHaveBeenCalledTimes(VAULT_TIMER_METHODS.has(method) ? 1 : 0);
-    // The JS backend is never reached.
-    expect(mockSpi.executeSwarmMethod).not.toHaveBeenCalled();
   });
 
   test('the two timers: 60 s for a chunk read, 300 s for an upload', async () => {
@@ -838,20 +828,5 @@ describe('swarm_unsubscribe never reaches the core (D5)', () => {
       error: { code: -32602, message: 'subscriptionId is required', data: { reason: 'invalid_params' } },
     });
     expect(env.core().requests('swarm.request')).toHaveLength(0);
-    expect(mockSpi.executeSwarmMethod).not.toHaveBeenCalled();
-  });
-});
-
-describe('the JS path, unchanged on js (SWM-7\'s flip picks it by the switch)', () => {
-  test("page-swarm.js's own execute is the JS backend's, with exactly its four arguments", async () => {
-    const dispatchers = createSwarmDispatchers({ identityWalletEnabled: () => true });
-    const context = {
-      requester: { key: KEY, guest: 1, navigation: 1 },
-      method: 'swarm_readChunk',
-      params: { reference: REF },
-    };
-    expect(await dispatchers['swarm:swarm_readChunk'](context)).toEqual({ result: 'js' });
-    expect(mockSpi.executeSwarmMethod).toHaveBeenCalledTimes(1);
-    expect(mockSpi.executeSwarmMethod.mock.calls[0]).toEqual(['swarm_readChunk', { reference: REF }, KEY, undefined]);
   });
 });

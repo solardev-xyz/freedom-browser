@@ -17,7 +17,9 @@
  *   can't start;
  * - a delete whose `hold-lock` is killed mid-delete, as the old identity
  *   directory's removal or the walk begins, leaves a core started then its
- *   new identity directory, and reports the loss.
+ *   new identity directory, and reports the loss; also when the walk can't
+ *   remove the publish history that core opened (Windows), which it spares
+ *   and names, giving that refusal as the loss's cause.
  */
 
 const fs = require('fs');
@@ -157,25 +159,40 @@ describeIfBinary("profile delete and the real freedom-cored's gate", () => {
   // The gate is held for the whole delete only while its holder lives:
   // killed, it releases the lock, and a core can start on the profile while
   // the removal runs. The identity directory moved aside first, so that core
-  // makes a new one, which the removal leaves alone.
-  test.each([
+  // makes a new one, which the removal leaves alone. It opens the profile's
+  // publish history at once (its hello names swarm_stores), which Windows
+  // won't let the walk remove while it is open: that file is spared too,
+  // and the loss is still reported, naming it, the refusal as its cause.
+  // Linux removes an open file, so each moment is also played with
+  // fs-offload refusing the replacement's open publish history as Windows
+  // does, and the delete told it runs on Windows.
+  const PUBLISH_HISTORY = 'publish-history.sqlite';
+  const MOMENTS = [
     [
       "as the old identity directory's removal begins",
       {
-        spied: [fsOffload, 'removePath'],
+        on: 'removePath',
         at: (target) => path.basename(target).startsWith('.identity.deleting-'),
       },
     ],
     [
       'as the walk of the profile begins',
       {
-        spied: [fs.promises, 'readdir'],
+        on: 'readdir',
         at: (dir, record) => path.resolve(dir) === path.resolve(record.dir),
       },
     ],
+  ];
+  test.each([
+    ...MOMENTS.map(([moment, how]) => [moment, '', { ...how, refuseOpen: false }]),
+    ...MOMENTS.map(([moment, how]) => [
+      moment,
+      ', its open publish history refused as Windows refuses it,',
+      { ...how, refuseOpen: true },
+    ]),
   ])(
-    'a delete whose hold-lock is killed %s leaves a core started then its identity directory',
-    async (_moment, { spied, at }) => {
+    'a delete whose hold-lock is killed %s%s leaves a core started then its identity directory',
+    async (_moment, _refusal, { on, at, refuseOpen }) => {
       const appRoot = path.join(root, 'Freedom Dev', 'freedom-browser-abcdef12');
       const lockDir = path.join(root, 'Freedom', 'locks');
       const options = {
@@ -190,6 +207,8 @@ describeIfBinary("profile delete and the real freedom-cored's gate", () => {
       await oldCore.stop();
       fs.writeFileSync(path.join(identityDir, 'old-marker'), 'the deleted profile');
       fs.writeFileSync(path.join(record.dir, 'history.db'), 'h');
+      // The old core made the profile's publish history; the walk meets it.
+      expect(fs.existsSync(path.join(record.dir, PUBLISH_HISTORY))).toBe(true);
 
       let holder = null;
       const gate = (dir, fn) =>
@@ -202,32 +221,75 @@ describeIfBinary("profile delete and the real freedom-cored's gate", () => {
           },
         });
       let replacement = null;
-      const [object, method] = spied;
-      const real = object[method];
-      const spy = jest.spyOn(object, method).mockImplementation(async (target, ...rest) => {
-        if (!replacement && at(target, record)) {
-          const exited = new Promise((resolve) => holder.once('exit', resolve));
-          holder.kill('SIGKILL');
-          await exited;
-          replacement = await started(identityDir, lockDir);
-          fs.writeFileSync(path.join(identityDir, 'new-marker'), 'the new core');
-        }
-        return real.call(object, target, ...rest);
-      });
+      const replace = async () => {
+        const exited = new Promise((resolve) => holder.once('exit', resolve));
+        holder.kill('SIGKILL');
+        await exited;
+        replacement = await started(identityDir, lockDir);
+        fs.writeFileSync(path.join(identityDir, 'new-marker'), 'the new core');
+      };
+      const refused = [];
+      const realReaddir = fs.promises.readdir;
+      const readdirSpy = jest
+        .spyOn(fs.promises, 'readdir')
+        .mockImplementation(async (dir, ...rest) => {
+          if (!replacement && on === 'readdir' && at(dir, record)) await replace();
+          return realReaddir.call(fs.promises, dir, ...rest);
+        });
+      const realRemovePath = fsOffload.removePath;
+      const removeSpy = jest
+        .spyOn(fsOffload, 'removePath')
+        .mockImplementation(async (target, ...rest) => {
+          if (!replacement && on === 'removePath' && at(target, record)) await replace();
+          if (refuseOpen && replacement && path.basename(target).startsWith(PUBLISH_HISTORY)) {
+            // fs-offload's error for Windows's refusal (toError).
+            refused.push(target);
+            throw Object.assign(new Error(`EPERM, Permission denied: '${target}'`), {
+              code: 'EPERM',
+              path: target,
+            });
+          }
+          return realRemovePath.call(fsOffload, target, ...rest);
+        });
 
+      let error;
       try {
-        await expect(
-          deleteProfile(appRoot, 'work', 'Work', { ...options, withCoreGate: gate })
-        ).rejects.toThrow('The profile was deleted, but its core lock was lost during the delete');
+        error = await deleteProfile(appRoot, 'work', 'Work', {
+          ...options,
+          withCoreGate: gate,
+          // Windows's refusal, under Windows's rules.
+          ...(refuseOpen ? { platform: 'win32' } : {}),
+        }).then(
+          () => null,
+          (err) => err
+        );
       } finally {
-        spy.mockRestore();
+        readdirSpy.mockRestore();
+        removeSpy.mockRestore();
       }
 
+      expect(error?.message).toContain(
+        'The profile was deleted, but its core lock was lost during the delete'
+      );
+      if (refuseOpen) {
+        expect(refused.length).toBeGreaterThan(0);
+        expect(error.cause).toMatchObject({ code: 'EPERM', path: refused[0] });
+        // Spared, and named: the replacement has it open.
+        expect(fs.existsSync(path.join(record.dir, PUBLISH_HISTORY))).toBe(true);
+        expect(error.message).toMatch(
+          / A core started since had publish-history\.sqlite.* open, so /
+        );
+      }
       expect(replacement).not.toBeNull();
       await expect(replacement.request('vault.status')).resolves.toMatchObject({ exists: false });
       expect(fs.readFileSync(path.join(identityDir, 'new-marker'), 'utf-8')).toBe('the new core');
       expect(fs.existsSync(path.join(identityDir, 'old-marker'))).toBe(false);
-      expect(fs.readdirSync(record.dir)).toEqual(['identity']);
+      // The replacement core runs on: its hello names swarm_stores (the core
+      // is the only Swarm backend), so the publish history it opened in the
+      // profile's directory is its own; nothing of the deleted profile's is.
+      expect(
+        fs.readdirSync(record.dir).filter((name) => !name.startsWith(PUBLISH_HISTORY))
+      ).toEqual(['identity']);
       expect(loadCatalog(appRoot).profiles.map((p) => p.id)).toEqual(['default']);
     },
     REFUSAL_MS

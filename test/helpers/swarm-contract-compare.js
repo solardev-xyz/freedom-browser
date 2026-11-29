@@ -1,15 +1,16 @@
 /**
- * What window.swarm's contract holds each backend to
+ * What window.swarm's contract holds the core's backend to
  * (src/main/page/page-swarm.contract.test.js), case by case: a run of
  * test/helpers/swarm-contract-backends.js's `runCase` against the case's
- * recorded reference.
+ * recorded reference (the vectors, recorded from the JS reference through
+ * the same dispatcher), with the vectors' deviations asserted as such.
  *
- * `compareCase(backend, kase, record, deviations)` gives `{ problems,
- * deviations }`: every way the run differs from what the contract wants,
- * as text (empty when it holds), and the deviation ids asserted. Its
- * request checks (`requestProblems`, `referenceWants`, `sameRequestsOn`,
- * and `interleaves` for calls made at once) hold the behaviour cases
- * (swarm-contract-cases.js) too.
+ * `compareCase(kase, record)` gives `{ problems, deviations }`: every way
+ * the run differs from what the contract wants, as text (empty when it
+ * holds), and the deviation ids asserted. Its request checks
+ * (`requestProblems`, `coreWants`, `sameRequests`, and `interleaves` for
+ * calls made at once) hold the behaviour cases (swarm-contract-cases.js)
+ * too.
  */
 
 const crypto = require('crypto');
@@ -102,9 +103,7 @@ function sameAnswer(got, want) {
 /**
  * A history row as SQLite hands it back: a number bound to the `name`
  * column (TEXT affinity) reads as its REAL text, `7.0`, as the reference's
- * better-sqlite3 gave it. The JS backend's run uses the in-memory fake
- * (test/helpers/fake-better-sqlite3-publishes.js: CI installs without
- * better-sqlite3's native build), which keeps the number.
+ * better-sqlite3 gave it.
  */
 function sqliteName(row) {
   if (typeof row?.name !== 'number' || !Number.isFinite(row.name)) return row;
@@ -160,34 +159,32 @@ function streamedOnCore(request) {
  * How a request's body must be framed on the wire, which the recorded
  * headers leave out with the rest of the transport's own (Codex round 5
  * on #1390): `null` when it is. The reference (bee-js's fetch, and
- * page-upload.js's `http.request`, which sets `content-length` itself)
- * gives every call but a GET a `content-length` of its body, an empty one
+ * page-upload.js's `http.request`, which set `content-length` themselves)
+ * gave every call but a GET a `content-length` of its body, an empty one
  * 0, and a GET none. So does the core's executor for a call whose body is
  * base64 bytes; a streamed upload (swarm-shell.js "A streamed upload")
  * goes chunked, with no `content-length` (design 0015's
  * `session-transport`: "On either stack a streamed upload goes chunked";
  * `streamedOnCore`).
  */
-function framingProblem(backend, request) {
-  const streamed = backend === 'core' && streamedOnCore(request);
+function framingProblem(request) {
   let want;
   if (request.method === 'GET') want = 'none';
-  else if (streamed) want = 'transfer-encoding: chunked';
+  else if (streamedOnCore(request)) want = 'transfer-encoding: chunked';
   else want = `content-length: ${request.body?.bytes ?? 0}`;
   return request.framing === want ? null : `framed ${request.framing}, not ${want}`;
 }
 
 /**
- * A request as both backends are compared: what crossed to the node. On
- * `core`, main's executor makes every call, with main's own headers
- * first, so those headers are left out on both sides, and so is the
- * caller's transport (`via`).
+ * A request as it is compared: what crossed to the node. Main's executor
+ * makes every call, with main's own headers first, so those headers are
+ * left out on both sides (the run's and the reference's), and so is the
+ * reference's transport (`via`).
  */
-function wire(request, backend = 'js') {
-  const out = backend === 'js' ? { via: request.via } : {};
-  Object.assign(out, { method: request.method, path: request.path });
+function wire(request) {
+  const out = { method: request.method, path: request.path };
   if (request.query?.length) out.query = request.query;
-  const headers = backend === 'js' ? request.headers || [] : (request.headers || []).filter((h) => !isMain(h));
+  const headers = (request.headers || []).filter((h) => !isMain(h));
   if (headers.length) out.headers = headers;
   if (request.body) out.body = request.body;
   out.status = request.status ?? null;
@@ -213,7 +210,7 @@ function coreWants(requests) {
       out.push({ walk: request.path.slice('/bytes/'.length) });
       continue;
     }
-    const want = wire(request, 'core');
+    const want = wire(request);
     if (request.deviation === 'index-probe') want.headers = [...(want.headers || []), ['swarm-only-root-chunk', 'true']];
     out.push(want);
   }
@@ -233,22 +230,20 @@ function onlySig(query) {
 const isSocUpload = (request) => request?.method === 'POST' && request.path.startsWith('/soc/');
 
 /**
- * What every request a step made must hold on `backend`, whichever case
- * made it (the vectors' and the behaviour cases', Codex round 3 on #1391):
- * on `core` main's own two headers (`mainHeadersMissing`); on both its
- * framing (`framingProblem`); and a SOC upload's one `sig`, 65 bytes in
- * lower-case hex, that the node found its owner's (`soc_valid`).
- * `requests` are runCase's records of step `k`'s; each problem as text.
+ * What every request a step made must hold, whichever case made it (the
+ * vectors' and the behaviour cases', Codex round 3 on #1391): main's own
+ * two headers (`mainHeadersMissing`); its framing (`framingProblem`); and
+ * a SOC upload's one `sig`, 65 bytes in lower-case hex, that the node found
+ * its owner's (`soc_valid`). `requests` are runCase's records of step
+ * `k`'s; each problem as text.
  */
-function requestProblems(backend, k, requests) {
+function requestProblems(k, requests) {
   const problems = [];
   for (const r of requests) {
     const at = `step ${k}: ${r.method} ${r.path}`;
-    if (backend === 'core') {
-      const lack = mainHeadersMissing(r);
-      if (lack) problems.push(`${at} ${lack}`);
-    }
-    const framing = framingProblem(backend, r);
+    const lack = mainHeadersMissing(r);
+    if (lack) problems.push(`${at} ${lack}`);
+    const framing = framingProblem(r);
     if (framing) problems.push(`${at} ${framing}`);
     if (!isSocUpload(r)) continue;
     const sig = onlySig(r.query);
@@ -311,9 +306,11 @@ function sameWalk(got, walk) {
 }
 
 /**
- * Whether the core's requests are `wants`, each in order, a `{ walk }`
- * mark standing for that root's verified walk (`walks`, by root: the
- * step's, from runCase).
+ * Whether the core's requests (`got`, as `wire` gives them) are `wants`
+ * (`coreWants`'), each in order, as compareCase compares a vectors step: a
+ * feed update's SOC taken at the reference's clock when the core's was
+ * within the run's `window` (`retimedSoc`), a `{ walk }` mark standing for
+ * that root's verified walk (`walks`, by root: the step's, from runCase).
  */
 function sameRequests(got, wants, { window, walks = {} } = {}) {
   let at = 0;
@@ -331,26 +328,12 @@ function sameRequests(got, wants, { window, walks = {} } = {}) {
   return at === got.length;
 }
 
-/** The reference's requests (as the vectors record them) as `backend` must make them: `coreWants` on `core`, else `wire`. */
-const referenceWants = (backend, requests) => (backend === 'core' ? coreWants(requests) : requests.map((r) => wire(r)));
-
-/**
- * Whether a step's requests (`got`, as `wire` gives them) are `wants`
- * (`referenceWants`'), as compareCase compares a vectors step: in order,
- * on `core` with `sameRequests` (the run's `window` for a feed update's
- * clock, its `walks`), on `js` exactly.
- */
-function sameRequestsOn(backend, got, wants, { window, walks } = {}) {
-  if (backend === 'core') return sameRequests(got, wants, { window, walks });
-  return isDeepStrictEqual(got.map(strip), wants);
-}
-
 /**
  * Whether `got` (a step's requests, as `wire` gives them) is the requests
- * of `sequences` made at once (each a list of `referenceWants`'): every
+ * of `sequences` made at once (each a list of `coreWants`'): every
  * request one of theirs, exactly, each sequence's in its own order, none
  * missing and none over. Only the order between sequences is free. A
- * `{ walk }` mark (on `core`) is that root's verified walk (`walks`): the
+ * `{ walk }` mark is that root's verified walk (`walks`): the
  * requests that are the walk's must be it (`sameWalk`, the calls it holds
  * open at once in any order), all after what comes before the mark in its
  * sequence and before what comes after it.
@@ -428,6 +411,9 @@ function strip(request) {
   return rest;
 }
 
+/** A refusal's text's wait, in whole seconds: "Retry in 60 s." */
+const RETRY_IN = /Retry in (\d+) s/g;
+
 /**
  * The core's clock writes the times the reference's fixed clock did
  * (`clocks`: the case's and its steps'): a number or an ISO time the run
@@ -438,6 +424,30 @@ function clockFixer(clocks, window) {
   const iso = new Set(clocks.map((t) => new Date(t).toISOString()));
   const within = (t) => t >= window.from - 1000 && t <= window.to + 1000;
   const spent = window.to - window.from + 1000;
+  /*
+   * An error's text with the wait its `data.retryAfterMs` gives, which the
+   * same running clock shortened (`fixed`: the error with that wait taken
+   * as the reference's): the text differs from the reference's in its one
+   * "Retry in N s" alone, N is the core's wait in seconds rounded up, as
+   * the core writes it, and N is within the run's seconds of the
+   * reference's (which that wait taken as the reference's implies; the
+   * text is held to it all the same). Taken as the reference's text;
+   * anything else stays.
+   */
+  const fixRetryText = (fixed, got, want) => {
+    const gotMs = got.data?.retryAfterMs;
+    const wantMs = want.data?.retryAfterMs;
+    if (typeof got.message !== 'string' || typeof want.message !== 'string') return fixed;
+    if (typeof gotMs !== 'number' || typeof wantMs !== 'number' || fixed.data?.retryAfterMs !== wantMs) return fixed;
+    const waits = [...want.message.matchAll(RETRY_IN)];
+    if (waits.length !== 1) return fixed;
+    const [{ 0: text, 1: wantSeconds, index }] = waits;
+    const n = Math.ceil(gotMs / 1000);
+    const reference = Number(wantSeconds);
+    if (reference !== Math.ceil(wantMs / 1000) || n > reference || n < reference - Math.ceil(spent / 1000)) return fixed;
+    const shortened = `${want.message.slice(0, index)}Retry in ${n} s${want.message.slice(index + text.length)}`;
+    return got.message === shortened ? { ...fixed, message: want.message } : fixed;
+  };
   const fix = (got, want, key) => {
     if (typeof want === 'number' && clocks.includes(want) && typeof got === 'number' && within(got)) return want;
     // A wait the core's running clock has shortened since its window began.
@@ -447,7 +457,8 @@ function clockFixer(clocks, window) {
     if (typeof want === 'string' && iso.has(want) && typeof got === 'string' && within(Date.parse(got))) return want;
     if (Array.isArray(got) && Array.isArray(want)) return got.map((item, i) => fix(item, want[i]));
     if (got && want && typeof got === 'object' && typeof want === 'object' && !Array.isArray(got)) {
-      return Object.fromEntries(Object.entries(got).map(([name, value]) => [name, fix(value, want[name], name)]));
+      const fixed = Object.fromEntries(Object.entries(got).map(([name, value]) => [name, fix(value, want[name], name)]));
+      return fixRetryText(fixed, got, want);
     }
     return got;
   };
@@ -469,39 +480,27 @@ const promptsOf = (step) => (step.events || []).filter((e) => e.prompt).map((e) 
 
 /**
  * The vectors' `core` answers the browser's own route test now reads
- * otherwise: the suite holds these cases to the reference's answer on both
- * backends, and counts them. Not changed here: they are freedom-core's
- * vectors to update.
+ * otherwise: the suite holds these cases to the reference's answer, and
+ * counts them. Not changed here: they are freedom-core's vectors to
+ * update.
  */
 const KNOWN_CORE_VECTOR_DIFFERENCES = Object.freeze({
   'subscribe-gsoc-topic-remote-node-tor':
     "Tor on, no proxy, a node at a normal address: the vectors' core answer refuses it (subscribe-proxy, written " +
     'before design 0015\'s 2026-11-28 amendment, "Question 4\'s test"); Freedom\'s Tor carries `.onion` names only, so ' +
-    "main's route test reads the node DIRECT and both backends subscribe, as the reference did. A core vectors update, " +
+    "main's route test reads the node DIRECT and the core subscribes, as the reference did. A core vectors update, " +
     'after the user answers U-1 (the SWM-6 to SWM-9 plan, point 14)',
 });
 
 /**
- * The deviations both backends run, held on `js` too: `subscribe-proxy`'s
- * refusal is main's own route test (subscription-registry.js, SWM-7's PR
- * 7.3); `feed-entry-bound` is question 3's 10 MiB cap on a feed entry
- * (freedom-core design 0015, F-4), which the JS provider checks too since
- * #1233's check came to `integration/rust-core` with the feed entry's page
- * size class (swarm-provider-ipc.js `handleWriteFeedEntry`), so a page gets
- * the same refusal, before any node call, on either.
+ * The deviation a case is held to, or null for the reference's answers. A
+ * known core-vectors difference (`KNOWN_CORE_VECTOR_DIFFERENCES`) is held
+ * to the reference. `subscribe-proxy`'s refusal is main's own route test
+ * (subscription-registry.js, SWM-7's PR 7.3).
  */
-const ON_BOTH = new Set(['subscribe-proxy', 'feed-entry-bound']);
-
-/**
- * The deviation a case is held to on `backend`, or null for the
- * reference's answers. Every other deviation is the core's alone
- * (`ON_BOTH`). A known core-vectors difference
- * (`KNOWN_CORE_VECTOR_DIFFERENCES`) is held to the reference on both.
- */
-function deviationOn(backend, kase) {
+function deviationOf(kase) {
   if (!kase.deviation || Object.hasOwn(KNOWN_CORE_VECTOR_DIFFERENCES, kase.id)) return null;
-  if (ON_BOTH.has(kase.deviation)) return kase.deviation;
-  return backend === 'core' ? kase.deviation : null;
+  return kase.deviation;
 }
 
 /** The core's text for each transport failure class (fc-swarm-provider machine/node.rs). */
@@ -520,8 +519,8 @@ function deviationWant(kase) {
 }
 
 /**
- * A prompt's view on `core`, its Ethereum wallet identities as the
- * reference showed them: the core's vault always holds the main wallet
+ * A prompt's view, its Ethereum wallet identities as the reference showed
+ * them: the core's vault always holds the main wallet
  * (index 0, `Main Wallet`, which can't be removed), where the generator's
  * vault listed no account, so the reference showed no owner and the label
  * `Ethereum wallet`. Only those two, only for the main wallet's identity
@@ -547,11 +546,9 @@ function walletLabels(prompt, want, mainWallet) {
 
 /**
  * `(got, want) => got` with each time the core's clock wrote within the
- * run taken as the case's (`clockFixer`); the identity on `js`, whose
- * clock is the case's.
+ * run taken as the case's (`clockFixer`).
  */
-function timeFixer(backend, kase, record) {
-  if (backend !== 'core') return (got) => got;
+function timeFixer(kase, record) {
   const clocks = [kase.clock, ...kase.steps.map((step) => step.clock).filter((t) => t !== undefined)];
   return clockFixer(clocks, record.window);
 }
@@ -600,11 +597,10 @@ function deviationAfter(kase, how, answer) {
   return { feeds: kase.after.feeds, history: kase.after.history.map(failed) };
 }
 
-function compareCase(backend, kase, record) {
+function compareCase(kase, record) {
   const problems = [];
-  const deviation = deviationOn(backend, kase);
-  const clocks = [kase.clock, ...kase.steps.map((step) => step.clock).filter((t) => t !== undefined)];
-  const fix = backend === 'core' ? clockFixer(clocks, record.window) : (got) => got;
+  const deviation = deviationOf(kase);
+  const fix = timeFixer(kase, record);
   const how = deviation ? deviationWant(kase) : 'reference';
   const last = kase.steps.length - 1;
   // The core's answer in the deviation's place, for its stores.
@@ -613,20 +609,20 @@ function compareCase(backend, kase, record) {
     const ran = record.steps[k];
     if (ran.skipped) return;
     const got = 'error' in ran ? { error: ran.error } : { result: ran.result };
-    problems.push(...requestProblems(backend, k, ran.requests));
-    const gotRequests = ran.requests.map((r) => wire(r, backend));
-    let wantRequests = referenceWants(backend, step.requests || []);
+    problems.push(...requestProblems(k, ran.requests));
+    const gotRequests = ran.requests.map((r) => wire(r));
+    let wantRequests = coreWants(step.requests || []);
     let want = expectedAnswer(step);
     if (how === 'exact' && k === last) {
       want = 'error' in kase.core ? { error: kase.core.error } : { result: kase.core.result };
       deviated = want;
       if (kase.core.requests) {
         // The vector names the core's requests.
-        wantRequests = kase.core.requests.map((r) => wire(r, backend));
+        wantRequests = kase.core.requests.map((r) => wire(r));
       } else if (kase.core_before === 'any node call' || deviation === 'subscribe-proxy') {
         // Refused before any node call: F-4's bound before the upload; the
         // route test before the subscribe's probe (subscription-registry.js
-        // `checkRoute`, both backends).
+        // `checkRoute`).
         wantRequests = [];
       } else if ('error' in kase.core) {
         // A refusal of the core's own, mid-way: the reference's requests
@@ -670,14 +666,14 @@ function compareCase(backend, kase, record) {
     } else if (!sameAnswer(fix(got, want), want)) {
       problems.push(`step ${k} answer: ${show(got)} against ${show(want)}`);
     }
-    const same = sameRequestsOn(backend, gotRequests, wantRequests, { window: record.window, walks: ran.walks });
+    const same = sameRequests(gotRequests, wantRequests, { window: record.window, walks: ran.walks });
     if (!same) problems.push(`step ${k} requests: ${show(gotRequests)} against ${show(wantRequests)}`);
     if (deviation === 'stamps-one-read') {
       const reads = gotRequests.filter((r) => r.method === 'GET' && r.path === '/stamps').length;
       if (reads > 1) problems.push(`step ${k}: ${reads} GET /stamps, against one`);
     }
     const wantPrompts = promptsOf(step);
-    const gotPrompts = backend === 'core' ? ran.prompts.map((p, i) => walletLabels(p, wantPrompts[i], record.mainWallet)) : ran.prompts;
+    const gotPrompts = ran.prompts.map((p, i) => walletLabels(p, wantPrompts[i], record.mainWallet));
     if (!isDeepStrictEqual(gotPrompts, wantPrompts)) {
       problems.push(`step ${k} prompts: ${show(ran.prompts)} against ${show(wantPrompts)}`);
     }
@@ -696,8 +692,8 @@ function compareCase(backend, kase, record) {
   if (fixedText(record.after.feeds, wantAfter.feeds, fix) !== wantAfter.feeds) {
     problems.push(`feeds after: ${show(record.after.feeds)} against ${show(wantAfter.feeds)}`);
   }
-  const rows = backend === 'core' ? byId(record.after.history) : record.after.history;
-  const wantRows = backend === 'core' ? byId(wantAfter.history) : wantAfter.history;
+  const rows = byId(record.after.history);
+  const wantRows = byId(wantAfter.history);
   if (!isDeepStrictEqual(fix(rows.map(sqliteName), wantRows), wantRows)) {
     problems.push(`history after: ${show(record.after.history)} against ${show(wantAfter.history)}`);
   }
@@ -708,25 +704,22 @@ function compareCase(backend, kase, record) {
 
 /**
  * The vectors' cases the core's backend can't be played on as they were
- * recorded, each with why. The suite plays them on `js` and counts them
- * left out on `core`.
+ * recorded, each with why. The suite counts them left out.
  */
 const LEFT_OUT_ON_CORE = Object.freeze({
   'read-chunk-request-budget-window':
     "a step at a later clock (the read budget's next window): the core keeps its own clock, which nothing here moves",
   'send-pss-targets-megabyte':
-    "1 MiB of targets: past every request's 1 MiB bound (shared/page-request-bounds.js), which page-requests answers before either backend",
+    "1 MiB of targets: past every request's 1 MiB bound (shared/page-request-bounds.js), which page-requests answers before the backend",
   'capabilities-grants-unavailable':
-    "main's grant mirror not loaded: the JS backend reads the core's grants through it; the core's backend reads its own",
+    "main's grant mirror not loaded: the reference read the grants through it; the core's backend reads its own",
 });
 
 /** The run's counts, printed after the suite. */
-function summary(backend, seen, outside) {
-  const lines = [`[swarm contract] ${backend}: ${seen.played} cases played`];
+function summary(seen, outside) {
+  const lines = [`[swarm contract] core: ${seen.played} cases played`];
   lines.push(`  left out (executeSwarmMethod with no page, not window.swarm through the dispatcher): ${outside.length}`);
-  if (backend === 'core') {
-    for (const [id, why] of Object.entries(LEFT_OUT_ON_CORE)) lines.push(`  left out on core: ${id} (${why})`);
-  }
+  for (const [id, why] of Object.entries(LEFT_OUT_ON_CORE)) lines.push(`  left out on core: ${id} (${why})`);
   for (const id of Object.keys(KNOWN_CORE_VECTOR_DIFFERENCES)) {
     lines.push(`  known core-vectors difference, held to the reference: ${id}`);
   }
@@ -738,13 +731,13 @@ module.exports = {
   KNOWN_CORE_VECTOR_DIFFERENCES,
   LEFT_OUT_ON_CORE,
   compareCase,
-  deviationOn,
+  coreWants,
+  deviationOf,
   expectedAnswer,
   interleaves,
-  referenceWants,
   requestProblems,
   sameAnswer,
-  sameRequestsOn,
+  sameRequests,
   summary,
   timeFixer,
   wire,

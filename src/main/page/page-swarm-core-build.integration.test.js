@@ -1,16 +1,14 @@
 /**
- * SWM-7's flip against the real freedom-cored (freedom-core design 0015,
- * SWM-6's and SWM-7's Done-when, D3 and the 2026-11-28 amendment; the
- * SWM-6 to SWM-9 plan's PR 7.4 and section 5): a development build with
- * FREEDOM_SWARM_BACKEND=core, as main runs it, with nothing of the flip's
- * chosen by the test.
+ * window.swarm on the core, as a development build runs it, against the
+ * real freedom-cored (freedom-core design 0015, SWM-6's and SWM-7's
+ * Done-when, D3 and the 2026-11-28 amendment; the SWM-6 to SWM-9 plan's PR
+ * 7.4 and section 5), with nothing of the backend's chosen by the test.
  *
- * - **The build's own hello** (core-client.js `storeMovedFor` the latched
- *   backend) names `swarm_stores`, and the pinned core takes it.
- * - **page-swarm.js's default deps** pick page-swarm-core.js's backend:
+ * - **The build's own hello** (core-client.js `STORE_MOVED`) names
+ *   `swarm_stores`, and the pinned core takes it.
+ * - **page-swarm.js's default deps** are page-swarm-core.js's backend:
  *   every window.swarm method but `swarm_unsubscribe` reaches the core as
- *   one `swarm.request`, and the JS provider is never called. Only the UI's
- *   boundaries are the test's (the document, its prompts, custody, the
+ *   one `swarm.request`. Only the UI's boundaries are the test's (the document, its prompts, custody, the
  *   setup screen); the grants, the stores' clients, main's executor
  *   (core/swarm-shell.js, production's registration), `approval.recheck`
  *   (the EIP-1193 relay's, attached as core-process.js attaches it) and
@@ -32,9 +30,9 @@
  *   their backups, temporary, `-wal` and `-shm` files, and the legacy
  *   publish-history.json), and on Linux holds none open; the core wrote
  *   them (the feed's record, the history's rows).
- * - **The GSOC worker idle:** a spy on `worker_threads.Worker` sees no
+ * - **No worker in main:** a spy on `worker_threads.Worker` sees no
  *   worker constructed while the core mined the GSOC subscription's and
- *   send's keys.
+ *   send's keys (main has no miner since the JS backend went).
  * - **A feed entry's size class through main's page-requests** (design
  *   0015's amendment to 0011: `publishData`'s, to match F-4's 10 MiB bound,
  *   question 3): the real page-documents and page-requests in front of the
@@ -79,7 +77,7 @@ const BINARY = coredBinary();
 const describeIfCore = BINARY ? describe : describe.skip;
 
 const KEY = 'https://app.example';
-const PASSWORD = 'swarm-flip-pass-1';
+const PASSWORD = 'swarm-core-build-pass-1';
 const ABANDON =
   'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 const b64 = (text) => Buffer.from(text, 'utf8').toString('base64');
@@ -238,7 +236,7 @@ function fakeWebSockets() {
   return { sockets, restore: () => (globalThis.WebSocket = real) };
 }
 
-describeIfCore("window.swarm on the core's backend, the build's own flip (real freedom-cored)", () => {
+describeIfCore("window.swarm on the core's backend, as the build runs it (real freedom-cored)", () => {
   const world = {
     dir: null,
     node: null,
@@ -254,7 +252,6 @@ describeIfCore("window.swarm on the core's backend, the build's own flip (real f
   let ws = null;
   let main = null;
   let dispatchers = null;
-  let savedBackend;
   let consoleWas = null;
 
   /** A prompt's answer: approve, picking the site's active identity where it may, else the new one. */
@@ -345,7 +342,7 @@ describeIfCore("window.swarm on the core's backend, the build's own flip (real f
     const mock = (rel, factory) => jest.doMock(SRC_PATH(rel), factory);
     jest.doMock('electron', () => electron(), { virtual: true });
     jest.doMock('electron-log', () => SILENT);
-    // Every worker main would start, kept (the GSOC miner's among them).
+    // Every worker main would start, kept.
     jest.doMock('node:worker_threads', () => {
       const actual = jest.requireActual('node:worker_threads');
       class SpiedWorker extends actual.Worker {
@@ -428,19 +425,16 @@ describeIfCore("window.swarm on the core's backend, the build's own flip (real f
   }
 
   beforeAll(async () => {
-    world.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-flip-'));
+    world.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-core-build-'));
     fs.writeFileSync(path.join(world.dir, 'settings.json'), JSON.stringify({ enableIdentityWallet: true }));
     world.node = await startStoringNode();
     ws = fakeWebSockets();
     // The whole session, from the client's construction on.
     watch = watchFileTouches(isStoreFile, { skip: [__filename] });
-    savedBackend = process.env.FREEDOM_SWARM_BACKEND;
     // The stores' own console lines (swarm-permissions.js and
     // permission-manifests.js log there) stay out of the run's output.
     consoleWas = { log: console.log, info: console.info };
     Object.assign(console, { log() {}, info() {} });
-    // A development build's switch, read once, as main reads it.
-    process.env.FREEDOM_SWARM_BACKEND = 'core';
     jest.resetModules();
     mockBoundaries();
 
@@ -473,10 +467,8 @@ describeIfCore("window.swarm on the core's backend, the build's own flip (real f
       shell
     );
 
-    // As index.js registers them, on either backend.
-    const provider = require(SRC_PATH('swarm/swarm-provider-ipc.js'));
-    jest.spyOn(provider, 'executeSwarmMethod');
-    provider.registerSwarmProviderIpc();
+    // As index.js registers them.
+    require(SRC_PATH('swarm/swarm-provider-ipc.js')).registerSwarmProviderIpc();
     require(SRC_PATH('swarm/feed-store.js')).registerFeedStoreIpc();
     require(SRC_PATH('swarm/permission-manifests.js')).registerPermissionManifestIpc();
     require(SRC_PATH('swarm/publish-history.js')).registerPublishHistoryIpc();
@@ -491,8 +483,6 @@ describeIfCore("window.swarm on the core's backend, the build's own flip (real f
       routeToSetup: (_requester, reason) => world.events.push({ route_to_setup: reason }),
     });
     main = {
-      provider,
-      backendKind: require(SRC_PATH('swarm/swarm-backend-kind.js')).swarmBackendKind,
       coreClient: require(SRC_PATH('core/core-client.js')),
       stores: require(SRC_PATH('core/swarm-stores.js')),
     };
@@ -509,16 +499,14 @@ describeIfCore("window.swarm on the core's backend, the build's own flip (real f
     }
     await world.client?.stop();
     await world.node?.close();
-    if (savedBackend === undefined) delete process.env.FREEDOM_SWARM_BACKEND;
-    else process.env.FREEDOM_SWARM_BACKEND = savedBackend;
     fs.rmSync(world.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
-  test("the build's hello names swarm_stores on core, and the core takes it", () => {
-    expect(main.backendKind()).toBe('core');
+  test("the build's hello names swarm_stores, and the core takes it", () => {
     expect(main.coreClient.swarmStoresNamed()).toBe(true);
     const sent = world.client.service.helloParams(world.client).store_moved;
-    expect(sent).toEqual([...main.coreClient.STORE_MOVED, 'swarm_stores']);
+    expect(sent).toEqual([...main.coreClient.STORE_MOVED]);
+    expect(sent).toContain('swarm_stores');
     expect(world.hello.store_moved).toEqual(sent);
   });
 
@@ -768,13 +756,12 @@ describeIfCore("window.swarm on the core's backend, the build's own flip (real f
     expect(ws.sockets[0].readyState).toBe(3);
   });
 
-  test('the JS provider was never called, and the core never restarted', () => {
-    expect(main.provider.executeSwarmMethod).not.toHaveBeenCalled();
+  test('the core never restarted, and nothing went to the setup screen', () => {
     expect(world.exits).toEqual([]);
     expect(world.events.filter((e) => e.route_to_setup)).toEqual([]);
   });
 
-  test("the GSOC worker stayed idle: no worker was started while the core mined", () => {
+  test('main started no worker while the core mined the GSOC keys', () => {
     expect(world.workers).toEqual([]);
   });
 

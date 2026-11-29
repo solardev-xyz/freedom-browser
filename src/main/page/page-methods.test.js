@@ -14,8 +14,6 @@ const {
 const SRC = path.resolve(__dirname, '..', '..');
 const read = (file) => fs.readFileSync(path.join(SRC, file), 'utf8');
 
-const literals = (text) => [...text.matchAll(/'([A-Za-z0-9_]+)'/g)].map((m) => m[1]);
-
 function between(source, start, end) {
   const from = source.indexOf(start);
   expect(from).toBeGreaterThanOrEqual(0);
@@ -67,7 +65,31 @@ const DISPATCHER_METHODS = [
   'eth_signTypedData_v4',
   'eth_sign',
 ];
-const SWARM_KNOWN_METHODS = literals(between(read('main/swarm/swarm-provider-ipc.js'), 'const KNOWN_METHODS = [', '];'));
+// window.swarm's methods: the 21 the deleted JS provider knew
+// (swarm-provider-ipc.js `KNOWN_METHODS`), which the core serves.
+const SWARM_KNOWN_METHODS = Object.freeze([
+  'swarm_requestAccess',
+  'swarm_getCapabilities',
+  'swarm_publishData',
+  'swarm_publishFiles',
+  'swarm_getUploadStatus',
+  'swarm_createFeed',
+  'swarm_updateFeed',
+  'swarm_writeFeedEntry',
+  'swarm_readFeedEntry',
+  'swarm_listFeeds',
+  'swarm_publishChunk',
+  'swarm_readChunk',
+  'swarm_readData',
+  'swarm_writeSingleOwnerChunk',
+  'swarm_readSingleOwnerChunk',
+  'swarm_getSigningIdentity',
+  'swarm_getMessagingIdentity',
+  'swarm_subscribe',
+  'swarm_unsubscribe',
+  'swarm_sendPss',
+  'swarm_sendGsoc',
+]);
 const RADICLE_METHOD_TIERS = [
   ...between(read('main/radicle/radicle-provider-ipc.js'), 'const METHOD_TIERS = {', '};').matchAll(
     /^\s*(radicle_[A-Za-z]+):/gm
@@ -274,7 +296,6 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
     // A switch's chainChanged, sent as the core selects the chain (APB-4a).
     add('ethereum', read('main/page/page-eip1193.js'), /context\.sendEvent\([A-Za-z]+, '([A-Za-z]+)'/g);
     add('ethereum', read('main/page/page-events.js'), /sendAll\(targets, '([A-Za-z]+)'/g);
-    add('swarm', read('main/swarm/swarm-provider-ipc.js'), /event: '([A-Za-z]+)'/g);
     // Main's own Swarm events, for a page's requests through main (PRQ-7b).
     add(
       'swarm',
