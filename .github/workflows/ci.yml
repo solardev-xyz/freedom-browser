@@ -352,8 +352,8 @@ jobs:
           - target: mac-x64
             os: macos-15-intel
             migration: false
-            ipfsd: ''
-            ipfsd_target: ''
+            ipfsd: mac-x64/freedom-ipfsd
+            ipfsd_target: darwin-x64
             radicle: mac-x64
             radicled: mac-x64/freedom-radicled
             radicle_flags: --mac --x64
@@ -372,8 +372,8 @@ jobs:
           - target: linux-arm64
             os: ubuntu-24.04-arm
             migration: false
-            ipfsd: ''
-            ipfsd_target: ''
+            ipfsd: linux-arm64/freedom-ipfsd
+            ipfsd_target: linux-arm64
             radicle: linux-arm64
             radicled: linux-arm64/freedom-radicled
             radicle_flags: --linux --arm64
