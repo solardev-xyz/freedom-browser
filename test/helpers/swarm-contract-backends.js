@@ -76,18 +76,23 @@ function coredBinary() {
 }
 
 /**
- * The vectors the suite needs, or null: swarm.json and keys.json
- * (test/helpers/swarm-vectors.js). Missing when FREEDOM_CORE_SWARM_VECTORS
- * names a directory, or with FREEDOM_CORED_SWARM_TEST=1, they fail the suite.
+ * The vectors the suite needs, or null (the suite skips): swarm.json and
+ * keys.json (test/helpers/swarm-vectors.js). With FREEDOM_CORED_SWARM_TEST=1
+ * missing ones fail the suite. Other suites' runs name a vectors directory
+ * of their own sparse checkout (the `test` job's coverage run), which may
+ * hold neither: the suite then skips, as it does without the binary.
  */
 function contractVectors() {
   const swarm = swarmVectors('swarm.json');
   const keys = swarmVectors('keys.json');
   if (swarm && keys) return { swarm, keys: testKeys(keys) };
-  if (process.env.FREEDOM_CORE_SWARM_VECTORS) {
-    throw new Error('FREEDOM_CORE_SWARM_VECTORS names no directory with swarm.json and keys.json');
+  if (REQUIRED) {
+    throw new Error(
+      process.env.FREEDOM_CORE_SWARM_VECTORS
+        ? 'FREEDOM_CORED_SWARM_TEST=1: FREEDOM_CORE_SWARM_VECTORS names no directory with swarm.json and keys.json'
+        : "FREEDOM_CORED_SWARM_TEST=1 needs freedom-core's Swarm vectors: set FREEDOM_CORE_SWARM_VECTORS"
+    );
   }
-  if (REQUIRED) throw new Error("FREEDOM_CORED_SWARM_TEST=1 needs freedom-core's Swarm vectors: set FREEDOM_CORE_SWARM_VECTORS");
   return null;
 }
 
