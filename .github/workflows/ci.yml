@@ -328,10 +328,9 @@ jobs:
   # Native-addon and cross-platform jest checks for every shipped target, one
   # runner per target. `migration` runs on the three desktop OS families
   # (macos-15 stands in for the former macos-latest, the same arm64 image).
-  # `ipfsd` is this runner's freedom-ipfsd binary, run on mac-arm64,
-  # linux-x64 and win-x64, and `ipfsd_target` the Node `platform-arch` its
-  # smoke expects; `radicled` its freedom-radicled binary, published for
-  # every target.
+  # `ipfsd` is this runner's freedom-ipfsd binary and `ipfsd_target` the
+  # Node `platform-arch` its smoke expects; `radicled` its freedom-radicled
+  # binary. Both services are published for, and run on, every target.
   native-addons:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.code != 'false' }}
