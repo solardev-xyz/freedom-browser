@@ -82,7 +82,7 @@ Do not post credentials, seed phrases, private keys, or sensitive logs in public
 - [Contract-hosted applications (ERC-8244)](docs/protocols/onchain-apps.md)
 - [Swarm provider API](docs/swarm-provider-api.md)
 - [Radicle provider API](docs/radicle-provider-api.md)
-- [Native IPFS desktop integration](docs/freedom-ipfs-native-desktop.md)
+- [Desktop IPFS integration](docs/ipfs-desktop.md)
 - [Changelog](CHANGELOG.md)
 
 ## Contributing

@@ -1,6 +1,4 @@
 node_modules
-native/freedom-ipfs-node/build/
-native/freedom-ipfs-node/prebuilds/
 dist/
 out/
 *.log

@@ -3,16 +3,41 @@
  * (`src/main/radicle/radicle-backend.cost.test.js`; freedom-core design
  * 0008, "Gates"): the two gates' verdicts, a missed gate's second
  * measurement, whether a miss fails the run, the message a miss fails with,
- * and the step summary's table. The summaries and the pooled second
- * measurement are the IPFS measurement's (`ipfs-cost-report.js`), with
- * Radicle's gates.
+ * and the step summary's table, with the summaries of the samples. The
+ * pooled second measurement is the one the IPFS measurement used, before
+ * the IPFS add-on it compared against was removed (freedom-core design
+ * 0007, step 9).
  *
  * 0008's gates guard freedom-radicled before it becomes the default: unset,
  * or '1', FREEDOM_RADICLE_COST_ENFORCE fails the run on a miss, as CI and a
  * local run want; '0' reports each gate's verdict without failing on a miss.
  */
 
-const { gateOutcome, median, round } = require('./ipfs-cost-report');
+function quantile(values, q) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = (sorted.length - 1) * q;
+  const low = Math.floor(at);
+  const high = Math.ceil(at);
+  return sorted[low] + (sorted[high] - sorted[low]) * (at - low);
+}
+
+const median = (values) => quantile(values, 0.5);
+const round = (value, places = 2) => Number(value.toFixed(places));
+
+/** The median, p10 and p90 of `values`, and how many there were. */
+function summarize(values, places = 2) {
+  return {
+    median: round(median(values), places),
+    p10: round(quantile(values, 0.1), places),
+    p90: round(quantile(values, 0.9), places),
+    samples: values.length,
+  };
+}
+
+/** A gate's verdict for the report, and whether it fails the run. */
+function gateOutcome(pass, enforced) {
+  return { verdict: pass ? 'PASS' : '**FAIL**', failsRun: enforced && !pass };
+}
 
 /** 0008, Gates: freedom-radicled's median `rad:` metadata read (`repo_info`
  * plus `tree_at`) at most 5 ms slower than the add-on's, and its median time
@@ -58,8 +83,7 @@ function gateVerdicts(samples) {
 /**
  * The gates on `samples`, a missed one measured once more:
  * `remeasure(name)` resolves to new samples for `samples[name]`, and the
- * gate is judged on both runs' samples pooled, as the IPFS measurement
- * judges its own (`ipfs-cost-report.js`): a pass stands as measured, and a
+ * gate is judged on both runs' samples pooled: a pass stands as measured, and a
  * miss is overturned only by the samples taken together, never by a luckier
  * run alone. Resolves to the samples judged and the verdicts, each saying
  * whether it was `remeasured`, and if so its `firstRun`.
@@ -144,4 +168,5 @@ module.exports = {
   gateMessage,
   gateVerdicts,
   judgeGates,
+  summarize,
 };

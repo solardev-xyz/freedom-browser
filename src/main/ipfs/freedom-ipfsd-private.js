@@ -93,8 +93,9 @@ const {
   ephemeralArgs,
   getIpfsdBinaryPath,
 } = require('./ipfsd-client');
-const { ATTEMPT_TIMEOUT_MS, REQUEST_QUEUE_TIMEOUT_MS } = require('./freedom-ipfs-native-node');
 const {
+  ATTEMPT_TIMEOUT_MS,
+  REQUEST_QUEUE_TIMEOUT_MS,
   BackendBusy,
   instanceParams,
   headResponse,

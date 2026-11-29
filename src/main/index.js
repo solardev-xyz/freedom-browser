@@ -1226,10 +1226,10 @@ let shutdownSettled = false;
 // Radicle's 10 s leg equals Tor's); Ant SIGKILLs antd after 5s
 // (ant-manager.js), Myotis waits 5s for its child to exit (myotis-process.js
 // EXIT_WAIT_MS), freedom-colibrid is killed 5s after colibri.shutdown
-// (colibrid-client.js SHUTDOWN_GRACE_MS), and the IPFS dispatcher falls back
-// to terminate() after 2s (freedom-ipfs-native-node.js
-// DISPATCHER_STOP_TIMEOUT_MS). Re-derive against those six before trimming
-// this number.
+// (colibrid-client.js SHUTDOWN_GRACE_MS), and freedom-ipfsd and its
+// private windows' process are each killed 5s after ipfs.shutdown
+// (ipfsd-client.js SHUTDOWN_GRACE_MS). Re-derive against those six before
+// trimming this number.
 const SHUTDOWN_WATCHDOG_MS = 20_000;
 
 // Everything that has to happen before the process may go away. Split out of
@@ -1312,8 +1312,8 @@ async function windDown() {
   shutdownDiagnostics.phase('nodes_stop_started');
   // allSettled, not all: Promise.all settles on the *first* rejection, so one
   // manager throwing would release the quit while the other legs are still in
-  // flight — notably stopIpfs(), whose dispatcher ack is the very window this
-  // wind-down exists to hold open (issue #345). Every leg has to finish, and
+  // flight — notably stopIpfs(), whose service shutdown is the kind of
+  // window this wind-down exists to hold open (issue #345). Every leg has to finish, and
   // a rejecting one is logged rather than abandoning the others. The
   // SHUTDOWN_WATCHDOG_MS timer above still bounds the total wait, so waiting
   // for more legs can't wedge the quit.
@@ -1356,8 +1356,8 @@ app.on('before-quit', async (event) => {
     // shut the process down right there, while the wind-down is still in
     // flight. That is what took the main process out with
     // `Error::ThrowAsJavaScriptException napi_throw` on most quits (issue
-    // #345): the IPFS dispatcher worker's env was destroyed while it sat
-    // inside a native gatewayWaitNextEvent call. It also meant no node was
+    // #345): the dispatcher worker of the IPFS add-on (since removed) had its
+    // env destroyed inside a native gatewayWaitNextEvent call. It also meant no node was
     // reliably stopped on quit — the wind-down was racing the process exit
     // every time, and usually losing.
     if (!shutdownSettled) event.preventDefault();

@@ -1,11 +1,11 @@
 /**
  * The IPFS backend contract (freedom-core design 0007, "Tests first" and
  * "Main's side"): what `ipfsBackend({ partition })`, its `ref`, `url` and
- * `request()`, and the `ipfs:` handler on top of them, must do, whatever
- * runs the node. It runs against a real backend, chosen by
- * FREEDOM_IPFS_CONTRACT_BACKEND (`test/helpers/ipfs-contract-backends.js`):
- * today's freedom-ipfs add-on (`addon`), and later freedom-ipfsd, unchanged.
- * Without it, the suite is skipped.
+ * `request()`, and the `ipfs:` handler on top of them, must do. It runs
+ * against the real freedom-ipfsd binary behind the production manager
+ * (`test/helpers/ipfs-contract-backends.js`). Skipped unless
+ * FREEDOM_IPFSD_PATH points at a build, e.g.
+ *   FREEDOM_IPFSD_PATH=freedom-ipfsd-bin/linux-x64/freedom-ipfsd npx jest src/main/ipfs/ipfs-backend.contract
  *
  * The content is local: UnixFS blocks built by the test, served by loopback
  * servers that are the node's delegated router and its only HTTP providers
@@ -13,23 +13,13 @@
  * test builds its own content, so no test is served from another's cache,
  * and a test that makes a provider fail or stall takes one of its own.
  *
- * What the design adds beyond today's contract (private instances, leases,
- * `BackendBusy`, automatic restarts) is written here too, pending: a test
- * named `[pending: <feature>]` runs only against a backend that honours the
- * feature, or when FREEDOM_IPFS_CONTRACT_PENDING names it (or is `all`).
- *
- * The cases that need a scripted node or a fake clock (the exact 30 s head
- * deadline, the 60 s body idle bound, which add-on events pull a read) stay
- * with the fake add-on in `ipfs-protocol.native.test.js`.
+ * What the design added beyond the add-on's contract (private instances,
+ * leases, `BackendBusy`, automatic restarts) is written here too. The cases
+ * that need a scripted service or a fake clock are in
+ * `ipfs-protocol.service.test.js` and `freedom-ipfsd-node.test.js`.
  */
 
-const {
-  BACKENDS,
-  FEATURES,
-  TODAY_CONFIG,
-  contractBackendName,
-  forcedFeatures,
-} = require('../../../test/helpers/ipfs-contract-backends');
+const { TODAY_CONFIG, loadIpfsdBackend } = require('../../../test/helpers/ipfs-contract-backends');
 const {
   IpfsContent,
   startIpfsFixture,
@@ -42,9 +32,7 @@ const {
   waitFor,
 } = require('../../../test/helpers/fake-http-node');
 
-const BACKEND = contractBackendName();
-const describeContract = BACKEND ? describe : describe.skip;
-const FORCED = forcedFeatures();
+const describeContract = process.env.FREEDOM_IPFSD_PATH ? describe : describe.skip;
 
 const NAVIGATION_ACCEPT =
   'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,' +
@@ -72,15 +60,6 @@ function uniqueBytes(length) {
     bytes[i] = x & 0xff;
   }
   return bytes;
-}
-
-/** A test for a feature the design adds: pending until the backend honours
- * it, or the run forces it. */
-function pendingTest(feature, name, fn, timeout) {
-  if (!FEATURES.includes(feature)) throw new Error(`unknown contract feature: ${feature}`);
-  const run =
-    BACKEND !== null && (BACKENDS[BACKEND].honours.includes(feature) || FORCED.has(feature));
-  (run ? test : test.skip)(`[pending: ${feature}] ${name}`, fn, timeout);
 }
 
 const stats = () => JSON.parse(backend.manager.getNativeDiagnostics().nativeGatewayStats);
@@ -241,7 +220,7 @@ async function ensureRunning() {
   expect(isUp()).toBe(true);
 }
 
-describeContract(`IPFS backend contract (${BACKEND})`, () => {
+describeContract('IPFS backend contract (freedom-ipfsd)', () => {
   // A file of several leaves, a small text file, an empty file, and the
   // directories that hold them.
   let site;
@@ -269,7 +248,7 @@ describeContract(`IPFS backend contract (${BACKEND})`, () => {
     // with it), as freedom-ipfsd's address table needs for providers on
     // loopback: 7 more, the most `ipfs.start` takes with the router (8).
     fixture = await startIpfsFixture(content, { pool: 7 });
-    backend = await BACKENDS[BACKEND].load({ router: fixture.router, routers: fixture.routers });
+    backend = await loadIpfsdBackend({ router: fixture.router, routers: fixture.routers });
     recordCaptures(backend.manager);
     await backend.manager.startIpfs();
   }, 60_000);
@@ -882,20 +861,15 @@ describeContract(`IPFS backend contract (${BACKEND})`, () => {
       expect(await next.json()).toEqual({ code: 503, message: 'freedom-ipfs node is not running' });
     });
 
-    pendingTest(
-      'auto-restart',
-      'a backend that ends is restarted with back-off, and serves again on its own',
-      async () => {
-        backend.crash();
-        await waitFor(() => !isUp(), { what: 'the backend to be down' });
-        await waitFor(() => isUp(), { timeoutMs: 15_000, what: 'the restart' });
+    test('a backend that ends is restarted with back-off, and serves again on its own', async () => {
+      backend.crash();
+      await waitFor(() => !isUp(), { what: 'the backend to be down' });
+      await waitFor(() => isUp(), { timeoutMs: 15_000, what: 'the restart' });
 
-        const res = await request(`/ipfs/${site.text.cid}`);
-        expect(res.status).toBe(200);
-        await bodyOf(res);
-      },
-      30_000
-    );
+      const res = await request(`/ipfs/${site.text.cid}`);
+      expect(res.status).toBe(200);
+      await bodyOf(res);
+    }, 30_000);
   });
 
   describe('private partitions', () => {
@@ -933,111 +907,92 @@ describeContract(`IPFS backend contract (${BACKEND})`, () => {
       return res?.status === 200;
     };
 
-    pendingTest(
-      'private-instances',
-      "the profile's cache never serves a private partition",
-      async () => {
-        const file = await loadThenFail(null);
-        expect(await servedFromCache(file, null)).toBe(true);
-        expect(await servedFromCache(file, PRIVATE)).toBe(false);
-      },
-      30_000
-    );
+    test("the profile's cache never serves a private partition", async () => {
+      const file = await loadThenFail(null);
+      expect(await servedFromCache(file, null)).toBe(true);
+      expect(await servedFromCache(file, PRIVATE)).toBe(false);
+    }, 30_000);
 
-    pendingTest(
-      'private-instances',
-      "a private partition's loads reach neither the profile's cache nor another partition's",
-      async () => {
-        const file = await loadThenFail(PRIVATE);
-        expect(await servedFromCache(file, PRIVATE)).toBe(true);
-        expect(await servedFromCache(file, null)).toBe(false);
-        expect(await servedFromCache(file, OTHER_PRIVATE)).toBe(false);
-      },
-      30_000
-    );
+    test("a private partition's loads reach neither the profile's cache nor another partition's", async () => {
+      const file = await loadThenFail(PRIVATE);
+      expect(await servedFromCache(file, PRIVATE)).toBe(true);
+      expect(await servedFromCache(file, null)).toBe(false);
+      expect(await servedFromCache(file, OTHER_PRIVATE)).toBe(false);
+    }, 30_000);
 
-    pendingTest(
-      'leases',
-      'the backend carries release(): a lease pins its partition, and a second release is harmless',
-      () => {
-        expect(typeof backend.pins).toBe('function');
-        const first = capture(PRIVATE);
-        const second = capture(PRIVATE);
-        expect(typeof first.release).toBe('function');
-        expect(backend.pins(PRIVATE)).toBe(2);
+    test('the backend carries release(): a lease pins its partition, and a second release is harmless', () => {
+      expect(typeof backend.pins).toBe('function');
+      const first = capture(PRIVATE);
+      const second = capture(PRIVATE);
+      expect(typeof first.release).toBe('function');
+      expect(backend.pins(PRIVATE)).toBe(2);
 
-        first.release();
-        first.release();
+      first.release();
+      first.release();
 
-        // The second call took nothing from the other lease.
-        expect(backend.pins(PRIVATE)).toBe(1);
-        drop(second);
-        expect(backend.pins(PRIVATE)).toBe(0);
-      }
-    );
+      // The second call took nothing from the other lease.
+      expect(backend.pins(PRIVATE)).toBe(1);
+      drop(second);
+      expect(backend.pins(PRIVATE)).toBe(0);
+    });
 
-    pendingTest(
-      'backend-busy',
-      'eight pinned partitions: each serves again, a ninth is BackendBusy (503 through the handler) with ref.up true, and a release makes room',
-      async () => {
-        const partitions = Array.from({ length: 8 }, (_, i) => `private-busy-${i}`);
-        const ninthPartition = 'private-busy-ninth';
-        const viaCapture = async (captured) => {
-          const res = await captured.request({
-            path: `/ipfs/${site.text.cid}`,
-            method: 'GET',
-            headers: new Headers(),
-            headersTimeoutMs: HEADERS_MS,
-          });
-          expect(res.status).toBe(200);
-          await bodyOf(res);
-        };
-        // These leases are held on purpose, and released whatever happens.
-        const pinned = [];
-        try {
-          for (const partition of partitions) {
-            const captured = capture(partition);
-            pinned.push(captured);
-            await viaCapture(captured);
-          }
-          // Another request from each pinned partition still succeeds.
-          for (const partition of partitions) {
-            const extra = capture(partition);
-            try {
-              await viaCapture(extra);
-            } finally {
-              drop(extra);
-            }
-          }
-
-          let refused = null;
-          try {
-            drop(capture(ninthPartition));
-          } catch (err) {
-            refused = err;
-          }
-          expect(refused?.name).toBe('BackendBusy');
-          const answer = await ipfs(`ipfs://${site.text.cid}/`, {}, { partition: ninthPartition });
-          expect(answer.status).toBe(503);
-          expect((await answer.json()).message).toBe(
-            'Too many private windows are loading IPFS content'
-          );
-          // Capacity is not readiness: the node is still up.
-          expect(isUp(partitions[0])).toBe(true);
-
-          drop(pinned[0]);
-          const ninth = capture(ninthPartition);
-          try {
-            await viaCapture(ninth);
-          } finally {
-            drop(ninth);
-          }
-        } finally {
-          for (const captured of pinned) drop(captured);
+    test('eight pinned partitions: each serves again, a ninth is BackendBusy (503 through the handler) with ref.up true, and a release makes room', async () => {
+      const partitions = Array.from({ length: 8 }, (_, i) => `private-busy-${i}`);
+      const ninthPartition = 'private-busy-ninth';
+      const viaCapture = async (captured) => {
+        const res = await captured.request({
+          path: `/ipfs/${site.text.cid}`,
+          method: 'GET',
+          headers: new Headers(),
+          headersTimeoutMs: HEADERS_MS,
+        });
+        expect(res.status).toBe(200);
+        await bodyOf(res);
+      };
+      // These leases are held on purpose, and released whatever happens.
+      const pinned = [];
+      try {
+        for (const partition of partitions) {
+          const captured = capture(partition);
+          pinned.push(captured);
+          await viaCapture(captured);
         }
-      },
-      60_000
-    );
+        // Another request from each pinned partition still succeeds.
+        for (const partition of partitions) {
+          const extra = capture(partition);
+          try {
+            await viaCapture(extra);
+          } finally {
+            drop(extra);
+          }
+        }
+
+        let refused = null;
+        try {
+          drop(capture(ninthPartition));
+        } catch (err) {
+          refused = err;
+        }
+        expect(refused?.name).toBe('BackendBusy');
+        const answer = await ipfs(`ipfs://${site.text.cid}/`, {}, { partition: ninthPartition });
+        expect(answer.status).toBe(503);
+        expect((await answer.json()).message).toBe(
+          'Too many private windows are loading IPFS content'
+        );
+        // Capacity is not readiness: the node is still up.
+        expect(isUp(partitions[0])).toBe(true);
+
+        drop(pinned[0]);
+        const ninth = capture(ninthPartition);
+        try {
+          await viaCapture(ninth);
+        } finally {
+          drop(ninth);
+        }
+      } finally {
+        for (const captured of pinned) drop(captured);
+      }
+    }, 60_000);
   });
 
   // "Main's side", the lease: the handler captures the request's partition
@@ -1109,7 +1064,7 @@ describeContract(`IPFS backend contract (${BACKEND})`, () => {
       ],
     ];
     for (const [exit, path, { abort = false }, status, finish] of bodyExits) {
-      pendingTest('leases', `held through ${exit}, then released once`, async () => {
+      test(`held through ${exit}, then released once`, async () => {
         const controller = new AbortController();
         const mark = captures.length;
 
@@ -1190,7 +1145,7 @@ describeContract(`IPFS backend contract (${BACKEND})`, () => {
       ],
     ];
     for (const [exit, status, run] of immediateExits) {
-      pendingTest('leases', `released once on ${exit}`, async () => {
+      test(`released once on ${exit}`, async () => {
         const mark = captures.length;
 
         const res = await run();
@@ -1202,7 +1157,7 @@ describeContract(`IPFS backend contract (${BACKEND})`, () => {
       });
     }
 
-    pendingTest('leases', "closing the partition's session releases what is left", async () => {
+    test("closing the partition's session releases what is left", async () => {
       const partition = 'private-contract-closing';
       const left = capture(partition);
       expect(pins(partition)).toBe(1);

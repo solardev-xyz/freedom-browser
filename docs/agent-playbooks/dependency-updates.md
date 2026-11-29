@@ -13,7 +13,7 @@ the worked example.
 An update covers all three, not only npm:
 
 - **npm packages**: `npm outdated`, triaged per `release-process.md` § 2.
-- **Bundled node binaries**: Ant, freedom-ipfs, libradicle, Arti and Myotis.
+- **Bundled node binaries**: Ant, freedom-ipfsd, libradicle, Arti and Myotis.
   Compare each pin with its latest upstream release and bump the stale ones
   per [`bundled-binaries.md`](bundled-binaries.md). Myotis publishes only
   pre-releases; take the newest non-`rc` tag.
@@ -72,10 +72,10 @@ Open the description with version tables, before any prose:
 | ----------- | ------ | ------ |
 | electron    | 44.7.0 | 45.0.0 |
 
-| Bundled      | Before  | After              |
-| ------------ | ------- | ------------------ |
-| Ant          | v0.5.71 | v0.5.76            |
-| freedom-ipfs | v0.4.6  | unchanged (latest) |
+| Bundled       | Before       | After              |
+| ------------- | ------------ | ------------------ |
+| Ant           | v0.5.71      | v0.5.76            |
+| freedom-ipfsd | ipfsd-v0.5.0 | unchanged (latest) |
 ```
 
 - The npm table lists every direct dependency that moved, plus any transitive

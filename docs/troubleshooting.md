@@ -10,7 +10,7 @@
 ## IPFS fails to start
 
 - IPFS runs in `freedom-ipfsd`, a service process Freedom starts and restarts, and does not open a loopback API or gateway port.
-- For source builds, rerun `npm run ipfsd:download` and confirm `freedom-ipfsd-bin/` holds the binary for the current OS and architecture. With `FREEDOM_IPFS_BACKEND=addon`, a development build runs the `freedom-ipfs` native addon instead: rerun `npm run ipfs:download` for it.
+- For source builds, rerun `npm run ipfsd:download` and confirm `freedom-ipfsd-bin/` holds the binary for the current OS and architecture.
 - Check the Nodes panel and application log for native startup diagnostics.
 
 ## IPFS content doesn't load with Route IPFS through Tor on

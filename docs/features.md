@@ -7,16 +7,16 @@ Freedom runs Swarm, IPFS, and Radicle nodes, an experimental Myotis Ethereum lig
 |                          | Swarm                                         | IPFS                                 | Radicle                             |
 | ------------------------ | --------------------------------------------- | ------------------------------------ | ----------------------------------- |
 | **Protocol**             | `bzz://`                                      | `ipfs://`, `ipns://`                 | `rad://`                            |
-| **Node Software**        | Ant (antd, bee-compatible)                    | freedom-ipfs native                  | freedom-radicled service process    |
+| **Node Software**        | Ant (antd, bee-compatible)                    | freedom-ipfsd service process        | freedom-radicled service process    |
 | **Hash Format**          | 64 or 128-char hex (encrypted refs supported) | CIDv0 (`Qm...`) or CIDv1 (`bafy...`) | Repository ID (`z...`)              |
 | **Managed Gateway Port** | 11633+ (packaged)                             | internal native handler              | internal native handler             |
 | **Managed API Port**     | 11633+ (packaged)                             | internal native handler              | internal native handler             |
 | **Managed P2P Port**     | 12633+ (packaged)                             | internal native handler              | none (the service's pipes)          |
 | **Route Prefix**         | `/bzz/{hash}/`                                | `/ipfs/{cid}/`, `/ipns/{name}/`      | `/api/v1/repos/{rid}/`              |
 | **Data Directory**       | `<profile>/ant-data/`                         | `<profile>/ipfs-data/freedom-ipfs/`  | profile-scoped short Radicle home   |
-| **Binary Directory**     | `ant-bin/<platform>-<arch>/`                  | `native/freedom-ipfs-node/`          | `freedom-radicled-bin/<os>-<arch>/` |
+| **Binary Directory**     | `ant-bin/<platform>-<arch>/`                  | `freedom-ipfsd-bin/<os>-<arch>/`     | `freedom-radicled-bin/<os>-<arch>/` |
 
-The Ant and Radicle binary paths above are the source-build layout that `npm run ant:download` and `npm run radicled:download` write; packaged builds flatten them to `<resources>/ant-bin/` and `<resources>/freedom-radicled/`.
+The binary paths above are the source-build layout that `npm run ant:download`, `npm run ipfsd:download` and `npm run radicled:download` write; packaged builds flatten them to `<resources>/ant-bin/`, `<resources>/freedom-ipfsd/` and `<resources>/freedom-radicled/`.
 
 Source builds (`npm start`) use a different, per-checkout port range; see [Configuration](configuration.md#node-endpoints).
 
@@ -76,7 +76,7 @@ explicitly allows multiple bundle instances so profile launching can use
   - **Separate circuits**: the profile's node and each private window's use Tor circuits of their own.
   - Switching it on or off applies at once: the node restarts under the new setting, without restarting Freedom.
 - **Live Diagnostics**: View native gateway stats and request progress while IPFS/IPNS pages load.
-- **External Gateway Mode**: For hosts where the native addon cannot load, a profile can point IPFS at an external HTTP gateway (e.g. a local Kubo on `:8080`) under **Settings → Nodes**. Verification is on by default in this mode: Freedom checks what the gateway serves against the CID or signed IPNS record it asked for, so the gateway can't change a page unnoticed. Some content stays unverified: everything from a gateway that doesn't serve raw blocks (Freedom asks when it connects), a DNSLink name, and an IPNS name whose key type can't be checked. With **Verify content from this node** off, nothing is checked and the gateway is trusted for every `ipfs://` page it serves. For anything unverified, prefer a gateway you run yourself, or turn on **Load only verified content from external nodes** to refuse it. Address a local Kubo as `http://127.0.0.1:8080`, not `http://localhost:8080`: a default-config Kubo redirects `localhost` requests to its subdomain gateway (`<cid>.ipfs.localhost`), which Freedom deliberately does not follow, so the node reads as unreachable. The gateway's version is detected (and shown in the nodes menu) only for a loopback endpoint, where Kubo's RPC API conventionally sits on `:5001`; a remote gateway is never probed on a port you did not configure.
+- **External Gateway Mode**: For hosts where the bundled node cannot run, a profile can point IPFS at an external HTTP gateway (e.g. a local Kubo on `:8080`) under **Settings → Nodes**. Verification is on by default in this mode: Freedom checks what the gateway serves against the CID or signed IPNS record it asked for, so the gateway can't change a page unnoticed. Some content stays unverified: everything from a gateway that doesn't serve raw blocks (Freedom asks when it connects), a DNSLink name, and an IPNS name whose key type can't be checked. With **Verify content from this node** off, nothing is checked and the gateway is trusted for every `ipfs://` page it serves. For anything unverified, prefer a gateway you run yourself, or turn on **Load only verified content from external nodes** to refuse it. Address a local Kubo as `http://127.0.0.1:8080`, not `http://localhost:8080`: a default-config Kubo redirects `localhost` requests to its subdomain gateway (`<cid>.ipfs.localhost`), which Freedom deliberately does not follow, so the node reads as unreachable. The gateway's version is detected (and shown in the nodes menu) only for a loopback endpoint, where Kubo's RPC API conventionally sits on `:5001`; a remote gateway is never probed on a port you did not configure.
 
 ## Integrated Myotis Light Client (Experimental)
 

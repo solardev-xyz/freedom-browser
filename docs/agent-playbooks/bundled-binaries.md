@@ -15,11 +15,14 @@ links there rather than restating it.
   **not** Apache Ant (the Java build tool) and **not** Autonomi/MaidSafe's
   `ant` CLI. Fetch script `scripts/fetch-ant.js`; pin `PINNED_RELEASE_TAG` +
   `PINNED_SHA256SUMS_DIGEST` in that script.
-- **freedom-ipfs** — the native IPFS addon (`freedom_ipfs_native.node`) from
-  <https://github.com/solardev-xyz/freedom-ipfs>, loaded in the Electron main
-  process instead of running a loopback Kubo daemon. Fetch script
-  `scripts/fetch-freedom-ipfs-native.js`; pin = `releaseTag` plus the
-  per-asset `sha256` entries in `prebuiltAssets` in that script.
+- **freedom-ipfsd** — the IPFS node (freedom-ipfs, from
+  <https://github.com/solardev-xyz/freedom-ipfs>) as a service process
+  released from <https://github.com/solardev-xyz/freedom-core> (design 0007),
+  which every build runs; it replaced the in-process add-on (removed, design
+  0007 step 9) and the loopback Kubo daemon before it. Fetch script
+  `scripts/fetch-freedom-ipfsd.js` (`npm run ipfsd:download`); pin
+  `PINNED_RELEASE_TAG` + `PINNED_SHA256SUMS_DIGEST` in that script, and
+  `PINNED_IPFSD_VERSION` (below).
 - **Radicle / freedom-radicled** — the Radicle node, a service process
   released from <https://github.com/solardev-xyz/freedom-core> (design 0008),
   which every build runs (`radicle-backend-kind.js`). It binds no control
@@ -74,14 +77,14 @@ same shape and is covered by `npm run check-binaries` too.
 
 ## Where each binary lands, and how to fetch it
 
-| Binary           | Lands at (source build)                                                                                                                            | Fetch command               |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
-| Ant              | `ant-bin/<os>-<arch>/antd` (`antd.exe` on Windows)                                                                                                 | `npm run ant:download`      |
-| freedom-ipfs     | `native/freedom-ipfs-node/build/Release/freedom_ipfs_native.node` (prebuilds cached under `native/freedom-ipfs-node/prebuilds/<platform>-<arch>/`) | `npm run ipfs:download`     |
-| freedom-radicled | `freedom-radicled-bin/<os>-<arch>/freedom-radicled` (`freedom-radicled.exe` on Windows)                                                            | `npm run radicled:download` |
-| freedom-colibrid | `freedom-colibrid-bin/<os>-<arch>/freedom-colibrid` (`freedom-colibrid.exe` on Windows)                                                            | `npm run colibrid:download` |
-| libradicle       | `radicle-bin/<platform>-<arch>/libradicle.node` (the rollback)                                                                                     | `npm run radicle:download`  |
-| Arti             | `arti-bin/<platform>-<arch>/arti` (`arti.exe` on Windows)                                                                                          | `npm run tor:download`      |
+| Binary           | Lands at (source build)                                                                 | Fetch command               |
+| ---------------- | --------------------------------------------------------------------------------------- | --------------------------- |
+| Ant              | `ant-bin/<os>-<arch>/antd` (`antd.exe` on Windows)                                      | `npm run ant:download`      |
+| freedom-ipfsd    | `freedom-ipfsd-bin/<os>-<arch>/freedom-ipfsd` (`freedom-ipfsd.exe` on Windows)          | `npm run ipfsd:download`    |
+| freedom-radicled | `freedom-radicled-bin/<os>-<arch>/freedom-radicled` (`freedom-radicled.exe` on Windows) | `npm run radicled:download` |
+| freedom-colibrid | `freedom-colibrid-bin/<os>-<arch>/freedom-colibrid` (`freedom-colibrid.exe` on Windows) | `npm run colibrid:download` |
+| libradicle       | `radicle-bin/<platform>-<arch>/libradicle.node` (the rollback)                          | `npm run radicle:download`  |
+| Arti             | `arti-bin/<platform>-<arch>/arti` (`arti.exe` on Windows)                               | `npm run tor:download`      |
 
 `os`/`arch` are this repo's own names (`mac`/`linux`/`win` × `arm64`/`x64`), not
 Node's. Packaged builds drop the `<os>-<arch>/` level (only the target's own
@@ -333,16 +336,6 @@ This is the sequence [#387](https://github.com/solardev-xyz/freedom-browser/pull
 
 Same shape, different pin location:
 
-- **freedom-ipfs** — bump `releaseTag` and add the release's per-target
-  `sha256` entries to `prebuiltAssets` in
-  `scripts/fetch-freedom-ipfs-native.js`, then `npm run ipfs:download` and
-  `npm run check-binaries`. Prebuilts are Electron-ABI-specific, so an Electron
-  bump can require a new upstream release. Since v0.4.5 the node lifecycle
-  goes through the addon's Promise-returning `*Async` exports
-  (`src/main/ipfs/freedom-ipfs-native-node.js`), so an addon without them —
-  any release before v0.4.5 — fails the node's start rather than blocking the
-  main thread; `FREEDOM_IPFS_BACKEND=addon npm run ipfs:native:smoke`
-  exercises a real start/stop.
 - **libradicle** (the rollback) — bump `RADICLE_ADDON_VERSION` in
   `src/shared/radicle-addon-version.js` **and** the `tag`/`digest` pair in
   `PINNED_SHA256SUMS` in `scripts/fetch-radicle-addon.js`, then

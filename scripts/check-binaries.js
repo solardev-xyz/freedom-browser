@@ -8,14 +8,6 @@ const CORE_BIN_DIR = path.join(__dirname, '..', 'freedom-cored-bin');
 const IPFSD_BIN_DIR = path.join(__dirname, '..', 'freedom-ipfsd-bin');
 const RADICLED_BIN_DIR = path.join(__dirname, '..', 'freedom-radicled-bin');
 const COLIBRID_BIN_DIR = path.join(__dirname, '..', 'freedom-colibrid-bin');
-const FREEDOM_IPFS_NATIVE_PREBUILDS_DIR = path.join(
-  __dirname,
-  '..',
-  'native',
-  'freedom-ipfs-node',
-  'prebuilds'
-);
-const FREEDOM_IPFS_NATIVE_ADDON = 'freedom_ipfs_native.node';
 const RADICLE_BIN_DIR = path.join(__dirname, '..', 'radicle-bin');
 const RADICLE_EMBEDDED_ADDON = 'libradicle.node';
 const MYOTIS_BIN_DIR = path.join(__dirname, '..', 'myotis-bin');
@@ -135,15 +127,6 @@ function checkBinaries(platforms) {
       }
     }
 
-    const freedomIpfsAddonPath = path.join(
-      FREEDOM_IPFS_NATIVE_PREBUILDS_DIR,
-      platformDir,
-      FREEDOM_IPFS_NATIVE_ADDON
-    );
-    if (!fs.existsSync(freedomIpfsAddonPath)) {
-      missing.push(`freedom-ipfs native addon for ${platformDir}: ${freedomIpfsAddonPath}`);
-    }
-
     const addonPath = path.join(RADICLE_BIN_DIR, platformDir, RADICLE_EMBEDDED_ADDON);
     if (!fs.existsSync(addonPath)) {
       missing.push(`libradicle embedded addon for ${platformDir}: ${addonPath}`);
@@ -230,7 +213,6 @@ function main() {
     console.error('  npm run ipfsd:download');
     console.error('  npm run radicled:download');
     console.error('  npm run colibrid:download');
-    console.error('  npm run ipfs:download');
     for (const { os, arch } of platforms) {
       console.error(`  npm run radicle:download -- --${os} --${arch}`);
     }

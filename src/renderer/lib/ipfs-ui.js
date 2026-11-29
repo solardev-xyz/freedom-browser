@@ -307,7 +307,7 @@ export const updateIpfsStatusLine = () => {
 };
 
 // Sole writer of the toggle's disabled/external/title state: it reads BOTH
-// inputs — the native-addon availability probe and the registry mode — so
+// inputs — the freedom-ipfsd binary probe and the registry mode — so
 // neither can clobber the other's decision regardless of which lands first. (A
 // separate binary-probe writer used to disable the toggle unconditionally,
 // re-disabling an external gateway the registry had just declared controllable.)
@@ -316,9 +316,9 @@ export const updateIpfsToggleState = () => {
 
   const mode = state.registry?.ipfs?.mode;
 
-  // A user-configured external gateway is controllable and needs no native
-  // addon, so it stays enabled even when the binary probe came back negative —
-  // it is the escape hatch for exactly the hosts where the addon can't load.
+  // A user-configured external gateway is controllable and needs no bundled
+  // node, so it stays enabled even when the binary probe came back negative —
+  // it is the escape hatch for exactly the hosts where that node can't run.
   const disabled = !ipfsBinaryAvailable && mode !== 'external';
 
   ipfsToggleBtn.classList.toggle('disabled', disabled);
@@ -418,7 +418,7 @@ export const initIpfsUi = () => {
       ipfsBinaryAvailable = available;
       // Re-derive the toggle state from both inputs rather than disabling
       // outright: the profile may be on an external gateway, which the missing
-      // addon says nothing about.
+      // binary says nothing about.
       updateIpfsToggleState();
       if (!available) {
         pushDebug('IPFS binary not found - toggle disabled');
@@ -436,7 +436,7 @@ export const initIpfsUi = () => {
     if (mode === 'reused') return;
 
     // A user-configured external gateway is controllable and does not need the
-    // native addon.
+    // freedom-ipfsd binary.
     if (!ipfsBinaryAvailable && mode !== 'external') return;
 
     // Flip to the opposite of whatever the switch currently shows (the pending

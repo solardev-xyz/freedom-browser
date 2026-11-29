@@ -129,62 +129,29 @@ function loadIpfsManagerModule(options = {}) {
     mkdirSync: jest.fn(),
   };
 
-  const nativeInstances = [];
-  class MockFreedomIpfsNativeNode {
-    constructor(config) {
-      this.config = config;
-      // FreedomIpfsNativeNode.start() is async (the addon's non-blocking
-      // lifecycle, #503 item 13): resolve rather than return the boolean, so a
-      // caller that forgets to await it sees a truthy Promise and fails here.
-      this.start = jest.fn(async () => {
-        if (options.startImpl) return options.startImpl();
-        if (options.startError) throw options.startError;
-        return options.startOk !== false;
-      });
-      this.stop = jest.fn(async () => {});
-      this.request = jest.fn(async () => new Response('native-body', { status: 200 }));
-      this.isHealthy = jest.fn(() => options.isHealthy !== false);
-      this.version = options.nativeVersion || '0.4.1';
-      this.buildInfoJson = jest.fn(
-        () =>
-          options.nativeBuildInfoJson ||
-          JSON.stringify({
-            name: 'freedom-ipfs',
-            version: this.version,
-            release_tag: `v${this.version}`,
-          })
-      );
-      this.progressSnapshotJson = jest.fn(() => '{"active":[],"events":[]}');
-      this.nativeGatewayStatsJson = jest.fn(() => {
-        if (options.statsThrows) throw new Error('stats unavailable');
-        return '{"active_native_handles":0}';
-      });
-      nativeInstances.push(this);
-    }
-
-    static isAvailable() {
-      return options.nativeAvailable !== false;
-    }
-  }
-
-  // freedom-ipfsd's node, the default: it supervises its own process, and
+  // freedom-ipfsd's node, the only one: it supervises its own process, and
   // binds the generation and instance a backend captures.
   const serviceInstances = [];
   class MockFreedomIpfsdNode {
     constructor(config) {
       this.config = config;
-      this.restartsItself = true;
       this.pair = { instance: 'p-1' };
       // With serviceStartPending, start() waits as the real node's does for
       // its instance's first stats reply, and a stop settles it false.
+      // FreedomIpfsdNode.start() is async: resolve rather than return the
+      // boolean, so a caller that forgets to await it sees a truthy Promise
+      // and fails here.
       this.settleStart = null;
-      this.start = jest.fn(() =>
-        options.serviceStartPending
-          ? new Promise((resolve) => {
-              this.settleStart = resolve;
-            })
-          : Promise.resolve(options.serviceStartOk !== false)
-      );
+      this.start = jest.fn(async () => {
+        if (options.startImpl) return options.startImpl();
+        if (options.startError) throw options.startError;
+        if (options.serviceStartPending) {
+          return new Promise((resolve) => {
+            this.settleStart = resolve;
+          });
+        }
+        return options.serviceStartOk !== false;
+      });
       this.shutdown = Promise.resolve();
       this.stop = jest.fn(() => {
         this.settleStart?.(false);
@@ -196,9 +163,15 @@ function loadIpfsManagerModule(options = {}) {
       this.request = jest.fn(async () => new Response('service-body', { status: 200 }));
       this.isHealthy = jest.fn(() => options.isHealthy !== false);
       this.refreshStats = jest.fn(async () => {});
-      this.version = '0.4.6';
-      this.buildInfoJson = jest.fn(() =>
-        JSON.stringify({ name: 'freedom-ipfs', version: '0.4.6', service: { version: '0.1.0' } })
+      this.version = options.nativeVersion || '0.4.6';
+      this.buildInfoJson = jest.fn(
+        () =>
+          options.nativeBuildInfoJson ||
+          JSON.stringify({
+            name: 'freedom-ipfs',
+            version: this.version,
+            service: { version: '0.1.0' },
+          })
       );
       this.progressSnapshotJson = jest.fn(() => '{"active":[],"events":[]}');
       this.nativeGatewayStatsJson = jest.fn(() => '{"active_native_handles":2}');
@@ -250,8 +223,6 @@ function loadIpfsManagerModule(options = {}) {
   let torEndpoint = null;
   const torListeners = new Set();
   app.getVersion = () => '0.9.0-test';
-  // freedom-ipfsd's gate, which the add-on takes (design 0007, Rollback).
-  const takeIpfsGate = jest.fn(async () => ({ release: jest.fn(async () => {}) }));
   // Main's grant check (freedom-core design 0010), which the service node
   // calls before each spawn: here it records the path it was asked about.
   const ipfsGrantRefusal = jest.fn(() => null);
@@ -280,9 +251,6 @@ function loadIpfsManagerModule(options = {}) {
         clearErrorState,
         clearService,
       }),
-      [require.resolve('./ipfs/freedom-ipfs-native-node')]: () => ({
-        FreedomIpfsNativeNode: MockFreedomIpfsNativeNode,
-      }),
       [require.resolve('./ipfs/freedom-ipfsd-node')]: () => ({
         FreedomIpfsdNode: MockFreedomIpfsdNode,
       }),
@@ -296,7 +264,6 @@ function loadIpfsManagerModule(options = {}) {
         dwebVerifier: () => (verifier.attached ? {} : null),
       }),
       [require.resolve('./service-locks')]: () => ({ getLockDir: () => '/tmp/freedom-locks' }),
-      [require.resolve('./ipfs/ipfsd-gate')]: () => ({ takeIpfsGate }),
       [require.resolve('./service-grant')]: () => ({ ipfsGrantRefusal }),
       [require.resolve('./profile-paths')]: () => ({
         getIpfsDataDir: jest.fn(() => options.ipfsDataDir || PROFILE_IPFS_DATA_DIR),
@@ -343,7 +310,6 @@ function loadIpfsManagerModule(options = {}) {
     ipcMain,
     log,
     mod,
-    nativeInstances,
     serviceInstances,
     privateInstances,
     closeSession: (partition) => closeListeners.forEach((listener) => listener(partition)),
@@ -359,7 +325,6 @@ function loadIpfsManagerModule(options = {}) {
       torListeners.forEach((listener) => listener({ endpoint, refused: null }));
     },
     torListeners,
-    takeIpfsGate,
     ipfsGrantRefusal,
     verifier,
     setStatusMessage,
@@ -372,33 +337,20 @@ function loadIpfsManagerModule(options = {}) {
   return context;
 }
 
-// This suite runs the bundled node on the add-on, selected as a development
-// build selects it (FREEDOM_IPFS_BACKEND=addon; freedom-core design 0007,
-// Rollback). The freedom-ipfsd backend, the default, has its own suite at the
-// end.
-const originalBackend = process.env.FREEDOM_IPFS_BACKEND;
-function selectBackend(value) {
-  if (value === undefined) delete process.env.FREEDOM_IPFS_BACKEND;
-  else process.env.FREEDOM_IPFS_BACKEND = value;
-}
-
+// The bundled node runs on freedom-ipfsd (freedom-core design 0007): the
+// suite at the end covers what is the service's own.
 describe('ipfs-manager', () => {
-  beforeEach(() => {
-    selectBackend('addon');
-  });
-
   afterEach(async () => {
     for (const ctx of loadedContexts.splice(0)) {
       await ctx.mod.stopIpfs();
     }
-    selectBackend(originalBackend);
     jest.clearAllMocks();
     jest.restoreAllMocks();
   });
 
   test('registers IPC handlers and reports native availability plus initial status', async () => {
     const ctx = loadIpfsManagerModule({
-      nativeAvailable: false,
+      serviceAvailable: false,
     });
 
     ctx.mod.registerIpfsIpc();
@@ -422,35 +374,6 @@ describe('ipfs-manager', () => {
     });
   });
 
-  // freedom-core design 0007, Rollback: the add-on is a writer that takes
-  // freedom-ipfsd's gate on its data directory, the one the service would use.
-  test('the add-on takes the gate on its own data directory', async () => {
-    const ctx = loadIpfsManagerModule();
-    await ctx.mod.startIpfs();
-    const onLost = jest.fn();
-
-    await ctx.nativeInstances[0].config.takeGate({ onLost });
-
-    expect(ctx.takeIpfsGate).toHaveBeenCalledWith(NATIVE_IPFS_DATA_DIR, { onLost });
-  });
-
-  test("a gate another writer holds fails the add-on's start, with its reason", async () => {
-    const held = Object.assign(
-      new Error('The IPFS data is in use by another process. Close it and try again.'),
-      { name: 'IpfsGateError', code: 'lock_held' }
-    );
-    const ctx = loadIpfsManagerModule({ startError: held });
-    ctx.mod.registerIpfsIpc();
-
-    await ctx.mod.startIpfs();
-
-    await expect(ctx.ipcMain.invoke(IPC.IPFS_GET_STATUS)).resolves.toMatchObject({
-      status: 'error',
-      error: held.message,
-    });
-    expect(ctx.setStatusMessage).toHaveBeenLastCalledWith('ipfs', 'Node failed to start');
-  });
-
   test('starts the bundled freedom-ipfs native node', async () => {
     const window = createWindowMock();
     const ctx = loadIpfsManagerModule({ windows: [window] });
@@ -458,20 +381,24 @@ describe('ipfs-manager', () => {
     await ctx.mod.startIpfs();
 
     expect(ctx.fsMock.mkdirSync).toHaveBeenCalledWith(NATIVE_IPFS_DATA_DIR, { recursive: true });
-    expect(ctx.nativeInstances).toHaveLength(1);
-    expect(ctx.nativeInstances[0].config).toEqual({
+    expect(ctx.serviceInstances).toHaveLength(1);
+    expect(ctx.serviceInstances[0].config).toEqual({
       dataDir: NATIVE_IPFS_DATA_DIR,
+      lockDir: '/tmp/freedom-locks',
+      shellVersion: '0.9.0-test',
+      network: expect.any(Object),
+      checkGrant: expect.any(Function),
       onFailure: expect.any(Function),
-      takeGate: expect.any(Function),
+      onChange: expect.any(Function),
     });
-    expect(ctx.nativeInstances[0].start).toHaveBeenCalled();
+    expect(ctx.serviceInstances[0].start).toHaveBeenCalled();
     expect(ctx.updateService).toHaveBeenCalledWith('ipfs', {
       api: null,
       gateway: null,
       mode: 'bundled',
       backend: 'freedom-ipfs',
     });
-    expect(ctx.setStatusMessage).toHaveBeenCalledWith('ipfs', 'Node: freedom-ipfs 0.4.1');
+    expect(ctx.setStatusMessage).toHaveBeenCalledWith('ipfs', 'Node: freedom-ipfs 0.4.6');
     expect(window.webContents.send).toHaveBeenCalledWith(IPC.IPFS_STATUS_UPDATE, {
       status: 'starting',
       error: null,
@@ -495,7 +422,7 @@ describe('ipfs-manager', () => {
 
     await ctx.mod.startIpfs();
 
-    expect(ctx.nativeInstances).toHaveLength(0);
+    expect(ctx.serviceInstances).toHaveLength(0);
     expect(ctx.clearService).toHaveBeenCalledWith('ipfs');
     expect(ctx.updateService).toHaveBeenCalledWith('ipfs', {
       api: null,
@@ -524,15 +451,19 @@ describe('ipfs-manager', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(await response.text()).toBe('native-body');
-    // The plan's header deadline goes to the node, which runs it.
-    expect(ctx.nativeInstances[0].request).toHaveBeenCalledWith({
-      method: 'GET',
-      path: '/ipfs/bafy',
-      headers: expect.any(Headers),
-      signal: null,
-      headersTimeoutMs: 30000,
-    });
+    expect(await response.text()).toBe('service-body');
+    // On the instance captured at admission; the plan's header deadline goes
+    // to the node, which runs it.
+    expect(ctx.serviceInstances[0].request).toHaveBeenCalledWith(
+      { instance: 'p-1' },
+      {
+        method: 'GET',
+        path: '/ipfs/bafy',
+        headers: expect.any(Headers),
+        signal: null,
+        headersTimeoutMs: 30000,
+      }
+    );
   });
 
   test('reports native version and build metadata in diagnostics', async () => {
@@ -550,7 +481,7 @@ describe('ipfs-manager', () => {
 
     expect(ctx.mod.getNativeDiagnostics()).toEqual({
       progress: '{"active":[],"events":[]}',
-      nativeGatewayStats: '{"active_native_handles":0}',
+      nativeGatewayStats: '{"active_native_handles":2}',
       nativeVersion: '0.4.1',
       nativeBuildInfo: JSON.stringify({
         name: 'freedom-ipfs',
@@ -558,6 +489,7 @@ describe('ipfs-manager', () => {
         release_tag: 'v0.4.1',
         target: 'linux-x64',
       }),
+      nativeServiceStats: '{"store":{"block_count":3},"budget":{}}',
     });
   });
 
@@ -567,7 +499,7 @@ describe('ipfs-manager', () => {
     await ctx.mod.startIpfs();
     await ctx.mod.stopIpfs();
 
-    expect(ctx.nativeInstances[0].stop).toHaveBeenCalled();
+    expect(ctx.serviceInstances[0].stop).toHaveBeenCalled();
     expect(ctx.clearService).toHaveBeenCalledWith('ipfs');
     expect(ctx.clearErrorState).toHaveBeenCalledWith('ipfs');
   });
@@ -579,11 +511,11 @@ describe('ipfs-manager', () => {
 
     // Bring the node up.
     await ctx.ipcMain.invoke(IPC.IPFS_START);
-    expect(ctx.nativeInstances).toHaveLength(1);
+    expect(ctx.serviceInstances).toHaveLength(1);
 
     // Make the stop hang so a start can be requested while the node is STOPPING.
     let releaseStop;
-    ctx.nativeInstances[0].stop.mockImplementation(
+    ctx.serviceInstances[0].stop.mockImplementation(
       () =>
         new Promise((resolve) => {
           releaseStop = resolve;
@@ -600,7 +532,7 @@ describe('ipfs-manager', () => {
 
     // Still stopping: the queued start hasn't spun up a new node yet, and the
     // reported status is the live transitional state.
-    expect(ctx.nativeInstances).toHaveLength(1);
+    expect(ctx.serviceInstances).toHaveLength(1);
     await expect(ctx.ipcMain.invoke(IPC.IPFS_GET_STATUS)).resolves.toMatchObject({
       status: 'stopping',
     });
@@ -612,11 +544,11 @@ describe('ipfs-manager', () => {
     // only once the node is actually back up — not with the transient 'stopping'.
     expect((await stopResult).status).toBe('stopped');
     expect((await startResult).status).toBe('running');
-    expect(ctx.nativeInstances).toHaveLength(2);
+    expect(ctx.serviceInstances).toHaveLength(2);
   });
 
   test('a native start that resolves false lands in ERROR, not RUNNING', async () => {
-    const ctx = loadIpfsManagerModule({ startOk: false });
+    const ctx = loadIpfsManagerModule({ serviceStartOk: false });
     ctx.mod.registerIpfsIpc();
 
     const result = await ctx.ipcMain.invoke(IPC.IPFS_START);
@@ -639,12 +571,11 @@ describe('ipfs-manager', () => {
     expect(ctx.setStatusMessage).toHaveBeenCalledWith('ipfs', 'Node failed to start');
   });
 
-  // The add-on's start waits for its data directory's gate, which another
-  // writer may hold for 5 s (freedom-core design 0007, Rollback): quit or a
-  // toggle-off mid-start takes the node over at once, as for the service.
-  // The node orders its own stop after its start, and a stop cancels a wait
-  // for the gate, so nothing half-started is torn down.
-  test('a stop requested while the native start is still pending takes that node over', async () => {
+  // The service node's start waits on its instance's first stats reply
+  // (freedom-core design 0007, "Startup and shutdown"): quit or a toggle-off
+  // mid-start takes the node over at once. A start that still resolves true
+  // after the takeover publishes nothing.
+  test('a stop requested while the start is still pending takes that node over', async () => {
     const flush = () => new Promise((resolve) => setImmediate(resolve));
     let finishStart;
     const ctx = loadIpfsManagerModule({
@@ -663,15 +594,15 @@ describe('ipfs-manager', () => {
 
     const stopResult = ctx.ipcMain.invoke(IPC.IPFS_STOP);
     await flush();
-    expect(ctx.nativeInstances[0].stop).toHaveBeenCalledTimes(1);
+    expect(ctx.serviceInstances[0].stop).toHaveBeenCalledTimes(1);
 
     finishStart(true);
     await startResult;
     expect((await stopResult).status).toBe('stopped');
-    expect(ctx.nativeInstances[0].stop).toHaveBeenCalledTimes(1);
+    expect(ctx.serviceInstances[0].stop).toHaveBeenCalledTimes(1);
     // The start published nothing: no node is serving, and RUNNING never came.
     expect(ctx.mod.ipfsBackend().ref).toEqual({ ipfs: 'native', up: false });
-    expect(ctx.setStatusMessage).not.toHaveBeenCalledWith('ipfs', 'Node: freedom-ipfs 0.4.1');
+    expect(ctx.setStatusMessage).not.toHaveBeenCalledWith('ipfs', 'Node: freedom-ipfs 0.4.6');
   });
 
   test("a start after a node's failure waits for that node's stop", async () => {
@@ -680,7 +611,7 @@ describe('ipfs-manager', () => {
     const ctx = loadIpfsManagerModule();
     ctx.mod.registerIpfsIpc();
     await ctx.mod.startIpfs();
-    const failed = ctx.nativeInstances[0];
+    const failed = ctx.serviceInstances[0];
     failed.stop.mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -688,16 +619,17 @@ describe('ipfs-manager', () => {
         })
     );
 
-    failed.config.onFailure('freedom-ipfsd hold-lock exited', failed);
+    failed.config.onFailure('freedom-ipfs service exited', failed);
     const restart = ctx.mod.startIpfs();
     await flush();
-    // Its gate's holder may still be exiting: no new node takes the gate yet.
-    expect(ctx.nativeInstances).toHaveLength(1);
+    // Its process may still hold the data directory's lock: no new node
+    // takes it yet.
+    expect(ctx.serviceInstances).toHaveLength(1);
 
     finishCleanup();
     await restart;
-    expect(ctx.nativeInstances).toHaveLength(2);
-    expect(ctx.nativeInstances[1].start).toHaveBeenCalled();
+    expect(ctx.serviceInstances).toHaveLength(2);
+    expect(ctx.serviceInstances[1].start).toHaveBeenCalled();
   });
 
   test('moves to error and cleans up when the native node reports failure', async () => {
@@ -705,10 +637,13 @@ describe('ipfs-manager', () => {
     const ctx = loadIpfsManagerModule({ windows: [window] });
 
     await ctx.mod.startIpfs();
-    ctx.nativeInstances[0].config.onFailure('dispatcher died', ctx.nativeInstances[0]);
+    ctx.serviceInstances[0].config.onFailure(
+      'freedom-ipfs service exited',
+      ctx.serviceInstances[0]
+    );
     await Promise.resolve();
 
-    expect(ctx.nativeInstances[0].stop).toHaveBeenCalled();
+    expect(ctx.serviceInstances[0].stop).toHaveBeenCalled();
     expect(ctx.clearService).toHaveBeenCalledWith('ipfs');
     expect(ctx.setStatusMessage).toHaveBeenCalledWith('ipfs', 'Node unavailable');
     expect(ctx.setErrorState).toHaveBeenCalledWith(
@@ -717,7 +652,7 @@ describe('ipfs-manager', () => {
     );
     expect(window.webContents.send).toHaveBeenLastCalledWith(IPC.IPFS_STATUS_UPDATE, {
       status: 'error',
-      error: 'dispatcher died',
+      error: 'freedom-ipfs service exited',
     });
 
     const response = await serve(ctx.mod, {
@@ -728,28 +663,25 @@ describe('ipfs-manager', () => {
     expect(response.status).toBe(503);
   });
 
-  test('health check reflects native liveness and diagnostics availability', async () => {
+  test("the health check is the service node's own verdict", async () => {
     const unhealthy = loadIpfsManagerModule({ isHealthy: false });
     await unhealthy.mod.startIpfs();
     expect(unhealthy.mod.checkHealth()).toBe(false);
+    expect(unhealthy.mod.ipfsBackend().ref).toEqual({ ipfs: 'native', up: false });
 
-    const throwingStats = loadIpfsManagerModule({ statsThrows: true });
-    await throwingStats.mod.startIpfs();
-    expect(throwingStats.mod.checkHealth()).toBe(false);
-    expect(throwingStats.log.warn).toHaveBeenCalledWith(
-      '[IPFS] Native health check failed:',
-      'stats unavailable'
-    );
+    const healthy = loadIpfsManagerModule();
+    await healthy.mod.startIpfs();
+    expect(healthy.mod.checkHealth()).toBe(true);
   });
 
-  test('fails startup when the native addon is unavailable', async () => {
+  test('fails startup when the freedom-ipfsd binary is missing', async () => {
     const ctx = loadIpfsManagerModule({
-      nativeAvailable: false,
+      serviceAvailable: false,
     });
 
     await ctx.mod.startIpfs();
 
-    expect(ctx.nativeInstances).toHaveLength(0);
+    expect(ctx.serviceInstances).toHaveLength(0);
     expect(ctx.setStatusMessage).toHaveBeenCalledWith('ipfs', 'Native node unavailable');
     await expect(
       serve(ctx.mod, {
@@ -760,15 +692,15 @@ describe('ipfs-manager', () => {
     ).resolves.toMatchObject({ status: 503 });
   });
 
-  test('starts in external mode and proxies gateway requests even when the native addon is absent', async () => {
+  test('starts in external mode and proxies gateway requests even when the freedom-ipfsd binary is missing', async () => {
     const window = createWindowMock();
     const realFetch = global.fetch;
     global.fetch = mockGatewayFetch();
     try {
       const ctx = loadIpfsManagerModule({
         windows: [window],
-        // The native addon cannot load external mode must work regardless.
-        nativeAvailable: false,
+        // The bundled node cannot run: external mode must work regardless.
+        serviceAvailable: false,
         activeProfile: {
           metadata: {
             nodes: {
@@ -780,7 +712,7 @@ describe('ipfs-manager', () => {
 
       await ctx.mod.startIpfs();
 
-      expect(ctx.nativeInstances).toHaveLength(0);
+      expect(ctx.serviceInstances).toHaveLength(0);
       // A running external node is the one case where `gateway` is published:
       // it means "ipfs:// is being served here right now".
       expect(ctx.updateService).toHaveBeenCalledWith('ipfs', {
@@ -813,17 +745,17 @@ describe('ipfs-manager', () => {
   });
 
   // freedom-core design 0007, "Main's side": every backend carries a lease,
-  // idempotent, and holding nothing until private windows have instances of
-  // their own (step 7): a private partition is served as the profile is.
-  test("the add-on's and the external gateway's backends carry a lease that holds nothing", async () => {
-    const addon = loadIpfsManagerModule();
-    await addon.mod.startIpfs();
-    const native = addon.mod.ipfsBackend({ partition: 'private-lease' });
+  // idempotent. The profile's node's holds nothing, and so does the external
+  // gateway's, which serves a private partition as it serves the profile.
+  test("the profile node's and the external gateway's backends carry a lease that holds nothing", async () => {
+    const bundled = loadIpfsManagerModule();
+    await bundled.mod.startIpfs();
+    const native = bundled.mod.ipfsBackend();
     expect(native.ref).toEqual({ ipfs: 'native', up: true });
     native.release();
     native.release();
     await native.request({ path: '/ipfs/bafy', method: 'GET', headers: new Headers() });
-    expect(addon.nativeInstances[0].request).toHaveBeenCalledTimes(1);
+    expect(bundled.serviceInstances[0].request).toHaveBeenCalledTimes(1);
 
     const realFetch = global.fetch;
     global.fetch = mockGatewayFetch();
@@ -868,7 +800,7 @@ describe('ipfs-manager', () => {
 
       await ctx.mod.startIpfs();
 
-      expect(ctx.nativeInstances).toHaveLength(0);
+      expect(ctx.serviceInstances).toHaveLength(0);
       expect(ctx.setStatusMessage).toHaveBeenCalledWith('ipfs', 'External node unreachable');
       await expect(ctx.ipcMain.invoke(IPC.IPFS_GET_STATUS)).resolves.toMatchObject({
         status: 'error',
@@ -961,7 +893,7 @@ describe('ipfs-manager', () => {
     try {
       global.fetch = mockGatewayFetch();
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: {
           metadata: { nodes: { ipfs: { mode: 'external', externalGateway: gateway } } },
         },
@@ -1001,7 +933,7 @@ describe('ipfs-manager', () => {
     global.fetch = mockGatewayFetch();
     try {
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: {
           metadata: {
             nodes: {
@@ -1070,7 +1002,7 @@ describe('ipfs-manager', () => {
       activeProfile.metadata.nodes.ipfs = { mode: 'bundled' };
       await ctx.mod.stopIpfs();
       await ctx.mod.startIpfs();
-      expect(ctx.nativeInstances).toHaveLength(1);
+      expect(ctx.serviceInstances).toHaveLength(1);
 
       // Only now does the stale probe settle, with an unhealthy verdict.
       releaseProbe(new Response('bad gateway', { status: 502 }));
@@ -1091,7 +1023,7 @@ describe('ipfs-manager', () => {
         headers: new Headers(),
       });
       expect(response.status).toBe(200);
-      expect(await response.text()).toBe('native-body');
+      expect(await response.text()).toBe('service-body');
     } finally {
       global.fetch = realFetch;
       jest.useRealTimers();
@@ -1103,9 +1035,9 @@ describe('ipfs-manager', () => {
     global.fetch = mockGatewayFetch();
     try {
       const ctx = loadIpfsManagerModule({
-        // Native addon absent: the only way back on is that the registry still
+        // The freedom-ipfsd binary missing: the only way back on is that the registry still
         // advertises external mode after a stop.
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: {
           metadata: {
             nodes: {
@@ -1151,7 +1083,7 @@ describe('ipfs-manager', () => {
 
     await ctx.mod.startIpfs();
 
-    expect(ctx.nativeInstances).toHaveLength(0);
+    expect(ctx.serviceInstances).toHaveLength(0);
     expect(ctx.setStatusMessage).toHaveBeenCalledWith('ipfs', 'External node not configured');
     // The endpoint this state can inherit a "…unreachable. Retrying…" error
     // from is gone, so nothing may be left overlaying the new status.
@@ -1160,7 +1092,7 @@ describe('ipfs-manager', () => {
   });
 
   // #350: the registry mode is what tells the renderer the backend is one
-  // Freedom can control without the native addon. A start that never reached a
+  // Freedom can control without the bundled node's binary. A start that never reached a
   // running node still has to publish it, or the nodes-menu toggle stays
   // disabled and the user can never retry without relaunching the app.
   test('a failed external start still publishes external mode so the user can retry', async () => {
@@ -1172,8 +1104,8 @@ describe('ipfs-manager', () => {
     });
     try {
       const ctx = loadIpfsManagerModule({
-        // Native addon absent: external mode is the only backend available.
-        nativeAvailable: false,
+        // The freedom-ipfsd binary missing: external mode is the only backend available.
+        serviceAvailable: false,
         activeProfile: {
           metadata: {
             nodes: {
@@ -1217,7 +1149,7 @@ describe('ipfs-manager', () => {
 
   test('an unconfigured external gateway still publishes external mode', async () => {
     const ctx = loadIpfsManagerModule({
-      nativeAvailable: false,
+      serviceAvailable: false,
       activeProfile: {
         metadata: {
           nodes: {
@@ -1242,9 +1174,9 @@ describe('ipfs-manager', () => {
     const activeProfile = {
       metadata: { nodes: { ipfs: { mode: 'bundled', externalGateway: null } } },
     };
-    const ctx = loadIpfsManagerModule({ nativeAvailable: false, activeProfile });
+    const ctx = loadIpfsManagerModule({ serviceAvailable: false, activeProfile });
 
-    // Launch: the native addon can't load, so the registry says nothing usable.
+    // Launch: freedom-ipfsd is missing, so the registry says nothing usable.
     await ctx.mod.startIpfs();
     expect(ctx.setStatusMessage).toHaveBeenLastCalledWith('ipfs', 'Native node unavailable');
     expect(ctx.updateService).not.toHaveBeenCalled();
@@ -1287,12 +1219,12 @@ describe('ipfs-manager', () => {
     const ctx = loadIpfsManagerModule({ activeProfile });
 
     await ctx.mod.startIpfs();
-    expect(ctx.nativeInstances).toHaveLength(1);
+    expect(ctx.serviceInstances).toHaveLength(1);
 
     activeProfile.metadata.nodes.ipfs = { mode: 'disabled' };
     await ctx.mod.syncProfileMode();
 
-    expect(ctx.nativeInstances[0].stop).toHaveBeenCalled();
+    expect(ctx.serviceInstances[0].stop).toHaveBeenCalled();
     expect(ctx.updateService).toHaveBeenLastCalledWith('ipfs', {
       api: null,
       gateway: null,
@@ -1319,7 +1251,7 @@ describe('ipfs-manager', () => {
     };
     await ctx.mod.syncProfileMode();
 
-    expect(ctx.nativeInstances[0].stop).not.toHaveBeenCalled();
+    expect(ctx.serviceInstances[0].stop).not.toHaveBeenCalled();
     expect(ctx.updateService).not.toHaveBeenCalled();
     expect(ctx.setStatusMessage).not.toHaveBeenCalled();
   });
@@ -1344,7 +1276,7 @@ describe('ipfs-manager', () => {
     const startThenFailExternal = async (activeProfile) => {
       const gateway = activeProfile.metadata.nodes.ipfs.externalGateway;
       global.fetch = mockGatewayFetch();
-      const ctx = loadIpfsManagerModule({ nativeAvailable: false, activeProfile });
+      const ctx = loadIpfsManagerModule({ serviceAvailable: false, activeProfile });
       ctx.mod.registerIpfsIpc();
       await ctx.mod.startIpfs();
 
@@ -1507,7 +1439,7 @@ describe('ipfs-manager', () => {
     // standby (ERROR + the configured endpoint, nothing serving).
     const startWithGatewayDown = async (activeProfile) => {
       global.fetch = jest.fn(async () => new Response('bad gateway', { status: 502 }));
-      const ctx = loadIpfsManagerModule({ nativeAvailable: false, activeProfile });
+      const ctx = loadIpfsManagerModule({ serviceAvailable: false, activeProfile });
       ctx.mod.registerIpfsIpc();
       await ctx.mod.startIpfs();
       await expect(ctx.ipcMain.invoke(IPC.IPFS_GET_STATUS)).resolves.toMatchObject({
@@ -1648,7 +1580,7 @@ describe('ipfs-manager', () => {
       jest.useFakeTimers();
       const activeProfile = externalProfile({ mode: 'external' });
       try {
-        const ctx = loadIpfsManagerModule({ nativeAvailable: false, activeProfile });
+        const ctx = loadIpfsManagerModule({ serviceAvailable: false, activeProfile });
         ctx.mod.registerIpfsIpc();
         await ctx.mod.startIpfs();
 
@@ -1820,7 +1752,7 @@ describe('ipfs-manager', () => {
     global.fetch = mockGatewayFetch();
     try {
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: {
           metadata: {
             nodes: {
@@ -1864,7 +1796,7 @@ describe('ipfs-manager', () => {
     });
     try {
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: {
           metadata: {
             nodes: {
@@ -1913,7 +1845,7 @@ describe('ipfs-manager', () => {
     });
     try {
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: {
           metadata: {
             nodes: { ipfs: { mode: 'external', externalGateway: 'http://127.0.0.1:8080' } },
@@ -1957,7 +1889,7 @@ describe('ipfs-manager', () => {
     });
     try {
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: {
           metadata: {
             nodes: { ipfs: { mode: 'external', externalGateway: 'http://127.0.0.1:8080' } },
@@ -2021,7 +1953,7 @@ describe('ipfs-manager', () => {
     test('reads peer count and bandwidth off the Kubo RPC when the menu asks', async () => {
       global.fetch = kuboRpc();
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: externalProfile('http://127.0.0.1:8080'),
       });
       ctx.mod.registerIpfsIpc();
@@ -2045,7 +1977,7 @@ describe('ipfs-manager', () => {
     test('plain status checks never dial the RPC for stats', async () => {
       global.fetch = kuboRpc();
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: externalProfile('http://127.0.0.1:8080'),
       });
       ctx.mod.registerIpfsIpc();
@@ -2065,7 +1997,7 @@ describe('ipfs-manager', () => {
         '/api/v0/swarm/peers': () => new Response(JSON.stringify({ Peers: null })),
       });
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: externalProfile('http://127.0.0.1:8080'),
       });
       ctx.mod.registerIpfsIpc();
@@ -2082,7 +2014,7 @@ describe('ipfs-manager', () => {
         '/api/v0/stats/bw': () => new Response('nope', { status: 500 }),
       });
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: externalProfile('http://127.0.0.1:8080'),
       });
       ctx.mod.registerIpfsIpc();
@@ -2096,7 +2028,7 @@ describe('ipfs-manager', () => {
     test('a remote gateway is never dialled on :5001 for stats', async () => {
       global.fetch = kuboRpc();
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: externalProfile('http://192.168.1.20:8080'),
       });
       ctx.mod.registerIpfsIpc();
@@ -2137,7 +2069,7 @@ describe('ipfs-manager', () => {
         },
       });
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: externalProfile('http://127.0.0.1:8080'),
       });
       ctx.mod.registerIpfsIpc();
@@ -2180,7 +2112,7 @@ describe('ipfs-manager', () => {
       });
       try {
         const ctx = loadIpfsManagerModule({
-          nativeAvailable: false,
+          serviceAvailable: false,
           activeProfile: externalProfile('http://127.0.0.1:8080'),
         });
         ctx.mod.registerIpfsIpc();
@@ -2261,7 +2193,7 @@ describe('ipfs-manager', () => {
       });
       try {
         const ctx = loadIpfsManagerModule({
-          nativeAvailable: false,
+          serviceAvailable: false,
           activeProfile: externalProfile('http://127.0.0.1:8080'),
         });
         ctx.mod.registerIpfsIpc();
@@ -2300,7 +2232,7 @@ describe('ipfs-manager', () => {
         },
       });
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: externalProfile('http://127.0.0.1:8080'),
       });
       ctx.mod.registerIpfsIpc();
@@ -2340,7 +2272,7 @@ describe('ipfs-manager', () => {
       });
       try {
         const ctx = loadIpfsManagerModule({
-          nativeAvailable: false,
+          serviceAvailable: false,
           activeProfile: {
             metadata: {
               nodes: {
@@ -2446,7 +2378,7 @@ describe('ipfs-manager', () => {
     });
     try {
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: {
           metadata: {
             nodes: {
@@ -2492,7 +2424,7 @@ describe('ipfs-manager', () => {
       );
       try {
         const ctx = loadIpfsManagerModule({
-          nativeAvailable: false,
+          serviceAvailable: false,
           activeProfile: {
             metadata: {
               nodes: {
@@ -2624,7 +2556,7 @@ describe('ipfs-manager', () => {
       });
       try {
         const ctx = loadIpfsManagerModule({
-          nativeAvailable: false,
+          serviceAvailable: false,
           activeProfile: {
             metadata: {
               nodes: {
@@ -2672,7 +2604,7 @@ describe('ipfs-manager', () => {
     );
     try {
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: {
           metadata: {
             nodes: {
@@ -2703,7 +2635,7 @@ describe('ipfs-manager', () => {
     });
     try {
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: {
           metadata: {
             nodes: {
@@ -2797,7 +2729,7 @@ describe('external gateway transport', () => {
 
   function loadWithRemoteGateway({ net, gateway = REMOTE_GATEWAY } = {}) {
     return loadIpfsManagerModule({
-      nativeAvailable: false,
+      serviceAvailable: false,
       realGatewayTransport: true,
       electronOverrides: { net },
       activeProfile: {
@@ -2855,7 +2787,7 @@ describe('external gateway transport', () => {
     const net = gatewayNetMock();
     try {
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         realGatewayTransport: true,
         electronOverrides: { net },
         activeProfile: {
@@ -3083,7 +3015,7 @@ describe('external gateway transport', () => {
         let resolvedProxy = 'DIRECT';
         const net = gatewayNetMock();
         const ctx = loadIpfsManagerModule({
-          nativeAvailable: false,
+          serviceAvailable: false,
           realGatewayTransport: true,
           electronOverrides: {
             net,
@@ -3188,7 +3120,7 @@ describe('external gateway transport', () => {
     global.fetch = jest.fn(async () => new Response('bad gateway', { status: 502 }));
     try {
       const ctx = loadIpfsManagerModule({
-        nativeAvailable: false,
+        serviceAvailable: false,
         activeProfile: {
           metadata: { nodes: { ipfs: { mode: 'external', externalGateway: LOOPBACK_GATEWAY } } },
         },
@@ -3232,19 +3164,13 @@ describe('external gateway transport', () => {
   });
 });
 
-// freedom-core design 0007, step 6: the bundled node on the freedom-ipfsd
-// service process, the default, as a development build runs it with
-// FREEDOM_IPFS_BACKEND unset.
-describe('the freedom-ipfsd backend (the default)', () => {
-  beforeEach(() => {
-    selectBackend(undefined);
-  });
-
+// freedom-core design 0007: the bundled node on the freedom-ipfsd service
+// process, the only one in every build (step 9 removed the add-on).
+describe('the freedom-ipfsd backend', () => {
   afterEach(async () => {
     for (const ctx of loadedContexts.splice(0)) {
       await ctx.mod.stopIpfs();
     }
-    selectBackend(originalBackend);
     jest.useRealTimers();
   });
 
@@ -3253,7 +3179,6 @@ describe('the freedom-ipfsd backend (the default)', () => {
 
     await ctx.mod.startIpfs();
 
-    expect(ctx.nativeInstances).toHaveLength(0);
     expect(ctx.serviceInstances).toHaveLength(1);
     expect(ctx.serviceInstances[0].config).toMatchObject({
       dataDir: NATIVE_IPFS_DATA_DIR,
@@ -3267,30 +3192,19 @@ describe('the freedom-ipfsd backend (the default)', () => {
     expect(ctx.mod.checkHealth()).toBe(true);
   });
 
-  // Packaged builds always run the service; development builds run it unless
-  // FREEDOM_IPFS_BACKEND=addon selects the add-on (Rollback).
+  // No backend switch: a development build and a packaged one run the same
+  // node, with nothing to warn about.
   test.each([
-    ['a development build, by default', 'service', false, undefined],
-    ['a development build, the service named', 'service', false, 'service'],
-    ['a development build, the add-on named', 'addon', false, 'addon'],
-    ['a development build, an unknown value', 'service', false, 'kubo'],
-    ['a packaged build, by default', 'service', true, undefined],
-    ['a packaged build, the add-on named', 'service', true, 'addon'],
-  ])('%s: runs the %s', async (_label, runs, isPackaged, value) => {
-    selectBackend(value);
+    ['a development build', false],
+    ['a packaged build', true],
+  ])('%s runs the node on freedom-ipfsd', async (_label, isPackaged) => {
     const ctx = loadIpfsManagerModule({ isPackaged });
 
     await ctx.mod.startIpfs();
 
-    expect(ctx.serviceInstances).toHaveLength(runs === 'service' ? 1 : 0);
-    expect(ctx.nativeInstances).toHaveLength(runs === 'addon' ? 1 : 0);
-    if (value === 'kubo') {
-      expect(ctx.log.warn).toHaveBeenCalledWith(
-        '[IPFS] Unknown FREEDOM_IPFS_BACKEND=kubo; using freedom-ipfsd'
-      );
-    } else {
-      expect(ctx.log.warn).not.toHaveBeenCalled();
-    }
+    expect(ctx.serviceInstances).toHaveLength(1);
+    expect(ctx.serviceInstances[0].start).toHaveBeenCalledTimes(1);
+    expect(ctx.log.warn).not.toHaveBeenCalled();
   });
 
   // freedom-core design 0010: main checks the data directory before the
@@ -3309,30 +3223,19 @@ describe('the freedom-ipfsd backend (the default)', () => {
 
   // Design 0010, "Main's check": a relative data directory (an override as
   // written) is resolved once, and that one absolute path is both what the
-  // check compares and what freedom-ipfsd, or the add-on and its gate, get.
-  test.each(['service', 'addon'])(
-    'the %s gets the very absolute path the grant check is asked about',
-    async (backend) => {
-      selectBackend(backend);
-      const ctx = loadIpfsManagerModule({ ipfsDataDir: path.join('relative', 'ipfs-data') });
+  // check compares and what freedom-ipfsd gets.
+  test('the service gets the very absolute path the grant check is asked about', async () => {
+    const ctx = loadIpfsManagerModule({ ipfsDataDir: path.join('relative', 'ipfs-data') });
 
-      await ctx.mod.startIpfs();
+    await ctx.mod.startIpfs();
 
-      const resolved = path.resolve('relative', 'ipfs-data', 'freedom-ipfs');
-      expect(ctx.fsMock.mkdirSync).toHaveBeenCalledWith(resolved, { recursive: true });
-      if (backend === 'service') {
-        const { config } = ctx.serviceInstances[0];
-        expect(config.dataDir).toBe(resolved);
-        expect(config.checkGrant()).toBeNull();
-        expect(ctx.ipfsGrantRefusal).toHaveBeenCalledWith(resolved);
-      } else {
-        const { config } = ctx.nativeInstances[0];
-        expect(config.dataDir).toBe(resolved);
-        await config.takeGate({ onLost: null });
-        expect(ctx.takeIpfsGate).toHaveBeenCalledWith(resolved, { onLost: null });
-      }
-    }
-  );
+    const resolved = path.resolve('relative', 'ipfs-data', 'freedom-ipfs');
+    expect(ctx.fsMock.mkdirSync).toHaveBeenCalledWith(resolved, { recursive: true });
+    const { config } = ctx.serviceInstances[0];
+    expect(config.dataDir).toBe(resolved);
+    expect(config.checkGrant()).toBeNull();
+    expect(ctx.ipfsGrantRefusal).toHaveBeenCalledWith(resolved);
+  });
 
   test("a node waiting for Tor's endpoint stays starting, and says so", async () => {
     const ctx = loadIpfsManagerModule({
@@ -3519,17 +3422,6 @@ describe('the freedom-ipfsd backend (the default)', () => {
     expect(ctx.privateInstances[1].closed).toEqual([]);
   });
 
-  test("the add-on (Rollback) serves private partitions from the profile's node, as before", async () => {
-    selectBackend('addon');
-    const ctx = loadIpfsManagerModule();
-    await ctx.mod.startIpfs();
-    const backend = ctx.mod.ipfsBackend({ partition: 'private-a' });
-    expect(backend.ref).toEqual({ ipfs: 'native', up: true });
-    await backend.request({ path: '/ipfs/bafy', method: 'GET', headers: new Headers() });
-    expect(ctx.nativeInstances[0].request).toHaveBeenCalledTimes(1);
-    expect(ctx.privateInstances).toHaveLength(0);
-  });
-
   test("a node that isn't healthy: down, and a request rejects as not running", async () => {
     const ctx = loadIpfsManagerModule({ isHealthy: false });
     await ctx.mod.startIpfs();
@@ -3700,17 +3592,14 @@ describe('the freedom-ipfsd backend (the default)', () => {
       expect(ctx.mod.checkHealth()).toBe(false);
     });
 
-    // The add-on's start can wait too, on its gate (Rollback): the same rule
-    // cancels it.
-    test("the add-on's start and stop in one turn: the start is cancelled, and no node is made", async () => {
-      selectBackend('addon');
+    // A start queued before a stop is cancelled before it makes its node.
+    test('a start and stop in one turn: the start is cancelled, and no node is made', async () => {
       const ctx = loadIpfsManagerModule();
       ctx.mod.registerIpfsIpc();
 
       await Promise.all([ctx.mod.startIpfs(), ctx.mod.stopIpfs()]);
 
-      expect(ctx.nativeInstances).toHaveLength(0);
-      expect(ctx.takeIpfsGate).not.toHaveBeenCalled();
+      expect(ctx.serviceInstances).toHaveLength(0);
       await expect(ctx.ipcMain.invoke(IPC.IPFS_GET_STATUS)).resolves.toMatchObject({
         status: 'stopped',
         error: null,
@@ -3805,16 +3694,6 @@ describe('the freedom-ipfsd backend (the default)', () => {
     });
   });
 
-  test("a failed start is an error, as the add-on's is", async () => {
-    const ctx = loadIpfsManagerModule({ serviceStartOk: false });
-    ctx.mod.registerIpfsIpc();
-    await ctx.mod.startIpfs();
-    await expect(ctx.ipcMain.invoke(IPC.IPFS_GET_STATUS)).resolves.toMatchObject({
-      status: 'error',
-      error: 'Failed to start freedom-ipfs native node',
-    });
-  });
-
   test("the diagnostics are the service's stats, store and budgets with them, asked again", async () => {
     const ctx = loadIpfsManagerModule();
     await ctx.mod.startIpfs();
@@ -3843,16 +3722,11 @@ describe('verification of an external gateway', () => {
   const GATEWAY = 'http://127.0.0.1:8080';
   const realFetch = global.fetch;
 
-  beforeEach(() => {
-    selectBackend('addon');
-  });
-
   afterEach(async () => {
     for (const ctx of loadedContexts.splice(0)) {
       await ctx.mod.stopIpfs();
     }
     global.fetch = realFetch;
-    selectBackend(originalBackend);
     jest.useRealTimers();
     jest.clearAllMocks();
   });
@@ -3898,7 +3772,7 @@ describe('verification of an external gateway', () => {
     global.fetch = gatewayAnswering(answers);
     const activeProfile = profileWith(ipfs);
     const ctx = loadIpfsManagerModule({
-      nativeAvailable: false,
+      serviceAvailable: false,
       activeProfile,
       verifierAttached: attached,
       settings,
@@ -4000,7 +3874,7 @@ describe('verification of an external gateway', () => {
       });
     global.fetch = gatewayAnswering({ raw: hang, car: hang });
     const ctx = loadIpfsManagerModule({
-      nativeAvailable: false,
+      serviceAvailable: false,
       activeProfile: profileWith({}),
       verifierAttached: true,
     });
@@ -4162,7 +4036,7 @@ describe('verification of an external gateway', () => {
           : new Response('gone', { status: 404 }),
     });
     const ctx = loadIpfsManagerModule({
-      nativeAvailable: false,
+      serviceAvailable: false,
       activeProfile: profileWith({}),
       verifierAttached: true,
     });
@@ -4186,7 +4060,7 @@ describe('verification of an external gateway', () => {
     let up = false;
     global.fetch = gatewayAnswering({ up: () => up });
     const ctx = loadIpfsManagerModule({
-      nativeAvailable: false,
+      serviceAvailable: false,
       activeProfile: profileWith({}),
       verifierAttached: true,
     });
@@ -4226,7 +4100,7 @@ describe('verification of an external gateway', () => {
         }),
     });
     const ctx = loadIpfsManagerModule({
-      nativeAvailable: false,
+      serviceAvailable: false,
       activeProfile: profileWith({}),
       verifierAttached: true,
     });

@@ -99,7 +99,7 @@ for (const theme of ['dark', 'light']) {
       await electronApp.evaluate(async ({ session, app, ipcMain }) => {
         const load = process.mainModule.require.bind(process.mainModule);
         const path = load('node:path');
-        const { FreedomIpfsNativeNode } = load('./src/main/ipfs/freedom-ipfs-native-node');
+        const { FreedomIpfsdNode } = load('./src/main/ipfs/freedom-ipfsd-node');
         const { handleRequest } = load('./src/main/ipfs/ipfs-protocol');
         const registry = load('./src/main/networks/network-registry');
         const resolver = load('./src/main/ens-resolver');
@@ -116,12 +116,15 @@ for (const theme of ['dark', 'light']) {
         resolver.invalidateCachedProvider();
         ipcMain.removeHandler('ens:resolve');
         ipcMain.handle('ens:resolve', (_event, { name }) => resolver.resolveEnsContent(name));
-        const node = new FreedomIpfsNativeNode({
-          dataDir: path.join(app.getPath('userData'), 'ens-checker-ipfs'),
+        // The bundled node's own process, freedom-ipfsd (freedom-core design
+        // 0007), from the dev layout (npm run ipfsd:download).
+        const node = new FreedomIpfsdNode({
+          dataDir: path.join(app.getPath('userData'), 'ens-checker-ipfs', 'freedom-ipfs'),
+          lockDir: path.join(app.getPath('userData'), 'ens-checker-locks'),
+          shellVersion: app.getVersion(),
         });
-        // start() is async since the addon's non-blocking lifecycle (#503);
-        // the protocol handler below must not see a node that isn't up yet.
-        if (!(await node.start())) throw new Error('freedom-ipfs native node failed to start');
+        // The protocol handler below must not see a node that isn't up yet.
+        if (!(await node.start())) throw new Error('freedom-ipfsd node failed to start');
         globalThis.__ensCheckerNode = node;
         globalThis.__ensCheckerDownloads = 0;
         for (const partition of [session.defaultSession]) {
@@ -132,7 +135,7 @@ for (const theme of ['dark', 'light']) {
           partition.protocol.unhandle('ipfs');
           partition.protocol.handle('ipfs', (request) =>
             handleRequest('ipfs', request, {
-              requestImpl: (args) => node.request(args),
+              requestImpl: (args) => node.request(node.capture(), args),
             })
           );
         }

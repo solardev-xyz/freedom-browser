@@ -5,8 +5,8 @@
  * a miss fails with, and the step summary's table in each.
  */
 
-const { summarize } = require('./ipfs-cost-report');
 const {
+  summarize,
   GATES,
   costEnforced,
   costTable,

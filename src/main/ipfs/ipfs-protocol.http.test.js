@@ -8,8 +8,8 @@
  * a session ask the core for a plan and execute it on the backend
  * `ipfsBackend` captured → `gatewayFetch` → Node's `fetch` → a fake gateway,
  * so Range/206, redirects, header stripping, cancels and backpressure are
- * what the wire actually does. Native mode is in
- * `ipfs-protocol.native.test.js`.
+ * what the wire actually does. The bundled node is in
+ * `ipfs-protocol.service.test.js`.
  *
  * The core is played by `test/helpers/fake-dweb-core.js`, which plans as
  * fc-dweb does (checked against the core's own vectors); only the name
@@ -395,7 +395,7 @@ describe('ipfs: external gateway, header policy over HTTP', () => {
   // TODAY: the small-text navigation rule needs a Content-Length, and the
   // external proxy has already dropped it — so in external mode a small
   // extensionless text file always stays application/octet-stream (native
-  // mode relabels it; see ipfs-protocol.native.test.js).
+  // mode relabels it; see ipfs-protocol.service.test.js).
   test('TODAY: the small-text navigation rule never fires in external mode', async () => {
     const fixture = 'Hello from IPFS Gateway Checker\n';
     gateway.handle((_req, res) => {

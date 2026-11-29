@@ -327,10 +327,11 @@ jobs:
   #
   # Native-addon and cross-platform jest checks for every shipped target, one
   # runner per target. `migration` runs on the three desktop OS families
-  # (macos-15 stands in for the former macos-latest, the same arm64 image),
-  # and freedom-ipfs has no mac-x64 build. `ipfsd` is this runner's
-  # freedom-ipfsd binary, published for mac-arm64, linux-x64 and win-x64;
-  # `radicled` its freedom-radicled binary, published for every target.
+  # (macos-15 stands in for the former macos-latest, the same arm64 image).
+  # `ipfsd` is this runner's freedom-ipfsd binary, run on mac-arm64,
+  # linux-x64 and win-x64, and `ipfsd_target` the Node `platform-arch` its
+  # smoke expects; `radicled` its freedom-radicled binary, published for
+  # every target.
   native-addons:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.code != 'false' }}
@@ -341,8 +342,8 @@ jobs:
           - target: mac-arm64
             os: macos-15
             migration: true
-            ipfs: darwin-arm64
             ipfsd: mac-arm64/freedom-ipfsd
+            ipfsd_target: darwin-arm64
             radicle: mac-arm64
             radicled: mac-arm64/freedom-radicled
             radicle_flags: --mac --arm64
@@ -351,8 +352,8 @@ jobs:
           - target: mac-x64
             os: macos-15-intel
             migration: false
-            ipfs: ''
             ipfsd: ''
+            ipfsd_target: ''
             radicle: mac-x64
             radicled: mac-x64/freedom-radicled
             radicle_flags: --mac --x64
@@ -361,8 +362,8 @@ jobs:
           - target: linux-x64
             os: ubuntu-latest
             migration: true
-            ipfs: linux-x64
             ipfsd: linux-x64/freedom-ipfsd
+            ipfsd_target: linux-x64
             radicle: linux-x64
             radicled: linux-x64/freedom-radicled
             radicle_flags: --linux --x64
@@ -371,8 +372,8 @@ jobs:
           - target: linux-arm64
             os: ubuntu-24.04-arm
             migration: false
-            ipfs: linux-arm64
             ipfsd: ''
+            ipfsd_target: ''
             radicle: linux-arm64
             radicled: linux-arm64/freedom-radicled
             radicle_flags: --linux --arm64
@@ -381,8 +382,8 @@ jobs:
           - target: win-x64
             os: windows-latest
             migration: true
-            ipfs: win32-x64
             ipfsd: win-x64/freedom-ipfsd.exe
+            ipfsd_target: win32-x64
             radicle: win-x64
             radicled: win-x64/freedom-radicled.exe
             radicle_flags: --win --x64
@@ -432,84 +433,26 @@ jobs:
         if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.target == 'win-x64' }}
         run: npx jest src/main/service-grant.win32.test.js
 
-      # ── was the `freedom-ipfs-native-addon` job ──
-      # freedom-ipfs native addon smoke for every desktop addon target currently
-      # published in the pinned prebuilt manifest. This downloads the real release
-      # artifact, loads it in Node, starts native freedom-ipfs, serves the identity
-      # CID bafkqaaa locally (no network), and fetches an immutable /ipfs/<cid>
-      # through the native request API (no IPNS lookup; network-only failures of
-      # that live leg are a ::warning::, see #747). The add-on is the rollback now
-      # (freedom-core design 0007, Rollback): every step selects it with
-      # FREEDOM_IPFS_BACKEND=addon, as a development build does.
-      - name: Assert shipped native-addon target
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfs != '' }}
-        run: node -e "const target = process.platform + '-' + process.arch; const expected = process.env.EXPECTED_TARGET; if (target !== expected) { console.error('Expected ' + expected + ' runner, got ' + target); process.exit(1); } console.log(target);"
-        env:
-          EXPECTED_TARGET: ${{ matrix.ipfs }}
-
-      - name: Download IPFS native addon
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfs != '' }}
-        run: npm run ipfs:download
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Smoke test IPFS native addon
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfs != '' }}
-        run: npm run ipfs:native:smoke
-        env:
-          FREEDOM_IPFS_BACKEND: addon
-          FREEDOM_IPFS_NATIVE_SMOKE_TARGET: ${{ matrix.ipfs }}
-          # The live-network leg fetches an immutable /ipfs/<cid> and turns a
-          # network-only failure into a ::warning:: (see the script header and
-          # #747); load/start/local-content failures still fail the job.
-
-      # A development build runs the add-on under freedom-ipfsd's hold-lock
-      # on its data directory (design 0007, Rollback): with the binary here,
-      # the contract suite below runs the add-on under the real gate.
+      # ── was integration/rust-core's `freedom-ipfsd-contract` job ──
+      # The IPFS backend contract (freedom-core design 0007, "Tests first"):
+      # what `ipfsBackend()` and the `ipfs:` handler must do, against the
+      # freedom-ipfsd service process, the only IPFS node: the production
+      # `ipfs-manager.js` driving the pinned release binary against a
+      # loopback fixture (no public network). It needs the binary, so it runs
+      # here and not in `test`, where it is skipped.
       - name: Download freedom-ipfsd binaries
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfs != '' }}
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfsd != '' }}
         timeout-minutes: 7
         shell: bash
         run: bash scripts/ci/hang-watchdog.sh 300 node scripts/fetch-freedom-ipfsd.js
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      # The IPFS backend contract (freedom-core design 0007, "Tests first"):
-      # what `ipfsBackend()` and the `ipfs:` handler must do, against this
-      # runner's add-on and a loopback fixture (no public network). The
-      # freedom-ipfsd service passes the same suite (the freedom-ipfsd
-      # contract section below). It needs the add-on downloaded above, so it
-      # runs here and not in `test`, where it is skipped.
-      - name: IPFS backend contract suite (add-on)
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfs != '' }}
-        run: npx jest src/main/ipfs/ipfs-backend.contract.test.js
-        env:
-          FREEDOM_IPFS_BACKEND: addon
-          FREEDOM_IPFS_CONTRACT_BACKEND: addon
-
-      - name: Smoke test issue #102 high-fanout IPFS page
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfs != '' && (matrix.ipfs == 'linux-x64') }}
-        run: npm run ipfs:native:smoke
-        env:
-          FREEDOM_IPFS_BACKEND: addon
-          FREEDOM_IPFS_NATIVE_SMOKE_TARGET: ${{ matrix.ipfs }}
-          FREEDOM_IPFS_NATIVE_SMOKE_LIVE: '0'
-          # `1` = warn mode: the root page fetch retries and turns network
-          # weather into a ::warning:: like the live leg; gateway_busy during
-          # the fan-out still fails the job (#747).
-          FREEDOM_IPFS_NATIVE_SMOKE_ISSUE_102: '1'
-
-      # ── was integration/rust-core's `freedom-ipfsd-contract` job ──
-      # The same IPFS backend contract against the freedom-ipfsd service process,
-      # the default (freedom-core design 0007, step 6): `ipfs-manager.js` with
-      # FREEDOM_IPFS_BACKEND=service, driving the pinned release binary against
-      # the loopback fixture. It needs the binary, so it runs here and not in
-      # `test`, where it is skipped. The binary was downloaded above.
       - name: IPFS backend contract suite (freedom-ipfsd)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfsd != '' }}
         run: npx jest src/main/ipfs/ipfs-backend.contract.test.js
         env:
-          FREEDOM_IPFS_CONTRACT_BACKEND: ipfsd
+          FREEDOM_IPFSD_PATH: ${{ github.workspace }}/freedom-ipfsd-bin/${{ matrix.ipfsd }}
 
       # The IPFS data directory's gate against the same binary (design 0007,
       # "Lifetime lock"): hold-lock against a running service, a service
@@ -531,33 +474,29 @@ jobs:
           FREEDOM_IPFSD_PATH: ${{ github.workspace }}/freedom-ipfsd-bin/${{ matrix.ipfsd }}
 
       # ── was integration/rust-core's `freedom-ipfsd-smoke` job ──
-      # The native smoke against the freedom-ipfsd service, the default
-      # (freedom-core design 0007, step 6), as the add-on section above runs it
-      # against the add-on: the production FreedomIpfsdNode on the pinned release
-      # binary, with the same checks (the identity CID bafkqaaa served locally,
-      # then an immutable /ipfs/<cid> from the live network, whose network-only
-      # failures are a ::warning::, #747), and on linux #102's fan-out.
+      # The IPFS smoke: the production FreedomIpfsdNode on the pinned release
+      # binary serves the identity CID bafkqaaa locally, then an immutable
+      # /ipfs/<cid> from the live network, whose network-only failures are a
+      # ::warning:: (#747); and on linux #102's fan-out.
       - name: Smoke test freedom-ipfsd
         if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfsd != '' }}
-        run: npm run ipfs:native:smoke
+        run: npm run ipfsd:smoke
         env:
-          FREEDOM_IPFS_BACKEND: service
-          FREEDOM_IPFS_NATIVE_SMOKE_TARGET: ${{ matrix.ipfs }}
+          FREEDOM_IPFSD_SMOKE_TARGET: ${{ matrix.ipfsd_target }}
           # The live-network leg fetches an immutable /ipfs/<cid> and turns a
           # network-only failure into a ::warning:: (see the script header and
-          # #747); load/start/local-content failures still fail the job.
+          # #747); start/local-content failures still fail the job.
 
       - name: Smoke test issue #102 high-fanout IPFS page (freedom-ipfsd)
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfsd != '' && (matrix.ipfs == 'linux-x64') }}
-        run: npm run ipfs:native:smoke
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && matrix.ipfsd != '' && matrix.target == 'linux-x64' }}
+        run: npm run ipfsd:smoke
         env:
-          FREEDOM_IPFS_BACKEND: service
-          FREEDOM_IPFS_NATIVE_SMOKE_TARGET: ${{ matrix.ipfs }}
-          FREEDOM_IPFS_NATIVE_SMOKE_LIVE: '0'
+          FREEDOM_IPFSD_SMOKE_TARGET: ${{ matrix.ipfsd_target }}
+          FREEDOM_IPFSD_SMOKE_LIVE: '0'
           # `1` = warn mode: the root page fetch retries and turns network
           # weather into a ::warning:: like the live leg; gateway_busy during
           # the fan-out still fails the job (#747).
-          FREEDOM_IPFS_NATIVE_SMOKE_ISSUE_102: '1'
+          FREEDOM_IPFSD_SMOKE_ISSUE_102: '1'
 
       # ── was the `radicle-addon-load` job ──
       # freedom-radicled runs Radicle (freedom-core design 0008, step 7); the
@@ -758,130 +697,12 @@ jobs:
         env:
           MYOTIS_ADDON: ${{ matrix.myotis_addon }}
 
-  # Whether a pull request touches what the IPFS cost measurement measures:
-  # the IPFS backends and their manager, the service client and its frames,
-  # the measurement and its helpers, the pinned binaries' fetch, the
-  # dependencies, and this workflow. Anything else can't move the numbers,
-  # and three runners for a few minutes each is a cost of its own.
-  ipfs-changed:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      ipfs: ${{ steps.filter.outputs.ipfs }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Decide whether the IPFS backends changed
-        id: filter
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.base_ref }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT" != "pull_request" ]; then
-            echo "not a pull request — measuring"
-            echo "ipfs=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          git fetch --no-tags origin "$BASE"
-          changed=$(git diff --no-renames --name-only "origin/$BASE...HEAD")
-          echo "$changed"
-          # No `-q`, as in the gates above: a >64 KiB path list would kill
-          # the `echo` with SIGPIPE, which `pipefail` turns into `ipfs=false`.
-          if echo "$changed" | grep -E '^(src/main/ipfs/|src/main/ipfs-manager\.js|src/main/core/(service-client|frame)\.js|test/helpers/(ipfs-contract-backends|ipfs-cost-report|ipfs-fixture|main-process-test-utils|fake-dweb-core)\.js|scripts/(fetch-freedom-ipfsd|fetch-freedom-ipfs-native)\.js|scripts/lib/freedom-core-release\.js|package(-lock)?\.json|\.github/workflows/ci\.yml)' >/dev/null; then
-            echo "ipfs=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "ipfs=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  # What running IPFS on freedom-ipfsd costs against the add-on (freedom-core
-  # design 0007, "Cost"), on the same runner: the first byte of a cached
-  # 1 KiB file, the throughput of a cached 100 MiB file, and #102's fan-out
-  # on the loopback fixture, with 0007's gates enforced: the median first
-  # byte at most 5 ms later than the add-on's, and the median throughput at
-  # least 80 % of it. A gate that misses is measured once more, and judged on
-  # both runs' samples pooled, so a noisy run doesn't fail the job alone,
-  # and a luckier one doesn't pass it alone. The table goes to the step
-  # summary, and the numbers to an artifact. Both backends' binaries are this
-  # runner's: the add-on for darwin-arm64, linux-x64 and win32-x64, and
-  # freedom-ipfsd's mac-arm64, linux-x64 and win-x64.
-  ipfs-cost:
-    needs: ipfs-changed
-    if: ${{ !cancelled() && needs.ipfs-changed.outputs.ipfs != 'false' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: linux-x64
-          - os: macos-15
-            target: darwin-arm64
-          - os: windows-latest
-            target: win32-x64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Install dependencies
-        uses: ./.github/actions/install-node-deps
-        with:
-          ignore-scripts: 'true'
-
-      - name: Assert the runner's target
-        run: node -e "const target = process.platform + '-' + process.arch; if (target !== process.env.EXPECTED_TARGET) { console.error('Expected ' + process.env.EXPECTED_TARGET + ' runner, got ' + target); process.exit(1); } console.log(target);"
-        env:
-          EXPECTED_TARGET: ${{ matrix.target }}
-
-      - name: Download IPFS native addon
-        run: npm run ipfs:download
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Download freedom-ipfsd binaries
-        timeout-minutes: 7
-        shell: bash
-        run: bash scripts/ci/hang-watchdog.sh 300 node scripts/fetch-freedom-ipfsd.js
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Measure freedom-ipfsd against the add-on
-        run: npx jest src/main/ipfs/ipfs-backend.cost.test.js
-        env:
-          FREEDOM_IPFS_COST: '1'
-          # 0007's Cost gates guard freedom-ipfsd as the default: a miss
-          # fails the job.
-          FREEDOM_IPFS_COST_ENFORCE: '1'
-          FREEDOM_IPFS_COST_OUT: ipfs-cost-${{ matrix.target }}.json
-
-      - name: Upload the cost numbers
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ipfs-cost-${{ matrix.target }}
-          path: ipfs-cost-${{ matrix.target }}.json
-          if-no-files-found: warn
-
   # Whether a pull request touches what the Radicle cost measurement
   # measures: the Radicle backends, their manager and handlers, the service
   # client and its frames, main's dweb admission the service's reads take,
   # the measurement, its helpers and its fixture, the pinned add-on's and
-  # binary's fetch, the dependencies, and this workflow. As `ipfs-changed`:
-  # anything else can't move the numbers.
+  # binary's fetch, the dependencies, and this workflow. Anything else
+  # can't move the numbers.
   radicle-changed:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -911,7 +732,7 @@ jobs:
           echo "$changed"
           # No `-q`, as in the gates above: a >64 KiB path list would kill
           # the `echo` with SIGPIPE, which `pipefail` turns into `radicle=false`.
-          if echo "$changed" | grep -E '^(src/main/radicle/|src/main/radicle-(embedded|manager|api-protocol)\.js|src/main/core/(service-client|frame)\.js|src/main/private/private-log-context\.js|src/main/dweb/(fetch-admission|plan-executor)\.js|src/shared/radicle-addon-version\.js|test/helpers/(radicle-contract-backends|radicle-cost-report|ipfs-cost-report|radicle-fixture|radicle-seal|main-process-test-utils)\.js|test/fixtures/radicle-contract/|scripts/(fetch-freedom-radicled|fetch-radicle-addon)\.js|scripts/lib/(freedom-core-release|fetch-with-retry)\.js|package(-lock)?\.json|\.github/workflows/ci\.yml)' >/dev/null; then
+          if echo "$changed" | grep -E '^(src/main/radicle/|src/main/radicle-(embedded|manager|api-protocol)\.js|src/main/core/(service-client|frame)\.js|src/main/private/private-log-context\.js|src/main/dweb/(fetch-admission|plan-executor)\.js|src/shared/radicle-addon-version\.js|test/helpers/(radicle-contract-backends|radicle-cost-report|radicle-fixture|radicle-seal|main-process-test-utils)\.js|test/fixtures/radicle-contract/|scripts/(fetch-freedom-radicled|fetch-radicle-addon)\.js|scripts/lib/(freedom-core-release|fetch-with-retry)\.js|package(-lock)?\.json|\.github/workflows/ci\.yml)' >/dev/null; then
             echo "radicle=true" >> "$GITHUB_OUTPUT"
           else
             echo "radicle=false" >> "$GITHUB_OUTPUT"
@@ -924,7 +745,7 @@ jobs:
   # `/blob/`, with 0008's gates enforced: the service's median at most 5 ms
   # and 10 ms slower than the add-on's. Medians of hundreds of interleaved
   # rounds after a discarded warm-up, and a gate that misses is measured
-  # once more and judged on both runs' samples pooled, as `ipfs-cost`'s are:
+  # once more and judged on both runs' samples pooled:
   # a noisy run doesn't fail the job alone, and a luckier one doesn't pass
   # it alone. A miss names both medians. The table goes to the step summary,
   # and the numbers to an artifact. Both backends are this runner's: the
@@ -1860,12 +1681,6 @@ jobs:
         timeout-minutes: 7
         shell: bash
         run: bash scripts/ci/hang-watchdog.sh 300 node scripts/fetch-freedom-radicled.js
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Download IPFS native addon
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        run: npm run ipfs:download
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
@@ -3335,24 +3150,16 @@ jobs:
         run: xvfb-run -a npm run test:e2e:live -- --output=test-results/e2e-chrome-webstore test-e2e/live/chrome-webstore.spec.js
 
       # ── was the `e2e-ipfs-quit` job ──
-      # Issue #345 — quitting with the bundled native IPFS node running aborted the
+      # Issue #345 — quitting with the bundled IPFS node running aborted the
       # main process (SIGABRT, `Error::ThrowAsJavaScriptException napi_throw`) on
       # most quits. Live, because FREEDOM_TEST_MODE stubs the node managers away:
-      # under `harness` or `packaged` no freedom-ipfs event dispatcher worker
-      # exists at all, so the quit path this guards is never taken and the bug
-      # would ship green. It quits with each node running: freedom-ipfsd, the
-      # default (freedom-core design 0007), and the add-on #345 was found in, the
-      # rollback (FREEDOM_IPFS_BACKEND=addon). No network is needed — the spec
-      # starts the node, waits for it to report running, and quits — so this
-      # section only downloads the two nodes (the identity core is above).
-      - name: Download freedom-ipfs native addon
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        # Version pinned in scripts/fetch-freedom-ipfs-native.js so CI tests
-        # exactly what releases ship.
-        run: npm run ipfs:download
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
+      # under `harness` or `packaged` no node runs at all, so the quit path this
+      # guards is never taken and the bug would ship green. It quits with the
+      # node running on freedom-ipfsd (freedom-core design 0007); #345 was found
+      # in the add-on IPFS ran on before (removed, step 9). No network is
+      # needed — the spec starts the node, waits for it to report running, and
+      # quits — so this section only downloads the node (the identity core is
+      # above).
       - name: Download freedom-ipfsd binaries
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         # The app's IPFS runs on it (freedom-core design 0007). Same bounded
@@ -3366,12 +3173,6 @@ jobs:
       - name: Run the IPFS clean-quit E2E on freedom-ipfsd (headless)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: xvfb-run -a npm run test:e2e:live -- --output=test-results/e2e-ipfs-quit-ipfsd test-e2e/live/ipfs-quit.spec.js
-
-      - name: Run the IPFS clean-quit E2E on the add-on (headless)
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        run: xvfb-run -a npm run test:e2e:live -- --output=test-results/e2e-ipfs-quit-addon test-e2e/live/ipfs-quit.spec.js
-        env:
-          FREEDOM_IPFS_BACKEND: addon
 
       # ── was the `e2e-ant` job ──
       # Standalone Ant live E2E: prove the bundled antd node starts, connects to the
@@ -3646,8 +3447,6 @@ jobs:
         e2e-live,
         e2e-renderer,
         e2e-settings-wallet,
-        ipfs-changed,
-        ipfs-cost,
         myotis-native-e2e,
         native-addons,
         packed-asar-contents,

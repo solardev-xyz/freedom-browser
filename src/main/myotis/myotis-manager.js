@@ -126,7 +126,7 @@ function publishAvailability(instance, ready, reason, force = false) {
   }
 }
 
-// Addon discovery, mirroring freedom-ipfs-native-binding: env override
+// Addon discovery: env override
 // (spike/testing) → dev fetch dir (scripts/fetch-myotis.js, per-platform
 // subdir) → packaged resources. Enabled iff one of them exists.
 function addonPath() {

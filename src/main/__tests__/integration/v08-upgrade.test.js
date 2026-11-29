@@ -311,9 +311,8 @@ describe('v0.8.0 upgrade path (end-to-end, in place)', () => {
   test('starts cleanly on a Kubo-era ipfs-data tree and removes its orphaned repo', async () => {
     writeLegacyInstall(userDataDir);
     // A v0.7.x install also had a Kubo IPFS repo. By design freedom-ipfs
-    // carries over NO Kubo repo/blocks/pins (see docs/freedom-ipfs-native-
-    // desktop.md): native IPFS identity is ephemeral and content reloads from
-    // the network. The orphaned Kubo repo is deleted instead (#101).
+    // carries over NO Kubo repo/blocks/pins (see docs/ipfs-desktop.md):
+    // native IPFS identity is ephemeral and content reloads from the network. The orphaned Kubo repo is deleted instead (#101).
     const kuboData = path.join(userDataDir, 'ipfs-data');
     fs.mkdirSync(path.join(kuboData, 'blocks'), { recursive: true });
     fs.writeFileSync(

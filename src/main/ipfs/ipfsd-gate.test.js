@@ -1,6 +1,6 @@
 /**
  * freedom-ipfsd's gate held from main (freedom-core design 0007, "Lifetime
- * lock" and "Rollback"), against a fake `hold-lock` child: `locked` resolves
+ * lock"), against a fake `hold-lock` child: `locked` resolves
  * the hold, each exit code its refusal, a release closes stdin and waits for
  * the exit (a kill bounds it), a holder that ends unasked is reported, and
  * a missing binary follows the build's rule. The real binary's gate is
@@ -263,9 +263,9 @@ describe('holdIpfsGate', () => {
   });
 });
 
-// Every build gates its IPFS writers (freedom-core design 0007, "Lifetime
-// lock" and Rollback): the add-on takes its gate through takeIpfsGate, and
-// profile delete through withIpfsGate.
+// Every build gates its IPFS data directory (freedom-core design 0007,
+// "Lifetime lock"): takeIpfsGate's hold, and profile delete's through
+// withIpfsGate, on the same rules.
 describe('where the gate is taken', () => {
   const spawnHolder = () => {
     const spawn = jest.fn(() => {
@@ -288,12 +288,12 @@ describe('where the gate is taken', () => {
   test.each([
     ['a packaged build', true],
     ['a development build', false],
-  ])('%s: the add-on and profile delete both hold it', async (_label, isPackaged) => {
+  ])('%s: a hold and profile delete both hold it', async (_label, isPackaged) => {
     app.isPackaged = isPackaged;
     Object.defineProperty(process, 'resourcesPath', { value: 'resources', configurable: true });
     const { spawn, options } = spawnHolder();
 
-    // The add-on's.
+    // A hold of its own.
     const hold = await takeIpfsGate('data', options);
     expect(hold).not.toBeNull();
     await hold.release();

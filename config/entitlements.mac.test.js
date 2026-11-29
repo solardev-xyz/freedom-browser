@@ -79,9 +79,7 @@ describe('macOS media entitlements and usage descriptions', () => {
     const addonDirs = [...pkg.build.extraResources, ...(pkg.build.mac.extraResources || [])]
       .filter((r) => (r.filter || []).some((f) => f.endsWith('.node')))
       .map((r) => r.to);
-    expect(addonDirs).toEqual(
-      expect.arrayContaining(['radicle-bin', 'freedom-ipfs-node', 'myotis-node'])
-    );
+    expect(addonDirs).toEqual(expect.arrayContaining(['radicle-bin', 'myotis-node']));
   });
 
   // The assertions above are only worth anything if the parser refuses what

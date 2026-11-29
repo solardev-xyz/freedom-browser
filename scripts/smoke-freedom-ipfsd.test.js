@@ -1,4 +1,4 @@
-const { fetchLiveWithRetry } = require('./smoke-freedom-ipfs-native');
+const { fetchLiveWithRetry } = require('./smoke-freedom-ipfsd');
 
 function fakeNode(responses) {
   const calls = [];
@@ -16,7 +16,7 @@ function fakeNode(responses) {
 describe('fetchLiveWithRetry', () => {
   const base = { smokePath: '/ipfs/x', expectedText: '', label: 'live page', attempts: 5 };
 
-  // budgetMs: 0 pins the case a tiny FREEDOM_IPFS_NATIVE_SMOKE_BUDGET_MS reaches
+  // budgetMs: 0 pins the case a tiny FREEDOM_IPFSD_SMOKE_BUDGET_MS reaches
   // nondeterministically: the deadline has already passed at loop start.
   test('still makes the first attempt when the budget is already spent', async () => {
     const node = fakeNode([{ status: 200, body: 'hello' }]);

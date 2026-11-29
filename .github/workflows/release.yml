@@ -383,11 +383,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      # fetch-freedom-ipfs-native.js downloads release assets directly and
-      # makes no API calls, so it needs no token.
-      - name: Download IPFS native addon
-        run: npm run ipfs:download
-
       - name: Download libradicle addon
         run: npm run radicle:download -- --mac --arm64
 
@@ -697,9 +692,6 @@ jobs:
         run: bash scripts/ci/hang-watchdog.sh 300 node scripts/fetch-freedom-colibrid.js
         env:
           GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Download IPFS native addon
-        run: npm run ipfs:download
 
       - name: Download libradicle addon
         run: npm run radicle:download -- --linux --${{ matrix.arch }}
@@ -1532,9 +1524,6 @@ jobs:
         run: bash scripts/ci/hang-watchdog.sh 300 node scripts/fetch-freedom-colibrid.js
         env:
           GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Download IPFS native addon
-        run: npm run ipfs:download
 
       - name: Download libradicle addon
         run: npm run radicle:download -- --win --x64

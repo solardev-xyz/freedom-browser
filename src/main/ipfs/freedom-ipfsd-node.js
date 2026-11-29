@@ -1,8 +1,8 @@
 /**
  * The profile's freedom-ipfs node on the freedom-ipfsd service process
- * (freedom-core design 0007, step 6), in place of the add-on's
- * `FreedomIpfsNativeNode`, whose surface it keeps for ipfs-manager.js. It
- * runs the one persistent instance; private windows' instances are step 7.
+ * (freedom-core design 0007, step 6), the only one: the in-process add-on
+ * it replaced is gone (step 9). It runs the one persistent instance;
+ * private windows' instances are `freedom-ipfsd-private.js` (step 7).
  *
  * - **Start** (0007, "Startup and shutdown"): the grant check
  *   (`checkGrant`, freedom-core design 0010, "Main's check"), before
@@ -13,7 +13,7 @@
  *   configuration sent explicitly (0007, Parity): automatic routing over the
  *   two delegated routers (delegated only under `socks5`), a 3 s DHT query
  *   timeout and 32 providers, 8 header permits and the 15 s queue, and the
- *   add-on's store, `<ipfs-data>/freedom-ipfs/freedom-ipfs.sqlite3`, with
+ *   store the add-on kept, `<ipfs-data>/freedom-ipfs/freedom-ipfs.sqlite3`, with
  *   its 256 MiB target. The node is running once the instance's first
  *   `ipfs.stats` has answered. While the policy says none (IPFS through
  *   Tor, and no endpoint from Tor yet), nothing is spawned: the node stays
@@ -76,19 +76,31 @@ const {
   persistentArgs,
 } = require('./ipfsd-client');
 const { DIRECT, supersedes } = require('./ipfs-network');
-const {
-  ATTEMPT_TIMEOUT_MS,
-  DELEGATED_ROUTERS,
-  REQUEST_QUEUE_TIMEOUT_MS,
-} = require('./freedom-ipfs-native-node');
 
 const MIB = 1024 * 1024;
-// The add-on's values where it passes 0 (freedom-ipfs v0.4.6's defaults):
-// the service takes every member explicitly.
+// A request's head deadline (0007, Parity): the plan's `headers_ms` when it
+// has one, else 30 s.
+const ATTEMPT_TIMEOUT_MS = 30_000;
+// How long a request may wait for one of the 8 header permits (0007, Parity).
+const REQUEST_QUEUE_TIMEOUT_MS = 15_000;
+// Delegated routers the node asks for content providers (and IPNS records):
+// it queries every entry in parallel and merges the answers. With only its
+// built-in default (delegated-ipfs.dev), a lookup that failed from some
+// networks left the DHT fallback with no usable provider, and pages 502'd
+// with "no HTTP-capable providers found". cid.contact is the second,
+// independent index (#700). Known cost (freedom-ipfs v0.4.6): the same list
+// also feeds IPNS, and its DelegatedIpnsResolver reports "not found" if any
+// endpoint 404s. cid.contact always 404s IPNS, so when delegated-ipfs.dev is
+// unreachable an /ipns/<key> load fails as "name not found" instead of as a
+// network error. Diagnostics only (nothing is negatively cached); tracked
+// upstream in https://github.com/solardev-xyz/freedom-ipfs/issues/30.
+const DELEGATED_ROUTERS = 'https://delegated-ipfs.dev/routing/v1,https://cid.contact/routing/v1';
+// freedom-ipfs v0.4.6's defaults, which the add-on took by passing 0: the
+// service takes every member explicitly.
 const DHT_QUERY_TIMEOUT_S = 3;
 const DHT_MAX_PROVIDERS = 32;
-// The DoH endpoint DNSLink and the DoH resolver ask: the add-on's
-// (freedom-ipfs's default), sent explicitly, as freedom-ipfsd 0.2.0
+// The DoH endpoint DNSLink and the DoH resolver ask: freedom-ipfs's
+// default, sent explicitly, as freedom-ipfsd 0.2.0
 // requires (design 0007, decision D9). It is a configured target of the
 // instance's network policy.
 const DOH_ENDPOINT = 'https://cloudflare-dns.com/dns-query';
@@ -133,7 +145,7 @@ function failure(message, code) {
   return err;
 }
 
-/** A rejected `ipfs.request`, as today's add-on rejects it. */
+/** A rejected `ipfs.request`, in the texts the add-on used (0007, Errors). */
 function requestError(err) {
   switch (err?.code) {
     case 'invalid_argument':
@@ -154,7 +166,7 @@ function requestError(err) {
   }
 }
 
-/** A body's error, as today's add-on errors it: a truncation. */
+/** A body's error, in the add-on's texts: a truncation. */
 function bodyError(err) {
   if (err?.code === 'cancelled') return failure(CANCELLED, err.code);
   if (err?.code === UNAVAILABLE) return failure(EXITED, err.code);
@@ -347,11 +359,6 @@ class FreedomIpfsdNode {
 
   static isAvailable() {
     return fs.existsSync(getIpfsdBinaryPath());
-  }
-
-  /** The service supervises the process: the manager only reads its health. */
-  get restartsItself() {
-    return true;
   }
 
   get version() {
@@ -554,7 +561,7 @@ class FreedomIpfsdNode {
     return isObject(stats?.progress) ? JSON.stringify(stats.progress) : EMPTY_PROGRESS;
   }
 
-  /** The service's store and budgets (0007, Stats), which the add-on had none of. */
+  /** The service's store and budgets (0007, Stats). */
   serviceStatsJson() {
     const stats = this.liveStats();
     if (!stats) return '{}';
@@ -867,4 +874,7 @@ module.exports = {
   GRANT_UNCHECKED,
   HEALTH_INTERVAL_MS,
   STATS_FRESH_MS,
+  ATTEMPT_TIMEOUT_MS,
+  REQUEST_QUEUE_TIMEOUT_MS,
+  DELEGATED_ROUTERS,
 };
