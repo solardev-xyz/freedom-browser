@@ -138,10 +138,6 @@ const METHOD_CLASSES = Object.freeze({
   // sends neither yet (LDG-3).
   'ledger.accounts': DEVICE,
   'ledger.add': DEVICE,
-  // A page's SOC and main's own; the chrome's is refused at the table from
-  // cored-v0.29.0 (design 0015's amendment to 0002), and the row goes at
-  // SWM-9.
-  'swarm.sign_soc': IMMEDIATE,
   'typed_data.hash': IMMEDIATE,
   'naming.configure': IMMEDIATE,
   'naming.availability': IMMEDIATE,

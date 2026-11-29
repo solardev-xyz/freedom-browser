@@ -217,13 +217,13 @@ jobs:
       # reviewed commit: moved on purpose when the protocol's vectors, method
       # table, Radicle vectors, key-store vectors, layout vectors, Swarm
       # vectors or Ledger vectors change, never with freedom-core's main. It
-      # is the commit `cored-v0.35.0` was built from (fbc2f36d). Each suite
+      # is the commit `cored-v0.36.0` was built from (1bf9b304). Each suite
       # fails if a file it is pointed at is missing.
       - name: Check out freedom-core's vectors and method table
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
+          ref: 1bf9b30480098f7b577cc920528c5875f2746e96
           path: .freedom-core
           persist-credentials: false
           # signing.json: fc-evm's typed-data vectors, which
@@ -258,7 +258,7 @@ jobs:
       # freedom-colibrid. A pin of its own, separate
       # from the one above and moved on purpose when the Colibri vectors
       # change: freedom-core's main where the file landed (00141d3b). The
-      # file and its fixtures are unchanged from there to fbc2f36d.
+      # file and its fixtures are unchanged from there to 1bf9b304.
       # The suites fail if the file FREEDOM_CORE_COLIBRI_VECTORS names, or
       # the fixtures beside it, are missing.
       - name: Check out freedom-core's Colibri vectors
@@ -695,7 +695,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
+          ref: 1bf9b30480098f7b577cc920528c5875f2746e96
           path: .freedom-core
           persist-credentials: false
           sparse-checkout: |
@@ -1205,7 +1205,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
+          ref: 1bf9b30480098f7b577cc920528c5875f2746e96
           path: .freedom-core-publish
           persist-credentials: false
           sparse-checkout: |
@@ -1483,14 +1483,14 @@ jobs:
       # doesn't take, so every case checks it is the core it started.
       # Nothing waits on the clock: main's deadlines are fired by the test
       # while the device waits, and the core's own timers (1 s later) are
-      # never reached. The vectors are those of the commit cored-v0.35.0 was
+      # never reached. The vectors are those of the commit cored-v0.36.0 was
       # built from, the `test` job's pin.
       - name: Check out freedom-core's Ledger vectors (LDG-3's gates)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
+          ref: 1bf9b30480098f7b577cc920528c5875f2746e96
           path: .freedom-core-ledger
           persist-credentials: false
           sparse-checkout: |
@@ -1760,7 +1760,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
+          ref: 1bf9b30480098f7b577cc920528c5875f2746e96
           path: .freedom-core
           persist-credentials: false
           sparse-checkout: |
@@ -1962,7 +1962,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
+          ref: 1bf9b30480098f7b577cc920528c5875f2746e96
           path: .freedom-core
           persist-credentials: false
 
@@ -2359,7 +2359,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
+          ref: 1bf9b30480098f7b577cc920528c5875f2746e96
           path: .freedom-core
           persist-credentials: false
           sparse-checkout: |
