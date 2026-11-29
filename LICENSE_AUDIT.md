@@ -33,6 +33,8 @@
 >
 > **integration/rust-core, Swarm on freedom-cored alone (2026-11-29):** the SWM plan's row 9.3 (freedom-core design 0015) leaves freedom-cored the only Swarm client, so Ethersphere's Swarm JavaScript client 13.2.0 (BSD-3-Clause) is no longer a dependency. `@ethersphere/core-sdk` 0.2.2 (BSD-3-Clause), which only that client brought in, stays as a dev dependency (test fixtures use its chunk helpers), and `cafe-utility` 34.0.0 and `isomorphic-ws` 5.0.0 (MIT) go with it. `zod` stays in the production walk through `@x402/core`, `@x402/evm` and others. So the production walk loses 4 entries and gains none: from 295 to 291 (MIT 178 to 176, BSD-3-Clause 17 to 15).
 >
+> **integration/rust-core, IPFS on freedom-ipfsd alone (2026-11-29):** freedom-core design 0007's step 9 removes the freedom-ipfs add-on (`freedom_ipfs_native.node`, MIT OR Apache-2.0) and its development rollback, so `resources/freedom-ipfs-node/` no longer ships and the add-on's `NOTICES` entry goes with it. freedom-ipfs's code still ships inside freedom-ipfsd, statically linked and attributed in that binary's `THIRD-PARTY-NOTICES` (_freedom-ipfsd_ below). No npm package moves: the production walk is unchanged.
+>
 > **integration/rust-core, Safes on freedom-cored alone (2026-11-29):** SAFE-3's removal step (freedom-core design 0016) makes freedom-cored's `safe.*` methods the only way Freedom runs a Safe, and removes main's own Safe path, so `@safe-global/protocol-kit` 8.0.11 (MIT) is no longer a dependency. The packages only it reached leave with it: `@safe-global/safe-deployments` 1.37.66, `@safe-global/safe-modules-deployments` 3.0.13 and `@safe-global/types-kit` 4.0.1 (all MIT, none with a `NOTICE` file). `viem`, `abitype` and `semver`, which protocol-kit also used, stay through their other dependents (`@x402/evm` among them). The production walk loses 4 entries and gains none: from 291 to 287 (MIT 176 to 172). `NOTICES` named none of the four, as their MIT licences don't ask for a notice beyond the package's own.
 >
 > **2026-10-25 update (v0.1.18):** Myotis is now pinned to v0.1.18. `LICENSE` and `NOTICE` are byte-identical to v0.1.16 (`git diff v0.1.16 v0.1.18 -- LICENSE NOTICE` is empty; `NOTICE` sha256 still `ee84afd3…`), so the existing attribution still applies. The addon's Rust lockfile changes only upstream's own crate versions (0.1.16 to 0.1.18) and gives `myotis-engine` a direct dependency on `libc`, already in the lock; no crate is added or removed.
@@ -62,22 +64,22 @@ Whisper Base model (MIT), with the same notices. No npm dependency was added.
 
 ### Key Findings
 
-| Category                                                                                        | Count       | Status                                                                                                                                            |
-| ----------------------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Production npm packages (unique name@version)                                                   | 287         | See distribution below                                                                                                                            |
-| Dev npm dependencies                                                                            | not bundled | Do not affect the distributed product                                                                                                             |
-| External binaries / native addons shipped in `resources/`                                       | 11          | Ant, freedom-ipfs, libradicle, Myotis, Arti, freedom-cored, freedom-ipfsd, freedom-radicled, freedom-colibrid, Codex Windows sandbox, whisper.cpp |
-| Vendored renderer bundles in `src/renderer/vendor/`                                             | 4           | OpenLV, highlight.js, marked, DOMPurify                                                                                                           |
-| Strong copyleft (GPL/AGPL)                                                                      | 0           | Two found and removed — see below and #962                                                                                                        |
-| GPL-3.0 ad-blocking data and scriptlets (`assets/adblock/`)                                     | 2 files     | Shipped alongside, not combined — **decided** (Brave parity, #410)                                                                                |
-| Weak copyleft (MPL-2.0)                                                                         | 10 packages | Compatible; MPL-2.0 is our own license                                                                                                            |
-| Weak copyleft (MPL-2.0) in the freedom-ipfsd binary                                             | 1 crate     | Source pointer in `NOTICES`, as §3.2(a) requires — see below                                                                                      |
-| Weak copyleft (MPL-2.0) in the freedom-radicled binary                                          | 1 crate     | Source pointer in `NOTICES`, as §3.2(a) requires — see below                                                                                      |
-| LGPL-2.1+ glibc startup objects in freedom-ipfsd, freedom-radicled and freedom-colibrid (Linux) | 3 sets      | glibc's linking exception: notice only — see below                                                                                                |
-| GPL-2.0 libgit2 in freedom-radicled                                                             | 1 library   | libgit2's linking exception: notice only — see below                                                                                              |
-| Weak copyleft (LGPL-2.1+) LibXDiff in freedom-radicled's libgit2                                | 1 library   | Source and relinking pointers in `NOTICES`; §6's terms wait on freedom-core's license — see below                                                 |
-| Weak copyleft (LGPL-3.0)                                                                        | 5 packages  | Compatible via the isolated OpenLV bundle                                                                                                         |
-| Weak copyleft (LGPL-2.1) in the Linux AppImage runtime                                          | 1 library   | Separate program, upstream source — **decided** (see below)                                                                                       |
+| Category                                                                                        | Count       | Status                                                                                                                              |
+| ----------------------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Production npm packages (unique name@version)                                                   | 287         | See distribution below                                                                                                              |
+| Dev npm dependencies                                                                            | not bundled | Do not affect the distributed product                                                                                               |
+| External binaries / native addons shipped in `resources/`                                       | 10          | Ant, libradicle, Myotis, Arti, freedom-cored, freedom-ipfsd, freedom-radicled, freedom-colibrid, Codex Windows sandbox, whisper.cpp |
+| Vendored renderer bundles in `src/renderer/vendor/`                                             | 4           | OpenLV, highlight.js, marked, DOMPurify                                                                                             |
+| Strong copyleft (GPL/AGPL)                                                                      | 0           | Two found and removed — see below and #962                                                                                          |
+| GPL-3.0 ad-blocking data and scriptlets (`assets/adblock/`)                                     | 2 files     | Shipped alongside, not combined — **decided** (Brave parity, #410)                                                                  |
+| Weak copyleft (MPL-2.0)                                                                         | 10 packages | Compatible; MPL-2.0 is our own license                                                                                              |
+| Weak copyleft (MPL-2.0) in the freedom-ipfsd binary                                             | 1 crate     | Source pointer in `NOTICES`, as §3.2(a) requires — see below                                                                        |
+| Weak copyleft (MPL-2.0) in the freedom-radicled binary                                          | 1 crate     | Source pointer in `NOTICES`, as §3.2(a) requires — see below                                                                        |
+| LGPL-2.1+ glibc startup objects in freedom-ipfsd, freedom-radicled and freedom-colibrid (Linux) | 3 sets      | glibc's linking exception: notice only — see below                                                                                  |
+| GPL-2.0 libgit2 in freedom-radicled                                                             | 1 library   | libgit2's linking exception: notice only — see below                                                                                |
+| Weak copyleft (LGPL-2.1+) LibXDiff in freedom-radicled's libgit2                                | 1 library   | Source and relinking pointers in `NOTICES`; §6's terms wait on freedom-core's license — see below                                   |
+| Weak copyleft (LGPL-3.0)                                                                        | 5 packages  | Compatible via the isolated OpenLV bundle                                                                                           |
+| Weak copyleft (LGPL-2.1) in the Linux AppImage runtime                                          | 1 library   | Separate program, upstream source — **decided** (see below)                                                                         |
 
 ### Resolved during this audit: a GPL-3.0 library was shipping
 
@@ -100,13 +102,12 @@ Freedom Browser is distributed as:
 - **Committed vendor bundles** under `src/renderer/vendor/`, shipped inside `app.asar` by the `src/**/*` files pattern
 - **Native addons** unpacked from asar, shipped under `resources/`:
   - `better-sqlite3`
-  - `freedom_ipfs_native.node` (`resources/freedom-ipfs-node/`)
   - `libradicle.node` (`resources/radicle-bin/`)
   - `myotis-node.node` (`resources/myotis-node/`)
 - **External binaries** shipped in `resources/`:
   - Ant (`antd`, Swarm node)
   - `freedom-cored` (Rust identity core) — its license is pending; see below
-  - `freedom-ipfsd` (IPFS service) — packaged builds' IPFS node; its license is pending; see below
+  - `freedom-ipfsd` (IPFS service) — the IPFS node of every build; its license is pending; see below
   - `freedom-radicled` (Radicle service) — packaged builds' Radicle node; its license is pending; see below
   - `freedom-colibrid` (Colibri service) — Colibri's verifier; its license is pending; see below
   - Arti (Tor client) — macOS, Linux and Windows x64; no Windows ARM64 package is built
@@ -142,7 +143,7 @@ Versions here are the pinned values in the repo, not observed downloads; each ro
 ### freedom-ipfsd (IPFS Service) — license pending
 
 - **Pin:** `ipfsd-v0.5.0` (an immutable release) in `scripts/fetch-freedom-ipfsd.js`, together with the sha256 of its `SHA256SUMS` (`PINNED_SHA256SUMS_DIGEST`).
-- **Integration:** a separate binary under `resources/freedom-ipfsd/`, shipped on every platform; the Windows x64 binary is copied for Windows ARM64 emulation. Every build runs it as its IPFS node, the service, and as `hold-lock`, the IPFS data directory's gate, which profile delete holds (freedom-core design 0007, step 6, "Lifetime lock"). A development build can still select the add-on with `FREEDOM_IPFS_BACKEND=addon`, and it then runs under `hold-lock` too ("Rollback").
+- **Integration:** a separate binary under `resources/freedom-ipfsd/`, shipped on every platform; the Windows x64 binary is copied for Windows ARM64 emulation. Every build runs it as its IPFS node, the service, and as `hold-lock`, the IPFS data directory's gate, which profile delete holds (freedom-core design 0007, step 6, "Lifetime lock"). The in-process add-on it replaced, and its development rollback, are removed (step 9).
 - **License:** freedom-core's, which is not chosen yet; that is the maintainer's decision. No license is inferred from Freedom Browser's license.
 - **Linking (Linux):** since `ipfsd-v0.1.1` the Linux binaries (x86_64 and aarch64) are dynamically linked against the system's GNU C Library, needing at most `GLIBC_2.17` (`libc`, `libm`, `libpthread`, `libdl` and the dynamic loader), and built with cargo-zigbuild. They statically carry only glibc's startup and libc_nonshared objects, as Zig 0.15.2 builds them for a glibc 2.17 target, and LLVM's libunwind (Zig's copy); musl is gone. glibc itself is the user's system library and is not distributed. macOS and Windows are unchanged.
 - **Notices:** every release archive carries `THIRD-PARTY-NOTICES` (the statically linked crates, freedom-ipfs's among them; since `ipfsd-v0.4.1` the C library they bundle, SQLite 3.54.1; and the Rust toolchain runtime: the standard library's crates, compiler-builtins and, on Linux, glibc's startup objects and LLVM's libunwind) and `THIRD-PARTY-NOTICES-rust-std.html` (the Rust project's notice file for the standard library). The notices are the same file in every archive. `scripts/fetch-freedom-ipfsd.js` installs both next to the binary, `package.json` ships them in `resources/freedom-ipfsd/`, and `scripts/check-binaries.js` requires them.
@@ -191,15 +192,6 @@ Versions here are the pinned values in the repo, not observed downloads; each ro
 - **License:** MIT OR Apache-2.0 (upstream ships `LICENSE-MIT` and `LICENSE-APACHE`)
 - **Risk:** Green
 - **Integration:** Separate process via IPC
-- **Action Required:** MIT/Apache notice in `NOTICES` ✔
-
-### freedom-ipfs (Native IPFS Addon)
-
-- **Source:** https://github.com/solardev-xyz/freedom-ipfs
-- **Version:** `v0.4.6` (pin: `scripts/fetch-freedom-ipfs-native.js` `releaseTag`)
-- **License:** MIT OR Apache-2.0 (upstream ships `LICENSE-MIT` and `LICENSE-APACHE`)
-- **Risk:** Green
-- **Integration:** Native addon, shipped in `resources/freedom-ipfs-node/`. Packaged builds no longer load it: their IPFS node is freedom-ipfsd. A development build loads it in the Electron main process with `FREEDOM_IPFS_BACKEND=addon`, the rollback, until it is removed one stable release later (freedom-core design 0007, "Rollback", step 9)
 - **Action Required:** MIT/Apache notice in `NOTICES` ✔
 
 ### libradicle (Native Radicle Addon)
@@ -409,25 +401,24 @@ Notable: **caniuse-lite** is CC-BY-4.0 (attribution required if distributed — 
 
 1. **Electron** — MIT, and the shipped-file location of Chromium's `LICENSES.chromium.html` on each platform
 2. **Ant (Swarm)** — MIT OR Apache-2.0
-3. **freedom-ipfs** — MIT OR Apache-2.0
-4. **libradicle** — MIT OR Apache-2.0
-5. **Myotis** — Apache-2.0, _with the upstream `NOTICE` text reproduced_ (§4(d))
-6. **Arti** — MIT OR Apache-2.0, Copyright 2019-2025 The Tor Project, Inc.
-7. **OpenLV + websocket-mqtt** — LGPL-3.0, _with relinking instructions_
-8. **highlight.js** — BSD-3-Clause
-9. **marked** — MIT
-10. **DOMPurify** — MPL-2.0 OR Apache-2.0
-11. **@ghostery/adblocker** — MPL-2.0
-12. **Ad-blocking filter lists** — CC BY-SA
-13. **Chain and token marks** committed under `src/renderer/assets/` — third-party marks, terms unconfirmed (see _Assets_)
-14. **All npm production dependencies** with MIT/ISC/BSD/Apache licenses
-15. **AppImage runtime** (Linux `.AppImage` only) — MIT runtime with statically linked LGPL-2.1 libfuse, BSD squashfuse/zstd, MIT musl/mimalloc and Zlib zlib; not checked by `licenses-audit.test.js`, see _AppImage runtime_
-16. **pdfjs-dist** — Apache-2.0, plus its bundled JBIG2, OpenJPEG, qcms, QuickJS, CMaps and ICC profiles (see _pdfjs-dist_)
-17. **PDF standard fonts** in `src/renderer/assets/pdf-fonts/` — Liberation Sans 2.1.5 under OFL-1.1 with its Reserved Font Name, and the two Foxit fonts under BSD-3-Clause
+3. **libradicle** — MIT OR Apache-2.0
+4. **Myotis** — Apache-2.0, _with the upstream `NOTICE` text reproduced_ (§4(d))
+5. **Arti** — MIT OR Apache-2.0, Copyright 2019-2025 The Tor Project, Inc.
+6. **OpenLV + websocket-mqtt** — LGPL-3.0, _with relinking instructions_
+7. **highlight.js** — BSD-3-Clause
+8. **marked** — MIT
+9. **DOMPurify** — MPL-2.0 OR Apache-2.0
+10. **@ghostery/adblocker** — MPL-2.0
+11. **Ad-blocking filter lists** — CC BY-SA
+12. **Chain and token marks** committed under `src/renderer/assets/` — third-party marks, terms unconfirmed (see _Assets_)
+13. **All npm production dependencies** with MIT/ISC/BSD/Apache licenses
+14. **AppImage runtime** (Linux `.AppImage` only) — MIT runtime with statically linked LGPL-2.1 libfuse, BSD squashfuse/zstd, MIT musl/mimalloc and Zlib zlib; not checked by `licenses-audit.test.js`, see _AppImage runtime_
+15. **pdfjs-dist** — Apache-2.0, plus its bundled JBIG2, OpenJPEG, qcms, QuickJS, CMaps and ICC profiles (see _pdfjs-dist_)
+16. **PDF standard fonts** in `src/renderer/assets/pdf-fonts/` — Liberation Sans 2.1.5 under OFL-1.1 with its Reserved Font Name, and the two Foxit fonts under BSD-3-Clause
 
 freedom-core's own license, which covers freedom-cored, freedom-ipfsd, freedom-radicled and freedom-colibrid, is still to be chosen; it must be settled before shipping, and for freedom-radicled it must permit what LGPL-2.1 §6 asks (see _freedom-radicled_). `NOTICES` must also keep the source pointers for freedom-ipfsd's MPL-2.0 crate, `attohttpc` 0.30.1, and freedom-radicled's, `colored` 2.2.0 (§3.2(a)), and freedom-radicled's libgit2 and LibXDiff source and relinking pointers (§6; see _freedom-ipfsd_ and _freedom-radicled_).
 
-`licenses-audit.test.js` checks 2–13 against what `package.json`'s `build` config and the `src/**/*` files pattern actually ship, and fails on anything new that has not been classified.
+`licenses-audit.test.js` checks 2–12 against what `package.json`'s `build` config and the `src/**/*` files pattern actually ship, and fails on anything new that has not been classified.
 
 ## License files shipped in the app
 

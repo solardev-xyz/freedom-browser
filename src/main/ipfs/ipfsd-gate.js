@@ -1,14 +1,12 @@
 /**
  * The IPFS data directory's gate, held from main (freedom-core design 0007,
- * "Lifetime lock" and "Rollback"): `freedom-ipfsd hold-lock --data-dir …
+ * "Lifetime lock"): `freedom-ipfsd hold-lock --data-dir …
  * --lock-dir …` takes the same OS lock the service takes, writes `locked`
  * once it holds it, and holds it until its stdin closes. The kernel releases
  * it when the process ends, so a main that dies releases it too.
  *
- * - **Who takes it:** the service, for its whole life; every operation that
- *   removes the directory, while it does (profile delete); and the add-on,
- *   from before it opens its store until after it has closed it, so it is a
- *   writer the gate excludes too.
+ * - **Who takes it:** the service, for its whole life; and every operation
+ *   that removes the directory, while it does (profile delete).
  * - **Its answers** (fc-service's `hold_lock`) are the core's: see
  *   hold-lock.js.
  * - **The binary and environment** are the service's (`ipfsd-client.js`):

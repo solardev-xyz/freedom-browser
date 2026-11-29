@@ -408,7 +408,8 @@ function migrateBeeDataToAntData(options = {}) {
 // Legacy Kubo repo cleanup (#101)
 //
 // Before 0.8.0 the bundled Kubo daemon used `<userData>/ipfs-data/` itself as
-// its repo (IPFS_PATH). Since #93 the in-process freedom-ipfs node keeps its
+// its repo (IPFS_PATH). Since #93 the freedom-ipfs node (in-process at first,
+// now the freedom-ipfsd service, freedom-core design 0007) keeps its
 // state in the child dir `ipfs-data/freedom-ipfs/`, and nothing reads the
 // rest of `ipfs-data/` any more — but on an upgraded install the old repo is
 // still there: Kubo's `config` (with the old node identity), `keystore/`, and

@@ -1,64 +1,51 @@
 #!/usr/bin/env node
 
-// Smoke test for the IPFS node (`npm run ipfs:native:smoke`, run per shipped
-// target by ci.yml's native-addons job, against the freedom-ipfsd service, the
-// default, and against the add-on, the rollback: freedom-core design 0007).
-// The checks below are the same for both; "the addon" means whichever node is
-// under test.
+// Smoke test for the IPFS node (`npm run ipfsd:smoke`, run per shipped
+// target by ci.yml's native-addons job): the production FreedomIpfsdNode on
+// the freedom-ipfsd service binary (freedom-core design 0007).
 //
-// Hard failures (always exit 1): the addon doesn't load or reports the wrong
-// target, the node doesn't start or isn't healthy, the diagnostics snapshots
-// aren't valid, or the local gateway can't serve the empty identity CID
-// `bafkqaaa` (content inlined in the CID itself, so no network is involved).
+// Hard failures (always exit 1): the binary isn't there or the target is the
+// wrong one, the node doesn't start or isn't healthy, the diagnostics
+// snapshots aren't valid, or the local gateway can't serve the empty identity
+// CID `bafkqaaa` (content inlined in the CID itself, so no network is
+// involved).
 //
 // The live-network leg fetches an immutable, widely provided /ipfs/<cid> (no
 // IPNS lookup) and retries the failures only the network can explain (HTTP
-// 502/504 without an addon error code, and timeouts: ours or the native
-// wrapper's own no-headers timeout) with backoff inside a bounded budget. If
-// the network still can't be reached, it prints a GitHub Actions ::warning::
+// 502/504 without a freedom-ipfs error code, and timeouts: ours or the
+// service's own head deadline) with backoff inside a bounded budget. If the
+// network still can't be reached, it prints a GitHub Actions ::warning::
 // annotation and passes, unless strict mode is set. Any other live-leg failure
-// (a 4xx, a 500, a 503 gateway_busy or any addon error code, an empty or wrong
-// body, another request error, the node going unhealthy) still fails the run.
-// The issue #102 root page fetch goes through the same retry/warn logic; its
-// gateway_busy fan-out assertions stay hard. See issue #747.
+// (a 4xx, a 500, a 503 gateway_busy or any freedom-ipfs error code, an empty
+// or wrong body, another request error, the node going unhealthy) still fails
+// the run. The issue #102 root page fetch goes through the same retry/warn
+// logic; its gateway_busy fan-out assertions stay hard. See issue #747.
 //
 // Environment:
-//   FREEDOM_IPFS_BACKEND                 `addon` = the add-on; anything else = the
-//                                        freedom-ipfsd service, at FREEDOM_IPFSD_PATH
-//                                        or freedom-ipfsd-bin/<os>-<arch>/.
-//   FREEDOM_IPFS_NATIVE_SMOKE_TARGET     expected `<platform>-<arch>`; fail on mismatch.
-//   FREEDOM_IPFS_NATIVE_SMOKE_LIVE       live leg mode: unset/`1`/`warn` (default) =
+//   FREEDOM_IPFSD_PATH                   the binary; default freedom-ipfsd-bin/<os>-<arch>/.
+//   FREEDOM_IPFSD_SMOKE_TARGET     expected `<platform>-<arch>`; fail on mismatch.
+//   FREEDOM_IPFSD_SMOKE_LIVE       live leg mode: unset/`1`/`warn` (default) =
 //                                        network failure is a warning; `strict` = it
 //                                        fails the run; `0`/`off` = skip the live leg.
-//   FREEDOM_IPFS_NATIVE_SMOKE_PATH       gateway path for the live leg
+//   FREEDOM_IPFSD_SMOKE_PATH       gateway path for the live leg
 //                                        (default: DEFAULT_LIVE_PATH below).
-//   FREEDOM_IPFS_NATIVE_SMOKE_EXPECT     text the live body must contain (case-insensitive;
+//   FREEDOM_IPFSD_SMOKE_EXPECT     text the live body must contain (case-insensitive;
 //                                        empty = only require a non-empty body). Defaults
 //                                        to DEFAULT_LIVE_EXPECT when PATH is not overridden.
-//   FREEDOM_IPFS_NATIVE_SMOKE_ATTEMPTS   max live attempts (default 5).
-//   FREEDOM_IPFS_NATIVE_SMOKE_BUDGET_MS  total live-leg budget incl. backoff (default 180000).
-//   FREEDOM_IPFS_NATIVE_SMOKE_ISSUE_102  issue #102 high-fanout check: unset/`0`/`off` (default)
+//   FREEDOM_IPFSD_SMOKE_ATTEMPTS   max live attempts (default 5).
+//   FREEDOM_IPFSD_SMOKE_BUDGET_MS  total live-leg budget incl. backoff (default 180000).
+//   FREEDOM_IPFSD_SMOKE_ISSUE_102  issue #102 high-fanout check: unset/`0`/`off` (default)
 //                                        = skip; `1`/`warn` = run, network failure on its root
 //                                        page is a warning; `strict` = it fails the run.
 
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const {
-  FreedomIpfsNativeNode,
-  REQUEST_TIMEOUT_CODE,
-} = require('../src/main/ipfs/freedom-ipfs-native-node');
 const { FreedomIpfsdNode } = require('../src/main/ipfs/freedom-ipfsd-node');
 
-// The node under test, chosen as the app chooses it: the freedom-ipfsd
-// service process by default, through the production FreedomIpfsdNode and
-// the binary at FREEDOM_IPFSD_PATH or freedom-ipfsd-bin/<os>-<arch>/
-// (freedom-core design 0007, step 6), or with FREEDOM_IPFS_BACKEND=addon the
-// add-on (Rollback). The checks and expectations are the same for both.
-const BACKEND = process.env.FREEDOM_IPFS_BACKEND === 'addon' ? 'addon' : 'service';
-// A request that got no response headers in time: the add-on's own
-// headers timeout, or the service's `deadline` (freedom-ipfsd-node.js).
-const REQUEST_TIMEOUT_CODES = new Set([REQUEST_TIMEOUT_CODE, 'deadline']);
+// A request that got no response headers in time: the service's
+// `deadline` (freedom-ipfsd-node.js).
+const REQUEST_TIMEOUT_CODES = new Set(['deadline']);
 
 // The IPFS public-gateway-checker's test CID: immutable and pinned by many
 // gateways and providers, so it needs no IPNS resolution (ipfs.tech's IPNS
@@ -73,16 +60,16 @@ const LIVE_BACKOFF_MAX_MS = 30_000;
 // Don't start a retry with less than this left in the budget: it would almost
 // certainly time out and only pad the warning with a meaningless failure.
 const LIVE_MIN_ATTEMPT_MS = 10_000;
-// Statuses the addon's gateway uses for a provider lookup or retrieval that
+// Statuses the node's gateway uses for a provider lookup or retrieval that
 // failed or timed out (freedom-ipfs v0.4.6 gateway_error(): BadGateway/Unixfs
 // -> 502, retrieval timeout -> 504), i.e. network weather. Its own faults use
 // other statuses (500 Internal, 503 + `x-freedom-ipfs-error-code: gateway_busy`)
-// and stay hard failures, as does any response carrying an addon error code.
+// and stay hard failures, as does any response carrying a freedom-ipfs error code.
 const LIVE_NETWORK_STATUSES = new Set([502, 504]);
 // The empty identity CID: its (zero) bytes are inlined in the CID itself, so
 // the local gateway answers it without touching the network. It is also the
 // fingerprint the app's own IPFS gateway probes use. (As of 2026-10-19, the
-// v0.4.6 addon answers this one locally but 504s non-empty identity CIDs, so
+// v0.4.6 gateway answers this one locally but 504s non-empty identity CIDs, so
 // don't swap in a CID with content without re-checking.)
 const LOCAL_TEXT = '';
 const LOCAL_PATH = '/ipfs/bafkqaaa';
@@ -170,35 +157,24 @@ function discoverIpfsSubresources(html, baseGatewayPath) {
  * `isHealthy()`.
  */
 function smokeBackend(dataDir) {
-  if (BACKEND === 'service') {
-    const node = new FreedomIpfsdNode({
-      // As the app lays it out: the store's directory, and a lock directory
-      // outside it.
-      dataDir: path.join(dataDir, 'freedom-ipfs'),
-      lockDir: path.join(dataDir, 'locks'),
-      shellVersion: 'smoke',
-    });
-    return {
-      node,
-      label: 'freedom-ipfsd service',
-      available: () => FreedomIpfsdNode.isAvailable(),
-      request: (init) => node.request(node.capture(), init),
-      isHealthy: () => node.isHealthy(),
-      async stats(label) {
-        await node.statsFlight;
-        await node.refreshStats();
-        return parseJson(label, node.nativeGatewayStatsJson());
-      },
-    };
-  }
-  const node = new FreedomIpfsNativeNode({ dataDir });
+  const node = new FreedomIpfsdNode({
+    // As the app lays it out: the store's directory, and a lock directory
+    // outside it.
+    dataDir: path.join(dataDir, 'freedom-ipfs'),
+    lockDir: path.join(dataDir, 'locks'),
+    shellVersion: 'smoke',
+  });
   return {
     node,
-    label: 'freedom-ipfs native addon',
-    available: () => FreedomIpfsNativeNode.isAvailable(),
-    request: (init) => node.request(init),
+    label: 'freedom-ipfsd service',
+    available: () => FreedomIpfsdNode.isAvailable(),
+    request: (init) => node.request(node.capture(), init),
     isHealthy: () => node.isHealthy(),
-    stats: async (label) => parseJson(label, node.nativeGatewayStatsJson()),
+    async stats(label) {
+      await node.statsFlight;
+      await node.refreshStats();
+      return parseJson(label, node.nativeGatewayStatsJson());
+    },
   };
 }
 
@@ -225,23 +201,17 @@ function parseMode(name, defaultMode) {
 }
 
 function liveMode() {
-  return parseMode('FREEDOM_IPFS_NATIVE_SMOKE_LIVE', 'warn');
+  return parseMode('FREEDOM_IPFSD_SMOKE_LIVE', 'warn');
 }
 
 function issue102Mode() {
-  return parseMode('FREEDOM_IPFS_NATIVE_SMOKE_ISSUE_102', 'off');
+  return parseMode('FREEDOM_IPFSD_SMOKE_ISSUE_102', 'off');
 }
 
 function liveRetryOptions() {
   return {
-    attempts: parsePositiveInt(
-      process.env.FREEDOM_IPFS_NATIVE_SMOKE_ATTEMPTS,
-      DEFAULT_LIVE_ATTEMPTS
-    ),
-    budgetMs: parsePositiveInt(
-      process.env.FREEDOM_IPFS_NATIVE_SMOKE_BUDGET_MS,
-      DEFAULT_LIVE_BUDGET_MS
-    ),
+    attempts: parsePositiveInt(process.env.FREEDOM_IPFSD_SMOKE_ATTEMPTS, DEFAULT_LIVE_ATTEMPTS),
+    budgetMs: parsePositiveInt(process.env.FREEDOM_IPFSD_SMOKE_BUDGET_MS, DEFAULT_LIVE_BUDGET_MS),
   };
 }
 
@@ -250,9 +220,9 @@ function annotationEscape(value) {
   return String(value).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
 }
 
-// A failure the network, not the addon, can explain: the attempt timed out
-// (our abort, or the native wrapper's own ATTEMPT_TIMEOUT_MS with no headers),
-// or the gateway answered 502/504 with no addon error code.
+// A failure the network, not the node, can explain: the attempt timed out
+// (our abort, or the service's own head deadline), or the gateway answered
+// 502/504 with no freedom-ipfs error code.
 class LiveNetworkError extends Error {}
 
 async function loadLocalContent(node) {
@@ -340,7 +310,7 @@ async function fetchLiveWithRetry(node, { smokePath, expectedText, label, attemp
       );
       return { page: { ...page, ms: Date.now() - startedAt, attempt } };
     } catch (err) {
-      // Anything the network can't explain is the addon's fault: fail now.
+      // Anything the network can't explain is the node's fault: fail now.
       if (!(err instanceof LiveNetworkError)) throw err;
       failures.push(`#${attempt}: ${err.message}`);
       // A node that fell over while we waited is a real failure too.
@@ -352,7 +322,7 @@ async function fetchLiveWithRetry(node, { smokePath, expectedText, label, attemp
       // Only retry if a useful attempt window is left after the backoff.
       if (attempt < attempts && Date.now() + delayMs + LIVE_MIN_ATTEMPT_MS <= deadline) {
         console.warn(
-          `[freedom-ipfs-native-smoke] ${label} attempt ${attempt} failed (${err.message}); retrying in ${delayMs}ms...`
+          `[freedom-ipfsd-smoke] ${label} attempt ${attempt} failed (${err.message}); retrying in ${delayMs}ms...`
         );
         await sleep(delayMs);
       } else {
@@ -381,10 +351,10 @@ async function loadLivePage(node) {
   const mode = liveMode();
   if (mode === 'off') return null;
 
-  const customPath = process.env.FREEDOM_IPFS_NATIVE_SMOKE_PATH;
+  const customPath = process.env.FREEDOM_IPFSD_SMOKE_PATH;
   const smokePath = customPath || DEFAULT_LIVE_PATH;
   const expectedText =
-    process.env.FREEDOM_IPFS_NATIVE_SMOKE_EXPECT ?? (customPath ? '' : DEFAULT_LIVE_EXPECT);
+    process.env.FREEDOM_IPFSD_SMOKE_EXPECT ?? (customPath ? '' : DEFAULT_LIVE_EXPECT);
   const result = await fetchLiveWithRetry(node, {
     smokePath,
     expectedText,
@@ -398,10 +368,10 @@ async function loadLivePage(node) {
 
   reportNetworkSkip({
     title: 'freedom-ipfs live-network leg skipped',
-    envName: 'FREEDOM_IPFS_NATIVE_SMOKE_LIVE',
+    envName: 'FREEDOM_IPFSD_SMOKE_LIVE',
     mode,
     summary: `live-network leg ${result.summary}`,
-    consequence: 'The addon loaded, started and served local content.',
+    consequence: 'The node started and served local content.',
   });
   return { path: smokePath, mode, skipped: true, failures: result.failures };
 }
@@ -423,7 +393,7 @@ async function loadIssue102Fanout(node) {
   if (!rootResult.page) {
     reportNetworkSkip({
       title: 'freedom-ipfs issue #102 check skipped',
-      envName: 'FREEDOM_IPFS_NATIVE_SMOKE_ISSUE_102',
+      envName: 'FREEDOM_IPFSD_SMOKE_ISSUE_102',
       mode,
       summary: `issue #102 high-fanout check ${rootResult.summary}`,
       consequence: 'The fan-out (gateway_busy) checks did not run.',
@@ -502,7 +472,7 @@ async function main() {
   // Reject a bad mode value before starting anything.
   liveMode();
   issue102Mode();
-  const expectedTarget = process.env.FREEDOM_IPFS_NATIVE_SMOKE_TARGET;
+  const expectedTarget = process.env.FREEDOM_IPFSD_SMOKE_TARGET;
   const actualTarget = `${process.platform}-${process.arch}`;
 
   if (expectedTarget) {
@@ -512,7 +482,7 @@ async function main() {
     );
   }
 
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-ipfs-native-smoke-'));
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-ipfsd-smoke-'));
   const backend = smokeBackend(dataDir);
   const { node } = backend;
   assert(backend.available(), `${backend.label} is not available`);
@@ -541,7 +511,6 @@ async function main() {
       JSON.stringify(
         {
           target: actualTarget,
-          backend: BACKEND,
           version,
           buildInfo,
           dataDir,
@@ -564,7 +533,7 @@ async function main() {
 
 if (require.main === module) {
   main().catch((err) => {
-    console.error(`[freedom-ipfs-native-smoke] ${err.stack || err.message}`);
+    console.error(`[freedom-ipfsd-smoke] ${err.stack || err.message}`);
     process.exit(1);
   });
 }

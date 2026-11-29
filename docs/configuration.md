@@ -34,7 +34,7 @@ available. Private windows and custom homepages do not show this invitation.
 Freedom automatically manages node connections per profile. In a **packaged build**, the default profile's managed endpoints start at:
 
 - **Swarm Ant**: `http://127.0.0.1:11633`
-- **IPFS**: embedded native `freedom-ipfs` handler; no desktop loopback gateway/API port is started
+- **IPFS**: the `freedom-ipfsd` service process, over its pipes; no desktop loopback gateway/API port is started
 - **Myotis**: embedded native Ethereum and Gnosis clients; no desktop loopback API port is started
 - **Radicle**: the `freedom-radicled` service process, reached over its pipes; no desktop loopback API or P2P port is started
 - **Tor**: profile-scoped Arti SOCKS5 proxy starting at `127.0.0.1:19150`

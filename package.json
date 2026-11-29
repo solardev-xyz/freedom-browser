@@ -78,14 +78,15 @@
     "dist:mac:notary-status": "dotenv -- node scripts/macos-notary.js status",
     "dist:mac:notary-log": "dotenv -- node scripts/macos-notary.js log",
     "dist:mac:staple-notary": "dotenv -- node scripts/macos-notary.js staple",
-    "dist:linux:arm64:docker": "docker run --rm -v \"$PWD\":/app -v /app/node_modules -v \"${ELECTRON_CACHE:-$HOME/Library/Caches/electron}\":/root/.cache/electron -w /app -e USE_SYSTEM_FPM=true --platform linux/arm64 node:24-trixie bash -c \"apt-get update && apt-get install -y ruby ruby-dev build-essential cmake xz-utils libarchive-tools curl git ca-certificates && gem install fpm --no-document && npm ci && npm run radicle:download && npm run ipfs:download && npm run myotis:download && npm run dist -- --linux --arm64\"",
-    "dist:linux:x64:docker": "docker run --rm -v \"$PWD\":/app -v /app/node_modules -v \"${ELECTRON_CACHE:-$HOME/Library/Caches/electron}\":/root/.cache/electron -w /app -e USE_SYSTEM_FPM=true --platform linux/amd64 node:24-trixie bash -c \"apt-get update && apt-get install -y ruby ruby-dev build-essential cmake xz-utils libarchive-tools curl git ca-certificates && gem install fpm --no-document && npm ci && npm run radicle:download && npm run ipfs:download && npm run myotis:download && npm run dist -- --linux --x64\"",
+    "dist:linux:arm64:docker": "docker run --rm -v \"$PWD\":/app -v /app/node_modules -v \"${ELECTRON_CACHE:-$HOME/Library/Caches/electron}\":/root/.cache/electron -w /app -e USE_SYSTEM_FPM=true --platform linux/arm64 node:24-trixie bash -c \"apt-get update && apt-get install -y ruby ruby-dev build-essential cmake xz-utils libarchive-tools curl git ca-certificates && gem install fpm --no-document && npm ci && npm run radicle:download && npm run ipfsd:download && npm run myotis:download && npm run dist -- --linux --arm64\"",
+    "dist:linux:x64:docker": "docker run --rm -v \"$PWD\":/app -v /app/node_modules -v \"${ELECTRON_CACHE:-$HOME/Library/Caches/electron}\":/root/.cache/electron -w /app -e USE_SYSTEM_FPM=true --platform linux/amd64 node:24-trixie bash -c \"apt-get update && apt-get install -y ruby ruby-dev build-essential cmake xz-utils libarchive-tools curl git ca-certificates && gem install fpm --no-document && npm ci && npm run radicle:download && npm run ipfsd:download && npm run myotis:download && npm run dist -- --linux --x64\"",
     "adblock:download": "node scripts/fetch-adblock-lists.js",
     "ant:download": "node scripts/fetch-ant.js",
     "bee-dev:download": "node scripts/fetch-bee-dev.js",
     "core:download": "node scripts/fetch-freedom-cored.js",
     "core:download:previous": "node scripts/fetch-freedom-cored-previous.js",
     "ipfsd:download": "node scripts/fetch-freedom-ipfsd.js",
+    "ipfsd:smoke": "node scripts/smoke-freedom-ipfsd.js",
     "radicled:download": "node scripts/fetch-freedom-radicled.js",
     "colibrid:download": "node scripts/fetch-freedom-colibrid.js",
     "myotis:build-supervisor": "node scripts/build-myotis-supervisor.js",
@@ -101,9 +102,6 @@
     "system-ant:stop": "pkill -SIGTERM antd || echo 'Ant not running or failed to stop'",
     "system-ant:status": "ANT_API=${ANT_API:-http://127.0.0.1:1633}; echo '--- HEALTH ---'; curl -s \"$ANT_API/health\"; echo '\n\n--- STATUS ---'; curl -s \"$ANT_API/status\"; echo '\n\n--- PEERS ---'; curl -s \"$ANT_API/peers\" | grep -o '\"address\":' | wc -l | xargs echo 'Peer Count:'; echo '\n--- ADDRESSES ---'; curl -s \"$ANT_API/addresses\"",
     "system-ant:reset": "rm -rf ant-data && echo 'System Ant data reset.'",
-    "ipfs:download": "node scripts/fetch-freedom-ipfs-native.js",
-    "ipfs:build": "node scripts/fetch-freedom-ipfs-native.js --from-source",
-    "ipfs:native:smoke": "node scripts/smoke-freedom-ipfs-native.js",
     "ipfs:reset": "rm -rf ipfs-data && echo 'Legacy repo-root IPFS data reset.'",
     "tor:download": "node scripts/fetch-arti.js",
     "tor:qualify": "node scripts/qualify-arti-resolve.js",
@@ -406,13 +404,6 @@
         "to": "ant-bin",
         "filter": [
           "**/*"
-        ]
-      },
-      {
-        "from": "native/freedom-ipfs-node/prebuilds/${os}-${arch}/",
-        "to": "freedom-ipfs-node",
-        "filter": [
-          "freedom_ipfs_native.node"
         ]
       },
       {

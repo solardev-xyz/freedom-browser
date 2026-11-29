@@ -1,7 +1,6 @@
 /**
- * Local IPFS content for tests that drive a real IPFS node (the freedom-ipfs
- * add-on today, freedom-ipfsd later: freedom-core design 0007, "Tests
- * first") with no public network.
+ * Local IPFS content for tests that drive a real IPFS node (freedom-ipfsd:
+ * freedom-core design 0007, "Tests first") with no public network.
  *
  * - **Content:** UnixFS DAGs built here, with no dependency: raw leaves,
  *   dag-pb files over raw leaves, and dag-pb directories, every block
@@ -37,8 +36,7 @@
  *     only for stalls, released by `reset()`, goes back to the pool. An
  *     `isolate()` with the pool used up throws, naming its size.
  *   - **Without a pool** (the default), `isolate()` starts a server of its
- *     own, listed nowhere, as before: for the add-on, and for a node that
- *     checks no address.
+ *     own, listed nowhere, as before: for a node that checks no address.
  */
 
 const crypto = require('crypto');

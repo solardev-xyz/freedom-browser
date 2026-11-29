@@ -56,8 +56,8 @@ const {
   restoreSnapshot,
   writeSnapshot,
 } = require('../../../test/helpers/radicle-fixture');
-const { summarize } = require('../../../test/helpers/ipfs-cost-report');
 const {
+  summarize,
   GATES,
   costEnforced,
   costTable,

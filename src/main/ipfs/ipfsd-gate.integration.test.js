@@ -8,11 +8,7 @@
  * - a service started while `hold-lock` holds the gate exits 75, and isn't
  *   restarted;
  * - a profile delete while a service writes the profile's IPFS data fails,
- *   and removes nothing; once the service has stopped, it goes through;
- * - with the add-on downloaded too (`npm run ipfs:download`), the add-on runs
- *   under hold-lock (Rollback): a service on its directory exits 75 while
- *   the add-on runs, and starts once the add-on has stopped; and an add-on
- *   start waiting out a service's gate gives up at once when stopped.
+ *   and removes nothing; once the service has stopped, it goes through.
  *
  * Each refusal waits out the binary's 5 s of contention retries.
  */
@@ -21,15 +17,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const { holdIpfsGate, takeIpfsGate, withIpfsGate } = require('./ipfsd-gate');
+const { holdIpfsGate, withIpfsGate } = require('./ipfsd-gate');
 const { FreedomIpfsdNode } = require('./freedom-ipfsd-node');
-const { FreedomIpfsNativeNode } = require('./freedom-ipfs-native-node');
-const { isNativeBindingAvailable } = require('./freedom-ipfs-native-binding');
 const { deleteProfile, ensureProfile, loadCatalog } = require('../profile-catalog');
 
 const binary = process.env.FREEDOM_IPFSD_PATH;
 const describeIfBinary = binary ? describe : describe.skip;
-const testIfAddon = isNativeBindingAvailable() ? test : test.skip;
 const quietLog = { info() {}, warn() {}, error() {}, debug() {} };
 // Past the binary's 5 s of retries, with room to spare on a slow runner.
 const REFUSAL_MS = 30_000;
@@ -133,74 +126,6 @@ describeIfBinary('the IPFS data directory gate with the real freedom-ipfsd', () 
       await deleteProfile(appRoot, 'work', 'Work', { ...options, withIpfsGate: gate });
       expect(fs.existsSync(record.dir)).toBe(false);
       expect(loadCatalog(appRoot).profiles.map((p) => p.id)).toEqual(['default']);
-    },
-    REFUSAL_MS
-  );
-
-  testIfAddon(
-    'the add-on runs under hold-lock: a service on its directory exits 75 until the add-on stops',
-    async () => {
-      const dataDir = path.join(root, 'ipfs-data', 'freedom-ipfs');
-      const addon = new FreedomIpfsNativeNode({
-        dataDir,
-        takeGate: (options) => takeIpfsGate(dataDir, { ...options, lockDir, log: quietLog }),
-      });
-      running.push(() => addon.stop());
-      await expect(addon.start()).resolves.toBe(true);
-
-      const refused = service(dataDir);
-      await expect(refused.node.start()).resolves.toBe(false);
-      expect(refused.spawned[0].exitCode).toBe(75);
-
-      await addon.stop();
-      const next = service(dataDir);
-      await expect(next.node.start()).resolves.toBe(true);
-    },
-    REFUSAL_MS
-  );
-
-  testIfAddon(
-    "an add-on start waiting out another writer's gate gives up at a stop, at once",
-    async () => {
-      const dataDir = path.join(root, 'ipfs-data', 'freedom-ipfs');
-      const { node } = service(dataDir);
-      await expect(node.start()).resolves.toBe(true);
-      const addon = new FreedomIpfsNativeNode({
-        dataDir,
-        takeGate: (options) => takeIpfsGate(dataDir, { ...options, lockDir, log: quietLog }),
-      });
-      running.push(() => addon.stop());
-      const starting = addon.start();
-      // hold-lock is retrying against the service's gate.
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      const stopped = Date.now();
-      await addon.stop();
-      await expect(starting).rejects.toMatchObject({ code: 'cancelled' });
-      expect(Date.now() - stopped).toBeLessThan(2_000);
-      expect(node.isHealthy()).toBe(true);
-    },
-    REFUSAL_MS
-  );
-
-  testIfAddon(
-    'a stop in the same turn as the add-on start never waits out the gate',
-    async () => {
-      const dataDir = path.join(root, 'ipfs-data', 'freedom-ipfs');
-      const { node } = service(dataDir);
-      await expect(node.start()).resolves.toBe(true);
-      const addon = new FreedomIpfsNativeNode({
-        dataDir,
-        takeGate: (options) => takeIpfsGate(dataDir, { ...options, lockDir, log: quietLog }),
-      });
-      running.push(() => addon.stop());
-
-      const stopped = Date.now();
-      const starting = addon.start();
-      await addon.stop();
-      await expect(starting).rejects.toMatchObject({ code: 'cancelled' });
-      expect(Date.now() - stopped).toBeLessThan(1_000);
-      expect(node.isHealthy()).toBe(true);
     },
     REFUSAL_MS
   );

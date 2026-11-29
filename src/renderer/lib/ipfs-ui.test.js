@@ -456,10 +456,10 @@ describe('ipfs-ui', () => {
     expect(ctx.debugMocks.pushDebug).toHaveBeenCalledWith('User toggled IPFS Off');
   });
 
-  // #350: on a host where the native addon can't load, an external gateway is
-  // the only way to get IPFS at all — so the missing addon must not disable the
+  // #350: on a host where the bundled node can't run, an external gateway is
+  // the only way to get IPFS at all — so the missing binary must not disable the
   // toggle, whichever of the two writers (binary probe, registry mode) lands last.
-  test('keeps the toggle usable in external mode even when the native addon is absent', async () => {
+  test('keeps the toggle usable in external mode even when the freedom-ipfsd binary is absent', async () => {
     const ctx = await loadIpfsModule({
       antMenuOpen: true,
       currentIpfsStatus: 'stopped',
@@ -481,7 +481,7 @@ describe('ipfs-ui', () => {
     await flushMicrotasks();
     expect(ctx.ipfsApi.start).toHaveBeenCalled();
 
-    // Switching the profile off external with no addon disables it again.
+    // Switching the profile off external with no binary disables it again.
     ctx.state.registry.ipfs.mode = 'none';
     ctx.mod.updateIpfsToggleState();
     expect(ctx.elements.ipfsToggleBtn.classList.contains('disabled')).toBe(true);

@@ -349,8 +349,9 @@ async function updateProfileNodeConfigFromIpc(protocol, patch) {
       // Publish the newly configured mode to the service registry. Nothing is
       // restarted (the Settings hint tells the user to restart the node), but a
       // profile switched to external mode has to become controllable from the
-      // nodes menu right away — otherwise, on a host where the native addon
-      // cannot load, the toggle stays disabled until the app is relaunched.
+      // nodes menu right away — otherwise, on a host where the bundled
+      // freedom-ipfsd cannot start, the toggle stays disabled until the app is
+      // relaunched.
       const ipfsManager = require('./ipfs-manager');
       await ipfsManager.syncProfileMode();
     }

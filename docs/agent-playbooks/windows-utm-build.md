@@ -175,16 +175,16 @@ All commands run via the `cmd.exe /c '… > log 2>&1'` + poll pattern from above
 2. **Provide the Windows ARM64 binaries.**
    `npm run check-binaries -- --win --arm64` requires
    `ant-bin/win-arm64/antd.exe`,
-   `native/freedom-ipfs-node/prebuilds/win-arm64/freedom_ipfs_native.node`, and
-   `radicle-bin/win-arm64/libradicle.node`. Stage the Radicle addon with
+   `freedom-ipfsd-bin/win-arm64/freedom-ipfsd.exe` with its notices, and
+   `radicle-bin/win-arm64/libradicle.node`. Stage freedom-ipfsd with
+   `npm run ipfsd:download` and the Radicle addon with
    `npm run radicle:download -- --win --arm64`.
    The Ant fetch needs auth, so the reliable path is to **push the local
-   Ant/IPFS binaries** rather than download them in the guest:
+   Ant binary** rather than download it in the guest:
 
    ```
-   "$UTMCTL" exec "<VM>" --cmd 'C:\Windows\System32\cmd.exe' '/c' 'mkdir C:\freedom-build\repo\ant-bin\win-arm64 2>nul & mkdir C:\freedom-build\repo\native\freedom-ipfs-node\prebuilds\win-arm64 2>nul'
+   "$UTMCTL" exec "<VM>" --cmd 'C:\Windows\System32\cmd.exe' '/c' 'mkdir C:\freedom-build\repo\ant-bin\win-arm64 2>nul'
    "$UTMCTL" file push "<VM>" 'C:\freedom-build\repo\ant-bin\win-arm64\antd.exe' < ant-bin/win-arm64/antd.exe
-   "$UTMCTL" file push "<VM>" 'C:\freedom-build\repo\native\freedom-ipfs-node\prebuilds\win-arm64\freedom_ipfs_native.node' < native/freedom-ipfs-node/prebuilds/win-arm64/freedom_ipfs_native.node
    ```
 
    Verify each pushed file's byte size matches the source (`dir` in guest vs.
@@ -232,8 +232,9 @@ All commands run via the `cmd.exe /c '… > log 2>&1'` + poll pattern from above
 
 - The build is **unsigned**, so Windows SmartScreen/Defender shows
   "Windows protected your PC" → **More info → Run anyway**.
-- It is an **arm64** build; the bundled Ant/IPFS/Radicle addons are the ARM64
-  variants (Ant may use the repository's x64-emulation fallback).
+- It is an **arm64** build; the bundled Radicle addon is the ARM64 variant.
+  `freedom-ipfsd` has no Windows ARM64 build, so its verified x64 binary runs
+  under emulation, and Ant may use the repository's x64-emulation fallback.
 - For issue-#90-class checks: onboarding → create a new wallet → "Setting up node
   identities" should complete without a "node data still in use" error.
 

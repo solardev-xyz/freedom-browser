@@ -14,12 +14,10 @@ const {
   clearErrorState,
   clearService,
 } = require('./service-registry');
-const { FreedomIpfsNativeNode } = require('./ipfs/freedom-ipfs-native-node');
 const { FreedomIpfsdNode } = require('./ipfs/freedom-ipfsd-node');
 const { PrivateInstances } = require('./ipfs/freedom-ipfsd-private');
 const { IpfsNetwork } = require('./ipfs/ipfs-network');
 const { loadSettings, onSettingsChanged } = require('./settings-store');
-const { takeIpfsGate } = require('./ipfs/ipfsd-gate');
 const { ipfsGrantRefusal } = require('./service-grant');
 const { onDwebSessionClosed } = require('./dweb/fetch-admission');
 const { dwebVerifier } = require('./core/dweb-verify');
@@ -55,16 +53,16 @@ let currentState = STATUS.STOPPED;
 let lastError = null;
 let activeNode = null;
 // A node whose start is still pending. A freedom-ipfsd node's start waits on
-// the service's replies, and the add-on's on its data directory's gate, which
-// another writer may hold (freedom-core design 0007, "Startup and shutdown"
-// and Rollback): a stop takes it over at once rather than queueing behind it.
+// the service's replies (freedom-core design 0007, "Startup and shutdown"):
+// a stop takes it over at once rather than queueing behind it.
 let startingNode = null;
-// Counts stopIpfs() calls: a native start requested before the latest stop is
-// cancelled by it, whether or not its node exists yet.
+// Counts stopIpfs() calls: a bundled start requested before the latest stop
+// is cancelled by it, whether or not its node exists yet.
 let stopsRequested = 0;
-// The stop of a node that failed, which runs on its own (its store closing,
-// its gate's holder exiting): the next start and stop wait for it, so a new
-// node takes the gate only once the old one has let it go.
+// The stop of a node that failed, which runs on its own (its process
+// shutting down, and the lock on its data directory with it): the next start
+// and stop wait for it, so a new node takes the lock only once the old one
+// has let it go.
 let failedNodeStop = null;
 let healthCheckInterval = null;
 // Private windows' instances, in the ephemeral freedom-ipfsd process
@@ -103,9 +101,9 @@ onSettingsChanged((merged, previous) => {
 });
 
 // Which backend is currently serving `ipfs://` / `ipns://`. BUNDLED is the
-// bundled freedom-ipfs node (nativeBackendKind); EXTERNAL routes gateway
-// requests to a user-provided HTTP gateway (e.g. a local Kubo / IPFS Desktop on
-// :8080). The external path is the escape hatch when the bundled node cannot run
+// bundled freedom-ipfs node, on the freedom-ipfsd service process; EXTERNAL
+// routes gateway requests to a user-provided HTTP gateway (e.g. a local Kubo /
+// IPFS Desktop on :8080). The external path is the escape hatch when the bundled node cannot run
 let currentMode = MODE.BUNDLED;
 let externalGatewayUrl = null;
 
@@ -512,16 +510,12 @@ function updateState(newState, error = null) {
   }
 }
 
+// The service node runs its own 5 s check (`ipfs.stats`) and restarts its
+// process itself (freedom-core design 0007, "Crashes, hangs and restarts"):
+// the manager only reads its verdict.
 function checkHealth() {
   if (!activeNode || currentState !== STATUS.RUNNING) return false;
-  if (typeof activeNode.isHealthy === 'function' && !activeNode.isHealthy()) return false;
-  try {
-    activeNode.nativeGatewayStatsJson();
-    return true;
-  } catch (err) {
-    log.warn('[IPFS] Native health check failed:', err.message);
-    return false;
-  }
+  return activeNode.isHealthy();
 }
 
 function getStatus() {
@@ -599,6 +593,7 @@ function stopPrivateInstances() {
   return privates ? privates.stop() : Promise.resolve();
 }
 
+// The external gateway's health probe: the bundled node checks itself.
 function startHealthCheck() {
   if (healthCheckInterval) clearInterval(healthCheckInterval);
   healthCheckInterval = setInterval(async () => {
@@ -654,35 +649,15 @@ function startHealthCheck() {
         clearErrorState('ipfs');
         updateState(STATUS.RUNNING);
       }
-      return;
-    }
-
-    const isHealthy = checkHealth();
-    if (!isHealthy && currentState === STATUS.RUNNING) {
-      handleNativeNodeFailure('Native node unavailable');
     }
   }, 5000);
   healthCheckInterval.unref?.();
 }
 
-// What runs the bundled node (freedom-core design 0007, step 6): the
-// freedom-ipfsd service process. Packaged builds always run it. Development
-// builds run it by default, and the add-on with FREEDOM_IPFS_BACKEND=addon
-// (Rollback); any other value is a mistake, warned of, and runs the default.
-function nativeBackendKind() {
-  if (app.isPackaged) return 'service';
-  const kind = process.env.FREEDOM_IPFS_BACKEND || 'service';
-  if (kind === 'service' || kind === 'addon') return kind;
-  log.warn(`[IPFS] Unknown FREEDOM_IPFS_BACKEND=${kind}; using freedom-ipfsd`);
-  return 'service';
-}
-
-function nativeNodeClass() {
-  return nativeBackendKind() === 'service' ? FreedomIpfsdNode : FreedomIpfsNativeNode;
-}
-
+// The bundled node runs on the freedom-ipfsd service process (freedom-core
+// design 0007), in every build: there is no other.
 function checkBinary() {
-  return nativeNodeClass().isAvailable();
+  return FreedomIpfsdNode.isAvailable();
 }
 
 function startDisabledIpfs() {
@@ -705,8 +680,8 @@ function startDisabledIpfs() {
 
 // Publish "this profile is on an external gateway" to the registry. The mode is
 // what tells the renderer the backend is one Freedom can control without the
-// native addon (see updateIpfsToggleState in renderer/lib/ipfs-ui.js), so it has
-// to be published on every external path — including the ones that did not reach
+// bundled node's binary (see updateIpfsToggleState in renderer/lib/ipfs-ui.js),
+// so it has to be published on every external path — including the ones that did not reach
 // a running node — or the nodes-menu toggle stays disabled with no way to retry.
 //
 // `gateway` and `externalGateway` are deliberately not the same thing:
@@ -792,8 +767,8 @@ function activateExternalGateway(url, support) {
 }
 
 // Route `ipfs://` / `ipns://` gateway requests to a user-provided external HTTP
-// gateway instead of the in-process native node. This is what lets IPFS work on
-// hosts where the native addon cannot load
+// gateway instead of the bundled node. This is what lets IPFS work on hosts
+// where the bundled node cannot run
 async function startExternalIpfs(config) {
   const url = normalizeExternalGatewayUrl(config?.externalGateway);
   if (!url) {
@@ -869,12 +844,11 @@ async function doStartIpfs(requestedAt = stopsRequested) {
   // probing the old gateway behind a managed node.
   clearExternalGatewayState();
 
-  const NodeClass = nativeNodeClass();
   // A node that failed may still hold the data directory: its stop is
   // bounded, and the new node starts after it.
   await failedNodeStop;
   // A stop requested after this start would otherwise wait behind it: a
-  // native start can't be bounded, and that stop has already taken over
+  // service start can't be bounded, and that stop has already taken over
   // whatever was starting. Its own op, queued after this one, publishes
   // STOPPED. From here to `startingNode = node` nothing awaits, so no stop
   // can fall between this check and the takeover.
@@ -882,49 +856,31 @@ async function doStartIpfs(requestedAt = stopsRequested) {
     log.info('[IPFS] A stop requested meanwhile cancels the IPFS start');
     return;
   }
-  if (!NodeClass.isAvailable()) {
-    updateState(
-      STATUS.ERROR,
-      NodeClass === FreedomIpfsdNode
-        ? 'freedom-ipfsd binary not found'
-        : 'freedom-ipfs native addon not built'
-    );
+  if (!FreedomIpfsdNode.isAvailable()) {
+    updateState(STATUS.ERROR, 'freedom-ipfsd binary not found');
     setStatusMessage('ipfs', 'Native node unavailable');
     return;
   }
 
   const dataDir = getIpfsDataPath();
-  const onFailure = (reason, failedNode) => handleNativeNodeFailure(reason, failedNode);
-  const node =
-    NodeClass === FreedomIpfsdNode
-      ? new FreedomIpfsdNode({
-          dataDir,
-          lockDir: getLockDir(),
-          shellVersion: app.getVersion(),
-          network: ipfsNetwork,
-          // freedom-core design 0010, "Main's check": the data directory may
-          // not be, contain, or lie inside another component's or profile's.
-          checkGrant: () => ipfsGrantRefusal(dataDir),
-          onFailure,
-          onChange: (state, changedNode) => handleServiceNodeChange(state, changedNode),
-        })
-      : new FreedomIpfsNativeNode({
-          dataDir,
-          onFailure,
-          // Rollback (freedom-core design 0007): the add-on runs under
-          // freedom-ipfsd's hold-lock on its data directory, so it is a
-          // writer the gate excludes, as the service is.
-          takeGate: (options) => takeIpfsGate(dataDir, options),
-        });
+  const node = new FreedomIpfsdNode({
+    dataDir,
+    lockDir: getLockDir(),
+    shellVersion: app.getVersion(),
+    network: ipfsNetwork,
+    // freedom-core design 0010, "Main's check": the data directory may
+    // not be, contain, or lie inside another component's or profile's.
+    checkGrant: () => ipfsGrantRefusal(dataDir),
+    onFailure: (reason, failedNode) => handleNativeNodeFailure(reason, failedNode),
+    onChange: (state, changedNode) => handleServiceNodeChange(state, changedNode),
+  });
 
-  // start() resolves once the addon has opened the cache and bound the gateway
-  // on the libuv thread pool; the main thread keeps serving the UI meanwhile
-  // (#503 item 13). The state stays STARTING throughout, and enqueueOp holds
-  // any stop/sync requested meanwhile until this settles. The service node's
-  // start lasts until its instance's first stats reply, and the add-on's
-  // waits for its gate, so a stop doesn't wait for either: stopIpfs() stops
-  // the node, which settles its start (false, or rejected: the add-on gives
-  // up its gate's wait), and the stop's own op publishes STOPPED.
+  // start() resolves once the service's instance has answered its first
+  // stats request; the main thread keeps serving the UI meanwhile. The state
+  // stays STARTING throughout, and enqueueOp holds any stop/sync requested
+  // meanwhile until this settles. A stop doesn't wait for it: stopIpfs()
+  // stops the node, which settles its start false, and the stop's own op
+  // publishes STOPPED.
   const takenOver = () => startingNode !== node;
   startingNode = node;
   try {
@@ -948,12 +904,10 @@ async function doStartIpfs(requestedAt = stopsRequested) {
   }
 
   activeNode = node;
-  if (node.restartsItself) {
-    privateInstances = new PrivateInstances({
-      shellVersion: app.getVersion(),
-      network: ipfsNetwork,
-    });
-  }
+  privateInstances = new PrivateInstances({
+    shellVersion: app.getVersion(),
+    network: ipfsNetwork,
+  });
   const nodeLabel = nativeNodeLabel(node);
   updateService('ipfs', {
     api: null,
@@ -963,9 +917,6 @@ async function doStartIpfs(requestedAt = stopsRequested) {
   });
   setStatusMessage('ipfs', `Node: ${nodeLabel}`);
   updateState(STATUS.RUNNING);
-  // The service node runs its own 5 s check (`ipfs.stats`) and restarts
-  // itself; the add-on is checked from here.
-  if (!node.restartsItself) startHealthCheck();
   log.info(`[IPFS] ${nodeLabel} native node started at ${dataDir}`);
 }
 
@@ -1011,7 +962,7 @@ function publishStoppedIpfsMode() {
 // reads to decide whether the nodes-menu toggle is controllable (external) and
 // whether an `ipfs://` navigation lands on the "disabled for this profile"
 // panel. Without it, switching a profile to external mode on a host where the
-// native addon cannot load left the toggle hard-disabled until the next launch.
+// bundled node cannot run left the toggle hard-disabled until the next launch.
 async function doSyncIpfsProfileMode() {
   const config = getProfileIpfsConfig();
 
@@ -1108,11 +1059,10 @@ function startIpfs() {
   return enqueueOp(() => doStartIpfs(requestedAt));
 }
 
-// A stop's immediate part, before its op waits its turn: a native start
+// A stop's immediate part, before its op waits its turn: a bundled start
 // queued before it is cancelled (stopsRequested), and a node still starting
 // is stopped now, not after its start settles (doStartIpfs). A service's
-// shutdown is bounded at 5 s, and an add-on's start gives up its gate's wait,
-// so whatever waits on the stop is bounded. Returns that node's stop, which
+// shutdown is bounded at 5 s, so whatever waits on the stop is bounded. Returns that node's stop, which
 // the stop's op awaits before STOPPED.
 function takeOverStart() {
   stopsRequested += 1;
@@ -1301,19 +1251,11 @@ function ipfsBackend({ partition = null } = {}) {
       release() {},
     };
   }
-  // The native node pulls with real backpressure, and runs the plan's
-  // headers deadline itself; its queue bound is the one it was started with.
+  // The service node pulls with real backpressure (credit), and runs the
+  // plan's headers deadline itself; its queue bound is the one it was
+  // started with.
   const node = checkHealth() ? activeNode : null;
-  if (activeNode?.restartsItself) {
-    return partition === null ? serviceBackend(node) : privateBackend(node, partition);
-  }
-  return {
-    ref: { ipfs: 'native', up: Boolean(node) },
-    url: null,
-    request: ({ path: gatewayPath, method, headers, signal, headersTimeoutMs }) =>
-      node.request({ method, path: gatewayPath, headers, signal, headersTimeoutMs }),
-    release() {},
-  };
+  return partition === null ? serviceBackend(node) : privateBackend(node, partition);
 }
 
 const jsonStatus = (status, message) =>
@@ -1446,13 +1388,11 @@ function getNativeDiagnostics() {
 
   diagnostics.nativeVersion = readNativeVersion(activeNode);
   diagnostics.nativeBuildInfo = readNativeBuildInfoJson(activeNode);
-  if (activeNode.restartsItself) {
-    // The service's last `ipfs.stats` reply, with its store and budgets
-    // (freedom-core design 0007, Stats). Asked again now, so a panel or a
-    // load polling these reads them fresh, not at the 5 s check's pace.
-    diagnostics.nativeServiceStats = activeNode.serviceStatsJson();
-    activeNode.refreshStats();
-  }
+  // The service's last `ipfs.stats` reply, with its store and budgets
+  // (freedom-core design 0007, Stats). Asked again now, so a panel or a
+  // load polling these reads them fresh, not at the 5 s check's pace.
+  diagnostics.nativeServiceStats = activeNode.serviceStatsJson();
+  activeNode.refreshStats();
   return diagnostics;
 }
 

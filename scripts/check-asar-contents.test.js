@@ -64,7 +64,7 @@ describe('findAsarProblems', () => {
       'AGENTS.md',
       '.env.example',
       'ant-bin/win-x64/antd.exe',
-      'native/freedom-ipfs-node/build/Release/freedom_ipfs_native.node',
+      'native/example-addon/build/Release/example.node',
     ];
     expect(findAsarProblems({ files, targets })).toEqual([
       'unexpected top-level entry packed: .claude',

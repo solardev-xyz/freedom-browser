@@ -169,9 +169,9 @@ const waitForWebviewCondition = (window, snippet, message) =>
 // the trace and screenshot (#700: a 502 "no HTTP-capable providers found" on
 // vitalik.eth left nothing but the error page to go on). Written under the
 // test's output dir, which the e2e-ant job uploads as `e2e-ant-traces`:
-//   - ipfs-status.json: window.ipfs.getStatus() — manager state, the addon's
-//     native gateway stats (routing/provider counters) and progress snapshot,
-//     and the addon version/build info;
+//   - ipfs-status.json: window.ipfs.getStatus() — manager state, the node's
+//     gateway stats (routing/provider counters) and progress snapshot, and
+//     its version/build info;
 //   - ipfs-main.log: the main-process log lines that mention IPFS/IPNS;
 //   - main.log: the whole main-process log, for anything the filter misses.
 // Every read is best-effort and bounded, so collecting evidence can neither
@@ -201,7 +201,7 @@ const collectIpfsEvidence = async ({ electronApp, window }, testInfo) => {
       'window.ipfs.getStatus()'
     );
     const diagnostics = { ...(status?.diagnostics || {}) };
-    // The addon hands these over as JSON strings; parse them so the file
+    // The node hands these over as JSON strings; parse them so the file
     // reads as one document instead of escaped blobs.
     for (const key of ['nativeGatewayStats', 'progress', 'nativeBuildInfo']) {
       if (typeof diagnostics[key] !== 'string') continue;
