@@ -24,10 +24,12 @@
  * - The request carries `init.headers`, in their order, and the
  *   transport's own (`host`, `connection`, `transfer-encoding`); a value's
  *   characters go one byte each, as undici sends them.
- * - A body sent with a `content-encoding` is decoded exactly as Electron's
- *   own undici decodes it (`decoders`: gzip, deflate, br and zstd, at most
- *   five codings, else `fetch failed`), so its decoded bytes are what the
- *   caller bounds.
+ * - A body sent with a `content-encoding` is decoded as Electron's own
+ *   undici decodes it (`decoders`: gzip, deflate, br and zstd, at most five
+ *   codings, else `fetch failed`), so its decoded bytes are what the caller
+ *   bounds, with one deliberate difference: zstd's window is held to 8 MiB
+ *   (RFC 9659's limit), where that undici leaves libzstd's 128 MiB default.
+ *   The bound is a security limit, not drift: keep it.
  * - `init.signal` ends the dial while its head is awaited: the request is
  *   destroyed, the body cancelled, and the promise rejects with the
  *   signal's reason. Once the head is in, the signal isn't watched: the
@@ -133,15 +135,18 @@ class InflateStream extends Transform {
 
 /**
  * The decoders for an answer's `content-encoding` (its lines joined, as a
- * Headers' `get` joins them), exactly as Electron's own undici picks them
+ * Headers' `get` joins them), as Electron's own undici picks them
  * (Electron 45.2.1: Node 24.22.1, undici 7.30.1,
  * `lib/internal/deps/undici/undici.js`, fetch's `onHeaders`): the value
  * lower-cased and split at every comma; more than five codings throw
  * undici's error (`fetch failed` once wrapped), before any decoder is made;
  * then, last coding first, each trimmed: gzip or x-gzip, deflate, br, and
- * zstd where this Node has Zstandard (with zstd's default window bound,
- * 2^27, as undici 7.30.1 sets none); at any other coding (identity, an
- * empty one) none is decoded.
+ * zstd where this Node has Zstandard; at any other coding (identity, an
+ * empty one) none is decoded. The one intended difference is zstd's window:
+ * held to 8 MiB (`ZSTD_d_windowLogMax` 23, RFC 9659, as undici 8.x holds
+ * it), where undici 7.30.1 sets no bound and libzstd allows 2^27, because
+ * the decoder's native memory is outside the Swarm I/O charge. Don't remove
+ * it to match the bundled undici.
  */
 function decoders(contentEncoding) {
   const codings = contentEncoding ? contentEncoding.toLowerCase().split(',') : [];
