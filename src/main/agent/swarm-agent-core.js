@@ -2,13 +2,11 @@
 
 /**
  * The agent's Swarm calls on the core's Swarm backend (freedom-core design
- * 0015, "Methods main calls" and "Every bee-js call, mapped"; the SWM-6 to
- * SWM-9 plan's PR 8.4): what swarm-publication-controller.js and
- * swarm-postage-readiness.js call in a process whose Swarm backend is
- * `core` (swarm/swarm-backend-kind.js, read once), in place of the JS
- * backend's publish-service.js, feed-service.js, swarm-signer.js and
- * swarm-service.js. Each answers as the function it replaces answers, so
- * the agent's modules run unchanged:
+ * 0015, "Methods main calls"; the SWM-6 to SWM-9 plan's PR 8.4): what
+ * swarm-publication-controller.js and swarm-postage-readiness.js call, in
+ * place of the deleted JS backend's publish-service.js, feed-service.js,
+ * swarm-signer.js and swarm-service.js. Each answers as the function it
+ * replaced, so the agent's modules run unchanged:
  *
  * - `publishData(data, options)`, `publishCollection(files, options)`:
  *   `swarm.publish` (`data` with one part, `collection` with a part per
@@ -21,9 +19,9 @@
  *   (`shell.swarm_part`). The answer, `{ reference, tag_uid, batch, bytes
  *   }`, is `normalizeUploadResult`'s.
  * - `getUploadStatus(tagUid)`: `swarm.upload_status { tag_uid }`,
- *   `normalizeTag`'s object, within bee-js's 10 s.
+ *   `normalizeTag`'s object, within 10 s.
  * - `createFeed`, `updateFeed`, `readFeedState`: `swarm.feed` under the Bee
- *   wallet key (SW-1), its topic `Topic.fromString(topic)`'s 32 bytes,
+ *   wallet key (SW-1), its topic the Swarm topic hash, the 32 bytes of
  *   keccak256 of the string's UTF-8; `min_index` as `updateFeed`'s
  *   `minIndex`. Each names `owner` (cored 0.34.0, core PR K2): the owner
  *   the controller showed and approved, its signer's frozen `owner` (the
@@ -40,10 +38,11 @@
  *   (60 s for a write, 10 s for a read).
  * - `feedSigner()`: the Bee wallet's owner (identity-manager.js), a locked
  *   vault refused with swarm-signer.js's text; it signs nothing in main.
- * - `getStamp(id)`: `swarm.stamps { id }`, the core's normalizer
- *   (bee-js's `mapPostageBatch`: sizes in bytes, the duration in seconds);
- *   `selectBestBatch(bytes, { requireCapacity })`: swarm-service.js's choice
- *   over `swarm.stamps {}`'s list, with its errors, codes and capacity.
+ * - `getStamp(id)`: `swarm.stamps { id }`, the core's normalized batch
+ *   (sizes in bytes, the duration in seconds);
+ *   `selectBestBatch(bytes, { requireCapacity })`: the deleted JS
+ *   backend's choice (`chooseBatch`) over `swarm.stamps {}`'s list, with
+ *   its errors, codes and capacity.
  *
  * **The request** is core/swarm-own-calls.js's (PR 8.3), as freedom://publish
  * sends its own: `swarm.publish`'s params from `publishParams`, each request
@@ -66,13 +65,15 @@
 const { keccak256, toUtf8Bytes, getAddress } = require('ethers');
 const { createSwarmOwnCalls, swarmOwnCalls } = require('../core/swarm-own-calls');
 
-// bee-js's `{ timeout: 10_000 }` on a stamp read and a tag read.
+// The bound on a stamp read and a tag read.
 const READ_TIMEOUT_MS = 10_000;
 // How long the controller waits for a feed write (its FEED_TIMEOUT_MS) and
 // a feed read (its interactive timeout).
 const FEED_WRITE_TIMEOUT_MS = 60_000;
 const FEED_READ_TIMEOUT_MS = 10_000;
-// swarm-service.js's selectBestBatch.
+// The room `chooseBatch` asks of a batch beyond the upload's size, as the
+// deleted JS backend's selectBestBatch asked (fc-swarm-provider stamps.rs's
+// SIZE_SAFETY_MARGIN is the same 1.5).
 const SIZE_SAFETY_MARGIN = 1.5;
 const VAULT_LOCKED_MESSAGE = 'Vault is locked';
 // swarm.feed's refusal of an owner that is no longer the vault's (cored
@@ -87,7 +88,7 @@ const BEE_WALLET = Object.freeze({ kind: 'bee_wallet' });
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
 const nonEmpty = (value) => typeof value === 'string' && value.length > 0;
 
-/** `Topic.fromString(text)`: keccak256 of its UTF-8, as 64 hex. */
+/** The Swarm topic hash of `text`: keccak256 of its UTF-8, as 64 hex. */
 function topicHex(text) {
   return keccak256(toUtf8Bytes(String(text))).slice(2);
 }
@@ -120,8 +121,8 @@ function bytesOf(data) {
 }
 
 /**
- * swarm-service.js's `selectBestBatch` over the core's normalized batches
- * (`swarm.stamps {}`): usable, `remainingSize` at least 1.5 times the
+ * The deleted JS backend's `selectBestBatch` over the core's normalized
+ * batches (`swarm.stamps {}`): usable, `remainingSize` at least 1.5 times the
  * upload, the longest `duration`; else a propagating one with that room
  * (`propagating: true`, the node's own flag, which the core keeps). With
  * `requireCapacity`, none is its error, with `code` and `capacity`.
@@ -311,12 +312,12 @@ function createAgentSwarmCore(deps = {}) {
       );
     },
 
-    /** bee-js's `stamp.get(id)` as the core normalizes it. */
+    /** The batch `id`, as the core normalizes it. */
     getStamp(id) {
       return own.stamps({ id }, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
     },
 
-    /** swarm-service.js's `selectBestBatch(bytes, { requireCapacity })` over the core's list. */
+    /** The deleted JS backend's `selectBestBatch(bytes, { requireCapacity })` over the core's list. */
     async selectBestBatch(estimatedSizeBytes, options = {}) {
       const batches = await own.stamps({}, { signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
       return chooseBatch(batches, estimatedSizeBytes, options, log);

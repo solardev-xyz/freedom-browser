@@ -14,7 +14,7 @@
 // `setEnsFixture` (which the harness also hands to main's gateway lookup), so
 // nothing here touches the network.
 
-const { Reference } = require('@ethersphere/bee-js');
+const { Reference } = require('@ethersphere/core-sdk');
 const { test, expect, clickOverGuest, SAMPLE_BZZ_HASH } = require('./fixtures');
 
 const NAME = 'gateway-demo.eth';

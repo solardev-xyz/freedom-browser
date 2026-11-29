@@ -454,11 +454,11 @@ describe('the default feed read and list download, over a loopback node', () => 
     _feedTopicHex,
     MANIFEST_MAX_BYTES,
   } = require('./update-manager');
-  const CID_FIXTURE = require('../../../test/fixtures/swarm-cid/bee-js-13.2.0.json');
+  const CID_FIXTURE = require('../../../test/fixtures/swarm-cid/reference-13.2.0.json');
 
-  // The production publisher's address, as bee-js's EthAddress writes it.
+  // The production publisher's address, as 40 lowercase hex digits.
   const OWNER = 'b818ff019bc15bc3dfbdad4ce0ab66a6f74e8f1e';
-  // bee-js 13.2.0's Topic.fromString(FEED_TOPIC), recorded in the fixture.
+  // The Swarm topic hash of FEED_TOPIC, recorded in the fixture.
   const TOPIC = CID_FIXTURE.topics.find((t) => t.value === FEED_TOPIC).hex;
   const FEED_PATH = `/feeds/${OWNER}/${TOPIC}`;
   const INDEX_HEADERS = {
@@ -517,14 +517,14 @@ describe('the default feed read and list download, over a loopback node', () => 
     mockRegistry.url = null;
   });
 
-  test('the feed topic is bee-js’s: keccak256 of the UTF-8, for the list’s topic and others', () => {
+  test('the feed topic is the Swarm topic hash: keccak256 of the UTF-8, for the list’s topic and others', () => {
     expect(_feedTopicHex(FEED_TOPIC)).toBe(
       '96741f799248290fa67445649f572f1c773238c1f07e2e98643c625370f9bc15'
     );
     for (const { value, hex } of CID_FIXTURE.topics) expect(_feedTopicHex(value)).toBe(hex);
   });
 
-  test('reads the manifest from the feed’s latest entry: one GET, as bee-js asked', async () => {
+  test('reads the manifest from the feed’s latest entry: one GET', async () => {
     feed = entryReply(JSON.stringify({ schema: 1, version: 7 }));
     await expect(_defaultReadFeed()).resolves.toEqual({ schema: 1, version: 7 });
     expect(node.requests.map((r) => [r.method, r.url])).toEqual([['GET', FEED_PATH]]);

@@ -13,7 +13,7 @@
  * The scripted core here answers the decide and holds the grant reads; on
  * the real core, the window.swarm contract suite's
  * `request-access-manifest-allow` and `request-access-manifest-individual`
- * (page-swarm.contract.test.js, FREEDOM_SWARM_CONTRACT_BACKEND=core) play
+ * (page-swarm.contract.test.js) play
  * the same consent.
  */
 
@@ -29,12 +29,6 @@ jest.mock('../identity-manager', () => ({
   getDerivedWallets: async () => [],
 }));
 jest.mock('./bzz-protocol', () => ({ handleBzzRequest: jest.fn() }));
-// The hello names `swarm_stores` (no build does before SWM-7's flip): the
-// manifest store is the core's.
-jest.mock('../core/core-client', () => ({
-  ...jest.requireActual('../core/core-client'),
-  swarmStoresNamed: () => true,
-}));
 const mockCore = { client: null };
 jest.mock('../core/core-process', () => ({ getCoreClient: () => mockCore.client }));
 

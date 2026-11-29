@@ -4,25 +4,18 @@
  * Whether the postage batch an agent publication uses can stamp it yet, and
  * what the approval card shows about it.
  *
- * Its reads follow the Swarm switch (swarm/swarm-backend-kind.js, read
- * once; freedom-core design 0015, "Every bee-js call, mapped"; the SWM-6 to
- * SWM-9 plan's PR 8.4), chosen at each call:
- * - on `js`, bee-js through swarm-service.js: `selectBestBatch` over
- *   `stamp.getAll`, `stamp.get`, `stamp.getGlobal` and
- *   `status.getChainState`;
- * - on `core`, the core's `swarm.stamps` for the batch list (the same
- *   choice, swarm-agent-core.js) and for one batch (`{ id }`), and `GET
- *   /batches/<id>` and `GET /chainstate` on the node's transport
- *   (swarm-node-reads.js), mapped as bee-js maps them.
- * Either way the batch reads as `{ usable, amount, ttlSeconds,
- * remainingBytes }` and the rest as bee-js gives it.
+ * Its reads are the core's (freedom-core design 0015; the SWM-6 to SWM-9
+ * plan's PR 8.4): the core's `swarm.stamps` for the batch list
+ * (swarm-agent-core.js's choice) and for one batch (`{ id }`), and `GET
+ * /batches/<id>` and `GET /chainstate` on the node's transport
+ * (swarm-node-reads.js). The batch reads as `{ usable, amount,
+ * ttlSeconds, remainingBytes }`.
  */
 
 const crypto = require('crypto');
 const { getAntApiUrl } = require('../service-registry');
 
 const SETTLEMENT_BLOCKS = 10;
-const READ_TIMEOUT_MS = 10_000;
 const CHUNK_BYTES = 4096;
 // Below this the approval card warns that the batch is close to expiry; the
 // same thresholds as the Storage screen (stamp-manager.js).
@@ -41,8 +34,8 @@ function estimateChunks(bytes, { encrypted = false, files = 1 } = {}) {
   return data + intermediate + Math.max(1, files);
 }
 
+// The core's duration, in seconds.
 function durationSeconds(duration) {
-  if (duration && typeof duration.toSeconds === 'function') return duration.toSeconds();
   return Number.isFinite(duration) ? duration : 0;
 }
 
@@ -51,32 +44,7 @@ function backendKey() {
 }
 
 /**
- * The reads over bee-js (the JS backend): `getBee()` and `selectBestBatch`,
- * swarm-service.js's unless a test gives its own.
- */
-function beePostage({ getBee, selectBestBatch } = {}) {
-  const service = () => require('../swarm/swarm-service');
-  const bee = () => (getBee || service().getBee)();
-  const options = { timeout: READ_TIMEOUT_MS };
-  return {
-    selectBestBatch: (bytes) =>
-      (selectBestBatch || service().selectBestBatch)(bytes, { requireCapacity: true, requestOptions: options }),
-    async stamp(batchId) {
-      const local = await bee().stamp.get(batchId, options);
-      return {
-        usable: local.usable,
-        amount: local.amount,
-        ttlSeconds: durationSeconds(local.duration),
-        remainingBytes: local.remainingSize?.toBytes?.(),
-      };
-    },
-    globalBatch: (batchId) => bee().stamp.getGlobal(batchId, options),
-    chainState: () => bee().status.getChainState(options),
-  };
-}
-
-/**
- * The reads on the core's backend: the core's `swarm.stamps`
+ * The reads, on the core: the core's `swarm.stamps`
  * (swarm-agent-core.js), and `/batches` and `/chainstate` on the node's
  * transport (swarm-node-reads.js).
  */
@@ -99,36 +67,14 @@ function corePostage() {
   };
 }
 
-/** The reads on the process's Swarm backend, chosen at each call. */
-function backendPostage() {
-  const js = beePostage();
-  const core = corePostage();
-  const pick = () => (require('../swarm/swarm-backend-kind').swarmBackendKind() === 'core' ? core : js);
-  return {
-    selectBestBatch: (...args) => pick().selectBestBatch(...args),
-    stamp: (...args) => pick().stamp(...args),
-    globalBatch: (...args) => pick().globalBatch(...args),
-    chainState: (...args) => pick().chainState(...args),
-  };
-}
-
 class SwarmPostageReadiness {
   /**
    * @param {object} [options]
    * @param {object} [options.postage] - the reads (`selectBestBatch`,
-   *   `stamp`, `globalBatch`, `chainState`); the process's backend's by
-   *   default
-   * @param {Function} [options.getBee] - a bee-js client of the test's own,
-   *   for the JS backend's reads
-   * @param {Function} [options.selectBestBatch] - the JS backend's choice,
-   *   the test's own
+   *   `stamp`, `globalBatch`, `chainState`); the core's by default
    */
   constructor(options = {}) {
-    this.postage =
-      options.postage ||
-      (options.getBee || options.selectBestBatch
-        ? beePostage({ getBee: options.getBee, selectBestBatch: options.selectBestBatch })
-        : backendPostage());
+    this.postage = options.postage || corePostage();
     this.backendKey = options.backendKey || backendKey;
     this.operationStore = options.operationStore;
   }

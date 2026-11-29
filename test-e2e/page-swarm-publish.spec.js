@@ -7,15 +7,25 @@
 // "always allow", reads it itself, and uploads for the page's attested key.
 // The chrome's rule write is refused, and it has no route.
 //
-// The uploads' charges are measured on the real path: main's heap and
-// external memory at each copy main reports (`context.copied`) and while the
-// upload streams to the node, the IPC value and every live copy included,
-// stay within the request's charge. The node is a fake Ant in its own
-// process, so what it receives is never counted in main.
+// The uploads' charges are measured on the real path (freedom-cored's
+// `swarm.request`, page-swarm-core.js): main's heap and external memory at
+// each copy main reports (`context.copied`) and while the upload streams to
+// the node, the IPC value and every live copy included, stay within the
+// request's charge. On the core's path the upload's parts are the page's own
+// bytes, streamed to the core uncopied, and the only copy main makes is a
+// string's UTF-8 for the typed form (`typed-data`, swarm-typed.js
+// `writePageParams`). The node is a fake Ant in its own process, so what it
+// receives is never counted in main.
+//
+// A DNS name over IPNS is checked by main at the commit and by the core
+// before each effect (0012 APR-5f): the core's naming reads go to
+// core-naming-fixtures' hop, which answers from the same name map main's
+// stand-in reads.
 
 const path = require('path');
 const { test, expect } = require('./fixtures');
 const { approvalsPage, approvalsState, chromeWindowId, decideInPanel } = require('./approvals-fixtures');
+const { clearCoreNamingCaches, coreResolved, serveCoreNaming } = require('./core-naming-fixtures');
 const { measurePageRequest, pageRequestMaxBytes } = require('../src/shared/page-request-bounds');
 
 const repoRoot = path.resolve(__dirname, '..');
@@ -364,6 +374,7 @@ test('the uploads\' largest requests stay within their charges on the real path:
     for (const measured of [false, true]) {
       if (measured) await electronApp.evaluate(() => globalThis.__budgets.mark());
       const before = (await antState(electronApp)).received.length;
+      const traced = (await trace(electronApp)).length;
       await startBuilt(win, DAPP, label, method, form, payload, note);
       await expect.poll(() => outcome(win, DAPP, label), { timeout: 60_000 }).toMatchObject({ ok: { reference: expect.any(String) } });
       const received = (await antState(electronApp)).received;
@@ -375,13 +386,17 @@ test('the uploads\' largest requests stay within their charges on the real path:
       });
       // The upload reached the node whole.
       expect(received.at(-1).length).toBeGreaterThanOrEqual(payload);
-      expect(copies.map((c) => [c.label, c.inPlace])).toEqual(
-        form === 'two-byte' ? [['upload', true]] : [['normalizeBytes', true], ['upload', true]]
-      );
-      const charge = copies[0].charge;
+      // Only a string is copied, into its UTF-8, in place.
+      expect(copies.map((c) => [c.label, c.inPlace])).toEqual(form === 'two-byte' ? [['typed-data', true]] : []);
+      // The request's charge, as main recorded it.
+      const recorded = (await trace(electronApp)).slice(traced).filter((e) => e.kind === 'recorded' && e.method === method);
+      expect(recorded).toHaveLength(1);
+      const { charge } = recorded[0];
       // The ticket's charge, the most a request of its size can be charged,
-      // is what the request holds.
-      for (const copy of copies) expect(copy.charged).toBeGreaterThanOrEqual(charge);
+      // is what the request holds at each copy.
+      for (const copy of copies) expect([copy.charge, copy.charged >= charge]).toEqual([charge, true]);
+      // Something was measured: a copy, or the upload while it streamed.
+      expect(copies.length + samples.length).toBeGreaterThan(0);
       const peak = Math.max(...copies.map((c) => c.used), ...samples);
       record[label] = { charge, peak, spare: charge - peak, samples: samples.length };
       expect({ label, peak, charge, within: peak <= charge }).toEqual({ label, peak, charge, within: true });
@@ -466,6 +481,7 @@ test('a DNS name over IPNS publishes under the name\'s rule; once the name moves
       return decoded ? { type: 'ok', protocol: 'ipns', decoded } : { type: 'not_found' };
     });
   }, { name: NAME, key: IPNS_KEY });
+  await serveCoreNaming(electronApp, [IPNS_KEY, OTHER_IPNS_KEY]);
   await harness.setEnsFixture(NAME, {
     type: 'ok',
     name: NAME,
@@ -485,11 +501,14 @@ test('a DNS name over IPNS publishes under the name\'s rule; once the name moves
   await expect.poll(() => outcome(win, url, 'files')).toMatchObject({ ok: { tagUid: expect.any(Number) } });
   const { tagUid } = (await outcome(win, url, 'files')).ok;
   expect((await antState(electronApp)).received).toHaveLength(1);
+  // The core checked the name before the upload.
+  expect(await coreResolved(electronApp)).toEqual([NAME]);
 
-  // The name moves to other content.
+  // The name moves to other content, and naming's cached answer goes.
   await electronApp.evaluate((_electron, key) => {
     globalThis.__names['example.com'] = key;
   }, OTHER_IPNS_KEY);
+  await clearCoreNamingCaches(electronApp);
   await start(win, url, 'data', 'swarm_publishData', { data: 'after', contentType: 'text/plain' });
   await expect.poll(() => outcome(win, url, 'data')).toEqual(NO_ADDRESS);
   await start(win, url, 'status', 'swarm_getUploadStatus', { tagUid });

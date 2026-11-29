@@ -8,11 +8,9 @@
  * freedom-cored as `swarm.request` in place of the JS backend's
  * `executeSwarmMethod`.
  *
- * **On the core's backend from SWM-7's flip** (PR 7.4): page-swarm.js's
- * default deps select this one (`swarmCoreDependencies`) in a process
- * whose Swarm backend is `core` (swarm/swarm-backend-kind.js, read once),
- * whose hello names `swarm_stores`; on `js` its `execute` is the JS
- * provider's (swarm-provider-ipc.js), which refuses to run on `core`.
+ * **The only Swarm backend:** page-swarm.js's default deps are this one's
+ * (`swarmCoreDependencies`) in every build; the hello always names
+ * `swarm_stores`.
  *
  *   - **The request** goes as `swarm.request { method, params, approval,
  *     deadline_ms }` under `page`, with the request's PageContext and, for a
@@ -55,7 +53,7 @@
  *     auto-lock timer, as the JS backend did (design 0015, What stays in
  *     main). A write the node refused for want of publishing set up comes
  *     back with its `4900` and setup reason, which page-swarm.js routes to
- *     the setup screen as it does for the JS backend.
+ *     the setup screen, as it did for the JS backend.
  *   - **Cancel:** the request goes with the page request's signal, aborted
  *     when main answers the page (its deadline, its document gone): the
  *     core is told, and the parent ends at once, every call of it
@@ -230,7 +228,7 @@ function createSwarmCoreExecute(deps = {}) {
   }
 
   // One of the document's own subscriptions ended, as the JS backend's
-  // handleUnsubscribe does for a page.
+  // handleUnsubscribe did for a page.
   function unsubscribe(params, meta) {
     if (!params || typeof params !== 'object') return invalidParams('params is required', 'invalid_params');
     const { subscriptionId } = params;
@@ -360,9 +358,8 @@ function createSwarmCoreExecute(deps = {}) {
 
 /**
  * The deps page-swarm.js's `createSwarmDispatchers` takes on the core's
- * backend, which its default deps select there (PR 7.4): `execute` here,
- * and a document's subscriptions ended in the subscription registry
- * itself, never through the JS backend.
+ * backend, which its default deps select (PR 7.4): `execute` here, and a
+ * document's subscriptions ended in the subscription registry itself.
  *
  * @param {object} [deps] `createSwarmCoreExecute`'s
  */

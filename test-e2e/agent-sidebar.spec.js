@@ -2137,18 +2137,25 @@ test('publication approval shows scan findings, blocks secrets and says the uplo
 });
 
 // #741 E, F, G and H on the card. The payloads come from the real
-// SwarmPublicationController and SwarmPostageReadiness, driven by fake Ant
-// stamp reads and fake uploads: nothing reaches a network or spends postage.
+// SwarmPublicationController and SwarmPostageReadiness, driven by fake
+// postage reads (the core's `swarm.stamps` batch, as corePostage maps it:
+// swarm-postage-readiness.test.js) and fake uploads: nothing reaches a
+// network or spends postage.
 // The decision IPC is replaced so the test sees what the card sends to main.
 test('publication approval offers a private draft link and a stable address, with postage cost and expiry', async ({ electronApp, window, ollamaServer }, testInfo) => {
   const { SwarmPublicationController } = require('../src/main/agent/swarm-publication-controller');
   const { SwarmPostageReadiness } = require('../src/main/agent/swarm-postage-readiness');
   const batchId = 'c3'.repeat(32);
   const stampReads = [];
-  const fakeAnt = ttlSeconds => ({ stamp: { get: async (id) => {
-    stampReads.push(id);
-    return { usable: true, amount: '1210000000', duration: { toSeconds: () => ttlSeconds }, remainingSize: { toBytes: () => 400_000_000 } };
-  } } });
+  const postage = ttlSeconds => ({
+    selectBestBatch: async () => batchId,
+    stamp: async (id) => {
+      stampReads.push(id);
+      return { usable: true, amount: '1210000000', ttlSeconds, remainingBytes: 400_000_000 };
+    },
+    globalBatch: async () => { throw new Error('no chain read in this test'); },
+    chainState: async () => { throw new Error('no chain read in this test'); },
+  });
   const site = {
     sourceType: 'workspace', kind: 'folder', name: 'dist', workspacePath: 'dist',
     files: [
@@ -2163,11 +2170,9 @@ test('publication approval offers a private draft link and a stable address, wit
       attachmentStore: { resolvePublicationSource: async () => { throw new Error('unused'); } },
       workspaceSourceReader: { read: async () => site },
       publishData: async () => { throw new Error('no upload in this test'); },
-      publishFile: async () => { throw new Error('no upload in this test'); },
-      publishDirectory: async () => { throw new Error('no upload in this test'); },
       publishCollection: async () => { throw new Error('no upload in this test'); },
       getUploadStatus: async () => ({}), addHistoryEntry: () => ({ id: 1 }), updateHistoryEntry: () => {},
-      postageReadiness: new SwarmPostageReadiness({ getBee: () => fakeAnt(ttlSeconds), selectBestBatch: async () => batchId }),
+      postageReadiness: new SwarmPostageReadiness({ postage: postage(ttlSeconds) }),
       ...extra,
     });
     await controller.publish(input, { conversationId: 'e2e', requestApproval: async (value) => { request = value; return 'declined'; } }).catch(() => {});

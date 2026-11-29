@@ -3,11 +3,10 @@
  * main's Swarm executor goes through the proxy (freedom-core design 0015,
  * SWM-5's gates; the SWM-5 plan's PR 7). Every honest scenario of the
  * pinned core's `vectors/swarm-grammar.json` is played through the real
- * executor (`core/swarm-shell.js`) with the switch on, against a remote
- * node at `ant.example.test` on the default session's stack, a SOCKS proxy
- * on the session and the real Ant API guard: every form, the ready probe,
- * and the streamed uploads, which PR 6 left to this probe for a remote
- * node.
+ * executor (`core/swarm-shell.js`) against a remote node at
+ * `ant.example.test` on the default session's stack, a SOCKS proxy on the
+ * session and the real Ant API guard: every form, the ready probe, and the
+ * streamed uploads, which PR 6 left to this probe for a remote node.
  *
  * It also holds design 0015's point 6 (one dial per admitted call, a POST
  * never sent twice; #1344) where Chromium's stack would break it: when a
@@ -101,7 +100,7 @@ function runProbe() {
   return new Promise((resolve, reject) => {
     const child = spawn(ELECTRON_PATH, ['--no-sandbox', '--headless', PROBE], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: '', FREEDOM_SWARM_BACKEND: 'core' },
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '' },
     });
     let stdout = '';
     let stderr = '';
@@ -138,8 +137,7 @@ describeWithElectron("main's Swarm executor on a remote node behind a session pr
     results = await runProbe();
   }, PROBE_TIMEOUT_MS);
 
-  test('the switch is on, and the session resolves every node URL to the proxy', () => {
-    expect(results.switch).toBe('core');
+  test('the session resolves every node URL to the proxy', () => {
     expect(results.resolveProxy).toMatch(/^SOCKS5 127\.0\.0\.1:\d+$/);
   });
 

@@ -4,7 +4,8 @@
  * `add` and `update`; D3, D7 and D10; the SWM-6 to SWM-9 plan's PR 6.4),
  * played through main with its hello naming `swarm_stores` and through the
  * reference (test/helpers/reference-publish-history.js) on a root of its
- * own, the same sequence on each: publish-history.test.js's cases, and what
+ * own, the same sequence on each: the cases of main's former JS suite
+ * (publish-history.test.js, deleted with main's writer in row 9.3), and what
  * the reference throws, in the forms main sends them.
  *
  * Each case is a world (`legacy`, the legacy publish-history.json's text,

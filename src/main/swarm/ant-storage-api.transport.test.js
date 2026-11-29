@@ -65,13 +65,6 @@ const mockDefaultSession = {
     return mockDefaultSession.proxy;
   }),
 };
-// The publish setup's own suite mocks the node's routes; here it runs on
-// the real calls, so only swarm-service's bee-js client is left out.
-jest.mock('./swarm-service', () => {
-  const { isUsableStamp, isPendingStamp, isPropagatingStamp, isFullImmutableStamp } =
-    jest.requireActual('./swarm-service');
-  return { isUsableStamp, isPendingStamp, isPropagatingStamp, isFullImmutableStamp };
-});
 jest.mock('electron', () => {
   const { FakeClientRequest } = jest.requireActual('../../../test/helpers/fake-electron-net');
   return {

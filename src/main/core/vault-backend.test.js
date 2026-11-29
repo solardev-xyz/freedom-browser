@@ -1409,7 +1409,6 @@ describe('vaultBackend', () => {
     await vaultBackend.sign.transaction(key, {});
     await vaultBackend.sign.message(key, Uint8Array.from([1]));
     await vaultBackend.sign.typedData(key, {});
-    await vaultBackend.sign.soc(key, { identifier: Buffer.alloc(32), payload: Buffer.alloc(1) });
     await vaultBackend.approval.issue({ kind: 'wallet-send', account: 0, payload: { tx: {} } });
     await vaultBackend.approval.spend({ token: 't', kind: 'intent-close', payload: {} });
     await vaultBackend.approval.discard('t');
@@ -1562,9 +1561,8 @@ describe('vaultBackend', () => {
   });
 
   // Design 0012, APB-3: the moved files' write methods name their caller (a
-  // page's own under `page`, the chrome's narrowing, main's own as `shell`),
-  // and a page's SOC goes under `page` with its authorization.
-  test('grant writes and SOCs go as the page, the chrome or main itself', async () => {
+  // page's own under `page`, the chrome's narrowing, main's own as `shell`).
+  test('grant writes go as the page, the chrome or main itself', async () => {
     const core = new FakeCore(() => ({}));
     const { vaultBackend } = load(core);
     const page = {
@@ -1574,8 +1572,6 @@ describe('vaultBackend', () => {
       navigation: 2,
       agent: false,
     };
-    const chunk = { identifier: Buffer.alloc(32), payload: Buffer.alloc(1) };
-    const authorization = { swarm: 'user', soc: 'raw' };
     await vaultBackend.approval.grant({ store: 'swarm', change: { op: 'connect' } }, page);
     await vaultBackend.approval.grant({
       store: 'swarm',
@@ -1588,8 +1584,6 @@ describe('vaultBackend', () => {
     await vaultBackend.approval.touch({ store: 'radicle' }, page);
     await vaultBackend.approval.grants({ store: 'swarm' });
     await vaultBackend.approval.radicleWrite({ key: page.origin }, page);
-    await vaultBackend.sign.soc({ kind: 'bee_wallet' }, chunk, { page, authorization });
-    await vaultBackend.sign.soc({ kind: 'bee_wallet' }, chunk);
     expect(
       core.calls.map(({ method, context, params }) => [method, context, params.authorization])
     ).toEqual([
@@ -1601,8 +1595,6 @@ describe('vaultBackend', () => {
       // A page's Radicle write, counted in R-6 (design 0012, "A page's
       // Radicle write"): under its page, for its own key.
       ['approval.radicle_write', { caller: 'page', page }, undefined],
-      ['swarm.sign_soc', { caller: 'page', page }, authorization],
-      ['swarm.sign_soc', { caller: 'shell' }, undefined],
     ]);
   });
 
@@ -1659,7 +1651,6 @@ describe('vaultBackend', () => {
       navigation: 2,
       agent: false,
     };
-    const chunk = { identifier: Buffer.alloc(32), payload: Buffer.alloc(1) };
     const undecodable = [
       { ...page, origin: null },
       { ...page, top_origin: null },
@@ -1681,11 +1672,6 @@ describe('vaultBackend', () => {
       for (const send of [
         () => vaultBackend.approval.touch({ store: 'dapp', chain_id: 1 }, bad),
         () => vaultBackend.approval.radicleWrite({ key: page.origin }, bad),
-        () =>
-          vaultBackend.sign.soc({ kind: 'bee_wallet' }, chunk, {
-            page: bad,
-            authorization: { swarm: 'user', soc: 'raw' },
-          }),
       ]) {
         await expect(send()).rejects.toMatchObject({
           name: 'VaultBackendError',

@@ -119,6 +119,7 @@ test('the app speaks protocol 2 to the core, and the dweb shell and verifier att
     'payments',
     'safe_pending',
     'rpc_api_keys',
+    'swarm_stores',
   ]);
   expect(client.service.validHello({ ...HELLO, store_moved: ['history'] })).toBeNull();
   expect(

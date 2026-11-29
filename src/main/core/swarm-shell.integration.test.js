@@ -1,8 +1,7 @@
 /**
- * Main's Swarm executor against the real freedom-cored, with the switch on
- * (freedom-core design 0015, SWM-5's gates; the SWM-5 plan's PR 7):
- * FREEDOM_SWARM_BACKEND=core in a development build, as the real switch
- * (swarm/swarm-backend-kind.js) reads it. Main sends its own Swarm requests
+ * Main's Swarm executor against the real freedom-cored (freedom-core design
+ * 0015, SWM-5's gates; the SWM-5 plan's PR 7), the core being the only
+ * Swarm backend. Main sends its own Swarm requests
  * (`swarm.stamps`, `swarm.publish`) and opens each in its executor
  * (core/swarm-shell.js) from its `onSent`, as SWM-8's senders will; the
  * core's swarm thread asks for the node calls (`shell.swarm_api`), the
@@ -75,7 +74,6 @@ const { rowFor } = require('./swarm-grammar');
 const { readTyped } = require('./swarm-typed');
 const { SwarmIoPool, swarmIoPool } = require('./swarm-io-pool');
 const { antBackend } = require('../swarm/bzz-protocol');
-const { swarmBackendKind } = require('../swarm/swarm-backend-kind');
 const { content } = require('../../../test/helpers/swarm-vectors');
 const { startFakeHttpNode } = require('../../../test/helpers/fake-http-node');
 const { parentOf, startSwarmCore, until } = require('../../../test/helpers/fake-swarm-core');
@@ -127,7 +125,7 @@ const STAMPS = JSON.stringify({ stamps: [STAMP] });
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
 /**
- * Reads a ustar archive as bee-js's TarStream writes it (512-byte headers,
+ * Reads a ustar archive as a collection uploads it (512-byte headers,
  * each entry padded to 512 bytes, the name in the first 100 bytes, its size
  * in octal): each entry's name, length and SHA-256.
  */
@@ -358,20 +356,17 @@ async function send(client, shell, method, params, { parts = null } = {}) {
 /** What main logged at warn or error: a refusal, a core fault, a restart. */
 const complaints = () => [...log.warn.mock.calls, ...log.error.mock.calls].map((c) => c.join(' '));
 
-describeIfBinary("main's Swarm executor with the real freedom-cored (switch on)", () => {
+describeIfBinary("main's Swarm executor with the real freedom-cored", () => {
   let root;
   let node;
   let client;
   let shell;
   let pid;
-  let savedSwitch;
   // The core's exits: a wire mismatch is exit 76 (design 0001, a protocol
   // error), and the client would start another.
   const exits = [];
 
   beforeAll(async () => {
-    savedSwitch = process.env.FREEDOM_SWARM_BACKEND;
-    process.env.FREEDOM_SWARM_BACKEND = 'core';
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-swarm-core-'));
     node = await startNode();
     mockRegistry.url = node.origin;
@@ -387,8 +382,6 @@ describeIfBinary("main's Swarm executor with the real freedom-cored (switch on)"
     await client?.stop();
     await node?.close();
     if (root) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    if (savedSwitch === undefined) delete process.env.FREEDOM_SWARM_BACKEND;
-    else process.env.FREEDOM_SWARM_BACKEND = savedSwitch;
   });
 
   beforeEach(() => {
@@ -418,15 +411,15 @@ describeIfBinary("main's Swarm executor with the real freedom-cored (switch on)"
     expect(shell.stats()).toEqual(idle);
   });
 
-  test('the switch is on: the real switch reads core, so the registry admits parents', () => {
-    expect(swarmBackendKind()).toBe('core');
+  test('the core started, and its hello names swarm_stores', () => {
     expect(pid).toEqual(expect.any(Number));
+    expect(client.hello.store_moved).toContain('swarm_stores');
   });
 
   test('swarm.stamps: the list, one GET /stamps, read by the core from the node', async () => {
     const answer = await send(client, shell, 'swarm.stamps', {});
     expect(answer.error).toBeUndefined();
-    // bee-js's getAllPostageBatch, in the typed form.
+    // The core's normalized batches, in the typed form.
     const [stamp, ...others] = readTyped(answer.result.result_typed);
     expect(others).toEqual([]);
     expect(stamp).toMatchObject({ batchID: BATCH, usable: true, depth: 22, duration: 864000 });
@@ -582,12 +575,9 @@ describePeaksScripted(
       });
       mockRegistry.url = node.origin;
       const pool = new SwarmIoPool();
-      // The registry admits parents as on the core's backend: the switch
-      // itself is read once per process (swarm-backend-kind.js), and this
-      // case is the pool's.
       const harness = await startSwarmCore({
         log: { info() {}, warn() {}, error() {}, debug() {} },
-        deps: { nodeUrl: () => node.origin, pool, backendKind: () => 'core' },
+        deps: { nodeUrl: () => node.origin, pool },
       });
       const parents = [];
       try {

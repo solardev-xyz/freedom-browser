@@ -1,19 +1,19 @@
 /**
- * swarm-cid.js against what bee-js 13.2.0's `Reference` did, recorded in
- * test/fixtures/swarm-cid/bee-js-13.2.0.json while bee-js was still in the
- * tree (freedom-core design 0015, SWM-8 PR 8.2), so they keep proving the
- * decoder after it is gone. `expected` is what gateway-offer.js's decoder
- * over bee-js returned for each label.
+ * swarm-cid.js against what @ethersphere/core-sdk 0.2.2's `Reference` did,
+ * recorded in test/fixtures/swarm-cid/reference-13.2.0.json while the JS
+ * Swarm client was still in the tree (freedom-core design 0015, SWM-8 PR
+ * 8.2), so they keep proving the decoder after it is gone. `expected` is
+ * what gateway-offer.js's decoder over `Reference` returned for each label.
  */
 
 const { SWARM_CID_LABEL, toSwarmCid, decodeSwarmCid } = require('./swarm-cid');
-const FIXTURE = require('../../../test/fixtures/swarm-cid/bee-js-13.2.0.json');
+const FIXTURE = require('../../../test/fixtures/swarm-cid/reference-13.2.0.json');
 
-test('the fixture is bee-js 13.2.0’s, and covers every form', () => {
+test('the fixture is the recorded one, and covers every form', () => {
   expect(FIXTURE.beeJs).toBe('13.2.0');
   expect(FIXTURE.references.length).toBeGreaterThanOrEqual(64);
   expect(FIXTURE.invalid.length).toBeGreaterThanOrEqual(30);
-  // Some labels bee-js's Reference decoded (to another reference, or the
+  // Some labels Reference decoded (to another reference, or the
   // same one from a label that isn't its CID), and some it threw on.
   expect(FIXTURE.invalid.some((entry) => entry.beeJsReference.decodes)).toBe(true);
   expect(FIXTURE.invalid.some((entry) => !entry.beeJsReference.decodes)).toBe(true);
@@ -21,7 +21,7 @@ test('the fixture is bee-js 13.2.0’s, and covers every form', () => {
 
 describe('a reference’s manifest and feed CIDs', () => {
   test.each(FIXTURE.references.map((entry) => [entry.name, entry]))(
-    '%s: encodes as bee-js did, and decodes back',
+    '%s: encodes as recorded, and decodes back',
     (_name, { hex, manifest, feed }) => {
       expect(toSwarmCid(hex, 'manifest')).toBe(manifest);
       expect(toSwarmCid(hex, 'feed')).toBe(feed);
@@ -75,7 +75,7 @@ describe('labels that are not a Swarm CID', () => {
     }
   );
 
-  test('a label bee-js decoded to the reference itself is still refused unless it is its CID', () => {
+  test('a label Reference decoded to the reference itself is still refused unless it is its CID', () => {
     const lax = FIXTURE.invalid.filter(
       (entry) =>
         entry.beeJsReference.decodes &&

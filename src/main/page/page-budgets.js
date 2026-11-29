@@ -36,34 +36,40 @@ const BUDGETS = Object.freeze({
 });
 
 // Every form of a request's bytes main can hold at the same time, the IPC
-// value included. `swarm_publishFiles`: the IPC value and normalizeBytes'
-// copy. `swarm_publishData`: those and a copy of the body as it is sent
-// (a string's UTF-8). Since PRQ-7c both send through
-// `swarm/page-upload.js`, which copies no body (fetch held more than one
-// copy, past these charges), and normalizeBytes makes a view: their measured
-// peaks stay well within, and no bound depends on the copies they skip.
-// `swarm_writeFeedEntry` (publishData's class since freedom-core design
-// 0015's amendment to 0011), on the worse of its two backends, the JS one,
-// which packaged builds run: the IPC value (a string two bytes a character),
-// a string's UTF-8 (feed-service.js, `payload`), and bee-js's fetch of an
-// entry over one chunk (`upload`), which held three copies of the body at
-// its peak, measured in Electron 45 (Node 24.22, undici 7.30) uploading 1 to
-// 10 MiB to a node that read it slowly: 2 + 1 + 3 = 6. On the core's backend
-// main holds the IPC value and a string's UTF-8 (swarm-typed.js,
-// `typed-data`), and streams the rest as parts a window at a time: 3. Every
-// other method: the IPC value (two bytes a character), its JSON for the
-// core or a node and that JSON's bytes. V8 holds the JSON of a string with
-// any character past U+00FF at two bytes a character, so a control
-// character takes 12 bytes there and 6 in its UTF-8: 2 + 12 + 6 = 20,
-// rounded up to 24 (design 0011 says 16, from 2 + 6 + 6; PRQ-2's measured
-// peaks raise it, as its "Measured, not assumed" asks).
+// value included, on the core's path (page-swarm-core.js, the only Swarm
+// backend). `swarm_publishFiles`: the IPC value and a copy of its size, kept
+// from the deleted JS backend (its normalizeBytes'), though a file's binary
+// bytes take none on the core's path: they go to the core as a part, the
+// page's own bytes, uncopied (swarm-typed.js `writePageParams`).
+// `swarm_publishData` and `swarm_writeFeedEntry` (publishData's class since
+// freedom-core design 0015's amendment to 0011): the IPC value, two bytes a
+// character for a string, and a string's whole UTF-8 (`typed-data`), which
+// the core takes as a part: 2 + 1 = 3. Each upload then streams to the core
+// and on to the node through windows main holds beside those copies
+// (`STREAM_BYTES`): the part's sender window and read-ahead, the core's
+// `swarm.body` ring, the chunk pulled from it and the one the transport
+// holds (swarm-shell.js's pool notes): within 1 MiB for publishData's
+// largest, measured in Electron 45 (Node 24.22, undici 7.30) on the real
+// path (test-e2e/page-swarm-publish.spec.js), and a feed entry's write
+// streams the same way. The loopback dial adds no copy of the body
+// (loopback-upload.js). Every other method: the IPC value (two bytes a
+// character), its JSON for the core or a node and that JSON's bytes. V8
+// holds the JSON of a string with any character past U+00FF at two bytes a
+// character, so a control character takes 12 bytes there and 6 in its
+// UTF-8: 2 + 12 + 6 = 20, rounded up to 24 (design 0011 says 16, from 2 + 6
+// + 6; PRQ-2's measured peaks raise it, as its "Measured, not assumed"
+// asks).
 const COPIES = Object.freeze({
   'swarm:swarm_publishFiles': 2,
   'swarm:swarm_publishData': 3,
-  'swarm:swarm_writeFeedEntry': 6,
+  'swarm:swarm_writeFeedEntry': 3,
 });
 const DEFAULT_COPIES = 24;
-const STREAM_BYTES = Object.freeze({ 'swarm:swarm_publishFiles': MiB });
+const STREAM_BYTES = Object.freeze({
+  'swarm:swarm_publishFiles': MiB,
+  'swarm:swarm_publishData': MiB,
+  'swarm:swarm_writeFeedEntry': MiB,
+});
 const VALUE_BYTES = 128;
 // Main's own bookkeeping of every request while it holds it: the record, the
 // dispatcher's context and its promises, and the IPC event the request

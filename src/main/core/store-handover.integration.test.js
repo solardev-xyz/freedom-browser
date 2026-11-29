@@ -20,7 +20,7 @@
  * plan's PR 6.1): no build's hello names `swarm_stores` before SWM-7's
  * flip, so every call of core/swarm-stores.js fails `requirement_unmet`
  * in main, unsent, and the core, asked directly, answers `not_moved`; a
- * hello a test chooses (`storeMovedFor('core', { swarmStores: true })`)
+ * hello every build sends (`STORE_MOVED`)
  * gets the name back, and the calls reach the stores, main's own identity
  * ops refused to the chrome as the calls' table says.
  *
@@ -354,8 +354,8 @@ describeIfPrevious('the set-A stores on the previous freedom-cored release', () 
   });
 });
 
-describeIfCurrent('the Swarm stores on the pinned freedom-cored, before SWM-7 names them', () => {
-  // Their files (design 0015, D3): main's on either backend until the flip.
+describeIfCurrent('the Swarm stores on the pinned freedom-cored', () => {
+  // Their files (design 0015, D3): the core's, every build's hello naming them.
   const SWARM_FILES = ['swarm-feeds.json', 'swarm-manifest-grants.json', 'publish-history.sqlite'];
   // The error a call rejects with, itself.
   const thrownBy = (promise) =>
@@ -371,8 +371,9 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored, before SWM-7 na
 
   beforeAll(async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'store-handover-swarm-'));
-    // The build's hello, whichever backend the switch reads.
-    core = await startCore({ binary: current, root });
+    // A hello naming set A alone: a test's choice, which no build sends.
+    const { SET_A_STORES } = require('./core-client');
+    core = await startCore({ binary: current, root, storeMoved: SET_A_STORES });
     const { createSwarmStores } = require('./swarm-stores');
     stores = createSwarmStores({ request: (...args) => core.request(...args) });
   });
@@ -382,9 +383,9 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored, before SWM-7 na
     if (root) fs.rmSync(root, { recursive: true, force: true });
   });
 
-  test("the build's hello names no swarm_stores, so every call fails requirement_unmet, unsent", async () => {
-    const { STORE_MOVED } = require('./core-client');
-    expect(core.service.helloParams(core).store_moved).toEqual([...STORE_MOVED]);
+  test('a hello naming no swarm_stores: every call fails requirement_unmet, unsent', async () => {
+    const { SET_A_STORES } = require('./core-client');
+    expect(core.service.helloParams(core).store_moved).toEqual([...SET_A_STORES]);
     expect(core.hello.store_moved).not.toContain('swarm_stores');
     for (const [call, op, members, caller] of [
       ['identities', 'get-all-origins', {}, 'chrome'],
@@ -402,16 +403,16 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored, before SWM-7 na
     for (const file of SWARM_FILES) expect(fs.existsSync(path.join(root, file))).toBe(false);
   });
 
-  test('a hello a test chooses names swarm_stores, gets it back, and the calls reach the stores', async () => {
-    const { storeMovedFor } = require('./core-client');
+  test("the build's hello names swarm_stores, gets it back, and the calls reach the stores", async () => {
+    const { STORE_MOVED } = require('./core-client');
     const { createSwarmStores, OPS } = require('./swarm-stores');
-    const chosen = storeMovedFor('core', { swarmStores: true });
-    expect(chosen).toContain('swarm_stores');
+    expect(STORE_MOVED).toContain('swarm_stores');
     const other = fs.mkdtempSync(path.join(os.tmpdir(), 'store-handover-swarm-named-'));
     let named;
     try {
-      named = await startCore({ binary: current, root: other, storeMoved: chosen });
-      expect(named.hello.store_moved).toEqual([...chosen]);
+      named = await startCore({ binary: current, root: other });
+      expect(named.service.helloParams(named).store_moved).toEqual([...STORE_MOVED]);
+      expect(named.hello.store_moved).toEqual([...STORE_MOVED]);
       const calls = createSwarmStores({ request: (...args) => named.request(...args) });
       expect(await calls.identities('get-all-origins', {}, { caller: 'chrome' })).toEqual([]);
       expect(

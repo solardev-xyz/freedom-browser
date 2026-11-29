@@ -167,18 +167,22 @@ const promptsOf = async (electronApp, kind) =>
     .filter((e) => e.kind === 'prompt-message' && e.channel === 'page:prompt' && e.payload.kind === kind)
     .map((e) => e.payload);
 
-/** The site's grants and identity, as main holds them. */
+/**
+ * The site's grants, as main holds them, and its feed grant and identity,
+ * as the core's feed store holds them (feed-store.js `coreOps`, main's own
+ * `swarm.identities` ops, as the feed prompt reads them).
+ */
 const siteState = (electronApp, key) =>
   electronApp.evaluate(async (_electron, args) => {
     const load = process.mainModule.require;
     const permissions = load(`${args.root}/src/main/swarm/swarm-permissions`);
-    const feeds = load(`${args.root}/src/main/swarm/feed-store`);
+    const { coreOps } = load(`${args.root}/src/main/swarm/feed-store`);
     const permission = permissions.getPermission(args.key);
-    const entry = feeds.getOriginEntry(args.key);
+    const state = await coreOps.getOriginIdentityStateWithOwners(args.key);
     return {
       autoApprove: permission?.autoApprove || null,
-      feedGranted: feeds.hasFeedGrant(args.key),
-      activeIdentityId: entry?.activeIdentityId || null,
+      feedGranted: await coreOps.hasFeedGrant(args.key),
+      activeIdentityId: state.activeIdentityId,
     };
   }, { root: repoRoot, key });
 
@@ -294,7 +298,7 @@ test('feeds and signing through main: the vault unlocked on main\'s prompt, the 
       decide: typeof window.swarmManifest?.decide,
       feedsRule: await tryIt(() => window.swarmPermissions.setAutoApprove(key, 'feeds', true)),
       // PRQ-9: no feed grant in the chrome's preload; main refuses the
-      // channel too (feed-store.test.js).
+      // channel too (the core refuses `set-feed-identity`, swarm-stores.test.js).
       feedGrant: typeof window.swarmFeedStore.setFeedIdentity,
       off: await tryIt(() => window.swarmPermissions.setAutoApprove(key, 'signing', false)),
     };

@@ -1,26 +1,24 @@
 /**
- * freedom://publish's IPC handlers on the core's backend (publish-service.js;
- * freedom-core design 0015, "Methods main calls", D3; the SWM-6 to SWM-9
- * plan's PR 8.3), with main's own calls (core/swarm-own-calls.js) as the
- * test's: what each handler asks the core's `swarm.publish` and
+ * freedom://publish's IPC handlers (publish-service.js; freedom-core design
+ * 0015, "Methods main calls", D3; the SWM-6 to SWM-9 plan's PR 8.3; the core
+ * is the only Swarm backend), with main's own calls (core/swarm-own-calls.js)
+ * as the test's: what each handler asks the core's `swarm.publish` and
  * `swarm.upload_status` for, and what it answers from the core's result or
  * error. publish-service-core.integration.test.js plays the same handlers
- * against the real core, on both backends.
+ * against the real core.
  *
  * - text, a picked file and a picked folder each go as one `swarm.publish`
- *   with `history`, so main writes no row of its own; bee-js is never
- *   asked;
+ *   with `history`, so main writes no row of its own;
  * - a failure answers the reference's text: `describePublishError`'s "try
  *   again shortly", `needsStorage` for no usable batch, a picked path by its
  *   basename only;
  * - a publish that fails before anything is sent has its row written
- *   through the core's `swarm.history`, as js writes it; so does a picked
- *   folder whose params pass one request frame, refused unsent with
+ *   through the core's `swarm.history`; so does a picked folder whose
+ *   params pass one request frame, refused unsent with
  *   `FOLDER_TOO_LARGE_MESSAGE`;
  * - a row the core couldn't insert (`HistoryInsertError`, the core's
- *   `history_insert`) rejects the invoke, as js's `addEntry` throws before
- *   the handler's `try`; a later write's failure (`history_update`) is
- *   answered as a failure;
+ *   `history_insert`) rejects the invoke; a later write's failure
+ *   (`history_update`) is answered as a failure;
  * - the upload status within the reference's 10 s.
  */
 
@@ -39,18 +37,6 @@ const mockDialog = { showOpenDialog: jest.fn() };
 jest.mock('electron-log', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
 jest.mock('../service-registry', () => ({ getAntApiUrl: () => 'http://127.0.0.1:1633' }));
 jest.mock('../private/private-windows', () => ({ isPrivateWebContents: jest.fn(() => false) }));
-jest.mock('./page-upload', () => ({}));
-jest.mock('./swarm-backend-kind', () => ({ swarmBackendKind: () => 'core' }));
-// bee-js's paths are the JS backend's: never asked on core.
-jest.mock('./swarm-service', () => ({
-  getBee: jest.fn(() => {
-    throw new Error('bee-js on core');
-  }),
-  selectBestBatch: jest.fn(async () => {
-    throw new Error('bee-js on core');
-  }),
-  toHex: (value) => value,
-}));
 jest.mock('./publish-history', () => ({
   addEntry: jest.fn(),
   updateEntry: jest.fn(),
@@ -77,7 +63,6 @@ const path = require('path');
 const { CoreError } = require('../core/core-client');
 const { HISTORY_FAILED_MESSAGE, HistoryInsertError } = require('../core/swarm-own-calls');
 const publishHistory = require('./publish-history');
-const swarmService = require('./swarm-service');
 const { isPrivateWebContents } = require('../private/private-windows');
 const { registerPublishIpc, FOLDER_TOO_LARGE_MESSAGE, USER_ORIGIN } = require('./publish-service');
 
@@ -113,11 +98,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // Main's own history and bee-js are the JS backend's.
+  // Main never writes publish-history.sqlite itself: each row is the core's.
   expect(publishHistory.addEntry).not.toHaveBeenCalled();
   expect(publishHistory.updateEntry).not.toHaveBeenCalled();
-  expect(swarmService.getBee).not.toHaveBeenCalled();
-  expect(swarmService.selectBestBatch).not.toHaveBeenCalled();
 });
 
 describe('swarm:publish-data', () => {
@@ -284,7 +267,7 @@ describe('swarm:publish-file', () => {
 });
 
 describe('swarm:publish-directory', () => {
-  test('a picked folder goes as a collection of its files as bee-js finds them, each streamed from its file', async () => {
+  test("a picked folder goes as a collection of its files as main's walk finds them, each streamed from its file", async () => {
     const folder = path.join(dir, 'site');
     fs.mkdirSync(path.join(folder, 'assets'), { recursive: true });
     fs.writeFileSync(path.join(folder, 'index.html'), '<h1>hi</h1>');
@@ -401,7 +384,7 @@ describe("a row the core couldn't insert", () => {
     return out;
   }
 
-  test("rejects the invoke, as js's addEntry throws before the handler's try", async () => {
+  test('rejects the invoke', async () => {
     const played = await eachHandler(() => new HistoryInsertError());
     for (const { channel, answer, thrown } of played) {
       expect({ channel, answer }).toEqual({ channel, answer: undefined });

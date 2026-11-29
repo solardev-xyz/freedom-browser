@@ -1,9 +1,10 @@
 /**
  * Question 4's surfaces end to end in main (freedom-core design 0015,
  * Messaging, decided 2026-11-24 with the user told whenever it applies;
- * SWM-7's PR 7.5): a page's `swarm_subscribe` through swarm-provider-ipc,
- * the real subscription registry, messaging-service's real socket and the
- * real notices, with the session's `resolveProxy` scripted and the browser
+ * SWM-7's PR 7.5): a page's `swarm_subscribe` opened in the real
+ * subscription registry as the core's `shell.swarm_subscribe` opens it
+ * (core/swarm-shell.js), wired by swarm-provider-ipc, on
+ * messaging-service's real socket, with the real notices, with the session's `resolveProxy` scripted and the browser
  * windows faked.
  * - A refused subscription and one a proxy ended each tell the window the
  *   user is in, once per site per session; a new session tells it again.
@@ -48,17 +49,6 @@ jest.mock('../service-registry', () => ({
 }));
 jest.mock('../ant-manager', () => ({ restartingUrl: () => null }));
 
-// The provider's other collaborators, which a subscribe never reaches.
-jest.mock('./publish-setup-service', () => ({ getPublishReadiness: jest.fn() }));
-jest.mock('./publish-service', () => ({}));
-jest.mock('./feed-service', () => ({ buildTopicString: jest.fn() }));
-jest.mock('./feed-store', () => ({}));
-jest.mock('./chunk-service', () => ({}));
-jest.mock('./publish-history', () => ({}));
-jest.mock('./swarm-signer', () => ({}));
-jest.mock('./gsoc-miner', () => ({ mineSigner: jest.fn(), joinJob: jest.fn() }));
-jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: jest.fn() }));
-
 const IPC = require('../../shared/ipc-channels');
 
 const REMOTE = 'https://ant.example:1633';
@@ -67,7 +57,8 @@ const BUNDLED = 'http://127.0.0.1:11633';
 const ONION = 'http://abcdefghijklmnop.onion';
 const ARTI = '127.0.0.1:19150';
 const PROXY = 'PROXY proxy.example:8080';
-const TOPIC = 'room:lobby';
+// The hashed topic a PSS subscription's socket is keyed on.
+const TOPIC_KEY = 'ab'.repeat(32);
 
 const notice = (site, what) =>
   `Live messages from ${site} are off while ${what} is on: they would go around it to your external Swarm node`;
@@ -129,13 +120,27 @@ function startSession() {
 let app;
 let proxy;
 
-function page(document = '7:1') {
-  const deliverTo = jest.fn(async () => ({ ok: true }));
-  return { page: { document, deliverTo, effect: async (run) => ({ value: await run() }) } };
-}
-
-function subscribe(origin = 'myapp.eth', document = '7:1') {
-  return app.provider.executeSwarmMethod('swarm_subscribe', { kind: 'pss', topic: TOPIC }, origin, page(document));
+// A page's subscribe as the core's `shell.swarm_subscribe` opens it
+// (core/swarm-shell.js): the route test first (its `subscribeCheck`), then
+// the registry's open, which tests the route again just before the socket;
+// a refusal answered as the core answers a page, 4900 with the reason.
+async function subscribe(origin = 'myapp.eth', document = '7:1') {
+  const refused = (await app.registry.checkRoute(mockServices.url, origin))?.reason ?? null;
+  if (refused) return { error: { code: 4900, data: { reason: refused } } };
+  try {
+    const opened = await app.registry.subscribe({
+      origin,
+      document,
+      deliverTo: jest.fn(async () => ({ ok: true })),
+      kind: 'pss',
+      key: TOPIC_KEY,
+      nodeUrl: mockServices.url,
+      opener: 'core:1',
+    });
+    return { result: { kind: 'pss', subscriptionId: opened.subscriptionId } };
+  } catch (err) {
+    return { error: { code: 4900, data: { reason: err.reason } } };
+  }
 }
 
 async function subscribed(origin = 'myapp.eth') {

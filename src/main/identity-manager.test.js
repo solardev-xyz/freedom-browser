@@ -591,9 +591,13 @@ describe('identity-manager wallet deletion', () => {
       userDataDir: tmpDir,
       extraMocks: {
         ...vaultBackendMocks(backend),
+        // The feed store is the core's (every hello names swarm_stores):
+        // its shell op answers.
         [require.resolve('./swarm/feed-store')]: () => ({
-          getEthereumWalletIdentityReferences: (...args) =>
-            mockGetEthereumWalletIdentityReferences(...args),
+          coreOps: {
+            getEthereumWalletIdentityReferences: async (...args) =>
+              mockGetEthereumWalletIdentityReferences(...args),
+          },
         }),
       },
     }).mod;
@@ -658,13 +662,7 @@ describe('identity-manager wallet deletion', () => {
         userDataDir: tmpDir,
         extraMocks: {
           ...vaultBackendMocks(backend),
-          [require.resolve('./core/core-client')]: () => ({
-            ...jest.requireActual('./core/core-client'),
-            swarmStoresNamed: () => true,
-          }),
           [require.resolve('./swarm/feed-store')]: () => ({
-            getEthereumWalletIdentityReferences: (...args) =>
-              mockGetEthereumWalletIdentityReferences(...args),
             coreOps: { getEthereumWalletIdentityReferences: coreReferences },
           }),
         },
@@ -725,8 +723,10 @@ describe('identity-manager wallet deletion', () => {
       extraMocks: {
         ...vaultBackendMocks(backend),
         [require.resolve('./swarm/feed-store')]: () => ({
-          getEthereumWalletIdentityReferences: (...args) =>
-            mockGetEthereumWalletIdentityReferences(...args),
+          coreOps: {
+            getEthereumWalletIdentityReferences: async (...args) =>
+              mockGetEthereumWalletIdentityReferences(...args),
+          },
         }),
         [require.resolve('./wallet/dapp-permissions')]: () => ({ revokePermissionsForWalletIndex }),
       },
@@ -1748,7 +1748,7 @@ describe('identity-manager wallet index allocation', () => {
       extraMocks: {
         ...vaultBackendMocks(backend),
         [require.resolve('./swarm/feed-store')]: () => ({
-          getEthereumWalletIdentityReferences: jest.fn(() => []),
+          coreOps: { getEthereumWalletIdentityReferences: jest.fn(async () => []) },
         }),
       },
     }).mod;

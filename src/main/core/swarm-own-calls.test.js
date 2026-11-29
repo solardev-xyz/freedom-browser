@@ -6,8 +6,8 @@
  * - **the params** `swarm.publish` goes with, in the vectors' wire form: a
  *   `data` part of at most 64 KiB inline, every other part streamed from
  *   main's held bytes or a picked file, `pin: true`, `deferred`, `history`;
- * - **a picked folder** walked as bee-js's `makeCollectionFromFS` walks
- *   it, its paths joined with `/`;
+ * - **a picked folder** walked as the JS backend walked it (a copy of its
+ *   walk kept as the reference), its paths joined with `/`;
  * - **the answer** read strictly: the result, the service's error as an
  *   Error with its members, anything else `internal`; `swarm.publish`'s,
  *   `swarm.stamps`' and `swarm.upload_status`' results exactly the core's
@@ -51,9 +51,9 @@ const {
 const { swarmVectors } = require('../../../test/helpers/swarm-vectors');
 
 /**
- * bee-js 13.2.0's `makeCollectionFromFS` (`dist/cjs/utils/collection.node.js`),
- * copied as it walks a folder for `collection.uploadFromDirectory`: the
- * JS backend's freedom://publish walk, the order and sizes main's own walk
+ * The JS backend's freedom://publish walk of a folder, copied from its Swarm
+ * client (13.2.0's `makeCollectionFromFS`,
+ * `dist/cjs/utils/collection.node.js`): the order and sizes main's own walk
  * keeps.
  */
 async function referenceCollectionFromFS(dir) {
@@ -245,7 +245,7 @@ describe("swarm.publish's params", () => {
   });
 });
 
-describe('a picked folder, walked as bee-js walks it', () => {
+describe('a picked folder, walked as the JS backend walked it', () => {
   let dir;
 
   beforeAll(() => {
@@ -268,7 +268,7 @@ describe('a picked folder, walked as bee-js walks it', () => {
 
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  test("its files in bee-js's order with bee-js's sizes, each path joined with '/', a symlink left out", async () => {
+  test("its files in the reference walk's order with its sizes, each path joined with '/', a symlink left out", async () => {
     const walked = await walkDirectory(dir);
     const reference = await referenceCollectionFromFS(dir);
     expect(walked.map(({ path: p, size }) => ({ path: p, size }))).toEqual(
@@ -470,7 +470,7 @@ describe('the answer, read strictly', () => {
         ['swarm.stamps', 'swarm.upload_status'].includes(c.method)
       );
       expect(cases.length).toBeGreaterThanOrEqual(9);
-      // bee-js's batches, without the node's own members the core adds.
+      // The reference's batches, without the node's own members the core adds.
       const mapped = (batch) => BATCH_RAW.reduce(without, batch);
       for (const c of cases) {
         const [step] = c.steps;

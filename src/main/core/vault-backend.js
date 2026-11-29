@@ -1362,26 +1362,6 @@ const vaultBackend = {
       if (options.chainId !== undefined) params.chain_id = options.chainId;
       return (await signCall('sign.typed_data', signed(params, options), options)).signature;
     },
-    /**
-     * A Swarm single-owner chunk; the core computes the chunk address from
-     * the payload. `span` defaults to the payload length (as does 0).
-     * A page's SOC (design 0012, "A page's SOC") goes under `page` with its
-     * PageContext and `authorization: { swarm, soc }`, which the core checks
-     * against the page's Swarm grant before any key is derived; main's own,
-     * with neither, as `shell`.
-     * @param {{ identifier: Uint8Array, payload: Uint8Array, span?: bigint }} chunk
-     * @param {{ page?: object, authorization?: { swarm: 'user'|'auto', soc: 'feed'|'raw' } }} [options]
-     * @returns {{ signature, owner, chunk_address, soc_address, span }}
-     */
-    soc(key, { identifier, payload, span }, options = {}) {
-      const params = {
-        key,
-        identifier: '0x' + Buffer.from(identifier).toString('hex'),
-        payload: '0x' + Buffer.from(payload).toString('hex'),
-        ...(span !== undefined && span !== null ? { span: String(span) } : {}),
-      };
-      return call('swarm.sign_soc', signed(params, options), options.page || null);
-    },
   },
 
   /**

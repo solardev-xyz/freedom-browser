@@ -2,48 +2,35 @@
 
 /**
  * The agent's reads of the Swarm node that no core method serves
- * (freedom-core design 0015, "Every bee-js call, mapped"; the SWM-6 to
- * SWM-9 plan's point 12 and PR 8.4), on the core's Swarm backend:
+ * (freedom-core design 0015; the SWM-6 to SWM-9 plan's point 12 and PR
+ * 8.4), on the core's Swarm backend:
  *
- * - `getGlobalBatch(id)`: a batch as the chain holds it, `GET /batches/<id>`
- *   (bee-js's `stamp.getGlobal`), and `getChainState()`: `GET /chainstate`
- *   (`status.getChainState`), which swarm-postage-readiness.js reads;
+ * - `getGlobalBatch(id)`: a batch as the chain holds it, `GET /batches/<id>`,
+ *   and `getChainState()`: `GET /chainstate`, which
+ *   swarm-postage-readiness.js reads;
  * - `verifyReachable(reference)`: the publication controller's retrieval
- *   check, `GET /bytes/<reference>` (`data.download`), its body read to the
- *   end and dropped.
+ *   check, `GET /bytes/<reference>`, its body read to the end and dropped.
  *
  * Each is one dial of the node's transport, ant-storage-api.js's `antGet`
  * (PR 8.1: undici on loopback, a remote node on the default session's stack
- * with its GET announced to the Ant API guard), never retried, and read as
- * bee-js 13.2.0 reads it, so the agent sees the values and errors it saw:
+ * with its GET announced to the Ant API guard), never retried:
  *
- * - a reply outside 2xx throws bee-js's `BeeResponseError` text, the status
- *   text and the body (`<status text>: <body>`, the body re-serialized when
- *   it is JSON, the status text alone when it is empty), with `status`;
- * - a failure before any reply throws bee-js's text for it: `Request
- *   aborted` for an abort, else the error's message and its cause's;
- * - a 2xx JSON reply is parsed as bee-js parses it (an empty body is null)
- *   and parsed by bee-js's own schemas (`GetGlobalPostageBatchResponse`,
- *   `GetChainStateResponse`), copied member for member into zod, the
- *   library bee-js parses them with (the copy bee-js itself resolves), so a
- *   reply out of schema throws the error bee-js throws: zod's `ZodError`,
- *   its issues and its message naming each failing member with what was
- *   expected and what came, or, from a member's transform, the error of
- *   core-sdk's `BatchId` or `EthAddress` for a batch ID or owner that isn't
- *   hex of its length, and `asNumberString`'s for an amount that isn't an
- *   integer string. The values are mapped as bee-js maps them: the batch's
- *   ID and owner as lowercase hex (`toHex()`), its value kept as the
- *   integer string; the chain's `currentPrice` as a number at least 24,000
- *   (`normalizeCurrentPrice`), `minimumValidityBlocks` only when the node
- *   sent it; any other member dropped.
+ * - a reply outside 2xx throws its status text and body (`<status text>:
+ *   <body>`, the body re-serialized when it is JSON, the status text alone
+ *   when it is empty), with `status`;
+ * - a failure before any reply throws `Request aborted` for an abort, else
+ *   the error's message and its cause's;
+ * - a 2xx reply is read as JSON (an empty body is null) and checked member
+ *   by member: a reply that isn't an object, or one with a member missing or
+ *   not of its type, throws one Error naming every member that failed. The
+ *   values come back normalized: the batch's ID and owner as lowercase hex
+ *   without 0x, its value kept as the integer string; the chain's
+ *   `currentPrice` as a number at least 24,000, `minimumValidityBlocks` only
+ *   when the node sent it; any other member dropped.
  *
- * Main holds at most 1 MiB of a JSON reply and 64 KiB of an error body
- * (bee-js reads either whole); these replies are a few hundred bytes.
+ * Main holds at most 1 MiB of a JSON reply and 64 KiB of an error body;
+ * these replies are a few hundred bytes.
  */
-
-// bee-js's own dependency: the zod it resolves (no copy of its own under
-// node_modules/@ethersphere/bee-js), so its errors are the ones bee-js throws.
-const { z } = require('zod');
 
 const READ_TIMEOUT_MS = 10_000;
 // The controller's own bound on the retrieval check (its 30 s `observe`).
@@ -52,10 +39,11 @@ const MAX_JSON_BYTES = 1024 * 1024;
 const MAX_ERROR_BYTES = 64 * 1024;
 
 const REFERENCE = /^(?:0x)?(?:[0-9a-fA-F]{64}){1,2}$/;
+const BATCH_ID = /^(?:0[xX])?[0-9a-fA-F]{64}$/;
 
-const lowerHex = (text) => text.replace(/^0x/, '').toLowerCase();
+const lowerHex = (text) => text.replace(/^0x/i, '').toLowerCase();
 
-/** bee-js http's `toBeeError`: what a failure before any reply reads as. */
+/** What a failure before any reply reads as. */
 function transportError(err) {
   if (err?.name === 'AbortError') return new Error('Request aborted');
   const cause = err?.cause;
@@ -98,13 +86,13 @@ async function bodyText(response, signal, max, { cut = false } = {}) {
   return Buffer.concat(parts, total).toString('utf8');
 }
 
-/** bee-js http's `throwHttpError`: a reply outside 2xx. */
+/** A reply outside 2xx: its status text and body, with `status`. */
 async function replyError(response, signal) {
   let raw;
   try {
     raw = await bodyText(response, signal, MAX_ERROR_BYTES, { cut: true });
   } catch {
-    // bee-js's `res.text().catch(() => '')`.
+    // A body that fails midway reads as none.
     raw = '';
   }
   let data;
@@ -144,88 +132,102 @@ async function nodeGet(path, timeoutMs, read, { antGet } = {}) {
   }
 }
 
-/** A 2xx JSON reply, parsed as bee-js parses it (an empty body is null). */
+/** A 2xx JSON reply, parsed (an empty body is null). */
 async function jsonOf(response, signal) {
   const text = await bodyText(response, signal, MAX_JSON_BYTES);
   return text ? JSON.parse(text) : null;
 }
 
-/**
- * `new BatchId(text)` (`length` 32) and `new EthAddress(text)` (20) of
- * core-sdk 0.2.2, bee-js's, for a string (dist/bytes/index.cjs: `Bytes`'s
- * constructor, with `HEX_PATTERN` and `hexToUint8Array`): the same checks
- * in the same order, each failure its error and text; the bytes as
- * `toHex()` gives them, lowercase without 0x.
- */
-function hexBytes(text, length) {
-  if (!text) throw new Error(`Bytes#constructor: constructor parameter is falsy: ${text}`);
-  if (!/^(0x)?[0-9a-fA-F]*$/i.test(text) || text.replace(/^0x/i, '').length % 2 !== 0) {
-    throw new Error(`Bytes#constructor: invalid hex string: ${text}`);
-  }
-  const hex = text.replace(/^0x/i, '').toLowerCase();
-  if (hex.length / 2 !== length) {
-    throw new Error(`Bytes#checkByteLength: bytes length is ${hex.length / 2} but expected ${length}`);
-  }
-  return hex;
-}
-
-/**
- * bee-js 13.2.0's `asNumberString` (dist/cjs/utils/type.js) for the string
- * its schemas hand it, with neither `min` nor `max`.
- */
-function asNumberString(value, options) {
-  if (typeof value !== 'string' || !/^-?\d+$/.test(value)) {
-    throw new TypeError(`${options?.name ?? 'value'} is not a valid integer string, got: ${value}`);
-  }
-  return value;
-}
-
-/** bee-js 13.2.0's `normalizeCurrentPrice` (dist/cjs/utils/workaround.js). */
+/** The chain's price, at least 24,000; one that isn't an integer reads as 24,000. */
 function normalizeCurrentPrice(currentPrice) {
   if (!Number.isInteger(currentPrice)) return 24000;
   if (currentPrice < 24000) return 24000;
   return currentPrice;
 }
 
-/**
- * bee-js 13.2.0's `GetGlobalPostageBatchResponse`
- * (dist/cjs/types/schema/stamps.js), member for member; `batchID` and
- * `owner` give the hex of the `BatchId` and `EthAddress` bee-js makes.
- */
-const GetGlobalPostageBatchResponse = z.object({
-  batchID: z.string().transform((s) => hexBytes(s, 32)),
-  batchTTL: z.number(),
-  bucketDepth: z.number(),
-  depth: z.number(),
-  immutable: z.boolean(),
-  owner: z.string().transform((s) => hexBytes(s, 20)),
-  start: z.number(),
-  value: z.string().transform((s) => asNumberString(s, { name: 'value' })),
-});
-
-/**
- * bee-js 13.2.0's `GetChainStateResponse` (dist/cjs/types/schema/states.js),
- * member for member.
- */
-const GetChainStateResponse = z.object({
-  block: z.number(),
-  chainTip: z.number(),
-  totalAmount: z.string().transform((s) => asNumberString(s, { name: 'totalAmount' })),
-  currentPrice: z
-    .string()
-    .transform(Number)
-    .transform((s) => normalizeCurrentPrice(s)),
-  minimumValidityBlocks: z.number().optional(),
-});
-
-/** A `/batches/<id>` reply as bee-js's `getGlobalPostageBatch` reads it: its schema's value, or its error. */
-function readGlobalBatch(data) {
-  return GetGlobalPostageBatchResponse.parse(data);
+// Each member's reader: its value, or a TypeError saying what was expected.
+function finiteNumber(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new TypeError('expected a number');
+  return value;
 }
 
-/** A `/chainstate` reply as bee-js's `getChainState` reads it: its schema's value, or its error. */
+function boolean(value) {
+  if (typeof value !== 'boolean') throw new TypeError('expected a boolean');
+  return value;
+}
+
+function integerString(value) {
+  if (typeof value !== 'string' || !/^-?\d+$/.test(value)) throw new TypeError('expected an integer string');
+  return value;
+}
+
+/** `bytes` bytes of hex, `0x` optional, any case: as lowercase hex without 0x. */
+function hexBytes(bytes) {
+  const pattern = new RegExp(`^(?:0[xX])?[0-9a-fA-F]{${bytes * 2}}$`);
+  return (value) => {
+    if (typeof value !== 'string' || !pattern.test(value)) throw new TypeError(`expected ${bytes} bytes of hex`);
+    return lowerHex(value);
+  };
+}
+
+function price(value) {
+  if (typeof value !== 'string') throw new TypeError('expected a string');
+  return normalizeCurrentPrice(Number(value));
+}
+
+/** A member the node may leave out: absent, it is left out of the value. */
+const optional = (read) => Object.assign((value) => read(value), { optional: true });
+
+/**
+ * `data` read by `members` (name: reader), in their order, into a value of
+ * those members alone; a reply that isn't an object, or any member that
+ * fails, throws one Error naming each.
+ */
+function readMembers(data, members, what) {
+  const outOfSchema = (issues) => new Error(`The Swarm node's ${what} reply is out of schema: ${issues}`);
+  if (data === null || typeof data !== 'object' || Array.isArray(data)) throw outOfSchema('expected an object');
+  const value = {};
+  const issues = [];
+  for (const [name, read] of Object.entries(members)) {
+    const member = Object.hasOwn(data, name) ? data[name] : undefined;
+    if (read.optional && member === undefined) continue;
+    try {
+      value[name] = read(member);
+    } catch (err) {
+      issues.push(`${name}: ${err.message}`);
+    }
+  }
+  if (issues.length) throw outOfSchema(issues.join('; '));
+  return value;
+}
+
+const GLOBAL_BATCH = {
+  batchID: hexBytes(32),
+  batchTTL: finiteNumber,
+  bucketDepth: finiteNumber,
+  depth: finiteNumber,
+  immutable: boolean,
+  owner: hexBytes(20),
+  start: finiteNumber,
+  value: integerString,
+};
+
+const CHAIN_STATE = {
+  block: finiteNumber,
+  chainTip: finiteNumber,
+  totalAmount: integerString,
+  currentPrice: price,
+  minimumValidityBlocks: optional(finiteNumber),
+};
+
+/** A `/batches/<id>` reply: the batch, or the Error naming what is out of schema. */
+function readGlobalBatch(data) {
+  return readMembers(data, GLOBAL_BATCH, '/batches');
+}
+
+/** A `/chainstate` reply: the chain's state, or the Error naming what is out of schema. */
 function readChainState(data) {
-  return GetChainStateResponse.parse(data);
+  return readMembers(data, CHAIN_STATE, '/chainstate');
 }
 
 /**
@@ -236,24 +238,24 @@ function readChainState(data) {
 function createNodeReads(deps = {}) {
   return Object.freeze({
     /**
-     * bee-js's `stamp.getGlobal(id)`: refused, undialled, for an ID that
-     * isn't one, with `new BatchId(id)`'s error.
+     * The batch `id` as the chain holds it, the ID 32 bytes of hex (`0x`
+     * optional, any case): refused, undialled, for an ID that isn't one.
      */
     async getGlobalBatch(id) {
-      if (typeof id !== 'string') throw new TypeError('Invalid batch ID');
-      const data = await nodeGet(`/batches/${hexBytes(id, 32)}`, READ_TIMEOUT_MS, jsonOf, deps);
+      if (typeof id !== 'string' || !BATCH_ID.test(id)) throw new TypeError('Invalid batch ID');
+      const data = await nodeGet(`/batches/${lowerHex(id)}`, READ_TIMEOUT_MS, jsonOf, deps);
       return readGlobalBatch(data);
     },
 
-    /** bee-js's `status.getChainState()`. */
+    /** The chain's state. */
     async getChainState() {
       return readChainState(await nodeGet('/chainstate', READ_TIMEOUT_MS, jsonOf, deps));
     },
 
     /**
-     * bee-js's `data.download(reference)` as the controller's check uses
-     * it: true once the whole body has come, each piece dropped as it
-     * comes; refused, undialled, for a reference that isn't one.
+     * Whether `reference` can be retrieved: true once the whole body has
+     * come, each piece dropped as it comes; refused, undialled, for a
+     * reference that isn't one.
      */
     async verifyReachable(reference) {
       if (typeof reference !== 'string' || !REFERENCE.test(reference)) {

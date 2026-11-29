@@ -1,8 +1,9 @@
 /**
  * Swarm references as CIDs (`bah5…`), as the Swarm gateway takes them in a
- * hostname (`<cid>.bzz.link`, gateway-offer.js) and as bee-js 13.2.0's
- * `Reference` writes and reads them. Main's own decoder, so the offer needs
- * no bee-js (freedom-core design 0015, SWM-8: "a small decoder in main").
+ * hostname (`<cid>.bzz.link`, gateway-offer.js) and as @ethersphere/core-sdk
+ * 0.2.2's `Reference` writes and reads them. Main's own decoder, so the
+ * offer needs no Swarm client library (freedom-core design 0015, SWM-8: "a
+ * small decoder in main").
  *
  * A Swarm CID is multibase `b` (RFC 4648 base32, lower case, no padding)
  * over 37 bytes:
@@ -18,8 +19,9 @@
  * 61 characters, starting `bah5a` (manifest) or `bah5q` (feed). A 64-byte
  * (encrypted) reference has no CID form.
  *
- * `test/fixtures/swarm-cid/bee-js-13.2.0.json` holds what bee-js made of
- * every form this module handles; `swarm-cid.test.js` holds it to them.
+ * `test/fixtures/swarm-cid/reference-13.2.0.json` holds what core-sdk's
+ * `Reference` made of every form this module handles; `swarm-cid.test.js`
+ * holds it to them.
  */
 
 // A label worth decoding: the multibase prefix, then what the CIDv1 and
@@ -68,7 +70,7 @@ function base32Decode(text) {
 }
 
 /**
- * The CID of a 32-byte reference, as bee-js's `Reference#toCid(type)`.
+ * The CID of a 32-byte reference, as core-sdk's `Reference#toCid(type)`.
  *
  * @param {string} reference - 64 hex digits, any case, `0x` optional
  * @param {'manifest'|'feed'} type
@@ -93,7 +95,7 @@ function toSwarmCid(reference, type) {
  * The label must be exactly the CID its reference encodes to as a manifest
  * or a feed, the two codecs the Swarm gateway takes: that rejects a wrong
  * version, codec, multihash, length, case, padding or trailing garbage in
- * one check. bee-js's `Reference` decodes any `bah5` string with a known
+ * one check. core-sdk's `Reference` decodes any `bah5` string with a known
  * codec byte, so gateway-offer.js made the same check against it.
  *
  * @param {string} label - a lower-case DNS label

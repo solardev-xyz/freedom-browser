@@ -136,13 +136,13 @@ describeIfBinary('CoreClient with the real freedom-cored', () => {
       fingerprint: null,
     });
     await expect(core.request('vault.nope')).rejects.toMatchObject({ code: 'unknown_method' });
-    // Design 0015 (SWM-4): the pinned core serves the Swarm rows main's
-    // table holds (core-deadlines.js), which main sends none of yet. A store
-    // op is `not_moved` until a hello names `swarm_stores`, and the chrome
-    // reaches no SOC.
-    await expect(
-      core.request('swarm.history', { op: 'list' }, { caller: 'chrome' })
-    ).rejects.toMatchObject({ code: 'not_moved', data: { store: 'swarm_stores' } });
+    // Design 0015: the build's hello names `swarm_stores` (the core is the
+    // only Swarm backend), so the core serves the Swarm stores' ops, and the
+    // chrome reaches no SOC.
+    expect(core.hello.store_moved).toContain('swarm_stores');
+    expect(await core.request('swarm.history', { op: 'list' }, { caller: 'chrome' })).toEqual({
+      result_typed: { array: [] },
+    });
     await expect(core.request('swarm.sign_soc', {}, { caller: 'chrome' })).rejects.toMatchObject({
       code: 'forbidden',
     });

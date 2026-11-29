@@ -48,8 +48,8 @@ const {
 } = require('./swarm-service');
 
 // A batch uploads can stamp: usable, and not an immutable one that is full
-// (selectBestBatch skips those, so counting them would say "ready" while
-// every publish fails for want of a batch).
+// (the core's batch choice skips those, so counting them would say "ready"
+// while every publish fails for want of a batch).
 function hasRoom(batch) {
   return isUsableStamp(batch) && !isFullImmutableStamp(batch);
 }

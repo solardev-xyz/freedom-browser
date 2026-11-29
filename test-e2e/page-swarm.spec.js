@@ -1,18 +1,24 @@
 // window.swarm's reads through main, in real Electron (freedom-core design
-// 0011, step PRQ-7a): `swarm_getCapabilities`, `swarm_readChunk`,
-// `swarm_readData`, `swarm_readSingleOwnerChunk`, `swarm_readFeedEntry` and
-// `swarm_listFeeds` go from the app's preload to main on `page:request`, and
-// main serves them with `executeSwarmMethod` under the requester's attested
-// key: the answers main gives for that key, read off a node (a fake Ant here,
-// the harness runs none). The chrome's old path sees none of them, and the
-// chrome has no route of its own to name a site on (`swarm:provider-execute`
-// went with PRQ-7d).
+// 0011, step PRQ-7a; design 0015, SWM-7): `swarm_getCapabilities`,
+// `swarm_readChunk`, `swarm_readData`, `swarm_readSingleOwnerChunk`,
+// `swarm_readFeedEntry` and `swarm_listFeeds` go from the app's preload to
+// main on `page:request`, and main sends them to freedom-cored
+// (`swarm.request`, page-swarm-core.js) under the requester's attested key:
+// the core answers for that key, from its own feed store (seeded on disk
+// before the start, as the core's) and off a node (a fake Ant here, the
+// harness runs none), with the answers its contract records
+// (vectors/swarm.json's cases, named at each). The chrome's old path sees
+// none of them, and the chrome has no route of its own to name a site on
+// (`swarm:provider-execute` went with PRQ-7d).
 // A DNS name over IPNS keeps its feed records through main's name binding
 // until the name moves off its IPNS key; the permission-free reads answer on
 // with no resolution.
 
+const fs = require('fs');
 const path = require('path');
-const { test, expect } = require('./fixtures');
+const { keccak256, toUtf8Bytes } = require('ethers');
+const { freedomPath } = require('../test/helpers/freedom-path');
+const { test: base, expect } = require('./fixtures');
 
 const repoRoot = path.resolve(__dirname, '..');
 
@@ -22,6 +28,77 @@ const NAME = 'example.com';
 const IPNS_KEY = 'k51qzi5uqu5dlvj2baxnqndepeb86cbk3ng7n3i46uzyxzyqj2xjonzllnv0v8';
 const OTHER_IPNS_KEY = 'k51qzi5uqu5dh71qgwangrt6r0nd4094i88nsady6qgd1dhjcyfsaqmpp143ab';
 const NO_ADDRESS = { code: 4100, message: 'This page has no address to connect from yet', data: { reason: 'no_address' } };
+
+// A site's feed record, as createFeed leaves it in the feed store: a named
+// feed's topic is the hash of `<key>/<name>`, which a read by name derives
+// again (vectors/swarm.json's feeds), its owner the record's.
+const OWNER = `0x${'ab'.repeat(20)}`;
+const topicOf = (key, name) => keccak256(toUtf8Bytes(`${key}/${name}`)).slice(2);
+const MANIFEST = 'e'.repeat(64);
+const CREATED_AT = 1767225560123;
+/** `key`'s `chat` record, as swarm_listFeeds lists it. */
+const chatOf = (key) => ({
+  name: 'chat',
+  topic: topicOf(key, 'chat'),
+  owner: OWNER,
+  manifestReference: MANIFEST,
+  bzzUrl: `bzz://${MANIFEST}`,
+  createdAt: CREATED_AT,
+  lastUpdated: null,
+  lastReference: null,
+});
+// The feed's latest entry, as the node serves `/feeds/<owner>/<topic>`.
+const LATEST = { payload: 'the latest', index: 7 };
+
+/**
+ * The feed store the core opens (swarm-feeds.json, version 2): the DApp's
+ * and the name's records, each `chat` under the Bee wallet identity.
+ */
+const feedsFile = () => ({
+  version: 2,
+  nextPublisherKeyIndex: 0,
+  origins: Object.fromEntries(
+    [DAPP, NAME].map((key) => [
+      key,
+      {
+        activeIdentityId: 'bee-wallet',
+        identities: {
+          'bee-wallet': {
+            id: 'bee-wallet',
+            mode: 'bee-wallet',
+            publisherKeyIndex: null,
+            walletIndex: null,
+            label: 'Bee wallet identity',
+            createdAt: CREATED_AT - 10_000,
+            lastUsedAt: null,
+          },
+        },
+        feedGranted: true,
+        grantedAt: CREATED_AT - 10_000,
+        feeds: {
+          chat: {
+            topic: topicOf(key, 'chat'),
+            owner: OWNER,
+            manifestReference: MANIFEST,
+            identityId: 'bee-wallet',
+            createdAt: CREATED_AT,
+            lastUpdated: null,
+            lastReference: null,
+          },
+        },
+      },
+    ])
+  ),
+});
+
+// The feed store is the core's, which main never writes: it is seeded on
+// disk before the app (and with it freedom-cored) starts.
+const test = base.extend({
+  userDataDir: async ({ userDataDir }, use) => {
+    fs.writeFileSync(freedomPath(userDataDir, 'swarm-feeds.json'), JSON.stringify(feedsFile(), null, 2), 'utf-8');
+    await use(userDataDir);
+  },
+});
 
 test.use({
   seedSettings: {
@@ -39,19 +116,23 @@ const page = (title) => ({
 });
 
 /**
- * A fake Ant in main: `/node` answers, and `/chunks/<ref>` serves one real
- * content-addressed chunk. Returns the chunk's reference and payload.
+ * A fake Ant in main: `/node` answers, `/chunks/<ref>` serves one real
+ * content-addressed chunk, and `/feeds/<owner>/<topic>` the seeded feed's
+ * latest entry. Returns the chunk's reference and payload.
  */
 const startFakeAnt = (electronApp) =>
-  electronApp.evaluate(async (_electron, root) => {
+  electronApp.evaluate(async (_electron, args) => {
     const load = process.mainModule.require;
     const http = load('http');
-    const { Bee } = load(`${root}/node_modules/@ethersphere/bee-js`);
+    const { makeContentAddressedChunk } = load(`${args.root}/node_modules/@ethersphere/core-sdk`);
     const payload = 'hello from a swarm chunk';
-    const chunk = new Bee('http://127.0.0.1:1633').makeContentAddressedChunk(new TextEncoder().encode(payload));
+    const chunk = makeContentAddressedChunk(new TextEncoder().encode(payload));
     const reference = chunk.address.toHex();
+    const hex16 = (n) => n.toString(16).padStart(16, '0');
+    const requests = [];
     const server = http.createServer((req, res) => {
       const url = new URL(req.url, 'http://127.0.0.1');
+      requests.push(`${req.method} ${url.pathname}${url.search}`);
       if (req.method === 'GET' && url.pathname === '/node') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ beeMode: 'light' }));
@@ -60,37 +141,27 @@ const startFakeAnt = (electronApp) =>
         res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
         return res.end(Buffer.from(chunk.data));
       }
+      if (req.method === 'GET' && url.pathname === `/feeds/${args.owner}/${args.topic}`) {
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'swarm-feed-index': hex16(args.latest.index),
+          'swarm-feed-index-next': hex16(args.latest.index + 1),
+        });
+        return res.end(Buffer.from(args.latest.payload));
+      }
       res.writeHead(404, { 'Content-Type': 'application/json' });
       return res.end(JSON.stringify({ code: 404, message: 'Not Found' }));
     });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     globalThis.__fakeAnt = server;
-    load(`${root}/src/main/service-registry`).updateService('ant', { api: `http://127.0.0.1:${server.address().port}` });
+    globalThis.__antRequests = requests;
+    load(`${args.root}/src/main/service-registry`).updateService('ant', { api: `http://127.0.0.1:${server.address().port}` });
     return { reference, payload };
-  }, repoRoot);
+  }, { root: repoRoot, owner: OWNER.slice(2), topic: topicOf(DAPP, 'chat'), latest: LATEST });
 
 const stopFakeAnt = (electronApp) => electronApp.evaluate(() => globalThis.__fakeAnt?.close());
-
-// A site's feed records, written in main as createFeed writes them.
-const seedFeeds = (electronApp, key) =>
-  electronApp.evaluate((_electron, args) => {
-    const store = process.mainModule.require(`${args.root}/src/main/swarm/feed-store`);
-    store.setOriginEntry(args.key, { identityMode: 'app-scoped', feedGranted: true });
-    store.setFeed(args.key, 'chat', { topic: 't'.repeat(64), owner: `0x${'ab'.repeat(20)}`, manifestReference: 'e'.repeat(64) });
-  }, { root: repoRoot, key });
-
-/** What main itself answers for `key`: executeSwarmMethod, as the dispatcher calls it. */
-const mainAnswer = (electronApp, method, params, key) =>
-  electronApp.evaluate(async (_electron, args) => {
-    const { executeSwarmMethod } = process.mainModule.require(`${args.root}/src/main/swarm/swarm-provider-ipc`);
-    const out = await executeSwarmMethod(args.method, args.params, args.key);
-    return out.error ? { code: out.error.code, message: out.error.message, data: out.error.data } : { ok: out.result };
-  }, { root: repoRoot, method, params, key });
-
-const clearReadBudgets = (electronApp) =>
-  electronApp.evaluate((_electron, root) => {
-    process.mainModule.require(`${root}/src/main/swarm/swarm-provider-ipc`).clearPermissionFreeReadBudgets();
-  }, repoRoot);
+/** The node's requests, `<method> <path><query>`, in order. */
+const antRequests = (electronApp) => electronApp.evaluate(() => globalThis.__antRequests.slice());
 
 function inTab(win, url, script) {
   return win.evaluate(
@@ -198,7 +269,6 @@ test('Swarm\'s reads go to main, under the page\'s attested key, and the chrome\
   test.setTimeout(120_000);
   await harness.setContentFixture(`${DAPP}/`, page('dapp'));
   const { reference, payload } = await startFakeAnt(electronApp);
-  await seedFeeds(electronApp, DAPP);
 
   await openIn(win, `${DAPP}/`);
   await watchOldPath(win);
@@ -207,26 +277,67 @@ test('Swarm\'s reads go to main, under the page\'s attested key, and the chrome\
   const chunk = await ask(win, DAPP, 'swarm_readChunk', { reference });
   expect(chunk).toEqual({ ok: { data: Buffer.from(payload).toString('base64'), encoding: 'base64', span: payload.length } });
   // The page's own feed records, read under its key.
-  const feeds = await ask(win, DAPP, 'swarm_listFeeds');
-  expect(feeds.ok).toEqual([expect.objectContaining({ name: 'chat', topic: 't'.repeat(64), bzzUrl: `bzz://${'e'.repeat(64)}` })]);
-  // Each of the six answers what main answers for this page's key, from the
-  // same node and records (a fresh read budget each).
+  expect(await ask(win, DAPP, 'swarm_listFeeds')).toEqual({ ok: [chatOf(DAPP)] });
+  // Each of the six answers as the core's contract has it for this page's
+  // key, from this node and these records: the vectors' case named beside
+  // each, with this world's values.
+  const missing = 'f'.repeat(64);
+  const notFound = (message) => ({ code: -32602, message, data: { reason: 'chunk_not_found' } });
   const calls = [
-    ['swarm_getCapabilities', {}],
-    ['swarm_readChunk', { reference }],
-    ['swarm_readChunk', { reference: 'f'.repeat(64) }],
-    ['swarm_readData', { reference: 'f'.repeat(64) }],
-    ['swarm_readSingleOwnerChunk', { address: 'f'.repeat(64) }],
-    ['swarm_readFeedEntry', { name: 'chat' }],
-    ['swarm_readFeedEntry', { name: 'missing' }],
-    ['swarm_listFeeds', {}],
+    // capabilities-not-connected: a site with no grant.
+    [
+      'swarm_getCapabilities',
+      {},
+      {
+        ok: {
+          specVersion: '1.0',
+          canPublish: false,
+          reason: 'not-connected',
+          publisherIdentityModes: ['app-scoped', 'bee-wallet'],
+          features: ['messaging'],
+          extensions: { publisherSigning: true },
+          limits: {
+            maxDataBytes: 10485760,
+            maxFilesBytes: 52428800,
+            maxFileCount: 100,
+            maxPathBytes: 100,
+            maxChunkPayloadBytes: 4096,
+            maxMessageBytes: 4000,
+            maxTargetDepth: 3,
+            maxSubscriptions: 32,
+          },
+        },
+      },
+    ],
+    // read-chunk-found-anonymous, read-chunk-not-found, read-data-not-found
+    // and read-soc-not-found.
+    ['swarm_readChunk', { reference }, chunk],
+    ['swarm_readChunk', { reference: missing }, notFound(`Chunk not found: ${missing}`)],
+    ['swarm_readData', { reference: missing }, notFound(`Data not found: ${missing}`)],
+    ['swarm_readSingleOwnerChunk', { address: missing }, notFound('Single Owner Chunk not found')],
+    // read-feed-latest: the record's topic and owner, the node's latest entry.
+    [
+      'swarm_readFeedEntry',
+      { name: 'chat' },
+      { ok: { data: Buffer.from(LATEST.payload).toString('base64'), encoding: 'base64', index: LATEST.index, nextIndex: LATEST.index + 1 } },
+    ],
+    // read-feed-name-feed-not-found.
+    [
+      'swarm_readFeedEntry',
+      { name: 'missing' },
+      { code: -32602, message: 'Feed not found: missing. Create it first or provide owner explicitly.', data: { reason: 'feed_not_found' } },
+    ],
+    // list-feeds-two's shape, for this site's one record.
+    ['swarm_listFeeds', {}, { ok: [chatOf(DAPP)] }],
   ];
-  for (const [method, params] of calls) {
-    await clearReadBudgets(electronApp);
-    const expected = await mainAnswer(electronApp, method, params, DAPP);
-    await clearReadBudgets(electronApp);
+  for (const [method, params, expected] of calls) {
     expect({ method, params, answer: await ask(win, DAPP, method, params) }).toEqual({ method, params, answer: expected });
   }
+  // The feed read went to the node once, for the record's owner and the
+  // name's topic; a feed with no record, never.
+  expect((await antRequests(electronApp)).filter((r) => r.includes('/feeds/'))).toEqual([
+    `GET /feeds/${OWNER.slice(2)}/${topicOf(DAPP, 'chat')}`,
+  ]);
 
   // A keyless page reads chunks, and is refused what uses a key.
   const keylessId = await newTab(win, electronApp, KEYLESS, 'data:');
@@ -289,8 +400,7 @@ test('a DNS name over IPNS: its feed records answer until the name moves off its
     trust: { level: 'verified', queried: ['a.test', 'b.test'], agreed: ['a.test', 'b.test'] },
   });
   await harness.setContentFixture(`ipns://${IPNS_KEY}/`, page('named'));
-  // The name's feed records, kept under the name.
-  await seedFeeds(electronApp, NAME);
+  // The name's feed records are kept under the name (feedsFile).
 
   await openIn(win, `ens://${NAME}`, `ipns://${IPNS_KEY}`);
   await watchOldPath(win);
@@ -299,7 +409,7 @@ test('a DNS name over IPNS: its feed records answer until the name moves off its
   const url = `ipns://${IPNS_KEY}`;
   const resolved = () => electronApp.evaluate(() => globalThis.__resolved.slice());
 
-  expect((await ask(win, url, 'swarm_listFeeds')).ok).toEqual([expect.objectContaining({ name: 'chat' })]);
+  expect(await ask(win, url, 'swarm_listFeeds')).toEqual({ ok: [chatOf(NAME)] });
   expect(await resolved()).toContain(NAME);
 
   // The name moves to other content.

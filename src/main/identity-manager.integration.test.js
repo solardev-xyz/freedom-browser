@@ -121,8 +121,12 @@ function loadMain(core, root, swarm) {
       [require.resolve('./wallet/remote/account-proof')]: () => ({
         proveRemoteAccount: async () => true,
       }),
+      // The feed store is the core's (every hello names swarm_stores): its
+      // shell op answers.
       [require.resolve('./swarm/feed-store')]: () => ({
-        getEthereumWalletIdentityReferences: (index) => swarm.references(index),
+        coreOps: {
+          getEthereumWalletIdentityReferences: async (index) => swarm.references(index),
+        },
       }),
     },
   });

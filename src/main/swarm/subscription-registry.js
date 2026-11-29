@@ -24,8 +24,8 @@
  * Node's own `WebSocket`, which no session proxy and no Tor carries (F-6,
  * #360). So no socket goes to a node the session would reach through a
  * proxy or Tor. `routeRefusal` is the test, in one function, and the
- * registry runs it for both backends (the JS provider's subscriptions and
- * the ones the core has main open, `shell.swarm_subscribe`):
+ * registry runs it for every subscription, each one the core has main open
+ * (`shell.swarm_subscribe`):
  * - just before every open, after every wait of the caller's (a GSOC
  *   topic's mining among them): refused, the caller gets reason
  *   `proxy-or-tor`, which the page reads as 4900 `Node not available:
@@ -46,10 +46,11 @@
  * while no node is configured, a socket to the URL it restarts from dials
  * nothing and asks again at its next try, going ahead only if the node
  * comes back at that URL. A subscription never joins a socket to another
- * node: sockets are shared per node. `checkRoute` gives the same
- * test to the first check, before the caller's waits (`shell.swarm_ready`'s
- * `subscribe`, the JS provider's before its probe). `onRefused` hears each
- * refused open and each subscription a refusal ended, with the site's key
+ * node: sockets are shared per node. `checkRoute` gives the same test to
+ * the first check, before the caller's waits (`shell.swarm_ready`'s
+ * `subscribe`), and to the live-messages notice
+ * (subscription-route-notices.js). `onRefused` hears each refused open
+ * and each subscription a refusal ended, with the site's key
  * and whether Tor or a proxy is in the way (`via`; for an onion node,
  * possibly neither), for the notice the user is shown (SWM-7's PR 7.5).
  */

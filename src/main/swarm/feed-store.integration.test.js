@@ -1,12 +1,10 @@
 /**
  * feed-store.js on the real freedom-cored's feed store (freedom-core design
- * 0015, D3, D7 and D8; the SWM-6 to SWM-9 plan's PR 6.2). No build's hello
- * names `swarm_stores` before PR 7.4: here the hello is the test's
- * (`storeMovedFor('core', { swarmStores: true })`, as
- * store-handover.integration.test.js chooses it), and main's
- * `swarmStoresNamed()` says so.
+ * 0015, D3, D7 and D8; the SWM-6 to SWM-9 plan's PR 6.2 and row 9.3). Every
+ * build's hello names `swarm_stores` (`STORE_MOVED`), and main has no writer
+ * of its own.
  *
- * - feed-store.test.js's store cases (test/helpers/feed-store-cases.js),
+ * - the feed store's cases (test/helpers/feed-store-cases.js),
  *   played through main's handlers and `coreOps` against the pinned core,
  *   each case on a core of its own whose vault is unlocked from a known
  *   phrase: each answer equals the reference's
@@ -72,10 +70,6 @@ function loadModules(core, referenceDir, owners) {
     userDataDir: referenceDir,
     extraMocks: {
       [require.resolve('../core/core-process')]: () => ({ getCoreClient: () => core }),
-      [require.resolve('../core/core-client')]: () => ({
-        ...jest.requireActual('../core/core-client'),
-        swarmStoresNamed: () => true,
-      }),
       [require.resolve('../identity-manager')]: () => owners,
     },
   });
@@ -96,8 +90,7 @@ describeIfCurrent(
     let chosen;
 
     beforeAll(() => {
-      ({ storeMovedFor: chosen } = jest.requireActual('../core/core-client'));
-      chosen = chosen('core', { swarmStores: true });
+      ({ STORE_MOVED: chosen } = jest.requireActual('../core/core-client'));
     });
 
     afterAll(() => {

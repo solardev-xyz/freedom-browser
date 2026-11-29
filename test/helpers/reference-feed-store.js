@@ -30,7 +30,7 @@
  *   - 'app-scoped': uses a dedicated publisher key derived at m/44'/73406'/{index}'/0/0
  *
  * The 'ethereum-wallet' mode (one of the user's wallet accounts) is gone
- * (removed-identity-mode.js, #89). A stored identity in it still loads, so
+ * (#89). A stored identity in it still loads, so
  * its origin keeps its record and nothing picks another key for it, but it
  * is shown as unavailable and every use of it fails.
  *
@@ -50,7 +50,12 @@ const {
   getPublisherAddress,
   getDerivedWallets,
 } = require('../../src/main/identity-manager');
-const { ETHEREUM_WALLET_MODE, ETHEREUM_WALLET_UNAVAILABLE } = require('../../src/main/swarm/removed-identity-mode');
+// The removed `ethereum-wallet` publisher identity mode (freedom-core design
+// 0002, "Accounts as feed owners", #89): never offered, created or signed
+// with; an identity stored in it still loads, and every use of it fails.
+const ETHEREUM_WALLET_MODE = 'ethereum-wallet';
+const ETHEREUM_WALLET_UNAVAILABLE =
+  "Ethereum wallet publisher identities aren't available. Choose another publisher identity.";
 const log = require('electron-log');
 
 // The chrome's feed grant main refuses (freedom-core design 0011, "Grants";

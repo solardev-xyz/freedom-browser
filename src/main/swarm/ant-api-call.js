@@ -41,7 +41,8 @@ const ANT_BODY_IDLE_MS = 60_000;
  * @param {object} call
  * @param {string} call.path - the form's path and query, from the node's root
  * @param {string} call.method - GET or POST
- * @param {Headers} call.headers - exactly the form's, and main's own
+ * @param {Headers|Array<[string, string]>} call.headers - exactly the
+ *   form's, and main's own (swarm-shell.js's pairs, in the row's order)
  * @param {Uint8Array|ReadableStream|null} [call.body] - a POST's body: whole
  *   bytes, or a stream pulled only as the node takes it
  * @param {AbortSignal} call.signal - the call's cancel, and its request's end

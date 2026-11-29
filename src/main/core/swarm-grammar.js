@@ -612,7 +612,7 @@ function jsString(value) {
   }
 }
 
-/** keccak256(utf8(text)), as bee-js's `Topic.fromString` (a lone surrogate as U+FFFD); null when `text` has no string. */
+/** keccak256(utf8(text)), the Swarm topic hash (a lone surrogate as U+FFFD); null when `text` has no string. */
 function topicOf(text) {
   const string = jsString(text);
   return string === null ? null : hex(keccak(Buffer.from(string, 'utf8')));
@@ -792,7 +792,7 @@ class IndexLookup {
   /** Main answered `feed_head`. */
   answerHead(reply) {
     if (ok(reply)) {
-      // bee-js's readFeedUpdateHeaders: both required, each 8 bytes.
+      // Both index headers required, each 8 bytes of hex.
       const index = feedIndexHex(headerText(reply.headers, 'swarm-feed-index'));
       const next = feedIndexHex(headerText(reply.headers, 'swarm-feed-index-next'));
       // feedIndexToNumber: a double.
@@ -824,7 +824,7 @@ class IndexLookup {
 /** The data's bytes (a string's UTF-8), or null when the params don't carry them. */
 const inline = (data) => (data instanceof SwarmData && data.bytes ? data.bytes : null);
 
-/** T(files): an upper bound of the tar bee-js's `TarStream` writes. */
+/** T(files): an upper bound of the tar a collection uploads as. */
 function tarBound(entries) {
   let total = 1024;
   for (const { path, size } of entries) {

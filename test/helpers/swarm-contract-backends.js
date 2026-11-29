@@ -1,44 +1,34 @@
 /* global jest */
 
 /**
- * The backends window.swarm's contract suite
+ * What window.swarm's contract suite
  * (`src/main/page/page-swarm.contract.test.js`; freedom-core design 0015,
  * SWM-7, and its 2026-11-28 amendment: the contract sits at the
- * dispatcher) runs against, chosen by `FREEDOM_SWARM_CONTRACT_BACKEND`:
+ * dispatcher) runs on: main's dispatcher (page/page-swarm.js) on the
+ * core's backend, the only Swarm backend, with page-swarm-core.js's deps
+ * (`swarmCoreDependencies()`): every backend call goes to the real
+ * freedom-cored as `swarm.request`, and main's executor (core/swarm-shell.js,
+ * the shell asks main serves) carries the core's node calls. The core's
+ * hello names `swarm_stores` (core-client.js `STORE_MOVED`), so the stores
+ * are the core's and main's store modules are its clients; the grants are
+ * the core's (`swarm` in `grant_moved`) through main's real mirror; the
+ * vault is the core's, imported from keys.json's `abandon-12` phrase.
  *
- * - `js`: main's dispatcher (page/page-swarm.js) on the JS backend, as
- *   every build runs it before SWM-7's flip: `execute` is
- *   swarm-provider-ipc.js's `executeSwarmMethod`, the stores are main's
- *   files (feed-store.js, permission-manifests.js, publish-history.js), and
- *   bee-js dials the node. Electron, the identity core's vault
- *   (core/vault-backend.js: keys.json's test keys, signing with core-sdk as
- *   the generator did) and its grant mirror (core/grants.js: the case's
- *   grants, in memory) are scripted, as the vectors' generator scripted
- *   them (freedom-core `vectors/generator/swarm-world.js`).
- * - `core`: the same dispatcher on the core's backend, with PR 7.2's deps
- *   (page/page-swarm-core.js `swarmCoreDependencies()`, which tests select
- *   without the flip; PR 7.4's flip makes them the production path): every
- *   backend call goes to the real freedom-cored as `swarm.request`, and
- *   main's executor (core/swarm-shell.js, the shell asks main serves)
- *   carries the core's node calls. The core's hello names `swarm_stores`
- *   (`storeMovedFor('core', { swarmStores: true })`), so the stores are the
- *   core's and main's store modules are its clients; the grants are the
- *   core's (`swarm` in `grant_moved`) through main's real mirror; the vault
- *   is the core's, imported from keys.json's `abandon-12` phrase. Needs the
- *   binary: `FREEDOM_CORED_PATH`, else the one `npm run core:download`
- *   fetched, whose absence fails the suite.
+ * The binary (`coredBinary`) is `FREEDOM_CORED_PATH`, else, with
+ * FREEDOM_CORED_SWARM_TEST=1, the one `npm run core:download` fetched,
+ * whose absence then fails the suite, as the other Swarm suites read it.
  *
  * Each case runs on a world of its own (`runCase`): a Freedom data
  * directory (the core's grant root) holding the case's feed store and
  * grants, the node it scripts (test/helpers/swarm-contract-node.js), main's
- * modules loaded fresh, and on `core` a core of its own. Only the UI's
- * boundaries are scripted on both: the attested document (one guest,
- * window, frame and navigation), its prompts (the case's answers, else the
- * defaults the generator chose), Agent custody, the name's binding, the
- * publish readiness, and the world changes a case makes as the request
- * reaches the backend (`at_execute`) or as a node request arrives.
+ * modules loaded fresh, and a core of its own. Only the UI's boundaries are
+ * scripted: the attested document (one guest, window, frame and
+ * navigation), its prompts (the case's answers, else the defaults the
+ * generator chose), Agent custody, the name's binding, the publish
+ * readiness, and the world changes a case makes as the request reaches the
+ * backend (`at_execute`) or as a node request arrives.
  *
- * `runCase` returns what both backends are held to: each step's answer
+ * `runCase` returns what the contract holds the core to: each step's answer
  * (`{ result }` or `{ error }`), the node requests it made, the prompts it
  * showed, the WebSockets opened, and the stores after (the feed store's
  * text and the publish history's rows).
@@ -52,8 +42,6 @@ const { heldOf, swarmVectors } = require('./swarm-vectors');
 const { ContractNode, nodeWorld, requestRecord, testKeys } = require('./swarm-contract-node');
 
 const SRC = path.join(__dirname, '..', '..', 'src', 'main');
-const BACKENDS = Object.freeze(['js', 'core']);
-const BACKEND = process.env.FREEDOM_SWARM_CONTRACT_BACKEND || null;
 const PASSWORD = 'swarm-contract-pass-1';
 const b64 = (text) => Buffer.from(text, 'utf8').toString('base64');
 const SILENT = { info() {}, warn() {}, error() {}, debug() {}, log() {}, verbose() {} };
@@ -67,52 +55,51 @@ const NAVIGATION = 1;
 // Arti's SOCKS endpoint while a case says Tor is on.
 const ARTI = '127.0.0.1:19150';
 
-if (BACKEND !== null && !BACKENDS.includes(BACKEND)) {
-  throw new Error(`FREEDOM_SWARM_CONTRACT_BACKEND=${BACKEND}: expected js or core`);
-}
+// FREEDOM_CORED_SWARM_TEST=1: CI asks for the suite, which then fails
+// rather than skips without the binary or the vectors.
+const REQUIRED = process.env.FREEDOM_CORED_SWARM_TEST === '1';
 
 /**
- * The binary the `core` backend runs: `FREEDOM_CORED_PATH`, else the one
- * `npm run core:download` fetched. Its absence fails the suite (CI's core
- * step must never pass by skipping).
+ * The freedom-cored the suite runs, or null (the suite skips):
+ * `FREEDOM_CORED_PATH`, else with FREEDOM_CORED_SWARM_TEST=1 the one `npm
+ * run core:download` fetched, whose absence fails the suite (CI's step must
+ * never pass by skipping), as a named binary that isn't there does.
  */
 function coredBinary() {
-  const binary = process.env.FREEDOM_CORED_PATH || require(path.join(SRC, 'core', 'cored-binary')).getCoredBinaryPath();
-  if (!binary || !fs.existsSync(binary)) {
-    throw new Error(
-      `FREEDOM_SWARM_CONTRACT_BACKEND=core needs freedom-cored (${binary || 'none'}): run npm run core:download`
-    );
+  const binary =
+    process.env.FREEDOM_CORED_PATH || (REQUIRED ? require(path.join(SRC, 'core', 'cored-binary')).getCoredBinaryPath() : null);
+  if (!binary) return null;
+  if (!fs.existsSync(binary)) {
+    throw new Error(`window.swarm's contract needs freedom-cored (${binary}): run npm run core:download`);
   }
   return binary;
 }
 
-/** The vectors the suite needs, or null: swarm.json and keys.json (test/helpers/swarm-vectors.js). */
+/**
+ * The vectors the suite needs, or null (the suite skips): swarm.json and
+ * keys.json (test/helpers/swarm-vectors.js). With FREEDOM_CORED_SWARM_TEST=1
+ * missing ones fail the suite. Other suites' runs name a vectors directory
+ * of their own sparse checkout (the `test` job's coverage run), which may
+ * hold neither: the suite then skips, as it does without the binary.
+ */
 function contractVectors() {
   const swarm = swarmVectors('swarm.json');
   const keys = swarmVectors('keys.json');
-  return swarm && keys ? { swarm, keys: testKeys(keys) } : null;
+  if (swarm && keys) return { swarm, keys: testKeys(keys) };
+  if (REQUIRED) {
+    throw new Error(
+      process.env.FREEDOM_CORE_SWARM_VECTORS
+        ? 'FREEDOM_CORED_SWARM_TEST=1: FREEDOM_CORE_SWARM_VECTORS names no directory with swarm.json and keys.json'
+        : "FREEDOM_CORED_SWARM_TEST=1 needs freedom-core's Swarm vectors: set FREEDOM_CORE_SWARM_VECTORS"
+    );
+  }
+  return null;
 }
 
 /** The URL a page key's document has (swarm-run.js `urlOf`). */
 function urlOf(key) {
   if (!key) return 'about:blank';
   return /^[a-z][a-z0-9+.-]*:\/\//.test(key) ? `${key}/` : `ens://${key}/`;
-}
-
-/** A frozen `Date` reading `clock.now` (swarm-node.js `fixedDate`). */
-function fixedDate(clock) {
-  const RealDate = globalThis.Date;
-  class FixedDate extends RealDate {
-    constructor(...args) {
-      if (args.length === 0) super(clock.now);
-      else super(...args);
-    }
-
-    static now() {
-      return clock.now;
-    }
-  }
-  return { RealDate, FixedDate };
 }
 
 /** The connected grant a case has by default (swarm-cases.js `connected`). */
@@ -239,17 +226,19 @@ function electronOf(world) {
 }
 
 /**
- * Mocks main's boundaries for a fresh registry (both backends): Electron,
- * the loggers, the service registry (the node's URL and kind, Tor), the
- * publish readiness, the vault timer, the Freedom data directory, private
- * windows, the manifest's fetch (`handleBzzRequest`: the world's manifest,
- * else the node's 404), the chrome's windows, and identity-manager.js's
- * lower modules (for its requires only, as the generator loads it).
+ * Mocks main's boundaries for a fresh registry: Electron, the loggers, the
+ * service registry (the node's URL and kind, Tor), the publish readiness,
+ * the vault timer, the Freedom data directory, private windows, the
+ * manifest's fetch (`handleBzzRequest`: the world's manifest, else the
+ * node's 404), the chrome's windows, and identity-manager.js's lower
+ * modules (for its requires only, as the generator loads it).
  */
-// The packages main's Swarm modules load, loaded once and shared by every
-// case's registry: they hold no state a case could leave behind, and
+// The packages main's modules and the scripted node load (the node's
+// `libraries()`, swarm-contract-node.js, requires core-sdk as each case's
+// world is built, in the registry of the moment), loaded once and shared by
+// every case's registry: they hold no state a case could leave behind, and
 // loading them per case would hold a copy per registry.
-const PACKAGES = ['@ethersphere/bee-js', '@ethersphere/core-sdk', 'ethers', 'cafe-utility'];
+const PACKAGES = ['@ethersphere/core-sdk', 'ethers'];
 let packages = null;
 
 function mockBoundaries(world) {
@@ -332,85 +321,6 @@ function mockBoundaries(world) {
   mock('swarm/ant-keystore-password.js', () => ({}));
 }
 
-/**
- * The JS backend's scripted identity core (swarm-world.js): the vault's
- * status, the test keys' addresses while unlocked, `sign.soc` with
- * core-sdk under the key the reference names, and the grant mirror over
- * the case's grants.
- */
-function mockJsCore(world, keys) {
-  const core = require('@ethersphere/core-sdk');
-  const locked = () => Object.assign(new Error('Vault is locked'), { code: 'vault_locked' });
-  const signSoc = (key, { identifier, payload, span }) => {
-    if (!world.unlocked) return Promise.reject(locked());
-    let privateKey;
-    if (key.kind === 'bee_wallet') privateKey = keys.bee.privateKey;
-    else if (key.kind === 'publisher') privateKey = keys.publishers.get(key.origin_index)?.privateKey;
-    if (!privateKey) return Promise.reject(new Error(`no test key for ${JSON.stringify(key)}`));
-    const cac = core.makeContentAddressedChunk(payload, span === undefined || span === null ? undefined : BigInt(span));
-    const soc = cac.toSingleOwnerChunk(new core.Identifier(identifier), privateKey.replace(/^0x/, ''));
-    return Promise.resolve({
-      signature: '0x' + soc.signature.toHex(),
-      owner: soc.owner.toChecksum(),
-      chunk_address: '0x' + cac.address.toHex(),
-      soc_address: '0x' + soc.address.toHex(),
-      span: cac.span.toBigInt().toString(),
-    });
-  };
-  const vaultBackend = {
-    status: async () => ({ exists: true, unlocked: world.unlocked }),
-    addresses: async ({ accounts = [], publishers = [] } = {}) => {
-      if (!world.unlocked) throw locked();
-      if (accounts.length) throw new Error('the swarm vectors derive no user wallet');
-      return {
-        user_wallets: [],
-        bee_wallet: keys.bee.address,
-        publishers: publishers.map((index) => {
-          const key = keys.publishers.get(index);
-          if (!key) throw new Error(`keys.json has no publisher key at index ${index}`);
-          return { origin_index: index, address: key.address };
-        }),
-        radicle: null,
-      };
-    },
-    accounts: { list: async () => [] },
-    sign: { soc: signSoc },
-    touch() {},
-  };
-  const record = (key) =>
-    world.grants[key] || {
-      origin: key,
-      connectedAt: world.clock.now,
-      lastUsed: world.clock.now,
-      autoApprove: { publish: false, feeds: false, signing: false, messaging: false },
-    };
-  const grantStore = () => ({
-    get: (key) => (world.grants[key] ? structuredClone(world.grants[key]) : null),
-    all: () => Object.values(world.grants).map((g) => structuredClone(g)),
-    whenLoaded: async () => world.grantsLoaded !== false,
-    grant: async (change, caller) => {
-      const key = change.key ?? caller?.origin;
-      const was = record(key);
-      if (change.op === 'connect') world.grants[key] = was;
-      else if (change.op === 'flag') world.grants[key] = { ...was, autoApprove: { ...was.autoApprove, [change.flag]: true } };
-      else if (change.op === 'messaging') world.grants[key] = { ...was, messaging: true };
-    },
-    revoke: async (key, what) => {
-      const was = world.grants[key];
-      if (!was) return;
-      if (what === 'grant') delete world.grants[key];
-      else if (what === 'messaging') world.grants[key] = { ...was, messaging: false };
-      else if (what?.flag) world.grants[key] = { ...was, autoApprove: { ...was.autoApprove, [what.flag]: false } };
-    },
-    touch: async (page) => {
-      if (world.grants[page?.origin]) world.grants[page.origin] = { ...world.grants[page.origin], lastUsed: world.clock.now };
-    },
-  });
-  jest.doMock(SRC_PATH('core/vault-backend.js'), () => ({ vaultBackend }));
-  jest.doMock(SRC_PATH('core/grants.js'), () => ({ grantStore }));
-  jest.doMock('better-sqlite3', () => require('./fake-better-sqlite3-publishes'));
-}
-
 // ---------------------------------------------------------------------------
 // The core: one per case, its vault from a template imported once.
 
@@ -424,7 +334,7 @@ let template = null;
 async function coreTemplate(binary, keys) {
   if (template) return template;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-contract-vault-'));
-  const client = startClient(binary, root, null);
+  const client = startClient(binary, root);
   await client.start();
   try {
     await client.request(
@@ -445,10 +355,10 @@ function removeCoreTemplate() {
   template = null;
 }
 
-/** A CoreClient on `binary` over `root` (identity, locks, grant root), its hello naming `storeMoved`. */
-function startClient(binary, root, storeMoved) {
-  const { CoreClient, _internal } = require(SRC_PATH('core/core-client.js'));
-  const client = new CoreClient({
+/** A CoreClient on `binary` over `root` (identity, locks, grant root), its hello the build's own. */
+function startClient(binary, root) {
+  const { CoreClient } = require(SRC_PATH('core/core-client.js'));
+  return new CoreClient({
     spawn,
     command: binary,
     args: ['serve', '--data-dir', path.join(root, 'identity'), '--lock-dir', path.join(root, 'locks')],
@@ -456,8 +366,6 @@ function startClient(binary, root, storeMoved) {
     shellVersion: 'jest',
     grantRoot: root,
   });
-  if (storeMoved) client.service = _internal.coreService(storeMoved);
-  return client;
 }
 
 function copyDir(from, to) {
@@ -480,8 +388,7 @@ function copyDir(from, to) {
  */
 async function worldOf(kase, { keys, trees }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-contract-'));
-  const clock = { now: kase.clock };
-  const node = new ContractNode(await nodeWorld(kase.node, { keyOf: keys.keyOf, trees }), { trees });
+  const node =new ContractNode(await nodeWorld(kase.node, { keyOf: keys.keyOf, trees }), { trees });
   const nodeUrl = await node.start();
   if (kase.feeds !== null && kase.feeds !== undefined) fs.writeFileSync(path.join(dir, 'swarm-feeds.json'), kase.feeds);
   if (kase.manifests !== null && kase.manifests !== undefined) {
@@ -489,15 +396,13 @@ async function worldOf(kase, { keys, trees }) {
   }
   fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ enableIdentityWallet: kase.identity_wallet !== false }));
   const session = kase.session || null;
-  // A node the case places at a remote address reaches this one: the JS
-  // backend's fetch and main's remote dials (netGatewayFetch) are aliased.
-  // One it places on loopback is this one, whose port the records name as
-  // 1633.
+  // A node the case places at a remote address reaches this one: main's
+  // remote dials (netGatewayFetch) are aliased. One it places on loopback
+  // is this one, whose port the records name as 1633.
   const loopbackSession = session?.node_url && session.node_loopback === true;
   if (session?.node_url && !loopbackSession) node.alias = { from: new URL(session.node_url).origin, to: nodeUrl };
   const world = {
     dir,
-    clock,
     node,
     nodeUrl: kase.node_stopped ? null : session?.node_url && !loopbackSession ? session.node_url : nodeUrl,
     nodeKind: session?.node_kind === 'external' ? 'external' : 'bundled',
@@ -520,8 +425,7 @@ async function worldOf(kase, { keys, trees }) {
     unlocked: kase.vault !== 'locked',
     grants: structuredClone(kase.grants ?? connected(kase.origin, kase.clock)),
     events: [],
-    // The core's requests main made, each with the method it carried: the
-    // core's backend only.
+    // The core's requests main made, each with the method it carried.
     coreCalls: [],
     ipc: new Map(),
     abortPage: null,
@@ -537,21 +441,6 @@ function writeGrants(world) {
   fs.writeFileSync(path.join(world.dir, 'swarm-permissions.json'), JSON.stringify(world.grants, null, 2));
 }
 
-/**
- * Loads main for the case on `backend` and returns `{ dispatchers,
- * change, after, close }`: the dispatchers page-requests.js would call,
- * the world's changes as the backend makes them, the stores after, and the
- * teardown.
- */
-async function loadBackend(backend, world, { keys, binary }) {
-  // The vault's template first, in the registry the case then drops.
-  if (backend === 'core') await coreTemplate(binary, keys);
-  jest.resetModules();
-  mockBoundaries(world);
-  if (backend === 'js') return loadJs(world, keys);
-  return loadCore(world, keys, binary);
-}
-
 /** The dispatchers over `deps` with the UI's boundaries scripted (swarm-run.js `dispatchersFor`). */
 function dispatchersOver(world, deps) {
   const guest = { id: GUEST, isDestroyed: () => false };
@@ -564,65 +453,19 @@ function dispatchersOver(world, deps) {
   });
 }
 
-function loadJs(world, keys) {
-  mockJsCore(world, keys);
-  const provider = require(SRC_PATH('swarm/swarm-provider-ipc.js'));
-  provider.registerSwarmProviderIpc();
-  const feedStore = require(SRC_PATH('swarm/feed-store.js'));
-  const history = require(SRC_PATH('swarm/publish-history.js'));
-  const registry = require(SRC_PATH('swarm/subscription-registry.js'));
-  const dispatchers = dispatchersOver(world, {
-    execute: async (method, params, key, meta) => {
-      world.events.push({ service: method });
-      if (world.atExecute) await change(world.atExecute);
-      return provider.executeSwarmMethod(method, params, key, meta);
-    },
-  });
-  const key = world.key;
-  async function change(changes) {
-    for (const [what, value] of Object.entries(changes)) {
-      if (what === 'custody') world.custody = value === true;
-      else if (what === 'vault') world.unlocked = value !== 'locked';
-      else if (what === 'name') world.nameHolds = value !== 'moved';
-      else if (what === 'rule_off') {
-        world.grants[key] = { ...world.grants[key], autoApprove: { ...world.grants[key].autoApprove, [value]: false } };
-      } else if (what === 'messaging' && value === 'revoked') world.grants[key] = { ...world.grants[key], messaging: false };
-      else if (what === 'connection' && value === 'revoked') delete world.grants[key];
-      else if (what === 'feed_access' && value === 'revoked') feedStore.revokeFeedAccess(key, { source: 'user' });
-      else throw new Error(`no world change ${what}`);
-    }
-  }
-  world.unlock = async () => {
-    world.unlocked = true;
-  };
-  return {
-    dispatchers,
-    change,
-    after: async () => ({
-      feeds: readIf(path.join(world.dir, 'swarm-feeds.json')),
-      history: history.getEntries(),
-    }),
-    close: async () => {
-      try {
-        history.closeDb?.();
-        registry._reset?.();
-        require(SRC_PATH('swarm/gsoc-miner.js')).resetForTest?.();
-      } catch {
-        // Torn down with the registry.
-      }
-    },
-  };
-}
-
-async function loadCore(world, keys, binary) {
-  // The switch, read once per registry (swarm-backend-kind.js): before
-  // anything of main's loads.
-  process.env.FREEDOM_SWARM_BACKEND = 'core';
+/**
+ * Loads main for the case, on a core of its own, and returns
+ * `{ dispatchers, change, after, close, ... }`: the dispatchers
+ * page-requests.js would call, the world's changes as the backend makes
+ * them, the stores after, and the teardown.
+ */
+async function loadCore(world, { keys, binary }) {
+  // The vault's template first, in the registry the case then drops.
   const root = await coreTemplate(binary, keys);
+  jest.resetModules();
+  mockBoundaries(world);
   copyDir(path.join(root, 'identity'), path.join(world.dir, 'identity'));
   writeGrants(world);
-  const { storeMovedFor } = jest.requireActual(SRC_PATH('core/core-client.js'));
-  const storeMoved = storeMovedFor('core', { swarmStores: true });
   let client = null;
   let swarmShell = null;
   jest.doMock(SRC_PATH('core/core-process.js'), () => ({
@@ -630,11 +473,10 @@ async function loadCore(world, keys, binary) {
     getSwarmShell: () => swarmShell,
     isCoreRunning: () => Boolean(client),
   }));
-  jest.doMock(SRC_PATH('core/core-client.js'), () => ({
-    ...jest.requireActual(SRC_PATH('core/core-client.js')),
-    swarmStoresNamed: () => true,
-  }));
-  client = startClient(binary, world.dir, storeMoved);
+  const { STORE_MOVED } = require(SRC_PATH('core/core-client.js'));
+  client = startClient(binary, world.dir);
+  // The teardown's, should the load fail past the core's start.
+  world.stopCore = () => client.stop();
   // Each page request main sends the core, and what the core answered.
   const request = client.request.bind(client);
   client.request = async (method, params, ...rest) => {
@@ -667,8 +509,9 @@ async function loadCore(world, keys, binary) {
   const exits = [];
   const hello = await client.start();
   client.current.child.on('exit', (code, signal) => exits.push(code ?? signal));
-  if (JSON.stringify(hello.store_moved) !== JSON.stringify([...storeMoved])) {
-    throw new Error(`the core's hello echoed ${JSON.stringify(hello.store_moved)}`);
+  // The build's hello names swarm_stores, and the core takes it.
+  if (!STORE_MOVED.includes('swarm_stores') || JSON.stringify(hello.store_moved) !== JSON.stringify([...STORE_MOVED])) {
+    throw new Error(`the core's hello echoed ${JSON.stringify(hello.store_moved)} for ${JSON.stringify(STORE_MOVED)}`);
   }
   if (world.unlocked) await client.request('vault.unlock', { password_b64: b64(PASSWORD) }, shell);
   // The main wallet the core's vault always holds (index 0).
@@ -734,7 +577,6 @@ async function loadCore(world, keys, binary) {
         registry._reset?.();
       } finally {
         await client.stop();
-        delete process.env.FREEDOM_SWARM_BACKEND;
       }
     },
   };
@@ -764,7 +606,7 @@ function outcomeOf(value, node) {
 /**
  * An answer with each subscription id a step answered replaced by the one
  * the vectors recorded for it (`ids`: recorded to answered), in its
- * strings too: ids are random on both backends.
+ * strings too: ids are random.
  */
 function recordedIds(out, ids) {
   if (ids.size === 0) return out;
@@ -791,8 +633,8 @@ const countDelivered = (world) => world.events.filter((e) => e.delivered).length
 const viaDispatcher = (step) => typeof step.method === 'string' && step.page !== false;
 
 /**
- * The verified walks a step's `read-data-verified` marks stand for on
- * `core`, by root (the node's `verifiedWalk`): each built from the root's
+ * The verified walks a step's `read-data-verified` marks stand for, by
+ * root (the node's `verifiedWalk`): each built from the root's
  * tree, with the reference's status for its join and what the node
  * streamed for the core's ranged read of it (`from`: the step's first node
  * request), whose leaves the walk checks. A behaviour case's step
@@ -815,32 +657,29 @@ function walksOf(step, node, from) {
 }
 
 /**
- * Runs a `methods` case (or a contract case in the same form) on
- * `backend`: each step through main's dispatcher, as page-requests.js
- * calls it. Subscription ids are random on both backends, so a later
- * step's params naming the id the vectors recorded get the id the step
- * before answered.
+ * Runs a `methods` case (or a contract case in the same form) on the core:
+ * each step through main's dispatcher, as page-requests.js calls it.
+ * Subscription ids are random, so a later step's params naming the id the
+ * vectors recorded get the id the step before answered.
  */
-async function runCase(backend, kase, env) {
+async function runCase(kase, env) {
   const world = await worldOf(kase, env);
   world.key = kase.keyless ? null : kase.origin;
   world.atExecute = kase.at_execute;
-  const { RealDate, FixedDate } = fixedDate(world.clock);
   // The stores' own console lines (swarm-permissions.js and
   // permission-manifests.js log there) stay out of the run's output.
   const consoleWas = { log: console.log, warn: console.warn, error: console.error, info: console.info };
   Object.assign(console, { log() {}, warn() {}, error() {}, info() {} });
-  const undo = world.node.install({ wrapTransports: backend === 'js' });
-  if (backend === 'js') globalThis.Date = FixedDate;
+  const undo = world.node.install();
   let loaded = null;
-  const record = { steps: [], window: { from: RealDate.now(), to: null } };
+  const record = { steps: [], window: { from: Date.now(), to: null } };
   world.node.retime = {
     seconds: Math.floor(kase.clock / 1000),
     from: Math.floor(record.window.from / 1000) - 2,
-    now: () => RealDate.now(),
+    now: () => Date.now(),
   };
   try {
-    loaded = await loadBackend(backend, world, env);
+    loaded = await loadCore(world, env);
     world.node.onWorld = (changes) => loaded.change(changes);
     const ids = new Map();
     // One request through the dispatcher, as page-requests.js makes it.
@@ -875,7 +714,8 @@ async function runCase(backend, kase, env) {
         record.steps.push({ skipped: 'not a page request through the dispatcher' });
         continue;
       } else {
-        if (step.clock !== undefined) world.clock.now = step.clock;
+        // A step's own clock is the reference's: the core keeps its own,
+        // whose times compareCase holds to the run's window.
         out = recordedIds(outcomeOf(await dispatchOne(step, k), world.node), ids);
       }
       record.steps.push({
@@ -887,10 +727,10 @@ async function runCase(backend, kase, env) {
           .map((e) => e.prompt),
         events: world.events.slice(eventsBefore).map((e) => recordedIds(e, ids)),
         sent: world.coreCalls.slice(sentBefore),
-        ...(backend === 'core' ? { walks: walksOf(step, world.node, before) } : {}),
+        walks: walksOf(step, world.node, before),
       });
     }
-    record.window.to = RealDate.now();
+    record.window.to = Date.now();
     record.websockets = world.node.websockets;
     record.after = await loaded.after();
     if (loaded.exits?.length) record.exits = [...loaded.exits];
@@ -898,10 +738,10 @@ async function runCase(backend, kase, env) {
     return record;
   } finally {
     try {
-      await loaded?.close();
+      if (loaded) await loaded.close();
+      else await world.stopCore?.();
     } finally {
       undo();
-      globalThis.Date = RealDate;
       Object.assign(console, consoleWas);
       await world.node.stop();
       fs.rmSync(world.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
@@ -910,7 +750,6 @@ async function runCase(backend, kase, env) {
 }
 
 module.exports = {
-  BACKEND,
   contractVectors,
   coredBinary,
   removeCoreTemplate,

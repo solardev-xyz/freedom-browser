@@ -46,7 +46,7 @@
     },
     {
       "name": "xy128",
-      "recipientForm": "the 64-byte x || y that a bee-js PublicKey holds, with no SEC1 prefix",
+      "recipientForm": "the 64-byte x || y that core-sdk's PublicKey holds, with no SEC1 prefix",
       "path": "/pss/send/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee/abcd?recipient=4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa385b6b1b8ead809ca67454d9683fcf2ba03456d6fe2c4abe2b07f0fbdbb2f1c1",
       "status": 400,
       "statusText": "Bad Request",
@@ -54,7 +54,7 @@
     },
     {
       "name": "objectObject",
-      "recipientForm": "what bee-js 13.2.0 pssSend actually puts in the query: its request options are deep-merged into plain objects, so the PublicKey prints as [object Object]",
+      "recipientForm": "what the JS Swarm client's pssSend (13.2.0) actually put in the query: its request options were deep-merged into plain objects, so the PublicKey printed as [object Object]",
       "path": "/pss/send/7d37ee8427bc4ef7fa6c30bba155020c46b01043618747ed07cb611ab74a11ee/abcd?recipient=%5Bobject+Object%5D",
       "status": 400,
       "statusText": "Bad Request",

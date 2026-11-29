@@ -1,6 +1,6 @@
 /**
  * Main's Swarm executor against the bundled node (freedom-core design 0015,
- * SWM-5's gates; the SWM-5 plan's PR 7), with the switch on: the antd
+ * SWM-5's gates; the SWM-5 plan's PR 7): the antd
  * `npm run ant:download` fetched, on loopback, through main's executor
  * (core/swarm-shell.js) and the real Ant backend (undici on loopback, a
  * streamed body chunked).
@@ -67,7 +67,6 @@ const { SwarmShell } = require('./swarm-shell');
 const { MAIN_HEADERS } = require('./swarm-grammar');
 const { antBackend } = require('../swarm/bzz-protocol');
 const { callAnt } = require('../swarm/ant-api-call');
-const { swarmBackendKind } = require('../swarm/swarm-backend-kind');
 const { swarmVectors } = require('../../../test/helpers/swarm-vectors');
 const { bodyClient } = require('../../../test/helpers/swarm-upload-fixtures');
 const log = require('../logger');
@@ -336,7 +335,7 @@ function streamOf(bytes) {
   );
 }
 
-/** A ustar archive of `files` as bee-js's TarStream writes one. */
+/** A ustar archive of `files`, as a collection uploads. */
 function tarOf(files) {
   const blocks = [];
   for (const { name, bytes } of files) {
@@ -376,12 +375,9 @@ describeIfNode('main’s Swarm executor against the bundled antd (SWARM_NODE_E2E
   let antd;
   let origin;
   let tap;
-  let savedSwitch;
   let stderr = '';
 
   beforeAll(async () => {
-    savedSwitch = process.env.FREEDOM_SWARM_BACKEND;
-    process.env.FREEDOM_SWARM_BACKEND = 'core';
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-swarm-antd-'));
     seedCache(path.join(dir, 'chunks.sqlite'), dwebVerify.swarm.chunks);
     const port = await freePort();
@@ -434,14 +430,12 @@ describeIfNode('main’s Swarm executor against the bundled antd (SWARM_NODE_E2E
       clearTimeout(timer);
     }
     if (dir) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    if (savedSwitch === undefined) delete process.env.FREEDOM_SWARM_BACKEND;
-    else process.env.FREEDOM_SWARM_BACKEND = savedSwitch;
   });
 
   beforeEach(() => log.warn.mockClear());
   afterEach(() => expect(log.warn).not.toHaveBeenCalled());
 
-  /** The executor with the switch on, `swarm.body` answered with `body`. */
+  /** The executor, `swarm.body` answered with `body`. */
   function executor(body = null) {
     const client = bodyClient({
       answer: () => ({ result: { bytes: body.length }, body: streamOf(body) }),
@@ -477,8 +471,7 @@ describeIfNode('main’s Swarm executor against the bundled antd (SWARM_NODE_E2E
     };
   }
 
-  test('the switch is on, and the node is the bundled antd on loopback, behind the tap', () => {
-    expect(swarmBackendKind()).toBe('core');
+  test('the node is the bundled antd on loopback, behind the tap', () => {
     expect(antBackend()).toMatchObject({ url: tap.url, ref: { ant: 'bundled', up: true } });
     expect(tap.url).not.toBe(origin);
   });
