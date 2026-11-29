@@ -316,7 +316,6 @@ function mockBoundaries(world) {
     restoreNodeWrite() {},
   }));
   mock('radicle/radicled-gate.js', () => ({ withRadicleGate: (fn) => fn() }));
-  mock('radicle/radicle-backend-kind.js', () => ({ radicleBackendKind: () => 'service' }));
   mock('private-files.js', () => ({ withPrivateDir() {} }));
   mock('swarm/ant-keystore-password.js', () => ({}));
 }

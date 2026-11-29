@@ -1,8 +1,8 @@
 /**
  * The freedom-radicled release this app version ships and is tested
- * against. The service runs the profile's Radicle node in packaged builds,
- * and by default in development (radicle-backend-kind.js; freedom-core
- * design 0008, step 7). In a packaged build, radicled-client.js accepts only a
+ * against. The service runs the profile's Radicle node, in packaged and
+ * development builds alike (freedom-core design 0008, step 7). In a
+ * packaged build, radicled-client.js accepts only a
  * `rad.hello` whose `service_version` is this version, as `ipfs.hello`'s must be
  * `PINNED_IPFSD_VERSION`, so a binary replaced under a running app is
  * refused rather than served.

@@ -3,7 +3,7 @@
  * (freedom-core design 0008, "The deadline" and "The escape", Main's view;
  * the radicled step-5 plan's B13).
  *
- * Main's own modules run here, under FREEDOM_RADICLE_BACKEND=service:
+ * Main's own modules run here:
  * radicle-manager.js and its IPC, with a real RadicledNode on an in-process
  * fake service (fake-radicled.js) whose quarantine record the test holds,
  * and radicle-embedded.js and its service backend for the names. Only the
@@ -101,16 +101,11 @@ beforeEach(() => {
   const home = path.join(root, 'R');
   fs.mkdirSync(home, { recursive: true });
   saved = {
-    backend: process.env.FREEDOM_RADICLE_BACKEND,
     data: process.env.FREEDOM_RADICLE_DATA,
     identity: process.env.FREEDOM_IDENTITY_DATA,
-    addon: process.env.FREEDOM_RADICLE_ADDON,
   };
-  process.env.FREEDOM_RADICLE_BACKEND = 'service';
   process.env.FREEDOM_RADICLE_DATA = home;
   process.env.FREEDOM_IDENTITY_DATA = path.join(root, 'identity');
-  // An add-on that must never load.
-  process.env.FREEDOM_RADICLE_ADDON = path.join(root, 'no-such', 'libradicle.node');
   quarantine = [];
   names = new Map();
   reconcileAnswers = [];
@@ -122,10 +117,8 @@ afterEach(async () => {
   await manager?.stopRadicle();
   manager = null;
   for (const [key, name] of [
-    ['backend', 'FREEDOM_RADICLE_BACKEND'],
     ['data', 'FREEDOM_RADICLE_DATA'],
     ['identity', 'FREEDOM_IDENTITY_DATA'],
-    ['addon', 'FREEDOM_RADICLE_ADDON'],
   ]) {
     if (saved[key] === undefined) delete process.env[name];
     else process.env[name] = saved[key];

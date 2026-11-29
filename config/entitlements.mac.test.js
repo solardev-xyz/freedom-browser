@@ -61,11 +61,11 @@ describe('macOS media entitlements and usage descriptions', () => {
   // would let the process load a dylib signed by anyone; it is not needed
   // because every native addon Freedom loads (better-sqlite3 and the other
   // `**/*.node` files asarUnpack puts in app.asar.unpacked, and the
-  // extraResources copies of libradicle and Myotis) sits inside
+  // extraResources copy of Myotis) sits inside
   // Freedom.app, and @electron/osx-sign signs every binary it finds under
   // Contents/ with the same Developer ID as the app. Only a signed macOS
   // release run proves that last part (the packaged smoke legs load the
-  // Radicle and SQLite addons); see the PR that dropped these.
+  // SQLite addon); see the PR that dropped these.
   test('V8 gets allow-jit only: no unsigned executable memory, no foreign dylibs', () => {
     expect(entitlements['com.apple.security.cs.allow-jit']).toBe(true);
     expect(entitlements).not.toHaveProperty(
@@ -79,7 +79,7 @@ describe('macOS media entitlements and usage descriptions', () => {
     const addonDirs = [...pkg.build.extraResources, ...(pkg.build.mac.extraResources || [])]
       .filter((r) => (r.filter || []).some((f) => f.endsWith('.node')))
       .map((r) => r.to);
-    expect(addonDirs).toEqual(expect.arrayContaining(['radicle-bin', 'myotis-node']));
+    expect(addonDirs).toEqual(expect.arrayContaining(['myotis-node']));
   });
 
   // The assertions above are only worth anything if the parser refuses what

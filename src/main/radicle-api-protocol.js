@@ -1,12 +1,12 @@
 /**
- * Embedded Radicle API serving — the repository-viewer API that Freedom
- * consumes, backed directly by the in-process node.
+ * Radicle API serving — the repository-viewer API that Freedom consumes,
+ * backed by the profile's Radicle node, the freedom-radicled service.
  *
  * Two consumers share `serveRepoApi`:
  *  - the `radapi:` scheme registered here, fetched by the internal
  *    rad-browser.html page (its `base` param becomes `radapi://local`);
  *  - the `rad:` scheme handler (radicle/rad-protocol.js), which serves
- *    dweb pages through the same native serving core.
+ *    dweb pages through the same serving core.
  *
  * The two have deliberately different reach: `rad:` is public repo data
  * for any page, `radapi:` adds node-level endpoints and private repos and
@@ -15,13 +15,13 @@
  * carries nothing trustworthy).
  *
  * Served repo endpoints:
- *   /                   → embedded node health/version
+ *   /                   → node health/version
  *   /api/v1/stats       → node summary used by the Nodes panel
  *   /api/v1/repos       → locally seeded repositories
  *   (root)              → repo metadata used by the viewer
  *   /tree/SHA[/path]    → tree entries at the requested commit
  *   /blob/SHA/path      → blob content at the requested commit
- *   /raw/SHA/path       → the blob's bytes, with Range (the service only)
+ *   /raw/SHA/path       → the blob's bytes, with Range
  *   /readme/SHA         → root readme blob
  *   /commits?parent=SHA → paginated commit history
  *   /commits/SHA        → commit metadata and structured diff
@@ -33,18 +33,14 @@
  * Revisions are full commit object IDs only. Refs and arbitrary revspecs
  * are deliberately rejected at this boundary.
  *
- * **On the freedom-radicled service** (the default; the add-on with
- * `FREEDOM_RADICLE_BACKEND=addon` in development builds; freedom-core
- * design 0008, Main's side, "Reads
- * take admission and cancel", and "JSON results"), the same endpoints, with
- * the same paths, statuses and headers, read the service instead:
+ * **The service's reads** (freedom-core design 0008, Main's side, "Reads
+ * take admission and cancel", and "JSON results"):
  * - **Admission:** each request takes a slot of main's dweb admission
  *   (dweb/fetch-admission.js: 256 active and 512 waiting, across sessions),
  *   fenced to its session, and holds it until its body is over: read to its
  *   end, failed, cancelled, idle past 60 s with a pull waiting, or its
  *   session closed. A full admission is a 503 at once (deviation
- *   `rad-admission`). `rad:` takes it in place of rad-read-admission.js,
- *   which stays the add-on's.
+ *   `rad-admission`). `rad:` takes it too.
  * - **Streaming:** each endpoint is one `rad.read` (`serviceRoute`), passed
  *   through `callStream`: the response is built from its head and its body
  *   stream, so main holds one 128 KiB ring for it and nothing more. The
@@ -60,8 +56,8 @@
  *   test. The listing's and the node endpoints' failures keep today's 500
  *   and 503.
  * - **Texts:** `rad:` answers main's fixed text for each failure, never the
- *   service's message, as it does the add-on's (#1050); `radapi:` keeps the
- *   message for the internal viewer. Logs redact as before.
+ *   service's message (#1050); `radapi:` keeps the message for the
+ *   internal viewer. Logs redact the RID, the path and the message.
  * - **The raw endpoint** (0008, "The blob API", "Ranges" and "The raw
  *   endpoint"; deviation `blob-api`): `/raw/<commit>/<path>` is one
  *   `rad.blob`, on `rad:` for pages and on `radapi:` for the viewer, after
@@ -78,15 +74,12 @@
  *   served under `nosniff` and `Content-Security-Policy: sandbox`, typed
  *   from the path's extension by an allowlist of inert types
  *   (RAW_MEDIA_TYPES and RAW_TEXT_EXTENSIONS), anything else
- *   `application/octet-stream`: never HTML, SVG, XML or JavaScript. The
- *   add-on has no `rad.blob`, so on it `/raw/` is an unsupported endpoint
- *   (404), as before.
+ *   `application/octet-stream`: never HTML, SVG, XML or JavaScript.
  */
 
 const log = require('./logger');
 const embedded = require('./radicle-embedded');
 const { isDisabledForProfile } = require('./radicle-manager');
-const { radicleBackendKind } = require('./radicle/radicle-backend-kind');
 const { acquireDwebFetch, fenceDwebSession, AdmissionFull } = require('./dweb/fetch-admission');
 const { idleBoundBody } = require('./dweb/plan-executor');
 const { registerWebRequestHandler } = require('./webrequest-dispatcher');
@@ -94,24 +87,18 @@ const { runWithPrivateLogContext, redactForLog } = require('./private/private-lo
 const { internalPageFileForUrl } = require('./ipc-sender-policy');
 
 const RID_RE = /^rad:z[1-9A-HJ-NP-Za-km-z]{20,60}$/;
-// Repo metadata reads in flight at once for the `/api/v1/repos` listing.
-// Each is a libradicle call holding a libuv threadpool thread; an unbounded
-// fan-out over every seeded repo queues them all at once, and async fs,
-// dns.lookup, zlib and crypto across main wait behind the queue (#514).
-const REPO_LIST_CONCURRENCY = 2;
 const REVISION_RE = /^[0-9a-f]{40}$/;
 const MISSING_RE = /not found|does not exist|NotFound/i;
 // What `rad:` answers for a repository it will not serve, private or absent.
 const REPO_NOT_FOUND = Object.freeze({ error: 'repository not found' });
 const ALLOWED_METHODS = new Set(['GET', 'HEAD']);
 
-// What `rad:` answers for any other add-on error: a fixed text for its
-// category, never the add-on's own. libradicle's text for a repository that
+// What `rad:` answers for any other read error: a fixed text for its
+// category, never the node's own. libradicle's text for a repository that
 // isn't stored names its storage path, `<radicle home>/storage/<rid>`, under
 // the user's profile, and its storage and git errors can name files there
-// too (#1050). The status is still decided on the add-on's text: 404 for
-// MISSING_RE, 500 for the rest. The texts are freedom-radicled's where it
-// has one (`not found`, `the read failed`).
+// too (#1050). The texts are freedom-radicled's where it has one (`not
+// found`, `the read failed`).
 const PUBLIC_READ_ERRORS = Object.freeze({
   missing: Object.freeze({ error: 'not found' }),
   tooLarge: Object.freeze({ error: 'repository data too large to serve here' }),
@@ -119,8 +106,7 @@ const PUBLIC_READ_ERRORS = Object.freeze({
   failed: Object.freeze({ error: 'the read failed' }),
 });
 // libradicle's texts for a read past one of its bounds (`TooLarge`,
-// `TooDeep`), and for a cancelled one (`Cancelled`; `clone cancelled` in
-// older add-ons).
+// `TooDeep`), and for a cancelled one (`Cancelled`, or `clone cancelled`).
 const TOO_LARGE_RE =
   /^(?:\d+ bytes is over the limit of \d+|the tree is nested deeper than \d+ levels)$/;
 const CANCELLED_RE = /^(?:clone )?cancelled$/;
@@ -178,105 +164,12 @@ function jsonHeaders(cors) {
   return headers;
 }
 
-// `text` is JSON already — the addon's own output, passed through as is.
+// `text` is JSON already, passed through as is.
 function jsonText(text, status = 200, { cors = true } = {}) {
   return new Response(text, {
     status,
     headers: jsonHeaders(cors),
   });
-}
-
-/**
- * `Promise.all(items.map(fn))` with at most `limit` calls of `fn` pending;
- * results keep the input order, and the first rejection rejects the whole.
- */
-async function mapWithConcurrency(items, limit, fn) {
-  const results = new Array(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await fn(items[index], index);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-}
-
-const OVER_CAP = Symbol('over the cap');
-
-/**
- * `JSON.stringify(value)` for the JSON data serveRepoApi replies with,
- * stopping once the text would pass `maxChars`: null then, before the rest
- * is built. A string is measured before it is escaped (its JSON form is at
- * least its length + 2), so one huge string never gets copied either.
- * Without a cap it is JSON.stringify.
- */
-function boundedStringify(value, maxChars) {
-  if (maxChars === null || maxChars === undefined) return JSON.stringify(value);
-  const parts = [];
-  let length = 0;
-  const push = (text) => {
-    length += text.length;
-    if (length > maxChars) throw OVER_CAP;
-    parts.push(text);
-  };
-  // A string's JSON form is at least its length + 2: refuse it unescaped.
-  const quote = (text) => {
-    if (length + text.length + 2 > maxChars) throw OVER_CAP;
-    return JSON.stringify(text);
-  };
-  const resolve = (item, key) =>
-    item !== null && typeof item === 'object' && typeof item.toJSON === 'function'
-      ? item.toJSON(key)
-      : item;
-  // What JSON.stringify leaves out of an object, and writes as null in an array.
-  const omitted = (item) =>
-    item === undefined || typeof item === 'function' || typeof item === 'symbol';
-  const write = (item) => {
-    if (item === null) return push('null');
-    switch (typeof item) {
-      case 'string':
-        return push(quote(item));
-      case 'number':
-        return push(Number.isFinite(item) ? String(item) : 'null');
-      case 'boolean':
-        return push(item ? 'true' : 'false');
-      case 'bigint':
-        return push(JSON.stringify(item)); // throws, as JSON.stringify does
-      default:
-        break;
-    }
-    if (Array.isArray(item)) {
-      push('[');
-      for (let index = 0; index < item.length; index += 1) {
-        if (index > 0) push(',');
-        const element = resolve(item[index], String(index));
-        if (omitted(element)) push('null');
-        else write(element);
-      }
-      return push(']');
-    }
-    push('{');
-    let first = true;
-    for (const name of Object.keys(item)) {
-      const member = resolve(item[name], name);
-      if (omitted(member)) continue;
-      push(`${first ? '' : ','}${quote(name)}:`);
-      first = false;
-      write(member);
-    }
-    return push('}');
-  };
-  const top = resolve(value, '');
-  if (omitted(top)) return undefined;
-  try {
-    write(top);
-  } catch (err) {
-    if (err === OVER_CAP) return null;
-    throw err;
-  }
-  return parts.join('');
 }
 
 function withoutBody(response) {
@@ -285,29 +178,6 @@ function withoutBody(response) {
     statusText: response.statusText,
     headers: response.headers,
   });
-}
-
-async function serveNodeApi(pathname, { signal = null } = {}) {
-  if (onService()) return serveServiceNodeApi(pathname, { signal });
-  try {
-    const status = await embedded.status();
-    if (pathname === '/') {
-      return json({
-        version: status?.version || 'embedded',
-        mode: 'embedded',
-      }, 200, { cors: false });
-    }
-    const repos = await embedded.listRepos();
-    return json({
-      repos: { total: repos.length },
-      peers: { connected: status?.connectedPeers ?? 0 },
-    }, 200, { cors: false });
-  } catch (err) {
-    // PRIVATE MODE GUARD: a private session's registration marks this, and
-    // the add-on's text can name its storage path (#1050).
-    log.warn('[radapi] node status failed:', redactForLog(err.message));
-    return json({ error: err.message }, 503, { cors: false });
-  }
 }
 
 function decodeRepoApiPath(apiPath) {
@@ -339,19 +209,6 @@ function decodeRepoApiPath(apiPath) {
   return decoded;
 }
 
-function paginate(items, searchParams) {
-  const params =
-    searchParams instanceof URLSearchParams ? searchParams : new URLSearchParams(searchParams || '');
-  const status = params.get('status');
-  const filtered = status ? items.filter((item) => item?.state?.status === status) : items;
-  const page = Math.max(0, Number.parseInt(params.get('page') || '0', 10) || 0);
-  const perPage = Math.min(
-    100,
-    Math.max(1, Number.parseInt(params.get('perPage') || '30', 10) || 30)
-  );
-  return filtered.slice(page * perPage, (page + 1) * perPage);
-}
-
 function pageParams(searchParams) {
   const params =
     searchParams instanceof URLSearchParams ? searchParams : new URLSearchParams(searchParams || '');
@@ -368,18 +225,18 @@ function pageParams(searchParams) {
 }
 
 /**
- * Serve one repo-scoped API path from the embedded node.
+ * Serve one repo-scoped API path from the node.
  * @param {string} rid - Full RID with rad: prefix (validated here)
  * @param {string} apiPath - Path under the repo root, e.g. '' or
  *   '/tree/<sha>/src' or '/blob/<sha>/README.md' (URL-encoded segments ok)
  * @param {object} [options]
- * @param {string|null} [options.partition] - on the service, a private
- *   session's partition, whose admission the read takes
- * @param {object|null} [options.admitted] - on the service, the request's
- *   admission (`serveAdmitted`'s `{ signal, stream }`), when its handler
- *   took it; without it, the read takes its own
+ * @param {string|null} [options.partition] - a private session's
+ *   partition, whose admission the read takes
+ * @param {object|null} [options.admitted] - the request's admission
+ *   (`serveAdmitted`'s `{ signal, stream }`), when its handler took it;
+ *   without it, the read takes its own
  * @param {string|null} [options.range] - the request's Range header, which
- *   `/raw/` reads on the service
+ *   `/raw/` reads
  * @returns {Promise<Response>}
  */
 async function serveRepoApi(rid, apiPath, options = {}) {
@@ -399,185 +256,23 @@ async function serveRepoAnswer(
     method = 'GET',
     search = '',
     allowPrivate = false,
-    maxResponseChars = null,
     signal = null,
     partition = null,
     admitted = null,
     range = null,
   } = {}
 ) {
-  if (onService()) {
-    // The service streams what it serves, and caps it itself (deviation
-    // `size-caps`): `maxResponseChars` is the add-on's bound.
-    const serve = (life) =>
-      serveServiceRepoApi(rid, apiPath, { method, search, allowPrivate, range, ...life });
-    if (admitted) return serve(admitted);
-    return serveAdmitted({ partition, signal }, serve, (status, message) =>
-      json({ error: message }, status, { cors: !allowPrivate })
-    );
-  }
-  return embedded.withReadBounds({ signal, maxReplyChars: maxResponseChars }, () =>
-    serveBoundedRepoApi(rid, apiPath, { method, search, allowPrivate, maxResponseChars, signal })
+  // The service streams what it serves, and caps it itself (deviation
+  // `size-caps`).
+  const serve = (life) =>
+    serveServiceRepoApi(rid, apiPath, { method, search, allowPrivate, range, ...life });
+  if (admitted) return serve(admitted);
+  return serveAdmitted({ partition, signal }, serve, (status, message) =>
+    json({ error: message }, status, { cors: !allowPrivate })
   );
 }
 
-async function serveBoundedRepoApi(
-  rid,
-  apiPath,
-  { method, search, allowPrivate, maxResponseChars, signal }
-) {
-  // `rad:` (public repos only, served to any dweb page) keeps the wildcard
-  // ACAO; `radapi:` (allowPrivate: node-level and private-repo data, internal
-  // viewer only) sends none. The frame guard is the real boundary there —
-  // Chromium does not enforce CORS on custom schemes — but a private
-  // response should not advertise itself as readable by any origin either
-  // (docs/security-audit-electron.md, O-12).
-  // `rad:` caps what it hands a page (R-3). An addon reply over the cap is
-  // refused before it is parsed (radicle-embedded's read bounds), and a
-  // composed reply stops serializing at the cap: either is a 502. The
-  // add-on has already built its own string by then; R-18 bounds that.
-  const tooLarge = (text) => maxResponseChars !== null && text.length > maxResponseChars;
-  const tooLargeReply = () =>
-    json({ error: 'repository data too large to serve here' }, 502, { cors: !allowPrivate });
-  // The read has ended for its caller (R-3: gone, or out of time), who
-  // reads nothing more: no serialization, no further addon call.
-  const endedReply = () => json({ error: 'request cancelled' }, 503, { cors: !allowPrivate });
-  const reply = (payload, status = 200) => {
-    if (signal?.aborted) return endedReply();
-    const text = boundedStringify(payload, maxResponseChars);
-    return text === null ? tooLargeReply() : jsonText(text, status, { cors: !allowPrivate });
-  };
-  // Blob, readme, tree and commit reads are forwarded as the addon's JSON
-  // text: a big file or diff is not parsed and re-stringified on main.
-  const replyText = (text) => {
-    if (signal?.aborted) return endedReply();
-    return tooLarge(text) ? tooLargeReply() : jsonText(text, 200, { cors: !allowPrivate });
-  };
-  if (!RID_RE.test(rid)) {
-    return reply({ error: 'invalid RID' }, 400);
-  }
-  const parts = decodeRepoApiPath(apiPath);
-  if (!parts) return reply({ error: 'invalid repository path' }, 400);
-  const section = parts[0] || null;
-  const revision = parts[1];
-
-  try {
-    if (!allowPrivate) {
-      // A private repository answers exactly as one that is not stored: the
-      // same status and body. A 403 for private beside a 404 for absent let
-      // any page test whether a private RID is on this node (R-2).
-      let info;
-      try {
-        info = await embedded.repoInfo(rid);
-      } catch (err) {
-        if (MISSING_RE.test(err.message)) return reply(REPO_NOT_FOUND, 404);
-        throw err;
-      }
-      if (info?.visibility?.type !== 'public') {
-        return reply(REPO_NOT_FOUND, 404);
-      }
-    }
-    // Every addon call checks the read's signal first (withReadBounds);
-    // this one makes the visibility read's end the read's end too, before
-    // any section's call.
-    if (signal?.aborted) return endedReply();
-    let response;
-    if (!section) {
-      response = reply(await embedded.buildRepoMeta(rid));
-    } else {
-      switch (section) {
-        case 'tree':
-          response = REVISION_RE.test(revision || '')
-            ? replyText(await embedded.treeAtRaw(rid, revision, parts.slice(2).join('/')))
-            : reply({ error: 'missing revision' }, 400);
-          break;
-        case 'blob': {
-          const blobPath = parts.slice(2).join('/');
-          response =
-            REVISION_RE.test(revision || '') && blobPath
-              ? replyText(await embedded.blobAtRaw(rid, revision, blobPath))
-              : reply({ error: 'missing path' }, 400);
-          break;
-        }
-        case 'readme': {
-          if (!REVISION_RE.test(revision || '')) {
-            response = reply({ error: 'missing revision' }, 400);
-          } else {
-            const readme = await embedded.readmeAtRaw(rid, revision);
-            response = readme ? replyText(readme) : reply({ error: 'no readme' }, 404);
-          }
-          break;
-        }
-        case 'commits': {
-          if (parts.length > 2) return reply({ error: 'invalid commit path' }, 400);
-          if (revision) {
-            response = REVISION_RE.test(revision)
-              ? replyText(await embedded.commitRaw(rid, revision))
-              : reply({ error: 'invalid revision' }, 400);
-          } else {
-            const params =
-              search instanceof URLSearchParams
-                ? search
-                : new URLSearchParams(search || '');
-            const parent = params.get('parent');
-            if (!REVISION_RE.test(parent || '')) {
-              response = reply({ error: 'missing parent revision' }, 400);
-            } else {
-              const { page, perPage } = pageParams(params);
-              response = replyText(await embedded.commitsRaw(rid, parent, page, perPage));
-            }
-          }
-          break;
-        }
-        case 'stats':
-          response =
-            parts[1] === 'tree' && REVISION_RE.test(parts[2] || '')
-              ? reply(await embedded.repoStats(rid, parts[2]))
-              : reply({ error: 'invalid stats path' }, 400);
-          break;
-        case 'remotes':
-          response = reply(await embedded.remotes(rid));
-          break;
-        case 'issues':
-          if (parts.length > 2) return reply({ error: 'invalid issue path' }, 400);
-          response = parts[1]
-            ? reply(await embedded.issue(rid, parts[1]))
-            : reply(paginate(await embedded.issues(rid), search));
-          break;
-        case 'patches':
-          if (parts.length > 2) return reply({ error: 'invalid patch path' }, 400);
-          response = parts[1]
-            ? reply(await embedded.patch(rid, parts[1]))
-            : reply(paginate(await embedded.patches(rid), search));
-          break;
-        default:
-          response = reply({ error: `unsupported endpoint: ${section}` }, 404);
-      }
-    }
-    return method === 'HEAD' ? withoutBody(response) : response;
-  } catch (err) {
-    if (err instanceof embedded.ReadEnded) return endedReply();
-    if (err instanceof embedded.ReplyTooLarge) {
-      return method === 'HEAD' ? withoutBody(tooLargeReply()) : tooLargeReply();
-    }
-    const missing = MISSING_RE.test(err.message);
-    if (!missing) {
-      // PRIVATE MODE GUARD: this core serves both `rad:` and `radapi:`, and
-      // both registrations mark private sessions — the RID, the repo path
-      // and the error text (which quotes them) must never reach main.log
-      // for a private window.
-      log.warn('[radapi]', redactForLog(rid), redactForLog(apiPath), '→', redactForLog(err.message));
-    }
-    // `radapi:` keeps the add-on's text: its replies reach the internal
-    // viewer only (guardRadicleApiRequest). `rad:` replies to any page.
-    const body = allowPrivate ? { error: err.message } : publicReadError(err.message, missing);
-    return reply(body, missing ? 404 : 500);
-  }
-}
-
-// ---- on the freedom-radicled service (freedom-core design 0008) ----
-
-const onService = () => radicleBackendKind() === 'service';
+// ---- the service's reads (freedom-core design 0008) ----
 
 /** How long a pull on a service body may wait for bytes before the body
  * fails as truncated (0008, Main's side: "the blob and JSON bodies are
@@ -602,7 +297,7 @@ const SERVICE_STOPPED_TEXTS = new Set([
 ]);
 
 /** What `rad:` answers for a read refused or failed on the service, by its
- * code: main's fixed texts (#1050), as for the add-on. */
+ * code: main's fixed texts (#1050). */
 const SERVICE_PUBLIC_ERRORS = Object.freeze({
   invalid: Object.freeze({ error: 'invalid request' }),
   busy: Object.freeze({ error: RADICLE_BUSY }),
@@ -679,8 +374,7 @@ async function serveAdmitted(
 
 /**
  * The `rad.read` behind a repository path (0008, "JSON results": every
- * export's route), as serveBoundedRepoApi reads the add-on for it:
- * `{ op, args }`; for `/raw/`, the `rad.blob` target, `{ blob: { rid,
+ * export's route): `{ op, args }`; for `/raw/`, the `rad.blob` target, `{ blob: { rid,
  * revision, path } }`; or the refusal main answers itself, `{ refusal: {
  * status, body }, early }` (`early`: answered as is, even to a HEAD, as
  * today).
@@ -878,8 +572,8 @@ async function serveServiceRepoApi(
     const status = serviceStatus(err);
     // A range past the blob is the page's to ask, not a failure to log.
     if (status !== 404 && status !== 416 && err?.code !== 'cancelled') {
-      // PRIVATE MODE GUARD: as on the add-on — the RID, the repo path and
-      // the error text never reach main.log for a private window.
+      // PRIVATE MODE GUARD: the RID, the repo path and the error text never
+      // reach main.log for a private window.
       log.warn(
         '[radapi]',
         redactForLog(rid),
@@ -1122,14 +816,15 @@ async function serveServiceRaw(target, { method, range, cors, signal, stream, re
   });
 }
 
-/** serveNodeApi on the service: `/` from the collected `status`, and
+/** The node endpoints: `/` from the collected `status`, and
  * `/api/v1/stats` from the composed `node_info` (0008, "JSON results"),
  * each used in its scope. A failure is a 503, as today, with its text: only
  * the internal viewer reads `radapi:`. */
-async function serveServiceNodeApi(pathname, { signal }) {
+async function serveNodeApi(pathname, { signal = null } = {}) {
   const read = { signal, admitted: true };
   const failed = (message) => {
-    // PRIVATE MODE GUARD: as on the add-on (#1050).
+    // PRIVATE MODE GUARD: a private session's registration marks this, and
+    // the node's text can name its storage path (#1050).
     log.warn('[radapi] node status failed:', redactForLog(message));
     return json({ error: message }, 503, { cors: false });
   };
@@ -1186,7 +881,7 @@ async function serveServiceRepoList({ method, signal, stream }) {
   } catch (err) {
     const status = serviceStatus(err);
     if (err?.code !== 'cancelled') {
-      // PRIVATE MODE GUARD: as on the add-on; the text can name a RID.
+      // PRIVATE MODE GUARD: the text can name a RID.
       log.warn('[radapi] repository listing failed:', redactForLog(err?.message));
     }
     const body = err?.code === 'cancelled' ? PUBLIC_READ_ERRORS.cancelled : { error: err?.message };
@@ -1242,15 +937,13 @@ async function answerRadicleApiRequest(request, url, method, { partition }) {
     return json({ error: 'radapi is restricted to internal pages' }, 403, { cors: false });
   }
 
-  // On the service, each read takes the request's admission, for its whole
-  // life (see the module's doc).
+  // Each read takes the request's admission, for its whole life (see the
+  // module's doc).
   const signal = request.signal ?? null;
   const admit = (serve) =>
-    onService()
-      ? serveAdmitted({ partition, signal }, serve, (status, message) =>
-          json({ error: message }, status, { cors: false })
-        )
-      : serve({ signal: null, stream: null });
+    serveAdmitted({ partition, signal }, serve, (status, message) =>
+      json({ error: message }, status, { cors: false })
+    );
 
   if (url.pathname === '/' || url.pathname === '/api/v1/stats') {
     return admit(async (life) => {
@@ -1264,25 +957,8 @@ async function answerRadicleApiRequest(request, url, method, { partition }) {
   if (parts[0] !== 'api' || parts[1] !== 'v1' || parts[2] !== 'repos') {
     return json({ error: 'not found' }, 404, { cors: false });
   }
-  if (!parts[3] && onService()) {
-    return admit((life) => serveServiceRepoList({ method, ...life }));
-  }
   if (!parts[3]) {
-    try {
-      const repos = await embedded.listRepos();
-      const response = json(
-        await mapWithConcurrency(repos, REPO_LIST_CONCURRENCY, ({ rid }) =>
-          embedded.buildRepoMeta(rid)
-        ),
-        200,
-        { cors: false }
-      );
-      return method === 'HEAD' ? withoutBody(response) : response;
-    } catch (err) {
-      // PRIVATE MODE GUARD: as for node status; the text can name a RID.
-      log.warn('[radapi] repository listing failed:', redactForLog(err.message));
-      return json({ error: err.message }, 500, { cors: false });
-    }
+    return admit((life) => serveServiceRepoList({ method, ...life }));
   }
   let rid;
   try {
@@ -1295,8 +971,9 @@ async function answerRadicleApiRequest(request, url, method, { partition }) {
     method,
     search: url.searchParams,
     allowPrivate: true,
-    // The add-on's reads take no admission and no abort here, as before.
-    ...(onService() ? { signal, partition, range: request.headers?.get?.('range') ?? null } : {}),
+    signal,
+    partition,
+    range: request.headers?.get?.('range') ?? null,
   });
 }
 
@@ -1341,10 +1018,6 @@ module.exports = {
   guardRadicleApiRequest,
   serveRepoApi,
   decodeRepoApiPath,
-  mapWithConcurrency,
-  boundedStringify,
-  REPO_LIST_CONCURRENCY,
-  // On the service.
   serveAdmitted,
   serviceRoute,
   BODY_IDLE_MS,

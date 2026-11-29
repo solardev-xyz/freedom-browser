@@ -33,7 +33,7 @@
  *   check, admission and cancel as every other path's.
  *
  * The golden vectors on the real binary are the contract suite's handlers
- * (`FREEDOM_RADICLE_CONTRACT_BACKEND=radicled`); the B1 harness replays
+ * (its radicled backend); the B1 harness replays
  * freedom-core's vectors through the same handlers (radicle-vectors.test.js).
  */
 
@@ -106,17 +106,6 @@ function track(promise) {
 
 let root;
 let nodes;
-let previousBackend;
-
-beforeAll(() => {
-  previousBackend = process.env.FREEDOM_RADICLE_BACKEND;
-  process.env.FREEDOM_RADICLE_BACKEND = 'service';
-});
-
-afterAll(() => {
-  if (previousBackend === undefined) delete process.env.FREEDOM_RADICLE_BACKEND;
-  else process.env.FREEDOM_RADICLE_BACKEND = previousBackend;
-});
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'radicle-service-handlers-'));

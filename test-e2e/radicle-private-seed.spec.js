@@ -5,9 +5,9 @@
 // asked. On, its Seed asks first, over that private window, then runs the
 // seed a normal window's would, and the repository stays after the window
 // closes; a normal window's Seed asks nothing. Sync stays refused in private
-// windows either way. Main's real manager runs over the add-on's calls
-// stubbed in main (fake-radicle.js); main's message boxes are recorded and
-// answered here.
+// windows either way. Main's real manager runs on the freedom-radicled path
+// over a fake service in main (fake-radicle.js); main's message boxes are
+// recorded and answered here.
 
 const path = require('path');
 const { test, expect } = require('./fixtures');

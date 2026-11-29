@@ -343,9 +343,7 @@ jobs:
             migration: true
             ipfsd: mac-arm64/freedom-ipfsd
             ipfsd_target: darwin-arm64
-            radicle: mac-arm64
             radicled: mac-arm64/freedom-radicled
-            radicle_flags: --mac --arm64
             myotis: darwin-arm64
             myotis_addon: myotis-bin/mac-arm64/myotis-node.node
           - target: mac-x64
@@ -353,9 +351,7 @@ jobs:
             migration: false
             ipfsd: mac-x64/freedom-ipfsd
             ipfsd_target: darwin-x64
-            radicle: mac-x64
             radicled: mac-x64/freedom-radicled
-            radicle_flags: --mac --x64
             myotis: darwin-x64
             myotis_addon: myotis-bin/mac-x64/myotis-node.node
           - target: linux-x64
@@ -363,9 +359,7 @@ jobs:
             migration: true
             ipfsd: linux-x64/freedom-ipfsd
             ipfsd_target: linux-x64
-            radicle: linux-x64
             radicled: linux-x64/freedom-radicled
-            radicle_flags: --linux --x64
             myotis: linux-x64
             myotis_addon: myotis-bin/linux-x64/myotis-node.node
           - target: linux-arm64
@@ -373,9 +367,7 @@ jobs:
             migration: false
             ipfsd: linux-arm64/freedom-ipfsd
             ipfsd_target: linux-arm64
-            radicle: linux-arm64
             radicled: linux-arm64/freedom-radicled
-            radicle_flags: --linux --arm64
             myotis: linux-arm64
             myotis_addon: myotis-bin/linux-arm64/myotis-node.node
           - target: win-x64
@@ -383,9 +375,7 @@ jobs:
             migration: true
             ipfsd: win-x64/freedom-ipfsd.exe
             ipfsd_target: win32-x64
-            radicle: win-x64
             radicled: win-x64/freedom-radicled.exe
-            radicle_flags: --win --x64
             myotis: win32-x64
             myotis_addon: myotis-bin/win-x64/myotis-node.node
     name: native-addons (${{ matrix.target }})
@@ -497,27 +487,8 @@ jobs:
           # the fan-out still fails the job (#747).
           FREEDOM_IPFSD_SMOKE_ISSUE_102: '1'
 
-      # ── was the `radicle-addon-load` job ──
-      # freedom-radicled runs Radicle (freedom-core design 0008, step 7); the
-      # libradicle add-on is development builds' rollback
-      # (FREEDOM_RADICLE_BACKEND=addon), and packaged builds still ship it,
-      # unloaded, until it is removed (0008, Rollback). So every release asset
-      # still has to download, verify against the in-repo pinned checksums,
-      # load, and answer a native call on the platform it ships for.
-      # Modelled on the Myotis addon section below. win-arm64 has no hosted runner: it is
-      # downloaded and checksum-verified on windows-latest (a foreign-arch library
-      # cannot be dlopen'ed), which is what catches a missing or re-published asset.
-      - name: Download this runner's libradicle addon
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        run: npm run radicle:download -- ${{ matrix.radicle_flags }}
-
-      - name: Load addon and verify exports
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        run: node scripts/check-radicle-addon.js radicle-bin/${{ matrix.radicle }}/libradicle.node
-
-      # The rollback runs the add-on only under freedom-radicled's hold-lock
-      # on its home (design 0008, Rollback): with the binary here, the
-      # rollback's contract suite below runs the add-on under the real gate.
+      # freedom-radicled runs Radicle (freedom-core design 0008, step 7): its
+      # real-binary suites below run on this runner's binary.
       - name: Download freedom-radicled binaries
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         timeout-minutes: 7
@@ -526,25 +497,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      # The Radicle backend contract (freedom-core design 0008, "Tests
-      # first") on the rollback: the golden vectors and the exports'
-      # contract, against this runner's add-on (FREEDOM_RADICLE_BACKEND=addon,
-      # which the contract helper selects itself) and the fixture's snapshot,
-      # with no network connection. freedom-radicled, the default, passes the
-      # same suite below. It needs the add-on downloaded above, so it runs here
-      # and not in `test`, where it is skipped.
-      - name: Radicle backend contract suite (the add-on, the rollback)
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        run: npx jest src/main/radicle-backend.contract.test.js
-        env:
-          FREEDOM_RADICLE_BACKEND: addon
-          FREEDOM_RADICLE_CONTRACT_BACKEND: addon
-
       # The Radicle home's gate against the same binary (design 0008, "Spawn
-      # and lock"): a second owner refused; hold-lock and the add-on refused
-      # while a service holds the home; a profile delete and the alias
-      # rewrite refused while another process holds it; and the add-on,
-      # downloaded above, under hold-lock.
+      # and lock"): a second owner refused; hold-lock refused while a service
+      # holds the home; a profile delete and the alias rewrite refused while
+      # another process holds it.
       - name: freedom-radicled gate (real binary)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx jest src/main/radicle/radicled-gate.integration.test.js
@@ -574,8 +530,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
 
       # The node's life on the service against both binaries (design 0008,
-      # "Keys", "The switch" and "When the node can start"): a home the
-      # add-on used, with a stale control socket and the core's key file,
+      # "Keys", "The switch" and "When the node can start"): a home an older
+      # build's add-on used, with a stale control socket and the core's key file,
       # switched once and run as the vault's identity; the key's bytes on
       # neither pipe nor in main's log; no spawn while the vault is locked;
       # a throwaway key without a vault. Under a SOCKS policy at a closed
@@ -588,8 +544,8 @@ jobs:
           FREEDOM_RADICLED_PATH: ${{ github.workspace }}/freedom-radicled-bin/${{ matrix.radicled }}
           FREEDOM_CORED_PATH: ${{ github.workspace }}/freedom-cored-bin/${{ matrix.target }}/freedom-cored
 
-      # The same Radicle backend contract on the service, the default
-      # (design 0008, "Tests first" and "JSON results"): the suite against
+      # The Radicle backend contract on the service (design 0008, "Tests
+      # first" and "JSON results"): the suite against
       # the downloaded freedom-radicled, through main's manager and
       # radicle-embedded.js. The golden read vectors byte
       # for byte, the design's deviations asserted as such; callStream and
@@ -602,7 +558,6 @@ jobs:
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx jest src/main/radicle-backend.contract.test.js
         env:
-          FREEDOM_RADICLE_CONTRACT_BACKEND: radicled
           FREEDOM_RADICLED_PATH: ${{ github.workspace }}/freedom-radicled-bin/${{ matrix.radicled }}
 
       # The network operations on the same binary (design 0008, Methods
@@ -617,10 +572,10 @@ jobs:
         env:
           FREEDOM_RADICLED_PATH: ${{ github.workspace }}/freedom-radicled-bin/${{ matrix.radicled }}
 
-      # The last features only the add-on served, on the same binary (design
-      # 0008, "Identity changes" and "JSON results"), through main's manager,
+      # The alias and the listings on the same binary (design 0008,
+      # "Identity changes" and "JSON results"), through main's manager,
       # radicle-embedded.js, the provider and the GitHub bridge, on the
-      # contract fixture's home: a page's listSeededRepos is the add-on's own
+      # contract fixture's home: a page's listSeededRepos is the service's
       # listing; the bridge finds an imported repository by its description;
       # and the Nodes tab's alias change stops the node, rewrites config.json
       # under hold-lock, and the node started again runs as the new alias.
@@ -663,12 +618,6 @@ jobs:
           FREEDOM_CORE_SWARM_VECTORS: ${{ github.workspace }}/.freedom-core/vectors
           FREEDOM_CORED_PATH: ${{ github.workspace }}/freedom-cored-bin/${{ matrix.target }}/${{ runner.os == 'Windows' && 'freedom-cored.exe' || 'freedom-cored' }}
 
-      # No hosted arm64 Windows runner exists, so the asset is at least proven
-      # to be published and to match the pinned SHA256SUMS.
-      - name: Verify the win-arm64 release asset
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' && (matrix.radicle == 'win-x64') }}
-        run: npm run radicle:download -- --win --arm64
-
       # ── was the `myotis-addon-load` job ──
       # Load every native Myotis addon target that release packaging requires.
       # The live network proof below remains one representative architecture per
@@ -709,130 +658,6 @@ jobs:
         run: node -e "const {abi:expected}=require('./scripts/myotis-release.json'); const addon=require('./'+process.env.MYOTIS_ADDON); const abi=addon.init(); if(abi!==expected) throw new Error('Expected ABI '+expected+', got '+abi); if(typeof addon.createWithCheckpoint!=='function') throw new Error('Missing checkpoint import API'); console.log(process.platform+'-'+process.arch+' ABI '+abi);"
         env:
           MYOTIS_ADDON: ${{ matrix.myotis_addon }}
-
-  # Whether a pull request touches what the Radicle cost measurement
-  # measures: the Radicle backends, their manager and handlers, the service
-  # client and its frames, main's dweb admission the service's reads take,
-  # the measurement, its helpers and its fixture, the pinned add-on's and
-  # binary's fetch, the dependencies, and this workflow. Anything else
-  # can't move the numbers.
-  radicle-changed:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      radicle: ${{ steps.filter.outputs.radicle }}
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Decide whether the Radicle backends changed
-        id: filter
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.base_ref }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT" != "pull_request" ]; then
-            echo "not a pull request — measuring"
-            echo "radicle=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          git fetch --no-tags origin "$BASE"
-          changed=$(git diff --no-renames --name-only "origin/$BASE...HEAD")
-          echo "$changed"
-          # No `-q`, as in the gates above: a >64 KiB path list would kill
-          # the `echo` with SIGPIPE, which `pipefail` turns into `radicle=false`.
-          if echo "$changed" | grep -E '^(src/main/radicle/|src/main/radicle-(embedded|manager|api-protocol)\.js|src/main/core/(service-client|frame)\.js|src/main/private/private-log-context\.js|src/main/dweb/(fetch-admission|plan-executor)\.js|src/shared/radicle-addon-version\.js|test/helpers/(radicle-contract-backends|radicle-cost-report|radicle-fixture|radicle-seal|main-process-test-utils)\.js|test/fixtures/radicle-contract/|scripts/(fetch-freedom-radicled|fetch-radicle-addon)\.js|scripts/lib/(freedom-core-release|fetch-with-retry)\.js|package(-lock)?\.json|\.github/workflows/ci\.yml)' >/dev/null; then
-            echo "radicle=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "radicle=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  # What serving Radicle from freedom-radicled costs against the add-on
-  # (freedom-core design 0008, "Gates"), on the same runner, through `rad:`'s
-  # own handler: the metadata read (`repo_info` + `tree_at` on the contract
-  # fixture) and the time to the last byte of a 1 MiB text blob through
-  # `/blob/`, with 0008's gates enforced: the service's median at most 5 ms
-  # and 10 ms slower than the add-on's. Medians of hundreds of interleaved
-  # rounds after a discarded warm-up, and a gate that misses is measured
-  # once more and judged on both runs' samples pooled:
-  # a noisy run doesn't fail the job alone, and a luckier one doesn't pass
-  # it alone. A miss names both medians. The table goes to the step summary,
-  # and the numbers to an artifact. Both backends are this runner's: the
-  # add-on and freedom-radicled for mac-arm64, linux-x64 and win-x64.
-  radicle-cost:
-    needs: radicle-changed
-    if: ${{ !cancelled() && needs.radicle-changed.outputs.radicle != 'false' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: linux-x64
-            node_target: linux-x64
-            radicle_flags: --linux --x64
-          - os: macos-15
-            target: mac-arm64
-            node_target: darwin-arm64
-            radicle_flags: --mac --arm64
-          - os: windows-latest
-            target: win-x64
-            node_target: win32-x64
-            radicle_flags: --win --x64
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Install dependencies
-        uses: ./.github/actions/install-node-deps
-        with:
-          ignore-scripts: 'true'
-
-      - name: Assert the runner's target
-        run: node -e "const target = process.platform + '-' + process.arch; if (target !== process.env.EXPECTED_TARGET) { console.error('Expected ' + process.env.EXPECTED_TARGET + ' runner, got ' + target); process.exit(1); } console.log(target);"
-        env:
-          EXPECTED_TARGET: ${{ matrix.node_target }}
-
-      - name: Download this runner's libradicle addon
-        run: npm run radicle:download -- ${{ matrix.radicle_flags }}
-
-      - name: Download freedom-radicled binaries
-        timeout-minutes: 7
-        shell: bash
-        run: bash scripts/ci/hang-watchdog.sh 300 node scripts/fetch-freedom-radicled.js
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Measure freedom-radicled against the add-on
-        run: npx jest src/main/radicle/radicle-backend.cost.test.js
-        env:
-          FREEDOM_RADICLE_COST: '1'
-          # 0008's Gates guard freedom-radicled before it becomes the
-          # default: a miss fails the job.
-          FREEDOM_RADICLE_COST_ENFORCE: '1'
-          FREEDOM_RADICLE_COST_OUT: radicle-cost-${{ matrix.target }}.json
-
-      - name: Upload the cost numbers
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: radicle-cost-${{ matrix.target }}
-          path: radicle-cost-${{ matrix.target }}.json
-          if-no-files-found: warn
 
   # Grouped job; see the note above `native-addons`.
   #
@@ -2551,18 +2376,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      # `page-radicle-seed`, `radicle-private-seed` and `page-radicle-sign`
-      # run main's manager over the add-on's calls stubbed in main: the
-      # rollback (FREEDOM_RADICLE_BACKEND=addon), which runs only under
-      # freedom-radicled's hold-lock (freedom-core design 0008, Rollback).
-      - name: Download freedom-radicled binaries
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        timeout-minutes: 7
-        shell: bash
-        run: bash scripts/ci/hang-watchdog.sh 300 node scripts/fetch-freedom-radicled.js
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-
       # ── was the `e2e-tabs` job ──
       # Tab activation, link dispositions and menu dismissal are all about *focus*
       # — which of the shell and the guest `<webview>` owns the keyboard — and no
@@ -3474,8 +3287,6 @@ jobs:
         native-addons,
         packed-asar-contents,
         profile-move-held,
-        radicle-changed,
-        radicle-cost,
         renderer-changed,
         test,
         zizmor,

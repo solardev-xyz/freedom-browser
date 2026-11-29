@@ -1307,12 +1307,6 @@ describe('vaultBackend', () => {
     expect(typeof load(null).vaultBackend.onVaultEvent(() => {})).toBe('function');
   });
 
-  test('radicle DID from raw public key bytes', async () => {
-    const core = new FakeCore((method, params) => ({ did: `did:key:${params.public_key}` }));
-    const { vaultBackend } = load(core);
-    await expect(vaultBackend.radicleDid(Uint8Array.from([1, 255]))).resolves.toBe('did:key:01ff');
-  });
-
   test("every request carries its method's hang watchdog (design 0001)", async () => {
     // 45 s on the vault queue (its 30 s deadline + 15 s), 135 s for a
     // session (120 s + 15 s: `phone.result`, which may read the network for
@@ -1404,7 +1398,6 @@ describe('vaultBackend', () => {
     await vaultBackend.exportMnemonic('password2');
     await vaultBackend.exportPrivateKey('password2', 0);
     await vaultBackend.addresses({ accounts: [0] });
-    await vaultBackend.radicleDid(Uint8Array.from([1]));
     await vaultBackend.sealRadicleKey(Buffer.alloc(32, 9).toString('base64'));
     await vaultBackend.sign.transaction(key, {});
     await vaultBackend.sign.message(key, Uint8Array.from([1]));

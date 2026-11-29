@@ -2,11 +2,10 @@
  * The last three features only the add-on served, on the real
  * freedom-radicled (freedom-core design 0008, "Identity changes", "JSON
  * results" and the parity table), through the production manager,
- * radicle-embedded.js, the provider's IPC and github-bridge.js under
- * `FREEDOM_RADICLE_BACKEND=service`: the contract suite's radicled backend
- * (test/helpers/radicle-contract-backends.js), its fixture's home, and its
- * key sealed to the process. Skipped unless FREEDOM_RADICLED_PATH names a
- * build, e.g.
+ * radicle-embedded.js, the provider's IPC and github-bridge.js: the
+ * contract suite's backend (test/helpers/radicle-contract-backends.js), its
+ * fixture's home, and its key sealed to the process. Skipped unless
+ * FREEDOM_RADICLED_PATH names a build, e.g.
  *   FREEDOM_RADICLED_PATH=freedom-radicled-bin/linux-x64/freedom-radicled \
  *     npx jest src/main/radicle/radicled-parity.integration
  *
@@ -67,7 +66,7 @@ function buildWorkingCopy(dir) {
   git(['update-ref', 'refs/heads/main', git(['commit-tree', tree, '-m', 'Mirrored'])]);
 }
 
-describeIfBinary('the add-on-only features on the real freedom-radicled', () => {
+describeIfBinary('the features only the add-on served, on the real freedom-radicled', () => {
   let home;
   let backend;
   let manager;
@@ -75,11 +74,11 @@ describeIfBinary('the add-on-only features on the real freedom-radicled', () => 
   let ipcMain;
 
   beforeAll(async () => {
-    const { BACKENDS } = require('../../../test/helpers/radicle-contract-backends');
+    const { loadRadicledBackend } = require('../../../test/helpers/radicle-contract-backends');
     const { restoreSnapshot } = require('../../../test/helpers/radicle-fixture');
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'radicled-parity-'));
     restoreSnapshot(home);
-    backend = await BACKENDS.radicled.load({ home });
+    backend = await loadRadicledBackend({ home });
     // Loaded with the manager, in its module registry.
     manager = backend.manager;
     ipcMain = require('electron').ipcMain;

@@ -9,12 +9,12 @@
  * On a named catalog profile laid out as a packaged build lays it out, with
  * a test vault whose derived Radicle key is known (the `abandon … about`
  * mnemonic):
- * - **the switch, from a home the add-on used:** the core's derived key
- *   file in `keys/`, and a control socket a killed add-on left. The start
- *   removes the socket under the real `hold-lock`, the service answers
- *   `key_file_present`, the core switches the home (no key file left), and
- *   the start runs once more, as the vault's identity; then a stop, proved
- *   by the exit;
+ * - **the switch, from a home an older build's add-on used:** the core's
+ *   derived key file in `keys/`, and a control socket that add-on left when
+ *   it was killed. The start removes the socket under the real `hold-lock`,
+ *   the service answers `key_file_present`, the core switches the home (no
+ *   key file left), and the start runs once more, as the vault's identity;
+ *   then a stop, proved by the exit;
  * - **ciphertext only through main:** a recorder on both pipes of each
  *   process (main ⇄ freedom-radicled, main ⇄ freedom-cored) and on main's
  *   log never finds the key's 32 bytes, raw, in hex or in base64;
@@ -250,9 +250,9 @@ describeIfBinaries('the Radicle node on the real freedom-radicled and freedom-co
     "a home the add-on used: the socket goes under the gate, the core switches it once, and the node runs as the vault's identity; the key crosses no pipe and no log",
     async () => {
       const derived = await vaultBackend.addresses();
-      // The add-on's home: a configuration that names no peer, the core's
-      // derived key file (today's form of nodes.write_identity), and the
-      // control socket of an add-on that was killed.
+      // The home an older build's add-on left: a configuration that names
+      // no peer, the core's derived key file (the key-file form of
+      // nodes.write_identity), and the control socket of the add-on, killed.
       fs.mkdirSync(home(), { recursive: true, mode: 0o700 });
       fs.writeFileSync(
         path.join(home(), 'config.json'),
@@ -351,8 +351,9 @@ describeIfBinaries('the Radicle node on the real freedom-radicled and freedom-co
       for (const dir of state) expect(fs.existsSync(dir)).toBe(true);
       expect(running.isUp()).toBe(true);
 
-      // Stopped: its exit frees the gate. An add-on's key pair is back in
-      // keys/ (today's form of the write), for the change to remove.
+      // Stopped: its exit frees the gate. A key pair, as an older build's
+      // add-on kept, is back in keys/ (the key-file form of the write), for
+      // the change to remove.
       await running.stop();
       await expect(
         vaultBackend.writeNodeIdentity(

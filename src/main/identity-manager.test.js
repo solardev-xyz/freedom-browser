@@ -41,12 +41,11 @@ function watchMetaWrites() {
 }
 
 // The Radicle home's gate (radicle/radicled-gate.js), faked for every load
-// (a registration outlives resetModules): held at once, unless a test sets
-// `refuse`. `events` records each take and release.
-const mockRadicleGate = { refuse: null, events: [] };
+// (a registration outlives resetModules): held at once. `events` records
+// each take and release.
+const mockRadicleGate = { events: [] };
 jest.mock('./radicle/radicled-gate', () => ({
   withRadicleGate: async (home, fn) => {
-    if (mockRadicleGate.refuse) throw mockRadicleGate.refuse;
     mockRadicleGate.events.push({ take: home });
     try {
       return await fn({ gated: true, held: () => true });
@@ -62,21 +61,7 @@ const ENV_KEYS = [
   'FREEDOM_IPFS_DATA',
   'FREEDOM_RADICLE_DATA',
   'FREEDOM_IDENTITY_DATA',
-  'FREEDOM_RADICLE_BACKEND',
 ];
-
-// The add-on's tests select it (FREEDOM_RADICLE_BACKEND=addon, development
-// builds' rollback): freedom-radicled is the default (freedom-core design
-// 0008, step 7; the radicled step-5 plan's B16). The service's tests select
-// it themselves.
-const originalRadicleBackend = process.env.FREEDOM_RADICLE_BACKEND;
-beforeEach(() => {
-  process.env.FREEDOM_RADICLE_BACKEND = 'addon';
-});
-afterAll(() => {
-  if (originalRadicleBackend === undefined) delete process.env.FREEDOM_RADICLE_BACKEND;
-  else process.env.FREEDOM_RADICLE_BACKEND = originalRadicleBackend;
-});
 
 function snapshotEnv() {
   return Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
@@ -192,7 +177,6 @@ function makeVaultBackendMock({ exists = true, unlocked = true, accounts = {} } 
         ? { status: 'installed', address: '0xbee' }
         : { status: 'installed', did: 'did:key:zTest', node_id: 'zTest' }
     ),
-    radicleDid: jest.fn(async () => 'did:key:zTest'),
   };
 }
 
@@ -295,13 +279,14 @@ describe('identity-manager profile paths', () => {
     expect(mod.getRadicleDataDir()).toBe(radicleDir);
 
     // The core writes the node identities, into the profile's directories,
-    // with the profile's Bee ports.
+    // with the profile's Bee ports; Radicle's is the service's identity
+    // change, which writes no key file.
     expect(backend.writeNodeIdentity).toHaveBeenCalledWith(
       { node: 'bee', data_dir: antDir, api_port: 11644, p2p_port: 12644 },
       expect.any(String)
     );
     expect(backend.writeNodeIdentity).toHaveBeenCalledWith(
-      { node: 'radicle', home: radicleDir, alias: 'ProfileAlias' },
+      { node: 'radicle', home: radicleDir, alias: 'ProfileAlias', custody: 'sealed', wipe: true },
       expect.any(String)
     );
     expect(backend.writeNodeIdentity).toHaveBeenCalledTimes(2);
@@ -1955,47 +1940,14 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
     );
   }
 
-  function seedRadicleInjected() {
-    fs.mkdirSync(path.join(dataDirs.radicle, 'keys'), { recursive: true });
-    fs.writeFileSync(path.join(dataDirs.radicle, 'keys', 'radicle'), 'key');
-  }
-
-  // Plan B10: the freedom-radicled service's status reads no keys/
-  // (radicle-generation-identity.test.js); the add-on keeps today's.
-  test("on the add-on, a locked vault's status still reads the key file's DID, and carries no service identity", async () => {
-    seedRadicleInjected();
-    const u32 = (n) => {
-      const b = Buffer.alloc(4);
-      b.writeUInt32BE(n);
-      return b;
-    };
-    const blob = Buffer.concat([u32(11), Buffer.from('ssh-ed25519'), u32(32), Buffer.alloc(32, 9)]);
-    fs.writeFileSync(
-      path.join(dataDirs.radicle, 'keys', 'radicle.pub'),
-      `ssh-ed25519 ${blob.toString('base64')} me`
-    );
-    const backend = makeVaultBackendMock();
-    const mgr = loadIdentityManager(dataDirs, null, backend);
-    await mgr.createNewVault('password-123');
-    backend.state.unlocked = false;
-
-    const status = await mgr.getIdentityStatus();
-
-    expect(status).toMatchObject({
-      radicleInjected: true,
-      addresses: { radicleDid: 'did:key:zTest' },
-    });
-    expect(status).not.toHaveProperty('radicle');
-    expect(backend.radicleDid).toHaveBeenCalledWith(Buffer.alloc(32, 9));
-  });
-
   test('force reinjection reports no node for restart: both restart themselves (R-8)', async () => {
-    // Bee/Radicle are injected. A stale IPFS identity metadata file from older
-    // builds must be ignored because native freedom-ipfs now reports ephemeral
-    // identity mode instead of a prepared durable PeerID.
+    // Bee is injected; Radicle's identity arrives sealed at each start, so
+    // its forced re-injection is an identity change. A stale IPFS identity
+    // metadata file from older builds must be ignored because native
+    // freedom-ipfs now reports ephemeral identity mode instead of a prepared
+    // durable PeerID.
     seedBeeInjected();
     seedIpfsIdentityMetadata();
-    seedRadicleInjected();
 
     const mgr = loadIdentityManager(dataDirs);
     await mgr.createNewVault('password-123');
@@ -2017,161 +1969,6 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
     });
   });
 
-  // R-8 on integration: the core writes the key (vaultBackend.writeNodeIdentity),
-  // so these script the core's mock instead of the JS identity module.
-  async function loadForRekey() {
-    seedRadicleInjected();
-    const storage = path.join(dataDirs.radicle, 'storage');
-    fs.mkdirSync(storage, { recursive: true });
-    const keyPath = path.join(dataDirs.radicle, 'keys', 'radicle');
-    const backend = makeVaultBackendMock();
-    const mgr = loadIdentityManager(dataDirs, null, backend);
-    const guard = require('./core/node-identity-guard');
-    guard.setStartupRecovery(null);
-    await mgr.createNewVault('password-123');
-    backend.writeNodeIdentity.mockClear();
-    return { mgr, backend, guard, storage, keyPath };
-  }
-
-  test('a Radicle re-key stops the node first, then wipes and writes the key (R-8)', async () => {
-    const { mgr, backend, guard, storage } = await loadForRekey();
-    const steps = [];
-    const write = backend.writeNodeIdentity.getMockImplementation();
-    backend.writeNodeIdentity.mockImplementation(async (spec, ...rest) => {
-      steps.push(`key written (storage ${fs.existsSync(storage) ? 'kept' : 'wiped'})`);
-      return write(spec, ...rest);
-    });
-    mgr.setRadicleLifecycle({
-      withStopped: async (work) => {
-        steps.push('stopped');
-        try {
-          return await work();
-        } finally {
-          steps.push(`restart (${guard.nodeBlockReason('radicle') ? 'blocked' : 'allowed'})`);
-        }
-      },
-    });
-
-    await expect(mgr.injectRadicleIdentity('Alias')).resolves.toEqual({
-      did: 'did:key:zTest',
-    });
-    expect(steps).toEqual(['stopped', 'key written (storage wiped)', 'restart (allowed)']);
-    expect(backend.writeNodeIdentity).toHaveBeenCalledTimes(1);
-    expect(backend.writeNodeIdentity).toHaveBeenCalledWith(
-      expect.objectContaining({ node: 'radicle', alias: 'Alias' }),
-      expect.any(String)
-    );
-    // The add-on's form, which writes the key it loads (plan B12).
-    const [spec] = backend.writeNodeIdentity.mock.calls[0];
-    expect(spec).not.toHaveProperty('custody');
-    expect(spec).not.toHaveProperty('wipe');
-  });
-
-  // freedom-core design 0008, "Spawn and lock": the wipe runs under the
-  // home's gate, which is let go before the core's write takes it.
-  test("a Radicle re-key wipes under the home's gate, and lets it go before the core's write", async () => {
-    const { mgr, backend, storage } = await loadForRekey();
-    mockRadicleGate.events = [];
-    const steps = [];
-    const write = backend.writeNodeIdentity.getMockImplementation();
-    backend.writeNodeIdentity.mockImplementation(async (spec, ...rest) => {
-      steps.push({ write: spec.home, events: [...mockRadicleGate.events] });
-      return write(spec, ...rest);
-    });
-    mgr.setRadicleLifecycle({ withStopped: (work) => work() });
-
-    await expect(mgr.injectRadicleIdentity('Alias')).resolves.toEqual({ did: 'did:key:zTest' });
-    expect(fs.existsSync(storage)).toBe(false);
-    expect(steps).toEqual([
-      {
-        write: dataDirs.radicle,
-        events: [{ take: dataDirs.radicle }, { release: dataDirs.radicle }],
-      },
-    ]);
-  });
-
-  test("a Radicle re-key the home's gate refuses touches nothing, and blocks nothing", async () => {
-    const { mgr, backend, guard, storage, keyPath } = await loadForRekey();
-    const held = Object.assign(
-      new Error('The Radicle data is in use by another process. Close it and try again.'),
-      { name: 'RadicleGateError', code: 'lock_held' }
-    );
-    mockRadicleGate.refuse = held;
-    mgr.setRadicleLifecycle({ withStopped: (work) => work() });
-
-    try {
-      await expect(mgr.injectRadicleIdentity('Alias')).rejects.toBe(held);
-    } finally {
-      mockRadicleGate.refuse = null;
-    }
-    expect(fs.existsSync(storage)).toBe(true);
-    expect(fs.readFileSync(keyPath, 'utf8')).toBe('key');
-    expect(backend.writeNodeIdentity).not.toHaveBeenCalled();
-    expect(guard.nodeBlockReason('radicle')).toBeNull();
-  });
-
-  test('a Radicle re-key wipes nothing before the stop completes (R-8)', async () => {
-    const { mgr, backend, storage } = await loadForRekey();
-    let finishStop;
-    mgr.setRadicleLifecycle({
-      withStopped: async (work) => {
-        await new Promise((resolve) => {
-          finishStop = resolve;
-        });
-        return work();
-      },
-    });
-
-    const injecting = mgr.injectRadicleIdentity('Alias');
-    // The home's preparation runs on the thread pool (prepareRadicleDataDir's
-    // asynchronous probes): turns until the stop begins, not a fixed few.
-    for (let i = 0; i < 5000 && !finishStop; i += 1) await new Promise((r) => setImmediate(r));
-    expect(finishStop).toEqual(expect.any(Function));
-    // Anything that ran outside the section has had its turn by now.
-    for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
-    expect(fs.existsSync(storage)).toBe(true);
-    expect(backend.writeNodeIdentity).not.toHaveBeenCalled();
-
-    finishStop();
-    await expect(injecting).resolves.toEqual({ did: 'did:key:zTest' });
-    expect(fs.existsSync(storage)).toBe(false);
-    expect(backend.writeNodeIdentity).toHaveBeenCalledTimes(1);
-  });
-
-  test('a Radicle re-key whose node will not stop leaves storage/ and the key (R-8)', async () => {
-    const { mgr, backend, guard, storage, keyPath } = await loadForRekey();
-    mgr.setRadicleLifecycle({
-      withStopped: async () => {
-        throw new Error('The Radicle node did not stop, so its data was not reset');
-      },
-    });
-
-    await expect(mgr.injectRadicleIdentity('Alias')).rejects.toThrow('did not stop');
-    expect(fs.existsSync(storage)).toBe(true);
-    expect(fs.readFileSync(keyPath, 'utf8')).toBe('key');
-    expect(backend.writeNodeIdentity).not.toHaveBeenCalled();
-    // Nothing was wiped, so nothing blocks the node.
-    expect(guard.nodeBlockReason('radicle')).toBeNull();
-  });
-
-  test('a failed Radicle key write keeps the node blocked for the restart (R-8)', async () => {
-    const { mgr, backend, guard } = await loadForRekey();
-    backend.writeNodeIdentity.mockResolvedValueOnce({ status: 'corrupt', reconciled: true });
-    let atRestart;
-    mgr.setRadicleLifecycle({
-      withStopped: async (work) => {
-        try {
-          return await work();
-        } finally {
-          atRestart = guard.nodeBlockReason('radicle');
-        }
-      },
-    });
-
-    await expect(mgr.injectRadicleIdentity('Alias')).rejects.toThrow('(corrupt)');
-    expect(atRestart).toMatch(/set up node identities again/);
-  });
-
   test('first-time injection reports nothing for restart', async () => {
     const mgr = loadIdentityManager(dataDirs);
     await mgr.createNewVault('password-123');
@@ -2188,20 +1985,21 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
   });
 
   // #513: an older profile's Radicle home is carried into the short home
-  // asynchronously. Injection must wait for that to land before judging
-  // whether Radicle already has an identity — otherwise it reads "missing",
-  // re-injects, and wipes the node/cobs/storage that were on their way in.
-  test('waits for a pending Radicle home migration before judging injection', async () => {
+  // asynchronously. Injection waits for that to land, and a non-forced one
+  // changes no identity: the node/cobs/storage on their way in are kept.
+  test('waits for a pending Radicle home migration, and a non-forced injection writes nothing over it', async () => {
+    const backend = makeVaultBackendMock();
+    let landed = false;
     const mgr = loadMainModule(require.resolve('./identity-manager'), {
       extraMocks: {
-        ...vaultBackendMocks(makeVaultBackendMock()),
+        ...vaultBackendMocks(backend),
         [require.resolve('./profile-paths')]: () => ({
           ...jest.requireActual('./profile-paths'),
           prepareRadicleDataDir: async () => {
             await new Promise((r) => setTimeout(r, 10));
-            // The migration lands: identity and seeded storage arrive.
-            seedRadicleInjected();
+            // The migration lands: the seeded storage arrives.
             fs.mkdirSync(path.join(dataDirs.radicle, 'storage', 'repo'), { recursive: true });
+            landed = true;
             return dataDirs.radicle;
           },
         }),
@@ -2209,10 +2007,17 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
       userDataDir: dataDirs.identity,
     }).mod;
     await mgr.createNewVault('password-123');
+    const withStopped = jest.fn((work) => work());
+    mgr.setRadicleLifecycle({ withStopped });
 
     const results = await mgr.injectAllIdentities('FreedomBrowser', false);
 
-    expect(results.radicle).toMatchObject({ alreadyInjected: true });
+    expect(landed).toBe(true);
+    expect(results.radicle).toEqual({ did: 'did:key:zTest' });
+    expect(withStopped).not.toHaveBeenCalled();
+    expect(
+      backend.writeNodeIdentity.mock.calls.filter(([spec]) => spec.node === 'radicle')
+    ).toEqual([]);
     expect(fs.existsSync(path.join(dataDirs.radicle, 'storage', 'repo'))).toBe(true);
   });
 
@@ -2333,9 +2138,9 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
 });
 
 // freedom-core design 0008, "Identity changes" (the radicled step-5 plan's
-// B12): on the service, the default since B16, an identity change is the
-// core's journaled write with `custody: 'sealed'` and `wipe: true`, between
-// the service's stop and its start. Main removes nothing and writes no key;
+// B12): on the service, an identity change is the core's journaled write
+// with `custody: 'sealed'` and `wipe: true`, between the service's stop and
+// its start. Main removes nothing and writes no key;
 // the core's mock does what the core does (the wipe, the key files'
 // removal, the config) and answers as scripted.
 describe('Radicle identity changes on the service (0008, Identity changes)', () => {
@@ -2357,7 +2162,6 @@ describe('Radicle identity changes on the service (0008, Identity changes)', () 
     process.env.FREEDOM_ANT_DATA = dataDirs.bee;
     process.env.FREEDOM_IPFS_DATA = dataDirs.ipfs;
     process.env.FREEDOM_RADICLE_DATA = dataDirs.radicle;
-    process.env.FREEDOM_RADICLE_BACKEND = 'service';
     mockRadicleGate.events = [];
   });
 
@@ -2470,6 +2274,51 @@ describe('Radicle identity changes on the service (0008, Identity changes)', () 
     // nothing: its removals go through fs-offload.
     expect(mockRadicleGate.events).toEqual([]);
     expect(removePath).not.toHaveBeenCalled();
+  });
+
+  // R-8: the core's write, and so its wipe, runs only once the stop has
+  // completed.
+  test('nothing is written before the stop completes (R-8)', async () => {
+    const { mgr, backend } = await load();
+    let finishStop;
+    mgr.setRadicleLifecycle({
+      withStopped: async (work) => {
+        await new Promise((resolve) => {
+          finishStop = resolve;
+        });
+        return work();
+      },
+    });
+
+    const changing = mgr.injectRadicleIdentity('Alias');
+    // The home's preparation runs on the thread pool (prepareRadicleDataDir's
+    // asynchronous probes): turns until the stop begins, not a fixed few.
+    for (let i = 0; i < 5000 && !finishStop; i += 1) await new Promise((r) => setImmediate(r));
+    expect(finishStop).toEqual(expect.any(Function));
+    // Anything that ran outside the section has had its turn by now.
+    for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
+    expect(writes(backend)).toEqual([]);
+    for (const dir of STATE) expect(fs.existsSync(home(dir, 'data'))).toBe(true);
+
+    finishStop();
+    await expect(changing).resolves.toEqual({ did: 'did:key:zTest' });
+    expect(writes(backend)).toHaveLength(1);
+    for (const dir of STATE) expect(fs.existsSync(home(dir))).toBe(false);
+  });
+
+  test('a node that will not stop: nothing is written or wiped, and nothing blocks the node (R-8)', async () => {
+    const { mgr, backend, guard } = await load();
+    mgr.setRadicleLifecycle({
+      withStopped: async () => {
+        throw new Error('freedom-radicled did not exit');
+      },
+    });
+
+    await expect(mgr.injectRadicleIdentity('Alias')).rejects.toThrow('freedom-radicled did not exit');
+    expect(writes(backend)).toEqual([]);
+    for (const dir of STATE) expect(fs.existsSync(home(dir, 'data'))).toBe(true);
+    expect(keysLeft().sort()).toEqual(['radicle', 'radicle.pub']);
+    expect(guard.nodeBlockReason('radicle')).toBeNull();
   });
 
   test('a write that failed partway (pending_recovery) keeps the node stopped and blocked; the retry finishes it, and the node starts', async () => {
@@ -3118,8 +2967,6 @@ describe('node identities are written into owner-only roots (K-3)', () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-roots-'));
     envSnapshot = snapshotEnv();
     for (const key of ENV_KEYS) delete process.env[key];
-    // The key file's write is the add-on's (the rollback).
-    process.env.FREEDOM_RADICLE_BACKEND = 'addon';
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(console, 'warn').mockImplementation(() => {});
   });
@@ -3166,7 +3013,7 @@ describe('node identities are written into owner-only roots (K-3)', () => {
         expect.any(String)
       );
       expect(backend.writeNodeIdentity).toHaveBeenCalledWith(
-        { node: 'radicle', home: radicleDir, alias: 'Alias' },
+        { node: 'radicle', home: radicleDir, alias: 'Alias', custody: 'sealed', wipe: true },
         expect.any(String)
       );
       expect(modeAtWrite).toEqual({ bee: 0o700, radicle: 0o700 });

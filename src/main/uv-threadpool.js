@@ -2,12 +2,10 @@
  * Size of Node's libuv threadpool in the main process (#514).
  *
  * The pool runs every async `fs` call, `dns.lookup`, zlib and crypto job in
- * main, plus every libradicle N-API call: each addon export is an async
- * task that holds a pool thread until it returns, so a clone or a seed
- * connect occupies one for as long as it runs (seconds to minutes; the
- * timeout argument is not a hard bound). libuv's default is four threads,
- * so a couple of clones and a seed connect leave async fs and DNS queued
- * behind them.
+ * main, and native add-ons' async work (Myotis among them). The in-process
+ * Radicle node, whose clones and seed connects each held a pool thread for
+ * seconds to minutes, made the default of four too small; it now runs in
+ * freedom-radicled, and the size stays.
  *
  * libuv reads UV_THREADPOOL_SIZE once, when the pool is first used, so this
  * must run before anything in main queues pool work — it is the first

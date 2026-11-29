@@ -62,7 +62,6 @@ describe('profile paths', () => {
     expect(paths.getMyotisDataDir('gnosis')).toBe(path.join(userDataDir, 'myotis', 'gnosis'));
     expect(paths.getTorDataDir()).toBe(path.join(userDataDir, 'tor-data'));
     expect(paths.getRadicleDataDir()).toBe(path.join(userDataDir, 'radicle-data'));
-    expect(paths.getProfileTempDir()).toBe(path.join(userDataDir, 'tmp'));
     expect(paths.getQuickUnlockCredentialPath()).toBe(
       path.join(userDataDir, 'identity', 'quick-unlock.dat')
     );
@@ -70,7 +69,6 @@ describe('profile paths', () => {
     expect(fs.existsSync(path.join(userDataDir, 'identity'))).toBe(true);
     expect(fs.existsSync(path.join(userDataDir, 'ant-data'))).toBe(true);
     expect(fs.existsSync(path.join(userDataDir, 'bee-data'))).toBe(true);
-    expect(fs.existsSync(path.join(userDataDir, 'tmp'))).toBe(true);
   });
 
   // freedom-core design 0017, C1: the core's `--node-root bee=` is the path
@@ -88,16 +86,6 @@ describe('profile paths', () => {
     expect(overridden.getAntDataPath()).toBe(antDir);
     expect(fs.existsSync(antDir)).toBe(false);
     expect(overridden.getAntDataDir()).toBe(antDir);
-  });
-
-  test('creates sanitized profile temp directories', () => {
-    const userDataDir = track(createTempUserDataDir());
-    const paths = loadPaths(userDataDir);
-
-    const tempDir = paths.createProfileTempDir('github bridge!');
-
-    expect(tempDir.startsWith(path.join(userDataDir, 'tmp', 'github-bridge-'))).toBe(true);
-    expect(fs.existsSync(tempDir)).toBe(true);
   });
 
   test('isolates Myotis data between browser profiles', () => {

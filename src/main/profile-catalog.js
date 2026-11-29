@@ -969,7 +969,7 @@ async function lstatIfThere(target) {
  * isn't there: nothing to remove, and nothing to spare.
  *
  * What it guards against: the writers the gates exclude (the core; the IPFS
- * service and the add-on; `hold-lock`), which write on their own only inside
+ * and Radicle services; `hold-lock`), which write on their own only inside
  * their gated directory, a holder ending mid-delete, and a successor taking
  * the gate. Not another process reshaping the profile's tree while the
  * delete runs (renaming its directories, planting links after this check):
@@ -1379,8 +1379,8 @@ async function deleteProfile(appRoot, profileId, expectedDisplayName, options = 
     // A catalog profile's Radicle home (`R/<slot>`, outside its directory)
     // goes under freedom-radicled's gate (design 0008, "Spawn and lock"):
     // `withRadicleGate(dir, fn)` holds it while `fn` runs, so a writer that
-    // holds it (the service, the add-on under hold-lock, the core writing
-    // an identity there) fails the delete before anything is changed. Taken
+    // holds it (the service, the core writing an identity there, the alias
+    // rewrite) fails the delete before anything is changed. Taken
     // last: the core's lifetime lock, then the nodes' gates. This is main's
     // interim for design 0013's "Deletion", which holds every gate.
     //

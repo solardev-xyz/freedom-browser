@@ -383,9 +383,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      - name: Download libradicle addon
-        run: npm run radicle:download -- --mac --arm64
-
       - name: Download official Myotis addon
         run: npm run myotis:download
         env:
@@ -692,9 +689,6 @@ jobs:
         run: bash scripts/ci/hang-watchdog.sh 300 node scripts/fetch-freedom-colibrid.js
         env:
           GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Download libradicle addon
-        run: npm run radicle:download -- --linux --${{ matrix.arch }}
 
       - name: Download official Myotis addon
         run: npm run myotis:download
@@ -1524,9 +1518,6 @@ jobs:
         run: bash scripts/ci/hang-watchdog.sh 300 node scripts/fetch-freedom-colibrid.js
         env:
           GITHUB_TOKEN: ${{ github.token }}
-
-      - name: Download libradicle addon
-        run: npm run radicle:download -- --win --x64
 
       - name: Download official Myotis addon
         run: npm run myotis:download

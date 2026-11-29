@@ -23,24 +23,18 @@ links there rather than restating it.
   `scripts/fetch-freedom-ipfsd.js` (`npm run ipfsd:download`); pin
   `PINNED_RELEASE_TAG` + `PINNED_SHA256SUMS_DIGEST` in that script, and
   `PINNED_IPFSD_VERSION` (below).
-- **Radicle / freedom-radicled** — the Radicle node, a service process
-  released from <https://github.com/solardev-xyz/freedom-core> (design 0008),
-  which every build runs (`radicle-backend-kind.js`). It binds no control
-  socket, so the `rad` CLI can't attach to it. Fetch script
+- **Radicle / freedom-radicled** — the Radicle node (libradicle, from
+  <https://github.com/solardev-xyz/libradicle>, a Rust crate the binary links
+  and attributes in its `THIRD-PARTY-NOTICES`) as a service process released
+  from <https://github.com/solardev-xyz/freedom-core> (design 0008), which
+  every build runs; it replaced the in-process add-on (removed, design 0008
+  step 10). Since
+  [#194](https://github.com/solardev-xyz/freedom-browser/pull/194) there is no
+  `radicle-node`/`radicle-httpd`/CLI path at all. It binds no control socket,
+  so the `rad` CLI can't attach to it. Fetch script
   `scripts/fetch-freedom-radicled.js` (`npm run radicled:download`); pin
   `PINNED_RELEASE_TAG` + `PINNED_SHA256SUMS_DIGEST` in that script, and
   `PINNED_RADICLED_VERSION` (below).
-- **libradicle** — the native Radicle addon (`libradicle.node`) from
-  <https://github.com/solardev-xyz/libradicle>, development builds' rollback
-  (`FREEDOM_RADICLE_BACKEND=addon`, run under freedom-radicled's `hold-lock`
-  and only on a home that still has `keys/radicle`). Packaged builds still
-  ship it, unloaded, until it is removed one stable release after the
-  service ships (design 0008, Rollback). Since
-  [#194](https://github.com/solardev-xyz/freedom-browser/pull/194) there is no
-  `radicle-node`/`radicle-httpd`/CLI path at all. Fetch script
-  `scripts/fetch-radicle-addon.js`; pin = `RADICLE_ADDON_VERSION` in
-  `src/shared/radicle-addon-version.js` plus `PINNED_SHA256SUMS` in the fetch
-  script.
 - **freedom-colibrid** — the Colibri verifier as a service process,
   released from <https://github.com/solardev-xyz/freedom-core> (design
   0014): chain reads' verification and Myotis's checkpoint check, with no
@@ -83,18 +77,18 @@ same shape and is covered by `npm run check-binaries` too.
 | freedom-ipfsd    | `freedom-ipfsd-bin/<os>-<arch>/freedom-ipfsd` (`freedom-ipfsd.exe` on Windows)          | `npm run ipfsd:download`    |
 | freedom-radicled | `freedom-radicled-bin/<os>-<arch>/freedom-radicled` (`freedom-radicled.exe` on Windows) | `npm run radicled:download` |
 | freedom-colibrid | `freedom-colibrid-bin/<os>-<arch>/freedom-colibrid` (`freedom-colibrid.exe` on Windows) | `npm run colibrid:download` |
-| libradicle       | `radicle-bin/<platform>-<arch>/libradicle.node` (the rollback)                          | `npm run radicle:download`  |
 | Arti             | `arti-bin/<platform>-<arch>/arti` (`arti.exe` on Windows)                               | `npm run tor:download`      |
 
 `os`/`arch` are this repo's own names (`mac`/`linux`/`win` × `arm64`/`x64`), not
 Node's. Packaged builds drop the `<os>-<arch>/` level (only the target's own
-binaries ship), so `ant-bin/`, `radicle-bin/` and `arti-bin/` land at
-`<resources>/ant-bin/`, `<resources>/radicle-bin/` and `<resources>/arti-bin/`
-— `extraResources` in `package.json`, read back by `getAntBinaryPath()`
-(`src/main/ant-manager.js`), `candidatePaths()` (`src/main/radicle-embedded.js`)
-and `getArtiBinaryPath()` (`src/main/tor-manager.js`); see also
-`docs/features.md` § the node table. These directories are gitignored, so a
-refresh usually produces no file-tree change.
+binaries ship), so `ant-bin/` and `arti-bin/` land at `<resources>/ant-bin/`
+and `<resources>/arti-bin/`, and each `freedom-<name>-bin/` at
+`<resources>/freedom-<name>/` — `extraResources` in `package.json`, read back
+by `getAntBinaryPath()` (`src/main/ant-manager.js`), `getArtiBinaryPath()`
+(`src/main/tor-manager.js`) and, for freedom-radicled, `getRadicledBinaryPath()`
+(`src/main/radicle/radicled-binary.js`); see also `docs/features.md` § the
+node table. These directories are gitignored, so a refresh usually produces
+no file-tree change.
 
 After any fetch, `npm run check-binaries` checks that every binary/addon a
 target needs is actually on disk (plus, for Myotis, its checkpoint provenance).
@@ -336,13 +330,6 @@ This is the sequence [#387](https://github.com/solardev-xyz/freedom-browser/pull
 
 Same shape, different pin location:
 
-- **libradicle** (the rollback) — bump `RADICLE_ADDON_VERSION` in
-  `src/shared/radicle-addon-version.js` **and** the `tag`/`digest` pair in
-  `PINNED_SHA256SUMS` in `scripts/fetch-radicle-addon.js`, then
-  `npm run radicle:download`. CI's `native-addons` matrix then loads the
-  addon on every runner-available target and checks it against
-  `RADICLE_ADDON_REQUIRED_EXPORTS` (`scripts/check-radicle-addon.js`); win-arm64
-  has no hosted runner, so its asset is only verified against the pinned sums.
 - **Arti** — bump `PINNED_ARTI_VERSION`, and `MIN_RUST_VERSION` in the same
   commit when the release raises its MSRV. Arti is compiled, so its bump has
   extra steps (CLI/`arti.toml` key changes read against
@@ -351,15 +338,14 @@ Same shape, different pin location:
   [`release-process.md` § Bundled binaries](release-process.md), not repeated
   here.
 
-**Trust roots differ, so check which one you are updating.** Ant and libradicle
-each pin the sha256 of the release's own `SHA256SUMS` asset in-repo
-(`PINNED_SHA256SUMS_DIGEST` / `PINNED_SHA256SUMS`), because that file ships
-from the same mutable GitHub release as the binaries and proves nothing on its
-own. freedom-ipfs skips the sums file and pins each asset's sha256 directly.
-Arti pins a crates.io version, and cargo does the fetching and verification;
-the patched Windows build additionally pins the sha256 of the `arti` and
-`saturating-time` crates it downloads itself, because `cargo install --path`
-no longer checks the top-level crate.
+**Trust roots differ, so check which one you are updating.** Ant pins the
+sha256 of the release's own `SHA256SUMS` asset in-repo
+(`PINNED_SHA256SUMS_DIGEST`), because that file ships from the same mutable
+GitHub release as the binaries and proves nothing on its own. Arti pins a
+crates.io version, and cargo does the fetching and verification; the patched
+Windows build additionally pins the sha256 of the `arti` and `saturating-time`
+crates it downloads itself, because `cargo install --path` no longer checks
+the top-level crate.
 All the downloaders share one retry/timeout/redirect policy,
 `scripts/lib/fetch-with-retry.js`; `release-process.md` § Bundled binaries has
 the full policy and the per-binary authoritative-source table.

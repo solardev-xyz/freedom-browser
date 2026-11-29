@@ -31,7 +31,6 @@ jest.mock('./radicle-embedded', () => ({
   }),
 }));
 jest.mock('./profile-paths', () => ({
-  createProfileTempDir: jest.fn(),
   prepareRadicleDataDir: jest.fn(() => mockPrepare()),
 }));
 

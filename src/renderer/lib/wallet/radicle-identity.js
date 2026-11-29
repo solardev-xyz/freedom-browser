@@ -2,10 +2,8 @@
  * The Radicle DID the Nodes tab's Radicle card shows, from
  * `window.identity.getStatus()`.
  *
- * - **On the add-on** (a status without `radicle`): `addresses.radicleDid`,
- *   as before.
- * - **On the freedom-radicled service** (`status.radicle`; freedom-core
- *   design 0008, Main's side, deviation `locked-did`):
+ * From `status.radicle`, the freedom-radicled service's identities
+ * (freedom-core design 0008, Main's side, deviation `locked-did`):
  *   - the DID is the running node's, its generation's, and a throwaway
  *     key's is marked as one. With no node running there is none.
  *   - the DID Radicle will use at its next start (`radicle.nextDid`, which
@@ -31,13 +29,9 @@ const shortDid = (did) => truncateAddress(did.replace('did:key:', ''), 8, 6);
  */
 export function describeRadicleIdentity(status) {
   const service = status?.radicle;
-  if (!service) {
-    const did = status?.addresses?.radicleDid || null;
-    return { did, text: did ? shortDid(did) : '--', title: did || '', next: null };
-  }
-  const active = typeof service.active?.did === 'string' ? service.active : null;
+  const active = typeof service?.active?.did === 'string' ? service.active : null;
   const nextDid =
-    typeof service.nextDid === 'string' && service.nextDid && service.nextDid !== active?.did
+    typeof service?.nextDid === 'string' && service.nextDid && service.nextDid !== active?.did
       ? service.nextDid
       : null;
   const next = nextDid

@@ -1,19 +1,27 @@
 /**
- * #1073: window.radicle replies never carry the Radicle add-on's own error
+ * #1073: window.radicle replies never carry the Radicle node's own error
  * text. libradicle's text for a repository that isn't stored names its
  * storage path, `<radicle home>/storage/<rid>`, under the user's profile,
  * and its storage, git and io errors can name files there too. Each reply
  * gets a fixed text for its category, as `rad:` does (#1050), with its code
- * and data.reason unchanged, and the add-on's text goes to the log only,
+ * and data.reason unchanged, and the node's text goes to the log only,
  * through redactForLog.
  *
  * Runs the real IPC handler, the real private-window registry (only the
  * window lookup is faked), the real fail-closed sender check, the real log
- * context and the real cob-service; the add-on, the node manager and the
- * permission store are mocks.
+ * context and the real cob-service; radicle-embedded.js (the service
+ * node's routes), the node manager and the permission store are mocks.
  */
 const mockHandlers = new Map();
 const mockSend = jest.fn();
+// The running generation's identity (radicle-manager.js's
+// activeRadicleIdentity): the same frozen object while it runs.
+const mockGeneration = Object.freeze({
+  did: 'did:key:z6MkTest',
+  nid: 'z6MkTest',
+  alias: 'me',
+  ephemeral: false,
+});
 const mockFixture =
   require('../../../test/helpers/private-window-fixture').createPrivateWindowFixture();
 
@@ -37,7 +45,7 @@ jest.mock('../logger', () => ({
   debug: jest.fn(),
 }));
 jest.mock('../radicle-embedded', () => ({
-  // radicle_listSeededRepos on the service, the default: the collected
+  // radicle_listSeededRepos on the service: the collected
   // `list_seeded_repos`, handed to the provider's scope.
   callScoped: jest.fn(async (_op, _args, scope) => scope([], { signal: null, bytes: 2 })),
   identity: jest.fn(async () => ({ did: 'did:key:z6MkTest', nid: 'z6MkTest', alias: 'me' })),
@@ -47,8 +55,9 @@ jest.mock('../radicle-embedded', () => ({
   commentPatch: jest.fn(async () => ({ id: 'd'.repeat(40) })),
 }));
 jest.mock('../radicle-manager', () => ({
-  // The add-on: no service generation, so no write refusal (plan B10).
-  activeRadicleIdentity: jest.fn(() => null),
+  // A running generation with the derived key, so no write refusal (plan
+  // B10).
+  activeRadicleIdentity: jest.fn(() => mockGeneration),
   radicleWriteRefusal: jest.fn(() => null),
   isDisabledForProfile: jest.fn(() => false),
   getCurrentStatus: jest.fn(() => ({ status: 'running', error: null })),
@@ -161,7 +170,7 @@ const INTERNAL = 'Internal error';
 // rad:'s missing test, which picks the not-found text.
 const MISSING = /not found|does not exist|NotFound/i;
 const category = (text, failed) => (MISSING.test(text) ? NOT_FOUND : failed);
-// cob-service's reason, decided on the add-on's text, as before.
+// cob-service's reason, decided on the node's text, as before.
 const cobReason = (text) => {
   if (/announce refs failed/i.test(text)) return 'announce_failed';
   return /not found/i.test(text) ? 'repo_not_found' : 'native_failed';
@@ -240,7 +249,7 @@ const PATHS = [
     }),
   },
   {
-    label: 'radicle_unseed (the manager passes on the add-on text)',
+    label: 'radicle_unseed (the manager passes on the node text)',
     method: 'radicle_unseed',
     params: { rid: RID },
     texts: ['missing', 'storage'],
@@ -303,7 +312,7 @@ const PATHS = [
     want: () => ({ error: { code: -32603, message: INTERNAL } }),
   },
   {
-    label: 'the catch-all (an add-on error from getConnections)',
+    label: 'the catch-all (a node error from getConnections)',
     method: 'radicle_getNodeStatus',
     texts: ['missing', 'storage'],
     fail: (text) => manager.getConnections.mockRejectedValueOnce(new Error(text)),
@@ -352,7 +361,7 @@ beforeEach(() => {
   manager.getCurrentStatus.mockReturnValue({ status: 'running', error: null });
 });
 
-describe('add-on error texts (#1073)', () => {
+describe("the node's error texts (#1073)", () => {
   test.each(
     HOMES.flatMap(([homeLabel, home, sep, detector]) =>
       Object.entries(TEXTS).map(([kind, build]) => ({ kind, homeLabel, home, sep, detector, build }))
@@ -371,7 +380,7 @@ describe('add-on error texts (#1073)', () => {
       expect(reply).toEqual(want(text));
       expectNoPath(reply, home);
       if (reply.error) expectNoPath(reply.error.message, home);
-      // A normal window's log keeps the add-on's text.
+      // A normal window's log keeps the node's text.
       expect(loggedLines().some((args) => args.includes(text))).toBe(logged);
     }
   );
@@ -476,7 +485,7 @@ describe('add-on error texts (#1073)', () => {
     ["libradicle's size bound", '41943040 bytes is over the limit of 33554432', TOO_LARGE],
     ["libradicle's depth bound", 'the tree is nested deeper than 64 levels', TOO_LARGE],
     ['a cancelled call', 'cancelled', CANCELLED],
-    ["an older add-on's cancel", 'clone cancelled', CANCELLED],
+    ["libradicle's clone cancel", 'clone cancelled', CANCELLED],
     [
       'a failure naming a cancelled directory',
       "failed to open '/home/alice/cancelled/radicle/storage': Permission denied",
@@ -540,7 +549,7 @@ const LOG_SITES = [
 describe('private log contexts (#1073)', () => {
   const [, home, sep] = HOMES[0];
   const text = TEXTS.storage(home, sep);
-  // Each line the request logged with the add-on's text in it, or with
+  // Each line the request logged with the node's text in it, or with
   // <private> where that text would be.
   const lines = () =>
     loggedLines().filter((args) => args.includes(text) || args.includes('<private>'));

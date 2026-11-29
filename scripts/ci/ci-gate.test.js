@@ -92,7 +92,6 @@ const IGNORED_DIRS = new Set([
   'ant-bin',
   'ipfs-bin',
   'myotis-bin',
-  'radicle-bin',
   'arti-bin',
 ]);
 

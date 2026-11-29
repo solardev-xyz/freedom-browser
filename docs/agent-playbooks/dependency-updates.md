@@ -13,10 +13,10 @@ the worked example.
 An update covers all three, not only npm:
 
 - **npm packages**: `npm outdated`, triaged per `release-process.md` § 2.
-- **Bundled node binaries**: Ant, freedom-ipfsd, libradicle, Arti and Myotis.
-  Compare each pin with its latest upstream release and bump the stale ones
-  per [`bundled-binaries.md`](bundled-binaries.md). Myotis publishes only
-  pre-releases; take the newest non-`rc` tag.
+- **Bundled node binaries**: Ant, freedom-ipfsd, freedom-radicled, Arti and
+  Myotis. Compare each pin with its latest upstream release and bump the
+  stale ones per [`bundled-binaries.md`](bundled-binaries.md). Myotis
+  publishes only pre-releases; take the newest non-`rc` tag.
 - **Pinned upstream data that tracks a package**: an `@ghostery/adblocker`
   bump re-pins the uBlock scriptlets in `scripts/fetch-adblock-lists.js`
   (`fetch-adblock-lists.test.js` fails until it does), including the GPL-3.0

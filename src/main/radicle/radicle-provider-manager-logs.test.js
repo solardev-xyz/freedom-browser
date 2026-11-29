@@ -1,9 +1,9 @@
 /**
  * #1073: the private log context redacts nothing by itself. Each log line a
- * window.radicle request reaches has to pass the add-on's text, and the RID
+ * window.radicle request reaches has to pass the node's text, and the RID
  * it names, through redactForLog. These lines sit below the provider, in
- * radicle-manager, the seed-status tracker and the add-on wrapper. Most log
- * a failure and swallow it, so the provider's own redacted catch never runs:
+ * radicle-manager and the seed-status tracker. Most log a failure and
+ * swallow it, so the provider's own redacted catch never runs:
  * `radicle_getNodeStatus` answers with success after its repository count
  * failed. Every method that reaches these lines is main's now (freedom-core
  * design 0011, PRQ-8a and 8b): the chrome's route refuses it for any sender
@@ -12,9 +12,9 @@
  * private log context.
  *
  * Runs main's real page path (executeRadicleForPage), radicle-manager,
- * seed-status tracker, cob-service and log context, on the add-on
- * (FREEDOM_RADICLE_BACKEND=addon). The add-on, the home's gate and the
- * permission store are mocks.
+ * seed-status tracker, cob-service and log context, on the freedom-radicled
+ * node. The node (radicled-node.js), its calls (radicle-embedded.js), the
+ * home's gate and the permission store are mocks.
  */
 const mockHandlers = new Map();
 const mockSend = jest.fn();
@@ -45,6 +45,7 @@ jest.mock('../logger', () => ({
 }));
 jest.mock('../profile-paths', () => ({
   getRadicleDataDir: () => mockDataDir,
+  getRadicledHomeDir: () => require('path').join(mockDataDir, 'radicled-home'),
   prepareRadicleDataDir: async () => mockDataDir,
 }));
 jest.mock('../profile-resolver', () => ({
@@ -56,30 +57,89 @@ jest.mock('../service-registry', () => ({
   clearService: jest.fn(),
   MODE: { EMBEDDED: 'embedded', DISABLED: 'disabled' },
 }));
+// The node's collected reads (radicle-embedded.js's callScoped, freedom-core
+// design 0008 "JSON results"): each op's value handed to its caller's
+// scope. `answerOnce(op, answer)` gives the next such read another answer,
+// an Error failing it.
+const mockScoped = {
+  answers: {
+    node_info: { connected_peers: 3, repos_total: 0, repos_error: null },
+    repo_info: { rid: 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5' },
+    seeders: { seeding: 2 },
+    list_seeded_repos: [],
+  },
+  once: new Map(),
+};
 jest.mock('../radicle-embedded', () => ({
-  isAvailable: jest.fn(() => true),
-  isStarted: jest.fn(() => false),
-  start: jest.fn(async () => ({ did: 'did:key:z6MkTest' })),
-  shutdown: jest.fn(async () => ({ ok: true })),
+  setServiceNodeSource: jest.fn(),
+  setServiceImport: jest.fn(),
   connectSeeds: jest.fn(async () => ({ connected: 1, target: 1, targetReached: true })),
   cloneRepo: jest.fn(async () => ({ ok: true })),
   cloneRepoWithProgress: jest.fn(async () => ({ ok: true })),
   cancelClone: jest.fn(async () => ({ cancelled: true })),
   unseedRepo: jest.fn(async () => ({ unseeded: true })),
-  repoInfo: jest.fn(async () => ({ rid: 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5' })),
-  seeders: jest.fn(async () => ({ seeding: 2 })),
-  status: jest.fn(async () => ({ connectedPeers: 3 })),
-  listRepos: jest.fn(async () => []),
-  listSeededRepos: jest.fn(async () => []),
+  callScoped: jest.fn(async (op, _args, scope) => {
+    const queued = mockScoped.once.get(op);
+    const answer = queued?.length ? queued.shift() : mockScoped.answers[op];
+    if (answer instanceof Error) throw answer;
+    if (answer === undefined) throw new Error(`unexpected collected read ${op}`);
+    return scope(answer, { signal: null, bytes: 1 });
+  }),
   identity: jest.fn(async () => ({ did: 'did:key:z6MkTest', nid: 'z6MkTest', alias: 'me' })),
-  getVersion: jest.fn(() => '0.8.0'),
 }));
-// The home's gate (radicled-gate.js) stays out of it: a hold taken at once,
-// on a home the add-on may start on.
+// The node on freedom-radicled (radicled-node.js), faked: it comes up as
+// it is made, as one whose vault is unlocked does, and its stop is proved
+// at once.
+jest.mock('./radicled-node', () => {
+  const identity = Object.freeze({
+    did: 'did:key:z6MkTest',
+    nid: 'z6MkTest',
+    alias: 'me',
+    ephemeral: false,
+  });
+  class MockRadicledNode {
+    constructor(options) {
+      this.options = options;
+      this.generation = 1;
+      this.failureReason = null;
+      this.stopping = null;
+      this.version = '0.8.0';
+      this.confinement = null;
+    }
+    static isAvailable() {
+      return true;
+    }
+    async start() {
+      return true;
+    }
+    stop() {
+      this.stopping ??= Promise.resolve();
+      return this.stopping;
+    }
+    connectedPeers() {
+      return 3;
+    }
+    activeIdentity() {
+      return identity;
+    }
+    buildInfo() {
+      return { service: { name: 'freedom-radicled', version: '0.1.0' } };
+    }
+    quarantineReport() {
+      return { count: 0, first: [] };
+    }
+    quarantinedCount() {
+      return 0;
+    }
+    writeTarget() {
+      return { gen: { number: this.generation } };
+    }
+  }
+  return { RadicledNode: MockRadicledNode, DEFAULT_ALIAS: 'FreedomBrowser' };
+});
+// The home's gate (radicled-gate.js) stays out of it: a hold taken at once.
 jest.mock('./radicled-gate', () => ({
-  takeRadicleGate: async () => ({ release: async () => {} }),
   withRadicleGate: async (_home, fn) => fn({ gated: true, held: () => true }),
-  addonHomeRefusal: () => null,
 }));
 jest.mock('./radicle-permissions', () => ({
   getPermission: jest.fn(),
@@ -112,6 +172,12 @@ const ORIGIN = 'https://forge.example';
 const RID = 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5';
 const RID_Z = RID.slice('rad:'.length);
 
+/** The node's next `op` read answers `answer` (an Error fails it). */
+function answerOnce(op, answer) {
+  if (!mockScoped.once.has(op)) mockScoped.once.set(op, []);
+  mockScoped.once.get(op).push(answer);
+}
+
 // Every window.radicle method is main's (freedom-core design 0011, PRQ-8,
 // src/main/page/page-radicle.js): a page's request runs on main's page path,
 // under the attested key. A private window never reaches it (main's
@@ -141,7 +207,8 @@ const HOMES = [
   ],
 ];
 
-// libradicle's storage error, naming the home and the repository.
+// libradicle's storage error, naming the home and the repository, as the
+// node's text carries it.
 const storageError = (home, sep) =>
   `failed to open '${[home, 'storage', RID_Z, 'objects', 'pack'].join(sep)}': ` +
   'Permission denied; class=Os (2)';
@@ -179,7 +246,9 @@ const LINES = [
   {
     label: 'radicle-manager: the repository count (getConnections)',
     method: 'radicle_getNodeStatus',
-    fail: (text) => embedded.listRepos.mockRejectedValueOnce(new Error(text)),
+    // node_info answers, its listing of the repositories failed.
+    fail: (text) =>
+      answerOnce('node_info', { connected_peers: 3, repos_total: null, repos_error: text }),
     direct: () => manager.getConnections(),
     line: (_rid, text) => ['[Radicle] Could not read seeded repository count:', text],
   },
@@ -187,7 +256,7 @@ const LINES = [
     label: 'radicle-manager: the seeding policies (isSeeded)',
     method: 'radicle_sync',
     params: { rid: RID },
-    fail: (text) => embedded.listSeededRepos.mockRejectedValueOnce(new Error(text)),
+    fail: (text) => answerOnce('list_seeded_repos', new Error(text)),
     direct: () => manager.refetchRepository(RID),
     line: (rid, text) => [`[Radicle] Could not read seeding policies for ${rid}:`, text],
   },
@@ -235,7 +304,7 @@ const LINES = [
     label: 'seed-status: the seed count after a fetch (seed)',
     method: 'radicle_seed',
     params: { rid: RID },
-    fail: (text) => embedded.seeders.mockRejectedValueOnce(new Error(text)),
+    fail: (text) => answerOnce('seeders', new Error(text)),
     direct: () => manager.seedRepository(RID, () => {}),
     line: (rid, text) => [`[seed-status] seed count failed for ${rid}: ${text}`],
   },
@@ -299,12 +368,7 @@ async function run({ before, fail, after, text }, call) {
   return result;
 }
 
-// The add-on, mocked above, runs the node: development builds' rollback
-// (FREEDOM_RADICLE_BACKEND=addon), since freedom-radicled is the default.
-const originalBackend = process.env.FREEDOM_RADICLE_BACKEND;
-
 beforeAll(async () => {
-  process.env.FREEDOM_RADICLE_BACKEND = 'addon';
   // A seed status carries its times; a fixed clock lets two replies compare.
   jest.spyOn(Date, 'now').mockReturnValue(1000);
   // The core has started and reported no pending node recovery.
@@ -314,13 +378,12 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
-  if (originalBackend === undefined) delete process.env.FREEDOM_RADICLE_BACKEND;
-  else process.env.FREEDOM_RADICLE_BACKEND = originalBackend;
   fs.rmSync(mockDataDir, { recursive: true, force: true });
 });
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockScoped.once.clear();
   mockSend.mockReset();
   mockFixture.lookup.mode = 'registry';
   seedStatus._reset();
@@ -370,7 +433,7 @@ describe('the manager and tracker lines, through window.radicle (#1073)', () => 
 
   test('a node-status read answers with success after its repository count failed', async () => {
     const text = storageError(HOMES[0][1], '/');
-    embedded.listRepos.mockRejectedValueOnce(new Error(text));
+    answerOnce('node_info', { connected_peers: 3, repos_total: null, repos_error: text });
     await expect(pageExecute('radicle_getNodeStatus')).resolves.toEqual({
       result: { running: true, status: 'running', peers: 3, alias: 'me', nid: 'z6MkTest' },
     });

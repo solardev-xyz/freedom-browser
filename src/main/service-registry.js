@@ -11,7 +11,7 @@ const IPC = require('../shared/ipc-channels');
 // Node modes
 const MODE = {
   BUNDLED: 'bundled',
-  // In-process node via the libradicle napi addon (no spawned binaries).
+  // Radicle's node, the freedom-radicled service main runs (radapi://local).
   EMBEDDED: 'embedded',
   REUSED: 'reused',
   EXTERNAL: 'external',

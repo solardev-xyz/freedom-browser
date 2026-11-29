@@ -22,8 +22,8 @@
  *   settles, and a new call can't use it;
  * - the other callers' 64 outstanding and 64 waiting.
  *
- * The golden vectors against the binary are the contract suite's
- * (`FREEDOM_RADICLE_CONTRACT_BACKEND=radicled`), and node_info's three
+ * The golden vectors against the binary are the contract suite's (its
+ * radicled backend), and node_info's three
  * contracts there and in radicle-manager.test.js.
  */
 

@@ -4,26 +4,15 @@ jest.mock('./logger', () => ({
   error: jest.fn(),
 }));
 
+// The service node's reads, scripted: radicle-embedded.js's `callScoped`
+// (the collected `status`, `node_info` and `repo_info`), `callStream` (each
+// repository path's `rad.read`, and the listing's) and `callBlob`. The
+// handlers over a real node on the fake service are
+// radicle/radicle-service-handlers.test.js's.
 jest.mock('./radicle-embedded', () => ({
-  // The read bounds are the real ones (R-3); the reads are scripted.
-  withReadBounds: jest.requireActual('./radicle-embedded').withReadBounds,
-  ReadEnded: jest.requireActual('./radicle-embedded').ReadEnded,
-  ReplyTooLarge: jest.requireActual('./radicle-embedded').ReplyTooLarge,
-  status: jest.fn(),
-  listRepos: jest.fn(),
-  buildRepoMeta: jest.fn(),
-  treeAtRaw: jest.fn(),
-  blobAtRaw: jest.fn(),
-  readmeAtRaw: jest.fn(),
-  commitsRaw: jest.fn(),
-  commitRaw: jest.fn(),
-  remotes: jest.fn(),
-  repoStats: jest.fn(),
-  issues: jest.fn(),
-  issue: jest.fn(),
-  patches: jest.fn(),
-  patch: jest.fn(),
-  repoInfo: jest.fn(),
+  callScoped: jest.fn(),
+  callStream: jest.fn(),
+  callBlob: jest.fn(),
 }));
 jest.mock('./radicle-manager', () => ({
   isDisabledForProfile: jest.fn(() => false),
@@ -44,9 +33,6 @@ const {
   guardRadicleApiRequest,
   serveRepoApi,
   decodeRepoApiPath,
-  mapWithConcurrency,
-  boundedStringify,
-  REPO_LIST_CONCURRENCY,
   isRawRepoPath,
   rawAnswer,
   rangeParam,
@@ -63,37 +49,78 @@ const INTERNAL_PAGE = pathToFileURL(path.join(PAGES_DIR, 'rad-browser.html')).hr
 const RID = 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5';
 const REVISION = '0123456789abcdef0123456789abcdef01234567';
 
-// The add-on's tests select it (FREEDOM_RADICLE_BACKEND=addon, development
-// builds' rollback): freedom-radicled is the default (freedom-core design
-// 0008, step 7; the radicled step-5 plan's B16). The service's own tests are
-// radicle-service-*.test.js.
-const originalRadicleBackend = process.env.FREEDOM_RADICLE_BACKEND;
+/** A service body: `text`'s bytes as a stream; `onCancel` when it is
+ * cancelled. */
+function bodyOf(text, onCancel = () => {}) {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(text));
+      controller.close();
+    },
+    cancel: onCancel,
+  });
+}
+
+/** callStream's answer for a JSON text: its head and its body. */
+function streamed(text, onCancel) {
+  return {
+    head: { content_type: 'application/json', bytes: Buffer.byteLength(text) },
+    body: bodyOf(text, onCancel),
+  };
+}
+
+/** A read the service refused or failed, with its code (0008, Errors). */
+const serviceError = (code, message) => Object.assign(new Error(message), { code });
+
+// The collected values `callScoped` hands its scope, by op; and the reads
+// that fail next, by op, each once.
+let collected;
+let failures;
+
+/** The op `callStream` or `callScoped` read, failed once if `failures`
+ * names it. */
+function takeFailure(op) {
+  const err = failures[op];
+  if (!err) return;
+  delete failures[op];
+  throw err;
+}
+
+/** The ops the service was asked to read, in order. */
+const opsRead = () =>
+  [...embedded.callScoped.mock.calls, ...embedded.callStream.mock.calls].map(([op]) => op);
+
 beforeEach(() => {
-  process.env.FREEDOM_RADICLE_BACKEND = 'addon';
-});
-afterAll(() => {
-  if (originalRadicleBackend === undefined) delete process.env.FREEDOM_RADICLE_BACKEND;
-  else process.env.FREEDOM_RADICLE_BACKEND = originalRadicleBackend;
+  jest.clearAllMocks();
+  isDisabledForProfile.mockReturnValue(false);
+  collected = {
+    status: { version: '0.1.0', connectedPeers: 3 },
+    node_info: { repos_total: 7, repos_error: null, connected_peers: 3 },
+    repo_info: { visibility: { type: 'public' } },
+  };
+  failures = {};
+  embedded.callScoped.mockImplementation(async (op, _args, scope) => {
+    takeFailure(op);
+    return scope(collected[op], { signal: null, bytes: 0 });
+  });
+  embedded.callStream.mockImplementation(async (op, args) => {
+    takeFailure(op);
+    return streamed(JSON.stringify({ op, args }));
+  });
 });
 
 describe('radapi protocol', () => {
-  beforeEach(() => {
-    jest.clearAllMocks();
-    isDisabledForProfile.mockReturnValue(false);
-    embedded.status.mockResolvedValue({
-      version: '0.1.0',
-      connectedPeers: 3,
-    });
-    embedded.listRepos.mockResolvedValue(Array.from({ length: 7 }, (_, index) => ({ index })));
-    embedded.repoInfo.mockResolvedValue({ visibility: { type: 'public' } });
-  });
-
   test('serves the root health check required by the repository viewer', async () => {
     const response = await handleRadicleApiRequest(new Request('radapi://local/'));
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({ version: '0.1.0', mode: 'embedded' });
-    expect(embedded.status).toHaveBeenCalledTimes(1);
+    // The collected `status`, used in its scope, in the request's admission.
+    expect(embedded.callScoped).toHaveBeenCalledTimes(1);
+    expect(embedded.callScoped).toHaveBeenCalledWith('status', {}, expect.any(Function), {
+      signal: expect.any(AbortSignal),
+      admitted: true,
+    });
   });
 
   test('serves node health HEAD requests without a body', async () => {
@@ -113,13 +140,36 @@ describe('radapi protocol', () => {
       repos: { total: 7 },
       peers: { connected: 3 },
     });
+    expect(opsRead()).toEqual(['node_info']);
   });
 
   test('gates every endpoint on the active profile node mode', async () => {
     isDisabledForProfile.mockReturnValue(true);
-    const response = await handleRadicleApiRequest(new Request('radapi://local/api/v1/stats'));
-    expect(response.status).toBe(403);
-    expect(embedded.status).not.toHaveBeenCalled();
+    for (const url of [
+      'radapi://local/',
+      'radapi://local/api/v1/stats',
+      'radapi://local/api/v1/repos',
+      `radapi://local/api/v1/repos/${encodeURIComponent(RID)}/remotes`,
+    ]) {
+      const response = await handleRadicleApiRequest(new Request(url));
+      expect([url, response.status]).toEqual([url, 403]);
+      await expect(response.json()).resolves.toEqual({
+        error: 'Radicle is disabled for this profile',
+      });
+      expect(response.headers.get('access-control-allow-origin')).toBeNull();
+    }
+    expect(opsRead()).toEqual([]);
+  });
+
+  test('answers only GET and HEAD', async () => {
+    for (const method of ['POST', 'PUT', 'DELETE', 'OPTIONS']) {
+      const response = await handleRadicleApiRequest(
+        new Request(`radapi://local/api/v1/repos/${encodeURIComponent(RID)}`, { method })
+      );
+      expect([method, response.status]).toEqual([method, 405]);
+      await expect(response.json()).resolves.toEqual({ error: 'method not allowed' });
+    }
+    expect(opsRead()).toEqual([]);
   });
 
   // Chromium never sends `Origin` to a custom scheme's protocol.handle, so
@@ -131,6 +181,10 @@ describe('radapi protocol', () => {
     );
     expect(denied.status).toBe(403);
     expect(denied.headers.get('access-control-allow-origin')).toBeNull();
+    await expect(denied.json()).resolves.toEqual({
+      error: 'radapi is restricted to internal pages',
+    });
+    expect(opsRead()).toEqual([]);
   });
 
   test('serves the internal viewer, with or without a referrer', async () => {
@@ -289,275 +343,86 @@ describe('radapi protocol', () => {
     });
   });
 
-  test('serves the local repository collection in viewer metadata shape', async () => {
-    embedded.listRepos.mockResolvedValueOnce([{ rid: RID }]);
-    embedded.buildRepoMeta.mockResolvedValueOnce({ rid: RID, payloads: {} });
-    const response = await handleRadicleApiRequest(
-      new Request('radapi://local/api/v1/repos?show=all')
-    );
-    await expect(response.json()).resolves.toEqual([{ rid: RID, payloads: {} }]);
-    expect(embedded.buildRepoMeta).toHaveBeenCalledWith(RID);
-  });
-
-  test('lists repositories with a bounded metadata fan-out, in listing order', async () => {
-    const rids = Array.from({ length: 9 }, (_, index) => `${RID}${index}`);
-    embedded.listRepos.mockResolvedValueOnce(rids.map((rid) => ({ rid })));
-    let inFlight = 0;
-    let peak = 0;
-    embedded.buildRepoMeta.mockImplementation(async (rid) => {
-      inFlight += 1;
-      peak = Math.max(peak, inFlight);
-      // Later repos finish first, so order comes from the listing, not timing.
-      await new Promise((resolve) => setTimeout(resolve, 20 - rids.indexOf(rid) * 2));
-      inFlight -= 1;
-      return { rid };
-    });
-
-    const response = await handleRadicleApiRequest(new Request('radapi://local/api/v1/repos'));
-
-    await expect(response.json()).resolves.toEqual(rids.map((rid) => ({ rid })));
-    expect(REPO_LIST_CONCURRENCY).toBe(2);
-    expect(peak).toBe(REPO_LIST_CONCURRENCY);
-    expect(embedded.buildRepoMeta).toHaveBeenCalledTimes(rids.length);
-  });
-
-  test('a failing repository read still fails the whole listing', async () => {
-    embedded.listRepos.mockResolvedValueOnce([{ rid: RID }, { rid: `${RID}x` }]);
-    embedded.buildRepoMeta
-      .mockResolvedValueOnce({ rid: RID })
-      .mockRejectedValueOnce(new Error('storage gone'));
-    const response = await handleRadicleApiRequest(new Request('radapi://local/api/v1/repos'));
-    expect(response.status).toBe(500);
-    await expect(response.json()).resolves.toEqual({ error: 'storage gone' });
-  });
-
-  describe('mapWithConcurrency', () => {
-    test('maps an empty list without calling the mapper', async () => {
-      const fn = jest.fn();
-      await expect(mapWithConcurrency([], 2, fn)).resolves.toEqual([]);
-      expect(fn).not.toHaveBeenCalled();
-    });
-
-    test('keeps input order and passes the index', async () => {
-      await expect(
-        mapWithConcurrency(['a', 'b', 'c'], 5, async (item, index) => `${item}${index}`)
-      ).resolves.toEqual(['a0', 'b1', 'c2']);
-    });
-
-    test('starts no further calls after one rejects', async () => {
-      const fn = jest.fn(async (item) => {
-        if (item === 1) throw new Error('nope');
-        return item;
-      });
-      await expect(mapWithConcurrency([0, 1, 2, 3, 4], 1, fn)).rejects.toThrow('nope');
-      expect(fn).toHaveBeenCalledTimes(2);
-    });
-  });
-
-  test('routes repository metadata through the embedded serving core', async () => {
-    embedded.buildRepoMeta.mockResolvedValue({ rid: RID });
-
-    const response = await handleRadicleApiRequest(
-      new Request(`radapi://local/api/v1/repos/${RID}`)
-    );
-
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ rid: RID });
-    expect(embedded.buildRepoMeta).toHaveBeenCalledWith(RID);
-  });
-
-  test('preserves status and headers but strips bodies from HEAD responses', async () => {
-    embedded.buildRepoMeta.mockResolvedValue({ rid: RID });
-
-    const response = await handleRadicleApiRequest(
-      new Request(`radapi://local/api/v1/repos/${RID}`, { method: 'HEAD' })
-    );
-
-    expect(response.status).toBe(200);
-    expect(response.headers.get('content-type')).toBe('application/json');
-    await expect(response.text()).resolves.toBe('');
-  });
-
-  test('serves filtered issue and patch reads', async () => {
-    embedded.issues.mockResolvedValue([
-      { id: 'open', state: { status: 'open' } },
-      { id: 'closed', state: { status: 'closed' } },
-    ]);
-    embedded.patch.mockResolvedValue({ id: 'abc123' });
-
-    const issues = await serveRepoApi(RID, '/issues', { search: '?status=open' });
-    await expect(issues.json()).resolves.toEqual([{ id: 'open', state: { status: 'open' } }]);
-    const patch = await serveRepoApi(RID, '/patches/abc123');
-    await expect(patch.json()).resolves.toEqual({ id: 'abc123' });
-    expect(embedded.patch).toHaveBeenCalledWith(RID, 'abc123');
-  });
-
-  test('pins tree, blob, and readme reads to the requested commit', async () => {
-    embedded.treeAtRaw.mockResolvedValue(
-      JSON.stringify({ entries: [], lastCommit: { id: REVISION } })
-    );
-    embedded.blobAtRaw.mockResolvedValue(JSON.stringify({ name: 'README.md', content: 'old' }));
-    embedded.readmeAtRaw.mockResolvedValue(JSON.stringify({ name: 'README.md', content: 'old' }));
-
-    const tree = await serveRepoApi(RID, `/tree/${REVISION}/src`);
-    const blob = await serveRepoApi(RID, `/blob/${REVISION}/README.md`);
-    const readme = await serveRepoApi(RID, `/readme/${REVISION}`);
-
-    expect(tree.status).toBe(200);
-    expect(blob.status).toBe(200);
-    expect(readme.status).toBe(200);
-    expect(embedded.treeAtRaw).toHaveBeenCalledWith(RID, REVISION, 'src');
-    expect(embedded.blobAtRaw).toHaveBeenCalledWith(RID, REVISION, 'README.md');
-    expect(embedded.readmeAtRaw).toHaveBeenCalledWith(RID, REVISION);
-  });
-
-  // #514: a big blob or diff must not be parsed and re-stringified on main.
-  // The addon's text is the body, byte for byte — spacing that
-  // JSON.stringify would never produce proves no round trip happened.
+  // Each repository path is one `rad.read`, streamed: the service's JSON
+  // text is the body, byte for byte (#514) — spacing that JSON.stringify
+  // would never produce proves no round trip happened on main — pinned to
+  // the requested commit.
   test.each([
-    ['tree', `/tree/${REVISION}`, 'treeAtRaw'],
-    ['blob', `/blob/${REVISION}/big.bin`, 'blobAtRaw'],
-    ['readme', `/readme/${REVISION}`, 'readmeAtRaw'],
-    ['commit diff', `/commits/${REVISION}`, 'commitRaw'],
-  ])('forwards the addon JSON text of a %s read untouched', async (_label, apiPath, fn) => {
+    ['tree', `/tree/${REVISION}/src`, 'tree_at', { rid: RID, revision: REVISION, path: 'src' }],
+    [
+      'blob',
+      `/blob/${REVISION}/README.md`,
+      'blob_at',
+      { rid: RID, revision: REVISION, path: 'README.md' },
+    ],
+    ['readme', `/readme/${REVISION}`, 'readme_at', { rid: RID, revision: REVISION }],
+    ['commit diff', `/commits/${REVISION}`, 'commit', { rid: RID, revision: REVISION }],
+    [
+      'commit history',
+      `/commits?parent=${REVISION}&page=2&perPage=5`,
+      'commits',
+      { rid: RID, parent: REVISION, page: 2, per_page: 5 },
+    ],
+    ['repository stats', `/stats/tree/${REVISION}`, 'repo_stats', { rid: RID, revision: REVISION }],
+    ['signed remotes', '/remotes', 'remotes', { rid: RID }],
+  ])('a %s read is its rad.read, its JSON text untouched', async (_label, apiPath, op, args) => {
     const text = '{ "content" :  "x\\u0041" ,"binary":false }';
-    embedded[fn].mockResolvedValue(text);
+    embedded.callStream.mockImplementation(async () => streamed(text));
+    const [pathname, search = ''] = apiPath.split('?');
     for (const allowPrivate of [false, true]) {
-      const response = await serveRepoApi(RID, apiPath, { allowPrivate });
+      embedded.callStream.mockClear();
+      const response = await serveRepoApi(RID, pathname, {
+        search: search && `?${search}`,
+        allowPrivate,
+      });
       expect(response.status).toBe(200);
       expect(response.headers.get('content-type')).toBe('application/json');
       expect(response.headers.get('access-control-allow-origin')).toBe(
         allowPrivate ? null : '*'
       );
       await expect(response.text()).resolves.toBe(text);
+      expect(embedded.callStream.mock.calls).toEqual([
+        [op, args, { signal: expect.any(AbortSignal), admitted: true }],
+      ]);
     }
   });
 
-  test('refuses a response over the caller\'s cap, raw text or parsed (R-3)', async () => {
-    embedded.repoInfo.mockResolvedValue({ visibility: { type: 'public' } });
-    embedded.blobAtRaw.mockResolvedValue(`{"content":"${'x'.repeat(200)}"}`);
-    embedded.issues.mockResolvedValue([{ title: 'y'.repeat(200) }]);
-
-    for (const apiPath of [`/blob/${REVISION}/big.bin`, '/issues']) {
-      const capped = await serveRepoApi(RID, apiPath, { maxResponseChars: 100 });
-      expect(capped.status).toBe(502);
-      expect(capped.headers.get('access-control-allow-origin')).toBe('*');
-      await expect(capped.json()).resolves.toEqual({
-        error: 'repository data too large to serve here',
-      });
-
-      // Without a cap (the internal viewer's radapi:) the same read is served.
-      const uncapped = await serveRepoApi(RID, apiPath, { allowPrivate: true });
-      expect(uncapped.status).toBe(200);
-    }
-    const small = await serveRepoApi(RID, `/blob/${REVISION}/big.bin`, {
-      maxResponseChars: 10_000,
-    });
-    expect(small.status).toBe(200);
-  });
-
-  test('stops serializing a composed reply at the cap (R-3, #948 round 1)', async () => {
-    // A discussion of 32,768 comment bodies: about 34 Mi characters of JSON,
-    // over the 16 Mi cap. The reply stops at the cap, without serializing
-    // the rest, and is a 502.
-    embedded.repoInfo.mockResolvedValue({ visibility: { type: 'public' } });
-    const body = 'c'.repeat(1024);
-    let read = 0;
-    const comments = new Proxy(
-      Array.from({ length: 32_768 }, () => ({ id: 'x', body })),
-      {
-        get(target, key, receiver) {
-          if (typeof key === 'string' && /^[0-9]+$/.test(key)) read += 1;
-          return Reflect.get(target, key, receiver);
-        },
-      }
-    );
-    embedded.issue.mockResolvedValue({ id: 'abc', title: 'big', discussion: comments });
-    const stringify = jest.spyOn(JSON, 'stringify');
-    try {
-      const response = await serveRepoApi(RID, '/issues/abc', {
-        maxResponseChars: 16 * 1024 * 1024,
-      });
-      expect(response.status).toBe(502);
-      await expect(response.json()).resolves.toEqual({
-        error: 'repository data too large to serve here',
-      });
-      // About half the comments are read, and never the whole reply.
-      expect(read).toBeGreaterThan(16_000);
-      expect(read).toBeLessThan(17_000);
-      expect(stringify.mock.calls.some(([value]) => value?.discussion === comments)).toBe(false);
-    } finally {
-      stringify.mockRestore();
-    }
-  });
-
-  test('an addon reply over the cap, refused before it is parsed, is a 502 (R-3)', async () => {
-    embedded.repoInfo.mockResolvedValue({ visibility: { type: 'public' } });
-    embedded.issues.mockRejectedValue(new embedded.ReplyTooLarge('issues'));
-    for (const method of ['GET', 'HEAD']) {
-      const response = await serveRepoApi(RID, '/issues', { method, maxResponseChars: 100 });
-      expect(response.status).toBe(502);
-      if (method === 'HEAD') await expect(response.text()).resolves.toBe('');
-    }
-  });
-
-  test('a read that ended is answered without serializing its reply (R-3)', async () => {
-    const ended = new AbortController();
-    embedded.repoInfo.mockImplementation(async () => {
-      ended.abort();
-      return { visibility: { type: 'public' } };
-    });
-    embedded.issues.mockResolvedValue([{ title: 'x' }]);
-    const response = await serveRepoApi(RID, '', { signal: ended.signal });
-    expect(response.status).toBe(503);
-    expect(embedded.buildRepoMeta).not.toHaveBeenCalled();
-    embedded.repoInfo.mockReset();
-    embedded.issues.mockRejectedValue(new embedded.ReadEnded());
-    embedded.repoInfo.mockResolvedValue({ visibility: { type: 'public' } });
-    const cancelled = await serveRepoApi(RID, '/issues', { signal: new AbortController().signal });
-    expect(cancelled.status).toBe(503);
-  });
-
-  describe('boundedStringify', () => {
-    const values = [
-      { a: 1, b: 'two', c: [true, null, undefined, () => 1, Symbol('s')], d: undefined },
-      { nested: { deep: [{ x: -0, y: NaN, z: Infinity, w: 1.5e300 }] }, e: 'é\u2028\ud800"\\' },
-      [],
-      {},
-      'text',
-      42,
-      { toJSON: () => ({ replaced: true }) },
-      { date: new Date(0) },
-    ];
-    test.each(values.map((value, index) => [index, value]))(
-      'is JSON.stringify under the cap (%s)',
-      (_index, value) => {
-        expect(boundedStringify(value, 1_000_000)).toBe(JSON.stringify(value));
-        expect(boundedStringify(value, null)).toBe(JSON.stringify(value));
-      }
+  test('repository metadata is the composed repo_meta, streamed', async () => {
+    const response = await handleRadicleApiRequest(
+      new Request(`radapi://local/api/v1/repos/${encodeURIComponent(RID)}`)
     );
 
-    test('returns null as soon as the text would pass the cap', () => {
-      const value = { list: ['abc', 'defg'] };
-      const text = JSON.stringify(value);
-      expect(boundedStringify(value, text.length)).toBe(text);
-      expect(boundedStringify(value, text.length - 1)).toBeNull();
-      // One string over the cap is refused before it is escaped.
-      expect(boundedStringify({ big: 'x'.repeat(50) }, 40)).toBeNull();
-    });
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ op: 'repo_meta', args: { rid: RID } });
+    // radapi: reads private repositories: no visibility read.
+    expect(opsRead()).toEqual(['repo_meta']);
   });
 
-  test('forwards a commit history page untouched', async () => {
-    const text = '[ {"id": "x"} ]';
-    embedded.commitsRaw.mockResolvedValue(text);
-    const response = await serveRepoApi(RID, '/commits', { search: `?parent=${REVISION}` });
-    await expect(response.text()).resolves.toBe(text);
+  test('preserves status and headers but strips bodies from HEAD responses', async () => {
+    let cancelled = false;
+    embedded.callStream.mockImplementation(async () =>
+      streamed('{"rid":"x"}', () => {
+        cancelled = true;
+      })
+    );
+
+    const response = await handleRadicleApiRequest(
+      new Request(`radapi://local/api/v1/repos/${encodeURIComponent(RID)}`, { method: 'HEAD' })
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    await expect(response.text()).resolves.toBe('');
+    // The service's body is cancelled once the head has come.
+    expect(cancelled).toBe(true);
   });
 
   test('still maps a missing blob to 404 and other read failures to 500', async () => {
-    embedded.blobAtRaw.mockRejectedValueOnce(new Error("the path 'x' does not exist"));
-    expect((await serveRepoApi(RID, `/blob/${REVISION}/x`)).status).toBe(404);
-    embedded.commitRaw.mockRejectedValueOnce(new Error('odb corrupted'));
+    failures.blob_at = serviceError('failed', "the path 'x' does not exist");
+    const missing = await serveRepoApi(RID, `/blob/${REVISION}/x`);
+    expect(missing.status).toBe(404);
+    await expect(missing.json()).resolves.toEqual({ error: 'not found' });
+    failures.commit = serviceError('failed', 'odb corrupted');
     const failed = await serveRepoApi(RID, `/commits/${REVISION}`);
     expect(failed.status).toBe(500);
     await expect(failed.json()).resolves.toEqual({ error: 'the read failed' });
@@ -566,13 +431,13 @@ describe('radapi protocol', () => {
   // #1050: libradicle's text for a repository that isn't stored names its
   // storage path, `<radicle home>/storage/<rid>`, under the user's profile,
   // and its storage and git errors can name files there too. `rad:` answers
-  // any page, so it answers an add-on error with a fixed text for its
-  // category; the status is still decided on the add-on's text.
-  describe('add-on error texts', () => {
+  // any page, so it answers the node's error with a fixed text for its
+  // category; the status is still decided on the node's text.
+  describe("the node's error texts", () => {
     const { handleRadRequest } = require('./radicle/rad-protocol');
     const log = require('./logger');
     const RID_Z = RID.slice('rad:'.length);
-    // Today's test of an add-on text for a 404, the rest being a 500.
+    // Today's test of a node text for a 404, the rest being a 500.
     const MISSING = /not found|does not exist|NotFound/i;
 
     // Absolute paths of each kind.
@@ -606,14 +471,15 @@ describe('radapi protocol', () => {
       ],
     ];
 
-    // `call` fails on `rad:`, `radapiCall` (default `call`) on `radapi:`,
-    // which has no visibility read first.
+    // `op` fails on `rad:`, `radapiOp` (default `op`) on `radapi:`, which
+    // has no visibility read first. Each fails `failed`, the service's code
+    // for libradicle's own errors.
     const ROWS = [
       {
         label: 'an unknown RID',
         path: '/',
-        call: 'repoInfo',
-        radapiCall: 'buildRepoMeta',
+        op: 'repo_info',
+        radapiOp: 'repo_meta',
         message: (home, sep) =>
           `failed to resolve path '${[home, 'storage', RID_Z].join(sep)}': ` +
           'No such file or directory; class=Os (2); code=NotFound (-3)',
@@ -623,7 +489,7 @@ describe('radapi protocol', () => {
       {
         label: 'a missing path in a public repository',
         path: `/blob/${REVISION}/docs/missing.md`,
-        call: 'blobAtRaw',
+        op: 'blob_at',
         message: () =>
           "the path 'docs/missing.md' does not exist in the given tree; " +
           'class=Tree (14); code=NotFound (-3)',
@@ -634,7 +500,7 @@ describe('radapi protocol', () => {
       {
         label: 'a repository gone after the visibility read',
         path: `/tree/${REVISION}/src`,
-        call: 'treeAtRaw',
+        op: 'tree_at',
         message: (home, sep) =>
           `failed to resolve path '${[home, 'storage', RID_Z].join(sep)}': ` +
           'No such file or directory; class=Os (2); code=NotFound (-3)',
@@ -644,7 +510,7 @@ describe('radapi protocol', () => {
       {
         label: 'a storage error',
         path: `/readme/${REVISION}`,
-        call: 'readmeAtRaw',
+        op: 'readme_at',
         message: (home, sep) =>
           `failed to open '${[home, 'storage', RID_Z, 'objects', 'pack'].join(sep)}': ` +
           'Permission denied; class=Os (2)',
@@ -654,7 +520,7 @@ describe('radapi protocol', () => {
       {
         label: 'a git error',
         path: '/remotes',
-        call: 'remotes',
+        op: 'remotes',
         message: (home, sep) =>
           'corrupted loose reference file: ' +
           `${[home, 'storage', RID_Z, 'refs', 'heads', 'main'].join(sep)}; class=Reference (4)`,
@@ -679,7 +545,7 @@ describe('radapi protocol', () => {
     const textsOf = (raw) => [raw, JSON.parse(raw).error];
 
     test.each(CASES.filter((c) => !c.pathless))(
-      'the add-on text for $label names $homeLabel',
+      'the node text for $label names $homeLabel',
       ({ text, home, detector }) => {
         expect(text).toContain(home);
         expect(detector.test(text)).toBe(true);
@@ -688,11 +554,11 @@ describe('radapi protocol', () => {
 
     test.each(CASES)(
       'rad: answers $label under $homeLabel with no path and its status',
-      async ({ path, call, text, home, status, body }) => {
-        embedded[call].mockRejectedValueOnce(new Error(text));
+      async ({ path, op, text, home, status, body }) => {
+        failures[op] = serviceError('failed', text);
         const response = await handleRadRequest(new Request(`rad://${RID_Z}${path}`));
         expect(response.status).toBe(status);
-        // The status is today's, decided on the add-on's own text.
+        // The status is today's, decided on the node's own text.
         expect(response.status).toBe(MISSING.test(text) ? 404 : 500);
         expect(response.headers.get('access-control-allow-origin')).toBe('*');
         const raw = await response.text();
@@ -710,9 +576,9 @@ describe('radapi protocol', () => {
     );
 
     test.each(CASES)(
-      'radapi: keeps the add-on text for $label under $homeLabel',
-      async ({ path, call, radapiCall, text, status }) => {
-        embedded[radapiCall || call].mockRejectedValueOnce(new Error(text));
+      'radapi: keeps the node text for $label under $homeLabel',
+      async ({ path, op, radapiOp, text, status }) => {
+        failures[radapiOp || op] = serviceError('failed', text);
         const response = await handleRadicleApiRequest(
           new Request(
             `radapi://local/api/v1/repos/${encodeURIComponent(RID)}${path === '/' ? '' : path}`
@@ -731,7 +597,7 @@ describe('radapi protocol', () => {
       ["libradicle's size bound", '41943040 bytes is over the limit of 33554432', TOO_LARGE],
       ["libradicle's depth bound", 'the tree is nested deeper than 64 levels', TOO_LARGE],
       ['a cancelled read', 'cancelled', CANCELLED],
-      ["an older add-on's cancel", 'clone cancelled', CANCELLED],
+      ["libradicle's clone cancel", 'clone cancelled', CANCELLED],
       [
         'a failure naming a cancelled directory',
         "failed to open '/home/alice/cancelled/radicle/storage': Permission denied",
@@ -743,7 +609,7 @@ describe('radapi protocol', () => {
         FAILED,
       ],
     ])('rad: answers %s with its category and a 500', async (_label, text, body) => {
-      embedded.treeAtRaw.mockRejectedValueOnce(new Error(text));
+      failures.tree_at = serviceError('failed', text);
       const response = await handleRadRequest(new Request(`rad://${RID_Z}/tree/${REVISION}/src`));
       expect(response.status).toBe(500);
       await expect(response.json()).resolves.toEqual(body);
@@ -751,58 +617,22 @@ describe('radapi protocol', () => {
   });
 
   test('a missing readme is a 404', async () => {
-    embedded.readmeAtRaw.mockResolvedValue(null);
+    failures.readme_at = serviceError('not_found', 'no readme');
     const response = await serveRepoApi(RID, `/readme/${REVISION}`);
     expect(response.status).toBe(404);
     await expect(response.json()).resolves.toEqual({ error: 'no readme' });
   });
 
-  test('serves signed remotes and revision-scoped repository stats', async () => {
-    embedded.remotes.mockResolvedValue([
-      { id: 'z6MkDelegate', delegate: true, heads: { main: REVISION } },
-    ]);
-    embedded.repoStats.mockResolvedValue({ commits: 42, branches: 3, contributors: 5 });
-
-    const remotes = await serveRepoApi(RID, '/remotes');
-    const stats = await serveRepoApi(RID, `/stats/tree/${REVISION}`);
-
-    await expect(remotes.json()).resolves.toEqual([
-      { id: 'z6MkDelegate', delegate: true, heads: { main: REVISION } },
-    ]);
-    await expect(stats.json()).resolves.toEqual({ commits: 42, branches: 3, contributors: 5 });
-    expect(embedded.remotes).toHaveBeenCalledWith(RID);
-    expect(embedded.repoStats).toHaveBeenCalledWith(RID, REVISION);
-  });
-
-  test('serves paginated commit history and structured commit diffs', async () => {
-    embedded.commitsRaw.mockResolvedValue(JSON.stringify([{ id: REVISION, summary: 'head' }]));
-    embedded.commitRaw.mockResolvedValue(
-      JSON.stringify({
-        commit: { id: REVISION, summary: 'head' },
-        diff: { stats: { insertions: 2, deletions: 1 }, files: [] },
-      })
-    );
-
-    const history = await serveRepoApi(RID, '/commits', {
-      search: `?parent=${REVISION}&page=2&perPage=5`,
-    });
-    const detail = await serveRepoApi(RID, `/commits/${REVISION}`);
-
-    await expect(history.json()).resolves.toEqual([{ id: REVISION, summary: 'head' }]);
-    await expect(detail.json()).resolves.toEqual({
-      commit: { id: REVISION, summary: 'head' },
-      diff: { stats: { insertions: 2, deletions: 1 }, files: [] },
-    });
-    expect(embedded.commitsRaw).toHaveBeenCalledWith(RID, REVISION, 2, 5);
-    expect(embedded.commitRaw).toHaveBeenCalledWith(RID, REVISION);
-  });
-
-  test('bounds commit pagination before crossing the native boundary', async () => {
-    embedded.commitsRaw.mockResolvedValue('[]');
-    await serveRepoApi(RID, '/commits', {
+  test('bounds commit pagination before it reaches the service', async () => {
+    const response = await serveRepoApi(RID, '/commits', {
       search: `?parent=${REVISION}&page=9999999999&perPage=9999999999`,
     });
-    expect(embedded.commitsRaw).toHaveBeenCalledWith(RID, REVISION, 1_000_000, 100);
+    await response.text();
+    expect(embedded.callStream).toHaveBeenCalledWith(
+      'commits',
+      { rid: RID, parent: REVISION, page: 1_000_000, per_page: 100 },
+      { signal: expect.any(AbortSignal), admitted: true }
+    );
   });
 
   test.each([
@@ -812,8 +642,7 @@ describe('radapi protocol', () => {
   ])('rejects invalid commit revisions in %s%s', async (apiPath, search) => {
     const response = await serveRepoApi(RID, apiPath, { search });
     expect(response.status).toBe(400);
-    expect(embedded.commitsRaw).not.toHaveBeenCalled();
-    expect(embedded.commitRaw).not.toHaveBeenCalled();
+    expect(embedded.callStream).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -825,10 +654,7 @@ describe('radapi protocol', () => {
   ])('rejects non-object-id revisions in %s', async (apiPath) => {
     const response = await serveRepoApi(RID, apiPath);
     expect(response.status).toBe(400);
-    expect(embedded.treeAtRaw).not.toHaveBeenCalled();
-    expect(embedded.blobAtRaw).not.toHaveBeenCalled();
-    expect(embedded.readmeAtRaw).not.toHaveBeenCalled();
-    expect(embedded.repoStats).not.toHaveBeenCalled();
+    expect(embedded.callStream).not.toHaveBeenCalled();
   });
 
   // docs/security-audit-electron.md, O-12: `radapi:` serves private repos to
@@ -843,28 +669,28 @@ describe('radapi protocol', () => {
     ['the repository listing', 'radapi://local/api/v1/repos', 200],
     ['the node root', 'radapi://local/', 200],
   ])('radapi: %s carries no Access-Control-Allow-Origin', async (_label, url, status) => {
-    embedded.repoInfo.mockResolvedValue({ visibility: { type: 'private' } });
-    embedded.buildRepoMeta.mockResolvedValue({ rid: RID });
-    embedded.issues.mockResolvedValue([]);
-    embedded.listRepos.mockResolvedValue([{ rid: RID }]);
+    collected.repo_info = { visibility: { type: 'private' } };
     const response = await handleRadicleApiRequest(new Request(url));
     expect(response.status).toBe(status);
     expect(response.headers.get('access-control-allow-origin')).toBeNull();
+    await response.text();
   });
 
   test('the public rad: path keeps its wildcard ACAO', async () => {
-    embedded.buildRepoMeta.mockResolvedValue({ rid: RID });
     const ok = await serveRepoApi(RID, '');
+    expect(ok.status).toBe(200);
     expect(ok.headers.get('access-control-allow-origin')).toBe('*');
+    await ok.text();
     const bad = await serveRepoApi(RID, '/tree');
+    expect(bad.status).toBe(400);
     expect(bad.headers.get('access-control-allow-origin')).toBe('*');
   });
 
   test('does not expose private repositories through the public repo API', async () => {
-    embedded.repoInfo.mockResolvedValueOnce({ visibility: { type: 'private' } });
+    collected.repo_info = { visibility: { type: 'private' } };
     const response = await serveRepoApi(RID, '/issues');
     expect(response.status).toBe(404);
-    expect(embedded.issues).not.toHaveBeenCalled();
+    expect(opsRead()).toEqual(['repo_info']);
   });
 
   // R-2: 403 for a stored private RID beside 404 for an absent one told any
@@ -872,31 +698,39 @@ describe('radapi protocol', () => {
   test.each(['', '/issues', `/tree/${REVISION}`, `/commits/${REVISION}`])(
     'a private repository and an absent one answer alike for %s',
     async (apiPath) => {
-      embedded.repoInfo.mockResolvedValueOnce({ visibility: { type: 'private', allow: [] } });
-      const privateRepo = await serveRepoApi(RID, apiPath);
-      embedded.repoInfo.mockRejectedValueOnce(new Error(`repository ${RID} not found in storage`));
-      const absentRepo = await serveRepoApi(RID, apiPath);
-
       const shape = async (response) => ({
         status: response.status,
         headers: [...response.headers.entries()].sort(),
         body: await response.text(),
       });
-      const privateShape = await shape(privateRepo);
-      expect(privateShape).toEqual(await shape(absentRepo));
+      collected.repo_info = { visibility: { type: 'private', allow: [] } };
+      const privateShape = await shape(await serveRepoApi(RID, apiPath));
+      // Absent by the service's code, or by today's message test.
+      failures.repo_info = serviceError('not_found', `repository ${RID} not found`);
+      const absentByCode = await shape(await serveRepoApi(RID, apiPath));
+      failures.repo_info = serviceError('failed', `repository ${RID} not found in storage`);
+      const absentByText = await shape(await serveRepoApi(RID, apiPath));
+
+      expect(privateShape).toEqual(absentByCode);
+      expect(privateShape).toEqual(absentByText);
       expect(privateShape.status).toBe(404);
       expect(JSON.parse(privateShape.body)).toEqual({ error: 'repository not found' });
       expect(privateShape.body).not.toContain(RID);
+      expect(embedded.callStream).not.toHaveBeenCalled();
     }
   );
 
-  test('other repoInfo failures are still 500s, and radapi: still serves private repos', async () => {
-    embedded.repoInfo.mockRejectedValueOnce(new Error('storage is locked'));
+  test('other repo_info failures are still 500s, and radapi: still serves private repos', async () => {
+    failures.repo_info = serviceError('failed', 'storage is locked');
     expect((await serveRepoApi(RID, '')).status).toBe(500);
+    expect(embedded.callStream).not.toHaveBeenCalled();
 
-    embedded.repoInfo.mockResolvedValue({ visibility: { type: 'private' } });
-    embedded.buildRepoMeta.mockResolvedValueOnce({ rid: RID });
-    expect((await serveRepoApi(RID, '', { allowPrivate: true })).status).toBe(200);
+    collected.repo_info = { visibility: { type: 'private' } };
+    embedded.callScoped.mockClear();
+    const served = await serveRepoApi(RID, '', { allowPrivate: true });
+    expect(served.status).toBe(200);
+    await served.text();
+    expect(embedded.callScoped).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -907,8 +741,8 @@ describe('radapi protocol', () => {
   ])('rejects encoded traversal and separator tricks in %s', async (apiPath) => {
     const response = await serveRepoApi(RID, apiPath);
     expect(response.status).toBe(400);
-    expect(embedded.treeAtRaw).not.toHaveBeenCalled();
-    expect(embedded.blobAtRaw).not.toHaveBeenCalled();
+    await expect(response.json()).resolves.toEqual({ error: 'invalid repository path' });
+    expect(opsRead()).toEqual([]);
   });
 
   // The viewer builds these paths (rad-browser.js encodePathSegments). A
@@ -948,7 +782,7 @@ describe('radapi protocol', () => {
   // must redact — otherwise a private window leaves a history-grade trace.
   test('redacts the RID, path and error text for a private-session registration', async () => {
     const log = require('./logger');
-    embedded.treeAtRaw.mockRejectedValue(new Error(`tree read failed for ${RID}:/secret/plans.md`));
+    failures.tree_at = serviceError('failed', `tree read failed for ${RID}:/secret/plans.md`);
     const privateSession = { protocol: { handle: jest.fn() } };
     registerRadicleApiProtocol(privateSession, { privatePartition: 'private-abc' });
     const handler = privateSession.protocol.handle.mock.calls[0][1];
@@ -967,7 +801,7 @@ describe('radapi protocol', () => {
 
   test('logs the RID and path normally outside a private session', async () => {
     const log = require('./logger');
-    embedded.treeAtRaw.mockRejectedValue(new Error('tree read failed'));
+    failures.tree_at = serviceError('failed', 'tree read failed');
     const defaultSession = { protocol: { handle: jest.fn() } };
     registerRadicleApiProtocol(defaultSession);
     const handler = defaultSession.protocol.handle.mock.calls[0][1];
@@ -982,7 +816,7 @@ describe('radapi protocol', () => {
   });
 
   // PRIVATE MODE GUARD (#1050): the node-status and listing catches log
-  // their own line, and the add-on's text can name its storage path. A
+  // their own line, and the node's text can name its storage path. A
   // private registration logs none of it; a normal one keeps the detail.
   describe('node-status and listing failures', () => {
     const log = require('./logger');
@@ -990,17 +824,11 @@ describe('radapi protocol', () => {
     const DETAIL = `failed to open '${HOME}/storage/${RID.slice(4)}': Permission denied; class=Os (2)`;
     const ROUTES = [
       ['node status', 'radapi://local/', 'status', '[radapi] node status failed:', 503],
-      [
-        'node stats',
-        'radapi://local/api/v1/stats',
-        'listRepos',
-        '[radapi] node status failed:',
-        503,
-      ],
+      ['node stats', 'radapi://local/api/v1/stats', 'node_info', '[radapi] node status failed:', 503],
       [
         'the repository listing',
         'radapi://local/api/v1/repos',
-        'buildRepoMeta',
+        'repos_meta',
         '[radapi] repository listing failed:',
         500,
       ],
@@ -1013,9 +841,9 @@ describe('radapi protocol', () => {
     };
 
     test.each(ROUTES)(
-      '%s: a private registration logs no add-on detail',
-      async (_label, url, call, prefix, status) => {
-        embedded[call].mockRejectedValueOnce(new Error(DETAIL));
+      '%s: a private registration logs no node detail',
+      async (_label, url, op, prefix, status) => {
+        failures[op] = serviceError('failed', DETAIL);
         const response = await serve('private-abc', url);
         expect(response.status).toBe(status);
         expect(log.warn.mock.calls.filter((args) => args[0] === prefix)).toEqual([
@@ -1026,9 +854,9 @@ describe('radapi protocol', () => {
     );
 
     test.each(ROUTES)(
-      '%s: a normal registration logs the add-on detail',
-      async (_label, url, call, prefix, status) => {
-        embedded[call].mockRejectedValueOnce(new Error(DETAIL));
+      '%s: a normal registration logs the node detail',
+      async (_label, url, op, prefix, status) => {
+        failures[op] = serviceError('failed', DETAIL);
         const response = await serve(null, url);
         expect(response.status).toBe(status);
         expect(log.warn.mock.calls.filter((args) => args[0] === prefix)).toEqual([
@@ -1064,29 +892,6 @@ describe('radapi protocol', () => {
 // and "The raw endpoint"); its answers on the service are
 // radicle/radicle-service-handlers.test.js's.
 describe('the raw endpoint', () => {
-  test('/raw/ is an unsupported endpoint on the add-on, which has no rad.blob: a raw 404', async () => {
-    embedded.repoInfo.mockResolvedValue({ visibility: { type: 'public' } });
-    const res = await serveRepoApi(RID, `/raw/${REVISION}/README.md`);
-    expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: 'unsupported endpoint: raw' });
-    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
-    expect(res.headers.get('content-security-policy')).toBe('sandbox');
-    expect(res.headers.get('access-control-expose-headers')).toBe(
-      'Accept-Ranges, Content-Range, ETag'
-    );
-
-    const head = await handleRadicleApiRequest(
-      new Request(
-        `radapi://local/api/v1/repos/${encodeURIComponent(RID)}/raw/${REVISION}/README.md`,
-        { method: 'HEAD' }
-      )
-    );
-    expect(head.status).toBe(404);
-    expect(head.body).toBeNull();
-    expect(head.headers.get('content-security-policy')).toBe('sandbox');
-    expect(head.headers.get('access-control-expose-headers')).toBeNull();
-  });
-
   test('isRawRepoPath: the first segment, decoded as the route decodes it, is raw', () => {
     for (const apiPath of [
       '/raw',

@@ -7,7 +7,7 @@
 // freedom-ipfsd binary, freedom-radicled binary and Arti binary are what
 // start. That
 // is the packaging bug this catches — an extraResources rule that only
-// resolves in a source tree, or an addon built for the wrong arch, launches
+// resolves in a source tree, or a binary built for the wrong arch, launches
 // fine and only fails when its manager tries to use it.
 //
 // One test per node, each with its own app instance seeded to start only the
@@ -33,14 +33,16 @@ const path = require('path');
 
 const { test: liveTest, expect, watchProcessExit } = require('../live-fixtures');
 
-// The embedded Radicle node binds a Unix socket at $RAD_HOME/node/control.sock,
-// and sockaddr_un caps that path at ~104 bytes on macOS. The live fixtures' own
-// temp root is already over the limit on a macOS runner
+// The in-process Radicle node older builds ran bound a Unix socket at
+// $RAD_HOME/node/control.sock, and sockaddr_un caps that path at ~104 bytes on
+// macOS. The live fixtures' own temp root is already over the limit on a macOS
+// runner
 // (/var/folders/<44 chars>/T/freedom-live-e2e-XXXXXX/userData/radicle-data/node/control.sock
-// measures 111), so hand the node a short home of its own — the same thing
-// radicle-fixtures.js does, and for the same reason. '/tmp' is short and real
-// on macOS and Linux; Windows has no sockaddr_un limit to dodge (and no /tmp),
-// so it keeps os.tmpdir().
+// measures 111), so the node got a short home of its own — the same thing
+// radicle-fixtures.js does. freedom-radicled binds no control socket (design
+// 0008, deviation `control-socket`); the short home stays, as it costs
+// nothing. '/tmp' is short and real on macOS and Linux; Windows has no
+// sockaddr_un limit to dodge (and no /tmp), so it keeps os.tmpdir().
 function makeShortRadicleHome() {
   const prefix = process.platform === 'win32' ? path.join(os.tmpdir(), 'rad-') : '/tmp/rad-';
   return fs.mkdtempSync(prefix);
@@ -64,9 +66,9 @@ const test = liveTest.extend({
 
 // One budget for all three, sized from the slowest thing measured rather than
 // from a round number: antd's own startup poll gives up after 60 attempts × 1s
-// and reports "Startup timed out", and the libradicle addon reported running
-// in ~5s on an offline box but took ~60s on a networked one (it dials its
-// seeds while starting). 180s is roughly 3× that worst case, which is the
+// and reports "Startup timed out", and the libradicle add-on older builds ran
+// reported running in ~5s on an offline box but took ~60s on a networked one
+// (it dialled its seeds while starting). 180s is roughly 3× that worst case, which is the
 // headroom a cold packaged launch on a shared arm64 runner can need.
 const NODE_START_TIMEOUT_MS = 180_000;
 // Arti has to bootstrap a Tor circuit before it reports running — same budget
@@ -83,14 +85,6 @@ const HEALTH_REQUEST_TIMEOUT_MS = 5_000;
 // past that is wedged, not slow — 60s is the same budget
 // live/ipfs-quit.spec.js uses, with room for a cold packaged teardown.
 const QUIT_TIMEOUT_MS = 60_000;
-
-// What a packaged build runs Radicle on (src/main/radicle/radicle-backend-kind.js):
-// the freedom-radicled service, since the default switched (freedom-core
-// design 0008, step 7); the add-on, still bundled, is development builds'
-// rollback only. This and that module change together. The Radicle leg
-// asserts the service's own answers wherever the build runs it, and fails on
-// the other backend.
-const PACKAGED_RADICLE_BACKEND = 'service';
 
 // Every node off. Each test turns exactly one back on.
 const NODES_OFF = {
@@ -261,41 +255,32 @@ test.describe('packaged bundled nodes', () => {
   test.describe('Radicle', () => {
     test.use({ seedSettings: { ...NODES_OFF, startRadicleAtLaunch: true } });
 
-    test('the bundled Radicle node starts, on the backend a packaged build runs', async ({
-      window,
-    }) => {
+    test('the bundled freedom-radicled node starts', async ({ window }) => {
       await expectNodeRunning(window, 'radicle', {
         label: 'Radicle',
         timeout: NODE_START_TIMEOUT_MS,
       });
 
-      // 'embedded' is the mode either backend publishes once its node in
-      // this artifact runs and serves radapi:.
+      // 'embedded' is the mode the node publishes once it runs in this
+      // artifact and serves radapi:.
       const radicle = await registryEntry(window, 'radicle');
       expect(radicle.mode).toBe('embedded');
       expect(radicle.api).toBe('radapi://local');
 
-      // Which one: only freedom-radicled answers with its build and the
-      // confinement it got (radicle-manager.js, getServiceConnections), and
-      // a packaged build runs it from the artifact's resources/freedom-radicled/
-      // (radicled-binary.js), never from FREEDOM_RADICLED_PATH.
+      // It is freedom-radicled, a packaged build's only Radicle node
+      // (freedom-core design 0008, step 7), run from the artifact's
+      // resources/freedom-radicled/ (radicled-binary.js), never from
+      // FREEDOM_RADICLED_PATH: it answers with its build and the confinement
+      // it got (radicle-manager.js, getConnections). freedom-core design
+      // 0008, Tests first, "Live": the service, its version and its
+      // confinement (design 0010, "Reporting") reported.
       const connections = await window.evaluate(() => window.radicle.getConnections());
-      const runs = typeof connections.service === 'string' ? 'service' : 'addon';
+      expect(connections.success, JSON.stringify(connections)).toBe(true);
       expect(
-        runs,
-        `expected the packaged build's Radicle on the ${PACKAGED_RADICLE_BACKEND}, got the ${runs}: ` +
-          JSON.stringify(connections)
-      ).toBe(PACKAGED_RADICLE_BACKEND);
-      expect(connections.success).toBe(true);
-      if (runs === 'service') {
-        // freedom-core design 0008, Tests first, "Live": the service, its
-        // version and its confinement (design 0010, "Reporting") reported.
-        expect(connections.service).toMatch(/^\d+\.\d+\.\d+/);
-        expect(connections.confinement?.mechanism).toEqual(expect.any(String));
-      } else {
-        // The libradicle add-on in this artifact, in main: no service build.
-        expect(connections).not.toHaveProperty('confinement');
-      }
+        connections.service,
+        `expected freedom-radicled's answer: ${JSON.stringify(connections)}`
+      ).toMatch(/^\d+\.\d+\.\d+/);
+      expect(connections.confinement?.mechanism).toEqual(expect.any(String));
     });
   });
 

@@ -3,12 +3,12 @@
 // package, before electron-builder wraps it into the installer and the zip.
 //
 // The Rust-built binaries Freedom bundles (Ant's antd.exe, arti.exe, the
-// libradicle and Myotis addons) link the C runtime dynamically, so they import
+// Myotis addon) link the C runtime dynamically, so they import
 // vcruntime140.dll. The Universal CRT half (api-ms-win-crt-*) is part of
 // Windows 10/11, but vcruntime140.dll is not: it comes with the Visual C++
 // Redistributable, which GitHub's Windows runners have and a clean Windows 11
 // install does not. Without it arti.exe exits 0xC0000135 (DLL not found) and
-// the addons fail to load, so Tor, Radicle and Ant never start.
+// the addons fail to load, so Tor and Ant never start.
 //
 // Microsoft allows exactly this, "app-local" deployment: the DLL goes in the
 // same directory as the binary that needs it. That one placement covers both

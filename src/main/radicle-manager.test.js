@@ -4,44 +4,148 @@ const path = require('path');
 const { createPrivateWindowFixture } = require('../../test/helpers/private-window-fixture');
 const { fakeTorEndpoint } = require('../../test/helpers/fake-tor-endpoint');
 
-// The add-on's tests select it (FREEDOM_RADICLE_BACKEND=addon, development
-// builds' rollback): freedom-radicled is the default (freedom-core design
-// 0008, step 7; the radicled step-5 plan's B16). The service's tests select
-// it themselves.
-const originalBackend = process.env.FREEDOM_RADICLE_BACKEND;
-beforeEach(() => {
-  process.env.FREEDOM_RADICLE_BACKEND = 'addon';
-});
-afterAll(() => {
-  if (originalBackend === undefined) delete process.env.FREEDOM_RADICLE_BACKEND;
-  else process.env.FREEDOM_RADICLE_BACKEND = originalBackend;
-});
+// The node runs on freedom-radicled (freedom-core design 0008): the manager
+// holds a RadicledNode (radicle/radicled-node.js), faked here;
+// radicled-node.test.js runs the real one against a fake service.
 
-// The key file the core writes for a vault, which the add-on needs on its
-// home (radicle/radicled-gate.js, addonHomeRefusal): owner-only, in an
-// owner-only keys/, unless the test made keys/ itself.
-function writeKeyFile(home) {
-  const keysDir = path.join(home, 'keys');
-  try {
-    fs.lstatSync(keysDir);
-    return;
-  } catch {
-    // None yet.
-  }
-  fs.mkdirSync(keysDir, { mode: 0o700 });
-  fs.writeFileSync(path.join(keysDir, 'radicle'), 'core-written key', { mode: 0o600 });
+const CONFINEMENT = {
+  mechanism: 'landlock-4+seccomp',
+  files: 'enforced',
+  exec: 'enforced',
+  ipc: 'partial',
+  network: 'none',
+  gaps: ['signals'],
+};
+
+/** A promise and its resolve, for a wait the test settles. */
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
 }
+
+const flush = async (rounds = 10) => {
+  for (let i = 0; i < rounds; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+/** radicled-node.js, faked: each node's start and stop are the test's.
+ * With `autoStart`, a node comes up as it is made, as one whose vault is
+ * unlocked does; otherwise the test settles its start (`resolveStart`).
+ * `module.created` resolves once a node is made, and each node's
+ * `stopAsked` once its stop is first asked for. As the real node's, a stop
+ * after one that rejected runs again, settling as `stopped` then. */
+function fakeNodeModule({ autoStart = false } = {}) {
+  const module = { nodes: [], available: true, autoStart, DEFAULT_ALIAS: 'FreedomBrowser' };
+  module.created = deferred();
+  class FakeRadicledNode {
+    constructor(options) {
+      this.options = options;
+      // The process whose rad.start succeeded: a crash's restart is another.
+      this.generation = 1;
+      this.stopAsked = deferred();
+      this.failureReason = null;
+      this.stopping = null;
+      this.version = '0.8.0';
+      this.confinement = CONFINEMENT;
+      this.peers = 4;
+      this.startCalls = 0;
+      this.stopCalls = 0;
+      // The test settles them: start(true|false), stop().
+      this.started = new Promise((resolve) => {
+        this.resolveStart = resolve;
+      });
+      this.stopped = new Promise((resolve) => {
+        this.resolveStop = resolve;
+      });
+      this.autoStop = true;
+      module.nodes.push(this);
+      module.created.resolve(this);
+      // A vault that is unlocked: the node comes up at once.
+      if (module.autoStart) this.resolveStart(true);
+    }
+    static isAvailable() {
+      return module.available;
+    }
+    start() {
+      this.startCalls += 1;
+      return this.started;
+    }
+    stop() {
+      this.stopCalls += 1;
+      this.stopAsked.resolve();
+      if (!this.stopping || this.stopFailed) {
+        this.resolveStart(false);
+        this.stopFailed = false;
+        const stopping = this.autoStop ? Promise.resolve() : this.stopped;
+        this.stopping = stopping;
+        stopping.catch(() => {
+          if (this.stopping === stopping) this.stopFailed = true;
+        });
+      }
+      return this.stopping;
+    }
+    connectedPeers() {
+      return this.peers;
+    }
+    activeIdentity() {
+      return {
+        did: 'did:key:z6MkService',
+        nid: 'z6MkService',
+        alias: 'FreedomBrowser',
+        ephemeral: false,
+      };
+    }
+    buildInfo() {
+      return { service: { name: 'freedom-radicled', version: '0.1.0' } };
+    }
+    // Plan B13: a clean quarantine record, unless a test sets one.
+    quarantineReport() {
+      return this.report ?? { count: 0, first: [] };
+    }
+    quarantinedCount() {
+      return this.report?.count ?? 0;
+    }
+    writeTarget() {
+      return { gen: { number: this.generation } };
+    }
+  }
+  module.RadicledNode = FakeRadicledNode;
+  return module;
+}
+
+/** `node`'s stop proves nothing: its process doesn't exit, and each stop
+ * asked of it rejects, until the test sets `node.stopped` to one that
+ * resolves (R-8). */
+function stopFails(node, message = 'freedom-radicled did not exit') {
+  node.autoStop = false;
+  node.stopped = Promise.reject(new Error(message));
+  node.stopped.catch(() => {});
+}
+
+// What the node's collected reads answer by default (radicle-embedded.js's
+// callScoped, 0008 "JSON results"), each value handed to its caller's
+// scope. A test's `scoped` replaces an answer; one that is a function is
+// called for the value, and may wait or throw.
+const SCOPED = {
+  node_info: { connected_peers: 6, repos_total: 2, repos_error: null },
+  repo_info: { rid: 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5', name: 'native' },
+  seeders: { seeding: 2 },
+  list_seeded_repos: [{ rid: 'rad:zRepoOne' }, { rid: 'rad:zRepoTwo' }],
+};
 
 function loadManager(options = {}) {
   jest.resetModules();
   const handlers = new Map();
   const ipcMain = { handle: jest.fn((channel, fn) => handlers.set(channel, fn)) };
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-radicle-manager-'));
+  // The node: a fake whose start comes up at once, unless the test gives
+  // its own.
+  const radicledNode = options.radicledNode ?? fakeNodeModule({ autoStart: true });
+  const scoped = { ...SCOPED, ...options.scoped };
   const embedded = {
-    isAvailable: jest.fn(() => options.available !== false),
-    isStarted: jest.fn(() => false),
-    start: jest.fn(async () => ({ did: 'did:key:z6MkNative' })),
-    shutdown: jest.fn(async () => ({ ok: true })),
+    // The node's network operations and its unseed (radicle-embedded.js).
     connectSeeds: jest.fn(async () => ({
       connected: 4,
       target: 4,
@@ -58,20 +162,15 @@ function loadManager(options = {}) {
     }),
     cancelClone: jest.fn(async () => ({ cancelled: true })),
     unseedRepo: jest.fn(async () => ({ unseeded: true })),
-    repoInfo: jest.fn(async () => ({
-      name: 'native', description: 'repo', defaultBranch: 'main',
-    })),
-    seeders: jest.fn(async () => ({ seeding: 2 })),
-    status: jest.fn(async () => ({ connectedPeers: 3 })),
-    listRepos: jest.fn(async () => [{ rid: 'rad:zRepoOne' }, { rid: 'rad:zRepoTwo' }]),
-    listSeededRepos: jest.fn(async () => [{ rid: 'rad:zRepoOne' }, { rid: 'rad:zRepoTwo' }]),
-    getVersion: jest.fn(() => '0.4.0'),
-    // The service's reads (radicle-embedded.js under the service): its node,
-    // and a collected result handed to its scope.
+    // The reads go to the node the manager names, and a collected result
+    // is handed to its caller's scope.
     setServiceNodeSource: jest.fn(),
+    setServiceImport: jest.fn(),
     callScoped: jest.fn(async (op, _args, scope) => {
-      if (op !== 'node_info') throw new Error(`unexpected collected read ${op}`);
-      return scope({ connected_peers: 6, repos_total: 2, repos_error: null }, { signal: null });
+      if (!Object.hasOwn(scoped, op)) throw new Error(`unexpected collected read ${op}`);
+      const answer = scoped[op];
+      const value = typeof answer === 'function' ? await answer() : answer;
+      return scope(value, { signal: null, bytes: 1 });
     }),
     ...options.embedded,
   };
@@ -83,44 +182,9 @@ function loadManager(options = {}) {
   };
   const statusSend = jest.fn();
   const windows = options.windows || [{ webContents: { send: statusSend } }];
-  // freedom-radicled's hold-lock on the home (radicle/radicled-gate.js),
-  // faked: a take resolves to a hold at once, as an uncontended holder's
-  // does, after `options.gateTake({ home, signal })` if given (which may
-  // wait, or throw another writer's refusal); an aborted signal gives it up,
-  // as hold-lock.js's does. `gate.holds` is every hold taken, and
-  // `gate.events` each take and release, in order.
-  const gate = { holds: [], events: [] };
-  const gateError = (code, message) =>
-    Object.assign(new Error(message), { name: 'RadicleGateError', code });
-  const takeRadicleGate = jest.fn(async (home, { signal = null, onLost = null } = {}) => {
-    if (signal?.aborted) throw gateError('cancelled', "Taking the Radicle home's lock was cancelled");
-    if (options.gateTake) await options.gateTake({ home, signal, gateError });
-    const hold = {
-      home,
-      released: false,
-      lost: false,
-      release: jest.fn(async () => {
-        if (!hold.released) gate.events.push('release');
-        hold.released = true;
-      }),
-      // Its holder ends unreleased (killed).
-      lose: () => {
-        hold.lost = true;
-        onLost?.({ code: null, signal: 'SIGKILL' });
-      },
-    };
-    gate.holds.push(hold);
-    gate.events.push('take');
-    return hold;
-  });
-  const withRadicleGate = jest.fn(async (home, fn) => {
-    const hold = await takeRadicleGate(home);
-    try {
-      return await fn({ gated: true, held: () => !hold.lost });
-    } finally {
-      await hold.release();
-    }
-  });
+  // The home's gate (radicle/radicled-gate.js), faked: the alias rewrite
+  // holds it at once, as an uncontended holder does.
+  const withRadicleGate = jest.fn(async (_home, fn) => fn({ gated: true, held: () => true }));
 
   // The real private-window registry decides who is private (R-9).
   const windowFixture = createPrivateWindowFixture();
@@ -143,11 +207,6 @@ function loadManager(options = {}) {
     getRadicledHomeDir: jest.fn(() => path.join(dataDir, 'radicled-home')),
     prepareRadicleDataDir: jest.fn(async () => {
       if (options.prepare) await options.prepare();
-      // Under the add-on, the home has the key file the core wrote, unless
-      // the test says it has none (`keyFile: false`).
-      if (options.keyFile !== false && process.env.FREEDOM_RADICLE_BACKEND === 'addon') {
-        writeKeyFile(dataDir);
-      }
       return dataDir;
     }),
   }));
@@ -156,7 +215,7 @@ function loadManager(options = {}) {
   }));
   jest.doMock('./radicle-embedded', () => embedded);
   jest.doMock('./service-locks', () => ({ getLockDir: () => path.join(dataDir, 'locks') }));
-  if (options.radicledNode) jest.doMock('./radicle/radicled-node', () => options.radicledNode);
+  jest.doMock('./radicle/radicled-node', () => radicledNode);
   jest.doMock('./service-registry', () => registry);
   // The profile's settings (settings-store.js), faked: `options.settings`,
   // and `changeSettings(next)`, which tells the change listeners as a save
@@ -179,7 +238,6 @@ function loadManager(options = {}) {
   jest.doMock('./tor-manager', () => tor);
   jest.doMock('./radicle/radicled-gate', () => ({
     ...jest.requireActual('./radicle/radicled-gate'),
-    takeRadicleGate,
     withRadicleGate,
   }));
 
@@ -195,11 +253,11 @@ function loadManager(options = {}) {
     handlers,
     dataDir,
     statusSend,
-    gate,
-    takeRadicleGate,
     withRadicleGate,
     changeSettings,
     tor,
+    radicledNode,
+    node: (n = -1) => radicledNode.nodes.at(n),
     lookup: windowFixture.lookup,
     publicSender: windowFixture.publicSender,
     privateSender: () => windowFixture.privateSender(privateWindows),
@@ -212,6 +270,16 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+// The state changes broadcast, in order. A node info broadcast, which
+// repeats the running state once its read lands, isn't one.
+const broadcastStatuses = (ctx) =>
+  ctx.statusSend.mock.calls
+    .filter(([channel, s]) => channel === 'radicle:statusUpdate' && !('info' in s))
+    .map(([, s]) => s.status);
+
+/** Whether `ctx`'s node was asked for the collected read `op`. */
+const readScoped = (ctx, op) => ctx.embedded.callScoped.mock.calls.some(([name]) => name === op);
+
 test('normalizes Radicle IDs without changing base58 case', () => {
   const ctx = loadManager();
   expect(ctx.mod.validateAndNormalizeRid('rad://z3gqcJUoA1n9HaHKufZs5FCSGazv5')).toBe(
@@ -221,252 +289,54 @@ test('normalizes Radicle IDs without changing base58 case', () => {
   fs.rmSync(ctx.dataDir, { recursive: true, force: true });
 });
 
-test('the add-on, the rollback, ignores Route Radicle through Tor: it connects directly, and says so', async () => {
-  const ctx = loadManager({ settings: { routeRadicleThroughTor: true } });
-  await expect(ctx.mod.startRadicle()).resolves.toEqual({ status: 'running', error: null });
-  expect(ctx.embedded.start).toHaveBeenCalledWith(ctx.dataDir, 'FreedomBrowser');
-  expect(require('./logger').warn).toHaveBeenCalledWith(
-    '[Radicle] The add-on backend connects directly: Route Radicle through Tor applies to freedom-radicled only'
-  );
-  await ctx.mod.stopRadicle();
-  fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-});
-
-test('the add-on with the setting off says nothing of it', async () => {
-  const ctx = loadManager();
-  await ctx.mod.startRadicle();
-  expect(require('./logger').warn).not.toHaveBeenCalledWith(
-    expect.stringContaining('Route Radicle through Tor')
-  );
-  await ctx.mod.stopRadicle();
-  fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-});
-
-test('starts and stops only the native addon', async () => {
-  const ctx = loadManager();
-  await expect(ctx.mod.startRadicle()).resolves.toEqual({ status: 'running', error: null });
-  expect(ctx.embedded.start).toHaveBeenCalledWith(ctx.dataDir, 'FreedomBrowser');
-  expect(ctx.registry.updateService).toHaveBeenCalledWith('radicle', {
-    api: 'radapi://local', gateway: 'radapi://local', mode: 'embedded',
-  });
-  expect(ctx.registry.setStatusMessage).toHaveBeenCalledWith('radicle', null);
-  await expect(ctx.mod.stopRadicle()).resolves.toEqual({ status: 'stopped', error: null });
-  expect(ctx.embedded.shutdown).toHaveBeenCalledTimes(1);
-  fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-});
-
-test('pushes connection and repository metrics after native state changes', async () => {
-  const ctx = loadManager();
-  await ctx.mod.startRadicle();
-  await new Promise((resolve) => setImmediate(resolve));
-
-  expect(ctx.statusSend).toHaveBeenCalledWith(
-    'radicle:statusUpdate',
-    expect.objectContaining({
-      status: 'running',
-      info: expect.objectContaining({ success: true, count: 3, reposCount: 2 }),
-    })
-  );
-  await ctx.mod.stopRadicle();
-  fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-});
-
-const posixTest = process.platform === 'win32' ? test.skip : test;
-
-posixTest('narrows keys an older build left readable before the node starts (K-3)', async () => {
-  const ctx = loadManager();
-  const keysDir = path.join(ctx.dataDir, 'keys');
-  fs.mkdirSync(keysDir, { mode: 0o755 });
-  fs.chmodSync(keysDir, 0o755);
-  fs.writeFileSync(path.join(keysDir, 'radicle'), 'secret');
-  fs.chmodSync(path.join(keysDir, 'radicle'), 0o644);
-
-  await expect(ctx.mod.startRadicle()).resolves.toEqual({ status: 'running', error: null });
-  expect(fs.statSync(keysDir).mode & 0o777).toBe(0o700);
-  expect(fs.statSync(path.join(keysDir, 'radicle')).mode & 0o777).toBe(0o600);
-  await ctx.mod.stopRadicle();
-  fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-});
-
-// K-3 on integration: the core writes keys/radicle (0600) through its
-// journal, but core.hello sends no node_roots, so a keys/ an older build
-// created stays as it was until main's repair. The repair narrows modes
-// only: the key the core wrote is the same file, byte for byte.
-posixTest('the node starts only after keys/ is narrowed; the core-written key is kept as is (K-3)', async () => {
-  const ctx = loadManager();
-  const keysDir = path.join(ctx.dataDir, 'keys');
-  fs.mkdirSync(keysDir, { mode: 0o755 });
-  fs.chmodSync(keysDir, 0o755);
-  const keyPath = path.join(keysDir, 'radicle');
-  fs.writeFileSync(keyPath, 'core-written key', { mode: 0o600 });
-  fs.writeFileSync(path.join(keysDir, 'radicle.pub'), 'public key');
-  const before = fs.statSync(keyPath);
-  let modesAtStart = null;
-  ctx.embedded.start.mockImplementation(async () => {
-    modesAtStart = {
-      keys: fs.statSync(keysDir).mode & 0o777,
-      key: fs.statSync(keyPath).mode & 0o777,
-    };
-    return { did: 'did:key:z6MkNative' };
-  });
-
-  await expect(ctx.mod.startRadicle()).resolves.toEqual({ status: 'running', error: null });
-  expect(modesAtStart).toEqual({ keys: 0o700, key: 0o600 });
-  expect(fs.statSync(keyPath).ino).toBe(before.ino);
-  expect(fs.readFileSync(keyPath, 'utf8')).toBe('core-written key');
-  expect(fs.readFileSync(path.join(keysDir, 'radicle.pub'), 'utf8')).toBe('public key');
-  await ctx.mod.stopRadicle();
-  fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-});
-
-posixTest('a keys/ that is a link stops the start, nothing opened through it (K-3)', async () => {
-  const ctx = loadManager();
-  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'radicle-outside-'));
-  fs.writeFileSync(path.join(outside, 'radicle'), 'not yours');
-  fs.chmodSync(path.join(outside, 'radicle'), 0o644);
-  fs.symlinkSync(outside, path.join(ctx.dataDir, 'keys'));
-
-  await expect(ctx.mod.startRadicle()).resolves.toEqual({
-    status: 'error',
-    error: expect.stringContaining('symbolic link'),
-  });
-  expect(ctx.embedded.start).not.toHaveBeenCalled();
-  expect(fs.statSync(path.join(outside, 'radicle')).mode & 0o777).toBe(0o644);
-  expect(fs.readFileSync(path.join(outside, 'radicle'), 'utf8')).toBe('not yours');
-  fs.rmSync(outside, { recursive: true, force: true });
-  fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-});
-
-// Review #1029 R1: the node opens keys/radicle by its path, following a
-// link there. A key that is there but unsafe, or a home, keys/ or key that
-// cannot be made owner-only, stops the start: embedded.start never runs.
-describe('what the node is handed (K-3)', () => {
-  let ctx;
-  let keysDir;
-  let keyPath;
-  let outside;
-  beforeEach(() => {
-    ctx = loadManager();
-    keysDir = path.join(ctx.dataDir, 'keys');
-    keyPath = path.join(keysDir, 'radicle');
-    fs.mkdirSync(keysDir, { mode: 0o700 });
-    outside = fs.mkdtempSync(path.join(os.tmpdir(), 'radicle-outside-'));
-    fs.writeFileSync(path.join(outside, 'radicle'), 'not yours');
-    fs.chmodSync(path.join(outside, 'radicle'), 0o644);
-    jest.spyOn(console, 'warn').mockImplementation(() => {});
-  });
-  afterEach(() => {
-    fs.rmSync(outside, { recursive: true, force: true });
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-  const startRefused = async (why) => {
-    await expect(ctx.mod.startRadicle()).resolves.toEqual({
-      status: 'error',
-      error: expect.stringContaining(why),
-    });
-    expect(ctx.embedded.start).not.toHaveBeenCalled();
-  };
-
-  test.each([
-    ['a link to a key elsewhere', () => path.join(outside, 'radicle')],
-    ['a dangling link', () => path.join(outside, 'nothing')],
-  ])('a keys/radicle that is %s stops the start', async (_label, linkTarget) => {
-    fs.symlinkSync(linkTarget(), keyPath, 'file');
-    await startRefused('symbolic link');
-    expect(fs.lstatSync(keyPath).isSymbolicLink()).toBe(true);
-    expect(fs.readFileSync(path.join(outside, 'radicle'), 'utf8')).toBe('not yours');
-    expect(fs.statSync(path.join(outside, 'radicle')).mode & 0o777).toBe(0o644);
-  });
-
-  describe.each([
-    ['the home', () => ctx.dataDir, 0o755],
-    ['keys/', () => keysDir, 0o755],
-    ['keys/radicle', () => keyPath, 0o644],
-  ])('%s cannot be made owner-only', (_label, target, mode) => {
-    posixTest('the start stops before the node gets it', async () => {
-      fs.writeFileSync(keyPath, 'core-written key', { mode: 0o600 });
-      fs.chmodSync(target(), mode);
-      jest.spyOn(fs, 'fchmodSync').mockImplementation(() => {
-        throw Object.assign(new Error('EPERM: operation not permitted, fchmod'), { code: 'EPERM' });
-      });
-      await startRefused('could not make it owner-only');
-      expect(fs.statSync(target()).mode & 0o777).toBe(mode);
-      expect(fs.readFileSync(keyPath, 'utf8')).toBe('core-written key');
-    });
-  });
-});
-
-test('fails closed when the addon is unavailable', async () => {
-  const ctx = loadManager({ available: false });
-  await expect(ctx.mod.startRadicle()).resolves.toEqual({
-    status: 'error', error: 'libradicle addon is not installed',
-  });
-  expect(ctx.embedded.start).not.toHaveBeenCalled();
-  fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-});
-
 test('an identity block that arrives while the home is prepared stops the start', async () => {
   const ctx = loadManager({
     prepare: async () => require('./core/node-identity-guard').blockNode('radicle', 'writing'),
   });
-  await expect(ctx.mod.startRadicle()).resolves.toMatchObject({ status: 'error' });
-  expect(ctx.embedded.start).not.toHaveBeenCalled();
+  await expect(ctx.mod.startRadicle()).resolves.toEqual({
+    status: 'error',
+    error: 'Node identity is being updated',
+  });
+  expect(ctx.radicledNode.nodes).toHaveLength(0);
   fs.rmSync(ctx.dataDir, { recursive: true, force: true });
 });
 
-test('a stop during native startup shuts the completed runtime down once', async () => {
-  let finishStart;
-  const start = jest.fn(() => new Promise((resolve) => { finishStart = resolve; }));
-  const ctx = loadManager({ embedded: { start } });
-  const starting = ctx.mod.startRadicle();
-  // Startup awaits the Radicle home first (prepareRadicleDataDir), then its
-  // gate, so give it a few microtask turns to reach embedded.start. A stop
-  // asked for before then gives the start up instead (below).
-  for (let i = 0; i < 20 && !finishStart; i += 1) await Promise.resolve();
-  const stopping = ctx.mod.stopRadicle();
-  finishStart({ did: 'did:key:z6MkNative' });
-  await Promise.all([starting, stopping]);
-  expect(ctx.embedded.shutdown).toHaveBeenCalledTimes(1);
-  expect(ctx.mod.getCurrentStatus()).toEqual({ status: 'stopped', error: null });
-  fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-});
-
-test('a start requested during shutdown waits for shutdown to complete', async () => {
-  let finishShutdown;
-  const shutdown = jest.fn(() => new Promise((resolve) => { finishShutdown = resolve; }));
-  const ctx = loadManager({ embedded: { shutdown } });
+test("a start requested during a stop waits for the stop's proof", async () => {
+  const ctx = loadManager();
   await ctx.mod.startRadicle();
+  const first = ctx.node();
+  first.autoStop = false;
 
   const stopping = ctx.mod.stopRadicle();
   const restarting = ctx.mod.startRadicle();
-  await Promise.resolve();
-  expect(ctx.embedded.start).toHaveBeenCalledTimes(1);
+  await flush();
+  expect(ctx.radicledNode.nodes).toHaveLength(1);
+  expect(ctx.mod.getCurrentStatus()).toEqual({ status: 'stopping', error: null });
 
-  finishShutdown({ ok: true });
+  first.resolveStop();
   await expect(stopping).resolves.toEqual({ status: 'stopped', error: null });
   await expect(restarting).resolves.toEqual({ status: 'running', error: null });
-  expect(ctx.embedded.start).toHaveBeenCalledTimes(2);
+  expect(ctx.radicledNode.nodes).toHaveLength(2);
+  await ctx.mod.stopRadicle();
   fs.rmSync(ctx.dataDir, { recursive: true, force: true });
 });
 
-test('window.radicle operations use native calls and expose fetch status', async () => {
+test("a seed, its fetch's status, the connections and the unseed, on the node", async () => {
   const ctx = loadManager();
   await ctx.mod.startRadicle();
   const rid = 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5';
-  await expect(ctx.mod.seedRepository(rid)).resolves.toMatchObject({
-    success: true, status: { rid, state: 'fetching' },
-  });
-  await Promise.resolve();
-  await Promise.resolve();
+  const started = await ctx.mod.seedRepository(rid);
+  expect(started).toMatchObject({ success: true, status: { rid, state: 'fetching' } });
+  await started.status.done;
   await expect(ctx.mod.getSeedFetchStatus(rid)).resolves.toMatchObject({
     success: true,
     status: { rid, inStorage: true, progress: { phase: 'done' }, seedersKnown: 2 },
   });
   await expect(ctx.mod.getConnections()).resolves.toMatchObject({
     success: true,
-    count: 3,
+    count: 6,
     reposCount: 2,
-    version: '0.4.0',
+    version: '0.8.0',
   });
   await expect(ctx.mod.unseedRepository(rid)).resolves.toMatchObject({ success: true });
   expect(ctx.embedded.unseedRepo).toHaveBeenCalledWith(rid);
@@ -474,7 +344,7 @@ test('window.radicle operations use native calls and expose fetch status', async
   fs.rmSync(ctx.dataDir, { recursive: true, force: true });
 });
 
-test('unseed requests native cancellation and re-applies policy after a late clone', async () => {
+test("unseed requests the clone's cancellation and re-applies policy after a late clone", async () => {
   let finishClone;
   const cancelClone = jest
     .fn()
@@ -516,44 +386,6 @@ test('unseed requests native cancellation and re-applies policy after a late clo
   fs.rmSync(ctx.dataDir, { recursive: true, force: true });
 });
 
-// The native fetch writes a seeding policy as it replicates, so sync must
-// stay a retry path for repos the user already committed to — it carries no
-// per-repo consent prompt of its own.
-test('sync refuses a repository the node is not already seeding', async () => {
-  const ctx = loadManager();
-  await ctx.mod.startRadicle();
-  const rid = 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5';
-
-  await expect(ctx.mod.refetchRepository(rid)).resolves.toMatchObject({
-    success: false,
-    error: { code: 'NOT_SEEDED' },
-  });
-  expect(ctx.embedded.cloneRepoWithProgress).not.toHaveBeenCalled();
-
-  await ctx.mod.stopRadicle();
-  fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-});
-
-test('sync restarts the fetch for an already-seeded repository', async () => {
-  const rid = 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5';
-  const ctx = loadManager({
-    embedded: { listSeededRepos: jest.fn(async () => [{ rid }]) },
-  });
-  await ctx.mod.startRadicle();
-
-  await expect(ctx.mod.refetchRepository(rid)).resolves.toMatchObject({
-    success: true,
-    status: { rid, state: 'fetching' },
-  });
-  expect(ctx.embedded.cloneRepoWithProgress).toHaveBeenCalledWith(
-    rid,
-    expect.any(Number),
-    expect.any(Function)
-  );
-
-  await ctx.mod.stopRadicle();
-  fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-});
 
 // A page's sync (freedom-core design 0011, PRQ-8b): main's guard runs after
 // the policy's read, the last wait before the fetch, and owns the fetch.
@@ -564,11 +396,11 @@ test('sync starts the fetch only through a page\'s guard, after the policy\'s re
     releasePolicies = resolve;
   });
   const ctx = loadManager({
-    embedded: {
-      listSeededRepos: jest.fn(async () => {
+    scoped: {
+      list_seeded_repos: async () => {
         await policies;
         return [{ rid }];
-      }),
+      },
     },
   });
   await ctx.mod.startRadicle();
@@ -609,10 +441,10 @@ test('sync starts the fetch only through a page\'s guard, after the policy\'s re
 
 test('sync fails closed when the seeding policies cannot be read', async () => {
   const ctx = loadManager({
-    embedded: {
-      listSeededRepos: jest.fn(async () => {
+    scoped: {
+      list_seeded_repos: async () => {
         throw new Error('node busy');
-      }),
+      },
     },
   });
   await ctx.mod.startRadicle();
@@ -620,30 +452,36 @@ test('sync fails closed when the seeding policies cannot be read', async () => {
   await expect(
     ctx.mod.refetchRepository('rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5')
   ).resolves.toMatchObject({ success: false, error: { code: 'NOT_SEEDED' } });
+  expect(readScoped(ctx, 'list_seeded_repos')).toBe(true);
   expect(ctx.embedded.cloneRepoWithProgress).not.toHaveBeenCalled();
 
   await ctx.mod.stopRadicle();
   fs.rmSync(ctx.dataDir, { recursive: true, force: true });
 });
 
-test('disabled profiles never start the addon', async () => {
+test('disabled profiles never start the node', async () => {
   const ctx = loadManager({ profile: { metadata: { nodes: { radicle: { mode: 'disabled' } } } } });
   await expect(ctx.mod.startRadicle()).resolves.toEqual({ status: 'stopped', error: null });
-  expect(ctx.embedded.start).not.toHaveBeenCalled();
+  expect(ctx.radicledNode.nodes).toHaveLength(0);
   expect(ctx.registry.updateService).toHaveBeenCalledWith('radicle', {
     api: null, gateway: null, mode: 'disabled',
   });
+  expect(ctx.registry.setStatusMessage).toHaveBeenCalledWith(
+    'radicle',
+    'Node disabled for this profile'
+  );
   fs.rmSync(ctx.dataDir, { recursive: true, force: true });
 });
 
-test('profile mode changes stop and re-enable the embedded node', async () => {
+test('profile mode changes stop and re-enable the node', async () => {
   const profile = { metadata: { nodes: { radicle: { mode: 'managed' } } } };
   const ctx = loadManager({ profile });
   await ctx.mod.startRadicle();
+  const node = ctx.node();
 
   profile.metadata.nodes.radicle.mode = 'disabled';
   await expect(ctx.mod.syncProfileMode()).resolves.toEqual({ status: 'stopped', error: null });
-  expect(ctx.embedded.shutdown).toHaveBeenCalledTimes(1);
+  expect(node.stopCalls).toBeGreaterThan(0);
   expect(ctx.registry.updateService).toHaveBeenLastCalledWith('radicle', {
     api: null, gateway: null, mode: 'disabled',
   });
@@ -655,6 +493,7 @@ test('profile mode changes stop and re-enable the embedded node', async () => {
   profile.metadata.nodes.radicle.mode = 'managed';
   await expect(ctx.mod.syncProfileMode()).resolves.toEqual({ status: 'stopped', error: null });
   expect(ctx.registry.clearService).toHaveBeenCalledWith('radicle');
+  expect(ctx.radicledNode.nodes).toHaveLength(1);
   fs.rmSync(ctx.dataDir, { recursive: true, force: true });
 });
 
@@ -669,30 +508,6 @@ test('IPC keeps profile gating and RID validation', async () => {
   await expect(ctx.handlers.get(IPC.RADICLE_SEED)({ sender }, '')).resolves.toMatchObject({
     success: false, error: { code: 'RADICLE_DISABLED' },
   });
-  fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-});
-
-test('under the add-on, the repair state is empty and Remove is refused, sending nothing (plan B13)', async () => {
-  const ctx = loadManager();
-  const IPC = require('../shared/ipc-channels');
-  await ctx.mod.startRadicle();
-  ctx.mod.registerRadicleIpc();
-  expect(ctx.handlers.get(IPC.RADICLE_GET_REPAIR)()).toEqual({
-    repairing: false,
-    count: 0,
-    entries: [],
-  });
-  await expect(
-    ctx.handlers.get(IPC.RADICLE_REMOVE_QUARANTINED)(
-      {},
-      'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5',
-      '0'.repeat(32)
-    )
-  ).resolves.toMatchObject({ success: false, error: { code: 'QUARANTINE_NOT_SHOWN' } });
-  expect(
-    ctx.statusSend.mock.calls.filter(([channel]) => channel === IPC.RADICLE_REPAIR_UPDATE)
-  ).toEqual([]);
-  await ctx.mod.stopRadicle();
   fs.rmSync(ctx.dataDir, { recursive: true, force: true });
 });
 
@@ -743,7 +558,7 @@ test('IPC refuses seeding and sync from private windows, failing closed (R-9)', 
   fs.rmSync(ctx.dataDir, { recursive: true, force: true });
 });
 
-test('IPC pushes native seed progress back to the requesting internal page', async () => {
+test('IPC pushes seed progress back to the requesting internal page', async () => {
   const ctx = loadManager();
   const IPC = require('../shared/ipc-channels');
   await ctx.mod.startRadicle();
@@ -795,7 +610,7 @@ describe('Allow seeding from private windows (0008, question 11)', () => {
     }
   });
 
-  /** A running add-on node and its IPC, with a page in a private window. */
+  /** A running node and its IPC, with a page in a private window. */
   async function running(options = {}) {
     const ctx = loadManager(options);
     ctxs.push(ctx);
@@ -1203,7 +1018,7 @@ describe('Allow seeding from private windows (0008, question 11)', () => {
     for (const settings of [{ allowPrivateRadicleSeeding: false }, ON]) {
       const ctx = await running({ settings, dialog: seedAnswer() });
       expect(await ctx.sync({ sender: ctx.guest })).toEqual(REFUSED);
-      expect(ctx.embedded.listSeededRepos).not.toHaveBeenCalled();
+      expect(readScoped(ctx, 'list_seeded_repos')).toBe(false);
       expect(ctx.embedded.cloneRepoWithProgress).not.toHaveBeenCalled();
       expect(ctx.dialog.showMessageBox).not.toHaveBeenCalled();
       expect(ctx.guest.send).not.toHaveBeenCalled();
@@ -1231,76 +1046,25 @@ describe('Allow seeding from private windows (0008, question 11)', () => {
   });
 });
 
+
+// The re-key's critical section (R-8): withRadicleStopped stops the node,
+// with its process's exit as the proof, runs the work, and starts the node
+// again if it was up. The section's stop takeovers are below, with the
+// freedom-radicled node's own tests.
 describe('re-key critical section (R-8)', () => {
-  const flush = async (rounds = 20) => {
-    for (let i = 0; i < rounds; i += 1) await new Promise((resolve) => setImmediate(resolve));
-  };
-
-  // The wrapper's real ordering (radicle-embedded.js): `started` is set
-  // once the add-on's start resolves and cleared only once its shutdown
-  // resolves. `nativeAlive` is the add-on's own node. With
-  // `clearsBeforeProof`, the wrapper clears `started` before the add-on
-  // answers, as it did before this fix.
-  function modelNode(ctx, { shutdownFails = false, clearsBeforeProof = false } = {}) {
-    const node = { wrapperStarted: false, nativeAlive: false };
-    ctx.embedded.isStarted.mockImplementation(() => node.wrapperStarted);
-    ctx.embedded.start.mockImplementation(async () => {
-      node.nativeAlive = true;
-      node.wrapperStarted = true;
-      return { did: 'did:key:z6MkNative' };
-    });
-    ctx.embedded.shutdown.mockImplementation(async () => {
-      if (!node.wrapperStarted) return { ok: true };
-      if (clearsBeforeProof) node.wrapperStarted = false;
-      if (shutdownFails) throw new Error('shutdown failed');
-      node.nativeAlive = false;
-      node.wrapperStarted = false;
-      return { ok: true };
-    });
-    return node;
-  }
-
-  test('stops the node with proof, runs the work, and restarts it', async () => {
-    const ctx = loadManager();
-    const node = modelNode(ctx);
-    await ctx.mod.startRadicle();
-
-    const work = jest.fn(async () => {
-      expect(ctx.mod.getCurrentStatus().status).toBe('stopped');
-      expect(node.nativeAlive).toBe(false);
-      return 'did:key:z6MkNew';
-    });
-    await expect(ctx.mod.createRadicleLifecycle().withStopped(work)).resolves.toBe(
-      'did:key:z6MkNew'
-    );
-    expect(work).toHaveBeenCalledTimes(1);
-    expect(ctx.embedded.shutdown).toHaveBeenCalledTimes(1);
-    expect(ctx.embedded.start).toHaveBeenCalledTimes(2);
-    expect(ctx.mod.getCurrentStatus().status).toBe('running');
-    await ctx.mod.stopRadicle();
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  test('a node that was not running stays stopped', async () => {
-    const ctx = loadManager();
-    modelNode(ctx);
-    const work = jest.fn(async () => 'did');
-    await expect(ctx.mod.createRadicleLifecycle().withStopped(work)).resolves.toBe('did');
-    expect(ctx.embedded.start).not.toHaveBeenCalled();
-    expect(ctx.mod.getCurrentStatus().status).toBe('stopped');
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
   test('a work that fails still restarts the node, and its error reaches the caller', async () => {
     const ctx = loadManager();
-    modelNode(ctx);
     await ctx.mod.startRadicle();
+    const first = ctx.node();
     await expect(
       ctx.mod.createRadicleLifecycle().withStopped(async () => {
+        expect(first.stopCalls).toBeGreaterThan(0);
+        expect(ctx.mod.getCurrentStatus().status).toBe('stopped');
         throw new Error('vault locked during the re-key');
       })
     ).rejects.toThrow('vault locked during the re-key');
-    expect(ctx.embedded.start).toHaveBeenCalledTimes(2);
+    // A fresh node, the only one started after the work.
+    expect(ctx.radicledNode.nodes).toHaveLength(2);
     expect(ctx.mod.getCurrentStatus().status).toBe('running');
     await ctx.mod.stopRadicle();
     fs.rmSync(ctx.dataDir, { recursive: true, force: true });
@@ -1309,79 +1073,86 @@ describe('re-key critical section (R-8)', () => {
   // Review repro 1: the lifecycle queue was released before the wipe.
   test('a start, and a second re-key, requested during the work wait for it', async () => {
     const ctx = loadManager();
-    const node = modelNode(ctx);
     await ctx.mod.startRadicle();
     const lifecycle = ctx.mod.createRadicleLifecycle();
     const steps = [];
+    const nodeState = () =>
+      `${ctx.mod.getCurrentStatus().status}, ${ctx.radicledNode.nodes.length} node(s)`;
     let release;
     const first = lifecycle.withStopped(
       () =>
         new Promise((resolve) => {
-          steps.push('first work');
+          steps.push(`first work (${nodeState()})`);
           release = resolve;
         })
     );
     await flush();
     expect(release).toBeDefined();
 
-    // While the first re-key is wiping: a start, and another re-key.
+    // While the first re-key's work runs: a start, and another re-key.
     const starting = ctx.mod.startRadicle();
     const second = lifecycle.withStopped(async () => {
-      steps.push(`second work (node ${node.nativeAlive ? 'up' : 'down'})`);
+      steps.push(`second work (${nodeState()})`);
       return 'second';
     });
     await flush();
     expect(ctx.mod.getCurrentStatus().status).toBe('stopped');
-    expect(node.nativeAlive).toBe(false);
-    expect(ctx.embedded.start).toHaveBeenCalledTimes(1);
-    expect(steps).toEqual(['first work']);
+    // Nothing was started while the work runs.
+    expect(ctx.radicledNode.nodes).toHaveLength(1);
+    expect(steps).toEqual(['first work (stopped, 1 node(s))']);
 
     release('first');
     await expect(first).resolves.toBe('first');
     await starting;
     await expect(second).resolves.toBe('second');
-    expect(steps).toEqual(['first work', 'second work (node down)']);
+    expect(steps).toEqual(['first work (stopped, 1 node(s))', 'second work (stopped, 1 node(s))']);
+    // Then one node started, after the second work.
+    expect(ctx.radicledNode.nodes).toHaveLength(2);
     expect(ctx.mod.getCurrentStatus().status).toBe('running');
     await ctx.mod.stopRadicle();
     fs.rmSync(ctx.dataDir, { recursive: true, force: true });
   });
 
-  // Review repro 2: a rejected native shutdown was taken as proof.
-  for (const clearsBeforeProof of [true, false]) {
-    test(`a rejected shutdown is no proof: the work never runs (wrapper clears started ${
-      clearsBeforeProof ? 'before' : 'after'
-    } the add-on answers)`, async () => {
-      const ctx = loadManager();
-      const node = modelNode(ctx, { shutdownFails: true, clearsBeforeProof });
-      await ctx.mod.startRadicle();
-      const work = jest.fn(async () => 'did');
+  // Review repro 2: a stop that rejected was taken as proof.
+  test('a stop that proves nothing: the work never runs, and nothing starts over the node', async () => {
+    const ctx = loadManager();
+    await ctx.mod.startRadicle();
+    stopFails(ctx.node());
+    const work = jest.fn(async () => 'did');
 
-      await expect(ctx.mod.createRadicleLifecycle().withStopped(work)).rejects.toThrow(
-        'shutdown failed'
-      );
-      expect(work).not.toHaveBeenCalled();
-      expect(node.nativeAlive).toBe(true);
-      expect(ctx.mod.getCurrentStatus()).toEqual({ status: 'error', error: 'shutdown failed' });
-      // Not restarted on top of a node that may still be running.
-      expect(ctx.embedded.start).toHaveBeenCalledTimes(1);
-      fs.rmSync(ctx.dataDir, { recursive: true, force: true });
+    await expect(ctx.mod.createRadicleLifecycle().withStopped(work)).rejects.toThrow(
+      'freedom-radicled did not exit'
+    );
+    expect(work).not.toHaveBeenCalled();
+    expect(ctx.mod.getCurrentStatus()).toEqual({
+      status: 'error',
+      error: 'freedom-radicled did not exit',
     });
-  }
+    // Not restarted on top of a node that may still be running.
+    expect(ctx.radicledNode.nodes).toHaveLength(1);
+    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
+  });
 
   // Round-2 review: a start queued behind a re-key whose stop was never
-  // proved must not start the add-on over the node that may still run.
-  test('a start queued behind a re-key whose stop failed is refused', async () => {
+  // proved must not start a node over the one that may still run.
+  test('a start queued behind a re-key whose stop failed is refused until a later stop proves it', async () => {
     const ctx = loadManager();
-    const node = modelNode(ctx, { shutdownFails: true });
     await ctx.mod.startRadicle();
+    const first = ctx.node();
+    stopFails(first);
     const IPC = require('../shared/ipc-channels');
     ctx.mod.registerRadicleIpc();
     const work = jest.fn(async () => 'did');
 
     const rekey = ctx.mod.createRadicleLifecycle().withStopped(work);
     const starting = ctx.mod.startRadicle();
-    await expect(rekey).rejects.toThrow('shutdown failed');
-    await expect(starting).resolves.toEqual({ status: 'error', error: 'shutdown failed' });
+    await expect(rekey).rejects.toThrow('freedom-radicled did not exit');
+    // The start asks the node to stop again first, and that proves nothing
+    // either.
+    await expect(starting).resolves.toEqual({
+      status: 'error',
+      error: 'freedom-radicled did not exit',
+    });
     // RADICLE_START, onboarding and the lifecycle controller all queue this
     // same start; an alias change neither writes nor restarts.
     await expect(ctx.handlers.get(IPC.RADICLE_START)()).resolves.toMatchObject({ status: 'error' });
@@ -1391,65 +1162,37 @@ describe('re-key critical section (R-8)', () => {
     });
     expect(fs.existsSync(path.join(ctx.dataDir, 'config.json'))).toBe(false);
     expect(work).not.toHaveBeenCalled();
-    expect(node.nativeAlive).toBe(true);
-    expect(ctx.embedded.start).toHaveBeenCalledTimes(1);
-    expect(ctx.mod.getCurrentStatus()).toEqual({ status: 'error', error: 'shutdown failed' });
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  test('an alias change whose stop fails writes nothing and restarts nothing', async () => {
-    const ctx = loadManager();
-    modelNode(ctx, { shutdownFails: true });
-    await ctx.mod.startRadicle();
-
-    await expect(ctx.mod.setNodeAlias('renamed')).resolves.toMatchObject({
-      success: false,
-      error: { code: 'RADICLE_NOT_STOPPED', message: 'shutdown failed' },
+    expect(ctx.radicledNode.nodes).toHaveLength(1);
+    expect(ctx.mod.getCurrentStatus()).toEqual({
+      status: 'error',
+      error: 'freedom-radicled did not exit',
     });
-    expect(fs.existsSync(path.join(ctx.dataDir, 'config.json'))).toBe(false);
-    expect(ctx.embedded.start).toHaveBeenCalledTimes(1);
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
 
-  test('a later stop that proves the node stopped allows a start again', async () => {
-    const ctx = loadManager();
-    const failing = { shutdownFails: true };
-    const node = modelNode(ctx, failing);
-    await ctx.mod.startRadicle();
-    await expect(
-      ctx.mod.createRadicleLifecycle().withStopped(async () => 'did')
-    ).rejects.toThrow('shutdown failed');
-    await expect(ctx.mod.startRadicle()).resolves.toMatchObject({ status: 'error' });
-
-    // The next shutdown succeeds: the node is proved stopped, and may start.
-    ctx.embedded.shutdown.mockImplementation(async () => {
-      node.nativeAlive = false;
-      node.wrapperStarted = false;
-      return { ok: true };
-    });
+    // The next stop proves it, its process exited: a start may run again.
+    first.stopped = Promise.resolve();
     await expect(ctx.mod.stopRadicle()).resolves.toEqual({ status: 'stopped', error: null });
     await expect(ctx.mod.startRadicle()).resolves.toEqual({ status: 'running', error: null });
-    expect(ctx.embedded.start).toHaveBeenCalledTimes(2);
+    expect(ctx.radicledNode.nodes).toHaveLength(2);
     await ctx.mod.stopRadicle();
     fs.rmSync(ctx.dataDir, { recursive: true, force: true });
   });
 
   // Round-3 review: disabling the profile after an unproved stop must not
-  // publish it stopped, and a later stop must still try to shut it down.
+  // publish it stopped, and a later stop must still try to stop it.
   test('disabling the profile after an unproved stop keeps it recoverable', async () => {
     const profile = { metadata: { nodes: { radicle: { mode: 'managed' } } } };
     const ctx = loadManager({ profile });
-    const node = modelNode(ctx, { shutdownFails: true });
     await ctx.mod.startRadicle();
+    const first = ctx.node();
+    stopFails(first);
     await expect(
       ctx.mod.createRadicleLifecycle().withStopped(async () => 'did')
-    ).rejects.toThrow('shutdown failed');
-    expect(node.nativeAlive).toBe(true);
+    ).rejects.toThrow('freedom-radicled did not exit');
 
     profile.metadata.nodes.radicle.mode = 'disabled';
     await expect(ctx.mod.syncProfileMode()).resolves.toEqual({
       status: 'error',
-      error: 'shutdown failed',
+      error: 'freedom-radicled did not exit',
     });
     expect(ctx.registry.updateService).not.toHaveBeenCalledWith('radicle', {
       api: null,
@@ -1457,16 +1200,11 @@ describe('re-key critical section (R-8)', () => {
       mode: 'disabled',
     });
 
-    // The recovery: a stop whose shutdown now succeeds shuts the node down.
-    ctx.embedded.shutdown.mockImplementation(async () => {
-      node.nativeAlive = false;
-      node.wrapperStarted = false;
-      return { ok: true };
-    });
-    const shutdowns = ctx.embedded.shutdown.mock.calls.length;
+    // The recovery: a stop whose process now exits.
+    first.stopped = Promise.resolve();
+    const stops = first.stopCalls;
     await expect(ctx.mod.stopRadicle()).resolves.toEqual({ status: 'stopped', error: null });
-    expect(ctx.embedded.shutdown.mock.calls.length).toBe(shutdowns + 1);
-    expect(node.nativeAlive).toBe(false);
+    expect(first.stopCalls).toBe(stops + 1);
 
     // Now proved stopped, disabling publishes it as disabled.
     await expect(ctx.mod.syncProfileMode()).resolves.toEqual({ status: 'stopped', error: null });
@@ -1475,558 +1213,27 @@ describe('re-key critical section (R-8)', () => {
       gateway: null,
       mode: 'disabled',
     });
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  // Review repro 3: a start queued just before the re-key was stopped and
-  // then forgotten.
-  test('a start queued just before the re-key is stopped for it, then restarted', async () => {
-    const ctx = loadManager();
-    const node = modelNode(ctx);
-    let finishStart;
-    ctx.embedded.start.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finishStart = () => {
-            node.nativeAlive = true;
-            node.wrapperStarted = true;
-            resolve({ did: 'did:key:z6MkNative' });
-          };
-        })
-    );
-    const starting = ctx.mod.startRadicle();
-    const work = jest.fn(async () => {
-      expect(node.nativeAlive).toBe(false);
-      return 'did';
-    });
-    const rekey = ctx.mod.createRadicleLifecycle().withStopped(work);
-    await flush();
-    finishStart();
-
-    await starting;
-    await expect(rekey).resolves.toBe('did');
-    expect(ctx.embedded.shutdown).toHaveBeenCalledTimes(1);
-    expect(ctx.embedded.start).toHaveBeenCalledTimes(2);
-    expect(ctx.mod.getCurrentStatus().status).toBe('running');
-    await ctx.mod.stopRadicle();
+    expect(ctx.radicledNode.nodes).toHaveLength(1);
     fs.rmSync(ctx.dataDir, { recursive: true, force: true });
   });
 });
 
-// freedom-core design 0008, "Spawn and lock" and Rollback: the add-on is a
-// writer the home's gate excludes, as the service is. It holds the gate from
-// before its start until its shutdown proves it stopped; the alias rewrite
-// holds it with the node stopped; and the add-on never starts on a home the
-// service has switched.
-describe("the Radicle home's gate", () => {
-  const flush = async (rounds = 20) => {
-    for (let i = 0; i < rounds; i += 1) await new Promise((resolve) => setImmediate(resolve));
-  };
-
-  // The wrapper's ordering (radicle-embedded.js), with each call recorded in
-  // `ctx.gate.events` beside the gate's takes and releases.
-  function modelNode(ctx, { shutdownFails = false } = {}) {
-    const node = { started: false };
-    ctx.embedded.isStarted.mockImplementation(() => node.started);
-    ctx.embedded.start.mockImplementation(async () => {
-      ctx.gate.events.push('start');
-      node.started = true;
-      return { did: 'did:key:z6MkNative' };
-    });
-    ctx.embedded.shutdown.mockImplementation(async () => {
-      if (!node.started) return { ok: true };
-      ctx.gate.events.push('shutdown');
-      if (node.shutdownFails ?? shutdownFails) throw new Error('shutdown failed');
-      node.started = false;
-      return { ok: true };
-    });
-    return node;
-  }
-
-  test('the add-on holds it on its home from before its start until its proved shutdown', async () => {
-    const ctx = loadManager();
-    modelNode(ctx);
-
-    await expect(ctx.mod.startRadicle()).resolves.toEqual({ status: 'running', error: null });
-    expect(ctx.takeRadicleGate).toHaveBeenCalledWith(ctx.dataDir, expect.any(Object));
-    expect(ctx.gate.events).toEqual(['take', 'start']);
-
-    await expect(ctx.mod.stopRadicle()).resolves.toEqual({ status: 'stopped', error: null });
-    expect(ctx.gate.events).toEqual(['take', 'start', 'shutdown', 'release']);
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  test('a shutdown that proves nothing keeps the gate; a later proved one lets it go', async () => {
-    const ctx = loadManager();
-    const node = modelNode(ctx, { shutdownFails: true });
-    await ctx.mod.startRadicle();
-
-    await expect(ctx.mod.stopRadicle()).resolves.toEqual({
-      status: 'error',
-      error: 'shutdown failed',
-    });
-    expect(ctx.gate.holds[0].released).toBe(false);
-
-    node.shutdownFails = false;
-    await expect(ctx.mod.stopRadicle()).resolves.toEqual({ status: 'stopped', error: null });
-    expect(ctx.gate.holds[0].released).toBe(true);
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  test('the add-on is refused while another writer (a service) holds the home', async () => {
-    const held = 'The Radicle data is in use by another process. Close it and try again.';
-    const ctx = loadManager({
-      gateTake: async ({ gateError }) => {
-        throw gateError('lock_held', held);
-      },
-    });
-    modelNode(ctx);
-
-    await expect(ctx.mod.startRadicle()).resolves.toEqual({ status: 'error', error: held });
-    expect(ctx.embedded.start).not.toHaveBeenCalled();
-    expect(ctx.registry.updateService).not.toHaveBeenCalledWith(
-      'radicle',
-      expect.objectContaining({ mode: 'embedded' })
-    );
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  test("a stop gives up a start waiting out another writer's gate, at once", async () => {
-    let waiting = null;
-    const ctx = loadManager({
-      // hold-lock retrying against another holder, until the signal.
-      gateTake: ({ signal, gateError }) =>
-        new Promise((_resolve, reject) => {
-          waiting = true;
-          signal.addEventListener('abort', () =>
-            reject(gateError('cancelled', "Taking the Radicle home's lock was cancelled"))
-          );
-        }),
-    });
-    modelNode(ctx);
-
-    const starting = ctx.mod.startRadicle();
-    await flush();
-    expect(waiting).toBe(true);
-    const stopping = ctx.mod.stopRadicle();
-
-    await expect(starting).resolves.toEqual({ status: 'stopped', error: null });
-    await expect(stopping).resolves.toEqual({ status: 'stopped', error: null });
-    expect(ctx.embedded.start).not.toHaveBeenCalled();
-    expect(ctx.gate.holds).toEqual([]);
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  test('a stop asked for in the same turn as a start gives the start up before its gate wait', async () => {
-    const ctx = loadManager();
-    modelNode(ctx);
-
-    const starting = ctx.mod.startRadicle();
-    const stopping = ctx.mod.stopRadicle();
-
-    await expect(starting).resolves.toEqual({ status: 'stopped', error: null });
-    await expect(stopping).resolves.toEqual({ status: 'stopped', error: null });
-    expect(ctx.embedded.start).not.toHaveBeenCalled();
-    expect(ctx.gate.holds).toEqual([]);
-    // A start asked for after the stop runs.
-    await expect(ctx.mod.startRadicle()).resolves.toEqual({ status: 'running', error: null });
-    await ctx.mod.stopRadicle();
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  test('a start that fails lets its gate go', async () => {
-    const ctx = loadManager();
-    modelNode(ctx);
-    ctx.embedded.start.mockRejectedValueOnce(new Error('storage is locked'));
-
-    await expect(ctx.mod.startRadicle()).resolves.toEqual({
-      status: 'error',
-      error: 'storage is locked',
-    });
-    expect(ctx.gate.events).toEqual(['take', 'release']);
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  test("a gate lost under the running node stops it, with the loss as its error", async () => {
-    const ctx = loadManager();
-    modelNode(ctx);
-    await ctx.mod.startRadicle();
-
-    ctx.gate.holds[0].lose();
-    await flush();
-
-    expect(ctx.embedded.shutdown).toHaveBeenCalledTimes(1);
-    expect(ctx.mod.getCurrentStatus()).toEqual({
-      status: 'error',
-      error: 'freedom-radicled hold-lock exited',
-    });
-    // A start takes the gate again.
-    await expect(ctx.mod.startRadicle()).resolves.toEqual({ status: 'running', error: null });
-    expect(ctx.gate.holds).toHaveLength(2);
-    await ctx.mod.stopRadicle();
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  test('a gate lost while the node starts: it never runs ungated', async () => {
-    const ctx = loadManager();
-    const node = modelNode(ctx);
-    ctx.embedded.start.mockImplementationOnce(async () => {
-      ctx.gate.holds[0].lose();
-      node.started = true;
-      return { did: 'did:key:z6MkNative' };
-    });
-
-    await expect(ctx.mod.startRadicle()).resolves.toEqual({
-      status: 'error',
-      error: 'freedom-radicled hold-lock exited',
-    });
-    expect(ctx.embedded.shutdown).toHaveBeenCalledTimes(1);
-    expect(node.started).toBe(false);
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  test('the alias is written under the gate, with the node stopped, and the node restarts', async () => {
-    const ctx = loadManager();
-    const node = modelNode(ctx);
-    await ctx.mod.startRadicle();
-    const configPath = path.join(ctx.dataDir, 'config.json');
-    ctx.withRadicleGate.mockImplementationOnce(async (home, fn) => {
-      // The node has stopped, and let its own gate go, before this is taken.
-      expect(home).toBe(ctx.dataDir);
-      expect(node.started).toBe(false);
-      expect(ctx.gate.holds.every((hold) => hold.released)).toBe(true);
-      ctx.gate.events.push('alias gate');
-      const result = await fn({ gated: true, held: () => true });
-      expect(JSON.parse(fs.readFileSync(configPath, 'utf8')).node.alias).toBe('renamed');
-      ctx.gate.events.push('alias released');
-      return result;
-    });
-
-    await expect(ctx.mod.setNodeAlias('renamed')).resolves.toEqual(
-      expect.objectContaining({ success: true })
-    );
-    expect(ctx.gate.events).toEqual([
-      'take',
-      'start',
-      'shutdown',
-      'release',
-      'alias gate',
-      'alias released',
-      'take',
-      'start',
-    ]);
-    await ctx.mod.stopRadicle();
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  test('an alias rewrite refused by another holder of the gate writes nothing', async () => {
-    const ctx = loadManager();
-    modelNode(ctx);
-    const held = 'The Radicle data is in use by another process. Close it and try again.';
-    ctx.withRadicleGate.mockImplementationOnce(async () => {
-      throw Object.assign(new Error(held), { name: 'RadicleGateError', code: 'lock_held' });
-    });
-
-    await expect(ctx.mod.setNodeAlias('renamed')).resolves.toMatchObject({
-      success: false,
-      error: { code: 'ALIAS_WRITE_FAILED', message: held },
-    });
-    expect(fs.existsSync(path.join(ctx.dataDir, 'config.json'))).toBe(false);
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  test("an alias rewrite whose gate is lost before the write doesn't write", async () => {
-    const ctx = loadManager();
-    modelNode(ctx);
-    ctx.withRadicleGate.mockImplementationOnce(async (_home, fn) =>
-      fn({ gated: true, held: () => false })
-    );
-
-    await expect(ctx.mod.setNodeAlias('renamed')).resolves.toMatchObject({
-      success: false,
-      error: {
-        code: 'ALIAS_WRITE_FAILED',
-        message: "The Radicle home's lock was lost; the alias was not written",
-      },
-    });
-    expect(fs.existsSync(path.join(ctx.dataDir, 'config.json'))).toBe(false);
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-
-  // The rollback starts only on a home that still has keys/radicle (0008,
-  // Rollback; plan B16): without one, the add-on would generate a key, a
-  // new identity, whether the service switched the home or never ran there.
-  describe('a home without keys/radicle', () => {
-    const { ADDON_HOME_MESSAGE } = jest.requireActual('./radicle/radicled-gate');
-    const write = (home, rel, content = '') => {
-      fs.mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
-      fs.writeFileSync(path.join(home, rel), content);
-    };
-
-    test.each([
-      ['its reconciliation record (the service ran there)', ['node/reconcile.db']],
-      ['the dirty marker the switch leaves', ['node/dirty']],
-      ['nothing (a profile without a vault, the service never ran)', []],
-      ['only keys/radicle.pub', ['keys/radicle.pub']],
-    ])('and with %s: the add-on is refused, under the gate', async (_what, files) => {
-      const ctx = loadManager({ keyFile: false });
-      modelNode(ctx);
-      for (const rel of files) write(ctx.dataDir, rel);
-
-      await expect(ctx.mod.startRadicle()).resolves.toEqual({
-        status: 'error',
-        error: ADDON_HOME_MESSAGE,
-      });
-      expect(ctx.embedded.start).not.toHaveBeenCalled();
-      expect(ctx.gate.events).toEqual(['take', 'release']);
-      expect(fs.existsSync(path.join(ctx.dataDir, 'keys', 'radicle'))).toBe(false);
-      fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-    });
-
-    test('the key file read under the gate: one removed while the gate is awaited refuses the start', async () => {
-      const ctx = loadManager({
-        // The service's switch, by another holder, before this one gets it.
-        gateTake: async ({ home }) => fs.rmSync(path.join(home, 'keys', 'radicle')),
-      });
-      modelNode(ctx);
-
-      await expect(ctx.mod.startRadicle()).resolves.toEqual({
-        status: 'error',
-        error: ADDON_HOME_MESSAGE,
-      });
-      expect(ctx.embedded.start).not.toHaveBeenCalled();
-      fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-    });
-
-    test('a home with keys/radicle, where the service has run: the add-on starts', async () => {
-      const ctx = loadManager();
-      modelNode(ctx);
-      write(ctx.dataDir, 'node/reconcile.db', 'x');
-
-      await expect(ctx.mod.startRadicle()).resolves.toEqual({ status: 'running', error: null });
-      await ctx.mod.stopRadicle();
-      fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-    });
-  });
-
-  // The rollback runs only under the gate (0008, Rollback; plan B16): a
-  // development build without freedom-radicled doesn't start the add-on.
-  test("without freedom-radicled, the add-on doesn't start, ungated or otherwise", async () => {
-    const ctx = loadManager();
-    modelNode(ctx);
-    const actual = jest.requireActual('./radicle/radicled-gate');
-    ctx.takeRadicleGate.mockImplementationOnce(async (_home, options) => {
-      expect(options.required).toBe(true);
-      throw new actual.RadicleGateError(
-        'missing',
-        "The Radicle add-on runs only under freedom-radicled's hold-lock: run npm run radicled:download"
-      );
-    });
-
-    await expect(ctx.mod.startRadicle()).resolves.toEqual({
-      status: 'error',
-      error:
-        "The Radicle add-on runs only under freedom-radicled's hold-lock: run npm run radicled:download",
-    });
-    expect(ctx.embedded.start).not.toHaveBeenCalled();
-    fs.rmSync(ctx.dataDir, { recursive: true, force: true });
-  });
-});
-
-// Plan B6 (freedom-core design 0008, step 6), the default since plan B16
-// (step 7): the node on freedom-radicled (radicle/radicled-node.js, faked
-// here: radicled-node.test.js runs the real one against a fake service).
-describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
+// Plan B6 (freedom-core design 0008, step 6): the node on freedom-radicled,
+// its start and stop, and each wait a stop takes over.
+describe('the freedom-radicled node', () => {
   const FREEDOM_BROWSER_RID = 'rad:z3QXuMvMmSeEX3ZgoUidZC1v5MkKE';
-  const CONFINEMENT = {
-    mechanism: 'landlock-4+seccomp',
-    files: 'enforced',
-    exec: 'enforced',
-    ipc: 'partial',
-    network: 'none',
-    gaps: ['signals'],
-  };
-  const saved = process.env.FREEDOM_RADICLE_BACKEND;
   const ctxs = [];
 
-  beforeEach(() => {
-    process.env.FREEDOM_RADICLE_BACKEND = 'service';
-  });
-
   afterEach(() => {
-    if (saved === undefined) delete process.env.FREEDOM_RADICLE_BACKEND;
-    else process.env.FREEDOM_RADICLE_BACKEND = saved;
     for (const ctx of ctxs.splice(0)) fs.rmSync(ctx.dataDir, { recursive: true, force: true });
   });
 
-  /** A promise and its resolve, for a wait the test settles. */
-  function deferred() {
-    let resolve;
-    const promise = new Promise((r) => {
-      resolve = r;
-    });
-    return { promise, resolve };
-  }
-
-  /** radicled-node.js, faked: each node's start and stop are the test's.
-   * `module.created` resolves once a node is made, and each node's
-   * `stopAsked` once its stop is first asked for. As the real node's, a
-   * stop after one that rejected runs again, settling as `stopped` then. */
-  function fakeNodeModule() {
-    const module = { nodes: [], available: true, DEFAULT_ALIAS: 'FreedomBrowser' };
-    module.created = deferred();
-    class FakeRadicledNode {
-      constructor(options) {
-        this.options = options;
-        // The process whose rad.start succeeded: a crash's restart is another.
-        this.generation = 1;
-        this.stopAsked = deferred();
-        this.failureReason = null;
-        this.stopping = null;
-        this.version = '0.8.0';
-        this.confinement = CONFINEMENT;
-        this.peers = 4;
-        this.startCalls = 0;
-        this.stopCalls = 0;
-        // The test settles them: start(true|false), stop().
-        this.started = new Promise((resolve) => {
-          this.resolveStart = resolve;
-        });
-        this.stopped = new Promise((resolve) => {
-          this.resolveStop = resolve;
-        });
-        this.autoStop = true;
-        module.nodes.push(this);
-        module.created.resolve(this);
-        // A vault that is unlocked: the node comes up at once.
-        if (module.autoStart) this.resolveStart(true);
-      }
-      static isAvailable() {
-        return module.available;
-      }
-      start() {
-        this.startCalls += 1;
-        return this.started;
-      }
-      stop() {
-        this.stopCalls += 1;
-        this.stopAsked.resolve();
-        if (!this.stopping || this.stopFailed) {
-          this.resolveStart(false);
-          this.stopFailed = false;
-          const stopping = this.autoStop ? Promise.resolve() : this.stopped;
-          this.stopping = stopping;
-          stopping.catch(() => {
-            if (this.stopping === stopping) this.stopFailed = true;
-          });
-        }
-        return this.stopping;
-      }
-      connectedPeers() {
-        return this.peers;
-      }
-      activeIdentity() {
-        return {
-          did: 'did:key:z6MkService',
-          nid: 'z6MkService',
-          alias: 'FreedomBrowser',
-          ephemeral: false,
-        };
-      }
-      buildInfo() {
-        return { service: { name: 'freedom-radicled', version: '0.1.0' } };
-      }
-      // Plan B13: a clean quarantine record, unless a test sets one.
-      quarantineReport() {
-        return this.report ?? { count: 0, first: [] };
-      }
-      quarantinedCount() {
-        return this.report?.count ?? 0;
-      }
-      writeTarget() {
-        return { gen: { number: this.generation } };
-      }
-    }
-    module.RadicledNode = FakeRadicledNode;
-    return module;
-  }
-
+  /** The manager on a fake node whose start the test settles. */
   function load(options = {}) {
-    const radicledNode = fakeNodeModule();
-    const ctx = loadManager({ radicledNode, ...options });
+    const ctx = loadManager({ radicledNode: fakeNodeModule(), ...options });
     ctxs.push(ctx);
-    return { ...ctx, radicledNode, node: (n = -1) => radicledNode.nodes.at(n) };
+    return ctx;
   }
-
-  const flush = async () => {
-    for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
-  };
-  const broadcastStatuses = (ctx) =>
-    ctx.statusSend.mock.calls
-      .filter(([channel]) => channel === 'radicle:statusUpdate')
-      .map(([, s]) => s.status);
-
-  // Plan B16 (0008, step 7 and Rollback): packaged builds always run the
-  // service; development builds run it unless FREEDOM_RADICLE_BACKEND=addon
-  // selects the add-on, the rollback.
-  describe('radicleBackendKind', () => {
-    test.each([
-      ['a development build, by default', 'service', false, undefined],
-      ['a development build, the service named', 'service', false, 'service'],
-      ['a development build, the add-on named', 'addon', false, 'addon'],
-      ['a development build, an unknown value', 'service', false, 'radicled'],
-      ['a packaged build, by default', 'service', true, undefined],
-      ['a packaged build, the add-on named', 'service', true, 'addon'],
-    ])('%s: runs the %s', (_label, runs, packaged, value) => {
-      const { mod } = load();
-      const log = require('./logger');
-      const env = value === undefined ? {} : { FREEDOM_RADICLE_BACKEND: value };
-      expect(mod.radicleBackendKind({ packaged, env })).toBe(runs);
-      if (value === 'radicled') {
-        expect(log.warn).toHaveBeenCalledWith(
-          '[Radicle] Unknown FREEDOM_RADICLE_BACKEND=radicled; using freedom-radicled'
-        );
-      } else {
-        expect(log.warn).not.toHaveBeenCalled();
-      }
-    });
-
-    test('an unknown value is warned of once', () => {
-      const { mod } = load();
-      const log = require('./logger');
-      const env = { FREEDOM_RADICLE_BACKEND: 'libradicle' };
-      expect(mod.radicleBackendKind({ packaged: false, env })).toBe('service');
-      expect(mod.radicleBackendKind({ packaged: false, env })).toBe('service');
-      expect(log.warn).toHaveBeenCalledTimes(1);
-    });
-
-    test('the variable unset: a development build starts the node on the service', async () => {
-      delete process.env.FREEDOM_RADICLE_BACKEND;
-      const ctx = load();
-      expect(ctx.mod.radicleBackendKind()).toBe('service');
-      const started = ctx.mod.startRadicle();
-      await flush();
-      expect(ctx.radicledNode.nodes).toHaveLength(1);
-      ctx.node().resolveStart(true);
-      await expect(started).resolves.toEqual({ status: 'running', error: null });
-      expect(ctx.embedded.start).not.toHaveBeenCalled();
-      await ctx.mod.stopRadicle();
-    });
-
-    test('packaged builds ignore the variable: the add-on named, the node starts on the service', async () => {
-      process.env.FREEDOM_RADICLE_BACKEND = 'addon';
-      const ctx = load({ app: { isPackaged: true, getVersion: () => '1.0.0' } });
-      expect(ctx.mod.radicleBackendKind()).toBe('service');
-      const started = ctx.mod.startRadicle();
-      await flush();
-      expect(ctx.radicledNode.nodes).toHaveLength(1);
-      ctx.node().resolveStart(true);
-      await expect(started).resolves.toEqual({ status: 'running', error: null });
-      expect(ctx.embedded.start).not.toHaveBeenCalled();
-      expect(ctx.takeRadicleGate).not.toHaveBeenCalled();
-      await ctx.mod.stopRadicle();
-    });
-  });
 
   test('start: the node on the home, the lock directory and its own HOME; running once it is up; then the background network start', async () => {
     const ctx = load();
@@ -2054,17 +1261,14 @@ describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
       gateway: 'radapi://local',
       mode: 'embedded',
     });
+    expect(ctx.registry.setStatusMessage).toHaveBeenCalledWith('radicle', null);
     await flush();
     // Through radicle-embedded.js's network operations, the service's there.
     expect(ctx.embedded.connectSeeds).toHaveBeenCalledWith(15000);
     expect(ctx.embedded.cloneRepo).toHaveBeenCalledWith(FREEDOM_BROWSER_RID, 120000);
-    // The add-on is never touched.
-    expect(ctx.embedded.start).not.toHaveBeenCalled();
-    expect(ctx.takeRadicleGate).not.toHaveBeenCalled();
 
     await expect(ctx.mod.stopRadicle()).resolves.toEqual({ status: 'stopped', error: null });
     expect(node.stopCalls).toBeGreaterThan(0);
-    expect(ctx.embedded.shutdown).not.toHaveBeenCalled();
   });
 
   test("a start that fails: the error state, with the node's reason; the Retry is a fresh node, after the last one stopped", async () => {
@@ -2567,14 +1771,11 @@ describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
         info: expect.objectContaining({ count: 6, reposCount: 2, confinement: CONFINEMENT }),
       })
     );
-    // Nothing of the add-on's.
-    expect(ctx.embedded.status).not.toHaveBeenCalled();
-    expect(ctx.embedded.listRepos).not.toHaveBeenCalled();
     await ctx.mod.stopRadicle();
     expect(source()).toBeNull();
   });
 
-  test("the seed paths' reads are collected, each value used in its scope: repoInfo, seeders, listSeededRepos", async () => {
+  test("the seed paths' reads are collected, each value used in its scope: repoExists, getSeederCount, isSeeded", async () => {
     const answers = {
       repo_info: { rid: 'rad:zRepoOne', name: 'one' },
       seeders: { seeding: 5 },
@@ -2610,10 +1811,6 @@ describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
     delete answers.list_seeded_repos;
     await expect(ctx.mod.repoExists('rad:zRepoOne')).resolves.toBe(false);
     await expect(ctx.mod.isSeeded('rad:zRepoOne')).resolves.toBe(false);
-    // Nothing of the add-on's.
-    for (const name of ['repoInfo', 'seeders', 'listSeededRepos']) {
-      expect(ctx.embedded[name]).not.toHaveBeenCalled();
-    }
   });
 
   test("getConnections: node_info's three contracts (0008, Tests first)", async () => {
@@ -3044,8 +2241,6 @@ describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
         { phase: 'done' },
       ]);
       expect(statuses.at(-1)).toMatchObject({ state: 'fetched', seedersKnown: 3 });
-      // Nothing of the add-on's.
-      expect(ctx.embedded.seeders).not.toHaveBeenCalled();
       await ctx.mod.stopRadicle();
     });
 
@@ -3084,7 +2279,6 @@ describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
           ['seeders', { rid: RID }],
         ])
       );
-      expect(ctx.embedded.repoInfo).not.toHaveBeenCalled();
       await ctx.mod.stopRadicle();
     });
 
@@ -3122,7 +2316,7 @@ describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
         return () => finish({ cancelled: true });
       }
 
-      test('unseeded on the service, with no "not available" answer', async () => {
+      test('unseeded on the service', async () => {
         const ctx = await runningService({
           embedded: { callScoped: scoped(UNSEED_READS) },
         });
@@ -3289,7 +2483,7 @@ describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
     expect(ctx.radicledNode.nodes).toHaveLength(0);
   });
 
-  test("main's identity guard holds the start back, as for the add-on", async () => {
+  test("main's identity guard holds the start back before the home is prepared", async () => {
     const ctx = load();
     require('./core/node-identity-guard').blockNode('radicle', 'writing');
     await expect(ctx.mod.startRadicle()).resolves.toEqual({
@@ -3380,19 +2574,6 @@ describe('the freedom-radicled backend (FREEDOM_RADICLE_BACKEND)', () => {
       });
       expect(clock.set).toHaveLength(0);
       expect(clock.clearTimer).toHaveBeenCalledTimes(1);
-    });
-
-    test("the add-on's leg is today's stop, with no bound of its own", async () => {
-      process.env.FREEDOM_RADICLE_BACKEND = 'addon';
-      const ctx = load();
-      await ctx.mod.startRadicle();
-      const clock = timers();
-      await expect(ctx.mod.stopRadicleAtQuit(clock)).resolves.toEqual({
-        status: 'stopped',
-        error: null,
-      });
-      expect(clock.setTimer).not.toHaveBeenCalled();
-      expect(ctx.embedded.shutdown).toHaveBeenCalledTimes(1);
     });
   });
 });

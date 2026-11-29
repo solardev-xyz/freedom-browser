@@ -127,7 +127,7 @@ export const state = {
   radicleVersionValue: '',
   suppressRadicleRunningStatus: false,
 
-  // Canonical in-process Radicle API route. Keep this available while the
+  // Canonical Radicle API route (radapi:, served by freedom-radicled). Keep this available while the
   // node starts or is offline so valid RIDs never become validation errors.
   radicleBase: NATIVE_RADICLE_BASE,
   get radicleApiPrefix() {

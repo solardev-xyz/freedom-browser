@@ -3,7 +3,7 @@
  * D5 and its Tests; design 0008, Writes "Import"; the radicled step-5
  * plan's B14), main's side end to end.
  *
- * Main's own modules run here, under FREEDOM_RADICLE_BACKEND=service: the
+ * Main's own modules run here: the
  * GitHub bridge's IPC handlers, radicle-manager.js with a real RadicledNode,
  * radicle-embedded.js, radicle/radicled-import.js and main's real checks
  * (service-grant.js's working-copy check and protected roots), over one
@@ -131,16 +131,11 @@ beforeEach(() => {
   const home = path.join(root, 'R');
   fs.mkdirSync(home, { recursive: true });
   saved = {
-    backend: process.env.FREEDOM_RADICLE_BACKEND,
     data: process.env.FREEDOM_RADICLE_DATA,
     identity: process.env.FREEDOM_IDENTITY_DATA,
-    addon: process.env.FREEDOM_RADICLE_ADDON,
   };
-  process.env.FREEDOM_RADICLE_BACKEND = 'service';
   process.env.FREEDOM_RADICLE_DATA = home;
   process.env.FREEDOM_IDENTITY_DATA = path.join(root, 'identity');
-  // An add-on that must never load.
-  process.env.FREEDOM_RADICLE_ADDON = path.join(root, 'no-such', 'libradicle.node');
   importAnswers = [];
   ephemeral = false;
   clones = [];
@@ -152,10 +147,8 @@ afterEach(async () => {
   await manager?.stopRadicle();
   manager = null;
   for (const [key, name] of [
-    ['backend', 'FREEDOM_RADICLE_BACKEND'],
     ['data', 'FREEDOM_RADICLE_DATA'],
     ['identity', 'FREEDOM_IDENTITY_DATA'],
-    ['addon', 'FREEDOM_RADICLE_ADDON'],
   ]) {
     if (saved[key] === undefined) delete process.env[name];
     else process.env[name] = saved[key];

@@ -369,7 +369,7 @@ describe('radicle-ui', () => {
     expect(ctx.elements.radicleStatusRow.classList.contains('visible')).toBe(true);
   });
 
-  test('keeps Radicle visible and disables controls when the addon is unavailable', async () => {
+  test('keeps Radicle visible and disables controls when the freedom-radicled binary is missing', async () => {
     const ctx = await loadRadicleModule({
       antMenuOpen: true,
       currentRadicleStatus: 'stopped',
@@ -383,7 +383,7 @@ describe('radicle-ui', () => {
     expect(ctx.elements.radicleNodesSection.classList.contains('hidden')).toBe(false);
     expect(ctx.elements.radicleToggleBtn.classList.contains('disabled')).toBe(true);
     expect(ctx.debugMocks.pushDebug).toHaveBeenCalledWith(
-      'libradicle addon not found - toggle disabled'
+      'freedom-radicled binary not found - toggle disabled'
     );
     expect(ctx.radicleApi.onStatusUpdate).toHaveBeenCalledWith(expect.any(Function));
     expect(ctx.radicleApi.getStatus).not.toHaveBeenCalled();

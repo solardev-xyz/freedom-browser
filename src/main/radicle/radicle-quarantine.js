@@ -1,7 +1,7 @@
 /**
  * Radicle's repair as main shows it (freedom-core design 0008, "The
- * deadline" and "The escape", Main's view; the radicled step-5 plan's B13),
- * on the service only, not on the add-on. radicle-manager.js feeds it
+ * deadline" and "The escape", Main's view; the radicled step-5 plan's B13).
+ * radicle-manager.js feeds it
  * the service node and hands its snapshot to the chrome.
  *
  * - **The snapshot** is `{ repairing, count, entries }`:
@@ -34,7 +34,7 @@
  *   precondition says the same). Whatever the answer, main lists the
  *   quarantine again: `not_quarantined` among them, as 0008 says, and a
  *   removal whose outcome it can't know (`outcome_unknown`).
- * - **Nothing is shown under the add-on,** nor once the node has stopped.
+ * - **Nothing is shown once the node has stopped.**
  */
 
 const { success, failure } = require('../ipc-contract');

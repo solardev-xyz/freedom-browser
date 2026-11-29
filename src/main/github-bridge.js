@@ -16,9 +16,8 @@ const {
   STATUS,
 } = require('./radicle-manager');
 const embedded = require('./radicle-embedded');
-const { createProfileTempDir, prepareRadicleDataDir } = require('./profile-paths');
+const { prepareRadicleDataDir } = require('./profile-paths');
 const fsOffload = require('./fs-offload');
-const { radicleBackendKind } = require('./radicle/radicle-backend-kind');
 const { isPrivateSender } = require('./private/private-sender');
 
 const execFileAsync = promisify(execFile);
@@ -222,31 +221,21 @@ async function checkGitAvailable() {
   }
 }
 
-const onService = () => radicleBackendKind() === 'service';
-
 /**
- * Check if the native Radicle bridge is ready. Under the Radicle service
- * (plan B14), the freedom-radicled binary rather than the add-on; and while
- * an import runs the node is stopped for it, and started again after it, so
- * the check doesn't require it running then.
+ * Check if the Radicle bridge is ready (plan B14): the freedom-radicled
+ * binary, and the node running; while an import runs the node is stopped
+ * for it, and started again after it, so the check doesn't require it
+ * running then.
  */
 function checkRadicleBridgeAvailable() {
-  if (onService()) {
-    if (!checkBinary()) {
-      return {
-        available: false,
-        code: 'RADICLE_BINARY_MISSING',
-        error: 'freedom-radicled binary not found',
-      };
-    }
-  } else if (!embedded.isAvailable()) {
+  if (!checkBinary()) {
     return {
       available: false,
-      code: 'RADICLE_ADDON_MISSING',
-      error: 'Native Radicle addon not found',
+      code: 'RADICLE_BINARY_MISSING',
+      error: 'freedom-radicled binary not found',
     };
   }
-  const importing = onService() && radicleImportPending();
+  const importing = radicleImportPending();
   if (!importing && getCurrentStatus().status !== STATUS.RUNNING) {
     return {
       available: false,
@@ -260,9 +249,9 @@ function checkRadicleBridgeAvailable() {
 }
 
 /**
- * Under the Radicle service, the import while the running node's key is a
- * throwaway one (freedom-core design 0008, `needs_vault`): refused in main
- * before anything is sent. `{ code, message }`, or null.
+ * The import while the running node's key is a throwaway one (freedom-core
+ * design 0008, `needs_vault`): refused in main before anything is sent.
+ * `{ code, message }`, or null.
  */
 function needsVaultFailure() {
   const refusal = radicleWriteRefusal();
@@ -369,10 +358,9 @@ async function checkExistingBridge(url) {
 /**
  * The first stored repository whose description names `marker`
  * (`github.com/<owner>/<repo>`, lowercased) and whose RID is valid, as its
- * RID without `rad:`; null if none. Under the freedom-radicled service, the
- * collected `list_repos` (freedom-core design 0008, "JSON results": the
- * bridge is its caller), matched in its scope, from which only the RID
- * leaves; under the add-on, `listRepos`. Rejects if the listing can't be
+ * RID without `rad:`; null if none. The collected `list_repos` (freedom-core
+ * design 0008, "JSON results": the bridge is its caller), matched in its
+ * scope, from which only the RID leaves. Rejects if the listing can't be
  * read.
  */
 async function findBridgedByDescription(marker) {
@@ -386,8 +374,7 @@ async function findBridgedByDescription(marker) {
     }
     return null;
   };
-  if (onService()) return embedded.callScoped('list_repos', {}, async (repos) => match(repos));
-  return match(await embedded.listRepos());
+  return embedded.callScoped('list_repos', {}, async (repos) => match(repos));
 }
 
 function getFriendlyImportError(err, fallbackMessage) {
@@ -454,14 +441,12 @@ function fetchGitHubDescription(owner, repo) {
 }
 
 /**
- * The clone's directory. Under the Radicle service (plan B14; freedom-core
- * design 0010, D5) it is in the OS's temporary directory, outside every
- * protected root, named by its real path: the import process refuses a
- * working copy inside the profile's userData directory, a protected root,
- * as `unsupported_layout`. The add-on's import keeps the profile's.
+ * The clone's directory (plan B14; freedom-core design 0010, D5): in the
+ * OS's temporary directory, outside every protected root, named by its real
+ * path: the import process refuses a working copy inside the profile's
+ * userData directory, a protected root, as `unsupported_layout`.
  */
 function createCloneDir() {
-  if (!onService()) return createProfileTempDir('github-bridge');
   return fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-github-bridge-')));
 }
 
@@ -476,10 +461,10 @@ const MAIN_REFUSALS = new Set(['RADICLE_NOT_RUNNING', 'RADICLE_NEEDS_VAULT']);
 /**
  * Import a public GitHub repository into Radicle.
  *
- * Steps: validate → check git → clone → native Radicle import.
+ * Steps: validate → check git → clone → Radicle import.
  * Progress events are sent to the caller via IPC.
  *
- * Under the Radicle service (plan B14) the import is freedom-radicled's
+ * The import (plan B14) is freedom-radicled's
  * one-shot import process (radicle-manager.js stops the node for it and
  * starts it again), and its answer is read as the service gives it: only
  * "already exists in storage" is an already-bridged repository, and
@@ -512,7 +497,7 @@ async function importGitHubRepo(url, sender) {
       );
     }
 
-    // Step 2: Check native Radicle and network prerequisites
+    // Step 2: Check Radicle and network prerequisites
     sendProgress({ step: 'checking-prereqs', message: 'Checking prerequisites...' });
     const prereqCheck = await checkImportPrerequisites();
     if (!prereqCheck.success) {
@@ -549,7 +534,7 @@ async function importGitHubRepo(url, sender) {
     // Step 6: Fetch description from GitHub API (best-effort)
     const description = await fetchGitHubDescription(validation.owner, validation.repo);
 
-    // Step 7: import directly into the in-process Radicle storage. The node
+    // Step 7: import into the Radicle storage, on the service. The node
     // may have restarted during the clone: its admission is checked again,
     // with nothing awaited before the import's call.
     sendProgress({ step: 'initializing', message: 'Initializing Radicle project...' });
@@ -558,7 +543,7 @@ async function importGitHubRepo(url, sender) {
       sendProgress({ step: 'error', message: refusal.message });
       return failure(refusal.code, refusal.message, undefined, { step: 'initializing' });
     }
-    importCalled = onService();
+    importCalled = true;
     const { rid } = await embedded.importRepo(
       repoDir,
       validation.repo,
@@ -570,7 +555,7 @@ async function importGitHubRepo(url, sender) {
         ? rid
         : null;
     if (!normalizedRid) {
-      throw new Error('Native Radicle import returned an invalid repository ID');
+      throw new Error('Radicle import returned an invalid repository ID');
     }
 
     sendProgress({ step: 'success', message: 'Repository seeded successfully!' });
@@ -661,7 +646,7 @@ function registerGithubBridgeIpc() {
   // seeding policy into storage, which a private window must not leave
   // behind. isPrivateSender fails closed.
   const privateRefusal = (event) =>
-    onService() && isPrivateSender(event)
+    isPrivateSender(event)
       ? failure('RADICLE_PRIVATE_WINDOW', 'Importing is not available in private windows')
       : null;
 

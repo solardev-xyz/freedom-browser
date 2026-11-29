@@ -493,7 +493,6 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
       setRecoveryUnknown() {},
     }));
     mock('radicle/radicled-gate.js', () => ({ withRadicleGate: (fn) => fn() }));
-    mock('radicle/radicle-backend-kind.js', () => ({ radicleBackendKind: () => 'service' }));
     mock('private-files.js', () => ({ withPrivateDir() {} }));
     mock('swarm/ant-keystore-password.js', () => ({}));
     mock('core/core-process.js', () => ({

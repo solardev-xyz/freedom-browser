@@ -1314,14 +1314,6 @@ const vaultBackend = {
     return call('keys.addresses', { accounts, publishers });
   },
 
-  /** @param {Uint8Array|Buffer} publicKey - 32-byte Ed25519 key; works while locked */
-  async radicleDid(publicKey) {
-    const result = await call('keys.radicle_did', {
-      public_key: Buffer.from(publicKey).toString('hex'),
-    });
-    return result.did;
-  },
-
   /**
    * Signing in the core (freedom-core design 0002). `key` is a reference:
    * `{ kind: 'account', index }` here; Swarm adds `bee_wallet` and
@@ -1763,7 +1755,8 @@ const vaultBackend = {
   /**
    * Writes a node identity through the core's journal. `spec` is
    * `{ node: 'bee', data_dir, api_port, p2p_port }`,
-   * `{ node: 'radicle', home, alias }` (the key file, for the add-on), or
+   * `{ node: 'radicle', home, alias }` (the key file, which main no longer
+   * asks for), or
    * `{ node: 'radicle', home, alias, custody: 'sealed', wipe? }` (no key
    * file; any is removed: freedom-core design 0008, "The switch" and
    * "Identity changes"). A lost reply is resolved with `nodes.op_status`.

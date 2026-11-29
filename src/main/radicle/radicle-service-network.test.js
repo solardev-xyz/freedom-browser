@@ -3,7 +3,7 @@
  * (freedom-core design 0008, Methods `rad.connect_seeds` and `rad.clone`,
  * Progress, deviation `progress-summary`; the radicled step-5 plan's B9):
  * a real RadicledNode on an in-process fake service (fake-radicled.js),
- * `radicle-embedded.js` on it under `FREEDOM_RADICLE_BACKEND=service`, and
+ * `radicle-embedded.js` on it, and
  * `seed-status.js` over them, as the manager's seed paths use them.
  *
  * The fake service runs a clone as the service does: its start claims the
@@ -125,16 +125,11 @@ let seedStatus;
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'radicle-service-network-'));
   nodes = [];
-  process.env.FREEDOM_RADICLE_BACKEND = 'service';
-  // An add-on that must never load.
-  process.env.FREEDOM_RADICLE_ADDON = path.join(os.tmpdir(), 'no-such', 'libradicle.node');
 });
 
 afterEach(async () => {
   for (const node of nodes) await node.stop();
   seedStatus?._reset();
-  delete process.env.FREEDOM_RADICLE_BACKEND;
-  delete process.env.FREEDOM_RADICLE_ADDON;
   fs.rmSync(root, { recursive: true, force: true });
 });
 

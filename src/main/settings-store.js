@@ -90,8 +90,7 @@ const DEFAULT_SETTINGS = {
   // endpoint, and nothing is spawned while there is none. Off by default,
   // and a switch of its own, apart from IPFS's (0008, open question 9); a
   // future "everything through Tor" mode would turn both on. It applies at
-  // once: the node's process restarts under the new policy. The add-on,
-  // development builds' rollback, ignores it and connects directly.
+  // once: the node's process restarts under the new policy.
   routeRadicleThroughTor: false,
   // Allow seeding from private windows (freedom-core design 0008, "Private
   // windows", question 11): when true, a seed the user starts from a private

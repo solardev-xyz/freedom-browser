@@ -7,6 +7,10 @@
 // file the identity core writes from PRF-6(a)
 // (src/main/identity-manager.integration.test.js). Never main's code.
 //
+// Its Radicle backend switch (`./radicle/radicle-backend-kind`, since
+// removed) resolves to reference-vault-meta-hooks.js, which answers
+// `service`, as a packaged build of that commit always did.
+//
 // Its device reads (`./wallet/ledger/transport`,
 // `./wallet/remote/account-proof`), the Swarm references it looks up
 // (`./swarm/feed-store`) and the Safe and grant cleanup of a deletion
@@ -54,7 +58,7 @@ const {
   restoreNodeWrite,
 } = require('../../src/main/core/node-identity-guard');
 const { withRadicleGate } = require('../../src/main/radicle/radicled-gate');
-const { radicleBackendKind } = require('../../src/main/radicle/radicle-backend-kind');
+const { radicleBackendKind, radicleDid } = require('./reference-vault-meta-hooks');
 const { withPrivateDir } = require('../../src/main/private-files');
 const keystorePassword = require('../../src/main/swarm/ant-keystore-password');
 const {
@@ -463,7 +467,7 @@ async function readRadicleDid() {
     const pubkeyLen = blob.readUInt32BE(pubkeyOffset);
     const publicKey = blob.slice(pubkeyOffset + 4, pubkeyOffset + 4 + pubkeyLen);
 
-    return await vaultBackend.radicleDid(publicKey);
+    return await radicleDid(publicKey);
   } catch (err) {
     console.error('[IdentityManager] Failed to read Radicle DID:', err.message);
     return null;

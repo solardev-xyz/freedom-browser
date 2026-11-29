@@ -1,28 +1,32 @@
 // Radicle E2E: rad: scheme reads + window.radicle provider writes, fully
-// offline against an isolated pre-baked node (see radicle-fixtures.js).
+// offline against an isolated node on freedom-radicled (see
+// radicle-fixtures.js).
 //
 // Flow:
-//   1. Wait for the embedded native node to come up.
+//   1. Wait for the profile's Radicle node, on freedom-radicled with the
+//      vault's key, to come up.
 //   2. Open canopy (production build, local static server) in a tab and
 //      browse the fixture repo — asserts the rad: protocol handler serves
 //      repo data to a web page (WP0 path).
-//   3. Connect via window.radicle → consent modal in the browser chrome.
+//   3. Connect via window.radicle → consent prompt in the window's approvals
+//      panel.
 //   4. Open a new issue through canopy's UI → signing consent → assert the
 //      issue lands (read back through the rad: scheme).
 //
-// Prereqs: the libradicle addon (npm run radicle:download), which the app
-// runs as the rollback (FREEDOM_RADICLE_BACKEND=addon), freedom-radicled for
-// its hold-lock (npm run radicled:download), and a canopy build (npm run
-// build in ../canopy). Skips gracefully when any is missing.
+// Prereqs: freedom-radicled (npm run radicled:download), freedom-cored, which
+// holds the vault the node's key comes from (npm run core:download), and a
+// canopy build (npm run build in ../canopy). Skips gracefully when any is
+// missing.
 
 const {
   test,
   expect,
-  HAS_RADICLE_ADDON,
+  approveInPanel,
   HAS_RADICLED,
+  HAS_CORED,
   HAS_CANOPY_DIST,
-  RADICLE_ADDON,
   RADICLED_BINARY,
+  CORED_BINARY,
   CANOPY_DIST,
 } = require('../radicle-fixtures');
 
@@ -58,12 +62,12 @@ const navigate = async (window, url) => {
 
 test.describe('radicle provider e2e', () => {
   test.skip(
-    !HAS_RADICLE_ADDON,
-    `Radicle E2E needs the addon at ${RADICLE_ADDON}. Run \`npm run radicle:download\`.`
+    !HAS_RADICLED,
+    `Radicle E2E runs the node on freedom-radicled, which needs ${RADICLED_BINARY}. Run \`npm run radicled:download\`.`
   );
   test.skip(
-    !HAS_RADICLED,
-    `Radicle E2E runs the add-on under freedom-radicled's hold-lock, which needs ${RADICLED_BINARY}. Run \`npm run radicled:download\`.`
+    !HAS_CORED,
+    `Radicle E2E needs freedom-cored at ${CORED_BINARY} for the vault the node's key comes from. Run \`npm run core:download\`.`
   );
   test.skip(
     !HAS_CANOPY_DIST,
@@ -72,6 +76,7 @@ test.describe('radicle provider e2e', () => {
 
   test('canopy reads via rad: scheme, connects, and writes an issue', async ({
     window,
+    electronApp,
     radicleEnv,
   }) => {
     const { rid, secondCommit, canopyUrl } = radicleEnv;
@@ -141,16 +146,13 @@ test.describe('radicle provider e2e', () => {
       'commit detail should render its structured native diff'
     );
 
-    // (3) Connect. The button lives in canopy (webview); the consent modal
-    // lives in the browser chrome (main window DOM).
+    // (3) Connect. The button lives in canopy (webview); the consent prompt
+    // lives in the window's approvals panel (main's prompt, design 0011).
     await evalInActiveWebview(
       window,
       `[...document.querySelectorAll('header button')].find((b) => b.textContent.includes('Connect node'))?.click(), true`
     );
-    const approve = window.locator('#radicle-consent-approve');
-    await expect(approve).toBeVisible({ timeout: 10_000 });
-    await expect(window.locator('#radicle-consent-title')).toContainText('Connect');
-    await approve.click();
+    await approveInPanel(electronApp, 'Connect');
     await waitForWebview(
       window,
       `document.querySelector('header')?.textContent.includes('radicle-e2e')`,
@@ -201,10 +203,10 @@ test.describe('radicle provider e2e', () => {
       'submit button should enable and be clicked'
     );
 
-    // Signing consent modal (first signing-tier call for this origin).
-    await expect(approve).toBeVisible({ timeout: 10_000 });
-    await expect(window.locator('#radicle-consent-title')).toContainText('identity');
-    await approve.click();
+    // Signing consent (first signing-tier call for this origin): the grant,
+    // then main's prompt for the write itself.
+    await approveInPanel(electronApp, 'identity');
+    await approveInPanel(electronApp, 'Open this issue as you?');
 
     // (6) The write lands: canopy navigates to the new issue and the
     // discussion renders — data read back through the rad: scheme.
@@ -247,8 +249,7 @@ test.describe('radicle provider e2e', () => {
       `[...document.querySelectorAll('button')].find((b) => b.textContent.includes('Seed this repository'))?.click(), true`
     );
     // Seed consent (node tier, per-repo prompt).
-    await expect(approve).toBeVisible({ timeout: 10_000 });
-    await approve.click();
+    await approveInPanel(electronApp, 'Seed this repository?');
     // Isolated node → zero candidate seeds → honest failure with retry.
     await waitForWebview(
       window,

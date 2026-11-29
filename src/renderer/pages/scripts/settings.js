@@ -48,7 +48,7 @@ const refreshRadicleLaunchStatus = async () => {
       radicleLaunchHelp.textContent = disabled
         ? 'Disabled for this profile under Settings → Nodes.'
         : !available
-          ? 'libradicle addon not installed for this platform.'
+          ? 'freedom-radicled is not installed for this platform.'
           : defaultRadicleLaunchHelp;
     }
     if (radicleLaunchRow) radicleLaunchRow.classList.toggle('disabled', disabled || !available);
@@ -1330,7 +1330,7 @@ const PROFILE_NODE_SERVICES = [
     protocol: 'radicle',
     label: 'Radicle',
     modes: ['managed', 'disabled'],
-    endpointLines: () => ['Embedded libradicle native node'],
+    endpointLines: () => ['freedom-radicled service process'],
   },
   {
     protocol: 'tor',

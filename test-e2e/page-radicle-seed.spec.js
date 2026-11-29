@@ -6,9 +6,9 @@
 // APS-2), runs each node action
 // under its guard, and sends `seedStatus` to the site's page. The chrome
 // can't turn the node rule on, and its route refuses these methods. The
-// harness runs no Radicle node: main's real manager runs over the add-on's
-// calls stubbed in main (the rollback, FREEDOM_RADICLE_BACKEND=addon, under
-// freedom-radicled's hold-lock), whose clone a test finishes by hand.
+// harness runs no Radicle node: main's real manager runs on the
+// freedom-radicled path over a fake service in main (fake-radicle.js), whose
+// clone a test finishes by hand.
 
 const path = require('path');
 const { test, expect } = require('./fixtures');

@@ -19,7 +19,7 @@ failure no longer applies.
 
 Build **natively inside the VM** when you want to validate on real Windows rather
 than trust the cross-build — it exercises the other native dependencies and the
-correct-arch Ant/IPFS binaries and Radicle addon on their actual target. Running the
+bundled Ant, IPFS and Radicle binaries on their actual target. Running the
 cross-built installer on a Windows VM (`release-process.md` §6) covers the same
 ground and is cheaper; reach for a native in-VM build when that smoke test fails and
 you need to tell a packaging bug from a cross-build one.
@@ -176,9 +176,9 @@ All commands run via the `cmd.exe /c '… > log 2>&1'` + poll pattern from above
    `npm run check-binaries -- --win --arm64` requires
    `ant-bin/win-arm64/antd.exe`,
    `freedom-ipfsd-bin/win-arm64/freedom-ipfsd.exe` with its notices, and
-   `radicle-bin/win-arm64/libradicle.node`. Stage freedom-ipfsd with
-   `npm run ipfsd:download` and the Radicle addon with
-   `npm run radicle:download -- --win --arm64`.
+   `freedom-radicled-bin/win-arm64/freedom-radicled.exe` with its notices.
+   Stage freedom-ipfsd and freedom-radicled with `npm run ipfsd:download` and
+   `npm run radicled:download`.
    The Ant fetch needs auth, so the reliable path is to **push the local
    Ant binary** rather than download it in the guest:
 
@@ -232,9 +232,9 @@ All commands run via the `cmd.exe /c '… > log 2>&1'` + poll pattern from above
 
 - The build is **unsigned**, so Windows SmartScreen/Defender shows
   "Windows protected your PC" → **More info → Run anyway**.
-- It is an **arm64** build; the bundled Radicle addon is the ARM64 variant.
-  `freedom-ipfsd` has no Windows ARM64 build, so its verified x64 binary runs
-  under emulation, and Ant may use the repository's x64-emulation fallback.
+- It is an **arm64** build. `freedom-ipfsd` and `freedom-radicled` have no
+  Windows ARM64 build, so their verified x64 binaries run under emulation, and
+  Ant may use the repository's x64-emulation fallback.
 - For issue-#90-class checks: onboarding → create a new wallet → "Setting up node
   identities" should complete without a "node data still in use" error.
 

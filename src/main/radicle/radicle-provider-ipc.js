@@ -29,7 +29,7 @@
  * (autoApprove.signing), whose writes the identity core judges and
  * rate-limits per origin (R-6, `approval.radicle_write`, freedom-core
  * design 0012 "A page's Radicle write"). See SIGNED_WRITE_METHODS below. Each runs under the page's guard, just before
- * the add-on signs and writes it (`page.effect`).
+ * the node signs and writes it (`page.effect`).
  *
  * Seeding is honest about replication: radicle_seed writes the policy and
  * kicks off a background fetch, returning immediately with an initial
@@ -40,10 +40,10 @@
  * restarts the fetch (the retry path) for repos that are already seeded —
  * it can never start seeding a new one. See seed-status.js.
  *
- * Errors: a page never gets the Radicle add-on's own error text, which can
- * name the user's Radicle storage on disk. Each add-on failure is answered
- * with a fixed text for its category (ADDON_ERROR_TEXTS below), and the
- * add-on's text goes to the log only, through redactForLog (#1073).
+ * Errors: a page never gets the Radicle node's own error text, which can
+ * name the user's Radicle storage on disk. Each node failure is answered
+ * with a fixed text for its category (NODE_ERROR_TEXTS below), and the
+ * node's text goes to the log only, through redactForLog (#1073).
  */
 
 const { ipcMain } = require('electron');
@@ -67,7 +67,6 @@ const {
 } = require('../radicle-manager');
 const cob = require('./cob-service');
 const permissions = require('./radicle-permissions');
-const { radicleBackendKind } = require('./radicle-backend-kind');
 const { redactForLog } = require('../private/private-log-context');
 
 const SPEC_VERSION = '0.2';
@@ -101,25 +100,25 @@ function providerError(base, message, data) {
   return err;
 }
 
-// What a page gets for an add-on error: a fixed text for its category,
-// never the add-on's own (#1073). libradicle's text for a repository that
+// What a page gets for a node error: a fixed text for its category,
+// never the node's own (#1073). libradicle's text for a repository that
 // isn't stored names its storage path, `<radicle home>/storage/<rid>`,
 // under the user's profile, and its storage, git and io errors can name
 // files there too. The categories and texts are `rad:`'s (#1050):
 //  - not found: the test `rad:` decides its 404 on;
 //  - too large: libradicle's `TooLarge` and `TooDeep` texts, anchored;
-//  - cancelled: libradicle's `Cancelled` text (`clone cancelled` in older
-//    add-ons), anchored;
+//  - cancelled: libradicle's `Cancelled` text, or `clone cancelled`,
+//    anchored;
 //  - failed: everything else, with the text for what failed: a read, a
 //    write, a fetch, or anything else (`Internal error`).
-// Each reply's code and data.reason are decided as before, on the add-on's
+// Each reply's code and data.reason are decided as before, on the node's
 // own text, so none changes. That text is kept for the decision and for
 // the log, through redactForLog.
 const MISSING_RE = /not found|does not exist|NotFound/i;
 const TOO_LARGE_RE =
   /^(?:\d+ bytes is over the limit of \d+|the tree is nested deeper than \d+ levels)$/;
 const CANCELLED_RE = /^(?:clone )?cancelled$/;
-const ADDON_ERROR_TEXTS = Object.freeze({
+const NODE_ERROR_TEXTS = Object.freeze({
   missing: 'not found',
   tooLarge: 'repository data too large to serve here',
   cancelled: 'request cancelled',
@@ -128,22 +127,22 @@ const ADDON_ERROR_TEXTS = Object.freeze({
   fetchFailed: 'the fetch failed',
 });
 
-/** The fixed text for an add-on error's text, `failed` for no category. */
-function publicAddonText(message, failed) {
+/** The fixed text for a node error's text, `failed` for no category. */
+function publicNodeText(message, failed) {
   const text = typeof message === 'string' ? message : '';
-  if (MISSING_RE.test(text)) return ADDON_ERROR_TEXTS.missing;
-  if (TOO_LARGE_RE.test(text)) return ADDON_ERROR_TEXTS.tooLarge;
-  if (CANCELLED_RE.test(text)) return ADDON_ERROR_TEXTS.cancelled;
+  if (MISSING_RE.test(text)) return NODE_ERROR_TEXTS.missing;
+  if (TOO_LARGE_RE.test(text)) return NODE_ERROR_TEXTS.tooLarge;
+  if (CANCELLED_RE.test(text)) return NODE_ERROR_TEXTS.cancelled;
   return failed;
 }
 
-/** Log an add-on error's own text, which no page gets, for `method`. */
-function logAddonError(method, message) {
+/** Log a node error's own text, which no page gets, for `method`. */
+function logNodeError(method, message) {
   log.warn(`[radicle-provider] ${method} failed:`, redactForLog(message));
 }
 
 // radicle-manager's failures whose text is its own, fixed one. Any other
-// failure's text can be the add-on's (UNSEED_FAILED), and is answered by
+// failure's text can be the node's (UNSEED_FAILED), and is answered by
 // its category.
 const MANAGER_OWN_TEXTS = new Set(['RADICLE_NOT_RUNNING', 'INVALID_RID', 'NOT_SEEDED']);
 
@@ -151,19 +150,19 @@ function managerFailure(method, error, failed, reason) {
   if (MANAGER_OWN_TEXTS.has(error?.code) && error.message) {
     return providerError(ERRORS.INTERNAL, error.message, { reason });
   }
-  logAddonError(method, error?.message);
-  return providerError(ERRORS.INTERNAL, publicAddonText(error?.message, failed), { reason });
+  logNodeError(method, error?.message);
+  return providerError(ERRORS.INTERNAL, publicNodeText(error?.message, failed), { reason });
 }
 
 /**
  * A seed status as a page gets it: the fetch's error texts (`lastError`,
- * `progress.reason`, each recent attempt's `error`) are the add-on's, so
+ * `progress.reason`, each recent attempt's `error`) are the node's, so
  * each gets the fixed text for its category. The tracker keeps and logs
  * the detail (seed-status.js); everything else is unchanged.
  */
 function publicSeedStatus(status) {
   if (!status || typeof status !== 'object') return status;
-  const text = (message) => publicAddonText(message, ADDON_ERROR_TEXTS.fetchFailed);
+  const text = (message) => publicNodeText(message, NODE_ERROR_TEXTS.fetchFailed);
   const out = { ...status };
   if (out.lastError != null) out.lastError = text(out.lastError);
   if (out.progress && typeof out.progress === 'object' && out.progress.reason != null) {
@@ -305,7 +304,7 @@ async function handleGetNodeStatus(origin) {
       result.alias = identity.alias;
       if (permissions.hasSigningGrant(origin)) result.nid = identity.nid;
     } catch (err) {
-      // PRIVATE MODE GUARD: the add-on's text can name its storage path.
+      // PRIVATE MODE GUARD: the node's text can name its storage path.
       log.warn(
         '[radicle-provider] getNodeStatus identity lookup failed:',
         redactForLog(err.message)
@@ -316,15 +315,12 @@ async function handleGetNodeStatus(origin) {
 }
 
 /**
- * The repositories the node seeds, as the add-on's `listSeededRepos` lists
- * them. Under the freedom-radicled service, the collected
- * `list_seeded_repos` (freedom-core design 0008, "JSON results": the
- * provider is one of its callers), the add-on's own text, parsed in its
- * scope: the listing can't leave the scope, so the page's reply is a copy
- * of it, made there, of the same shape.
+ * The repositories the node seeds: the collected `list_seeded_repos`
+ * (freedom-core design 0008, "JSON results": the provider is one of its
+ * callers), parsed in its scope. The listing can't leave the scope, so the
+ * page's reply is a copy of it, made there.
  */
 function listSeededRepos() {
-  if (radicleBackendKind() !== 'service') return embedded.listSeededRepos();
   return embedded.callScoped('list_seeded_repos', {}, async (repos) => structuredClone(repos));
 }
 
@@ -332,10 +328,10 @@ async function handleListSeededRepos() {
   try {
     return await listSeededRepos();
   } catch (err) {
-    logAddonError('radicle_listSeededRepos', err.message);
+    logNodeError('radicle_listSeededRepos', err.message);
     throw providerError(
       ERRORS.INTERNAL,
-      publicAddonText(err.message, ADDON_ERROR_TEXTS.readFailed)
+      publicNodeText(err.message, NODE_ERROR_TEXTS.readFailed)
     );
   }
 }
@@ -371,7 +367,7 @@ async function handleSeed(origin, params, onSeedStatus, effect) {
     throw managerFailure(
       'radicle_seed',
       result.error,
-      ADDON_ERROR_TEXTS.writeFailed,
+      NODE_ERROR_TEXTS.writeFailed,
       'seed_failed'
     );
   }
@@ -387,7 +383,7 @@ async function handleUnseed(origin, params, effect) {
     throw managerFailure(
       'radicle_unseed',
       result.error,
-      ADDON_ERROR_TEXTS.writeFailed,
+      NODE_ERROR_TEXTS.writeFailed,
       'unseed_failed'
     );
   }
@@ -427,7 +423,7 @@ async function handleSync(origin, params, onSeedStatus, effect) {
     throw managerFailure(
       'radicle_sync',
       result.error,
-      ADDON_ERROR_TEXTS.writeFailed,
+      NODE_ERROR_TEXTS.writeFailed,
       'sync_failed'
     );
   }
@@ -443,7 +439,7 @@ async function handleGetSeedStatus(origin, params, onSeedStatus) {
     throw managerFailure(
       'radicle_getSeedStatus',
       result.error,
-      ADDON_ERROR_TEXTS.readFailed,
+      NODE_ERROR_TEXTS.readFailed,
       'status_failed'
     );
   }
@@ -467,7 +463,7 @@ function outcomeUnknown(method) {
 
 /**
  * Translate cob-service errors into provider errors. A validation error's
- * text is cob-service's own; any other is the add-on's, so the page gets
+ * text is cob-service's own; any other is the node's, so the page gets
  * its category's text, and the reason cob-service decided on its text.
  */
 function wrapCobError(method, err) {
@@ -478,13 +474,13 @@ function wrapCobError(method, err) {
     return providerError(ERRORS.UNAVAILABLE, err.message, { reason: err.reason });
   }
   if (err instanceof cob.CobOutcomeUnknownError) return outcomeUnknown(method);
-  logAddonError(method, err.message);
+  logNodeError(method, err.message);
   const failed = SIGNED_WRITE_METHODS.has(method)
-    ? ADDON_ERROR_TEXTS.writeFailed
-    : ADDON_ERROR_TEXTS.readFailed;
+    ? NODE_ERROR_TEXTS.writeFailed
+    : NODE_ERROR_TEXTS.readFailed;
   return providerError(
     ERRORS.INTERNAL,
-    publicAddonText(err.message, failed),
+    publicNodeText(err.message, failed),
     err.reason ? { reason: err.reason } : null
   );
 }
@@ -492,7 +488,7 @@ function wrapCobError(method, err) {
 /**
  * A COB call. A page's signed write runs under main's guard (`effect`):
  * cob-service validates it, then the guard checks the page again and the
- * add-on signs and writes in the same run; a refusal (thrown) writes
+ * node signs and writes in the same run; a refusal (thrown) writes
  * nothing.
  */
 async function handleCobWrite(method, fn, params, effect) {
@@ -658,7 +654,7 @@ async function executeRadicleMethod(
  * radicle_write { key }` under `page`, with the requester's PageContext.
  * Main asks after its own checks (the connection, the signing grant, the
  * node running, `needs_vault`, the rule), just before the write goes to
- * the add-on under the page's guard, as the limiter it replaces counted
+ * the node under the page's guard, as the limiter it replaces counted
  * there. A covered write is counted, and goes on; one counted and then
  * failing stays counted, as before. Otherwise it is refused as main
  * refused it before (`AUTO_WRITE_REFUSALS`): past R-6's limit with
@@ -698,7 +694,7 @@ function markUsed(origin, pageContext) {
 
 /**
  * A failure as a page gets it: a provider error as it is, and anything else
- * (an add-on, io or other failure) as its category's fixed text, never its
+ * (a node, io or other failure) as its category's fixed text, never its
  * own (#1073), which goes to the log only.
  */
 function answerError(method, err) {
@@ -707,7 +703,7 @@ function answerError(method, err) {
   log.error(`[radicle-provider] ${method} failed:`, redactForLog(message));
   return {
     ...ERRORS.INTERNAL,
-    message: publicAddonText(message, ERRORS.INTERNAL.message),
+    message: publicNodeText(message, ERRORS.INTERNAL.message),
   };
 }
 

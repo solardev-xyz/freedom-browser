@@ -1,11 +1,11 @@
 /**
  * The Radicle home's gate held from main (freedom-core design 0008, "Spawn
- * and lock" and "Rollback"), against a fake `hold-lock` child: `locked`
- * resolves the hold, each exit code its refusal, a release closes stdin and
- * waits for the exit (a kill bounds it), a holder that ends unasked is
- * reported, and a missing binary follows the build's rule; and the add-on's
- * refusal on a home the service has switched. The real binary's gate is
- * radicled-gate.integration.test.js's.
+ * and lock"), against a fake `hold-lock` child: `locked` resolves the hold,
+ * each exit code its refusal, a release closes stdin and waits for the exit
+ * (a kill bounds it), a holder that ends unasked is reported, and a missing
+ * binary follows the build's rule; and the removal of a stale control
+ * socket an older build's add-on left in the home. The real binary's gate
+ * is radicled-gate.integration.test.js's.
  */
 
 const path = require('path');
@@ -30,9 +30,7 @@ const {
   holdRadicleGate,
   takeRadicleGate,
   withRadicleGate,
-  addonHomeRefusal,
   removeStaleControlSocket,
-  ADDON_HOME_MESSAGE,
   LOCK_TIMEOUT_MS,
   RELEASE_KILL_MS,
 } = require('./radicled-gate');
@@ -269,8 +267,7 @@ describe('holdRadicleGate', () => {
 });
 
 // Every build gates its Radicle writers (freedom-core design 0008, "Spawn
-// and lock" and Rollback): the add-on takes its gate through
-// takeRadicleGate, and the alias rewrite and profile delete through
+// and lock"): the alias rewrite and profile delete take the gate through
 // withRadicleGate.
 describe('where the gate is taken', () => {
   const spawnHolder = () => {
@@ -294,23 +291,18 @@ describe('where the gate is taken', () => {
   test.each([
     ['a packaged build', true],
     ['a development build', false],
-  ])('%s: the add-on, the alias rewrite and profile delete hold it', async (_label, isPackaged) => {
+  ])('%s: the alias rewrite and profile delete hold it', async (_label, isPackaged) => {
     app.isPackaged = isPackaged;
     Object.defineProperty(process, 'resourcesPath', { value: 'resources', configurable: true });
     const { spawn, options } = spawnHolder();
 
-    // The add-on's.
-    const hold = await takeRadicleGate('home', options);
-    expect(hold).not.toBeNull();
-    await hold.release();
-    // The alias rewrite's and profile delete's.
     const fn = jest.fn(async () => {
-      expect(spawn).toHaveBeenCalledTimes(2);
+      expect(spawn).toHaveBeenCalledTimes(1);
     });
     await withRadicleGate('home', fn, options);
 
     expect(fn).toHaveBeenCalledTimes(1);
-    expect(spawn.mock.calls.map(([, args]) => args[0])).toEqual(['hold-lock', 'hold-lock']);
+    expect(spawn.mock.calls.map(([, args]) => args[0])).toEqual(['hold-lock']);
     if (isPackaged) {
       // The binary the build ships, wherever the suite runs.
       const name = process.platform === 'win32' ? 'freedom-radicled.exe' : 'freedom-radicled';
@@ -368,19 +360,6 @@ describe("the build's rule for a missing binary", () => {
     expect(fn).toHaveBeenCalledWith({ gated: false, held: expect.any(Function) });
   });
 
-  // The add-on, the rollback, runs only under the gate (0008, Rollback;
-  // plan B16): `required` refuses a development build without the binary.
-  test("a development build without it doesn't start the add-on (`required`)", async () => {
-    mockBinaryPresent = false;
-    await expect(takeRadicleGate('home', { log, required: true })).rejects.toMatchObject({
-      name: 'RadicleGateError',
-      code: 'missing',
-      message:
-        "The Radicle add-on runs only under freedom-radicled's hold-lock: run npm run radicled:download",
-    });
-    expect(log.warn).not.toHaveBeenCalled();
-  });
-
   test('a packaged build requires it: nothing runs without the gate', async () => {
     mockBinaryPresent = false;
     app.isPackaged = true;
@@ -432,73 +411,8 @@ describe("the build's rule for a missing binary", () => {
   });
 });
 
-// freedom-core design 0008, "The switch" and Rollback (plan B16): the
-// service's first start on a home removes keys/radicle, and the add-on's
-// start on a home without one generates a key, a new identity. So the
-// add-on, the rollback, starts only on a home that still has keys/radicle.
-describe('addonHomeRefusal', () => {
-  const os = require('os');
-  const fs = require('fs');
-  let home;
-
-  beforeEach(() => {
-    home = fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-radicle-switched-'));
-  });
-
-  afterEach(() => {
-    fs.rmSync(home, { recursive: true, force: true });
-  });
-
-  const put = (rel) => {
-    fs.mkdirSync(path.dirname(path.join(home, rel)), { recursive: true });
-    fs.writeFileSync(path.join(home, rel), '');
-  };
-
-  test.each([
-    ['a home the add-on has run, its key generated', ['keys/radicle', 'node/node.db']],
-    ['a home the core wrote a key to', ['keys/radicle', 'keys/radicle.pub']],
-    ['a home with keys/radicle where the service ran', ['keys/radicle', 'node/reconcile.db']],
-  ])('%s: the add-on may start', (_what, files) => {
-    for (const rel of files) put(rel);
-    expect(addonHomeRefusal(home)).toBeNull();
-  });
-
-  test.each([
-    ['an empty home (a new profile)', []],
-    [
-      'a home where the service never ran (no vault, nothing generated yet)',
-      ['storage/repo', 'node/node.db'],
-    ],
-    ['only keys/radicle.pub', ['keys/radicle.pub']],
-    ['its reconciliation record', ['node/reconcile.db']],
-    ["the switch's dirty marker", ['node/dirty']],
-    ['both, and its storage', ['node/reconcile.db', 'node/dirty', 'storage/repo']],
-  ])('no keys/radicle, %s: refused', (_what, files) => {
-    for (const rel of files) put(rel);
-    expect(addonHomeRefusal(home)).toBe(ADDON_HOME_MESSAGE);
-  });
-
-  test('a keys path that is a file holds no key file: refused', () => {
-    fs.writeFileSync(path.join(home, 'keys'), '');
-    expect(addonHomeRefusal(home)).toBe(ADDON_HOME_MESSAGE);
-  });
-
-  const posixTest = process.platform === 'win32' ? test.skip : test;
-
-  posixTest(
-    'a dangling link at keys/radicle counts as a key file, as the service counts it',
-    () => {
-      put('node/reconcile.db');
-      fs.mkdirSync(path.join(home, 'keys'));
-      fs.symlinkSync(path.join(home, 'nothing'), path.join(home, 'keys', 'radicle'));
-      // The start's own check then refuses the link (radicle-manager.js).
-      expect(addonHomeRefusal(home)).toBeNull();
-    }
-  );
-});
-
-// Plan B6 (from B5, #1183): heartwood in the add-on binds
-// <home>/node/control.sock and leaves it when it is killed; the service binds
+// Plan B6 (from B5, #1183): heartwood in an older build's add-on bound
+// <home>/node/control.sock and left it when it was killed; the service binds
 // none, and main's grant check refuses a home holding a special file. Before
 // the service's first spawn, that socket is removed under the gate, and
 // nothing else, and nothing without the gate.
@@ -551,7 +465,7 @@ posixDescribe('removeStaleControlSocket', () => {
     }
   };
 
-  test("the add-on's socket, under the gate: removed", async () => {
+  test("an older build's add-on's socket, under the gate: removed", async () => {
     strandSocket(socket());
     const withGate = gate();
     await expect(removeStaleControlSocket(home, { withGate, log: quiet })).resolves.toBe(true);
