@@ -2717,9 +2717,9 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
-      # `page-radicle-seed` and `page-radicle-sign` run main's manager over
-      # the add-on's calls stubbed in main: the rollback
-      # (FREEDOM_RADICLE_BACKEND=addon), which runs only under
+      # `page-radicle-seed`, `radicle-private-seed` and `page-radicle-sign`
+      # run main's manager over the add-on's calls stubbed in main: the
+      # rollback (FREEDOM_RADICLE_BACKEND=addon), which runs only under
       # freedom-radicled's hold-lock (freedom-core design 0008, Rollback).
       - name: Download freedom-radicled binaries
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
@@ -2833,7 +2833,10 @@ jobs:
       # window.radicle's reads, connecting and disconnecting, whose prompt,
       # grant and events are main's (`page-radicle`, PRQ-8a), and its
       # seeding, whose prompt, guard and seed statuses are main's
-      # (`page-radicle-seed`, PRQ-8b), and its signing, whose grant, prompts,
+      # (`page-radicle-seed`, PRQ-8b), and the viewer's Seed in a private
+      # window, refused while Allow seeding from private windows is off and
+      # asked over that window when it is on (`radicle-private-seed`, 0008
+      # question 11), and its signing, whose grant, prompts,
       # rule and guard are main's, with no Radicle route left in the chrome
       # (`page-radicle-sign`, PRQ-8c), and the approvals document behind its
       # flag, which only the window's own view can drive, under its CSP and
@@ -2844,7 +2847,7 @@ jobs:
       # wallet's own approvals in it, whose tokens only its approval mints
       # (`approvals-wallet`, APS-3), x402's payment among them, a real 402
       # paid from the panel (APS-5).
-      - name: Run find + tab-mute + private-window + focus + sidebar-header + downloads + history-menu + page-documents + page-requests + page-budgets + page-eth-reads + page-connect + page-signing + page-sends + page-events + page-swarm + page-swarm-connect + page-swarm-publish + page-swarm-feeds + page-radicle + page-radicle-seed + page-radicle-sign + approvals-document + approvals-dapp + approvals-wallet E2E
+      - name: Run find + tab-mute + private-window + focus + sidebar-header + downloads + history-menu + page-documents + page-requests + page-budgets + page-eth-reads + page-connect + page-signing + page-sends + page-events + page-swarm + page-swarm-connect + page-swarm-publish + page-swarm-feeds + page-radicle + page-radicle-seed + radicle-private-seed + page-radicle-sign + approvals-document + approvals-dapp + approvals-wallet E2E
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
           xvfb-run -a npm run test:e2e -- --output=test-results/e2e-chrome \
@@ -2872,6 +2875,7 @@ jobs:
             test-e2e/page-swarm-feeds.spec.js \
             test-e2e/page-radicle.spec.js \
             test-e2e/page-radicle-seed.spec.js \
+            test-e2e/radicle-private-seed.spec.js \
             test-e2e/page-radicle-sign.spec.js \
             test-e2e/approvals-document.spec.js \
             test-e2e/approvals-dapp.spec.js \
