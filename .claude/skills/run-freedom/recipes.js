@@ -366,6 +366,7 @@ async function dappPermissions({ win }, origin = 'https://swap.example') {
 }
 
 // Swarm approval screens: 'connect' | 'publish' | 'messaging' | 'feed' | 'act'
+// | 'storage' (the storage grant) | 'storage-add' | 'storage-sign-in' (#1405)
 async function swarmApproval({ win }, kind = 'connect') {
   await win.evaluate(async (k) => {
     const sc = await import('./lib/wallet/swarm-connect.js');
@@ -417,6 +418,25 @@ async function swarmApproval({ win }, kind = 'connect') {
           res,
           rej
         ),
+      // Storage extension (#1405): `details` is main's chain reading of the batch.
+      storage: (res, rej) =>
+        sc.showSwarmStorageApproval('https://storage.example', null, res, rej, {
+          method: 'swarm_getStorageOwner',
+          grantMode: true,
+        }),
+      'storage-add': (res, rej) =>
+        sc.showSwarmStorageApproval(
+          'https://storage.example',
+          { capacityBytes: 7_700_000_000, expiresAt: '2026-12-31T00:00:00.000Z', relayHost: 'relay.storage.example' },
+          res,
+          rej,
+          { method: 'swarm_addBatch', grantMode: false }
+        ),
+      'storage-sign-in': (res, rej) =>
+        sc.showSwarmStorageApproval('https://storage.example', null, res, rej, {
+          method: 'swarm_signIn',
+          grantMode: false,
+        }),
     }[k];
     new Promise(show);
   }, kind);

@@ -22,6 +22,7 @@ jest.mock('./wallet-ui.js', () => ({
   showSwarmPublishApproval: jest.fn(),
   showSwarmFeedApproval: jest.fn(),
   showSwarmMessagingApproval: jest.fn(),
+  showSwarmStorageApproval: jest.fn(),
   showSwarmActApproval: jest.fn(),
   showVaultUnlock: jest.fn(),
   showPermissionManifest: (...args) => mockShowPermissionManifest(...args),
@@ -954,5 +955,116 @@ describe('connect and disconnect events (#1158)', () => {
     expect(eventsSentTo(background)).toEqual(disconnect);
     expect(eventsSentTo(otherSite)).toEqual([]);
     expect(require('./wallet-ui.js').updateSwarmConnectionBanner).toHaveBeenCalledWith('app.eth');
+  });
+});
+
+describe('storage extension (#1405)', () => {
+  let setupSwarmProvider;
+  let showSwarmStorageApproval;
+  const BATCH = 'ab'.repeat(32);
+  // Main's own reading of the batch: what the prompt shows.
+  const described = {
+    ok: true,
+    value: { batchId: BATCH, depth: 22, capacityBytes: 7_700_000_000, expiresAt: '2026-12-31T00:00:00.000Z', relayHost: 'relay.example' },
+  };
+
+  beforeAll(async () => {
+    ({ setupSwarmProvider } = require('./swarm-provider.js'));
+    ({ showSwarmStorageApproval } = require('./wallet-ui.js'));
+    await flush();
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockIsTabAgentOwned.mockReset().mockReturnValue(false);
+    window.swarmManifest.check.mockResolvedValue({ kind: 'fresh' });
+    window.swarmPermissions.getPermission.mockResolvedValue({ origin: 'app.eth', autoApprove: {} });
+    window.swarmPermissions.hasStorageGrant = jest.fn().mockResolvedValue(true);
+    window.swarmPermissions.grantStorage = jest.fn().mockResolvedValue(true);
+    window.swarmPermissions.getAutoApprove = jest.fn().mockResolvedValue(false);
+    window.swarmPermissions.describeStorageBatch = jest.fn().mockResolvedValue(described);
+    window.swarmProvider.execute.mockResolvedValue({ result: { added: true } });
+    showSwarmStorageApproval.mockImplementation((_key, _details, resolve) => resolve());
+  });
+
+  const settle = async () => {
+    for (let i = 0; i < 8; i++) await flush();
+  };
+
+  const call = async (method, params) => {
+    const webview = setUp(setupSwarmProvider);
+    webview.dataset = { tabId: '3' };
+    sendRequest(webview, { id: 1, method, params });
+    await settle();
+    return webview;
+  };
+
+  test('the first storage call asks for the grant, then runs', async () => {
+    window.swarmPermissions.hasStorageGrant.mockResolvedValue(false);
+    await call('swarm_getStorageOwner', {});
+    expect(showSwarmStorageApproval).toHaveBeenCalledWith(
+      'app.eth', null, expect.any(Function), expect.any(Function),
+      { method: 'swarm_getStorageOwner', grantMode: true }
+    );
+    expect(window.swarmPermissions.grantStorage).toHaveBeenCalledWith('app.eth');
+    expect(window.swarmProvider.execute).toHaveBeenCalledWith(
+      'swarm_getStorageOwner', {}, 'app.eth', { webContentsId: 41, approval: 'user' }
+    );
+  });
+
+  test('with the grant, reading the owner or status asks nothing', async () => {
+    await call('swarm_getStorageStatus', {});
+    expect(showSwarmStorageApproval).not.toHaveBeenCalled();
+    expect(window.swarmProvider.execute).toHaveBeenCalledWith(
+      'swarm_getStorageStatus', {}, 'app.eth', expect.any(Object)
+    );
+  });
+
+  test("swarm_addBatch is described by main and the prompt shows main's description", async () => {
+    const params = { batchId: BATCH, relay: 'wss://relay.example/chunks/stream' };
+    await call('swarm_addBatch', params);
+    expect(window.swarmPermissions.describeStorageBatch).toHaveBeenCalledWith(params);
+    expect(showSwarmStorageApproval).toHaveBeenCalledWith(
+      'app.eth', described.value, expect.any(Function), expect.any(Function),
+      { method: 'swarm_addBatch', grantMode: false }
+    );
+    expect(window.swarmProvider.execute).toHaveBeenCalledWith(
+      'swarm_addBatch', params, 'app.eth', { webContentsId: 41, approval: 'user' }
+    );
+  });
+
+  test('a batch main refuses gets its error and no prompt', async () => {
+    window.swarmPermissions.describeStorageBatch.mockResolvedValue({
+      ok: false, code: -32602, reason: 'not_batch_owner', message: 'The batch is owned by another address',
+    });
+    const webview = await call('swarm_addBatch', { batchId: BATCH });
+    expect(showSwarmStorageApproval).not.toHaveBeenCalled();
+    expect(window.swarmProvider.execute).not.toHaveBeenCalled();
+    const [, { error }] = responsesSentTo(webview).at(-1);
+    expect(error).toMatchObject({ code: -32602, data: { reason: 'not_batch_owner' } });
+  });
+
+  test('storage auto-approve answers sign-in, except in an Agent-held tab', async () => {
+    window.swarmPermissions.getAutoApprove.mockResolvedValue(true);
+    await call('swarm_signIn', { nonce: 'abcdefgh' });
+    expect(window.swarmPermissions.getAutoApprove).toHaveBeenCalledWith('app.eth', 'storage');
+    expect(showSwarmStorageApproval).not.toHaveBeenCalled();
+    expect(window.swarmProvider.execute).toHaveBeenCalledWith(
+      'swarm_signIn', { nonce: 'abcdefgh' }, 'app.eth', { webContentsId: 41, approval: 'auto' }
+    );
+
+    jest.clearAllMocks();
+    mockIsTabAgentOwned.mockImplementation((tabId) => tabId === 3);
+    await call('swarm_signIn', { nonce: 'abcdefgh' });
+    expect(showSwarmStorageApproval).toHaveBeenCalled();
+  });
+
+  test('a rejected prompt is 4001 and nothing runs', async () => {
+    showSwarmStorageApproval.mockImplementation((_key, _details, _resolve, reject) =>
+      reject({ code: 4001, message: 'User rejected the request' }));
+    const webview = await call('swarm_signIn', { nonce: 'abcdefgh' });
+    expect(window.swarmProvider.execute).not.toHaveBeenCalled();
+    const [, { error }] = responsesSentTo(webview).at(-1);
+    expect(error).toMatchObject({ code: 4001 });
   });
 });

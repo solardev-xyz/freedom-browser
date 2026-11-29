@@ -27,6 +27,7 @@ const { buildSiweMessage } = require('../siwe-auth/message');
 const { isLoopbackHost } = require('../siwe-auth/challenge');
 const { getDerivedKeys } = require('../identity-manager');
 const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
+const { usableBytesForDepth } = require('./batch-sizes');
 
 const GNOSIS_CHAIN_ID = 100;
 const POSTAGE_STAMP = '0x45a1502382541Cd610CC9068e88727426b696293';
@@ -172,6 +173,9 @@ async function describeAddBatch(params) {
       depth: batch.depth,
       bucketDepth: batch.bucketDepth,
       immutable: batch.immutable,
+      // The size the storage plans quote for this depth, as the storage
+      // screen shows it.
+      capacityBytes: usableBytesForDepth(batch.depth) || 0,
       expiresAt: batch.expiresAt,
       relay: relay.value,
       relayHost: relay.value ? new URL(relay.value).host : null,

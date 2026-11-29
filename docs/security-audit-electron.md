@@ -391,6 +391,22 @@ the publisher key and re-checks the rule; a private window's request is
 refused and it can store no rule. The node decrypts with its own key, which
 Freedom never reads.
 
+**Node-wallet sign-in (storage extension, #1405).** `window.swarm.signIn`
+signs with the node wallet, the key that owns the node's batches and every
+postage stamp. That makes it worth guarding like a stamp signer:
+- main builds the whole ERC-4361 message (`src/main/swarm/storage-service.js`)
+  from the requesting origin: a fixed statement, chain 100 and the
+  `urn:swarm-provider:storage-owner` resource;
+- the page supplies only a nonce, at least 8 alphanumeric characters, and an
+  optional RFC 3339 expiry;
+- no other field reaches the signer, so the result can't be a stamp digest
+  or another site's sign-in;
+- only web origins (`https`, or `http` on loopback) can ask, and each call
+  prompts unless the site holds the storage grant's auto-approve.
+`swarm_addBatch` is checked by main on chain, through the chain-data router,
+before its prompt. The prompt shows main's reading of the batch, not the
+page's text.
+
 ### O-3 Gateway-form `ipfs:` URLs share one origin
 
 **Medium** · `src/main/ipfs/ipfs-protocol.js:182-218`, `:361-387`

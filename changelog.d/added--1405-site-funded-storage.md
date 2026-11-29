@@ -1,0 +1,3 @@
+- Sites can fund storage for your node: a storage provider adds storage it paid for, and your node uploads through its relay without needing tokens of its own ([#1405](https://github.com/solardev-xyz/freedom-browser/issues/1405))
+  - Asks once for storage access, then before each addition and sign-in
+  - Sign in to such a site with the wallet that owns your storage

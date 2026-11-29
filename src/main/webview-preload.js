@@ -2303,7 +2303,12 @@ const SWARM_INJECT_SOURCE = `
             // A blob of up to 5 MiB joined from the network can outlast 60s.
             method === 'swarm_readData' ||
             // Waits on the ACT prompt, then on the node's ACT lookup.
-            method === 'swarm_openAct';
+            method === 'swarm_openAct' ||
+            // Storage extension: the first call asks for the storage grant;
+            // addBatch then waits on a chain read and the node.
+            method.startsWith('swarm_getStorage') ||
+            method === 'swarm_addBatch' ||
+            method === 'swarm_signIn';
           const timeout = longRunning ? 300000 : 60000;
           setTimeout(() => {
             if (pendingRequests.has(id)) {

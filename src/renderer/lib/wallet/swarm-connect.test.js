@@ -88,6 +88,22 @@ const elementIds = [
   'swarm-messaging-auto-approve',
   'swarm-messaging-reject',
   'swarm-messaging-confirm',
+  'sidebar-swarm-storage-approve',
+  'swarm-storage-back',
+  'swarm-storage-title',
+  'swarm-storage-site',
+  'swarm-storage-wants',
+  'swarm-storage-size-row',
+  'swarm-storage-size',
+  'swarm-storage-expiry-row',
+  'swarm-storage-expiry',
+  'swarm-storage-relay-row',
+  'swarm-storage-relay',
+  'swarm-storage-warning',
+  'swarm-storage-auto-approve-label',
+  'swarm-storage-auto-approve',
+  'swarm-storage-reject',
+  'swarm-storage-confirm',
   'sidebar-swarm-act-approve',
   'swarm-act-back',
   'swarm-act-site',
@@ -392,6 +408,65 @@ describe('swarm approval prompts queue concurrent requests', () => {
     expect(first.rejected).toEqual({ code: 4001, message: 'User dismissed prompt' });
     expect(second.rejected).toEqual({ code: 4001, message: 'User dismissed prompt' });
     expect(ctx.elements['sidebar-swarm-messaging-approve'].classList.contains('hidden')).toBe(true);
+  });
+
+  test("storage prompts: the grant, then add-storage with main's description and always-allow", async () => {
+    const ctx = await loadSwarmConnect();
+    const screen = ctx.elements['sidebar-swarm-storage-approve'];
+
+    const grant = trackedPrompt((resolve, reject) =>
+      ctx.mod.showSwarmStorageApproval('https://shop.example', null, resolve, reject, {
+        method: 'swarm_getStorageOwner',
+        grantMode: true,
+      })
+    );
+    expect(screen.classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['swarm-storage-title'].textContent).toBe('Storage Access');
+    expect(ctx.elements['swarm-storage-wants'].textContent).toBe('wants to provide storage for your node');
+    expect(ctx.elements['swarm-storage-warning'].textContent).toContain('wallet address');
+    // The grant itself is never auto-approved.
+    expect(ctx.elements['swarm-storage-auto-approve-label'].classList.contains('hidden')).toBe(true);
+    expect(ctx.elements['swarm-storage-size-row'].classList.contains('hidden')).toBe(true);
+    await armPrompt();
+    await ctx.elements['swarm-storage-confirm'].fire('click');
+    await grant.promise;
+    expect(grant.resolved).toBe(true);
+
+    const add = trackedPrompt((resolve, reject) =>
+      ctx.mod.showSwarmStorageApproval(
+        'https://shop.example',
+        { capacityBytes: 7_700_000_000, expiresAt: '2026-12-31T00:00:00.000Z', relayHost: 'relay.shop.example' },
+        resolve,
+        reject,
+        { method: 'swarm_addBatch', grantMode: false }
+      )
+    );
+    expect(ctx.elements['swarm-storage-title'].textContent).toBe('Add Storage');
+    expect(ctx.elements['swarm-storage-size-row'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['swarm-storage-relay'].textContent).toBe('relay.shop.example');
+    expect(ctx.elements['swarm-storage-expiry-row'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['swarm-storage-auto-approve-label'].classList.contains('hidden')).toBe(false);
+    ctx.elements['swarm-storage-auto-approve'].checked = true;
+    await armPrompt();
+    await ctx.elements['swarm-storage-confirm'].fire('click');
+    await add.promise;
+    expect(global.window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith('https://shop.example', 'storage', true);
+    expect(screen.classList.contains('hidden')).toBe(true);
+  });
+
+  test('rejecting a sign-in prompt is 4001', async () => {
+    const ctx = await loadSwarmConnect();
+    const signIn = trackedPrompt((resolve, reject) =>
+      ctx.mod.showSwarmStorageApproval('https://shop.example', null, resolve, reject, {
+        method: 'swarm_signIn',
+        grantMode: false,
+      })
+    );
+    expect(ctx.elements['swarm-storage-title'].textContent).toBe('Sign In');
+    expect(ctx.elements['swarm-storage-warning'].textContent).toContain('cannot choose what you sign');
+    await armPrompt();
+    await ctx.elements['swarm-storage-reject'].fire('click');
+    expect(signIn.rejected).toEqual({ code: 4001, message: 'User rejected the request' });
   });
 
   test('concurrent publish requests queue as well', async () => {
