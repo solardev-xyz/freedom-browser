@@ -2,8 +2,8 @@
  * The agent's Swarm publication on the core against a real Bee (freedom-core
  * design 0015; the SWM-6 to SWM-9 plan's row 8.5): swarm-publication-
  * controller.js and swarm-postage-readiness.js with their own default
- * calls, wired as agent/runtime.js wires them, in a development build on
- * the core's Swarm backend, the pinned freedom-cored behind them (main's
+ * calls, wired as agent/runtime.js wires them, on the core (the only
+ * Swarm backend), the pinned freedom-cored behind them (main's
  * executor, core/swarm-shell.js) and Bee v2.8.0's dev mode in front (`npm
  * run bee-dev:download`; test/helpers/bee-dev-node.js), one offline
  * process with a real local store.
@@ -64,9 +64,6 @@ const { BEE_DEV, startBeeDev } = require('../../../test/helpers/bee-dev-node');
 const { startBeeDevRelay } = require('../../../test/helpers/bee-dev-relay');
 const { updateAddress } = require('../../../test/helpers/swarm-agent-node');
 const coreSdk = require('@ethersphere/core-sdk');
-
-// Swarm core only (S1) removes the switch; drop this line.
-process.env.FREEDOM_SWARM_BACKEND = 'core';
 
 const RUN = process.env.SWARM_AGENT_NODE_E2E === '1';
 const SRC = path.join(__dirname, '..');
