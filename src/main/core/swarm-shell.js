@@ -1603,9 +1603,11 @@ class SwarmShell {
     };
     let handed = false;
     try {
-      let headers;
+      // In the row's order, which a streamed upload's transport keeps
+      // (loopback-upload.js), as undici keeps a Headers' own.
+      const headers = requestHeaders(call);
       try {
-        headers = new Headers(requestHeaders(call));
+        new Headers(headers);
       } catch {
         // A value past U+00FF, which no stack sends: as the reference fails.
         return failed('error');

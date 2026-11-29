@@ -770,83 +770,237 @@ describe('bzz: backpressure over HTTP', () => {
 });
 
 // A streamed upload to the bundled node (the core's `swarm.body`, which
-// swarm-shell.js's Upload pipes through `antBackend().request`): Node's
-// fetch, undici, clones a request whose redirect mode isn't 'error', and the
-// clone tees the body; the branch the original keeps is never read and holds
-// every chunk until the dial ends, a whole copy of the upload in main past
-// its charge (design 0011, "Measured, not assumed";
-// test-e2e/page-swarm-publish.spec.js measures it). So the dial refuses a
-// redirect: a node's 3xx fails it, and nothing follows it.
+// swarm-shell.js's Upload pipes through `antBackend().request`), on Node's
+// http client (loopback-upload.js; freedom-core design 0015, The
+// transport). Not on Node's fetch: undici clones a request whose redirect
+// mode isn't 'error', and the clone tees the body, whose branch the
+// original keeps is never read and holds every chunk until the dial ends, a
+// whole copy of the upload in main past its charge (design 0011, "Measured,
+// not assumed"; test-e2e/page-swarm-publish.spec.js measures it); under
+// 'error' a node's 3xx fails the dial, where 0015 wants its status to reach
+// the core (`session-transport`).
 describe('bzz: a streamed upload to the bundled node over HTTP', () => {
   const CHUNK = 64 * 1024;
-  const pulled = (chunks) => {
-    let n = 0;
-    return new ReadableStream(
+  // Every chunk the stream hands out, `chunkBytes` each, held weakly: what
+  // is still alive is what something kept.
+  const pulled = (chunks, { chunkBytes = CHUNK, onCancel = () => {} } = {}) => {
+    const handed = [];
+    const stream = new ReadableStream(
       {
         pull(controller) {
-          n += 1;
-          if (n > chunks) controller.close();
-          else controller.enqueue(new Uint8Array(CHUNK).fill(n));
+          if (handed.length >= chunks) {
+            controller.close();
+            return;
+          }
+          const chunk = new Uint8Array(chunkBytes).fill(handed.length + 1);
+          handed.push(new WeakRef(chunk));
+          controller.enqueue(chunk);
         },
+        cancel: (reason) => onCancel(reason),
       },
       { highWaterMark: 0 }
     );
+    return { stream, handed };
   };
-  const upload = (body, fetchImpl) =>
+  const upload = (body, { fetchImpl = realFetch, signal = new AbortController().signal, headers } = {}) =>
     antBackend({ fetchImpl }).request({
       path: '/bzz?name=site.tar',
       method: 'POST',
-      headers: new Headers({ 'content-type': 'application/x-tar' }),
+      headers: headers || new Headers({ 'content-type': 'application/x-tar' }),
       body,
-      signal: new AbortController().signal,
+      signal,
       headersTimeoutMs: null,
     });
-  // The real fetch, each init it was given kept.
+  // The real fetch, each dial it was given kept.
   const spiedFetch = () => {
     const inits = [];
     return { inits, fetchImpl: (url, init) => (inits.push(init), realFetch(url, init)) };
   };
+  // A node that reads the whole body, then answers `status` with `body`.
+  const answering = (status, headers = {}, body = '') => {
+    const seen = { bytes: 0 };
+    ant.handle((req, res) => {
+      req.on('data', (chunk) => (seen.bytes += chunk.length));
+      req.on('end', () => {
+        res.writeHead(status, headers);
+        res.end(body);
+      });
+    });
+    return seen;
+  };
 
-  test('goes half duplex with redirects refused, and its answer comes back', async () => {
+  test("goes chunked on Node's http client, not fetch, and its answer comes back", async () => {
+    const seen = answering(201, { 'Content-Type': 'application/json', 'swarm-tag': '7' }, '{"reference":"ab"}');
+    const { inits, fetchImpl } = spiedFetch();
+
+    const res = await upload(pulled(8).stream, { fetchImpl });
+    expect([res.status, res.statusText, res.headers.get('swarm-tag')]).toEqual([201, 'Created', '7']);
+    await expect(res.json()).resolves.toEqual({ reference: 'ab' });
+    expect(seen.bytes).toBe(8 * CHUNK);
+    expect(inits).toHaveLength(0);
+    const { headers } = ant.requests[0];
+    expect([headers['transfer-encoding'], headers['content-length']]).toEqual(['chunked', undefined]);
+    expect([headers['content-type'], ant.requests[0].method, ant.requests[0].url]).toEqual([
+      'application/x-tar',
+      'POST',
+      '/bzz?name=site.tar',
+    ]);
+  });
+
+  // Main holds the one chunk being written: once the node has the whole
+  // body, and before it answers, every chunk sent is garbage. A teeing
+  // transport (fetch under 'manual' or 'follow') keeps them all until the
+  // dial ends.
+  test('holds no second copy of the body: no chunk outlives its write', async () => {
+    const v8 = require('v8');
+    v8.setFlagsFromString('--expose-gc');
+    const gc = require('vm').runInNewContext('gc');
+    const CHUNKS = 64;
+    const BIG = 256 * 1024;
     let received = 0;
+    let taken;
+    const allTaken = new Promise((resolve) => (taken = resolve));
+    let answer;
     ant.handle((req, res) => {
       req.on('data', (chunk) => (received += chunk.length));
       req.on('end', () => {
-        res.writeHead(201, { 'Content-Type': 'application/json' });
-        res.end('{"reference":"ab"}');
+        answer = () => {
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end('{"reference":"ab"}');
+        };
+        taken();
       });
     });
-    const { inits, fetchImpl } = spiedFetch();
+    const body = pulled(CHUNKS, { chunkBytes: BIG });
 
-    const res = await upload(pulled(8), fetchImpl);
+    const dial = upload(body.stream);
+    await allTaken;
+    expect(received).toBe(CHUNKS * BIG);
+    let alive = CHUNKS;
+    for (let round = 0; round < 5 && alive > 1; round += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+      gc();
+      alive = body.handed.filter((ref) => ref.deref() !== undefined).length;
+    }
+    expect({ handed: body.handed.length, alive: alive <= 1 }).toEqual({ handed: CHUNKS, alive: true });
+    answer();
+    const res = await dial;
     expect(res.status).toBe(201);
-    await expect(res.json()).resolves.toEqual({ reference: 'ab' });
-    expect(received).toBe(8 * CHUNK);
-    expect(inits.map((init) => [init.method, init.duplex, init.redirect])).toEqual([['POST', 'half', 'error']]);
+    await res.text();
   });
 
-  test.each([301, 302, 303, 307, 308])('a %i answer fails the dial, and its Location is never dialled', async (status) => {
-    const elsewhere = await startFakeHttpNode();
-    try {
-      ant.handle((req, res) => {
-        req.resume();
-        req.on('end', () => {
-          res.writeHead(status, { Location: `${elsewhere.origin}/bzz?name=site.tar` });
-          res.end();
-        });
-      });
-      const { inits, fetchImpl } = spiedFetch();
+  test.each([301, 302, 303, 307, 308])(
+    'a %i answer reaches the caller as its status, its Location never dialled',
+    async (status) => {
+      const elsewhere = await startFakeHttpNode();
+      try {
+        const seen = answering(status, { Location: `${elsewhere.origin}/bzz?name=site.tar` });
+        const { inits, fetchImpl } = spiedFetch();
 
-      await expect(upload(pulled(4), fetchImpl)).rejects.toMatchObject({
-        name: 'TypeError',
-        cause: { message: 'unexpected redirect' },
-      });
-      expect(inits).toHaveLength(1);
-      expect(ant.requests).toHaveLength(1);
-      expect(elsewhere.requests).toHaveLength(0);
-    } finally {
-      await elsewhere.close();
+        const res = await upload(pulled(4).stream, { fetchImpl });
+        expect([res.status, res.headers.get('location')]).toEqual([status, `${elsewhere.origin}/bzz?name=site.tar`]);
+        expect(await res.text()).toBe('');
+        expect(seen.bytes).toBe(4 * CHUNK);
+        expect(inits).toHaveLength(0);
+        expect(ant.requests).toHaveLength(1);
+        expect(elsewhere.requests).toHaveLength(0);
+      } finally {
+        await elsewhere.close();
+      }
     }
+  );
+
+  test('pairs (swarm-shell.js\'s, the row\'s order) go in their order, as undici sends a Headers\' own', async () => {
+    answering(201, {}, '{}');
+    const pairs = [
+      ['content-type', 'text/plain'],
+      ['swarm-postage-batch-id', 'a1'.repeat(32)],
+      ['swarm-pin', 'true'],
+      ['swarm-deferred-upload', 'false'],
+    ];
+    const res = await upload(pulled(1).stream, { headers: pairs });
+    await res.text();
+    const raw = ant.requests[0].req.rawHeaders;
+    const names = raw.filter((_, i) => i % 2 === 0).map((name) => name.toLowerCase());
+    expect(names.filter((name) => pairs.some(([n]) => n === name))).toEqual(pairs.map(([n]) => n));
+  });
+
+  test("a header value's characters go one byte each, as undici sends them", async () => {
+    answering(201, {}, '{}');
+    const name = `caf${String.fromCharCode(0xe9)}.html`;
+    const res = await upload(pulled(1).stream, {
+      headers: new Headers({ 'content-type': 'application/x-tar', 'swarm-index-document': name }),
+    });
+    await res.text();
+    // Node's server reads a header as latin1: one byte 0xE9 reads back as it.
+    expect(ant.requests[0].headers['swarm-index-document']).toBe(name);
+  });
+
+  test("an answer compressed despite identity is decoded, as undici's", async () => {
+    const zlib = require('zlib');
+    answering(201, { 'Content-Encoding': 'gzip', 'Content-Type': 'application/json' }, zlib.gzipSync('{"reference":"ab"}'));
+    const res = await upload(pulled(2).stream);
+    await expect(res.json()).resolves.toEqual({ reference: 'ab' });
+  });
+
+  test("an answer before the whole body went: the rest is cancelled, never drained, once the answer's over", async () => {
+    ant.handle((req, res) => {
+      res.writeHead(413, { 'Content-Type': 'text/plain' });
+      res.end('too big');
+    });
+    let cancelled = null;
+    const body = pulled(4_000, { onCancel: (reason) => (cancelled = reason ?? 'cancelled') });
+
+    const res = await upload(body.stream);
+    expect(res.status).toBe(413);
+    expect(await res.text()).toBe('too big');
+    await nextTurn();
+    expect(cancelled).not.toBeNull();
+    expect(body.handed.length).toBeLessThan(1000);
+  });
+
+  test("the dial's abort while its head is awaited: rejected, the request gone, the body cancelled", async () => {
+    let gotRequest;
+    const requested = new Promise((resolve) => (gotRequest = resolve));
+    // It takes none of the body, so the body is still going at the abort.
+    ant.handle(() => gotRequest());
+    let cancelled = null;
+    const body = pulled(4_000, { onCancel: (reason) => (cancelled = reason) });
+    const ctl = new AbortController();
+
+    const dial = upload(body.stream, { signal: ctl.signal });
+    await requested;
+    ctl.abort();
+    await expect(dial).rejects.toMatchObject({ name: 'AbortError' });
+    // The node, reading again, finds the request ended unfinished.
+    ant.requests[0].req.resume();
+    await ant.requests[0].done;
+    expect(ant.requests[0].aborted).toBe(true);
+    expect(cancelled).toMatchObject({ name: 'AbortError' });
+    expect(body.handed.length).toBeLessThan(1000);
+  });
+
+  test('a node that hangs up with no answer fails the dial as undici does: other side closed', async () => {
+    ant.handle((req) => {
+      req.on('end', () => req.socket.end());
+      req.resume();
+    });
+    await expect(upload(pulled(2).stream)).rejects.toMatchObject({
+      name: 'TypeError',
+      message: 'fetch failed',
+      cause: { code: 'UND_ERR_SOCKET', message: 'other side closed' },
+    });
+  });
+
+  test('a closed port fails the dial unreachable: ECONNREFUSED, the body cancelled', async () => {
+    mockGetAntApiUrl.mockReturnValue(`http://127.0.0.1:${await closedLoopbackPort()}`);
+    let cancelled = null;
+    const body = pulled(2, { onCancel: (reason) => (cancelled = reason) });
+    await expect(upload(body.stream)).rejects.toMatchObject({
+      message: 'fetch failed',
+      cause: { code: 'ECONNREFUSED' },
+    });
+    expect(cancelled).not.toBeNull();
   });
 });
 

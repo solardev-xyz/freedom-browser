@@ -137,6 +137,7 @@ describeIf("window.swarm's contract on the core: the reference's provider suites
     'contract/gsoc-budget-cache-hit-and-other-site',
     'contract/read-feed-node-unreachable',
     'contract/read-data-two-at-once-past-the-budget',
+    'contract/publish-data-streamed-node-redirect',
   ])('%s', async (id) => {
     const kase = extra.find((one) => one.id === id);
     const record = await runCase(kase, env);
@@ -163,6 +164,7 @@ describeIf("window.swarm's contract on the core: the reference's provider suites
         'contract/gsoc-budget-cache-hit-and-other-site',
         'contract/read-feed-node-unreachable',
         'contract/read-data-two-at-once-past-the-budget',
+        'contract/publish-data-streamed-node-redirect',
       ].sort()
     );
   });

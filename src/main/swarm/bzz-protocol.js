@@ -33,6 +33,7 @@ const { getActiveProfile } = require('../profile-resolver');
 const { isLoopbackGatewayUrl, netGatewayFetch } = require('../ipfs/gateway-transport');
 const { announceMainProcessAntDial } = require('./ant-api-main-dials');
 const { leaseWriteSession, AntNotDialled } = require('./ant-write-sessions');
+const { uploadOnLoopback } = require('./loopback-upload');
 const { unlessAborted } = require('../lib/unless-aborted');
 const { isPrivateLogContext, runWithPrivateLogContext } = require('../private/private-log-context');
 const { serveLabelled } = require('../dweb/content-trust');
@@ -63,7 +64,9 @@ let abandonedDials = 0;
  *
  * - A loopback Ant, bundled or external, with Node's `fetch` (undici): it
  *   needs no proxy, and the dial stays outside the session's `webRequest`. A
- *   stream body goes with `duplex: 'half'`, pulled as the socket takes it.
+ *   stream body goes on Node's `http` client instead (`loopback-upload.js`):
+ *   chunked, pulled as the socket takes it, no second copy of it held, and
+ *   a node's 3xx answered as itself, never followed.
  * - A non-loopback Ant (deviation `transport`, #360) with `net.request`
  *   (`ipfs/gateway-transport.js`): manual redirects, the onion refusal
  *   before dialling when the session would resolve the host DIRECT,
@@ -97,9 +100,11 @@ let abandonedDials = 0;
  * onion gate's lookup) is undialled.
  */
 async function dialAnt(url, init, { session, fetchImpl }) {
-  if (isLoopbackGatewayUrl(url)) {
-    return isStreamBody(init.body) ? dialWithUpload(url, init, fetchImpl) : fetchImpl(url, init);
-  }
+  if (isLoopbackGatewayUrl(url) && isStreamBody(init.body)) return uploadOnLoopback(url, init);
+  // `[name, value]` pairs (swarm-shell.js's, in the row's order) as the
+  // Headers the other transports take, which undici sends in that order.
+  if (Array.isArray(init.headers)) init = { ...init, headers: new Headers(init.headers) };
+  if (isLoopbackGatewayUrl(url)) return fetchImpl(url, init);
   if (abandonedDials >= MAX_ABANDONED_DIALS) {
     const err = new AntNotDialled('too many abandoned Ant dials');
     if (isStreamBody(init.body)) init.body.cancel(err).catch(() => {});
@@ -198,64 +203,6 @@ function checkBody(method, body) {
   }
 }
 
-function abortError() {
-  return new DOMException('This operation was aborted', 'AbortError');
-}
-
-/**
- * A stream body for undici, ended with its dial. Once a fetch is cancelled
- * (an abort, or its reply's body cancelled), Node's fetch keeps reading the
- * request's stream to its end and drops each chunk unsent (undici's
- * `processBodyChunk`): an upload from the core would be pulled whole, for
- * nothing. So the body goes through this stream, pulled one chunk at a time
- * as undici asks. `end(reason)` cancels the source and fails every later
- * read, which stops undici's loop; a body already over is left alone.
- */
-function endableBody(body) {
-  const reader = body.getReader();
-  let over = false;
-  let ended = null;
-  const end = (reason) => {
-    if (over) return;
-    over = true;
-    ended = reason ?? abortError();
-    reader.cancel(ended).catch(() => {});
-  };
-  const stream = new ReadableStream(
-    {
-      async pull(controller) {
-        if (ended) {
-          controller.error(ended);
-          return;
-        }
-        let next;
-        try {
-          next = await reader.read();
-        } catch (err) {
-          over = true;
-          controller.error(err);
-          return;
-        }
-        if (ended) {
-          controller.error(ended);
-          return;
-        }
-        if (next.done) {
-          over = true;
-          controller.close();
-          return;
-        }
-        controller.enqueue(next.value);
-      },
-      cancel(reason) {
-        end(reason);
-      },
-    },
-    { highWaterMark: 0 }
-  );
-  return { stream, end };
-}
-
 /**
  * `response` with a body that runs `end` once it is over: its end, its
  * failure (at once, read or not) or its cancel. A reply without a body runs
@@ -310,42 +257,6 @@ function endingWith(response, end) {
     statusText: response.statusText,
     headers: response.headers,
   });
-}
-
-/**
- * A loopback dial with a stream body: undici's half duplex, the body pulled
- * as the socket takes it, and ended with the dial (`endableBody`): at the
- * attempt's abort, the dial's failure, or its reply's end, cancel or
- * failure, so an upload left behind is cancelled, never drained.
- *
- * It follows no redirect, and refuses one (`redirect: 'error'`): undici
- * (7.x, Electron's own Node's) clones a request for any other mode, and the
- * clone tees its body, whose other branch, never read, keeps every chunk
- * until the dial ends: a whole copy of the upload in main, past the page
- * request's charge (page-budgets.js). So a node that answers an upload with
- * a 3xx fails the dial (`fetch failed`, "unexpected redirect"), as the JS
- * backend's own uploads refused one.
- */
-async function dialWithUpload(url, init, fetchImpl) {
-  const upload = endableBody(init.body);
-  const { signal } = init;
-  const onAbort = () => upload.end(signal.reason);
-  if (signal.aborted) onAbort();
-  else signal.addEventListener('abort', onAbort, { once: true });
-  try {
-    const response = await fetchImpl(url, {
-      ...init,
-      body: upload.stream,
-      duplex: 'half',
-      redirect: 'error',
-    });
-    return endingWith(response, upload.end);
-  } catch (err) {
-    upload.end(err);
-    throw err;
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-  }
 }
 
 /**
@@ -445,7 +356,8 @@ function verifiesExternalAnt() {
  *
  * @param {object} [transport]
  * @param {Electron.Session} [transport.session] - the request's session
- * @param {typeof fetch} [transport.fetchImpl] - the loopback dial
+ * @param {typeof fetch} [transport.fetchImpl] - the loopback dial, but a
+ *   stream body's (`loopback-upload.js`)
  */
 function antBackend({ session = null, fetchImpl = fetch } = {}) {
   const api = getAntApiUrl();
