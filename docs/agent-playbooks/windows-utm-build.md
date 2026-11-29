@@ -232,8 +232,9 @@ All commands run via the `cmd.exe /c '… > log 2>&1'` + poll pattern from above
 
 - The build is **unsigned**, so Windows SmartScreen/Defender shows
   "Windows protected your PC" → **More info → Run anyway**.
-- It is an **arm64** build; the bundled Ant/IPFS/Radicle addons are the ARM64
-  variants (Ant may use the repository's x64-emulation fallback).
+- It is an **arm64** build; the bundled Radicle addon is the ARM64 variant.
+  `freedom-ipfsd` has no Windows ARM64 build, so its verified x64 binary runs
+  under emulation, and Ant may use the repository's x64-emulation fallback.
 - For issue-#90-class checks: onboarding → create a new wallet → "Setting up node
   identities" should complete without a "node data still in use" error.
 

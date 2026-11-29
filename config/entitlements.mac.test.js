@@ -61,11 +61,11 @@ describe('macOS media entitlements and usage descriptions', () => {
   // would let the process load a dylib signed by anyone; it is not needed
   // because every native addon Freedom loads (better-sqlite3 and the other
   // `**/*.node` files asarUnpack puts in app.asar.unpacked, and the
-  // extraResources copies of libradicle, freedom-ipfs and Myotis) sits inside
+  // extraResources copies of libradicle and Myotis) sits inside
   // Freedom.app, and @electron/osx-sign signs every binary it finds under
   // Contents/ with the same Developer ID as the app. Only a signed macOS
   // release run proves that last part (the packaged smoke legs load the
-  // IPFS, Radicle and SQLite addons); see the PR that dropped these.
+  // Radicle and SQLite addons); see the PR that dropped these.
   test('V8 gets allow-jit only: no unsigned executable memory, no foreign dylibs', () => {
     expect(entitlements['com.apple.security.cs.allow-jit']).toBe(true);
     expect(entitlements).not.toHaveProperty(
