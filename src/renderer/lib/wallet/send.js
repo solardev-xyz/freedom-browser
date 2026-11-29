@@ -311,7 +311,7 @@ function sendBlockedReason() {
   if (safe && !isSafeDeployed(safe)) {
     return 'Activate this account on Gnosis before sending';
   }
-  // The core's Safe backend: its setup changed, or a read unverified.
+  // The core's word on the Safe: its setup changed, or a read unverified.
   return (safe && safeSetupUnsettled(safe)) || null;
 }
 
@@ -1643,13 +1643,12 @@ async function handleSendPasswordUnlock() {
 }
 
 /**
- * The confirmation of a Safe send. On the core's Safe backend with the
- * approvals document off (freedom-core design 0016, SAFE-3), main answers
+ * The confirmation of a Safe send. With the approvals document off (freedom-core design 0016, SAFE-3), main answers
  * the first request SAFE_TX_PREPARED with the SafeTx the core built after
  * this screen's review (`prepared`: `{ id, nonce }`): the user confirms it,
  * shown as "Safe transaction #N" beside the recipient and the amount, and
  * only then is its token minted, for exactly that SafeTx. Elsewhere (the
- * approvals document shows it, or js) the first request's token is the
+ * approvals document shows it) the first request's token is the
  * answer. `ask` shows the text and resolves the user's yes or no.
  */
 async function confirmSafeSend(safeIndex, request, shown, ask = (text) => window.confirm(text)) {

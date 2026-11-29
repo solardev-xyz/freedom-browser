@@ -84,12 +84,12 @@
  *         core offers them. With the approvals document on, a vault
  *         account's prompt asks for the vault unlocked first, as main's own
  *         route did. A fee asked again at the approve is the core's new
- *         prompt (`feeAskAgain`). On the core's Safe backend (the hello's
- *         `safe3`, freedom-core design 0016, C1; SAFE-3's PR 7) a Safe's
- *         view also carries the SafeTx the core built before the prompt
- *         and its hash, checked here (its hash recomputed for the Safe
- *         shown) and shown by its nonce; its approve's `{ device }` must
- *         be design 0016's `safe-send` for exactly that SafeTx.
+ *         prompt (`feeAskAgain`). A Safe's view (the hello's `safe3`,
+ *         freedom-core design 0016, C1; SAFE-3's PR 7) also carries the
+ *         SafeTx the core built before the prompt and its hash, checked
+ *         here (its hash recomputed for the Safe shown) and shown by its
+ *         nonce; its approve's `{ device }` must be design 0016's
+ *         `safe-send` for exactly that SafeTx.
  *       - `vault.unlock` with reason "send" (APB-4c): a rule's send while
  *         the vault is locked, as for a signature.
  *     In a tab the Agent holds (APB-5, design 0012 "The Agent's answer"),
@@ -291,9 +291,23 @@ function defaultDependencies() {
       require('../wallet/selected-chain').selectChainForPage(windowId, chainId),
     agentPrompt: async (guestId, prompt, options) =>
       (agentPromptRoute ? agentPromptRoute(guestId, prompt, options) : { handled: false }),
-    // Whether a Safe runs on the core (the hello's `safe3`): the core's Safe backend.
-    safeOnCore: () => require('../wallet/safe/safe-backend-kind').safeBackendKind() === 'core',
+    chainServingGeneration: () => require('../core/chain').chainServingGeneration(),
   };
+}
+
+/**
+ * Whether a page's request may be a Safe's send (`world`, `worldFor`'s):
+ * `eth_sendTransaction` on Gnosis, the page's chain as the core reads it
+ * (its own, else its window's, else Gnosis), while main's wallet list holds
+ * a Safe. Under the hello's `safe3` (freedom-core design 0016, C1) the core
+ * runs `safe.prepare`'s eight chain reads inside that request before its
+ * prompt. Which account sends is the site's grant's, read by the core: any
+ * other request, and any send while no Safe is listed, is none.
+ */
+function maySendFromSafe(method, world) {
+  if (method !== SEND_METHOD) return false;
+  if ((world.chain || world.window_chain || FALLBACK_CHAIN_ID) !== SAFE_CHAIN_ID) return false;
+  return world.wallets.some((wallet) => wallet?.type === 'safe');
 }
 
 /**
@@ -441,15 +455,15 @@ function builtSafeTx(view, account) {
  * quoted fee (or none, or a Safe's executor), the fee check's verdict,
  * whether the fee is asked again, and whether "Always allow" is shown; and
  * the values the core offers for "Always allow" and the fee's
- * confirmation. On the core's Safe backend (`safeOnCore`, the hello's
- * `safe3`; design 0016, C1) a Safe's view carries the SafeTx the core built
- * before the prompt (`safeTx`, `safeTxHash`), checked (`builtSafeTx`) and
- * required: the prompt shows its nonce, "Safe transaction #N"
- * (`view.safeTx`, the SAFE-3 plan's [U] #15), and `safe` keeps the SafeTx
- * and its hash for the `{ device }` its approve leads to. Anywhere else a
- * view with a SafeTx is refused. Throws on anything else.
+ * confirmation. A Safe's view (the hello's `safe3`; design 0016, C1)
+ * carries the SafeTx the core built before the prompt (`safeTx`,
+ * `safeTxHash`), checked (`builtSafeTx`) and required: the prompt shows its
+ * nonce, "Safe transaction #N" (`view.safeTx`, the SAFE-3 plan's [U] #15),
+ * and `safe` keeps the SafeTx and its hash for the `{ device }` its approve
+ * leads to. Anywhere else a view with a SafeTx is refused. Throws on
+ * anything else.
  */
-function sendShown(view, choices, { safeOnCore = false } = {}) {
+function sendShown(view, choices) {
   if (!isPlainObject(view) || !isPlainObject(choices)) throw invalid();
   if (!hasOnlyKeys(choices, new Set(SEND_CHOICES))) throw invalid();
   const offered = {};
@@ -471,10 +485,8 @@ function sendShown(view, choices, { safeOnCore = false } = {}) {
   if (typeof view.feeAskAgain !== 'boolean' || typeof view.alwaysAllow !== 'boolean') throw invalid();
   const scalar = (value) => value === null || ['string', 'number', 'boolean'].includes(typeof value);
   const account = accountShown(view.account);
-  // A Safe's send on the core's Safe backend shows the SafeTx the core
-  // built; nowhere else does one come.
-  const safeOnCoreSend = safeOnCore === true && account.type === 'safe';
-  if (built !== safeOnCoreSend) throw invalid();
+  // A Safe's send shows the SafeTx the core built; nowhere else does one come.
+  if (built !== (account.type === 'safe')) throw invalid();
   const safe = built ? builtSafeTx(view, account) : null;
   return {
     view: {
@@ -526,7 +538,7 @@ function createEip1193Relay(deps = {}) {
     isVaultUnlocked,
     discardToken,
     agentPrompt,
-    safeOnCore,
+    chainServingGeneration,
     coreRequests,
   } = { ...defaultDependencies(), ...deps };
 
@@ -709,9 +721,9 @@ function createEip1193Relay(deps = {}) {
   const remembers = (entry, tx) => entry.remember === true && Boolean(selectorOf(tx.data));
 
   /**
-   * A Safe's `safe-send` on the core's Safe backend (design 0016, C1, the
-   * hello's `safe3`), checked: D6's `payload`, `{ safe, chain_id, safe_tx,
-   * safe_tx_hash }`, for the Safe main listed, on the page's chain, binding
+   * A Safe's `safe-send` (design 0016, C1, the hello's `safe3`), checked:
+   * D6's `payload`, `{ safe, chain_id, safe_tx, safe_tx_hash }`, for the
+   * Safe main listed, on the page's chain, binding
    * exactly the SafeTx the approved prompt showed (`entry.approvedSafe`:
    * every field, and its hash), whose call is the page's own. Null for
    * anything else, the legacy form included.
@@ -737,32 +749,15 @@ function createEip1193Relay(deps = {}) {
 
   /**
    * A send's `{ device }` checked against its request: a Ledger's or a
-   * phone's `dapp-send` with `payload: { tx }`, or a Safe's `safe-send` with
-   * `payload: { safe, chain_id, tx: { to, value, data } }` for the Safe main
-   * listed and the page's chain, each with the token for the handle main
-   * approved the core's prompt on. On the core's Safe backend a Safe's
-   * comes in design 0016's form only (`builtSafeDeviceOf`). Null for
-   * anything else.
+   * phone's `dapp-send` with `payload: { tx }`, or a Safe's `safe-send` in
+   * design 0016's form only (`builtSafeDeviceOf`), each with the token for
+   * the handle main approved the core's prompt on. Null for anything else.
    */
   function sendDeviceOf(entry, device) {
-    const { type, kind, account, payload, handle, token } = device;
+    const { type, kind, payload, account, handle, token } = device;
     if (device.expected_hash !== undefined) return null;
-    if (type === 'safe' && read(safeOnCore, false)) {
-      return kind === 'safe-send' ? builtSafeDeviceOf(entry, device) : null;
-    }
     if (type === 'safe') {
-      if (kind !== 'safe-send' || !hasOnlyKeys(payload, new Set(['safe', 'chain_id', 'tx']))) return null;
-      const { tx } = payload;
-      if (!isPlainObject(tx) || !hasOnlyKeys(tx, new Set(['to', 'value', 'data']))) return null;
-      if (![tx.to, tx.value, tx.data].every((field) => typeof field === 'string')) return null;
-      const asked = askedTx(entry);
-      if (!asked || tx.to.toLowerCase() !== asked.to.toLowerCase() || tx.value !== asked.value) return null;
-      if (tx.data.toLowerCase() !== asked.data.toLowerCase()) return null;
-      if (String(payload.chain_id) !== String(sendChainOf(entry))) return null;
-      const safe = (entry.world?.wallets || []).find((wallet) => wallet?.index === account);
-      if (typeof payload.safe !== 'string' || typeof safe?.address !== 'string') return null;
-      if (payload.safe.toLowerCase() !== safe.address.toLowerCase()) return null;
-      return Object.freeze({ type, kind, account, payload, handle, token, remember: false });
+      return kind === 'safe-send' ? builtSafeDeviceOf(entry, device) : null;
     }
     if (kind !== 'dapp-send' || !hasOnlyKeys(payload, new Set(['tx']))) return null;
     const tx = preparedTx(entry, payload.tx);
@@ -875,7 +870,26 @@ function createEip1193Relay(deps = {}) {
     const client = read(coreClient, null);
     if (!client) return { error: { code: INTERNAL_ERROR_CODE, message: 'The identity core is not running' } };
     const page = pageOf(context);
-    const world = await worldFor(context, method);
+    let world = await worldFor(context, method);
+    // A Safe's send (`maySendFromSafe`) reads the Safe in the core before its
+    // prompt: sent before the running core's chain data is configured (as
+    // the app starts), or to a replacement process whose chain data isn't
+    // configured yet, the core would find no Gnosis endpoint and refuse it
+    // unverified, with no prompt. It waits for the process whose chain data
+    // is configured and goes to it alone (core/chain.js
+    // `chainServingGeneration`, at once once configured; `to`), as main's
+    // own Safe requests do (vault-backend.js `safeProcess`); that process
+    // gone meanwhile, the page gets -32603, nothing sent. The world is read
+    // again after the wait.
+    let to = null;
+    if (maySendFromSafe(method, world)) {
+      try {
+        to = await chainServingGeneration();
+      } catch (err) {
+        return failure(err);
+      }
+      world = await worldFor(context, method);
+    }
     // A bound document's name is the core's to check (APR-5f): only a core
     // that checks it gets the request, by the hello of the process it is
     // written to (`requires`, checked as the frame is written). Otherwise,
@@ -900,7 +914,7 @@ function createEip1193Relay(deps = {}) {
     // for a send the fee that prompt showed and "Always allow" as ticked.
     entry.approved = null;
     entry.approvedFee = null;
-    // A Safe's send on the core's Safe backend: the SafeTx its approved
+    // A Safe's send: the SafeTx its approved
     // prompt showed, and its hash (`sendShown`'s `safe`).
     entry.approvedSafe = null;
     entry.remember = false;
@@ -913,7 +927,7 @@ function createEip1193Relay(deps = {}) {
     let answer;
     let reply = null;
     try {
-      reply = await client.request('eip1193.request', body, { caller: 'page', page }, {
+      const options = {
         watchdogMs: read(watchdogMs, null),
         signal: context.signal,
         requires,
@@ -922,7 +936,11 @@ function createEip1193Relay(deps = {}) {
           entry.generation = generation;
           remove = running.add(generation, id, entry);
         },
-      });
+      };
+      const pageContext = { caller: 'page', page };
+      reply = await (to
+        ? client.requestTo(to, 'eip1193.request', body, pageContext, options)
+        : client.request('eip1193.request', body, pageContext, options));
     } catch (err) {
       // Refused in main, unsent: the process it would go to checks no name.
       answer = requires && err?.code === REQUIREMENT_UNMET ? keylessAnswer(method) : failure(err);
@@ -1317,7 +1335,7 @@ function createEip1193Relay(deps = {}) {
       return { shown, user: () => signAsk(entry, prompt, shown) };
     }
     if (kind === 'eth.send' && method === SEND_METHOD) {
-      const shown = sendShown(view, choices, { safeOnCore: read(safeOnCore, false) });
+      const shown = sendShown(view, choices);
       return { shown, user: () => sendAsk(entry, prompt, shown) };
     }
     if (kind === 'vault.unlock' && UNLOCK_REASONS[method]) {

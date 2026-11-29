@@ -99,6 +99,16 @@ function client() {
 }
 
 /**
+ * Sends to the process `to` names (a client generation, core/chain.js
+ * `chainServingGeneration`), failing unsent if it no longer serves, or,
+ * with none, to the current one (waiting for one that is starting).
+ */
+function sendTo(to, method, params, context, options) {
+  const core = client();
+  return to ? core.requestTo(to, method, params, context, options) : core.request(method, params, context, options);
+}
+
+/**
  * Whether `page` is a PageContext the core can decode (fc-protocol's
  * `PageContext`): `origin` and `top_origin` strings, `frame` and
  * `navigation` unsigned integers, `agent` a boolean or absent, and
@@ -163,8 +173,11 @@ function backendError(err) {
  * owner's signature (`safe.sign_owner`, `safe.message_sign`), whose
  * watchdog is the chain reads' at the least and main's record of the
  * owner decides the rest.
+ *
+ * `to`: the process it goes to alone (`sendTo`), for a Safe's request whose
+ * reads the core makes itself (`safeProcess`); by default the current one.
  */
-async function call(method, params = {}, page = null, { requires = null } = {}) {
+async function call(method, params = {}, page = null, { requires = null, to = null } = {}) {
   const context = contextOf(page);
   try {
     if (isDeviceMethod(method) && drivesDevice(method, params)) {
@@ -176,7 +189,7 @@ async function call(method, params = {}, page = null, { requires = null } = {}) 
         "A Safe owner's signature goes through ledgerCall"
       );
     }
-    return await client().request(method, params, context, {
+    return await sendTo(to, method, params, context, {
       watchdogMs: watchdogMs(method),
       requires,
     });
@@ -266,7 +279,7 @@ async function relayedCall(
   method,
   params,
   page,
-  { capture, ledgerOwner = false, requires, beforeSign = null, hashOnlySurface = null, signal = null }
+  { capture, ledgerOwner = false, requires, beforeSign = null, hashOnlySurface = null, signal = null, to = null }
 ) {
   const relay = getLedgerRelay();
   if (!relay) throw new VaultBackendError(CORE_UNAVAILABLE, 'The identity core is not running');
@@ -283,6 +296,7 @@ async function relayedCall(
       ledgerOwner,
       signal: controller.signal,
       requires,
+      to,
       onSent: (id, generation) => {
         try {
           handle = relay.open({ id, generation }, { prepared, controller, beforeSign, hashOnlySurface });
@@ -316,15 +330,15 @@ async function relayedCall(
  * its plain watchdog. LDG-3's Ledger flows send through this.
  *
  * `ledgerOwner`: whether a `safe.sign_owner` or `safe.message_sign`
- * names a Ledger owner, from main's record of it. `page` and `requires`
- * are `call`'s; `onSent` and `signal` the client's (service-client.js
+ * names a Ledger owner, from main's record of it. `page`, `requires` and
+ * `to` are `call`'s; `onSent` and `signal` the client's (service-client.js
  * `requestTo`).
  */
 async function ledgerCall(
   method,
   params,
   page = null,
-  { ledgerOwner = false, onSent = null, signal = null, requires = null } = {}
+  { ledgerOwner = false, onSent = null, signal = null, requires = null, to = null } = {}
 ) {
   const context = contextOf(page);
   try {
@@ -332,7 +346,7 @@ async function ledgerCall(
     const watchdog = drivesDevice(method, params, { ledgerOwner })
       ? { deviceWatchdogMs: ms }
       : { watchdogMs: ms };
-    return await client().request(method, params, context, {
+    return await sendTo(to, method, params, context, {
       ...watchdog,
       onSent,
       signal,
@@ -469,9 +483,45 @@ function safeError(err) {
  * `SAFE_RECORD_AND_PENDING`), its refusals with main's codes
  * (`safeError`).
  */
+// The `safe.*` methods whose reads the core makes itself, on chain 100
+// (core-deadlines.js's session and device rows): each waits for the running
+// core's chain data to be configured first, as main's own chain requests
+// wait for it, and goes to that process alone (`safeProcess`). Sent before
+// (a Safe's card asked as the app starts), or to a replacement whose chain
+// data isn't configured yet, the core would find no endpoint and answer
+// the read unverified.
+const SAFE_CHAIN_READS = new Set([
+  'safe.status',
+  'safe.deploy',
+  'safe.deployed',
+  'safe.prepare',
+  'safe.propose',
+  'safe.execute',
+  'safe.message_start',
+  'safe.message_sign',
+  'safe.sign_owner',
+]);
+
+/**
+ * The process a `safe.*` request of `method` goes to (`call`'s `to`): for
+ * one whose reads the core makes itself, the one whose chain data is
+ * configured (core/chain.js `chainServingGeneration`), which it waits for;
+ * that process gone meanwhile (a restart), it fails `core_unavailable`,
+ * unsent. Null for any other, or while the core runs no chain data.
+ */
+async function safeProcess(method) {
+  if (!SAFE_CHAIN_READS.has(method)) return null;
+  try {
+    return await require('./chain').chainServingGeneration();
+  } catch (err) {
+    throw backendError(err);
+  }
+}
+
 async function safeCall(method, params, caller, requires) {
   try {
-    return await call(method, params, caller, { requires });
+    const to = await safeProcess(method);
+    return await call(method, params, caller, { requires, to });
   } catch (err) {
     throw safeError(err);
   }
@@ -519,11 +569,13 @@ function ledgerOwner(owner) {
  */
 async function safeOwnerCall(method, params, caller, { onSent, signal, requires }) {
   try {
+    const to = await safeProcess(method);
     return await ledgerCall(method, params, caller, {
       ledgerOwner: ledgerOwner(params.owner),
       onSent,
       signal,
       requires,
+      to,
     });
   } catch (err) {
     throw safeError(err);
@@ -544,12 +596,14 @@ async function safeOwnerCall(method, params, caller, { onSent, signal, requires 
 async function safeDeviceCall(method, params, caller, device, requires) {
   const { path, typedData, expectedHash, hashOnlySurface = null, signal = null } = device;
   try {
+    const to = await safeProcess(method);
     return await relayedCall(method, params, caller, {
       capture: { path, typedData, expectedHash },
       ledgerOwner: true,
       requires,
       hashOnlySurface,
       signal,
+      to,
     });
   } catch (err) {
     throw safeError(err);
@@ -992,15 +1046,6 @@ const vaultBackend = {
       return (await accountsCall('accounts.record_address_check', { type, index, matched }))
         .address_check;
     },
-    /** A Safe record over existing owners, under the reference's checks. */
-    async addSafe({ name, address, owners, threshold, saltNonce }) {
-      const params = named({ address, owners, threshold, salt_nonce: saltNonce }, name);
-      return (await accountsCall('accounts.add_safe', params)).wallet;
-    },
-    /** A Safe's verified deployment on `chainId`: `{ verified: true }`. */
-    async markSafeDeployed(index, chainId) {
-      await accountsCall('accounts.mark_safe_deployed', { index, chain_id: chainId });
-    },
     async setActive(index, caller = null) {
       await accountsCall('accounts.set_active', { index }, caller);
     },
@@ -1066,15 +1111,15 @@ const vaultBackend = {
    * The pending Safe transactions, `safe-pending.json` (design 0013,
    * "Pending Safe transactions"; cored 0.23.0), which the core keeps once
    * the hello names `safe_pending` (wallet/safe/pending-store.js is main's
-   * copy). Each is main's own (`shell`: the core refuses them from the
-   * chrome or a page), with `requires: requiresStore('safe_pending')`, so a
-   * core that didn't take the store fails it `requirement_unmet` in main,
-   * unsent. `index` is the Safe's wallet index; an entry is any JSON value,
-   * kept as main sent it. A failed write is `storage` (and a set past the
-   * file's 1 MiB bound `invalid_argument`), the store as it was; a write
-   * may answer `durable: false` (written, not yet flushed). Each takes an
-   * optional `mark` (`coreProcess()`): the request then goes to that
-   * process only, and fails `core_unavailable` once it has ended.
+   * read-only copy). Main only reads it: the core writes it through its own
+   * Safe steps (design 0016, `safe.*` below), and main sends no
+   * `safe_pending.set` or `.clear`. Each read is main's own (`shell`: the
+   * core refuses them from the chrome or a page), with `requires:
+   * requiresStore('safe_pending')`, so a core that didn't take the store
+   * fails it `requirement_unmet` in main, unsent. `index` is the Safe's
+   * wallet index. Each takes an optional `mark` (`coreProcess()`): the
+   * request then goes to that process only, and fails `core_unavailable`
+   * once it has ended.
    */
   safePending: {
     /** `getPending(index)`: the entry, or null for none. */
@@ -1085,21 +1130,14 @@ const vaultBackend = {
     async list(mark = null) {
       return (await safePendingCall('safe_pending.list', {}, mark)).indices;
     },
-    /** `setPending(index, entry)` → `{ durable }`. */
-    set(index, entry, mark = null) {
-      return safePendingCall('safe_pending.set', { index, entry }, mark);
-    },
-    /** `clearPending(index)` → `{ cleared, durable }` (`cleared`: it had an entry). */
-    clear(index, mark = null) {
-      return safePendingCall('safe_pending.clear', { index }, mark);
-    },
   },
 
   /**
    * A Safe in the core (freedom-core design 0016, API; SAFE-3's base, the
-   * plan's PR 2): the 16 `safe.*` methods. Main sends them only with
-   * FREEDOM_SAFE_BACKEND=core (wallet/safe/safe-backend-kind.js), from
-   * SAFE-3's PRs 3 to 9 on; nothing calls them yet. `safe` and `owner` are
+   * plan's PR 2): the 16 `safe.*` methods, the only way main runs a Safe
+   * (main records a Safe with `safe.create` and the core marks it deployed
+   * at `safe.deployed`: no `accounts.add_safe` or `mark_safe_deployed`
+   * from main). `safe` and `owner` are
    * wallet indices, and hashes `0x` and 64 hex digits. Each method takes
    * the members the core reads (cored 0.32.0's `safe::methods`), in its
    * names, and sends only those, an optional one only when it is given: the
@@ -1119,7 +1157,10 @@ const vaultBackend = {
    *   and 15 s for a Ledger owner until its first `shell.ledger_apdu`, by
    *   main's own record of the owner. A Ledger owner's goes with `device`,
    *   main's binding of the SafeTx or SafeMessage (`safeDeviceCall`), and
-   *   is opened in main's relay as it is sent (SAFE-3's PR 8).
+   *   is opened in main's relay as it is sent (SAFE-3's PR 8). A phone
+   *   owner's goes with `target` and keeps the vault owners' 135 s: the
+   *   core answers it once the owner's phone job is open, which then has
+   *   its own 5 minutes (design 0016, "Phone owners"; cored 0.35.0).
    * - **Refusals:** `invalid_argument` with `data.safe` takes the code
    *   wallet/safe/errors.js gives it (`safeError`); `create`'s with
    *   `data.code` that code, as `accounts.*`'s do.
@@ -1222,11 +1263,14 @@ const vaultBackend = {
       );
     },
     /**
-     * `{ safe, session, owner? }` → the state; `owner` signs, or the vault
-     * owners' sweep. `device`: a Ledger owner's binding (`safeDeviceCall`).
+     * `{ safe, session, owner?, target? }` → the state; `owner` signs, or
+     * the vault owners' sweep. `device`: a Ledger owner's binding
+     * (`safeDeviceCall`). `target`: a phone owner's, the webContents id main
+     * relays its job to; the answer is then `{ phone: { job, expires_in_ms,
+     * request } }` (cored 0.35.0; wallet/safe/phone-owners.js).
      */
-    messageSign({ safe, session, owner }, { caller = null, onSent = null, signal = null, device = null } = {}) {
-      const params = given({ safe, session, owner });
+    messageSign({ safe, session, owner, target }, { caller = null, onSent = null, signal = null, device = null } = {}) {
+      const params = given({ safe, session, owner, target });
       if (device) return safeDeviceCall('safe.message_sign', params, caller, device, VAULT_META);
       return safeOwnerCall('safe.message_sign', params, caller, {
         onSent,
@@ -1247,12 +1291,15 @@ const vaultBackend = {
       return safeCall('safe.message_complete', { safe, session }, caller, VAULT_META);
     },
     /**
-     * `{ safe, owner?, safe_tx_hash? }` → the board's state: a proposed
-     * SafeTx signed by `owner`, or by the vault owners' sweep. `device`: a
-     * Ledger owner's binding (`safeDeviceCall`).
+     * `{ safe, owner?, safe_tx_hash?, target? }` → the board's state: a
+     * proposed SafeTx signed by `owner`, or by the vault owners' sweep.
+     * `device`: a Ledger owner's binding (`safeDeviceCall`). `target`: a
+     * phone owner's, the webContents id main relays its job to; the answer
+     * is then `{ phone: { job, expires_in_ms, request } }` (cored 0.35.0;
+     * wallet/safe/phone-owners.js).
      */
-    signOwner({ safe, owner, safe_tx_hash }, { caller = null, onSent = null, signal = null, device = null } = {}) {
-      const params = given({ safe, owner, safe_tx_hash });
+    signOwner({ safe, owner, safe_tx_hash, target }, { caller = null, onSent = null, signal = null, device = null } = {}) {
+      const params = given({ safe, owner, safe_tx_hash, target });
       if (device) return safeDeviceCall('safe.sign_owner', params, caller, device, SAFE_RECORD_AND_PENDING);
       return safeOwnerCall('safe.sign_owner', params, caller, {
         onSent,

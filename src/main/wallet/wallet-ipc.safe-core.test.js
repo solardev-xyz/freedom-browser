@@ -1,12 +1,11 @@
 /**
- * wallet-ipc's Safe-send handlers by the Safe backend (freedom-core design
- * 0016, SAFE-3's PR 4a; safe/safe-backend-kind.js): on the core, the
- * chrome's confirmation of its own Safe send is the core's (prepared,
- * approved, minted: `confirmSafeSend`) and its send a proposal
+ * wallet-ipc's Safe-send handlers (freedom-core design 0016, SAFE-3's PR
+ * 4a): the chrome's confirmation of its own Safe send is the core's
+ * (prepared, approved, minted: `confirmSafeSend`) and its send a proposal
  * (`proposeSafeSend`); no owner is confirmed again; its execution names
  * the board's SafeTx, the executor's fee acknowledged
- * (`executeChromeSafeSend`, SAFE-3's PR 4b). On js, every handler takes
- * today's path and never the core's. What the core's path does is
+ * (`executeChromeSafeSend`, SAFE-3's PR 4b); the legacy safe-send and an
+ * executor-send are never minted. What the core's path does is
  * safe/core-sends.test.js's.
  */
 
@@ -30,25 +29,20 @@ jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => Str
 jest.mock('./signers', () => ({ getSigner: jest.fn() }));
 jest.mock('./dapp-permissions', () => ({ getPermission: jest.fn(() => null), getSigningAutoApprove: jest.fn(() => false) }));
 jest.mock('../ens-resolver', () => ({ resolveEnsContent: jest.fn() }));
-jest.mock('./safe/safe-service', () => ({ activateSafe: jest.fn(), DEPLOY_CHAIN_ID: 100 }));
+jest.mock('./safe/core-accounts', () => ({ activateSafe: jest.fn(), DEPLOY_CHAIN_ID: 100 }));
 jest.mock('./auto-approve-pause', () => ({
   transactionAutoApprovePaused: jest.fn(async () => false),
   takeSiteTurn: jest.fn(async () => () => {}),
   sitePaymentWaiting: jest.fn(async () => false),
 }));
-const mockBackend = { kind: 'core' };
-jest.mock('./safe/safe-backend-kind', () => ({ safeBackendKind: () => mockBackend.kind }));
 jest.mock('./safe/safe-transactions', () => ({
   confirmSafeSend: jest.fn(),
   proposeSafeSend: jest.fn(),
-  startSafeSend: jest.fn(async () => ({ safeTxHash: '0xsafetx' })),
-  reserveSafeSend: jest.fn(() => ({ release: () => {} })),
   signSafePending: jest.fn(async () => ({ collected: 2 })),
   executeSafePending: jest.fn(async () => ({ status: 'awaiting' })),
   cancelSafeSend: jest.fn(async () => {}),
   getSafeSendState: jest.fn(() => null),
   getAllSafeSendStates: jest.fn(() => []),
-  pendingCall: jest.fn(() => null),
   executeChromeSafeSend: jest.fn(async () => ({ status: 'executed' })),
 }));
 let mockWalletApprovals = null;
@@ -86,7 +80,6 @@ beforeEach(() => {
 
 afterEach(() => {
   jest.restoreAllMocks();
-  mockBackend.kind = 'core';
 });
 
 describe('on the core', () => {
@@ -141,7 +134,7 @@ describe('on the core', () => {
     expect(await handlers['wallet:confirm-signing']({}, 'safe-send', 7, PAYLOAD)).toMatchObject({ success: false, code: 'VAULT_LOCKED' });
   });
 
-  test("a site's Safe send is refused first, as on js: nothing prepared", async () => {
+  test("a site's Safe send is refused first: nothing prepared", async () => {
     const result = await handlers['wallet:confirm-signing']({}, 'safe-send', 7, { ...PAYLOAD, origin: 'https://app.example' });
     expect(result).toMatchObject({ success: false, code: 'SIGNING_NOT_CONFIRMED' });
     const sent = await handlers['wallet:safe-send']({}, 7, SAFE_TX, { site: 'https://app.example' }, 100, { confirmation: 'tok' });
@@ -157,8 +150,6 @@ describe('on the core', () => {
     const result = await handlers['wallet:safe-send']({}, 7, SAFE_TX, display, 100, authorization);
     expect(result).toEqual({ success: true, state: BOARD });
     expect(transactions.proposeSafeSend).toHaveBeenCalledWith({ safeIndex: 7, tx: SAFE_TX, chainId: 100, display, authorization });
-    expect(transactions.reserveSafeSend).not.toHaveBeenCalled();
-    expect(transactions.startSafeSend).not.toHaveBeenCalled();
     expect(mockApprovals.calls).toEqual([]);
     transactions.proposeSafeSend.mockRejectedValueOnce(Object.assign(new Error('already waiting'), { code: 'SAFE_PENDING_EXISTS' }));
     expect(await handlers['wallet:safe-send']({}, 7, SAFE_TX, display, 100, authorization)).toMatchObject({
@@ -241,7 +232,7 @@ describe('on the core', () => {
     );
   });
 
-  test("an executor's fee is never minted by main on the core (SAFE-3's PR 7: the core mints executor-send itself); on js as before", async () => {
+  test("an executor's fee is never minted by main (SAFE-3's PR 7: the core mints executor-send itself)", async () => {
     const offer = { chainId: 100, to: '0x' + '77'.repeat(20), value: '0', data: '0x', gasLimit: '21000', gasPrice: '1000000000' };
     expect(await handlers['wallet:confirm-signing']({}, 'executor-send', 0, offer)).toEqual({
       success: false,
@@ -259,42 +250,16 @@ describe('on the core', () => {
   });
 });
 
-describe('on js', () => {
-  beforeEach(() => {
-    mockBackend.kind = 'js';
-  });
-
-  test("today's path: the legacy safe-send minted, spent and started; nothing of the core's", async () => {
+describe('the legacy safe-send is gone', () => {
+  test("never minted for the chrome: its send goes to the core's prepare, and main issues nothing itself", async () => {
+    transactions.confirmSafeSend.mockResolvedValueOnce({ approved: false, error: 'not verified', code: 'SAFE_UNVERIFIED' });
     const minted = await handlers['wallet:confirm-signing']({}, 'safe-send', 7, PAYLOAD);
-    expect(minted).toMatchObject({ success: true, token: expect.any(String) });
-    const issued = mockApprovals.calls.find((call) => call.method === 'approval.issue');
-    expect(issued.params.payload).toEqual({ safe: '0x' + '77'.repeat(20), chain_id: '100', tx: SAFE_TX });
-    const sent = await handlers['wallet:safe-send']({}, 7, SAFE_TX, {}, 100, { confirmation: minted.token });
-    expect(sent).toMatchObject({ success: true });
-    expect(transactions.reserveSafeSend).toHaveBeenCalledWith(7);
-    expect(transactions.startSafeSend).toHaveBeenCalledTimes(1);
-    expect(transactions.confirmSafeSend).not.toHaveBeenCalled();
-    expect(transactions.proposeSafeSend).not.toHaveBeenCalled();
+    expect(minted).toMatchObject({ success: false, code: 'SAFE_UNVERIFIED' });
+    expect(transactions.confirmSafeSend).toHaveBeenCalledWith(expect.objectContaining({ safeIndex: 7, request: PAYLOAD }));
+    expect(mockApprovals.calls.filter((call) => call.method === 'approval.issue')).toEqual([]);
   });
 
-  test("the execution is today's: executeSafePending with the chrome's fee confirmation", async () => {
-    const feeConfirmation = { confirmation: 'tok', gasLimit: '1', fees: { gasPrice: '1' } };
-    await handlers['wallet:safe-execute']({ sender: CHROME }, 7, { feeConfirmation });
-    expect(transactions.executeSafePending).toHaveBeenCalledWith(7, { feeConfirmation });
-    expect(transactions.executeChromeSafeSend).not.toHaveBeenCalled();
-  });
-
-  test("the board's steps as before: the SafeTx shown isn't passed on", async () => {
-    await handlers['wallet:safe-sign']({}, 7, 1, null, SHOWN);
-    await handlers['wallet:safe-execute']({}, 7, { safeTxHash: SHOWN });
-    await handlers['wallet:safe-cancel-pending']({}, 7, SHOWN);
-    expect(transactions.signSafePending).toHaveBeenCalledWith(7, 1);
-    expect(transactions.executeSafePending).toHaveBeenCalledWith(7, { feeConfirmation: undefined });
-    expect(transactions.cancelSafeSend).toHaveBeenCalledWith(7);
-  });
-
-  test('the built form is no binding of js: a payload naming a SafeTx binds its call alone, as today', () => {
-    const facts = confirmations.bindingFor('safe-send', 7, { ...PAYLOAD, safeTx: { nonce: 1 }, safeTxHash: '0x' + '11'.repeat(32) });
-    expect(facts).toEqual({ safeIndex: 7, chainId: 100, to: TO, value: '5', data: '0x', origin: null });
+  test('the built form binds the SafeTx the core built, never a call alone', () => {
+    expect(() => confirmations.bindingFor('safe-send', 7, PAYLOAD)).toThrow();
   });
 });

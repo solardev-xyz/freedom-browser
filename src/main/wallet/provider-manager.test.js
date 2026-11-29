@@ -1,5 +1,4 @@
 const http = require('http');
-const util = require('util');
 
 const mockGetEndpoints = jest.fn();
 jest.mock('../networks/network-registry', () => ({
@@ -13,93 +12,28 @@ jest.mock('../networks/network-registry', () => ({
 }));
 
 const log = require('../logger');
-const { getEip1193Provider, clearProviderCache, testProvider } = require('./provider-manager');
+const { getProvider, clearProviderCache, testProvider } = require('./provider-manager');
 
-/** Minimal JSON-RPC server; `handler` returns a result or throws. */
-function startRpcServer(handler) {
-  return new Promise((resolve) => {
-    const server = http.createServer((req, res) => {
-      let body = '';
-      req.on('data', (chunk) => (body += chunk));
-      req.on('end', () => {
-        const { id, method, params } = JSON.parse(body);
-        try {
-          const result = handler(method, params);
-          res.writeHead(200, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify({ jsonrpc: '2.0', id, result }));
-        } catch (err) {
-          res.writeHead(500);
-          res.end(err.message);
-        }
-      });
-    });
-    server.listen(0, '127.0.0.1', () => {
-      resolve({ server, url: `http://127.0.0.1:${server.address().port}` });
-    });
-  });
-}
-
-describe('getEip1193Provider', () => {
-  const servers = [];
-
-  afterEach(async () => {
-    await Promise.all(servers.splice(0).map((s) => new Promise((r) => s.close(r))));
+describe('getProvider', () => {
+  afterEach(() => {
     mockGetEndpoints.mockReset();
     clearProviderCache();
   });
 
-  test('serves requests from the first healthy endpoint', async () => {
-    const healthy = await startRpcServer((method) => {
-      if (method === 'eth_chainId') return '0x64';
-      throw new Error('unexpected method');
-    });
-    servers.push(healthy.server);
-    mockGetEndpoints.mockReturnValue([healthy.url]);
-
-    const provider = getEip1193Provider(100);
-    await expect(provider.request({ method: 'eth_chainId' })).resolves.toBe('0x64');
-    expect(mockGetEndpoints).toHaveBeenCalledWith(100, 'rpc');
-  });
-
-  test('fails over to the next endpoint when one errors', async () => {
-    const broken = await startRpcServer(() => {
-      throw new Error('boom');
-    });
-    const healthy = await startRpcServer(() => '0x64');
-    servers.push(broken.server, healthy.server);
-    mockGetEndpoints.mockReturnValue([broken.url, healthy.url]);
-
-    const provider = getEip1193Provider(100);
-    await expect(provider.request({ method: 'eth_chainId' })).resolves.toBe('0x64');
-  });
-
-  test('surfaces the last error when every endpoint fails', async () => {
-    const broken = await startRpcServer(() => {
-      throw new Error('boom');
-    });
-    servers.push(broken.server);
-    mockGetEndpoints.mockReturnValue([broken.url]);
-
-    const provider = getEip1193Provider(100);
-    await expect(provider.request({ method: 'eth_chainId' })).rejects.toThrow();
-  });
-
-  test('is cached per chain and invalidated with the provider cache', async () => {
-    const healthy = await startRpcServer(() => '0x64');
-    servers.push(healthy.server);
-    mockGetEndpoints.mockReturnValue([healthy.url]);
-
-    expect(getEip1193Provider(100)).toBe(getEip1193Provider(100));
-    expect(mockGetEndpoints).toHaveBeenCalledTimes(1);
-
-    clearProviderCache(100);
-    getEip1193Provider(100);
-    expect(mockGetEndpoints).toHaveBeenCalledTimes(2);
-  });
-
-  test('throws when the chain has no configured endpoints', () => {
+  test('is null, and logged, when the chain has no configured endpoints', () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
     mockGetEndpoints.mockReturnValue([]);
-    expect(() => getEip1193Provider(999)).toThrow(/No RPC endpoints/);
+    expect(getProvider(100)).toBeNull();
+    expect(error.mock.calls.flat().join(' ')).toMatch(/No RPC endpoints/);
+    error.mockRestore();
+  });
+
+  test('is cached per chain and invalidated with the provider cache', () => {
+    mockGetEndpoints.mockReturnValue(['http://127.0.0.1:1']);
+    expect(getProvider(100)).toBe(getProvider(100));
+    const first = getProvider(100);
+    clearProviderCache(100);
+    expect(getProvider(100)).not.toBe(first);
   });
 });
 
@@ -136,18 +70,6 @@ function startFailingServer({ status = 403, healthy = 0 } = {}) {
       resolve({ server, origin, hits });
     });
   });
-}
-
-/** Everything an error carries, own properties and causes included. */
-function everything(err) {
-  return [
-    util.inspect(err, { depth: 10, showHidden: true }),
-    JSON.stringify(err, (_key, value) => (typeof value === 'bigint' ? String(value) : value)),
-    String(err?.message),
-    String(err?.shortMessage),
-    util.inspect(err?.info, { depth: 10 }),
-    util.inspect(err?.cause, { depth: 10 }),
-  ].join('\n');
 }
 
 describe("main's providers throw no RPC URL (#1040)", () => {
@@ -189,61 +111,6 @@ describe("main's providers throw no RPC URL (#1040)", () => {
     }
   }
 
-  test.each([
-    ['a single keyed endpoint', [{ keyed: true }]],
-    ['a keyed endpoint that fails last', [{ keyed: false, status: 500 }, { keyed: true }]],
-    ['a keyed endpoint that fails first', [{ keyed: true }, { keyed: false, status: 502 }]],
-  ])('the EIP-1193 view: %s', async (_name, shape) => {
-    const urls = await keyedPool(...shape);
-    const error = await getEip1193Provider(100)
-      .request({ method: 'eth_getCode', params: ['0x' + '11'.repeat(20), 'latest'] })
-      .then(
-        () => null,
-        (err) => err
-      );
-
-    expect(error).toBeInstanceOf(Error);
-    for (const { hits } of urls) expect(hits).toEqual(['eth_getCode']);
-    expect(error.code).toBe('RPC_UNAVAILABLE');
-    const lastStatus = shape[shape.length - 1].status ?? 403;
-    expect(error.message).toBe(`No RPC endpoint for Gnosis answered (last: HTTP ${lastStatus})`);
-    expect(Object.keys(error)).toEqual(['code']);
-    expect(error.cause).toBeUndefined();
-    expectNoUrl(everything(error), urls);
-  });
-
-  test("the node's JSON-RPC error keeps its code, text and data, and nothing else", async () => {
-    const server = http.createServer((req, res) => {
-      let body = '';
-      req.on('data', (chunk) => (body += chunk));
-      req.on('end', () => {
-        const { id } = JSON.parse(body);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id,
-            error: { code: 3, message: 'execution reverted', data: '0x08c379a0' },
-          })
-        );
-      });
-    });
-    await new Promise((r) => server.listen(0, '127.0.0.1', r));
-    servers.push(server);
-    const url = `http://127.0.0.1:${server.address().port}/v2/${KEY}`;
-    mockGetEndpoints.mockReturnValue([url]);
-
-    const error = await getEip1193Provider(100)
-      .request({
-        method: 'eth_call',
-        params: [{ to: '0x' + '11'.repeat(20), data: '0x' }, 'latest'],
-      })
-      .catch((err) => err);
-    expect(error).toMatchObject({ message: 'execution reverted', code: 3, data: '0x08c379a0' });
-    expect(Object.keys(error).sort()).toEqual(['code', 'data']);
-    expectNoUrl(everything(error), [{ url }]);
-  });
-
   test("wallet:test-provider's FallbackProvider fails without the URL", async () => {
     // A first good answer syncs the FallbackProvider; ethers then quotes the
     // next failure (`invalid numeric value`, value = the provider's error).
@@ -270,13 +137,11 @@ describe("main's providers throw no RPC URL (#1040)", () => {
 
   test("main's log keeps the failure, its URLs cut to their origin", async () => {
     const urls = await keyedPool({ keyed: true });
-    await getEip1193Provider(100)
-      .request({ method: 'eth_chainId' })
-      .catch(() => {});
+    await testProvider(100);
 
     expect(warn).toHaveBeenCalled();
     const logged = warn.mock.calls.map((args) => args.join(' ')).join('\n');
-    expect(logged).toContain('RPC request failed (chain 100, eth_chainId)');
+    expect(logged).toContain('RPC request failed (chain 100, eth_blockNumber)');
     expect(logged).toContain('403');
     expect(logged).toContain(`${new URL(urls[0].url).origin}/[path redacted]`);
     expectNoUrl(logged, urls);

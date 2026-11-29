@@ -24,6 +24,13 @@
  * - A page's `personal_sign` answered with the vault owners' signatures,
  *   which the real Safe's fallback handler accepts (`isValidSignature`,
  *   EIP-1271).
+ * - A phone owner (design 0016, "Phone owners"; the phone-owners plan's
+ *   P2): a 2-of-3 of a vault owner, a phone and the Ledger. The core's job
+ *   goes through main's binding and bridge to a fake chrome (phoneChrome,
+ *   at the `remote-signer:*` IPC), where a scripted phone signs with a test
+ *   key, its v 0/1 as some wallets send it. The real Safe executes the
+ *   SafeTx with the phone's and the vault owner's signatures, and accepts a
+ *   page's message both signed (EIP-1271).
  *
  * Needs `anvil` (foundry) on PATH, the public fork RPC, freedom-cored
  * (FREEDOM_CORED_PATH, or `npm run core:download`'s) and the Ledger vectors
@@ -53,8 +60,12 @@ const { spawn, spawnSync } = require('child_process');
 const { Interface, Wallet, getAddress, hashMessage, parseEther } = require('ethers');
 const {
   LEDGER_INDEX,
+  PHONE_INDEX,
   createPageRelay,
   pageHarness,
+  phoneChrome,
+  phoneSignature,
+  relayedTypedData,
   startSafeCoreWorld,
   until,
 } = require('../../../../../../test/helpers/safe-core-world');
@@ -70,6 +81,9 @@ const MNEMONIC = Wallet.createRandom().mnemonic.phrase;
 const PASSWORD = 'Freedom-Safe-Fork-2026!';
 const LEDGER_CASE = 'typed-safe-tx';
 const SITE = `bzz://${'f0'.repeat(32)}`;
+const PHONE_SITE = `bzz://${'f1'.repeat(32)}`;
+// The phone owner's key, as the scripted phone holds it: a key of this run's.
+const PHONE = Wallet.createRandom();
 const MAGIC = '0x1626ba7e';
 const SAFE_ABI = new Interface([
   'function nonce() view returns (uint256)',
@@ -161,7 +175,7 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
     await Promise.all([SINGLETON, PROXY_FACTORY, FALLBACK_HANDLER].map((address) => rpc('eth_getCode', [address, 'latest'])));
     const c = ledgerVectors('ledger.json').cases.find((one) => one.id === LEDGER_CASE);
     ledger = { path: c.record.path, address: deviceKey(c.record.path).address };
-    service = require('../../safe-service');
+    service = require('../../core-accounts');
     transactions = require('../../safe-transactions');
     ({ vaultBackend } = require('../../../../core/vault-backend'));
     createPageRelay(world);
@@ -173,6 +187,7 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
       password: PASSWORD,
       ledger,
       vectors: ledgerVectors('ledger.json'),
+      phone: PHONE.address,
     });
     // The executor (the vault's first account) pays for the activation and
     // the execution.
@@ -281,8 +296,12 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
     expect(await transactions.getSafeSendState(safe.index)).toBeNull();
   });
 
+  // One page harness for the page's tests.
+  let sharedHarness = null;
+  const harness = () => (sharedHarness ??= pageHarness(world));
+
   test("a page's personal_sign: the vault owners' signatures over the SafeMessage pass the real Safe's isValidSignature (EIP-1271)", async () => {
-    const env = pageHarness(world);
+    const env = harness();
     const page = await env.connected(`${SITE}/app`, safe.index);
     const text = 'freedom 1271 on the core';
     const asked = env.asking(page, 'personal_sign', ['0x' + Buffer.from(text, 'utf8').toString('hex'), safe.address]);
@@ -297,5 +316,102 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
     expect(verdict).toBe(MAGIC);
     // The same signature over another message is refused by the contract.
     await expect(safeCall(safe.address, 'isValidSignature', [hashMessage('tampered'), signature])).rejects.toThrow();
+  });
+
+  describe('a phone owner: a vault owner, the phone and the Ledger, 2 of 3', () => {
+    let chrome;
+    let phoneSafe;
+
+    /** The phone's answer to the next request the chrome gets, from `ask()`; v 0/1. */
+    async function phoneAnswers(ask) {
+      const seen = chrome.requests().length;
+      const asked = ask();
+      const request = await chrome.request(seen);
+      expect(request).toMatchObject({ method: 'eth_signTypedData_v4', address: PHONE.address, chain: { chainId: '0x64' } });
+      expect(getAddress(request.params[0])).toBe(PHONE.address);
+      expect(await chrome.markSent(request.jobId)).toEqual({ allowed: true });
+      chrome.respond(request.jobId, { result: phoneSignature(PHONE, request, { v01: true }) });
+      return { request, answer: await asked };
+    }
+
+    beforeAll(async () => {
+      chrome = phoneChrome(world);
+      if (!(await vaultBackend.status()).unlocked) await vaultBackend.unlock(PASSWORD);
+      phoneSafe = await service.createSafeAccount({
+        name: 'Fork Phone Joint',
+        ownerIndexes: [0, PHONE_INDEX, LEDGER_INDEX],
+        threshold: 2,
+      });
+      await service.activateSafe(phoneSafe.index, {});
+      const [owners] = await safeCall(phoneSafe.address, 'getOwners');
+      expect([...owners].map((owner) => owner.toLowerCase()).sort()).toEqual(
+        [world.accounts[0].address, PHONE.address, ledger.address].map((owner) => owner.toLowerCase()).sort()
+      );
+      await fund(phoneSafe.address, parseEther('1'));
+    });
+
+    test("a SafeTx the vault owner signed as it was proposed and the phone signed through the core's job: the real Safe executes it", async () => {
+      const recipient = Wallet.createRandom().address;
+      const value = parseEther('0.4').toString();
+      const request = { tx: { to: recipient, value, data: '0x' }, chainId: 100 };
+      const first = await transactions.confirmSafeSend({ sender: null, safeIndex: phoneSafe.index, request, approvals: null });
+      const { token } = await transactions.confirmSafeSend({
+        sender: null,
+        safeIndex: phoneSafe.index,
+        request: { ...request, prepared: first.prepared.id },
+        approvals: null,
+      });
+      // Unlocked: the vault owner signs as it is proposed.
+      const proposed = await transactions.proposeSafeSend({
+        safeIndex: phoneSafe.index,
+        tx: request.tx,
+        chainId: 100,
+        display: { asset: null, toAddress: recipient, amount: value },
+        authorization: { confirmation: token },
+      });
+      expect(proposed).toMatchObject({ collected: 1, threshold: 2, proposed: true });
+      const { safeTxHash } = proposed;
+      const { request: relayed, answer: signed } = await phoneAnswers(() =>
+        transactions.signSafePending(phoneSafe.index, PHONE_INDEX, { safeTxHash })
+      );
+      const typed = relayedTypedData(relayed);
+      expect(typed.primaryType).toBe('SafeTx');
+      expect(signed).toMatchObject({ safeTxHash, collected: 2 });
+
+      const executed = await transactions.executeSafePending(phoneSafe.index, { safeTxHash });
+      expect(executed).toMatchObject({ safeTxHash, status: 'executed', executed: { hash: expect.any(String) } });
+      let receipt = null;
+      for (let i = 0; i < 40 && !receipt; i += 1) {
+        receipt = await rpc('eth_getTransactionReceipt', [executed.executed.hash]);
+        if (!receipt) await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      expect(receipt).toMatchObject({ status: '0x1' });
+      expect(await balanceOf(recipient)).toBe(parseEther('0.4'));
+      expect((await safeCall(phoneSafe.address, 'nonce'))[0]).toBe(1n);
+      expect(await transactions.getSafeSendState(phoneSafe.index)).toBeNull();
+    });
+
+    test("a page's personal_sign signed by the vault owner and the phone: the real Safe's isValidSignature accepts it (EIP-1271)", async () => {
+      const env = harness();
+      const page = await env.connected(`${PHONE_SITE}/app`, phoneSafe.index);
+      const text = 'freedom 1271, a phone owner on the core';
+      const asked = env.asking(page, 'personal_sign', ['0x' + Buffer.from(text, 'utf8').toString('hex'), phoneSafe.address]);
+      const shown = await asked.prompt();
+      // The approve's answer comes once main's steps for it end.
+      const decided = env.decide(shown.handle, true, {});
+      // The vault owner signed as the session opened; the board waits for the phone.
+      const board = await asked.prompt(2);
+      expect(board).toMatchObject({ kind: 'eth.safe_message', view: { state: { collected: 1, threshold: 2 } } });
+      const { answer: state } = await phoneAnswers(() =>
+        require('../../core-messages').sign(phoneSafe.index, PHONE_INDEX, board.view.state.token)
+      );
+      expect(state).toMatchObject({ collected: 2, complete: true });
+      expect(await env.decide(board.handle, true, {})).toEqual({ ok: true });
+      expect(await decided).toEqual({ ok: true });
+      const { result: signature } = await asked.answer;
+      expect(signature).toMatch(/^0x[0-9a-f]{260}$/i);
+      const [verdict] = await safeCall(phoneSafe.address, 'isValidSignature', [hashMessage(text), signature]);
+      expect(verdict).toBe(MAGIC);
+    });
   });
 });

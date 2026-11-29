@@ -94,6 +94,7 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
   let vaultBackend;
   let history;
   let checks;
+  let hello;
 
   beforeAll(async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'phone-jobs-'));
@@ -172,7 +173,7 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
     // The phone's account in the core's own records (G20: phone.job checks
     // the account and its address against them).
     writeAccountRecords(path.join(root, 'identity'), [{ index: INDEX, name: 'Phone', address: PHONE.address, type: 'remote' }]);
-    await core.start();
+    hello = await core.start();
     const { generations } = await core.request(
       'chain.configure',
       {
@@ -324,6 +325,40 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
       const { job } = await opened.reply;
       expect(await reasonOf(vaultBackend.phone.result({ job, sender: CHROME, result: '0x' }))).toBe('settled');
     }, 30_000);
+  });
+
+  // freedom-core design 0016, "Phone owners" (cored 0.35.0; the
+  // phone-owners plan's P2): main's hello declares safe3, under which
+  // approval.spend refuses a safe-message and no Safe approval exists, so a
+  // Safe owner's phone signature comes only from the Safe's own steps
+  // (safe.sign_owner, safe.message_sign). A `{ safe }` presented to
+  // phone.job is unknown_token, and no job opens.
+  describe('a Safe approval under safe3', () => {
+    test('`{ safe }` on phone.job: unknown_token, nothing opened or relayed', async () => {
+      expect(hello.safe3).toBe(true);
+      const digest = TypedDataEncoder.hash(TYPED.domain, TYPED.types, TYPED.message);
+      const coreTyped = require('../signing-utils').toCoreTypedData(TYPED);
+      const opening = vaultBackend.phone.job({
+        account: INDEX,
+        address: PHONE.address,
+        method: 'typed_data',
+        payload: { typed_data: coreTyped, expected_hash: digest },
+        authorization: { safe: '00'.repeat(16) },
+        target: CHROME,
+      });
+      expect(await reasonOf(opening)).toBe('unknown_token');
+      expect(relayed).toEqual([]);
+      // The same request without it opens a job: the refusal was the Safe approval's.
+      const { job } = await vaultBackend.phone.job({
+        account: INDEX,
+        address: PHONE.address,
+        method: 'typed_data',
+        payload: { typed_data: coreTyped, expected_hash: digest },
+        target: CHROME,
+      });
+      expect(job).toMatch(/^[0-9a-f]{32}$/);
+      await vaultBackend.phone.result({ job, sender: CHROME, error: { code: 'REMOTE_USER_CANCELLED' } }, null);
+    });
   });
 
   describe('a payment', () => {

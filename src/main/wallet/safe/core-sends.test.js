@@ -1,5 +1,5 @@
 /**
- * The wallet's own Safe sends on the core's Safe backend (core-sends.js,
+ * The wallet's own Safe sends, the core's (core-sends.js,
  * routed from safe-transactions.js; freedom-core design 0016, SAFE-3's PR
  * 4a), against a scripted core that reads each `safe.*` request as
  * cored-v0.32.0 does (test/helpers/fake-safe-core.js), through the real
@@ -32,8 +32,8 @@
  *   `safe.discard`, on a superseded SafeTx and before `safe.executed`;
  *   nothing written (an fs spy); none after a restart; a crash at each
  *   stage leaves none that binds another SafeTx; a downgraded core;
- * - main's own start of a SafeTx (`reserveSafeSend`, `startSafeSend`)
- *   never runs on the core, nothing sent; a site's SafeTx with no guard of
+ * - main's own start of a SafeTx (`reserveSafeSend`, `startSafeSend`) is
+ *   gone; a site's SafeTx with no guard of
  *   its request is withdrawn from its site, nothing executed (its sends are
  *   core-site-sends.test.js's, PR 7); and the hello declares `safe3`,
  *   under which every step above runs: the scripted core refuses, as cored
@@ -52,10 +52,6 @@ const core = require('../../../renderer/approvals/approvals-core.js');
 jest.mock('electron', () => ({
   app: { isPackaged: false, getPath: () => require('os').tmpdir() },
 }));
-jest.mock('./safe-backend-kind', () => ({
-  safeBackendKind: () => 'core',
-  readSafeBackendKind: () => 'core',
-}));
 const mockCore = { client: null };
 jest.mock('../../core/core-process', () => ({
   getCoreClient: () => mockCore.client,
@@ -72,6 +68,7 @@ const mockRecords = {
   0: { index: 0, name: 'Main Wallet', address: OWNERS[0], type: 'mnemonic' },
   1: { index: 1, name: 'Second', address: OWNERS[1], type: 'mnemonic' },
   2: { index: 2, name: 'My Stax', address: OWNERS[2], type: 'ledger', path: "44'/60'/0'/0/0" },
+  3: { index: 3, name: 'Phone', address: '0x' + '0d'.repeat(20), type: 'remote' },
   5: { index: 5, name: 'Joint', address: SAFE, type: 'safe', owners: [0, 1, 2], threshold: 2, deployed: { 100: { verified: true } } },
 };
 jest.mock('../../identity-manager', () => ({
@@ -120,32 +117,20 @@ jest.mock('./pending-store', () => {
   mocked.refreshPending = jest.fn(async () => {});
   return mocked;
 });
-// Today's protocol-kit path: never on the core.
-jest.mock('./safe-executor', () => {
-  const never = () => {
-    throw new Error("main's own Safe path ran on the core");
-  };
-  return {
-    buildSafeTransaction: never,
-    collectOwnerSignature: never,
-    execTransaction: never,
-    withdrawExecutionSite: never,
-    pickDefaultExecutor: never,
-    // The execution's intent key, the one today's path journals under.
-    execIntentKey: jest.requireActual('./safe-executor').execIntentKey,
-  };
-});
-jest.mock('../provider-manager', () => ({
-  getEip1193Provider: () => {
+// Main's own provider pool: a Safe reads no chain outside the core.
+jest.mock('../provider-manager', () => {
+  const outside = () => {
     throw new Error('a Safe read outside the core');
-  },
-}));
+  };
+  return { getProvider: outside, getAllProviders: outside, testProvider: outside, withRetry: outside };
+});
 
 const transactions = require('./safe-transactions');
 const coreSends = require('./core-sends');
 const records = require('./approval-records');
 const safeApprovals = require('./safe-approvals');
 const pendingStore = require('./pending-store');
+const phoneOwners = require('./phone-owners');
 const signing = require('../signing-confirmation');
 const { _internal } = require('../../core/vault-backend');
 const { createWalletApprovals } = require('../../approvals/wallet-approvals');
@@ -582,7 +567,7 @@ describe("the wallet's own send: prepared, approved, minted, proposed", () => {
       expect(issue.params.payload.tx).toBeUndefined();
       expect(issue.params.payload.safe_tx_hash).toBe(SAFE_TX_HASH);
     }
-    // On the core the legacy form can't be minted at all.
+    // The legacy form can't be minted at all.
     await expect(
       signing.issueConfirmation('safe-send', 5, { tx: REQUEST.tx, chainId: 100 })
     ).rejects.toThrow('Transaction is required');
@@ -601,8 +586,8 @@ describe("the board: the core's", () => {
       ['shell', {}],
     ]);
     expect(coreSends.cachedState(5)).toEqual(BOARD);
-    // No owner is confirmed again on the core.
-    expect(transactions.pendingCall(5, SAFE_TX_HASH)).toBeNull();
+    // No owner is confirmed again with a token: nothing gives the call for one.
+    expect(transactions.pendingCall).toBeUndefined();
   });
 
   test('a board read the core fails rejects, as its code says', async () => {
@@ -626,6 +611,23 @@ describe("owners: safe.sign_owner", () => {
     ]);
     expect(pendingStore.refreshPending).toHaveBeenCalledTimes(2);
     expect(coreSends.cachedState(5).collected).toBe(2);
+  });
+
+  // Codex r2 on #1403: a step names its SafeTx, so it takes only that
+  // SafeTx's state; another (a faulty core's) is kept and shown nowhere.
+  test.each([
+    ['another SafeTx', { ...BOARD, safeTxHash: '0x' + 'ab'.repeat(32) }],
+    ['no hash', { ...BOARD, safeTxHash: undefined }],
+  ])("an owner's step answered with %s's state: refused, the board's cache unchanged", async (_, answer) => {
+    let asked = 0;
+    await setup({ 'safe.sign_owner': () => (asked++ === 0 ? BOARD : answer) });
+    await transactions.signSafePending(5, 1, { safeTxHash: SAFE_TX_HASH });
+    const before = coreSends.cachedState(5);
+    expect(before).toMatchObject({ safeTxHash: SAFE_TX_HASH });
+    await expect(transactions.signSafePending(5, 1, { safeTxHash: SAFE_TX_HASH })).rejects.toThrow(
+      "The identity core answered no state of this account's transaction"
+    );
+    expect(coreSends.cachedState(5)).toEqual(before);
   });
 
   test("one step at a time: another of the Safe's meanwhile is SAFE_BUSY, unsent", async () => {
@@ -656,6 +658,54 @@ describe("owners: safe.sign_owner", () => {
   test('a locked vault is the core\'s vault_locked', async () => {
     await setup({ 'safe.sign_owner': { error: { code: 'vault_locked', message: 'The vault is locked' } } });
     await expect(transactions.signSafePending(5, 1, { safeTxHash: SAFE_TX_HASH })).rejects.toMatchObject({ code: 'vault_locked' });
+  });
+
+  // The phone-owners plan's P1: a phone owner, by main's own record, signs
+  // through its phone job (phone-owners.js; its binding and relay are
+  // phone-owners.test.js's), with the Safe's step held through the wait.
+  test("a phone owner signs through phone-owners.js, by main's record, the Safe's step held meanwhile", async () => {
+    await setup();
+    const signPending = jest.spyOn(phoneOwners, 'signPending').mockImplementation(async () => {
+      expect(safeApprovals.stepRunning(5)).toBe(true);
+      return BOARD;
+    });
+    try {
+      await expect(transactions.signSafePending(5, 3, { safeTxHash: SAFE_TX_HASH })).resolves.toEqual(BOARD);
+      expect(signPending.mock.calls).toEqual([[5, 3, SAFE_TX_HASH]]);
+      expect(fake.sent('safe.sign_owner')).toEqual([]);
+      // A vault owner and the sweep never take the phone's path.
+      await transactions.signSafePending(5, 1, { safeTxHash: SAFE_TX_HASH });
+      await transactions.signSafePending(5, undefined, { safeTxHash: SAFE_TX_HASH });
+      expect(signPending).toHaveBeenCalledTimes(1);
+    } finally {
+      signPending.mockRestore();
+    }
+    expect(safeApprovals.stepRunning(5)).toBe(false);
+  });
+
+  test('a phone owner with no approval record: SAFE_APPROVAL_NEEDED, nothing sent, the step ended', async () => {
+    // Main's copy loads (`ready`), then reads the entry again.
+    await setup({ 'safe_pending.list': { indices: [] } });
+    const getPending = jest.spyOn(pendingStore, 'getPending').mockImplementation((index) =>
+      index === 5
+        ? {
+            chainId: 100,
+            safeAddress: SAFE,
+            safeTxData: { ...SAFE_TX },
+            safeTxHash: SAFE_TX_HASH,
+            coreProposal: { chainId: 100, safeAddress: SAFE, safeTxHash: SAFE_TX_HASH },
+          }
+        : null
+    );
+    try {
+      await expect(transactions.signSafePending(5, 3, { safeTxHash: SAFE_TX_HASH })).rejects.toMatchObject({
+        code: 'SAFE_APPROVAL_NEEDED',
+      });
+    } finally {
+      getPending.mockRestore();
+    }
+    expect(fake.sent('safe.sign_owner')).toEqual([]);
+    expect(safeApprovals.stepRunning(5)).toBe(false);
   });
 
   test('no owner takes a confirmation of its own on the core', async () => {
@@ -1733,14 +1783,11 @@ describe('the approval records (PR 6): recorded at the decision, dropped at each
   });
 });
 
-describe("main's own path never runs on the core; the hello declares safe3", () => {
-  test("main's own start of a SafeTx, refused before anything is spent or sent", async () => {
-    await setup();
-    expect(() => transactions.reserveSafeSend(5)).toThrow("Main's own Safe transactions don't run on the identity core");
-    await expect(transactions.startSafeSend({ safeIndex: 5 })).rejects.toThrow(
-      "Main's own Safe transactions don't run on the identity core"
-    );
-    expect(methods()).toEqual([]);
+describe("main's own path is gone; the hello declares safe3", () => {
+  test("main's own start of a SafeTx is gone, and the execution's intent key is the core path's", () => {
+    expect(transactions.reserveSafeSend).toBeUndefined();
+    expect(transactions.startSafeSend).toBeUndefined();
+    expect(coreSends.execIntentKey(100, SAFE_TX_HASH.toUpperCase().replace('0X', '0x'))).toBe(EXEC_KEY);
   });
 
   test('the hello declares safe3 (PR 7), and the core took it', async () => {
@@ -1779,7 +1826,7 @@ describe("main's own path never runs on the core; the hello declares safe3", () 
       })
     ).rejects.toMatchObject({ code: signing.NOT_CONFIRMED });
     expect(fake.refused.map(({ error }) => error.code)).toEqual(['forbidden']);
-    // The legacy form isn't even built on the core: refused in main, unsent.
+    // The legacy form isn't even built: refused in main, unsent.
     const asked = fake.sent('approval.issue').length;
     await expect(signing.issueConfirmation(signing.KINDS.SAFE_SEND, 5, REQUEST)).rejects.toThrow();
     expect(fake.sent('approval.issue')).toHaveLength(asked);

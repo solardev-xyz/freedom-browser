@@ -1,12 +1,10 @@
 /**
- * wallet-ipc's Safe account handlers by the Safe backend (freedom-core
- * design 0016, SAFE-3's PR 3; safe/safe-backend-kind.js): on the core,
- * activation takes the asking window (for its approvals document, and the
- * ask main binds to it) and the card's `feeAskId`, and a fee the core
- * stopped reaches the card as the core's verdict with the ask's ID; on js,
- * every handler passes exactly
- * what it passes today. What the core's path does is
- * safe/safe-service.core.test.js's.
+ * wallet-ipc's Safe account handlers (freedom-core design 0016, SAFE-3's PR
+ * 3; safe/core-accounts.js): activation takes the asking window (for its
+ * approvals document, and the ask main binds to it) and the card's
+ * `feeAskId`, and a fee the core stopped reaches the card as the core's
+ * verdict with the ask's ID. What the core's path does is
+ * safe/core-accounts.test.js's.
  */
 
 jest.mock('electron', () => ({
@@ -35,19 +33,17 @@ jest.mock('./dapp-permissions', () => ({
   getSigningAutoApprove: jest.fn(() => false),
 }));
 jest.mock('../ens-resolver', () => ({ resolveEnsContent: jest.fn() }));
-jest.mock('./safe/safe-service', () => ({
+jest.mock('./safe/core-accounts', () => ({
   createSafeAccount: jest.fn(),
   getSafeStatus: jest.fn(),
   activateSafe: jest.fn(),
   DEPLOY_CHAIN_ID: 100,
 }));
-const mockBackend = { kind: 'core' };
-jest.mock('./safe/safe-backend-kind', () => ({ safeBackendKind: () => mockBackend.kind }));
 jest.mock('../core/vault-backend', () => ({ vaultBackend: {} }));
 
 const { ipcMain } = require('electron');
 const { registerWalletIpc } = require('./wallet-ipc');
-const service = require('./safe/safe-service');
+const service = require('./safe/core-accounts');
 const { FEE_CHECK_NEEDS_CONFIRMATION, feeCheckError } = require('./fee-check');
 
 const CHROME = { id: 41 };
@@ -64,7 +60,6 @@ const FEE_CONFIRMATION = { confirmation: 'token', gasLimit: '300000', fees: { ga
 let handlers;
 
 beforeEach(() => {
-  mockBackend.kind = 'core';
   for (const fn of [service.createSafeAccount, service.getSafeStatus, service.activateSafe])
     fn.mockReset();
   ipcMain.handle.mockClear();
@@ -150,33 +145,10 @@ describe('wallet:activate-safe', () => {
       code: 'VAULT_LOCKED',
     });
   });
-
-  test("on js: exactly today's options, and no ask ID", async () => {
-    mockBackend.kind = 'js';
-    service.activateSafe.mockResolvedValue({ safeAddress: '0xsafe', hash: '0xhash' });
-    await handlers['wallet:activate-safe']({ sender: CHROME }, 7, {
-      feeAskId: 'ask-1',
-      feeConfirmation: FEE_CONFIRMATION,
-    });
-    expect(service.activateSafe).toHaveBeenLastCalledWith(7, { feeConfirmation: FEE_CONFIRMATION });
-    // An ask's ID on an error is the core's alone; today's offer goes as before.
-    const offer = { executorIndex: 0, chainId: 100, to: '0x' + '22'.repeat(20) };
-    service.activateSafe.mockRejectedValueOnce(
-      Object.assign(feeCheckError(FEE_CHECK_NEEDS_CONFIRMATION, VERDICT), { offer })
-    );
-    await expect(handlers['wallet:activate-safe']({ sender: CHROME }, 7)).resolves.toEqual({
-      success: false,
-      code: FEE_CHECK_NEEDS_CONFIRMATION,
-      error: "This payment's network fee needs your confirmation.",
-      feeCheck: VERDICT,
-      offer,
-    });
-  });
 });
 
 describe('wallet:create-safe and wallet:get-safe-status', () => {
-  test.each(['core', 'js'])('%s: the same arguments, routed by safe-service.js', async (kind) => {
-    mockBackend.kind = kind;
+  test('the arguments as given, to core-accounts.js', async () => {
     service.createSafeAccount.mockResolvedValueOnce({ index: 9, type: 'safe' });
     await expect(
       handlers['wallet:create-safe']({ sender: CHROME }, 'Team', [0, 2], 1)

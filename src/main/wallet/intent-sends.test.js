@@ -1,8 +1,10 @@
 // The send path over the intent records (freedom-core design 0005,
 // "Retrying an intent"): one nonce per intent, committed before its bytes go
-// anywhere. Real intent store, reservations, tx-recorder, payment history
-// (its sqlite fake) and Safe executor; mocked chain data and signers. Each
-// start() is a fresh run of main over the same userData.
+// anywhere. Real intent store, reservations, tx-recorder and payment
+// history (its sqlite fake); mocked chain data and signers. A Safe's
+// execution and deployment are journaled as the core path journals them
+// (safe/core-sends.js, safe/core-accounts.js: signAndRecord under the
+// intent key). Each start() is a fresh run of main over the same userData.
 
 const fs = require('fs');
 const os = require('os');
@@ -66,11 +68,7 @@ jest.mock('../identity-manager', () => ({
   getWalletRecord: () => null,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
-jest.mock('./provider-manager', () => ({
-  getEip1193Provider: () => {
-    throw new Error('unit tests must inject a provider');
-  },
-}));
+jest.mock('./provider-manager', () => ({}));
 
 jest.setTimeout(20000);
 
@@ -748,57 +746,48 @@ describe('payment history', () => {
 });
 
 describe('Safe', () => {
-  const { ownerWallet } = require('./safe/__tests__/helpers/test-owners');
-  const { createStubChain } = require('./safe/__tests__/helpers/stub-chain');
-  const OWNERS = [ownerWallet(0).address, ownerWallet(2).address, ownerWallet(4).address];
-  const INIT = { owners: OWNERS, threshold: 2, saltNonce: '7508' };
+  const SAFE_ADDRESS = '0x' + '5a'.repeat(20);
+  const SAFE_TX_HASH = '0x' + '5c'.repeat(32);
+  // The executor's send of an execTransaction (its call, as the core
+  // prepared it), and of a deployment through the canonical factory.
+  const EXEC = { to: SAFE_ADDRESS, value: '0', data: '0x6a761202', gasLimit: '150000', maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000', chainId: CHAIN };
+  const DEPLOY = { to: '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67', value: '0', data: '0x1688f0b9', gasLimit: '300000', maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000', chainId: CHAIN };
 
-  async function signedSafeTx(safe) {
-    const address = await safe.predictSafeAddress({
-      ...INIT,
-      chainId: CHAIN,
-      provider: createStubChain({ chainId: CHAIN }),
-    });
-    const provider = createStubChain({
-      chainId: CHAIN,
-      deployedSafes: { [address]: { nonce: 0, threshold: 2, owners: OWNERS } },
-    });
-    const built = await safe.buildSafeTransaction({
-      chainId: CHAIN,
-      safe: INIT,
-      tx: { to: OWNERS[2], value: '1000', data: '0x' },
-      provider,
-    });
-    const signatures = [
-      await safe.collectOwnerSignature({ typedData: built.typedData, ownerIndex: 0 }),
-      await safe.collectOwnerSignature({ typedData: built.typedData, ownerIndex: 2 }),
-    ];
-    return { built, signatures };
+  /** One execution attempt, as core-sends.js makes one: signAndRecord under execIntentKey. */
+  function execute(executorIndex = 0) {
+    const { signAndRecord } = require('./tx-recorder');
+    const { execIntentKey } = require('./safe/core-sends');
+    const { getSigner } = require('./signers');
+    return signAndRecord(
+      EXEC,
+      getSigner(executorIndex),
+      {
+        kind: 'safe-send',
+        fromAddress: SAFE_ADDRESS,
+        toAddress: RECIPIENT,
+        amount: '1000',
+        metadata: { safeAddress: SAFE_ADDRESS, safeTxHash: SAFE_TX_HASH },
+      },
+      { intentKey: execIntentKey(CHAIN, SAFE_TX_HASH) }
+    );
+  }
+
+  /** One activation attempt, as core-accounts.js makes one: signAndRecord under deployIntentKey. */
+  function deploy(executorIndex = 0) {
+    const { signAndRecord } = require('./tx-recorder');
+    const { deployIntentKey } = require('./safe/core-accounts');
+    const { getSigner } = require('./signers');
+    return signAndRecord(
+      DEPLOY,
+      getSigner(executorIndex),
+      { kind: 'safe-deploy', toAddress: SAFE_ADDRESS, amount: '0', metadata: { safeAddress: SAFE_ADDRESS } },
+      { intentKey: deployIntentKey(CHAIN, SAFE_ADDRESS) }
+    );
   }
 
   test('an execution refused for funds, then "Try again": the same raw, one history row', async () => {
     start();
-    const safe = require('./safe/safe-executor');
     const history = require('../payment-history');
-    const { built, signatures } = await signedSafeTx(safe);
-    const execute = () =>
-      safe.execTransaction({
-        chainId: CHAIN,
-        safeAddress: built.safeAddress,
-        safeTxData: built.safeTxData,
-        signatures,
-        executorIndex: 0,
-        // The SafeTx's Safe approval, which the executor presents (design
-        // 0012, APB-1c); this test's signer stands in for the core.
-        approval: { id: 'a1'.repeat(16), page: null },
-        record: {
-          kind: 'safe-send',
-          fromAddress: built.safeAddress,
-          toAddress: OWNERS[2],
-          amount: '1000',
-          metadata: { safeAddress: built.safeAddress, safeTxHash: built.safeTxHash },
-        },
-      });
 
     mockBroadcast.mockImplementationOnce(async () => {
       throw tagged('insufficient funds for gas * price + value', 'rejected');
@@ -815,13 +804,10 @@ describe('Safe', () => {
     expect(secondRaw).toBe(firstRaw);
     expect(result).toMatchObject({ resent: true, outcome: 'sent', nonce: 7 });
     expect(pendingReads()).toHaveLength(1);
-    expect(
-      mockChainRequest.mock.calls.filter(([, method]) => method === 'eth_estimateGas')
-    ).toHaveLength(1);
     const rows = await history.getRecent({});
     expect(rows).toHaveLength(1);
     expect(rows[0].metadata).toMatchObject({
-      safeTxHash: built.safeTxHash,
+      safeTxHash: SAFE_TX_HASH,
       intentId: result.intentId,
       outcome: 'sent',
     });
@@ -829,40 +815,50 @@ describe('Safe', () => {
 
   test('a deployment whose reply was lost, then an activation retry: the same nonce, one row', async () => {
     const { store } = start();
-    const safe = require('./safe/safe-executor');
     const history = require('../payment-history');
-    const deployment = {
-      safeAddress: '0x' + '5a'.repeat(20),
-      to: '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67',
-      data: '0x1688f0b9',
-    };
-    const deploy = () =>
-      safe.deploySafe({
-        ...INIT,
-        chainId: CHAIN,
-        executorIndex: 0,
-        deployment,
-        record: { kind: 'safe-deploy', toAddress: deployment.safeAddress, amount: '0' },
-      });
 
     // The broadcast's reply is lost: the core died with an attempt open.
     mockBroadcast.mockImplementationOnce(async () => {
       throw new Error('freedom-cored exited');
     });
     const first = await deploy();
-    expect(first.tx).toMatchObject({ outcome: 'uncertain', nonce: 7 });
+    expect(first).toMatchObject({ outcome: 'uncertain', nonce: 7 });
 
     const second = await deploy();
-    expect(second.tx).toMatchObject({ outcome: 'sent', nonce: 7, resent: true });
+    expect(second).toMatchObject({ outcome: 'sent', nonce: 7, resent: true });
     const [firstRaw, secondRaw] = broadcastRaws();
     expect(secondRaw).toBe(firstRaw);
     expect(pendingReads()).toHaveLength(1);
-    expect(await store.byKey(`safe-deploy:100:${deployment.safeAddress}`)).toMatchObject({
-      intentId: first.tx.intentId,
+    expect(await store.byKey(`safe-deploy:100:${SAFE_ADDRESS}`)).toMatchObject({
+      intentId: first.intentId,
     });
     const rows = await history.getRecent({});
     expect(rows).toHaveLength(1);
-    expect(rows[0].metadata).toMatchObject({ intentId: first.tx.intentId, outcome: 'sent' });
+    expect(rows[0].metadata).toMatchObject({ intentId: first.intentId, outcome: 'sent' });
+  });
+
+  // Review fixes (#706), M2: one operation, one signature, however many first sends.
+  test('two simultaneous first deployments sign once; the second sends the same bytes', async () => {
+    const { store } = start();
+    const [first, second] = await Promise.all([deploy(), deploy()]);
+
+    expect(mockSignatures).toEqual([{ index: 0, nonce: 7 }]);
+    expect(pendingReads()).toHaveLength(1);
+    expect(second).toMatchObject({ intentId: first.intentId, nonce: 7, resent: true });
+    expect(first.resent).toBeUndefined();
+    const [a, b] = broadcastRaws();
+    expect(b).toBe(a);
+    expect(await store.held()).toHaveLength(1);
+  });
+
+  test('a first deployment through another executor waits, then is refused, unsigned', async () => {
+    const { store } = start();
+    const [first, second] = await Promise.allSettled([deploy(0), deploy(2)]);
+
+    expect(first).toMatchObject({ status: 'fulfilled' });
+    expect(second).toMatchObject({ status: 'rejected', reason: { code: 'INTENT_KEY_MISMATCH' } });
+    expect(mockSignatures).toEqual([{ index: 0, nonce: 7 }]);
+    expect(await store.held()).toHaveLength(1);
   });
 });
 
@@ -947,22 +943,6 @@ describe("a Safe deployment's speed-up (replaceIntentWith, SAFE-3's PR 7)", () =
 });
 
 describe('review fixes (#706)', () => {
-  const { ownerWallet } = require('./safe/__tests__/helpers/test-owners');
-  const deployment = {
-    safeAddress: '0x' + '5a'.repeat(20),
-    to: '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67',
-    data: '0x1688f0b9',
-  };
-  const deploy = (safe, executorIndex = 0) =>
-    safe.deploySafe({
-      owners: [ownerWallet(0).address],
-      threshold: 1,
-      saltNonce: '1',
-      chainId: CHAIN,
-      executorIndex,
-      deployment,
-    });
-
   describe('M1: a key names only an intent of the same chain, sender and kind', () => {
     test.each([
       ['another sender', { signer: 'bob' }],
@@ -997,33 +977,8 @@ describe('review fixes (#706)', () => {
     });
   });
 
-  describe('M2: one operation, one signature, however many first sends', () => {
-    test('two simultaneous first deployments sign once; the second sends the same bytes', async () => {
-      // The review's probe.
-      const { store } = start();
-      const safe = require('./safe/safe-executor');
-      const [first, second] = await Promise.all([deploy(safe), deploy(safe)]);
-
-      expect(mockSignatures).toEqual([{ index: 0, nonce: 7 }]);
-      expect(pendingReads()).toHaveLength(1);
-      expect(second.tx).toMatchObject({ intentId: first.tx.intentId, nonce: 7, resent: true });
-      expect(first.tx.resent).toBeUndefined();
-      const [a, b] = broadcastRaws();
-      expect(b).toBe(a);
-      expect(await store.held()).toHaveLength(1);
-    });
-
-    test('a first deployment through another executor waits, then is refused, unsigned', async () => {
-      const { store } = start();
-      const safe = require('./safe/safe-executor');
-      const [first, second] = await Promise.allSettled([deploy(safe, 0), deploy(safe, 2)]);
-
-      expect(first).toMatchObject({ status: 'fulfilled' });
-      expect(second).toMatchObject({ status: 'rejected', reason: { code: 'INTENT_KEY_MISMATCH' } });
-      expect(mockSignatures).toEqual([{ index: 0, nonce: 7 }]);
-      expect(await store.held()).toHaveLength(1);
-    });
-  });
+  // M2 (one operation, one signature, however many first sends) is in
+  // describe('Safe') above, through the core path's journaling.
 
   describe('N1: one history row, whichever reply comes last', () => {
     test("the original's reply after its resend's updates the row", async () => {

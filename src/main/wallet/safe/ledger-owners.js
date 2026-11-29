@@ -2,7 +2,7 @@
  * A Safe's Ledger owner signing through the core (freedom-core design 0016,
  * "Main's typed-data binding", "Approval records", "The device lane",
  * "Typed data on the device (Q23)"; SAFE-3's PR 8, the plan's points 4 to
- * 6; FREEDOM_SAFE_BACKEND=core, development builds only). core-sends.js
+ * 6). core-sends.js
  * routes a Ledger owner's signature of a pending SafeTx here, and
  * core-messages.js one of a page's SafeMessage.
  *
@@ -52,8 +52,8 @@
  *   LEDGER_UNKNOWN; the core's Safe refusals keep their codes.
  *
  * Nothing here signs a Ledger owner's SafeTx or SafeMessage as
- * `sign.typed_data`: that interim path (LDG-3's point 11) is the JS Safe
- * backend's alone (wallet/signers.js refuses it on the core's).
+ * `sign.typed_data`: that interim path (LDG-3's point 11) went with main's
+ * JS Safe path (wallet/signers.js refuses a Safe approval).
  */
 
 const { codedError, SAFE_APPROVAL_NEEDED, SAFE_DISCARDED, SAFE_UNSUPPORTED } = require('./errors');
@@ -121,9 +121,10 @@ function safeAddressOf(safeIndex) {
  * into main's copy (`safe_pending.get`; the SAFE-3 plan's point 3): `{
  * address, chainId, safeTx, safeTxHash }`, the Safe's address main's
  * record's. Another SafeTx pending, or none, is SAFE_DISCARDED; an entry
- * for another Safe or chain is refused.
+ * for another Safe or chain is refused (`notBound`'s error: the Ledger's
+ * text, or a phone owner's, phone-owners.js).
  */
-async function pendingFacts(safeIndex, safeTxHash) {
+async function pendingFacts(safeIndex, safeTxHash, notBound = pendingNotBound) {
   const store = require('./pending-store');
   await store.ready;
   await store.refreshPending(safeIndex);
@@ -132,7 +133,7 @@ async function pendingFacts(safeIndex, safeTxHash) {
     throw discarded();
   const address = safeAddressOf(safeIndex);
   if (!sameText(entry.safeAddress, address) || entry.chainId !== records.SAFE_CHAIN_ID)
-    throw pendingNotBound();
+    throw notBound();
   return {
     address,
     chainId: entry.chainId,
@@ -255,7 +256,7 @@ async function confirmAgain({ approvals, windowId, safeIndex, safeTxHash }) {
   const payload = { chainId: facts.chainId, safeTx: facts.safeTx, safeTxHash: facts.safeTxHash };
   const { KINDS } = require('../signing-confirmation');
   const outcome = await approvals.confirm(
-    { windowId, kind: KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false, built: true },
+    { windowId, kind: KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false },
     async () => {
       // The entry read again at the decision (Codex round 1 on #1383): one
       // discarded or replaced while the prompt waited records nothing, so a
@@ -270,4 +271,14 @@ async function confirmAgain({ approvals, windowId, safeIndex, safeTxHash }) {
   return outcome?.approved === true;
 }
 
-module.exports = { UNAVAILABLE, confirmAgain, isLedgerOwner, signMessage, signPending };
+module.exports = {
+  UNAVAILABLE,
+  confirmAgain,
+  isLedgerOwner,
+  signMessage,
+  signPending,
+  // A phone owner's binding reads the same facts (phone-owners.js).
+  pendingFacts,
+  recordBinds,
+  safeAddressOf,
+};

@@ -44,7 +44,7 @@ export function isSafeDeployed(wallet) {
   return Boolean(wallet?.deployed?.[GNOSIS_CHAIN_ID]);
 }
 
-// On the core's Safe backend (freedom-core design 0016, SAFE-3): why a
+// The core's word (freedom-core design 0016, SAFE-3): why a
 // deployed Safe's last status check didn't find its setup unchanged, by
 // wallet index. The core won't sign for it meanwhile, so Send is blocked
 // as for a Safe not yet activated (send.js), until a check finds it

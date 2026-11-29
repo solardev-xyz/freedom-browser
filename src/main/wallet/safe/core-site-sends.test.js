@@ -1,5 +1,5 @@
 /**
- * A site's Safe send on the core's Safe backend (SAFE-3's PR 7; freedom-core
+ * A site's Safe send, the core's (SAFE-3's PR 7; freedom-core
  * design 0016, C1, the hello's `safe3`), main's side of safe-dapp.spec.js's
  * send on the core: the page's `{ device }`, as the core answers it once its
  * prompt is approved (design 0016's `safe-send`, bound to the page, the
@@ -32,10 +32,6 @@ const { startSafeCore } = require('../../../../test/helpers/fake-safe-core');
 
 jest.mock('electron', () => ({
   app: { isPackaged: false, getPath: () => require('os').tmpdir() },
-}));
-jest.mock('./safe-backend-kind', () => ({
-  safeBackendKind: () => 'core',
-  readSafeBackendKind: () => 'core',
 }));
 const mockCore = { client: null };
 jest.mock('../../core/core-process', () => ({
@@ -99,25 +95,13 @@ jest.mock('./pending-store', () => {
   mocked.refreshPending = jest.fn(async () => {});
   return mocked;
 });
-// Main's own protocol-kit path: never on the core.
-jest.mock('./safe-executor', () => {
-  const never = () => {
-    throw new Error("main's own Safe path ran on the core");
-  };
-  return {
-    buildSafeTransaction: never,
-    collectOwnerSignature: never,
-    execTransaction: never,
-    withdrawExecutionSite: never,
-    pickDefaultExecutor: never,
-    execIntentKey: jest.requireActual('./safe-executor').execIntentKey,
-  };
-});
-jest.mock('../provider-manager', () => ({
-  getEip1193Provider: () => {
+// Main's own provider pool: a Safe reads no chain outside the core.
+jest.mock('../provider-manager', () => {
+  const outside = () => {
     throw new Error('a Safe read outside the core');
-  },
-}));
+  };
+  return { getProvider: outside, getAllProviders: outside, testProvider: outside, withRetry: outside };
+});
 
 const transactions = require('./safe-transactions');
 const coreSends = require('./core-sends');
@@ -548,23 +532,8 @@ describe('refused: nothing proposed or recorded, the token burnt', () => {
     safeApprovals.reserveSend(5).release();
   });
 
-  test("a core that didn't take safe3 (before 0.32.0) never gets a site's propose: refused in main, unsent", async () => {
-    await setup({}, { takesSafe3: false });
-    expect(fake.hello.safe3).toBe(true);
-    expect(made.client.hello.safe3).toBe(false);
-    const { context, sends } = pageRequest();
-    const answer = await sends.device(context, DEVICE, PAGE);
-    expect(answer.error.code).toBe(-32603);
-    expect(fake.sent('safe.propose')).toEqual([]);
-    expect(records.recordFor(5)).toBeNull();
-  });
-
-  test("main's own start of a site's SafeTx (the legacy path) never runs on the core", async () => {
-    await setup();
-    expect(() => transactions.reserveSafeSend(5)).toThrow("Main's own Safe transactions don't run on the identity core");
-    await expect(transactions.startSafeSend({ safeIndex: 5 })).rejects.toThrow(
-      "Main's own Safe transactions don't run on the identity core"
-    );
-    expect(methods()).toEqual([]);
+  test("main's own start of a site's SafeTx (the legacy path) is gone", () => {
+    expect(transactions.reserveSafeSend).toBeUndefined();
+    expect(transactions.startSafeSend).toBeUndefined();
   });
 });

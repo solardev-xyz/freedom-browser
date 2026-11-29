@@ -26,7 +26,7 @@
   "dependencies": [
     {
       "name": "freedom-cored",
-      "version": "cored-v0.34.0",
+      "version": "cored-v0.35.0",
       "type": "binary",
       "scope": "runtime",
       "source": {
@@ -654,23 +654,6 @@
       "issues": []
     },
     {
-      "name": "@safe-global/protocol-kit",
-      "version": "8.0.11",
-      "type": "direct",
-      "scope": "runtime",
-      "source": { "ecosystem": "npm", "url": "https://github.com/safe-global/safe-core-sdk" },
-      "license": {
-        "spdx": ["MIT"],
-        "raw": "MIT",
-        "license_files": ["LICENSE.md"],
-        "notice_required": false
-      },
-      "bundled_with_app": true,
-      "linking_or_integration": "js-import",
-      "risk": "green",
-      "issues": []
-    },
-    {
       "name": "@x402/core",
       "version": "2.29.0",
       "type": "direct",
@@ -933,9 +916,9 @@
     }
   ],
   "production_license_distribution": {
-    "unique_packages": 291,
+    "unique_packages": 287,
     "counts": {
-      "MIT": 176,
+      "MIT": 172,
       "Apache-2.0": 48,
       "ISC": 22,
       "BSD-3-Clause": 15,
@@ -1103,7 +1086,7 @@
     }
   ],
   "summary": {
-    "green": 284,
+    "green": 280,
     "yellow": 3,
     "orange": 5,
     "red": 0,

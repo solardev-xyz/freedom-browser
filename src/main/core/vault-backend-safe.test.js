@@ -11,10 +11,9 @@
  * - the stores' requirements: `vault_meta` for all, `safe_pending` too for
  *   the five that read or write the pending store, refused in main,
  *   unsent;
- * - a site's `safe.propose` (SAFE-3's PR 7) goes only to a core that took
- *   the hello's `safe3`, which main declares only on the core's Safe
- *   backend: on js, and to a core before 0.32.0, it is refused in main,
- *   unsent;
+ * - main always declares the hello's `safe3` (SAFE-3's PR 7), and a core
+ *   that doesn't echo it (before 0.32.0) fails the handshake: no Safe
+ *   request reaches it;
  * - a refusal's `data.safe` takes main's code (wallet/safe/errors.js);
  * - a Safe owner's signature goes through `ledgerCall` only, `ledgerOwner`
  *   from main's own record of the owner.
@@ -28,6 +27,7 @@ const { METHOD_CLASSES } = require('./core-deadlines');
 const { CORE_SAFE_CODES } = require('../wallet/safe/errors');
 const {
   DEFAULT_RESULTS,
+  FakeSafeCore,
   SAFE_ROWS,
   SESSION_ID,
   PROXY_FACTORY,
@@ -35,14 +35,6 @@ const {
   readSafe3,
   startSafeCore,
 } = require('../../../test/helpers/fake-safe-core');
-
-// The process's Safe backend (wallet/safe/safe-backend-kind.js): the
-// core's, whose hello declares `safe3`, unless a test says js.
-const mockSafeBackend = { kind: 'core' };
-jest.mock('../wallet/safe/safe-backend-kind', () => ({
-  safeBackendKind: () => mockSafeBackend.kind,
-  readSafeBackendKind: () => mockSafeBackend.kind,
-}));
 
 const ticks = async (n = 5) => {
   for (let i = 0; i < n; i += 1) await new Promise(setImmediate);
@@ -286,6 +278,21 @@ const CALLS = [
     CHROME,
     { safe: 7, owner: 2, safe_tx_hash: TX_HASH },
   ],
+  // A phone owner's `target`, the chrome main relays its job to (cored 0.35.0).
+  [
+    'signOwner, a phone owner, its target',
+    (s) => s.signOwner({ safe: 7, owner: 3, safe_tx_hash: TX_HASH, target: 42 }),
+    'safe.sign_owner',
+    SHELL,
+    { safe: 7, owner: 3, safe_tx_hash: TX_HASH, target: 42 },
+  ],
+  [
+    'messageSign, a phone owner, its target',
+    (s) => s.messageSign({ safe: 7, session: SESSION_ID, owner: 3, target: 42 }),
+    'safe.message_sign',
+    SHELL,
+    { safe: 7, session: SESSION_ID, owner: 3, target: 42 },
+  ],
 ];
 
 /** The vault backend on a real CoreClient against FakeSafeCores (`options`). */
@@ -311,7 +318,6 @@ let made = null;
 afterEach(async () => {
   await made?.client.stop();
   made = null;
-  mockSafeBackend.kind = 'core';
   jest.restoreAllMocks();
 });
 
@@ -695,38 +701,173 @@ describe("the safe namespace's params are the core's", () => {
     ]);
   });
 
-  test("main's hello declares safe3 on the core's Safe backend, and only there", async () => {
+  test("main's hello always declares safe3", async () => {
     made = await setup();
     expect(made.core.hello.safe3).toBe(true);
     expect(made.client.hello.safe3).toBe(true);
     expect(made.core.hello.store_moved).toEqual(expect.arrayContaining(BOTH));
-    await made.client.stop();
-    mockSafeBackend.kind = 'js';
-    made = await setup();
-    expect(made.core.hello).not.toHaveProperty('safe3');
-    expect(made.client.hello.safe3).toBe(false);
   });
 
-  test("a site's propose goes only to a core that took safe3: on js, and to a core before 0.32.0, refused in main, unsent", async () => {
-    const site = (s) =>
-      s.propose({ safe: 7, safe_tx_hash: TX_HASH, authorization: { token: TOKEN, handle: HANDLE } }, PAGE);
-    const wallet = (s) => s.propose({ safe: 7, safe_tx_hash: TX_HASH, authorization: { token: TOKEN } });
-    for (const options of [{ js: true }, { takesSafe3: false }]) {
-      mockSafeBackend.kind = options.js ? 'js' : 'core';
-      made = await setup(options.js ? {} : { takesSafe3: false });
-      const { core, vaultBackend, client } = made;
-      expect(client.hello.safe3).toBe(false);
-      await expect(site(vaultBackend.safe)).rejects.toMatchObject({
-        name: 'VaultBackendError',
-        code: 'requirement_unmet',
-      });
-      expect(core.sent('safe.propose')).toEqual([]);
-      // The wallet's own goes as before.
-      await expect(wallet(vaultBackend.safe)).resolves.toEqual(DEFAULT_RESULTS['safe.propose']);
-      expect(core.sent('safe.propose')).toHaveLength(1);
-      await made.client.stop();
-      made = null;
+  test('a core before 0.32.0 (its hello without the safe3 echo) fails the handshake: no Safe request reaches it', async () => {
+    const { CoreClient } = require('./core-client');
+    const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const cores = [];
+    const client = new CoreClient({
+      spawn: () => {
+        const core = new FakeSafeCore({ takesSafe3: false });
+        cores.push(core);
+        return core;
+      },
+      command: '/bin/freedom-cored',
+      args: ['serve'],
+      log,
+      grantRoot: require('os').tmpdir(),
+    });
+    const started = client.start().then(
+      () => 'started',
+      () => 'refused'
+    );
+    for (let i = 0; i < 200 && log.error.mock.calls.length === 0; i += 1) await ticks();
+    expect(log.error).toHaveBeenCalledWith('[Core] invalid core.hello result');
+    expect(cores[0].hello.safe3).toBe(true);
+    // Nothing after the hello (the fake lists the requests past it).
+    expect(cores[0].methods()).toEqual([]);
+    expect(client.hello?.safe3).not.toBe(true);
+    await client.stop();
+    expect(await started).toBe('refused');
+    for (const core of cores) expect(core.methods().filter((method) => method.startsWith('safe.'))).toEqual([]);
+  });
+});
+
+// A Safe's card asks its status as the app starts, before the core's chain
+// data may be configured (core/chain-config.js sends its first snapshot once
+// the endpoints' checks settle): a request whose reads the core makes itself
+// waits for that and goes to that process alone (core/chain.js
+// `chainServingGeneration`), or the core would find no endpoint and answer
+// the read unverified. The board's reads don't wait.
+describe("a Safe's chain reads wait for the core's chain data", () => {
+  // Each test here mocks the barrier; the suites after it get core/chain.js
+  // itself (no chain configuration: no wait), as those before it do.
+  afterEach(() => {
+    jest.dontMock('./chain');
+  });
+
+  test('safe.status, deploy, prepare, propose, execute, message_start and the owners\' signatures wait, then go to that process alone; the board and the store calls go at once', async () => {
+    made = await setup();
+    let configured;
+    const serving = new Promise((resolve) => (configured = resolve));
+    const chainServingGeneration = jest.fn(() => serving);
+    jest.doMock('./chain', () => ({ chainServingGeneration }));
+    const requestTo = jest.spyOn(made.client, 'requestTo');
+    const { vaultBackend, core } = made;
+    const s = vaultBackend.safe;
+    const waiting = [
+      s.status({ safe: 7 }),
+      s.deploy({ safe: 7 }),
+      s.prepare({ safe: 7, chain_id: 100, tx: { to: TO, value: '0', data: '0x' } }, PAGE),
+      s.propose({ safe: 7, safe_tx_hash: TX_HASH, authorization: { token: TOKEN } }),
+      s.execute({ safe: 7, safe_tx_hash: TX_HASH }),
+      s.messageStart({ safe: 7, request: { method: 'personal_sign', params: [] }, authorization: { token: TOKEN, handle: HANDLE } }, PAGE),
+      s.signOwner({ safe: 7 }),
+      s.messageSign({ safe: 7, session: SESSION_ID }),
+    ];
+    const immediate = [s.pending(), s.discard({ safe: 7, safe_tx_hash: TX_HASH }), s.messageState({ safe: 7, session: SESSION_ID })];
+    await Promise.allSettled(immediate);
+    await ticks();
+    const safeSent = () => core.requests.map((m) => m.method).filter((method) => method.startsWith('safe.'));
+    const sentNow = safeSent();
+    expect(sentNow.sort()).toEqual(['safe.discard', 'safe.message_state', 'safe.pending']);
+    configured(made.client.current);
+    await Promise.allSettled(waiting);
+    expect(safeSent().sort()).toEqual(
+      [
+        ...sentNow,
+        'safe.status',
+        'safe.deploy',
+        'safe.prepare',
+        'safe.propose',
+        'safe.execute',
+        'safe.message_start',
+        'safe.sign_owner',
+        'safe.message_sign',
+      ].sort()
+    );
+    expect(chainServingGeneration).toHaveBeenCalledTimes(waiting.length);
+    expect(requestTo.mock.calls.map(([gen, method]) => [gen === made.client.current, method]).sort()).toEqual(
+      [
+        'safe.status',
+        'safe.deploy',
+        'safe.prepare',
+        'safe.propose',
+        'safe.execute',
+        'safe.message_start',
+        'safe.sign_owner',
+        'safe.message_sign',
+      ]
+        .sort()
+        .map((method) => [true, method])
+    );
+  });
+
+  // Codex r2 on #1399: the core restarting while a Safe's request waits for
+  // its chain data. The request belongs to the process it waited on: it
+  // fails core_unavailable, and the replacement, whose own chain data isn't
+  // configured yet, never gets it (core/chain.js `servingGeneration`, on
+  // the real chain configuration).
+  test('the core restarting while they wait: each fails core_unavailable, and the replacement gets none before its own chain data', async () => {
+    const { ChainConfig } = require('./chain-config');
+    const { servingGeneration } = jest.requireActual('./chain');
+    const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    // Each process leaves its chain.configure unanswered (its endpoints not
+    // checked yet) and answers the rest as the scripted core does.
+    const held = (message) => (message.method === 'chain.configure' ? undefined : DEFAULT_RESULTS[message.method] ?? {});
+    made = await setup({ script: held, log });
+    const config = new ChainConfig({
+      client: made.client,
+      sources: {
+        registry: {
+          getAllNetworks: () => ({
+            100: {
+              name: 'Gnosis Chain',
+              nativeSymbol: 'xDAI',
+              access: { readOrder: ['direct'], broadcastOrder: ['direct'] },
+              quorum: { k: 2, m: 2, timeoutMs: 5000 },
+            },
+          }),
+          getEndpoints: (chainId, role) => (Number(chainId) === 100 && role === 'rpc' ? ['https://rpc.example/'] : []),
+          getEndpointSources: () => [],
+          getEndpointSourceList: () => [],
+        },
+        myotis: { NETWORKS: new Map() },
+        logIndexUrls: {},
+      },
+      log: { info() {}, warn() {}, error() {}, debug() {} },
+      checks: null,
+    });
+    jest.doMock('./chain', () => ({ chainServingGeneration: () => servingGeneration(config) }));
+    const { vaultBackend, cores } = made;
+    await ticks();
+    expect(cores[0].methods()).toEqual(['chain.configure']);
+    const s = vaultBackend.safe;
+    const waiting = [
+      s.status({ safe: 7 }),
+      s.prepare({ safe: 7, chain_id: 100, tx: { to: TO, value: '0', data: '0x' } }, PAGE),
+      s.propose({ safe: 7, safe_tx_hash: TX_HASH, authorization: { token: TOKEN, handle: HANDLE } }, PAGE),
+      s.messageStart({ safe: 7, request: { method: 'personal_sign', params: [] }, authorization: { token: TOKEN, handle: HANDLE } }, PAGE),
+      s.signOwner({ safe: 7 }),
+    ].map((p) => p.then(() => 'answered', (err) => err.code));
+    await ticks();
+    // The first process exits while they wait; the client starts the next
+    // (after its first restart delay), whose chain.configure goes unanswered.
+    cores[0].kill('SIGKILL');
+    for (let i = 0; i < 400 && !(cores[1] && cores[1].methods().includes('chain.configure')); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
     }
+    expect(cores[1].methods()).toEqual(['chain.configure']);
+    expect(await Promise.all(waiting)).toEqual(Array(5).fill('core_unavailable'));
+    await ticks();
+    expect(cores.map((core) => core.methods().filter((method) => method.startsWith('safe.')))).toEqual([[], []]);
+    config.dispose();
   });
 });
 

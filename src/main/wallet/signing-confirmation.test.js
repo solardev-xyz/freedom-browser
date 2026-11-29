@@ -305,10 +305,19 @@ describe("signing-confirmation: the core's kinds", () => {
     const typed = sc.corePayload(KINDS.SIGN_TYPED_DATA, 0, JSON.stringify(TYPED_DATA), { chainId: 100 });
     expect(typed.payload).toMatchObject({ primary_type: 'Permit', chain_id: '100' });
     expect(typed.payload.typed_data).toEqual({ domain: TYPED_DATA.domain, types: TYPED_DATA.types, message: TYPED_DATA.message });
-    // A Safe's address from its record, in lowercase.
-    expect(sc.corePayload(KINDS.SAFE_SEND, 9, { tx: { to: TX.to, value: 5 }, chainId: 100 })).toEqual({
+    // A Safe's address from its record, in lowercase; the SafeTx the core
+    // built, design 0016's form (D6).
+    const ZERO = '0x' + '00'.repeat(20);
+    const safeTx = { to: TX.to, value: '5', data: '0x', operation: 0, safeTxGas: '0', baseGas: '0', gasPrice: '0', gasToken: ZERO, refundReceiver: ZERO, nonce: 3 };
+    const safeTxHash = '0x' + '5a'.repeat(32);
+    expect(sc.corePayload(KINDS.SAFE_SEND, 9, { safeTx, safeTxHash, chainId: 100 })).toEqual({
       account: 9,
-      payload: { safe: '0x' + 'aa'.repeat(20), chain_id: '100', tx: { to: TX.to.toLowerCase(), value: '5', data: '0x' } },
+      payload: {
+        safe: '0x' + 'aa'.repeat(20),
+        chain_id: '100',
+        safe_tx: { ...safeTx, to: TX.to.toLowerCase() },
+        safe_tx_hash: safeTxHash,
+      },
     });
     expect(sc.corePayload(KINDS.SAFE_MESSAGE, 9, { method: 'personal_sign', params: ['0x68'] }).payload).toEqual({
       safe: '0x' + 'aa'.repeat(20),
@@ -316,7 +325,7 @@ describe("signing-confirmation: the core's kinds", () => {
       method: 'personal_sign',
       params: ['0x68'],
     });
-    expect(() => sc.corePayload(KINDS.SAFE_SEND, 8, { tx: { to: TX.to }, chainId: 100 })).toThrow(/Unknown Safe/);
+    expect(() => sc.corePayload(KINDS.SAFE_SEND, 8, { safeTx, safeTxHash, chainId: 100 })).toThrow(/Unknown Safe/);
     const intent = { intentId: 'intent-0001', chainId: 100, sender: '0x' + 'BB'.repeat(20), nonce: 7 };
     expect(sc.corePayload(KINDS.INTENT_CLOSE, null, { ...intent, hashes: ['0x' + 'AB'.repeat(32)] })).toEqual({
       payload: { intent_id: 'intent-0001', chain_id: '100', sender: '0x' + 'bb'.repeat(20), nonce: '7', hashes: ['0x' + 'ab'.repeat(32)] },
@@ -428,18 +437,12 @@ describe("signing-confirmation: the core's kinds", () => {
     expect(mockCore.outstanding()).toBe(0);
   });
 
-  test("a Safe's send is spent through the core, for the Safe approval its signatures present (APB-1c)", async () => {
-    const request = { tx: { to: TX.to, value: '5', data: '0x' }, chainId: 100 };
-    const { token } = await sc.issueConfirmation(KINDS.SAFE_SEND, 9, request);
-    const spent = await sc.spendSafeConfirmation(sc.confirmationFor(token, KINDS.SAFE_SEND, 9, request));
-    expect(spent).toEqual({ bound: true, approval: { id: expect.stringMatching(/^[0-9a-f]{32}$/), page: null } });
-    // Held, not ended: the owners and the executor present it.
-    expect(mockCore.calls.map((call) => call.method)).toEqual(['approval.issue', 'approval.spend']);
-    expect(mockCore.openSafeApprovals()).toBe(1);
-    // As `{ safe }`, the wallet's as main itself.
-    expect(sc.safeAuthorization(spent.approval)).toEqual({ authorization: { safe: spent.approval.id }, page: null });
-    const page = { origin: 'https://app.example', top_origin: 'https://app.example', frame: 1, navigation: 2, agent: false };
-    expect(sc.safeAuthorization({ id: spent.approval.id, page })).toEqual({ authorization: { safe: spent.approval.id }, page });
+  test("a Safe's send binds design 0016's form only: the legacy form is refused unsent, and no Safe approval is spent", async () => {
+    const legacy = { tx: { to: TX.to, value: '5', data: '0x' }, chainId: 100 };
+    await expect(sc.issueConfirmation(KINDS.SAFE_SEND, 9, legacy)).rejects.toThrow('Transaction is required');
+    expect(mockCore.calls).toEqual([]);
+    expect(sc.spendSafeConfirmation).toBeUndefined();
+    expect(sc.safeAuthorization).toBeUndefined();
   });
 });
 

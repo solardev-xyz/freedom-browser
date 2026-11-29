@@ -62,6 +62,45 @@ function chainDriver() {
   return driver;
 }
 
+/**
+ * The process a request whose reads the core makes itself goes to (a
+ * Safe's `safe.*`, a site's Safe send: wallet/safe/), once its chain data
+ * is configured (`servingGeneration`): its client generation, which the
+ * request goes to alone (`client.requestTo`). Null while the core runs no
+ * chain data: the request goes as any other. Rejects `core_unavailable`,
+ * sending nothing, when that process is gone meanwhile.
+ */
+function chainServingGeneration() {
+  return servingGeneration(config);
+}
+
+/**
+ * The client generation of the process `chainConfig` serves, once its
+ * chain data is configured (the chain configuration's `whenServing`: its
+ * first snapshot sent and each Myotis chain's readiness told), for a
+ * request sent before it would find no endpoint, and fail as unverified.
+ * Before the core's first handshake, the process that handshake starts.
+ *
+ * The request belongs to that process (Codex r2 on #1399): one that exits
+ * while the request waits fails it, `core_unavailable`, rather than
+ * passing it to its replacement, whose chain data isn't configured yet. A
+ * process still running whose configuration failed gets the request,
+ * which it answers. Null without a chain configuration (the core runs no
+ * chain data).
+ *
+ * @param {ChainConfig|null} chainConfig
+ * @returns {Promise<object|null>} the generation, for `client.requestTo`
+ */
+async function servingGeneration(chainConfig) {
+  if (!chainConfig) return null;
+  const { client } = chainConfig;
+  if (!chainConfig.core) await client.whenReady();
+  const pinned = chainConfig.core?.gen ?? null;
+  if (pinned && (await chainConfig.whenServing()) === pinned) return pinned;
+  if (pinned && client.serves(pinned)) return pinned;
+  throw client.unavailable('The identity core restarted before its chain data was configured');
+}
+
 /** A registry change (network-ipc's refreshDownstream): the core gets
  * every chain's snapshot again, ahead of the calls made after it. */
 function chainSettingsChanged() {
@@ -86,4 +125,6 @@ module.exports = {
   chainDriver,
   chainSettingsChanged,
   checkEndpointChain,
+  chainServingGeneration,
+  servingGeneration,
 };

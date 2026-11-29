@@ -45,6 +45,7 @@ const {
   coredBinaries,
   digests,
   openFiles,
+  takePreviousHello,
   watchWrites,
   SET_A_WRITES,
 } = require('../../test/helpers/store-handover');
@@ -128,6 +129,7 @@ function makeCore(root, { binary = current, storeMoved } = {}) {
     grantArgs: binary !== previous,
   });
   if (storeMoved) client.service = _internal.coreService(storeMoved);
+  if (binary === previous) takePreviousHello(client);
   return client;
 }
 

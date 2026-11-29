@@ -78,8 +78,6 @@ const identityMock = () => ({
   getWalletRecord: (index) => RECORDS[index] ?? null,
   isHardwareWalletIndex: () => false,
   isVaultUnlocked: () => true,
-  addSafeWallet: jest.fn(async (name, params) => ({ index: 9, name, type: 'safe', ...params })),
-  markSafeDeployed: jest.fn(async () => {}),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 });
 
@@ -224,91 +222,9 @@ const POOLS = [
   ],
 ];
 
-const SAFE_TX = { to: '0x' + '22'.repeat(20), value: '1', data: '0x' };
-
-// Each renderer-facing handler whose service reads the chain through main's
-// providers, with the arguments that reach that read. Creating a Safe reads
-// no chain (#1066), so it isn't one of them.
-const HANDLERS = [
-  ['wallet:get-safe-status', (ipc) => ipc.invoke('wallet:get-safe-status', 5)],
-  ['wallet:activate-safe', (ipc) => ipc.invoke('wallet:activate-safe', 5, {})],
-  [
-    'wallet:safe-send',
-    async (ipc) => {
-      const minted = await ipc.invoke('wallet:confirm-signing', 'safe-send', 6, {
-        tx: SAFE_TX,
-        chainId: 100,
-      });
-      expect(minted).toMatchObject({ success: true });
-      return ipc.invoke('wallet:safe-send', 6, SAFE_TX, {}, 100, { confirmation: minted.token });
-    },
-  ],
-  [
-    'wallet:safe-execute',
-    (ipc) => {
-      fs.writeFileSync(
-        path.join(userDataDir, 'safe-pending.json'),
-        JSON.stringify({
-          6: {
-            safeAddress: SAFE,
-            chainId: 100,
-            safeTxHash: '0x' + 'ab'.repeat(32),
-            safeTxData: { nonce: '0' },
-            signatures: [],
-            threshold: 1,
-            display: {},
-            createdAt: 1,
-          },
-        })
-      );
-      return ipc.invoke('wallet:safe-execute', 6, {});
-    },
-  ],
-];
-
-// The reads the core serves (networks/chain-data.js): no code at the Safe,
-// verified, a gas estimate and a fee quote. So a Safe's status and
-// activation reach main's providers for the executor's balance (#1066 moved
-// the Safe's code read to the core).
-const coreChainData = () => ({
-  ...jest.requireActual('../networks/chain-data'),
-  request: jest.fn(async (_chainId, method) => {
-    if (method === 'eth_getCode') return { result: '0x', source: 'colibri', verified: true };
-    if (method === 'eth_estimateGas') return { result: '0x30d40', source: 'quorum', verified: true };
-    throw new Error(`unexpected core read ${method}`);
-  }),
-  getFeeQuote: jest.fn(async () => ({
-    type: 'eip1559',
-    maxFeePerGas: '2000000000',
-    maxPriorityFeePerGas: '1000000000',
-    source: 'quorum',
-  })),
-});
-
 describe.each(POOLS)('wallet handlers on %s', (_pool, shape) => {
-  test.each(HANDLERS)('%s answers without the key or the URL', async (_channel, call) => {
-    await writePool(shape);
-    const ipc = await loadWalletIpc({ [require.resolve('../networks/chain-data')]: coreChainData });
-
-    const answer = await call(ipc);
-
-    expect(answer).toMatchObject({ success: false });
-    expectNoKey(answer);
-    // The failure is the endpoints': each was asked.
-    for (const { hits } of endpoints) expect(hits.length).toBeGreaterThan(0);
-    expect(String(answer.error)).toMatch(/No RPC endpoint for Gnosis Chain answered/);
-  });
-
-  test('wallet:create-safe asks no endpoint: the address is the pinned one (#1066)', async () => {
-    await writePool(shape);
-    const ipc = await loadWalletIpc();
-
-    const answer = await ipc.invoke('wallet:create-safe', 'New', [0], 1);
-
-    expect(answer).toMatchObject({ success: true, wallet: { threshold: 1, owners: [0] } });
-    for (const { hits } of endpoints) expect(hits).toEqual([]);
-  });
-
+  // A Safe's handlers read no chain through main's providers: the identity
+  // core reads it (freedom-core design 0016), so they aren't among these.
   test('wallet:test-provider answers without the key or the URL', async () => {
     await writePool(shape.map((entry) => ({ ...entry, healthy: 1 })));
     const ipc = await loadWalletIpc();
@@ -409,22 +325,21 @@ describe('a key taken out while a request built with it is in flight (PRF-6(e))'
     const log = require('../logger');
     for (const level of ['error', 'warn', 'info', 'log']) jest.spyOn(log, level).mockImplementation(() => {});
 
-    // What the Safe handlers send the renderer (getEip1193Provider).
-    const inFlight = providers
-      .getEip1193Provider(100)
-      .request({ method: 'eth_blockNumber' })
-      .then(() => null, (err) => err);
+    // What main's provider pool sends the renderer (wallet:test-provider).
+    const inFlight = providers.testProvider(100);
     while (held.pending.length < 1) await new Promise((resolve) => setImmediate(resolve));
 
     await expect(change(rpc)).resolves.toEqual({ success: true });
     expect(rpc.cachedApiKeys().get('test-keyed')).not.toBe(KEY);
     held.release();
-    const err = await inFlight;
+    const answer = await inFlight;
 
-    expect(err).toBeInstanceOf(Error);
-    // The node's text is kept, the key cut out of it.
-    expect(err.message).toBe('invalid key [key redacted]');
-    expect(err.code).toBe(-32000);
+    // The renderer hears the pool's own words, nothing of the node's text.
+    expect(answer).toEqual({
+      success: false,
+      error: 'No RPC endpoint for Gnosis Chain answered',
+      code: 'RPC_UNAVAILABLE',
+    });
     // Main's per-attempt log of an ethers error quoting the old key.
     await expect(
       providers.withRetry(
@@ -440,7 +355,7 @@ describe('a key taken out while a request built with it is in flight (PRF-6(e))'
     );
     expect(logged).toContain('[key redacted]');
     expect(logged).not.toContain(KEY);
-    expect(JSON.stringify({ message: err.message, data: err.data })).not.toContain(KEY);
+    expect(JSON.stringify(answer)).not.toContain(KEY);
   });
 });
 
@@ -578,7 +493,7 @@ describe("the wallet handlers' own redaction", () => {
 
   test('a reply that quotes an RPC error has neither the URL nor the key', async () => {
     const ipc = await loadWalletIpc({
-      [require.resolve('./safe/safe-service')]: () => ({
+      [require.resolve('./safe/core-accounts')]: () => ({
         getSafeStatus: jest.fn(async () => {
           throw ethersError(KEYED);
         }),

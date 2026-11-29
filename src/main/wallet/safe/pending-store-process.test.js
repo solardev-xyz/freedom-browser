@@ -4,9 +4,8 @@
  * core processes: the copy belongs to one process. A process that exits is
  * marked ended at once (ServiceClient's `onChildExit`), while the client
  * tells its `exit` only once its output has closed (or drained): from the
- * first, nothing reads the copy, and a write begun in that window never
- * reaches the next process ahead of its load, nor over an entry it holds
- * otherwise (Codex round 3 on #1298).
+ * first, nothing reads the copy (Codex round 3 on #1298). Main writes
+ * nothing to the store: the core's Safe steps do.
  */
 
 const os = require('os');
@@ -58,15 +57,14 @@ class FakeProcess extends EventEmitter {
 
   handle(message) {
     this.requests.push(message.method);
-    // Held: received, never answered (the process exits first).
-    if (message.method === this.hold) return;
-    const { index, entry: value } = message.params || {};
+    const { index } = message.params || {};
     let result;
     switch (message.method) {
       case 'core.hello':
         result = {
           protocol: 2,
           core_version: '0.1.0',
+          safe3: true,
           capabilities: ['streams'],
           store_moved: message.params.store_moved,
         };
@@ -78,14 +76,6 @@ class FakeProcess extends EventEmitter {
         result = {
           entry: this.store[index] ? JSON.parse(JSON.stringify(this.store[index])) : null,
         };
-        break;
-      case 'safe_pending.set':
-        this.store[index] = JSON.parse(JSON.stringify(value));
-        result = { durable: true };
-        break;
-      case 'safe_pending.clear':
-        result = { cleared: index in this.store, durable: true };
-        delete this.store[index];
         break;
       default:
         result = {};
@@ -196,73 +186,7 @@ test("from the process's exit, before the client tells it, nothing reads the cop
   await pendingStore.ready;
   // Confirmed as it was by the next process's load: the same object.
   expect(pendingStore.getPending(5)).toBe(core.held);
-});
-
-test("a write begun in that window reaches neither process, and never the next one's different entry", async () => {
-  const second = { 5: entry('0x55') };
-  const core = await exitedWithOutputOpen({ 5: entry('0x05') }, second);
-  core.held.signatures = [{ signer: '0x1', data: '0x01' }];
-  const writing = pendingStore.setPending(5, core.held);
-  await tick();
-  await restart(core);
-  await expect(writing).rejects.toMatchObject({ code: 'SAFE_DISCARDED' });
+  // Each process is only read, by its own load.
   expect(storeRequests(core.processes[0])).toEqual(['safe_pending.list', 'safe_pending.get']);
   expect(storeRequests(core.processes[1])).toEqual(['safe_pending.list', 'safe_pending.get']);
-  expect(second).toEqual({ 5: entry('0x55') });
-  expect(pendingStore.getPending(5)).toEqual(entry('0x55'));
-});
-
-test("a write begun in that window over an entry the next process's load keeps goes to that process, after its load", async () => {
-  const second = { 5: entry('0x05') };
-  const core = await exitedWithOutputOpen({ 5: entry('0x05') }, second);
-  const writing = pendingStore.setPending(5, entry('0x05', [{ signer: '0x1', data: '0x01' }]));
-  await tick();
-  await restart(core);
-  await writing;
-  expect(storeRequests(core.processes[0])).toEqual(['safe_pending.list', 'safe_pending.get']);
-  expect(storeRequests(core.processes[1])).toEqual([
-    'safe_pending.list',
-    'safe_pending.get',
-    'safe_pending.set',
-  ]);
-  expect(second[5].signatures).toHaveLength(1);
-});
-
-test('a write in flight when its process exits fails, and its read back goes to that process only, never to the next one ahead of its load', async () => {
-  const second = { 5: entry('0x55') };
-  const core = makeCore([{ 5: entry('0x05') }, second]);
-  mockCore.client = core.client;
-  pendingStore.attachCore(core.client);
-  await core.client.start();
-  await pendingStore.ready;
-  const held = pendingStore.getPending(5);
-  core.processes[0].hold = 'safe_pending.set';
-  const writing = pendingStore.setPending(5, entry('0x05', [{ signer: '0x1', data: '0x01' }]));
-  await until(() => core.processes[0].requests.includes('safe_pending.set'));
-  const told = jest.fn();
-  core.client.on('exit', told);
-  core.processes[0].emit('exit', 1, null);
-  expect(pendingStore.getPending(5)).toBeNull();
-  // Its output closes: the request in flight fails, its outcome unknown.
-  core.processes[0].close();
-  await expect(writing).rejects.toMatchObject({ code: 'core_unavailable' });
-  await until(() => told.mock.calls.length === 1);
-  core.runTimers(RESTART_DELAYS_MS[0]);
-  await until(() => core.processes.length === 2 && core.client.state === 'ready');
-  await pendingStore.ready;
-  // The next process was asked nothing before its own load.
-  expect(storeRequests(core.processes[1])).toEqual(['safe_pending.list', 'safe_pending.get']);
-  expect(pendingStore.getPending(5)).not.toBe(held);
-  expect(pendingStore.getPending(5)).toEqual(entry('0x55'));
-});
-
-test("a clear begun in that window never clears the next process's different entry", async () => {
-  const second = { 5: entry('0x55') };
-  const core = await exitedWithOutputOpen({ 5: entry('0x05') }, second);
-  const clearing = pendingStore.clearPending(5);
-  await tick();
-  await restart(core);
-  await expect(clearing).rejects.toMatchObject({ code: 'SAFE_DISCARDED' });
-  expect(storeRequests(core.processes[1])).toEqual(['safe_pending.list', 'safe_pending.get']);
-  expect(second).toEqual({ 5: entry('0x55') });
 });

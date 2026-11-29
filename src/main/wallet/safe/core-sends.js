@@ -1,9 +1,6 @@
 /**
- * The wallet's own Safe sends on the core's Safe backend (freedom-core
- * design 0016, SAFE-3's PRs 4a and 4b; FREEDOM_SAFE_BACKEND=core,
- * development builds only: safe-backend-kind.js). safe-transactions.js
- * routes its steps here on the core, and keeps today's protocol-kit path
- * on js.
+ * A Safe's sends, run by freedom-cored (freedom-core design 0016, SAFE-3's
+ * PRs 4a, 4b and 7): safe-transactions.js routes its steps here.
  *
  * - **Prepared, approved, then minted.** A send the chrome composed is
  *   built by the core first, `safe.prepare` as main's own (`shell`): the
@@ -33,7 +30,11 @@
  *   ledger-owners.js) signs under main's binding of the pending entry's
  *   fields to the approval record below, and with no record the board
  *   confirms the SafeTx again first (SAFE_APPROVAL_NEEDED). A phone owner
- *   is the core's own refusal.
+ *   (phone-owners.js; cored 0.35.0) the same way: `safe.sign_owner` opens
+ *   the owner's phone job, which main relays to the chrome under that
+ *   binding, and the core's `phone.result` answers the board's state. Main
+ *   holds the Safe's step through the phone's wait, as the core holds the
+ *   Safe.
  * - **A discard** is `safe.discard`, naming the SafeTx the board showed.
  *   Every board step names that SafeTx, its sweep included: one that names
  *   none is refused here, unsent, so a step never acts on a SafeTx that
@@ -87,14 +88,13 @@
  *   Safe's send reservation and presents `{ token, handle }` to
  *   `safe.propose` under `page`, with the page's PageContext; the page's
  *   board follows (page-core-sends.js). Its execution runs past the site's
- *   guard (`execute`, below), as main's own path's does.
+ *   guard (`execute`, below).
  *
- * Each step holds main's own step exclusion for the Safe, as today's path
- * does, and then reads the core's entry into main's read-only copy
- * (pending-store.js `refreshPending`; the SAFE-3 plan's point 3, the copy
- * a Ledger owner's binding reads, ledger-owners.js). A refusal of the
- * core's keeps its code (wallet/safe/errors.js): nothing here falls back
- * to main's own path.
+ * Each step holds main's own step exclusion for the Safe
+ * (safe-approvals.js), and then reads the core's entry into main's
+ * read-only copy (pending-store.js `refreshPending`; the SAFE-3 plan's
+ * point 3, the copy a Ledger owner's binding reads, ledger-owners.js). A
+ * refusal of the core's keeps its code (wallet/safe/errors.js).
  *
  * - **The approval records** (SAFE-3's PR 6, the plan's point 5;
  *   approval-records.js, in memory only): at the user's decision, before
@@ -104,9 +104,10 @@
  *   prepare too, so a SafeTx that doesn't hash to it is never shown). The
  *   record is dropped on a failed mint or propose, before `safe.discard`,
  *   when `safe.execute` answers the SafeTx superseded, and before
- *   `safe.executed` (`approvalRecords`, below). A Ledger owner's
- *   signature is bound to it (ledger-owners.js), and the board's "confirm
- *   again" step for a Ledger owner records it anew (`confirmAgain`).
+ *   `safe.executed` (`approvalRecords`, below). A Ledger or phone owner's
+ *   signature is bound to it (ledger-owners.js, phone-owners.js), and the
+ *   board's "confirm again" step for either records it anew
+ *   (`confirmAgain`).
  */
 
 const crypto = require('crypto');
@@ -123,7 +124,16 @@ const {
 } = require('./errors');
 const records = require('./approval-records');
 const ledgerOwners = require('./ledger-owners');
+const phoneOwners = require('./phone-owners');
 const safeApprovals = require('./safe-approvals');
+
+/**
+ * A Safe execution's intent key (transaction-service's
+ * signAndSendTransaction): a retry of the same SafeTx's execution sends the
+ * held intent's own bytes again at its one nonce instead of signing anew
+ * (intent-ipc.js takes the Safe's step for a held one by the key).
+ */
+const execIntentKey = (chainId, safeTxHash) => `safe-exec:${chainId}:${safeTxHash.toLowerCase()}`;
 
 // The SafeTxs main minted a wallet `safe-send` for, by token: { safeIndex,
 // payload: { chainId, safeTx, safeTxHash }, expiresAt }. Bounded as the
@@ -376,9 +386,17 @@ function readUnchanged(safeIndex) {
   setups.delete(safeIndex);
 }
 
-/** A step's answer, the board's state: kept for the Safe, and returned as main shows it. */
-function remember(safeIndex, answer) {
-  if (!isState(answer) || answer.safeIndex !== safeIndex) {
+/**
+ * A step's answer, the board's state: kept for the Safe, and returned as
+ * main shows it. A step that named its SafeTx (`safeTxHash`) takes only
+ * that SafeTx's state: another is a faulty core's, kept nowhere.
+ */
+function remember(safeIndex, answer, safeTxHash = null) {
+  if (
+    !isState(answer) ||
+    answer.safeIndex !== safeIndex ||
+    (safeTxHash !== null && !sameHash(answer.safeTxHash, safeTxHash))
+  ) {
     throw new Error("The identity core answered no state of this account's transaction");
   }
   const { durable, ...state } = answer;
@@ -432,7 +450,7 @@ async function confirmWalletSend({ sender, safeIndex, request, approvals }) {
   if (!approvals) return confirmOnChrome(safeIndex, request);
   const payload = await prepare(safeIndex, request);
   const outcome = await approvals.confirm(
-    { sender, kind: signing().KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false, built: true },
+    { sender, kind: signing().KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false },
     () => mint(safeIndex, payload)
   );
   return outcome.approved
@@ -563,7 +581,7 @@ async function propose({ safeIndex, tx, chainId, display, authorization }) {
     // The core read the Safe and marked the entry it wrote.
     readUnchanged(safeIndex);
     unmarked.delete(safeIndex);
-    return remember(safeIndex, answer);
+    return remember(safeIndex, answer, safeTxHash);
   } catch (err) {
     await approvalRecords.dropped(safeIndex, safeTxHash, 'propose_failed');
     // Burnt by the core however its propose ended; one never sent is burnt here.
@@ -656,7 +674,7 @@ async function proposeForSite({ safeIndex, payload, token, handle, page, display
     // A fresh site proposal is the site's, whatever an earlier one with the
     // same hash was withdrawn from.
     withdrawn.delete(String(safeTxHash).toLowerCase());
-    return remember(safeIndex, answer);
+    return remember(safeIndex, answer, safeTxHash);
   } catch (err) {
     await approvalRecords.dropped(safeIndex, safeTxHash, 'propose_failed');
     // Burnt by the core however its propose ended; one never sent is burnt here.
@@ -701,9 +719,10 @@ function cachedState(safeIndex) {
  * proposal authorized them, so `approval` is refused. An entry from an
  * older version (`olderEntry`) is refused, unsent, SAFE_NOT_PROPOSED, as
  * the core would refuse it. A Ledger owner signs under main's binding
- * (ledger-owners.js `signPending`): with no approval record that binds the
- * pending SafeTx, SAFE_APPROVAL_NEEDED, unsent, for the board to confirm it
- * again.
+ * (ledger-owners.js `signPending`), and a phone owner through its phone
+ * job under the same binding (phone-owners.js `signPending`), each by main's
+ * own record of the owner: with no approval record that binds the pending
+ * SafeTx, SAFE_APPROVAL_NEEDED, unsent, for the board to confirm it again.
  */
 async function signOwner(safeIndex, ownerIndex, { safeTxHash = null, approval = null } = {}) {
   if (approval !== null) throw new Error('This transaction was not confirmed');
@@ -714,12 +733,14 @@ async function signOwner(safeIndex, ownerIndex, { safeTxHash = null, approval = 
     throw codedError(plainText(SAFE_NOT_PROPOSED), SAFE_NOT_PROPOSED);
   }
   const ledger = owner !== undefined && ledgerOwners.isLedgerOwner(owner);
+  const phone = owner !== undefined && !ledger && phoneOwners.isPhoneOwner(owner);
   safeApprovals.beginStep(safeIndex);
   try {
-    const answer = ledger
-      ? await ledgerOwners.signPending(safeIndex, owner, named)
-      : await vault().safe.signOwner({ safe: safeIndex, owner, safe_tx_hash: named });
-    return remember(safeIndex, answer);
+    let answer;
+    if (ledger) answer = await ledgerOwners.signPending(safeIndex, owner, named);
+    else if (phone) answer = await phoneOwners.signPending(safeIndex, owner, named);
+    else answer = await vault().safe.signOwner({ safe: safeIndex, owner, safe_tx_hash: named });
+    return remember(safeIndex, answer, named);
   } catch (err) {
     throw learned(safeIndex, named, err);
   } finally {
@@ -1096,7 +1117,7 @@ async function execute(safeIndex, { feeConfirmation = null, safeTxHash = null, a
     if (!Number.isSafeInteger(chainId) || chainId <= 0) {
       throw new Error("The identity core answered no state of this account's transaction");
     }
-    const intentKey = require('./safe-executor').execIntentKey(chainId, named);
+    const intentKey = execIntentKey(chainId, named);
     // A site's SafeTx (SAFE-3's PR 7) executes for the site only past its
     // request's guard (`underSiteGuard`); one withdrawn from its site is
     // the wallet's own.
@@ -1126,8 +1147,8 @@ function siteOf(state) {
 }
 
 /**
- * A site's SafeTx executed for the site (SAFE-3's PR 7), as main's own path
- * runs it (safe-transactions.js `guardSiteSafeSend`): only past its page
+ * A site's SafeTx executed for the site (SAFE-3's PR 7; safe-transactions.js
+ * `guardSiteSafeSend`): only past its page
  * request's guard, which checks the site's name and key, its grant and the
  * requesting document and runs the execution in the same run as its last
  * check, and again after the executor's signature, before the first commit
@@ -1177,7 +1198,7 @@ async function withdrawSite(state, intentKey) {
  * `safe.execute` through the broadcast): `{ superseded }`, the board's
  * state, or `{ executed: { hash, explorerUrl } }`. For a site's SafeTx
  * (`site`, past its `guard`), the site's turn is taken until the commit
- * (D12, as main's own path takes it), the payment is recorded under the
+ * (D12), the payment is recorded under the
  * site, and `guard` runs again before the commit.
  */
 async function executeOnce(safeIndex, { state, record, named, chainId, intentKey, confirmed, site, guard, asker, setToken }) {
@@ -1275,9 +1296,9 @@ async function executeOnce(safeIndex, { state, record, named, chainId, intentKey
 }
 
 /**
- * The board's "confirm again" for a Ledger owner of Safe `safeIndex` with
- * no approval record (the SAFE-3 plan's point 6; ledger-owners.js
- * `confirmAgain`): the pending SafeTx `safeTxHash` shown in window
+ * The board's "confirm again" for a Ledger or phone owner of Safe
+ * `safeIndex` with no approval record (the SAFE-3 plan's point 6;
+ * ledger-owners.js `confirmAgain`, which records it for either): the pending SafeTx `safeTxHash` shown in window
  * `windowId`'s approvals document from the entry's fields, recorded on the
  * user's approval, nothing minted. Refused (SAFE_BUSY) while a step of the
  * Safe runs. Resolves whether it was approved.
@@ -1303,6 +1324,7 @@ function _reset() {
 
 module.exports = {
   SAFE_TX_PREPARED,
+  execIntentKey,
   approvalRecords,
   cachedState,
   MAX_FEE_ASKS,

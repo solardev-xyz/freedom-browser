@@ -12,7 +12,7 @@
  *   recovery couldn't finish.
  * - **`grant_root`** (design 0012, "The files (Q10)") is the directory of
  *   the profile's four permission files, as an absolute, normalized path:
- *   the core reads them there at its checks. The pinned core (0.34.0)
+ *   the core reads them there at its checks. The pinned core (0.35.0)
  *   requires it, as every core from 0.14.0 (APR-3) does, and answers a hello
  *   without it, or with a relative path, with `invalid_argument` and exits
  *   76, so a client can't be made without one.
@@ -27,7 +27,7 @@
  *   `.migrated` shows the import committed. Cores from 0.24.0 (PRF-8-lite)
  *   take it; an older core ignores it, as it ignores every hello member it
  *   doesn't know, and reads the receipts under `grant_root`. From 0.29.0
- *   (freedom-core design 0015 D10), so the pinned 0.34.0 too, the core
+ *   (freedom-core design 0015 D10), so the pinned 0.35.0 too, the core
  *   copies a moved profile's legacy `publish-history.json` into the
  *   Freedom root the same way, and imports the copy, since every hello
  *   names `swarm_stores` in `store_moved` (`STORE_MOVED`): main has no
@@ -37,7 +37,7 @@
  *   client appends `--grant-root <grant_root>` and, with `user_data_dir`,
  *   `--user-data-dir <user_data_dir>` to the spawn's arguments itself,
  *   from the same normalized values the hello sends, so the two can't
- *   disagree. The pinned core (0.34.0) requires `--grant-root`, confines
+ *   disagree. The pinned core (0.35.0) requires `--grant-root`, confines
  *   itself to it before it reads the hello, and answers a hello whose
  *   `grant_root` or `user_data_dir` differs from them (one given on only
  *   one side included) with `invalid_argument`, then exits 76. 0.27.0 took
@@ -77,23 +77,20 @@
  *   so on a core that didn't take the store they fail `requirement_unmet`
  *   in main and are never written to it. An echo naming a store main
  *   didn't send, or one twice, fails the hello.
- * - **`safe3`** (freedom-core design 0016, SAFE-3's C1): `true` only on
- *   the core's Safe backend (wallet/safe/safe-backend-kind.js, read once
- *   per process, as the Swarm backend is), main's word that its Safe runs
- *   on the core. Under it a site's Safe send is prepared before its prompt
- *   and answers design 0016's `safe-send`, `approval.issue` mints no
- *   `executor-send` and no legacy `safe-send`, `approval.spend` spends no
- *   legacy `safe-send`, and `sign.transaction` under `shell` signs a
- *   Safe's deployment only with its `executor-send` token. On js the hello
- *   never names it, so packaged builds keep main's own Safe path. A core
- *   that took it echoes `safe3: true` (cored 0.32.0); one before it
- *   ignores the field, and its answer, without it, reads as not taken
- *   (`safe3: false`), so a site's `safe.propose` (`requiresSafe3`) fails
- *   `requirement_unmet` in main. An echo main didn't ask for fails the
- *   hello.
+ * - **`safe3`** (freedom-core design 0016, SAFE-3's C1): always `true`,
+ *   main's word that its Safes run on the core, in every build. Under it a
+ *   site's Safe send is prepared before its prompt and answers design
+ *   0016's `safe-send`, `approval.issue` mints no `executor-send` and no
+ *   legacy `safe-send`, `approval.spend` spends no legacy `safe-send`, and
+ *   `sign.transaction` under `shell` signs a Safe's deployment only with
+ *   its `executor-send` token. A core that took it echoes `safe3: true`
+ *   (cored 0.32.0). With no Safe path left in main, the echo is required:
+ *   an answer without it (a core before 0.32.0, which ignores the field)
+ *   or with anything but `true` fails the hello, so no Safe request ever
+ *   goes to a process that runs Safes another way.
  * - **The protocol** is 2 (design 0009), the only one the client speaks.
  *   Main and the core ship pinned together (0001), and the pinned core
- *   (0.34.0) speaks only 2: it answers a hello at any other protocol,
+ *   (0.35.0) speaks only 2: it answers a hello at any other protocol,
  *   1 included, with `protocol_mismatch` and exits 76. A core that answers
  *   another protocol is a mismatch too: main fails, and doesn't restart it.
  *   Protocol 1 is gone (design 0009, Streams in the core), and a client
@@ -208,23 +205,12 @@ function validStoreEcho(value, sent) {
   return value;
 }
 
-/**
- * The hello answer's `safe3` (design 0016, C1): `true` once the core took
- * the field main declared (`declared`), `false` for an answer without it
- * (a core before 0.32.0, or a hello that didn't declare it); undefined for
- * a malformed one: anything but `true`, or `true` main didn't ask for.
- */
-function validSafe3Echo(value, declared) {
-  if (value === undefined) return false;
-  return value === true && declared === true ? true : undefined;
-}
-
 /** The public part of a valid hello result, or null: protocol 2, the
  * core's capabilities say `streams`, its `store_moved` echo names only
- * stores in `sent` (the hello's own `store_moved`), each once, its `safe3`
- * echo only one the hello declared (`safe3`), and its `confinement`, when
- * it sends one, is a report. */
-function validHello(result, sent = STORE_MOVED, safe3 = false) {
+ * stores in `sent` (the hello's own `store_moved`), each once, it echoes
+ * `safe3: true` (design 0016, C1: a core before 0.32.0 sends none), and
+ * its `confinement`, when it sends one, is a report. */
+function validHello(result, sent = STORE_MOVED) {
   if (!isObject(result) || result.protocol !== PROTOCOL_VERSION) return null;
   if (typeof result.core_version !== 'string' || !CORE_VERSION.test(result.core_version)) {
     return null;
@@ -244,8 +230,7 @@ function validHello(result, sent = STORE_MOVED, safe3 = false) {
   if (storeMoved === undefined) return null;
   const confinement = validCoreConfinement(result.confinement);
   if (confinement === undefined) return null;
-  const tookSafe3 = validSafe3Echo(result.safe3, safe3);
-  if (tookSafe3 === undefined) return null;
+  if (result.safe3 !== true) return null;
   return {
     protocol: PROTOCOL_VERSION,
     core_version: result.core_version,
@@ -253,7 +238,7 @@ function validHello(result, sent = STORE_MOVED, safe3 = false) {
     node_recovery: nodeRecovery,
     store_moved: Object.freeze([...storeMoved]),
     confinement,
-    safe3: tookSafe3,
+    safe3: true,
   };
 }
 
@@ -312,12 +297,11 @@ function validNodeRecovery(value) {
 
 /**
  * freedom-cored, as the shared client supervises it, with the hello naming
- * `storeMoved` (`STORE_MOVED`; tests name others) and taking an echo of those names only, and declaring
- * `safe3` only when `safe3` is true (the process's Safe backend is the
- * core's), taking its echo only then.
+ * `storeMoved` (`STORE_MOVED`; tests name others) and taking an echo of
+ * those names only, and declaring `safe3` (design 0016, C1: a Safe runs
+ * only on the core).
  */
-function coreService(storeMoved = STORE_MOVED, { safe3 = false } = {}) {
-  const declared = safe3 === true;
+function coreService(storeMoved = STORE_MOVED) {
   return Object.freeze({
     label: '[Core]',
     noun: 'core',
@@ -345,10 +329,10 @@ function coreService(storeMoved = STORE_MOVED, { safe3 = false } = {}) {
       // API keys (PRF-6(e)); and the Swarm stores (design 0015, D3). The core
       // echoes those it took; 0.22.0 ignores the field.
       store_moved: [...storeMoved],
-      // SAFE-3's field (design 0016, C1): only on the core's Safe backend.
-      ...(declared ? { safe3: true } : {}),
+      // SAFE-3's field (design 0016, C1): Freedom's Safes run on the core.
+      safe3: true,
     }),
-    validHello: (result) => validHello(result, storeMoved, declared),
+    validHello: (result) => validHello(result, storeMoved),
     shutdownMethod: 'core.shutdown',
     fragments: (hello) => hello.capabilities.includes('fragments'),
     // Streams both ways once the hello is valid, which says `streams`
@@ -367,21 +351,18 @@ function coreService(storeMoved = STORE_MOVED, { safe3 = false } = {}) {
 const CORE_SERVICE = coreService();
 
 /**
- * The service for a process whose hello names `storeMoved`, and declares
- * `safe3` when it is true: the shared one for the build's set A alone,
- * without `safe3`.
+ * The service for a process whose hello names `storeMoved`: the shared one
+ * for the build's own stores (`STORE_MOVED`).
  */
-function coreServiceFor(storeMoved, safe3 = false) {
-  return storeMoved === STORE_MOVED && safe3 !== true
-    ? CORE_SERVICE
-    : coreService(storeMoved, { safe3: safe3 === true });
+function coreServiceFor(storeMoved) {
+  return storeMoved === STORE_MOVED ? CORE_SERVICE : coreService(storeMoved);
 }
 
 /**
  * A site's `safe.propose`'s `requires` (design 0016, C1): only to a
- * process whose hello's `safe3` the core took, so a core that didn't (one
- * before 0.32.0) never gets one, and the request fails `requirement_unmet`
- * in main.
+ * process whose hello's `safe3` the core took. The hello itself requires
+ * the echo (`validHello`), so every process main writes to took it; this
+ * stays the request's own check.
  */
 function requiresSafe3(hello) {
   return hello?.safe3 === true;
@@ -435,10 +416,9 @@ class CoreClient extends ServiceClient {
     const userData = userDataDir === undefined ? null : path.resolve(userDataDir);
     const grantArgs = options.grantArgs !== false;
     const args = grantArgs ? withGrantArgs(options.args, root, userData) : options.args;
-    // SAFE-3's `safe3` (design 0016, C1): for a process the Safe switch,
-    // read once, runs on the core, and never on js.
-    const safe3 = require('../wallet/safe/safe-backend-kind').safeBackendKind() === 'core';
-    super({ ...options, args, service: coreServiceFor(STORE_MOVED, safe3) });
+    // The hello's stores: the build's (`STORE_MOVED`: set A and the Swarm
+    // stores); its `safe3` is always declared (`coreService`).
+    super({ ...options, args, service: coreServiceFor(STORE_MOVED) });
     this.autoLockMs = options.autoLockMs ?? 15 * 60 * 1000;
     this.grantRoot = root;
     this.userDataDir = userData;

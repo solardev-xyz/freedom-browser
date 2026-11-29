@@ -8,12 +8,15 @@
  * Safe's hosted service exists to manage. Collected signatures are just
  * bytes — safe to persist, useless without the Safe and its chain state.
  *
- * `safe-pending.json` has moved to the core (the hello's `store_moved`,
- * core/core-client.js): the core is its only writer, in today's text, and
- * main writes it nowhere. Main keeps a copy of the store as the core holds
- * it, so its reads stay synchronous (`getPending`, `listPendingIndexes`)
- * and an entry read is the same object while it lives, which the
- * signature loops check (`signature-collection.js`):
+ * `safe-pending.json` is the core's (the hello's `store_moved`,
+ * core/core-client.js): the core is its only writer, through its own Safe
+ * steps (`safe.propose`, `safe.sign_owner`, `safe.discard`,
+ * `safe.executed`: freedom-core design 0016), and main writes it nowhere
+ * (no `safe_pending.set` or `.clear`). Main keeps a read-only copy of the
+ * store as the core holds it (the SAFE-3 plan's point 3): what a Ledger
+ * owner's binding reads of the pending entry (ledger-owners.js), and the
+ * proposal mark of an entry from an older version (core-sends.js). Its
+ * reads stay synchronous (`getPending`, `listPendingIndexes`):
  * - **One core process at a time:** the copy is the store as the running
  *   core process loaded it (`attachCore`): `safe_pending.list`, then
  *   `safe_pending.get` for each index, at each `ready`, sent to that process
@@ -21,44 +24,31 @@
  *   has ended (marked at its exit, before the client's `exit` is told), or
  *   a new `ready`, until the next process's load has succeeded, the copy is
  *   unavailable: `getPending` answers null and
- *   `listPendingIndexes` none (design 0013's G29), and `ready`, which Safe
- *   flows and every write wait on, waits for that load. A load that fails
- *   rejects it, and nothing acts on the store until a load succeeds: each
- *   later wait tries one. An entry keeps its object only when the reload
- *   finds it as it was (the core's answer deep-equal to it); any other is a
- *   new object, so a loop that holds the old one stops.
- * - **Written through:** `setPending` and `clearPending` wait for the copy,
- *   send the change to the core and apply it to the copy only once the core
- *   has answered it, through the process the copy was loaded from only. A
- *   write queued before the core process changed waits for its successor's
- *   load, and any write is refused (SAFE_DISCARDED) unless the copy still
- *   holds the entry its caller read when its turn comes. A change the core refuses or reports failed
- *   (`storage`, the store as it was), or whose answer is lost (written or
- *   not), throws, and the index is read again from the core into a new
- *   object, so a loop that holds the old one stops; if the core can't
- *   answer that read, the new object is the entry as the core last
- *   confirmed it, until the next start of the core loads the store again.
- *   Nothing is sent again (design 0013's G9).
- * - **In turn:** loads, writes and their reads go to the core one at a
- *   time, each once the one before has answered, so a later answer is
- *   never overtaken by an earlier one.
+ *   `listPendingIndexes` none (design 0013's G29), and `ready` waits for
+ *   that load. A load that fails rejects it, and each later wait tries one.
+ *   An entry keeps its object only when the reload finds it as it was (the
+ *   core's answer deep-equal to it); any other is a new object.
+ * - **Read again** after each of the core's Safe steps (`refreshPending`):
+ *   the index from the core into the copy; if the core can't answer that
+ *   read, the entry as the core last confirmed it, until the next read.
+ * - **In turn:** loads and reads go to the core one at a time, each once
+ *   the one before has answered, so a later answer is never overtaken by
+ *   an earlier one.
  * - **A deleted Safe's entry** is cleared by the core itself, in
  *   `accounts.remove` (identity-manager.js `deleteDerivedWallet`), which
  *   then drops it from main's copy (`forgetPending`), or reads it again
  *   when the removal failed partway (`refreshPending`).
  */
 
-const { codedError, SAFE_DISCARDED } = require('./errors');
-
 const LOG = '[SafePending]';
 
 // Main's copy, as the core holds it: wallet index -> entry. Read only
 // while `available`.
 const cache = new Map();
-// Each entry's JSON text as the core last confirmed it: what a failed
-// write falls back to when the core can't be read.
+// Each entry's JSON text as the core last confirmed it: what a read again
+// falls back to when the core can't be read.
 const confirmed = new Map();
-// Main's requests to the store, one at a time.
+// Main's reads of the store, one at a time.
 let turn = Promise.resolve();
 // Each local drop (`forgetPending`) is counted: a load drops what it read
 // for an index forgotten since it began.
@@ -75,7 +65,7 @@ let waiter = null;
 let attachedCore = null;
 // The core process the copy was loaded from (vault-backend's opaque
 // `coreProcess()` mark; undefined where the backend has none): the copy is
-// read only while that process lives, and written only through it.
+// read only while that process lives.
 let loadedFrom;
 
 function vault() {
@@ -220,9 +210,8 @@ async function whenLoaded() {
 }
 
 /**
- * After a write that failed: the index as the core last confirmed it, as a
- * new object at once, then as the core answers it now. A read that fails
- * keeps the first.
+ * The index read again: as the core last confirmed it, as a new object at
+ * once, then as the core answers it now. A read that fails keeps the first.
  */
 async function readAgain(index, mark) {
   const text = confirmed.get(index);
@@ -240,14 +229,6 @@ async function readAgain(index, mark) {
     console.warn(
       `${LOG} A pending Safe transaction could not be read again (${err?.code || 'error'}):`,
       err?.message || err
-    );
-  }
-}
-
-function notDurable(what, reply) {
-  if (reply?.durable === false) {
-    console.warn(
-      `${LOG} ${what}, but it may not survive a power loss yet (the flush after the rename failed)`
     );
   }
 }
@@ -298,79 +279,6 @@ function getPending(safeIndex) {
   return (current() && cache.get(safeIndex)) || null;
 }
 
-// A write's turn that came while no core process's copy was loaded: it
-// waits for the running one's load and takes its turn again.
-const AGAIN = Symbol('again');
-
-function replaced() {
-  return codedError('This transaction was discarded or replaced', SAFE_DISCARDED);
-}
-
-/**
- * A write of `index`, sent in its turn (`send(mark)`, then `apply` once the
- * core has answered), on the copy the caller read: the entry it held then
- * (`basis`). It is sent only to the process the copy was loaded from, and
- * only while that process lives (the request fails, unsent, if it has
- * ended meanwhile: it never reaches a successor). When its turn comes with
- * no live process's copy loaded, it waits for the next load, never going
- * ahead of it. And it is sent only while the copy still holds the caller's
- * entry: one replaced since (a write before it, a read after a failure, a
- * reload that found another) is refused (SAFE_DISCARDED), nothing sent, so
- * no write lands over an entry its caller never read: the last writer
- * doesn't win.
- */
-async function write(index, send, apply) {
-  const basis = cache.get(index);
-  for (;;) {
-    await whenLoaded();
-    const done = await inTurn(async () => {
-      if (!current()) return AGAIN;
-      if (cache.get(index) !== basis) throw replaced();
-      const mark = loadedFrom;
-      let reply;
-      try {
-        reply = await send(mark);
-      } catch (err) {
-        await readAgain(index, mark);
-        throw err;
-      }
-      apply(reply);
-      return true;
-    });
-    if (done !== AGAIN) return;
-  }
-}
-
-/**
- * Sets the Safe's pending entry in the core, then in main's copy: `entry`
- * itself, which `getPending` answers from then on. Waits for the copy
- * first (see `write`), and rejects as that wait or the core's answer does,
- * with the index read again (see above).
- */
-function setPending(safeIndex, entry) {
-  return write(
-    safeIndex,
-    (mark) => vault().safePending.set(safeIndex, entry, mark),
-    (reply) => {
-      notDurable('A pending Safe transaction was saved', reply);
-      cache.set(safeIndex, entry);
-      confirmed.set(safeIndex, JSON.stringify(entry));
-    }
-  );
-}
-
-/** Clears the Safe's pending entry in the core, then in main's copy; rejects as `setPending` does. */
-function clearPending(safeIndex) {
-  return write(
-    safeIndex,
-    (mark) => vault().safePending.clear(safeIndex, mark),
-    (reply) => {
-      notDurable('A pending Safe transaction was cleared', reply);
-      drop(safeIndex);
-    }
-  );
-}
-
 /** Safe wallet indexes that currently have a pending SafeTx, ascending. */
 function listPendingIndexes() {
   return current() ? [...cache.keys()].sort((a, b) => a - b) : [];
@@ -387,8 +295,9 @@ function forgetPending(safeIndex) {
 }
 
 /**
- * The Safe's entry read again from the core, as after a failed write: for a
- * removal that failed after the core may have cleared it. Never rejects.
+ * The Safe's entry read again from the core: after each of the core's Safe
+ * steps (core-sends.js), and for a removal that failed after the core may
+ * have cleared it. Never rejects.
  */
 function refreshPending(safeIndex) {
   return inTurn(() => readAgain(safeIndex, current() ? loadedFrom : processMark()));
@@ -418,8 +327,6 @@ module.exports = {
   },
   attachCore,
   getPending,
-  setPending,
-  clearPending,
   listPendingIndexes,
   forgetPending,
   refreshPending,

@@ -19,7 +19,6 @@ const {
 
 // Cache providers by chain ID
 const providerCache = new Map();
-const eip1193Cache = new Map();
 
 // Provider configuration
 const PROVIDER_CONFIG = {
@@ -107,41 +106,6 @@ function createFallbackProvider(chainId) {
 }
 
 /**
- * EIP-1193 view of the chain's RPC pool, for libraries that consume a
- * `request` interface (e.g. protocol-kit). FallbackProvider exposes no
- * raw send, so this fails over URL-by-URL per request instead. Consumers
- * only read through it (eth_call / eth_getCode / eth_chainId) — writes
- * stay on the FallbackProvider paths — so retrying on the next URL is
- * always safe.
- *
- * The last failure is thrown as a provider RPC error (rpc-errors.js): a
- * node's JSON-RPC error with its code, text and data, or RPC_UNAVAILABLE.
- * The Safe handlers send its text to the renderer.
- *
- * @param {number} chainId
- * @returns {{request: (args: {method: string, params?: any[]}) => Promise<any>}}
- */
-function getEip1193Provider(chainId) {
-  if (!eip1193Cache.has(chainId)) {
-    const providers = createProviderPool(chainId);
-    eip1193Cache.set(chainId, {
-      request: async ({ method, params }) => {
-        let lastError;
-        for (const provider of providers) {
-          try {
-            return await provider.send(method, params ?? []);
-          } catch (err) {
-            lastError = err;
-          }
-        }
-        throw providerRpcError(lastError, chainId, chainName(chainId));
-      },
-    });
-  }
-  return eip1193Cache.get(chainId);
-}
-
-/**
  * Sleep helper for retries
  */
 function sleep(ms) {
@@ -218,14 +182,11 @@ function getProvider(chainId) {
  */
 function clearProviderCache(chainId) {
   if (chainId !== undefined) {
-    for (const cache of [providerCache, eip1193Cache]) {
-      cache.delete(chainId);
-      cache.delete(String(chainId));
-      cache.delete(Number(chainId));
-    }
+    providerCache.delete(chainId);
+    providerCache.delete(String(chainId));
+    providerCache.delete(Number(chainId));
   } else {
     providerCache.clear();
-    eip1193Cache.clear();
   }
 }
 
@@ -236,7 +197,6 @@ function clearProviderCache(chainId) {
 function onApiKeysChanged() {
   console.log('[ProviderManager] API keys changed, clearing provider cache');
   providerCache.clear();
-  eip1193Cache.clear();
   registry.invalidate();
 }
 
@@ -272,7 +232,6 @@ async function testProvider(chainId) {
 
 module.exports = {
   getProvider,
-  getEip1193Provider,
   clearProviderCache,
   onApiKeysChanged,
   getAllProviders,

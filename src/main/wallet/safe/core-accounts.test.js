@@ -1,6 +1,7 @@
 /**
- * safe-service.js on the core's Safe backend (freedom-core design 0016,
- * SAFE-3's PR 3; core-accounts.js), against a scripted core that reads each
+ * A Safe account's record, status and activation, the core's
+ * (core-accounts.js; freedom-core design 0016, SAFE-3's PR 3), against a
+ * scripted core that reads each
  * `safe.*` request as cored-v0.32.0 does (test/helpers/fake-safe-core.js),
  * through the real CoreClient, vault-backend, signers and
  * signing-confirmation:
@@ -15,9 +16,11 @@
  *   chrome) then asked in the approvals document (the card's alone with it
  *   off) before `safe.deploy { fee_ack: true }`; a held deployment sent again; a failed
  *   broadcast, a failed receipt and an unverified deployment;
- * - on js nothing reaches the core, and no hello declares `safe3` (the
- *   core's backend's does, SAFE-3's PR 7: the activation above passes
- *   under it, a deployment signed only with its `executor-send` token).
+ * - main reads no chain, computes no address and sends no
+ *   `accounts.add_safe` or `accounts.mark_safe_deployed` (main's JS path is
+ *   gone), and the hello always declares `safe3` (SAFE-3's PR 7: the
+ *   activation above passes under it, a deployment signed only with its
+ *   `executor-send` token).
  * The journal and the broadcast are transaction-service's (scripted here
  * at tx-recorder's `signAndRecord`, which signs through the real signer).
  */
@@ -61,54 +64,29 @@ const mockRecords = {
   },
 };
 
-const mockBackend = { kind: 'core' };
-jest.mock('./safe-backend-kind', () => ({ safeBackendKind: () => mockBackend.kind }));
-
 const mockCore = { client: null };
 jest.mock('../../core/core-process', () => ({
   getCoreClient: () => mockCore.client,
   getLedgerRelay: () => null,
 }));
 
-const mockAddSafeWallet = jest.fn();
-const mockMarkSafeDeployed = jest.fn();
 jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords[index] ?? null,
   isHardwareWalletIndex: () => false,
   recordLedgerAddressCheck: () => {},
   recordRemoteAddressCheck: () => {},
-  addSafeWallet: (...args) => mockAddSafeWallet(...args),
-  markSafeDeployed: (...args) => mockMarkSafeDeployed(...args),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 jest.mock('../../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
 jest.mock('../remote/signer', () => ({ createRemoteBackend: () => ({}) }));
 
-// Main's own chain reads, today's path only: none on the core.
+// Main's own chain reads: none for a Safe.
 const mockChainRequest = jest.fn();
 jest.mock('../../networks/chain-data', () => ({ request: (...args) => mockChainRequest(...args) }));
 const mockRpcRequest = jest.fn();
 jest.mock('../provider-manager', () => ({
-  getEip1193Provider: () => ({ request: (...args) => mockRpcRequest(...args) }),
-}));
-
-// Today's protocol-kit path, spied: none of it runs on the core.
-const mockPredictSafeAddress = jest.fn(async () => SAFE_ADDRESS);
-const mockBuildDeploymentTransaction = jest.fn(async () => ({
-  safeAddress: SAFE_ADDRESS,
-  to: FACTORY,
-  value: '0',
-  data: '0xdeadbeef',
-}));
-const mockDeploySafe = jest.fn(async () => ({
-  safeAddress: SAFE_ADDRESS,
-  tx: { hash: '0x' + 'ab'.repeat(32) },
-}));
-jest.mock('./safe-executor', () => ({
-  ...jest.requireActual('./safe-executor'),
-  predictSafeAddress: (...args) => mockPredictSafeAddress(...args),
-  buildDeploymentTransaction: (...args) => mockBuildDeploymentTransaction(...args),
-  deploySafe: (...args) => mockDeploySafe(...args),
+  getProvider: (...args) => mockRpcRequest(...args),
+  withRetry: (...args) => mockRpcRequest(...args),
 }));
 
 // The journal and the broadcast (transaction-service's `sendUnderKey`), as
@@ -217,7 +195,7 @@ jest.mock('../../approvals/wallet-approvals', () => {
   };
 });
 
-const service = require('./safe-service');
+const service = require('./core-accounts');
 const kinds = require('../../../renderer/approvals/approvals-kinds.js');
 
 // Two chrome windows' webContents: an ask is bound to the one it was shown in.
@@ -330,7 +308,6 @@ let core;
 beforeEach(async () => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
-  mockBackend.kind = 'core';
   mockDocument.on = true;
   answers = {};
   events.length = 0;
@@ -358,15 +335,12 @@ afterEach(async () => {
 const sent = (method) => core.sent(method).map(({ context, params }) => ({ context, params }));
 const SHELL = { caller: 'shell' };
 
-/** Main's own chain reads and today's path: none on the core. */
+/** Main's own chain reads, and its own record writes: none. */
 function expectNothingOfTodays() {
   expect(mockChainRequest).not.toHaveBeenCalled();
   expect(mockRpcRequest).not.toHaveBeenCalled();
-  expect(mockPredictSafeAddress).not.toHaveBeenCalled();
-  expect(mockBuildDeploymentTransaction).not.toHaveBeenCalled();
-  expect(mockDeploySafe).not.toHaveBeenCalled();
-  expect(mockAddSafeWallet).not.toHaveBeenCalled();
-  expect(mockMarkSafeDeployed).not.toHaveBeenCalled();
+  expect(core.sent('accounts.add_safe')).toEqual([]);
+  expect(core.sent('accounts.mark_safe_deployed')).toEqual([]);
 }
 
 describe('create, on the core', () => {
@@ -1062,42 +1036,9 @@ describe('activate, on the core', () => {
   });
 });
 
-describe('on js', () => {
-  test("nothing reaches the core: today's path runs", async () => {
-    mockBackend.kind = 'js';
-    mockAddSafeWallet.mockResolvedValueOnce({ index: 9, type: 'safe' });
-    await service.createSafeAccount({ name: 'Team', ownerIndexes: [0, 2], threshold: 1 });
-    expect(mockPredictSafeAddress).toHaveBeenCalled();
-    expect(mockAddSafeWallet).toHaveBeenCalled();
-
-    mockChainRequest.mockResolvedValue({ result: '0x', verified: true });
-    mockRpcRequest.mockResolvedValue('0x' + (10n ** 18n).toString(16));
-    await expect(service.getSafeStatus(5)).resolves.toMatchObject({
-      deployed: false,
-      executorIndex: 0,
-      needsFunds: false,
-    });
-    mockWaitForTransaction.mockResolvedValueOnce({ status: 'confirmed', verified: true });
-    await expect(service.activateSafe(5)).resolves.toEqual({
-      safeAddress: SAFE_ADDRESS,
-      hash: '0x' + 'ab'.repeat(32),
-    });
-    expect(mockDeploySafe).toHaveBeenCalled();
-    expect(mockMarkSafeDeployed).toHaveBeenCalledWith(5, 100);
-    expect(core.requests).toEqual([]);
-  });
-
-  test("the hello declares safe3 on the core's backend only, never on js", async () => {
-    // This suite's client was made on the core's backend.
+describe('every build', () => {
+  test('the hello always declares safe3, and the core took it', () => {
     expect(core.hello.safe3).toBe(true);
-    await made.client.stop();
-    mockBackend.kind = 'js';
-    made = await startSafeCore({ script, log: { info: () => {}, warn: () => {}, error: () => {} } });
-    mockCore.client = made.client;
-    const jsCore = made.cores[0];
-    expect(jsCore.hello).toBeTruthy();
-    expect(Object.keys(jsCore.hello)).not.toContain('safe3');
-    expect(JSON.stringify(jsCore.hello)).not.toMatch(/safe3/);
-    expect(made.client.hello.safe3).toBe(false);
+    expect(made.client.hello.safe3).toBe(true);
   });
 });

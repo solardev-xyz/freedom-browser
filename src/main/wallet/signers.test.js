@@ -71,6 +71,44 @@ beforeEach(() => {
   mockCore.calls = [];
 });
 
+
+// A Safe 1.4.1 SafeTx and SafeMessage as EIP-712 typed data, the shapes a
+// Safe's owners sign (built here, as Safe's contracts hash them).
+const SAFE_DOMAIN_TYPE = [
+  { name: 'chainId', type: 'uint256' },
+  { name: 'verifyingContract', type: 'address' },
+];
+function safeTxTypedData(safeAddress, data) {
+  return {
+    types: {
+      EIP712Domain: SAFE_DOMAIN_TYPE,
+      SafeTx: [
+        { name: 'to', type: 'address' },
+        { name: 'value', type: 'uint256' },
+        { name: 'data', type: 'bytes' },
+        { name: 'operation', type: 'uint8' },
+        { name: 'safeTxGas', type: 'uint256' },
+        { name: 'baseGas', type: 'uint256' },
+        { name: 'gasPrice', type: 'uint256' },
+        { name: 'gasToken', type: 'address' },
+        { name: 'refundReceiver', type: 'address' },
+        { name: 'nonce', type: 'uint256' },
+      ],
+    },
+    domain: { verifyingContract: safeAddress, chainId: 100 },
+    primaryType: 'SafeTx',
+    message: { ...data },
+  };
+}
+function safeMessageTypedData(safeAddress, digest) {
+  return {
+    types: { EIP712Domain: SAFE_DOMAIN_TYPE, SafeMessage: [{ name: 'message', type: 'bytes' }] },
+    domain: { chainId: 100, verifyingContract: safeAddress },
+    primaryType: 'SafeMessage',
+    message: { message: digest },
+  };
+}
+
 describe('getSigner (vault-backed)', () => {
   test('rejects an invalid wallet index up front', () => {
     expect(() => getSigner(-1)).toThrow('Invalid wallet index');
@@ -330,36 +368,18 @@ describe('getSigner (vault-backed)', () => {
     expect(coreCalls('sign.typed_data').map(([, , , hash]) => hash)).toEqual([confirmed]);
   });
 
-  // freedom-core design 0012, APB-1c: a Safe's vault owner presents the Safe
-  // approval as `{ safe }`, under the caller it was recorded for; a device
-  // owner signs as before.
-  test("a Safe owner's signature presents its Safe approval, under its holder", async () => {
-    const typed = {
-      domain: { name: 'D' },
-      types: { M: [{ name: 'v', type: 'uint8' }] },
-      message: { v: 1 },
-    };
-    const page = {
-      origin: 'https://app.example',
-      top_origin: 'https://app.example',
-      frame: 1,
-      navigation: 2,
-      agent: false,
-    };
-    for (const holder of [null, page]) {
-      const id = mockCore.approvals.openSafeApproval({ page: holder });
-      mockCore.approvals.calls.length = 0;
-      await getSigner(0, { safe: { id, page: holder } }).signTypedData(typed);
-      expect(mockCore.approvals.calls.at(-1)).toMatchObject({
-        method: 'sign.typed_data',
-        params: { authorization: { safe: id } },
-        page: holder,
-      });
-      // Presented by another holder: refused before the key.
-      await expect(
-        getSigner(0, { safe: { id, page: holder ? null : page } }).signTypedData(typed)
-      ).rejects.toThrow(/differs from what was confirmed/);
-    }
+  // freedom-core design 0016, SAFE-3: a Safe's owners sign only through the
+  // core's own Safe steps (`safe.sign_owner`, `safe.message_sign`), so no
+  // signer takes a Safe approval: refused before anything is sent.
+  test('a Safe approval is refused, nothing sent', () => {
+    const id = mockCore.approvals.openSafeApproval({ page: null });
+    mockCore.approvals.calls.length = 0;
+    mockCore.calls = [];
+    expect(() => getSigner(0, { safe: { id, page: null } })).toThrow(
+      "A Safe's owners sign through the Safe's own steps"
+    );
+    expect(mockCore.approvals.calls).toEqual([]);
+    expect(mockCore.calls).toEqual([]);
   });
 
   // #88: a primaryType that isn't the inferred root is warned about, and
@@ -410,72 +430,33 @@ describe('getSigner (vault-backed)', () => {
     expect(expectedHash).toBe(TypedDataEncoder.hash(typed.domain, typed.types, typed.message));
   });
 
-  // The real shapes main builds: a SafeTx (as safe-executor's
-  // hashSafeTransaction) and a SafeMessage (as safe-messages'), each signed
-  // by a vault owner the way collectOwnerSignature asks for it: with the
-  // wallet's Safe approval, without which the core signs neither (cored
-  // 0.16.0, design 0012 APR-4b), main's word included.
+  // A SafeTx and a SafeMessage on main's word alone: the core refuses each
+  // before the key (cored 0.16.0, design 0012 APR-4b), and nothing here
+  // presents a Safe approval for them (SAFE-3: the core's Safe steps sign).
   test.each([
     [
       'SafeTx',
-      () => {
-        const { generateTypedData } = require('@safe-global/protocol-kit');
-        return JSON.parse(
-          JSON.stringify(
-            generateTypedData({
-              safeAddress: '0x1234567890AbcdEF1234567890aBcdef12345678',
-              safeVersion: '1.4.1',
-              chainId: 100n,
-              data: {
-                to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
-                value: '5',
-                data: '0x',
-                operation: 0,
-                safeTxGas: '0',
-                baseGas: '0',
-                gasPrice: '0',
-                gasToken: '0x0000000000000000000000000000000000000000',
-                refundReceiver: '0x0000000000000000000000000000000000000000',
-                nonce: 3,
-              },
-            }),
-            (_key, v) => (typeof v === 'bigint' ? Number(v) : v)
-          )
-        );
-      },
+      () =>
+        safeTxTypedData('0x1234567890AbcdEF1234567890aBcdef12345678', {
+          to: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C',
+          value: '5',
+          data: '0x',
+          operation: 0,
+          safeTxGas: '0',
+          baseGas: '0',
+          gasPrice: '0',
+          gasToken: '0x0000000000000000000000000000000000000000',
+          refundReceiver: '0x0000000000000000000000000000000000000000',
+          nonce: 3,
+        }),
     ],
-    [
-      'SafeMessage',
-      () => {
-        const { getEip712MessageTypes } = require('@safe-global/protocol-kit');
-        return {
-          types: getEip712MessageTypes('1.4.1'),
-          domain: { chainId: 100, verifyingContract: '0x1234567890AbcdEF1234567890aBcdef12345678' },
-          primaryType: 'SafeMessage',
-          message: { message: '0x' + '5e'.repeat(32) },
-        };
-      },
-    ],
-  ])('a vault owner signature over a %s passes its own hash', async (label, build) => {
+    ['SafeMessage', () => safeMessageTypedData('0x1234567890AbcdEF1234567890aBcdef12345678', '0x' + '5e'.repeat(32))],
+  ])("a vault owner's signature over a %s on main's word alone is refused before the key", async (_label, build) => {
     const typedData = build();
-    // Main's word alone: refused before the key.
     await expect(getSigner(0).signTypedData(typedData)).rejects.toMatchObject({
       code: 'SIGNING_NOT_CONFIRMED',
       reason: 'no_token',
     });
-    mockCore.calls = [];
-    const kind = label === 'SafeTx' ? 'safe-send' : 'safe-message';
-    const id = mockCore.approvals.openSafeApproval({ kind });
-    const signature = await getSigner(0, { safe: { id, page: null } }).signTypedData(typedData);
-    const types = { ...typedData.types };
-    delete types.EIP712Domain;
-    const hash = TypedDataEncoder.hash(typedData.domain, types, typedData.message);
-    const [[, , , expectedHash]] = coreCalls('sign.typed_data');
-    expect(expectedHash).toBe(hash);
-    expect(coreCalls('typed_data.hash')).toHaveLength(1);
-    expect(verifyTypedData(typedData.domain, types, typedData.message, signature)).toBe(
-      testWallet.address
-    );
   });
 
   test('a core result for another key or another request is refused', async () => {
@@ -968,13 +949,11 @@ describe('getSigner (remote-backed dispatch)', () => {
       });
     });
 
-    test("a Safe owner's: `{ safe }` under the Safe approval's page", async () => {
-      await getSigner(4, { safe: { id: 'safe-approval-1', page: PAGE } }).signTypedData(TYPED);
-      expect(mockRemoteBackend.signTypedData.mock.calls[0][1].job).toEqual({
-        authorization: { safe: 'safe-approval-1' },
-        page: PAGE,
-        payload: { typed_data: toCoreTypedData(TYPED) },
-      });
+    test("a Safe owner's `{ safe }` is refused: no phone job opens with a Safe approval", () => {
+      expect(() => getSigner(4, { safe: { id: 'safe-approval-1', page: PAGE } })).toThrow(
+        "A Safe's owners sign through the Safe's own steps"
+      );
+      expect(mockRemoteBackend.signTypedData).not.toHaveBeenCalled();
     });
 
     test("the caller's last check goes to the job as `beforeSign`, and the signer doesn't run it", async () => {
@@ -1015,41 +994,30 @@ describe('getSigner (remote-backed dispatch)', () => {
 // signs it with ethers' encoder. The core still hashes and checks it first,
 // as it does a dApp's, and nothing reaches the device when it refuses.
 describe("getSigner: main's own typed data on a device", () => {
-  const { generateTypedData, getEip712MessageTypes } = require('@safe-global/protocol-kit');
   const { vaultBackend } = require('../core/vault-backend');
   const SAFE = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
   const ZERO = '0x0000000000000000000000000000000000000000';
   const jsonSafe = (value) =>
     JSON.parse(JSON.stringify(value, (_key, v) => (typeof v === 'bigint' ? Number(v) : v)));
   const PAYLOADS = {
-    // As safe-executor's hashSafeTransaction builds it.
+    // A Safe 1.4.1 SafeTx.
     SafeTx: () =>
       jsonSafe(
-        generateTypedData({
-          safeAddress: SAFE,
-          safeVersion: '1.4.1',
-          chainId: 100n,
-          data: {
-            to: SAFE,
-            value: '1000',
-            data: '0x',
-            operation: 0,
-            safeTxGas: '0',
-            baseGas: '0',
-            gasPrice: '0',
-            gasToken: ZERO,
-            refundReceiver: ZERO,
-            nonce: 0,
-          },
+        safeTxTypedData(SAFE, {
+          to: SAFE,
+          value: '1000',
+          data: '0x',
+          operation: 0,
+          safeTxGas: '0',
+          baseGas: '0',
+          gasPrice: '0',
+          gasToken: ZERO,
+          refundReceiver: ZERO,
+          nonce: 0,
         })
       ),
-    // As safe-messages' startSafeMessage builds it.
-    SafeMessage: () => ({
-      types: getEip712MessageTypes('1.4.1'),
-      domain: { chainId: 100, verifyingContract: SAFE },
-      primaryType: 'SafeMessage',
-      message: { message: '0x' + '22'.repeat(32) },
-    }),
+    // A Safe 1.4.1 SafeMessage.
+    SafeMessage: () => safeMessageTypedData(SAFE, '0x' + '22'.repeat(32)),
     // An x402 (EIP-3009) payment authorization, as @x402/evm builds it.
     TransferWithAuthorization: () => ({
       domain: {

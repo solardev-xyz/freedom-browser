@@ -41,7 +41,12 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { Wallet, keccak256 } = require('ethers');
-const { coredBinaries, digests, watchWrites } = require('../../../test/helpers/store-handover');
+const {
+  coredBinaries,
+  digests,
+  takePreviousHello,
+  watchWrites,
+} = require('../../../test/helpers/store-handover');
 const { readJournal } = require('../../../test/helpers/reference-durable-journal');
 
 const { current, previous } = coredBinaries();
@@ -579,6 +584,7 @@ describeIfPrevious('the intent journal on the previous core release (T4)', () =>
       // 0.22.0 doesn't know serve's grant arguments (design 0017, C1).
       grantArgs: false,
     });
+    takePreviousHello(core);
     jest.resetModules();
     jest.doMock('electron', () => ({
       app: { isPackaged: false, getPath: () => root, getVersion: () => 'jest' },

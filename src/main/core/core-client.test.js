@@ -173,6 +173,8 @@ function helloResult(extra = {}) {
     protocol: 2,
     core_version: '0.1.0',
     capabilities: ['vault.status', 'streams'],
+    // The core took the hello's `safe3` (design 0016, C1), which main requires.
+    safe3: true,
     ...extra,
   };
 }
@@ -259,7 +261,7 @@ describe('CoreClient', () => {
       node_recovery: null,
       store_moved: [],
       confinement: null,
-      safe3: false,
+      safe3: true,
     });
     const [command, args, options] = spawn.mock.calls[0];
     expect(command).toBe('/bin/freedom-cored');
@@ -279,7 +281,7 @@ describe('CoreClient', () => {
     expect(error.message).toBe('Vault is locked');
   });
 
-  // freedom-core design 0012, APR-3: the pinned core (0.34.0, as every core
+  // freedom-core design 0012, APR-3: the pinned core (0.35.0, as every core
   // from 0.14.0) requires `grant_root`, the permission files' directory; APB-2
   // moves the dApp file to the core and APB-3 Swarm's and Radicle's
   // (`grant_moved`): x402's too, from X402-2.
@@ -633,14 +635,11 @@ describe('CoreClient', () => {
   });
 
   describe("SAFE-3's safe3 (freedom-core design 0016, C1)", () => {
-    test.each(['js', 'core'])("the build's hello on the %s Safe backend: safe3 only on core", (backend) => {
-      const saved = process.env.FREEDOM_SAFE_BACKEND;
-      process.env.FREEDOM_SAFE_BACKEND = backend;
-      try {
-        // A process of its own: made, and its switch read, inside it.
-        jest.isolateModules(() => {
+    test.each([false, true])("the build's hello always declares safe3 (packaged: %s)", (packaged) => {
+      jest.isolateModules(() => {
+        jest.doMock('electron', () => ({ app: { isPackaged: packaged } }));
+        try {
           const { CoreClient: Isolated } = require('./core-client');
-          const { safeBackendKind } = require('../wallet/safe/safe-backend-kind');
           const client = new Isolated({
             spawn: jest.fn(),
             command: '/bin/freedom-cored',
@@ -649,12 +648,8 @@ describe('CoreClient', () => {
             grantRoot: os.tmpdir(),
             shellVersion: 'jest',
           });
-          // The client read the switch as it was made, and latched it.
-          process.env.FREEDOM_SAFE_BACKEND = backend === 'js' ? 'core' : 'js';
-          expect(safeBackendKind()).toBe(backend);
           const params = client.service.helloParams(client);
-          if (backend === 'core') expect(params.safe3).toBe(true);
-          else expect(params).not.toHaveProperty('safe3');
+          expect(params.safe3).toBe(true);
           // Nothing else of the hello changes with it.
           const { safe3: _safe3, ...rest } = params;
           expect(Object.keys(rest)).toEqual([
@@ -666,83 +661,72 @@ describe('CoreClient', () => {
             'grant_moved',
             'store_moved',
           ]);
-        });
-      } finally {
-        if (saved === undefined) delete process.env.FREEDOM_SAFE_BACKEND;
-        else process.env.FREEDOM_SAFE_BACKEND = saved;
-      }
-    });
-
-    test('a packaged build never declares it, whatever FREEDOM_SAFE_BACKEND says', () => {
-      jest.isolateModules(() => {
-        jest.doMock('electron', () => ({ app: { isPackaged: true } }));
-        const saved = process.env.FREEDOM_SAFE_BACKEND;
-        process.env.FREEDOM_SAFE_BACKEND = 'core';
-        try {
-          const { CoreClient: Isolated } = require('./core-client');
-          const client = new Isolated({
-            spawn: jest.fn(),
-            command: '/bin/freedom-cored',
-            args: ['serve'],
-            log: quietLog(),
-            grantRoot: os.tmpdir(),
-          });
-          expect(client.service.helloParams(client)).not.toHaveProperty('safe3');
         } finally {
-          if (saved === undefined) delete process.env.FREEDOM_SAFE_BACKEND;
-          else process.env.FREEDOM_SAFE_BACKEND = saved;
           jest.dontMock('electron');
         }
       });
     });
 
-    test("the echo: true only when declared; absent is not taken; anything else fails the hello", () => {
-      const declared = (result) => coreInternal.validHello(helloResult(result), STORE_MOVED, true);
-      const undeclared = (result) => coreInternal.validHello(helloResult(result), STORE_MOVED, false);
-      expect(declared({ safe3: true }).safe3).toBe(true);
-      // A core before 0.32.0 ignores the field: not taken.
-      expect(declared({}).safe3).toBe(false);
-      expect(undeclared({}).safe3).toBe(false);
-      // An echo main didn't ask for, or not `true`, is malformed.
-      expect(undeclared({ safe3: true })).toBeNull();
-      for (const echo of [false, null, 'true', 1, {}]) {
-        expect(declared({ safe3: echo })).toBeNull();
-        expect(undeclared({ safe3: echo })).toBeNull();
+    test('the echo is required: true is taken; absent (a core before 0.32.0) or anything else fails the hello', () => {
+      const valid = (result) => coreInternal.validHello(helloResult(result), STORE_MOVED);
+      expect(valid({ safe3: true }).safe3).toBe(true);
+      // A core before 0.32.0 ignores the field: with no Safe path left in
+      // main, it is refused.
+      const { safe3: _safe3, ...without } = helloResult();
+      expect(coreInternal.validHello(without, STORE_MOVED)).toBeNull();
+      for (const echo of [undefined, false, null, 'true', 1, {}]) {
+        expect(valid({ safe3: echo })).toBeNull();
       }
     });
 
-    test("a declaring client takes the core's echo, and requiresSafe3 holds a request to it", async () => {
-      for (const echo of [true, undefined]) {
-        const { client, children } = makeClient([
+    test.each([
+      ['absent (a core before 0.32.0)', false],
+      ['false', true],
+    ])('a core whose echo is %s fails the handshake: no request goes to it', async (_name, present) => {
+      const log = quietLog();
+      const { client, children } = makeClient(
+        [
           (m, core) => {
-            if (m.method === 'core.hello') {
-              core.reply({
-                type: 'response',
-                id: m.id,
-                result: helloResult(echo === undefined ? {} : { safe3: echo }),
-              });
-            } else if (m.method === 'core.shutdown') {
-              core.reply({ type: 'response', id: m.id, result: {} });
-            } else {
-              core.reply({ type: 'response', id: m.id, result: {} });
-            }
+            if (m.method !== 'core.hello') return;
+            const { safe3: _safe3, ...without } = helloResult();
+            core.reply({ type: 'response', id: m.id, result: present ? { ...without, safe3: false } : without });
           },
-        ]);
-        client.service = coreInternal.coreService(STORE_MOVED, { safe3: true });
-        const hello = await client.start();
-        expect(children[0].requests[0].params.safe3).toBe(true);
-        expect(hello.safe3).toBe(echo === true);
-        expect(requiresSafe3(hello)).toBe(echo === true);
-        const sent = client
-          .request('safe.propose', {}, { caller: 'shell' }, { requires: requiresSafe3 })
-          .catch((e) => e);
-        const outcome = await sent;
-        if (echo === true) expect(outcome).toEqual({});
-        else expect(outcome.code).toBe(REQUIREMENT_UNMET);
-        expect(children[0].requests.map((r) => r.method)).toEqual(
-          echo === true ? ['core.hello', 'safe.propose'] : ['core.hello']
-        );
-      }
+        ],
+        { log }
+      );
+      client.service = coreInternal.coreService(STORE_MOVED);
+      const started = client.start().then(
+        () => 'started',
+        () => 'refused'
+      );
+      for (let i = 0; i < 100 && log.error.mock.calls.length === 0; i += 1) await new Promise(setImmediate);
+      expect(log.error).toHaveBeenCalledWith('[Core] invalid core.hello result');
+      // A protocol fault: the process is killed, its hello never taken.
+      expect(children[0].killed).toBeTruthy();
+      expect(client.hello).toBeFalsy();
+      expect(children[0].requests.map((r) => r.method)).toEqual(['core.hello']);
+      await client.stop();
+      expect(await started).toBe('refused');
+    });
+
+    test("the client takes a core that echoes it, and requiresSafe3 lets a request to it go", async () => {
+      const { client, children } = makeClient([
+        (m, core) => {
+          if (m.method === 'core.hello') {
+            core.reply({ type: 'response', id: m.id, result: helloResult({ safe3: true }) });
+          } else {
+            core.reply({ type: 'response', id: m.id, result: {} });
+          }
+        },
+      ]);
+      client.service = coreInternal.coreService(STORE_MOVED);
+      const hello = await client.start();
+      expect(children[0].requests[0].params.safe3).toBe(true);
+      expect(hello.safe3).toBe(true);
+      expect(requiresSafe3(hello)).toBe(true);
+      const outcome = await client.request('safe.propose', {}, { caller: 'shell' }, { requires: requiresSafe3 });
+      expect(outcome).toEqual({});
+      expect(children[0].requests.map((r) => r.method)).toEqual(['core.hello', 'safe.propose']);
       expect(requiresSafe3({ safe3: true })).toBe(true);
       for (const hello of [{ safe3: false }, {}, null, undefined, { safe3: 'true' }]) {
         expect(requiresSafe3(hello)).toBe(false);
@@ -1793,7 +1777,7 @@ describe('CoreClient', () => {
           for (const { message: m } of decoder.push(chunk)) {
             if (m?.method !== 'core.hello') continue;
             const reply = { type: 'response', id: m.id,
-              result: { protocol: 2, core_version: '0.0.0', capabilities: ['streams'] } };
+              result: { protocol: 2, core_version: '0.0.0', capabilities: ['streams'], safe3: true } };
             process.stdout.write(encodeFrame(reply), () => {
               const holder = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'],
                 { stdio: ['ignore', 'inherit', 'inherit'] });

@@ -8,7 +8,7 @@
  * handler gives its own (design 0015: a `shell.swarm_api` body's
  * `too_large`, a part's error code), as main's own requests may give the
  * codes their bodies take (`swarm.body`'s). Protocol 2 is the only one
- * CoreClient speaks: the pinned core (0.34.0) refuses 1.
+ * CoreClient speaks: the pinned core (0.35.0) refuses 1.
  */
 
 const { EventEmitter } = require('events');
@@ -175,7 +175,8 @@ class FakeCore extends EventEmitter {
 }
 
 function hello(protocol, capabilities = ['vault.status', 'fragments', 'streams']) {
-  return { protocol, core_version: '0.34.0', capabilities };
+  // The core took the hello's `safe3` (design 0016, C1), which main requires.
+  return { protocol, core_version: '0.35.0', capabilities, safe3: true };
 }
 
 /** Answers the hello at `protocol` (with `result` if given), shutdown, and
@@ -315,14 +316,14 @@ describe('the hello at protocol 2', () => {
     const ready = await client.start();
     expect(ready).toEqual({
       protocol: 2,
-      core_version: '0.34.0',
+      core_version: '0.35.0',
       capabilities: ['vault.status', 'fragments', 'streams'],
       node_recovery: null,
       store_moved: [],
       // A core that reports no confinement (before 0.28.0, design 0017).
       confinement: null,
-      // The Safe's backend is js here: no `safe3` declared, none taken.
-      safe3: false,
+      // `safe3` declared (every build), and taken.
+      safe3: true,
     });
     expect(core().messages[0].params).toEqual({
       protocol: 2,
@@ -333,6 +334,8 @@ describe('the hello at protocol 2', () => {
       grant_moved: ['dapp', 'swarm', 'radicle', 'x402'],
       // The build's stores (core-client.test.js pins the list).
       store_moved: [...STORE_MOVED],
+      // Freedom's Safes run on the core (design 0016, C1).
+      safe3: true,
     });
     expect(client.streamStats()).toEqual({
       outstanding: 0,

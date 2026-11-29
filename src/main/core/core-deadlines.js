@@ -30,7 +30,11 @@
  * lane's watchdog, which each APDU resets (`deviceWatchdogMs`,
  * `apduWatchdogMs`); `safe.sign_owner` and `safe.message_sign` read the
  * chain first, so each adds the chain machine's 120 s: 135 s for vault
- * owners, 7 minutes and 15 s for a Ledger owner until its first APDU.
+ * owners, 7 minutes and 15 s for a Ledger owner until its first APDU. A
+ * phone owner's (cored 0.35.0; design 0016, "Phone owners") isn't a device
+ * request: the core answers it once the owner's phone job is open, so it
+ * keeps the vault owners' 135 s, and the phone's wait is the job's own 5
+ * minutes, which the core holds.
  * The table is kept whole, but `core.hello` and `core.shutdown` are the
  * client's own: its 10 s handshake timeout and 3 s shutdown grace bound
  * them instead.
@@ -222,7 +226,8 @@ const METHOD_CLASSES = Object.freeze({
   // answered at once. `safe.sign_owner`, the chrome's and main's, signs a
   // proposed SafeTx after its reads, a Ledger owner on the lane
   // (`device`). The two `device` rows' watchdog is `deviceWatchdogMs`'s,
-  // from main's record of the owner. Main sends none of them yet (SAFE-3's
+  // from main's record of the owner: a phone owner's is no device request
+  // (its request answers once its phone job is open: 135 s). Main sends none of them yet (SAFE-3's
   // PRs 3 to 9).
   'safe.execute': SESSION,
   'safe.executed': IMMEDIATE,

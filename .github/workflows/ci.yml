@@ -217,19 +217,22 @@ jobs:
       # reviewed commit: moved on purpose when the protocol's vectors, method
       # table, Radicle vectors, key-store vectors, layout vectors, Swarm
       # vectors or Ledger vectors change, never with freedom-core's main. It
-      # is the commit `cored-v0.34.0` was built from (65daf9f1). Each suite
+      # is the commit `cored-v0.35.0` was built from (fbc2f36d). Each suite
       # fails if a file it is pointed at is missing.
       - name: Check out freedom-core's vectors and method table
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 65daf9f18d199b195607fad3801e929169e45516
+          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
           path: .freedom-core
           persist-credentials: false
           # signing.json: fc-evm's typed-data vectors, which
           # `apdu-binding.vectors.test.js` runs through main's Ledger binding.
+          # safe.json: its `phoneOwners` (cored 0.35.0), the core's own phone
+          # owner requests, which `phone-owners.test.js` holds main's binding to.
           sparse-checkout: |
             vectors/approvals.json
+            vectors/safe.json
             vectors/streams.json
             vectors/signing.json
             vectors/radicle-reads.json
@@ -255,7 +258,7 @@ jobs:
       # freedom-colibrid. A pin of its own, separate
       # from the one above and moved on purpose when the Colibri vectors
       # change: freedom-core's main where the file landed (00141d3b). The
-      # file and its fixtures are unchanged from there to 65daf9f1.
+      # file and its fixtures are unchanged from there to fbc2f36d.
       # The suites fail if the file FREEDOM_CORE_COLIBRI_VECTORS names, or
       # the fixtures beside it, are missing.
       - name: Check out freedom-core's Colibri vectors
@@ -692,7 +695,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 65daf9f18d199b195607fad3801e929169e45516
+          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
           path: .freedom-core
           persist-credentials: false
           sparse-checkout: |
@@ -1202,7 +1205,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 65daf9f18d199b195607fad3801e929169e45516
+          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
           path: .freedom-core-publish
           persist-credentials: false
           sparse-checkout: |
@@ -1382,7 +1385,8 @@ jobs:
       # signer.test.js's cases against the binary: an answer from another
       # webContents refused by the core as well as the bridge; a payment
       # verified, refused as another transaction, or unverified until the
-      # core's phone.checked, which the payment history then shows.
+      # core's phone.checked, which the payment history then shows. Under
+      # safe3 (0016 "Phone owners") a `{ safe }` on phone.job is unknown_token.
       - name: Phone jobs (real freedom-cored)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx jest src/main/wallet/remote/phone-jobs.integration.test.js
@@ -1479,14 +1483,14 @@ jobs:
       # doesn't take, so every case checks it is the core it started.
       # Nothing waits on the clock: main's deadlines are fired by the test
       # while the device waits, and the core's own timers (1 s later) are
-      # never reached. The vectors are those of the commit cored-v0.34.0 was
+      # never reached. The vectors are those of the commit cored-v0.35.0 was
       # built from, the `test` job's pin.
       - name: Check out freedom-core's Ledger vectors (LDG-3's gates)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 65daf9f18d199b195607fad3801e929169e45516
+          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
           path: .freedom-core-ledger
           persist-credentials: false
           sparse-checkout: |
@@ -1503,7 +1507,7 @@ jobs:
           FREEDOM_CORE_LEDGER_VECTORS: ${{ github.workspace }}/.freedom-core-ledger/vectors
 
       # freedom-core design 0016, SAFE-3's gates (the plan's PR 10): every
-      # Safe flow main drives on the core's Safe backend, end to
+      # Safe flow main drives (a Safe runs only on the core), end to
       # end through the pinned core, over a JSON-RPC stub with two distinct
       # endpoints (one Gnosis behind both, so the core's quorum agrees and its
       # eight Safe reads are verified; it runs a deployment and an
@@ -1513,12 +1517,22 @@ jobs:
       # ("Safe transaction #0"), approved and proposed; a Ledger owner's
       # signature through main's relay and HID layer, the reference's device
       # (ledger.json's typed-safe-tx) signing the live SafeTx; a vault owner's;
-      # the rollback (on js, main's pending-store.js reads the core's file and
-      # shows the same entry, mark and signatures); the execution; a discard;
-      # a page's personal_sign through the core's prompt; and a site's send,
-      # read before its prompt, proposed under the page and executed past the
-      # site's guard. Only Electron, the switches and identity-manager.js's
-      # reads of the wallet list are stand-ins.
+      # a core restart (main's read-only copy of the pending store reloads the
+      # core's file and shows the same entry, mark and signatures); the
+      # execution; a discard; a page's personal_sign through the core's
+      # prompt; and a site's send, read before its prompt, proposed under the
+      # page and executed past the site's guard. A phone owner (0016 "Phone
+      # owners", the phone-owners plan's P2): a 2-of-3 of a vault owner, a
+      # phone and the Ledger, the core's phone job bound by main and relayed
+      # by main's bridge to a fake chrome at the remote-signer:* IPC, where a
+      # scripted phone signs with a test key: a pending SafeTx signed (v 0/1
+      # kept as 27/28) and executed, a site's SafeMessage signed by both; the
+      # Safe held through the phone's wait (main's steps and the core's own
+      # answer SAFE_BUSY); a refusal, another key, another webContents, a
+      # scripted core's changed request (refused before the chrome), main's
+      # backstop, a cancel, and a late answer. Only Electron,
+      # identity-manager.js's reads of the wallet list and the phone (with
+      # its openlv session) are stand-ins.
       - name: SAFE-3's gates, Safes on the core (real freedom-cored, two-endpoint stub)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         timeout-minutes: 10
@@ -1589,15 +1603,14 @@ jobs:
 
       # freedom-core design 0013, PRF-6(d): safe-pending.json is the core's,
       # and the build's hello names safe_pending. On the pinned core, main's
-      # copy loading the file an older build left, and the Safe flows over
-      # it (a send saved with its free signature, an owner's signature, the
-      # execution and a discard clearing it), with main writing no
-      # safe-pending.json (a Safe's removal clearing its entry is in the
+      # read-only copy loading the file an older build left, each read main's
+      # own, and main writing no safe-pending.json and sending no
+      # safe_pending.set or .clear (the core's Safe steps write it: the
+      # SAFE-3 gates above; a Safe's removal clearing its entry is in the
       # vault-meta step); the reference (9d4ea6251) with a hello naming none,
       # whose set and clear answer not_moved and whose file no core request
-      # changes; this build on the previous release, where every request
-      # fails requirement_unmet; and the reference loading the core's file
-      # as the core answers it.
+      # changes; and this build on the previous release, where every read
+      # fails requirement_unmet.
       - name: safe-pending.json through the core
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npx jest src/main/wallet/safe/pending-store.integration.test.js
@@ -1747,7 +1760,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 65daf9f18d199b195607fad3801e929169e45516
+          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
           path: .freedom-core
           persist-credentials: false
           sparse-checkout: |
@@ -1949,7 +1962,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 65daf9f18d199b195607fad3801e929169e45516
+          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
           path: .freedom-core
           persist-credentials: false
 
@@ -2256,7 +2269,7 @@ jobs:
   # e2e-not-in-ci: agent-ollama-live.spec.js — requires an explicitly configured local Ollama model; exercised manually
   # e2e-not-in-ci: claude-subscription.spec.js — opt-in qualification with a locally authenticated Claude subscription
   # e2e-not-in-ci: claude-subscription-spike.spec.js — opt-in experiment using an authenticated local Claude subscription; no account credentials in CI
-  # e2e-not-in-ci: safe-phone.spec.js — the freedom-bridge page it pairs through still speaks openlv 0.0.3, so the co-signature never arrives, #452
+  # e2e-not-in-ci: safe-phone.spec.js — on the core path, but the freedom-bridge page it pairs through still speaks openlv 0.0.3, so the co-signature never arrives, #452 (safe-core.integration and safe-fork gate a phone owner meanwhile)
   # e2e-not-in-ci: remote-signing.spec.js — the freedom-bridge page it pairs through still speaks openlv 0.0.3, so the handshake never completes, #452
 
   # Grouped job; see the note above `native-addons`.
@@ -2348,7 +2361,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 65daf9f18d199b195607fad3801e929169e45516
+          ref: fbc2f36de01dfe80a5bc1df36261ca963ac07ba1
           path: .freedom-core
           persist-credentials: false
           sparse-checkout: |
@@ -2442,7 +2455,9 @@ jobs:
       # https://rpc.gnosischain.com, a public endpoint this job cannot pin; the
       # harness project's CI retries absorb a blip, and
       # FREEDOM_SAFE_E2E_REQUIRED=1 turns an outage into a failure rather than a
-      # green skip. `safe-phone.spec.js` stays on the not-in-CI list for #452.
+      # green skip. `safe-phone.spec.js` (on the core path) stays on the
+      # not-in-CI list for #452 only; the real-core Safe suite and the fork
+      # test below gate a phone owner meanwhile.
       #
       # The fixtures read Gnosis from the fork only (a proof source verifies the
       # live chain), so the specs no longer pass through Colibri on chain 100;
@@ -2467,6 +2482,20 @@ jobs:
           ./anvil --version
           echo "$dir" >> "$GITHUB_PATH"
 
+      # The Safe specs run on freedom-cored, the only way Freedom runs a
+      # Safe (freedom-core design 0016, SAFE-3): main's hello declares
+      # `safe3`, and every Safe step is the real freedom-cored's, against the
+      # anvil fork through two forwarders (two endpoints for the core's
+      # verified reads). The wizard's create, the activation and a send
+      # (`safe-accounts`), with the fee check the core makes on its own
+      # evidence: the spec gives it none, then one endpoint's word, through
+      # the forwarders, and the card and the panel ask; a dApp's EIP-1271
+      # signature and send (`safe-dapp`: prepared before its prompt, "Safe
+      # transaction #0", proposed under the page, executed with the core's
+      # executor-send token); and the boards in the approvals document
+      # (`approvals-safe`). The send screen pinned to Gnosis
+      # (`safe-send-chain`) needs no fork: it runs with the wallet's specs
+      # above.
       - name: Run Safe E2E
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         env:
@@ -2477,42 +2506,18 @@ jobs:
             test-e2e/safe-dapp.spec.js \
             test-e2e/approvals-safe.spec.js
 
-      # The Safe specs on the core's Safe backend (freedom-core
-      # design 0016, SAFE-3's gates, the plan's PR 10): main's hello declares
-      # `safe3`, and every Safe step is the real freedom-cored's, against the
-      # same anvil fork through two forwarders (two endpoints for the core's
-      # verified reads). The wizard's create, the activation and a send
-      # (`safe-accounts`), with the fee check the core makes on its own
-      # evidence: the spec gives it none, then one endpoint's word, through
-      # the forwarders, and the card and the panel ask as on js; a dApp's
-      # EIP-1271 signature and send (`safe-dapp`: prepared before its prompt,
-      # "Safe transaction #0", proposed under the page, executed with the
-      # core's executor-send token); the boards in the approvals document
-      # (`approvals-safe`); and the send screen pinned to Gnosis
-      # (`safe-send-chain`). `safe-phone.spec.js` stays out: the core refuses
-      # a phone owner, and whether Safes wait for one is the user's question
-      # (the plan's point 13), besides #452.
-      - name: Run Safe E2E on the core's Safe backend
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        env:
-          FREEDOM_SAFE_E2E_REQUIRED: '1'
-          FREEDOM_SAFE_BACKEND: core
-        run: |
-          xvfb-run -a npm run test:e2e -- --output=test-results/e2e-safe-core \
-            test-e2e/safe-accounts.spec.js \
-            test-e2e/safe-dapp.spec.js \
-            test-e2e/approvals-safe.spec.js \
-            test-e2e/safe-send-chain.spec.js
-
       # A Safe on the anvil fork through the real freedom-cored (SAFE-3's PR
-      # 10, the plan's point 11): main's own modules on the core's Safe
-      # backend, the vault's accounts and the reference's Ledger
+      # 10, the plan's point 11): main's own modules, the vault's accounts and the reference's Ledger
       # (behind main's relay and HID layer over a fake node-hid) as owners,
       # anvil and a forwarder as chain 100's two endpoints. The core's record
       # names the address the real factory deploys at, and the deployment
       # keeps funds sent there before it; a 2-of-3 SafeTx the Ledger and a
       # vault owner signed, executed by the real Safe with the core's token,
       # moves them; a page's personal_sign passes the real Safe's
+      # isValidSignature. A phone owner (the phone-owners plan's P2): a
+      # 2-of-3 SafeTx the vault owner and a scripted phone signed through the
+      # core's job and main's bridge (v 0/1 from the phone), executed by the
+      # real Safe, and a page's message both signed, accepted by its
       # isValidSignature. FREEDOM_SAFE_FORK_REQUIRED=1 turns a missing anvil,
       # fork RPC, binary or vector into a failure, not a green skip.
       - name: Safe on the fork through the core (real freedom-cored, anvil)

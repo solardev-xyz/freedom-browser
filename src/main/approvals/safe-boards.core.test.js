@@ -1,5 +1,5 @@
-// The wallet's Safe board in the approvals document on the core's Safe
-// backend (freedom-core design 0016, SAFE-3's PRs 4a and 4b; safe-boards.js
+// The wallet's Safe board in the approvals document, the core's
+// (freedom-core design 0016, SAFE-3's PRs 4a and 4b; safe-boards.js
 // `coreSends`): each turn reads the core's board again (`refresh`) before it
 // reads the state, the SafeTx it shows is the core's state's call, each step
 // is the core's naming the board's SafeTx, and no owner is confirmed again.
@@ -24,7 +24,6 @@ jest.mock('../identity-manager', () => ({
     { index: 5, name: 'Joint', address: '0x' + '55'.repeat(20), type: 'safe' },
   ],
 }));
-jest.mock('../wallet/safe/safe-backend-kind', () => ({ safeBackendKind: () => 'core' }));
 const mockBoard = { state: null };
 jest.mock('../wallet/safe/core-sends', () => ({
   cachedState: () => mockBoard.state,
@@ -35,9 +34,6 @@ jest.mock('../wallet/safe/safe-transactions', () => ({
   signSafePending: jest.fn(),
   executeSafePending: jest.fn(),
   cancelSafeSend: jest.fn(),
-  pendingCall: jest.fn(() => {
-    throw new Error("main's own SafeTx read on the core");
-  }),
 }));
 const mockPrompts = { shown: [], decisions: [] };
 jest.mock('../page/page-requests', () => ({
@@ -146,7 +142,6 @@ describe("getSafeBoards' send steps on the core", () => {
     expect(mockPrompts.shown[0].view.tx).toEqual({ to: TO, value: '5', data: '0x' });
     // At its threshold, the execution, naming the board's SafeTx.
     expect(transactions.executeSafePending.mock.calls).toEqual([[5, { safeTxHash: HASH }]]);
-    expect(transactions.pendingCall).not.toHaveBeenCalled();
   });
 
   test("the executor's fee the core offers: its ask confirmed in the panel, then executed with that ask's ID", async () => {

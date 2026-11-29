@@ -14,8 +14,10 @@
  * core's `sign.transaction` (design 0016: nothing spent first; the core's
  * device lane itself is wallet/ledger/ledger-gates.integration.test.js's),
  * and signs with the device's key; a phone's job is the real core's
- * (`phone.job`); and a Safe's send spends its token for the real core's
- * Safe approval. A test seam on the core client's handlers crosses main's
+ * (`phone.job`); and a Safe's send is prepared by the core before its
+ * prompt (the hello's `safe3`: its eight verified Safe reads, which a Safe
+ * not deployed on this node fails, so no prompt is shown; the whole flow is
+ * wallet/safe/safe-core.integration.test.js's). A test seam on the core client's handlers crosses main's
  * answers, and one in the signing stand-in changes the transaction: each is
  * refused, with nothing signed.
  * Skipped unless FREEDOM_CORED_PATH points at a build, e.g.
@@ -502,14 +504,8 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
             return answer;
           },
           discardToken: (token) => sc.discardConfirmation(token),
-          // A Safe's token, spent for the core's Safe approval.
-          spendSafe: (confirmation) => {
-            paid.spends.push(withoutToken(confirmation));
-            return sc.spendSafeConfirmation(confirmation);
-          },
-          reserveSafeSend: () => ({ release: () => {} }),
-          // The Safe stand-in stops once it has its approval.
-          startSafeSend: async (options) => {
+          // A Safe's send, proposed under the page: never reached here.
+          proposeSiteSafeSend: async (options) => {
             paid.safes.push(options);
             throw new Error('The Safe stand-in stops here');
           },
@@ -901,43 +897,13 @@ describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (
     expect(paid.signed).toEqual([]);
   });
 
-  test('a Safe\'s send: unquoted, its safe-send token spent for the core\'s Safe approval, which starts its SafeTx', async () => {
+  test("a Safe's send is prepared by the core before its prompt: a Safe its reads don't find deployed gets the core's refusal, no prompt, nothing proposed", async () => {
     const site = key('9');
     const page = await env.connected(`${site}/app`, SAFE_INDEX);
-    const asked = env.asking(page, 'eth_sendTransaction', [CALL]);
-    const shown = await asked.prompt();
-    expect(shown.view).toMatchObject({
-      account: { index: SAFE_INDEX, type: 'safe' },
-      fee: { paidBy: 'executor' },
-      feeCheck: null,
-      alwaysAllow: false,
-    });
-    expect(await env.decide(shown.handle, true, {})).toEqual({ ok: true });
-    expect(await asked.answer).toEqual({ error: { code: -32603, message: 'The Safe stand-in stops here' } });
-    const payload = { safe: expect.any(String), chain_id: '100', tx: { to: expect.any(String), value: '5', data: APPROVE_DATA } };
-    expect(paid.replies.at(-1)).toEqual({
-      device: { type: 'safe', kind: 'safe-send', account: SAFE_INDEX, payload, handle: shown.handle },
-    });
-    const { payload: spentPayload } = paid.replies.at(-1).device;
-    expect(spentPayload.safe.toLowerCase()).toBe(SAFE_ADDRESS);
-    expect(spentPayload.tx.to.toLowerCase()).toBe(CONTRACT);
-    expect(paid.spends).toEqual([
-      {
-        kind: 'safe-send',
-        account: SAFE_INDEX,
-        payload: spentPayload,
-        handle: shown.handle,
-        page: expect.objectContaining({ origin: site }),
-      },
-    ]);
-    expect(paid.safes).toEqual([
-      expect.objectContaining({
-        safeIndex: SAFE_INDEX,
-        chainId: 100,
-        tx: { to: spentPayload.tx.to, value: '5', data: APPROVE_DATA },
-        approval: { id: expect.stringMatching(/^[0-9a-f]{32}$/), page: expect.objectContaining({ origin: site }) },
-      }),
-    ]);
+    const answer = await page.ask('eth_sendTransaction', [CALL]);
+    expect(answer.error).toBeDefined();
+    expect(env.prompts().filter((shown) => shown.kind === 'eth.send')).toEqual([]);
+    expect(paid.safes).toEqual([]);
     expect(paid.signed).toEqual([]);
   });
 

@@ -441,7 +441,7 @@ function renderPageSend(request, prompt, view, tx, chain, symbol) {
     dappTxWarning?.classList.toggle('hidden', !call);
   }
   if (dappTxNetwork) dappTxNetwork.textContent = chain.name || `Chain ${chain.id}`;
-  // A Safe's send on the core's Safe backend (freedom-core design 0016,
+  // A Safe's send (freedom-core design 0016,
   // C1): the SafeTx the core built before the prompt, by its nonce.
   const safeNonce = Number.isSafeInteger(view.safeTx?.nonce) ? view.safeTx.nonce : null;
   if (dappTxSafeNonce) dappTxSafeNonce.textContent = safeNonce === null ? '' : `#${safeNonce}`;

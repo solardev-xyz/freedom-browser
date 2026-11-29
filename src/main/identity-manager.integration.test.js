@@ -152,6 +152,40 @@ async function coreAddsLedger(client, name, address, path) {
 }
 
 /**
+ * A Safe record written by the core itself (`accounts.add_safe`, as
+ * `safe.create` writes one; design 0016): a fixture's request, not main's
+ * (main sends `safe.create` only, wallet/safe/core-accounts.js); and the
+ * verified mark `safe.deployed` writes (`accounts.mark_safe_deployed`).
+ */
+async function coreAddsSafe(client, { name, address, owners, threshold, saltNonce }) {
+  const { requiresStore } = require('./core/core-client');
+  const params = { address, owners, threshold, salt_nonce: saltNonce, ...(name ? { name } : {}) };
+  try {
+    const reply = await client.request(
+      'accounts.add_safe',
+      params,
+      { caller: 'shell' },
+      { requires: requiresStore('vault_meta') }
+    );
+    return reply.wallet;
+  } catch (err) {
+    // A refusal's `data.code` is its code, as main's `accounts.*` read them.
+    if (typeof err?.data?.code === 'string') throw Object.assign(new Error(err.message), { code: err.data.code });
+    throw err;
+  }
+}
+
+async function coreMarksSafeDeployed(client, index, chainId) {
+  const { requiresStore } = require('./core/core-client');
+  await client.request(
+    'accounts.mark_safe_deployed',
+    { index, chain_id: chainId },
+    { caller: 'shell' },
+    { requires: requiresStore('vault_meta') }
+  );
+}
+
+/**
  * Records every request main sends `core`: `{ method, params, context,
  * options }`, those sent to a named process (`requestTo`, as the pending
  * Safe store sends its own) included.
@@ -374,9 +408,9 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
     }
   });
 
-  test("add_safe: the reference's refusals, the unchecked owner's code; mark_safe_deployed writes the verified mark", async () => {
+  test("add_safe (the core's own, as safe.create writes it): the reference's refusals, the unchecked owner's code; mark_safe_deployed writes the verified mark", async () => {
     const safe = (owners, threshold = 1) =>
-      errorOf(mod.addSafeWallet('', { address: SAFE, owners, threshold, saltNonce: '20260710' }));
+      errorOf(coreAddsSafe(client, { address: SAFE, owners, threshold, saltNonce: '20260710' }));
     expect((await safe([0])).message).toBe('A Safe needs 1 of 2 or 2 of 3 owners');
     expect((await safe([0, 0])).message).toBe('Duplicate owner accounts');
     expect((await safe([0, 42])).message).toBe('Owner wallet index 42 does not exist');
@@ -408,7 +442,7 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
       deployed: {},
     });
     expect((await safe([0, HW + 3])).message).toBe('A Safe cannot own another Safe');
-    await mod.markSafeDeployed(HW + 3, 100);
+    await coreMarksSafeDeployed(client, HW + 3, 100);
     expect(p.readMeta().derivedWallets.find((w) => w.index === HW + 3).deployed).toEqual({
       100: { verified: true },
     });
@@ -473,20 +507,23 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
     );
     swarm.references = () => [];
 
-    // A Safe: main's own slot for it goes once the core has removed it (the
-    // core ended its approvals in the same request), and so does its pending
-    // SafeTx, which the core cleared in it too (both stores named, PRF-6(d)):
-    // main sends no clear, and drops its copy.
-    const safeApprovals = require('./wallet/safe/safe-approvals');
+    // A Safe: its pending SafeTx, which the core cleared in the same
+    // request (both stores named, PRF-6(d)), goes from main's copy: main
+    // sends no clear, and drops its copy.
     const pendingStore = require('./wallet/safe/pending-store');
     const hash = `0x${'11'.repeat(32)}`;
-    await safeApprovals.hold('send', HW + 3, { id: 'a'.repeat(32), page: null }, hash);
     const pendingFile = path.join(p.root, 'safe-pending.json');
     const entry = { safeTxHash: hash, threshold: 1, signatures: [], createdAt: 1700000000000 };
-    await pendingStore.setPending(HW + 3, entry);
+    // The core's write, as its Safe steps make one (main writes none).
+    await client.request(
+      'safe_pending.set',
+      { index: HW + 3, entry },
+      { caller: 'shell' },
+      { requires: require('./core/core-client').requiresStore('safe_pending') }
+    );
+    await pendingStore.refreshPending(HW + 3);
     expect(JSON.parse(fs.readFileSync(pendingFile, 'utf8'))).toEqual({ [HW + 3]: entry });
     await expect(mod.deleteDerivedWallet(HW + 3)).resolves.toBeUndefined();
-    expect(safeApprovals.held('send', HW + 3, hash)).toBeNull();
     expect(pendingStore.getPending(HW + 3)).toBeNull();
     await expect(vaultBackend.safePending.get(HW + 3)).resolves.toBeNull();
     expect(fs.readFileSync(pendingFile, 'utf8')).toBe('{}');
@@ -803,8 +840,6 @@ describeIfPrevious(
           mod.addRemoteWallet('', PHONE),
           mod.recordLedgerAddressCheck(HW, true),
           mod.recordRemoteAddressCheck(HW, true),
-          mod.addSafeWallet('', { address: SAFE, owners: [0, HW], threshold: 1, saltNonce: '1' }),
-          mod.markSafeDeployed(HW, 100),
         ];
         for (const answer of await Promise.all(operations.map(errorOf))) {
           expect(answer.code).toBe('requirement_unmet');

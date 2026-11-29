@@ -8,6 +8,8 @@ const {
   chainDriver,
   chainSettingsChanged,
   checkEndpointChain,
+  chainServingGeneration,
+  servingGeneration,
 } = require('./chain');
 const { NOT_SENT } = require('./chain-shell');
 const { ChainConfig } = require('./chain-config');
@@ -145,4 +147,58 @@ test('detached, the configuration stops its endpoint checks', async () => {
   detachChain();
   expect(dispose).toHaveBeenCalledTimes(1);
   expect(reset).toHaveBeenCalled();
+});
+
+// The barrier of a request whose reads the core makes itself (a Safe's,
+// wallet/safe/): the process whose chain data is configured, which the
+// request goes to alone (Codex r2 on #1399).
+describe('servingGeneration', () => {
+  const A = { number: 1 };
+  const B = { number: 2 };
+  // A chain configuration on a client whose current process is `serving`.
+  function stub({ core = { gen: A }, served = A, serving = A } = {}) {
+    const client = {
+      whenReady: jest.fn(async () => {}),
+      serves: (gen) => gen === serving,
+      unavailable: (message) => Object.assign(new Error(message), { code: 'core_unavailable' }),
+    };
+    const chainConfig = { client, core, whenServing: jest.fn(async () => served) };
+    return { client, chainConfig };
+  }
+
+  test('no chain configuration (the core runs no chain data): none, the request goes as any other', async () => {
+    expect(await servingGeneration(null)).toBeNull();
+    expect(await chainServingGeneration()).toBeNull();
+  });
+
+  test('the process whose chain data is configured', async () => {
+    const { chainConfig, client } = stub();
+    expect(await servingGeneration(chainConfig)).toBe(A);
+    expect(client.whenReady).not.toHaveBeenCalled();
+  });
+
+  test('before the first handshake: the process it starts', async () => {
+    const { chainConfig, client } = stub({ core: null });
+    client.whenReady.mockImplementation(async () => {
+      chainConfig.core = { gen: A };
+    });
+    expect(await servingGeneration(chainConfig)).toBe(A);
+    expect(client.whenReady).toHaveBeenCalledTimes(1);
+  });
+
+  test('the process gone while the request waits (a restart): core_unavailable, never its replacement', async () => {
+    const { chainConfig } = stub({ served: null, serving: B });
+    await expect(servingGeneration(chainConfig)).rejects.toMatchObject({
+      code: 'core_unavailable',
+      message: 'The identity core restarted before its chain data was configured',
+    });
+    // Gone before the first handshake ends, too.
+    const early = stub({ core: null, served: null, serving: null });
+    await expect(servingGeneration(early.chainConfig)).rejects.toMatchObject({ code: 'core_unavailable' });
+  });
+
+  test('a process still running whose configuration failed gets the request, and answers it', async () => {
+    const { chainConfig } = stub({ served: null, serving: A });
+    expect(await servingGeneration(chainConfig)).toBe(A);
+  });
 });

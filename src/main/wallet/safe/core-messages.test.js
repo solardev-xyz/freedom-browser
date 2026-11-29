@@ -1,6 +1,6 @@
 /**
- * A page's Safe messages on the core's Safe backend (core-messages.js,
- * routed from safe-messages.js and page-devices.js; freedom-core design
+ * A page's Safe messages, the core's (core-messages.js,
+ * routed from wallet-ipc.js and page-devices.js; freedom-core design
  * 0016, "Messages (EIP-1271)"; SAFE-3's PR 5), against a scripted core that
  * reads each `safe.*` request as cored-v0.32.0 does
  * (test/helpers/fake-safe-core.js) and keeps message sessions as its S5
@@ -26,10 +26,6 @@ jest.mock('electron', () => ({
   app: { isPackaged: false, getPath: () => require('os').tmpdir() },
   webContents: { fromId: (id) => mockWebContentsById.get(id) || null },
 }));
-jest.mock('./safe-backend-kind', () => ({
-  safeBackendKind: () => 'core',
-  readSafeBackendKind: () => 'core',
-}));
 const mockCore = { client: null, relay: jest.fn(() => null) };
 jest.mock('../../core/core-process', () => ({
   getCoreClient: () => mockCore.client,
@@ -43,6 +39,7 @@ const mockRecords = {
   0: { index: 0, name: 'Main Wallet', address: OWNERS[0], type: 'mnemonic' },
   1: { index: 1, name: 'Second', address: OWNERS[1], type: 'mnemonic' },
   2: { index: 2, name: 'My Stax', address: OWNERS[2], type: 'ledger', path: "44'/60'/0'/0/0" },
+  3: { index: 3, name: 'Phone', address: '0x' + '0d'.repeat(20), type: 'remote' },
   5: { index: 5, name: 'Joint', address: SAFE, type: 'safe', owners: [0, 1, 2], threshold: 2, deployed: { 100: { verified: true } } },
   7: { index: 7, name: 'Backup', address: OTHER_SAFE, type: 'safe', owners: [0, 2], threshold: 1, deployed: { 100: { verified: true } } },
 };
@@ -51,17 +48,18 @@ jest.mock('../../identity-manager', () => ({
   getDerivedWallets: async () => Object.values(mockRecords),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
-// Today's protocol-kit path: never on the core.
-jest.mock('./signature-collection', () => {
-  const never = () => {
-    throw new Error("main's own Safe path ran on the core");
-  };
-  return { release: never, acquire: never, isBusy: never, ownersView: never, collectFreeSignatures: never, signEntryOwner: never };
-});
-
-const messages = require('./safe-messages');
-const { getSession, discardSession } = require('./message-sessions');
+const coreMessages = require('./core-messages');
+const { getSession, discardSession } = coreMessages;
+// The calls as the chrome's IPC and page-devices.js make them.
+const messages = {
+  startSafeMessage: (options) => coreMessages.start(options),
+  getSafeMessageState: (safeIndex, token) => coreMessages.state(safeIndex, token),
+  signSafeMessage: (safeIndex, owner, token) => coreMessages.sign(safeIndex, owner, token),
+  completeSafeMessage: (safeIndex, token) => coreMessages.complete(safeIndex, token),
+  cancelSafeMessage: (safeIndex, token) => coreMessages.cancel(safeIndex, token),
+};
 const safeApprovals = require('./safe-approvals');
+const phoneOwners = require('./phone-owners');
 const signing = require('../signing-confirmation');
 const { _internal } = require('../../core/vault-backend');
 const { createDeviceSigning } = require('../../page/page-devices');
@@ -327,11 +325,10 @@ describe('a session opened by the core', () => {
       complete: true,
     });
     expect(JSON.stringify(state)).not.toContain(sessionId());
-    // Main spent nothing, hashed nothing and holds no Safe approval.
+    // Main spent nothing and hashed nothing.
     expect(methods()).toEqual(['safe.message_start']);
-    expect(safeApprovals.held('message', 5, HASH)).toBeNull();
-    // The hello declares `safe3` on the core's Safe backend (SAFE-3's PR
-    // 7), under which a message's session opens as before.
+    // The hello declares `safe3` (SAFE-3's PR 7), under which a message's
+    // session opens as before.
     expect(fake.hello.safe3).toBe(true);
   });
 
@@ -447,6 +444,50 @@ describe("the board's calls, named by main's token", () => {
     const { token } = await startByToken();
     await expect(messages.signSafeMessage(5, 0, token)).rejects.toMatchObject({ code: 'vault_locked' });
     expect(getSession(5)).not.toBeNull();
+  });
+
+  // The phone-owners plan's P1: a phone owner, by main's own record, signs
+  // through its phone job (phone-owners.js; its binding and relay are
+  // phone-owners.test.js's), and a cancel ends main's relay of the job first.
+  test("a phone owner signs through phone-owners.js, by main's record, with the page's request main holds", async () => {
+    await setup();
+    const { token } = await startByToken();
+    const signMessage = jest.spyOn(phoneOwners, 'signMessage').mockImplementation(async (_safe, _owner, entry) => {
+      expect(safeApprovals.stepRunning(5)).toBe(true);
+      // The core's `{ state }` after the phone's signature: the session's.
+      return { safeIndex: 5, kind: 'message', chainId: 100, hash: entry.hash, threshold: 2, collected: 1, owners: [], complete: false };
+    });
+    try {
+      await expect(messages.signSafeMessage(5, 3, token)).resolves.toMatchObject({ token, collected: 1 });
+      expect(signMessage).toHaveBeenCalledTimes(1);
+      const [safe, owner, entry] = signMessage.mock.calls[0];
+      expect([safe, owner]).toEqual([5, 3]);
+      expect(entry).toMatchObject({ session: sessionId(), token, request: { method: REQUEST.method, params: REQUEST.params } });
+      expect(sent('safe.message_sign')).toEqual([]);
+      // A vault owner never takes the phone's path.
+      await messages.signSafeMessage(5, 1, token);
+      expect(signMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      signMessage.mockRestore();
+    }
+    expect(safeApprovals.stepRunning(5)).toBe(false);
+  });
+
+  test("a cancel while a phone owner's job waits: main's relay ended first, then safe.message_cancel", async () => {
+    await setup();
+    const { token } = await startByToken();
+    const order = [];
+    const endRelay = jest.spyOn(phoneOwners, 'endRelay').mockImplementation(async (entry) => {
+      order.push(['endRelay', entry.session === sessionId()]);
+      return true;
+    });
+    try {
+      await messages.cancelSafeMessage(5, token);
+      order.push(...sent('safe.message_cancel').map((m) => [m.method]));
+      expect(order).toEqual([['endRelay', true], ['safe.message_cancel']]);
+    } finally {
+      endRelay.mockRestore();
+    }
   });
 
   test('discard: safe.message_cancel, the session gone; again is fine', async () => {
@@ -653,11 +694,7 @@ describe("a page's request through page-devices.js", () => {
     createDeviceSigning({
       walletList: async () => WALLETS,
       discardToken: (token) => signing.discardConfirmation(token),
-      spendSafe: jest.fn(async () => {
-        throw new Error('main spent a Safe token on the core');
-      }),
       safeBoards: () => null,
-      safeOnCore: () => true,
       ...deps,
     });
 
@@ -783,31 +820,5 @@ describe("a page's request through page-devices.js", () => {
     });
     await arrived();
     expect(sent().map((m) => m.method)).toEqual(['safe.message_start', 'approval.discard']);
-  });
-
-  test('on js, as before: the token spent for a Safe approval, and no safe.message_start', async () => {
-    const approval = { id: 'a'.repeat(32), page: PAGE };
-    const spendSafe = jest.fn(async () => ({ approval }));
-    const startSafeMessage = jest.fn(async () => ({ complete: true, token: 'session' }));
-    const answer = await createDeviceSigning({
-      walletList: async () => WALLETS,
-      discardToken: () => {},
-      spendSafe,
-      startSafeMessage,
-      completeSafeMessage: async () => ({ signature: '0xab' }),
-      cancelSafeMessage: async () => {},
-      safeBoards: () => null,
-      safeOnCore: () => false,
-    }).sign(requestContext({ prompt: async () => ({}) }), device(), PAGE);
-    expect(answer).toEqual({ result: '0xab' });
-    expect(spendSafe).toHaveBeenCalledTimes(1);
-    expect(startSafeMessage).toHaveBeenCalledWith({
-      safeIndex: 5,
-      request: { method: 'personal_sign', params: [MESSAGE, SAFE] },
-      display: DISPLAY,
-      requester: TAB,
-      owner: 'main',
-      approval,
-    });
   });
 });

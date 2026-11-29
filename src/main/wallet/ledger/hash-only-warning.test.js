@@ -699,7 +699,9 @@ describe('the hash-only warning comes first', () => {
     const sign = async (_safeIndex, owner) => {
       if (owner === undefined) return;
       await gate;
-      signatures.push(await getSigner(owner, { safe: { id: 'f'.repeat(32), page: null } }).signTypedData(data));
+      // The owner's Ledger signs the typed data through the core's device
+      // lane (the board's step stands in for ledger-owners.js's).
+      signatures.push(await getSigner(owner).signTypedData(data));
       signed = true;
     };
     // Each turn's prompt in the document; its decision (naming its handle,
@@ -764,9 +766,10 @@ describe('the hash-only warning comes first', () => {
       deviceWallet.address
     );
     expect(chromeNotices(win)).toEqual([]);
-    // As sign.typed_data with the Safe approval, never safe.sign_owner (point 11).
+    // The board's stand-in step signs as main's own sign.typed_data, with no
+    // Safe approval (getSigner takes none since SAFE-3's removal).
     const [request] = mockRuntime.started.core().requests('sign.typed_data');
-    expect(request.params.authorization).toEqual({ safe: 'f'.repeat(32) });
+    expect(request.params).not.toHaveProperty('authorization');
   });
 
   test("a Safe board's SafeMessage (a page's board): in the owner row's waiting state", async () => {

@@ -592,7 +592,6 @@ describe('vaultBackend', () => {
           return { address_check: 'matched' };
         case 'accounts.add_mnemonic':
         case 'accounts.add_remote':
-        case 'accounts.add_safe':
           return { wallet: { index: 7 } };
         default:
           return { durable: false };
@@ -611,14 +610,10 @@ describe('vaultBackend', () => {
     expect(accounts.addLedger).toBeUndefined();
     await accounts.addRemote({ address: '0xB' });
     await expect(accounts.recordAddressCheck('remote', 1000000, false)).resolves.toBe('matched');
-    await accounts.addSafe({
-      name: 'S',
-      address: '0xC',
-      owners: [0, 1],
-      threshold: 1,
-      saltNonce: '5',
-    });
-    await accounts.markSafeDeployed(1000001, 100);
+    // No Safe record or deployed mark from main (design 0016: the core
+    // writes them in `safe.create` and `safe.deployed`).
+    expect(accounts.addSafe).toBeUndefined();
+    expect(accounts.markSafeDeployed).toBeUndefined();
     await accounts.setActive(2, 'chrome');
     await accounts.rename(2, 'Two', 'chrome');
     await accounts.remove(2, [{ origin: 'a.eth' }], 'chrome');
@@ -637,12 +632,6 @@ describe('vaultBackend', () => {
         { type: 'remote', index: 1000000, matched: false },
         'shell',
       ],
-      [
-        'accounts.add_safe',
-        { name: 'S', address: '0xC', owners: [0, 1], threshold: 1, salt_nonce: '5' },
-        'shell',
-      ],
-      ['accounts.mark_safe_deployed', { index: 1000001, chain_id: 100 }, 'shell'],
       ['accounts.set_active', { index: 2 }, 'chrome'],
       ['accounts.rename', { index: 2, name: 'Two' }, 'chrome'],
       ['accounts.remove', { index: 2, swarm_references: [{ origin: 'a.eth' }] }, 'chrome'],
@@ -659,8 +648,8 @@ describe('vaultBackend', () => {
     const core = new FakeCore((method) => {
       const refusal = (message, data) =>
         Object.assign(new Error(message), { code: 'invalid_argument', data });
-      if (method === 'accounts.add_safe') {
-        throw refusal('"L" can\'t own a Safe until …', { code: 'LEDGER_ACCOUNT_UNCHECKED' });
+      if (method === 'accounts.add_remote') {
+        throw refusal('This account is already in your wallet list', { code: 'ACCOUNT_EXISTS' });
       }
       if (method === 'accounts.remove') {
         throw refusal('Cannot delete wallet with index 2; …', {
@@ -671,16 +660,9 @@ describe('vaultBackend', () => {
       throw coreError('requirement_unmet', "The core can't take this request");
     });
     const { vaultBackend } = load(core);
-    await expect(
-      vaultBackend.accounts.addSafe({
-        address: '0xC',
-        owners: [0, 1],
-        threshold: 1,
-        saltNonce: '1',
-      })
-    ).rejects.toMatchObject({
-      code: 'LEDGER_ACCOUNT_UNCHECKED',
-      message: '"L" can\'t own a Safe until …',
+    await expect(vaultBackend.accounts.addRemote({ address: '0xB' })).rejects.toMatchObject({
+      code: 'ACCOUNT_EXISTS',
+      message: 'This account is already in your wallet list',
     });
     const swarm = await vaultBackend.accounts.remove(2, references).catch((e) => e);
     expect(swarm).toMatchObject({ code: 'SWARM_PUBLISHER_IDENTITY_WALLET_IN_USE', references });
@@ -691,27 +673,18 @@ describe('vaultBackend', () => {
     await expect(vaultBackend.accounts.list()).rejects.toMatchObject({ code: 'requirement_unmet' });
   });
 
-  // safe-pending.json's methods (design 0013, PRF-6(d)): main's own, each
+  // safe-pending.json's reads (design 0013, PRF-6(d)): main's own, each
   // with `requires: requiresStore('safe_pending')`; the core's errors as
-  // they come.
-  test('safePending.*: wire shapes, shell and requires', async () => {
+  // they come. Main writes it nowhere (the core's Safe steps do).
+  test('safePending.*: wire shapes, shell and requires; no writes', async () => {
     const entry = { safeTxHash: '0x05', signatures: [] };
     const core = new FakeCore((method, params) => {
       switch (method) {
         case 'safe_pending.get':
           return { entry: params.index === 5 ? entry : null };
         case 'safe_pending.list':
+          if (params.fail) break;
           return { indices: [5] };
-        case 'safe_pending.set':
-          return { durable: false };
-        case 'safe_pending.clear':
-          if (params.index === 6) {
-            throw Object.assign(new Error('The pending Safe transactions could not be written'), {
-              code: 'storage',
-              data: { store: 'safe_pending' },
-            });
-          }
-          return { cleared: true, durable: true };
         default:
           throw coreError('unknown_method', 'Unknown method');
       }
@@ -721,20 +694,12 @@ describe('vaultBackend', () => {
     await expect(safePending.get(5)).resolves.toEqual(entry);
     await expect(safePending.get(6)).resolves.toBeNull();
     await expect(safePending.list()).resolves.toEqual([5]);
-    await expect(safePending.set(5, entry)).resolves.toEqual({ durable: false });
-    await expect(safePending.clear(5)).resolves.toEqual({ cleared: true, durable: true });
-    await expect(safePending.clear(6)).rejects.toMatchObject({
-      code: 'storage',
-      message: 'The pending Safe transactions could not be written',
-      data: { store: 'safe_pending' },
-    });
+    expect(safePending.set).toBeUndefined();
+    expect(safePending.clear).toBeUndefined();
     expect(core.calls.map(({ method, params, context }) => [method, params, context.caller])).toEqual([
       ['safe_pending.get', { index: 5 }, 'shell'],
       ['safe_pending.get', { index: 6 }, 'shell'],
       ['safe_pending.list', {}, 'shell'],
-      ['safe_pending.set', { index: 5, entry }, 'shell'],
-      ['safe_pending.clear', { index: 5 }, 'shell'],
-      ['safe_pending.clear', { index: 6 }, 'shell'],
     ]);
     for (const { options } of core.calls) {
       expect(options.watchdogMs).toBe(15_000);
@@ -1490,16 +1455,12 @@ describe('vaultBackend', () => {
     await accounts.addMnemonic('n');
     await accounts.addRemote({ address: '0xB' });
     await accounts.recordAddressCheck('ledger', 1, true);
-    await accounts.addSafe({ address: '0xC', owners: [0, 1], threshold: 1, saltNonce: '1' });
-    await accounts.markSafeDeployed(1, 100);
     await accounts.setActive(0);
     await accounts.rename(0, 'm');
     await accounts.remove(1, []);
     const { safePending } = vaultBackend;
     await safePending.get(1);
     await safePending.list();
-    await safePending.set(1, {});
-    await safePending.clear(1);
     await vaultBackend.secrets.rpcApiKeys();
     await vaultBackend.secrets.rpcApiKeyStatus('chrome');
     await vaultBackend.secrets.setRpcApiKey({ id: 'alchemy', api_key: 'k' }, 'chrome');

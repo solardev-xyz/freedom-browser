@@ -631,25 +631,20 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       await expect(signSend(confirmation, { ...TX, value: '0', data: '0x' })).resolves.toHaveProperty('raw');
     });
 
-    test("an executor-send binds the executor and the fee shown, and spends as no other kind's", async () => {
-      const confirmation = await walletToken('executor-send', 1, TX);
-      expect(await reasonOf(signSend(confirmation, { ...TX, maxFeePerGas: '3000000000' }, 1))).toBe('mismatch');
-      const again = await walletToken('executor-send', 1, TX);
-      // Spent as another kind through the core, it is refused and burnt.
-      const asWallet = await refusal(sc.spendConfirmation({ ...again, kind: 'wallet-send' }));
-      expect(asWallet.code).toBe('SIGNING_NOT_CONFIRMED');
-      expect(await reasonOf(signSend(again, TX, 1))).toBe('unknown_token');
-      const fresh = await walletToken('executor-send', 1, TX);
-      await expect(signSend(fresh, TX, 1)).resolves.toHaveProperty('raw');
+    // Under the hello's `safe3` (main declares it in every build; design
+    // 0016, C1) the core mints an executor-send only at `safe.execute` and
+    // `safe.deploy`, for the send it prepared: never at `approval.issue`.
+    test('an executor-send is never minted at approval.issue: the core refuses it (safe3)', async () => {
+      expect(core.hello.safe3).toBe(true);
+      const err = await refusal(sc.issueConfirmation('executor-send', 1, TX));
+      expect(err.code).toBe('SIGNING_NOT_CONFIRMED');
+      expect(calls.filter((call) => call.method === 'approval.issue').at(-1).params.kind).toBe('executor-send');
     });
 
-    test("a token on another kind's route is refused before the core signs, and burnt (wallet-send, executor-send)", async () => {
+    test("a token on another kind's route is refused before the core signs, and burnt (wallet-send)", async () => {
       // Main checks the route's kind against the one it minted, as its JS
       // check did, before the core (which refuses another kind named) is asked.
-      for (const [mintedAs, route] of [
-        ['executor-send', 'wallet-send'],
-        ['wallet-send', 'executor-send'],
-      ]) {
+      for (const [mintedAs, route] of [['wallet-send', 'executor-send']]) {
         const { token } = await sc.issueConfirmation(mintedAs, 0, TX);
         calls.length = 0;
         expect(() => sc.confirmationFor(token, route, 0, TX)).toThrow(/request differs from what was confirmed/);
@@ -683,66 +678,17 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
     });
   });
 
-  describe('Safe requests: spent through the core, which gives a Safe approval', () => {
-    const SAFE_TX = Object.freeze({ tx: { to: TX.to, value: '5', data: '0x' }, chainId: 100 });
-
-    test("a wallet's safe-send binds the Safe, chain, to, value and data", async () => {
-      const confirmation = await walletToken('safe-send', SAFE_INDEX, SAFE_TX);
-      expect(confirmation.payload).toEqual({
-        safe: SAFE_ADDRESS,
-        chain_id: '100',
-        tx: { to: TX.to.toLowerCase(), value: '5', data: '0x' },
-      });
-      const spent = await sc.spendSafeConfirmation(confirmation);
-      expect(spent).toEqual({ bound: true, approval: { id: expect.stringMatching(/^[0-9a-f]{32}$/), page: null } });
-      // The approval it gave is held for its signatures (APB-1c), not ended.
-      const spend = calls.find((call) => call.method === 'approval.spend');
-      expect(spend.context).toEqual({ caller: 'shell' });
-      expect(calls.some((call) => call.method === 'approval.end')).toBe(false);
-      await vaultBackend.approval.end(spent.approval.id);
-      for (const change of [
-        { chainId: 1 },
-        { tx: { ...SAFE_TX.tx, to: '0x' + '33'.repeat(20) } },
-        { tx: { ...SAFE_TX.tx, value: '6' } },
-        { tx: { ...SAFE_TX.tx, data: '0x01' } },
-      ]) {
-        const token = (await sc.issueConfirmation('safe-send', SAFE_INDEX, SAFE_TX)).token;
-        const other = sc.confirmationFor(token, 'safe-send', SAFE_INDEX, { ...SAFE_TX, ...change });
-        await expect(sc.spendSafeConfirmation(other)).rejects.toThrow(/differs from what was confirmed/);
-      }
-    });
-
-    test("a site's safe-send is a page kind: refused as a wallet's, and a wallet's as a site's", async () => {
-      const site = await pageToken('safe-send', SAFE_INDEX, { ...SAFE_TX, origin: SITE });
-      // Presented without its page, as main's own.
-      await expect(sc.spendSafeConfirmation({ ...site, page: undefined, handle: undefined })).rejects.toThrow(
-        /Signing was not confirmed/
-      );
-      const wallet = await walletToken('safe-send', SAFE_INDEX, SAFE_TX);
-      await expect(sc.spendSafeConfirmation({ ...wallet, page: PAGE, handle: HANDLE })).rejects.toThrow(
-        /Signing was not confirmed/
-      );
-      const fresh = await pageToken('safe-send', SAFE_INDEX, { ...SAFE_TX, origin: SITE });
-      await expect(sc.spendSafeConfirmation(fresh)).resolves.toEqual({
-        bound: true,
-        approval: { id: expect.stringMatching(/^[0-9a-f]{32}$/), page: PAGE },
-      });
-      expect(calls.filter((call) => call.method === 'approval.spend').at(-1).context).toEqual({ caller: 'page', page: PAGE });
-    });
-
-    test('safe-message binds the Safe, the method and the params', async () => {
-      const request = { method: 'personal_sign', params: ['0x68', SAFE_ADDRESS] };
-      const confirmation = await pageToken('safe-message', SAFE_INDEX, request);
-      expect(confirmation.payload).toEqual({ safe: SAFE_ADDRESS, chain_id: '100', ...request });
-      await expect(sc.spendSafeConfirmation(confirmation)).resolves.toEqual({
-        bound: true,
-        approval: { id: expect.stringMatching(/^[0-9a-f]{32}$/), page: PAGE },
-      });
-      for (const other of [{ ...request, method: 'eth_signTypedData_v4' }, { ...request, params: ['0x69', SAFE_ADDRESS] }]) {
-        const token = await pageToken('safe-message', SAFE_INDEX, request);
-        const presented = { ...token, payload: { ...token.payload, method: other.method, params: other.params } };
-        await expect(sc.spendSafeConfirmation(presented)).rejects.toThrow(/differs from what was confirmed/);
-      }
+  // A Safe's send token binds design 0016's form only (D6): the SafeTx the
+  // core built, which `safe.propose` spends (safe/core-sends.js); a site's
+  // and a Safe message's are the core's, spent by its own Safe steps. Main
+  // spends no Safe token through `approval.spend`.
+  describe('Safe requests: the legacy safe-send is never minted', () => {
+    test("the legacy form (a call and a chain) is refused before the core is asked, a site's too", async () => {
+      const legacy = { tx: { to: TX.to, value: '5', data: '0x' }, chainId: 100 };
+      await expect(sc.issueConfirmation('safe-send', SAFE_INDEX, legacy)).rejects.toThrow('Transaction is required');
+      await expect(sc.issueConfirmation('safe-send', SAFE_INDEX, { ...legacy, origin: SITE })).rejects.toThrow();
+      expect(calls.filter((call) => call.method === 'approval.issue')).toEqual([]);
+      expect(sc.spendSafeConfirmation).toBeUndefined();
     });
   });
 
@@ -790,10 +736,11 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
   });
 
   describe('a send names its kind (cored 0.15.0, design 0012 "Naming the kind")', () => {
-    // The sends, each minted as main mints it, with what it signs and the key.
+    // The sends, each minted as main mints it, with what it signs and the key
+    // (a Safe executor's executor-send is the core's, minted at its own Safe
+    // steps: wallet/safe/safe-core.integration.test.js).
     const SENDS = [
       ['wallet-send', () => walletToken('wallet-send', 0, TX), TX, 0],
-      ['executor-send', () => walletToken('executor-send', 1, TX), TX, 1],
       ['dapp-send', () => pageToken('dapp-send', 0, DAPP_TX), DAPP_TX, 0],
     ];
     const lastSigned = () => calls.filter((call) => call.method === 'sign.transaction').at(-1);
@@ -1908,13 +1855,13 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
 
   });
 
-  // APB-1c: the Safe approval a Safe's spend gives, presented by each vault
-  // owner's `sign.typed_data` and the executor's `sign.transaction` as
-  // `{ safe }`, under the caller it was recorded for, until main ends it.
-  describe("Safe approvals: each owner's and the executor's signature (APB-1c)", () => {
+  // A Safe's owners sign only through the core's own Safe steps (design
+  // 0016, SAFE-3: `safe.sign_owner`, `safe.message_sign`), and its executor
+  // with the core's executor-send token: main's word alone signs none of
+  // their signatures, and no signer of main's takes a Safe approval.
+  describe("a Safe's signatures: never on main's word (SAFE-3)", () => {
     const { Interface, hashMessage, concat } = require('ethers');
     const ZERO = '0x' + '00'.repeat(20);
-    const OWNER = new Wallet(ABANDON_KEY).address;
     const SAFE_CALL = Object.freeze({ to: TX.to, value: '5', data: '0x' });
     const EXEC = new Interface([
       'function execTransaction(address to, uint256 value, bytes data, uint8 operation, uint256 safeTxGas, uint256 baseGas, uint256 gasPrice, address gasToken, address refundReceiver, bytes signatures) payable returns (bool)',
@@ -1923,8 +1870,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       { name: 'chainId', type: 'uint256' },
       { name: 'verifyingContract', type: 'address' },
     ];
-    // A SafeTx as safe-executor builds one for a call (protocol-kit's
-    // createTransaction): operation 0, no refund.
+    // A SafeTx for a call, as the core builds one: operation 0, no refund.
     const safeTx = (call = SAFE_CALL, nonce = 3) => ({
       domain: { chainId: 100, verifyingContract: SAFE_ADDRESS },
       types: {
@@ -1954,8 +1900,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
         nonce: String(nonce),
       },
     });
-    // A SafeMessage as safe-messages builds one: the digest a verifier
-    // computes for the page's request.
+    // A SafeMessage over the digest a verifier computes for a page's request.
     const safeMessage = (digest) => ({
       domain: { chainId: 100, verifyingContract: SAFE_ADDRESS },
       types: { EIP712Domain: DOMAIN_TYPE, SafeMessage: [{ name: 'message', type: 'bytes' }] },
@@ -1979,109 +1924,18 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       ({ getSigner } = require('./signers'));
     });
 
-    const owner = (approval) => getSigner(0, { safe: approval });
     const notConfirmed = async (promise) => {
       const err = await refusal(promise);
       expect(err.code).toBe('SIGNING_NOT_CONFIRMED');
       return err.reason;
     };
-    const walletApproval = async (call = SAFE_CALL) =>
-      (await sc.spendSafeConfirmation(await walletToken('safe-send', SAFE_INDEX, { tx: call, chainId: 100 }))).approval;
-    const pageApproval = async (kind, payload, page = PAGE) =>
-      (await sc.spendSafeConfirmation(await pageToken(kind, SAFE_INDEX, payload, page))).approval;
 
-    test("a wallet's: its owners sign the SafeTx it approved as main itself, the first fixing it; nothing else", async () => {
-      const approval = await walletApproval();
-      // Another call, or the same call on another chain, is refused.
-      await expect(notConfirmed(owner(approval).signTypedData(safeTx({ ...SAFE_CALL, value: '6' })))).resolves.toBe('mismatch');
-      await expect(
-        notConfirmed(owner(approval).signTypedData({ ...safeTx(), domain: { chainId: 1, verifyingContract: SAFE_ADDRESS } }))
-      ).resolves.toBe('mismatch');
-      // Under a page: not the wallet's caller.
-      await expect(notConfirmed(owner({ ...approval, page: PAGE }).signTypedData(safeTx()))).resolves.toBe('mismatch');
-      // The SafeTx itself, at its nonce, as main: signed, under `shell`.
-      const signature = await owner(approval).signTypedData(safeTx());
-      const { domain, types, message } = safeTx();
-      const { EIP712Domain: _domain, ...signed } = types;
-      expect(require('ethers').verifyTypedData(domain, signed, message, signature)).toBe(OWNER);
-      expect(calls.at(-1)).toMatchObject({
-        method: 'sign.typed_data',
-        context: { caller: 'shell' },
-        params: { authorization: { safe: approval.id } },
-      });
-      // Fixed: the same SafeTx again, but not one at another nonce.
-      await expect(owner(approval).signTypedData(safeTx())).resolves.toBe(signature);
-      await expect(notConfirmed(owner(approval).signTypedData(safeTx(SAFE_CALL, 4)))).resolves.toBe('mismatch');
-      // A message is never a Safe owner's.
-      await expect(notConfirmed(owner(approval).signMessage('hello'))).resolves.toBe('mismatch');
-      // Ended (main's discard): every later use refused, and ending again is {}.
-      await expect(vaultBackend.approval.end(approval.id)).resolves.toEqual({});
-      await expect(notConfirmed(owner(approval).signTypedData(safeTx()))).resolves.toBe('unknown_token');
-      await expect(vaultBackend.approval.end(approval.id)).resolves.toEqual({});
-    });
-
-    test("a page's: signed only under its own PageContext, the document gone or not; never as main's", async () => {
-      const approval = await pageApproval('safe-send', { tx: SAFE_CALL, chainId: 100, origin: SITE });
-      expect(approval.page).toEqual(PAGE);
-      for (const other of [null, { ...PAGE, navigation: PAGE.navigation + 1 }, { ...PAGE, frame: PAGE.frame + 1 }, { ...PAGE, origin: OTHER_SITE, top_origin: OTHER_SITE }]) {
-        await expect(notConfirmed(owner({ ...approval, page: other }).signTypedData(safeTx()))).resolves.toBe('mismatch');
-      }
-      await expect(owner(approval).signTypedData(safeTx())).resolves.toMatch(/^0x[0-9a-f]{130}$/);
-      expect(calls.at(-1)).toMatchObject({
-        method: 'sign.typed_data',
-        context: { caller: 'page', page: PAGE },
-        params: { authorization: { safe: approval.id } },
-      });
-      await vaultBackend.approval.end(approval.id, PAGE);
-      expect(calls.at(-1)).toMatchObject({ method: 'approval.end', context: { caller: 'page', page: PAGE } });
-    });
-
-    test("the executor: the approval while the core's fee check allows it, else an executor-send token; main ends it once executed", async () => {
-      const approval = await walletApproval();
-      const ownerSignature = await owner(approval).signTypedData(safeTx());
-      const send = execSend([ownerSignature]);
-      const executor = (authorized) => getSigner(0, authorized);
-      const signedTx = (built) => buildTransaction({ ...built, nonce: 7 });
-      // Another call than the SafeTx approved: refused whatever the fee.
-      await expect(
-        notConfirmed(executor({ safe: approval }).signTransaction(signedTx(execSend([ownerSignature], { ...SAFE_CALL, value: '6' }))))
-      ).resolves.toBe('mismatch');
-      // No fee evidence served to this core: its fee check stops the
-      // approval, with nothing signed (main asks the fee: safe-executor.js).
-      await expect(notConfirmed(executor({ safe: approval }).signTransaction(signedTx(send)))).resolves.toBe('fee_check');
-      // The user confirms the fee: an executor-send token, named as its kind.
-      const { token } = await sc.issueConfirmation('executor-send', 0, send);
-      const confirmation = sc.confirmationFor(token, 'executor-send', 0, send);
-      const raw = await executor({ confirmation }).signTransaction(signedTx(send));
-      expect(Transaction.from(raw).from).toBe(OWNER);
-      expect(calls.at(-1)).toMatchObject({
-        method: 'sign.transaction',
-        context: { caller: 'shell' },
-        params: { authorization: { kind: 'executor-send' } },
-      });
-      // Executed: main ends the approval, and no owner signs with it again.
-      await vaultBackend.approval.end(approval.id);
-      await expect(notConfirmed(owner(approval).signTypedData(safeTx()))).resolves.toBe('unknown_token');
-    });
-
-    test("a Safe's new send approval ends its older one", async () => {
-      const older = await walletApproval();
-      const newer = await walletApproval();
-      await expect(notConfirmed(owner(older).signTypedData(safeTx()))).resolves.toBe('unknown_token');
-      await expect(owner(newer).signTypedData(safeTx())).resolves.toMatch(/^0x/);
-      await vaultBackend.approval.end(newer.id);
-    });
-
-    test("a page's Safe message: its owners sign the SafeMessage over the request's digest, under its page, until ended", async () => {
-      const request = { method: 'personal_sign', params: ['0x68656c6c6f', SAFE_ADDRESS] };
-      const approval = await pageApproval('safe-message', request);
-      const digest = hashMessage(require('ethers').getBytes('0x68656c6c6f'));
-      await expect(notConfirmed(owner(approval).signTypedData(safeMessage(hashMessage('other'))))).resolves.toBe('mismatch');
-      await expect(notConfirmed(owner({ ...approval, page: null }).signTypedData(safeMessage(digest)))).resolves.toBe('mismatch');
-      await expect(owner(approval).signTypedData(safeMessage(digest))).resolves.toMatch(/^0x[0-9a-f]{130}$/);
-      // The threshold's last signature: main ends it before the join.
-      await vaultBackend.approval.end(approval.id, PAGE);
-      await expect(notConfirmed(owner(approval).signTypedData(safeMessage(digest)))).resolves.toBe('unknown_token');
+    test('no signer takes a Safe approval: refused before anything is sent', () => {
+      const before = calls.length;
+      expect(() => getSigner(0, { safe: { id: 'a'.repeat(32), page: null } })).toThrow(
+        "A Safe's owners sign through the Safe's own steps"
+      );
+      expect(calls).toHaveLength(before);
     });
 
     // cored 0.16.0 (design 0012, APR-4b): main's word signs no Safe's
@@ -2095,9 +1949,8 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       const digest = hashMessage('hello');
       await expect(notConfirmed(bare.signTypedData(safeTx()))).resolves.toBe('no_token');
       await expect(notConfirmed(bare.signTypedData(safeMessage(digest)))).resolves.toBe('no_token');
-      const approval = await walletApproval();
-      const ownerSignature = await owner(approval).signTypedData(safeTx());
-      await vaultBackend.approval.end(approval.id);
+      // An execution with an owner's signature, on main's word.
+      const ownerSignature = '0x' + '11'.repeat(64) + '1b';
       const send = buildTransaction({ ...execSend([ownerSignature]), nonce: 7 });
       await expect(notConfirmed(bare.signTransaction(send))).resolves.toBe('no_token');
       expect(calls.at(-1)).toMatchObject({ method: 'sign.transaction', context: { caller: 'shell' } });
@@ -2119,38 +1972,6 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
       await expect(bare.signTypedData(TYPED_DATA)).resolves.toMatch(/^0x[0-9a-f]{130}$/);
     });
 
-    // Review of #1245, round 1: main ends a held approval through the core
-    // and counts a failed end only once the core process that gave it has
-    // ended, since a new process knows none of its approvals. Last: it
-    // restarts the core.
-    test('held by main, ended through the core ({} again once ended); a restarted core knows none', async () => {
-      const safeApprovals = require('./safe/safe-approvals');
-      safeApprovals._reset();
-      const hash = '0x' + '11'.repeat(32);
-      const ended = await walletApproval();
-      await safeApprovals.hold('send', SAFE_INDEX, ended, hash);
-      await safeApprovals.end('send', SAFE_INDEX, hash);
-      expect(calls.at(-1)).toMatchObject({ method: 'approval.end', params: { safe: ended.id }, context: { caller: 'shell' } });
-      await expect(safeApprovals.release(ended)).resolves.toBeUndefined();
-      await expect(notConfirmed(owner(ended).signTypedData(safeTx()))).resolves.toBe('unknown_token');
-
-      const live = await walletApproval();
-      await safeApprovals.hold('send', SAFE_INDEX, live, hash);
-      const mark = vaultBackend.coreProcess();
-      expect(vaultBackend.coreProcessEnded(mark)).toBe(false);
-      // The core process exits (a crash), and main's client starts another.
-      const exited = new Promise((resolve) => core.once('exit', resolve));
-      const restarted = new Promise((resolve) => core.once('ready', resolve));
-      core.current.child.kill('SIGKILL');
-      await exited;
-      expect(vaultBackend.coreProcessEnded(mark)).toBe(true);
-      await restarted;
-      expect(vaultBackend.coreProcessEnded(mark)).toBe(true);
-      expect(vaultBackend.coreProcessEnded(vaultBackend.coreProcess())).toBe(false);
-      await expect(safeApprovals.end('send', SAFE_INDEX, hash)).resolves.toBeUndefined();
-      await vaultBackend.unlock('testpass1');
-      await expect(notConfirmed(owner(live).signTypedData(safeTx()))).resolves.toBe('unknown_token');
-    }, 30_000);
   });
 });
 

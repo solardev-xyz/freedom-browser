@@ -839,10 +839,11 @@ contextBridge.exposeInMainWorld('wallet', {
   // Signing confirmation (security audit O-7): an approval screen asks main
   // for a single-use token bound to exactly the request the user confirmed,
   // and hands it to the signing call as `{ confirmation: token }`.
-  // kind: 'wallet-send' | 'safe-send' | 'executor-send' | 'intent-resend'
-  //       | 'intent-replace' | 'intent-close' | 'x402-payment' (x402Approve).
-  //       A page's kinds are main's to confirm (freedom-core design 0011):
-  //       main refuses them here, and 'x402-cap-update' (X402-2).
+  // kind: 'wallet-send' | 'safe-send' | 'intent-resend' | 'intent-replace'
+  //       | 'intent-close' | 'x402-payment' (x402Approve). A page's kinds
+  //       are main's to confirm (freedom-core design 0011): main refuses
+  //       them here, and 'x402-cap-update' (X402-2) and 'executor-send'
+  //       (the core mints a Safe executor's token itself, design 0016).
   // A transaction's confirmation is also its fee check's approval (design
   // 0005, A): `options.feeAcknowledged` once the user confirmed a fee above
   // the threshold again; without it, main may answer FEE_CHECK_ASK_AGAIN.
@@ -889,27 +890,18 @@ contextBridge.exposeInMainWorld('wallet', {
   createSafe: (name, ownerIndexes, threshold) =>
     ipcRenderer.invoke('wallet:create-safe', name, ownerIndexes, threshold),
   getSafeStatus: (index) => ipcRenderer.invoke('wallet:get-safe-status', index),
-  // Whether the identity core runs Safes (FREEDOM_SAFE_BACKEND=core,
-  // development builds only, SAFE-3): only then does the Safe card read the
-  // setup of a Safe already marked deployed. Keep the switch in sync with
-  // SAFE_CORE_RENDERER_ARG in wallet/safe/safe-backend-kind.js (a sandboxed
-  // preload cannot require it; preload.test.js pins the two together).
-  safeCoreBackend: process.argv.includes('--freedom-safe-core'),
-  // `options.feeConfirmation`: the user's 'executor-send' confirmation of a
-  // fee the fee check stopped for (design 0005, A), with that fee. On the
-  // core's Safe backend, `options.feeAskId`: the card confirmed the core's
-  // fee main asked under that ID (approvals document off); no token; and
-  // `options.speedUp`: a held activation re-signed at its nonce at the
+  // `options.feeAskId`: the card confirmed the core's fee main asked under
+  // that ID (freedom-core design 0016; approvals document off); no token;
+  // and `options.speedUp`: a held activation re-signed at its nonce at the
   // core's quote (held-payments.js), instead of sent again as it was.
   activateSafe: (index, options) => ipcRenderer.invoke('wallet:activate-safe', index, options),
   // Safe sends (the signing board): every call returns {success, state}
   // where state is the board's render model (null when nothing pending).
   safeSend: (safeIndex, tx, display, chainId, authorization) =>
     ipcRenderer.invoke('wallet:safe-send', safeIndex, tx, display, chainId, authorization),
-  // `authorization`: `{ confirmation }`, a 'safe-send' token confirming the
-  // pending SafeTx again when main holds no Safe approval for it.
-  // `safeTxHash` (and `options.safeTxHash`): the SafeTx the board shows,
-  // which each step names (required on the core's Safe backend, SAFE-3).
+  // `authorization`: none (a token is refused: the SafeTx's proposal
+  // authorized its owners). `safeTxHash` (and `options.safeTxHash`): the
+  // SafeTx the board shows, which each step names (required, SAFE-3).
   safeSign: (safeIndex, ownerIndex, authorization, safeTxHash) =>
     ipcRenderer.invoke('wallet:safe-sign', safeIndex, ownerIndex, authorization ?? null, safeTxHash ?? null),
   safeExecute: (safeIndex, options) =>

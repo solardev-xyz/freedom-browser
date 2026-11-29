@@ -92,9 +92,10 @@ const loadBoard = async () => {
   return { mod, screen, identityView, walletMocks, ledger: global.window.ledger };
 };
 
-// Design 0005, A: main judges the executor's fee as it signs. One that needs
-// the user stops before signing; the board shows it and signs only the fee
-// the user confirms there.
+// Design 0005, A, and design 0016 (SAFE-3, the plan's point 8): the core
+// judges the executor's fee. One that needs the user stops before signing;
+// the board shows the core's verdict and confirms the ask main holds for it
+// by its ID, nothing minted.
 describe("safe signing board — the executor's fee", () => {
   afterEach(() => {
     global.window = originalWindow;
@@ -104,14 +105,13 @@ describe("safe signing board — the executor's fee", () => {
   });
 
   const OFFER = {
+    feeAskId: 'ask-1',
+    feeAskAgain: false,
+    safeIndex: 5,
     executorIndex: 0,
     chainId: 100,
     to: '0x41aD4887971f90BB3fE4d83eCa65177281283261',
     value: '0',
-    data: '0x6a761202',
-    gasLimit: '150000',
-    maxFeePerGas: '2000000000',
-    maxPriorityFeePerGas: '1000000000',
   };
   const VERDICT = {
     maxCost: '300000000000000',
@@ -122,12 +122,12 @@ describe("safe signing board — the executor's fee", () => {
     autoApprove: false,
   };
   const ABOVE = { ...VERDICT, comparable: true, ratio: '20', above: true };
-  const stopped = (feeCheck = VERDICT) => ({
+  const stopped = (feeCheck = VERDICT, offer = OFFER) => ({
     success: false,
     code: 'FEE_CHECK_NEEDS_CONFIRMATION',
     error: "This payment's network fee needs your confirmation.",
     feeCheck,
-    offer: OFFER,
+    offer,
   });
   // The SafeTx the board shows, which each step names (SAFE-3).
   const SHOWN = '0x' + 'cd'.repeat(32);
@@ -144,11 +144,7 @@ describe("safe signing board — the executor's fee", () => {
       { index: 1, type: 'mnemonic', signed: true },
     ],
   });
-  const CONFIRMED = {
-    confirmation: 'token-1',
-    gasLimit: '150000',
-    fees: { maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000' },
-  };
+  const CONFIRMED = { feeAskId: 'ask-1' };
 
   async function openStoppedBoard(feeCheck = VERDICT) {
     const board = await loadBoard();
@@ -191,49 +187,27 @@ describe("safe signing board — the executor's fee", () => {
     expect(walletMocks.confirmSigning).not.toHaveBeenCalled();
   });
 
-  test('the confirmed fee is what main signs', async () => {
+  test("the confirmation is the ask's ID: main executes the core's offer, nothing minted", async () => {
     const { walletMocks, confirmButton } = await openStoppedBoard();
     walletMocks.safeExecute.mockResolvedValueOnce({
       success: true,
       state: { ...sendState(), status: 'executed', executed: { hash: '0xhash' } },
     });
     await click(confirmButton);
-    const { executorIndex: _executor, ...payload } = OFFER;
-    expect(walletMocks.confirmSigning).toHaveBeenCalledWith('executor-send', 0, payload);
+    expect(walletMocks.confirmSigning).not.toHaveBeenCalled();
     expect(walletMocks.safeExecute).toHaveBeenLastCalledWith(5, { feeConfirmation: CONFIRMED, safeTxHash: SHOWN });
   });
 
-  test('above the threshold: the ratio, and the confirmation says it was seen', async () => {
+  test('above the threshold: the ratio; main asks again under a new ID, and the second press confirms that one', async () => {
     const { walletMocks, content, confirmButton } = await openStoppedBoard(ABOVE);
     expect(content.innerHTML).toContain("This network fee is 20× today's network fee");
+    walletMocks.safeExecute.mockResolvedValueOnce(stopped(ABOVE, { ...OFFER, feeAskId: 'ask-2', feeAskAgain: true }));
     await click(confirmButton);
-    expect(walletMocks.confirmSigning).toHaveBeenCalledWith(
-      'executor-send',
-      0,
-      expect.objectContaining({ maxFeePerGas: OFFER.maxFeePerGas }),
-      { feeAcknowledged: true }
-    );
-  });
-
-  test('newly above at the press: main asks again, and the board shows it', async () => {
-    const { walletMocks, content, confirmButton } = await openStoppedBoard();
-    walletMocks.confirmSigning.mockResolvedValueOnce({
-      success: false,
-      code: 'FEE_CHECK_ASK_AGAIN',
-      error: 'again',
-      feeCheck: ABOVE,
-    });
-    await click(confirmButton);
-    expect(walletMocks.safeExecute).toHaveBeenCalledTimes(1);
+    expect(walletMocks.safeExecute).toHaveBeenLastCalledWith(5, { feeConfirmation: CONFIRMED, safeTxHash: SHOWN });
     expect(content.innerHTML).toContain("This network fee is 20× today's network fee");
     await click(confirmButton);
-    expect(walletMocks.confirmSigning).toHaveBeenLastCalledWith(
-      'executor-send',
-      0,
-      expect.anything(),
-      { feeAcknowledged: true }
-    );
-    expect(walletMocks.safeExecute).toHaveBeenLastCalledWith(5, { feeConfirmation: CONFIRMED, safeTxHash: SHOWN });
+    expect(walletMocks.safeExecute).toHaveBeenLastCalledWith(5, { feeConfirmation: { feeAskId: 'ask-2' }, safeTxHash: SHOWN });
+    expect(walletMocks.confirmSigning).not.toHaveBeenCalled();
   });
 
   test('a failed execution stays retryable, and "Try again" is judged again', async () => {
@@ -454,10 +428,10 @@ describe("safe signing board — a page's Safe send (0011 PRQ-5b)", () => {
     expect(screen.classList.contains('hidden')).toBe(true);
   });
 
-  // freedom-core design 0012, APB-1c: with no Safe approval held for the
-  // SafeTx (the app restarted since), the owner the user taps signs with
-  // the SafeTx confirmed again, a safe-send token for main's own call of it.
-  test('an owner with no Safe approval held signs with the SafeTx confirmed again', async () => {
+  // SAFE-3's PR 8: a Ledger owner whose SafeTx main holds no approval
+  // record for (SAFE_APPROVAL_NEEDED) is confirmed again in the approvals
+  // document; the chrome mints nothing, and the row keeps main's answer.
+  test('an owner refused SAFE_APPROVAL_NEEDED: no token minted, signed once, its row keeps main\'s answer', async () => {
     const { walletMocks, show } = await loadSendBoard();
     const content = global.document.getElementById('safe-signing-content');
     const signButton = createElement('button', { dataset: { signOwner: '1' } });
@@ -469,18 +443,59 @@ describe("safe signing board — a page's Safe send (0011 PRQ-5b)", () => {
     await flushMicrotasks();
     walletMocks.safeSign.mockClear();
     walletMocks.safeSign.mockResolvedValueOnce({ success: false, code: 'SAFE_APPROVAL_NEEDED', error: 'confirm again' });
-    walletMocks.safeSign.mockResolvedValueOnce({ success: true, state });
     signButton.dispatch('click');
     await flushMicrotasks();
-    expect(walletMocks.confirmSigning).toHaveBeenCalledWith('safe-send', 5, {
-      tx: { to: '0xabc', value: '0', data: '0x01' },
-      chainId: 100,
+    expect(walletMocks.confirmSigning).not.toHaveBeenCalled();
+    // It names the SafeTx the board shows (SAFE-3), with no token.
+    expect(walletMocks.safeSign.mock.calls).toEqual([[5, 1, undefined, '0xsafetx']]);
+    expect(content.innerHTML).toContain('confirm again');
+  });
+
+  // The phone-owners plan's P1: a phone owner's row on the core's board
+  // offers its QR; main relays the owner's phone job to this window, and
+  // the row waits for the step. A closed QR leaves no note; a refusal on
+  // the phone is a quiet one; the signed state is the board's.
+  test("a phone owner's row: \"Show QR code\", the step named for the SafeTx shown; a closed QR is no note, a refusal a quiet one", async () => {
+    const { walletMocks, show } = await loadSendBoard();
+    const content = global.document.getElementById('safe-signing-content');
+    // (The fake DOM keeps a planted button; render() wires [data-sign-owner].)
+    const signButton = createElement('button', { dataset: { signOwner: '1' } });
+    content.appendChild(signButton);
+    const state = sendState();
+    walletMocks.safeState.mockResolvedValue({ success: true, state });
+    walletMocks.safeSign.mockResolvedValue({ success: true, state });
+    show('h1', { safeIndex: 5, state });
+    await flushMicrotasks();
+    expect(content.innerHTML).toContain('data-sign-owner="1"');
+    expect(content.innerHTML).toContain('Show QR code');
+    walletMocks.safeSign.mockClear();
+
+    walletMocks.safeSign.mockResolvedValueOnce({ success: false, code: 'REMOTE_USER_CANCELLED', error: 'Request cancelled.' });
+    signButton.dispatch('click');
+    await flushMicrotasks();
+    expect(walletMocks.safeSign.mock.calls).toEqual([[5, 1, undefined, '0xsafetx']]);
+    expect(content.innerHTML).not.toContain('Request cancelled.');
+
+    walletMocks.safeSign.mockResolvedValueOnce({ success: false, code: 'REMOTE_USER_REJECTED', error: 'Request rejected on your phone.' });
+    signButton.dispatch('click');
+    await flushMicrotasks();
+    expect(content.innerHTML).toContain('Declined on the device');
+
+    // (Below the threshold, so the board doesn't go on to execute.)
+    const signed = sendState({
+      collected: 2,
+      threshold: 3,
+      owners: [
+        { index: 0, type: 'mnemonic', signed: true },
+        { index: 1, type: 'remote', signed: true },
+        { index: 2, type: 'ledger', signed: false },
+      ],
     });
-    // Each names the SafeTx the board shows (SAFE-3).
-    expect(walletMocks.safeSign.mock.calls).toEqual([
-      [5, 1, undefined, '0xsafetx'],
-      [5, 1, { confirmation: 'token-1' }, '0xsafetx'],
-    ]);
+    walletMocks.safeSign.mockResolvedValueOnce({ success: true, state: signed });
+    walletMocks.safeState.mockResolvedValue({ success: true, state: signed });
+    signButton.dispatch('click');
+    await flushMicrotasks();
+    expect(content.innerHTML).toContain('✓ Signed');
   });
 
   // SAFE-3: a step acts only on the SafeTx the board shows. Main refuses
@@ -768,7 +783,7 @@ describe('safe signing board — an older send, and a changed account (SAFE-3 PR
     }
   );
 
-  test('a state with neither (js): swept and executed at its threshold, as before', async () => {
+  test('a state with neither: swept and executed at its threshold', async () => {
     const { walletMocks } = await openWith(sendState({ ...READY }));
     expect(walletMocks.safeExecute).toHaveBeenCalledWith(5, { safeTxHash: SHOWN });
     const below = await openWith(sendState());

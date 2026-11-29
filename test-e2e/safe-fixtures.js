@@ -24,7 +24,6 @@ const { freedomPath } = require('../test/helpers/freedom-path');
 const repoRoot = path.resolve(__dirname, '..');
 const identity = require(path.join(repoRoot, 'test', 'legacy-identity'));
 const BUILTIN_TOKENS = require(path.join(repoRoot, 'src', 'shared', 'tokens.json'));
-const safeDeployments = require('@safe-global/safe-deployments');
 const { closeApp } = require('./close-app');
 const { chromeWindow } = require('./chrome-window');
 const { startRpcForwarder } = require('./rpc-forwarder');
@@ -143,19 +142,17 @@ async function rpc(method, params = []) {
 
 // The contracts the warm-up loads (warmFork): Gnosis's builtin tokens, whose
 // balances the wallet reads as it starts, and the Safe 1.4.1 contracts a
-// Safe's status quote and activation execute (safe-executor.js pins these).
+// Safe's status and activation execute: the canonical SafeL2 singleton,
+// proxy factory and compatibility fallback handler on Gnosis, as
+// freedom-cored pins them (design 0016).
 const GNOSIS_TOKENS = Object.values(BUILTIN_TOKENS)
   .filter((token) => token.chainId === 100 && token.address)
   .map((token) => token.address);
 const SAFE_CONTRACTS = [
-  'getSafeL2SingletonDeployment',
-  'getProxyFactoryDeployment',
-  'getCompatibilityFallbackHandlerDeployment',
-].flatMap((getter) => {
-  const deployment = safeDeployments[getter]({ version: '1.4.1', network: '100' });
-  const address = deployment?.networkAddresses?.['100'];
-  return address ? [address].flat() : [];
-});
+  '0x29fcB43b46531BcA003ddC8FCB67FFE91900C762',
+  '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67',
+  '0xfd0732Dc9E303f09fCEf3a7388Ad10A83459Ec99',
+];
 const ERC20_DECIMALS = '0x313ce567';
 // The fixtures run inside the test's 30 s timeout (setTimeout in the body
 // extends it only afterwards), with anvil's own start ahead of the warm-up:

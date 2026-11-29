@@ -288,43 +288,11 @@ test('a verdict in lines: the most it can cost, then how it compares', () => {
 // A Safe's execution or activation that main stopped for its fee: the user
 // confirms exactly the transaction main offered, and main takes back that
 // fee with the confirmation.
-describe('confirming a fee main stopped its own transaction for', () => {
-  const OFFER = {
-    executorIndex: 0,
-    chainId: 100,
-    to: '0x41aD4887971f90BB3fE4d83eCa65177281283261',
-    value: '0',
-    data: '0x6a761202',
-    gasLimit: '150000',
-    maxFeePerGas: '2000000000',
-    maxPriorityFeePerGas: '1000000000',
-  };
+describe("confirming a Safe executor's fee the core stopped", () => {
+  const TO = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
 
   beforeEach(() => {
     window.wallet.confirmSigning = jest.fn(async () => ({ success: true, token: 'token-1' }));
-  });
-
-  test('the offered transaction is confirmed, and its fee goes back with the token', async () => {
-    await expect(feeCheck.confirmOfferedFee(OFFER, VERDICT)).resolves.toEqual({
-      confirmation: 'token-1',
-      gasLimit: '150000',
-      fees: { maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000' },
-    });
-    const { executorIndex: _executor, ...payload } = OFFER;
-    expect(window.wallet.confirmSigning).toHaveBeenCalledWith('executor-send', 0, payload);
-  });
-
-  test('a legacy fee, and a fee shown above the threshold', async () => {
-    const { maxFeePerGas: _max, maxPriorityFeePerGas: _tip, ...rest } = OFFER;
-    const legacy = { ...rest, gasPrice: '5000000000' };
-    const confirmed = await feeCheck.confirmOfferedFee(legacy, { ...VERDICT, above: true });
-    expect(confirmed.fees).toEqual({ gasPrice: '5000000000' });
-    expect(window.wallet.confirmSigning).toHaveBeenCalledWith(
-      'executor-send',
-      0,
-      expect.objectContaining({ gasPrice: '5000000000' }),
-      { feeAcknowledged: true }
-    );
   });
 
   // freedom-core design 0016, SAFE-3 (the plan's point 8): the identity
@@ -332,7 +300,7 @@ describe('confirming a fee main stopped its own transaction for', () => {
   // and main asks a fee above the threshold again before it sends
   // `fee_ack`. Nothing is minted for it.
   test("the core's offer is confirmed by its ask's ID, press by press: no executor-send token minted", async () => {
-    const offer = { feeAskId: 'ask-1', feeAskAgain: false, safeIndex: 5, executorIndex: 0, chainId: 100, to: OFFER.to, value: '0' };
+    const offer = { feeAskId: 'ask-1', feeAskAgain: false, safeIndex: 5, executorIndex: 0, chainId: 100, to: TO, value: '0' };
     const above = { ...VERDICT, above: true };
     await expect(feeCheck.confirmOfferedFee(offer, above)).resolves.toEqual({ feeAskId: 'ask-1' });
     // Main's second ask, under a new ID: the second press answers that one.
@@ -340,21 +308,12 @@ describe('confirming a fee main stopped its own transaction for', () => {
       feeAskId: 'ask-2',
     });
     expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
-    // No bare acknowledgement: an offer without an ask is today's, minted.
-    await feeCheck.confirmOfferedFee({ ...OFFER, feeAck: true }, VERDICT);
-    expect(window.wallet.confirmSigning).toHaveBeenCalledTimes(1);
   });
 
-  test("main's ask-again reaches the screen with its verdict", async () => {
-    window.wallet.confirmSigning.mockResolvedValueOnce({
-      success: false,
-      code: feeCheck.FEE_CHECK_ASK_AGAIN,
-      error: 'again',
-      feeCheck: { ...VERDICT, above: true },
-    });
-    await expect(feeCheck.confirmOfferedFee(OFFER, VERDICT)).rejects.toMatchObject({
-      code: feeCheck.FEE_CHECK_ASK_AGAIN,
-      feeCheck: { ...VERDICT, above: true },
-    });
+  test('an offer without an ask is refused, nothing minted: the executor-send token is the core\'s alone', async () => {
+    const legacy = { executorIndex: 0, chainId: 100, to: TO, value: '0', data: '0x6a761202', gasLimit: '150000', gasPrice: '5' };
+    await expect(feeCheck.confirmOfferedFee(legacy, VERDICT)).rejects.toThrow('This fee was not offered for confirmation');
+    await expect(feeCheck.confirmOfferedFee({ ...legacy, feeAck: true }, VERDICT)).rejects.toThrow();
+    expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
   });
 });

@@ -222,6 +222,7 @@ class FakeLedgerCore extends EventEmitter {
         result: {
           protocol: 2,
           core_version: '0.30.0',
+          safe3: true,
           capabilities: ['vault.status', 'fragments', 'streams', 'ledger.accounts', 'ledger.add'],
           ...(Array.isArray(message.params?.store_moved)
             ? { store_moved: [...message.params.store_moved] }

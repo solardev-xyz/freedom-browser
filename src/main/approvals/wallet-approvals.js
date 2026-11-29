@@ -7,8 +7,8 @@
  * document, and the token is returned only when the user approves there").
  *
  * With the document on, the chrome's `wallet:confirm-signing` for one of the
- * wallet's six kinds (a send, a Safe send of its own, an intent's resend,
- * replacement or close, an executor's fee) opens a prompt of the window's
+ * wallet's kinds (a send, an intent's resend, replacement or close, an x402
+ * payment) opens a prompt of the window's
  * own in its approvals document (`page-requests.js` `walletPrompt`), with a
  * view main builds from the request it would bind and from its own state:
  * the account, the chain, the fee check's verdict. The token is minted only
@@ -34,22 +34,25 @@
  * nothing here: the pane lowers a cap through the core's narrowing, and
  * `wallet:confirm-signing` refuses `x402-cap-update` (X402-2).
  *
- * On the core's Safe backend (freedom-core design 0016, SAFE-3), a Safe
- * activation's executor fee that the core's own check stopped is asked
- * here too, as `wallet.executor_send` (`confirmCoreFee`): the core's
+ * A Safe activation's executor fee that the core's own check stopped
+ * (freedom-core design 0016, SAFE-3) is asked here too, as `wallet.executor_send` (`confirmCoreFee`): the core's
  * verdict shown, and the core's `fee_ack` on the approval, nothing minted
  * by main.
  */
 
+// The kinds `confirm` asks, each with its prompt's kind. A `safe-send` is
+// only ever the SafeTx the core built, main's own (safe/core-sends.js,
+// safe/ledger-owners.js); a Safe activation's executor fee is the core's
+// (`confirmCoreFee`), never a token main mints.
 const PROMPT_KINDS = Object.freeze({
   'wallet-send': 'wallet.send',
   'safe-send': 'wallet.safe_send',
   'intent-resend': 'wallet.intent_resend',
   'intent-replace': 'wallet.intent_replace',
   'intent-close': 'wallet.intent_close',
-  'executor-send': 'wallet.executor_send',
   'x402-payment': 'wallet.x402_payment',
 });
+const CORE_FEE_PROMPT_KIND = 'wallet.executor_send';
 
 const REJECTED = Object.freeze({ approved: false, error: 'User rejected the request', code: 'USER_REJECTED' });
 const NO_WINDOW = Object.freeze({ approved: false, error: 'This window has no approvals document', code: 'NO_WINDOW' });
@@ -70,7 +73,7 @@ const NO_ACCOUNT = Object.freeze({
 // panel must show that very account, from main's wallet list, or nothing
 // is asked. An intent's kinds bind its sender's address instead, which a
 // held payment may keep after its account has left the wallet.
-const INDEX_BOUND = new Set(['wallet-send', 'safe-send', 'executor-send', 'x402-payment']);
+const INDEX_BOUND = new Set(['wallet-send', 'safe-send', 'x402-payment']);
 
 // The core's refusal of a mint for its fee check (`signing-confirmation.js`),
 // as fee-check.js codes it: the fee is asked again.
@@ -146,8 +149,8 @@ function transferOf(tx) {
 
 /**
  * What the wallet's Safe-send approval shows of the SafeTx the core built,
- * beyond its recipient, amount and data (freedom-core design 0016, SAFE-3,
- * the core's Safe backend): its nonce, as "Safe transaction #N". This is
+ * beyond its recipient, amount and data (freedom-core design 0016,
+ * SAFE-3): its nonce, as "Safe transaction #N". This is
  * the SAFE-3 plan's [U] #15 option (a), built while the user decides; the
  * one place to change, with `wallet.safe_send`'s template in
  * approvals-kinds.js, for (b), all ten fields, or (c), today's view.
@@ -305,7 +308,7 @@ function createWalletApprovals({
    * Main's view of the request, for its kind's template in the document.
    * Null for an index-bound kind whose account main can't show.
    */
-  async function viewOf(kind, index, payload, { verdict, askAgain, replaced = null, built = false }) {
+  async function viewOf(kind, index, payload, { verdict, askAgain, replaced = null }) {
     const feeCheck = verdict ? { ...verdict } : null;
     let account = null;
     if (INDEX_BOUND.has(kind)) {
@@ -326,20 +329,20 @@ function createWalletApprovals({
         };
       }
       case 'safe-send': {
-        if (built) {
-          // The SafeTx the core built (`{ chainId, safeTx, safeTxHash }`,
-          // safe/core-sends.js), exactly as its token binds it.
-          const tx = txOf(payload.safeTx);
-          return {
-            account,
-            chain: chainOf(payload.chainId),
-            tx,
-            transfer: transferOf(tx),
-            safeTx: builtSafeTxView(payload.safeTx),
-          };
+        // The SafeTx the core built (`{ chainId, safeTx, safeTxHash }`,
+        // safe/core-sends.js), exactly as its token binds it.
+        const { safeTx } = payload;
+        if (safeTx === null || typeof safeTx !== 'object' || Array.isArray(safeTx)) {
+          throw new Error('wallet-approvals: a Safe send shows only the SafeTx the core built');
         }
-        const tx = txOf(payload.tx);
-        return { account, chain: chainOf(payload.chainId), tx, transfer: transferOf(tx) };
+        const tx = txOf(safeTx);
+        return {
+          account,
+          chain: chainOf(payload.chainId),
+          tx,
+          transfer: transferOf(tx),
+          safeTx: builtSafeTxView(safeTx),
+        };
       }
       case 'intent-resend':
         return {
@@ -368,15 +371,6 @@ function createWalletApprovals({
           chain: chainOf(payload.chainId),
           nonce: payload.nonce,
           hashes: Array.isArray(payload.hashes) ? payload.hashes.slice() : [],
-        };
-      case 'executor-send':
-        return {
-          account,
-          chain: chainOf(payload.chainId),
-          tx: txOf(payload),
-          fee: feeOf(payload),
-          feeCheck,
-          feeAskAgain: askAgain,
         };
       case 'x402-payment':
         return x402PaymentView(account, payload);
@@ -410,15 +404,15 @@ function createWalletApprovals({
    *
    * @param {object} request `{ sender, kind, index, payload, feeChecked }`,
    *   or `windowId` in place of `sender` for a step main itself runs in a
-   *   window (a Safe board's executor fee, `safe-boards.js`); `built`: a
-   *   `safe-send` whose payload is the SafeTx the core built, main's own
+   *   window (a Safe owner's signature, safe/ledger-owners.js); a
+   *   `safe-send`'s payload is the SafeTx the core built, main's own
    *   (safe/core-sends.js), never a chrome's request
    * @param {(fee: {feeAcknowledged: boolean}) => object} [onApproved] run
    *   on the approval, before it is released, told whether the user
    *   confirmed a fee above the threshold again; what it returns joins the
    *   answer.
    */
-  async function confirm({ sender, windowId: inWindow, kind, index, payload, feeChecked, built = false }, onApproved = () => ({})) {
+  async function confirm({ sender, windowId: inWindow, kind, index, payload, feeChecked }, onApproved = () => ({})) {
     const promptKind = PROMPT_KINDS[kind];
     if (!promptKind) throw new Error(`wallet-approvals: not a wallet kind: ${kind}`);
     let windowId = Number.isInteger(inWindow) ? inWindow : null;
@@ -434,7 +428,7 @@ function createWalletApprovals({
     let askAgain = false;
     const replaced = kind === 'intent-resend' ? replacedSince(payload) : null;
     for (;;) {
-      const view = await viewOf(kind, index, payload, { verdict, askAgain, replaced, built: built === true && kind === 'safe-send' });
+      const view = await viewOf(kind, index, payload, { verdict, askAgain, replaced });
       if (!view) return NO_ACCOUNT;
       let release;
       const released = new Promise((resolve) => {
@@ -542,7 +536,7 @@ function createWalletApprovals({
       });
       try {
         const decision = await walletPrompt(windowId, {
-          kind: PROMPT_KINDS['executor-send'],
+          kind: CORE_FEE_PROMPT_KIND,
           view,
           choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
           released,

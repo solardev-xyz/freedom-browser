@@ -33,6 +33,8 @@
 >
 > **integration/rust-core, Swarm on freedom-cored alone (2026-11-29):** the SWM plan's row 9.3 (freedom-core design 0015) leaves freedom-cored the only Swarm client, so Ethersphere's Swarm JavaScript client 13.2.0 (BSD-3-Clause) is no longer a dependency. `@ethersphere/core-sdk` 0.2.2 (BSD-3-Clause), which only that client brought in, stays as a dev dependency (test fixtures use its chunk helpers), and `cafe-utility` 34.0.0 and `isomorphic-ws` 5.0.0 (MIT) go with it. `zod` stays in the production walk through `@x402/core`, `@x402/evm` and others. So the production walk loses 4 entries and gains none: from 295 to 291 (MIT 178 to 176, BSD-3-Clause 17 to 15).
 >
+> **integration/rust-core, Safes on freedom-cored alone (2026-11-29):** SAFE-3's removal step (freedom-core design 0016) makes freedom-cored's `safe.*` methods the only way Freedom runs a Safe, and removes main's own Safe path, so `@safe-global/protocol-kit` 8.0.11 (MIT) is no longer a dependency. The packages only it reached leave with it: `@safe-global/safe-deployments` 1.37.66, `@safe-global/safe-modules-deployments` 3.0.13 and `@safe-global/types-kit` 4.0.1 (all MIT, none with a `NOTICE` file). `viem`, `abitype` and `semver`, which protocol-kit also used, stay through their other dependents (`@x402/evm` among them). The production walk loses 4 entries and gains none: from 291 to 287 (MIT 176 to 172). `NOTICES` named none of the four, as their MIT licences don't ask for a notice beyond the package's own.
+>
 > **2026-10-25 update (v0.1.18):** Myotis is now pinned to v0.1.18. `LICENSE` and `NOTICE` are byte-identical to v0.1.16 (`git diff v0.1.16 v0.1.18 -- LICENSE NOTICE` is empty; `NOTICE` sha256 still `ee84afd3…`), so the existing attribution still applies. The addon's Rust lockfile changes only upstream's own crate versions (0.1.16 to 0.1.18) and gives `myotis-engine` a direct dependency on `libc`, already in the lock; no crate is added or removed.
 >
 > **2026-10-16 update (v0.1.16):** Myotis is now pinned to v0.1.16. `LICENSE` and `NOTICE` are byte-identical to v0.1.15 (`git diff v0.1.15 v0.1.16 -- LICENSE NOTICE` is empty; `NOTICE` sha256 still `ee84afd3…`), so the existing attribution still applies. The addon's Rust lockfile changes only upstream's own crate versions (0.1.15 to 0.1.16); no crate is added or removed.
@@ -62,7 +64,7 @@ Whisper Base model (MIT), with the same notices. No npm dependency was added.
 
 | Category                                                                                        | Count       | Status                                                                                                                                            |
 | ----------------------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Production npm packages (unique name@version)                                                   | 291         | See distribution below                                                                                                                            |
+| Production npm packages (unique name@version)                                                   | 287         | See distribution below                                                                                                                            |
 | Dev npm dependencies                                                                            | not bundled | Do not affect the distributed product                                                                                                             |
 | External binaries / native addons shipped in `resources/`                                       | 11          | Ant, freedom-ipfs, libradicle, Myotis, Arti, freedom-cored, freedom-ipfsd, freedom-radicled, freedom-colibrid, Codex Windows sandbox, whisper.cpp |
 | Vendored renderer bundles in `src/renderer/vendor/`                                             | 4           | OpenLV, highlight.js, marked, DOMPurify                                                                                                           |
@@ -131,7 +133,7 @@ Versions here are the pinned values in the repo, not observed downloads; each ro
 
 ### freedom-cored (Rust Identity Core) — license pending
 
-- **Pin:** `cored-v0.34.0` (an immutable release) in `scripts/fetch-freedom-cored.js`, together with the sha256 of its `SHA256SUMS` (`PINNED_SHA256SUMS_DIGEST`).
+- **Pin:** `cored-v0.35.0` (an immutable release) in `scripts/fetch-freedom-cored.js`, together with the sha256 of its `SHA256SUMS` (`PINNED_SHA256SUMS_DIGEST`).
 - **Integration:** a separate binary under `resources/freedom-cored/`, shipped on every platform; the Windows x64 binary is copied for Windows ARM64 emulation.
 - **License:** not chosen yet; that is the maintainer's decision. No license is inferred from Freedom Browser's license.
 - **Notices:** every release archive carries `THIRD-PARTY-NOTICES` (the statically linked crates; since `cored-v0.23.0` the C library they bundle, SQLite 3.54.1, public domain; plus the Rust toolchain runtime: the standard library's crates, compiler-builtins and, on Linux, musl and LLVM's libunwind and crt objects) and `THIRD-PARTY-NOTICES-rust-std.html` (the Rust project's notice file for the standard library). `scripts/fetch-freedom-cored.js` installs both next to the binary, `package.json` ships them in `resources/freedom-cored/`, and `scripts/check-binaries.js` requires them.
@@ -326,7 +328,7 @@ Walk of `package.json` `dependencies` and `optionalDependencies` plus their tran
 
 | License                           | Count   |
 | --------------------------------- | ------- |
-| MIT                               | 176     |
+| MIT                               | 172     |
 | Apache-2.0                        | 48      |
 | ISC                               | 22      |
 | BSD-3-Clause                      | 15      |
@@ -343,7 +345,7 @@ Walk of `package.json` `dependencies` and `optionalDependencies` plus their tran
 | BSD-2-Clause                      | 1       |
 | Python-2.0                        | 1       |
 | Unlicense                         | 1       |
-| **Total**                         | **291** |
+| **Total**                         | **287** |
 
 ---
 
