@@ -20,6 +20,20 @@ const BRIDGE_DIR =
 function bridgeAvailable() {
   return fs.existsSync(path.join(BRIDGE_DIR, 'index.html'));
 }
+
+/**
+ * bridgeAvailable(), for a phone-pairing E2E spec's skip. With
+ * FREEDOM_PHONE_E2E_REQUIRED=1 (CI's phone-pairing step) a missing checkout
+ * throws instead: a skipped spec reports green, so a broken checkout step
+ * would otherwise turn the step into a silent no-op.
+ */
+function bridgeE2eAvailable() {
+  const available = bridgeAvailable();
+  if (!available && process.env.FREEDOM_PHONE_E2E_REQUIRED === '1') {
+    throw new Error(`Phone E2E required but the freedom-bridge checkout is not at ${BRIDGE_DIR}`);
+  }
+  return available;
+}
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -45,7 +59,7 @@ function createBridgeServer() {
   });
 }
 
-module.exports = { createBridgeServer, bridgeAvailable };
+module.exports = { createBridgeServer, bridgeAvailable, bridgeE2eAvailable };
 
 if (require.main === module) {
   const port = Number(process.argv[2]) || 8797;

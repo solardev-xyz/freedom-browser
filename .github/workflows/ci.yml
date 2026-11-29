@@ -2269,13 +2269,11 @@ jobs:
   # e2e-not-in-ci: agent-ollama-live.spec.js — requires an explicitly configured local Ollama model; exercised manually
   # e2e-not-in-ci: claude-subscription.spec.js — opt-in qualification with a locally authenticated Claude subscription
   # e2e-not-in-ci: claude-subscription-spike.spec.js — opt-in experiment using an authenticated local Claude subscription; no account credentials in CI
-  # e2e-not-in-ci: safe-phone.spec.js — on the core path, but the freedom-bridge page it pairs through still speaks openlv 0.0.3, so the co-signature never arrives, #452 (safe-core.integration and safe-fork gate a phone owner meanwhile)
-  # e2e-not-in-ci: remote-signing.spec.js — the freedom-bridge page it pairs through still speaks openlv 0.0.3, so the handshake never completes, #452
 
   # Grouped job; see the note above `native-addons`.
   #
-  # Wallet, Safe, the Electron network-stack proxies and Settings. Settings
-  # goes last: it downloads the real ad-block filter lists, which every later
+  # Wallet, Safe, phone pairing, the Electron network-stack proxies and
+  # Settings. Settings goes last: it downloads the real ad-block filter lists, which every later
   # app launch on this runner would otherwise pick up.
   e2e-settings-wallet:
     needs: code-changed
@@ -2455,9 +2453,8 @@ jobs:
       # https://rpc.gnosischain.com, a public endpoint this job cannot pin; the
       # harness project's CI retries absorb a blip, and
       # FREEDOM_SAFE_E2E_REQUIRED=1 turns an outage into a failure rather than a
-      # green skip. `safe-phone.spec.js` (on the core path) stays on the
-      # not-in-CI list for #452 only; the real-core Safe suite and the fork
-      # test below gate a phone owner meanwhile.
+      # green skip. A phone owner through the bridge page (`safe-phone.spec.js`)
+      # runs in the phone-pairing step below.
       #
       # The fixtures read Gnosis from the fork only (a proof source verifies the
       # live chain), so the specs no longer pass through Colibri on chain 100;
@@ -2527,6 +2524,47 @@ jobs:
           FREEDOM_SAFE_FORK_REQUIRED: '1'
           FREEDOM_CORE_LEDGER_VECTORS: ${{ github.workspace }}/.freedom-core/vectors
         run: npx jest src/main/wallet/safe/__tests__/integration/safe-fork.test.js
+
+      # Phone pairing through the real openlv stack (#452): the "phone" is the
+      # wallet bridge page (solardev-xyz/freedom-bridge, its own repo) in
+      # Playwright's headless Chromium, signing with a test key, over an
+      # in-test MQTT relay and real WebRTC to the app. `remote-signing.spec.js`
+      # connects a phone account (main's check that the phone signs as the
+      # account); `safe-phone.spec.js` has the phone co-sign a 2-of-3 Safe send
+      # on the anvil fork through the real freedom-cored, picked in the
+      # approvals panel's board. The page is checked out at a pinned commit:
+      # freedom-bridge#2's merge, the first that speaks openlv 0.2.0 as the app
+      # does (the 0.0.3 page before it never completes the handshake).
+      # FREEDOM_PHONE_E2E_REQUIRED=1 turns a missing checkout, anvil or fork
+      # RPC into a failure, not a green skip; a missing Chromium already fails
+      # the phone fixture's launch.
+      - name: Check out the freedom-bridge page
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: solardev-xyz/freedom-bridge
+          ref: b40d9a3b80dfcda81dfe9d05240f44251d4ade9c
+          path: .freedom-bridge
+          persist-credentials: false
+
+      # The phone side's browser: Playwright's own headless Chromium build,
+      # the revision the pinned @playwright/test names (its system libraries
+      # come from the Playwright dependencies step above).
+      - name: Install Playwright's headless Chromium
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        timeout-minutes: 7
+        shell: bash
+        run: bash scripts/ci/hang-watchdog.sh 300 npx playwright install --only-shell chromium
+
+      - name: Run phone-pairing E2E
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        env:
+          FREEDOM_PHONE_E2E_REQUIRED: '1'
+          FREEDOM_BRIDGE_DIR: ${{ github.workspace }}/.freedom-bridge
+        run: |
+          xvfb-run -a npm run test:e2e -- --output=test-results/e2e-phone \
+            test-e2e/remote-signing.spec.js \
+            test-e2e/safe-phone.spec.js
 
       # ── was the `e2e-settings` job ──
       # Settings navigation, persistence, and chain policy are shipped control

@@ -41,14 +41,27 @@ const DEAD_PHONE_ADDRESS = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC';
 
 const BUILTIN_GNOSIS_SOURCES = ['gno-gnosischain', 'gno-publicnode', 'gno-drpc-public'];
 
+/**
+ * anvil present + fork RPC reachable. With FREEDOM_PHONE_E2E_REQUIRED=1
+ * (CI's phone-pairing step) a missing prerequisite throws instead of
+ * skipping, as safe-fixtures.js does under FREEDOM_SAFE_E2E_REQUIRED.
+ */
 function safePhoneE2eAvailable() {
-  if (spawnSync('anvil', ['--version']).status !== 0) return false;
-  const probe = spawnSync('curl', [
-    '-sf', '-m', '10', '-X', 'POST', GNOSIS_FORK_URL,
-    '-H', 'Content-Type: application/json',
-    '-d', '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}',
-  ]);
-  return probe.status === 0;
+  let missing = null;
+  if (spawnSync('anvil', ['--version']).status !== 0) {
+    missing = 'anvil (foundry) is not on PATH';
+  } else {
+    const probe = spawnSync('curl', [
+      '-sf', '-m', '10', '-X', 'POST', GNOSIS_FORK_URL,
+      '-H', 'Content-Type: application/json',
+      '-d', '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}',
+    ]);
+    if (probe.status !== 0) missing = `the fork RPC ${GNOSIS_FORK_URL} is unreachable`;
+  }
+  if (missing && process.env.FREEDOM_PHONE_E2E_REQUIRED === '1') {
+    throw new Error(`Phone E2E required but ${missing}`);
+  }
+  return !missing;
 }
 
 async function rpc(method, params = []) {
