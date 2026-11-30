@@ -40,8 +40,10 @@ body.browser-fullscreen .toolbar:not(:focus-within):not(:has(.permission-prompt:
    clickable below it. The bar moves the window on a drag itself, so it is
    not a drag region (src/main/browser-fullscreen.js has why; a Wayland
    session is the exception, `.native-drag`), and main folds it the moment
-   the pointer leaves. Nothing shows until the pointer is at that edge, so
-   none of it is in a recording.
+   the pointer leaves. A frameless Linux window keeps its top rows as a
+   resize border over the strip; the pointer leaving the document there asks
+   for the bar as well (lib/browser-fullscreen.js). Nothing shows until the
+   pointer is at that edge, so none of it is in a recording.
 
    It slides rather than cutting in and out: down in 100ms to show, back up
    in 140ms to fold, so it is seen going to the edge it comes from. Folding,
@@ -127,6 +129,14 @@ body.browser-free-mode .free-mode-bar.native-drag {
 .title-bar > .free-mode-toggle {
   align-self: flex-start;
   margin: 0 -5px 0 8px;
+}
+
+/* Agent-first mode lays the strip out as its own title bar, whose columns
+   take the full width and whose colours follow the columns below them
+   (agent.css): the toggle would take its right end. Free Mode is still a
+   View menu item and a shortcut there. */
+body.agent-first-mode .title-bar > .free-mode-toggle {
+  display: none;
 }
 
 /* Drawn like its neighbours in the strip, the new-tab plus and the tabs'

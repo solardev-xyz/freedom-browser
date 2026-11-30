@@ -33,13 +33,17 @@
  * when it starts; Free Mode shows none, as anything on screen as it starts
  * would be in the recording. Pointing at the very top edge asks main to reveal a
  * thin bar to move the window by; main also folds it, the moment the pointer
- * leaves (src/main/browser-fullscreen.js has why main does both).
+ * leaves (src/main/browser-fullscreen.js has why main does both). On a
+ * Wayland session the chrome decides when it folds, from where the pointer
+ * arrives next (see `initBrowserFullscreen`).
  */
 
 import { formatAccelerator, getEffectiveAccelerator } from './shortcuts.js';
 
 const BODY_CLASS = 'browser-fullscreen';
 const FREE_MODE_CLASS = 'browser-free-mode';
+// Height of the #free-mode-sensor strip (fullscreen.css).
+const TOP_EDGE_ROWS = 6;
 // How long the "press … to exit" hint stays up after entering, like Chrome's.
 export const EXIT_HINT_MS = 4000;
 
@@ -125,10 +129,25 @@ export function initBrowserFullscreen({
   const sensor = document.getElementById('free-mode-sensor');
   sensor?.addEventListener?.('mouseenter', revealBar);
   sensor?.addEventListener?.('mousemove', revealBar);
+  // A frameless Linux window (tabsInTitlebar) keeps its top rows, 0-4 as
+  // measured under X11, as its resize border, over the sensor. The chrome
+  // gets no pointer there, only the pointer leaving the document, with no
+  // element it went to and a row at the very top: that asks for the bar too.
+  // Main checks the cursor itself before showing it (src/main/
+  // browser-fullscreen.js), so leaving through an OS title bar reveals nothing.
+  document.addEventListener?.('mouseout', (event) => {
+    if (!event.relatedTarget && event.clientY >= 0 && event.clientY < TOP_EDGE_ROWS) revealBar();
+  });
   // Where main cannot read the cursor (Wayland), the chrome says when the
-  // pointer has left the bar.
-  bar?.addEventListener?.('mouseleave', () => {
-    if (nativeDrag && isRevealed()) api?.foldFreeModeBar?.();
+  // pointer has left the bar. Not on the bar's own mouseleave: the bar is a
+  // drag region there, which the chrome sees no pointer over, so the pointer
+  // reaching it from the toggle reads as leaving, and its leaving the drag
+  // region for the page fires nothing on the bar. Arriving anywhere else in
+  // the chrome does fire, the page's webview included, so that folds it. A
+  // pointer that leaves the window from the bar keeps it up until it comes
+  // back to the page.
+  document.addEventListener?.('mouseover', (event) => {
+    if (nativeDrag && isRevealed() && !bar?.contains?.(event.target)) api?.foldFreeModeBar?.();
   });
   api?.onFreeModeBarChanged?.((revealed) => {
     setRevealed(revealed && freeMode && !fullscreen);

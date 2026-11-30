@@ -108,6 +108,8 @@ async function load({
     toggle,
     barToggle,
     bar: (state) => onBar(state),
+    // The document's own pointer events (the fake keeps one handler a type).
+    pointer: (type, event) => document.handlers[type]?.(event),
     body: document.body,
     electronAPI,
     setSidebarConcealed,
@@ -270,6 +272,26 @@ describe('Free Mode', () => {
     expect(t.electronAPI.revealFreeModeBar).toHaveBeenCalledTimes(1);
   });
 
+  // A frameless Linux window's resize border covers the sensor's top rows:
+  // the chrome sees only the pointer leaving the document there (R2-M1).
+  test('the pointer leaving the document at the very top asks for the bar too', async () => {
+    const t = await load();
+    t.pointer('mouseout', { relatedTarget: null, clientY: 0 });
+    expect(t.electronAPI.revealFreeModeBar).not.toHaveBeenCalled();
+    t.freeMode(true);
+    t.pointer('mouseout', { relatedTarget: null, clientY: 2 });
+    expect(t.electronAPI.revealFreeModeBar).toHaveBeenCalledTimes(1);
+  });
+
+  test('leaving lower down, or for another element, does not', async () => {
+    const t = await load();
+    t.freeMode(true);
+    t.pointer('mouseout', { relatedTarget: null, clientY: 6 });
+    t.pointer('mouseout', { relatedTarget: null, clientY: -3 });
+    t.pointer('mouseout', { relatedTarget: t.dragSensor, clientY: 2 });
+    expect(t.electronAPI.revealFreeModeBar).not.toHaveBeenCalled();
+  });
+
   test('the bar follows main: shown on reveal, folded the moment main says', async () => {
     const t = await load();
     t.freeMode(true);
@@ -374,14 +396,30 @@ describe('Free Mode', () => {
       expect(t.electronAPI.maximizeWindow).not.toHaveBeenCalled();
     });
 
-    test('the pointer leaving the bar asks main to fold it', async () => {
+    // The bar is a drag region there: the chrome sees no pointer over it, so
+    // its own mouseleave fires on reaching it from the toggle, and nothing
+    // fires on leaving it for the page (R2-F2, measured with a real pointer).
+    test('the bar folds when the pointer arrives anywhere outside it', async () => {
       const t = await load();
       t.freeMode(true, true);
-      t.dragBar.dispatch('mouseleave');
+      const webview = createElement('webview');
+      t.pointer('mouseover', { target: webview });
       expect(t.electronAPI.foldFreeModeBar).not.toHaveBeenCalled();
       t.bar(true);
-      t.dragBar.dispatch('mouseleave');
+      t.pointer('mouseover', { target: webview });
       expect(t.electronAPI.foldFreeModeBar).toHaveBeenCalledTimes(1);
+    });
+
+    test('not when the pointer reaches the drag region, or the toggle on it', async () => {
+      const t = await load();
+      t.freeMode(true, true);
+      t.bar(true);
+      t.dragBar.appendChild(t.barToggle);
+      t.dragBar.dispatch('mouseleave', { relatedTarget: null });
+      t.pointer('mouseout', { target: t.barToggle, relatedTarget: null, clientY: 14 });
+      t.pointer('mouseover', { target: t.barToggle });
+      t.pointer('mouseover', { target: t.dragBar });
+      expect(t.electronAPI.foldFreeModeBar).not.toHaveBeenCalled();
     });
 
     test('elsewhere the chrome never folds it: main watches the cursor', async () => {
@@ -389,6 +427,7 @@ describe('Free Mode', () => {
       t.freeMode(true);
       t.bar(true);
       t.dragBar.dispatch('mouseleave');
+      t.pointer('mouseover', { target: createElement('webview') });
       expect(t.electronAPI.foldFreeModeBar).not.toHaveBeenCalled();
     });
   });

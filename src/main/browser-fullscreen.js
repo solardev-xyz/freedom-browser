@@ -54,8 +54,10 @@ const IPC = require('../shared/ipc-channels');
  * the cursor watch nor the window-follows-cursor drag can work there. On a
  * Wayland session the bar is a native drag region instead, which the
  * compositor moves the window for, and the chrome, not the cursor, says when
- * it is shown and folded (on its own pointer events; Linux has no native
- * traffic lights over the bar to hide them). Main tells the chrome which way
+ * it is shown and folded (Linux has no native traffic lights over the bar to
+ * hide them). The chrome sees no pointer over a drag region, so it folds the
+ * bar when the pointer next arrives anywhere else, the page included, rather
+ * than on leaving the bar (lib/browser-fullscreen.js). Main tells the chrome which way
  * to go along with each Free Mode report.
  */
 const freeModeWindows = new WeakSet();
