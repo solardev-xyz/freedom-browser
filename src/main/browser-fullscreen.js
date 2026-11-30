@@ -244,6 +244,11 @@ function attachFullscreenChromeSync(win) {
     drags.delete(win);
   });
   win.webContents?.on('did-finish-load', () => {
+    // A fresh chrome starts with the bar folded, so main folds its own record
+    // too. Otherwise a Wayland bar revealed before the reload stays revealed
+    // here, every new ask returns early, and the chrome, which thinks it is
+    // folded, never sends the fold that would clear it.
+    foldFreeModeBar(win);
     sendFullscreenState(win);
     sendFreeModeState(win);
   });

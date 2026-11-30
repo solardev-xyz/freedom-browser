@@ -325,6 +325,20 @@ describe('Free Mode', () => {
         expect(barCalls(win).at(-1)).toEqual(['window:free-mode-bar-changed', false]);
       });
 
+      test('a reloaded chrome starts folded, and the bar can be revealed again', () => {
+        const win = chromeWindow();
+        const mod = load();
+        mod.attachFullscreenChromeSync(win);
+        mod.setFreeMode(win, true);
+        mod.revealFreeModeBar(win);
+        expect(barCalls(win)).toEqual([['window:free-mode-bar-changed', true]]);
+        // The fresh chrome thinks the bar is folded, so it never says so.
+        win.webContents.emit('did-finish-load');
+        win.webContents.send.mockClear();
+        mod.revealFreeModeBar(win);
+        expect(barCalls(win)).toEqual([['window:free-mode-bar-changed', true]]);
+      });
+
       test('never moves the window itself (setPosition does nothing there)', () => {
         const win = chromeWindow();
         win.getPosition = jest.fn(() => [0, 0]);
