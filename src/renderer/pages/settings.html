@@ -975,6 +975,10 @@
         display: none;
       }
 
+      #secure-dns-status:empty {
+        display: none;
+      }
+
       .secure-dns-custom-field {
         margin-top: 8px;
       }
@@ -1678,6 +1682,9 @@
                   If the provider can't be reached, Freedom uses your network's DNS, so Wi-Fi
                   sign-in pages keep working.
                 </p>
+                <!-- A failed save, whichever control made it. Here and not in the
+                     custom row, which is hidden unless the provider is Custom. -->
+                <p class="rpc-status" id="secure-dns-status" role="status" aria-live="polite"></p>
               </div>
               <div class="row-control">
                 <select
@@ -1918,7 +1925,7 @@
             <div class="row">
               <div class="row-body">
                 <label class="row-label" for="enable-ai">Enable AI features</label>
-                <p class="row-help" id="enable-ai-help">Off by default. Your provider receives the prompts and content shared with Agent.</p>
+                <p class="row-help" id="enable-ai-help">Off by default. Your provider receives the prompts and content shared with Agent. <a id="ai-privacy-guide-settings" target="_blank" rel="noreferrer" hidden>What can AI see?</a></p>
                 <p class="row-help" id="enable-ai-restart-help" hidden>Page tools that websites offer Agent take effect after restart.</p>
               </div>
               <div class="row-control">
@@ -2049,6 +2056,10 @@
               </div>
             </section>
             <p id="agent-provider-message" class="agent-message" aria-live="polite"></p>
+            <details id="agent-provider-login-details" hidden>
+              <summary>Details for support</summary>
+              <pre id="agent-provider-login-report"></pre>
+            </details>
 
           </div>
         </section>

@@ -88,6 +88,18 @@ test('Secure DNS settings reach the resolver as they are changed', async ({
     secureDnsMode: 'secure',
     secureDnsServers: [MULLVAD],
   });
+  // Reads as host `{` but expands to `https://`, which Chromium refuses: the
+  // page flags it like main does instead of letting the save vanish.
+  await enterCustom(page, 'https://{?dns}');
+  await expect(page.locator('#secure-dns-custom')).toHaveAttribute('aria-invalid', 'true');
+  await expect(status).toHaveText(
+    "That isn't an https:// address Freedom can use. Mullvad stays in use."
+  );
+  await expect(page.locator('#secure-dns-provider')).toHaveValue('custom');
+  expect(await applied(electronApp)).toEqual({
+    secureDnsMode: 'secure',
+    secureDnsServers: [MULLVAD],
+  });
 
   await enterCustom(page, CUSTOM);
   await expect
@@ -109,6 +121,162 @@ test('Secure DNS settings reach the resolver as they are changed', async ({
     secureDnsProvider: 'custom',
     secureDnsCustomTemplate: CUSTOM,
   });
+});
+
+// A save main refuses (a disk or permission error) must say so where it can
+// be seen. The read-back repaint puts the controls back to what is stored, and
+// the custom row, with its own status line, is hidden unless the provider is
+// Custom, so the error goes in a line that is always shown.
+test('a failed save says so, whichever control made it', async ({ window, electronApp }) => {
+  const page = await openSecureDns(window, electronApp);
+  await electronApp.evaluate(({ ipcMain }) => {
+    globalThis.__secureDnsSaveResult = false;
+    ipcMain.removeHandler('settings:save');
+    ipcMain.handle('settings:save', () => globalThis.__secureDnsSaveResult);
+  });
+  const saveStatus = page.locator('#secure-dns-status');
+  const failed = "Couldn't save the change. Try again.";
+  await expect(saveStatus).toBeHidden();
+
+  // Mode: the select snaps back, and the error is in view with Quad9 chosen.
+  await page.selectOption('#secure-dns-mode', 'secure');
+  await expect(saveStatus).toHaveText(failed);
+  await expect(saveStatus).toBeVisible();
+  await expect(page.locator('#secure-dns-mode')).toHaveValue('automatic');
+  await expect(page.locator('#secure-dns-custom-row')).toBeHidden();
+
+  // Provider: the same.
+  await page.selectOption('#secure-dns-provider', 'mullvad');
+  await expect(page.locator('#secure-dns-provider')).toHaveValue('quad9');
+  await expect(saveStatus).toBeVisible();
+
+  // A first custom address: the row stays open with what was typed, so it can
+  // be tried again, rather than closing on the stored provider.
+  await page.selectOption('#secure-dns-provider', 'custom');
+  await enterCustom(page, CUSTOM);
+  await expect(saveStatus).toHaveText(failed);
+  await expect(saveStatus).toBeVisible();
+  await expect(page.locator('#secure-dns-custom-row')).toBeVisible();
+  await expect(page.locator('#secure-dns-provider')).toHaveValue('custom');
+  await expect(page.locator('#secure-dns-custom')).toHaveValue(CUSTOM);
+  // And the row still says which provider is in use meanwhile.
+  const status = page.locator('#secure-dns-custom-status');
+  const waiting = (name) =>
+    `Enter the provider's address to switch to it. ${name} stays in use until then.`;
+  await expect(status).toHaveText(waiting('Quad9'));
+  await page.screenshot({ path: test.info().outputPath('secure-dns-save-failed.png') });
+
+  // A save that goes through clears it. The repaint after it keeps the
+  // unsaved address and the in-use line: nothing else holds what was typed.
+  await page.evaluate(() => document.activeElement?.blur());
+  await electronApp.evaluate(() => {
+    globalThis.__secureDnsSaveResult = true;
+  });
+  await page.selectOption('#secure-dns-mode', 'secure');
+  await expect(saveStatus).toHaveText('');
+  await expect(saveStatus).toBeHidden();
+  await expect(page.locator('#secure-dns-custom-row')).toBeVisible();
+  await expect(page.locator('#secure-dns-custom')).toHaveValue(CUSTOM);
+  await expect(status).toHaveText(waiting('Quad9'));
+  expect(await applied(electronApp)).toEqual({
+    secureDnsMode: 'automatic',
+    secureDnsServers: [QUAD9],
+  });
+
+  // A Secure DNS change saved in another window clears a failed save's error
+  // here too (the controls now show what is stored), and the draft row follows
+  // the provider now in use.
+  await electronApp.evaluate(() => {
+    globalThis.__secureDnsSaveResult = false;
+  });
+  await page.selectOption('#secure-dns-mode', 'off');
+  await expect(saveStatus).toHaveText(failed);
+  const elsewhere = await page.evaluate(() => window.freedomAPI.getSettings());
+  await electronApp.evaluate(
+    ({ webContents }, settings) => {
+      for (const wc of webContents.getAllWebContents()) wc.send('settings:updated', settings);
+    },
+    { ...elsewhere, secureDnsProvider: 'cloudflare' }
+  );
+  await expect(saveStatus).toHaveText('');
+  await expect(page.locator('#secure-dns-provider')).toHaveValue('custom');
+  await expect(page.locator('#secure-dns-custom')).toHaveValue(CUSTOM);
+  await expect(status).toHaveText(waiting('Cloudflare'));
+});
+
+// "Try again" after a failed custom address means Enter on the same address
+// again. Chromium fires no `change` for a value it already committed, so the
+// field's Enter handler has to retry it; and an Enter that does fire `change`
+// (an edited address) must still save once, not twice.
+test('Enter on the same address retries a failed custom save', async ({ window, electronApp }) => {
+  const page = await openSecureDns(window, electronApp);
+  await electronApp.evaluate(({ ipcMain }) => {
+    globalThis.__secureDnsSaveResult = false;
+    globalThis.__secureDnsSaves = [];
+    ipcMain.removeHandler('settings:save');
+    ipcMain.handle('settings:save', (_event, patch) => {
+      globalThis.__secureDnsSaves.push(patch);
+      return globalThis.__secureDnsSaveResult;
+    });
+  });
+  const saves = () => electronApp.evaluate(() => globalThis.__secureDnsSaves.length);
+  const saveStatus = page.locator('#secure-dns-status');
+  const failed = "Couldn't save the change. Try again.";
+  // Enter as Chromium delivers it: keydown, then `change` in the same task
+  // only if the value differs from the last one committed. Typed keys would
+  // go to the address bar (see enterCustom), so the events are dispatched.
+  const pressEnter = (page, { change }) =>
+    page.evaluate((fireChange) => {
+      const field = document.getElementById('secure-dns-custom');
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      if (fireChange) field.dispatchEvent(new Event('change'));
+    }, change);
+
+  await page.selectOption('#secure-dns-provider', 'custom');
+  await enterCustom(page, CUSTOM);
+  await expect(saveStatus).toHaveText(failed);
+  expect(await saves()).toBe(1);
+
+  // Enter again on the unchanged address: no `change` fires, and the retry
+  // still goes out (and fails again, still saying so).
+  await page.evaluate(() => {
+    document.getElementById('secure-dns-status').textContent = '';
+  });
+  await pressEnter(page, { change: false });
+  await expect.poll(saves).toBe(2);
+  await expect(saveStatus).toHaveText(failed);
+  await expect(page.locator('#secure-dns-custom')).toHaveValue(CUSTOM);
+
+  // This time it is stored.
+  await electronApp.evaluate(() => {
+    globalThis.__secureDnsSaveResult = true;
+  });
+  await pressEnter(page, { change: false });
+  await expect.poll(saves).toBe(3);
+  await expect(saveStatus).toHaveText('');
+  expect(await electronApp.evaluate(() => globalThis.__secureDnsSaves.at(-1))).toEqual({
+    secureDnsProvider: 'custom',
+    secureDnsCustomTemplate: CUSTOM,
+  });
+  // Nothing failed, so a further Enter has nothing to retry.
+  await pressEnter(page, { change: false });
+  await page.waitForTimeout(300);
+  expect(await saves()).toBe(3);
+
+  // An edited address after a failure: Enter fires `change`, which saves it
+  // once; the retry handler leaves that Enter alone.
+  await electronApp.evaluate(() => {
+    globalThis.__secureDnsSaveResult = false;
+  });
+  await enterCustom(page, MULLVAD);
+  await expect.poll(saves).toBe(4);
+  await page.evaluate((address) => {
+    document.getElementById('secure-dns-custom').value = address;
+  }, QUAD9);
+  await pressEnter(page, { change: true });
+  await expect.poll(saves).toBe(5);
+  await page.waitForTimeout(300);
+  expect(await saves()).toBe(5);
 });
 
 // Look `host` up through Chromium with its net log running, and return the
