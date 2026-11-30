@@ -99,6 +99,8 @@ const { pageFor, closeMenus, closeSidebar, dismissOnboarding, go } = require(
 const { screenshotGate } = require('./screenshot-gate');
 const { THEMES, baselineFiles, groupFiles } = require('./screenshot-baselines');
 
+const UI_CATALOG = path.join(__dirname, '..', 'src', 'renderer', 'pages', 'ui-catalog.html');
+
 // Linux, and LCD text off. See `screenshot-gate.js` for both conditions and
 // why a run that meets neither has nothing to say.
 const { enabled: ENABLED, reason: SKIP_REASON } = screenshotGate();
@@ -546,6 +548,30 @@ test.describe('renderer screenshots', () => {
           await page.waitForTimeout(1_500);
           await shot(`${40 + i}-settings-${route.replace('/', '-')}`);
         }
+        // Secure DNS (#472) at its defaults is already on screen in
+        // `40-settings-privacy-permissions`, the last panels of the same
+        // page. What only this panel has is Custom with an address it refuses:
+        // the address row, the error line and the field's danger border.
+        // Nothing is saved in that state, so choosing Quad9 again leaves the
+        // walk as it was.
+        await page.evaluate(() => {
+          location.hash = 'privacy/dns';
+        });
+        await page.waitForTimeout(1_500);
+        await page.selectOption('#secure-dns-provider', 'custom');
+        // Set the value and fire the field's own change event: typed keys go
+        // to whichever frame has focus. Blurred after, so no focus ring
+        // depends on which frame that is.
+        await page.evaluate(() => {
+          const input = document.getElementById('secure-dns-custom');
+          input.value = 'http://dns.example/dns-query';
+          input.dispatchEvent(new Event('change'));
+          input.blur();
+        });
+        await page.waitForTimeout(1_500);
+        await shot('57-settings-dns-custom-invalid');
+        await page.selectOption('#secure-dns-provider', 'quad9');
+        await page.waitForTimeout(300);
         // The page-wide search (#281): the sidebar field with a query, and
         // the result list that stands in for whichever section was open. The
         // query is deliberately one only static rows answer — the `[data-tor]`
@@ -675,6 +701,33 @@ test.describe('renderer screenshots', () => {
           clip: { x: 0, y: 0, width: 640, height: 260 },
         });
         surfaces.tookEverySurface();
+      });
+
+      // The catalog paints the same blocks in a dark and a light column; each
+      // theme's run keeps its own column. It is not an app surface, so it opens
+      // the way `npm run ui:catalog` does: a plain window on the file.
+      test(`ui catalog (${theme})`, async ({ electronApp }) => {
+        test.setTimeout(60_000);
+        const surfaces = surfaceGroup(theme, 'ui catalog');
+        const opened = electronApp.waitForEvent('window');
+        await electronApp.evaluate(({ BrowserWindow }, file) => {
+          const catalog = new BrowserWindow({
+            width: 1200,
+            height: 900,
+            show: false,
+            webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+          });
+          void catalog.loadFile(file);
+        }, UI_CATALOG);
+        const page = await opened;
+        await page.waitForLoadState('load');
+        const column = page.locator(`[data-catalog-column][data-theme="${theme}"]`);
+        await expect(column.locator('.ui-button').first()).toBeVisible();
+        await expect
+          .soft(column)
+          .toHaveScreenshot(surfaces.declared(`${theme}-70-ui-catalog`), COMPARE);
+        surfaces.tookEverySurface();
+        await page.close();
       });
     });
   }
