@@ -1012,6 +1012,35 @@ describe('storage extension (#1405)', () => {
     );
   });
 
+  test('a first-call add or sign-in asks for the grant, then shows its own prompt', async () => {
+    window.swarmPermissions.hasStorageGrant.mockResolvedValue(false);
+    const params = { batchId: BATCH, relay: 'wss://relay.example/chunks/stream' };
+    await call('swarm_addBatch', params);
+    expect(showSwarmStorageApproval.mock.calls.map((c) => [c[1], c[4]])).toEqual([
+      [null, { method: 'swarm_addBatch', grantMode: true }],
+      [described.value, { method: 'swarm_addBatch', grantMode: false }],
+    ]);
+    expect(window.swarmProvider.execute).toHaveBeenCalledTimes(1);
+
+    jest.clearAllMocks();
+    window.swarmPermissions.hasStorageGrant.mockResolvedValue(false);
+    await call('swarm_signIn', { nonce: 'abcdefgh' });
+    expect(showSwarmStorageApproval.mock.calls.map((c) => c[4])).toEqual([
+      { method: 'swarm_signIn', grantMode: true },
+      { method: 'swarm_signIn', grantMode: false },
+    ]);
+
+    // Declining the sign-in prompt after granting runs nothing.
+    jest.clearAllMocks();
+    window.swarmPermissions.hasStorageGrant.mockResolvedValue(false);
+    showSwarmStorageApproval.mockImplementation((_key, _details, resolve, reject, { grantMode }) =>
+      grantMode ? resolve() : reject({ code: 4001, message: 'User rejected the request' }));
+    const webview = await call('swarm_signIn', { nonce: 'abcdefgh' });
+    expect(window.swarmPermissions.grantStorage).toHaveBeenCalledWith('app.eth');
+    expect(window.swarmProvider.execute).not.toHaveBeenCalled();
+    expect(responsesSentTo(webview).at(-1)[1].error).toMatchObject({ code: 4001 });
+  });
+
   test('with the grant, reading the owner or status asks nothing', async () => {
     await call('swarm_getStorageStatus', {});
     expect(showSwarmStorageApproval).not.toHaveBeenCalled();

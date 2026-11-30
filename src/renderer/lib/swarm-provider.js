@@ -361,8 +361,8 @@ async function handleMessagingRequest(method, params, permissionKey, webview) {
 
 /**
  * Storage extension (#1405). The first storage call asks for the storage
- * grant; swarm_addBatch and swarm_signIn then ask per call unless the
- * storage auto-approve is on. swarm_addBatch is described by main first (its
+ * grant; swarm_addBatch and swarm_signIn then ask per call (the first one
+ * too, right after the grant) unless the storage auto-approve is on. swarm_addBatch is described by main first (its
  * own chain reading of the batch), and that is what the prompt shows; a
  * request main would refuse gets main's error and no prompt.
  */
@@ -392,11 +392,19 @@ async function handleStorageRequest(method, params, permissionKey, webview) {
     details = described.value;
   }
 
-  if (!hasGrant || (perCall && !autoApproved)) {
+  if (!hasGrant) {
     await new Promise((resolve, reject) => {
-      showSwarmStorageApproval(permissionKey, details, resolve, reject, { method, grantMode: !hasGrant });
+      showSwarmStorageApproval(permissionKey, null, resolve, reject, { method, grantMode: true });
     });
-    if (!hasGrant) await window.swarmPermissions.grantStorage(permissionKey);
+    await window.swarmPermissions.grantStorage(permissionKey);
+  }
+  // The grant prompt only grants access: a first-call add or sign-in still
+  // gets its own prompt, with main's reading of the batch or the sign-in
+  // warning (a fresh grant has no auto-approve yet).
+  if (perCall && !autoApproved) {
+    await new Promise((resolve, reject) => {
+      showSwarmStorageApproval(permissionKey, details, resolve, reject, { method, grantMode: false });
+    });
   }
 
   return executeWithPermission(method, params, permissionKey, approvalMeta(webview, autoApproved));

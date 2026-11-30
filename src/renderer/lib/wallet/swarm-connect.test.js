@@ -99,6 +99,8 @@ const elementIds = [
   'swarm-storage-expiry',
   'swarm-storage-relay-row',
   'swarm-storage-relay',
+  'swarm-storage-check-row',
+  'swarm-storage-check',
   'swarm-storage-warning',
   'swarm-storage-auto-approve-label',
   'swarm-storage-auto-approve',
@@ -435,7 +437,12 @@ describe('swarm approval prompts queue concurrent requests', () => {
     const add = trackedPrompt((resolve, reject) =>
       ctx.mod.showSwarmStorageApproval(
         'https://shop.example',
-        { capacityBytes: 7_700_000_000, expiresAt: '2026-12-31T00:00:00.000Z', relayHost: 'relay.shop.example' },
+        {
+          capacityBytes: 7_700_000_000,
+          expiresAt: '2026-12-31T00:00:00.000Z',
+          relayHost: 'relay.shop.example',
+          verified: true,
+        },
         resolve,
         reject,
         { method: 'swarm_addBatch', grantMode: false }
@@ -445,6 +452,8 @@ describe('swarm approval prompts queue concurrent requests', () => {
     expect(ctx.elements['swarm-storage-size-row'].classList.contains('hidden')).toBe(false);
     expect(ctx.elements['swarm-storage-relay'].textContent).toBe('relay.shop.example');
     expect(ctx.elements['swarm-storage-expiry-row'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['swarm-storage-check'].textContent).toBe('Verified');
+    expect(ctx.elements['swarm-storage-warning'].textContent).not.toContain('not verified');
     expect(ctx.elements['swarm-storage-auto-approve-label'].classList.contains('hidden')).toBe(false);
     ctx.elements['swarm-storage-auto-approve'].checked = true;
     await armPrompt();
@@ -452,6 +461,25 @@ describe('swarm approval prompts queue concurrent requests', () => {
     await add.promise;
     expect(global.window.swarmPermissions.setAutoApprove).toHaveBeenCalledWith('https://shop.example', 'storage', true);
     expect(screen.classList.contains('hidden')).toBe(true);
+  });
+
+  test('an add-storage prompt says when main read the batch from a single unverified source', async () => {
+    const ctx = await loadSwarmConnect();
+    const add = trackedPrompt((resolve, reject) =>
+      ctx.mod.showSwarmStorageApproval(
+        'https://shop.example',
+        { capacityBytes: 7_700_000_000, expiresAt: '2026-12-31T00:00:00.000Z', relayHost: null, verified: false },
+        resolve,
+        reject,
+        { method: 'swarm_addBatch', grantMode: false }
+      )
+    );
+    expect(ctx.elements['swarm-storage-check-row'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['swarm-storage-check'].textContent).toBe('One source, not verified');
+    expect(ctx.elements['swarm-storage-warning'].textContent).toContain('size and date above are not verified');
+    await armPrompt();
+    await ctx.elements['swarm-storage-reject'].fire('click');
+    expect(add.rejected).toMatchObject({ code: 4001 });
   });
 
   test('rejecting a sign-in prompt is 4001', async () => {

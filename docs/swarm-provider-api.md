@@ -235,7 +235,7 @@ an ENS name.
 |                | `swarm_unsubscribe`                                                                                                                  | connection                   | never                                                                                                                              |
 | **ACT**        | `swarm_openAct`                                                                                                                      | connection                   | every call, unless "always allow" for **this publisher** (stored per site and publisher)                                           |
 | **Storage**    | `swarm_getStorageOwner`, `swarm_getStorageStatus`                                                                                    | connection + storage grant   | the first storage call grants the tier; then never                                                                                 |
-|                | `swarm_addBatch`, `swarm_signIn`                                                                                                     | connection + storage grant   | the first call grants the tier; then every call, unless `autoApprove.storage`                                                      |
+|                | `swarm_addBatch`, `swarm_signIn`                                                                                                     | connection + storage grant   | every call, unless `autoApprove.storage`; the first is asked right after the grant prompt                                          |
 
 Notes:
 
@@ -439,18 +439,18 @@ tag_ownership_mismatch`, so a page cannot watch another site's uploads. The
 
 Reported by `swarm_getCapabilities` under `limits`:
 
-| Limit                  | Value           | Applies to                                                                           |
-| ---------------------- | --------------- | ------------------------------------------------------------------------------------ |
-| `maxDataBytes`         | 10 MiB          | `swarm_publishData`, `swarm_writeFeedEntry`                                          |
-| `maxFilesBytes`        | 50 MiB (total)  | `swarm_publishFiles`                                                                 |
-| `maxFileCount`         | 100             | `swarm_publishFiles`                                                                 |
-| `maxPathBytes`         | 100 UTF-8 bytes | each `swarm_publishFiles` path                                                       |
-| `maxChunkPayloadBytes` | 4096            | `swarm_publishChunk`, `swarm_writeSingleOwnerChunk`, `swarm_publishSingleOwnerChunk` |
-| `maxMessageBytes`      | 4000            | `swarm_sendPss`, `swarm_sendGsoc`                                                    |
-| `maxTargetDepth`       | 3 bytes         | `swarm_sendPss` `targets`                                                            |
-| `maxSubscriptions`     | 32 per origin   | `swarm_subscribe`                                                                    |
-| `maxSharedSecretKeys`  | 256 per call    | `swarm_deriveSharedSecrets` `publicKeys`                                             |
-| `maxStorageBatchesPerOrigin` | 16        | `swarm_addBatch`                                                                     |
+| Limit                        | Value           | Applies to                                                                           |
+| ---------------------------- | --------------- | ------------------------------------------------------------------------------------ |
+| `maxDataBytes`               | 10 MiB          | `swarm_publishData`, `swarm_writeFeedEntry`                                          |
+| `maxFilesBytes`              | 50 MiB (total)  | `swarm_publishFiles`                                                                 |
+| `maxFileCount`               | 100             | `swarm_publishFiles`                                                                 |
+| `maxPathBytes`               | 100 UTF-8 bytes | each `swarm_publishFiles` path                                                       |
+| `maxChunkPayloadBytes`       | 4096            | `swarm_publishChunk`, `swarm_writeSingleOwnerChunk`, `swarm_publishSingleOwnerChunk` |
+| `maxMessageBytes`            | 4000            | `swarm_sendPss`, `swarm_sendGsoc`                                                    |
+| `maxTargetDepth`             | 3 bytes         | `swarm_sendPss` `targets`                                                            |
+| `maxSubscriptions`           | 32 per origin   | `swarm_subscribe`                                                                    |
+| `maxSharedSecretKeys`        | 256 per call    | `swarm_deriveSharedSecrets` `publicKeys`                                             |
+| `maxStorageBatchesPerOrigin` | 16              | `swarm_addBatch`                                                                     |
 
 Not reported there:
 
@@ -957,6 +957,7 @@ the answer is `4900 node-not-ready`, as it is for `swarm_addBatch` and
 #### `swarm_addBatch { batchId, relay? }` → `{ added: true, batch }` (storage tier, prompts per call)
 
 Freedom reads the batch from Gnosis through the chain-data router:
+
 - its owner must be the storage owner;
 - it must have balance left.
 
@@ -982,6 +983,7 @@ reason }`. `reason` is `expired`, `full`, `not-usable` or `not-on-node` when
 
 An ERC-4361 sign-in that Freedom builds for the requesting origin. Its fixed
 fields:
+
 - statement: "Sign in with the key that owns your Swarm storage.";
 - chain ID 100;
 - resource `urn:swarm-provider:storage-owner`.
@@ -992,9 +994,10 @@ the nonce and an optional expiry. Only web origins sign in (`https`, or
 message's domain and URI against its own. The output matches the SWIP's
 test vector.
 
-**`canPublish`.** If the only reason the node can't publish is
-`ultra-light-mode` or `no-usable-stamps`, and a batch this origin added
-through a relay is usable, `swarm_getCapabilities` reports `canPublish: true`.
+**`canPublish`.** `swarm_getCapabilities` runs the same readiness check as
+every write, so `canPublish` never promises a publish that would be refused.
+A batch a site added is one of the node's stamps: once the node reports it
+usable, readiness counts it like any other.
 
 ## Events
 

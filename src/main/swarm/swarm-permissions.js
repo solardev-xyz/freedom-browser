@@ -319,14 +319,17 @@ function grantStorage(origin, { source = 'user' } = {}) {
 
 /**
  * Revoke the storage tier. The batches the origin added stay with the node
- * (the user owns them); the origin just stops seeing them.
+ * (the user owns them); the origin just stops seeing them. Their record is
+ * kept (without `grantedAt`), so a later re-grant lists them again and they
+ * still count toward maxStorageBatchesPerOrigin: revoking and re-granting
+ * doesn't reset the limit.
  */
 function revokeStorage(origin, { source = 'user' } = {}) {
   const permissions = loadPermissions();
   const key = normalizeOrigin(origin);
-  if (!permissions[key]?.storage) return false;
+  if (!permissions[key]?.storage?.grantedAt) return false;
 
-  delete permissions[key].storage;
+  permissions[key].storage = { batches: permissions[key].storage.batches || {} };
   if (permissions[key].autoApprove) permissions[key].autoApprove.storage = false;
   permissionsCache = permissions;
   savePermissions();
@@ -342,7 +345,7 @@ function revokeStorage(origin, { source = 'user' } = {}) {
  */
 function hasStorageGrant(origin) {
   const permission = getPermission(origin);
-  return !!permission?.storage;
+  return !!permission?.storage?.grantedAt;
 }
 
 /**
@@ -353,7 +356,7 @@ function recordStorageBatch(origin, batchId, relay) {
   const permissions = loadPermissions();
   const key = normalizeOrigin(origin);
   const storage = permissions[key]?.storage;
-  if (!storage) return false;
+  if (!storage?.grantedAt) return false;
   storage.batches = storage.batches || {};
   storage.batches[batchId] = { relay: relay || null, addedAt: Date.now() };
   permissionsCache = permissions;
@@ -362,7 +365,8 @@ function recordStorageBatch(origin, batchId, relay) {
 }
 
 /**
- * The batches an origin added, oldest first.
+ * The batches an origin added, oldest first. Kept across a storage revoke
+ * (callers check the grant before showing them).
  * @returns {Array<{ batchId: string, relay: string|null, addedAt: number }>}
  */
 function getStorageBatches(origin) {

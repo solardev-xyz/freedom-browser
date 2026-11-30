@@ -656,22 +656,16 @@ async function handleGetCapabilities(origin) {
 
   // A status read: answers at once, `node-not-ready` while the node restarts.
   const preFlight = await checkSwarmPreFlight({ waitForNode: false });
-  let canPublish = isConnected && preFlight.ok;
-  let reason = !isConnected ? 'not-connected' : (preFlight.ok ? null : preFlight.reason);
-  // Storage extension: a relay pushes for a batch this origin added, so the
-  // node can publish without stamps or tokens of its own.
-  if (isConnected && !preFlight.ok && RELAY_COVERED_REASONS.has(preFlight.reason)) {
-    if (await hasUsableRelayBatch(origin)) {
-      canPublish = true;
-      reason = null;
-    }
-  }
 
+  // `canPublish` is the very pre-flight every write runs (swarm_publishData
+  // and the rest refuse on it), so it never promises a write that would be
+  // refused. A batch a site added (swarm_addBatch) is one of the node's own
+  // stamps, so readiness counts it once the node reports it usable.
   return {
     result: {
       specVersion: SPEC_VERSION,
-      canPublish,
-      reason,
+      canPublish: isConnected && preFlight.ok,
+      reason: !isConnected ? 'not-connected' : (preFlight.ok ? null : preFlight.reason),
       publisherIdentityModes: ['app-scoped', 'bee-wallet', 'ethereum-wallet'],
       // Storage extension: the node stamps with one key, its wallet, so
       // batches are owned by it (app-scoped owners need freedom-hq/ant#349).
@@ -708,22 +702,6 @@ async function handleGetCapabilities(origin) {
 // Storage extension (#1404, #1405; storage-service.js)
 // ---------------------------------------------------------------------------
 
-/** Readiness reasons a relay-backed batch makes moot. */
-const RELAY_COVERED_REASONS = new Set(['ultra-light-mode', 'no-usable-stamps']);
-
-/** Whether a batch this origin added uploads through a relay and is usable. */
-async function hasUsableRelayBatch(origin) {
-  if (!hasStorageGrant(origin)) return false;
-  const added = getStorageBatches(origin).filter((b) => b.relay);
-  if (added.length === 0) return false;
-  try {
-    const status = storageService.storageStatus(added, await getStamps(), null);
-    return status.some((b) => b.usable && b.relay);
-  } catch {
-    return false;
-  }
-}
-
 /** A storage-service failure as a provider error. */
 function storageError(failure) {
   if (failure.code === -32602) {
@@ -749,6 +727,9 @@ async function storageStatusFor(origin) {
   return storageService.storageStatus(getStorageBatches(origin), stamps, owner.ok ? owner.value.owner : null);
 }
 
+/** Per-origin queue for swarm_addBatch (handleAddBatch). */
+const addBatchTails = new Map();
+
 /**
  * Handle swarm_addBatch: check the batch on chain (owner = this origin's
  * storage owner, still funded), have the node adopt it with the relay, and
@@ -756,6 +737,22 @@ async function storageStatusFor(origin) {
  * description of the same request (SWARM_DESCRIBE_STORAGE_BATCH).
  */
 async function handleAddBatch(params, origin) {
+  if (!hasStorageGrant(origin)) return storageNotGranted();
+  // One add per origin at a time: the limit check below reads the count
+  // before awaiting the chain and the node, and records after, so
+  // concurrent calls would all pass it.
+  const previous = addBatchTails.get(origin) || Promise.resolve();
+  const run = previous.then(() => addBatchLocked(params, origin));
+  const settled = run.then(() => undefined, () => undefined);
+  addBatchTails.set(origin, settled);
+  settled.then(() => {
+    if (addBatchTails.get(origin) === settled) addBatchTails.delete(origin);
+  });
+  return run;
+}
+
+async function addBatchLocked(params, origin) {
+  // The grant may have been revoked while this call waited its turn.
   if (!hasStorageGrant(origin)) return storageNotGranted();
   const described = await storageService.describeAddBatch(params);
   if (!described.ok) return storageError(described);

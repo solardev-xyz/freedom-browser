@@ -3143,6 +3143,31 @@ describe('swarm-provider-ipc', () => {
       expect(mockStorage.connectBatch).not.toHaveBeenCalled();
     });
 
+    test('concurrent swarm_addBatch calls cannot pass the limit together', async () => {
+      const recorded = [];
+      mockGetStorageBatches.mockImplementation(() => recorded.map((batchId) => ({ batchId, relay: null })));
+      mockRecordStorageBatch.mockImplementation((_origin, batchId) => {
+        recorded.push(batchId);
+        return true;
+      });
+      mockStorage.describeAddBatch.mockImplementation(async ({ batchId }) => {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        return { ok: true, value: { batchId, owner: OWNER, depth: 22, expiresAt: null, relay: null } };
+      });
+      mockStorage.connectBatch.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        return { ok: true };
+      });
+      const ids = Array.from({ length: 30 }, (_, i) => (i + 1).toString(16).padStart(64, '0'));
+      const results = await Promise.all(ids.map((batchId) => invokeProvider('swarm_addBatch', { batchId }, ORIGIN)));
+      const accepted = results.filter((r) => r.result?.added);
+      const refused = results.filter((r) => r.error?.data?.reason === 'limit_exceeded');
+      expect(accepted).toHaveLength(LIMITS.maxStorageBatchesPerOrigin);
+      expect(refused).toHaveLength(30 - LIMITS.maxStorageBatchesPerOrigin);
+      expect(recorded).toHaveLength(LIMITS.maxStorageBatchesPerOrigin);
+      expect(mockStorage.connectBatch).toHaveBeenCalledTimes(LIMITS.maxStorageBatchesPerOrigin);
+    });
+
     test('swarm_signIn signs for the origin it was asked from', async () => {
       mockStorage.signIn.mockResolvedValue({
         ok: true,
@@ -3153,22 +3178,21 @@ describe('swarm-provider-ipc', () => {
       expect(result.result.address).toBe(OWNER);
     });
 
-    test('a usable relay-backed batch makes canPublish true in ultra-light mode', async () => {
+    test('canPublish never promises a write the pre-flight refuses, relay batch or not', async () => {
       mockGetBeeApiUrl.mockReturnValue('http://127.0.0.1:1633');
+      mockGetPermission.mockReturnValue({
+        origin: ORIGIN,
+        autoApprove: { publish: true, feeds: false, signing: false, messaging: false, storage: false },
+      });
       mockGetPublishReadiness.mockResolvedValue({ ok: false, reason: 'ultra-light-mode' });
       mockGetStorageBatches.mockReturnValue([{ batchId: BATCH, relay: RELAY }]);
       mockGetStamps.mockResolvedValue([
         { batchId: BATCH, usable: true, sizeBytes: 1, remainingBytes: 1, relay: RELAY },
       ]);
-      const result = await invokeProvider('swarm_getCapabilities', {}, ORIGIN);
-      expect(result.result).toMatchObject({ canPublish: true, reason: null });
-
-      // Not for a batch without a relay, nor for another reason.
-      mockGetStorageBatches.mockReturnValue([{ batchId: BATCH, relay: null }]);
-      expect((await invokeProvider('swarm_getCapabilities', {}, ORIGIN)).result.canPublish).toBe(false);
-      mockGetStorageBatches.mockReturnValue([{ batchId: BATCH, relay: RELAY }]);
-      mockGetPublishReadiness.mockResolvedValue({ ok: false, reason: 'node-not-ready' });
-      expect((await invokeProvider('swarm_getCapabilities', {}, ORIGIN)).result.reason).toBe('node-not-ready');
+      const caps = await invokeProvider('swarm_getCapabilities', {}, ORIGIN);
+      expect(caps.result).toMatchObject({ canPublish: false, reason: 'ultra-light-mode' });
+      const publish = await invokeProvider('swarm_publishData', { data: 'hi', contentType: 'text/plain' }, ORIGIN);
+      expect(publish.error).toMatchObject({ code: 4900, data: { reason: 'ultra-light-mode' } });
     });
   });
 

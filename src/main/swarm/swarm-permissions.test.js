@@ -100,7 +100,7 @@ describe('swarm-permissions', () => {
       expect(hasMessagingGrant('myapp.eth')).toBe(false);
     });
 
-    test('storage grant requires connection; batches are recorded and dropped with it', () => {
+    test('storage grant requires connection; batches are recorded and kept across a revoke', () => {
       expect(grantStorage('shop.example')).toBe(false);
       grantPermission('shop.example');
       expect(recordStorageBatch('shop.example', 'ab'.repeat(32), null)).toBe(false);
@@ -124,8 +124,16 @@ describe('swarm-permissions', () => {
       expect(listener).toHaveBeenCalledWith('shop.example', { scope: 'storage' });
       expect(hasStorageGrant('shop.example')).toBe(false);
       expect(getAutoApprove('shop.example', 'storage')).toBe(false);
-      expect(getStorageBatches('shop.example')).toEqual([]);
+      // Not granted: nothing new is recorded, and a second revoke is a no-op.
+      expect(recordStorageBatch('shop.example', 'ef'.repeat(32), null)).toBe(false);
+      expect(revokeStorage('shop.example')).toBe(false);
       expect(getPermission('shop.example')).not.toBeNull();
+      // The record survives, so a re-grant can't reset the per-origin limit.
+      expect(grantStorage('shop.example')).toBe(true);
+      expect(getStorageBatches('shop.example').map((b) => b.batchId)).toEqual([
+        'ab'.repeat(32),
+        'cd'.repeat(32),
+      ]);
       onRevoke(null);
     });
 

@@ -77,6 +77,8 @@ let swarmStorageExpiryRow;
 let swarmStorageExpiry;
 let swarmStorageRelayRow;
 let swarmStorageRelay;
+let swarmStorageCheckRow;
+let swarmStorageCheck;
 let swarmStorageWarning;
 let swarmStorageAutoApproveLabel;
 let swarmStorageAutoApproveCheckbox;
@@ -300,6 +302,8 @@ export function initSwarmConnect() {
   swarmStorageExpiry = document.getElementById('swarm-storage-expiry');
   swarmStorageRelayRow = document.getElementById('swarm-storage-relay-row');
   swarmStorageRelay = document.getElementById('swarm-storage-relay');
+  swarmStorageCheckRow = document.getElementById('swarm-storage-check-row');
+  swarmStorageCheck = document.getElementById('swarm-storage-check');
   swarmStorageWarning = document.getElementById('swarm-storage-warning');
   swarmStorageAutoApproveLabel = document.getElementById('swarm-storage-auto-approve-label');
   swarmStorageAutoApproveCheckbox = document.getElementById('swarm-storage-auto-approve');
@@ -873,7 +877,8 @@ function storageRequestLabel(method, grantMode) {
  * Show the storage approval prompt (queued like the others).
  *
  * Grant mode (the origin's first storage call) asks for the storage tier
- * and approves that first call with it. Otherwise it asks per
+ * only; a first swarm_addBatch / swarm_signIn then gets its own per-call
+ * prompt right after (swarm-provider.js). Otherwise it asks per
  * swarm_addBatch / swarm_signIn and offers the storage auto-approve.
  * `details` is main's description of a swarm_addBatch (its own chain
  * reading), never the page's parameters. Resolves on approve, rejects (4001)
@@ -886,6 +891,16 @@ export function showSwarmStorageApproval(permissionKey, details, resolve, reject
   }
 
   swarmStorageQueue.show({ permissionKey, details, resolve, reject, options });
+}
+
+const STORAGE_CHECK_VERIFIED = 'Verified';
+const STORAGE_CHECK_UNVERIFIED = 'One source, not verified';
+const STORAGE_ADD_UNVERIFIED_WARNING =
+  'Only one Gnosis source answered, so the size and date above are not verified. Your node ' +
+  'checks the owner and balance again before it uses the storage.';
+
+function storageCheckText(verified) {
+  return verified ? STORAGE_CHECK_VERIFIED : STORAGE_CHECK_UNVERIFIED;
 }
 
 function setStorageRow(row, value, text) {
@@ -923,12 +938,23 @@ function presentSwarmStorageApproval({ permissionKey, details, options }) {
     isAdd && details?.expiresAt ? new Date(details.expiresAt).toLocaleDateString() : null,
   );
   setStorageRow(swarmStorageRelayRow, swarmStorageRelay, isAdd ? details?.relayHost || null : null);
+  // Whether main's chain reading came from a verified source (a quorum of
+  // RPCs or a proof) or from a single RPC that could show any size and
+  // expiry. The node re-checks the owner and balance when it adopts the
+  // batch either way.
+  setStorageRow(
+    swarmStorageCheckRow,
+    swarmStorageCheck,
+    isAdd && details ? storageCheckText(details.verified === true) : null,
+  );
 
   if (swarmStorageWarning) {
     swarmStorageWarning.textContent = grantMode
       ? STORAGE_GRANT_WARNING
       : isAdd
-        ? STORAGE_ADD_WARNING
+        ? details?.verified === true
+          ? STORAGE_ADD_WARNING
+          : `${STORAGE_ADD_UNVERIFIED_WARNING} ${STORAGE_ADD_WARNING}`
         : STORAGE_SIGN_IN_WARNING;
   }
 
