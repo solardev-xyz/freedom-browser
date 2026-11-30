@@ -53,6 +53,7 @@ const mockRegistryConfigure = jest.fn();
 const mockRegistryCancelByWebContents = jest.fn();
 const mockRegistryCancelStaleByWebContents = jest.fn();
 const mockIsManagedAntNode = jest.fn(() => true);
+const mockIsBundledAntNode = jest.fn(() => true);
 jest.mock('./subscription-registry', () => ({
   configure: mockRegistryConfigure,
   subscribe: mockRegistrySubscribe,
@@ -82,6 +83,7 @@ jest.mock('../ant-manager', () => ({
   waitForNodeSettled: (...args) => mockWaitForNodeSettled(...args),
   isNodeSettled: (...args) => mockIsNodeSettled(...args),
   isManagedAntNode: (...args) => mockIsManagedAntNode(...args),
+  isBundledAntNode: (...args) => mockIsBundledAntNode(...args),
 }));
 
 const mockPublishData = jest.fn();
@@ -249,6 +251,8 @@ describe('swarm-provider-ipc', () => {
     mockGetPublishReadiness.mockReset().mockResolvedValue({ ok: false, reason: 'node-stopped' });
     mockWaitForNodeSettled.mockReset().mockResolvedValue(true);
     mockIsNodeSettled.mockReset().mockReturnValue(true);
+    mockIsManagedAntNode.mockReset().mockReturnValue(true);
+    mockIsBundledAntNode.mockReset().mockReturnValue(true);
   });
 
   test('registers swarm:provider-execute handler', () => {
@@ -351,6 +355,32 @@ describe('swarm-provider-ipc', () => {
       // A status read does not wait for the node, nor ask publish setup.
       expect(mockWaitForNodeSettled).not.toHaveBeenCalled();
       expect(mockGetPublishReadiness).not.toHaveBeenCalled();
+    });
+
+    test('pssHistory: own antd true, reused/external false, still starting true until settled (#1157)', async () => {
+      mockGetPermission.mockReturnValue({ origin: 'myapp.eth' });
+      mockGetBeeApiUrl.mockReturnValue('http://127.0.0.1:1633');
+      mockGetPublishReadiness.mockResolvedValue({ ok: true });
+      const pssHistory = async () =>
+        (await invokeProvider('swarm_getCapabilities', {}, 'myapp.eth')).result.extensions.pssHistory;
+
+      expect(await pssHistory()).toBe(true);
+
+      // Settled on a node on the port that is not Freedom's own antd.
+      mockIsBundledAntNode.mockReturnValue(false);
+      mockIsManagedAntNode.mockReturnValue(false);
+      expect(await pssHistory()).toBe(false);
+
+      // Settled but the mode is not BUNDLED (a reused node in a state that
+      // isManagedAntNode alone would not catch): still false.
+      mockIsManagedAntNode.mockReturnValue(true);
+      expect(await pssHistory()).toBe(false);
+
+      // Still starting: nothing is known yet; swarm_subscribe decides later.
+      mockIsNodeSettled.mockReturnValue(false);
+      expect(await pssHistory()).toBe(true);
+      mockIsManagedAntNode.mockReturnValue(false);
+      expect(await pssHistory()).toBe(false);
     });
 
     test('returns canPublish false in ultra-light mode', async () => {
@@ -3272,6 +3302,59 @@ describe('swarm-provider-ipc', () => {
         expect(result.error.code).toBe(-32602);
         expect(result.error.data).toEqual({ reason: 'unsupported_option', option: 'history' });
         expect(mockRegistrySubscribe).not.toHaveBeenCalled();
+      });
+
+      test('history is refused once a starting node settles on reusing a foreign node (#1157)', async () => {
+        // Launch: Ant is STARTING (mode NONE), so it may still spawn its own
+        // antd. The settle wait inside checkBeeReachable is where the port
+        // probe picks a Bee already on the port instead (mode REUSED).
+        mockMessagingGranted();
+        let settle;
+        mockWaitForNodeSettled.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)));
+        mockIsBundledAntNode.mockReturnValue(false);
+        mockReachable();
+        mockResolvePssTopicHex.mockReturnValue(PSS_TOPIC_HEX);
+        mockWebContentsFromId.mockReturnValue(fakeWebContents());
+
+        const pending = invokeProvider(
+          'swarm_subscribe',
+          { kind: 'pss', topic: 'dm:alice', history: true },
+          ORIGIN,
+          META
+        );
+        await new Promise((r) => setImmediate(r));
+        mockIsManagedAntNode.mockReturnValue(false);
+        settle(true);
+        const result = await pending;
+
+        expect(result.error.code).toBe(-32602);
+        expect(result.error.data).toEqual({ reason: 'unsupported_option', option: 'history' });
+        expect(mockRegistrySubscribe).not.toHaveBeenCalled();
+      });
+
+      test('history waits for a starting node and opens once it is Freedom\'s own antd (#1157)', async () => {
+        mockMessagingGranted();
+        let settle;
+        mockWaitForNodeSettled.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)));
+        mockIsBundledAntNode.mockReturnValue(false);
+        mockReachable();
+        mockResolvePssTopicHex.mockReturnValue(PSS_TOPIC_HEX);
+        mockRegistrySubscribe.mockResolvedValue({ subscriptionId: 'sub-4' });
+        mockWebContentsFromId.mockReturnValue(fakeWebContents());
+
+        const pending = invokeProvider(
+          'swarm_subscribe',
+          { kind: 'pss', topic: 'dm:alice', history: true },
+          ORIGIN,
+          META
+        );
+        await new Promise((r) => setImmediate(r));
+        mockIsBundledAntNode.mockReturnValue(true);
+        settle(true);
+        const result = await pending;
+
+        expect(result.result).toEqual({ subscriptionId: 'sub-4', kind: 'pss', key: PSS_TOPIC_HEX });
+        expect(mockRegistrySubscribe).toHaveBeenCalledWith(expect.objectContaining({ history: true }));
       });
 
       test('history must be a boolean; false is accepted, and gsoc ignores it', async () => {

@@ -924,7 +924,11 @@ Opens a long-lived subscription; messages arrive as `message` events.
   - Only Freedom's own node has the mailbox. With a reused or external node
     (which may be Bee or an older Ant), `history: true` is refused with
     `unsupported_option` (`data.option: 'history'`) before any prompt.
-    `swarm_getCapabilities` reports which in `extensions.pssHistory`.
+    While Freedom's node is still starting it can't yet tell whether it will
+    run its own node or reuse one already on the port, so the request is
+    checked again once the node settles and refused then if it reused one.
+    `swarm_getCapabilities` reports which in `extensions.pssHistory` (`true`
+    while the node is starting, since it may yet be Freedom's own).
   - `history` must be a boolean. GSOC ignores it, since a GSOC address has
     no backlog.
 
