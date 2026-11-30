@@ -231,6 +231,19 @@ describe('feed-store', () => {
       });
     });
 
+    test('a site-derived identity does not repeat a legacy identity\'s default label on the same site (#1155)', () => {
+      setOriginEntry('myapp.eth', { identityMode: 'app-scoped', publisherKeyIndex: 0 });
+      expect(getOriginEntry('myapp.eth').identities['app-scoped:0'].label).toBe('App-scoped identity 1');
+
+      const entry = createAppScopedIdentity('myapp.eth');
+      expect(entry.identities['app-scoped:site:0']).toMatchObject({
+        siteKey: { site: 'myapp.eth', index: 0 },
+        label: 'App-scoped identity 2',
+      });
+      const labels = Object.values(entry.identities).map((identity) => identity.label);
+      expect(new Set(labels).size).toBe(labels.length);
+    });
+
     test('site-derived identities are numbered per site and keyed by the normalized site', () => {
       createAppScopedIdentity('MyApp.ETH');
       createAppScopedIdentity('other.eth');

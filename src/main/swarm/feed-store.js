@@ -166,17 +166,31 @@ function isSiteKey(siteKey) {
  * (#1155). `site` is stored with it, so the key never depends on how a later
  * version normalizes the origin.
  */
-function createSiteKeyIdentity(site, index, createdAt = Date.now(), label = null) {
+function createSiteKeyIdentity(site, index, createdAt = Date.now(), label = null, entry = null) {
   return {
     id: `${SITE_KEY_IDENTITY_ID_PREFIX}${index}`,
     mode: 'app-scoped',
     publisherKeyIndex: null,
     siteKey: { site, index },
     walletIndex: null,
-    label: normalizeIdentityLabel(label, `App-scoped identity ${index + 1}`),
+    label: normalizeIdentityLabel(label, defaultSiteKeyLabel(entry, index)),
     createdAt,
     lastUsedAt: null,
   };
+}
+
+// A site-key identity is numbered per site, but a legacy counter identity on
+// the same site is labelled by the global counter, so the two can collide
+// ("App-scoped identity 1" twice, told apart only by the address). Start at
+// the site number and skip any label another identity on the site already
+// carries.
+function defaultSiteKeyLabel(entry, index) {
+  const taken = new Set(
+    Object.values(entry?.identities || {}).map((identity) => identity?.label)
+  );
+  let number = index + 1;
+  while (taken.has(`App-scoped identity ${number}`)) number += 1;
+  return `App-scoped identity ${number}`;
 }
 
 // The next unused identity number for a site. On a device restored from the
@@ -509,7 +523,7 @@ function setOriginEntry(origin, data) {
     walletIndex = null;
   }
   const identity = newSiteKey
-    ? createSiteKeyIdentity(key, nextSiteKeyIndex(existing), existing.grantedAt || Date.now())
+    ? createSiteKeyIdentity(key, nextSiteKeyIndex(existing), existing.grantedAt || Date.now(), null, existing)
     : createIdentity(
       data.identityMode,
       publisherKeyIndex,
@@ -736,7 +750,7 @@ async function getOriginIdentityStateWithOwners(origin) {
 async function previewAppScopedIdentity(origin, options = {}) {
   const store = loadFeeds();
   const key = normalizeOrigin(origin);
-  const identity = createSiteKeyIdentity(key, nextSiteKeyIndex(store.origins[key]), Date.now(), options.label);
+  const identity = createSiteKeyIdentity(key, nextSiteKeyIndex(store.origins[key]), Date.now(), options.label, store.origins[key]);
   const enriched = await enrichIdentityOwner(identity, { stored: false });
   return {
     ...enriched,
@@ -763,7 +777,7 @@ function createAppScopedIdentity(origin, options = {}) {
   const key = normalizeOrigin(origin);
   const entry = store.origins[key] || createOriginShell();
   const previousActiveId = entry.activeIdentityId;
-  const identity = createSiteKeyIdentity(key, nextSiteKeyIndex(entry), Date.now(), options.label);
+  const identity = createSiteKeyIdentity(key, nextSiteKeyIndex(entry), Date.now(), options.label, entry);
 
   entry.identities = {
     ...(entry.identities || {}),
