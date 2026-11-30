@@ -95,11 +95,15 @@ function buildEthereumInjectSource(uuid) {
 
 /**
  * The command-line switch for a tab webview's renderer: base64 of a JSON
- * object `{ isPrivate, internalPages, ethereum? }`. A private webview never
- * gets the wallet providers, so its switch leaves the provider out.
+ * object `{ isPrivate, internalPages, ethereum?, privatePasskeyGuard? }`. A
+ * private webview never gets the wallet providers, so its switch leaves the
+ * provider out. `privatePasskeyGuard` is set for a private webview while Touch
+ * ID passkeys are on (src/main/passkeys.js): its preload then refuses to
+ * create platform passkeys (see webview-preload.js).
  */
-function buildWebviewBootSwitch({ isPrivate }) {
+function buildWebviewBootSwitch({ isPrivate, touchIdPasskeys = false }) {
   const boot = { isPrivate: isPrivate === true, internalPages };
+  if (boot.isPrivate && touchIdPasskeys === true) boot.privatePasskeyGuard = true;
   if (!boot.isPrivate) {
     boot.ethereum = {
       info: getEthereumProviderInfoStatic(),

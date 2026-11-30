@@ -435,6 +435,38 @@
                 </button>
               </div>
             </div>
+            <!-- Passkey chooser (#5), anchored like the permission prompt: a
+                 site's sign-in found several passkeys on this Mac. Shown only
+                 while the requesting tab is active. -->
+            <div
+              id="passkey-chooser"
+              class="permission-prompt chrome-popover"
+              role="dialog"
+              aria-labelledby="passkey-chooser-title"
+              data-test="passkey-chooser"
+              hidden
+            >
+              <div class="permission-prompt-text" id="passkey-chooser-title">
+                Choose a passkey for
+                <span class="passkey-chooser-site" id="passkey-chooser-site"></span>
+              </div>
+              <div
+                class="passkey-chooser-list"
+                id="passkey-chooser-list"
+                role="listbox"
+                aria-labelledby="passkey-chooser-title"
+              ></div>
+              <div class="ui-button-row ui-button-row--end">
+                <button
+                  id="passkey-chooser-cancel"
+                  class="ui-button ui-button--sm"
+                  type="button"
+                  data-test="passkey-chooser-cancel"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
             <!-- Popover behind the permission indicator: the current site's
                  granted/blocked permissions with quick revoke. -->
             <div

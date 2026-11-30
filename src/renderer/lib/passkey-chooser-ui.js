@@ -1,0 +1,207 @@
+/**
+ * Passkey chooser (#5)
+ *
+ * A site's sign-in found several passkeys for it on this Mac, and the user
+ * picks one (Touch ID then confirms) or cancels. Main
+ * (src/main/passkeys.js) sends the request over `passkeys:chooser-request`
+ * to the window hosting the requesting tab; like the permission prompt
+ * (site-permissions-ui.js), whose panel and anchor it shares, it is shown only
+ * while that tab is active and held while another tab is. Main withdraws it
+ * over `passkeys:chooser-cancel` when the tab navigates or closes.
+ *
+ * Choosing a row answers with its credential id; Cancel and Escape answer
+ * with none, which the page sees as a cancelled sign-in. A click elsewhere
+ * leaves it open: the sign-in waits for an answer, and a stray click is not
+ * one.
+ */
+
+import { getActiveWebview } from './tabs.js';
+import { isModalDialogOpen } from './modal-dialog.js';
+import { pushDebug } from './debug.js';
+import { boundPopoverToViewport } from './popover-bounds.js';
+
+let chooserEl;
+let siteEl;
+let listEl;
+let cancelBtn;
+
+// Requests held for background tabs, and the one on screen.
+let pending = [];
+let active = null;
+
+const passkeysApi = () => window.passkeys;
+
+/**
+ * What a row shows for an account: the display name as its title and the
+ * account name under it, either alone when that is all the site gave.
+ *
+ * @param {{name?: string|null, displayName?: string|null}} account
+ * @returns {{title: string, subtitle: string|null}}
+ */
+export const accountLabels = (account) => {
+  const displayName = account?.displayName || null;
+  const name = account?.name || null;
+  if (displayName) {
+    return { title: displayName, subtitle: name && name !== displayName ? name : null };
+  }
+  return { title: name || 'Unnamed passkey', subtitle: null };
+};
+
+const activeGuestId = () => {
+  const webview = getActiveWebview();
+  if (!webview || typeof webview.getWebContentsId !== 'function') return null;
+  try {
+    return webview.getWebContentsId();
+  } catch {
+    return null;
+  }
+};
+
+const hide = () => {
+  if (chooserEl) chooserEl.hidden = true;
+  listEl?.replaceChildren();
+  active = null;
+};
+
+const rows = () => (listEl ? [...listEl.children] : []);
+
+const focusRow = (index) => {
+  const all = rows();
+  if (all.length === 0) return;
+  const target = all[(index + all.length) % all.length];
+  for (const row of all) row.setAttribute('tabindex', row === target ? '0' : '-1');
+  target.focus();
+};
+
+const respond = (credentialId) => {
+  if (!active) return;
+  const id = active.id;
+  hide();
+  passkeysApi()
+    ?.respondToChooser({ id, credentialId })
+    .catch((err) => pushDebug(`[passkeys] chooser response failed: ${err.message}`));
+  showNext();
+};
+
+const buildRow = (account, index) => {
+  const { title, subtitle } = accountLabels(account);
+  const row = document.createElement('div');
+  row.className = 'ui-list-row ui-list-row--interactive';
+  row.setAttribute('role', 'option');
+  row.setAttribute('tabindex', index === 0 ? '0' : '-1');
+  row.setAttribute('data-test', 'passkey-chooser-account');
+
+  const main = document.createElement('div');
+  main.className = 'ui-list-row__main';
+  const titleEl = document.createElement('strong');
+  titleEl.className = 'ui-list-row__title';
+  titleEl.textContent = title;
+  main.appendChild(titleEl);
+  if (subtitle) {
+    const subtitleEl = document.createElement('span');
+    subtitleEl.className = 'ui-list-row__subtitle';
+    subtitleEl.textContent = subtitle;
+    main.appendChild(subtitleEl);
+  }
+  row.appendChild(main);
+
+  row.addEventListener('click', () => respond(account.credentialId));
+  row.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      respond(account.credentialId);
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      focusRow(rows().indexOf(row) + (e.key === 'ArrowDown' ? 1 : -1));
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      focusRow(e.key === 'Home' ? 0 : rows().length - 1);
+    }
+  });
+  return row;
+};
+
+function showNext() {
+  if (active || !chooserEl) return;
+  const guestId = activeGuestId();
+  const index = pending.findIndex((request) => request.guestId === guestId);
+  if (index === -1) return;
+  active = pending.splice(index, 1)[0];
+
+  if (siteEl) siteEl.textContent = active.relyingPartyId || 'this site';
+  listEl.replaceChildren();
+  active.accounts.forEach((account, i) => listEl.appendChild(buildRow(account, i)));
+
+  chooserEl.hidden = false;
+  chooserEl.scrollTop = 0;
+  boundPopoverToViewport(chooserEl);
+  // The page asked from a click inside the guest, which holds the keyboard;
+  // focusing the first row is what lets Escape and the arrow keys reach here.
+  focusRow(0);
+  pushDebug(`[passkeys] chooser for ${active.relyingPartyId}: ${active.accounts.length} passkeys`);
+}
+
+const isValidRequest = (payload) =>
+  payload &&
+  typeof payload.id === 'number' &&
+  typeof payload.guestId === 'number' &&
+  Array.isArray(payload.accounts) &&
+  payload.accounts.length > 0 &&
+  payload.accounts.every((account) => typeof account?.credentialId === 'string');
+
+export const initPasskeyChooserUi = () => {
+  chooserEl = document.getElementById('passkey-chooser');
+  siteEl = document.getElementById('passkey-chooser-site');
+  listEl = document.getElementById('passkey-chooser-list');
+  cancelBtn = document.getElementById('passkey-chooser-cancel');
+
+  const api = passkeysApi();
+  if (!api || !chooserEl || !listEl) {
+    pushDebug('[passkeys] chooser unavailable (missing API or DOM)');
+    return;
+  }
+
+  api.onChooserRequest((payload) => {
+    if (!isValidRequest(payload)) return;
+    pending.push(payload);
+    showNext();
+  });
+
+  // Main withdrew it (the tab navigated or closed) and already answered.
+  api.onChooserCancel((payload) => {
+    const id = payload?.id;
+    if (typeof id !== 'number') return;
+    pending = pending.filter((request) => request.id !== id);
+    if (active?.id === id) {
+      hide();
+      showNext();
+    }
+  });
+
+  cancelBtn?.addEventListener('click', () => respond(null));
+
+  // Escape cancels, and is consumed so navigation.js's window-level Escape
+  // does not also stop a page load. A modal dialog owns its own Escape (#306).
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !active || isModalDialogOpen()) return;
+    e.preventDefault();
+    respond(null);
+  });
+
+  // Tab-scoped, like the permission prompt: the outgoing tab's chooser is
+  // held unanswered, and the incoming tab's is shown on the next task, after
+  // the tab strip's click has finished dispatching.
+  document.addEventListener('active-tab-changed', () => {
+    if (active) {
+      pending.unshift(active);
+      hide();
+    }
+    setTimeout(showNext, 0);
+  });
+};
+
+// Test-only: reset module state between cases.
+export const _resetForTests = () => {
+  pending = [];
+  active = null;
+};

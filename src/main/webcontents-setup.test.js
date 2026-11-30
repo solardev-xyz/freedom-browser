@@ -93,6 +93,9 @@ function loadWebContentsSetupModule(options = {}) {
         siteOriginForWebContents,
         allowSitePermission: jest.fn(() => true),
       }),
+      [require.resolve('./passkeys')]: () => ({
+        isTouchIdPasskeysEnabled: () => options.touchIdPasskeys === true,
+      }),
     },
   });
   const state = require('./state');
@@ -297,6 +300,22 @@ describe('webcontents-setup', () => {
     const boot = bootOf(webPreferences);
     expect(boot.isPrivate).toBe(true);
     expect(boot).not.toHaveProperty('ethereum');
+  });
+
+  // #5: with Touch ID passkeys on, a private webview's preload refuses to
+  // create platform passkeys (see webview-preload.js).
+  test('a private webview gets the passkey guard while Touch ID passkeys are on', () => {
+    const isPrivatePartition = (partition) => partition === 'private-abc';
+    const on = attach(loadWebContentsSetupModule({ isPrivatePartition, touchIdPasskeys: true }), {
+      partition: 'private-abc',
+    });
+    expect(bootOf(on.webPreferences).privatePasskeyGuard).toBe(true);
+    const off = attach(loadWebContentsSetupModule({ isPrivatePartition }), {
+      partition: 'private-abc',
+    });
+    expect(bootOf(off.webPreferences)).not.toHaveProperty('privatePasskeyGuard');
+    const normal = attach(loadWebContentsSetupModule({ touchIdPasskeys: true }));
+    expect(bootOf(normal.webPreferences)).not.toHaveProperty('privatePasskeyGuard');
   });
 
   test('preview sessions are forced by main without replacing a private partition', () => {
