@@ -462,7 +462,11 @@ describe('feed-store', () => {
       setFeed('myapp.eth', 'x', { topic: 't3', owner: 'o3', manifestReference: 'r3' });
 
       const saved = readFeedsFile();
-      expect(Object.keys(saved.origins['myapp.eth'].feeds).sort()).toEqual(['__proto__', 'blog', 'x']);
+      expect(Object.keys(saved.origins['myapp.eth'].feeds).sort()).toEqual([
+        '__proto__',
+        'blog',
+        'x',
+      ]);
       _resetCache();
       expect(getFeed('myapp.eth', '__proto__').topic).toBe('t1');
     });
@@ -470,7 +474,9 @@ describe('feed-store', () => {
     test('v1 migration keeps a feed named __proto__', () => {
       // Written as raw JSON: an object literal with a __proto__ key would set
       // the prototype instead of creating the key.
-      fs.writeFileSync(getFeedsFilePath(), `{
+      fs.writeFileSync(
+        getFeedsFilePath(),
+        `{
         "version": 1,
         "nextPublisherKeyIndex": 1,
         "origins": {
@@ -483,7 +489,9 @@ describe('feed-store', () => {
             }
           }
         }
-      }`, 'utf-8');
+      }`,
+        'utf-8'
+      );
       _resetCache();
 
       expect(getFeed('old.eth', '__proto__').topic).toBe('t1');
