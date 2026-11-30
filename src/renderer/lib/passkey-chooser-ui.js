@@ -157,6 +157,19 @@ function showNext() {
   pushDebug(`[passkeys] chooser for ${active.relyingPartyId}: ${active.accounts.length} passkeys`);
 }
 
+// Address-bar popovers whose own Escape handler closes them. The permission
+// popover is also kept shut for the chooser's hold (setPermissionPromptHeld);
+// the pop-up-blocked (#442) and gateway-offer (#70) popovers can still be
+// opened over the chooser from their icons.
+const ADDRESS_BAR_POPOVER_IDS = [
+  'permission-popover',
+  'popup-blocked-popover',
+  'gateway-offer-popover',
+];
+
+const isAddressBarPopoverOpen = () =>
+  ADDRESS_BAR_POPOVER_IDS.some((id) => document.getElementById(id)?.hidden === false);
+
 const isValidRequest = (payload) =>
   payload &&
   typeof payload.id === 'number' &&
@@ -198,9 +211,14 @@ export const initPasskeyChooserUi = () => {
 
   // Escape cancels, and is consumed so navigation.js's window-level Escape
   // does not also stop a page load. A modal dialog owns its own Escape (#306),
-  // and a press another chrome surface already consumed was aimed at it.
+  // and a press another chrome surface already consumed was aimed at it. So
+  // is one pressed while an address-bar popover is open over the chooser:
+  // those close on Escape from listeners registered after this one, so
+  // `defaultPrevented` cannot tell us, and the press would otherwise both
+  // close the popover and cancel the sign-in.
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || e.defaultPrevented || !active || isModalDialogOpen()) return;
+    if (isAddressBarPopoverOpen()) return;
     e.preventDefault();
     respond(null);
   });

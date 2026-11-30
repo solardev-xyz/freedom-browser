@@ -2,20 +2,34 @@
 // the address bar, and each has its own document-level click and Escape
 // handling. These tests run both modules together, the way index.js
 // initialises them, to pin that a gesture answering the chooser never also
-// answers a permission prompt hidden beneath it.
+// answers a permission prompt hidden beneath it. The pop-up-blocked and
+// gateway-offer popovers, whose Escape handlers register after the
+// chooser's, run alongside for the same reason.
 
 // `var` avoids the TDZ under jest.mock hoisting.
 var mockActiveWebview = null;
+var mockActiveTab = null;
 jest.mock('./tabs.js', () => ({
   getActiveWebview: jest.fn(() => mockActiveWebview),
   getDisplayUrlForWebview: jest.fn(() => ''),
+  getActiveTab: jest.fn(() => mockActiveTab),
+  getTabByGuestId: jest.fn((id) => (mockActiveTab?.guestId === id ? mockActiveTab : null)),
+  openInNewTabWithTarget: jest.fn(() => null),
+  onWebviewCreated: jest.fn(),
 }));
+jest.mock('./history-traversal.js', () => ({ historyTraversalRequestCount: jest.fn(() => 0) }));
 
 import {
   initSitePermissionsUi,
   _resetForTests as resetPermissions,
 } from './site-permissions-ui.js';
 import { initPasskeyChooserUi, _resetForTests as resetChooser } from './passkey-chooser-ui.js';
+import {
+  initPopupBlockerUi,
+  handlePopupBlocked,
+  _resetForTests as resetPopups,
+} from './popup-blocker-ui.js';
+import { initGatewayOfferUi, _resetForTests as resetGatewayOffer } from './gateway-offer-ui.js';
 
 const { createDocument, createElement } = require('../../../test/helpers/fake-dom.js');
 
@@ -30,7 +44,10 @@ describe('passkey chooser and permission prompt on the same tab', () => {
   let passkeys;
 
   const setActiveGuest = (id) => {
-    mockActiveWebview = id == null ? null : { getWebContentsId: () => id };
+    mockActiveWebview =
+      id == null ? null : { getWebContentsId: () => id, addEventListener: jest.fn() };
+    mockActiveTab =
+      id == null ? null : { id: `tab-${id}`, guestId: id, webview: mockActiveWebview };
   };
 
   // Every document listener, in registration order (the shared fake keeps
@@ -91,6 +108,8 @@ describe('passkey chooser and permission prompt on the same tab', () => {
     jest.useFakeTimers();
     resetPermissions();
     resetChooser();
+    resetPopups();
+    resetGatewayOffer();
     els = {};
     for (const id of [
       'permission-prompt',
@@ -109,12 +128,23 @@ describe('passkey chooser and permission prompt on the same tab', () => {
       'passkey-chooser-site',
       'passkey-chooser-list',
       'passkey-chooser-cancel',
+      'popup-blocked-indicator',
+      'popup-blocked-popover',
+      'popup-blocked-origin',
+      'popup-blocked-list',
+      'popup-blocked-more',
+      'popup-blocked-allow',
+      'popup-blocked-allowed',
+      'gateway-offer-pill',
+      'gateway-offer-popover',
     ]) {
       els[id] = createElement('div');
     }
     els['permission-prompt'].hidden = true;
     els['permission-popover'].hidden = true;
     els['passkey-chooser'].hidden = true;
+    els['popup-blocked-popover'].hidden = true;
+    els['gateway-offer-popover'].hidden = true;
     doc = createDocument({ elementsById: els });
     listeners = {};
     doc.addEventListener = jest.fn((type, handler) => {
@@ -141,11 +171,14 @@ describe('passkey chooser and permission prompt on the same tab', () => {
       passkeys,
       innerHeight: 800,
       addEventListener: jest.fn(),
+      electronAPI: { onPopupBlocked: jest.fn() },
     };
     setActiveGuest(1);
     // index.js order.
     initSitePermissionsUi();
     initPasskeyChooserUi();
+    initPopupBlockerUi();
+    initGatewayOfferUi({ navigate: jest.fn() });
   });
 
   afterEach(() => {
@@ -231,6 +264,39 @@ describe('passkey chooser and permission prompt on the same tab', () => {
     fire('keydown', event);
     expect(chooserVisible()).toBe(true);
     expect(passkeys.respondToChooser).not.toHaveBeenCalled();
+  });
+
+  // R3-M1: these two close on Escape from listeners that run after the
+  // chooser's, so `defaultPrevented` is still false when the chooser sees it.
+  test.each([
+    [
+      'pop-up-blocked',
+      'popup-blocked-popover',
+      () => {
+        handlePopupBlocked({
+          guestId: 1,
+          url: 'https://webauthn.example.test/popup',
+          targetName: null,
+          reuseOnly: false,
+          origin: 'https://webauthn.example.test',
+        });
+        click(els['popup-blocked-indicator']);
+      },
+    ],
+    ['gateway-offer', 'gateway-offer-popover', () => click(els['gateway-offer-pill'])],
+  ])('Escape closes an open %s popover over the chooser first', (_name, id, open) => {
+    requestPasskey();
+    open();
+    expect(els[id].hidden).toBe(false);
+    expect(chooserVisible()).toBe(true);
+    // The first Escape is the popover's: the sign-in carries on.
+    expect(pressEscape().defaultPrevented).toBe(true);
+    expect(els[id].hidden).toBe(true);
+    expect(chooserVisible()).toBe(true);
+    expect(passkeys.respondToChooser).not.toHaveBeenCalled();
+    // The next one cancels it.
+    pressEscape();
+    expect(passkeys.respondToChooser).toHaveBeenCalledWith({ id: 7, credentialId: null });
   });
 
   test('a prompt arriving while the chooser is up waits for it', () => {
