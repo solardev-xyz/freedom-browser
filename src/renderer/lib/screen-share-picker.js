@@ -487,9 +487,13 @@ export const initScreenSharePicker = () => {
     cancel('escape');
   });
   // Any other close (another surface calling close()) without an answer
-  // must not strand the page's request.
+  // must not strand the page's request. Chromium fires `close` a frame after
+  // close(), so by then a tab switch may already have put the dialog away
+  // (holdForBackground) and shown the incoming tab's held picker in it: an
+  // open dialog means this event is that stale close, not a new one, and
+  // must not refuse the picker now on screen.
   dialog.addEventListener('close', () => {
-    if (current) cancel('dialog closed');
+    if (current && !dialog.open) cancel('dialog closed');
   });
 
   document.addEventListener('active-tab-changed', () => {
