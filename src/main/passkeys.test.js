@@ -76,7 +76,7 @@ describe('passkeys', () => {
   beforeEach(() => {
     host = makeContents();
     guest = makeContents({ hostWebContents: host });
-    frame = { detached: false, isDestroyed: () => false };
+    frame = { detached: false, isDestroyed: () => false, processId: 4, routingId: 9 };
     load();
   });
 
@@ -305,6 +305,66 @@ describe('passkeys', () => {
       expect(cancels()).toEqual([{ id }]);
     });
 
+    test.each([
+      [
+        'the asking subframe navigates',
+        () => guest.emit('did-frame-navigate', {}, 'https://x.test/', 200, 'OK', false, 4, 9),
+      ],
+      [
+        'the asking subframe is replaced by a cross-process navigation',
+        () => {
+          frame.detached = true;
+          guest.emit('did-frame-navigate', {}, 'https://x.test/', 200, 'OK', false, 7, 3);
+        },
+      ],
+      [
+        'the asking subframe is removed from the page',
+        () => {
+          frame.detached = true;
+          jest.advanceTimersByTime(1000);
+        },
+      ],
+    ])('%s: cancelled once, and the chrome told to drop it', (_label, trigger) => {
+      jest.useFakeTimers();
+      try {
+        const callback = ask();
+        const { id } = lastRequest();
+        trigger();
+        trigger();
+        expect(callback).toHaveBeenCalledTimes(1);
+        expect(callback).toHaveBeenCalledWith();
+        expect(cancels()).toEqual([{ id }]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    test("another frame's navigation leaves it open", async () => {
+      jest.useFakeTimers();
+      try {
+        const callback = ask();
+        const { id } = lastRequest();
+        guest.emit('did-frame-navigate', {}, 'https://x.test/', 200, 'OK', false, 4, 10);
+        guest.emit('did-frame-navigate', {}, 'https://x.test/', 200, 'OK', true, 4, 9);
+        jest.advanceTimersByTime(5000);
+        expect(callback).not.toHaveBeenCalled();
+        expect(cancels()).toEqual([]);
+        expect(await respond({ id, credentialId: 'cred-bob' })).toBe(true);
+        expect(callback).toHaveBeenCalledWith('cred-bob');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    test('a pick for a frame that went away between checks cancels', async () => {
+      const callback = ask();
+      const { id } = lastRequest();
+      frame.detached = true;
+      expect(await respond({ id, credentialId: 'cred-alice' })).toBe(false);
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(callback).toHaveBeenCalledWith();
+    });
+
     test('the window closing cancels it once', async () => {
       const callback = ask();
       const { id } = lastRequest();
@@ -345,6 +405,7 @@ describe('passkeys', () => {
       ask();
       await respond({ id: lastRequest().id, credentialId: 'cred-alice' });
       expect(guest.listenerCount('did-navigate')).toBe(0);
+      expect(guest.listenerCount('did-frame-navigate')).toBe(0);
       expect(guest.listenerCount('destroyed')).toBe(0);
       expect(guest.listenerCount('render-process-gone')).toBe(0);
       expect(host.listenerCount('destroyed')).toBe(0);

@@ -99,7 +99,10 @@ export const describePermissionRequest = (keys = [], appName = null) => {
   const unique = [...new Set(keys)];
   if (unique.includes('camera') && unique.includes('microphone')) {
     const rest = unique.filter((k) => k !== 'camera' && k !== 'microphone');
-    const phrases = ['use your camera and microphone', ...rest.map((k) => permissionPhrase(k, appName))];
+    const phrases = [
+      'use your camera and microphone',
+      ...rest.map((k) => permissionPhrase(k, appName)),
+    ];
     return phrases.join(' and ');
   }
   const phrases = unique.map((k) => permissionPhrase(k, appName));
@@ -144,6 +147,9 @@ let popoverListEl;
 let pendingPrompts = [];
 let noticeQueue = [];
 let activePrompt = null;
+// True while the passkey chooser holds the shared anchor (see
+// `setPermissionPromptHeld`).
+let promptHeld = false;
 
 // Indicator state for the popover renderer.
 let indicatorOrigin = null;
@@ -181,7 +187,7 @@ const takeNextPrompt = () => {
 };
 
 const showNextPrompt = () => {
-  if (activePrompt || !promptEl) return;
+  if (activePrompt || promptHeld || !promptEl) return;
   const next = takeNextPrompt();
   if (!next) return;
   activePrompt = next;
@@ -269,6 +275,33 @@ const setPopoverOpen = (open) => {
     popoverEl.scrollTop = 0;
     boundPopoverToViewport(popoverEl);
   }
+};
+
+/**
+ * The passkey chooser (passkey-chooser-ui.js) is drawn at this prompt's
+ * anchor. While it is up, the prompt is held: an active one goes back to the
+ * front of its queue unanswered and nothing new is shown, so the prompt is
+ * never on screen underneath the chooser where this module's document-level
+ * click-away and Escape would answer it from a gesture aimed at the chooser.
+ * Releasing shows the held prompt on the next task, never inline: release
+ * happens inside the click or keydown that answered the chooser, and showing
+ * it mid-dispatch would let that same event reach the click-away below.
+ *
+ * @param {boolean} held
+ */
+export const setPermissionPromptHeld = (held) => {
+  if (held) {
+    promptHeld = true;
+    if (activePrompt) {
+      const queue = activePrompt.type === 'os-denied' ? noticeQueue : pendingPrompts;
+      queue.unshift(activePrompt);
+      hidePromptElement();
+    }
+    return;
+  }
+  if (!promptHeld) return;
+  promptHeld = false;
+  setTimeout(showNextPrompt, 0);
 };
 
 // Public hook so the chrome's shared dismissal paths (index.js's
@@ -539,6 +572,7 @@ export const initSitePermissionsUi = () => {
 
 // Test-only: reset module state between cases.
 export const _resetForTests = () => {
+  promptHeld = false;
   pendingPrompts = [];
   noticeQueue = [];
   activePrompt = null;

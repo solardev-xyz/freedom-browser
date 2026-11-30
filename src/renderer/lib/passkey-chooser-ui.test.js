@@ -119,6 +119,9 @@ describe('passkey chooser', () => {
     ]);
     expect(rows()[0].getAttribute('tabindex')).toBe('0');
     expect(rows()[1].getAttribute('tabindex')).toBe('-1');
+    expect(rows()[0].getAttribute('role')).toBe('option');
+    expect(rows()[0].getAttribute('aria-selected')).toBe('true');
+    expect(rows()[1].getAttribute('aria-selected')).toBe('false');
   });
 
   test('clicking a row answers with that passkey', () => {
@@ -140,6 +143,9 @@ describe('passkey chooser', () => {
     first.dispatch('keydown', { key: 'ArrowDown', preventDefault: jest.fn() });
     expect(second.getAttribute('tabindex')).toBe('0');
     expect(first.getAttribute('tabindex')).toBe('-1');
+    // The focused row is the selected option, for screen readers.
+    expect(second.getAttribute('aria-selected')).toBe('true');
+    expect(first.getAttribute('aria-selected')).toBe('false');
     second.dispatch('keydown', { key: 'ArrowDown', preventDefault: jest.fn() });
     expect(first.getAttribute('tabindex')).toBe('0');
     first.dispatch('keydown', { key: 'ArrowUp', preventDefault: jest.fn() });

@@ -53,6 +53,11 @@ const TOUCH_ID_PROMPT_REASON = 'sign in to $1';
 // paint a wall of text.
 const MAX_LABEL_LENGTH = 256;
 
+// How often a pending chooser checks that the frame that asked still exists.
+// Chromium has no frame-removed event for a subframe whose <iframe> is taken
+// out of the page, so this is what withdraws a chooser in that case.
+const FRAME_CHECK_INTERVAL_MS = 1000;
+
 let touchIdEnabled = false;
 
 // Pending choosers by id, and the one pending chooser per requesting tab.
@@ -152,6 +157,19 @@ function frameIsGone(frame) {
   }
 }
 
+// The (processId, routingId) pair that identifies a frame in
+// `did-frame-navigate`, or null when it cannot be read.
+function frameIds(frame) {
+  try {
+    const { processId, routingId } = frame;
+    return typeof processId === 'number' && typeof routingId === 'number'
+      ? { processId, routingId }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function guestForFrame(frame) {
   try {
     return webContentsApi?.fromFrame?.(frame) || null;
@@ -186,7 +204,7 @@ function settle(entry, credentialId, reason, { withdraw = false } = {}) {
   }
 }
 
-function askInChrome({ guest, host, relyingPartyId, accounts, callback }) {
+function askInChrome({ guest, host, frame, relyingPartyId, accounts, callback }) {
   const previous = pendingByGuest.get(guest.id);
   if (previous) settle(previous, null, 'replaced by a newer request', { withdraw: true });
 
@@ -197,18 +215,39 @@ function askInChrome({ guest, host, relyingPartyId, accounts, callback }) {
     hostId: host.id,
     relyingPartyId,
     accountIds: new Set(accounts.map((a) => a.credentialId)),
+    frame,
     callback,
     settled: false,
   };
   const onNavigate = () => settle(entry, null, 'tab navigated', { withdraw: true });
+  // A subframe that asked and then navigated away: its sign-in is gone, so is
+  // the chooser. `did-navigate` covers only the main frame. A cross-process
+  // navigation reports the new frame's ids, but replaces (detaches) the one
+  // that asked, so a gone frame counts too.
+  const askedFrom = frameIds(frame);
+  const onFrameNavigate = (_event, _url, _code, _status, isMainFrame, processId, routingId) => {
+    if (isMainFrame) return;
+    const same =
+      askedFrom && askedFrom.processId === processId && askedFrom.routingId === routingId;
+    if (same || frameIsGone(frame)) {
+      settle(entry, null, 'frame navigated', { withdraw: true });
+    }
+  };
   const onGuestGone = () => settle(entry, null, 'tab closed', { withdraw: true });
   const onHostGone = () => settle(entry, null, 'window closed');
   guest.on('did-navigate', onNavigate);
+  guest.on('did-frame-navigate', onFrameNavigate);
   guest.on('render-process-gone', onGuestGone);
   guest.once('destroyed', onGuestGone);
   host.once('destroyed', onHostGone);
+  const frameCheck = setInterval(() => {
+    if (frameIsGone(frame)) settle(entry, null, 'frame gone', { withdraw: true });
+  }, FRAME_CHECK_INTERVAL_MS);
+  frameCheck.unref?.();
   entry.detach = () => {
+    clearInterval(frameCheck);
     guest.removeListener('did-navigate', onNavigate);
+    guest.removeListener('did-frame-navigate', onFrameNavigate);
     guest.removeListener('render-process-gone', onGuestGone);
     guest.removeListener('destroyed', onGuestGone);
     host.removeListener('destroyed', onHostGone);
@@ -269,7 +308,7 @@ function handleSelectWebauthnAccount(details, callback, { privatePartition = nul
     const relyingPartyId =
       typeof details.relyingPartyId === 'string' ? details.relyingPartyId.slice(0, 253) : '';
     answered = true;
-    askInChrome({ guest, host, relyingPartyId, accounts, callback });
+    askInChrome({ guest, host, frame, relyingPartyId, accounts, callback });
   } catch (err) {
     log.warn(`[passkeys] account request failed: ${err?.message || err}`);
     cancel('error');
@@ -297,6 +336,11 @@ function resolveChooser({ id, credentialId, senderId }) {
   if (credentialId == null) {
     settle(entry, null, 'user cancelled');
     return true;
+  }
+  // Between frame checks: never hand a passkey to a frame that is gone.
+  if (frameIsGone(entry.frame)) {
+    settle(entry, null, 'frame gone');
+    return false;
   }
   if (typeof credentialId !== 'string' || !entry.accountIds.has(credentialId)) {
     settle(entry, null, 'answer named a passkey that was not offered');

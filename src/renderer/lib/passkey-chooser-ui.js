@@ -13,12 +13,18 @@
  * with none, which the page sees as a cancelled sign-in. A click elsewhere
  * leaves it open: the sign-in waits for an answer, and a stray click is not
  * one.
+ *
+ * The two never share the anchor at once: while the chooser is up, a pending
+ * permission prompt is held (setPermissionPromptHeld), so the gesture that
+ * answers the chooser cannot also reach the prompt's click-away or Escape and
+ * dismiss a request the user never saw.
  */
 
 import { getActiveWebview } from './tabs.js';
 import { isModalDialogOpen } from './modal-dialog.js';
 import { pushDebug } from './debug.js';
 import { boundPopoverToViewport } from './popover-bounds.js';
+import { setPermissionPromptHeld } from './site-permissions-ui.js';
 
 let chooserEl;
 let siteEl;
@@ -57,10 +63,15 @@ const activeGuestId = () => {
   }
 };
 
-const hide = () => {
+// `release` hands the anchor back to the permission prompt. A tab switch
+// passes false and releases only after checking whether the incoming tab has
+// a chooser of its own, so the prompt is not flashed in between.
+const hide = ({ release = true } = {}) => {
+  const wasActive = Boolean(active);
   if (chooserEl) chooserEl.hidden = true;
   listEl?.replaceChildren();
   active = null;
+  if (wasActive && release) setPermissionPromptHeld(false);
 };
 
 const rows = () => (listEl ? [...listEl.children] : []);
@@ -69,7 +80,10 @@ const focusRow = (index) => {
   const all = rows();
   if (all.length === 0) return;
   const target = all[(index + all.length) % all.length];
-  for (const row of all) row.setAttribute('tabindex', row === target ? '0' : '-1');
+  for (const row of all) {
+    row.setAttribute('tabindex', row === target ? '0' : '-1');
+    row.setAttribute('aria-selected', row === target ? 'true' : 'false');
+  }
   target.focus();
 };
 
@@ -89,6 +103,7 @@ const buildRow = (account, index) => {
   row.className = 'ui-list-row ui-list-row--interactive';
   row.setAttribute('role', 'option');
   row.setAttribute('tabindex', index === 0 ? '0' : '-1');
+  row.setAttribute('aria-selected', index === 0 ? 'true' : 'false');
   row.setAttribute('data-test', 'passkey-chooser-account');
 
   const main = document.createElement('div');
@@ -127,6 +142,7 @@ function showNext() {
   const index = pending.findIndex((request) => request.guestId === guestId);
   if (index === -1) return;
   active = pending.splice(index, 1)[0];
+  setPermissionPromptHeld(true);
 
   if (siteEl) siteEl.textContent = active.relyingPartyId || 'this site';
   listEl.replaceChildren();
@@ -192,11 +208,15 @@ export const initPasskeyChooserUi = () => {
   // held unanswered, and the incoming tab's is shown on the next task, after
   // the tab strip's click has finished dispatching.
   document.addEventListener('active-tab-changed', () => {
+    const held = Boolean(active);
     if (active) {
       pending.unshift(active);
-      hide();
+      hide({ release: false });
     }
-    setTimeout(showNext, 0);
+    setTimeout(() => {
+      showNext();
+      if (held && !active) setPermissionPromptHeld(false);
+    }, 0);
   });
 };
 
