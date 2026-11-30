@@ -157,6 +157,7 @@ See [contract-hosted applications](protocols/onchain-apps.md) for the origin mod
 ## Navigation Controls
 
 - **Back/Forward**: Standard browser history navigation per tab.
+- **Swipe between pages (macOS)**: A two-finger sideways swipe on the trackpad that scrolls past the page's left edge goes back, and one past its right edge goes forward (with natural scrolling on, swipe right to go back). An arrow slides in from the page's edge, and the page changes as soon as it fills in, without waiting for the scroll's momentum to end; the rest of that scroll then never goes back a second time. Follows System Settings → Trackpad → More Gestures → **Swipe between pages**, including its three-finger form. A page that scrolls sideways, cancels the scroll or sets `overscroll-behavior-x` keeps the gesture, and a swipe that starts over an embedded frame (an `<iframe>`, from any site, the page's own included) does not navigate.
 - **Reload**: Refresh the current page (uses cache; hard reload bypasses it). On error pages, retries the original URL.
 - **Stop**: Cancel page loading mid-request.
 - **Home**: Return to the welcome page.
@@ -202,6 +203,10 @@ model there. The start page offers a dismissible invitation to try it. Once
 enabled, open Agent from the toolbar or with `Cmd+K` / `Ctrl+K`, then ask it to research pages, compare sources,
 or work on a project. Conversations appear over the page; Agent-first mode gives
 the conversation the full window.
+
+The [Agent privacy guide](user/ai-what-it-sees.md), linked beside
+**Settings → AI → Enable AI features** and from every start-page setup step,
+explains shared pages, signed-in websites, files, providers and dictation.
 
 A new chat offers starting prompts below the composer for a game, personal
 website, source comparison or project review. Choosing one starts that task
@@ -285,6 +290,7 @@ and purchases keep their normal approval steps.
 ## Wallet and dApp Integration
 
 - **Multiple Accounts**: Create and manage software wallets per profile.
+- **Derivation Paths**: Add an account at a Ledger Live, MetaMask or Legacy (MEW / MyCrypto) path, or a custom one, to reach addresses from a seed used in another wallet. Paths holding Freedom's own node, publishing and site encryption keys can't be added, which includes MetaMask's second account (`m/44'/60'/0'/0/1`), the Swarm node wallet.
 - **Ledger Support**: Connect Ledger Ethereum accounts over USB and confirm signatures and transactions on the device.
 - **Phone Signing**: Pair your phone by QR code and approve signatures and transactions there — wallet requests are relayed to the phone over an end-to-end encrypted OpenLV channel via the hosted bridge, and every returned signature is verified before use.
 - **Ethereum Provider**: Sites can request wallet access, signatures, and transactions through the permissioned `window.ethereum` provider.
