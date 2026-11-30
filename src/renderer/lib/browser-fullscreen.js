@@ -52,6 +52,9 @@ let applyState = null;
 let applyFreeMode = null;
 let pendingState = null;
 let pendingFreeMode = null;
+// Whether the Free Mode bar is a native drag region rather than moving the
+// window through main (a Wayland session; main has why).
+let nativeDrag = false;
 
 const exitHintText = (platform) => {
   const key = formatAccelerator(getEffectiveAccelerator('view.fullscreen'), platform);
@@ -88,7 +91,8 @@ export function listenForFullscreenChanges(api = window.electronAPI) {
     if (applyState) applyState(isFullScreen);
     else pendingState = isFullScreen;
   });
-  api.onFreeModeChanged?.((isFreeModeNow) => {
+  api.onFreeModeChanged?.((isFreeModeNow, isNativeDrag) => {
+    nativeDrag = isNativeDrag === true;
     if (applyFreeMode) applyFreeMode(isFreeModeNow);
     else pendingFreeMode = isFreeModeNow;
   });
@@ -121,6 +125,11 @@ export function initBrowserFullscreen({
   const sensor = document.getElementById('free-mode-sensor');
   sensor?.addEventListener?.('mouseenter', revealBar);
   sensor?.addEventListener?.('mousemove', revealBar);
+  // Where main cannot read the cursor (Wayland), the chrome says when the
+  // pointer has left the bar.
+  bar?.addEventListener?.('mouseleave', () => {
+    if (nativeDrag && isRevealed()) api?.foldFreeModeBar?.();
+  });
   api?.onFreeModeBarChanged?.((revealed) => {
     setRevealed(revealed && freeMode && !fullscreen);
   });
@@ -135,7 +144,7 @@ export function initBrowserFullscreen({
     api?.dragFreeModeBar?.('end');
   };
   bar?.addEventListener?.('pointerdown', (event) => {
-    if (event.button !== 0 || onToggle(event)) return;
+    if (nativeDrag || event.button !== 0 || onToggle(event)) return;
     dragging = true;
     bar.setPointerCapture?.(event.pointerId);
     api?.dragFreeModeBar?.('start');
@@ -145,9 +154,10 @@ export function initBrowserFullscreen({
   });
   bar?.addEventListener?.('pointerup', endDrag);
   bar?.addEventListener?.('lostpointercapture', endDrag);
-  // As on a title bar: a double click zooms the window.
+  // As on a title bar: a double click zooms the window (a native drag
+  // region already does that itself).
   bar?.addEventListener?.('dblclick', (event) => {
-    if (!onToggle(event)) api?.maximizeWindow?.();
+    if (!nativeDrag && !onToggle(event)) api?.maximizeWindow?.();
   });
 
   for (const id of ['free-mode-toggle', 'free-mode-bar-toggle']) {
@@ -193,6 +203,7 @@ export function initBrowserFullscreen({
 
   const setFreeMode = (isFreeModeNow) => {
     const next = isFreeModeNow === true;
+    bar?.classList?.toggle('native-drag', nativeDrag);
     if (next === freeMode) return;
     freeMode = next;
     if (!freeMode) setRevealed(false);

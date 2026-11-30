@@ -555,6 +555,8 @@ describe('preload', () => {
       [exposures.electronAPI, 'maximizeWindow', [], IPC.WINDOW_MAXIMIZE, []],
       [exposures.electronAPI, 'toggleFullscreen', [], IPC.WINDOW_TOGGLE_FULLSCREEN, []],
       [exposures.electronAPI, 'toggleFreeMode', [], IPC.WINDOW_TOGGLE_FREE_MODE, []],
+      [exposures.electronAPI, 'revealFreeModeBar', [], IPC.WINDOW_REVEAL_FREE_MODE_BAR, []],
+      [exposures.electronAPI, 'foldFreeModeBar', [], IPC.WINDOW_REVEAL_FREE_MODE_BAR, [false]],
       [exposures.electronAPI, 'newWindow', [], IPC.WINDOW_NEW, []],
       [
         exposures.electronAPI,

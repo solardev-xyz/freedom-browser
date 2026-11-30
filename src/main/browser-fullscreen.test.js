@@ -2,9 +2,16 @@ const { EventEmitter } = require('events');
 
 let mockCursor = { x: 0, y: 0 };
 jest.mock('electron', () => ({ screen: { getCursorScreenPoint: () => mockCursor } }));
-// Off every test window unless a test puts it somewhere.
+// Off every test window unless a test puts it somewhere, and not on a
+// Wayland session unless a test says so, whatever desktop runs the suite.
+const savedEnv = { ...process.env };
 beforeEach(() => {
   mockCursor = { x: 0, y: 0 };
+  delete process.env.XDG_SESSION_TYPE;
+  delete process.env.WAYLAND_DISPLAY;
+});
+afterAll(() => {
+  process.env = savedEnv;
 });
 
 // Browser full screen hides the chrome (#78): the main-process half. The
@@ -36,6 +43,18 @@ function chromeWindow({ fullScreen = false } = {}) {
   win.webContents.isDestroyed = () => false;
   return win;
 }
+
+describe('isWaylandSession', () => {
+  test('a Linux session that says Wayland, by either variable', () => {
+    const { isWaylandSession } = load();
+    expect(isWaylandSession('linux', { XDG_SESSION_TYPE: 'wayland' })).toBe(true);
+    expect(isWaylandSession('linux', { XDG_SESSION_TYPE: ' Wayland ' })).toBe(true);
+    expect(isWaylandSession('linux', { WAYLAND_DISPLAY: 'wayland-0' })).toBe(true);
+    expect(isWaylandSession('linux', { XDG_SESSION_TYPE: 'x11' })).toBe(false);
+    expect(isWaylandSession('linux', {})).toBe(false);
+    expect(isWaylandSession('darwin', { XDG_SESSION_TYPE: 'wayland' })).toBe(false);
+  });
+});
 
 describe('reporting full screen to the chrome', () => {
   test('every enter and leave is sent, whatever started it', () => {
@@ -88,8 +107,8 @@ describe('Free Mode', () => {
     mod.toggleFreeMode(win);
     expect(mod.isFreeMode(win)).toBe(false);
     expect(win.webContents.send.mock.calls).toEqual([
-      ['window:free-mode-changed', true],
-      ['window:free-mode-changed', false],
+      ['window:free-mode-changed', true, false],
+      ['window:free-mode-changed', false, false],
     ]);
   });
 
@@ -108,7 +127,7 @@ describe('Free Mode', () => {
     mod.setFreeMode(win, true);
     win.webContents.send.mockClear();
     win.webContents.emit('did-finish-load');
-    expect(win.webContents.send).toHaveBeenCalledWith('window:free-mode-changed', true);
+    expect(win.webContents.send).toHaveBeenCalledWith('window:free-mode-changed', true, false);
   });
 
   test('hides the macOS traffic lights, and again after leaving full screen', () => {
@@ -276,6 +295,68 @@ describe('Free Mode', () => {
       expect(order).toEqual(['visible:true', 'y:14']);
     });
   
+    describe('on a Wayland session', () => {
+      const env = { ...process.env };
+      beforeEach(() => {
+        setPlatform('linux');
+        process.env.XDG_SESSION_TYPE = 'wayland';
+      });
+      afterEach(() => {
+        process.env = { ...env };
+      });
+
+      test('the chrome is told the bar is a native drag region', () => {
+        const win = chromeWindow();
+        const mod = load();
+        mod.setFreeMode(win, true);
+        expect(win.webContents.send).toHaveBeenCalledWith('window:free-mode-changed', true, true);
+      });
+
+      test('reveals on the chrome\'s ask with no cursor to read, folds on its word', () => {
+        const win = chromeWindow();
+        const mod = load();
+        mod.setFreeMode(win, true);
+        // Where a Wayland client's cursor reads nothing useful.
+        mockCursor = { x: 0, y: 0 };
+        mod.revealFreeModeBar(win);
+        jest.advanceTimersByTime(500);
+        expect(barCalls(win)).toEqual([['window:free-mode-bar-changed', true]]);
+        mod.foldFreeModeBarFromChrome(win);
+        expect(barCalls(win).at(-1)).toEqual(['window:free-mode-bar-changed', false]);
+      });
+
+      test('never moves the window itself (setPosition does nothing there)', () => {
+        const win = chromeWindow();
+        win.getPosition = jest.fn(() => [0, 0]);
+        win.setPosition = jest.fn();
+        const mod = load();
+        mod.setFreeMode(win, true);
+        mod.revealFreeModeBar(win);
+        mod.dragFreeModeBar(win, 'start');
+        mod.dragFreeModeBar(win, 'move');
+        expect(win.setPosition).not.toHaveBeenCalled();
+      });
+    });
+
+    test('off Wayland the chrome cannot fold it: the cursor decides', () => {
+      setPlatform('linux');
+      const env = { ...process.env };
+      delete process.env.XDG_SESSION_TYPE;
+      delete process.env.WAYLAND_DISPLAY;
+      try {
+        const win = chromeWindow();
+        const mod = load();
+        mod.setFreeMode(win, true);
+        expect(win.webContents.send).toHaveBeenCalledWith('window:free-mode-changed', true, false);
+        mockCursor = { x: 300, y: 52 };
+        mod.revealFreeModeBar(win);
+        mod.foldFreeModeBarFromChrome(win);
+        expect(barCalls(win)).toEqual([['window:free-mode-bar-changed', true]]);
+      } finally {
+        process.env = { ...env };
+      }
+    });
+
     test('an ask with the cursor off the bar (a stale one) reveals nothing', () => {
       const win = chromeWindow();
       const mod = load();

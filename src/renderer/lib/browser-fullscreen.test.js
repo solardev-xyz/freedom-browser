@@ -59,6 +59,7 @@ async function load({
       onBar = cb;
     }),
     revealFreeModeBar: jest.fn(),
+    foldFreeModeBar: jest.fn(),
     dragFreeModeBar: jest.fn(),
     maximizeWindow: jest.fn(),
     toggleFreeMode: jest.fn(),
@@ -114,7 +115,7 @@ async function load({
     addressInput,
     pageControl,
     change: (state) => onChange(state),
-    freeMode: (state) => onFreeMode(state),
+    freeMode: (state, nativeDrag) => onFreeMode(state, nativeDrag),
     press,
   };
 }
@@ -346,6 +347,49 @@ describe('Free Mode', () => {
       t.dragBar.dispatch('dblclick', { target: page });
       t.dragBar.dispatch('dblclick', { target: toggleTarget });
       expect(t.electronAPI.maximizeWindow).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // Wayland: main can neither read the cursor nor place the window, so the
+  // bar is a native drag region and the chrome says when the pointer left.
+  describe('on a Wayland session (a native drag region)', () => {
+    const page = { closest: () => null };
+
+    test('the bar is marked as a drag region, and only while main says so', async () => {
+      const t = await load();
+      t.freeMode(true, true);
+      expect(t.dragBar.classList.contains('native-drag')).toBe(true);
+      t.freeMode(true, false);
+      expect(t.dragBar.classList.contains('native-drag')).toBe(false);
+    });
+
+    test('a press is left to the compositor: no drag through main, no extra zoom', async () => {
+      const t = await load();
+      t.freeMode(true, true);
+      t.bar(true);
+      t.dragBar.dispatch('pointerdown', { button: 0, pointerId: 1, target: page });
+      t.dragBar.dispatch('pointermove', { target: page });
+      t.dragBar.dispatch('dblclick', { target: page });
+      expect(t.electronAPI.dragFreeModeBar).not.toHaveBeenCalled();
+      expect(t.electronAPI.maximizeWindow).not.toHaveBeenCalled();
+    });
+
+    test('the pointer leaving the bar asks main to fold it', async () => {
+      const t = await load();
+      t.freeMode(true, true);
+      t.dragBar.dispatch('mouseleave');
+      expect(t.electronAPI.foldFreeModeBar).not.toHaveBeenCalled();
+      t.bar(true);
+      t.dragBar.dispatch('mouseleave');
+      expect(t.electronAPI.foldFreeModeBar).toHaveBeenCalledTimes(1);
+    });
+
+    test('elsewhere the chrome never folds it: main watches the cursor', async () => {
+      const t = await load();
+      t.freeMode(true);
+      t.bar(true);
+      t.dragBar.dispatch('mouseleave');
+      expect(t.electronAPI.foldFreeModeBar).not.toHaveBeenCalled();
     });
   });
 });

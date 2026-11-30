@@ -33,17 +33,20 @@ body.browser-fullscreen .toolbar:not(:focus-within):not(:has(.permission-prompt:
 
 /* Free Mode: with the tab strip gone there is nothing to drag the window by
    (macOS draws no title bar of its own, Linux is frameless). An invisible
-   strip the bar's own height senses the pointer and asks main to reveal the
-   bar over it, painted like the tab strip, with macOS's traffic lights back
-   in it. The bar moves the window on a drag itself, so it is not a drag
-   region (src/main/browser-fullscreen.js has why), and main folds it the
-   moment the pointer leaves. Nothing shows until the pointer is in that top
-   strip, so none of it is in a recording.
+   strip along the very top edge senses the pointer and asks main to reveal
+   the 28px bar over it, painted like the tab strip, with macOS's traffic
+   lights back in it. The strip is only 6px tall: it sits over the page and
+   takes the pointer there, so a site's own top-edge links and buttons stay
+   clickable below it. The bar moves the window on a drag itself, so it is
+   not a drag region (src/main/browser-fullscreen.js has why; a Wayland
+   session is the exception, `.native-drag`), and main folds it the moment
+   the pointer leaves. Nothing shows until the pointer is at that edge, so
+   none of it is in a recording.
 
    It slides rather than cutting in and out: down in 100ms to show, back up
    in 140ms to fold, so it is seen going to the edge it comes from. Folding,
-   it lets go of the pointer at once, so a pointer coming back lands on the
-   strip under it and the slide turns round; it goes `visibility: hidden`
+   it lets go of the pointer at once, so a pointer coming back to the top
+   edge lands on the strip and the slide turns round; it goes `visibility: hidden`
    only once it is out of sight, which takes its toggle out of the tab order
    too. */
 .free-mode-sensor,
@@ -57,7 +60,7 @@ body.browser-free-mode .free-mode-sensor {
   top: 0;
   left: 0;
   right: 0;
-  height: 28px;
+  height: 6px;
   z-index: 60;
   -webkit-app-region: no-drag;
 }
@@ -73,7 +76,7 @@ body.browser-free-mode .free-mode-bar {
   height: 28px;
   padding: 0 10px;
   z-index: 61;
-  background-color: var(--bg);
+  background-color: var(--surface-canvas);
   -webkit-app-region: no-drag;
   user-select: none;
   transform: translateY(-100%);
@@ -91,6 +94,12 @@ body.browser-free-mode .free-mode-bar.revealed {
   transition:
     transform 100ms ease-out,
     visibility 0s;
+}
+
+/* On a Wayland session the window cannot place itself, so the bar is a
+   native drag region and the compositor moves the window. */
+body.browser-free-mode .free-mode-bar.native-drag {
+  -webkit-app-region: drag;
 }
 
 @media (prefers-reduced-motion: reduce) {

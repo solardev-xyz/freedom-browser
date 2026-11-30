@@ -42,7 +42,12 @@ const { isPrivateWebContents } = require('./private/private-windows');
 const { readProfileFocusAck, requestProfileQuitAsync } = require('./profile-focus-handoff');
 const { isProfileLocked } = require('./profile-lock');
 const { relaunchArgs } = require('./launch-urls');
-const { toggleFreeMode, revealFreeModeBar, dragFreeModeBar } = require('./browser-fullscreen');
+const {
+  toggleFreeMode,
+  revealFreeModeBar,
+  foldFreeModeBarFromChrome,
+  dragFreeModeBar,
+} = require('./browser-fullscreen');
 const { awaitScrollEnd, getSwipeNavigationState } = require('./swipe-navigation');
 
 // Bzz content probes, keyed by probe id. Each entry exposes a promise that
@@ -864,9 +869,13 @@ function registerBaseIpcHandlers(callbacks = {}) {
     if (win) toggleFreeMode(win);
   });
 
-  ipcMain.on(IPC.WINDOW_REVEAL_FREE_MODE_BAR, (event) => {
+  // `false` folds it (honoured on a Wayland session only, see
+  // browser-fullscreen.js); anything else reveals it.
+  ipcMain.on(IPC.WINDOW_REVEAL_FREE_MODE_BAR, (event, reveal) => {
     const win = event.sender.getOwnerBrowserWindow();
-    if (win) revealFreeModeBar(win);
+    if (!win) return;
+    if (reveal === false) foldFreeModeBarFromChrome(win);
+    else revealFreeModeBar(win);
   });
 
   ipcMain.on(IPC.WINDOW_FREE_MODE_DRAG, (event, phase) => {

@@ -47,6 +47,16 @@ const IPC = require('../shared/ipc-channels');
  * and the bar stays for exactly that long. Entering Free Mode with the
  * cursor already where the bar goes (the toggle is there) reveals it
  * straight away.
+ *
+ * Wayland is the exception. A Wayland client may neither read the global
+ * cursor position nor place its own window (Electron's docs: getCursorScreen
+ * Point is "not supported on Wayland", setPosition is a no-op), so neither
+ * the cursor watch nor the window-follows-cursor drag can work there. On a
+ * Wayland session the bar is a native drag region instead, which the
+ * compositor moves the window for, and the chrome, not the cursor, says when
+ * it is shown and folded (on its own pointer events; Linux has no native
+ * traffic lights over the bar to hide them). Main tells the chrome which way
+ * to go along with each Free Mode report.
  */
 const freeModeWindows = new WeakSet();
 // win -> interval watching the cursor while the bar is revealed
@@ -67,13 +77,25 @@ const TRAFFIC_LIGHTS = { x: 14, y: 14 };
 const FREE_MODE_TRAFFIC_LIGHTS = { x: 14, y: 8 };
 
 const isFreeMode = (win) => freeModeWindows.has(win);
+
+// Read on every call rather than once, so a test can set the session.
+// WAYLAND_DISPLAY as well as XDG_SESSION_TYPE, as Chromium's own Ozone
+// platform pick does; under XWayland (forced X11) a drag region still moves
+// the window, so erring this way costs nothing.
+function isWaylandSession(platform = process.platform, env = process.env) {
+  if (platform !== 'linux') return false;
+  const type = String(env?.XDG_SESSION_TYPE || '')
+    .trim()
+    .toLowerCase();
+  return type === 'wayland' || Boolean(String(env?.WAYLAND_DISPLAY || '').trim());
+}
 const isBarRevealed = (win) => revealedBars.has(win);
 
-function sendTo(win, channel, value) {
+function sendTo(win, channel, ...values) {
   if (!win || win.isDestroyed()) return;
   const contents = win.webContents;
   if (!contents || contents.isDestroyed?.()) return;
-  contents.send(channel, value);
+  contents.send(channel, ...values);
 }
 
 function sendFullscreenState(win) {
@@ -82,7 +104,8 @@ function sendFullscreenState(win) {
 }
 
 function sendFreeModeState(win) {
-  sendTo(win, IPC.WINDOW_FREE_MODE_CHANGED, isFreeMode(win));
+  // The second value: whether the bar is a native drag region (Wayland).
+  sendTo(win, IPC.WINDOW_FREE_MODE_CHANGED, isFreeMode(win), isWaylandSession());
 }
 
 // macOS draws the traffic lights over the chrome's own title bar
@@ -129,9 +152,17 @@ function foldFreeModeBar(win) {
 /** The pointer reached the top edge of a Free Mode window: show the bar. */
 function revealFreeModeBar(win) {
   if (!win || win.isDestroyed() || !isFreeMode(win) || win.isFullScreen()) return;
+  if (isBarRevealed(win)) return;
+  if (isWaylandSession()) {
+    // No cursor to read: the chrome's own pointer events decide.
+    revealedBars.set(win, null);
+    applyWindowButtons(win);
+    sendTo(win, IPC.WINDOW_FREE_MODE_BAR_CHANGED, true);
+    return;
+  }
   // The chrome's ask can be stale: Chromium re-sends the pointer to the strip
   // under a bar that just folded. The cursor itself decides.
-  if (isBarRevealed(win) || !cursorOverBar(win)) return;
+  if (!cursorOverBar(win)) return;
   revealedBars.set(
     win,
     setInterval(() => {
@@ -144,12 +175,23 @@ function revealFreeModeBar(win) {
 }
 
 /**
+ * The pointer left the bar, as the chrome saw it. Only a Wayland session goes
+ * by this; elsewhere main watches the cursor itself, since the chrome sees no
+ * pointer over macOS's traffic lights and would fold the bar under them.
+ */
+function foldFreeModeBarFromChrome(win) {
+  if (!win || win.isDestroyed() || !isWaylandSession()) return;
+  foldFreeModeBar(win);
+}
+
+/**
  * The chrome's drag on the bar: 'start' on press, 'move' as the pointer
  * moves, 'end' on release. The window follows the cursor from where it was
  * pressed, read here rather than sent, so a page cannot steer the window.
  */
 function dragFreeModeBar(win, phase) {
-  if (!win || win.isDestroyed()) return;
+  // On Wayland the bar is a native drag region and setPosition does nothing.
+  if (!win || win.isDestroyed() || isWaylandSession()) return;
   if (phase === 'start') {
     if (!isBarRevealed(win)) return;
     const [x, y] = win.getPosition();
@@ -173,7 +215,7 @@ function setFreeMode(win, on) {
   }
   applyWindowButtons(win);
   sendFreeModeState(win);
-  if (on && cursorOverBar(win)) revealFreeModeBar(win);
+  if (on && !isWaylandSession() && cursorOverBar(win)) revealFreeModeBar(win);
 }
 
 function toggleFreeMode(win) {
@@ -212,5 +254,7 @@ module.exports = {
   setFreeMode,
   toggleFreeMode,
   revealFreeModeBar,
+  foldFreeModeBarFromChrome,
   dragFreeModeBar,
+  isWaylandSession,
 };

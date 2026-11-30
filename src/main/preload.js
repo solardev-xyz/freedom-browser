@@ -40,11 +40,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   toggleFreeMode: () => ipcRenderer.send('window:toggle-free-mode'),
   onFreeModeChanged: (callback) => {
-    const handler = (_event, isFreeMode) => callback(isFreeMode === true);
+    const handler = (_event, isFreeMode, nativeDrag) =>
+      callback(isFreeMode === true, nativeDrag === true);
     ipcRenderer.on('window:free-mode-changed', handler);
     return () => ipcRenderer.removeListener('window:free-mode-changed', handler);
   },
   revealFreeModeBar: () => ipcRenderer.send('window:reveal-free-mode-bar'),
+  foldFreeModeBar: () => ipcRenderer.send('window:reveal-free-mode-bar', false),
   dragFreeModeBar: (phase) => ipcRenderer.send('window:free-mode-drag', phase),
   onFreeModeBarChanged: (callback) => {
     const handler = (_event, revealed) => callback(revealed === true);
