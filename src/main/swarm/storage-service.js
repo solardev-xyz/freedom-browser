@@ -167,7 +167,10 @@ async function readBatch(batchId) {
     immutable: immutableFlag,
     funded: remaining > 0n,
     expiresAt: ttlSeconds > 0 ? new Date(Date.now() + ttlSeconds * 1000).toISOString() : null,
-    verified: batch.verified && remainingCall.verified && priceCall.verified,
+    // Shown on the add-storage prompt: a single Direct RPC (a short quorum)
+    // could report any size and expiry.
+    verified:
+      batch.verified === true && remainingCall.verified === true && priceCall.verified === true,
   };
 }
 

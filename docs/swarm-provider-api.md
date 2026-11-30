@@ -961,7 +961,8 @@ Freedom reads the batch from Gnosis through the chain-data router:
 - its owner must be the storage owner;
 - it must have balance left.
 
-The prompt shows that reading (size, paid until, the relay's host), never the
+The prompt shows that reading (size, paid until, the relay's host, and
+whether the reading was verified or came from a single RPC), never the
 page's parameters. Ant then adopts the batch, bound to `relay` when given.
 `relay` must be `wss://…/chunks/stream`, or `ws://` on a loopback host. The
 origin's batches are kept with its storage grant. `batch` is a
@@ -994,10 +995,10 @@ the nonce and an optional expiry. Only web origins sign in (`https`, or
 message's domain and URI against its own. The output matches the SWIP's
 test vector.
 
-**`canPublish`.** `swarm_getCapabilities` runs the same readiness check as
-every write, so `canPublish` never promises a publish that would be refused.
-A batch a site added is one of the node's stamps: once the node reports it
-usable, readiness counts it like any other.
+**`canPublish`.** `swarm_getCapabilities` reports the same readiness check
+every write runs. A batch a site added is not counted on its own: it makes
+`canPublish` true only once the node's readiness does, as with any other
+batch.
 
 ## Events
 

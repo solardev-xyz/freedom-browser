@@ -38,7 +38,12 @@ const POSTAGE = new Interface([
 const BATCH = 'ab'.repeat(32);
 
 /** A PostageStamp that holds one batch. */
-function chainWith({ owner = OWNER, remaining = 17280n * 210000n, price = 210000n } = {}) {
+function chainWith({
+  owner = OWNER,
+  remaining = 17280n * 210000n,
+  price = 210000n,
+  unverified = [],
+} = {}) {
   mockRequest.mockImplementation(async (chainId, method, [{ to, data }]) => {
     expect(chainId).toBe(100);
     expect(method).toBe('eth_call');
@@ -49,7 +54,7 @@ function chainWith({ owner = OWNER, remaining = 17280n * 210000n, price = 210000
       remainingBalance: [remaining],
       lastPrice: [price],
     }[fn];
-    return { result: POSTAGE.encodeFunctionResult(fn, values), verified: true };
+    return { result: POSTAGE.encodeFunctionResult(fn, values), verified: !unverified.includes(fn) };
   });
 }
 
@@ -149,6 +154,15 @@ describe('swarm_addBatch checks', () => {
     const hours = (Date.parse(described.value.expiresAt) - Date.now()) / 3_600_000;
     expect(hours).toBeGreaterThan(23.9);
     expect(hours).toBeLessThan(24.1);
+  });
+
+  test('is unverified when any of the three chain reads came from a single source', async () => {
+    for (const fn of ['batches', 'remainingBalance', 'lastPrice']) {
+      chainWith({ unverified: [fn] });
+      const described = await storage.describeAddBatch({ batchId: BATCH });
+      expect(described.ok).toBe(true);
+      expect(described.value.verified).toBe(false);
+    }
   });
 
   test('refuses, without reading the chain, while Ant stamps with another key', async () => {

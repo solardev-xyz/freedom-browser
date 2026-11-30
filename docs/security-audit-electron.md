@@ -401,8 +401,10 @@ postage stamp. That makes it worth guarding like a stamp signer:
   optional RFC 3339 expiry;
 - no other field reaches the signer, so the result can't be a stamp digest
   or another site's sign-in;
-- only web origins (`https`, or `http` on loopback) can ask, and each call
-  prompts unless the site holds the storage grant's auto-approve.
+- only web origins (`https`, or `http` on loopback) can sign in, and each
+  call prompts unless the site holds the storage grant's auto-approve. The
+  other storage methods (owner, add batch, status) take any connected
+  origin, `bzz:` and ENS sites included;
 - it signs only while Ant's own address (`/addresses`) is that key, so a
   sign-in always proves the address that owns the node's batches. The same
   check guards `swarm_getStorageOwner`, so a site can't be told to buy for a

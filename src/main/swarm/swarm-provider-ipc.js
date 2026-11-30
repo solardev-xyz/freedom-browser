@@ -658,9 +658,9 @@ async function handleGetCapabilities(origin) {
   const preFlight = await checkSwarmPreFlight({ waitForNode: false });
 
   // `canPublish` is the very pre-flight every write runs (swarm_publishData
-  // and the rest refuse on it), so it never promises a write that would be
-  // refused. A batch a site added (swarm_addBatch) is one of the node's own
-  // stamps, so readiness counts it once the node reports it usable.
+  // and the rest refuse on it), so it can't promise a write that pre-flight
+  // refuses. A batch a site added (swarm_addBatch) isn't counted on its own:
+  // only through the node's readiness, like any other batch.
   return {
     result: {
       specVersion: SPEC_VERSION,
