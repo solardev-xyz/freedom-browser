@@ -18,6 +18,7 @@ const {
   deleteVault,
   exportRecoveryPhrase,
   exportPrivateKey,
+  verifyPassword,
 } = require('./vault');
 const { decrypt } = require('@metamask/browser-passworder');
 const { isValidMnemonic, deriveUserWallet, deriveWalletAtPath } = require('./derivation');
@@ -154,6 +155,21 @@ describe('vault', () => {
       expect(getSeedSecret()).toBeNull();
     });
 
+    test('an unlock that finishes after a lock leaves the vault locked (K-1)', async () => {
+      // unlockVault runs synchronously up to the PBKDF2 decrypt; the lock
+      // lands while that decrypt is still in flight.
+      const unlocking = unlockVault(tempDir, 'password123', 100);
+      lockVault();
+
+      await expect(unlocking).rejects.toThrow('The vault was locked while it was being unlocked');
+      expect(isUnlocked()).toBe(false);
+      expect(getSeedSecret()).toBeNull();
+
+      // A fresh unlock afterwards still works.
+      await unlockVault(tempDir, 'password123', 0);
+      expect(getSeedSecret().mnemonic).toBe(TEST_MNEMONIC);
+    });
+
     test('throws when no vault exists', async () => {
       const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'empty-'));
 
@@ -232,6 +248,84 @@ describe('vault', () => {
 
     test('throws when locked', () => {
       expect(() => exportRecoveryPhrase()).toThrow('Vault is locked');
+    });
+  });
+
+  describe('vault file writes (K-2)', () => {
+    const unix = process.platform === 'win32' ? test.skip : test;
+    const tempFiles = () => fs.readdirSync(tempDir).filter((name) => name.endsWith('.tmp'));
+
+    unix('the vault file is owner read/write only', async () => {
+      await importVault(tempDir, 'password123', TEST_MNEMONIC);
+      expect(fs.statSync(getVaultPath(tempDir)).mode & 0o777).toBe(0o600);
+
+      await changePassword(tempDir, 'password123', 'password456');
+      expect(fs.statSync(getVaultPath(tempDir)).mode & 0o777).toBe(0o600);
+    });
+
+    unix('an existing world-readable vault is narrowed when read', async () => {
+      await importVault(tempDir, 'password123', TEST_MNEMONIC);
+      fs.chmodSync(getVaultPath(tempDir), 0o644);
+
+      await unlockVault(tempDir, 'password123', 0);
+      expect(fs.statSync(getVaultPath(tempDir)).mode & 0o777).toBe(0o600);
+    });
+
+    test('a save leaves no temp file behind', async () => {
+      await importVault(tempDir, 'password123', TEST_MNEMONIC);
+      await changePassword(tempDir, 'password123', 'password456');
+      expect(tempFiles()).toEqual([]);
+    });
+
+    test('a failed replace keeps the old vault and its password', async () => {
+      await importVault(tempDir, 'oldpassword', TEST_MNEMONIC);
+      const before = fs.readFileSync(getVaultPath(tempDir), 'utf-8');
+      const rename = jest.spyOn(fs, 'renameSync').mockImplementationOnce(() => {
+        throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+      });
+      try {
+        await expect(changePassword(tempDir, 'oldpassword', 'newpassword')).rejects.toThrow(
+          'no space left'
+        );
+      } finally {
+        rename.mockRestore();
+      }
+
+      expect(fs.readFileSync(getVaultPath(tempDir), 'utf-8')).toBe(before);
+      expect(tempFiles()).toEqual([]);
+      await unlockVault(tempDir, 'oldpassword', 0);
+      expect(getSeedSecret().mnemonic).toBe(TEST_MNEMONIC);
+    });
+
+    test('a new copy that does not decrypt never replaces the vault', async () => {
+      await importVault(tempDir, 'oldpassword', TEST_MNEMONIC);
+      const before = fs.readFileSync(getVaultPath(tempDir), 'utf-8');
+      const realRead = fs.readFileSync;
+      // The read-back of the freshly written copy sees the old ciphertext,
+      // which the new password cannot open.
+      const read = jest.spyOn(fs, 'readFileSync').mockImplementation((file, ...rest) =>
+        String(file).endsWith('.tmp') ? before : realRead(file, ...rest)
+      );
+      try {
+        await expect(changePassword(tempDir, 'oldpassword', 'newpassword')).rejects.toThrow(
+          'Incorrect password'
+        );
+      } finally {
+        read.mockRestore();
+      }
+
+      expect(fs.readFileSync(getVaultPath(tempDir), 'utf-8')).toBe(before);
+      expect(tempFiles()).toEqual([]);
+      await expect(unlockVault(tempDir, 'newpassword', 0)).rejects.toThrow('Incorrect password');
+    });
+
+    test('changing the password leaves a locked vault locked', async () => {
+      await importVault(tempDir, 'oldpassword', TEST_MNEMONIC);
+      expect(isUnlocked()).toBe(false);
+
+      await changePassword(tempDir, 'oldpassword', 'newpassword');
+      expect(isUnlocked()).toBe(false);
+      expect(getSeedSecret()).toBeNull();
     });
   });
 
@@ -387,6 +481,59 @@ describe('vault', () => {
         'Passphrase must be text'
       );
       expect(vaultExists(tempDir)).toBe(false);
+    });
+
+    test('checking the password works on a vault with a passphrase (export, Touch ID setup)', async () => {
+      await importVault(tempDir, 'password123', TEST_MNEMONIC, false, PASSPHRASE);
+
+      await expect(verifyPassword(tempDir, 'password123')).resolves.toBeUndefined();
+      await expect(verifyPassword(tempDir, 'wrongpassword')).rejects.toThrow('Incorrect password');
+      expect(isUnlocked()).toBe(false);
+    });
+
+    test('a vault with a passphrase can be deleted with its password', async () => {
+      await importVault(tempDir, 'password123', TEST_MNEMONIC, false, PASSPHRASE);
+
+      await deleteVault(tempDir, 'password123');
+      expect(vaultExists(tempDir)).toBe(false);
+    });
+
+    test('changing the password of a locked passphrase vault keeps the passphrase on disk', async () => {
+      await importVault(tempDir, 'password123', TEST_MNEMONIC, false, PASSPHRASE);
+      expect(isUnlocked()).toBe(false);
+
+      await changePassword(tempDir, 'password123', 'newpassword');
+
+      const file = readVaultFile();
+      expect(file.version).toBe(2);
+      expect(await decrypt('newpassword', file.encrypted)).toEqual(SECRET);
+    });
+
+    test('refuses a passphrase that is not well-formed Unicode, before writing anything', async () => {
+      // A lone low surrogate: ethers would derive from it, @scure/bip39 throws.
+      await expect(
+        importVault(tempDir, 'password123', TEST_MNEMONIC, false, '\udc00x')
+      ).rejects.toThrow('Passphrase contains a character that cannot be used');
+      expect(vaultExists(tempDir)).toBe(false);
+    });
+
+    test('refuses a vault whose version does not match whether it holds a passphrase', async () => {
+      // A version 2 vault rewritten as version 1 would otherwise open as the
+      // words alone: a different, empty wallet.
+      await importVault(tempDir, 'password123', TEST_MNEMONIC, false, PASSPHRASE);
+      fs.writeFileSync(getVaultPath(tempDir), JSON.stringify({ ...readVaultFile(), version: 1 }));
+      await expect(unlockVault(tempDir, 'password123', 0)).rejects.toThrow(
+        'Vault version 1 does not match its contents'
+      );
+
+      lockVault();
+      fs.rmSync(getVaultPath(tempDir));
+      await importVault(tempDir, 'password123', TEST_MNEMONIC);
+      fs.writeFileSync(getVaultPath(tempDir), JSON.stringify({ ...readVaultFile(), version: 2 }));
+      await expect(unlockVault(tempDir, 'password123', 0)).rejects.toThrow(
+        'Vault version 2 does not match its contents'
+      );
+      expect(isUnlocked()).toBe(false);
     });
 
     test('refuses a vault version it does not know', async () => {

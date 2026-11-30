@@ -31,6 +31,15 @@ describe('passphraseStatus', () => {
   test('whitespace alone is a real passphrase', () => {
     expect(passphraseStatus(true, ' ', ' ')).toBe('on');
   });
+
+  // The vault refuses these (no UTF-8 form); an emoji's surrogate pair is fine.
+  test.each(['\udc00x', 'x\ud800'])('matching text with a lone surrogate %j is invalid', (p) => {
+    expect(passphraseStatus(true, p, p)).toBe('invalid');
+  });
+
+  test('an emoji is a real passphrase', () => {
+    expect(passphraseStatus(true, '\ud83d\udd11', '\ud83d\udd11')).toBe('on');
+  });
 });
 
 describe('passphraseNote', () => {
@@ -44,6 +53,13 @@ describe('passphraseNote', () => {
   test('says when the entries differ', () => {
     expect(passphraseNote('secret', 'secre')).toEqual({
       text: "Passphrases don't match.",
+      bad: true,
+    });
+  });
+
+  test('says when the passphrase has a character that cannot be used', () => {
+    expect(passphraseNote('\udc00x', '\udc00x')).toEqual({
+      text: "This passphrase has a character that can't be used.",
       bad: true,
     });
   });

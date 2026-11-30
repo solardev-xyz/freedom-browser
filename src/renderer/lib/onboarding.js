@@ -861,6 +861,17 @@ function setupImportStep() {
       if (result.success) {
         importedWalletAddress = result.wallet?.address ?? null;
         hideLoading();
+        // The vault is saved and unlocked; only the extra account at the
+        // chosen path failed. Say so, and carry on: importing again would be
+        // refused now that the vault exists.
+        if (result.pathAccountError) {
+          const { path, added, message } = result.pathAccountError;
+          alert(
+            `Your wallet was imported, but the account at ${path} ` +
+              (added ? 'could not be made active' : 'could not be added') +
+              `: ${message}\n\nYou can add it later from the wallet's account list.`
+          );
+        }
         // Offer Touch ID if available, otherwise finish directly
         if (touchIdAvailable) {
           nav.push('touchId');
@@ -954,8 +965,12 @@ function displayIdentitySummary(result) {
     walletEl.title = walletAddress;
   }
 
-  // Node identities (truncated)
-  if (result.bee?.address) {
+  // Node identities (truncated). A node whose data folder Freedom refused
+  // (a symbolic link, K-3) says so here; the full reason is in the tooltip
+  // and again when that node is started.
+  if (result.bee?.refused) {
+    showRefusedIdentity(ethEl, result.bee.error);
+  } else if (result.bee?.address) {
     const addr = result.bee.address;
     ethEl.textContent = addr.slice(0, 10) + '…' + addr.slice(-8);
     ethEl.title = addr;
@@ -973,13 +988,20 @@ function displayIdentitySummary(result) {
     ipfsEl.title = '';
   }
 
-  if (result.radicle?.did) {
+  if (result.radicle?.refused) {
+    showRefusedIdentity(radicleEl, result.radicle.error);
+  } else if (result.radicle?.did) {
     const did = result.radicle.did;
     // Extract just the key part after did:key:
     const keyPart = did.replace('did:key:', '');
     radicleEl.textContent = keyPart.slice(0, 12) + '…' + keyPart.slice(-8);
     radicleEl.title = did;
   }
+}
+
+function showRefusedIdentity(el, reason) {
+  el.textContent = 'Not set up: its data folder is a link';
+  el.title = reason || '';
 }
 
 async function startNodesFromSettings() {
