@@ -31,10 +31,13 @@ const crypto = require('crypto');
 // receive messages (its id hasn't reached the page and, for a socket that
 // is still connecting, the page may already be gone).
 const DEFAULT_ESTABLISH_TIMEOUT_MS = 30_000;
-// A history subscription's backlog arrives as soon as its socket opens,
-// inside the establishment window, so it is held rather than dropped and
-// delivered once the subscription is established. Bounded like the node's
-// own per-subscriber buffer is.
+// A history subscription's socket can carry backlog as soon as it opens,
+// before the subscription is established; those messages are held rather
+// than dropped and delivered once it is. That is only the head of the
+// backlog: Ant (v0.5.77) keeps admitting storers to its sweep for 2 min
+// after the first one (lurker::MAILBOX_SETTLE), so most of it arrives as
+// ordinary deliveries after establishment. Bounded like the node's own
+// per-subscriber buffer is.
 const MAX_HELD_HISTORY_MESSAGES = 256;
 
 // id → { id, origin, webContentsId, kind, key, socketKey, pending }

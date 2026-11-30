@@ -6,6 +6,17 @@ conventions the UI already follows so new surfaces match their siblings, and
 it lists the checks that catch drift. It was distilled from the visual audit
 of the 0.8.5 cycle (issues #223–#242).
 
+## Start with the design system
+
+Build a screen from the shared `ui-` blocks in `pages/styles/ui.css` and the
+tokens in `pages/styles/tokens.css`: `docs/design-system.md` lists them, and
+`npm run ui:catalog` shows each one in both themes (#1198). If no block or
+variant fits, add one to `ui.css` in the same pull request, never a local
+copy. `src/renderer/design-system.test.js` fails a new self-styled button,
+card, badge, callout or field, an old token name, a literal font size or
+radius, and any rule outside `ui.css` that restyles a block. The conventions
+below describe the screens that have not moved yet; the blocks follow them.
+
 ## Conventions
 
 **Tokens, not literals.** The chrome's colours come from
@@ -237,7 +248,7 @@ as Linux references.
 
 1. Run the tour from `.claude/skills/run-freedom/` in both themes, or at
    least screenshot the touched surface in both, and attach before/after
-   images to the PR.
+   images to the PR (see [Attaching screenshots](#attaching-screenshots-to-pull-requests-and-issues)).
 2. Put the new surface next to its nearest sibling (another settings
    section, another sidebar screen, another internal page) and compare:
    spacing, heading sizes, button styles and verbs, input fonts, empty
@@ -249,3 +260,45 @@ as Linux references.
 5. New CSS in an inline `<style>` block: confirm braces balance (an unclosed
    rule silently swallows everything after it, including the light theme; see
    #223).
+
+## Attaching screenshots to pull requests and issues
+
+`gh` cannot upload images, and committing screenshots to this repository
+bloats its history. Pull requests and issues embed images hosted in the public
+[`solardev-xyz/alan-artifacts`](https://github.com/solardev-xyz/alan-artifacts)
+repository instead, as raw links. The steps below need push access to that
+repository; without it (an outside contributor), drag the images into the pull
+request or issue description in the GitHub web editor instead, which hosts them
+for you, and follow the caption and privacy rules below all the same.
+
+1. Clone it once (a shallow clone is enough):
+   `gh repo clone solardev-xyz/alan-artifacts <dir> -- --depth 1`.
+2. Copy each image to
+   `solardev-xyz/freedom-browser/pr<N>/<yyyymmdd>-<label>.png` for a pull
+   request, or `.../issue<N>/...` for an issue. Add the time
+   (`<yyyymmdd-hhmmss>-<label>.png`) when one item gets images from more than
+   one run. Labels say what the image shows and which theme, e.g.
+   `before-dark`, `after-decline-light`.
+3. Commit all images for one PR or issue together
+   (`evidence: solardev-xyz/freedom-browser#<N> <what>`), `git pull --rebase`,
+   `git push`.
+4. Embed `![<label>](https://raw.githubusercontent.com/solardev-xyz/alan-artifacts/main/<path>)`
+   in the body under a `## Screenshots` heading, each image after a one-line
+   caption saying what to look at. Edit the body with
+   `gh pr edit <N> --body-file` or `gh issue edit <N> --body-file`, then check
+   that one URL answers 200.
+
+To show a suggested fix before anyone builds it, make a mockup from the
+running app rather than a drawing: reach the state with the `run-freedom`
+skill, apply the change as injected CSS or a DOM edit (in the guest page for
+Settings and internal pages), screenshot, then remove it. Name the file
+`mock-<what>`, put it under the item it illustrates, and say in the body that
+mockups are illustrations, not implementations, and which part of a fix a
+mockup leaves out.
+
+The repository is public: before uploading, look at every image for secrets,
+real wallet addresses or balances, personal data and private URLs, and use
+test-mode fixtures (`FREEDOM_TEST_MODE=1`, `example.test` hosts) instead.
+Deleting an image later does not take it back: it stays in the repository's
+git history, and an image uploaded through the GitHub web editor stays
+reachable at its URL.
