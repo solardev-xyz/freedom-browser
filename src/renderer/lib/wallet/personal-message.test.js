@@ -29,7 +29,7 @@ function outcome(fn, input) {
   try {
     return { ok: true, value: fn(input) };
   } catch (err) {
-    return { ok: false, message: err.message };
+    return { ok: false, message: err.message, code: err.code };
   }
 }
 
@@ -49,4 +49,7 @@ test.each([
 ])('refuses %s with the shared error', (message, expected) => {
   expect(() => renderer.assertSignableMessage(message)).toThrow(expected);
   expect(() => shared.assertSignableMessage(message)).toThrow(expected);
+  // invalid params, not an internal error: the refusal is the caller's input
+  expect(outcome(renderer.assertSignableMessage, message).code).toBe(-32602);
+  expect(outcome(shared.assertSignableMessage, message).code).toBe(-32602);
 });

@@ -380,30 +380,39 @@ describe('personal_sign input validation (every backend)', () => {
     mockRemoteBackend.signMessage.mockReset().mockResolvedValue('0xsig');
   });
 
-  test.each(INVALID)('the vault backend refuses %s before borrowing a key', async (_label, message) => {
-    mockGetWalletRecord.mockReturnValue({ index: 0, type: 'mnemonic' });
-    mockIdentity.exportPrivateKey.mockClear();
-    await expect(getSigner(0).signMessage(message)).rejects.toThrow(
-      /Empty messages cannot be signed|Invalid hex message/
-    );
-    expect(mockIdentity.exportPrivateKey).not.toHaveBeenCalled();
-  });
+  test.each(INVALID)(
+    'the vault backend refuses %s before borrowing a key',
+    async (_label, message) => {
+      mockGetWalletRecord.mockReturnValue({ index: 0, type: 'mnemonic' });
+      mockIdentity.exportPrivateKey.mockClear();
+      await expect(getSigner(0).signMessage(message)).rejects.toThrow(
+        /Empty messages cannot be signed|Invalid hex message/
+      );
+      expect(mockIdentity.exportPrivateKey).not.toHaveBeenCalled();
+    }
+  );
 
-  test.each(INVALID)('the ledger backend refuses %s before the device call', async (_label, message) => {
-    mockGetWalletRecord.mockReturnValue({ index: 2, type: 'ledger' });
-    await expect(getSigner(2).signMessage(message)).rejects.toThrow(
-      /Empty messages cannot be signed|Invalid hex message/
-    );
-    expect(mockLedgerBackend.signMessage).not.toHaveBeenCalled();
-  });
+  test.each(INVALID)(
+    'the ledger backend refuses %s before the device call',
+    async (_label, message) => {
+      mockGetWalletRecord.mockReturnValue({ index: 2, type: 'ledger' });
+      await expect(getSigner(2).signMessage(message)).rejects.toThrow(
+        /Empty messages cannot be signed|Invalid hex message/
+      );
+      expect(mockLedgerBackend.signMessage).not.toHaveBeenCalled();
+    }
+  );
 
-  test.each(INVALID)('the remote backend refuses %s before the phone call', async (_label, message) => {
-    mockGetWalletRecord.mockReturnValue({ index: 4, type: 'remote' });
-    await expect(getSigner(4).signMessage(message)).rejects.toThrow(
-      /Empty messages cannot be signed|Invalid hex message/
-    );
-    expect(mockRemoteBackend.signMessage).not.toHaveBeenCalled();
-  });
+  test.each(INVALID)(
+    'the remote backend refuses %s before the phone call',
+    async (_label, message) => {
+      mockGetWalletRecord.mockReturnValue({ index: 4, type: 'remote' });
+      await expect(getSigner(4).signMessage(message)).rejects.toThrow(
+        /Empty messages cannot be signed|Invalid hex message/
+      );
+      expect(mockRemoteBackend.signMessage).not.toHaveBeenCalled();
+    }
+  );
 
   test('valid hex and plain text still reach every backend unchanged', async () => {
     mockGetWalletRecord.mockReturnValue({ index: 0, type: 'mnemonic' });

@@ -357,7 +357,10 @@ describe('dapp-sign approval lifecycle', () => {
     const { mod, elements, executeSign } = await loadDappSign();
     await expect(
       mod.showDappSignApproval({}, 'https://app.example', 'personal_sign', [message, '0xledger'])
-    ).rejects.toThrow(/Empty messages cannot be signed|Invalid hex message/);
+    ).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringMatching(/Empty messages cannot be signed|Invalid hex message/),
+    });
     expect(elements['sidebar-dapp-sign'].classList.contains('hidden')).toBe(true);
     expect(elements['dapp-sign-message'].textContent).toBeFalsy();
     expect(executeSign).not.toHaveBeenCalled();
@@ -365,9 +368,10 @@ describe('dapp-sign approval lifecycle', () => {
 
   test('valid hex is still decoded for display', async () => {
     const { mod, elements } = await loadDappSign();
-    const pending = mod.showDappSignApproval(
-      {}, 'https://app.example', 'personal_sign', ['0x48656c6c6f', '0xledger']
-    );
+    const pending = mod.showDappSignApproval({}, 'https://app.example', 'personal_sign', [
+      '0x48656c6c6f',
+      '0xledger',
+    ]);
     await flush();
     expect(elements['dapp-sign-message'].textContent).toBe('Hello');
     elements['dapp-sign-reject'].dispatch('click');
