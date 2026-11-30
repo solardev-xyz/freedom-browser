@@ -262,6 +262,9 @@ function setupWelcomeStep() {
 
   createBtns.forEach(btn => {
     btn.addEventListener('click', () => {
+      // Create and Import share one passphrase screen: each flow starts from a
+      // clean form, whatever route led back here.
+      resetState();
       isImportFlow = false;
       passphrase.setMode('create');
       nav.push('createPassword');
@@ -271,6 +274,7 @@ function setupWelcomeStep() {
 
   importLinks.forEach(link => {
     link.addEventListener('click', () => {
+      resetState();
       isImportFlow = true;
       passphrase.setMode('import');
       nav.push('import');

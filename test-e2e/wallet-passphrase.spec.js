@@ -758,3 +758,38 @@ test('going back clears what was typed on Advanced screens', async ({ window: wi
   await expect(win.locator('#passphrase-input')).toHaveValue('');
   await expect(win.locator('#import-path-custom')).toHaveValue('');
 });
+
+for (const via of ['Back', 'Escape']) {
+  test(`a passphrase typed on Create is not carried into Import, going back by ${via}`, async ({
+    window: win,
+  }) => {
+    test.setTimeout(60_000);
+
+    const create = await openWizardAt(win, 'create', 'create-password');
+    await create.locator('[data-action="open-passphrase"]').click();
+    await win.check('#passphrase-enabled');
+    await setPassphrase(win, PASSPHRASE);
+    await expect(create.locator('.passphrase-status')).toHaveText('On');
+
+    const welcome = win.locator('[data-step="welcome"]');
+    if (via === 'Back') {
+      await win.click('#onboarding-back');
+      await create.waitFor({ state: 'visible' });
+      await win.click('#onboarding-back');
+    } else {
+      await win.locator('#passphrase-input').press('Escape');
+      await create.waitFor({ state: 'visible' });
+      await win.locator('#create-password').press('Escape');
+    }
+    await welcome.waitFor({ state: 'visible' });
+    await welcome.locator('[data-action="import"]:visible').first().click();
+    const importStep = win.locator('[data-step="import"]');
+    await importStep.waitFor({ state: 'visible' });
+
+    await expect(importStep.locator('.passphrase-status')).toHaveText('Off');
+    await importStep.locator('[data-action="open-passphrase"]').click();
+    await expect(win.locator('#passphrase-enabled')).not.toBeChecked();
+    await expect(win.locator('#passphrase-input')).toHaveValue('');
+    await expect(win.locator('#passphrase-confirm')).toHaveValue('');
+  });
+}
