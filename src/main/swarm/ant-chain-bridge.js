@@ -198,7 +198,9 @@ function logScanRangeCap(error, span = null) {
 // blocks' logs, so Ant would read a whole-history scan as empty (#496).
 //
 // The RPC quorum verifies every span it can (each endpoint within its learned
-// cap). A wider one, a wallet's first scan or a catch-up after more than
+// cap). A span m endpoints have answered stays the quorum's even when it
+// fails (members disagreeing, down or hanging): Ant is refused and retries,
+// as without Direct. A span no quorum is known to serve, a wallet's first scan or a catch-up after more than
 // about 14 hours offline, goes to Direct (#596): one endpoint, in practice
 // rpc.gnosischain.com, the only keyless Gnosis RPC that serves the full
 // history in one query, so Ant reads it in seconds rather than window by

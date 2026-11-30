@@ -4,10 +4,12 @@
 // is_range_limit_error needles match it (it halves its window), when it
 // arrives and which RPCs were asked.
 //
-// Only the RPC quorum answers Ant's log scans (#484): a log Ant never receives
-// is the one failure it cannot detect, so no single endpoint's answer settles
-// a range. Myotis serves no logs and Colibri proves only the logs it returns,
-// so neither is asked, and there is no single-endpoint Direct fallback.
+// The RPC quorum answers every span of Ant's log scans it serves (#484): a log
+// Ant never receives is the one failure it cannot detect, so no single
+// endpoint's answer settles a span a quorum serves. Myotis serves no logs and
+// Colibri proves only the logs it returns, so neither is asked. Sections 1 and
+// 2 run a read order without Direct; section 3 the default order, where a
+// span no quorum is known to serve goes on to Direct (#596).
 //
 // 1. Error ranking (chain-data-router createErrorKeeper + the bridge's
 //    rankLogScanError): range limit > timeout > possible range cap >
@@ -56,6 +58,7 @@ const {
   ANT_LOG_SCAN_SHRINK_NEEDLES,
   antErrorReply,
   antShrinksLogScanOn,
+  logScanQuorumMissing,
 } = require('./ant-chain-bridge');
 
 // Gnosis defaults: quorum k=3/m=2 at 5 s, which Ant's log scans widen, and the
@@ -984,6 +987,57 @@ describe('the default read order: a span no quorum can verify goes to Direct (#5
     expect(asked(got)).toEqual(['a', 'b', 'c']);
   });
 
+  // R1-F1: a span the quorum serves is never settled by one endpoint's word.
+  // When its members disagree, or two are down or hanging, the default order
+  // refuses it exactly as a quorum-only order does, and Direct is not asked.
+  test.each([
+    ['the default order', DEFAULT_ORDER],
+    ['a quorum-only order', QUORUM_ONLY],
+  ])('members that disagree on a span leave it unsettled (%s)', async (_name, order) => {
+    const answer = (logs) => ({ kind: 'logs', logs });
+    const got = await scan({ a: answer([]), b: answer(['X']), c: 'down' }, logsOver(5000), order);
+    expect(got.source).toBeUndefined();
+    expect(got.result).toBeUndefined();
+    expect(got).toMatchObject({ shrinks: false, at: 0 });
+    expect(asked(got)).toEqual(['a', 'b', 'c']);
+  });
+
+  test.each([
+    ['down', 'down', 0],
+    ['hanging', 'hang', SCAN_QUORUM_MS],
+  ])(
+    'two endpoints %s on a span a quorum served: refused, not answered by Direct',
+    async (_name, failure, at) => {
+      useEndpoints(
+        { a: 'success', b: ['success', failure], c: ['success', failure] },
+        DEFAULT_ORDER
+      );
+      expect(await scanOnce(logsOver(5000))).toMatchObject({ ...gotLogs, at: 0 });
+      const got = await scanOnce(logsOver(5000));
+      expect(got.source).toBeUndefined();
+      expect(got.at).toBeGreaterThanOrEqual(at);
+      // Direct would have reused a's answer: it never got the span.
+      expect(got.result).toBeUndefined();
+    }
+  );
+
+  // Nothing has shown that two endpoints serve the span: it is one no quorum
+  // is known to verify, and goes to Direct like a first scan.
+  test('two endpoints down on a span none of them has served: Direct answers', async () => {
+    const got = await scan({ a: 'success', b: 'down', c: 'down' }, logsOver(5000), DEFAULT_ORDER);
+    expect(got).toMatchObject({ result: LOGS, source: 'direct', at: 0 });
+    expect(asked(got)).toEqual(['a', 'b', 'c']);
+  });
+
+  // An endpoint that names a cap below the span no longer counts as serving
+  // it, whatever it answered before.
+  test('a provider that lowered its limit no longer counts toward the span', async () => {
+    useEndpoints({ a: 'success', b: ['success', 'rangesOver'], c: 'down' }, DEFAULT_ORDER);
+    expect(await scanOnce(logsOver(20_000))).toMatchObject({ ...gotLogs, at: 0 });
+    const got = await scanOnce(logsOver(20_000));
+    expect(got).toMatchObject({ result: LOGS, source: 'direct', at: 0 });
+  });
+
   test('the full-history endpoint down: Ant narrows to what one endpoint serves', async () => {
     const steps = await antScan({ a: 'down', b: PUBLICNODE_NOW, c: DRPC_NOW }, DEFAULT_ORDER);
     const last = steps[steps.length - 1];
@@ -1019,5 +1073,53 @@ describe('the default read order: a span no quorum can verify goes to Direct (#5
       expect(step).toMatchObject({ code: -32005, shrinks: true });
       expect(step.message).toMatch(/^Chain request failed: query matched too many logs/);
     }
+  });
+});
+
+// #1094 with the rounds of #596: the quorum counts each provider once, in every
+// round and in the votes carried between rounds. Two URLs at one provider (one
+// host, two keys) never agree with each other into a verified span.
+describe('one provider under two URLs (#1094)', () => {
+  const asked = (step) => step.fetches.map((entry) => entry.split('@')[0]);
+  const withAlias = (rpcs, readOrder, urls) => {
+    useEndpoints(rpcs, readOrder);
+    mockRegistry.getEndpoints.mockImplementation((_chainId, role) =>
+      role === 'prover' ? ['https://prover.example'] : urls
+    );
+  };
+
+  test.each([
+    ['the default order', DEFAULT_ORDER],
+    ['a quorum-only order', QUORUM_ONLY],
+  ])('an alias is never asked as a second quorum member (%s)', async (_name, order) => {
+    withAlias({ a: 'success', b: 'down' }, order, [
+      'https://a.example',
+      'https://a.example/second-key',
+      'https://b.example',
+    ]);
+    const got = await scanOnce(logsOver(5000));
+    expect(got.source).not.toBe('quorum');
+    // The quorum asks a and b once each; Direct reuses a's answer.
+    expect(asked(got)).toEqual(['a', 'b']);
+    if (order === DEFAULT_ORDER) expect(got).toMatchObject({ result: LOGS, source: 'direct' });
+  });
+
+  test('two URLs at one provider are no quorum: Ant is told why', async () => {
+    withAlias({ a: 'success' }, QUORUM_ONLY, [
+      'https://a.example',
+      'https://a.example/second-key',
+    ]);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const got = await scanOnce(logsOver(5000));
+      expect(got.message).toContain(
+        'RPC quorum needs 2 endpoints at distinct providers (2 listed, from 1 distinct provider)'
+      );
+      expect(got.shrinks).toBe(false);
+      expect(got.fetches).toEqual([]);
+    }
+    const error = new Error(
+      'RPC quorum needs 2 endpoints at distinct providers (2 listed, from 1 distinct provider)'
+    );
+    expect(logScanQuorumMissing(error)).toBe(true);
   });
 });

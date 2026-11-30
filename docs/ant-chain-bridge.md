@@ -34,8 +34,8 @@ froze the whole browser for 20-30 s; since
 worker thread.) A page's `eth_getLogs` therefore comes back `verified: true`
 when RPC quorum agrees and `verified: false` only when it falls through to
 direct RPC. Ant's log scans follow the same order without Myotis and Colibri:
-the RPC quorum verifies every span it can, and a span wider than any quorum
-can verify goes on to direct RPC, one endpoint, unverified (below). Ant's reads are
+the RPC quorum verifies every span it can, and a span no quorum is known to
+serve goes on to direct RPC, one endpoint, unverified (below). Ant's reads are
 background work: they use Myotis only when its single in-flight slot is idle
 and never queue for it, so the node's polling cannot push interactive
 wallet/app reads into queue-full fallback.
@@ -144,9 +144,14 @@ is not asked again, and its answer counts as a vote the new ones can agree
 with. The rounds share two quorum budgets (60 s for Ant's scans), so behind a
 long list of capped endpoints two full-history ones are still found and
 compared, and three endpoints that disagree do not stop a fourth from
-settling it, before anything unverified is accepted. When none can, the span goes on to direct RPC if it follows the quorum
-in the read order (the default; next section). Otherwise, or when no single
-endpoint serves the span either, Ant is told the widest span that can still
+settling it, before anything unverified is accepted. When none can, a span
+no quorum is known to serve goes on to direct RPC if it follows the quorum in
+the read order (the default; next section). A span is known to be served once
+`m` endpoints have answered one at least as wide (and named no smaller cap
+since); every member that answered in the failed request counts, so two that
+disagree always do. Such a span is never handed to direct RPC: when its
+quorum fails, it is refused exactly as in a read order without direct RPC.
+In that case, or when no single endpoint serves the span either, Ant is told the widest span that can still
 be served, as `-32005 query exceeds max block range N`, without any endpoint
 being asked, and halves its window towards it. Only when nothing can serve any
 span does Ant get an error it does not halve on, and it resumes the scan later
@@ -204,11 +209,16 @@ end the request (see the ranking rule below): another endpoint may serve the
 span. The router's own refusal, when nothing in the read order can serve the
 span, does.
 
-Every span a quorum can verify still is: a routine scan of the blocks since
-the last start stays verified as long as it is within what two independent
-endpoints serve (10,000 blocks, about 14 hours of Gnosis), and a quorum that
-fails for its own reasons falls back to direct RPC like any other read in
-Freedom. A catch-up after a longer time offline is a wide span too.
+Every span a quorum serves stays verified: a routine scan of the blocks since
+the last start is within what two independent endpoints serve (10,000 blocks,
+about 14 hours of Gnosis). When that quorum fails (its members disagree, or
+two are down or hanging), the scan is refused and Ant retries it later; one
+endpoint's word never settles a span two endpoints have been seen to serve,
+so an endpoint leaving out a log cannot win against one that lists it. Until
+two endpoints have answered a span that wide in this run (right after a
+start, with the others already down), a failed quorum still goes to direct
+RPC, as for a wide span. A catch-up after a longer time offline is a wide span
+too.
 
 **What is trusted.** Ant re-reads every batch and chequebook it finds through
 verified reads, so an endpoint that adds a log cannot mislead it. One that
@@ -385,7 +395,11 @@ the endpoints measured on 2026-11-09: a wallet's first scan in one request
 answered by direct RPC with the quorum member's answer reused, a wide span
 going straight to direct RPC once the caps are known, a narrow span still
 verified, the full-history endpoint down (Ant narrows to what one endpoint
-serves), every endpoint down, and a cut-short direct answer caught.
+serves), every endpoint down, a cut-short direct answer caught, and a span the
+quorum serves never settled by direct RPC: members that disagree, two members
+down or hanging after they served it, and a provider that lowered its limit.
+Its last section pins the quorum's distinct-provider rule (#1094) across the
+rounds: an alias of a member is never asked as a second one.
 `ant-chain-bridge.router.test.js` runs the real router behind the real
 bridge over loopback sockets with real timers for the same paths end to end
 (range limit, slow members inside the scan budget, a lone answer settling a

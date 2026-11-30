@@ -349,11 +349,15 @@ const colibriFaults = new Map();
 // pass rangeCapOf, i.e. the bundled Ant node's eth_getLogs through its bridge),
 // learned from the quorum's and Direct's requests alike:
 // `${chainId} ${url}` -> { refusedFrom, capUntil, slowFrom, slowUntil,
-// coolUntil }. refusedFrom is the smallest block span the endpoint refused as
-// a range limit, null while none was, and counts until capUntil. slowFrom is
-// the smallest span its own upstream timed out on, and counts only until
-// slowUntil (a short while: a busy moment is no range cap). coolUntil keeps an
-// endpoint that failed for its own reasons out of these scans for a while.
+// coolUntil, servedSpan }. refusedFrom is the smallest block span the endpoint
+// refused as a range limit, null while none was, and counts until capUntil.
+// slowFrom is the smallest span its own upstream timed out on, and counts only
+// until slowUntil (a short while: a busy moment is no range cap). coolUntil
+// keeps an endpoint that failed for its own reasons out of these scans for a
+// while. servedSpan is the widest span it has answered (0 while none), lowered
+// when it names a smaller cap: what tells a span a quorum can verify from one
+// it cannot (quorumServesLogSpan), so a quorum that fails on the first is
+// never settled by one endpoint's word.
 // Process-local like the adaptive state: nothing is saved, and a cap is
 // relearned with one refusal.
 const logRangeState = new Map();
@@ -761,16 +765,40 @@ function quorumLogSpan(chainId, urls, m, now) {
   return spans.length >= m ? spans[m - 1] : 0;
 }
 
+// Whether `m` of `urls` have answered a span at least `span` wide (and named
+// no smaller cap since): a span a quorum is known to verify. When its quorum
+// fails anyway (members disagreeing, or down or hanging), the span is refused
+// as in a read order without Direct, never handed to Direct (#596): one
+// endpoint's word settles only a span no quorum is known to serve. Every
+// member that answered in the failed request counts, so two that disagree
+// always make the span one a quorum serves.
+function quorumServesLogSpan(chainId, urls, m, span) {
+  const served = urls.filter(
+    (url) => (logRangeState.get(logRangeKey(chainId, url))?.servedSpan || 0) >= span
+  );
+  return served.length >= m;
+}
+
+const newLogRangeEntry = () => ({
+  refusedFrom: null,
+  capUntil: 0,
+  slowFrom: null,
+  slowUntil: 0,
+  coolUntil: 0,
+  servedSpan: 0,
+});
+
 // An answer ends a cooldown, and an answer at or above a cap clears it: the
-// provider raised its limit, or its upstream is no longer slow.
+// provider raised its limit, or its upstream is no longer slow. It also
+// records the widest span the endpoint has served.
 function noteLogRangeAnswer(chainId, url, span) {
   const key = logRangeKey(chainId, url);
-  const entry = logRangeState.get(key);
-  if (!entry) return;
+  const entry = logRangeState.get(key) || newLogRangeEntry();
   entry.coolUntil = 0;
   if (entry.refusedFrom !== null && span >= entry.refusedFrom) entry.refusedFrom = null;
   if (entry.slowFrom !== null && span >= entry.slowFrom) entry.slowFrom = null;
-  if (entry.refusedFrom === null && entry.slowFrom === null) logRangeState.delete(key);
+  entry.servedSpan = Math.max(entry.servedSpan || 0, span);
+  logRangeState.set(key, entry);
 }
 
 // Learn from one endpoint's failed log query. A block-range cap the caller's
@@ -791,13 +819,7 @@ function noteLogRangeFailure(chainId, url, span, error, { capOf, rank, learn = t
   // or bound them for the caller's next window either.
   if (!learn) return false;
   const key = logRangeKey(chainId, url);
-  const entry = logRangeState.get(key) || {
-    refusedFrom: null,
-    capUntil: 0,
-    slowFrom: null,
-    slowUntil: 0,
-    coolUntil: 0,
-  };
+  const entry = logRangeState.get(key) || newLogRangeEntry();
   let cap;
   try {
     cap = capOf(error, span);
@@ -817,6 +839,8 @@ function noteLogRangeFailure(chainId, url, span, error, { capOf, rank, learn = t
         ? cap + 1
         : Math.min(entry.refusedFrom, cap + 1);
     entry.capUntil = now + LOG_RANGE_CAP_TTL_MS;
+    // A provider that lowered its limit no longer serves what it once did.
+    entry.servedSpan = Math.min(entry.servedSpan || 0, cap);
     logRangeState.set(key, entry);
     return true;
   } else if (!clientTimeout && errorRank === ERROR_RANK.TIMEOUT) {
@@ -1813,9 +1837,13 @@ async function requestQuorum(chainId, method, params, options = {}) {
   // A round whose members failed has just taken them out (capped, cooling, or
   // failed in this scan); while another quorum with an endpoint not asked yet
   // can serve the same span, it is asked straight away, within the scan's
-  // quorum budget (LOG_SCAN_QUORUM_BUDGETS). When none can and Direct follows in the read order, the span goes on to
-  // Direct (#596), with the first answer a member gave, so Direct need not
-  // ask that endpoint again. Without Direct, the caller is told the widest
+  // quorum budget (LOG_SCAN_QUORUM_BUDGETS). When none can, a span no quorum
+  // is known to serve (fewer than m endpoints have answered one this wide:
+  // quorumServesLogSpan) goes on to Direct (#596) if it follows in the read
+  // order, with the first answer a member gave, so Direct need not ask that
+  // endpoint again. A span a quorum serves, and every span without Direct,
+  // stays the quorum's: when members disagree, or are down or hanging, one
+  // endpoint's word does not settle it. The caller is then told the widest
   // span a quorum can still verify, so it narrows to it instead of giving up
   // (one full-range endpoint down shrinks the scan to windows the capped ones
   // serve). Only when no quorum can serve any span does the caller get no
@@ -1825,27 +1853,35 @@ async function requestQuorum(chainId, method, params, options = {}) {
   const directAttempted = new Set();
   const directUnanswered = new Set();
   const handOff = (error) => {
-    if (!allowDirectFallback) return error;
     if (directFallback && !error.directFallback) error.directFallback = directFallback;
     error.directAttemptedUrls = [...directAttempted];
     error.directUnansweredUrls = [...directUnanswered];
     return error;
   };
+  // Marks the quorum's failure as final for the span: request() asks no
+  // Direct after it, and it carries no member answer for Direct to reuse.
+  const keepVerified = (error) => {
+    delete error.directFallback;
+    error.quorumServesSpan = true;
+    return error;
+  };
   const noQuorum = (lastError) => {
     const servable = quorumLogSpan(chainId, endpoints, m, Date.now());
+    const toDirect =
+      allowDirectFallback && !quorumServesLogSpan(chainId, endpoints, m, logRange.span);
     if (servable > 0 && servable < logRange.span) {
-      if (allowDirectFallback) {
+      if (toDirect) {
         return handOff(
           new SourceUnavailableError(`No RPC quorum can verify ${logRange.span} blocks`)
         );
       }
       const refusal = logRangeRefusal(servable);
       keeper.note(refusal);
-      return refusal;
+      return allowDirectFallback ? keepVerified(refusal) : refusal;
     }
-    return handOff(
-      lastError || new SourceUnavailableError(`No RPC quorum available for ${method}`)
-    );
+    const error = lastError || new SourceUnavailableError(`No RPC quorum available for ${method}`);
+    if (toDirect) return handOff(error);
+    return allowDirectFallback ? keepVerified(error) : error;
   };
   // The rounds share one deadline: a later round runs only on what is left of
   // it, and not at all once less than the configured quorum timeout is left
@@ -2271,6 +2307,9 @@ async function request(
   let directFallback = null;
   let directAttemptedUrls = [];
   let directUnansweredUrls = [];
+  // Set when the quorum failed a log span it is known to serve
+  // (requestQuorum's quorumServesSpan): Direct is not asked to settle it.
+  let quorumKeepsSpan = false;
   const keeper = createErrorKeeper(rankError);
   // A transaction lookup's deferred Colibri, and the unproven answer of a
   // later source waiting for its proof (see txLookupNeedsProof).
@@ -2281,6 +2320,10 @@ async function request(
     const routeKey = source === 'myotis' || source === 'colibri' || source === 'quorum'
       ? adaptiveRouteKey(source, chainId, method, params, routingContext)
       : null;
+    if (source === 'direct' && quorumKeepsSpan) {
+      failures.push('direct: not asked, a quorum verifies this log span');
+      continue;
+    }
     if (adaptiveSourceUnavailable(routeKey)) {
       failures.push(`${source}: temporarily bypassed for this app workload`);
       continue;
@@ -2386,7 +2429,9 @@ async function request(
       // Myotis's answer from verified state: serve it, never retry it at a
       // source that would have to ignore part of the request to differ.
       if (source === 'myotis' && (err.code === 3 || err.myotisRefusal)) throw err;
-      if (source === 'quorum') {
+      if (source === 'quorum' && err.quorumServesSpan) {
+        quorumKeepsSpan = true;
+      } else if (source === 'quorum') {
         if (err.directFallback) directFallback = err.directFallback;
         if (Array.isArray(err.directAttemptedUrls)) {
           directAttemptedUrls = err.directAttemptedUrls;
