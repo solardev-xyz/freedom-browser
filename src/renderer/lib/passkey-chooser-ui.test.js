@@ -169,8 +169,8 @@ describe('passkey chooser', () => {
 
   // R4-M1: these surfaces close on Escape from listeners that run after the
   // chooser's — menus.js's on `window`, which every `document` listener
-  // precedes; the context menus' and Agent mode menu's on `document`, but
-  // registered later in index.js — so `defaultPrevented` is still false when
+  // precedes; the context menus' on `document`, but registered later in
+  // index.js — so `defaultPrevented` is still false when
   // the chooser sees the press. Each is set open the way its own module does.
   const open = {
     hidden: (el) => (el.hidden = false),
@@ -188,7 +188,6 @@ describe('passkey chooser', () => {
     ['Nodes menu', 'bee-menu-dropdown', 'open'],
     ['tab context menu', 'tab-context-menu', 'shown'],
     ['page context menu', 'page-context-menu', 'shown'],
-    ['Agent mode menu', 'agent-mode-menu', 'hidden'],
   ])("Escape over an open %s is the menu's, not the chooser's", (_name, id, kind) => {
     const el = createElement('div');
     closed[kind](el);
@@ -202,6 +201,20 @@ describe('passkey chooser', () => {
     expect(api.respondToChooser).not.toHaveBeenCalled();
     closed[kind](el);
     // The next press, with the menu gone, cancels.
+    expect(keydown('Escape').preventDefault).toHaveBeenCalled();
+    expect(api.respondToChooser).toHaveBeenCalledWith({ id: 7, credentialId: null });
+  });
+
+  // R5-M1: agent-ui.js's Escape listener returns on `defaultPrevented`, so
+  // the chooser consuming the press can't also close an Agent surface — no
+  // double action to defer for. The mode menu is treated like the Agent
+  // model/approval/attachment popovers: Escape cancels the sign-in.
+  test('Escape over the open Agent mode menu cancels the sign-in', () => {
+    const menu = createElement('div');
+    menu.hidden = true;
+    els['agent-mode-menu'] = menu;
+    request();
+    menu.hidden = false;
     expect(keydown('Escape').preventDefault).toHaveBeenCalled();
     expect(api.respondToChooser).toHaveBeenCalledWith({ id: 7, credentialId: null });
   });
@@ -220,7 +233,6 @@ describe('passkey chooser', () => {
       'bee-menu-dropdown',
       'tab-context-menu',
       'page-context-menu',
-      'agent-mode-menu',
     ]) {
       expect(html).toContain(`id="${id}"`);
     }

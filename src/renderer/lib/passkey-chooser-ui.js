@@ -171,9 +171,13 @@ function showNext() {
 // - The hamburger menu, its Profiles flyout and the Nodes menu: menus.js
 //   handles their Escape on `window`, which a `document` listener always
 //   precedes. Opening one is a click, which does not answer the chooser.
-// - The tab and page context menus, and the Agent mode menu: their
-//   `document` listeners register after this one (initTabs,
-//   initPageContextMenu, initAgentUi run later in index.js).
+// - The tab and page context menus: their `document` listeners register
+//   after this one (initTabs, initPageContextMenu run later in index.js).
+//
+// Not listed: Agent surfaces (mode menu, session context menu, model/
+// approval/attachment popovers). agent-ui.js's Escape listener returns on
+// `defaultPrevented`, so the chooser's mark already stops it closing them —
+// no double action. They stay open while the sign-in is cancelled, all alike.
 const LATER_ESCAPE_SURFACES = [
   ['permission-popover', 'hidden'],
   ['popup-blocked-popover', 'hidden'],
@@ -183,7 +187,6 @@ const LATER_ESCAPE_SURFACES = [
   ['bee-menu-dropdown', 'open'],
   ['tab-context-menu', 'shown'],
   ['page-context-menu', 'shown'],
-  ['agent-mode-menu', 'hidden'],
 ];
 
 const isSurfaceOpen = ([id, kind]) => {
