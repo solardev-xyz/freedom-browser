@@ -197,9 +197,10 @@ export const initPasskeyChooserUi = () => {
   cancelBtn?.addEventListener('click', () => respond(null));
 
   // Escape cancels, and is consumed so navigation.js's window-level Escape
-  // does not also stop a page load. A modal dialog owns its own Escape (#306).
+  // does not also stop a page load. A modal dialog owns its own Escape (#306),
+  // and a press another chrome surface already consumed was aimed at it.
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || !active || isModalDialogOpen()) return;
+    if (e.key !== 'Escape' || e.defaultPrevented || !active || isModalDialogOpen()) return;
     e.preventDefault();
     respond(null);
   });

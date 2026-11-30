@@ -99,10 +99,7 @@ export const describePermissionRequest = (keys = [], appName = null) => {
   const unique = [...new Set(keys)];
   if (unique.includes('camera') && unique.includes('microphone')) {
     const rest = unique.filter((k) => k !== 'camera' && k !== 'microphone');
-    const phrases = [
-      'use your camera and microphone',
-      ...rest.map((k) => permissionPhrase(k, appName)),
-    ];
+    const phrases = ['use your camera and microphone', ...rest.map((k) => permissionPhrase(k, appName))];
     return phrases.join(' and ');
   }
   const phrases = unique.map((k) => permissionPhrase(k, appName));
@@ -286,12 +283,16 @@ const setPopoverOpen = (open) => {
  * Releasing shows the held prompt on the next task, never inline: release
  * happens inside the click or keydown that answered the chooser, and showing
  * it mid-dispatch would let that same event reach the click-away below.
+ * The indicator popover opens at the same anchor, so it is closed for the
+ * hold and the indicator does not reopen it until release: otherwise one
+ * Escape aimed at the popover would also cancel the passkey sign-in.
  *
  * @param {boolean} held
  */
 export const setPermissionPromptHeld = (held) => {
   if (held) {
     promptHeld = true;
+    closePermissionPopover();
     if (activePrompt) {
       const queue = activePrompt.type === 'os-denied' ? noticeQueue : pendingPrompts;
       queue.unshift(activePrompt);
@@ -477,6 +478,8 @@ export const initSitePermissionsUi = () => {
   indicatorBtn?.addEventListener('click', () => {
     if (!popoverEl) return;
     if (popoverEl.hidden) {
+      // The passkey chooser holds the anchor (see `setPermissionPromptHeld`).
+      if (promptHeld) return;
       renderPopover();
       setPopoverOpen(true);
     } else {

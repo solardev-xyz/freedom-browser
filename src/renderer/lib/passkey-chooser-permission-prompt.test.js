@@ -202,6 +202,37 @@ describe('passkey chooser and permission prompt on the same tab', () => {
     });
   });
 
+  const popoverVisible = () => els['permission-popover'].hidden === false;
+
+  test('the chooser closes an open indicator popover, which stays shut until release', () => {
+    click(els['permission-indicator']);
+    expect(popoverVisible()).toBe(true);
+    requestPasskey();
+    expect(chooserVisible()).toBe(true);
+    expect(popoverVisible()).toBe(false);
+    // The indicator cannot reopen it under the chooser.
+    click(els['permission-indicator']);
+    expect(popoverVisible()).toBe(false);
+    // So one Escape cancels the sign-in, and nothing else.
+    expect(pressEscape().defaultPrevented).toBe(true);
+    expect(passkeys.respondToChooser).toHaveBeenCalledWith({ id: 7, credentialId: null });
+    jest.runOnlyPendingTimers();
+    click(els['permission-indicator']);
+    expect(popoverVisible()).toBe(true);
+  });
+
+  test('an Escape another surface already consumed leaves the chooser open', () => {
+    requestPasskey();
+    const event = {
+      key: 'Escape',
+      defaultPrevented: true,
+      preventDefault() {},
+    };
+    fire('keydown', event);
+    expect(chooserVisible()).toBe(true);
+    expect(passkeys.respondToChooser).not.toHaveBeenCalled();
+  });
+
   test('a prompt arriving while the chooser is up waits for it', () => {
     requestPasskey();
     requestPermission();
