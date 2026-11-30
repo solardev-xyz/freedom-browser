@@ -81,7 +81,7 @@ const NODE_KEY_MISMATCH_MESSAGE =
  */
 async function getStorageOwner() {
   const keys = getDerivedKeys();
-  if (!keys?.beeWallet?.address) return fail(4100, 'vault_locked', VAULT_LOCKED_MESSAGE);
+  if (!keys?.beeWallet?.address) return fail(-32603, 'vault_locked', VAULT_LOCKED_MESSAGE);
   const owner = getAddress(keys.beeWallet.address);
   const res = await antApi.getAddresses({ timeoutMs: NODE_KEY_TIMEOUT_MS });
   if (!res.ok) {
@@ -310,7 +310,7 @@ async function signIn(pageUrl, params) {
   const owner = await getStorageOwner();
   if (!owner.ok) return owner;
   const keys = getDerivedKeys();
-  if (!keys?.beeWallet?.privateKey) return fail(4100, 'vault_locked', VAULT_LOCKED_MESSAGE);
+  if (!keys?.beeWallet?.privateKey) return fail(-32603, 'vault_locked', VAULT_LOCKED_MESSAGE);
   const address = owner.value.owner;
   const message = buildSiweMessage({
     scheme: url.protocol === 'http:' ? 'http' : 'https',

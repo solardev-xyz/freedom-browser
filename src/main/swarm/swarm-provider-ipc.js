@@ -732,7 +732,9 @@ function storageError(failure) {
   if (failure.code === 4900) {
     return { error: { ...ERRORS.NODE_UNAVAILABLE, message: failure.message, data: { reason: failure.reason } } };
   }
-  return { error: { ...ERRORS.INTERNAL_ERROR, message: failure.message } };
+  // `vault_locked` keeps its reason, so the site can ask the user to unlock.
+  const data = failure.reason ? { data: { reason: failure.reason } } : {};
+  return { error: { ...ERRORS.INTERNAL_ERROR, message: failure.message, ...data } };
 }
 
 async function handleGetStorageOwner(origin) {

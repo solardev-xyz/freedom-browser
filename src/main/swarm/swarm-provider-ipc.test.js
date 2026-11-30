@@ -3057,6 +3057,21 @@ describe('swarm-provider-ipc', () => {
       expect(result.result).toEqual({ owner: OWNER, identityMode: 'bee-wallet' });
     });
 
+    test('a locked vault is -32603 vault_locked, so the site can ask the user to unlock', async () => {
+      mockStorage.getStorageOwner.mockReturnValue({
+        ok: false,
+        code: -32603,
+        reason: 'vault_locked',
+        message: 'Vault is locked',
+      });
+      const result = await invokeProvider('swarm_getStorageOwner', undefined, ORIGIN);
+      expect(result.error).toEqual({
+        code: -32603,
+        message: 'Vault is locked',
+        data: { reason: 'vault_locked' },
+      });
+    });
+
     test('swarm_addBatch has the node adopt a checked batch and remembers it', async () => {
       mockGetStamps.mockResolvedValue([
         {
