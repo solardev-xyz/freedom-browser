@@ -503,6 +503,11 @@ const { setupApplicationMenu, stopHistoryMenuRefresh, updateTabMenuItems } = req
 const { registerWebContentsHandlers } = require('./webcontents-setup');
 const { registerClientCertificateHandler } = require('./client-certificate');
 const {
+  configureTouchIdPasskeys,
+  installPasskeyAccountChooser,
+  registerPasskeysIpc,
+} = require('./passkeys');
+const {
   createAgentNodeLifecycleTestOptions,
   createAgentNodeRequestTestOptions,
   createAgentWalletTestOptions,
@@ -673,6 +678,7 @@ async function bootstrap() {
   registerNetworkConfigIpc();
   registerDappPermissionsIpc();
   registerPermissionsIpc();
+  registerPasskeysIpc();
   registerExternalProtocolIpc();
   registerPopupBlockerIpc({
     // A dweb-link popup from a page in Agent custody stays in Agent custody.
@@ -781,6 +787,13 @@ async function bootstrap() {
   // deny-by-default for everything unhandled. Webviews don't set a
   // `partition` attribute, so the default session is the one they use.
   installPermissionHandlers(defaultSession);
+  // Touch ID passkeys (#5): on only in a macOS build that embeds the
+  // provisioning profile its keychain entitlement needs. Before the first
+  // window, whose webviews' boot switch reads the result. The account chooser
+  // goes on the default session either way: without it Electron cancels
+  // every sign-in that lists passkeys.
+  configureTouchIdPasskeys();
+  installPasskeyAccountChooser(defaultSession);
   // All webviews run on the default session (no partitions today), so this
   // one hook covers every download source — including the bzz:/ipfs:/ipns:
   // protocol handlers, whose responses route through Chromium's download
@@ -818,6 +831,8 @@ async function bootstrap() {
     });
     attachDownloadsManager(privateSession, { privatePartition: partition });
     installPermissionHandlers(privateSession, { privatePartition: partition });
+    // PRIVATE MODE GUARD (passkeys): cancels every account request.
+    installPasskeyAccountChooser(privateSession, { privatePartition: partition });
     // `.onion` routing is per-session: the PAC on the default session does
     // not cover this partition, so without this registration a private window
     // resolves *.onion DIRECT and hands the onion hostname to the system

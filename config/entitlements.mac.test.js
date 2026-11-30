@@ -13,13 +13,17 @@
 // refactor. This guards them.
 
 const fs = require('fs');
+const path = require('path');
 
 // The same parser the packaged-app assertion reads the expected key list with
 // (scripts/check-mac-entitlements.js, #370), so the source plist is understood
 // the one way in both places rather than by two copies that can drift.
 const {
   ENTITLEMENTS_PATH,
+  PASSKEYS_ENTITLEMENTS_PATH,
+  PASSKEYS_ENTITLEMENTS,
   parseEntitlementsPlist: parseEntitlements,
+  parsePlistDict,
 } = require('../scripts/check-mac-entitlements');
 const pkg = require('../package.json');
 
@@ -93,5 +97,64 @@ describe('macOS media entitlements and usage descriptions', () => {
     ['no dict at all', '<plist version="1.0"></plist>'],
   ])('the parser refuses %s', (_label, xml) => {
     expect(() => parseEntitlements(xml)).toThrow(/entitlements plist/);
+  });
+});
+
+// Touch ID passkeys (#5). `keychain-access-groups` is restricted: a Developer
+// ID app that carries it without an embedded provisioning profile does not
+// launch. So the default build config stays the base plist, and the passkeys
+// plist (used by the release workflow only together with the profile, see
+// scripts/build.js) is that plist plus exactly the three keys the profile
+// backs. Helpers never get them.
+describe('macOS passkeys entitlements', () => {
+  const base = parsePlistDict(fs.readFileSync(ENTITLEMENTS_PATH, 'utf8'));
+  const passkeys = parsePlistDict(fs.readFileSync(PASSKEYS_ENTITLEMENTS_PATH, 'utf8'));
+
+  test('the passkeys plist is the base plist plus exactly the keychain keys', () => {
+    expect(passkeys).toEqual({ ...base, ...PASSKEYS_ENTITLEMENTS });
+    expect(
+      Object.keys(passkeys)
+        .filter((key) => !(key in base))
+        .sort()
+    ).toEqual([
+      'com.apple.application-identifier',
+      'com.apple.developer.team-identifier',
+      'keychain-access-groups',
+    ]);
+  });
+
+  test('the keychain group, app id and team id name Freedom and its team', () => {
+    expect(passkeys['keychain-access-groups']).toEqual([
+      '46XPHRBLH5.baby.freedom.browser.webauthn',
+    ]);
+    expect(passkeys['com.apple.application-identifier']).toBe(`46XPHRBLH5.${pkg.build.appId}`);
+    expect(passkeys['com.apple.developer.team-identifier']).toBe('46XPHRBLH5');
+  });
+
+  test('the base plist grants none of them, and stays the default for app and helpers', () => {
+    for (const key of Object.keys(PASSKEYS_ENTITLEMENTS)) expect(base).not.toHaveProperty(key);
+    expect(pkg.build.mac.entitlements).toBe('config/entitlements.mac.plist');
+    expect(pkg.build.mac.entitlementsInherit).toBe('config/entitlements.mac.plist');
+    expect(pkg.build.mac).not.toHaveProperty('provisioningProfile');
+  });
+
+  test('only a build given the profile is signed with the passkeys plist', () => {
+    const build = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'build.js'), 'utf8');
+    const flagged = build.match(
+      /if \(provisioningProfile && platform === 'mac'\) \{[\s\S]*?\n\}\n/
+    );
+    expect(flagged).not.toBeNull();
+    expect(flagged[0]).toContain('-c.mac.provisioningProfile=${provisioningProfile}');
+    expect(flagged[0]).toContain("'-c.mac.entitlements=config/entitlements.mac.passkeys.plist'");
+    expect(build.match(/entitlements\.mac\.passkeys\.plist/g)).toHaveLength(2);
+    expect(flagged[0]).not.toContain('entitlementsInherit');
+  });
+
+  test.each([
+    ['a dict value', '<dict><key>a</key><dict></dict></dict>'],
+    ['an integer', '<dict><key>a</key><integer>1</integer></dict>'],
+    ['an array of non-strings', '<dict><key>a</key><array><true/></array></dict>'],
+  ])('the parser refuses %s', (_label, xml) => {
+    expect(() => parsePlistDict(xml)).toThrow(/entitlements plist/);
   });
 });

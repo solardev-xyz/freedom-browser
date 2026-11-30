@@ -581,25 +581,16 @@ window.addEventListener(
   true
 );
 
-// Sub-frames: the main process turns on nodeIntegrationInSubFrames for tab
-// webviews (webcontents-setup.js) only so that iframes — an embedded YouTube
-// player, say — get the scriptlets above, plus the digit-row zoom report.
-// Nothing else in this file is meant for them (wallet providers, freedomAPI,
-// context menu, cosmetic filtering all stay main-frame only, as before), so
-// stop here. Sandboxed preloads run
-// inside a function wrapper, which is what makes this top-level return legal.
-if (globalThis.window && globalThis.window.top !== globalThis.window) {
-  return;
-}
-
 // Per-load constants, delivered with the renderer process (#512): the main
 // process puts them on this webview's command line when it attaches
 // (src/main/webview-boot.js, webcontents-setup.js), so reading them here costs
 // no round trip to the main thread — before, each was a sync IPC that held the
 // page while the main process was busy. A renderer started without the switch
 // (or with a malformed one) falls back to the sync IPC, which still answers.
-// Keep in sync with WEBVIEW_BOOT_SWITCH in webview-boot.js (a sandboxed preload
-// cannot require it; webview-boot.test.js pins the two together).
+// Read in every frame, ahead of the sub-frame return, because the private-window
+// passkey guard below runs in iframes too. Keep in sync with
+// WEBVIEW_BOOT_SWITCH in webview-boot.js (a sandboxed preload cannot require it;
+// webview-boot.test.js pins the two together).
 const WEBVIEW_BOOT_SWITCH = '--freedom-webview-boot=';
 function readWebviewBoot() {
   try {
@@ -622,6 +613,95 @@ function readWebviewBoot() {
   }
 }
 const WEBVIEW_BOOT = readWebviewBoot();
+
+// ============================================
+// Passkeys in private windows (#5)
+// ============================================
+//
+// PRIVATE MODE GUARD (passkeys): with Touch ID passkeys on
+// (src/main/passkeys.js), a passkey created in a private window would be
+// orphaned. Electron writes it to the macOS keychain for good, but the
+// per-session secret that makes it usable lives in the window's in-memory
+// session and dies with it (electron/electron#52302), so the site can never
+// sign in with it again and nothing in Freedom can remove it. A private window
+// therefore does not offer Touch ID: creating a passkey that could be stored
+// on it is refused (a security key, `cross-platform`, still works) and
+// isUserVerifyingPlatformAuthenticatorAvailable() answers false, so sites
+// offer their other sign-in options.
+//
+// Hygiene, not a security boundary: a page that reaches an unpatched realm
+// (a fresh about:blank iframe) gets past it, and all it gains is a keychain
+// entry the user approved with Touch ID. A renderer started without the boot
+// switch has no guard either. Remove this once electron/electron#52302 ships.
+// It runs ahead of the sub-frame return below: an iframe can create passkeys
+// too.
+if (WEBVIEW_BOOT?.privatePasskeyGuard === true) {
+  try {
+    contextBridge.executeInMainWorld({
+      func: () => {
+        const message = "Passkeys can't be saved in private windows.";
+        const container = globalThis.CredentialsContainer?.prototype;
+        const create = container?.create;
+        if (typeof create === 'function') {
+          const guarded = {
+            async create(options) {
+              const publicKey = options?.publicKey;
+              if (
+                publicKey &&
+                publicKey.authenticatorSelection?.authenticatorAttachment !== 'cross-platform'
+              ) {
+                throw new DOMException(message, 'NotAllowedError');
+              }
+              return Reflect.apply(create, this, [options]);
+            },
+          };
+          Object.defineProperty(container, 'create', { value: guarded.create });
+        }
+        const credential = globalThis.PublicKeyCredential;
+        if (typeof credential === 'function') {
+          const answers = {
+            async isUserVerifyingPlatformAuthenticatorAvailable() {
+              return false;
+            },
+          };
+          Object.defineProperty(credential, 'isUserVerifyingPlatformAuthenticatorAvailable', {
+            value: answers.isUserVerifyingPlatformAuthenticatorAvailable,
+          });
+          const getClientCapabilities = credential.getClientCapabilities;
+          if (typeof getClientCapabilities === 'function') {
+            const capabilities = {
+              async getClientCapabilities() {
+                const reported = await Reflect.apply(getClientCapabilities, credential, []);
+                return {
+                  ...reported,
+                  passkeyPlatformAuthenticator: false,
+                  userVerifyingPlatformAuthenticator: false,
+                };
+              },
+            };
+            Object.defineProperty(credential, 'getClientCapabilities', {
+              value: capabilities.getClientCapabilities,
+            });
+          }
+        }
+      },
+    });
+  } catch (err) {
+    console.warn('[webview-preload] private-window passkey guard failed:', err);
+  }
+}
+
+// Sub-frames: the main process turns on nodeIntegrationInSubFrames for tab
+// webviews (webcontents-setup.js) only so that iframes — an embedded YouTube
+// player, say — get the scriptlets above, plus the digit-row zoom report and
+// the private-window passkey guard.
+// Nothing else in this file is meant for them (wallet providers, freedomAPI,
+// context menu, cosmetic filtering all stay main-frame only, as before), so
+// stop here. Sandboxed preloads run
+// inside a function wrapper, which is what makes this top-level return legal.
+if (globalThis.window && globalThis.window.top !== globalThis.window) {
+  return;
+}
 
 // EIP-6963's uuid is per page session: one per preload run (each document),
 // stable across requestProvider re-announcements, as the sync-IPC path mints

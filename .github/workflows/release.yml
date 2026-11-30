@@ -51,6 +51,16 @@ run-name: >-
 #   APPLE_TEAM_ID               team id (46XPHRBLH5 for Solar Dev Ltd)
 #   APPLE_APP_SPECIFIC_PASSWORD app-specific password for that Apple ID
 #
+# Optional, in the same environment:
+#   MAC_PROVISIONING_PROFILE    Developer ID provisioning profile for
+#                               baby.freedom.browser, base64-encoded. Turns on
+#                               Touch ID passkeys (#5): the build embeds it and
+#                               signs the app with
+#                               config/entitlements.mac.passkeys.plist, whose
+#                               keychain entitlement macOS only honours with
+#                               the profile. Unset, the build is unchanged and
+#                               passkeys use security keys only.
+#
 # electron-builder imports CSC_LINK into a temporary keychain on CI, and its
 # afterSign hook (scripts/after-sign.js) notarizes `Freedom.app` and staples
 # the ticket before the disk image is made, exactly like the maintainer flow
@@ -410,7 +420,22 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-        run: npm run dist -- --mac --arm64
+          MAC_PROVISIONING_PROFILE: ${{ secrets.MAC_PROVISIONING_PROFILE }}
+        # Touch ID passkeys (#5) need the provisioning profile: decoded outside
+        # the checkout, checked to be a signed profile, and handed to
+        # scripts/build.js, which embeds it and signs with the passkeys plist.
+        # Without it the build is exactly what it was before.
+        run: |
+          if [ -n "$MAC_PROVISIONING_PROFILE" ]; then
+            profile="$RUNNER_TEMP/freedom-developer-id.provisionprofile"
+            printf '%s' "$MAC_PROVISIONING_PROFILE" | base64 --decode > "$profile"
+            security cms -D -i "$profile" > /dev/null
+            export FREEDOM_MAC_PROVISIONING_PROFILE="$profile"
+            echo "Touch ID passkeys on: signing with the provisioning profile"
+          else
+            echo "::notice title=Touch ID passkeys off::MAC_PROVISIONING_PROFILE is not set, so this build has no provisioning profile and passkeys use security keys only."
+          fi
+          npm run dist -- --mac --arm64
 
       - name: Build unsigned (pipeline test)
         if: env.SIGNED != 'true'
