@@ -636,7 +636,9 @@ async function handleGetCapabilities(origin) {
         // While the node is still starting nobody knows yet whether Ant
         // spawns its own antd or reuses a node on the port: report what is
         // possible then, and let swarm_subscribe decide once it settles.
-        pssHistory: require('../ant-manager').isNodeSettled() ? nodeHasMailbox() : nodeMayHaveMailbox(),
+        pssHistory: require('../ant-manager').isNodeSettled()
+          ? nodeHasMailbox()
+          : nodeMayHaveMailbox(),
       },
       limits: {
         maxDataBytes: LIMITS.maxDataBytes,
@@ -2672,7 +2674,9 @@ function nodeMayHaveMailbox() {
 }
 
 function historyUnsupported() {
-  return invalidParams('history is not available on this node', 'unsupported_option', { option: 'history' });
+  return invalidParams('history is not available on this node', 'unsupported_option', {
+    option: 'history',
+  });
 }
 
 /**
