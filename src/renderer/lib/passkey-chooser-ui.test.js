@@ -167,6 +167,65 @@ describe('passkey chooser', () => {
     expect(api.respondToChooser).toHaveBeenCalledWith({ id: 7, credentialId: null });
   });
 
+  // R4-M1: these surfaces close on Escape from listeners that run after the
+  // chooser's — menus.js's on `window`, which every `document` listener
+  // precedes; the context menus' and Agent mode menu's on `document`, but
+  // registered later in index.js — so `defaultPrevented` is still false when
+  // the chooser sees the press. Each is set open the way its own module does.
+  const open = {
+    hidden: (el) => (el.hidden = false),
+    open: (el) => el.classList.add('open'),
+    shown: (el) => el.classList.remove('hidden'),
+  };
+  const closed = {
+    hidden: (el) => (el.hidden = true),
+    open: (el) => el.classList.remove('open'),
+    shown: (el) => el.classList.add('hidden'),
+  };
+  test.each([
+    ['hamburger menu', 'menu-dropdown', 'open'],
+    ['Profiles flyout', 'profile-menu', 'hidden'],
+    ['Nodes menu', 'bee-menu-dropdown', 'open'],
+    ['tab context menu', 'tab-context-menu', 'shown'],
+    ['page context menu', 'page-context-menu', 'shown'],
+    ['Agent mode menu', 'agent-mode-menu', 'hidden'],
+  ])("Escape over an open %s is the menu's, not the chooser's", (_name, id, kind) => {
+    const el = createElement('div');
+    closed[kind](el);
+    els[id] = el;
+    request();
+    open[kind](el);
+    // The menu's own (later) listener closes it; the sign-in carries on, and
+    // the press is left for that listener to consume.
+    expect(keydown('Escape').preventDefault).not.toHaveBeenCalled();
+    expect(visible()).toBe(true);
+    expect(api.respondToChooser).not.toHaveBeenCalled();
+    closed[kind](el);
+    // The next press, with the menu gone, cancels.
+    expect(keydown('Escape').preventDefault).toHaveBeenCalled();
+    expect(api.respondToChooser).toHaveBeenCalledWith({ id: 7, credentialId: null });
+  });
+
+  test('every surface the chooser defers to exists in the chrome markup', () => {
+    const html = require('fs').readFileSync(
+      require('path').join(__dirname, '../index.html'),
+      'utf8'
+    );
+    for (const id of [
+      'permission-popover',
+      'popup-blocked-popover',
+      'gateway-offer-popover',
+      'menu-dropdown',
+      'profile-menu',
+      'bee-menu-dropdown',
+      'tab-context-menu',
+      'page-context-menu',
+      'agent-mode-menu',
+    ]) {
+      expect(html).toContain(`id="${id}"`);
+    }
+  });
+
   test("a background tab's request waits for its tab", () => {
     request({ guestId: 2 });
     expect(visible()).toBe(false);

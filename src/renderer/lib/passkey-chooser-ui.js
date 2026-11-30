@@ -157,18 +157,44 @@ function showNext() {
   pushDebug(`[passkeys] chooser for ${active.relyingPartyId}: ${active.accounts.length} passkeys`);
 }
 
-// Address-bar popovers whose own Escape handler closes them. The permission
-// popover is also kept shut for the chooser's hold (setPermissionPromptHeld);
-// the pop-up-blocked (#442) and gateway-offer (#70) popovers can still be
-// opened over the chooser from their icons.
-const ADDRESS_BAR_POPOVER_IDS = [
-  'permission-popover',
-  'popup-blocked-popover',
-  'gateway-offer-popover',
+// Chrome surfaces that close on Escape from a listener that runs *after* the
+// chooser's, so their mark (`preventDefault`) is not yet set when the chooser
+// sees the press. While one is open over the chooser, the press is its, and
+// the chooser stands down until the next one — otherwise a single Escape
+// would both close that surface and cancel the sign-in.
+//
+// - Address-bar popovers (`hidden` attribute). The permission popover is also
+//   kept shut for the chooser's hold (setPermissionPromptHeld); the
+//   pop-up-blocked (#442) and gateway-offer (#70) popovers can still be
+//   opened over the chooser from their icons. Their listeners register on
+//   `document` after this one.
+// - The hamburger menu, its Profiles flyout and the Nodes menu: menus.js
+//   handles their Escape on `window`, which a `document` listener always
+//   precedes. Opening one is a click, which does not answer the chooser.
+// - The tab and page context menus, and the Agent mode menu: their
+//   `document` listeners register after this one (initTabs,
+//   initPageContextMenu, initAgentUi run later in index.js).
+const LATER_ESCAPE_SURFACES = [
+  ['permission-popover', 'hidden'],
+  ['popup-blocked-popover', 'hidden'],
+  ['gateway-offer-popover', 'hidden'],
+  ['menu-dropdown', 'open'],
+  ['profile-menu', 'hidden'],
+  ['bee-menu-dropdown', 'open'],
+  ['tab-context-menu', 'shown'],
+  ['page-context-menu', 'shown'],
+  ['agent-mode-menu', 'hidden'],
 ];
 
-const isAddressBarPopoverOpen = () =>
-  ADDRESS_BAR_POPOVER_IDS.some((id) => document.getElementById(id)?.hidden === false);
+const isSurfaceOpen = ([id, kind]) => {
+  const el = document.getElementById(id);
+  if (!el) return false;
+  if (kind === 'hidden') return el.hidden === false;
+  if (kind === 'open') return Boolean(el.classList?.contains('open'));
+  return Boolean(el.classList && !el.classList.contains('hidden'));
+};
+
+const isLaterEscapeSurfaceOpen = () => LATER_ESCAPE_SURFACES.some(isSurfaceOpen);
 
 const isValidRequest = (payload) =>
   payload &&
@@ -212,13 +238,13 @@ export const initPasskeyChooserUi = () => {
   // Escape cancels, and is consumed so navigation.js's window-level Escape
   // does not also stop a page load. A modal dialog owns its own Escape (#306),
   // and a press another chrome surface already consumed was aimed at it. So
-  // is one pressed while an address-bar popover is open over the chooser:
-  // those close on Escape from listeners registered after this one, so
-  // `defaultPrevented` cannot tell us, and the press would otherwise both
-  // close the popover and cancel the sign-in.
+  // is one pressed while a surface whose Escape listener runs after this one
+  // is open over the chooser (see LATER_ESCAPE_SURFACES): `defaultPrevented`
+  // cannot tell us, and the press would otherwise both close that surface
+  // and cancel the sign-in.
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape' || e.defaultPrevented || !active || isModalDialogOpen()) return;
-    if (isAddressBarPopoverOpen()) return;
+    if (isLaterEscapeSurfaceOpen()) return;
     e.preventDefault();
     respond(null);
   });
