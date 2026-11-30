@@ -428,6 +428,68 @@ describe('feed-store', () => {
       expect(getFeed('myapp.eth', 'toString')).toBeNull();
     });
 
+    test('getAllFeeds lists a feed named __proto__ next to other feeds', () => {
+      setFeed('myapp.eth', '__proto__', { topic: 't1', owner: 'o1', manifestReference: 'r1' });
+      setFeed('myapp.eth', 'blog', { topic: 't2', owner: 'o2', manifestReference: 'r2' });
+
+      const all = getAllFeeds('myapp.eth');
+      expect(Object.keys(all).sort()).toEqual(['__proto__', 'blog']);
+      expect(Object.hasOwn(all, '__proto__')).toBe(true);
+      expect(all['__proto__'].topic).toBe('t1');
+    });
+
+    test('a feed named __proto__ survives a reload from disk', () => {
+      setFeed('myapp.eth', '__proto__', { topic: 't1', owner: 'o1', manifestReference: 'r1' });
+      setFeed('myapp.eth', 'blog', { topic: 't2', owner: 'o2', manifestReference: 'r2' });
+      _resetCache();
+
+      expect(getFeed('myapp.eth', '__proto__').topic).toBe('t1');
+      expect(Object.keys(getAllFeeds('myapp.eth')).sort()).toEqual(['__proto__', 'blog']);
+    });
+
+    test('a feed named __proto__ survives sanitizing the store and the next save', () => {
+      setFeed('myapp.eth', '__proto__', { topic: 't1', owner: 'o1', manifestReference: 'r1' });
+      setFeed('myapp.eth', 'blog', { topic: 't2', owner: 'o2', manifestReference: 'r2' });
+
+      // An invalid sibling origin makes validateV2Store rebuild every entry
+      // through sanitizeV2OriginEntry on the next load.
+      const stored = readFeedsFile();
+      stored.origins['bad.eth'] = 5;
+      fs.writeFileSync(getFeedsFilePath(), JSON.stringify(stored), 'utf-8');
+      _resetCache();
+
+      expect(getFeed('myapp.eth', '__proto__').topic).toBe('t1');
+      setFeed('myapp.eth', 'x', { topic: 't3', owner: 'o3', manifestReference: 'r3' });
+
+      const saved = readFeedsFile();
+      expect(Object.keys(saved.origins['myapp.eth'].feeds).sort()).toEqual(['__proto__', 'blog', 'x']);
+      _resetCache();
+      expect(getFeed('myapp.eth', '__proto__').topic).toBe('t1');
+    });
+
+    test('v1 migration keeps a feed named __proto__', () => {
+      // Written as raw JSON: an object literal with a __proto__ key would set
+      // the prototype instead of creating the key.
+      fs.writeFileSync(getFeedsFilePath(), `{
+        "version": 1,
+        "nextPublisherKeyIndex": 1,
+        "origins": {
+          "old.eth": {
+            "identityMode": "app-scoped",
+            "publisherKeyIndex": 0,
+            "feeds": {
+              "__proto__": { "topic": "t1", "owner": "o1", "manifestReference": "r1" },
+              "blog": { "topic": "t2", "owner": "o2", "manifestReference": "r2" }
+            }
+          }
+        }
+      }`, 'utf-8');
+      _resetCache();
+
+      expect(getFeed('old.eth', '__proto__').topic).toBe('t1');
+      expect(Object.keys(getAllFeeds('old.eth')).sort()).toEqual(['__proto__', 'blog']);
+    });
+
     test('getFeed returns null for unknown feed', () => {
       expect(getFeed('myapp.eth', 'unknown')).toBeNull();
     });

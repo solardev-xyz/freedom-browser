@@ -192,7 +192,8 @@ function getOwnFeed(feeds, feedName) {
 }
 
 // Assignments to a plain object's `__proto__` change its prototype instead
-// of storing a feed. Keep the per-origin map prototype-free.
+// of storing a feed. Every map keyed by feed name (the stored map, the
+// copies built on load/migration, the getAllFeeds result) is prototype-free.
 function ownFeedsMap(feeds) {
   return Object.assign(Object.create(null), isPlainObject(feeds) ? feeds : {});
 }
@@ -228,7 +229,7 @@ function migrateV1OriginEntry(entry) {
   const grantedAt = entry.grantedAt || Date.now();
   const publisherKeyIndex = entry.identityMode === 'app-scoped' ? entry.publisherKeyIndex : null;
   const identity = createIdentity(entry.identityMode, publisherKeyIndex, grantedAt);
-  const feeds = {};
+  const feeds = Object.create(null);
 
   if (entry.feeds !== undefined && !isPlainObject(entry.feeds)) {
     throw new Error('Invalid v1 feed map');
@@ -320,7 +321,7 @@ function sanitizeV2OriginEntry(origin, entry) {
     throw new Error(`Invalid active identity for origin: ${origin}`);
   }
 
-  const feeds = {};
+  const feeds = Object.create(null);
   if (entry.feeds !== undefined && !isPlainObject(entry.feeds)) {
     log.error(`[FeedStore] Replacing invalid feed map for ${origin}`);
   } else {
@@ -894,8 +895,8 @@ function getAllFeeds(origin) {
   const store = loadFeeds();
   const key = normalizeOrigin(origin);
   const feeds = store.origins[key]?.feeds;
-  if (!feeds) return {};
-  const result = {};
+  const result = Object.create(null);
+  if (!feeds) return result;
   for (const [name, feed] of Object.entries(feeds)) {
     result[name] = { ...feed };
   }
