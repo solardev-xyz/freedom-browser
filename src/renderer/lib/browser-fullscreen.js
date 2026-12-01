@@ -23,19 +23,42 @@
  * re-sends the state on `did-finish-load`, which can land while the chrome's
  * async start-up is still awaiting settings, and a report with no listener
  * yet is simply lost. One that arrives early is held and applied on init.
+ *
+ * Free Mode (the toggle at the tab strip's top right, View → Toggle Free
+ * Mode, or its shortcut) hides the chrome the same way while the window stays
+ * a window, for screen recordings and live streams. Main reports it on its
+ * own channel; either state puts `browser-fullscreen` on the body, so every
+ * rule that hides the chrome for full screen covers it too, and Free Mode
+ * additionally carries `browser-free-mode`. Full screen shows an exit hint
+ * when it starts; Free Mode shows none, as anything on screen as it starts
+ * would be in the recording. Pointing at the very top edge asks main to reveal a
+ * thin bar to move the window by; main also folds it, the moment the pointer
+ * leaves (src/main/browser-fullscreen.js has why main does both). On a
+ * Wayland session the chrome decides when it folds, from where the pointer
+ * arrives next (see `initBrowserFullscreen`).
  */
 
 import { formatAccelerator, getEffectiveAccelerator } from './shortcuts.js';
 
 const BODY_CLASS = 'browser-fullscreen';
+const FREE_MODE_CLASS = 'browser-free-mode';
+// Height of the #free-mode-sensor strip (fullscreen.css).
+const TOP_EDGE_ROWS = 6;
 // How long the "press … to exit" hint stays up after entering, like Chrome's.
 export const EXIT_HINT_MS = 4000;
 
 let active = false;
+let fullscreen = false;
+let freeMode = false;
 let hintTimer = null;
 let listening = false;
 let applyState = null;
+let applyFreeMode = null;
 let pendingState = null;
+let pendingFreeMode = null;
+// Whether the Free Mode bar is a native drag region rather than moving the
+// window through main (a Wayland session; main has why).
+let nativeDrag = false;
 
 const exitHintText = (platform) => {
   const key = formatAccelerator(getEffectiveAccelerator('view.fullscreen'), platform);
@@ -50,15 +73,16 @@ const hideHint = (hint) => {
   if (hint) hint.hidden = true;
 };
 
-const showHint = (hint, platform) => {
+const showHint = (hint, text) => {
   if (!hint) return;
-  hint.textContent = exitHintText(platform);
+  hint.textContent = text;
   hint.hidden = false;
   clearTimeout(hintTimer);
   hintTimer = setTimeout(() => hideHint(hint), EXIT_HINT_MS);
 };
 
-export const isBrowserFullscreen = () => active;
+export const isBrowserFullscreen = () => fullscreen;
+export const isFreeMode = () => freeMode;
 
 /**
  * Start listening for the window's full-screen reports. Call as early as the
@@ -70,6 +94,11 @@ export function listenForFullscreenChanges(api = window.electronAPI) {
   api.onFullscreenChanged((isFullScreen) => {
     if (applyState) applyState(isFullScreen);
     else pendingState = isFullScreen;
+  });
+  api.onFreeModeChanged?.((isFreeModeNow, isNativeDrag) => {
+    nativeDrag = isNativeDrag === true;
+    if (applyFreeMode) applyFreeMode(isFreeModeNow);
+    else pendingFreeMode = isFreeModeNow;
   });
 }
 
@@ -85,9 +114,78 @@ export function initBrowserFullscreen({
   platform = window.electronAPI?.platform,
 } = {}) {
   const hint = document.getElementById('fullscreen-exit-hint');
+  const api = window.electronAPI;
+  const bar = document.getElementById('free-mode-bar');
+  // The bar slides rather than appearing and vanishing (fullscreen.css), so
+  // it is shown by a class, not by `hidden`, which would cut the slide out.
+  const isRevealed = () => Boolean(bar?.classList?.contains('revealed'));
+  const setRevealed = (on) => {
+    bar?.classList?.toggle('revealed', on);
+    if (!on) endDrag();
+  };
+  const revealBar = () => {
+    if (freeMode && !fullscreen && bar && !isRevealed()) api?.revealFreeModeBar?.();
+  };
+  const sensor = document.getElementById('free-mode-sensor');
+  sensor?.addEventListener?.('mouseenter', revealBar);
+  sensor?.addEventListener?.('mousemove', revealBar);
+  // A frameless Linux window (tabsInTitlebar) keeps its top rows, 0-4 as
+  // measured under X11, as its resize border, over the sensor. The chrome
+  // gets no pointer there, only the pointer leaving the document, with no
+  // element it went to and a row at the very top: that asks for the bar too.
+  // Main checks the cursor itself before showing it (src/main/
+  // browser-fullscreen.js), so leaving through an OS title bar reveals nothing.
+  document.addEventListener?.('mouseout', (event) => {
+    if (!event.relatedTarget && event.clientY >= 0 && event.clientY < TOP_EDGE_ROWS) revealBar();
+  });
+  // Where main cannot read the cursor (Wayland), the chrome says when the
+  // pointer has left the bar. Not on the bar's own mouseleave: the bar is a
+  // drag region there, which the chrome sees no pointer over, so the pointer
+  // reaching it from the toggle reads as leaving, and its leaving the drag
+  // region for the page fires nothing on the bar. Arriving anywhere else in
+  // the chrome does fire, the page's webview included, so that folds it. A
+  // pointer that leaves the window from the bar keeps it up until it comes
+  // back to the page.
+  document.addEventListener?.('mouseover', (event) => {
+    if (nativeDrag && isRevealed() && !bar?.contains?.(event.target)) api?.foldFreeModeBar?.();
+  });
+  api?.onFreeModeBarChanged?.((revealed) => {
+    setRevealed(revealed && freeMode && !fullscreen);
+  });
+  // The bar moves the window itself (main has why it is not a drag region).
+  // The pointer is captured on press, so the drag carries on when the pointer
+  // outruns the bar onto the page.
+  let dragging = false;
+  const onToggle = (event) => Boolean(event.target?.closest?.('.free-mode-toggle'));
+  const endDrag = () => {
+    if (!dragging) return;
+    dragging = false;
+    api?.dragFreeModeBar?.('end');
+  };
+  bar?.addEventListener?.('pointerdown', (event) => {
+    if (nativeDrag || event.button !== 0 || onToggle(event)) return;
+    dragging = true;
+    bar.setPointerCapture?.(event.pointerId);
+    api?.dragFreeModeBar?.('start');
+  });
+  bar?.addEventListener?.('pointermove', () => {
+    if (dragging) api?.dragFreeModeBar?.('move');
+  });
+  bar?.addEventListener?.('pointerup', endDrag);
+  bar?.addEventListener?.('lostpointercapture', endDrag);
+  // As on a title bar: a double click zooms the window (a native drag
+  // region already does that itself).
+  bar?.addEventListener?.('dblclick', (event) => {
+    if (!nativeDrag && !onToggle(event)) api?.maximizeWindow?.();
+  });
 
-  const apply = (isFullScreen) => {
-    const next = isFullScreen === true;
+  for (const id of ['free-mode-toggle', 'free-mode-bar-toggle']) {
+    document.getElementById(id)?.addEventListener?.('click', () => api?.toggleFreeMode?.());
+  }
+
+  // The chrome is hidden while either state holds.
+  const conceal = (next) => {
+    document.body.classList.toggle(FREE_MODE_CLASS, freeMode && !fullscreen);
     if (next === active) return;
     active = next;
     document.body.classList.toggle(BODY_CLASS, active);
@@ -108,19 +206,42 @@ export function initBrowserFullscreen({
           (toolbar?.contains?.(focused) || workspaceNav?.contains?.(focused))) {
         focused.blur?.();
       }
-      showHint(hint, platform);
     } else {
       hideHint(hint);
     }
   };
 
+  const apply = (isFullScreen) => {
+    const next = isFullScreen === true;
+    if (next === fullscreen) return;
+    fullscreen = next;
+    conceal(fullscreen || freeMode);
+    if (fullscreen) showHint(hint, exitHintText(platform));
+    else if (freeMode) hideHint(hint);
+  };
+
+  const setFreeMode = (isFreeModeNow) => {
+    const next = isFreeModeNow === true;
+    bar?.classList?.toggle('native-drag', nativeDrag);
+    if (next === freeMode) return;
+    freeMode = next;
+    if (!freeMode) setRevealed(false);
+    conceal(fullscreen || freeMode);
+  };
+
   applyState = apply;
+  applyFreeMode = setFreeMode;
   listenForFullscreenChanges();
   if (pendingState !== null) {
     const held = pendingState;
     pendingState = null;
     apply(held);
   }
+  if (pendingFreeMode !== null) {
+    const held = pendingFreeMode;
+    pendingFreeMode = null;
+    setFreeMode(held);
+  }
 
-  return { apply };
+  return { apply, setFreeMode };
 }

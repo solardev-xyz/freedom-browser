@@ -1079,6 +1079,38 @@ describe('Agent UI', () => {
     }
   });
 
+  test('keeps the compact layout following resizes in Free Mode, not in real full screen', async () => {
+    const ctx = await loadAgentUi({ windowGlobals: { innerWidth: 1280 } });
+    const resize = () => window.addEventListener.mock.calls
+      .filter(([type]) => type === 'resize')
+      .forEach(([, handler]) => handler());
+    const body = ctx.document.body;
+    const closed = () => body.classList.contains('agent-session-sidebar-closed');
+    ctx.elements['agent-toggle-btn'].dispatch('click');
+    ctx.emit({ type: 'run_started', runId: 'run_free', conversationId: 'free_test', userText: 'Plan a trip' });
+    ctx.elements['agent-first-toggle'].dispatch('click');
+    expect(closed()).toBe(false);
+
+    // Real full screen: its resize is temporary, the pane state is kept.
+    body.classList.add('browser-fullscreen');
+    window.innerWidth = 1000;
+    resize();
+    expect(closed()).toBe(false);
+    body.classList.remove('browser-fullscreen');
+    window.innerWidth = 1280;
+    resize();
+
+    // Free Mode carries the same class, but the window is a window the user
+    // resizes: the layout follows, so it is right on leaving.
+    body.classList.add('browser-fullscreen', 'browser-free-mode');
+    window.innerWidth = 1000;
+    resize();
+    expect(closed()).toBe(true);
+    window.innerWidth = 1280;
+    resize();
+    expect(closed()).toBe(false);
+  });
+
   test('restores the sessions column the compact layout closed once the window widens again', async () => {
     const ctx = await loadAgentUi({ windowGlobals: { innerWidth: 1280 } });
     const resize = () => window.addEventListener.mock.calls
