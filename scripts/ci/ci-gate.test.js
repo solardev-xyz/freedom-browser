@@ -656,10 +656,9 @@ describe('the self-hosted Linux runners', () => {
   // The container cannot host `e2e-agent-linux`, `e2e-desktop` or `zizmor`:
   // an AppArmor profile load on the host, user namespaces for the
   // preview-network-isolation qualification, and `pip` for zizmor-action's
-  // install. `e2e-live`'s Bee and
-  // IPFS nodes need the real network, which the containers' isolated network
-  // (no inbound connections) does not give them. `myotis-native-e2e` has not
-  // been qualified on the self-hosted runners yet.
+  // install. `e2e-live`'s Bee and IPFS nodes need the real network, which the
+  // containers' isolated network (no inbound connections) does not give them.
+  // `myotis-native-e2e` has not been qualified on the self-hosted runners yet.
   const HOSTED_ONLY_JOBS = [
     'e2e-agent-linux',
     'e2e-desktop',
