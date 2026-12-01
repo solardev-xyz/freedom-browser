@@ -289,7 +289,8 @@ and purchases keep their normal approval steps.
 ## Wallet and dApp Integration
 
 - **Multiple Accounts**: Create and manage software wallets per profile.
-- **Derivation Paths**: Add an account at a Ledger Live, MetaMask or Legacy (MEW / MyCrypto) path, or a custom one, to reach addresses from a seed used in another wallet. Paths holding Freedom's own node, publishing and site encryption keys can't be added, which includes MetaMask's second account (`m/44'/60'/0'/0/1`), the Swarm node wallet.
+- **Derivation Paths**: Add an account at a Ledger Live, MetaMask or Legacy (MEW / MyCrypto) path, or a custom one, to reach addresses from a seed used in another wallet. You can also pick a path when importing a recovery phrase, and the account is added next to the main wallet. Paths holding Freedom's own node, publishing and site encryption keys can't be added, which includes MetaMask's second account (`m/44'/60'/0'/0/1`), the Swarm node wallet.
+- **BIP-39 Passphrase**: Add a passphrase (the "25th word") when creating a wallet or importing a recovery phrase, under Advanced. It changes every key the seed gives, node, publishing and site encryption keys included. It's stored in the encrypted vault, so unlocking and Touch ID work as usual, and the recovery phrase screen shows it with the words. Restoring needs both, and a wrong passphrase gives a different, empty wallet with no error, so importing shows the address first. An existing vault can't gain one, because every key would change; use a second profile to hold that wallet.
 - **Ledger Support**: Connect Ledger Ethereum accounts over USB and confirm signatures and transactions on the device.
 - **Phone Signing**: Pair your phone by QR code and approve signatures and transactions there — wallet requests are relayed to the phone over an end-to-end encrypted OpenLV channel via the hosted bridge, and every returned signature is verified before use.
 - **Ethereum Provider**: Sites can request wallet access, signatures, and transactions through the permissioned `window.ethereum` provider.
@@ -372,9 +373,10 @@ Access built-in browser pages using the `freedom://` protocol:
 ### Experimental Claude subscription connection
 
 The Agent's Anthropic setup also offers an installed Claude Code connection for
-personal Pro/Max subscriptions. It uses the CLI's existing login and Freedom's
-normal tools, approvals, helpers, codemode and conversation UI. Managed installations
-are not supported. See [setup and qualification](agent-claude-subscription.md).
+Pro, Max, Team and Enterprise subscriptions. It uses the CLI's existing login and
+Freedom's normal tools, approvals, helpers, codemode and conversation UI. Organization
+policies apply, and organization scripts may run outside Freedom's approval controls;
+this is disclosed before connecting and in the connection settings. See [setup and qualification](agent-claude-subscription.md).
 
 ### Experimental custom AI connections
 
