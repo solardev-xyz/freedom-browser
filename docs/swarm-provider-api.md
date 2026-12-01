@@ -385,7 +385,10 @@ does not depend on how a later version normalizes the address. Identities
 created before this recipe keep their counter-numbered keys
 (`m/44'/73406'/{publisherKeyIndex}'/0/0`); those can't be restored from the
 phrase alone. Like the site encryption key, these keys follow the permission
-key, so a redeployed `bzz://<ref>` site gets new ones.
+key, so a redeployed `bzz://<ref>` site gets new ones. They come from the
+whole BIP-39 seed, passphrase included, the same seed the wallet uses: a
+wallet with a passphrase has its own site keys, and restoring them needs the
+phrase and the passphrase. With no passphrase they are exactly the SWIP's.
 
 Messaging is different: PSS decrypts with the **node's** key, so
 `swarm_getMessagingIdentity` always reports `identityMode: 'bee-wallet'`, and

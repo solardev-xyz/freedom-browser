@@ -517,13 +517,15 @@ async function getPublisherKey(originIndex) {
  */
 async function getSitePublisherKey(site, index) {
   const identity = await loadIdentityModule();
-  const mnemonic = identity.getMnemonic();
+  // The whole seed, passphrase included, like the wallet: the keys follow the
+  // active wallet, and with no passphrase they are the words' own (#1155).
+  const secret = identity.getSeedSecret();
 
-  if (!mnemonic) {
+  if (!secret) {
     throw new Error('Vault must be unlocked to derive publisher keys');
   }
 
-  return identity.deriveSitePublisherKey(mnemonic, site, index);
+  return identity.deriveSitePublisherKey(secret, site, index);
 }
 
 /**

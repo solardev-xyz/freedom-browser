@@ -320,16 +320,17 @@ function sitePublisherKeyPath(site, index) {
 /**
  * Derive a site's publisher key number `index`: a secp256k1 key that signs
  * the site's feeds and single-owner chunks (an app-scoped identity).
- * @param {string} mnemonic - BIP-39 mnemonic
+ * Like every other key, it comes from the whole seed, passphrase included:
+ * a wallet with a BIP-39 passphrase gets its own site keys, so the keys
+ * follow the active wallet, and the words alone can't produce them. With no
+ * passphrase the seed is the words' own, so these keys are the SWIP's.
+ * @param {SeedSecret} secret
  * @param {string} site - The site's permission key
  * @param {number} index - The site's identity number
  * @returns {Object} { privateKey, publicKey, address, path }
  */
-function deriveSitePublisherKey(mnemonic, site, index) {
-  if (!isValidMnemonic(mnemonic)) {
-    throw new Error('Invalid mnemonic');
-  }
-  return deriveEthereumKey(mnemonic, sitePublisherKeyPath(site, index));
+function deriveSitePublisherKey(secret, site, index) {
+  return deriveEthereumKey(secret, sitePublisherKeyPath(site, index));
 }
 
 /**

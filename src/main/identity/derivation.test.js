@@ -552,6 +552,17 @@ describe('derivation', () => {
       );
     });
 
+    test('changes each site publisher key too, and no passphrase keeps the pinned one', () => {
+      const withIt = deriveSitePublisherKey(SECRET, 'myapp.eth', 0);
+      expect(withIt.address).not.toBe('0x503f3954CD2F37dc3d30C870BB0bfCAcEbe280e1');
+      expect(withIt.privateKey).toBe(
+        deriveEthereumKey(SECRET, sitePublisherKeyPath('myapp.eth', 0)).privateKey
+      );
+      expect(
+        deriveSitePublisherKey({ mnemonic: TEST_MNEMONIC, passphrase: '' }, 'myapp.eth', 0).address
+      ).toBe('0x503f3954CD2F37dc3d30C870BB0bfCAcEbe280e1');
+    });
+
     test.each([
       ['a lone low surrogate', '\udc00x'],
       ['a lone high surrogate', 'x\ud800'],
