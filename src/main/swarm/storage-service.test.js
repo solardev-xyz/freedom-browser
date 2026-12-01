@@ -281,6 +281,25 @@ describe('swarm_getStorageStatus', () => {
       },
     ]);
   });
+
+  test('a batch the network is still learning of is propagating, not unusable', () => {
+    const stamp = {
+      batchId: BATCH,
+      depth: 17,
+      usable: false,
+      sizeBytes: 1000,
+      remainingBytes: 1000,
+      ttlSeconds: 86_400,
+    };
+    const reasons = [true, false].map(
+      (pending) =>
+        storage.storageStatus([{ batchId: BATCH, relay: null }], [{ ...stamp, pending }], OWNER)[0]
+    );
+    expect(reasons.map((b) => [b.usable, b.reason])).toEqual([
+      [false, 'propagating'],
+      [false, 'not-usable'],
+    ]);
+  });
 });
 
 describe('swarm_signIn', () => {

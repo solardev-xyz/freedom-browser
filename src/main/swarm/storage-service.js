@@ -263,6 +263,9 @@ function storageStatus(added, stamps, owner) {
     if (!s) reason = 'not-on-node';
     else if (!usable && s.ttlSeconds === 0) reason = 'expired';
     else if (!usable && s.remainingBytes === 0) reason = 'full';
+    // Just bought (or just connected): the storers learn of a batch within
+    // ~70 s, and Ant already takes uploads for it.
+    else if (!usable && s.pending === true) reason = 'propagating';
     else if (!usable) reason = 'not-usable';
     return {
       batchId,

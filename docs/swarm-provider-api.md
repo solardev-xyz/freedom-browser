@@ -1025,8 +1025,10 @@ be read or the node can't adopt batches (an older Ant).
 
 The batches this origin added, as the node reports them now:
 `{ batchId, owner, depth, capacityBytes, usedBytes, expiresAt, relay, usable,
-reason }`. `reason` is `expired`, `full`, `not-usable` or `not-on-node` when
-`usable` is false. `expiresAt` is an estimate at today's storage price.
+reason }`. `reason` is `expired`, `full`, `propagating`, `not-usable` or
+`not-on-node` when `usable` is false. `propagating` is a batch bought or
+connected moments ago: the network learns of it within about 70 seconds, and
+uploads already work. `expiresAt` is an estimate at today's storage price.
 
 #### `swarm_signIn { nonce, expirationTime? }` → `{ message, signature, address }` (storage tier, prompts per call)
 
