@@ -509,6 +509,26 @@ async function getPublisherKey(originIndex) {
 }
 
 /**
+ * Derive a site's publisher key number `index` (identity/derivation.js
+ * deriveSitePublisherKey, #1155). Vault must be unlocked; derived on demand.
+ * @param {string} site - The site's permission key
+ * @param {number} index - The site's identity number
+ * @returns {Promise<Object>} { privateKey, publicKey, address, path }
+ */
+async function getSitePublisherKey(site, index) {
+  const identity = await loadIdentityModule();
+  // The whole seed, passphrase included, like the wallet: the keys follow the
+  // active wallet, and with no passphrase they are the words' own (#1155).
+  const secret = identity.getSeedSecret();
+
+  if (!secret) {
+    throw new Error('Vault must be unlocked to derive publisher keys');
+  }
+
+  return identity.deriveSitePublisherKey(secret, site, index);
+}
+
+/**
  * Derive a site's encryption key (key agreement only, see
  * identity/derivation.js deriveSiteEncryptionKey). Vault must be unlocked.
  * Derived on demand, like publisher keys, so nothing outlives a lock.
@@ -2749,6 +2769,7 @@ module.exports = {
   // Key operations
   getDerivedKeys,
   getPublisherKey,
+  getSitePublisherKey,
   getSiteEncryptionKey,
   getUserWalletKey,
 
