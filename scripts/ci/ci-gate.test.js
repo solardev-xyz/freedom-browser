@@ -646,7 +646,6 @@ describe('the self-hosted Linux runners', () => {
     'code-changed',
     'ci-ok',
     'e2e-browser',
-    'e2e-live',
     'e2e-renderer',
     'e2e-settings-wallet',
     'packed-asar-contents',
@@ -654,11 +653,19 @@ describe('the self-hosted Linux runners', () => {
     'test',
   ];
   const SELF_HOSTED_MATRIX_JOBS = ['native-addons'];
-  // The container cannot host the first three: an AppArmor profile load on
-  // the host, user namespaces for the preview-network-isolation
-  // qualification, and `pip` for zizmor-action's install. `myotis-native-e2e`
-  // has not been qualified on the self-hosted runners yet.
-  const HOSTED_ONLY_JOBS = ['e2e-agent-linux', 'e2e-desktop', 'myotis-native-e2e', 'zizmor'];
+  // The container cannot host `e2e-agent-linux`, `e2e-desktop` or `zizmor`:
+  // an AppArmor profile load on the host, user namespaces for the
+  // preview-network-isolation qualification, and `pip` for zizmor-action's
+  // install. `e2e-live`'s Bee and IPFS nodes need the real network, which the
+  // containers' isolated network (no inbound connections) does not give them.
+  // `myotis-native-e2e` has not been qualified on the self-hosted runners yet.
+  const HOSTED_ONLY_JOBS = [
+    'e2e-agent-linux',
+    'e2e-desktop',
+    'e2e-live',
+    'myotis-native-e2e',
+    'zizmor',
+  ];
   // The events routed to the self-hosted runners. Not "reviewed": a queued
   // pull request runs there whether or not anyone approved it.
   const ROUTED = ['merge_group', 'push', 'workflow_dispatch'];

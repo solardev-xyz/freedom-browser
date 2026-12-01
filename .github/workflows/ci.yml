@@ -107,8 +107,9 @@ jobs:
   # linux-agent-sandbox action loads an AppArmor profile into the host
   # kernel), `e2e-desktop` (the preview-network-isolation qualification needs
   # user namespaces) and `zizmor` (zizmor-action pip-installs zizmor, and the
-  # image has no pip), none of which the container can host; and
-  # `myotis-native-e2e`, which has not yet been qualified there (it is
+  # image has no pip), none of which the container can host; `e2e-live`
+  # (its Bee and IPFS nodes need the real network; see the note on the job);
+  # and `myotis-native-e2e`, which has not yet been qualified there (it is
   # dispatch-only, its p2p sync has never run in the container, and its
   # snapshot cache path is under `runner.temp`, which differs there, so the
   # hosted snapshots would not restore). Move it once a `myotis_live`
@@ -1604,10 +1605,20 @@ jobs:
   # The live-network suites, together so a network flake costs Auto-retry this
   # one job. The ones that download a node binary run after the ones that
   # don't, so no suite launches the app with a node it did not ask for.
+  #
+  # GitHub-hosted on every event, unlike the other Linux jobs. After #1330
+  # routed it to the self-hosted runners, `test-e2e/live/eth-sites.spec.js`'s
+  # cold-start test ("Bee reaches peers, native IPFS starts, ENS, WNS, and GNS
+  # sites render") failed there 5 times within a few hours on 2026-12-01
+  # (merge groups for #1143 twice, #1164, #1219 twice), each a ~1.6 min
+  # timeout with the Bee node finding no peers. The runner containers sit on
+  # an isolated network that accepts no inbound connections, which a Bee or
+  # IPFS node needs to peer quickly; on GitHub-hosted runners the same test
+  # had failed only occasionally. The suite needs the real network.
   e2e-live:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.code != 'false' }}
-    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 45
 
     steps:
