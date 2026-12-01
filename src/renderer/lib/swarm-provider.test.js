@@ -958,6 +958,94 @@ describe('connect and disconnect events (#1158)', () => {
   });
 });
 
+describe('PSS history on a node without the mailbox (#1157)', () => {
+  let setupSwarmProvider;
+  const { showSwarmMessagingApproval } = require('./wallet-ui.js');
+  const subscribeWithHistory = { kind: 'pss', topic: 'dm:alice', history: true };
+
+  beforeAll(async () => {
+    ({ setupSwarmProvider } = require('./swarm-provider.js'));
+    await flush();
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  test('is refused before any sheet, prompt or subscribe call', async () => {
+    window.swarmProvider.execute.mockResolvedValue({ result: { extensions: { pssHistory: false } } });
+    const webview = setUp(setupSwarmProvider);
+    sendRequest(webview, { id: 1, method: 'swarm_subscribe', params: subscribeWithHistory });
+    for (let i = 0; i < 4; i += 1) await flush();
+
+    expect(window.swarmProvider.execute).toHaveBeenCalledTimes(1);
+    expect(window.swarmProvider.execute).toHaveBeenCalledWith('swarm_getCapabilities', {}, 'app.eth');
+    expect(window.swarmManifest.check).not.toHaveBeenCalled();
+    expect(showSwarmMessagingApproval).not.toHaveBeenCalled();
+    expect(responsesSentTo(webview)).toEqual([[
+      'swarm:provider-response',
+      {
+        id: 1,
+        result: null,
+        error: expect.objectContaining({ code: -32602, data: { reason: 'unsupported_option', option: 'history' } }),
+      },
+    ]]);
+  });
+
+  test('stops if the page navigates while the capabilities are read', async () => {
+    let answer;
+    window.swarmProvider.execute.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    const webview = setUp(setupSwarmProvider);
+    sendRequest(webview, { id: 1, method: 'swarm_subscribe', params: subscribeWithHistory });
+    await flush();
+    webview.dispatch('did-navigate', {});
+    answer({ result: { extensions: { pssHistory: true } } });
+    for (let i = 0; i < 4; i += 1) await flush();
+
+    expect(window.swarmManifest.check).not.toHaveBeenCalled();
+    expect(window.swarmProvider.execute).toHaveBeenCalledTimes(1);
+    expect(responsesSentTo(webview)).toEqual([]);
+  });
+
+  test('a non-boolean history is refused before any sheet, prompt or main call', async () => {
+    for (const params of [
+      { kind: 'pss', topic: 'dm:alice', history: 'yes' },
+      { kind: 'pss', topic: 'dm:alice', history: 1 },
+      { kind: 'gsoc', topic: 'room', history: null },
+    ]) {
+      jest.clearAllMocks();
+      const webview = setUp(setupSwarmProvider);
+      sendRequest(webview, { id: 1, method: 'swarm_subscribe', params });
+      for (let i = 0; i < 4; i += 1) await flush();
+
+      expect(window.swarmProvider.execute).not.toHaveBeenCalled();
+      expect(window.swarmManifest.check).not.toHaveBeenCalled();
+      expect(showSwarmMessagingApproval).not.toHaveBeenCalled();
+      expect(responsesSentTo(webview)).toEqual([[
+        'swarm:provider-response',
+        {
+          id: 1,
+          result: null,
+          error: expect.objectContaining({ code: -32602, data: { reason: 'invalid_params' } }),
+        },
+      ]]);
+    }
+  });
+
+  test('goes ahead when the node has the mailbox, or its capabilities cannot be read', async () => {
+    window.swarmManifest.check.mockResolvedValue({ kind: 'fresh' });
+    for (const capabilities of [{ result: { extensions: { pssHistory: true } } }, { error: { code: -32603 } }]) {
+      jest.clearAllMocks();
+      window.swarmManifest.check.mockResolvedValue({ kind: 'fresh' });
+      window.swarmProvider.execute.mockResolvedValueOnce(capabilities);
+      const webview = setUp(setupSwarmProvider);
+      sendRequest(webview, { id: 1, method: 'swarm_subscribe', params: subscribeWithHistory });
+      for (let i = 0; i < 4; i += 1) await flush();
+      expect(window.swarmManifest.check).toHaveBeenCalled();
+    }
+  });
+});
+
 describe('storage extension (#1405)', () => {
   let setupSwarmProvider;
   let showSwarmStorageApproval;

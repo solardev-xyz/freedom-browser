@@ -80,6 +80,8 @@ const mockRegistryUnsubscribe = jest.fn();
 const mockRegistryConfigure = jest.fn();
 const mockRegistryCancelByWebContents = jest.fn();
 const mockRegistryCancelStaleByWebContents = jest.fn();
+const mockIsManagedAntNode = jest.fn(() => true);
+const mockIsBundledAntNode = jest.fn(() => true);
 jest.mock('./subscription-registry', () => ({
   configure: mockRegistryConfigure,
   subscribe: mockRegistrySubscribe,
@@ -108,6 +110,8 @@ const mockIsNodeSettled = jest.fn();
 jest.mock('../ant-manager', () => ({
   waitForNodeSettled: (...args) => mockWaitForNodeSettled(...args),
   isNodeSettled: (...args) => mockIsNodeSettled(...args),
+  isManagedAntNode: (...args) => mockIsManagedAntNode(...args),
+  isBundledAntNode: (...args) => mockIsBundledAntNode(...args),
 }));
 
 const mockPublishData = jest.fn();
@@ -183,12 +187,14 @@ jest.mock('./feed-store', () => ({
 
 const mockGetDerivedKeys = jest.fn();
 const mockGetPublisherKey = jest.fn();
+const mockGetSitePublisherKey = jest.fn();
 const mockGetSiteEncryptionKey = jest.fn();
 const mockGetUserWalletKey = jest.fn();
 const mockGetFreedomSigningAddresses = jest.fn();
 jest.mock('../identity-manager', () => ({
   getDerivedKeys: mockGetDerivedKeys,
   getPublisherKey: mockGetPublisherKey,
+  getSitePublisherKey: mockGetSitePublisherKey,
   getSiteEncryptionKey: mockGetSiteEncryptionKey,
   getUserWalletKey: mockGetUserWalletKey,
   getFreedomSigningAddresses: (...args) => mockGetFreedomSigningAddresses(...args),
@@ -239,6 +245,12 @@ async function invokeProvider(method, params, origin, meta) {
         mode: 'ethereum-wallet',
         walletIndex: 2,
       },
+      'app-scoped:site:0': {
+        id: 'app-scoped:site:0',
+        mode: 'app-scoped',
+        publisherKeyIndex: null,
+        siteKey: { site: origin, index: 0 },
+      },
     };
   const activeIdentity = identities[activeIdentityId];
   mockGetPermission.mockReturnValue({ origin, connectedAt: 1, lastUsed: 1, autoApprove: { publish: false, feeds: false } });
@@ -275,6 +287,8 @@ describe('swarm-provider-ipc', () => {
     mockGetPublishReadiness.mockReset().mockResolvedValue({ ok: false, reason: 'node-stopped' });
     mockWaitForNodeSettled.mockReset().mockResolvedValue(true);
     mockIsNodeSettled.mockReset().mockReturnValue(true);
+    mockIsManagedAntNode.mockReset().mockReturnValue(true);
+    mockIsBundledAntNode.mockReset().mockReturnValue(true);
   });
 
   test('registers swarm:provider-execute handler', () => {
@@ -343,6 +357,7 @@ describe('swarm-provider-ipc', () => {
           encryptionKey: true,
           pageSignedSingleOwnerChunks: true,
           actShares: true,
+          pssHistory: true,
         },
         limits: {
           maxDataBytes: LIMITS.maxDataBytes,
@@ -378,6 +393,32 @@ describe('swarm-provider-ipc', () => {
       // A status read does not wait for the node, nor ask publish setup.
       expect(mockWaitForNodeSettled).not.toHaveBeenCalled();
       expect(mockGetPublishReadiness).not.toHaveBeenCalled();
+    });
+
+    test('pssHistory: own antd true, reused/external false, still starting true until settled (#1157)', async () => {
+      mockGetPermission.mockReturnValue({ origin: 'myapp.eth' });
+      mockGetBeeApiUrl.mockReturnValue('http://127.0.0.1:1633');
+      mockGetPublishReadiness.mockResolvedValue({ ok: true });
+      const pssHistory = async () =>
+        (await invokeProvider('swarm_getCapabilities', {}, 'myapp.eth')).result.extensions.pssHistory;
+
+      expect(await pssHistory()).toBe(true);
+
+      // Settled on a node on the port that is not Freedom's own antd.
+      mockIsBundledAntNode.mockReturnValue(false);
+      mockIsManagedAntNode.mockReturnValue(false);
+      expect(await pssHistory()).toBe(false);
+
+      // Settled but the mode is not BUNDLED (a reused node in a state that
+      // isManagedAntNode alone would not catch): still false.
+      mockIsManagedAntNode.mockReturnValue(true);
+      expect(await pssHistory()).toBe(false);
+
+      // Still starting: nothing is known yet; swarm_subscribe decides later.
+      mockIsNodeSettled.mockReturnValue(false);
+      expect(await pssHistory()).toBe(true);
+      mockIsManagedAntNode.mockReturnValue(false);
+      expect(await pssHistory()).toBe(false);
     });
 
     test('returns canPublish false in ultra-light mode', async () => {
@@ -1388,6 +1429,28 @@ describe('swarm-provider-ipc', () => {
         name: 'SOC chunk',
         bytesSize: 5,
       }));
+    });
+
+    test('writes an SOC with a site-derived publisher key (#1155)', async () => {
+      mockV2FeedCapability('myapp.eth', 'app-scoped:site:0');
+      mockPreFlightOk();
+      mockGetSitePublisherKey.mockResolvedValue({ privateKey: '0xsitekey' });
+      mockWriteSingleOwnerChunk.mockResolvedValue({
+        reference: VALID_REF,
+        owner: VALID_OWNER,
+        identifier: VALID_IDENTIFIER,
+        batchIdUsed: 'batch1',
+      });
+
+      const result = await invokeProvider('swarm_writeSingleOwnerChunk', {
+        identifier: VALID_IDENTIFIER,
+        data: 'hello',
+      }, 'myapp.eth');
+
+      expect(result.result).toMatchObject({ reference: VALID_REF });
+      expect(mockGetSitePublisherKey).toHaveBeenCalledWith('myapp.eth', 0);
+      expect(mockGetPublisherKey).not.toHaveBeenCalled();
+      expect(mockWriteSingleOwnerChunk).toHaveBeenCalledWith('0xsitekey', VALID_IDENTIFIER, Buffer.from('hello'), { span: undefined, epoch: expect.any(Number) });
     });
 
     test.each([
@@ -3442,6 +3505,119 @@ describe('swarm-provider-ipc', () => {
         expect(result.error.code).toBe(-32602);
       });
 
+      test('pss history asks the registry for the mailbox (#1157)', async () => {
+        mockMessagingGranted();
+        mockReachable();
+        mockResolvePssTopicHex.mockReturnValue(PSS_TOPIC_HEX);
+        mockRegistrySubscribe.mockResolvedValue({ subscriptionId: 'sub-3' });
+        mockWebContentsFromId.mockReturnValue(fakeWebContents());
+
+        const result = await invokeProvider(
+          'swarm_subscribe',
+          { kind: 'pss', topic: 'dm:alice', history: true },
+          ORIGIN,
+          META
+        );
+        expect(result.result).toEqual({ subscriptionId: 'sub-3', kind: 'pss', key: PSS_TOPIC_HEX });
+        expect(mockRegistrySubscribe).toHaveBeenCalledWith({
+          origin: ORIGIN,
+          webContentsId: 7,
+          kind: 'pss',
+          key: PSS_TOPIC_HEX,
+          history: true,
+        });
+      });
+
+      test('history is refused on a node Freedom does not run itself (#1157)', async () => {
+        mockMessagingGranted();
+        mockIsManagedAntNode.mockReturnValueOnce(false);
+        const result = await invokeProvider(
+          'swarm_subscribe',
+          { kind: 'pss', topic: 'dm:alice', history: true },
+          ORIGIN,
+          META
+        );
+        expect(result.error.code).toBe(-32602);
+        expect(result.error.data).toEqual({ reason: 'unsupported_option', option: 'history' });
+        expect(mockRegistrySubscribe).not.toHaveBeenCalled();
+      });
+
+      test('history is refused once a starting node settles on reusing a foreign node (#1157)', async () => {
+        // Launch: Ant is STARTING (mode NONE), so it may still spawn its own
+        // antd. The settle wait inside checkBeeReachable is where the port
+        // probe picks a Bee already on the port instead (mode REUSED).
+        mockMessagingGranted();
+        let settle;
+        mockWaitForNodeSettled.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)));
+        mockIsBundledAntNode.mockReturnValue(false);
+        mockReachable();
+        mockResolvePssTopicHex.mockReturnValue(PSS_TOPIC_HEX);
+        mockWebContentsFromId.mockReturnValue(fakeWebContents());
+
+        const pending = invokeProvider(
+          'swarm_subscribe',
+          { kind: 'pss', topic: 'dm:alice', history: true },
+          ORIGIN,
+          META
+        );
+        await new Promise((r) => setImmediate(r));
+        mockIsManagedAntNode.mockReturnValue(false);
+        settle(true);
+        const result = await pending;
+
+        expect(result.error.code).toBe(-32602);
+        expect(result.error.data).toEqual({ reason: 'unsupported_option', option: 'history' });
+        expect(mockRegistrySubscribe).not.toHaveBeenCalled();
+      });
+
+      test('history waits for a starting node and opens once it is Freedom\'s own antd (#1157)', async () => {
+        mockMessagingGranted();
+        let settle;
+        mockWaitForNodeSettled.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)));
+        mockIsBundledAntNode.mockReturnValue(false);
+        mockReachable();
+        mockResolvePssTopicHex.mockReturnValue(PSS_TOPIC_HEX);
+        mockRegistrySubscribe.mockResolvedValue({ subscriptionId: 'sub-4' });
+        mockWebContentsFromId.mockReturnValue(fakeWebContents());
+
+        const pending = invokeProvider(
+          'swarm_subscribe',
+          { kind: 'pss', topic: 'dm:alice', history: true },
+          ORIGIN,
+          META
+        );
+        await new Promise((r) => setImmediate(r));
+        mockIsBundledAntNode.mockReturnValue(true);
+        settle(true);
+        const result = await pending;
+
+        expect(result.result).toEqual({ subscriptionId: 'sub-4', kind: 'pss', key: PSS_TOPIC_HEX });
+        expect(mockRegistrySubscribe).toHaveBeenCalledWith(expect.objectContaining({ history: true }));
+      });
+
+      test('history must be a boolean; false is accepted, and gsoc ignores it', async () => {
+        mockMessagingGranted();
+        let result = await invokeProvider('swarm_subscribe', { kind: 'pss', topic: 't', history: 'yes' }, ORIGIN, META);
+        expect(result.error.data.reason).toBe('invalid_params');
+        result = await invokeProvider('swarm_subscribe', { kind: 'pss', topic: 't', history: null }, ORIGIN, META);
+        expect(result.error.data.reason).toBe('invalid_params');
+
+        mockResolvePssTopicHex.mockReturnValue('ab'.repeat(32));
+        mockRegistrySubscribe.mockResolvedValue({ subscriptionId: 'sub-1' });
+        mockWebContentsFromId.mockReturnValue(fakeWebContents());
+        mockReachable();
+        result = await invokeProvider('swarm_subscribe', { kind: 'pss', topic: 't', history: false }, ORIGIN, META);
+        expect(result.result).toMatchObject({ subscriptionId: 'sub-1', kind: 'pss' });
+
+        expect(mockRegistrySubscribe).toHaveBeenLastCalledWith(expect.not.objectContaining({ history: true }));
+
+        mockDeriveGsoc.mockResolvedValue({ address: GSOC_ADDRESS });
+        mockReachable();
+        result = await invokeProvider('swarm_subscribe', { kind: 'gsoc', topic: 't', history: true }, ORIGIN, META);
+        expect(result.result).toMatchObject({ subscriptionId: 'sub-1', kind: 'gsoc' });
+        expect(mockRegistrySubscribe).toHaveBeenLastCalledWith(expect.not.objectContaining({ history: true }));
+      });
+
       test('pss rejects an address param', async () => {
         const result = await invokeProvider(
           'swarm_subscribe',
@@ -3683,7 +3859,7 @@ describe('swarm-provider-ipc', () => {
         expect(mockRegistryUnsubscribe).toHaveBeenCalledWith(ORIGIN, 'sub-1');
       });
 
-      test('maps unknown ids to subscription_not_found', async () => {
+      test('an unknown, closed or foreign id resolves the same as a live one (#1157)', async () => {
         mockConnected();
         const err = new Error('missing');
         err.reason = 'subscription_not_found';
@@ -3691,8 +3867,26 @@ describe('swarm-provider-ipc', () => {
           throw err;
         });
         const result = await invokeProvider('swarm_unsubscribe', { subscriptionId: 'nope' }, ORIGIN);
-        expect(result.error.code).toBe(-32602);
-        expect(result.error.data.reason).toBe('subscription_not_found');
+        expect(result).toEqual({ result: { unsubscribed: true } });
+      });
+
+      test('still requires a well-formed id and the connection', async () => {
+        mockConnected();
+        let result = await invokeProvider('swarm_unsubscribe', { subscriptionId: '' }, ORIGIN);
+        expect(result.error.data.reason).toBe('invalid_params');
+
+        mockGetPermission.mockReturnValue(null);
+        result = await invokeProvider('swarm_unsubscribe', { subscriptionId: 'sub-1' }, ORIGIN);
+        expect(result.error.code).toBe(4100);
+      });
+
+      test('other registry failures stay errors', async () => {
+        mockConnected();
+        mockRegistryUnsubscribe.mockImplementation(() => {
+          throw new Error('boom');
+        });
+        const result = await invokeProvider('swarm_unsubscribe', { subscriptionId: 'sub-1' }, ORIGIN);
+        expect(result.error.code).toBe(-32603);
       });
     });
 

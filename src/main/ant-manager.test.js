@@ -2160,7 +2160,21 @@ describe('ant-manager', () => {
           activeProfile: { metadata: { nodes: { bee: { mode, url: 'http://127.0.0.1:1633' } } } },
         });
         expect(ctx.mod.isManagedAntNode()).toBe(false);
+        expect(ctx.mod.isBundledAntNode()).toBe(false);
       }
+    });
+
+    // Before a start decides between spawning antd and reusing a node on the
+    // port (MODE.NONE), the node is "managed" but not yet known to be ours:
+    // the PSS mailbox (#1157) needs the positive answer (#1162 R3-M1).
+    test('a node is bundled only once a start has chosen to spawn antd', async () => {
+      const ctx = loadAntManagerModule();
+      expect(ctx.mod.isManagedAntNode()).toBe(true);
+      expect(ctx.mod.isBundledAntNode()).toBe(false);
+      await ctx.mod.startAnt();
+      await flushMicrotasks();
+      expect(ctx.mod.isBundledAntNode()).toBe(true);
+      await ctx.mod.stopAnt();
     });
   });
 

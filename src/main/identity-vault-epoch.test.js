@@ -88,7 +88,7 @@ describe('vault authority epoch (K-1)', () => {
 
   async function expectRevoked({ manager, vault, vaultAccess }) {
     expect(vault.isUnlocked()).toBe(false);
-    expect(vault.getMnemonic()).toBeNull();
+    expect(vault.getSeedSecret()).toBeNull();
     expect(manager.getDerivedKeys()).toBeNull();
     await expect(vaultAccess.withVaultPrivateKey(0, () => 'signed')).rejects.toThrow(/locked/i);
   }

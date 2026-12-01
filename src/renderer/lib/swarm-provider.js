@@ -75,6 +75,20 @@ const SETUP_REASONS = new Set([
   'no-usable-stamps',
 ]);
 
+// Same answer main gives (#1157); refused here first so a malformed request
+// never reaches a sheet or prompt.
+const SUBSCRIBE_HISTORY_NOT_BOOLEAN = {
+  code: -32602,
+  message: 'history must be a boolean',
+  data: { reason: 'invalid_params' },
+};
+
+const PSS_HISTORY_UNAVAILABLE = {
+  code: -32602,
+  message: 'history is not available on this node',
+  data: { reason: 'unsupported_option', option: 'history' },
+};
+
 const PUBLIC_METHODS = new Set([
   'swarm_getCapabilities',
   'swarm_readFeedEntry',
@@ -177,6 +191,27 @@ async function handleSwarmRequest(webview, request) {
 
   try {
     let result;
+
+    // A malformed `history`, or a PSS mailbox request on a node without the
+    // mailbox, is refused before any sheet or prompt, so it can't leave a
+    // grant behind; main refuses both too (#1157). If the capabilities can't
+    // be read, main decides. Main checks `kind` first, so only a valid kind
+    // is refused for `history` here.
+    if (
+      method === 'swarm_subscribe' &&
+      (params?.kind === 'pss' || params?.kind === 'gsoc') &&
+      params.history !== undefined &&
+      typeof params.history !== 'boolean'
+    ) {
+      throw SUBSCRIBE_HISTORY_NOT_BOOLEAN;
+    }
+    if (method === 'swarm_subscribe' && params?.kind === 'pss' && params?.history === true) {
+      const capabilities = await forwardToMain('swarm_getCapabilities', {}, permissionKey).catch(() => null);
+      // The asking document is gone: nothing more may run on its behalf (a
+      // manifest check would read the new document's navigation key).
+      if (getNavigationGeneration(webview) !== generation) return;
+      if (capabilities?.extensions?.pssHistory === false) throw PSS_HISTORY_UNAVAILABLE;
+    }
 
     if (!PUBLIC_METHODS.has(method)) {
       await ensureManifestFresh(webview, displayUrl, permissionKey, method === 'swarm_requestAccess');
