@@ -324,6 +324,7 @@ describe('settings.html Advanced holds only the experiments (#275)', () => {
       'Enable Tor (.onion access) Beta',
       'Route IPFS through Tor Beta',
       'Route Radicle through Tor Beta',
+      "Don't announce what I seed Beta",
       'Allow seeding from private windows Beta',
     ]);
     // A label wrapped in a span of its own (an accessible name, #784)
@@ -333,6 +334,7 @@ describe('settings.html Advanced holds only the experiments (#275)', () => {
       'Enable Tor \\(\\.onion access\\)',
       'Route IPFS through Tor',
       'Route Radicle through Tor',
+      "Don't announce what I seed",
       'Allow seeding from private windows',
     ]) {
       expect(advanced).toMatch(
@@ -342,23 +344,58 @@ describe('settings.html Advanced holds only the experiments (#275)', () => {
     expect(SOURCE).not.toContain('(Beta)</span>');
   });
 
-  // Allow seeding from private windows (freedom-core design 0008, question
-  // 11): beside the Radicle Tor row, not hidden with the Tor rows, and its
-  // help says what the label doesn't: the confirmation, what stays after the
-  // window, and what private windows still can't do.
-  test('Allow seeding from private windows sits beside Route Radicle through Tor, and says what it changes', () => {
+  // Don't announce what I seed (freedom-core design 0008, question 12):
+  // right after the Radicle Tor row, not hidden with the Tor rows, checked
+  // only while the profile holds `announceRadicleSeeds: false`, and its help
+  // says what it does in plain words, what still reaches others, and that
+  // the node restarts.
+  test("Don't announce what I seed sits right after Route Radicle through Tor, and says what it changes", () => {
     const advanced = section('experimental');
     const tor = advanced.indexOf('id="route-radicle-through-tor-row"');
-    const seeding = advanced.indexOf('id="allow-private-radicle-seeding-row"');
+    const announce = advanced.indexOf('id="dont-announce-radicle-seeds-row"');
     expect(tor).toBeGreaterThan(0);
-    expect(seeding).toBeGreaterThan(tor);
-    expect(advanced.slice(tor, seeding).match(/class="row"/g)).toHaveLength(1);
+    expect(announce).toBeGreaterThan(tor);
+    expect(advanced.slice(tor, announce).match(/class="row"/g)).toHaveLength(1);
+    // No data-tor: it shows whether or not Arti is bundled.
+    expect(advanced).toMatch(/<div class="row" id="dont-announce-radicle-seeds-row">/);
+    const label = advanced.match(
+      /<span id="dont-announce-radicle-seeds-label">([\s\S]*?)<\/span>/
+    );
+    expect(textOf(label[1])).toBe("Don't announce what I seed");
+    const help = advanced.match(
+      /<p class="row-help" id="dont-announce-radicle-seeds-help">([\s\S]*?)<\/p>/
+    );
+    expect(textOf(help[1])).toBe(
+      "Other Radicle nodes aren't told which repositories this node seeds, though it still shares one with a node that asks for it. Your own issues and comments are still announced, so they reach others. The Radicle node restarts when this changes."
+    );
+    expect(advanced).toContain('aria-labelledby="dont-announce-radicle-seeds-label"');
+    expect(advanced).toContain('aria-describedby="dont-announce-radicle-seeds-help"');
+    // Checked only for `false`, and saved as the form's state, inverted.
+    expect(SOURCE).toContain(
+      'fields.dontAnnounceRadicleSeeds.checked = settings.announceRadicleSeeds === false;'
+    );
+    expect(SOURCE).toContain('announceRadicleSeeds: !fields.dontAnnounceRadicleSeeds.checked,');
+    expect(SOURCE).toContain("fields.dontAnnounceRadicleSeeds.addEventListener('change', save);");
+  });
+
+  // Allow seeding from private windows (freedom-core design 0008, question
+  // 11): with the Radicle rows, after Don't announce what I seed, not hidden
+  // with the Tor rows, and its help says what the label doesn't: the
+  // confirmation, what stays after the window, whether it is announced, and
+  // what private windows still can't do.
+  test('Allow seeding from private windows follows the other Radicle rows, and says what it changes', () => {
+    const advanced = section('experimental');
+    const announce = advanced.indexOf('id="dont-announce-radicle-seeds-row"');
+    const seeding = advanced.indexOf('id="allow-private-radicle-seeding-row"');
+    expect(announce).toBeGreaterThan(0);
+    expect(seeding).toBeGreaterThan(announce);
+    expect(advanced.slice(announce, seeding).match(/class="row"/g)).toHaveLength(1);
     expect(advanced).toMatch(/<div class="row" id="allow-private-radicle-seeding-row">/);
     const help = advanced.match(
       /<p class="row-help" id="allow-private-radicle-seeding-help">([\s\S]*?)<\/p>/
     );
     expect(textOf(help[1])).toBe(
-      'Freedom asks before each seed. The repository then stays in this profile after the private window closes, and the built-in Radicle node announces it to its peers. Syncing, importing and writing stay off in private windows.'
+      "Freedom asks before each seed. The repository then stays in this profile after the private window closes, and the built-in Radicle node announces it to its peers unless Don't announce what I seed is on. Syncing, importing and writing stay off in private windows."
     );
     expect(advanced).toContain('aria-labelledby="allow-private-radicle-seeding-label"');
     expect(advanced).toContain('aria-describedby="allow-private-radicle-seeding-help"');

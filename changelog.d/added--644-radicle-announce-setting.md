@@ -1,0 +1,4 @@
+- Not announcing what the Radicle node seeds ([#644](https://github.com/solardev-xyz/freedom-browser/issues/644)):
+  - Don't announce what I seed, off by default under Settings > Advanced
+  - On, other nodes aren't told which repositories the node seeds, while your own issues and comments still reach them
+  - Switching it restarts the Radicle node, and the private-window seed prompt says which applies

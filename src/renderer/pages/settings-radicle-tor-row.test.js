@@ -66,7 +66,13 @@ describe('Route Radicle through Tor', () => {
     const advanced = HTML.slice(HTML.indexOf('id="experimental"'), HTML.indexOf('id="about"'));
     const start = advanced.indexOf('id="route-radicle-through-tor-row"');
     expect(start).toBeGreaterThan(advanced.indexOf('id="route-ipfs-through-tor-row"'));
-    const markup = advanced.slice(start, advanced.indexOf('</div>\n          </div>', start));
+    // The row alone: up to the next row, the comment before one, or the card's end.
+    const end = Math.min(
+      ...['\n            <div class="row"', '\n            <!--', '</div>\n          </div>']
+        .map((marker) => advanced.indexOf(marker, start))
+        .filter((at) => at > start)
+    );
+    const markup = advanced.slice(start, end);
     expect(markup).toContain('data-tor');
     expect(markup).toContain('Route Radicle through Tor');
     expect(markup).toMatch(/<input\s+type="checkbox"\s+id="route-radicle-through-tor"\s/);
