@@ -37,7 +37,11 @@
  *   request that follows the upload in swarm.json's methods case).
  * Main's own rows' params are the scenarios' own, whole, in the wire form
  * main sends (from cored-v0.30.0's vectors, which carry `pin`, `deferred`
- * and a part's `base64` or `part` themselves: SWM-4's #497).
+ * and a part's `base64` or `part` themselves: SWM-4's #497). A listed
+ * collection's (`list: { bytes, part }`, design 0015's "A folder's list")
+ * name no entries: `scenarioEntries` decodes them from the list's part
+ * (the scenario's last), each line's JSON, as main holds its own, and the
+ * Admission takes them beside the params.
  *
  * Its parts (`coreCall`, `replyOf`, `uploadReferences`) are exported for the
  * suites that play a scenario through more than the Admission:
@@ -213,6 +217,26 @@ function scenarioParams(scenario) {
 }
 
 /**
+ * A listed collection's entries (`list: { bytes, part }` in its params),
+ * decoded from the list's part in the scenario's `parts`: each line's
+ * JSON, in order, as main holds its own (`{ path, bytes, part }`). Null for
+ * a scenario with no list. Throws for a list whose part isn't its length
+ * or doesn't end with a newline: the file's own fault.
+ */
+function scenarioEntries(scenario) {
+  const list = scenario.row.startsWith('swarm.publish:') ? scenario.params?.list : undefined;
+  if (list === undefined || list === null) return null;
+  const source = scenario.parts?.[list.part];
+  const bytes = typeof source?.base64 === 'string' ? Buffer.from(source.base64, 'base64') : null;
+  if (!bytes || bytes.length !== list.bytes) {
+    throw new Error(`${scenario.id}: no list of ${list.bytes} bytes in part ${list.part}`);
+  }
+  const text = bytes.toString('utf8');
+  if (text !== '' && !text.endsWith('\n')) throw new Error(`${scenario.id}: a list ends with a newline`);
+  return text === '' ? [] : text.slice(0, -1).split('\n').map((line) => JSON.parse(line));
+}
+
+/**
  * The part main's own `swarm.publish` data or file params name for its
  * `bzz_file` body (`{ bytes, part }`), or null: a page's typed form, a
  * part that rides in the params (`base64`), a collection or another row.
@@ -302,7 +326,12 @@ function replyOf(c, chunks, references) {
  */
 function playScenario(scenario, { grammar, swarm, dwebVerify }) {
   const params = scenarioParams(scenario);
-  const admission = new Admission({ row: scenario.row, params, key: scenario.key ?? null });
+  const admission = new Admission({
+    row: scenario.row,
+    params,
+    key: scenario.key ?? null,
+    entries: scenarioEntries(scenario),
+  });
   if (scenario.ready) {
     const rule = admission.ready(scenario.ready.check);
     if (rule) return { at: -1, rule, admitted: 0 };
@@ -326,6 +355,7 @@ module.exports = {
   partBytes,
   playScenario,
   replyOf,
+  scenarioEntries,
   scenarioParams,
   sha256,
   swarmVectors,

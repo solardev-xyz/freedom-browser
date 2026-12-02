@@ -860,7 +860,10 @@ jobs:
       # main sends the case's swarm.publish params; the stamps and upload
       # status cases answer as the vectors record. F-3: a folder's 124-byte
       # names reach the node whole. U13: a picked file that changes size
-      # mid-upload shows "Internal error".
+      # mid-upload shows "Internal error". A folder of 40,001 files goes as
+      # one list (design 0015's "A folder's list"): the reference, its row
+      # completed, the tar's entries in the order main walked them (about
+      # 18 s on Linux).
       - name: Check out freedom-core's Swarm vectors (freedom://publish on the core)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

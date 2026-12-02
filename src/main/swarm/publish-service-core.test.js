@@ -12,10 +12,12 @@
  * - a failure answers the reference's text: `describePublishError`'s "try
  *   again shortly", `needsStorage` for no usable batch, a picked path by its
  *   basename only;
+ * - a picked folder goes as its collection's list (design 0015, "A
+ *   folder's list"), whatever its number of files, 26,200 among them;
  * - a publish that fails before anything is sent has its row written
- *   through the core's `swarm.history`; so does a picked folder whose
- *   params pass one request frame, refused unsent with
- *   `FOLDER_TOO_LARGE_MESSAGE`;
+ *   through the core's `swarm.history`; so does a picked folder whose list
+ *   the core would refuse (past 16 MiB, or an entry past 64 KiB), refused
+ *   unsent with its text (`ListRefusedError`);
  * - a row the core couldn't insert (`HistoryInsertError`, the core's
  *   `history_insert`) rejects the invoke; a later write's failure
  *   (`history_update`) is answered as a failure;
@@ -61,10 +63,18 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { CoreError } = require('../core/core-client');
-const { HISTORY_FAILED_MESSAGE, HistoryInsertError } = require('../core/swarm-own-calls');
+const {
+  ENTRY_TOO_LARGE_MESSAGE,
+  HISTORY_FAILED_MESSAGE,
+  HistoryInsertError,
+  LIST_TOO_LARGE_MESSAGE,
+  publishParams,
+} = require('../core/swarm-own-calls');
 const publishHistory = require('./publish-history');
 const { isPrivateWebContents } = require('../private/private-windows');
-const { registerPublishIpc, FOLDER_TOO_LARGE_MESSAGE, USER_ORIGIN } = require('./publish-service');
+const publishService = require('./publish-service');
+
+const { registerPublishIpc, USER_ORIGIN } = publishService;
 
 registerPublishIpc();
 
@@ -284,6 +294,7 @@ describe('swarm:publish-directory', () => {
     expect(spec).toEqual({
       kind: 'collection',
       parts: expect.any(Array),
+      list: true,
       deferred: true,
       history: { type: 'directory', name: 'site' },
     });
@@ -317,46 +328,77 @@ describe('swarm:publish-directory', () => {
   });
 });
 
-describe('a picked folder past one request frame', () => {
-  test('is refused before anything is sent, with one fixed text, its row failed through the core', async () => {
-    expect(FOLDER_TOO_LARGE_MESSAGE).toBe(
-      'This folder has too many files to publish through the core'
-    );
-    const folder = path.join(dir, 'many');
-    fs.mkdirSync(folder);
+describe('a picked folder\'s list (design 0015, "A folder\'s list")', () => {
+  /** A picked folder whose walk gives `entries` (`[path, size]`), and its token. */
+  async function walked(name, entries) {
+    const folder = path.join(dir, name);
+    fs.mkdirSync(folder, { recursive: true });
     const token = await pick('directory', folder);
-    // Codex's case: 26,200 empty files f0 to f26199.
-    mockWalk.fn = async (walked) =>
-      Array.from({ length: 26_200 }, (_, i) => ({
-        path: `f${i}`,
-        file: path.join(walked, `f${i}`),
-        size: 0,
-      }));
-    expect(await invoke('swarm:publish-directory', token)).toEqual({
-      success: false,
-      error: FOLDER_TOO_LARGE_MESSAGE,
-    });
-    expect(mockCalls.publish).not.toHaveBeenCalled();
-    expect(publishHistory.coreOps.addEntry).toHaveBeenCalledWith({
-      type: 'directory',
-      name: 'many',
-      status: 'uploading',
-      origin: USER_ORIGIN,
-    });
-    expect(publishHistory.coreOps.updateEntry).toHaveBeenCalledWith(9, {
-      status: 'failed',
-      errorMessage: FOLDER_TOO_LARGE_MESSAGE,
-    });
-    // 20,000 of them fit, and go.
-    jest.clearAllMocks();
-    const all = await mockWalk.fn(folder);
-    mockWalk.fn = async () => all.slice(0, 20_000);
-    mockCalls.publish.mockResolvedValueOnce(PUBLISHED);
-    expect((await invoke('swarm:publish-directory', await pick('directory', folder))).success).toBe(
-      true
+    mockWalk.fn = async (at) =>
+      entries.map(([entry, size]) => ({ path: entry, file: path.join(at, `f${size}`), size }));
+    return token;
+  }
+
+  test("the old refusal is gone: Codex's 26,200 empty files go as one list, no row of main's", async () => {
+    expect(publishService).not.toHaveProperty('FOLDER_TOO_LARGE_MESSAGE');
+    const token = await walked(
+      'many',
+      Array.from({ length: 26_200 }, (_, i) => [`f${i}`, 0])
     );
-    expect(mockCalls.publish.mock.calls[0][0].parts).toHaveLength(20_000);
+    // The real params: the list holds every entry, in params of one small frame.
+    let sent = null;
+    mockCalls.publish.mockImplementationOnce(async (spec) => {
+      sent = publishParams(spec);
+      return PUBLISHED;
+    });
+    expect((await invoke('swarm:publish-directory', token)).success).toBe(true);
+    const [spec] = mockCalls.publish.mock.calls[0];
+    expect(spec.list).toBe(true);
+    expect(spec.parts).toHaveLength(26_200);
+    expect(sent.params.list.part).toBe(26_200);
+    expect(sent.entries).toHaveLength(26_200);
+    expect(Buffer.byteLength(JSON.stringify(sent.params))).toBeLessThan(256);
     expect(publishHistory.coreOps.addEntry).not.toHaveBeenCalled();
+  });
+
+  for (const [what, entries, message] of [
+    [
+      'a list past 16 MiB',
+      // 300 entries of some 60 KB: 18 MB.
+      Array.from({ length: 300 }, (_, i) => [`${i}-${'p'.repeat(60_000)}`, 1]),
+      LIST_TOO_LARGE_MESSAGE,
+    ],
+    ['an entry past 64 KiB', [['q'.repeat(64 * 1024), 1]], ENTRY_TOO_LARGE_MESSAGE],
+  ]) {
+    test(`${what}: refused before anything is sent, with its text, its row failed through the core`, async () => {
+      const token = await walked('refused', entries);
+      // publish() as the real one refuses it: before any request.
+      mockCalls.publish.mockImplementationOnce(async (spec) => {
+        publishParams(spec);
+        throw new Error('sent');
+      });
+      expect(await invoke('swarm:publish-directory', token)).toEqual({
+        success: false,
+        error: message,
+      });
+      expect(publishHistory.coreOps.addEntry).toHaveBeenCalledWith({
+        type: 'directory',
+        name: 'refused',
+        status: 'uploading',
+        origin: USER_ORIGIN,
+      });
+      expect(publishHistory.coreOps.updateEntry).toHaveBeenCalledWith(9, {
+        status: 'failed',
+        errorMessage: message,
+      });
+    });
+  }
+
+  test('the texts', () => {
+    expect(LIST_TOO_LARGE_MESSAGE).toBe(
+      'This folder has too many files to publish: its list of files passes 16 MiB'
+    );
+    expect(ENTRY_TOO_LARGE_MESSAGE).toBe('A file in this folder has a path too long to publish');
   });
 });
 

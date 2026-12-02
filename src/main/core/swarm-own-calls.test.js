@@ -12,15 +12,20 @@
  *   Error with its members, anything else `internal`; `swarm.publish`'s,
  *   `swarm.stamps`' and `swarm.upload_status`' results exactly the core's
  *   shapes, a member missing, one more or one of another type `internal`;
- * - **one frame:** a `swarm.publish` whose params pass the request frame,
- *   measured as the client frames it with the widest ID;
+ * - **a folder's list** (design 0015, "A folder's list"; SWM U-4 (a)): a
+ *   collection with `list: true` names `list: { bytes, part: N }` in
+ *   `parts`' place, its entries `{ path, bytes, part }` as JSON and a
+ *   newline in part N's held bytes, 40,000 files in params of one small
+ *   frame; a list past 16 MiB or an entry past 64 KiB with its newline is
+ *   refused unsent (`ListRefusedError`), each bound from the byte past it;
  * - **the row's writes** (core PR K2): the core's `history_insert` for a
  *   publish with history is a `HistoryInsertError`; `history_update`, the
  *   history's text with no code (0.33.0's form), or `history_insert`
  *   without history is the error it was;
  * - **the request:** its watchdog, its pool, its parent opened in the
  *   executor from `onSent` (row, params, backend, signal, deadline,
- *   parts) and closed at its end, the result's charge released once read.
+ *   parts, a list's entries) and closed at its end, the result's charge
+ *   released once read.
  */
 
 jest.mock('../logger', () => ({
@@ -34,18 +39,22 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { CoreError } = require('./core-client');
-const { MAX_ID, MAX_PAYLOAD, encodeFrame } = require('./frame');
+const { MAX_PAYLOAD } = require('./frame');
+const { paramParts } = require('./swarm-grammar');
 const { writeTyped } = require('./swarm-typed');
 const {
+  ENTRY_MAX_BYTES,
+  ENTRY_TOO_LARGE_MESSAGE,
   HISTORY_FAILED_MESSAGE,
   HISTORY_INSERT,
   HISTORY_UPDATE,
   HistoryInsertError,
+  LIST_MAX_BYTES,
+  LIST_TOO_LARGE_MESSAGE,
+  ListRefusedError,
   createSwarmOwnCalls,
-  publishFits,
   publishParams,
   readOwnAnswer,
-  requestBytes,
   walkDirectory,
 } = require('./swarm-own-calls');
 const { swarmVectors } = require('../../../test/helpers/swarm-vectors');
@@ -141,6 +150,7 @@ describe("swarm.publish's params", () => {
         deferred: false,
       },
       sources: new Map(),
+      entries: null,
     });
     const at = Buffer.alloc(64 * KIB, 1);
     expect(
@@ -192,6 +202,7 @@ describe("swarm.publish's params", () => {
         history: { type: 'file', name: 'notes.txt' },
       },
       sources: new Map([[0, { path: file, bytes: 9 }]]),
+      entries: null,
     });
     const held = Buffer.from('x');
     const { params, sources } = publishParams({
@@ -491,64 +502,189 @@ describe('the answer, read strictly', () => {
   );
 });
 
-describe("a publish's request in one frame", () => {
-  test('measured as the client frames it, with the widest ID', () => {
-    const { params } = publishParams({
+/** The entries a list's bytes carry: each line's JSON, in order. */
+function entriesOf(bytes) {
+  const text = Buffer.from(bytes).toString('utf8');
+  expect(text === '' || text.endsWith('\n')).toBe(true);
+  return text
+    .split('\n')
+    .slice(0, -1)
+    .map((line) => JSON.parse(line));
+}
+
+/** A listed folder's spec: `files` picked files `f0` onwards, each `path(i)` and `size(i)`. */
+function listed(count, { path: pathOf = (i) => `f${i}`, size = () => 0 } = {}) {
+  return {
+    kind: 'collection',
+    parts: Array.from({ length: count }, (_, i) => ({
+      path: pathOf(i),
+      file: path.join(os.tmpdir(), 'many', `f${i}`),
+      size: size(i),
+    })),
+    list: true,
+    deferred: true,
+    history: { type: 'directory', name: 'many' },
+  };
+}
+
+describe("a folder's list (design 0015, \"A folder's list\")", () => {
+  test('list: { bytes, part: N } in parts\' place; part N holds each entry { path, bytes, part } as JSON and a newline, in UTF-8; the entries are the grammar\'s', () => {
+    const file = path.join(os.tmpdir(), 'index.html');
+    const held = Buffer.from('ü');
+    const { params, sources, entries } = publishParams({
       kind: 'collection',
-      parts: [{ path: 'é/index.html', file: path.join(os.tmpdir(), 'index.html'), size: 3 }],
+      parts: [
+        { path: 'index.html', file, size: 13 },
+        { path: 'docs/ünï.txt', bytes: held },
+        { path: 'a "quoted"\\name', file, size: 0 },
+      ],
+      list: true,
+      indexDocument: 'index.html',
+      encrypt: true,
+      batch: BATCH,
       deferred: true,
       history: { type: 'directory', name: 'site' },
     });
-    const framed = encodeFrame({
-      type: 'request',
-      id: MAX_ID,
-      method: 'swarm.publish',
-      params,
-      context: { caller: 'shell' },
+    const text =
+      '{"path":"index.html","bytes":13,"part":0}\n' +
+      '{"path":"docs/ünï.txt","bytes":2,"part":1}\n' +
+      '{"path":"a \\"quoted\\"\\\\name","bytes":0,"part":2}\n';
+    const list = Buffer.from(text, 'utf8');
+    expect(params).toStrictEqual({
+      kind: 'collection',
+      list: { bytes: list.length, part: 3 },
+      index_document: 'index.html',
+      encrypt: true,
+      batch: BATCH,
+      pin: true,
+      deferred: true,
+      history: { type: 'directory', name: 'site' },
     });
-    // The frame's five bytes of length and kind, then the payload.
-    expect(requestBytes('swarm.publish', params)).toBe(framed.length - 5);
+    expect(Object.keys(params)).toStrictEqual([
+      'kind',
+      'list',
+      'index_document',
+      'encrypt',
+      'batch',
+      'pin',
+      'deferred',
+      'history',
+    ]);
+    expect(sources.get(0)).toEqual({ path: file, bytes: 13 });
+    expect(sources.get(1)).toBe(held);
+    expect(sources.get(2)).toEqual({ path: file, bytes: 0 });
+    expect(sources.get(3)).toBeInstanceOf(Uint8Array);
+    expect(Buffer.from(sources.get(3))).toEqual(list);
+    expect(sources.size).toBe(4);
+    expect(entries).toStrictEqual([
+      { path: 'index.html', bytes: 13, part: 0 },
+      { path: 'docs/ünï.txt', bytes: 2, part: 1 },
+      { path: 'a "quoted"\\name', bytes: 0, part: 2 },
+    ]);
+    expect(entriesOf(sources.get(3))).toStrictEqual(entries);
+    // The parts the executor may stream: each entry's, and the list's.
+    expect(paramParts('swarm.publish:collection', params, entries)).toEqual(
+      new Map([
+        [0, 13],
+        [1, 2],
+        [2, 0],
+        [3, list.length],
+      ])
+    );
   });
 
-  test('a folder fits up to the frame, and from a byte past it is refused, whatever ID it would get', () => {
-    const spec = (name) => ({
-      kind: 'collection',
-      parts: [{ path: 'index.html', file: path.join(os.tmpdir(), 'index.html'), size: 3 }],
-      deferred: true,
-      history: { type: 'directory', name },
-    });
-    const bytes = (name) => requestBytes('swarm.publish', publishParams(spec(name)).params);
-    const name = 'n'.repeat(MAX_PAYLOAD - bytes(''));
-    expect(bytes(name)).toBe(MAX_PAYLOAD);
-    expect(publishFits(spec(name))).toBe(true);
-    expect(publishFits(spec(`${name}n`))).toBe(false);
-    // With ID 1 it would still have gone: the bound is the widest ID's.
-    const { params } = publishParams(spec(`${name}n`));
-    const small = encodeFrame({
-      type: 'request',
-      id: 1,
-      method: 'swarm.publish',
-      params,
-      context: { caller: 'shell' },
-    });
-    expect(small.length - 5).toBeLessThanOrEqual(MAX_PAYLOAD);
+  test('an empty folder is an empty list, part 0', () => {
+    const { params, sources, entries } = publishParams(listed(0));
+    expect(params.list).toStrictEqual({ bytes: 0, part: 0 });
+    expect(sources).toEqual(new Map([[0, new Uint8Array(0)]]));
+    expect(entries).toStrictEqual([]);
   });
 
-  test("26,200 empty files f0 to f26199 pass the frame (Codex's case)", () => {
-    const parts = Array.from({ length: 26_200 }, (_, i) => ({
-      path: `f${i}`,
-      file: path.join(os.tmpdir(), 'many', `f${i}`),
-      size: 0,
-    }));
-    const spec = {
-      kind: 'collection',
-      parts,
-      deferred: true,
-      history: { type: 'directory', name: 'many' },
-    };
-    expect(requestBytes('swarm.publish', publishParams(spec).params)).toBeGreaterThan(MAX_PAYLOAD);
-    expect(publishFits(spec)).toBe(false);
-    expect(publishFits({ ...spec, parts: parts.slice(0, 20_000) })).toBe(true);
+  test('40,000 files: params of one small frame, the entries in order in the list', () => {
+    const spec = listed(40_000, { size: (i) => i % 7 });
+    const { params, sources, entries } = publishParams(spec);
+    expect(params.list.part).toBe(40_000);
+    expect(Buffer.byteLength(JSON.stringify(params))).toBeLessThan(256);
+    const decoded = entriesOf(sources.get(40_000));
+    expect(decoded).toHaveLength(40_000);
+    decoded.forEach((entry, i) => {
+      if (entry.path !== `f${i}` || entry.bytes !== i % 7 || entry.part !== i) {
+        throw new Error(`entry ${i}: ${JSON.stringify(entry)}`);
+      }
+    });
+    expect(decoded).toStrictEqual(entries);
+    expect(sources.get(40_000).byteLength).toBe(params.list.bytes);
+    // The single-frame form of the same folder passes the request frame.
+    const single = publishParams({ ...spec, list: false }).params;
+    expect(Buffer.byteLength(JSON.stringify(single))).toBeGreaterThan(MAX_PAYLOAD);
+  });
+
+  test('a list of exactly 16 MiB goes; a byte past it is refused unsent, list_too_large', () => {
+    // Entries of 4,096 bytes with their newline: 4,096 of them are 16 MiB.
+    const line = (pathLength) =>
+      Buffer.byteLength(`${JSON.stringify({ path: 'x'.repeat(pathLength), bytes: 0, part: 0 })}\n`);
+    const filler = 4096 - line(0);
+    // `part` grows a digit at 10, 100 and 1,000: the path shrinks to match.
+    const pathOf = (i) => 'p'.repeat(filler - (String(i).length - 1));
+    const exact = listed(4096, { path: pathOf });
+    const { params, sources } = publishParams(exact);
+    expect(params.list.bytes).toBe(LIST_MAX_BYTES);
+    expect(sources.get(4096).byteLength).toBe(16 * 1024 * 1024);
+    const past = listed(4096, { path: (i) => (i === 0 ? `${pathOf(i)}p` : pathOf(i)) });
+    let thrown;
+    try {
+      publishParams(past);
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown).toBeInstanceOf(ListRefusedError);
+    expect(thrown).toMatchObject({ code: 'list_too_large', message: LIST_TOO_LARGE_MESSAGE });
+  });
+
+  test('an entry of exactly 64 KiB with its newline goes; a byte past it is refused unsent, entry_too_large', () => {
+    const base = Buffer.byteLength(`${JSON.stringify({ path: '', bytes: 0, part: 0 })}\n`);
+    const at = listed(1, { path: () => 'q'.repeat(ENTRY_MAX_BYTES - base) });
+    const { sources } = publishParams(at);
+    expect(sources.get(1).byteLength).toBe(64 * 1024);
+    // Counted in UTF-8 bytes: a two-byte character past it.
+    for (const path of ['q'.repeat(ENTRY_MAX_BYTES - base + 1), `${'q'.repeat(ENTRY_MAX_BYTES - base - 1)}é`]) {
+      let thrown;
+      try {
+        publishParams(listed(1, { path: () => path }));
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(ListRefusedError);
+      expect(thrown).toMatchObject({ code: 'entry_too_large', message: ENTRY_TOO_LARGE_MESSAGE });
+    }
+    // Its JSON's escapes count: 10,923 control characters are 65,538 bytes.
+    let thrown;
+    try {
+      publishParams(listed(1, { path: () => '\u0001'.repeat(10_923) }));
+    } catch (err) {
+      thrown = err;
+    }
+    expect(thrown?.code).toBe('entry_too_large');
+  });
+
+  test("a list only for a collection, each part with a path; publish() rejects a refused list without sending", async () => {
+    expect(() => publishParams({ ...listed(1), kind: 'data' })).toThrow(TypeError);
+    expect(() => publishParams({ ...listed(1), list: 'yes' })).toThrow(TypeError);
+    expect(() =>
+      publishParams({ ...listed(1), parts: [{ file: path.join(os.tmpdir(), 'x'), size: 1 }] })
+    ).toThrow(TypeError);
+    const request = jest.fn();
+    const open = jest.fn();
+    const calls = createSwarmOwnCalls({
+      coreClient: () => ({ request }),
+      swarmShell: () => ({ open }),
+      nodeBackend: () => ({ url: 'http://127.0.0.1:1633', request: jest.fn() }),
+      pool: null,
+    });
+    const huge = listed(1, { path: () => 'q'.repeat(ENTRY_MAX_BYTES) });
+    await expect(calls.publish(huge)).rejects.toBeInstanceOf(ListRefusedError);
+    expect(request).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
   });
 });
 
@@ -617,9 +753,40 @@ describe('the request and its parent', () => {
       signal: request.options.signal,
       deadlineAt: null,
       parts: new Map([[0, { path: file, bytes: 9 }]]),
+      entries: null,
     });
     expect(seen.closed).toBe(1);
     expect(seen.released).toBe(1);
+  });
+
+  test("a listed folder: its parent with the list's part among its parts, and main's own entries", async () => {
+    const { calls, seen } = harness();
+    const file = path.join(os.tmpdir(), 'index.html');
+    await calls.publish({
+      kind: 'collection',
+      parts: [{ path: 'index.html', file, size: 4 }],
+      list: true,
+      deferred: true,
+      history: { type: 'directory', name: 'site' },
+    });
+    const [request] = seen.requests;
+    const list = Buffer.from('{"path":"index.html","bytes":4,"part":0}\n');
+    expect(request.params).toStrictEqual({
+      kind: 'collection',
+      list: { bytes: list.length, part: 1 },
+      pin: true,
+      deferred: true,
+      history: { type: 'directory', name: 'site' },
+    });
+    const [{ capture }] = seen.opened;
+    expect(capture.row).toBe('swarm.publish:collection');
+    expect(capture.parts).toEqual(
+      new Map([
+        [0, { path: file, bytes: 4 }],
+        [1, new Uint8Array(list)],
+      ])
+    );
+    expect(capture.entries).toStrictEqual([{ path: 'index.html', bytes: 4, part: 0 }]);
   });
 
   test('swarm.stamps and swarm.upload_status: their hang watchdog, and the parent their 300 s deadline', async () => {
