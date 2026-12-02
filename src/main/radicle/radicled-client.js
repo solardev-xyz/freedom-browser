@@ -55,6 +55,12 @@
  *   doesn't restart it (0008, Errors).
  * - **Shutdown** is `rad.shutdown` and closing stdin; the service exits
  *   within 5 s, and is killed 10 s after it.
+ * - **The inventory mode** (0008, `rad.start`'s `inventory`), `announce` or
+ *   `none`, is fixed for the client's life, as its policy is: every
+ *   `rad.start` sends it, never leaving it out, and the reply must echo it.
+ *   A reply that names another mode, or none, is an error
+ *   (`inventory_mismatch`): the node it started isn't the one main asked
+ *   for, and the caller stops it.
  */
 
 const { app } = require('electron');
@@ -79,6 +85,11 @@ const DIRECT = Object.freeze({ mode: 'direct' });
 const OFFLINE = Object.freeze({ mode: 'offline' });
 // A service's requests are main's own: no caller context reaches it.
 const CONTEXT = Object.freeze({ caller: 'shell' });
+
+/** `rad.start`'s inventory modes (0008): Radicle's, and the setting's. */
+const INVENTORIES = new Set(['announce', 'none']);
+/** A `rad.start` reply that doesn't echo the mode main sent. */
+const INVENTORY_MISMATCH = 'inventory_mismatch';
 
 /** What main adds to a deadline the service owns before calling it hung. */
 const HANG_GRACE_MS = 15_000;
@@ -281,6 +292,8 @@ class RadicledClient extends ServiceClient {
    *   (`getRadicledHomeDir()`), made before each spawn
    * @param {object} [options.network] - the policy the process runs under;
    *   `direct` by default
+   * @param {string} [options.inventory] - `rad.start`'s inventory mode,
+   *   `announce` (the default) or `none`; anything else throws
    * @param {number} [options.parentPid] - main's PID
    * @param {string} [options.command] - the binary; `getRadicledBinaryPath()`
    *   by default
@@ -300,6 +313,10 @@ class RadicledClient extends ServiceClient {
     const serviceVersion =
       options.serviceVersion === undefined ? expectedServiceVersion() : options.serviceVersion;
     const { ownHome } = options;
+    const inventory = options.inventory ?? 'announce';
+    if (!INVENTORIES.has(inventory)) {
+      throw new TypeError('the inventory mode is "announce" or "none"');
+    }
     super({
       ...options,
       command: options.command ?? getRadicledBinaryPath(),
@@ -321,6 +338,7 @@ class RadicledClient extends ServiceClient {
       service: radicledService({ network, serviceVersion }),
     });
     this.network = network;
+    this.inventory = inventory;
     this.serviceVersion = serviceVersion;
     this.home = options.home;
     this.ownHome = ownHome;
@@ -371,13 +389,26 @@ class RadicledClient extends ServiceClient {
     });
   }
 
-  /** `rad.start { alias }` on `gen`, watched for 30 s + 15 s. A start step. */
-  startNode(gen, alias, { fence = null } = {}) {
-    return this.requestTo(gen, 'rad.start', { alias }, CONTEXT, {
+  /**
+   * `rad.start { alias, inventory }` on `gen`, the client's inventory mode
+   * always sent, watched for 30 s + 15 s. A start step. Its reply must echo
+   * the mode: one that doesn't rejects `inventory_mismatch`, and the node
+   * it started is the caller's to stop.
+   */
+  async startNode(gen, alias, { fence = null } = {}) {
+    const { inventory } = this;
+    const started = await this.requestTo(gen, 'rad.start', { alias, inventory }, CONTEXT, {
       watchdogMs: WATCHDOG_MS['rad.start'],
       fence,
       endsOnError: true,
     });
+    if (!isObject(started) || started.inventory !== inventory) {
+      this.log.error(`${this.label} rad.start answered another inventory mode than main sent`, {
+        sent: inventory,
+      });
+      throw inventoryMismatch();
+    }
+    return started;
   }
 
   /** `rad.stats` on `gen`, watched for 20 s. */
@@ -511,6 +542,13 @@ function badTimeout() {
   return new CoreError('invalid_argument', 'timeout_ms must be an integer from 0 to 4294967295');
 }
 
+function inventoryMismatch() {
+  return new CoreError(
+    INVENTORY_MISMATCH,
+    'freedom-radicled started the node with another inventory mode than main sent'
+  );
+}
+
 module.exports = {
   RadicledClient,
   expectedServiceVersion,
@@ -537,4 +575,6 @@ module.exports = {
   MAX_TIMER_MS,
   WATCHDOG_MS,
   OFFLINE,
+  INVENTORIES,
+  INVENTORY_MISMATCH,
 };

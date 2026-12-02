@@ -13,6 +13,8 @@
  *   (the import process's `{ mode: "offline" }`), a recipient, the
  *   libradicle build and a confinement report;
  * - `identity`, `reconcile`, `start`: their results for a fresh home;
+ *   `start`'s echoes its `inventory` as the service does (`startResult`),
+ *   and refuses one that is neither mode (`invalid_argument`);
  * - `import_repo`: `{ rid: IMPORT_RID }`;
  * - `stats`: a running node's (`statsResult`);
  * - `shutdown`: the process exits 0;
@@ -90,6 +92,22 @@ const DID = 'did:key:z6MkfakeRadicledNode';
 const NID = 'z6MkfakeRadicledNode';
 /** The repository a fake import process imports. */
 const IMPORT_RID = 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5';
+
+/**
+ * The inventory mode `rad.start`'s `params` name, as the service reads them
+ * (0008, `rad.start`'s `inventory`): absent is `announce`; null when the
+ * value is neither mode, which the service refuses.
+ */
+function inventoryOf(params) {
+  if (!params || !Object.hasOwn(params, 'inventory')) return 'announce';
+  return params.inventory === 'announce' || params.inventory === 'none' ? params.inventory : null;
+}
+
+/** `rad.start`'s result for `message`: `fields` (`did`, `nid`, `alias`) and
+ * the inventory mode the node was started with, its params' echoed. */
+function startResult(message, fields) {
+  return { ...fields, inventory: inventoryOf(message.params) };
+}
 
 /** The start steps: an error reply to one ends the process (0008, Errors). */
 const START_STEPS = new Set(['rad.identity', 'rad.reconcile', 'rad.start']);
@@ -224,7 +242,18 @@ class FakeRadicledChild extends FakeIpfsdChild {
         });
         break;
       case 'start':
-        this.result(message.id, { did: DID, nid: NID, alias: message.params?.alias ?? null });
+        if (inventoryOf(message.params) === null) {
+          this.error(
+            message.id,
+            'invalid_argument',
+            'rad.start takes { alias, inventory }, inventory "announce" or "none"'
+          );
+          break;
+        }
+        this.result(
+          message.id,
+          startResult(message, { did: DID, nid: NID, alias: message.params?.alias ?? null })
+        );
         break;
       case 'stats':
         this.result(message.id, statsResult());
@@ -327,6 +356,8 @@ module.exports = {
   envRefusal,
   helloFor,
   statsResult,
+  startResult,
+  inventoryOf,
   CONFINEMENT,
   HELLO,
   RECIPIENT,

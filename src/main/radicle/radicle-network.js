@@ -26,6 +26,13 @@
  * Tor's endpoint is watched only while someone listens and the profile
  * routes Radicle through Tor: a `direct` profile's policy can't change with
  * it, so tor-manager isn't asked (or loaded) for it.
+ *
+ * **The inventory mode** (0008, `rad.start`'s `inventory`) comes from here
+ * too, as it is also fixed for a process's life: `announce`, Radicle's way,
+ * unless the profile's "Don't announce what I seed" setting is on
+ * (`announceRadicleSeeds: false`), when it is `none`. A change of it is a
+ * change as the policy's is: its owner calls `changed()`, and the node's
+ * process restarts with the new mode (radicled-node.js).
  */
 
 const { samePolicy, supersedes, networkArg, reportsPolicy } = require('../ipfs/ipfs-network');
@@ -35,6 +42,19 @@ function routesRadicleThroughTor(settings) {
   return settings?.routeRadicleThroughTor === true;
 }
 
+/** Whether the node announces what it seeds under `settings`: unless
+ * `announceRadicleSeeds` is exactly false ("Don't announce what I seed"
+ * on). Anything else, as an unreadable setting, reads as announcing, which
+ * is Radicle's default and the wording that says more. */
+function announcesRadicleSeeds(settings) {
+  return settings?.announceRadicleSeeds !== false;
+}
+
+/** `rad.start`'s `inventory` for whether the node announces what it seeds. */
+function inventoryFor(announces) {
+  return announces === false ? 'none' : 'announce';
+}
+
 class RadicleNetwork {
   /**
    * @param {object} [options]
@@ -42,10 +62,19 @@ class RadicleNetwork {
    *   setting; false by default
    * @param {object} [options.tor] - tor-manager's `getRadicleSocksEndpoint`
    *   and `onRadicleSocksEndpointChange`
+   * @param {() => boolean} [options.announcesSeeds] - the profile's "Don't
+   *   announce what I seed", inverted: false only while it is on; true by
+   *   default
    * @param {object} [options.log]
    */
-  constructor({ routesThroughTor = () => false, tor = null, log = null } = {}) {
+  constructor({
+    routesThroughTor = () => false,
+    tor = null,
+    announcesSeeds = () => true,
+    log = null,
+  } = {}) {
     this.routesThroughTor = routesThroughTor;
+    this.announcesSeeds = announcesSeeds;
     this.tor = tor;
     this.log = log;
     this.listeners = new Set();
@@ -63,8 +92,21 @@ class RadicleNetwork {
   }
 
   /**
+   * The inventory mode a process starts with now: `announce`, or `none`
+   * while the profile doesn't announce what it seeds. A read that throws is
+   * `announce`, as `announcesRadicleSeeds` reads anything but false.
+   */
+  inventory() {
+    try {
+      return inventoryFor(this.announcesSeeds());
+    } catch {
+      return 'announce';
+    }
+  }
+
+  /**
    * Calls `listener` with `current()` each time the policy may have
-   * changed: the setting, or Tor's endpoint. Each listener is called on
+   * changed: the setting, or Tor's endpoint, or the inventory setting. Each listener is called on
    * its own; one that throws is logged, and the others still hear it.
    * Returns the function that stops it.
    */
@@ -89,7 +131,8 @@ class RadicleNetwork {
     }
   }
 
-  /** The setting changed, or Tor's endpoint did: every listener hears. */
+  /** A setting changed (the route or the inventory), or Tor's endpoint
+   * did: every listener hears. */
   changed() {
     this.watchTor();
     const policy = this.current();
@@ -104,21 +147,28 @@ class RadicleNetwork {
 }
 
 /**
- * A source that is always `policy`: what a node is given a fixed policy as
- * (a plain `{ mode, … }`), or `direct` by default. A source, one with
- * `current()` and `subscribe()`, is itself.
+ * A source that is always `policy`, with the inventory `announce`: what a
+ * node is given a fixed policy as (a plain `{ mode, … }`), or `direct` by
+ * default. A source, one with `current()` and `subscribe()`, is itself; one
+ * without `inventory()` announces.
  */
 function policySource(network) {
   if (typeof network?.current === 'function' && typeof network?.subscribe === 'function') {
     return network;
   }
   const policy = Object.freeze({ ...(network ?? { mode: 'direct' }) });
-  return Object.freeze({ current: () => policy, subscribe: () => () => {} });
+  return Object.freeze({
+    current: () => policy,
+    subscribe: () => () => {},
+    inventory: () => 'announce',
+  });
 }
 
 module.exports = {
   RadicleNetwork,
   routesRadicleThroughTor,
+  announcesRadicleSeeds,
+  inventoryFor,
   policySource,
   samePolicy,
   supersedes,

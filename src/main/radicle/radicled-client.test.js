@@ -34,6 +34,8 @@ const {
   STATS_WATCHDOG_MS,
   WATCHDOG_MS,
   OFFLINE,
+  INVENTORIES,
+  INVENTORY_MISMATCH,
 } = require('./radicled-client');
 const { getRadicledBinaryPath } = require('./radicled-binary');
 const { PINNED_RADICLED_VERSION } = require('./radicled-pin');
@@ -46,6 +48,8 @@ const {
   statsResult,
   CONFINEMENT,
   HELLO,
+  DID,
+  NID,
 } = require('../../../test/helpers/fake-radicled');
 
 const HOME = path.join('app-data', 'Freedom', 'R', '1');
@@ -782,8 +786,97 @@ describe('hang watchdogs: the deadline + 15 s', () => {
     await clock.advance(60 * 60_000);
     expect(child(0).killedWith).toBeUndefined();
     expect(service.children).toHaveLength(1);
-    expect(child(0).sent('rad.start')[0].params).toEqual({ alias: 'alice' });
+    expect(child(0).sent('rad.start')[0].params).toEqual({ alias: 'alice', inventory: 'announce' });
     expect(child(0).sent('rad.identity')[0].context).toEqual({ caller: 'shell' });
+  });
+});
+
+// "Don't announce what I seed" (0008, `rad.start`'s `inventory`): the
+// client's mode, fixed for its life, goes in every rad.start, and the reply
+// must echo it.
+describe("rad.start's inventory (0008: announce or none, echoed)", () => {
+  test('the two modes, and announce by default; any other mode is refused as the client is made', () => {
+    expect([...INVENTORIES]).toEqual(['announce', 'none']);
+    expect(newClient().inventory).toBe('announce');
+    expect(newClient({}, { inventory: 'none' }).inventory).toBe('none');
+    for (const bad of ['Announce', 'off', '', false, 0, {}]) {
+      expect(() => newClient({}, { inventory: bad })).toThrow(
+        'the inventory mode is "announce" or "none"'
+      );
+    }
+  });
+
+  test.each(['announce', 'none'])(
+    '%s: sent in every rad.start, never left out, and its echo resolves',
+    async (inventory) => {
+      const gen = await ready({}, { inventory });
+      await expect(client.startNode(gen, 'alice')).resolves.toEqual({
+        did: DID,
+        nid: NID,
+        alias: 'alice',
+        inventory,
+      });
+      expect(
+        child(0)
+          .sent('rad.start')
+          .map((m) => m.params)
+      ).toEqual([{ alias: 'alice', inventory }]);
+      // A crash's restart is the same client: the same mode.
+      child(0).exit(70);
+      await settle();
+      await clock.advance(500);
+      await client.startNode(client.current, 'alice');
+      expect(child(1).sent('rad.start')[0].params).toEqual({ alias: 'alice', inventory });
+    }
+  );
+
+  test.each([
+    ['another mode', 'none', { inventory: 'announce' }],
+    ['another mode', 'announce', { inventory: 'none' }],
+    ['no mode', 'none', {}],
+    ['null', 'none', { inventory: null }],
+    ['an echo of the wrong case', 'none', { inventory: 'None' }],
+  ])(
+    "a reply that names %s rejects %s's start inventory_mismatch",
+    async (_label, inventory, echo) => {
+      const gen = await ready(
+        { start: (m, c) => c.result(m.id, { did: DID, nid: NID, alias: 'alice', ...echo }) },
+        { inventory }
+      );
+      await expect(client.startNode(gen, 'alice')).rejects.toMatchObject({
+        code: INVENTORY_MISMATCH,
+        message: 'freedom-radicled started the node with another inventory mode than main sent',
+      });
+      expect(log.error).toHaveBeenCalledWith(
+        '[radicled] rad.start answered another inventory mode than main sent',
+        { sent: inventory }
+      );
+      // The process isn't the client's to end: the caller stops the node it
+      // started (radicled-node.js gives up).
+      await settle();
+      expect(child(0).exited).toBe(false);
+      expect(child(0).stdinClosed).toBeFalsy();
+    }
+  );
+
+  test('a reply that is no object rejects inventory_mismatch', async () => {
+    for (const result of [null, 'announce', ['announce']]) {
+      const gen = await ready({ start: (m, c) => c.result(m.id, result) });
+      await expect(client.startNode(gen, 'alice')).rejects.toMatchObject({
+        code: INVENTORY_MISMATCH,
+      });
+      await client.stop();
+    }
+  });
+
+  test("the service's refusal of a mode (radicled 0.2.0 refuses the param) is a start step's error", async () => {
+    const gen = await ready({
+      start: (m, c) => c.error(m.id, 'invalid_argument', 'rad.start takes { alias }'),
+    });
+    await expect(client.startNode(gen, 'alice')).rejects.toMatchObject({
+      code: 'invalid_argument',
+      message: 'rad.start takes { alias }',
+    });
   });
 });
 
