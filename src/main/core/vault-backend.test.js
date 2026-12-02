@@ -1141,7 +1141,10 @@ describe('vaultBackend', () => {
       return {};
     });
     const { vaultBackend } = load(core);
-    const write = () => vaultBackend.writeNodeIdentity({ node: 'radicle', home: '/h' }, 'op-2');
+    const write = () => vaultBackend.writeNodeIdentity(
+        { node: 'radicle', home: '/h', alias: 'A', custody: 'sealed' },
+        'op-2'
+      );
     await expect(write()).resolves.toEqual({ status: 'pending_recovery', reconciled: true });
     status = 'corrupt';
     await expect(write()).resolves.toEqual({ status: 'corrupt', reconciled: true });
@@ -1388,7 +1391,10 @@ describe('vaultBackend', () => {
     await vaultBackend.validateMnemonic('abandon about');
     await vaultBackend.createVault('password1', 128);
     await vaultBackend.importVault('password1', 'abandon about');
-    await vaultBackend.writeNodeIdentity({ node: 'radicle', home: '/h' }, 'op-1');
+    await vaultBackend.writeNodeIdentity(
+      { node: 'radicle', home: '/h', alias: 'A', custody: 'sealed' },
+      'op-1'
+    );
     lose = false;
     await vaultBackend.unlock('password1');
     await vaultBackend.lock();
