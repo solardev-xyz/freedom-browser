@@ -845,7 +845,8 @@ describeIfCore('freedom://publish on the core (real freedom-cored)', () => {
     process.stdout.write(
       `[large folder] ${MANY_FILES + 1} files: made in ${made} ms, published in ${took} ms\n`
     );
-    // About 18 s on Linux; room for the slower runners' file systems.
+    // 16 s to 60 s on a Linux host, by its load; room for the slower
+    // runners' file systems.
   }, 600_000);
 
   test('the core never restarted, and every request went with its parent', () => {

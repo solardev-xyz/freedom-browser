@@ -329,6 +329,9 @@ describe('swarm:publish-directory', () => {
 });
 
 describe('a picked folder\'s list (design 0015, "A folder\'s list")', () => {
+  // No implementation queued here outlives its test.
+  afterEach(() => mockCalls.publish.mockReset());
+
   /** A picked folder whose walk gives `entries` (`[path, size]`), and its token. */
   async function walked(name, entries) {
     const folder = path.join(dir, name);
@@ -381,6 +384,8 @@ describe('a picked folder\'s list (design 0015, "A folder\'s list")', () => {
         success: false,
         error: message,
       });
+      // The refusal is publish()'s own, from main's params.
+      expect(mockCalls.publish).toHaveBeenCalledTimes(1);
       expect(publishHistory.coreOps.addEntry).toHaveBeenCalledWith({
         type: 'directory',
         name: 'refused',
