@@ -1650,6 +1650,8 @@ describe("the inventory mode (0008, rad.start's inventory)", () => {
     await settle();
     await clock.advance(SHUTDOWN_GRACE_MS);
     await stopping;
+    // It listens to nothing once stopped.
+    expect(network.listeners.size).toBe(0);
     setting.announces = false;
     network.changed();
     await settle();
@@ -1663,6 +1665,7 @@ describe("the inventory mode (0008, rad.start's inventory)", () => {
       script: { reconcile: (m, c) => c.error(m.id, 'recovery_failed', 'repair failed') },
     });
     await expect(failed.node.start()).resolves.toBe(false);
+    expect(failed.network.listeners.size).toBe(0);
     failed.setting.announces = false;
     failed.network.changed();
     await settle();
