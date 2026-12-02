@@ -58,7 +58,7 @@ const { getLockDir } = require('../service-locks');
 const { RadicledNode } = require('./radicled-node');
 const { RadicleNetwork } = require('./radicle-network');
 const { fakeTorEndpoint } = require('../../../test/helpers/fake-tor-endpoint');
-const { createRadicleIdentity } = require('../../../test/legacy-identity/formats');
+const { writeKeyPair } = require('../../../test/helpers/radicle-fixture');
 
 const radicled = process.env.FREEDOM_RADICLED_PATH;
 const cored = process.env.FREEDOM_CORED_PATH;
@@ -120,25 +120,6 @@ function publicKeyOf(seed) {
     type: 'pkcs8',
   });
   return crypto.createPublicKey(key).export({ format: 'der', type: 'spki' }).subarray(-32);
-}
-
-/**
- * The vault's derived key pair in `<home>/keys/`, as an older build wrote
- * it for its add-on: OpenSSH files, which the core no longer writes
- * (freedom-core design 0008, implementation step 10). Written by the test,
- * so the key crosses none of main's pipes and none of its logs.
- */
-function writeAddonKeyFiles(home) {
-  const seed = radicleSeed(ABANDON);
-  const identity = createRadicleIdentity(
-    new Uint8Array(seed),
-    new Uint8Array(publicKeyOf(seed)),
-    ALIAS
-  );
-  const keys = path.join(home, 'keys');
-  fs.mkdirSync(keys, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(keys, 'radicle'), identity.privateKeyFile, { mode: 0o600 });
-  fs.writeFileSync(path.join(keys, 'radicle.pub'), identity.publicKeyFile);
 }
 
 /** Every pattern the key's bytes could take in text or bytes: raw, hex and
@@ -272,7 +253,9 @@ describeIfBinaries('the Radicle node on the real freedom-radicled and freedom-co
       const derived = await vaultBackend.addresses();
       // The home an older build's add-on left: a configuration that names
       // no peer, the vault's derived key pair as that build wrote it, and
-      // the control socket of the add-on, killed.
+      // the control socket of the add-on, killed. The test writes the key
+      // pair itself (the core no longer does), so the key crosses none of
+      // main's pipes and none of its logs.
       fs.mkdirSync(home(), { recursive: true, mode: 0o700 });
       fs.writeFileSync(
         path.join(home(), 'config.json'),
@@ -281,7 +264,7 @@ describeIfBinaries('the Radicle node on the real freedom-radicled and freedom-co
           node: { alias: ALIAS, connect: [], peers: { type: 'static' } },
         })
       );
-      writeAddonKeyFiles(home());
+      writeKeyPair(home(), radicleSeed(ABANDON), ALIAS);
       expect(fs.existsSync(path.join(home(), 'keys', 'radicle'))).toBe(true);
       fs.mkdirSync(path.join(home(), 'node'), { recursive: true });
       const socket = path.join(home(), 'node', 'control.sock');
@@ -370,7 +353,7 @@ describeIfBinaries('the Radicle node on the real freedom-radicled and freedom-co
       // Stopped: its exit frees the gate. A key pair, as an older build's
       // add-on kept, is back in keys/, for the change to remove.
       await running.stop();
-      writeAddonKeyFiles(home());
+      writeKeyPair(home(), radicleSeed(ABANDON), ALIAS);
       expect(fs.existsSync(path.join(keys, 'radicle'))).toBe(true);
       expect(fs.existsSync(path.join(keys, 'radicle.pub'))).toBe(true);
 
