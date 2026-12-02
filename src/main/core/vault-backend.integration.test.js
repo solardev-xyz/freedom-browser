@@ -10,6 +10,7 @@ const { spawn } = require('child_process');
 const { Wallet, TypedDataEncoder } = require('ethers');
 const { CoreClient } = require('./core-client');
 const { toCoreTransaction, toCoreTypedData } = require('../wallet/signing-utils');
+const { writeIdentity } = require('../../../test/helpers/radicle-fixture');
 
 const binary = process.env.FREEDOM_CORED_PATH;
 const describeIfBinary = binary ? describe : describe.skip;
@@ -256,12 +257,19 @@ describeIfBinary('vault-backend with the real freedom-cored', () => {
     expect(fs.readFileSync(path.join(bee, 'config.yaml'), 'utf8')).toContain(
       'api-addr: 127.0.0.1:1633'
     );
+    // Radicle's form (freedom-core design 0008, "Identity changes") writes
+    // no key file, removes the key pair an older build left, and sets the
+    // alias.
     const home = path.join(root, 'radicle');
+    writeIdentity(home);
     const radicle = await vaultBackend.writeNodeIdentity(
-      { node: 'radicle', home, alias: 'FreedomBrowser' },
+      { node: 'radicle', home, alias: 'FreedomBrowser', custody: 'sealed' },
       'op-radicle'
     );
-    expect(radicle.did).toMatch(/^did:key:z6Mk/);
-    expect(fs.existsSync(path.join(home, 'keys', 'radicle.pub'))).toBe(true);
+    expect(radicle).toEqual({ status: 'installed' });
+    expect(fs.readdirSync(path.join(home, 'keys'))).toEqual([]);
+    expect(JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).node.alias).toBe(
+      'FreedomBrowser'
+    );
   }, 60_000);
 });

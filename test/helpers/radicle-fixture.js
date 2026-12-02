@@ -67,11 +67,31 @@ function isolatedConfig() {
 
 /** Writes the test identity and the isolated configuration into `home`. */
 function writeIdentity(home) {
-  const identity = fixtureIdentity();
+  const identity = writeKeyPair(home, fixtureSeed());
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(isolatedConfig(), null, 2));
+  return identity;
+}
+
+/**
+ * Writes the OpenSSH key pair of the Ed25519 `seed` into `home`'s `keys/`,
+ * as an older build wrote it for its add-on (the core no longer writes
+ * one: freedom-core design 0008, implementation step 10).
+ */
+function writeKeyPair(home, seed, alias = FIXTURE_ALIAS) {
+  const privateKey = crypto.createPrivateKey({
+    // PKCS#8 for an Ed25519 seed: the fixed prefix, then the 32 bytes.
+    key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed]),
+    format: 'der',
+    type: 'pkcs8',
+  });
+  const publicKey = crypto
+    .createPublicKey(privateKey)
+    .export({ format: 'der', type: 'spki' })
+    .subarray(-32);
+  const identity = createRadicleIdentity(new Uint8Array(seed), new Uint8Array(publicKey), alias);
   fs.mkdirSync(path.join(home, 'keys'), { recursive: true });
   fs.writeFileSync(path.join(home, 'keys', 'radicle'), identity.privateKeyFile, { mode: 0o600 });
   fs.writeFileSync(path.join(home, 'keys', 'radicle.pub'), identity.publicKeyFile);
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(isolatedConfig(), null, 2));
   return identity;
 }
 
@@ -197,5 +217,6 @@ module.exports = {
   fixtureSeed,
   restoreSnapshot,
   writeIdentity,
+  writeKeyPair,
   writeSnapshot,
 };
