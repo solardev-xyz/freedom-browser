@@ -582,6 +582,9 @@ async function injectBeeIdentityNow() {
     ({ beeWasRunning, result } = await keystorePassword.withKeystoreLock(dataDir, async () => {
       // Stop Bee (if running) and wipe its stale state before writing fresh keys.
       const wasRunning = await wipeStaleBeeState(dataDir);
+      // A hand-off of main's own whose removal failed is a lease of this
+      // run: removed first, so the write doesn't answer lock_held for it.
+      keystorePassword.removeFailedHandoffs();
       // The core writes keys/swarm.key and its password's place (the
       // secrets file's entry, or config.yaml's line) together, through its
       // journal, so the keystore and its password always match.
@@ -687,6 +690,7 @@ async function recoverBeeKeystore(dataDir) {
       blockNode('bee', 'writing');
       let result;
       try {
+        keystorePassword.removeFailedHandoffs();
         result = await vaultBackend.writeNodeIdentity(
           beeIdentitySpec(dataDir, apiPort, p2pPort),
           crypto.randomUUID()

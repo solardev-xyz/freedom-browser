@@ -314,6 +314,41 @@ describe('ant keystore password (K-3)', () => {
     expect(fs.existsSync(file.path)).toBe(false);
   });
 
+  // Round 1 on #1425: a removal that failed once is kept, and tried again
+  // before the next start's password step and each Bee identity write;
+  // nothing else of this run would take main's own file.
+  test('a removal that failed is kept, and removeFailedHandoffs removes it', () => {
+    const keystore = loadWith(fakeSafeStorage());
+    const file = keystore.writePasswordFile('pw-stranded', dataDir, RUN);
+    const unlink = jest.spyOn(fs, 'unlinkSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+    });
+    expect(file.remove()).toBe(false);
+    unlink.mockRestore();
+    expect(fs.existsSync(file.path)).toBe(true);
+
+    expect(keystore.removeFailedHandoffs()).toBe(0);
+    expect(fs.existsSync(file.path)).toBe(false);
+    // Removed: nothing left to try.
+    const later = jest.spyOn(fs, 'unlinkSync');
+    expect(keystore.removeFailedHandoffs()).toBe(0);
+    expect(later).not.toHaveBeenCalled();
+  });
+
+  test('the hand-off is written from bytes that are wiped once written', () => {
+    const keystore = loadWith(fakeSafeStorage());
+    const from = jest.spyOn(Buffer, 'from');
+    const file = keystore.writePasswordFile('pw-wiped-after', dataDir, RUN);
+    const made = from.mock.calls
+      .map(([value], i) => [value, from.mock.results[i].value])
+      .filter(([value]) => value === 'pw-wiped-after');
+    from.mockRestore();
+    expect(made).toHaveLength(1);
+    expect(made[0][1].every((byte) => byte === 0)).toBe(true);
+    expect(fs.readFileSync(file.path, 'utf8')).toBe('pw-wiped-after');
+    file.remove();
+  });
+
   // A launch killed before it removed its handoff (SIGKILL, a crash, power
   // loss) leaves the plaintext file; the profile's next start removes it,
   // and never one of its own starts' live handoffs.

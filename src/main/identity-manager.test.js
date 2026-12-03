@@ -2708,6 +2708,34 @@ describe('Swarm keystore password (K-3)', () => {
     expect(fs.readFileSync(sealPath())).toEqual(before);
   });
 
+  // Round 1 on #1425: a hand-off of main's own whose removal failed is a
+  // lease of this run, which the core spares: the write removes it first.
+  test.each([
+    ['an injection', (mod) => mod.injectBeeIdentity()],
+    ['a recovery', (mod) => mod.reencryptBeeKeystore()],
+  ])('%s removes a stranded hand-off of main before the write', async (_label, write) => {
+    writeKeystore(VAULT_BEE, 'old-password');
+    const { mod, backend, keystore } = load(keychain());
+    mod.setBeeLifecycle({ start: jest.fn(async () => {}), needsKeyReinjection: () => true });
+    await mod.createNewVault('password123');
+    const { RUN_ID } = require('./main-run');
+    const file = keystore.writePasswordFile('pw-stranded', root, RUN_ID);
+    const unlink = jest.spyOn(fs, 'unlinkSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+    });
+    expect(file.remove()).toBe(false);
+    unlink.mockRestore();
+    let leftAtWrite = null;
+    const written = backend.writeNodeIdentity.getMockImplementation();
+    backend.writeNodeIdentity.mockImplementation(async (...args) => {
+      leftAtWrite = fs.existsSync(file.path);
+      return written(...args);
+    });
+
+    await write(mod);
+    expect(leftAtWrite).toBe(false);
+  });
+
   // Step 1: the wipe and the write run under the keystore lock, so a node
   // start's config step that holds it (ant-manager ensureConfig, awaiting
   // the keychain) finishes first.

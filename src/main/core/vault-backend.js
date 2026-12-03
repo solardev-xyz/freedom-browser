@@ -88,6 +88,17 @@ function b64(text) {
   return Buffer.from(text, 'utf8').toString('base64');
 }
 
+/** `b64(text)` for a secret: the UTF-8 copy is wiped once encoded, not
+ * left to the garbage collector (the request needs only the base64). */
+function wipedB64(text) {
+  const bytes = Buffer.from(text, 'utf8');
+  try {
+    return bytes.toString('base64');
+  } finally {
+    bytes.fill(0);
+  }
+}
+
 function unb64(value) {
   return Buffer.from(value, 'base64').toString('utf8');
 }
@@ -1789,7 +1800,7 @@ const vaultBackend = {
   async adoptBeePassword(dataDir, form) {
     const params = form?.fromConfig
       ? { data_dir: dataDir, from_config: true }
-      : { data_dir: dataDir, record: form.record, password_b64: b64(form.password) };
+      : { data_dir: dataDir, record: form.record, password_b64: wipedB64(form.password) };
     await call('nodes.adopt_bee_password', params);
   },
 

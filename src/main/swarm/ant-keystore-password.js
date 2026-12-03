@@ -540,6 +540,14 @@ async function sealForAdoption(data, pin) {
 // Handoff files of this process that antd may still have to read.
 const liveHandoffs = new Set();
 
+// Main's own hand-offs of this process whose removal failed, by path, each
+// with its remover: tried again before every start's password step and
+// before every Bee identity write (removeFailedHandoffs). Otherwise one
+// failed unlink would leave the plaintext file for the rest of the run: the
+// core spares main's files of this run, main sweeps only on a later
+// no-key-store start, and the file's lease holds identity writes off.
+const failedRemovals = new Map();
+
 // Main's run id in the intent journal's form (the core's `valid_run`): it
 // names main's own hand-offs, `password-<run>-<16 hex>`, and the core's,
 // `bee-<run>-<32 hex>`, in the one hand-off directory (freedom-core design
@@ -637,13 +645,16 @@ function writePasswordFile(password, userDataDir, run) {
   liveHandoffs.add(file);
   let removed = false;
   const remove = () => {
-    // No longer needed: a later sweep may take it if this removal fails.
+    // No longer needed: if this removal fails it is tried again
+    // (removeFailedHandoffs), and a later sweep may take it.
     liveHandoffs.delete(file);
     if (removed) return true;
     try {
       withHandoffRoot(userDataDir, (root) => root && root.remove(name), { create: false });
       removed = true;
+      failedRemovals.delete(file);
     } catch (err) {
+      failedRemovals.set(file, remove);
       console.warn('[AntKeystore] Could not remove the password file:', err.message);
     }
     return removed;
@@ -655,7 +666,14 @@ function writePasswordFile(password, userDataDir, run) {
         if (fs.lstatSync(root.entry(name), { throwIfNoEntry: false })) {
           throw new Error(`password handoff ${name} already exists`);
         }
-        root.write(name, password);
+        // Written from bytes this function holds and wipes, not a copy
+        // left to the garbage collector.
+        const bytes = Buffer.from(password, 'utf8');
+        try {
+          root.write(name, bytes);
+        } finally {
+          bytes.fill(0);
+        }
       },
       { create: true }
     );
@@ -664,6 +682,18 @@ function writePasswordFile(password, userDataDir, run) {
     throw err;
   }
   return { path: file, remove };
+}
+
+/**
+ * Main's own hand-offs whose removal failed, removed again (writePasswordFile's
+ * `remove`). Called under the keystore lock before every start's password
+ * step (ant-manager.js) and before every Bee identity write
+ * (identity-manager.js).
+ * @returns {number} how many are still there
+ */
+function removeFailedHandoffs() {
+  for (const remove of [...failedRemovals.values()]) remove();
+  return failedRemovals.size;
 }
 
 /**
@@ -812,6 +842,7 @@ module.exports = {
   sealForAdoption,
   removeStaleSealStaging,
   writePasswordFile,
+  removeFailedHandoffs,
   sweepAbandonedHandoffs,
   handoffRoot,
   isCoreHandoffOf,

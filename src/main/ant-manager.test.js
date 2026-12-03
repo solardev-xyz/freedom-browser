@@ -446,6 +446,8 @@ function loadAntManagerModule(options = {}) {
       // keystore mock would otherwise leak into the next test.
       [require.resolve('./swarm/ant-keystore-password')]: () =>
         options.keystorePassword || jest.requireActual('./swarm/ant-keystore-password'),
+      [require.resolve('./swarm/ant-config-password')]: () =>
+        options.configPasswordModule || jest.requireActual('./swarm/ant-config-password'),
       [require.resolve('./profile-resolver')]: () => ({
         getActiveProfile: jest.fn(() => options.activeProfile || null),
         getReservedProfilePorts: jest.fn(() => new Set(options.reservedPorts || [])),
@@ -2237,9 +2239,17 @@ describe("Ant's start through the core (0013, PRF-7k)", () => {
       sealPassword: jest.fn(async () => false),
       writePasswordFile: jest.fn(() => ({ path: '/tmp/main-own-handoff', remove: jest.fn() })),
     };
+    // Main's decoder of config.yaml's line, watched: the core's path never
+    // calls it (round 1 on #1425).
+    const realConfig = jest.requireActual('./swarm/ant-config-password');
+    const configPasswordModule = {
+      ...realConfig,
+      readConfigPassword: jest.fn(realConfig.readConfigPassword),
+    };
     const ctx = loadAntManagerModule({
       core,
       keystorePassword,
+      configPasswordModule,
       configContents: config ?? '',
       existsSync: (target) =>
         target === antBinPath ||
@@ -2250,12 +2260,22 @@ describe("Ant's start through the core (0013, PRF-7k)", () => {
       ...rest,
     });
     ctx.keystorePassword = keystorePassword;
+    ctx.readConfigPassword = configPasswordModule.readConfigPassword;
     if (keystore) ctx.mod.setUseInjectedIdentity(true);
     ctx.starting = ctx.mod.startAnt();
     if (wait) await ctx.starting;
     await flushMicrotasks();
     return ctx;
   }
+  // Every Buffer main read config.yaml into, through the data directory's
+  // handles.
+  const configBuffers = (ctx) =>
+    ctx.privateFiles.handlesFor(dataDir).flatMap((handle) =>
+      handle.read.mock.calls
+        .map(([name], i) => [name, handle.read.mock.results[i].value])
+        .filter(([name, value]) => name === 'config.yaml' && Buffer.isBuffer(value))
+        .map(([, value]) => value)
+    );
   const configWritten = (ctx) =>
     ctx.fsMock.writeFileSync.mock.calls.find(([file]) => file === configPath)?.[1] ?? null;
   const passwordFileArg = (ctx) =>
@@ -2297,6 +2317,59 @@ describe("Ant's start through the core (0013, PRF-7k)", () => {
     expect(core.beeHandoffDone).toHaveBeenCalledWith(handoffOf(runOf()));
     await stop(ctx);
     expect(core.beeHandoffDone).toHaveBeenCalledTimes(1);
+  });
+
+  // Round 1 on #1425 (High): `from_config` exists so the line's password
+  // never enters main. Main may learn only that a line is there: its bytes
+  // are scanned for the key and wiped, never decoded.
+  test("on the core's path main never decodes config.yaml's line, and wipes the bytes it scanned", async () => {
+    const core = createCoreMock({
+      adoptBeePassword: async () => {},
+      beeHandoff: handOff,
+    });
+    const ctx = await start({ core, config: LINE });
+
+    expect(core.calls[0]).toEqual(['adoptBeePassword', dataDir, { fromConfig: true }]);
+    expect(ctx.readConfigPassword).not.toHaveBeenCalled();
+    const read = configBuffers(ctx);
+    expect(read.length).toBeGreaterThan(0);
+    for (const bytes of read) expect(bytes.every((byte) => byte === 0)).toBe(true);
+    expect(passwordFileArg(ctx)).toBe(`--password-file=${handoffOf(runOf())}`);
+    await stop(ctx);
+  });
+
+  test.each([
+    ['no line', 'api-addr: 127.0.0.1:1633\n', false],
+    ['a commented one', '# password: not-a-key\napi-addr: 127.0.0.1:1633\n', false],
+    ['an indented one', 'nested:\n  password: inner\n', false],
+    ['a quoted key', '"password": quoted-key\n', true],
+    ['spaces before the colon', 'password  : spaced\n', true],
+    ['after a CRLF line', 'api-addr: x\r\npassword: crlf\r\n', true],
+  ])("the line's presence is judged on the key alone (%s)", async (_label, config, present) => {
+    const core = createCoreMock({ adoptBeePassword: async () => {}, beeHandoff: handOff });
+    const ctx = await start({ core, config });
+    expect(core.calls.some(([name]) => name === 'adoptBeePassword')).toBe(present);
+    // The same verdict as main's decoder on the key: a line it would find.
+    const decoded = jest.requireActual('./swarm/ant-config-password').readConfigPassword(config);
+    expect(decoded.kind !== 'none').toBe(present);
+    expect(ctx.readConfigPassword).not.toHaveBeenCalled();
+    await stop(ctx);
+  });
+
+  test('main decodes the line only where it consumes it: a dead key, a line Ant reads, no key store', async () => {
+    const dead = createCoreMock({
+      adoptBeePassword: async () =>
+        Promise.reject(coreError('key_store_unavailable', { reason: 'not_found' })),
+    });
+    const deadCtx = await start({ core: dead, config: LINE });
+    expect(deadCtx.readConfigPassword).toHaveBeenCalledTimes(1);
+    for (const bytes of configBuffers(deadCtx))
+      expect(bytes.every((byte) => byte === 0)).toBe(true);
+    await stop(deadCtx);
+
+    const none = createCoreMock();
+    const noneCtx = await start({ core: none, config: LINE });
+    expect(noneCtx.readConfigPassword).toHaveBeenCalledTimes(1);
   });
 
   test('a seal is opened and adopted only once the hand-off answered not_found, then handed off', async () => {

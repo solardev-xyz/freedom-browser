@@ -257,7 +257,9 @@ describeIfBinary("Ant's start through the real freedom-cored (0013, PRF-7k)", ()
    */
   function loadMain(safeStorage) {
     const spawned = [];
-    const state = { healthy: false };
+    // `bridgeFails`: the chain bridge's start fails, between a start's
+    // config step and its spawn.
+    const state = { healthy: false, bridgeFails: false };
     const realFs = jest.requireActual('fs');
     const fakeFs = { ...realFs, existsSync: (p) => p === ANT_BIN || realFs.existsSync(p) };
     const antSpawn = jest.fn((binary, args) => {
@@ -298,11 +300,14 @@ describeIfBinary("Ant's start through the real freedom-cored (0013, PRF-7k)", ()
           getEndpointSources: jest.fn(() => []),
         }),
         [require.resolve('./swarm/ant-chain-bridge')]: () => ({
-          startAntChainBridge: jest.fn(async () => ({
-            url: 'http://127.0.0.1:1/ant-chain/test',
-            close: async () => {},
-            pipeLog: () => {},
-          })),
+          startAntChainBridge: jest.fn(async () => {
+            if (state.bridgeFails) throw new Error('bind failed');
+            return {
+              url: 'http://127.0.0.1:1/ant-chain/test',
+              close: async () => {},
+              pipeLog: () => {},
+            };
+          }),
         }),
         [require.resolve('./ant-process-marker')]: () => ({
           clearAntProcessMarker: jest.fn(),
@@ -373,6 +378,8 @@ describeIfBinary("Ant's start through the real freedom-cored (0013, PRF-7k)", ()
       spawned,
       state,
       safeStorage,
+      // Main's fs in this registry, to fail one of its unlinks.
+      fs: fakeFs,
     };
     return world;
   }
@@ -500,6 +507,54 @@ describeIfBinary("Ant's start through the real freedom-cored (0013, PRF-7k)", ()
       const antd = await started(w);
       expect(await opens(antd.content)).toBe(true);
       expect(w.safeStorage.decryptStringAsync).not.toHaveBeenCalled();
+    }, 90_000);
+
+    // Round 1 on #1425: one failed unlink of main's own hand-off (a start
+    // that stopped before antd ran) must not strand it. The core spares main's files of
+    // this run, and main sweeps only on a no-key-store start, so the next
+    // start (here the core's) and the identity write remove it first.
+    test("main's own hand-off whose removal failed is removed by the next start, and holds no identity write off", async () => {
+      let client = await startCore({ keyStore: false });
+      await importVault(client);
+      const w = loadMain(fakeSafeStorage());
+      await w.im.injectBeeIdentity();
+      w.ant.setUseInjectedIdentity(true);
+
+      // No key store: main's own hand-off, written; the chain bridge then
+      // fails, and the one removal of that hand-off fails with it.
+      const realUnlink = w.fs.unlinkSync;
+      let failed = null;
+      const unlink = jest.spyOn(w.fs, 'unlinkSync').mockImplementation((target) => {
+        if (!failed && path.basename(String(target)).startsWith('password-')) {
+          failed = path.basename(String(target));
+          throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+        }
+        return realUnlink(target);
+      });
+      w.state.bridgeFails = true;
+      await w.ant.startAnt();
+      unlink.mockRestore();
+      w.state.bridgeFails = false;
+      expect(w.ant.getStatus().status).toBe('error');
+      expect(w.spawned).toHaveLength(0);
+      expect(failed).toMatch(new RegExp(`^password-${w.run}-[0-9a-f]{16}$`));
+      const stranded = failed;
+      expect(handoffs()).toEqual([stranded]);
+
+      // The next core has a key store: the start takes the core's path,
+      // after removing the stranded file.
+      await stopCore(client);
+      client = await startCore({ keyStore: true });
+      await client.request('vault.unlock', { password_b64: b64(VAULT_PASSWORD) }, shell);
+      const antd = await started(w);
+      expect(fs.existsSync(path.join(handoffDir, stranded))).toBe(false);
+      expect(path.basename(antd.file)).toMatch(new RegExp(`^bee-${w.run}-[0-9a-f]{32}$`));
+      await w.ant.stopAnt();
+      await w.ant.settleHandoffs();
+
+      // And an identity write isn't held off by it.
+      await w.im.injectBeeIdentity();
+      expect(handoffs()).toEqual([]);
     }, 90_000);
 
     test('a keystore-less start: the core mints the entry and hands it off; config.yaml has no line', async () => {

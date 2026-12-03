@@ -1578,6 +1578,24 @@ describe('vaultBackend', () => {
     ]);
   });
 
+  // Round 1 on #1425: the seal's password goes as base64, and the UTF-8
+  // copy encoding makes is wiped, not left to the garbage collector.
+  test("the seal's password bytes are wiped once encoded", async () => {
+    const core = new FakeCore(() => ({}));
+    const { vaultBackend } = load(core);
+    const from = jest.spyOn(Buffer, 'from');
+    await vaultBackend.adoptBeePassword('/bee', { record: '{}', password: 'seal-password-9' });
+    const made = from.mock.calls
+      .map(([value, encoding], i) => [value, encoding, from.mock.results[i].value])
+      .filter(([value, encoding]) => value === 'seal-password-9' && encoding === 'utf8');
+    from.mockRestore();
+    expect(made).toHaveLength(1);
+    expect(made[0][2].every((byte) => byte === 0)).toBe(true);
+    expect(core.calls[0].params.password_b64).toBe(
+      Buffer.from('seal-password-9', 'utf8').toString('base64')
+    );
+  });
+
   // Design 0013, "RPC API keys" (PRF-6(e)): each RPC-key request names its
   // caller and needs a core whose hello echoed `rpc_api_keys`.
   test("the RPC-key requests go as their caller, with the store's requires", async () => {

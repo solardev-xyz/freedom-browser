@@ -621,10 +621,12 @@ async function adoptSeal(data, beeRoot, pin) {
 /**
  * Bee's keystore password for this start, through the core (freedom-core
  * design 0013, "At each Ant start"), in its order:
- * 1. **Adoption from a line:** when config.yaml has a `password:` line, at
- *    once, `nodes.adopt_bee_password { data_dir, from_config: true }`: the
- *    core reads the line itself. Answered, the keystore has its entry, and
- *    config.yaml loses the line.
+ * 1. **Adoption from a line:** when config.yaml has a `password:` line
+ *    (`line.present`, judged on the key alone), at once,
+ *    `nodes.adopt_bee_password { data_dir, from_config: true }`: the core
+ *    reads the line itself, and main never decodes it (`line.read` only
+ *    where main consumes the line). Answered, the keystore has its entry,
+ *    and config.yaml loses the line.
  * 2. **The hand-off:** `nodes.bee_handoff { data_dir, run }`, `run` main's
  *    (the intent journal's). Its answer is the file antd reads.
  * 3. **Adoption from a seal:** only once the hand-off answered that the
@@ -650,30 +652,37 @@ async function adoptSeal(data, beeRoot, pin) {
  *   and any other failure as its own; nothing is rewritten.
  *
  * @param {import('./private-files').PrivateDir} data the data directory
- * @returns {Promise<{via: 'core', handoff: string}|{via: 'line'}|{via: 'main'}>}
+ * @returns {Promise<{via: 'core', handoff: string}|{via: 'line', configPassword:
+ *   object}|{via: 'main'}>}
  */
-async function keystorePasswordThroughCore(data, dataDir, configPassword, pin) {
+async function keystorePasswordThroughCore(data, dataDir, line, pin) {
   // The hello's Bee root, as core-process.js names it (`--node-root bee=`).
   const beeRoot = path.resolve(dataDir);
   // A done that failed against an earlier core goes first, to this one.
   await sendOwedHandoffs();
   // Why the core didn't adopt config.yaml's line (PRF-7h's `not_found`).
   let lineRefused = null;
-  if (configPassword.kind !== 'none') {
+  if (line.present) {
     try {
       await vaultBackend.adoptBeePassword(beeRoot, { fromConfig: true });
     } catch (err) {
       const verdict = keyStoreVerdict(err);
       if (verdict === 'none') return { via: 'main' };
-      if (verdict === 'dead') {
+      // Main reads the line now, as Ant will: its rewrite keeps it.
+      const configPassword = verdict === 'dead' ? line.read() : null;
+      if (configPassword && configPassword.kind !== 'none') {
         log.warn("[Ant] The key store's key is gone: Ant reads config.yaml's password line");
-        return { via: 'line' };
+        return { via: 'line', configPassword };
       }
-      if (err?.code !== 'not_found' || err.data?.reason === 'keystore_changed') {
-        throw keystoreStartError(err);
+      // A dead key with a null line: nothing for Ant, and the hand-off
+      // below answers the key.
+      if (verdict !== 'dead') {
+        if (err?.code !== 'not_found' || err.data?.reason === 'keystore_changed') {
+          throw keystoreStartError(err);
+        }
+        lineRefused = err.data?.reason ?? null;
+        log.warn("[Ant] The core did not adopt config.yaml's password line:", lineRefused);
       }
-      lineRefused = err.data?.reason ?? null;
-      log.warn("[Ant] The core did not adopt config.yaml's password line:", lineRefused);
     }
   }
   const handOff = async () => {
@@ -701,10 +710,76 @@ async function keystorePasswordThroughCore(data, dataDir, configPassword, pin) {
   }
   if (answer.handoff) return { via: 'core', handoff: answer.handoff };
   if (lineRefused === 'line_form' || lineRefused === 'too_long') {
-    log.warn("[Ant] Leaving config.yaml's password line for Ant to read");
-    return { via: 'line' };
+    const configPassword = line.read();
+    if (configPassword.kind !== 'none') {
+      log.warn("[Ant] Leaving config.yaml's password line for Ant to read");
+      return { via: 'line', configPassword };
+    }
   }
   throw new keystorePassword.KeystorePasswordUnavailableError();
+}
+
+// readConfigPassword's key forms at the start of a line: `password`,
+// `"password"` or `'password'`, then spaces or tabs, then `:`.
+const PASSWORD_KEYS = ['password', '"password"', "'password'"].map((key) =>
+  Buffer.from(key, 'latin1')
+);
+
+/** Whether config.yaml's bytes have a line with a `password` key, judged
+ * on the key alone, as readConfigPassword finds it: the value is never
+ * looked at. */
+function hasPasswordKey(bytes) {
+  let start = 0;
+  while (start < bytes.length) {
+    for (const key of PASSWORD_KEYS) {
+      const end = start + key.length;
+      if (end <= bytes.length && bytes.compare(key, 0, key.length, start, end) === 0) {
+        let at = end;
+        while (bytes[at] === 0x20 || bytes[at] === 0x09) at += 1;
+        if (bytes[at] === 0x3a) return true;
+      }
+    }
+    const next = bytes.indexOf(0x0a, start);
+    if (next === -1) break;
+    start = next + 1;
+  }
+  return false;
+}
+
+/**
+ * Whether config.yaml (through the data directory's handle, never a link)
+ * has a `password:` line: its bytes are scanned for the key and wiped, never
+ * decoded, so the core's path asks `from_config` with no password in main.
+ */
+function configHasPasswordLine(data) {
+  let bytes = null;
+  try {
+    bytes = data.read(CONFIG_FILE);
+    return bytes !== null && hasPasswordKey(bytes);
+  } catch {
+    log.warn('[Ant] Could not read the existing config');
+    return false;
+  } finally {
+    bytes?.fill(0);
+  }
+}
+
+/**
+ * The password config.yaml gives Ant (swarm/ant-config-password.js), for
+ * where main itself consumes it: the no-key-store branch, and a line Ant
+ * reads as it stands. The file's bytes are wiped once decoded.
+ */
+function readConfigLine(data) {
+  let bytes = null;
+  try {
+    bytes = data.read(CONFIG_FILE);
+    return bytes ? readConfigPassword(bytes.toString('utf-8')) : { kind: 'none' };
+  } catch {
+    log.warn('[Ant] Could not read the existing config');
+    return { kind: 'none' };
+  } finally {
+    bytes?.fill(0);
+  }
 }
 
 /**
@@ -762,18 +837,18 @@ async function writeConfigWithHandles(data, keys, dataDir, apiPort, p2pPort) {
   // (K-3). The core binds its own hand-off to the keystore as it is.
   const pin = keystorePassword.pinKeystore(data);
   if (keys) keystorePassword.removeStaleSealStaging(keys);
+  // Main's own hand-offs whose removal failed earlier in this run, first.
+  keystorePassword.removeFailedHandoffs();
 
-  // The password an existing config.yaml still gives Ant, if any
-  let configPassword = { kind: 'none' };
-  try {
-    // Never through a link planted at the name (K-3).
-    const existingConfig = data.read(CONFIG_FILE);
-    if (existingConfig) configPassword = readConfigPassword(existingConfig.toString('utf-8'));
-  } catch {
-    log.warn('[Ant] Could not read the existing config');
-  }
-
-  const decided = await keystorePasswordThroughCore(data, dataDir, configPassword, pin);
+  // Whether config.yaml has a `password:` line, and nothing of its value:
+  // on the core's path the core reads the line itself (`from_config`), so
+  // its password never enters main. Main decodes it only where main itself
+  // consumes it: on the no-key-store branch, and where Ant reads the line.
+  const line = {
+    present: configHasPasswordLine(data),
+    read: () => readConfigLine(data),
+  };
+  const decided = await keystorePasswordThroughCore(data, dataDir, line, pin);
   let handoff = decided.via === 'core' ? coreHandoff(decided.handoff) : null;
   try {
     let password = null;
@@ -785,11 +860,12 @@ async function writeConfigWithHandles(data, keys, dataDir, apiPort, p2pPort) {
       keystorePassword.sweepAbandonedHandoffs(getHandoffBaseDir(), RUN_ID);
       ({ password, rawPasswordLine, sealed } = await resolveKeystorePassword(
         data,
-        configPassword,
+        line.read(),
         pin
       ));
     } else if (decided.via === 'line') {
       // Ant reads the line as config.yaml has it.
+      const { configPassword } = decided;
       if (configPassword.kind === 'raw') rawPasswordLine = configPassword.line;
       else if (configPassword.kind === 'value') password = configPassword.value;
     }
