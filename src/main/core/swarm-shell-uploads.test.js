@@ -6,6 +6,13 @@
  *   part, or one the params don't have, `value`; one asked twice `count`;
  *   one with no streaming call open `order`; one after the parent ended
  *   `ended`; each refused before anything is read, and logged;
+ * - **a folder's list** (design 0015, "A folder's list"): a listed
+ *   `swarm.publish`'s list part admitted with no streaming call open only
+ *   as its parent's first ask, once, streamed from main's held bytes in a
+ *   part room of its own (one part's room from the pool, given back at its
+ *   end; without room its stream fails unopened), its frames its parent's
+ *   watchdog progress with no upload's; asked later `order`, again
+ *   `count`; an entry's part, or another parent's first part, `order`;
  * - **one `swarm.body` per streaming call,** for that call alone, with its
  *   idle watchdog, and none for any other call;
  * - **point 12:** a head of another length is a core fault, withdrawn and
@@ -56,7 +63,13 @@ const {
   encodeData,
   encodeEnd,
 } = require('./frame');
-const { SwarmShell, BODY_PROGRESS_MS, STREAM_CHARGE, wholeCharge } = require('./swarm-shell');
+const {
+  SwarmShell,
+  BODY_PROGRESS_MS,
+  PUBLISH_PROGRESS_MS,
+  STREAM_CHARGE,
+  wholeCharge,
+} = require('./swarm-shell');
 const { SwarmIoPool } = require('./swarm-io-pool');
 const { SwarmData } = require('./swarm-typed');
 const { antBackend } = require('../swarm/bzz-protocol');
@@ -914,6 +927,147 @@ describe('shell.swarm_part: a part as its stream', () => {
     await reader.read();
     p.handle.close();
     await expect(reader.read()).rejects.toMatchObject({ name: 'PartError' });
+  });
+});
+
+describe("a folder's list: the one part asked with no streaming call open, first and once", () => {
+  /** A listed collection of `sizes`, its entries' parts picked-file
+   * sources never opened, its list part N main's held bytes. */
+  function listed(shell, sizes = [4, 1], { batch = BATCH, ...capture } = {}) {
+    const entries = sizes.map((bytes, i) => ({ path: `f${i}.txt`, bytes, part: i }));
+    const list = Buffer.from(entries.map((e) => `${JSON.stringify(e)}\n`).join(''));
+    const params = {
+      kind: 'collection',
+      list: { bytes: list.length, part: entries.length },
+      ...(batch && { batch }),
+      pin: true,
+      deferred: true,
+    };
+    const parts = new Map(entries.map((e) => [e.part, { path: '/never/opened', bytes: e.bytes }]));
+    parts.set(entries.length, list);
+    const p = parent(shell, 'swarm.publish:collection', params, {
+      key: null,
+      parts,
+      entries,
+      ...capture,
+    });
+    return { p, list, number: entries.length, entries };
+  }
+
+  test("asked first: its head { bytes }, main's held list byte for byte, in its own part room from the pool, given back at its end; its frames its parent's progress alone", async () => {
+    const pool = new SwarmIoPool();
+    const shell = makeShell({ pool });
+    const { p, list, number } = listed(shell);
+    const ctx = context({ pool });
+    const { result } = await p.part(number, ctx);
+    expect(result).toBeInstanceOf(StreamedReply);
+    expect(result.result).toEqual({ bytes: list.length });
+    expect(result.bodyFlag).toBe(false);
+    // One part's room while it streams, beside nothing else.
+    expect(pool.held).toBe(STREAM_CHARGE);
+    expect(shell.stats()).toMatchObject({ parts: 1, uploads: 0 });
+    const chunks = await readChunks(result.body);
+    expect(chunks.every((c) => c.buffer === list.buffer)).toBe(true);
+    expect(Buffer.concat(chunks)).toEqual(list);
+    // A frame or credit: the parent's watchdog moves on 75 s; no upload, no
+    // body watchdog. (The ask itself moved it once already.)
+    const before = shell.client.progress.length;
+    result.onProgress();
+    expect(shell.client.progress.slice(before)).toEqual([[1, p.id, PUBLISH_PROGRESS_MS]]);
+    expect(shell.client.progress.every(([, id]) => id === p.id)).toBe(true);
+    ctx.release();
+    expect(pool.held).toBe(0);
+    expect(shell.stats()).toMatchObject({ parts: 0 });
+    p.handle.close();
+  });
+
+  test('asked a second time: count; the parent refuses everything after', async () => {
+    const shell = makeShell();
+    const { p, number } = listed(shell);
+    const first = await p.part(number);
+    expect(first.result).toBeInstanceOf(StreamedReply);
+    expect(await p.part(number)).toEqual({ rule: 'count' });
+    expect(await p.api(calls.bzzTar({ stream: 4096 }))).toEqual({ rule: 'ended' });
+    p.handle.close();
+  });
+
+  test('asked after any other ask of its parent: order (after a call, after a refused ready check: ended)', async () => {
+    const shell = makeShell();
+    const late = listed(shell, [4, 1], { batch: null });
+    expect((await late.p.api(calls.stamps())).rule).toBeUndefined();
+    expect(await late.p.part(late.number)).toEqual({ rule: 'order' });
+    // With the tar's upload open it is still order: the list is never a
+    // part of an upload.
+    const during = listed(shell);
+    const upload = during.p.api(calls.bzzTar({ stream: 3584 }));
+    await waitFor(() => shell.stats().uploads === 1, 'the upload open');
+    expect(await during.p.part(during.number)).toEqual({ rule: 'order' });
+    during.p.handle.close();
+    await upload.catch(() => {});
+    const refused = listed(shell);
+    expect(await refused.p.ready('publish')).toEqual({ rule: 'form' });
+    expect(await refused.p.part(refused.number)).toEqual({ rule: 'ended' });
+    late.p.handle.close();
+    refused.p.handle.close();
+  });
+
+  test("an entry's part asked first, or a parent without a list's first part: order, as ever", async () => {
+    const shell = makeShell();
+    const { p } = listed(shell);
+    expect(await p.part(0)).toEqual({ rule: 'order' });
+    p.handle.close();
+    // The single-frame form: its parts only under its upload.
+    const single = parent(
+      shell,
+      'swarm.publish:collection',
+      { kind: 'collection', parts: [{ path: 'a', bytes: 4, part: 0 }], pin: true, deferred: true },
+      { key: null, parts: new Map([[0, patterned(4)]]) }
+    );
+    expect(await single.part(0)).toEqual({ rule: 'order' });
+    single.handle.close();
+  });
+
+  test('another parent asking it: value', async () => {
+    const shell = makeShell();
+    const { number } = listed(shell);
+    const other = parent(
+      shell,
+      'swarm.publish:collection',
+      { kind: 'collection', parts: [], pin: true, deferred: true },
+      { key: null }
+    );
+    expect(await other.part(number)).toEqual({ rule: 'value' });
+    other.handle.close();
+  });
+
+  test('with no room in the pool: its stream fails at once, unread, and nothing is held', async () => {
+    const pool = new SwarmIoPool(STREAM_CHARGE - 1);
+    const shell = makeShell({ pool });
+    const { p, list, number } = listed(shell);
+    const { result } = await p.part(number, context({ pool }));
+    expect(result.result).toEqual({ bytes: list.length });
+    await expect(readChunks(result.body)).rejects.toMatchObject({ name: 'PartError' });
+    expect(pool.held).toBe(0);
+    expect(shell.stats()).toMatchObject({ parts: 0 });
+    p.handle.close();
+  });
+
+  test("the parent's end fails it body_stream_error, and its room goes back once released", async () => {
+    const pool = new SwarmIoPool();
+    const shell = makeShell({ pool });
+    const { p, number } = listed(
+      shell,
+      Array.from({ length: 5000 }, () => 1)
+    );
+    const ctx = context({ pool });
+    const { result } = await p.part(number, ctx);
+    const reader = result.body.getReader();
+    await reader.read();
+    p.handle.close();
+    await expect(reader.read()).rejects.toMatchObject({ name: 'PartError' });
+    expect(pool.held).toBe(STREAM_CHARGE);
+    ctx.release();
+    expect(pool.held).toBe(0);
   });
 });
 

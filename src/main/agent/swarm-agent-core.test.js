@@ -107,6 +107,8 @@ describe('swarm.publish without history', () => {
           deadlineAt: null,
           // Inline: no part to stream.
           parts: new Map(),
+          // The agent's collections keep `parts`: no list.
+          entries: null,
         },
       },
     ]);
@@ -173,6 +175,8 @@ describe('swarm.publish without history', () => {
       deferred: true,
     });
     expect(h.opened[0].capture.row).toBe('swarm.publish:collection');
+    // At most 100 files (managed-workspace-source-reader.js): `parts`, no list.
+    expect(h.opened[0].capture.entries).toBeNull();
     expect([...h.opened[0].capture.parts.entries()]).toEqual([
       [0, files[0].bytes],
       [1, files[1].bytes],

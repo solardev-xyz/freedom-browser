@@ -317,7 +317,15 @@ async function play(s, backend, files) {
   const id = 1;
   shell.open(
     { generation: 1, id },
-    { row: s.row, params, key: s.key ?? null, backend, parts: unreadParts(s.row, params) }
+    {
+      row: s.row,
+      params,
+      key: s.key ?? null,
+      backend,
+      // A listed collection's entries, from its list's part (#1422).
+      parts: unreadParts(s.row, params, vectors.scenarioEntries(s)),
+      entries: vectors.scenarioEntries(s),
+    }
   );
   readyOk = s.ready?.ok ?? true;
   // Calls the node saw other than once: a call is one dial (point 6).
@@ -480,7 +488,15 @@ async function hangUpCase(ses, s, at, backend, files) {
   });
   shell.open(
     { generation: 1, id: 1 },
-    { row: s.row, params, key: s.key ?? null, backend, parts: unreadParts(s.row, params) }
+    {
+      row: s.row,
+      params,
+      key: s.key ?? null,
+      backend,
+      // A listed collection's entries, from its list's part (#1422).
+      parts: unreadParts(s.row, params, vectors.scenarioEntries(s)),
+      entries: vectors.scenarioEntries(s),
+    }
   );
   readyOk = true;
   if (s.ready) {

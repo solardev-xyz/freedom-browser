@@ -55,6 +55,7 @@ const {
   partBytes,
   playScenario,
   replyOf,
+  scenarioEntries,
   scenarioParams,
   swarmVectors,
   uploadReferences,
@@ -1235,7 +1236,9 @@ async function playThroughShell(s, played = { uploads: 0, parts: 0 }) {
       key: s.key ?? null,
       backend: node.backend,
       // No part is asked in this play: none is ever opened.
-      parts: unreadParts(s.row, params),
+      parts: unreadParts(s.row, params, scenarioEntries(s)),
+      // A listed collection's entries, from its list's part.
+      entries: scenarioEntries(s),
     }
   );
   if (s.ready) {

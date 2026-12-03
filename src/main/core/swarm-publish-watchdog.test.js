@@ -10,7 +10,9 @@
  * - **75 s after its last progress:** sent, it is hung 75 s on unless the
  *   core asks something naming it; an ask, and main's answer to it, move it
  *   on by 75 s; so do its part's frames and the core's credit on them, and
- *   each piece of its upload's body main takes.
+ *   each piece of its upload's body main takes; a listed folder's list
+ *   (design 0015, "A folder's list"), asked first with no upload open,
+ *   moves it on the same way by its frames and credit.
  * - **315 s for a whole reply:** a whole call's ask gives the core's 300 s
  *   for the node's reply plus the margin, and so does its upload's body
  *   terminal, after which the core waits that long for the node's answer.
@@ -320,6 +322,65 @@ describe("swarm.publish's watchdog: 75 s after its last progress, 315 s for a wh
     expect(hung()).toEqual([
       ['[Core] request hung; restarting the core', { method: 'swarm.publish' }],
     ]);
+  });
+
+  test("a listed folder: sent with its list, whose part the core asks first; its frames and credit move it on by 75 s, with no upload", async () => {
+    await start();
+    const core = harness.core();
+    const count = 4000;
+    const folder = path.join(dir, 'listed');
+    fs.mkdirSync(folder, { recursive: true });
+    const parts = Array.from({ length: count }, (_, i) => ({
+      path: `f${i}.txt`,
+      file: path.join(folder, `f${i}.txt`),
+      size: 0,
+    }));
+    const answer = own()
+      .publish({
+        kind: 'collection',
+        parts,
+        list: true,
+        deferred: true,
+        history: { type: 'directory', name: 'listed' },
+      })
+      .then(
+        (result) => ({ result }),
+        (error) => ({ error })
+      );
+    pending.push(answer);
+    await until(() => core.requests('swarm.publish').length === 1, 'the publish');
+    const sent = core.requests('swarm.publish')[0];
+    const list = Buffer.from(
+      parts.map((p, i) => `${JSON.stringify({ path: p.path, bytes: 0, part: i })}\n`).join('')
+    );
+    expect(list.length).toBeGreaterThan(WINDOW);
+    expect(sent.params).toEqual({
+      kind: 'collection',
+      list: { bytes: list.length, part: count },
+      pin: true,
+      deferred: true,
+      history: { type: 'directory', name: 'listed' },
+    });
+    expect(deadlineOf(sent.id)).toBe(75_000);
+    // At 50 s the core asks the list, its first ask: main's head and first
+    // window are progress, due at 125 s.
+    await clock.advance(50_000);
+    const part = core.part(sent.id, count);
+    await until(() => core.dataOf(part).length === WINDOW, 'the first window');
+    expect(deadlineOf(sent.id)).toBe(125_000);
+    // At 110 s the core credits the window it took: the rest and the end
+    // go, due at 185 s.
+    await clock.advance(60_000);
+    core.credit(part, WINDOW);
+    await until(() => core.terminal(part), "the list's end");
+    expect(deadlineOf(sent.id)).toBe(185_000);
+    expect(core.dataOf(part)).toEqual(list);
+    // No swarm.body went: the list is no upload's part.
+    expect(core.requests('swarm.body')).toEqual([]);
+    await clock.advance(74_999);
+    expect(core.killed).toBeNull();
+    await clock.advance(1);
+    expect(core.killed).toBe('SIGKILL');
   });
 
   test('nothing holds it, and its answer ends it', async () => {

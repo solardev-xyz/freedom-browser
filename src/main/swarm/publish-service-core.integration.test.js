@@ -3,7 +3,7 @@
  * calls", Uploads, Bounds, SWM-8's Done-when and the 2026-11-28 amendment;
  * the SWM-6 to SWM-9 plan's PR 8.3): the IPC handlers of publish-service.js
  * and stamp-service.js as production registers them (the build's own hello,
- * the real freedom-cored 0.36.0, main's executor), against a node on
+ * the real freedom-cored 0.37.0, main's executor), against a node on
  * loopback.
  *
  * - **The IPC cases:** each `shell` case of the pinned core's
@@ -14,7 +14,8 @@
  *   row is the reference's (the core's for `picked-read-text`), the node
  *   took the reference's requests (method, path, query, the headers that
  *   say what it is to do, the body; a tar by its entries), and main sent
- *   the case's `swarm.publish` params exactly, keeping no row itself. The
+ *   the case's `swarm.publish` params exactly (a folder's entries as its
+ *   list, design 0015's "A folder's list"), keeping no row itself. The
  *   `swarm.stamps` cases through `swarm:get-stamps` answer each batch in
  *   the Freedom batch model of the reference's batch and the node's raw
  *   entry, and the `swarm.upload_status` cases through
@@ -28,10 +29,12 @@
  * - **U13:** a picked file that grows, or shrinks, after main read its size
  *   and before the upload reads it: freedom://publish answers `Internal
  *   error` and the row keeps that text.
- * - **A folder past one request frame** (26,200 empty files): refused
- *   before anything is sent, `This folder has too many files to publish
- *   through the core`, its row failed with that text, the node asked
- *   nothing.
+ * - **A large folder** (design 0015's "A folder's list"; SWM U-4 (a)):
+ *   40,001 small files, whose single-frame params would pass the 1 MiB
+ *   request frame, sent as one list: the reference returned, the row
+ *   `completed` with the files' bytes, the tar's entries in the order main
+ *   walked them, each with its file's bytes, and the core's part asks the
+ *   list first, then every file once.
  * - **A history row write that fails** (core PR K2's codes): with
  *   another connection holding publish-history.sqlite's write lock, an
  *   insert that fails rejects each handler's invoke (`history_insert`),
@@ -103,9 +106,8 @@ const REFERENCE = 'b2'.repeat(32);
 const TAG = 101;
 /** The core's text for a history it can't open, read or write (stores.rs `HISTORY_FAILED`). */
 const HISTORY_FAILED = 'The publish history could not be read or written';
-const FOLDER_TOO_LARGE = 'This folder has too many files to publish through the core';
-/** Codex's folder: this many empty files, f0 onwards. */
-const MANY_FILES = 26_200;
+/** The large folder: this many small files under 40 subfolders, and index.html. */
+const MANY_FILES = 40_000;
 
 /** freedom://publish's handler cases, the stamps' and the upload status's. */
 const CASES = VECTORS ? VECTORS.shell : [];
@@ -179,6 +181,18 @@ function recorded(request) {
     headers: Object.fromEntries(request.headers),
     body: bodyOf(request.body),
   });
+}
+
+/**
+ * The params main sends for a recorded case's: a collection's `parts` as
+ * its list (design 0015, "A folder's list"), each entry as JSON and a
+ * newline, the list's part after theirs.
+ */
+function sentParams(params) {
+  if (params.kind !== 'collection') return params;
+  const { parts, ...rest } = params;
+  const list = Buffer.from(parts.map((part) => `${JSON.stringify(part)}\n`).join(''), 'utf8');
+  return { ...rest, list: { bytes: list.length, part: parts.length } };
 }
 
 /** A history row without the clock's members and its id. */
@@ -485,12 +499,19 @@ async function publishChangingFile(change) {
   }
 }
 
-/** Codex's picked folder, made once: MANY_FILES empty files, f0 onwards. */
+/**
+ * The large picked folder, made once: `index.html` and MANY_FILES files,
+ * `d<k>/f<i>` (k = i mod 40), file i holding the text of i.
+ */
 function manyFilesFolder() {
   const folder = path.join(world.root, 'many');
   if (!fs.existsSync(folder)) {
     fs.mkdirSync(folder);
-    for (let i = 0; i < MANY_FILES; i += 1) fs.writeFileSync(path.join(folder, `f${i}`), '');
+    for (let k = 0; k < 40; k += 1) fs.mkdirSync(path.join(folder, `d${k}`));
+    fs.writeFileSync(path.join(folder, 'index.html'), '<h1>many</h1>');
+    for (let i = 0; i < MANY_FILES; i += 1) {
+      fs.writeFileSync(path.join(folder, `d${i % 40}`, `f${i}`), String(i));
+    }
   }
   return folder;
 }
@@ -573,8 +594,9 @@ describeIfCore('freedom://publish on the core (real freedom-cored)', () => {
             requests: expectedRequests,
           });
         }
-        // Main sent the case's params; a folder picked as a file is the size its stat gave.
-        const params = structuredClone(step.params);
+        // Main sent the case's params, a folder's as its list; a folder
+        // picked as a file is the size its stat gave.
+        const params = sentParams(structuredClone(step.params));
         if (coreText) params.parts[0].bytes = fs.statSync(world.current.pick).size;
         expect({ id: c.id, sent: played.sent }).toEqual({
           id: c.id,
@@ -736,44 +758,96 @@ describeIfCore('freedom://publish on the core (real freedom-cored)', () => {
     });
   }
 
-  test(`a folder of ${MANY_FILES} files, past one request frame: refused before anything is sent, its row failed`, async () => {
+  test(`a folder of ${MANY_FILES + 1} files goes as one list: the reference, its row completed, the tar's entries in order`, async () => {
+    const madeAt = Date.now();
     const folder = manyFilesFolder();
+    const made = Date.now() - madeAt;
+    const own = require(SRC_PATH('core/swarm-own-calls.js'));
+    const walked = await own.walkDirectory(folder);
+    expect(walked).toHaveLength(MANY_FILES + 1);
+    // Its single-frame params would pass the 1 MiB request frame.
+    const single = own.publishParams({
+      kind: 'collection',
+      parts: walked.map(({ path: p, file, size }) => ({ path: p, file, size })),
+      deferred: true,
+      history: { type: 'directory', name: 'many' },
+    }).params;
+    expect(Buffer.byteLength(JSON.stringify(single))).toBeGreaterThan(1024 * 1024);
     const token = await pick('directory', folder);
     await invoke('swarm:clear-publish-history');
     world.node.state.seen = [];
     world.node.state.answer = storingScript;
     const before = world.current.sent.length;
-    const answer = await invoke('swarm:publish-directory', token);
-    const row = rowOf(await newestRow());
-    expect(answer).toEqual({ success: false, error: FOLDER_TOO_LARGE });
-    expect(row).toMatchObject({
-      type: 'directory',
-      name: 'many',
-      status: 'failed',
-      errorMessage: FOLDER_TOO_LARGE,
-      origin: 'freedom://publish',
+    // The core's part asks, in order.
+    const { shell } = world.current;
+    const asks = [];
+    const part = shell.part.bind(shell);
+    shell.part = (params, context) => {
+      asks.push(params?.part);
+      return part(params, context);
+    };
+    const startedAt = Date.now();
+    let answer;
+    try {
+      answer = await invoke('swarm:publish-directory', token);
+    } finally {
+      delete shell.part;
+    }
+    const took = Date.now() - startedAt;
+    expect(answer).toEqual({
+      success: true,
+      reference: REFERENCE,
+      bzzUrl: `bzz://${REFERENCE}`,
+      tagUid: TAG,
     });
-    expect(world.node.state.seen).toEqual([]);
-    // No swarm.publish went; the row is the core's swarm.history's.
-    const sent = world.current.sent.slice(before).map((s) => s.method);
-    expect(sent).not.toContain('swarm.publish');
-    expect(sent).toContain('swarm.history');
-    // Its request, as the client would have framed it, passes 1 MiB.
-    const own = require(SRC_PATH('core/swarm-own-calls.js'));
-    const parts = (await own.walkDirectory(folder)).map(({ path: p, file, size }) => ({
-      path: p,
-      file,
-      size,
-    }));
-    expect(parts).toHaveLength(MANY_FILES);
-    const { params } = own.publishParams({
+    // One swarm.publish, its params one small frame: the list in parts' place.
+    const sent = world.current.sent.slice(before).filter((r) => r.method === 'swarm.publish');
+    expect(sent).toHaveLength(1);
+    expect(sent[0].params).toEqual({
       kind: 'collection',
-      parts,
+      list: { bytes: expect.any(Number), part: MANY_FILES + 1 },
+      pin: true,
       deferred: true,
       history: { type: 'directory', name: 'many' },
     });
-    expect(own.requestBytes('swarm.publish', params)).toBeGreaterThan(1024 * 1024);
-  });
+    expect(Buffer.byteLength(JSON.stringify(sent[0].params))).toBeLessThan(256);
+    // The list first, then each file's part once, in the list's order.
+    expect(asks).toHaveLength(MANY_FILES + 2);
+    expect(asks[0]).toBe(MANY_FILES + 1);
+    expect(asks.slice(1).every((n, i) => n === i)).toBe(true);
+    // The node took /stamps and one tar, its entries in the order main
+    // walked the folder, each with its file's bytes.
+    const requests = world.node.state.seen;
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual(['GET /stamps', 'POST /bzz']);
+    const upload = requests[1];
+    expect(upload.headers['swarm-index-document']).toBe('index.html');
+    expect(upload.headers['swarm-collection']).toBe('true');
+    const entries = tarEntries(upload.body);
+    expect(entries).toHaveLength(MANY_FILES + 1);
+    const wrong = [];
+    entries.forEach((entry, i) => {
+      const { path: want, file } = walked[i];
+      if (entry.path !== want || !entry.data.equals(fs.readFileSync(file))) {
+        if (wrong.length < 5) wrong.push({ at: i, path: entry.path, want });
+      }
+    });
+    expect(wrong).toEqual([]);
+    const bytes = walked.reduce((sum, { size }) => sum + size, 0);
+    expect(rowOf(await newestRow())).toMatchObject({
+      type: 'directory',
+      name: 'many',
+      status: 'completed',
+      reference: REFERENCE,
+      bytesSize: bytes,
+      origin: 'freedom://publish',
+    });
+    // The time it took, for the record (the folder made in `made`).
+    process.stdout.write(
+      `[large folder] ${MANY_FILES + 1} files: made in ${made} ms, published in ${took} ms\n`
+    );
+    // 16 s to 60 s on a Linux host, by its load; room for the slower
+    // runners' file systems.
+  }, 600_000);
 
   test('the core never restarted, and every request went with its parent', () => {
     expect(world.current.exits).toEqual([]);

@@ -24,7 +24,8 @@
  *   ant-storage-api.js dials), the caller's signal, the `swarm` deadline
  *   (none for `swarm.publish`), and the source of each part the params
  *   name: a held buffer, or a picked file `{ path, bytes }` main opens
- *   when the core asks for it. A parent that can't be opened (main's own
+ *   when the core asks for it; a listed collection's entries beside them,
+ *   which its grammar binds. A parent that can't be opened (main's own
  *   bug) ends the request: the core is told, and the call throws
  *   `internal`.
  * - **The answer** (D5): `{ result_typed }`, the service's result, or
@@ -55,29 +56,71 @@
  * **Parts** (`publish()`): `{ path?, bytes }` (held, a Uint8Array) or
  * `{ path?, file, size }` (a picked file's absolute path and the size main
  * gave it). A `data` part of at most 64 KiB goes inline (`{ bytes, base64
- * }`); every other part streams (`{ bytes, part }`, numbered in order),
- * so a collection's params stay one frame whatever its files hold, as the
- * vectors' `shell` cases send them. `walkDirectory()` gives a picked
+ * }`); every other part streams (`{ bytes, part }`, numbered in order), as
+ * the vectors' `shell` cases send them. `walkDirectory()` gives a picked
  * folder's files as its parts.
  *
- * **One frame:** the params still name every part, so a folder of many
- * files can pass the request frame (frame.js `MAX_PAYLOAD`, 1 MiB), which
- * the client refuses unsent. `publishFits()` measures the request as the
- * client frames it, with the widest ID, so a caller can refuse it first,
- * the same way whatever ID it would get.
+ * **A folder's list** (design 0015, "A folder's list"; the user's SWM U-4
+ * (a), 2026-11-29: no file-count limit beyond the budgets that already
+ * bound a publish): a collection published with `list: true` names its
+ * entries in a part of its own instead of in `parts`, so its params stay
+ * one small frame whatever the folder holds. The entries, `{ path, bytes,
+ * part }` for parts `0..N-1` in order, each as JSON and a newline, in
+ * UTF-8, are part `N`'s held bytes, and the params carry `list: { bytes,
+ * part: N }` in `parts`' place; the core asks for that part first and
+ * reads it whole. A list past 16 MiB, or an entry past 64 KiB with its
+ * newline, which the core would refuse `invalid_argument`, is refused
+ * here before anything is sent (`ListRefusedError`). freedom://publish's
+ * picked folder goes as a list; data, a file and the agent's collections
+ * (at most 100 files of paths up to 1,024 characters,
+ * managed-workspace-source-reader.js) keep `parts`, which the core still
+ * takes (the single-frame form).
  */
 
 const fs = require('fs');
 const nodePath = require('path');
 const { CoreError } = require('./core-client');
 const { SWARM_DEADLINE_MS, idleWatchdogMs, isIdleMethod, watchdogMs } = require('./core-deadlines');
-const { MAX_ID, MAX_PAYLOAD } = require('./frame');
 const { rowFor } = require('./swarm-grammar');
 const { INLINE_BYTES, TypedFormError, readPlain } = require('./swarm-typed');
 const { swarmIoPool } = require('./swarm-io-pool');
 
 const SHELL = Object.freeze({ caller: 'shell' });
 const HEX = /^[0-9a-f]+$/;
+
+/**
+ * The longest list the core reads (fc-swarm-provider `list.rs`
+ * `LIST_MAX_BYTES`): 16 MiB of entries, some 200,000 files at 80 bytes an
+ * entry.
+ */
+const LIST_MAX_BYTES = 16 * 1024 * 1024;
+
+/**
+ * The longest entry the core reads, with its newline (`list.rs`
+ * `ENTRY_MAX_BYTES`): 64 KiB, a path of more than 21,000 characters, past
+ * what Linux and macOS open.
+ */
+const ENTRY_MAX_BYTES = 64 * 1024;
+
+/** What freedom://publish answers for a folder whose list passes `LIST_MAX_BYTES`. */
+const LIST_TOO_LARGE_MESSAGE =
+  'This folder has too many files to publish: its list of files passes 16 MiB';
+
+/** What freedom://publish answers for a folder with an entry past `ENTRY_MAX_BYTES`. */
+const ENTRY_TOO_LARGE_MESSAGE = 'A file in this folder has a path too long to publish';
+
+/**
+ * A folder's list refused before anything is sent: past `LIST_MAX_BYTES`
+ * (`code` `list_too_large`), or with an entry past `ENTRY_MAX_BYTES`
+ * (`entry_too_large`). The core would refuse either `invalid_argument`.
+ */
+class ListRefusedError extends Error {
+  constructor(code) {
+    super(code === 'entry_too_large' ? ENTRY_TOO_LARGE_MESSAGE : LIST_TOO_LARGE_MESSAGE);
+    this.name = 'ListRefusedError';
+    this.code = code;
+  }
+}
 
 /**
  * The core's text for a publish history it can't open, read or write
@@ -128,12 +171,37 @@ function isPicked(part) {
 }
 
 /**
+ * A collection's list (design 0015, "A folder's list"): each entry as JSON
+ * and a newline, in UTF-8, held as one buffer. Throws `ListRefusedError`
+ * for an entry past `ENTRY_MAX_BYTES` with its newline, or a list past
+ * `LIST_MAX_BYTES`, before the buffer is made.
+ *
+ * @param {Array<{path: string, bytes: number, part: number}>} entries
+ * @returns {Uint8Array}
+ */
+function listBytes(entries) {
+  const lines = new Array(entries.length);
+  let total = 0;
+  for (let i = 0; i < entries.length; i++) {
+    const line = `${JSON.stringify(entries[i])}\n`;
+    const length = Buffer.byteLength(line, 'utf8');
+    if (length > ENTRY_MAX_BYTES) throw new ListRefusedError('entry_too_large');
+    total += length;
+    if (total > LIST_MAX_BYTES) throw new ListRefusedError('list_too_large');
+    lines[i] = line;
+  }
+  return Buffer.from(lines.join(''), 'utf8');
+}
+
+/**
  * `swarm.publish`'s params (main's JSON, design 0015, "Main's own node
  * methods' params") and the sources of the parts they stream.
  *
  * @param {object} spec
  * @param {'data'|'file'|'collection'} spec.kind
  * @param {Array<object>} spec.parts - `{ path?, bytes }` or `{ path?, file, size }`
+ * @param {boolean} [spec.list] - a collection's entries as its list
+ *   (`list: { bytes, part }`), not in `parts`; each part then needs a path
  * @param {string} [spec.name] - a file's name (required for `file`)
  * @param {string} [spec.contentType]
  * @param {string} [spec.indexDocument] - a collection's
@@ -142,11 +210,17 @@ function isPicked(part) {
  * @param {boolean} spec.deferred
  * @param {{type: 'data'|'file'|'directory', name: string}} [spec.history]
  *   - the freedom://publish row the core keeps around the upload
- * @returns {{ params: object, sources: Map<number, Uint8Array|{path: string, bytes: number}> }}
+ * @returns {{ params: object, sources: Map<number, Uint8Array|{path: string, bytes: number}>,
+ *   entries: Array<{path: string, bytes: number, part: number}>|null }} -
+ *   `entries`, a listed collection's, as its list carries them (null
+ *   without a list): the executor's grammar binds them, since the params
+ *   no longer name them
+ * @throws {ListRefusedError} for a list the core would refuse
  */
 function publishParams({
   kind,
   parts,
+  list = false,
   name,
   contentType,
   indexDocument,
@@ -158,6 +232,12 @@ function publishParams({
   if (!['data', 'file', 'collection'].includes(kind)) throw new TypeError('no kind');
   if (!Array.isArray(parts)) throw new TypeError('parts is an array');
   if (typeof deferred !== 'boolean') throw new TypeError('deferred is a boolean');
+  if (list !== false && (list !== true || kind !== 'collection')) {
+    throw new TypeError('only a collection has a list');
+  }
+  if (list && !parts.every((part) => typeof part?.path === 'string')) {
+    throw new TypeError("a listed collection's parts have paths");
+  }
   const sources = new Map();
   const wire = parts.map((part) => {
     const out = {};
@@ -184,7 +264,17 @@ function publishParams({
     }
     throw new TypeError('a part is held bytes or a picked file');
   });
-  const params = { kind, parts: wire };
+  const params = { kind };
+  let entries = null;
+  if (list) {
+    // Part N, after the entries' own 0..N-1.
+    const bytes = listBytes(wire);
+    params.list = { bytes: bytes.byteLength, part: sources.size };
+    sources.set(params.list.part, bytes);
+    entries = wire;
+  } else {
+    params.parts = wire;
+  }
   if (name !== undefined) params.name = name;
   if (contentType !== undefined) params.content_type = contentType;
   if (indexDocument !== undefined) params.index_document = indexDocument;
@@ -193,7 +283,7 @@ function publishParams({
   params.pin = true;
   params.deferred = deferred;
   if (history !== undefined) params.history = { type: history.type, name: history.name };
-  return { params, sources };
+  return { params, sources, entries };
 }
 
 /**
@@ -223,32 +313,6 @@ async function walkDirectory(dir) {
     return collection;
   };
   return walk('');
-}
-
-/**
- * The bytes of `method`'s request with `params` as the client frames it
- * (service-client.js: `{ type, id, method, params, context }` as JSON, the
- * context `shell`), with the widest ID (frame.js `MAX_ID`): whatever ID
- * the request gets, its frame is no longer.
- */
-function requestBytes(method, params) {
-  const request = { type: 'request', id: MAX_ID, method, params, context: SHELL };
-  return Buffer.byteLength(JSON.stringify(request), 'utf8');
-}
-
-/**
- * Whether the `swarm.publish` of `spec` (`publishParams`' spec) fits one
- * request frame (frame.js `MAX_PAYLOAD`, 1 MiB), measured by
- * `requestBytes`. One that doesn't is refused unsent by the client
- * (`Request too large`), and only past a bound that depends on its ID's
- * digits; a caller that checks this first refuses it the same way every
- * time.
- *
- * @param {object} spec
- * @returns {boolean}
- */
-function publishFits(spec) {
-  return requestBytes('swarm.publish', publishParams(spec).params) <= MAX_PAYLOAD;
 }
 
 const isPlainObject = (value) => {
@@ -510,15 +574,15 @@ function createSwarmOwnCalls(deps = {}) {
   /**
    * One of main's own Swarm requests: `method` with `params` (main's
    * JSON), its parent opened in the executor with `sources` (each part the
-   * params stream, by number), cancelled by `signal`. Resolves with the
-   * service's result, or rejects with what it threw or the protocol's
-   * error.
+   * params stream, by number) and a listed collection's `entries`
+   * (`publishParams`'), cancelled by `signal`. Resolves with the service's
+   * result, or rejects with what it threw or the protocol's error.
    *
    * @param {string} method
    * @param {object} params
-   * @param {{ sources?: Map|null, signal?: AbortSignal|null }} [options]
+   * @param {{ sources?: Map|null, entries?: Array|null, signal?: AbortSignal|null }} [options]
    */
-  async function call(method, params, { sources = null, signal = null } = {}) {
+  async function call(method, params, { sources = null, entries = null, signal = null } = {}) {
     const row = rowFor(method, params);
     if (row === null) throw new TypeError(`${method} has no grammar row`);
     const client = read(coreClient);
@@ -548,6 +612,7 @@ function createSwarmOwnCalls(deps = {}) {
                 signal: life,
                 deadlineAt: idle ? null : now() + SWARM_DEADLINE_MS,
                 parts: sources,
+                entries,
               }
             );
           } catch (err) {
@@ -588,11 +653,12 @@ function createSwarmOwnCalls(deps = {}) {
     call,
     /**
      * `swarm.publish` (`publishParams`' spec): `{ reference, tag_uid,
-     * batch, bytes }`.
+     * batch, bytes }`. A list the core would refuse rejects with
+     * `ListRefusedError`, unsent.
      */
-    publish(spec, { signal = null } = {}) {
-      const { params, sources } = publishParams(spec);
-      return call('swarm.publish', params, { sources, signal });
+    async publish(spec, { signal = null } = {}) {
+      const { params, sources, entries } = publishParams(spec);
+      return call('swarm.publish', params, { sources, entries, signal });
     },
     /** `swarm.stamps`: the node's batches, or the one `id` names. */
     stamps({ id } = {}, { signal = null } = {}) {
@@ -613,15 +679,18 @@ function swarmOwnCalls() {
 }
 
 module.exports = {
+  ENTRY_MAX_BYTES,
+  ENTRY_TOO_LARGE_MESSAGE,
   HISTORY_FAILED_MESSAGE,
   HISTORY_INSERT,
   HISTORY_UPDATE,
   HistoryInsertError,
+  LIST_MAX_BYTES,
+  LIST_TOO_LARGE_MESSAGE,
+  ListRefusedError,
   createSwarmOwnCalls,
-  publishFits,
   publishParams,
   readOwnAnswer,
-  requestBytes,
   swarmOwnCalls,
   walkDirectory,
 };
