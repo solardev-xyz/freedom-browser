@@ -244,7 +244,7 @@ function getActiveIdentityFromEntry(entry) {
 }
 
 function copyFeeds(feeds) {
-  const feedsCopy = {};
+  const feedsCopy = Object.create(null);
   if (!isPlainObject(feeds)) {
     return feedsCopy;
   }
@@ -252,6 +252,21 @@ function copyFeeds(feeds) {
     feedsCopy[name] = { ...feed };
   }
   return feedsCopy;
+}
+
+// Feed names come from sites and can be keys of Object.prototype. Look them
+// up as own properties only so `toString` cannot read an inherited function
+// and `__proto__` cannot redirect the lookup.
+function getOwnFeed(feeds, feedName) {
+  if (!isPlainObject(feeds) || !Object.hasOwn(feeds, feedName)) return null;
+  return feeds[feedName];
+}
+
+// Assignments to a plain object's `__proto__` change its prototype instead
+// of storing a feed. Every map keyed by feed name (the stored map, the
+// copies built on load/migration, the getAllFeeds result) is prototype-free.
+function ownFeedsMap(feeds) {
+  return Object.assign(Object.create(null), isPlainObject(feeds) ? feeds : {});
 }
 
 function copyIdentities(identities) {
@@ -286,7 +301,7 @@ function migrateV1OriginEntry(entry) {
   const grantedAt = entry.grantedAt || Date.now();
   const publisherKeyIndex = entry.identityMode === 'app-scoped' ? entry.publisherKeyIndex : null;
   const identity = createIdentity(entry.identityMode, publisherKeyIndex, grantedAt);
-  const feeds = {};
+  const feeds = Object.create(null);
 
   if (entry.feeds !== undefined && !isPlainObject(entry.feeds)) {
     throw new Error('Invalid v1 feed map');
@@ -378,7 +393,7 @@ function sanitizeV2OriginEntry(origin, entry) {
     throw new Error(`Invalid active identity for origin: ${origin}`);
   }
 
-  const feeds = {};
+  const feeds = Object.create(null);
   if (entry.feeds !== undefined && !isPlainObject(entry.feeds)) {
     log.error(`[FeedStore] Replacing invalid feed map for ${origin}`);
   } else {
@@ -899,7 +914,7 @@ function activateIdentity(origin, identityId, { source = 'user' } = {}) {
 function getFeed(origin, feedName) {
   const store = loadFeeds();
   const key = normalizeOrigin(origin);
-  const feed = store.origins[key]?.feeds?.[feedName];
+  const feed = getOwnFeed(store.origins[key]?.feeds, feedName);
   if (!feed) return null;
   return { ...feed };
 }
@@ -919,11 +934,9 @@ function setFeed(origin, feedName, feedData) {
     throw new Error(`No origin entry for ${key}. Call setOriginEntry first.`);
   }
 
-  if (!store.origins[key].feeds) {
-    store.origins[key].feeds = {};
-  }
+  store.origins[key].feeds = ownFeedsMap(store.origins[key].feeds);
 
-  const existing = store.origins[key].feeds[feedName];
+  const existing = getOwnFeed(store.origins[key].feeds, feedName);
   store.origins[key].feeds[feedName] = {
     topic: feedData.topic,
     owner: feedData.owner,
@@ -950,7 +963,7 @@ function updateFeedReference(origin, feedName, reference) {
   const store = loadFeeds();
   const key = normalizeOrigin(origin);
 
-  const feed = store.origins[key]?.feeds?.[feedName];
+  const feed = getOwnFeed(store.origins[key]?.feeds, feedName);
   if (!feed) {
     throw new Error(`Feed ${feedName} not found for ${key}`);
   }
@@ -969,8 +982,8 @@ function getAllFeeds(origin) {
   const store = loadFeeds();
   const key = normalizeOrigin(origin);
   const feeds = store.origins[key]?.feeds;
-  if (!feeds) return {};
-  const result = {};
+  const result = Object.create(null);
+  if (!feeds) return result;
   for (const [name, feed] of Object.entries(feeds)) {
     result[name] = { ...feed };
   }

@@ -34,6 +34,7 @@ const {
   normalizeTypedData,
   withoutDomainType,
 } = require('../signing-utils');
+const { assertSignableMessage } = require('../../../shared/personal-message');
 const {
   release,
   acquire,
@@ -57,6 +58,10 @@ const store = { get: getSession, set: setSession, idOf: (entry) => entry.hash };
  */
 function requestDigest(method, params) {
   if (method === 'personal_sign') {
+    // Same gate as the EOA signer wrapper: an empty message would yield a
+    // site-independent EIP-1271 signature, and auto-approved requests never
+    // pass the renderer's check.
+    assertSignableMessage(params?.[0]);
     return hashMessage(normalizeMessage(params[0]));
   }
   if (method === 'eth_signTypedData_v4') {

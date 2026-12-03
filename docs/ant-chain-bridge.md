@@ -1,6 +1,6 @@
 # Ant chain transport through Freedom
 
-Freedom runs Ant v0.5.78 as a separate `antd` process. The host callback added
+Freedom runs Ant v0.5.80 as a separate `antd` process. The host callback added
 in ant#77 is for embedded FFI consumers; the daemon can already use an HTTP
 JSON-RPC endpoint. The main-process Swarm service therefore owns a private
 loopback bridge to the existing chain-data router. No native patch, dependency
@@ -110,7 +110,14 @@ endpoint's word, through direct RPC (the next section). The bridge passes
 proves the logs it returns but not that none are missing (its completeness
 proofs did not answer on the Gnosis prover, #484). The quorum's and direct
 RPC's budgets are widened to 30 s for these scans, since a full-history
-answer can take seconds.
+answer can take seconds. Ant itself hangs up on any chain request after 30 s
+since v0.5.80 (`RPC_REQUEST_TIMEOUT`, freedom-hq/ant#343) and halves its log
+window on that as on a range limit, so a scan that spends the quorum's budget
+and then falls through to Direct is past Ant's own deadline by then. This
+happens when a hung member makes the quorum time out; the quorum may take two
+budgets' worth of rounds (`LOG_SCAN_QUORUM_BUDGETS`) before Direct is asked,
+so a lower budget alone would not bring Direct's answer back in time. It is a
+known limit of v0.5.80, left unretuned until measured.
 
 Public RPCs cap the block span of one `eth_getLogs` differently (measured for
 #484: `rpc.gnosischain.com`, Tenderly, serves the full history; the
@@ -243,7 +250,10 @@ full-history source, which the defaults no longer have.
 
 Ant's `scan_logs` halves its `eth_getLogs` window when the error text matches
 one of its `is_range_limit_error` needles (a range limit or `query timeout`)
-and abandons batch/chequebook recovery on anything else. Behind a multi-source
+and abandons batch/chequebook recovery on anything else. Since v0.5.80 a text
+that also names a rate limit (`rate limit`, `too many requests`, `per second`,
+…) is not a range limit to Ant either, so the bridge's `query timeout` rewrite
+drops such a text rather than carrying it. Behind a multi-source
 router, several endpoints fail in different ways for one request, so the
 router applies a single rule to log scans (`rankError`, supplied by the bridge
 as `rankLogScanError`; the router side is `createErrorKeeper` in
