@@ -848,6 +848,28 @@ posix('the helper run, with stand-in helpers', () => {
     expect(out.toString('latin1')).toBe(answer);
   });
 
+  test("a Windows create's answer, its new blob beside the key, is relayed as received", async () => {
+    // The core binds the blob's SHA-256 in the seal's AD: main relays the
+    // line as the helper wrote it, blob and all.
+    const answer = `{"sealed":"${SEALED}", "ok":true,"key":"${SEALED_KEY}"}`;
+    const stand = helper('h', `process.stdout.write(${JSON.stringify(`${answer}\n`)});`);
+    const client = { handle: jest.fn() };
+    registerKeystoreShell(client, {
+      runner: createHelperRunner({ command: stand.command }),
+      platform: 'win32',
+    });
+    const handler = client.handle.mock.calls[0][1];
+    const result = await handler(
+      { op: 'create', policy: 'unattended', item: ITEM, reply_key: REPLY_KEY },
+      { signal: new AbortController().signal }
+    );
+    const out = Buffer.alloc(result.length);
+    expect(result.writeInto(out, 0)).toBe(answer.length);
+    expect(out.toString('latin1')).toBe(answer);
+    // The create took no blob in: stdin was the null device.
+    expect(stand.runs()[0].stdin).toEqual({ nullDevice: true, bytes: 0, hex: '' });
+  });
+
   test('4 KiB is relayed; one byte more is too_large', async () => {
     const at = `{"ok":true,"key":"${'A'.repeat(MAX_ANSWER_BYTES - 20)}"}`;
     const past = `{"ok":true,"key":"${'A'.repeat(MAX_ANSWER_BYTES - 19)}"}`;
