@@ -278,9 +278,10 @@ function retimedSoc(got, want, window) {
   return { ...got, query, body: { ...got.body, base64: want.body.base64 } };
 }
 
-// The verified walk's chunk calls the core holds open at once
+// The verified walk's intermediate chunk calls the core holds open at once
 // (fc-swarm-provider's read_data.rs `OPEN_AT_ONCE`; the grammar's "8 open
-// at once"): those may reach the node in any order.
+// at once"): those may reach the node in any order. The leaves' own chunks
+// go one at a time (`LEAF_CHUNKS_AT_ONCE`, swarm-contract-node.js).
 const OPEN_AT_ONCE = 8;
 
 /**

@@ -97,7 +97,11 @@
  * - **`shell.swarm_part { for, part }`** streams one of the parent's parts
  *   while one of its streaming calls is open, one part at a time (the
  *   upload's part room, below): its head `{ bytes }`, the length its
- *   params give, then its bytes under the core's credit. A held
+ *   params give, then its bytes under the core's credit. A listed
+ *   `swarm.publish`'s list (design 0015, "A folder's list") is the one
+ *   part asked with no streaming call open: once, as the parent's first
+ *   ask (`order` later), in a part room of its own (one part's 256 KiB
+ *   from the pool; without room its stream fails at once, unopened). A held
  *   buffer goes as views of itself, which the sender copies into its window
  *   as the credit takes them, keeping none; a picked file is read as the
  *   credit allows, straight into the one read buffer the service client
@@ -111,7 +115,8 @@
  *   end the core's connection (`swarm_part_length`); the parent's end, or
  *   its call's, names none either. Its frames, and the core's credit on
  *   it, are its upload's `swarm.body` progress (D13's one timer), reported
- *   to the watchdog (`watchdogProgress`).
+ *   to the watchdog (`watchdogProgress`), and its parent's (a list's, with
+ *   no upload, its parent's alone).
  * - **`swarm.publish`'s watchdog** (design 0015, Deadlines and cancel, D13;
  *   SWM-8, the SWM-6 to SWM-9 plan's PR 8.3): main's idle method among the
  *   parents, sent with its idle watchdog (core-deadlines.js
@@ -369,16 +374,17 @@ function failedOpen(err) {
 }
 
 /**
- * A parent's parts: each one its params name (`paramParts`), with the
- * source main reads it from, `asked` once a `shell.swarm_part` has taken
- * it. A source is a held buffer, a `Uint8Array` of the part's length (the
- * page's IPC value, or main's own bytes), or a picked file, `{ path, bytes
- * }`: an absolute path main opened for freedom://publish, and the length
- * it gave the params. Throws a TypeError for a part with no source, one of
- * another length, or a source no part names: each main's own bug.
+ * A parent's parts: each one its params name (`paramParts`, with a listed
+ * collection's `entries`), with the source main reads it from, `asked`
+ * once a `shell.swarm_part` has taken it. A source is a held buffer, a
+ * `Uint8Array` of the part's length (the page's IPC value, or main's own
+ * bytes, a list's among them), or a picked file, `{ path, bytes }`: an
+ * absolute path main opened for freedom://publish, and the length it gave
+ * the params. Throws a TypeError for a part with no source, one of another
+ * length, or a source no part names: each main's own bug.
  */
-function partsOf(row, params, sources) {
-  const declared = paramParts(row, params);
+function partsOf(row, params, sources, entries = null) {
+  const declared = paramParts(row, params, entries);
   const given = sources ?? new Map();
   if (!(given instanceof Map)) throw new TypeError("a parent's parts are a Map");
   const parts = new Map();
@@ -1175,6 +1181,9 @@ class SwarmShell {
    * @param {Map<number, Uint8Array|{path: string, bytes: number}>} [capture.parts] -
    *   the source of each part its params name (`partsOf`), which
    *   `shell.swarm_part` streams: a held buffer, or a picked file
+   * @param {Array<{path: string, bytes: number, part: number}>|null} [capture.entries] -
+   *   a listed `swarm.publish` collection's entries, main's own, as its
+   *   list's part carries them: its parts and what its row binds
    * @param {{document: string, deliverTo: Function}|null} [capture.subscriber] -
    *   a page's `subscribe`: the document its subscription is bound to and
    *   how its messages go there, as page-swarm.js gives them (`page.document`,
@@ -1192,6 +1201,7 @@ class SwarmShell {
       stop = null,
       deadlineAt = null,
       parts = null,
+      entries = null,
       subscriber = null,
     } = {}
   ) {
@@ -1218,9 +1228,14 @@ class SwarmShell {
       // `swarm.publish`, main's idle method: its watchdog follows its
       // progress (`progressed`).
       idle: row.startsWith('swarm.publish:'),
-      admission: new Admission({ row, params, key }),
+      admission: new Admission({ row, params, key, entries }),
       backend,
-      parts: partsOf(row, params, parts),
+      parts: partsOf(row, params, parts, entries),
+      // A listed collection's list's part (design 0015, "A folder's
+      // list"), which may come only as its first ask, else null.
+      list: entries === null ? null : param(param(params, 'list'), 'part'),
+      // The asks naming it so far (`asked`).
+      asks: 0,
       // Its open streaming call (`Upload`), while one is.
       upload: null,
       life: new AbortController(),
@@ -1283,11 +1298,13 @@ class SwarmShell {
     this.client.watchdogProgress(entry.generation, entry.id, boundMs);
   }
 
-  /** An ask naming `entry`: progress now, and again once main's answer to
-   * it (whatever it is, a refusal or a `cancelled` among them) is in the
-   * pipe. */
+  /** An ask naming `entry`: counted (`asks`, which a list's part rule
+   * reads), and progress now, and again once main's answer to it (whatever
+   * it is, a refusal or a `cancelled` among them) is in the pipe. */
   asked(entry, onAnswer) {
-    if (!entry?.idle) return;
+    if (!entry) return;
+    entry.asks += 1;
+    if (!entry.idle) return;
     this.progressed(entry);
     onAnswer?.(() => this.progressed(entry));
   }
@@ -1733,11 +1750,14 @@ class SwarmShell {
    * rules (point 5) before anything is read; then, once it holds its
    * upload's part room (`partRoom`: one part at a time, in the order asked),
    * its head `{ bytes }`, the length its params give, and its bytes as a
-   * stream. Past the rules it never throws: a part that fails after its
-   * head ends its stream `body_stream_error` (design 0015, Error answers),
-   * and so does one whose call or parent ended while it waited, having
-   * opened nothing. The core's cancel of a waiting part takes it out of
-   * the line; the service client answers that cancel.
+   * stream. A listed collection's list, asked with no upload open, takes a
+   * part room of its own, one part's room from the pool, given back once
+   * it has left; without room its stream fails at once, unopened. Past the
+   * rules it never throws: a part that fails after its head ends its
+   * stream `body_stream_error` (design 0015, Error answers), and so does
+   * one whose call or parent ended while it waited, having opened nothing.
+   * The core's cancel of a waiting part takes it out of the line; the
+   * service client answers that cancel.
    */
   async part(params, { generation, signal, onRelease, onAnswer = null, abortStream = null }) {
     const ask = readPart(params);
@@ -1758,12 +1778,20 @@ class SwarmShell {
     const { upload } = entry;
     // Its place in the upload's part room (a parent with parts has one for
     // each streaming call), held until its last frame is written or its
-    // reply dropped.
-    const turn = upload.parts.turn();
+    // reply dropped. A list, with no upload, has a room of its own.
+    let room = upload?.parts ?? null;
+    if (!upload) {
+      const reservation = this.pool.reserve(STREAM_CHARGE);
+      room = reservation ? partRoom(reservation) : null;
+    }
+    if (!room) return new StreamedReply({ bytes: part.length }, endedPart(), { bodyFlag: false });
+    const turn = room.turn();
     this.parts += 1;
     onRelease(() => {
       this.parts -= 1;
       turn.leave();
+      // A list's own room goes back once it has left.
+      if (!upload) room.end();
     });
     // Its stream fails once the parent ends, or once its call is answered
     // while it holds the room (`end()`): its source, and at the sender what
@@ -1797,7 +1825,7 @@ class SwarmShell {
     // its parent's (`swarm.publish`'s own watchdog).
     const onProgress = () => {
       this.progressed(entry);
-      if (upload.bodyId === null) return;
+      if (!upload || upload.bodyId === null) return;
       this.client?.watchdogProgress(upload.generation, upload.bodyId, BODY_PROGRESS_MS);
     };
     return new StreamedReply({ bytes: part.length }, body, { bodyFlag: false, onProgress });
@@ -1809,7 +1837,10 @@ class SwarmShell {
  * part of a parent that refused or ended is `ended`; another parent's
  * part, or one its params don't have, `value`; a part asked a second time
  * `count`; one asked while none of its parent's streaming calls is open
- * `order`. Null when it is admitted.
+ * `order`. A listed collection's list (design 0015, "A folder's list") is
+ * the one part asked with no streaming call open, and only as its
+ * parent's first ask (`asks`, this one counted); later, `order`. Null
+ * when it is admitted.
  */
 function partRule(entry, number) {
   const { admission } = entry;
@@ -1817,6 +1848,7 @@ function partRule(entry, number) {
   const part = entry.parts.get(number);
   if (!part) return 'value';
   if (part.asked) return 'count';
+  if (number === entry.list) return entry.asks === 1 ? null : 'order';
   if (!entry.upload) return 'order';
   return null;
 }

@@ -3,7 +3,8 @@
  * swarm-tree.js, swarm-typed.js; freedom-core design 0015, The operation
  * grammar): the typed-form reader, the rows' lookup, the rules the vectors'
  * scenarios don't reach (the ready check's, open calls, a parent's end, a
- * refused call's aftermath, a body's kind, a feed index past 2^53), and the
+ * refused call's aftermath, a body's kind, a feed index past 2^53), a
+ * listed collection's parts and bindings from main's own entries, and the
  * tree reader's refusals. Runs without the core's vectors;
  * swarm-grammar.vectors.test.js and swarm-tree.vectors.test.js hold the
  * same modules to them.
@@ -18,6 +19,7 @@ const {
   canonicalBase64,
   feedUpdateAddress,
   pageTopic,
+  paramParts,
   readAnswer,
   requestHeaders,
   rowFor,
@@ -504,6 +506,99 @@ describe("main's own writes without a batch: /stamps first", () => {
       expect(given.admit(call(GIVEN)).rule).toBeUndefined();
     }
   );
+});
+
+// Design 0015's "A folder's list" (SWM U-4 (a)): a listed collection's
+// params name no entries, so its parts and its row's bindings come from
+// main's own entries, as its list's part carries them.
+describe("a listed collection: its parts and its row's bindings from main's own entries", () => {
+  const BATCH = 'a1'.repeat(32);
+  const ENTRIES = [
+    { path: 'index.html', bytes: 600, part: 0 },
+    { path: 'a/b.txt', bytes: 1, part: 1 },
+  ];
+  const PARAMS = {
+    kind: 'collection',
+    list: { bytes: 79, part: 2 },
+    batch: BATCH,
+    pin: true,
+    deferred: true,
+  };
+  // T(entries): 1024 + each entry's 1024, its path's blocks and its bytes' blocks.
+  const BOUND = 1024 + (1024 + 512 + 1024) + (1024 + 512 + 512);
+  const tar = (stream, headers = [['swarm-index-document', 'index.html']]) => ({
+    form: 'bzz_tar',
+    method: 'POST',
+    path: '/bzz',
+    query: [],
+    headers: [
+      ['content-type', 'application/x-tar'],
+      ['swarm-collection', 'true'],
+      ['swarm-postage-batch-id', BATCH],
+      ['swarm-pin', 'true'],
+      ['swarm-deferred-upload', 'true'],
+      ...headers,
+    ],
+    body: { stream },
+    max_bytes: 65536,
+    stream: false,
+  });
+  const admit = (call, { params = PARAMS, entries = ENTRIES } = {}) =>
+    new Admission({ row: 'swarm.publish:collection', params, entries }).admit(call).rule ?? null;
+
+  test("its parts: the list's, of its length, and every entry's, of theirs", () => {
+    expect(paramParts('swarm.publish:collection', PARAMS, ENTRIES)).toEqual(
+      new Map([
+        [2, 79],
+        [0, 600],
+        [1, 1],
+      ])
+    );
+    // An empty folder: the list alone.
+    expect(
+      paramParts('swarm.publish:collection', { ...PARAMS, list: { bytes: 0, part: 0 } }, [])
+    ).toEqual(new Map([[0, 0]]));
+  });
+
+  test("a list without main's entries, entries without a list, or a part named twice is main's own bug", () => {
+    expect(() => paramParts('swarm.publish:collection', PARAMS)).toThrow(TypeError);
+    expect(() =>
+      paramParts('swarm.publish:collection', { kind: 'collection', parts: [] }, ENTRIES)
+    ).toThrow(TypeError);
+    expect(() =>
+      paramParts('swarm.publish:data,file', { kind: 'data', list: PARAMS.list }, ENTRIES)
+    ).toThrow(TypeError);
+    expect(() =>
+      paramParts('swarm.publish:collection', PARAMS, [...ENTRIES, { path: 'c', bytes: 0, part: 2 }])
+    ).toThrow('part 2 is named twice');
+    expect(() => paramParts('readChunk', { reference: 'ab'.repeat(32) }, ENTRIES)).toThrow(
+      TypeError
+    );
+  });
+
+  test('its index document is index.html where a top-level entry is, and the tar at most T(entries), from the byte past it body', () => {
+    expect(admit(tar(BOUND))).toBeNull();
+    expect(admit(tar(BOUND + 1))).toBe('body');
+    // Without index.html among the entries, no index document.
+    const others = [{ path: 'a/index.html', bytes: 600, part: 0 }, ENTRIES[1]];
+    expect(admit(tar(BOUND, []), { entries: others })).toBeNull();
+    expect(admit(tar(BOUND), { entries: others })).toBe('header');
+    // The params' own index document, as for parts.
+    expect(
+      admit(tar(BOUND, [['swarm-index-document', 'a/b.txt']]), {
+        params: { ...PARAMS, index_document: 'a/b.txt' },
+      })
+    ).toBeNull();
+  });
+
+  test("without main's entries nothing binds: the index document is header, the tar body", () => {
+    expect(admit(tar(BOUND), { entries: null })).toBe('header');
+    expect(admit(tar(1024, []), { entries: null })).toBe('body');
+    // Entries beside params with `parts` are ignored: the parts bind.
+    const single = { kind: 'collection', parts: [], batch: BATCH, pin: true, deferred: true };
+    expect(admit(tar(1024, []), { params: single })).toBeNull();
+    expect(admit(tar(1025, []), { params: single })).toBe('body');
+  });
 });
 
 // Core PR K2 (cored 0.34.0): main's own swarm.feed names the Bee wallet's

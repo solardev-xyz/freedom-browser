@@ -46,10 +46,11 @@ async function drainBody(body) {
   }
 }
 
-/** A source for each part `params` name, never opened: for a play that asks none. */
-function unreadParts(row, params) {
+/** A source for each part `params` name (with a listed collection's
+ * `entries`), never opened: for a play that asks none. */
+function unreadParts(row, params, entries = null) {
   return new Map(
-    [...paramParts(row, params)].map(([k, bytes]) => [k, { path: '/never/opened', bytes }])
+    [...paramParts(row, params, entries)].map(([k, bytes]) => [k, { path: '/never/opened', bytes }])
   );
 }
 

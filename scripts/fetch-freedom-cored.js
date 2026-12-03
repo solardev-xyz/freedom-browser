@@ -9,15 +9,15 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_CORE_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'cored-v0.36.0';
+const PINNED_RELEASE_TAG = 'cored-v0.37.0';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// cored-v0.36.0: published as an immutable release (run 46252599225, from
-// freedom-core 1bf9b304); this digest matches the one its publish job
+// cored-v0.37.0: published as an immutable release (run 47040617375, from
+// freedom-core 56824bd3); this digest matches the one its publish job
 // printed and the release API's asset digest, and was re-checked against the
 // downloaded assets (every archive verified against it).
-const PINNED_SHA256SUMS_DIGEST = '2f47d4df5a2b3d89f806bc4c55435c258e6a5d8c9957e5ed27834c53e68e1cc8';
+const PINNED_SHA256SUMS_DIGEST = 'fff8399e19c09dde2937a1de879693449e800b8ec804c0ef37f618454cdcaeba';
 
 // freedom-core tags the core's releases `cored-vX.Y.Z` from 0.6.0 on (its
 // service binaries get tags of their own, `ipfsd-v*`, `radicled-v*` and

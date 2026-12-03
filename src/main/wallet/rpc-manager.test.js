@@ -151,6 +151,21 @@ describe('rpc-manager over the identity core (PRF-6(e))', () => {
     expect(rpc.cachedApiKeys().get('alchemy')).toBe(`${KEY}-new`);
   });
 
+  // freedom-core #567 and #573 (cored 0.37.0): a read may name, in
+  // `unavailable`, providers whose keys no key store answers this start or
+  // that sit under a dead key-store key. Main serves the keys answered and
+  // none for those; nothing shows the list yet.
+  test("a read's unavailable providers are taken as keyless: main's copy is the keys answered", async () => {
+    load();
+    core.secrets.rpcApiKeys = async () => ({
+      keys: [{ id: 'alchemy', api_key: KEY }],
+      unavailable: ['infura'],
+    });
+    await expect(rpc.refreshKeys()).resolves.toBe(true);
+    expect([...rpc.cachedApiKeys()]).toEqual([['alchemy', KEY]]);
+    expect(rpc.hasApiKey('infura')).toBe(false);
+  });
+
   describe('each read takes a new generation: only the latest started applies', () => {
     function heldReads() {
       const held = [];

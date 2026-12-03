@@ -9,12 +9,16 @@
  * text as one `data` part (inline up to 64 KiB, else main's held bytes), a
  * picked file as one `file` part main streams from the file when the core
  * asks, and a picked folder walked into a `collection` of parts, each
- * streamed from its file, named by its `/`-separated path in the folder.
+ * streamed from its file, named by its `/`-separated path in the folder
+ * in the collection's list (a part of its own, design 0015's "A folder's
+ * list"), so a folder of any number of files goes in one small request.
  * Each carries `history`, so the core keeps the freedom://publish row
  * around the upload itself (`addEntry` before it, `updateEntry` after it,
  * D3), and main writes none of it; a publish that fails before anything is
  * sent (its file or folder can't be read) has its row written through the
- * core's `swarm.history`. `swarm:get-upload-status` is
+ * core's `swarm.history`, and so does a folder whose list the core would
+ * refuse (past 16 MiB, or an entry past 64 KiB: core/swarm-own-calls.js
+ * `ListRefusedError`). `swarm:get-upload-status` is
  * `swarm.upload_status`, within 10 s. The answers are `{ success,
  * reference, bzzUrl, tagUid }`, and the failure texts the service's
  * (`describePublishError`'s "try again shortly", `describePickedPathError`'s
@@ -23,9 +27,7 @@
  * rejects the invoke (core/swarm-own-calls.js `HistoryInsertError`); a
  * later write of the row that fails is the core's to retry
  * (`history-retry`), and answers its error (`history_update`) as `{
- * success: false, error }`. A picked folder whose parts don't fit one
- * request frame (1 MiB; tens of thousands of files) is refused before
- * anything is sent, `FOLDER_TOO_LARGE_MESSAGE`, its row failed.
+ * success: false, error }`.
  */
 
 const fs = require('fs');
@@ -43,16 +45,6 @@ const coreCalls = () => require('../core/swarm-own-calls');
 
 /** `swarm:get-upload-status`'s bound on the core. */
 const UPLOAD_STATUS_MS = 10_000;
-
-/**
- * What freedom://publish answers on the core for a picked folder whose
- * `swarm.publish` params don't fit one request frame (1 MiB; each file is
- * a part named in them): refused before anything is sent, its row failed
- * with this text. The deleted JS backend uploaded it. A named difference
- * until the user decides between a designed folder limit and a parts list
- * streamed through the core.
- */
-const FOLDER_TOO_LARGE_MESSAGE = 'This folder has too many files to publish through the core';
 
 // What the user reads when a publish fails. A batch bought moments ago that
 // storer peers have not synced yet gets a "try again shortly" sentence
@@ -100,7 +92,8 @@ function publishedOnCore(result) {
 /**
  * The row of a freedom://publish upload that failed before `swarm.publish`
  * was sent (its text not readable as bytes, its file or folder not read, a
- * folder past one frame), which no `history` member brings to the core:
+ * folder's list the core would refuse), which no `history` member brings
+ * to the core:
  * written through the core's `swarm.history` `add` and `update`, as
  * `shell` (publish-history.js `coreOps`), uploading and then failed.
  * `message` is its text.
@@ -201,24 +194,25 @@ async function publishDirectoryOnCore(dirPath, name) {
     await unsentRowOnCore('directory', name, message);
     return publishFailure(err, message);
   }
-  const spec = {
-    kind: 'collection',
-    parts: files.map(({ path: entry, file, size }) => ({ path: entry, file, size })),
-    deferred: true,
-    history: { type: 'directory', name },
-  };
-  // Its params name every file: past one request frame it is refused
-  // here, unsent, its row failed as the other unsent failures' are.
-  if (!coreCalls().publishFits(spec)) {
-    log.error('[PublishService] Failed to publish directory:', FOLDER_TOO_LARGE_MESSAGE);
-    await unsentRowOnCore('directory', name, FOLDER_TOO_LARGE_MESSAGE);
-    return { success: false, error: FOLDER_TOO_LARGE_MESSAGE };
-  }
   try {
-    const result = await coreCalls().swarmOwnCalls().publish(spec);
+    // Its entries go as the collection's list, whatever their number.
+    const result = await coreCalls().swarmOwnCalls().publish({
+      kind: 'collection',
+      parts: files.map(({ path: entry, file, size }) => ({ path: entry, file, size })),
+      list: true,
+      deferred: true,
+      history: { type: 'directory', name },
+    });
     return publishedOnCore(result);
   } catch (err) {
     rethrowRowInsert(err);
+    // A list the core would refuse: unsent, its row failed as the other
+    // unsent failures' are.
+    if (err instanceof coreCalls().ListRefusedError) {
+      log.error('[PublishService] Failed to publish directory:', err.message);
+      await unsentRowOnCore('directory', name, err.message);
+      return { success: false, error: err.message };
+    }
     log.error('[PublishService] Failed to publish directory:', err.message);
     return publishFailure(err, describePickedPathError(err, dirPath));
   }
@@ -377,6 +371,5 @@ function registerPublishIpc() {
 
 module.exports = {
   registerPublishIpc,
-  FOLDER_TOO_LARGE_MESSAGE,
   USER_ORIGIN,
 };

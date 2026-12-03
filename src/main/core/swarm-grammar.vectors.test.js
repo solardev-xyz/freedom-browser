@@ -14,6 +14,11 @@
  * - main's own rows' params are the file's, whole, and a part they name
  *   (`{ part: k }`) is streamed, its bytes part k's in the scenario's
  *   `parts`, never inlined;
+ * - a listed collection (design 0015, "A folder's list"): the file's
+ *   `swarm.publish-collection-list` admitted with main's entries decoded
+ *   from its list's part, which main's own params give byte for byte, and
+ *   `swarm.publish-list-index-missing` and `-body-past-bound` refused
+ *   `header` and `body`; without the entries it isn't admitted;
  * - the head probe's runs, the next index, topics and identifiers are
  *   swarm.json's.
  *
@@ -35,14 +40,17 @@ const {
   RULES,
   VALUES,
   feedIdentifier,
+  paramParts,
   rowFor,
   topicOf,
 } = require('./swarm-grammar');
+const { publishParams } = require('./swarm-own-calls');
 const {
   coreCall,
   partBytes,
   playScenario,
   replyOf,
+  scenarioEntries,
   scenarioParams,
   sha256,
   swarmVectors,
@@ -124,11 +132,75 @@ describeIfVectors("main's grammar against vectors/swarm-grammar.json", () => {
         pin: 'boolean',
         deferred: 'boolean',
       });
-      for (const part of params.parts) {
+      // A listed collection's entries are its list's, each streamed.
+      const listed = scenarioEntries(s);
+      expect({ id: s.id, both: Boolean(listed) && Object.hasOwn(params, 'parts') }).toStrictEqual({
+        id: s.id,
+        both: false,
+      });
+      for (const part of listed ?? params.parts) {
         const forms = ['base64', 'part'].filter((name) => Object.hasOwn(part, name));
         // Exactly one: the bytes in the params, or the part that holds them.
         expect({ id: s.id, forms: forms.length }).toStrictEqual({ id: s.id, forms: 1 });
+        // An entry streams: its part, never base64.
+        if (listed) expect(Object.keys(part)).toStrictEqual(['path', 'bytes', 'part']);
       }
+    }
+  });
+
+  // Design 0015's "A folder's list" (SWM U-4 (a)): the file's listed
+  // collection, its params naming no entries, played with main's entries
+  // decoded from its list's part, as main holds its own.
+  test("a listed collection: swarm.publish-collection-list admitted with main's entries from its list's part; its forbidden ones refused header and body", () => {
+    const honest = grammar.honest.filter((s) => scenarioEntries(s));
+    const forbidden = grammar.forbidden.filter((s) => scenarioEntries(s));
+    expect(honest.map((s) => s.id)).toStrictEqual(['swarm.publish-collection-list']);
+    expect(forbidden.map((s) => [s.id, s.rule]).sort()).toStrictEqual([
+      ['swarm.publish-list-body-past-bound', 'body'],
+      ['swarm.publish-list-index-missing', 'header'],
+    ]);
+    const [s] = honest;
+    const params = scenarioParams(s);
+    const entries = scenarioEntries(s);
+    expect(entries).toStrictEqual([
+      { path: 'index.html', bytes: 4, part: 0 },
+      { path: 'a/b.txt', bytes: 1, part: 1 },
+    ]);
+    expect(params.list).toStrictEqual({ bytes: s.parts[2].bytes, part: 2 });
+    // Its parts: the entries' and the list's, each of its length.
+    expect(paramParts(s.row, params, entries)).toEqual(
+      new Map([
+        [2, s.parts[2].bytes],
+        [0, 4],
+        [1, 1],
+      ])
+    );
+    // Main's own params for the same files are the file's, and its list
+    // part's bytes the file's, byte for byte.
+    const own = publishParams({
+      kind: 'collection',
+      parts: entries.map((e) => ({
+        path: e.path,
+        bytes: Buffer.from(s.parts[e.part].base64, 'base64'),
+      })),
+      list: true,
+      deferred: true,
+    });
+    expect(own.params).toStrictEqual(params);
+    expect(Buffer.from(own.sources.get(2)).toString('base64')).toBe(s.parts[2].base64);
+    expect(own.entries).toStrictEqual(entries);
+    // Admitted whole with them; refused without them, its tar's index
+    // document unbound.
+    expect(playScenario(s, files)).toBeNull();
+    const bare = new Admission({ row: s.row, params, key: null });
+    const stamps = bare.admit(coreCall(s.calls[0], params));
+    bare.settle(stamps.ticket, replyOf(s.calls[0], dwebVerify.swarm.chunks, []));
+    expect(bare.admit(coreCall(s.calls[1], params)).rule).toBe('header');
+    for (const f of forbidden) {
+      expect({ id: f.id, verdict: playScenario(f, files) }).toMatchObject({
+        id: f.id,
+        verdict: { at: f.calls.length - 1, rule: f.rule },
+      });
     }
   });
 

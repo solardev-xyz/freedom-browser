@@ -26,8 +26,8 @@ const mockWalkDirectory = jest.fn(async () => [{ path: 'index.html', file: '/hom
 jest.mock('../core/swarm-own-calls', () => ({
   swarmOwnCalls: () => ({ publish: mockPublish, uploadStatus: mockUploadStatus }),
   walkDirectory: (...args) => mockWalkDirectory(...args),
-  publishFits: () => true,
   HistoryInsertError: class HistoryInsertError extends Error {},
+  ListRefusedError: class ListRefusedError extends Error {},
 }));
 
 jest.mock('electron-log', () => ({

@@ -47,7 +47,11 @@
  * - **The parts** a parent's params name (`paramParts`), which its
  *   `shell.swarm_part` asks may pull: main's executor holds each to its
  *   rules (another parent's part or one the params lack is `value`, one
- *   asked twice `count`, one with no streaming call open `order`).
+ *   asked twice `count`, one with no streaming call open `order`). A
+ *   listed collection's (`swarm.publish`'s `list: { bytes, part }`, design
+ *   0015's "A folder's list") are its list's part and its entries' parts,
+ *   from main's own entries, which the params no longer name; its row
+ *   binds the index document and T(entries) from them too.
  *
  * Its caller is main's executor for the core's Swarm asks
  * (core/swarm-shell.js), one Admission per parent it opens.
@@ -1314,7 +1318,9 @@ const BINDINGS = {
   'swarm.publish:collection': {
     setup(a) {
       mainBatch(a);
-      const parts = param(a.params, 'parts');
+      // A listed collection's entries are main's own (its list's part
+      // carries them; the params name none); else the params' `parts`.
+      const parts = isNullish(param(a.params, 'list')) ? param(a.params, 'parts') : a.entries;
       const entries = Array.isArray(parts)
         ? parts.map((part) => ({ path: param(part, 'path'), size: param(part, 'bytes') }))
         : null;
@@ -1598,13 +1604,18 @@ class Admission {
    * @param {*} options.params - the params main sent: a page's typed form
    *   read back (swarm-typed.js `readTyped`), or main's own JSON
    * @param {string|null} [options.key] - the page's key (0011)
+   * @param {Array<{path: string, bytes: number, part: number}>|null} [options.entries] -
+   *   a listed collection's entries, main's own, as its list's part
+   *   carries them (`swarm.publish`'s `list`): what its row binds in
+   *   place of the params' `parts`
    */
-  constructor({ row, params, key = null }) {
+  constructor({ row, params, key = null, entries = null }) {
     if (!Object.hasOwn(ROWS, row)) throw new Error(`No grammar row ${row}`);
     this.row = row;
     this.spec = ROWS[row];
     this.params = params;
     this.key = key;
+    this.entries = entries;
     this.binding = BINDINGS[row];
     this.publish = row.startsWith('swarm.publish:');
     this.forms = new Set(this.spec.calls.flatMap((step) => step.forms));
@@ -1876,17 +1887,23 @@ const MAX_PART = 0xffff_ffff;
  * encoding of a request, and The rules, "Parts"). A page's bytes where a
  * method reads data, `data` and `files[i].bytes`, are `{ bytes, part }`
  * (a `SwarmData` with a part, swarm-typed.js); `swarm.publish`'s are its
- * `parts[i]` with a `part`. Main's other methods carry none.
+ * `parts[i]` with a `part`, or for a listed collection (`list: { bytes,
+ * part }`, design 0015's "A folder's list") its list's part and every
+ * entry's, from main's own `entries`, since the params name none. Main's
+ * other methods carry none.
  *
- * Throws a TypeError for a part named twice, or one whose number or length
- * isn't one: main wrote the params, so either is main's own bug (the core
- * refuses a part named twice).
+ * Throws a TypeError for a part named twice, one whose number or length
+ * isn't one, a list without its entries, or entries without a list: main
+ * wrote the params, so each is main's own bug (the core refuses a part
+ * named twice).
  *
  * @param {string} row - the parent's row (`rowFor`)
  * @param {*} params - the params main sent, as the Admission takes them
+ * @param {Array<{bytes: number, part: number}>|null} [entries] - a listed
+ *   collection's entries, main's own, as its list carries them
  * @returns {Map<number, number>} part number to its length in bytes
  */
-function paramParts(row, params) {
+function paramParts(row, params, entries = null) {
   const parts = new Map();
   const add = (part, length) => {
     if (!Number.isSafeInteger(part) || part < 0 || part > MAX_PART) {
@@ -1899,6 +1916,18 @@ function paramParts(row, params) {
   const data = (value) => {
     if (value instanceof SwarmData && !isNullish(value.part)) add(value.part, value.length);
   };
+  const list = row.startsWith('swarm.publish:') ? param(params, 'list') : undefined;
+  if (isNullish(list) !== (entries === null)) {
+    throw new TypeError("a listed collection's entries go with its list");
+  }
+  if (!isNullish(list)) {
+    if (row !== 'swarm.publish:collection' || !Array.isArray(entries)) {
+      throw new TypeError("a collection's list and its entries");
+    }
+    add(param(list, 'part'), param(list, 'bytes'));
+    for (const entry of entries) add(param(entry, 'part'), param(entry, 'bytes'));
+    return parts;
+  }
   if (row.startsWith('swarm.publish:')) {
     const items = param(params, 'parts');
     if (!Array.isArray(items)) return parts;
