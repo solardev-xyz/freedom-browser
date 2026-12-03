@@ -54,8 +54,10 @@ const MAX_REFS = 128;
 // The data references a full intermediate holds at each redundancy level
 // (Bee `GetMaxShards`).
 const MAX_SHARDS = [128, 119, 107, 97, 39];
-// The walk's chunk calls open at once (read_data.rs `OPEN_AT_ONCE`).
-const OPEN_AT_ONCE = 8;
+// The leaves' own chunks the walk holds open at once (read_data.rs
+// `LEAF_CHUNKS_AT_ONCE`, from cored 0.37.0, freedom-core #559's round 2:
+// one, in the room the leaves' stream reserved).
+const LEAF_CHUNKS_AT_ONCE = 1;
 
 /** A span's redundancy level and its value without it (Bee `DecodeSpan`: a top byte past 128 carries the level). */
 function decodeSpan(span) {
@@ -565,10 +567,10 @@ class ContractNode {
    *   bytes=0-<size − 1>` (and main's `accept-encoding` as fetch sends it
    *   beside a range), answered `status` (the reference's join's);
    * - `leaves`: when the node streamed the whole size (`served`), each leaf
-   *   whose streamed bytes aren't at its address, as `GET /chunks/<leaf>`.
-   *   The first answer ends the walk (a leaf's own chunk never holds the
-   *   bytes that failed it), so only those the walk opens at once reach the
-   *   node: the first eight.
+   *   whose streamed bytes aren't at its address, as `GET /chunks/<leaf>`,
+   *   one at a time (`LEAF_CHUNKS_AT_ONCE`). The first answer ends the walk
+   *   (a leaf's own chunk never holds the bytes that failed it), so only
+   *   the first failed leaf's reaches the node.
    *
    * Each child's length is its parent's geometry's, never its own span's,
    * and parities are never read. A tree this can't read (a chunk the node
@@ -640,7 +642,7 @@ class ContractNode {
           core.makeContentAddressedChunk(served.subarray(leaf.start, leaf.start + leaf.length), BigInt(leaf.length)).address.toHex() !==
           leaf.address
       );
-      for (const leaf of failed.slice(0, OPEN_AT_ONCE)) {
+      for (const leaf of failed.slice(0, LEAF_CHUNKS_AT_ONCE)) {
         walk.push({
           group: 'leaves',
           request: { method: 'GET', path: `/chunks/${leaf.address}`, status: this.chunks.has(leaf.address) ? 200 : 404 },
