@@ -39,6 +39,8 @@ const {
   hasActGrant,
   hasStorageGrant,
   recordStorageBatch,
+  removeStorageBatch,
+  findStorageBatchOrigin,
   getStorageBatches,
   onRevoke,
 } = require('./swarm-permissions');
@@ -762,19 +764,40 @@ async function handleAddBatch(params, origin) {
 async function addBatchLocked(params, origin) {
   // The grant may have been revoked while this call waited its turn.
   if (!hasStorageGrant(origin)) return storageNotGranted();
-  const described = await storageService.describeAddBatch(params);
+  // Refuses a batch the node already holds unless this origin added it: Ant's
+  // connect re-binds a registered batch's relay (storage-service.js).
+  const described = await storageService.describeAddBatch(params, {
+    origin,
+    claimedBy: findStorageBatchOrigin,
+  });
   if (!described.ok) return storageError(described);
   const { batchId, relay } = described.value;
   const added = getStorageBatches(origin);
-  if (!added.some((b) => b.batchId === batchId) && added.length >= LIMITS.maxStorageBatchesPerOrigin) {
+  const previous = added.find((b) => b.batchId === batchId);
+  if (!previous && added.length >= LIMITS.maxStorageBatchesPerOrigin) {
     return invalidParams('This origin has added as many batches as it may', 'limit_exceeded', {
       limit: LIMITS.maxStorageBatchesPerOrigin,
       actual: added.length + 1,
     });
   }
+  // Claim the batch before the node is asked, in the same tick as this
+  // re-check: another origin's add of the same batch, running alongside
+  // (the queue above is per origin), then finds the claim and is refused
+  // instead of re-binding the relay after this one.
+  const claimant = findStorageBatchOrigin(batchId);
+  if (claimant && claimant !== origin) {
+    return invalidParams('The node already holds this batch', 'batch_in_use');
+  }
+  if (!previous && !recordStorageBatch(origin, batchId, relay)) return storageNotGranted();
   const connected = await storageService.connectBatch({ batchId, relay });
-  if (!connected.ok) return storageError(connected);
-  recordStorageBatch(origin, batchId, relay);
+  if (!connected.ok) {
+    // A refusal drops the claim; no answer keeps it, since the node may have
+    // adopted the batch, so the same origin can retry and no other can.
+    if (!previous && !connected.uncertain) removeStorageBatch(origin, batchId);
+    return storageError(connected);
+  }
+  // Without `relay`, Ant keeps the batch's earlier binding.
+  recordStorageBatch(origin, batchId, relay || previous?.relay || null);
   let batch;
   try {
     batch = (await storageStatusFor(origin)).find((b) => b.batchId === batchId);

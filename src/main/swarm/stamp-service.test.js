@@ -75,6 +75,8 @@ describe('stamp-service', () => {
         depth: 22,
         usable: true,
         pending: false,
+        propagating: false,
+        expired: false,
         isMutable: true,
         sizeBytes: 7_730_000_000,
         remainingBytes: 5_758_850_000,
@@ -114,6 +116,8 @@ describe('stamp-service', () => {
         depth: null,
         usable: false,
         pending: false,
+        propagating: false,
+        expired: false,
         isMutable: false,
         sizeBytes: 1000,
         remainingBytes: 500,
@@ -126,29 +130,57 @@ describe('stamp-service', () => {
 
     // bee-js drops `exists` and `propagating` and clamps an expired batchTTL
     // to 1, so these batches look alike to it; the node's raw entry decides.
+    // `propagating` is the strict read (the node says so); `expired` comes
+    // from the raw TTL / exists, never from bee-js's clamped duration.
     test.each([
       [
         'propagating (Ant v0.5.52+)',
         { usable: false, propagating: true, exists: true, batchTTL: 2592000 },
-        true,
+        { pending: true, propagating: true, expired: false },
       ],
       [
         'rejected by peers',
         { usable: false, propagating: false, exists: true, batchTTL: 2592000 },
-        false,
+        { pending: false, propagating: false, expired: false },
       ],
-      ['expired', { usable: false, propagating: false, exists: true, batchTTL: 0 }, false],
-      ['not on chain', { usable: false, propagating: false, exists: false, batchTTL: -1 }, false],
+      [
+        'expired',
+        { usable: false, propagating: false, exists: true, batchTTL: 0 },
+        { pending: false, propagating: false, expired: true },
+      ],
+      [
+        'not on chain',
+        { usable: false, propagating: false, exists: false, batchTTL: -1 },
+        { pending: false, propagating: false, expired: true },
+      ],
       [
         'awaiting confirmations (no flag)',
         { usable: false, exists: true, batchTTL: 2592000 },
-        true,
+        { pending: true, propagating: false, expired: false },
       ],
-      ['expired (no flag)', { usable: false, exists: true, batchTTL: 0 }, false],
-      ['not on chain (no flag)', { usable: false, exists: false, batchTTL: -1 }, false],
-    ])('a not-usable batch the node reports as %s: pending is %s', (_, raw, pending) => {
+      [
+        'expired (no flag)',
+        { usable: false, exists: true, batchTTL: 0 },
+        { pending: false, propagating: false, expired: true },
+      ],
+      [
+        'not on chain (no flag)',
+        { usable: false, exists: false, batchTTL: -1 },
+        { pending: false, propagating: false, expired: true },
+      ],
+    ])('a not-usable batch the node reports as %s', (_, raw, expected) => {
       const beeJs = makeBatch({ usable: false, duration: { toSeconds: () => 1 } });
-      expect(normalizeBatch(beeJs, raw).pending).toBe(pending);
+      const batch = normalizeBatch(beeJs, raw);
+      expect(batch).toMatchObject(expected);
+      // bee-js's clamp: the TTL alone can't tell an expired batch.
+      expect(batch.ttlSeconds).toBe(1);
+    });
+
+    test('without a raw entry a batch is neither propagating nor expired', () => {
+      expect(normalizeBatch(makeBatch({ usable: false }))).toMatchObject({
+        propagating: false,
+        expired: false,
+      });
     });
 
     test('a not-usable batch without a raw entry is not pending', () => {
@@ -190,6 +222,8 @@ describe('stamp-service', () => {
         depth: 22,
         usable: true,
         pending: false,
+        propagating: false,
+        expired: false,
         isMutable: false,
         sizeBytes: 7_730_000_000,
         remainingBytes: 5_758_850_000,

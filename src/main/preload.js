@@ -1115,7 +1115,8 @@ contextBridge.exposeInMainWorld('swarmPermissions', {
   grantStorage: (origin) => ipcRenderer.invoke('swarm:grant-storage', origin),
   revokeStorage: (origin) => ipcRenderer.invoke('swarm:revoke-storage', origin),
   hasStorageGrant: (origin) => ipcRenderer.invoke('swarm:has-storage-grant', origin),
-  describeStorageBatch: (params) => ipcRenderer.invoke('swarm:describe-storage-batch', params),
+  describeStorageBatch: (origin, params) =>
+    ipcRenderer.invoke('swarm:describe-storage-batch', origin, params),
   grantAct: (origin, publisher) => ipcRenderer.invoke('swarm:grant-act', origin, publisher),
   revokeAct: (origin, publisher) => ipcRenderer.invoke('swarm:revoke-act', origin, publisher),
   getActGrants: (origin) => ipcRenderer.invoke('swarm:get-act-grants', origin),

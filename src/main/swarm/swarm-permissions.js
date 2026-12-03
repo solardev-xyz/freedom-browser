@@ -365,6 +365,38 @@ function recordStorageBatch(origin, batchId, relay) {
 }
 
 /**
+ * Forget a batch an origin's swarm_addBatch recorded before the node
+ * refused it (swarm-provider-ipc.js records first, so a second origin can't
+ * claim the same batch while the node is still answering).
+ * @returns {boolean} True if removed
+ */
+function removeStorageBatch(origin, batchId) {
+  const permissions = loadPermissions();
+  const key = normalizeOrigin(origin);
+  const batches = permissions[key]?.storage?.batches;
+  if (!batches || !Object.prototype.hasOwnProperty.call(batches, batchId)) return false;
+  delete batches[batchId];
+  permissionsCache = permissions;
+  savePermissions();
+  return true;
+}
+
+/**
+ * The origin that added a batch (swarm_addBatch), or null. Every origin's
+ * record counts, a revoked grant's too: its batch is still bound to its relay.
+ * @param {string} batchId - lower-case hex, no 0x
+ * @returns {string|null}
+ */
+function findStorageBatchOrigin(batchId) {
+  const permissions = loadPermissions();
+  for (const [origin, permission] of Object.entries(permissions)) {
+    const batches = permission?.storage?.batches;
+    if (batches && Object.prototype.hasOwnProperty.call(batches, batchId)) return origin;
+  }
+  return null;
+}
+
+/**
  * The batches an origin added, oldest first. Kept across a storage revoke
  * (callers check the grant before showing them).
  * @returns {Array<{ batchId: string, relay: string|null, addedAt: number }>}
@@ -551,8 +583,22 @@ function registerSwarmPermissionsIpc() {
   // What the swarm_addBatch prompt shows: main's own reading of the batch on
   // chain (storage-service.js), never the page's text. A request main would
   // refuse gets its error and no prompt.
-  ipcMain.handle(IPC.SWARM_DESCRIBE_STORAGE_BATCH, (_event, params) => {
-    return require('./storage-service').describeAddBatch(params);
+  // Only for an origin that holds the storage grant: the answer (owner
+  // mismatch, a batch the node holds) says things about the node wallet that
+  // the grant exists to gate, so the chrome grants first, then describes.
+  ipcMain.handle(IPC.SWARM_DESCRIBE_STORAGE_BATCH, (_event, origin, params) => {
+    if (typeof origin !== 'string' || !hasStorageGrant(origin)) {
+      return {
+        ok: false,
+        code: 4100,
+        reason: 'storage_not_granted',
+        message: 'The origin has no storage grant',
+      };
+    }
+    return require('./storage-service').describeAddBatch(params, {
+      origin: normalizeOrigin(origin),
+      claimedBy: findStorageBatchOrigin,
+    });
   });
 
   // A private window gets no lasting ACT grant (#648). It has no
@@ -602,6 +648,8 @@ module.exports = {
   revokeStorage,
   hasStorageGrant,
   recordStorageBatch,
+  removeStorageBatch,
+  findStorageBatchOrigin,
   getStorageBatches,
   grantActPublisher,
   revokeActPublisher,

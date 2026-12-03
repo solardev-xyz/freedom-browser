@@ -9,10 +9,18 @@
  */
 
 const { ipcMain } = require('electron');
-const { getBee, isPendingStamp, batchIdKey } = require('./swarm-service');
+const { getBee, isPendingStamp, isPropagatingStamp, batchIdKey } = require('./swarm-service');
 const antApi = require('./ant-storage-api');
 const { usableBytesForDepth } = require('./batch-sizes');
 const log = require('electron-log');
+
+/** Whether the node's raw `/stamps` entry is expired or gone from the chain. */
+function isExpiredStamp(raw) {
+  if (!raw || raw.usable === true) return false;
+  if (raw.exists === false) return true;
+  const ttl = Number(raw.batchTTL);
+  return raw.batchTTL !== null && raw.batchTTL !== undefined && Number.isFinite(ttl) && ttl <= 0;
+}
 
 /**
  * Normalize a bee-js PostageBatch to the Freedom batch model.
@@ -73,6 +81,13 @@ function normalizeBatch(batch, raw = null) {
     usable: batch.usable === true,
     // A just-bought batch the network does not know yet (see isPendingStamp).
     pending: batch.usable !== true && isPendingStamp(raw),
+    // The strict form: the node says outright that the batch is on its way
+    // and takes uploads for it (Ant's `propagating`, see isPropagatingStamp).
+    propagating: batch.usable !== true && isPropagatingStamp(raw),
+    // The node reports the batch gone from the chain or out of balance. Read
+    // from `raw`: bee-js clamps an expired batchTTL to 1, so ttlSeconds can't
+    // say it. False when the raw JSON couldn't be read.
+    expired: isExpiredStamp(raw),
     isMutable: batch.immutableFlag === false,
     sizeBytes,
     remainingBytes,

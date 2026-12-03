@@ -397,9 +397,12 @@ async function handleMessagingRequest(method, params, permissionKey, webview) {
 /**
  * Storage extension (#1405). The first storage call asks for the storage
  * grant; swarm_addBatch and swarm_signIn then ask per call (the first one
- * too, right after the grant) unless the storage auto-approve is on. swarm_addBatch is described by main first (its
- * own chain reading of the batch), and that is what the prompt shows; a
- * request main would refuse gets main's error and no prompt.
+ * too, right after the grant) unless the storage auto-approve is on.
+ * swarm_addBatch is described by main first (its own chain reading of the
+ * batch), and that is what the prompt shows; a request main would refuse
+ * gets main's error and no per-call prompt. The description comes only after
+ * the grant: whether a batch is the node's says which address the node
+ * wallet is, which is what the grant gates (main refuses it without one).
  */
 async function handleStorageRequest(method, params, permissionKey, webview) {
   await requirePermission(permissionKey);
@@ -411,9 +414,16 @@ async function handleStorageRequest(method, params, permissionKey, webview) {
   ]);
   const autoApproved = hasGrant && Boolean(autoApprove) && !isAgentHeld(webview);
 
+  if (!hasGrant) {
+    await new Promise((resolve, reject) => {
+      showSwarmStorageApproval(permissionKey, null, resolve, reject, { method, grantMode: true });
+    });
+    await window.swarmPermissions.grantStorage(permissionKey);
+  }
+
   let details = null;
   if (method === 'swarm_addBatch') {
-    const described = await window.swarmPermissions.describeStorageBatch(params);
+    const described = await window.swarmPermissions.describeStorageBatch(permissionKey, params);
     if (!described?.ok) {
       throw {
         code: described?.code ?? -32602,
@@ -427,12 +437,6 @@ async function handleStorageRequest(method, params, permissionKey, webview) {
     details = described.value;
   }
 
-  if (!hasGrant) {
-    await new Promise((resolve, reject) => {
-      showSwarmStorageApproval(permissionKey, null, resolve, reject, { method, grantMode: true });
-    });
-    await window.swarmPermissions.grantStorage(permissionKey);
-  }
   // The grant prompt only grants access: a first-call add or sign-in still
   // gets its own prompt, with main's reading of the batch or the sign-in
   // warning (a fresh grant has no auto-approve yet).

@@ -26,6 +26,7 @@ const antApi = require('./ant-storage-api');
 const { buildSiweMessage } = require('../siwe-auth/message');
 const { isLoopbackHost } = require('../siwe-auth/challenge');
 const { getDerivedKeys } = require('../identity-manager');
+const { currentVaultEpoch } = require('../identity/vault-epoch');
 const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
 const { usableBytesForDepth } = require('./batch-sizes');
 
@@ -129,6 +130,45 @@ function normalizeBatchId(batchId) {
   return batchId.replace(/^0x/, '').toLowerCase();
 }
 
+/** A batch ID from the node's `/stamps` (bare or `0x` hex), as normalizeBatchId keys it. */
+function stampKey(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(/^0x/i, '')
+    .toLowerCase();
+}
+
+const BATCH_IN_USE_MESSAGE = 'The node already holds this batch';
+
+/**
+ * Whether `origin` may hand `batchId` to the node. Ant's connect re-binds an
+ * already registered batch to the relay it is given, so a batch the node
+ * already holds can only be re-added by the origin that added it: never the
+ * user's own batch (Publish Setup) or one another site added, or any site
+ * with the storage grant could route those uploads through its relay.
+ * Both refusals are the one `batch_in_use`, so the answer doesn't say whose
+ * batch it is. Fails closed when the node's batches can't be read.
+ * @param {string} batchId - normalised (normalizeBatchId)
+ * @param {string} origin
+ * @param {(batchId: string) => string|null} claimedBy - the origin that added it
+ */
+async function checkBatchClaim(batchId, origin, claimedBy) {
+  const claimant = claimedBy(batchId);
+  if (claimant) {
+    return claimant === origin ? { ok: true } : invalid('batch_in_use', BATCH_IN_USE_MESSAGE);
+  }
+  const res = await antApi.getStamps({ timeoutMs: NODE_KEY_TIMEOUT_MS });
+  if (!res.ok || !Array.isArray(res.data?.stamps)) {
+    return res.unreachable || res.notSent
+      ? fail(4900, 'node-stopped', 'The node is not running')
+      : fail(4900, 'node-not-ready', "Could not read the node's batches");
+  }
+  if (res.data.stamps.some((s) => stampKey(s?.batchID) === batchId)) {
+    return invalid('batch_in_use', BATCH_IN_USE_MESSAGE);
+  }
+  return { ok: true };
+}
+
 async function call(data) {
   const { result, verified } = await chainData().request(GNOSIS_CHAIN_ID, 'eth_call', [
     { to: POSTAGE_STAMP, data },
@@ -178,9 +218,15 @@ async function readBatch(batchId) {
  * What swarm_addBatch would do, checked against the chain: main's own
  * reading of the batch, which is all the prompt shows. Run again before
  * the batch is handed to the node.
+ * @param {Object} params - the page's swarm_addBatch params
+ * @param {{ origin: string, claimedBy: (batchId: string) => string|null }} context
+ *   the requesting origin, and who added a batch before (checkBatchClaim)
  * @returns {Promise<{ ok: true, value: Object } | Object>}
  */
-async function describeAddBatch(params) {
+async function describeAddBatch(params, { origin, claimedBy } = {}) {
+  if (typeof origin !== 'string' || !origin || typeof claimedBy !== 'function') {
+    throw new TypeError('describeAddBatch needs the requesting origin and a claimedBy lookup');
+  }
   const p = params || {};
   for (const key of Object.keys(p)) {
     if (key !== 'batchId' && key !== 'relay') {
@@ -205,6 +251,8 @@ async function describeAddBatch(params) {
     return invalid('not_batch_owner', 'The batch is owned by another address');
   }
   if (!batch.funded) return invalid('batch_expired', "The batch's balance has run out");
+  const claim = await checkBatchClaim(batchId, origin, claimedBy);
+  if (!claim.ok) return claim;
   return {
     ok: true,
     value: {
@@ -231,6 +279,13 @@ async function describeAddBatch(params) {
 async function connectBatch({ batchId, relay }) {
   const res = await antApi.connectBatch({ batchId, relay });
   if (res.ok) return { ok: true };
+  // No answer: the node may have adopted the batch all the same.
+  if (antApi.isUncertainWrite(res)) {
+    return {
+      ...fail(4900, 'node-not-ready', res.message || 'The node did not answer'),
+      uncertain: true,
+    };
+  }
   if (res.status === 403) return invalid('not_batch_owner', 'The node does not own this batch');
   if (res.status === 404 && /batch not found/i.test(res.message || '')) {
     return invalid('batch_not_found', 'No such batch on chain');
@@ -259,13 +314,18 @@ function storageStatus(added, stamps, owner) {
   return added.map(({ batchId, relay }) => {
     const s = byId.get(batchId);
     const usable = !!s?.usable;
+    // From the node's raw `/stamps` (stamp-service): bee-js clamps an
+    // expired batch's TTL to 1 s, so its ttlSeconds never reads 0.
+    const expired = !usable && s?.expired === true;
     let reason = null;
     if (!s) reason = 'not-on-node';
-    else if (!usable && s.ttlSeconds === 0) reason = 'expired';
+    else if (expired) reason = 'expired';
     else if (!usable && s.remainingBytes === 0) reason = 'full';
     // Just bought (or just connected): the storers learn of a batch within
-    // ~70 s, and Ant already takes uploads for it.
-    else if (!usable && s.pending === true) reason = 'propagating';
+    // ~70 s, and Ant already takes uploads for it. Only a node that says so
+    // (Ant's `propagating` flag) counts: without it a stuck or rejected
+    // batch looks the same, and the upload path refuses it.
+    else if (!usable && s.propagating === true) reason = 'propagating';
     else if (!usable) reason = 'not-usable';
     return {
       batchId,
@@ -273,7 +333,7 @@ function storageStatus(added, stamps, owner) {
       depth: s?.depth ?? null,
       capacityBytes: s?.sizeBytes ?? 0,
       usedBytes: s ? Math.max(0, s.sizeBytes - s.remainingBytes) : 0,
-      expiresAt: s?.expiresApprox ?? null,
+      expiresAt: expired ? null : (s?.expiresApprox ?? null),
       relay: s?.relay ?? relay ?? null,
       usable,
       reason,
@@ -313,11 +373,22 @@ async function signIn(pageUrl, params) {
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname))) {
     return invalid('unsupported_origin', 'Only https pages can sign in');
   }
+  // The owner check awaits the node; the key is read again after it, and
+  // must be the same vault session's (epoch) and the same address the
+  // message states (a re-unlock into another identity swaps the keys
+  // without a lock in between).
+  const epoch = currentVaultEpoch();
   const owner = await getStorageOwner();
   if (!owner.ok) return owner;
-  const keys = getDerivedKeys();
-  if (!keys?.beeWallet?.privateKey) return fail(-32603, 'vault_locked', VAULT_LOCKED_MESSAGE);
   const address = owner.value.owner;
+  const keys = getDerivedKeys();
+  if (epoch !== currentVaultEpoch() || !keys?.beeWallet?.privateKey) {
+    return fail(-32603, 'vault_locked', VAULT_LOCKED_MESSAGE);
+  }
+  const signer = new Wallet(keys.beeWallet.privateKey);
+  if (checksummed(keys.beeWallet.address) !== address || signer.address !== address) {
+    return fail(4900, 'node-not-ready', NODE_KEY_MISMATCH_MESSAGE);
+  }
   const message = buildSiweMessage({
     scheme: url.protocol === 'http:' ? 'http' : 'https',
     domain: url.host.toLowerCase(),
@@ -332,7 +403,7 @@ async function signIn(pageUrl, params) {
     expirationTime: p.expirationTime,
     resources: [SIGN_IN_RESOURCE],
   });
-  const signature = await new Wallet(keys.beeWallet.privateKey).signMessage(message);
+  const signature = await signer.signMessage(message);
   return { ok: true, value: { message, signature, address } };
 }
 
@@ -344,6 +415,7 @@ module.exports = {
   SIGN_IN_RESOURCE,
   getStorageOwner,
   validateRelay,
+  normalizeBatchId,
   readBatch,
   describeAddBatch,
   connectBatch,

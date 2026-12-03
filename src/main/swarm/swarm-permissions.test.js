@@ -19,6 +19,12 @@ jest.mock('electron-log', () => ({
   error: jest.fn(),
 }));
 
+// The describe-storage-batch handler loads storage-service on use.
+const mockDescribeAddBatch = jest.fn();
+jest.mock('./storage-service', () => ({
+  describeAddBatch: (...args) => mockDescribeAddBatch(...args),
+}));
+
 const { app } = require('electron');
 
 let tmpDir;
@@ -48,6 +54,8 @@ const {
   revokeStorage,
   hasStorageGrant,
   recordStorageBatch,
+  removeStorageBatch,
+  findStorageBatchOrigin,
   getStorageBatches,
   onRevoke,
   registerSwarmPermissionsIpc,
@@ -135,6 +143,21 @@ describe('swarm-permissions', () => {
         'cd'.repeat(32),
       ]);
       onRevoke(null);
+    });
+
+    test('a batch is found by the origin that added it, a revoked one too, and can be dropped', () => {
+      const id = '12'.repeat(32);
+      grantPermission('a.example');
+      grantPermission('b.example');
+      grantStorage('a.example');
+      expect(findStorageBatchOrigin(id)).toBeNull();
+      expect(recordStorageBatch('a.example', id, null)).toBe(true);
+      expect(findStorageBatchOrigin(id)).toBe('a.example');
+      revokeStorage('a.example');
+      expect(findStorageBatchOrigin(id)).toBe('a.example');
+      expect(removeStorageBatch('b.example', id)).toBe(false);
+      expect(removeStorageBatch('a.example', id)).toBe(true);
+      expect(findStorageBatchOrigin(id)).toBeNull();
     });
 
     test('revocation notifies the registered revoke listener', () => {
@@ -258,6 +281,30 @@ describe('swarm-permissions', () => {
       expect(ipcHandlers['swarm:revoke-permission']).toBeDefined();
       expect(ipcHandlers['swarm:get-all-permissions']).toBeDefined();
       expect(ipcHandlers['swarm:update-last-used']).toBeDefined();
+    });
+
+    // R1-F2: describing a batch says whether the node wallet owns it, which
+    // the storage grant gates; main refuses it to an origin without one.
+    test('describe-storage-batch needs the storage grant and passes the origin and claim lookup', async () => {
+      _resetCache();
+      mockDescribeAddBatch.mockReset().mockResolvedValue({ ok: true, value: { batchId: 'x' } });
+      grantPermission('store.example');
+      const params = { batchId: 'ab'.repeat(32) };
+      const refused = await ipcHandlers['swarm:describe-storage-batch']({}, 'store.example', params);
+      expect(refused).toMatchObject({ ok: false, code: 4100, reason: 'storage_not_granted' });
+      expect(await ipcHandlers['swarm:describe-storage-batch']({}, undefined, params)).toMatchObject({
+        ok: false,
+        reason: 'storage_not_granted',
+      });
+      expect(mockDescribeAddBatch).not.toHaveBeenCalled();
+
+      grantStorage('store.example');
+      const described = await ipcHandlers['swarm:describe-storage-batch']({}, 'store.example', params);
+      expect(described).toEqual({ ok: true, value: { batchId: 'x' } });
+      expect(mockDescribeAddBatch).toHaveBeenCalledWith(params, {
+        origin: 'store.example',
+        claimedBy: findStorageBatchOrigin,
+      });
     });
 
     test('get-permission handler works', () => {

@@ -16,10 +16,17 @@ jest.mock('../identity-manager', () => ({ getDerivedKeys: () => mockKeys.current
 
 const mockConnect = jest.fn();
 const mockAddresses = jest.fn();
+const mockStamps = jest.fn();
 jest.mock('./ant-storage-api', () => ({
   connectBatch: (...args) => mockConnect(...args),
   getAddresses: (...args) => mockAddresses(...args),
+  getStamps: (...args) => mockStamps(...args),
+  // The real classification of a write that got no answer.
+  isUncertainWrite: (res) =>
+    !!res && !res.ok && !res.notSent && !res.refused &&
+    (res.status === 504 || res.timedOut === true || res.unreachable === true),
 }));
+const { advanceVaultEpoch } = require('../identity/vault-epoch');
 
 /** Ant's `GET /addresses`, for a node that stamps with `ethereum`. */
 const nodeKey = (ethereum) => ({
@@ -36,6 +43,11 @@ const POSTAGE = new Interface([
   'function lastPrice() view returns (uint64)',
 ]);
 const BATCH = 'ab'.repeat(32);
+const SITE = 'https://shop.example';
+
+/** describeAddBatch for SITE, with no batch claimed by any origin. */
+const describeAdd = (params, context = {}) =>
+  storage.describeAddBatch(params, { origin: SITE, claimedBy: () => null, ...context });
 
 /** A PostageStamp that holds one batch. */
 function chainWith({
@@ -63,6 +75,8 @@ beforeEach(() => {
   mockConnect.mockReset();
   // Ant reports its address in lower case, as bee does.
   mockAddresses.mockReset().mockResolvedValue(nodeKey(OWNER.toLowerCase()));
+  // The node holds no batches yet.
+  mockStamps.mockReset().mockResolvedValue({ ok: true, status: 200, data: { stamps: [] } });
   mockKeys.current = { beeWallet: { privateKey: KEY, address: OWNER } };
 });
 
@@ -136,7 +150,7 @@ describe('relay URLs', () => {
 describe('swarm_addBatch checks', () => {
   test('describes a funded batch owned by the node, from the chain', async () => {
     chainWith();
-    const described = await storage.describeAddBatch({
+    const described = await describeAdd({
       batchId: `0x${BATCH.toUpperCase()}`,
       relay: 'wss://relay.example/chunks/stream',
     });
@@ -159,7 +173,7 @@ describe('swarm_addBatch checks', () => {
   test('is unverified when any of the three chain reads came from a single source', async () => {
     for (const fn of ['batches', 'remainingBalance', 'lastPrice']) {
       chainWith({ unverified: [fn] });
-      const described = await storage.describeAddBatch({ batchId: BATCH });
+      const described = await describeAdd({ batchId: BATCH });
       expect(described.ok).toBe(true);
       expect(described.value.verified).toBe(false);
     }
@@ -168,7 +182,7 @@ describe('swarm_addBatch checks', () => {
   test('refuses, without reading the chain, while Ant stamps with another key', async () => {
     chainWith();
     mockAddresses.mockResolvedValue(nodeKey(OTHER_NODE));
-    expect(await storage.describeAddBatch({ batchId: BATCH })).toMatchObject({
+    expect(await describeAdd({ batchId: BATCH })).toMatchObject({
       code: 4900,
       reason: 'node-not-ready',
     });
@@ -177,32 +191,89 @@ describe('swarm_addBatch checks', () => {
 
   test('refuses a batch another address owns, an unknown one and an expired one', async () => {
     chainWith({ owner: '0x1111111111111111111111111111111111111111' });
-    expect(await storage.describeAddBatch({ batchId: BATCH })).toMatchObject({
+    expect(await describeAdd({ batchId: BATCH })).toMatchObject({
       code: -32602,
       reason: 'not_batch_owner',
     });
     chainWith({ owner: '0x0000000000000000000000000000000000000000' });
-    expect(await storage.describeAddBatch({ batchId: BATCH })).toMatchObject({
+    expect(await describeAdd({ batchId: BATCH })).toMatchObject({
       code: -32602,
       reason: 'batch_not_found',
     });
     chainWith({ remaining: 0n });
-    expect(await storage.describeAddBatch({ batchId: BATCH })).toMatchObject({
+    expect(await describeAdd({ batchId: BATCH })).toMatchObject({
       code: -32602,
       reason: 'batch_expired',
     });
   });
 
+  // R1-F1: Ant's connect re-binds a registered batch's relay, so a batch the
+  // node already holds (the user's own, or one another site added) is
+  // refused before any prompt, with one reason for both.
+  test('refuses a batch the node already holds unless this origin added it', async () => {
+    chainWith();
+    mockStamps.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { stamps: [{ batchID: `0x${BATCH.toUpperCase()}`, usable: true }] },
+    });
+    expect(await describeAdd({ batchId: BATCH, relay: 'wss://b.example/chunks/stream' })).toMatchObject({
+      ok: false,
+      code: -32602,
+      reason: 'batch_in_use',
+    });
+
+    // Another origin added it (its grant may be revoked since): refused,
+    // whether or not the node lists it.
+    mockStamps.mockResolvedValue({ ok: true, status: 200, data: { stamps: [] } });
+    const claimedBy = jest.fn(() => 'https://a.example');
+    expect(await describeAdd({ batchId: BATCH }, { claimedBy })).toMatchObject({
+      ok: false,
+      reason: 'batch_in_use',
+    });
+    expect(claimedBy).toHaveBeenCalledWith(BATCH);
+
+    // This origin added it: a re-add (a new relay, a retry) goes through,
+    // even though the node lists it.
+    mockStamps.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { stamps: [{ batchID: BATCH, usable: true }] },
+    });
+    expect(await describeAdd({ batchId: BATCH }, { claimedBy: () => SITE })).toMatchObject({
+      ok: true,
+    });
+  });
+
+  test("fails closed when the node's batches can't be read", async () => {
+    chainWith();
+    mockStamps.mockResolvedValue({ ok: false, status: 500, message: 'boom' });
+    expect(await describeAdd({ batchId: BATCH })).toMatchObject({
+      ok: false,
+      code: 4900,
+      reason: 'node-not-ready',
+    });
+    mockStamps.mockResolvedValue({ ok: false, status: 0, unreachable: true });
+    expect(await describeAdd({ batchId: BATCH })).toMatchObject({ ok: false, reason: 'node-stopped' });
+  });
+
+  test('needs the requesting origin and a claim lookup', async () => {
+    await expect(storage.describeAddBatch({ batchId: BATCH })).rejects.toThrow(TypeError);
+    await expect(
+      storage.describeAddBatch({ batchId: BATCH }, { origin: SITE })
+    ).rejects.toThrow(TypeError);
+  });
+
   test('refuses bad parameters without reading the chain', async () => {
-    expect(await storage.describeAddBatch({ batchId: 'xyz' })).toMatchObject({
+    expect(await describeAdd({ batchId: 'xyz' })).toMatchObject({
       reason: 'invalid_batch_id',
     });
     expect(
-      await storage.describeAddBatch({ batchId: BATCH, relay: 'http://x/chunks/stream' })
+      await describeAdd({ batchId: BATCH, relay: 'http://x/chunks/stream' })
     ).toMatchObject({
       reason: 'invalid_relay',
     });
-    expect(await storage.describeAddBatch({ batchId: BATCH, label: 'x' })).toMatchObject({
+    expect(await describeAdd({ batchId: BATCH, label: 'x' })).toMatchObject({
       reason: 'unsupported_option',
       option: 'label',
     });
@@ -225,12 +296,22 @@ describe('swarm_addBatch checks', () => {
       ],
       [
         { ok: false, unreachable: true, message: 'down' },
+        { code: 4900, reason: 'node-not-ready', uncertain: true },
+      ],
+      [
+        { ok: false, timedOut: true, message: 'timed out' },
+        { code: 4900, reason: 'node-not-ready', uncertain: true },
+      ],
+      [
+        { ok: false, refused: true, message: 'refused' },
         { code: 4900, reason: 'node-not-ready' },
       ],
     ];
     for (const [answer, want] of cases) {
       mockConnect.mockResolvedValueOnce(answer);
-      expect(await storage.connectBatch({ batchId: BATCH, relay: null })).toMatchObject(want);
+      const got = await storage.connectBatch({ batchId: BATCH, relay: null });
+      expect(got).toMatchObject(want);
+      if (!want.uncertain) expect(got.uncertain).toBeUndefined();
     }
   });
 });
@@ -282,7 +363,10 @@ describe('swarm_getStorageStatus', () => {
     ]);
   });
 
-  test('a batch the network is still learning of is propagating, not unusable', () => {
+  // R1-M2: only a node that says so (Ant's `propagating`) makes a batch
+  // propagating; bee's "exists, awaiting confirmations" guess (`pending`)
+  // can't tell a fresh batch from a stuck or rejected one.
+  test('a batch the node says is propagating is propagating; a guessed one is not-usable', () => {
     const stamp = {
       batchId: BATCH,
       depth: 17,
@@ -291,14 +375,37 @@ describe('swarm_getStorageStatus', () => {
       remainingBytes: 1000,
       ttlSeconds: 86_400,
     };
-    const reasons = [true, false].map(
-      (pending) =>
-        storage.storageStatus([{ batchId: BATCH, relay: null }], [{ ...stamp, pending }], OWNER)[0]
+    const reasons = [
+      { pending: true, propagating: true },
+      { pending: true, propagating: false },
+      { pending: false, propagating: false },
+    ].map(
+      (flags) =>
+        storage.storageStatus([{ batchId: BATCH, relay: null }], [{ ...stamp, ...flags }], OWNER)[0]
     );
     expect(reasons.map((b) => [b.usable, b.reason])).toEqual([
       [false, 'propagating'],
       [false, 'not-usable'],
+      [false, 'not-usable'],
     ]);
+  });
+
+  // R1-M1: an expired batch comes from stamp-service with bee-js's clamped
+  // TTL of 1 s, so it is read from `expired` (the raw /stamps), never from
+  // ttlSeconds. Built through the real normalizeBatch.
+  test('an expired batch is expired, with no expiry date', () => {
+    const { normalizeBatch } = jest.requireActual('./stamp-service');
+    const clamped = { toSeconds: () => 1, toEndDate: () => new Date(Date.now() + 1000) };
+    const beeJs = { batchID: BATCH, depth: 17, usable: false, usage: 0, duration: clamped };
+    for (const raw of [
+      { usable: false, propagating: false, exists: true, batchTTL: 0 },
+      { usable: false, exists: false, batchTTL: -1 },
+    ]) {
+      const stamp = normalizeBatch(beeJs, raw);
+      expect(stamp.ttlSeconds).toBe(1);
+      const [status] = storage.storageStatus([{ batchId: BATCH, relay: null }], [stamp], OWNER);
+      expect([status.usable, status.reason, status.expiresAt]).toEqual([false, 'expired', null]);
+    }
   });
 });
 
@@ -370,6 +477,41 @@ describe('swarm_signIn', () => {
     mockKeys.current = null;
     expect(await storage.signIn('https://a.example', { nonce: 'abcdefgh' })).toMatchObject({
       reason: 'vault_locked',
+    });
+  });
+
+  // R1-M3: the key is read again after the node is asked, and must be the
+  // same vault session's and the address the message states.
+  test('refuses when the vault is re-keyed or locked while the node is asked', async () => {
+    const OTHER_KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
+    const OTHER_ADDRESS = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+    // Re-unlocked into another identity (no lock in between).
+    mockAddresses.mockImplementation(async () => {
+      mockKeys.current = { beeWallet: { privateKey: OTHER_KEY, address: OTHER_ADDRESS } };
+      return nodeKey(OWNER.toLowerCase());
+    });
+    expect(await storage.signIn('https://a.example', { nonce: 'abcdefgh' })).toMatchObject({
+      ok: false,
+      reason: 'node-not-ready',
+    });
+
+    // Locked and unlocked again into the same identity: a new epoch.
+    mockKeys.current = { beeWallet: { privateKey: KEY, address: OWNER } };
+    mockAddresses.mockImplementation(async () => {
+      advanceVaultEpoch();
+      return nodeKey(OWNER.toLowerCase());
+    });
+    expect(await storage.signIn('https://a.example', { nonce: 'abcdefgh' })).toMatchObject({
+      ok: false,
+      reason: 'vault_locked',
+    });
+
+    // A key set whose address doesn't match its private key isn't used.
+    mockAddresses.mockResolvedValue(nodeKey(OWNER.toLowerCase()));
+    mockKeys.current = { beeWallet: { privateKey: OTHER_KEY, address: OWNER } };
+    expect(await storage.signIn('https://a.example', { nonce: 'abcdefgh' })).toMatchObject({
+      ok: false,
+      reason: 'node-not-ready',
     });
   });
 

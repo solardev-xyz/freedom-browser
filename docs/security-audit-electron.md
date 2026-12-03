@@ -409,9 +409,19 @@ postage stamp. That makes it worth guarding like a stamp signer:
   sign-in always proves the address that owns the node's batches. The same
   check guards `swarm_getStorageOwner`, so a site can't be told to buy for a
   key the node doesn't stamp with.
+- it re-reads the key after asking Ant, and signs only if the vault session
+  (epoch) is unchanged and the key is still the address in the message, so a
+  lock or a re-unlock into another identity mid-call can't sign for it.
+
 `swarm_addBatch` is checked by main on chain, through the chain-data router,
 before its prompt. The prompt shows main's reading of the batch, not the
-page's text.
+page's text. Ant's connect re-binds an already registered batch to the relay
+it is given, so main refuses (`batch_in_use`) a batch the node already holds
+unless the asking origin added it: the user's own batches and another site's
+can't be routed through a new relay. The origin claims the batch before the
+node is asked, so two origins adding it at once can't both pass. Main only
+describes a batch for an origin that already holds the storage grant: whether
+a batch is the node's says which address the node wallet is.
 
 ### O-3 Gateway-form `ipfs:` URLs share one origin
 

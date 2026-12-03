@@ -1140,7 +1140,7 @@ describe('storage extension (#1405)', () => {
   test("swarm_addBatch is described by main and the prompt shows main's description", async () => {
     const params = { batchId: BATCH, relay: 'wss://relay.example/chunks/stream' };
     await call('swarm_addBatch', params);
-    expect(window.swarmPermissions.describeStorageBatch).toHaveBeenCalledWith(params);
+    expect(window.swarmPermissions.describeStorageBatch).toHaveBeenCalledWith('app.eth', params);
     expect(showSwarmStorageApproval).toHaveBeenCalledWith(
       'app.eth', described.value, expect.any(Function), expect.any(Function),
       { method: 'swarm_addBatch', grantMode: false }
@@ -1159,6 +1159,41 @@ describe('storage extension (#1405)', () => {
     expect(window.swarmProvider.execute).not.toHaveBeenCalled();
     const [, { error }] = responsesSentTo(webview).at(-1);
     expect(error).toMatchObject({ code: -32602, data: { reason: 'not_batch_owner' } });
+  });
+
+  // R1-F2: whether a batch is the node's names the node wallet, so an origin
+  // without the grant is asked for it before main describes anything; a
+  // declined grant describes nothing.
+  test('without the grant, a refused batch still asks for the grant before main describes it', async () => {
+    window.swarmPermissions.hasStorageGrant.mockResolvedValue(false);
+    const order = [];
+    showSwarmStorageApproval.mockImplementation((_key, _details, _resolve, reject, { grantMode }) => {
+      order.push(grantMode ? 'grant-prompt' : 'call-prompt');
+      reject({ code: 4001, message: 'User rejected the request' });
+    });
+    window.swarmPermissions.describeStorageBatch.mockImplementation(async () => {
+      order.push('describe');
+      return { ok: false, code: -32602, reason: 'not_batch_owner', message: 'no' };
+    });
+    const webview = await call('swarm_addBatch', { batchId: BATCH });
+    expect(order).toEqual(['grant-prompt']);
+    expect(window.swarmPermissions.describeStorageBatch).not.toHaveBeenCalled();
+    expect(responsesSentTo(webview).at(-1)[1].error).toMatchObject({ code: 4001 });
+
+    // Granted: only then is the batch described (and refused, with no
+    // per-call prompt).
+    order.length = 0;
+    showSwarmStorageApproval.mockImplementation((_key, _details, resolve, _reject, { grantMode }) => {
+      order.push(grantMode ? 'grant-prompt' : 'call-prompt');
+      resolve();
+    });
+    const second = await call('swarm_addBatch', { batchId: BATCH });
+    expect(order).toEqual(['grant-prompt', 'describe']);
+    expect(window.swarmProvider.execute).not.toHaveBeenCalled();
+    expect(responsesSentTo(second).at(-1)[1].error).toMatchObject({
+      code: -32602,
+      data: { reason: 'not_batch_owner' },
+    });
   });
 
   test('storage auto-approve answers sign-in, except in an Agent-held tab', async () => {

@@ -1009,17 +1009,25 @@ Freedom reads the batch from Gnosis through the chain-data router:
 - its owner must be the storage owner;
 - it must have balance left.
 
-The prompt shows that reading (size, paid until, the relay's host, and
-whether the reading was verified or came from a single RPC), never the
-page's parameters. Ant then adopts the batch, bound to `relay` when given.
+- the node must not hold it already, unless this origin added it: Ant
+  re-binds a registered batch to the relay it is given, so the user's own
+  batches and other sites' are refused (`batch_in_use`, the same answer for
+  both). Re-adding a batch this origin added (a new relay, a retry after the
+  node didn't answer) is allowed.
+
+These checks run only once the origin holds the storage grant; a first call
+asks for the grant before main reads anything. The per-call prompt shows
+that reading (size, paid until, the relay's host, and whether the reading
+was verified or came from a single RPC), never the page's parameters. Ant then adopts the batch, bound to `relay` when given.
 `relay` must be `wss://…/chunks/stream`, or `ws://` on a loopback host. The
 origin's batches are kept with its storage grant. `batch` is a
 `StorageBatch`, as in the status.
 
 Errors (`-32602`): `invalid_batch_id`, `batch_not_found`,
-`not_batch_owner`, `batch_expired`, `invalid_relay`, `unsupported_option`,
-`limit_exceeded` (16 per origin). `4900 node-not-ready` when the chain can't
-be read or the node can't adopt batches (an older Ant).
+`not_batch_owner`, `batch_expired`, `batch_in_use`, `invalid_relay`,
+`unsupported_option`, `limit_exceeded` (16 per origin). `4900
+node-not-ready` when the chain or the node's batches can't be read, or the
+node can't adopt batches (an older Ant).
 
 #### `swarm_getStorageStatus` → `{ batches: StorageBatch[] }` (storage tier)
 
@@ -1027,8 +1035,12 @@ The batches this origin added, as the node reports them now:
 `{ batchId, owner, depth, capacityBytes, usedBytes, expiresAt, relay, usable,
 reason }`. `reason` is `expired`, `full`, `propagating`, `not-usable` or
 `not-on-node` when `usable` is false. `propagating` is a batch bought or
-connected moments ago: the network learns of it within about 70 seconds, and
-uploads already work. `expiresAt` is an estimate at today's storage price.
+connected moments ago, as the node reports it (Ant's `propagating` flag):
+the network learns of it within about 70 seconds, and uploads already work.
+A node without that flag reports such a batch as `not-usable`. `expired` is
+a batch the node reports out of balance or gone from the chain; its
+`expiresAt` is `null`. Otherwise `expiresAt` is an estimate at today's
+storage price.
 
 #### `swarm_signIn { nonce, expirationTime? }` → `{ message, signature, address }` (storage tier, prompts per call)
 

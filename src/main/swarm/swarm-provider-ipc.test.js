@@ -26,12 +26,16 @@ const mockOnRevoke = jest.fn();
 const mockHasStorageGrant = jest.fn(() => false);
 const mockRecordStorageBatch = jest.fn(() => true);
 const mockGetStorageBatches = jest.fn(() => []);
+const mockRemoveStorageBatch = jest.fn(() => true);
+const mockFindStorageBatchOrigin = jest.fn(() => null);
 jest.mock('./swarm-permissions', () => ({
   getPermission: mockGetPermission,
   hasMessagingGrant: mockHasMessagingGrant,
   hasStorageGrant: (...args) => mockHasStorageGrant(...args),
   recordStorageBatch: (...args) => mockRecordStorageBatch(...args),
   getStorageBatches: (...args) => mockGetStorageBatches(...args),
+  removeStorageBatch: (...args) => mockRemoveStorageBatch(...args),
+  findStorageBatchOrigin: (...args) => mockFindStorageBatchOrigin(...args),
   onRevoke: mockOnRevoke,
 }));
 
@@ -3093,6 +3097,8 @@ describe('swarm-provider-ipc', () => {
       mockHasStorageGrant.mockReset().mockReturnValue(true);
       mockGetStorageBatches.mockReset().mockReturnValue([]);
       mockRecordStorageBatch.mockReset().mockReturnValue(true);
+      mockRemoveStorageBatch.mockReset().mockReturnValue(true);
+      mockFindStorageBatchOrigin.mockReset().mockReturnValue(null);
       mockGetStamps.mockReset().mockResolvedValue([]);
       mockStorage.getStorageOwner.mockReset().mockReturnValue({
         ok: true,
@@ -3182,7 +3188,19 @@ describe('swarm-provider-ipc', () => {
       expect(mockRecordStorageBatch).not.toHaveBeenCalled();
     });
 
-    test('swarm_addBatch maps a node that cannot adopt batches to 4900', async () => {
+    test('swarm_addBatch has main describe the batch for this origin, with the claim lookup', async () => {
+      await invokeProvider('swarm_addBatch', { batchId: BATCH, relay: RELAY }, ORIGIN);
+      expect(mockStorage.describeAddBatch).toHaveBeenCalledWith(
+        { batchId: BATCH, relay: RELAY },
+        { origin: ORIGIN, claimedBy: expect.any(Function) }
+      );
+      const { claimedBy } = mockStorage.describeAddBatch.mock.calls[0][1];
+      mockFindStorageBatchOrigin.mockReturnValue('https://a.example');
+      expect(claimedBy(BATCH)).toBe('https://a.example');
+      expect(mockFindStorageBatchOrigin).toHaveBeenCalledWith(BATCH);
+    });
+
+    test('swarm_addBatch maps a node that cannot adopt batches to 4900, and drops its claim', async () => {
       mockStorage.connectBatch.mockResolvedValue({
         ok: false,
         code: 4900,
@@ -3191,7 +3209,78 @@ describe('swarm-provider-ipc', () => {
       });
       const result = await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN);
       expect(result.error).toMatchObject({ code: 4900, data: { reason: 'node-not-ready' } });
+      // Claimed before the node was asked, dropped on its refusal.
+      expect(mockRecordStorageBatch).toHaveBeenCalledWith(ORIGIN, BATCH, RELAY);
+      expect(mockRemoveStorageBatch).toHaveBeenCalledWith(ORIGIN, BATCH);
+    });
+
+    test('a connect with no answer keeps the claim, so this origin can retry and no other can', async () => {
+      mockStorage.connectBatch.mockResolvedValue({
+        ok: false,
+        code: 4900,
+        reason: 'node-not-ready',
+        message: 'timed out',
+        uncertain: true,
+      });
+      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN);
+      expect(result.error).toMatchObject({ code: 4900 });
+      expect(mockRecordStorageBatch).toHaveBeenCalledWith(ORIGIN, BATCH, RELAY);
+      expect(mockRemoveStorageBatch).not.toHaveBeenCalled();
+    });
+
+    test('a re-add by the origin that added the batch keeps its record, and its relay when none is given', async () => {
+      mockGetStorageBatches.mockReturnValue([{ batchId: BATCH, relay: RELAY }]);
+      mockFindStorageBatchOrigin.mockReturnValue(ORIGIN);
+      mockStorage.describeAddBatch.mockResolvedValue({
+        ok: true,
+        value: { batchId: BATCH, owner: OWNER, depth: 22, expiresAt: null, relay: null },
+      });
+      mockStorage.connectBatch.mockResolvedValue({ ok: false, code: 4900, reason: 'node-not-ready', message: 'x' });
+      await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN);
+      // A refused re-add doesn't drop the earlier record.
+      expect(mockRemoveStorageBatch).not.toHaveBeenCalled();
       expect(mockRecordStorageBatch).not.toHaveBeenCalled();
+
+      mockStorage.connectBatch.mockResolvedValue({ ok: true });
+      await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN);
+      expect(mockRecordStorageBatch).toHaveBeenCalledWith(ORIGIN, BATCH, RELAY);
+    });
+
+    // R1-F1: Ant's connect re-binds a registered batch's relay, and the
+    // per-origin queue doesn't order two origins. The claim is taken in the
+    // tick the re-check passes, so the second origin is refused instead of
+    // re-binding the first one's batch to its own relay.
+    test('two origins adding the same batch at once: one claims it, the other is refused', async () => {
+      const claims = new Map();
+      mockFindStorageBatchOrigin.mockImplementation((id) => claims.get(id) ?? null);
+      mockRecordStorageBatch.mockImplementation((origin, id) => {
+        claims.set(id, origin);
+        return true;
+      });
+      mockRemoveStorageBatch.mockImplementation((origin, id) => {
+        if (claims.get(id) === origin) claims.delete(id);
+        return true;
+      });
+      // Both describe (the chain and node reads) before either claims.
+      mockStorage.describeAddBatch.mockImplementation(async ({ batchId, relay }) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return { ok: true, value: { batchId, owner: OWNER, depth: 22, expiresAt: null, relay } };
+      });
+      mockStorage.connectBatch.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return { ok: true };
+      });
+      const OTHER = 'https://other.example';
+      const OTHER_RELAY = 'wss://other.example/chunks/stream';
+      const [a, b] = await Promise.all([
+        invokeProvider('swarm_addBatch', { batchId: BATCH, relay: RELAY }, ORIGIN),
+        invokeProvider('swarm_addBatch', { batchId: BATCH, relay: OTHER_RELAY }, OTHER),
+      ]);
+      expect(a.result?.added).toBe(true);
+      expect(b.error).toMatchObject({ code: -32602, data: { reason: 'batch_in_use' } });
+      expect(mockStorage.connectBatch).toHaveBeenCalledTimes(1);
+      expect(mockStorage.connectBatch).toHaveBeenCalledWith({ batchId: BATCH, relay: RELAY });
+      expect(claims.get(BATCH)).toBe(ORIGIN);
     });
 
     test('an origin may add at most maxStorageBatchesPerOrigin batches', async () => {
@@ -3209,8 +3298,9 @@ describe('swarm-provider-ipc', () => {
     test('concurrent swarm_addBatch calls cannot pass the limit together', async () => {
       const recorded = [];
       mockGetStorageBatches.mockImplementation(() => recorded.map((batchId) => ({ batchId, relay: null })));
+      // Keyed by batch, like the real record (claimed, then updated on success).
       mockRecordStorageBatch.mockImplementation((_origin, batchId) => {
-        recorded.push(batchId);
+        if (!recorded.includes(batchId)) recorded.push(batchId);
         return true;
       });
       mockStorage.describeAddBatch.mockImplementation(async ({ batchId }) => {
