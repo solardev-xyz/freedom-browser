@@ -29,6 +29,11 @@ const { getDerivedKeys } = require('../identity-manager');
 const { currentVaultEpoch } = require('../identity/vault-epoch');
 const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
 const { usableBytesForDepth } = require('./batch-sizes');
+const {
+  parseWalletScan,
+  isWalletScanFinished,
+  mayRediscoverUnreported,
+} = require('./ant-wallet-scan');
 
 const GNOSIS_CHAIN_ID = 100;
 const POSTAGE_STAMP = '0x45a1502382541Cd610CC9068e88727426b696293';
@@ -139,6 +144,8 @@ function stampKey(value) {
 }
 
 const BATCH_IN_USE_MESSAGE = 'The node already holds this batch';
+const REDISCOVERY_MESSAGE =
+  'The node is still finding the storage its wallet owns; try again in a few minutes';
 
 /**
  * Whether `origin` may hand `batchId` to the node. Ant's connect re-binds an
@@ -147,7 +154,15 @@ const BATCH_IN_USE_MESSAGE = 'The node already holds this batch';
  * user's own batch (Publish Setup) or one another site added, or any site
  * with the storage grant could route those uploads through its relay.
  * Both refusals are the one `batch_in_use`, so the answer doesn't say whose
- * batch it is. Fails closed when the node's batches can't be read.
+ * batch it is. Fails closed when the node's batches can't be read, and while
+ * Ant is still rediscovering the batches its wallet owns (ant-wallet-scan.js):
+ * `/stamps` can then leave out the user's own batch. `/health` is read before
+ * `/stamps`, as publish setup does, so a finished scan means the listing has
+ * every batch it found.
+ *
+ * A batch the node already lists before any site adds it (bought for the
+ * node wallet, then found by a rediscovery after a node restart) can't be
+ * added by any site: it is the node's, as the user's own batches are.
  * @param {string} batchId - normalised (normalizeBatchId)
  * @param {string} origin
  * @param {(batchId: string) => string|null} claimedBy - the origin that added it
@@ -156,6 +171,16 @@ async function checkBatchClaim(batchId, origin, claimedBy) {
   const claimant = claimedBy(batchId);
   if (claimant) {
     return claimant === origin ? { ok: true } : invalid('batch_in_use', BATCH_IN_USE_MESSAGE);
+  }
+  const health = await antApi.getHealth({ timeoutMs: NODE_KEY_TIMEOUT_MS });
+  if (!health.ok) {
+    return health.unreachable || health.notSent
+      ? fail(4900, 'node-stopped', 'The node is not running')
+      : fail(4900, 'node-not-ready', health.message || 'The node is not ready');
+  }
+  const scan = parseWalletScan(health.data?.walletScan);
+  if (scan ? !isWalletScanFinished(scan) : mayRediscoverUnreported(health.data?.version)) {
+    return fail(4900, 'node-not-ready', REDISCOVERY_MESSAGE);
   }
   const res = await antApi.getStamps({ timeoutMs: NODE_KEY_TIMEOUT_MS });
   if (!res.ok || !Array.isArray(res.data?.stamps)) {

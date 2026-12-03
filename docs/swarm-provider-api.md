@@ -1013,7 +1013,11 @@ Freedom reads the batch from Gnosis through the chain-data router:
   re-binds a registered batch to the relay it is given, so the user's own
   batches and other sites' are refused (`batch_in_use`, the same answer for
   both). Re-adding a batch this origin added (a new relay, a retry after the
-  node didn't answer) is allowed.
+  node didn't answer) is allowed. While Ant is still finding the batches its
+  wallet owns (after a start), the node's list can be incomplete, so the
+  call is `4900 node-not-ready` until it has. A batch the node already lists
+  before any site adds it (found by that scan after a restart) can't be
+  added by a site.
 
 These checks run only once the origin holds the storage grant; a first call
 asks for the grant before main reads anything. The per-call prompt shows

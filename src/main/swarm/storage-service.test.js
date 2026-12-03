@@ -17,10 +17,12 @@ jest.mock('../identity-manager', () => ({ getDerivedKeys: () => mockKeys.current
 const mockConnect = jest.fn();
 const mockAddresses = jest.fn();
 const mockStamps = jest.fn();
+const mockHealth = jest.fn();
 jest.mock('./ant-storage-api', () => ({
   connectBatch: (...args) => mockConnect(...args),
   getAddresses: (...args) => mockAddresses(...args),
   getStamps: (...args) => mockStamps(...args),
+  getHealth: (...args) => mockHealth(...args),
   // The real classification of a write that got no answer.
   isUncertainWrite: (res) =>
     !!res && !res.ok && !res.notSent && !res.refused &&
@@ -77,6 +79,12 @@ beforeEach(() => {
   mockAddresses.mockReset().mockResolvedValue(nodeKey(OWNER.toLowerCase()));
   // The node holds no batches yet.
   mockStamps.mockReset().mockResolvedValue({ ok: true, status: 200, data: { stamps: [] } });
+  // Done rediscovering its wallet's batches.
+  mockHealth.mockReset().mockResolvedValue({
+    ok: true,
+    status: 200,
+    data: { version: 'antd/0.5.80', walletScan: { state: 'done' } },
+  });
   mockKeys.current = { beeWallet: { privateKey: KEY, address: OWNER } };
 });
 
@@ -254,6 +262,37 @@ describe('swarm_addBatch checks', () => {
       reason: 'node-not-ready',
     });
     mockStamps.mockResolvedValue({ ok: false, status: 0, unreachable: true });
+    expect(await describeAdd({ batchId: BATCH })).toMatchObject({ ok: false, reason: 'node-stopped' });
+  });
+
+  // While Ant rediscovers the wallet's batches, /stamps can leave out the
+  // user's own batch, so the check can't trust it yet.
+  test("fails closed while the node is still finding its wallet's batches", async () => {
+    chainWith();
+    for (const data of [
+      { version: 'antd/0.5.80', walletScan: { state: 'scanning', from: 1, scannedThrough: 2, head: 9 } },
+      { version: 'antd/0.5.80', walletScan: { state: 'pending' } },
+      { version: 'antd/0.5.80', walletScan: { state: 'retrying', error: 'x' } },
+      { version: 'antd/0.5.80', walletScan: { state: 'something-new' } },
+      { version: 'antd/0.5.58' },
+    ]) {
+      mockHealth.mockResolvedValue({ ok: true, status: 200, data });
+      expect(await describeAdd({ batchId: BATCH })).toMatchObject({
+        ok: false,
+        code: 4900,
+        reason: 'node-not-ready',
+      });
+    }
+    expect(mockStamps).not.toHaveBeenCalled();
+    // Finished (or a node that does no background rediscovery): checked.
+    for (const data of [
+      { version: 'antd/0.5.80', walletScan: { state: 'confirming' } },
+      { version: 'antd/0.5.80' },
+    ]) {
+      mockHealth.mockResolvedValue({ ok: true, status: 200, data });
+      expect(await describeAdd({ batchId: BATCH })).toMatchObject({ ok: true });
+    }
+    mockHealth.mockResolvedValue({ ok: false, status: 0, unreachable: true });
     expect(await describeAdd({ batchId: BATCH })).toMatchObject({ ok: false, reason: 'node-stopped' });
   });
 

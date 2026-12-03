@@ -419,7 +419,9 @@ page's text. Ant's connect re-binds an already registered batch to the relay
 it is given, so main refuses (`batch_in_use`) a batch the node already holds
 unless the asking origin added it: the user's own batches and another site's
 can't be routed through a new relay. The origin claims the batch before the
-node is asked, so two origins adding it at once can't both pass. Main only
+node is asked, so two origins adding it at once can't both pass. While Ant
+is still rediscovering its wallet's batches the check fails closed, since
+`/stamps` can then leave out the user's own batch. Main only
 describes a batch for an origin that already holds the storage grant: whether
 a batch is the node's says which address the node wallet is.
 

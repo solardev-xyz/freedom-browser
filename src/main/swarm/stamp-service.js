@@ -16,7 +16,8 @@ const log = require('electron-log');
 
 /** Whether the node's raw `/stamps` entry is expired or gone from the chain. */
 function isExpiredStamp(raw) {
-  if (!raw || raw.usable === true) return false;
+  // A batch the node says is on its way isn't expired, whatever else it says.
+  if (!raw || raw.usable === true || raw.propagating === true) return false;
   if (raw.exists === false) return true;
   const ttl = Number(raw.batchTTL);
   return raw.batchTTL !== null && raw.batchTTL !== undefined && Number.isFinite(ttl) && ttl <= 0;

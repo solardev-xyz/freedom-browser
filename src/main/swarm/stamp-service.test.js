@@ -139,6 +139,11 @@ describe('stamp-service', () => {
         { pending: true, propagating: true, expired: false },
       ],
       [
+        'propagating, not yet on chain',
+        { usable: false, propagating: true, exists: false, batchTTL: 0 },
+        { pending: true, propagating: true, expired: false },
+      ],
+      [
         'rejected by peers',
         { usable: false, propagating: false, exists: true, batchTTL: 2592000 },
         { pending: false, propagating: false, expired: false },
