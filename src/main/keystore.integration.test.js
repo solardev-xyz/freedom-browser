@@ -5,12 +5,13 @@
  * asks for the binary `npm run core:download` fetched (CI's e2e-desktop job,
  * on each OS).
  *
- * - **Linux and Windows:** the core asks main nothing. With a stand-in
- *   executor listening, `quick_unlock.*` and a `vault.import` with
- *   `quick_unlock: true` answer as cored 0.17.0 says, and nothing reaches
- *   it; main registers no executor there. A forget file copied from a Mac:
- *   the start's drain runs the real `forget-list`, which drops the foreign
- *   record, and no helper runs.
+ * - **Linux and Windows:** main registers no executor there, so it
+ *   answers the core's first `shell.keystore` unknown_method, which the
+ *   core (from 0.37.0) takes as `no_executor`, definitive for the start:
+ *   `quick_unlock.*` and a `vault.import` with `quick_unlock: true` are
+ *   refused so, no helper runs, and the secrets file names no item. A
+ *   forget file copied from a Mac: the start's drain runs the real
+ *   `forget-list`, which drops the foreign record, and no helper runs.
  * - **macOS,** only with FREEDOM_TEST_KEYCHAIN naming the job's temporary
  *   keychain, the user's default (CI makes it, as freedom-core's keychain
  *   job does; the login keychain is never touched):
@@ -225,25 +226,29 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
     await client.stop();
   }
 
-  describeOffMacos('Linux and Windows: the core asks main nothing', () => {
-    test('quick unlock answers unsupported, and no request reaches an executor', async () => {
+  describeOffMacos('Linux and Windows: main runs no executor, so no key store answers', () => {
+    test('quick unlock: no_executor at the first key-store call, definitive for the start; no helper runs', async () => {
       const identity = path.join(root, 'identity');
       const asked = jest.fn();
       let registered = null;
       const client = core(identity, (c) => {
         registered = registerKeystoreShell(c, { runner: { run: asked } });
-        // A stand-in executor, listening for any request the core sends.
-        c.handle('shell.keystore', asked);
       });
       expect(registered).toBe(false);
       await client.start();
       const shell = { caller: 'shell' };
       const chrome = { caller: 'chrome' };
+      // From cored 0.37.0 (PRF-7b to 7e) the core offers this OS's key
+      // store (the Secret Service, DPAPI) until a call finds none. Main
+      // answers its `shell.keystore` unknown_method, as it has no executor
+      // here, which the core takes as `no_executor`: definitive for the
+      // start (0013, T2).
+      const noExecutor = { code: 'key_store_unavailable', data: { reason: 'no_executor' } };
 
       await expect(client.request('quick_unlock.status', {}, chrome)).resolves.toEqual({
         enabled: false,
         policy: null,
-        available: false,
+        available: true,
       });
       await expect(
         client.request(
@@ -256,7 +261,12 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
           },
           shell
         )
-      ).rejects.toMatchObject({ code: 'key_store_unavailable', data: { reason: 'unsupported' } });
+      ).rejects.toMatchObject(noExecutor);
+      await expect(client.request('quick_unlock.status', {}, chrome)).resolves.toEqual({
+        enabled: false,
+        policy: null,
+        available: false,
+      });
       await client.request(
         'vault.import',
         { password_b64: b64(PASSWORD), mnemonic_b64: b64(ABANDON), user_knows_password: true },
@@ -264,7 +274,7 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
       );
       await expect(
         client.request('quick_unlock.enroll', { password_b64: b64(PASSWORD) }, shell)
-      ).rejects.toMatchObject({ code: 'key_store_unavailable', data: { reason: 'unsupported' } });
+      ).rejects.toMatchObject(noExecutor);
       await expect(client.request('quick_unlock.unlock', {}, chrome)).rejects.toMatchObject({
         code: 'not_found',
       });
@@ -278,7 +288,8 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
       await client.request('vault.delete', { password_b64: b64(`${PASSWORD}x`) }, shell);
 
       expect(asked).not.toHaveBeenCalled();
-      expect(fs.existsSync(path.join(identity, 'secrets.json'))).toBe(false);
+      // The create's pending item dropped at once: nothing can be in the OS.
+      expect(namedItems(identity)).toEqual([]);
     }, 60_000);
 
     test("a record copied from macOS: the drain's forget-list drops it, and no helper runs", async () => {

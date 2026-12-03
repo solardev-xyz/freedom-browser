@@ -179,6 +179,18 @@ function readSecrets(identityDir) {
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
 }
 
+/** Whether the secrets file, if any, holds no key, entry or forget record:
+ * a refused create leaves at most the empty file its `pending` write made. */
+function noSecrets(identityDir) {
+  const secrets = readSecrets(identityDir);
+  if (!secrets) return true;
+  return (
+    Object.keys(secrets.keys || {}).length === 0 &&
+    Object.keys(secrets.entries || {}).length === 0 &&
+    (secrets.forget || []).length === 0
+  );
+}
+
 /** The ids a profile's secrets file names, and the committed one. */
 function secretsItems(identityDir) {
   const secrets = readSecrets(identityDir);
@@ -324,7 +336,7 @@ describeIfBinary('quick unlock through the real freedom-cored (0013, PRF-2b, PRF
       }
       await expect(vaultBackend.quickUnlockStatus()).resolves.toMatchObject({ enabled: false });
       expect(fs.readFileSync(credentialPath())).toEqual(bytes);
-      expect(fs.existsSync(path.join(identity, 'secrets.json'))).toBe(false);
+      expect(noSecrets(identity)).toBe(true);
     }, 60_000);
 
     test('Quick Setup refused by the core: no vault, no file, nothing written', async () => {
@@ -334,7 +346,7 @@ describeIfBinary('quick unlock through the real freedom-cored (0013, PRF-2b, PRF
       expect(result.success).toBe(false);
       expect((await vaultBackend.status()).exists).toBe(false);
       expect(fs.existsSync(credentialPath())).toBe(false);
-      expect(fs.existsSync(path.join(identity, 'secrets.json'))).toBe(false);
+      expect(noSecrets(identity)).toBe(true);
     }, 60_000);
   });
 
