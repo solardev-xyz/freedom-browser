@@ -43,11 +43,13 @@ jest.mock('./profile-subcommands', () => ({ run: jest.fn() }));
 
 const subcommands = require('./profile-subcommands');
 const {
+  FORGET_PLATFORMS,
   drainAfterFirstWindow,
   drainForgetFile,
   forgetItems,
   isForgotten,
   itemsInForm,
+  keepsItems,
 } = require('./keystore-drain');
 
 const A = 'a'.repeat(32);
@@ -220,31 +222,44 @@ describe('the items main forgets', () => {
   });
 });
 
-describe('forgetting a list', () => {
-  test('a forget for each item, then forget-done for those gone: ok and not_found', async () => {
-    const runner = runnerOf({
-      [A]: '{"ok":true}',
-      [B]: '{"ok":false,"error":"unavailable","reason":"timeout"}',
-      [C]: '{"ok":false,"error":"not_found"}',
-    });
-    const subcommand = jest.fn(async () => ({ removed: 2 }));
-    const listed = [A, B, C].map((item) => ({ policy: 'unattended', item }));
-    await expect(
-      forgetItems('/apps/Freedom', listed, { runner, subcommand, platform: 'darwin', log: quiet() })
-    ).resolves.toEqual({ forgotten: 2, kept: 1 });
-    expect(runner.run.mock.calls).toEqual([
-      [forgetRequest(A)],
-      [forgetRequest(B)],
-      [forgetRequest(C)],
-    ]);
-    expect(subcommand).toHaveBeenCalledTimes(1);
-    expect(subcommand).toHaveBeenCalledWith('forget-done', '/apps/Freedom', [
-      '--item',
-      A,
-      '--item',
-      C,
-    ]);
+describe('where the drain calls the helper', () => {
+  test('macOS and Linux, whose key stores keep an item; not Windows, whose DPAPI keeps none', () => {
+    expect([...FORGET_PLATFORMS].sort()).toEqual(['darwin', 'linux']);
+    expect(keepsItems('darwin')).toBe(true);
+    expect(keepsItems('linux')).toBe(true);
+    expect(keepsItems('win32')).toBe(false);
+    expect(keepsItems('freebsd')).toBe(false);
   });
+});
+
+describe('forgetting a list', () => {
+  test.each(['darwin', 'linux'])(
+    '%s: a forget for each item, then forget-done for those gone: ok and not_found',
+    async (platform) => {
+      const runner = runnerOf({
+        [A]: '{"ok":true}',
+        [B]: '{"ok":false,"error":"unavailable","reason":"timeout"}',
+        [C]: '{"ok":false,"error":"not_found"}',
+      });
+      const subcommand = jest.fn(async () => ({ removed: 2 }));
+      const listed = [A, B, C].map((item) => ({ policy: 'unattended', item }));
+      await expect(
+        forgetItems('/apps/Freedom', listed, { runner, subcommand, platform, log: quiet() })
+      ).resolves.toEqual({ forgotten: 2, kept: 1 });
+      expect(runner.run.mock.calls).toEqual([
+        [forgetRequest(A)],
+        [forgetRequest(B)],
+        [forgetRequest(C)],
+      ]);
+      expect(subcommand).toHaveBeenCalledTimes(1);
+      expect(subcommand).toHaveBeenCalledWith('forget-done', '/apps/Freedom', [
+        '--item',
+        A,
+        '--item',
+        C,
+      ]);
+    }
+  );
 
   test('a helper that failed, timed out or was killed keeps the record', async () => {
     const log = quiet();
@@ -288,7 +303,7 @@ describe('forgetting a list', () => {
     ]);
   });
 
-  test.each(['linux', 'win32'])(
+  test.each(['win32', 'freebsd'])(
     '%s: forget-list still runs, so the core drops foreign records, but no helper and no forget-done',
     async (platform) => {
       const runner = runnerOf({ [A]: '{"ok":true}', [B]: '{"ok":true}' });
@@ -336,30 +351,33 @@ describe('forgetting a list', () => {
 });
 
 describe('draining the forget file', () => {
-  test('forget-list, the helper for each item, then forget-done', async () => {
-    const runner = runnerOf({ [A]: '{"ok":true}', [B]: '{"ok":false,"error":"not_found"}' });
-    const subcommand = jest.fn(async (sub) =>
-      sub === 'forget-list'
-        ? {
-            items: [
-              { policy: 'unattended', item: A },
-              { policy: 'user_presence', item: B },
-            ],
-          }
-        : { removed: 2 }
-    );
-    await expect(
-      drainForgetFile('/apps/Freedom', { runner, subcommand, platform: 'darwin', log: quiet() })
-    ).resolves.toEqual({ forgotten: 2, kept: 0 });
-    expect(subcommand.mock.calls).toEqual([
-      ['forget-list', '/apps/Freedom', []],
-      ['forget-done', '/apps/Freedom', ['--item', A, '--item', B]],
-    ]);
-    expect(runner.run.mock.calls).toEqual([
-      [forgetRequest(A)],
-      [forgetRequest(B, 'user_presence')],
-    ]);
-  });
+  test.each(['darwin', 'linux'])(
+    '%s: forget-list, the helper for each item, then forget-done',
+    async (platform) => {
+      const runner = runnerOf({ [A]: '{"ok":true}', [B]: '{"ok":false,"error":"not_found"}' });
+      const subcommand = jest.fn(async (sub) =>
+        sub === 'forget-list'
+          ? {
+              items: [
+                { policy: 'unattended', item: A },
+                { policy: 'user_presence', item: B },
+              ],
+            }
+          : { removed: 2 }
+      );
+      await expect(
+        drainForgetFile('/apps/Freedom', { runner, subcommand, platform, log: quiet() })
+      ).resolves.toEqual({ forgotten: 2, kept: 0 });
+      expect(subcommand.mock.calls).toEqual([
+        ['forget-list', '/apps/Freedom', []],
+        ['forget-done', '/apps/Freedom', ['--item', A, '--item', B]],
+      ]);
+      expect(runner.run.mock.calls).toEqual([
+        [forgetRequest(A)],
+        [forgetRequest(B, 'user_presence')],
+      ]);
+    }
+  );
 
   test('the subcommands run on the bundled freedom-cored, with the app root', async () => {
     subcommands.run
@@ -401,7 +419,7 @@ describe('the drain at start, after the first window', () => {
     expect(subcommand).not.toHaveBeenCalled();
   });
 
-  test.each(['linux', 'win32'])(
+  test.each(['win32', 'freebsd'])(
     "%s: profile open reported some: forget-list runs on the profile's app root, and no helper",
     async (platform) => {
       const runner = runnerOf({});
@@ -420,7 +438,11 @@ describe('the drain at start, after the first window', () => {
     }
   );
 
-  test("profile open reported some: the active profile's app root is drained", async () => {
+  test("Windows: a DPAPI key's forget makes no record and calls no helper, whatever forget-list gives", async () => {
+    // `profile delete` records no DPAPI item, and forget-list drops every
+    // record on Windows (freedom-cored profile/forget.rs, NATIVE): its list
+    // is empty. Even a record that reached main some other way, a dpapi one
+    // included, calls no helper and is never marked done.
     const runner = runnerOf({ [A]: '{"ok":true}' });
     const subcommand = jest.fn(async (sub) =>
       sub === 'forget-list' ? { items: [{ policy: 'unattended', item: A }] } : { removed: 1 }
@@ -430,12 +452,38 @@ describe('the drain at start, after the first window', () => {
         resolver: resolverOf(1),
         runner,
         subcommand,
-        platform: 'darwin',
+        platform: 'win32',
         log: quiet(),
       })
-    ).resolves.toEqual({ forgotten: 1, kept: 0 });
-    expect(subcommand.mock.calls[0]).toEqual(['forget-list', '/apps/Freedom', []]);
+    ).resolves.toEqual({ forgotten: 0, kept: 1 });
+    // Right after a delete, the result's (empty) list: nothing.
+    await expect(
+      forgetItems('/apps/Freedom', [], { runner, subcommand, platform: 'win32', log: quiet() })
+    ).resolves.toEqual({ forgotten: 0, kept: 0 });
+    expect(runner.run).not.toHaveBeenCalled();
+    expect(subcommand.mock.calls).toEqual([['forget-list', '/apps/Freedom', []]]);
   });
+
+  test.each(['darwin', 'linux'])(
+    "%s: profile open reported some: the active profile's app root is drained",
+    async (platform) => {
+      const runner = runnerOf({ [A]: '{"ok":true}' });
+      const subcommand = jest.fn(async (sub) =>
+        sub === 'forget-list' ? { items: [{ policy: 'unattended', item: A }] } : { removed: 1 }
+      );
+      await expect(
+        drainAfterFirstWindow({
+          resolver: resolverOf(1),
+          runner,
+          subcommand,
+          platform,
+          log: quiet(),
+        })
+      ).resolves.toEqual({ forgotten: 1, kept: 0 });
+      expect(subcommand.mock.calls[0]).toEqual(['forget-list', '/apps/Freedom', []]);
+      expect(runner.run).toHaveBeenCalledTimes(1);
+    }
+  );
 
   test('a failure is logged, never thrown', async () => {
     const log = quiet();

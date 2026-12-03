@@ -11,9 +11,12 @@
  *
  * - **Every OS:** a `secrets.json` that doesn't read refuses a password
  *   change and a vault delete with main's wording, and changes nothing.
- * - **Linux:** with no key store in the core, a profile's quick-unlock.dat
- *   keeps unlocking through the file, byte for byte (the refused enroll
- *   removes nothing), and Quick Setup is refused with nothing written.
+ * - **Linux with no Secret Service** (no private bus, as on CI's plain
+ *   runner: Jest points the helper at no bus): the helper answers
+ *   `no_service`, so a profile's quick-unlock.dat keeps unlocking through
+ *   the file, byte for byte (the refused enroll removes nothing), and Quick
+ *   Setup is refused with no vault, no file, and no key or entry in the
+ *   secrets file.
  * - **macOS,** only with FREEDOM_TEST_KEYCHAIN naming the job's temporary
  *   keychain, the user's default (as in keystore.integration.test.js):
  *   - **the migration suite:** a v2 and a legacy quick-unlock.dat each
@@ -96,6 +99,7 @@ const { createHelperRunner, registerKeystoreShell } = require('./core/keystore-s
 const { vaultBackend, _internal: backendInternal } = require('./core/vault-backend');
 const quickUnlock = require('./quick-unlock');
 const reference = require('../../test/reference/quick-unlock');
+const { secretServiceBus } = require('../../test/helpers/secret-service-bus');
 
 const sourceBinary = (() => {
   if (process.env.FREEDOM_CORED_PATH) return process.env.FREEDOM_CORED_PATH;
@@ -134,7 +138,10 @@ if (sourceBinary && process.env.FREEDOM_KEYSTORE_REQUIRE_KEYCHAIN === '1' && !te
 }
 
 const describeIfBinary = sourceBinary ? describe : describe.skip;
-const describeIfLinux = process.platform === 'linux' ? describe : describe.skip;
+// Linux with no Secret Service: off the private bus of the Linux key-store
+// step (scripts/ci/keystore-secret-service.sh).
+const describeIfNoSecretService =
+  process.platform === 'linux' && !secretServiceBus() ? describe : describe.skip;
 const describeIfKeychain = testKeychain ? describe : describe.skip;
 
 const quietLog = { info() {}, warn() {}, error() {}, debug() {} };
@@ -177,6 +184,18 @@ function isAlive(pid) {
 function readSecrets(identityDir) {
   const file = path.join(identityDir, 'secrets.json');
   return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
+}
+
+/** Whether the secrets file, if any, holds no key, entry or forget record:
+ * a refused create leaves at most the empty file its `pending` write made. */
+function noSecrets(identityDir) {
+  const secrets = readSecrets(identityDir);
+  if (!secrets) return true;
+  return (
+    Object.keys(secrets.keys || {}).length === 0 &&
+    Object.keys(secrets.entries || {}).length === 0 &&
+    (secrets.forget || []).length === 0
+  );
 }
 
 /** The ids a profile's secrets file names, and the committed one. */
@@ -307,9 +326,9 @@ describeIfBinary('quick unlock through the real freedom-cored (0013, PRF-2b, PRF
     }, 60_000);
   });
 
-  describeIfLinux('Linux: no key store in the core', () => {
+  describeIfNoSecretService('Linux with no Secret Service: the helper answers no_service', () => {
     test('quick-unlock.dat keeps unlocking through the file, byte for byte; the enroll is refused, nothing removed', async () => {
-      await startCore();
+      const { runs } = await startCore();
       await vaultBackend.importVault(PASSWORD, ABANDON);
       // Main's code as on a Mac; the core is this OS's, with no key store.
       Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' });
@@ -324,7 +343,10 @@ describeIfBinary('quick unlock through the real freedom-cored (0013, PRF-2b, PRF
       }
       await expect(vaultBackend.quickUnlockStatus()).resolves.toMatchObject({ enabled: false });
       expect(fs.readFileSync(credentialPath())).toEqual(bytes);
-      expect(fs.existsSync(path.join(identity, 'secrets.json'))).toBe(false);
+      expect(noSecrets(identity)).toBe(true);
+      // The helper ran once, and answered no_service: definitive for the
+      // start, so the second round asked nothing more.
+      expect(runs.filter((args) => args.includes('create'))).toHaveLength(1);
     }, 60_000);
 
     test('Quick Setup refused by the core: no vault, no file, nothing written', async () => {
@@ -334,7 +356,7 @@ describeIfBinary('quick unlock through the real freedom-cored (0013, PRF-2b, PRF
       expect(result.success).toBe(false);
       expect((await vaultBackend.status()).exists).toBe(false);
       expect(fs.existsSync(credentialPath())).toBe(false);
-      expect(fs.existsSync(path.join(identity, 'secrets.json'))).toBe(false);
+      expect(noSecrets(identity)).toBe(true);
     }, 60_000);
   });
 

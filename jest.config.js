@@ -12,6 +12,9 @@ module.exports = {
     '/ipfs-bin/',
     '/test-e2e/.*\\.spec\\.js$',
   ],
+  // No test reaches a user's own session bus, and so their keyring, through
+  // the key-store helper (design 0013, PRF-7j).
+  setupFiles: ['<rootDir>/test/helpers/jest-no-user-bus.js'],
   collectCoverageFrom: ['src/**/*.js', '!src/**/*.test.js', '!src/renderer/vendor/**'],
   // Coverage thresholds are intentionally below typical "healthy" targets.
   // The Swarm publishing feature landed with heavily-tested services

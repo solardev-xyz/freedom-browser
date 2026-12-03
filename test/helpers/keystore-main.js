@@ -61,8 +61,6 @@ async function main() {
         },
       },
       log,
-      // The drain's own steps, whatever key store the test stands up.
-      platform: 'darwin',
       subcommand: async (sub, root, extra) =>
         (await subcommands.run(cored, ['profile', sub, '--app-root', root, ...extra])).result,
       step: async (name) => {
@@ -98,7 +96,7 @@ async function main() {
       shellVersion: 'keystore-main',
       grantRoot: identityDir,
     });
-    registerKeystoreShell(client, { runner, platform: 'darwin' });
+    registerKeystoreShell(client, { runner });
     await client.start();
     process.stdout.write(`core ${client.current.child.pid}\n`);
     const password_b64 = Buffer.from(password, 'utf8').toString('base64');

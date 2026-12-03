@@ -1,0 +1,2 @@
+- RPC provider API keys are kept in the system's key store on Windows, and on Linux with a keyring such as GNOME Keyring ([#644](https://github.com/solardev-xyz/freedom-browser/issues/644))
+  - Saved keys move over at the next start; older versions then ask for them again

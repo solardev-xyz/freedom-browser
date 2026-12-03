@@ -1,37 +1,51 @@
 /**
  * Main's key-store executor and the drain of the forget file, against the
- * real freedom-cored (freedom-core design 0013, PRF-2). Skipped unless
- * FREEDOM_CORED_PATH points at a build, or FREEDOM_CORED_KEYSTORE_TEST=1
- * asks for the binary `npm run core:download` fetched (CI's e2e-desktop job,
- * on each OS).
+ * real freedom-cored (freedom-core design 0013, PRF-2, PRF-7j). Skipped
+ * unless FREEDOM_CORED_PATH points at a build, or
+ * FREEDOM_CORED_KEYSTORE_TEST=1 asks for the binary `npm run core:download`
+ * fetched (CI's e2e-desktop job, on each OS, and its Linux key-store step on
+ * a private bus).
  *
- * - **Linux and Windows:** the core asks main nothing. With a stand-in
- *   executor listening, `quick_unlock.*` and a `vault.import` with
- *   `quick_unlock: true` answer as cored 0.17.0 says, and nothing reaches
- *   it; main registers no executor there. A forget file copied from a Mac:
- *   the start's drain runs the real `forget-list`, which drops the foreign
- *   record, and no helper runs.
+ * - **Linux with no Secret Service** (no private bus: Jest points the helper
+ *   at no bus, jest-no-user-bus.js): main runs the helper for the core's
+ *   first key-store call, and it answers `no_service`, definitive for the
+ *   start: quick unlock and a `vault.import` with `quick_unlock: true` are
+ *   refused `key_store_unavailable`/`no_service`, no later request runs
+ *   another helper, and the secrets file names no item.
+ * - **Linux and Windows:** a forget file copied from a Mac: the start's
+ *   drain runs the real `forget-list`, which drops the foreign record, and
+ *   no helper runs.
+ * - **Windows (DPAPI):** the executor end to end: a `create` with stdin the
+ *   null device, whose answer's blob main relays unchanged and the core
+ *   commits; `open`s with the blob on stdin and never in argv; a disable
+ *   that runs no helper (DPAPI's `forget` is the blob dropped). A deleted
+ *   profile's DPAPI key: `profile delete` records nothing, and neither the
+ *   delete's forget nor the drain runs a helper, a dpapi record in the
+ *   forget file included.
  * - **macOS,** only with FREEDOM_TEST_KEYCHAIN naming the job's temporary
  *   keychain, the user's default (CI makes it, as freedom-core's keychain
- *   job does; the login keychain is never touched):
+ *   job does; the login keychain is never touched), and **Linux on the
+ *   private bus** (FREEDOM_TEST_SECRET_SERVICE: its own gnome-keyring,
+ *   scripts/ci/keystore-secret-service.sh; secret-service-bus.js checks it
+ *   is the session bus):
  *   - the executor end to end: a `create`, `open`s and a `forget` through
  *     the helper, the core's answers as for a key it holds;
  *   - **the drain, killed at each step,** on profiles whose items the core
  *     made through main and whose `profile delete` recorded them: main
  *     killed after the delete answered and before the helper ran; the helper
- *     held past its 10 s, or killed after the Keychain removed the item and
+ *     held past its 10 s, or killed after the key store removed the item and
  *     before it answered; main killed between the helper's answer and
  *     `forget-done`. At the next start of another profile the drain runs, and
- *     the keychain holds none of the deleted profiles' items. Two mains
+ *     the key store holds none of the deleted profiles' items. Two mains
  *     draining at once: neither item is left, each answer is ok, not_found
- *     or (a forget racing the other's delete) the Keychain's `backend`,
+ *     or (a forget racing the other's delete) the key store's `backend`,
  *     which keeps the record; the file is empty after one more drain at
  *     most, and a live profile's item stays;
  *   - main killed while a quick-unlock disable or a vault delete waits on
  *     its `forget`: the profile's next open finishes it.
- * - **Linux:** the same drain steps, with the real subcommands and a
- *   stand-in key store (one file per item) behind a stand-in helper, so
- *   every runner checks the steps; macOS checks them on the Keychain.
+ * - **Linux without the private bus:** the same drain steps, with the real
+ *   subcommands and a stand-in key store (one file per item) behind a
+ *   stand-in helper, so every Linux run checks the steps.
  */
 
 const fs = require('fs');
@@ -49,9 +63,10 @@ jest.mock('./service-locks', () => ({ getLockDir: () => mockLockDir }));
 
 const { CoreClient } = require('./core/core-client');
 const { createHelperRunner, registerKeystoreShell } = require('./core/keystore-shell');
-const { drainAfterFirstWindow, drainForgetFile } = require('./keystore-drain');
+const { drainAfterFirstWindow, drainForgetFile, forgetItems } = require('./keystore-drain');
 const { openProfile } = require('./profile-resolver');
 const subcommands = require('./profile-subcommands');
+const { secretServiceBus, secretServiceHolds } = require('../../test/helpers/secret-service-bus');
 
 const sourceBinary = (() => {
   if (process.env.FREEDOM_CORED_PATH) return process.env.FREEDOM_CORED_PATH;
@@ -94,10 +109,19 @@ if (sourceBinary && process.env.FREEDOM_KEYSTORE_REQUIRE_KEYCHAIN === '1' && !te
   );
 }
 
+/** The private bus's Secret Service, when this run is the Linux key-store
+ * step's (throws for a bus that isn't the step's). */
+const secretService = secretServiceBus();
+
 const describeIfBinary = sourceBinary ? describe : describe.skip;
 const describeOffMacos = process.platform === 'darwin' ? describe.skip : describe;
-const describeIfKeychain = testKeychain ? describe : describe.skip;
-// Where the drain's steps run: the Keychain on macOS, a stand-in on Linux.
+const describeIfNoSecretService =
+  process.platform === 'linux' && !secretService ? describe : describe.skip;
+const describeIfWindows = process.platform === 'win32' ? describe : describe.skip;
+// A key store the real helper keeps items in: the temporary keychain, or
+// the private bus's Secret Service.
+const describeIfItemStore = testKeychain || secretService ? describe : describe.skip;
+// Where the drain's steps run: those, or a stand-in on Linux.
 const describeIfDrainStore =
   testKeychain || process.platform === 'linux' ? describe : describe.skip;
 
@@ -225,25 +249,68 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
     await client.stop();
   }
 
-  describeOffMacos('Linux and Windows: the core asks main nothing', () => {
-    test('quick unlock answers unsupported, and no request reaches an executor', async () => {
+  /** A runner on `command` that keeps each run's argv, stdin and blob, and
+   * each answer it relayed, by op. */
+  function recordingRunner(command = sourceBinary) {
+    const runs = [];
+    const inner = createHelperRunner({
+      command,
+      spawn: (file, args, options) => {
+        runs.push({ args, stdin: options.stdio[0] });
+        return spawn(file, args, options);
+      },
+    });
+    const answers = [];
+    return {
+      runs,
+      answers,
+      runner: {
+        async run(request, options) {
+          try {
+            const line = await inner.run(request, options);
+            answers.push({ op: request.op, blob: request.blob, line });
+            return line;
+          } catch (error) {
+            answers.push({ op: request.op, blob: request.blob, failed: error?.code });
+            throw error;
+          }
+        },
+      },
+    };
+  }
+
+  /** The secrets file's committed and pending keys and forget records. */
+  function secretsKeys(identityDir) {
+    const file = path.join(identityDir, 'secrets.json');
+    if (!fs.existsSync(file)) return { keys: {}, forget: [], entries: [] };
+    const secrets = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return {
+      keys: secrets.keys || {},
+      forget: secrets.forget || [],
+      entries: Object.keys(secrets.entries || {}),
+    };
+  }
+
+  describeIfNoSecretService('Linux with no Secret Service: the helper answers no_service', () => {
+    test('one helper run, no_service, definitive for the start; the secrets file names no item', async () => {
       const identity = path.join(root, 'identity');
-      const asked = jest.fn();
+      const { runs, answers, runner } = recordingRunner();
       let registered = null;
       const client = core(identity, (c) => {
-        registered = registerKeystoreShell(c, { runner: { run: asked } });
-        // A stand-in executor, listening for any request the core sends.
-        c.handle('shell.keystore', asked);
+        registered = registerKeystoreShell(c, { runner });
       });
-      expect(registered).toBe(false);
+      expect(registered).toBe(true);
       await client.start();
       const shell = { caller: 'shell' };
       const chrome = { caller: 'chrome' };
+      const noService = { code: 'key_store_unavailable', data: { reason: 'no_service' } };
 
+      // The OS's backend is the Secret Service, so quick unlock looks
+      // available until the first call finds no service.
       await expect(client.request('quick_unlock.status', {}, chrome)).resolves.toEqual({
         enabled: false,
         policy: null,
-        available: false,
+        available: true,
       });
       await expect(
         client.request(
@@ -256,7 +323,25 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
           },
           shell
         )
-      ).rejects.toMatchObject({ code: 'key_store_unavailable', data: { reason: 'unsupported' } });
+      ).rejects.toMatchObject(noService);
+      // The core's create, run through main: the helper's own answer.
+      expect(runs).toHaveLength(1);
+      expect(runs[0].args.slice(0, 3)).toEqual(['keystore', '--op', 'create']);
+      expect(runs[0].stdin).toBe('ignore');
+      expect(answers).toEqual([
+        {
+          op: 'create',
+          blob: undefined,
+          line: '{"ok":false,"error":"unavailable","reason":"no_service"}',
+        },
+      ]);
+
+      // Definitive for the start: no later request runs a helper.
+      await expect(client.request('quick_unlock.status', {}, chrome)).resolves.toEqual({
+        enabled: false,
+        policy: null,
+        available: false,
+      });
       await client.request(
         'vault.import',
         { password_b64: b64(PASSWORD), mnemonic_b64: b64(ABANDON), user_knows_password: true },
@@ -264,23 +349,25 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
       );
       await expect(
         client.request('quick_unlock.enroll', { password_b64: b64(PASSWORD) }, shell)
-      ).rejects.toMatchObject({ code: 'key_store_unavailable', data: { reason: 'unsupported' } });
+      ).rejects.toMatchObject(noService);
       await expect(client.request('quick_unlock.unlock', {}, chrome)).rejects.toMatchObject({
         code: 'not_found',
       });
       await expect(client.request('quick_unlock.disable', {}, chrome)).resolves.toEqual({});
-      // No credential: the change and the delete ask the key store nothing.
       await client.request(
         'vault.change_password',
         { password_b64: b64(PASSWORD), new_password_b64: b64(`${PASSWORD}x`) },
         shell
       );
       await client.request('vault.delete', { password_b64: b64(`${PASSWORD}x`) }, shell);
-
-      expect(asked).not.toHaveBeenCalled();
-      expect(fs.existsSync(path.join(identity, 'secrets.json'))).toBe(false);
+      expect(runs).toHaveLength(1);
+      // Its pending item dropped at once: nothing can be in the OS.
+      expect(namedItems(identity)).toEqual([]);
+      expect(secretsKeys(identity)).toEqual({ keys: {}, forget: [], entries: [] });
     }, 60_000);
+  });
 
+  describeOffMacos('Linux and Windows: a forget file from another OS', () => {
     test("a record copied from macOS: the drain's forget-list drops it, and no helper runs", async () => {
       launch('home');
       // A deleted profile's record from a Mac, as an app root copied from
@@ -319,9 +406,198 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
     }, 60_000);
   });
 
+  describeIfWindows('Windows: DPAPI through main', () => {
+    const chrome = { caller: 'chrome' };
+
+    /** A profile whose core made a DPAPI key through main: the profile, its
+     * identity directory, its key's item and blob, and the recording. */
+    async function dpapiProfile(id, recording = recordingRunner()) {
+      const opened = launch(id);
+      const identity = path.join(opened.profile.userDataDir, 'identity');
+      let registered = null;
+      const client = core(identity, (c) => {
+        registered = registerKeystoreShell(c, { runner: recording.runner });
+      });
+      expect(registered).toBe(true);
+      await client.start();
+      await client.request(
+        'vault.import',
+        {
+          password_b64: b64(PASSWORD),
+          mnemonic_b64: b64(ABANDON),
+          user_knows_password: false,
+          quick_unlock: true,
+        },
+        { caller: 'shell' }
+      );
+      const key = secretsKeys(identity).keys.unattended;
+      expect(key).toEqual({
+        backend: 'dpapi',
+        item: expect.stringMatching(/^[0-9a-f]{32}$/),
+        sealed: expect.any(String),
+        pending: null,
+      });
+      return { opened, identity, client, item: key.item, sealed: key.sealed, ...recording };
+    }
+
+    test("create, open and disable through main: the create's blob relayed unchanged, each open's on stdin, never in argv, and no helper for the forget", async () => {
+      launch('home');
+      const { client, identity, item, sealed, runs, answers } = await dpapiProfile('quick');
+
+      // The create: stdin the null device; its answer carries the new blob,
+      // which main relayed as the helper wrote it, and the core committed
+      // that blob (it binds the blob's SHA-256 in the seal's AD).
+      expect(runs).toHaveLength(1);
+      expect(runs[0].args).toEqual([
+        'keystore',
+        '--op',
+        'create',
+        '--policy',
+        'unattended',
+        '--item',
+        item,
+        '--reply-key',
+        expect.any(String),
+      ]);
+      expect(runs[0].stdin).toBe('ignore');
+      expect(answers[0].blob).toBeUndefined();
+      const created = JSON.parse(answers[0].line);
+      expect(Object.keys(created).sort()).toEqual(['key', 'ok', 'sealed']);
+      expect(created.ok).toBe(true);
+      expect(created.sealed).toBe(sealed);
+      const blob = Buffer.from(sealed, 'base64');
+      expect(blob.length).toBeGreaterThan(0);
+      expect(blob.length).toBeLessThanOrEqual(1024);
+      expect(blob.toString('base64')).toBe(sealed);
+      await expect(client.request('quick_unlock.status', {}, chrome)).resolves.toEqual({
+        enabled: true,
+        policy: 'unattended',
+        available: true,
+      });
+
+      // Each open: the blob on stdin, a pipe; argv as for any open.
+      await client.request('vault.lock', {}, chrome);
+      await expect(client.request('quick_unlock.unlock', {}, chrome)).resolves.toMatchObject({
+        addresses: { user_wallet: ABANDON_WALLET },
+      });
+      const { mnemonic_b64: mnemonic } = await client.request(
+        'quick_unlock.export_mnemonic',
+        {},
+        chrome
+      );
+      expect(Buffer.from(mnemonic, 'base64').toString('utf8')).toBe(ABANDON);
+      expect(runs).toHaveLength(3);
+      for (const [index, reason] of [
+        [1, 'quick_unlock'],
+        [2, 'export'],
+      ]) {
+        expect(runs[index].args).toEqual([
+          'keystore',
+          '--op',
+          'open',
+          '--policy',
+          'unattended',
+          '--item',
+          item,
+          '--reply-key',
+          expect.any(String),
+          '--reason',
+          reason,
+        ]);
+        expect(runs[index].stdin).toBe('pipe');
+        expect(runs[index].args.join(' ')).not.toContain(sealed.slice(0, 16));
+        expect(answers[index].blob).toEqual(blob);
+        expect(JSON.parse(answers[index].line)).toEqual({ ok: true, key: expect.any(String) });
+      }
+
+      // The disable: DPAPI's forget is the blob dropped, with no helper run
+      // and no forget record.
+      await expect(client.request('quick_unlock.disable', {}, chrome)).resolves.toEqual({});
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      expect(runs).toHaveLength(3);
+      expect(secretsKeys(identity)).toEqual({ keys: {}, forget: [], entries: [] });
+      expect(namedItems(identity)).toEqual([]);
+    }, 120_000);
+
+    test("a deleted profile's DPAPI key: profile delete records nothing, and neither its forget nor the drain runs a helper", async () => {
+      launch('home');
+      const made = await dpapiProfile('gone');
+      await stop(made.client);
+      expect(namedItems(made.identity)).toEqual([made.item]);
+
+      const { result } = await subcommands.run(
+        sourceBinary,
+        [
+          'profile',
+          'delete',
+          '--app-root',
+          appRoot,
+          '--lock-dir',
+          mockLockDir,
+          '--id',
+          'gone',
+          '--confirm-display-name',
+          made.opened.profile.displayName,
+        ],
+        { timeoutMs: 0 }
+      );
+      // No record: DPAPI keeps nothing in the OS to forget.
+      expect(result.forget).toEqual([]);
+      expect(result.forget_unknown).toBeUndefined();
+      expect(recordedItems(appRoot)).toEqual([]);
+
+      const runner = { run: jest.fn() };
+      // Main's forget right after the delete, of what it listed: nothing.
+      await expect(forgetItems(appRoot, result.forget, { runner, log: quietLog })).resolves.toEqual(
+        { forgotten: 0, kept: 0 }
+      );
+      // The next start: nothing pending, and a drain finds nothing.
+      const opened = launch('home');
+      expect(opened.report.forgetPending).toBe(0);
+      await expect(drainForgetFile(appRoot, { runner, log: quietLog })).resolves.toEqual({
+        forgotten: 0,
+        kept: 0,
+      });
+
+      // A dpapi record in the forget file anyway (as no build writes it):
+      // forget-list drops it on Windows, and no helper runs.
+      const item = crypto.randomBytes(16).toString('hex');
+      fs.writeFileSync(
+        forgetFile(appRoot),
+        JSON.stringify({
+          version: 1,
+          deleted: [
+            {
+              id: 'old',
+              dir: path.join(appRoot, 'Profiles', 'old'),
+              items: [{ backend: 'dpapi', policy: 'unattended', item }],
+            },
+          ],
+        }),
+        { mode: 0o600 }
+      );
+      const pending = launch('home');
+      expect(pending.report.forgetPending).toBe(1);
+      await expect(
+        drainAfterFirstWindow({
+          resolver: {
+            getProfileLaunchReport: () => pending.report,
+            getActiveProfile: () => pending.profile,
+          },
+          runner,
+          log: quietLog,
+        })
+      ).resolves.toEqual({ forgotten: 0, kept: 0 });
+      expect(recordedItems(appRoot)).toEqual([]);
+      expect(runner.run).not.toHaveBeenCalled();
+      expect(made.runs.filter((run) => run.args.includes('forget'))).toEqual([]);
+    }, 120_000);
+  });
+
   /**
-   * The key store the drain's steps run against: the temporary keychain
-   * and the real helper on macOS; on Linux a directory of item files and a
+   * The key store the drain's steps run against: with the real helper, the
+   * temporary keychain on macOS or the private bus's Secret Service on
+   * Linux; on Linux without that bus, a directory of item files and a
    * stand-in helper.
    */
   function drainStore() {
@@ -333,29 +609,35 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
       return file;
     };
     const heldMarker = path.join(root, 'held.pid');
-    if (testKeychain) {
+    if (testKeychain || secretService) {
       return {
-        has: (item) =>
-          spawnSync(
-            'security',
-            ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', item, testKeychain],
-            {
-              stdio: 'ignore',
-            }
-          ).status === 0,
+        has: testKeychain
+          ? (item) =>
+              spawnSync(
+                'security',
+                ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', item, testKeychain],
+                {
+                  stdio: 'ignore',
+                }
+              ).status === 0
+          : secretServiceHolds,
         helper(kind) {
           if (kind === 'real') return sourceBinary;
           if (kind === 'held')
             return script('held', `#!/bin/sh\necho $$ > '${heldMarker}'\nexec sleep 60\n`);
-          // Killed after the Keychain removed the item, before it answered.
+          // Killed after the key store removed the item, before it answered.
           return script('killed', `#!/bin/sh\n'${sourceBinary}' "$@" > /dev/null\nkill -9 $$\n`);
         },
         heldMarker,
-        // What the Keychain gives a forget that races another process's
-        // delete of the same item: `errSecInvalidRecord` (-67701), outside
-        // the helper's table, so `backend`. It keeps the record, as 0013
-        // says any answer but ok and not_found does, and a later drain finds
-        // the item gone (or the other main's forget-done drops it first).
+        // What the key store gives a forget that races another process's
+        // delete of the same item. The Keychain: `errSecInvalidRecord`
+        // (-67701), outside the helper's table. The Secret Service: the
+        // item's object gone between the search and the delete, answered
+        // `UnknownMethod` or `UnknownObject`, which the helper reads as
+        // `backend`/`status` (or `not_found`). Either keeps the record, as
+        // 0013 says any answer but ok and not_found does, and a later drain
+        // finds the item gone (or the other main's forget-done drops it
+        // first).
         racedForget: ['{"ok":false,"error":"backend","reason":"status"}'],
         // A profile whose core made its quick-unlock item through main: the
         // profile, and the item its secrets file names.
@@ -463,7 +745,12 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
 
   /** keystore-main.js as main, its stdout collected. */
   function runMain(args) {
-    const child = spawn(process.execPath, [MAIN, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    // This run's environment, as Jest's setup left it: the private bus, or
+    // none (jest-no-user-bus.js).
+    const child = spawn(process.execPath, [MAIN, ...args], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: process.env,
+    });
     children.push(child);
     child.out = '';
     child.err = '';
@@ -515,8 +802,6 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
         getActiveProfile: () => opened.profile,
       },
       runner: createHelperRunner({ command: store.helper('real') }),
-      // The drain's own steps, whatever key store this runner stands up.
-      platform: 'darwin',
       log: quietLog,
     });
   }
@@ -652,7 +937,6 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
       await expect(
         drainForgetFile(appRoot, {
           runner: createHelperRunner({ command: store.helper('real') }),
-          platform: 'darwin',
           log: quietLog,
         })
       ).resolves.toEqual({ forgotten: left.length, kept: 0 });
@@ -663,107 +947,35 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
     }, 120_000);
   });
 
-  describeIfKeychain('macOS: the executor, with the temporary keychain', () => {
-    let store;
+  describeIfItemStore(
+    'the executor, with the temporary keychain (macOS) or the private bus (Linux)',
+    () => {
+      let store;
 
-    beforeEach(() => {
-      launch('home');
-      store = drainStore();
-    });
+      beforeEach(() => {
+        launch('home');
+        store = drainStore();
+      });
 
-    test("create, open and forget through main: the core's answers as for a key it holds", async () => {
-      const opened = launch('quick');
-      const identity = path.join(opened.profile.userDataDir, 'identity');
-      const runs = [];
-      const runner = createHelperRunner({
-        command: sourceBinary,
-        spawn: (command, args, options) => {
-          runs.push({ args, stdio: options.stdio });
-          return spawn(command, args, options);
-        },
-      });
-      let registered = null;
-      const client = core(identity, (c) => {
-        registered = registerKeystoreShell(c, { runner });
-      });
-      expect(registered).toBe(true);
-      await client.start();
-      const chrome = { caller: 'chrome' };
-      await client.request(
-        'vault.import',
-        {
-          password_b64: b64(PASSWORD),
-          mnemonic_b64: b64(ABANDON),
-          user_knows_password: false,
-          quick_unlock: true,
-        },
-        { caller: 'shell' }
-      );
-      await expect(client.request('quick_unlock.status', {}, chrome)).resolves.toEqual({
-        enabled: true,
-        policy: 'unattended',
-        available: true,
-      });
-      const [item] = namedItems(identity);
-      expect(store.has(item)).toBe(true);
-      expect(runs[0].args.slice(0, 7)).toEqual([
-        'keystore',
-        '--op',
-        'create',
-        '--policy',
-        'unattended',
-        '--item',
-        item,
-      ]);
-      expect(runs[0].args[7]).toBe('--reply-key');
-      expect(runs[0].args).toHaveLength(9);
-      expect(runs[0].stdio[0]).toBe('ignore');
-
-      await client.request('vault.lock', {}, chrome);
-      await expect(client.request('quick_unlock.unlock', {}, chrome)).resolves.toMatchObject({
-        addresses: { user_wallet: ABANDON_WALLET },
-      });
-      expect(runs.at(-1).args).toEqual(
-        expect.arrayContaining(['--op', 'open', '--item', item, '--reason', 'quick_unlock'])
-      );
-      const { mnemonic_b64: mnemonic } = await client.request(
-        'quick_unlock.export_mnemonic',
-        {},
-        chrome
-      );
-      expect(Buffer.from(mnemonic, 'base64').toString('utf8')).toBe(ABANDON);
-      expect(runs.at(-1).args).toEqual(expect.arrayContaining(['--reason', 'export']));
-
-      await expect(client.request('quick_unlock.disable', {}, chrome)).resolves.toEqual({});
-      await waitFor(
-        () => !store.has(item) && namedItems(identity).length === 0,
-        30_000,
-        'the forget'
-      );
-      expect(runs.at(-1).args).toEqual([
-        'keystore',
-        '--op',
-        'forget',
-        '--policy',
-        'unattended',
-        '--item',
-        item,
-      ]);
-      await expect(client.request('quick_unlock.status', {}, chrome)).resolves.toMatchObject({
-        enabled: false,
-      });
-    }, 120_000);
-
-    test.each(['disable', 'delete'])(
-      'main killed while a %s waits on its forget: the next open finishes it',
-      async (action) => {
-        const opened = launch(`held-${action}`);
+      test("create, open and forget through main: the core's answers as for a key it holds", async () => {
+        const opened = launch('quick');
         const identity = path.join(opened.profile.userDataDir, 'identity');
-        const first = core(identity, (c) =>
-          registerKeystoreShell(c, { runner: createHelperRunner({ command: sourceBinary }) })
-        );
-        await first.start();
-        await first.request(
+        const runs = [];
+        const runner = createHelperRunner({
+          command: sourceBinary,
+          spawn: (command, args, options) => {
+            runs.push({ args, stdio: options.stdio });
+            return spawn(command, args, options);
+          },
+        });
+        let registered = null;
+        const client = core(identity, (c) => {
+          registered = registerKeystoreShell(c, { runner });
+        });
+        expect(registered).toBe(true);
+        await client.start();
+        const chrome = { caller: 'chrome' };
+        await client.request(
           'vault.import',
           {
             password_b64: b64(PASSWORD),
@@ -773,47 +985,122 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
           },
           { caller: 'shell' }
         );
-        await stop(first);
+        await expect(client.request('quick_unlock.status', {}, chrome)).resolves.toEqual({
+          enabled: true,
+          policy: 'unattended',
+          available: true,
+        });
         const [item] = namedItems(identity);
         expect(store.has(item)).toBe(true);
-
-        const main = runMain([
-          'core',
-          sourceBinary,
-          store.helper('held'),
-          identity,
-          mockLockDir,
-          action,
-          PASSWORD,
+        expect(runs[0].args.slice(0, 7)).toEqual([
+          'keystore',
+          '--op',
+          'create',
+          '--policy',
+          'unattended',
+          '--item',
+          item,
         ]);
-        await waitFor(
-          () => fs.existsSync(store.heldMarker) && main.out.includes('answered\n'),
-          60_000,
-          'the held forget'
-        );
-        const heldPid = Number(fs.readFileSync(store.heldMarker, 'utf8'));
-        pids.push(heldPid);
-        // The change committed, and its key waits in the file's forget list.
-        expect(namedItems(identity)).toEqual([item]);
-        const corePid = Number(main.out.match(/^core (\d+)$/m)[1]);
-        main.kill('SIGKILL');
-        process.kill(heldPid, 'SIGKILL');
-        // The core sees main gone, and exits.
-        await waitFor(() => !isAlive(corePid), 30_000, 'the core to exit');
-        expect(store.has(item)).toBe(true);
+        expect(runs[0].args[7]).toBe('--reply-key');
+        expect(runs[0].args).toHaveLength(9);
+        expect(runs[0].stdio[0]).toBe('ignore');
 
-        const next = core(identity, (c) =>
-          registerKeystoreShell(c, { runner: createHelperRunner({ command: sourceBinary }) })
+        await client.request('vault.lock', {}, chrome);
+        await expect(client.request('quick_unlock.unlock', {}, chrome)).resolves.toMatchObject({
+          addresses: { user_wallet: ABANDON_WALLET },
+        });
+        expect(runs.at(-1).args).toEqual(
+          expect.arrayContaining(['--op', 'open', '--item', item, '--reason', 'quick_unlock'])
         );
-        await next.start();
+        const { mnemonic_b64: mnemonic } = await client.request(
+          'quick_unlock.export_mnemonic',
+          {},
+          chrome
+        );
+        expect(Buffer.from(mnemonic, 'base64').toString('utf8')).toBe(ABANDON);
+        expect(runs.at(-1).args).toEqual(expect.arrayContaining(['--reason', 'export']));
+
+        await expect(client.request('quick_unlock.disable', {}, chrome)).resolves.toEqual({});
         await waitFor(
           () => !store.has(item) && namedItems(identity).length === 0,
           30_000,
-          'the drain'
+          'the forget'
         );
-        await stop(next);
-      },
-      120_000
-    );
-  });
+        expect(runs.at(-1).args).toEqual([
+          'keystore',
+          '--op',
+          'forget',
+          '--policy',
+          'unattended',
+          '--item',
+          item,
+        ]);
+        await expect(client.request('quick_unlock.status', {}, chrome)).resolves.toMatchObject({
+          enabled: false,
+        });
+      }, 120_000);
+
+      test.each(['disable', 'delete'])(
+        'main killed while a %s waits on its forget: the next open finishes it',
+        async (action) => {
+          const opened = launch(`held-${action}`);
+          const identity = path.join(opened.profile.userDataDir, 'identity');
+          const first = core(identity, (c) =>
+            registerKeystoreShell(c, { runner: createHelperRunner({ command: sourceBinary }) })
+          );
+          await first.start();
+          await first.request(
+            'vault.import',
+            {
+              password_b64: b64(PASSWORD),
+              mnemonic_b64: b64(ABANDON),
+              user_knows_password: false,
+              quick_unlock: true,
+            },
+            { caller: 'shell' }
+          );
+          await stop(first);
+          const [item] = namedItems(identity);
+          expect(store.has(item)).toBe(true);
+
+          const main = runMain([
+            'core',
+            sourceBinary,
+            store.helper('held'),
+            identity,
+            mockLockDir,
+            action,
+            PASSWORD,
+          ]);
+          await waitFor(
+            () => fs.existsSync(store.heldMarker) && main.out.includes('answered\n'),
+            60_000,
+            'the held forget'
+          );
+          const heldPid = Number(fs.readFileSync(store.heldMarker, 'utf8'));
+          pids.push(heldPid);
+          // The change committed, and its key waits in the file's forget list.
+          expect(namedItems(identity)).toEqual([item]);
+          const corePid = Number(main.out.match(/^core (\d+)$/m)[1]);
+          main.kill('SIGKILL');
+          process.kill(heldPid, 'SIGKILL');
+          // The core sees main gone, and exits.
+          await waitFor(() => !isAlive(corePid), 30_000, 'the core to exit');
+          expect(store.has(item)).toBe(true);
+
+          const next = core(identity, (c) =>
+            registerKeystoreShell(c, { runner: createHelperRunner({ command: sourceBinary }) })
+          );
+          await next.start();
+          await waitFor(
+            () => !store.has(item) && namedItems(identity).length === 0,
+            30_000,
+            'the drain'
+          );
+          await stop(next);
+        },
+        120_000
+      );
+    }
+  );
 });
