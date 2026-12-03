@@ -113,7 +113,11 @@ RPC's budgets are widened to 30 s for these scans, since a full-history
 answer can take seconds. Ant itself hangs up on any chain request after 30 s
 since v0.5.80 (`RPC_REQUEST_TIMEOUT`, freedom-hq/ant#343) and halves its log
 window on that as on a range limit, so a scan that spends the quorum's budget
-and then falls through to Direct is past Ant's own deadline by then.
+and then falls through to Direct is past Ant's own deadline by then. This
+happens when a hung member makes the quorum time out; the quorum may take two
+budgets' worth of rounds (`LOG_SCAN_QUORUM_BUDGETS`) before Direct is asked,
+so a lower budget alone would not bring Direct's answer back in time. It is a
+known limit of v0.5.80, left unretuned until measured.
 
 Public RPCs cap the block span of one `eth_getLogs` differently (measured for
 #484: `rpc.gnosischain.com`, Tenderly, serves the full history; the

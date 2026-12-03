@@ -17,12 +17,18 @@ const MAX_RESPONSE = 16 * 1024 * 1024;
 const MAX_ACTIVE = 8;
 const MAX_LOG_LINE = 64 * 1024;
 const MAX_ERROR_MESSAGE = 500;
-// A wide log scan gets a longer quorum budget than an interactive read would:
-// a full-history answer can take seconds. It fits the bridge's 120 s deadline
-// with room for the router's own handling. Ant itself hangs up on any chain
-// request after 30 s since v0.5.80 (`RPC_REQUEST_TIMEOUT`, freedom-hq/ant#343)
-// and halves its log window on that as on a range limit, so a longer budget
-// here would go unheard.
+// A wide log scan gets a longer quorum and Direct budget than an interactive
+// read would: a full-history answer can take seconds. Known limit, not a safe
+// margin: Ant hangs up on any chain request after 30 s since v0.5.80
+// (`RPC_REQUEST_TIMEOUT`, freedom-hq/ant#343) and halves its log window on
+// that as on a range limit. This budget equals that 30 s, and the router may
+// spend up to two of it (chain-data-router.js LOG_SCAN_QUORUM_BUDGETS) on
+// quorum rounds before Direct is asked, so when a hung member makes the
+// quorum time out, Direct's answer arrives after Ant has gone and only the
+// bridge's 120 s deadline bounds it.
+// Lowering this alone does not fix that (two rounds plus Direct must fit in
+// 30 s); see docs/ant-chain-bridge.md, "Log scans: the quorum where it can
+// verify, direct RPC beyond it".
 const LOG_SCAN_QUORUM_TIMEOUT_MS = 30000;
 
 // Ant v0.5.80 `is_range_limit_error` (crates/ant-chain/src/discover.rs): its
