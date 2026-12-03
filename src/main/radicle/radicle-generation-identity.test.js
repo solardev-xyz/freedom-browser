@@ -27,7 +27,7 @@ const { useSimulatedGrantCore } = require('../../../test/helpers/simulated-grant
 const os = require('os');
 const path = require('path');
 const { loadMainModule } = require('../../../test/helpers/main-process-test-utils');
-const { fakeRadicled } = require('../../../test/helpers/fake-radicled');
+const { fakeRadicled, startResult } = require('../../../test/helpers/fake-radicled');
 
 const DERIVED_DID = 'did:key:z6MkderivedFromTheVaultMnemonic00000000000000';
 const DERIVED_NID = 'z6MkderivedFromTheVaultMnemonic00000000000000';
@@ -130,11 +130,14 @@ function serviceScript() {
       child.result(message.id, child.radIdentity);
     },
     start: (message, child) =>
-      child.result(message.id, {
-        did: child.radIdentity.did,
-        nid: child.radIdentity.nid,
-        alias: message.params?.alias ?? null,
-      }),
+      child.result(
+        message.id,
+        startResult(message, {
+          did: child.radIdentity.did,
+          nid: child.radIdentity.nid,
+          alias: message.params?.alias ?? null,
+        })
+      ),
     write: (message, child) => child.result(message.id, { id: 'c'.repeat(40) }),
     read: (message, child) => {
       if (message.params?.op !== 'identity') {

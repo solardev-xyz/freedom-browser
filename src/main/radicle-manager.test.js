@@ -222,8 +222,13 @@ function loadManager(options = {}) {
   // does. And Tor's endpoint, as tor-manager offers it to Radicle.
   let settings = { routeRadicleThroughTor: false, ...options.settings };
   const settingsListeners = new Set();
+  // `failSettingsReads(true)` makes each read throw, as an unreadable file.
+  let settingsFail = false;
   jest.doMock('./settings-store', () => ({
-    loadSettings: () => settings,
+    loadSettings: () => {
+      if (settingsFail) throw new Error('unreadable settings');
+      return settings;
+    },
     onSettingsChanged: (listener) => {
       settingsListeners.add(listener);
       return () => settingsListeners.delete(listener);
@@ -255,6 +260,9 @@ function loadManager(options = {}) {
     statusSend,
     withRadicleGate,
     changeSettings,
+    failSettingsReads: (on) => {
+      settingsFail = on;
+    },
     tor,
     radicledNode,
     node: (n = -1) => radicledNode.nodes.at(n),
@@ -767,26 +775,24 @@ describe('Allow seeding from private windows (0008, question 11)', () => {
   });
 
   // Codex round 1 on #1339: a Seed answers the prompt's own wording. The
-  // inventory setting (0008, question 12) changing while the prompt is open,
-  // from another window, gets a fresh prompt with the wording that now holds,
-  // never a seed the user wasn't told about. Until that setting exists, its
-  // read is the test hook's.
+  // inventory setting, "Don't announce what I seed" (0008, question 12;
+  // `announceRadicleSeeds`), changing while the prompt is open, from another
+  // window, gets a fresh prompt with the wording that now holds, never a seed
+  // the user wasn't told about.
   const STAYS = `${RID}\n\nIt stays in this profile after the private window closes`;
   const ANNOUNCED = `${STAYS}, and your Radicle node announces it to its peers.`;
-  const UNANNOUNCED = `${STAYS}.`;
+  const UNANNOUNCED = `${STAYS}. Your Radicle node doesn't announce it to its peers, though the peers it fetches it from see the request.`;
   const details = (ctx) => ctx.dialog.showMessageBox.mock.calls.map(([, prompt]) => prompt.detail);
 
   test.each([
     ['off to on', false, UNANNOUNCED, ANNOUNCED],
     ['on to off', true, ANNOUNCED, UNANNOUNCED],
   ])('on: announcing turned %s while the prompt is open is asked about again, then seeded', async (_label, before, first, second) => {
-    const ctx = await running({ settings: ON });
-    let announced = before;
-    ctx.mod._setSeedsAnnouncedForTests(() => announced);
+    const ctx = await running({ settings: { ...ON, announceRadicleSeeds: before } });
     ctx.dialog.showMessageBox
       .mockImplementationOnce(async () => {
         // Another window switches announcing while this prompt waits.
-        announced = !before;
+        ctx.changeSettings({ announceRadicleSeeds: !before });
         expect(ctx.embedded.cloneRepoWithProgress).not.toHaveBeenCalled();
         return { response: 1 };
       })
@@ -801,11 +807,11 @@ describe('Allow seeding from private windows (0008, question 11)', () => {
   });
 
   test('on: the fresh prompt can be cancelled, and changes again are asked about again', async () => {
-    const ctx = await running({ settings: ON });
+    const ctx = await running({ settings: { ...ON, announceRadicleSeeds: false } });
     let announced = false;
-    ctx.mod._setSeedsAnnouncedForTests(() => announced);
     const flip = async () => {
       announced = !announced;
+      ctx.changeSettings({ announceRadicleSeeds: announced });
       return { response: 1 };
     };
     // Two changes, each answered with Seed, then Cancel on the third prompt.
@@ -833,11 +839,9 @@ describe('Allow seeding from private windows (0008, question 11)', () => {
   test('on: the seeding setting turned off while the prompt is open refuses, announcing changed or not', async () => {
     for (const announcingChanges of [false, true]) {
       const ctx = await running({ settings: ON });
-      let announced = true;
-      ctx.mod._setSeedsAnnouncedForTests(() => announced);
       ctx.dialog.showMessageBox.mockImplementationOnce(async () => {
         ctx.changeSettings({ allowPrivateRadicleSeeding: false });
-        if (announcingChanges) announced = false;
+        if (announcingChanges) ctx.changeSettings({ announceRadicleSeeds: false });
         return { response: 1 };
       });
       await expect(ctx.seed({ sender: ctx.guest })).resolves.toEqual(REFUSED);
@@ -850,10 +854,8 @@ describe('Allow seeding from private windows (0008, question 11)', () => {
 
   test('on: announcing changed and the window gone by the answer: refused, with no one to ask again', async () => {
     const ctx = await running({ settings: ON });
-    let announced = true;
-    ctx.mod._setSeedsAnnouncedForTests(() => announced);
     ctx.dialog.showMessageBox.mockImplementationOnce(async () => {
-      announced = false;
+      ctx.changeSettings({ announceRadicleSeeds: false });
       ctx.privateWindow.isDestroyed = () => true;
       return { response: 1 };
     });
@@ -868,7 +870,6 @@ describe('Allow seeding from private windows (0008, question 11)', () => {
   test('on: the window destroyed while the prompt is open, announcing unchanged: refused, nothing seeded', async () => {
     for (const response of [1, 0]) {
       const ctx = await running({ settings: ON });
-      ctx.mod._setSeedsAnnouncedForTests(() => true);
       ctx.dialog.showMessageBox.mockImplementationOnce(async () => {
         ctx.privateWindow.isDestroyed = () => true;
         return { response };
@@ -884,11 +885,11 @@ describe('Allow seeding from private windows (0008, question 11)', () => {
   // changing after every answer is refused after the third, the window's
   // prompt is released, and a fresh seed can start.
   test('on: announcing changed after every answer: three prompts, then refused, and a fresh seed works', async () => {
-    const ctx = await running({ settings: ON });
+    const ctx = await running({ settings: { ...ON, announceRadicleSeeds: false } });
     let announced = false;
-    ctx.mod._setSeedsAnnouncedForTests(() => announced);
     ctx.dialog.showMessageBox.mockImplementation(async () => {
       announced = !announced;
+      ctx.changeSettings({ announceRadicleSeeds: announced });
       return { response: 1 };
     });
     await expect(ctx.seed({ sender: ctx.guest })).resolves.toEqual({
@@ -903,7 +904,8 @@ describe('Allow seeding from private windows (0008, question 11)', () => {
     expect(ctx.embedded.cloneRepoWithProgress).not.toHaveBeenCalled();
     expect(ctx.guest.send).not.toHaveBeenCalled();
 
-    // The setting settles: a fresh seed is asked about once, and starts.
+    // The setting settles (announcing, after the third flip): a fresh seed
+    // is asked about once, and starts.
     ctx.dialog.showMessageBox.mockReset();
     ctx.dialog.showMessageBox.mockResolvedValue({ response: 1 });
     const started = await ctx.seed({ sender: ctx.guest });
@@ -913,21 +915,22 @@ describe('Allow seeding from private windows (0008, question 11)', () => {
     expect(ctx.embedded.cloneRepoWithProgress).toHaveBeenCalledTimes(1);
   });
 
-  test('a read of the announcing state that fails, or answers anything but false, words the prompt as announced', async () => {
+  test("the prompt reads Don't announce what I seed: worded as announced unless announceRadicleSeeds is false, or when the read fails", async () => {
     const ctx = await running({ settings: ON, dialog: seedAnswer() });
-    for (const read of [
-      () => {
-        throw new Error('unreadable');
-      },
-      () => undefined,
-      () => 'no',
-    ]) {
-      ctx.mod._setSeedsAnnouncedForTests(read);
+    expect(ctx.mod.privateSeedPrompt(RID).detail).toBe(ANNOUNCED);
+    for (const value of [true, undefined, null, 'false', 0]) {
+      ctx.changeSettings({ announceRadicleSeeds: value });
       expect(ctx.mod.privateSeedPrompt(RID).detail).toBe(ANNOUNCED);
     }
-    ctx.mod._setSeedsAnnouncedForTests(() => false);
+    ctx.changeSettings({ announceRadicleSeeds: false });
     expect(ctx.mod.privateSeedPrompt(RID).detail).toBe(UNANNOUNCED);
-    ctx.mod._setSeedsAnnouncedForTests();
+    // The node's own mode reads the same setting the same way.
+    expect(ctx.node().options.network.inventory()).toBe('none');
+    ctx.failSettingsReads(true);
+    expect(ctx.mod.privateSeedPrompt(RID).detail).toBe(ANNOUNCED);
+    expect(ctx.node().options.network.inventory()).toBe('announce');
+    ctx.failSettingsReads(false);
+    ctx.changeSettings({ announceRadicleSeeds: true });
     expect(ctx.mod.privateSeedPrompt(RID).detail).toBe(ANNOUNCED);
   });
 
@@ -1038,10 +1041,11 @@ describe('Allow seeding from private windows (0008, question 11)', () => {
       cancelId: 0,
       noLink: true,
     });
-    // The wording for a node that announces nothing (the inventory
-    // setting, 0008 question 12, a later step).
+    // The wording for a node that announces nothing ("Don't announce what I
+    // seed" on, 0008 question 12): not announced, though the peers it
+    // fetches from see the request.
     expect(ctx.mod.privateSeedPrompt(RID, { announced: false }).detail).toBe(
-      `${RID}\n\nIt stays in this profile after the private window closes.`
+      `${RID}\n\nIt stays in this profile after the private window closes. Your Radicle node doesn't announce it to its peers, though the peers it fetches it from see the request.`
     );
   });
 });
@@ -1724,6 +1728,57 @@ describe('the freedom-radicled node', () => {
     ctx.node().resolveStart(true);
     await started;
     await ctx.mod.stopRadicle();
+  });
+
+  // Don't announce what I seed (freedom-core design 0008, question 12): the
+  // node's inventory mode comes from its network source, and the setting
+  // moving is a change its listeners hear, as the Tor setting's is, so the
+  // running node's process restarts (radicled-node.test.js).
+  test("Don't announce what I seed: the node's inventory mode is announceRadicleSeeds', and the setting moving is a change", async () => {
+    const ctx = load();
+    const started = ctx.mod.startRadicle();
+    await flush();
+    const network = ctx.node().options.network;
+    expect(network.inventory()).toBe('announce');
+    const heard = [];
+    const stop = network.subscribe((policy) => heard.push(policy));
+    // Another setting, or the same value again, is no change.
+    ctx.changeSettings({ routeIpfsThroughTor: true, allowPrivateRadicleSeeding: true });
+    ctx.changeSettings({ announceRadicleSeeds: true });
+    expect(heard).toEqual([]);
+    ctx.changeSettings({ announceRadicleSeeds: false });
+    expect(heard).toEqual([{ mode: 'direct' }]);
+    expect(network.inventory()).toBe('none');
+    ctx.changeSettings({ announceRadicleSeeds: false });
+    expect(heard).toHaveLength(1);
+    ctx.changeSettings({ announceRadicleSeeds: true });
+    expect(heard).toHaveLength(2);
+    expect(network.inventory()).toBe('announce');
+    stop();
+    ctx.node().resolveStart(true);
+    await started;
+    await ctx.mod.stopRadicle();
+  });
+
+  test("Don't announce what I seed changed while no node runs: nothing starts, and the next start reads it", async () => {
+    const ctx = load({ settings: { announceRadicleSeeds: false } });
+    // Before any start: no node, and nothing to hear it.
+    ctx.changeSettings({ announceRadicleSeeds: true });
+    ctx.changeSettings({ announceRadicleSeeds: false });
+    expect(ctx.radicledNode.nodes).toHaveLength(0);
+    const started = ctx.mod.startRadicle();
+    await flush();
+    ctx.node().resolveStart(true);
+    await started;
+    expect(ctx.node().options.network.inventory()).toBe('none');
+    await ctx.mod.stopRadicle();
+    // Stopped: a change starts nothing.
+    ctx.changeSettings({ announceRadicleSeeds: true });
+    await flush();
+    expect(ctx.radicledNode.nodes).toHaveLength(1);
+    expect(ctx.node().startCalls).toBe(1);
+    expect(ctx.mod.getCurrentStatus().status).toBe('stopped');
+    expect(ctx.node().options.network.inventory()).toBe('announce');
   });
 
   test('a node waiting for Tor says so, and stays starting', async () => {

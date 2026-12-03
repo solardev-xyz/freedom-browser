@@ -8,6 +8,8 @@
 const {
   RadicleNetwork,
   routesRadicleThroughTor,
+  announcesRadicleSeeds,
+  inventoryFor,
   policySource,
   networkArg,
   reportsPolicy,
@@ -42,6 +44,58 @@ describe('the setting', () => {
     ]) {
       expect(routesRadicleThroughTor(settings)).toBe(false);
     }
+  });
+});
+
+// "Don't announce what I seed" (0008, question 12): only announceRadicleSeeds
+// false stops the node announcing, as the settings store reads it.
+describe('the inventory setting', () => {
+  test('only announceRadicleSeeds, exactly false, stops announcing; anything else announces', () => {
+    expect(announcesRadicleSeeds({ announceRadicleSeeds: false })).toBe(false);
+    for (const settings of [
+      {},
+      null,
+      undefined,
+      { announceRadicleSeeds: true },
+      { announceRadicleSeeds: 'false' },
+      { announceRadicleSeeds: 0 },
+      { announceRadicleSeeds: null },
+      { routeRadicleThroughTor: true },
+    ]) {
+      expect(announcesRadicleSeeds(settings)).toBe(true);
+    }
+  });
+
+  test("rad.start's mode: none only for false, announce otherwise", () => {
+    expect(inventoryFor(false)).toBe('none');
+    for (const announces of [true, undefined, null, 'false', 0]) {
+      expect(inventoryFor(announces)).toBe('announce');
+    }
+  });
+
+  test('RadicleNetwork: announce by default; none while the setting says false; announce when its read throws', () => {
+    expect(new RadicleNetwork().inventory()).toBe('announce');
+    let announces = false;
+    const network = new RadicleNetwork({ announcesSeeds: () => announces });
+    expect(network.inventory()).toBe('none');
+    announces = true;
+    expect(network.inventory()).toBe('announce');
+    const unreadable = new RadicleNetwork({
+      announcesSeeds: () => {
+        throw new Error('unreadable');
+      },
+    });
+    expect(unreadable.inventory()).toBe('announce');
+  });
+
+  test("its change is heard as the route's is, the policy unchanged", () => {
+    let announces = true;
+    const network = new RadicleNetwork({ announcesSeeds: () => announces });
+    const heard = [];
+    network.subscribe((policy) => heard.push([policy, network.inventory()]));
+    announces = false;
+    network.changed();
+    expect(heard).toEqual([[{ mode: 'direct' }, 'none']]);
   });
 });
 
@@ -160,6 +214,9 @@ describe('policySource', () => {
     expect(listener).not.toHaveBeenCalled();
     expect(policySource(undefined).current()).toEqual({ mode: 'direct' });
     expect(policySource(null).current()).toEqual({ mode: 'direct' });
+    // A fixed policy announces, as Radicle does.
+    expect(fixed.inventory()).toBe('announce');
+    expect(policySource(undefined).inventory()).toBe('announce');
   });
 });
 

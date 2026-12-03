@@ -92,6 +92,20 @@ const DEFAULT_SETTINGS = {
   // future "everything through Tor" mode would turn both on. It applies at
   // once: the node's process restarts under the new policy.
   routeRadicleThroughTor: false,
+  // Announce what the Radicle node seeds (freedom-core design 0008,
+  // `rad.start`'s `inventory`, question 12). True by default, as Radicle
+  // works: the node's signed inventory lists the repositories it seeds.
+  // False is Settings → Advanced → "Don't announce what I seed" on: the node
+  // starts with the inventory `none`, so other nodes aren't told what it
+  // seeds (an empty signed inventory, a match-all subscription, no refs
+  // announcement after a fetch, no relay), while it still serves a
+  // repository to a node that asks for it, and still announces the refs of
+  // the user's own issues and comments. It applies at once: the node's
+  // process restarts with the new mode. Only `false` turns it off, a save
+  // takes only a boolean, and over IPC only Settings or the chrome may write
+  // it (ipc-sender-policy.js): turning it back on tells peers what the node
+  // seeds.
+  announceRadicleSeeds: true,
   // Allow seeding from private windows (freedom-core design 0008, "Private
   // windows", question 11): when true, a seed the user starts from a private
   // window, and confirms in main's prompt, works as a normal window's: the
@@ -310,6 +324,7 @@ function withDefaults(parsed) {
   settings.enableAi = parsed.enableAi === true;
   settings.loadOnlyVerifiedContent = parsed.loadOnlyVerifiedContent === true;
   settings.allowPrivateRadicleSeeding = parsed.allowPrivateRadicleSeeding === true;
+  settings.announceRadicleSeeds = parsed.announceRadicleSeeds !== false;
   settings.aiInvitationDismissed = normalizeAiInvitationDismissed(parsed.aiInvitationDismissed);
   return settings;
 }
@@ -429,6 +444,7 @@ function saveSettings(newSettings) {
         if (key === 'enableAi' && typeof newSettings[key] !== 'boolean') continue;
         if (key === 'loadOnlyVerifiedContent' && typeof newSettings[key] !== 'boolean') continue;
         if (key === 'allowPrivateRadicleSeeding' && typeof newSettings[key] !== 'boolean') continue;
+        if (key === 'announceRadicleSeeds' && typeof newSettings[key] !== 'boolean') continue;
         if (key === 'aiInvitationDismissed' && !isAiInvitationDismissed(newSettings[key])) continue;
 
         if (key === 'shortcutOverrides') {

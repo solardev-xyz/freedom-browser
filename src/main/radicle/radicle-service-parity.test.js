@@ -31,7 +31,7 @@ const os = require('os');
 const path = require('path');
 const { useSimulatedGrantCore } = require('../../../test/helpers/simulated-grant-core');
 const { loadMainModule } = require('../../../test/helpers/main-process-test-utils');
-const { fakeRadicled } = require('../../../test/helpers/fake-radicled');
+const { fakeRadicled, startResult } = require('../../../test/helpers/fake-radicled');
 
 const DID = 'did:key:z6MkderivedFromTheVaultMnemonic00000000000000';
 const NID = 'z6MkderivedFromTheVaultMnemonic00000000000000';
@@ -135,11 +135,14 @@ function load() {
       child.result(message.id, { did: DID, nid: NID, ephemeral: false }),
     // As the service: the alias it is sent names only a home that has none.
     start: (message, child) =>
-      child.result(message.id, {
-        did: DID,
-        nid: NID,
-        alias: configAlias() ?? message.params?.alias ?? null,
-      }),
+      child.result(
+        message.id,
+        startResult(message, {
+          did: DID,
+          nid: NID,
+          alias: configAlias() ?? message.params?.alias ?? null,
+        })
+      ),
     read: (message, child) => {
       const listing = listings[message.params.op];
       if (typeof listing === 'function') return listing(message, child);

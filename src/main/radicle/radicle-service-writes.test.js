@@ -27,7 +27,7 @@ const { useSimulatedGrantCore, testPage } = require('../../../test/helpers/simul
 const os = require('os');
 const path = require('path');
 const { loadMainModule } = require('../../../test/helpers/main-process-test-utils');
-const { fakeRadicled } = require('../../../test/helpers/fake-radicled');
+const { fakeRadicled, startResult } = require('../../../test/helpers/fake-radicled');
 
 const DID = 'did:key:z6MkderivedFromTheVaultMnemonic00000000000000';
 const NID = 'z6MkderivedFromTheVaultMnemonic00000000000000';
@@ -166,7 +166,10 @@ function load() {
     identity: (message, child) =>
       child.result(message.id, { did: DID, nid: NID, ephemeral: false }),
     start: (message, child) =>
-      child.result(message.id, { did: DID, nid: NID, alias: message.params?.alias ?? null }),
+      child.result(
+        message.id,
+        startResult(message, { did: DID, nid: NID, alias: message.params?.alias ?? null })
+      ),
     write: (message, child) => {
       const answer = writeAnswers.shift();
       if (answer) answer(message, child);

@@ -9,7 +9,7 @@
  * On a named catalog profile laid out as a packaged build lays it out, with
  * a test vault whose derived Radicle key is known (the `abandon … about`
  * mnemonic):
- * - **the switch, from a home an older build's add-on used:** the core's
+ * - **the switch, from a home an older build's add-on used:** the vault's
  *   derived key file in `keys/`, and a control socket that add-on left when
  *   it was killed. The start removes the socket under the real `hold-lock`,
  *   the service answers `key_file_present`, the core switches the home (no
@@ -26,6 +26,11 @@
  * - **a change of policy** (plan B18): Tor's endpoint moving shuts the
  *   process down and starts one under the new endpoint, which its hello
  *   reports; Tor's withdrawal changes nothing;
+ * - **the inventory mode** ("Don't announce what I seed", 0008, `rad.start`'s
+ *   `inventory`): the service takes `none` and echoes it, and starts its node
+ *   with it; the setting's change shuts the process down and starts one with
+ *   `announce`, taken and echoed too. It needs a radicled with
+ *   solardev-xyz/freedom-core#560: 0.2.0 refuses the param;
  * - **a locked vault:** nothing is spawned until the core's
  *   `vault.unlocked`, then the node starts, with no switch;
  * - **no vault:** after the vault's deletion, a throwaway key, and no key
@@ -58,6 +63,7 @@ const { getLockDir } = require('../service-locks');
 const { RadicledNode } = require('./radicled-node');
 const { RadicleNetwork } = require('./radicle-network');
 const { fakeTorEndpoint } = require('../../../test/helpers/fake-tor-endpoint');
+const { writeKeyPair } = require('../../../test/helpers/radicle-fixture');
 
 const radicled = process.env.FREEDOM_RADICLED_PATH;
 const cored = process.env.FREEDOM_CORED_PATH;
@@ -251,8 +257,10 @@ describeIfBinaries('the Radicle node on the real freedom-radicled and freedom-co
     async () => {
       const derived = await vaultBackend.addresses();
       // The home an older build's add-on left: a configuration that names
-      // no peer, the core's derived key file (the key-file form of
-      // nodes.write_identity), and the control socket of the add-on, killed.
+      // no peer, the vault's derived key pair as that build wrote it, and
+      // the control socket of the add-on, killed. The test writes the key
+      // pair itself (the core no longer does), so the key crosses none of
+      // main's pipes and none of its logs.
       fs.mkdirSync(home(), { recursive: true, mode: 0o700 });
       fs.writeFileSync(
         path.join(home(), 'config.json'),
@@ -261,11 +269,7 @@ describeIfBinaries('the Radicle node on the real freedom-radicled and freedom-co
           node: { alias: ALIAS, connect: [], peers: { type: 'static' } },
         })
       );
-      const written = await vaultBackend.writeNodeIdentity(
-        { node: 'radicle', home: home(), alias: ALIAS },
-        crypto.randomUUID()
-      );
-      expect(written.status).toBe('installed');
+      writeKeyPair(home(), radicleSeed(ABANDON), ALIAS);
       expect(fs.existsSync(path.join(home(), 'keys', 'radicle'))).toBe(true);
       fs.mkdirSync(path.join(home(), 'node'), { recursive: true });
       const socket = path.join(home(), 'node', 'control.sock');
@@ -352,15 +356,9 @@ describeIfBinaries('the Radicle node on the real freedom-radicled and freedom-co
       expect(running.isUp()).toBe(true);
 
       // Stopped: its exit frees the gate. A key pair, as an older build's
-      // add-on kept, is back in keys/ (the key-file form of the write), for
-      // the change to remove.
+      // add-on kept, is back in keys/, for the change to remove.
       await running.stop();
-      await expect(
-        vaultBackend.writeNodeIdentity(
-          { node: 'radicle', home: home(), alias: ALIAS },
-          crypto.randomUUID()
-        )
-      ).resolves.toMatchObject({ status: 'installed' });
+      writeKeyPair(home(), radicleSeed(ABANDON), ALIAS);
       expect(fs.existsSync(path.join(keys, 'radicle'))).toBe(true);
       expect(fs.existsSync(path.join(keys, 'radicle.pub'))).toBe(true);
 
@@ -409,6 +407,98 @@ describeIfBinaries('the Radicle node on the real freedom-radicled and freedom-co
 
       // Tor going down is no change: the process stays, and fails closed.
       tor.offer(null);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(radicledSpawns).toBe(before + 1);
+      expect(node.isUp()).toBe(true);
+    },
+    TEST_MS
+  );
+
+  test(
+    "the inventory mode: a start with none is taken, echoed and run; the setting's change restarts the process, and announce is taken, echoed and run too",
+    async () => {
+      /** The JSON messages in `chunks`, one direction of a pipe's frames
+       * (frame.js: a u32 length, a kind, then the payload; 0x01 is JSON). */
+      const messages = (chunks) => {
+        const bytes = Buffer.concat(chunks);
+        const out = [];
+        for (let at = 0; at + 5 <= bytes.length;) {
+          const length = bytes.readUInt32BE(at);
+          if (bytes[at + 4] === 0x01) {
+            out.push(JSON.parse(bytes.subarray(at + 5, at + 4 + length).toString('utf8')));
+          }
+          at += 4 + length;
+        }
+        return out;
+      };
+      // Each serve process's pipes, apart: what main sent, what the service
+      // answered, and the service's log lines.
+      const processes = [];
+      const spawnApart = (command, args, options) => {
+        const child = radicledSpawn(command, args, options);
+        if (args[0] !== 'serve') return child;
+        const pipes = { sent: [], answered: [], logged: [] };
+        processes.push(pipes);
+        const write = child.stdin.write.bind(child.stdin);
+        child.stdin.write = (chunk, ...rest) => {
+          pipes.sent.push(Buffer.from(chunk));
+          return write(chunk, ...rest);
+        };
+        child.stdout.on('data', (chunk) => pipes.answered.push(Buffer.from(chunk)));
+        child.stderr.on('data', (chunk) => pipes.logged.push(Buffer.from(chunk)));
+        return child;
+      };
+      /** `pipes`' rad.start: its params, its reply, and the service's own
+       * log line for the node's start. */
+      const startOf = (pipes) => {
+        const request = messages(pipes.sent).find((m) => m.method === 'rad.start');
+        const reply = messages(pipes.answered).find(
+          (m) => m.type === 'response' && m.id === request?.id
+        );
+        const logged = Buffer.concat(pipes.logged)
+          .toString('utf8')
+          .split('\n')
+          .filter((line) => line.includes('starting the node'));
+        return { params: request?.params, result: reply?.result, logged };
+      };
+
+      const tor = fakeTorEndpoint();
+      tor.offer({ ip: '127.0.0.1', port: socksPort });
+      const setting = { announces: false };
+      const network = new RadicleNetwork({
+        routesThroughTor: () => true,
+        announcesSeeds: () => setting.announces,
+        tor,
+      });
+      const node = newNode({ network, spawn: spawnApart });
+      await expect(node.start()).resolves.toBe(true);
+      const before = radicledSpawns;
+      expect(processes).toHaveLength(1);
+      const first = startOf(processes[0]);
+      expect(first.params).toEqual({ alias: ALIAS, inventory: 'none' });
+      expect(first.result).toMatchObject({ alias: ALIAS, inventory: 'none' });
+      expect(first.logged).toHaveLength(1);
+      expect(first.logged[0]).toContain('"inventory":"none"');
+      const derived = await vaultBackend.addresses();
+      expect(node.activeIdentity()).toMatchObject({ did: derived.radicle.did, ephemeral: false });
+
+      // The setting turned off: the process goes, and one starts announcing.
+      setting.announces = true;
+      network.changed();
+      expect(node.isUp()).toBe(false);
+      await until(() => node.state === 'running' && node.isUp());
+      expect(radicledSpawns).toBe(before + 1);
+      expect(processes).toHaveLength(2);
+      const second = startOf(processes[1]);
+      expect(second.params).toEqual({ alias: ALIAS, inventory: 'announce' });
+      expect(second.result).toMatchObject({ alias: ALIAS, inventory: 'announce' });
+      expect(second.logged).toHaveLength(1);
+      expect(second.logged[0]).toContain('"inventory":"announce"');
+      expect(messages(processes[0].sent).some((m) => m.method === 'rad.shutdown')).toBe(true);
+      expect(node.activeIdentity()).toMatchObject({ did: derived.radicle.did, ephemeral: false });
+
+      // The same mode again changes nothing.
+      network.changed();
       await new Promise((resolve) => setTimeout(resolve, 1_000));
       expect(radicledSpawns).toBe(before + 1);
       expect(node.isUp()).toBe(true);

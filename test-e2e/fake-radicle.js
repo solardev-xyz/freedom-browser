@@ -33,7 +33,7 @@ const startFakeRadicle = (electronApp) =>
     async (_electron, { root, identity }) => {
       const load = process.mainModule.require;
       const nodeModule = load(`${root}/src/main/radicle/radicled-node`);
-      const { fakeRadicled } = load(`${root}/test/helpers/fake-radicled`);
+      const { fakeRadicled, startResult } = load(`${root}/test/helpers/fake-radicled`);
       // clones: the RIDs of the clones with progress the service took, in
       // order; seeded: its seeding policies; unseeded: each `rad.unseed`'s
       // RID; writes: each `rad.write`, `{ op, args }`; runs: the clones
@@ -90,11 +90,10 @@ const startFakeRadicle = (electronApp) =>
             ephemeral: Boolean(message.params?.ephemeral),
           }),
         start: (message, child) =>
-          child.result(message.id, {
-            did: identity.did,
-            nid: identity.nid,
-            alias: identity.alias,
-          }),
+          child.result(
+            message.id,
+            startResult(message, { did: identity.did, nid: identity.nid, alias: identity.alias })
+          ),
         connect_seeds: (message, child) =>
           child.result(message.id, { connected: 0, target: 0, targetReached: true }),
         clone: (message, child) => {

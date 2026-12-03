@@ -47,6 +47,7 @@ describe('settings-store', () => {
         startTorAtLaunch: false,
         routeIpfsThroughTor: false,
         routeRadicleThroughTor: false,
+        announceRadicleSeeds: true,
         allowPrivateRadicleSeeding: false,
         autoUpdate: true,
         showBookmarkBar: false,
@@ -110,6 +111,40 @@ describe('settings-store', () => {
     const persisted = JSON.parse(fs.readFileSync(path.join(userDataDir, 'settings.json'), 'utf-8'));
     expect(persisted.allowPrivateRadicleSeeding).toBe(false);
     expect(loadSettingsStore({ userDataDir }).mod.loadSettings().allowPrivateRadicleSeeding).toBe(false);
+  });
+
+  // Don't announce what I seed (freedom-core design 0008, question 12):
+  // announcing unless the file holds `false`, and a save takes only a boolean.
+  test.each([undefined, 'false', 0, null, true])("the node announces what it seeds unless the file holds false (stored %p)", value => {
+    fs.writeFileSync(path.join(userDataDir, 'settings.json'), JSON.stringify({ announceRadicleSeeds: value }));
+    const { mod } = loadSettingsStore({ userDataDir });
+    expect(mod.loadSettings().announceRadicleSeeds).toBe(true);
+    expect(mod.saveSettings({ announceRadicleSeeds: false })).toBe(true);
+    expect(mod.loadSettings().announceRadicleSeeds).toBe(false);
+    for (const junk of ['true', 1, null, {}]) {
+      mod.saveSettings({ announceRadicleSeeds: junk });
+      expect(mod.loadSettings().announceRadicleSeeds).toBe(false);
+    }
+    const persisted = JSON.parse(fs.readFileSync(path.join(userDataDir, 'settings.json'), 'utf-8'));
+    expect(persisted.announceRadicleSeeds).toBe(false);
+    expect(loadSettingsStore({ userDataDir }).mod.loadSettings().announceRadicleSeeds).toBe(false);
+    mod.saveSettings({ announceRadicleSeeds: true });
+    expect(loadSettingsStore({ userDataDir }).mod.loadSettings().announceRadicleSeeds).toBe(true);
+  });
+
+  test("the inventory setting's change reaches the change listeners, with the value before it", () => {
+    const { mod } = loadSettingsStore({ userDataDir });
+    const heard = [];
+    mod.onSettingsChanged((merged, previous) =>
+      heard.push([merged.announceRadicleSeeds, previous.announceRadicleSeeds])
+    );
+    expect(mod.saveSettings({ announceRadicleSeeds: false })).toBe(true);
+    expect(mod.saveSettings({ announceRadicleSeeds: 'true' })).toBe(true);
+    expect(mod.saveSettings({ announceRadicleSeeds: true })).toBe(true);
+    expect(heard).toEqual([
+      [false, true],
+      [true, false],
+    ]);
   });
 
   // #881: a dismissal records the setup step it hid, so later steps still show.
@@ -824,6 +859,34 @@ describe('settings-store', () => {
     expect(save(page('rad-browser.html'), { allowPrivateRadicleSeeding: false })).toBe(false);
     expect(save(sender('window', CHROME_INDEX), { allowPrivateRadicleSeeding: false })).toBe(true);
     expect(mod.loadSettings().allowPrivateRadicleSeeding).toBe(false);
+  });
+
+  // Don't announce what I seed (freedom-core design 0008, question 12):
+  // turned off again, the node tells its peers what it seeds, so no internal
+  // page but Settings may switch it, the Radicle viewer included.
+  test("only Settings or the chrome can change Don't announce what I seed over IPC", async () => {
+    const { pathToFileURL } = require('url');
+    const { CHROME_INDEX, PAGES_DIR } = require('./ipc-sender-policy');
+    const ipcMain = createIpcMainMock();
+    const { mod, logger } = loadSettingsStore({ userDataDir, ipcMain });
+    mod.registerSettingsIpc();
+    const save = ipcMain.handlers.get(IPC.SETTINGS_SAVE);
+    const sender = (type, file) => {
+      const mainFrame = { url: pathToFileURL(file).href };
+      return { sender: { getType: () => type, mainFrame }, senderFrame: mainFrame };
+    };
+    const page = (name) => sender('webview', path.join(PAGES_DIR, name));
+
+    expect(save(page('settings.html'), { announceRadicleSeeds: false })).toBe(true);
+    expect(mod.loadSettings().announceRadicleSeeds).toBe(false);
+    for (const name of ['rad-browser.html', 'home.html', 'history.html', 'error.html']) {
+      expect(save(page(name), { announceRadicleSeeds: true })).toBe(false);
+      expect(save(page(name), { announceRadicleSeeds: true, showBookmarkBar: true })).toBe(false);
+    }
+    expect(mod.loadSettings()).toMatchObject({ announceRadicleSeeds: false, showBookmarkBar: false });
+    expect(logger.warn).toHaveBeenCalledWith('[settings] refused announceRadicleSeeds from webview/file');
+    expect(save(sender('window', CHROME_INDEX), { announceRadicleSeeds: true })).toBe(true);
+    expect(mod.loadSettings().announceRadicleSeeds).toBe(true);
   });
 
   // #233: the sandboxed webview preload reads the Appearance theme

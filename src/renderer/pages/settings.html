@@ -2154,6 +2154,35 @@
                 </label>
               </div>
             </div>
+            <!-- Don't announce what I seed (freedom-core design 0008, question
+                 12, rad.start's inventory): checked is announceRadicleSeeds
+                 false. Beta, as its neighbours are; no data-tor, as it doesn't
+                 depend on Tor. -->
+            <div class="row" id="dont-announce-radicle-seeds-row">
+              <div class="row-body">
+                <p class="row-label">
+                  <span id="dont-announce-radicle-seeds-label">Don't announce what I seed</span>
+                  <span class="resolver-badge">Beta</span>
+                </p>
+                <p class="row-help" id="dont-announce-radicle-seeds-help">
+                  Other Radicle nodes aren't told which repositories this node seeds, though it
+                  still shares one with a node that asks for it. Your own issues and comments are
+                  still announced, so they reach others. The Radicle node restarts when this
+                  changes.
+                </p>
+              </div>
+              <div class="row-control">
+                <label class="toggle">
+                  <input
+                    type="checkbox"
+                    id="dont-announce-radicle-seeds"
+                    aria-labelledby="dont-announce-radicle-seeds-label"
+                    aria-describedby="dont-announce-radicle-seeds-help"
+                  />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
             <!-- Allow seeding from private windows (freedom-core design 0008,
                  question 11): Beta, as its neighbour is, until announcing can
                  be turned off; no data-tor, as it doesn't depend on Tor. -->
@@ -2165,8 +2194,9 @@
                 </p>
                 <p class="row-help" id="allow-private-radicle-seeding-help">
                   Freedom asks before each seed. The repository then stays in this profile after the
-                  private window closes, and the built-in Radicle node announces it to its peers.
-                  Syncing, importing and writing stay off in private windows.
+                  private window closes, and the built-in Radicle node announces it to its peers
+                  unless Don't announce what I seed is on. Syncing, importing and writing stay off
+                  in private windows.
                 </p>
               </div>
               <div class="row-control">
