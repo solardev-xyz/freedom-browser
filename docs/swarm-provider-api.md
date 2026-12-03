@@ -81,9 +81,10 @@ The shim rejects a request that has had no answer with
   `swarm_updateFeed`, `swarm_writeFeedEntry`, `swarm_writeSingleOwnerChunk`,
   `swarm_getSigningIdentity`, `swarm_getEncryptionKey`,
   `swarm_deriveSharedSecrets`, `swarm_getMessagingIdentity`,
-  `swarm_subscribe` and `swarm_openAct` (these may wait on a consent prompt
-  or a node write), and `swarm_readData` (a blob of several MiB fetched from
-  the network);
+  `swarm_subscribe`, `swarm_openAct` and the storage methods
+  (`swarm_getStorageOwner`, `swarm_getStorageStatus`, `swarm_addBatch`,
+  `swarm_signIn`) (these may wait on a consent prompt or a node write), and
+  `swarm_readData` (a blob of several MiB fetched from the network);
 - **60 s** for everything else, including `swarm_requestAccess` and any
   other call that has to wait on a consent prompt: the connect prompt, or
   the [permission manifest](#permission-manifests) sheet, which any
@@ -134,9 +135,11 @@ validation and node failures, `data`:
 | `not_connected`          | The origin has no connection grant                                                           |
 | `feed_not_granted`       | A feeds/signing method without the feed grant                                                |
 | `messaging_not_granted`  | A messaging method without the messaging grant                                               |
+| `storage_not_granted`    | A storage method without the storage grant                                                   |
 | `tag_ownership_mismatch` | `swarm_getUploadStatus` for a tag this origin did not create, or one already reported `done` |
 | `shared_identity`        | `swarm_writeSingleOwnerChunk` while the origin's active identity is shared with other sites  |
 | `freedom_identity`       | `swarm_publishSingleOwnerChunk` with an `owner` that is the Ant wallet or a wallet account   |
+| `batch_not_approved`     | `swarm_addBatch` first add of a batch answered by the storage auto-approve, not the prompt   |
 | `act_not_granted`        | `swarm_openAct` answered by no prompt and no "always allow" rule for this publisher          |
 | `private_window`         | `swarm_openAct` from a private window (which has no `window.swarm` anyway)                   |
 
@@ -231,6 +234,8 @@ an ENS name.
 | **Messaging**  | `swarm_getMessagingIdentity`, `swarm_subscribe`, `swarm_sendPss`, `swarm_sendGsoc`                                                   | connection + messaging grant | the first call grants the tier; sends prompt every time unless `autoApprove.messaging`; identity and subscribe do not prompt again |
 |                | `swarm_unsubscribe`                                                                                                                  | connection                   | never                                                                                                                              |
 | **ACT**        | `swarm_openAct`                                                                                                                      | connection                   | every call, unless "always allow" for **this publisher** (stored per site and publisher)                                           |
+| **Storage**    | `swarm_getStorageOwner`, `swarm_getStorageStatus`                                                                                    | connection + storage grant   | the first storage call grants the tier; then never                                                                                 |
+|                | `swarm_addBatch`, `swarm_signIn`                                                                                                     | connection + storage grant   | every call, unless `autoApprove.storage` (for an add, a re-add only); the first is asked right after the grant prompt              |
 
 Notes:
 
@@ -326,6 +331,7 @@ grants everything it needs in one step:
 | `feeds`     | connection, an app-scoped identity (if the origin has none), feed grant, `autoApprove.feeds`   |
 | `signing`   | connection, an app-scoped identity (if the origin has none), feed grant, `autoApprove.signing` |
 | `messaging` | connection, messaging grant, `autoApprove.messaging`                                           |
+| `storage`   | connection, storage grant, `autoApprove.storage`                                               |
 
 Rejecting the sheet is `4001`. A capability removed from a redeployed
 manifest has the grants it created withdrawn, and a manifest that disappears
@@ -451,17 +457,18 @@ tag_ownership_mismatch`, so a page cannot watch another site's uploads. The
 
 Reported by `swarm_getCapabilities` under `limits`:
 
-| Limit                  | Value           | Applies to                                                                           |
-| ---------------------- | --------------- | ------------------------------------------------------------------------------------ |
-| `maxDataBytes`         | 10 MiB          | `swarm_publishData`, `swarm_writeFeedEntry`                                          |
-| `maxFilesBytes`        | 50 MiB (total)  | `swarm_publishFiles`                                                                 |
-| `maxFileCount`         | 100             | `swarm_publishFiles`                                                                 |
-| `maxPathBytes`         | 100 UTF-8 bytes | each `swarm_publishFiles` path                                                       |
-| `maxChunkPayloadBytes` | 4096            | `swarm_publishChunk`, `swarm_writeSingleOwnerChunk`, `swarm_publishSingleOwnerChunk` |
-| `maxMessageBytes`      | 4000            | `swarm_sendPss`, `swarm_sendGsoc`                                                    |
-| `maxTargetDepth`       | 3 bytes         | `swarm_sendPss` `targets`                                                            |
-| `maxSubscriptions`     | 32 per origin   | `swarm_subscribe`                                                                    |
-| `maxSharedSecretKeys`  | 256 per call    | `swarm_deriveSharedSecrets` `publicKeys`                                             |
+| Limit                        | Value           | Applies to                                                                           |
+| ---------------------------- | --------------- | ------------------------------------------------------------------------------------ |
+| `maxDataBytes`               | 10 MiB          | `swarm_publishData`, `swarm_writeFeedEntry`                                          |
+| `maxFilesBytes`              | 50 MiB (total)  | `swarm_publishFiles`                                                                 |
+| `maxFileCount`               | 100             | `swarm_publishFiles`                                                                 |
+| `maxPathBytes`               | 100 UTF-8 bytes | each `swarm_publishFiles` path                                                       |
+| `maxChunkPayloadBytes`       | 4096            | `swarm_publishChunk`, `swarm_writeSingleOwnerChunk`, `swarm_publishSingleOwnerChunk` |
+| `maxMessageBytes`            | 4000            | `swarm_sendPss`, `swarm_sendGsoc`                                                    |
+| `maxTargetDepth`             | 3 bytes         | `swarm_sendPss` `targets`                                                            |
+| `maxSubscriptions`           | 32 per origin   | `swarm_subscribe`                                                                    |
+| `maxSharedSecretKeys`        | 256 per call    | `swarm_deriveSharedSecrets` `publicKeys`                                             |
+| `maxStorageBatchesPerOrigin` | 16              | `swarm_addBatch`                                                                     |
 
 Not reported there:
 
@@ -536,14 +543,15 @@ it serves a [permission manifest](#permission-manifests):
   reason: null | 'not-connected' | 'node-stopped' | 'node-not-ready'
              | 'ultra-light-mode' | 'no-usable-stamps',
   publisherIdentityModes: ['app-scoped', 'bee-wallet', 'ethereum-wallet'],
-  features: ['messaging', 'encryption-key'],
+  storageOwnerModes: ['bee-wallet'],
+  features: ['messaging', 'encryption-key', 'storage'],
   extensions: { ethereumWalletPublisherIdentity: true, publisherSigning: true,
                 encryptionKey: true, pageSignedSingleOwnerChunks: true,
                 actShares: true,
                 pssHistory: boolean },  // the node has the PSS mailbox
   limits: { maxDataBytes, maxFilesBytes, maxFileCount, maxPathBytes,
             maxChunkPayloadBytes, maxMessageBytes, maxTargetDepth,
-            maxSubscriptions, maxSharedSecretKeys }
+            maxSubscriptions, maxSharedSecretKeys, maxStorageBatchesPerOrigin }
 }
 ```
 
@@ -551,8 +559,9 @@ it serves a [permission manifest](#permission-manifests):
 of node state.
 
 `features` names the extensions a page can rely on, as the Swarm provider
-SWIP does: `messaging` (PSS and GSOC) and `encryption-key` (the
-[site encryption key](#site-encryption-key)). Detect extensions there;
+SWIP does: `messaging` (PSS and GSOC), `encryption-key` (the
+[site encryption key](#site-encryption-key)) and `storage`
+([site-funded storage](#storage)). Detect extensions there;
 `extensions` holds flags specific to Freedom.
 
 ### Publishing
@@ -968,6 +977,102 @@ already closed, never existed or belongs to another origin also resolves
 `{ unsubscribed: true }`, so a page can always unsubscribe while tearing down,
 and the answer tells it nothing about other origins' ids. A missing or empty
 id is `invalid_params`.
+
+### Storage
+
+The storage extension (the window.swarm SWIP's storage draft, #1404) lets a
+site fund storage for the user's own node, for example a storage provider
+paid by card. The node owns every batch and signs every stamp. With a relay
+the node uploads through the provider's relay instead of pushing itself, so
+it needs no xBZZ, xDAI or chequebook. Needs the storage grant (see
+[Permission tiers](#permission-tiers)) and an Ant with
+`POST /v0/storage/connect` and relay upload mode (freedom-hq/ant#353,
+#354).
+
+#### `swarm_getStorageOwner` → `{ owner, identityMode: 'bee-wallet' }` (storage tier)
+
+The address the site should buy batches for (`createBatch(owner, …)`): the
+node wallet, shared with every site that asks. App-scoped owners need a node
+that stamps with more than one key (freedom-hq/ant#349); until then
+`storageOwnerModes` is `['bee-wallet']`.
+
+Freedom answers only while Ant stamps with that key: it compares Ant's
+`/addresses` with the identity's node wallet. A node that started before the
+identity was set up, or one whose re-keying failed, has a key of its own, and
+a batch bought for the identity's address would be one it can't use. Then
+the answer is `4900 node-not-ready`, as it is for `swarm_addBatch` and
+`swarm_signIn`; `node-stopped` when Ant isn't running.
+
+#### `swarm_addBatch { batchId, relay? }` → `{ added: true, batch }` (storage tier, prompts per call)
+
+Freedom reads the batch from Gnosis through the chain-data router:
+
+- its owner must be the storage owner;
+- it must have balance left;
+- the node must not hold it already, unless this origin added it: Ant
+  re-binds a registered batch to the relay it is given, so the user's own
+  batches and other sites' are refused (`batch_in_use`, the same answer for
+  both). Re-adding a batch this origin added (a new relay, a retry after the
+  node didn't answer) is allowed. While Ant is still finding the batches its
+  wallet owns (after a start), the node's list can be incomplete, so the
+  call is `4900 node-not-ready` until it has. A batch the node already lists
+  before any site adds it (found by that scan after a restart) can't be
+  added by a site.
+
+These checks run only once the origin holds the storage grant; a first call
+asks for the grant before main reads anything. `autoApprove.storage` doesn't
+answer a batch's first add, only a re-add of a batch this origin added
+(a new relay, a retry): batch owners are public, so a site could otherwise
+watch for batches bought for the node wallet and add one another site's
+provider paid for before that site does. Main refuses an automatic first add
+with `4100` (`batch_not_approved`). The per-call prompt shows
+that reading (size, paid until, the relay's host, and whether the reading
+was verified or came from a single RPC), never the page's parameters. Ant then adopts the batch, bound to `relay` when given.
+`relay` must be `wss://…/chunks/stream`, or `ws://` on a loopback host. The
+origin's batches are kept with its storage grant, across a storage revoke
+and a disconnect too: they stay bound to its relay, so no other site may add
+them, and they're listed again (and still count toward the limit) once the
+origin is connected and granted storage again. `batch` is a
+`StorageBatch`, as in the status.
+
+Errors (`-32602`): `invalid_batch_id`, `batch_not_found`,
+`not_batch_owner`, `batch_expired`, `batch_in_use`, `invalid_relay`,
+`unsupported_option`, `limit_exceeded` (16 per origin). `4900
+node-not-ready` when the chain or the node's batches can't be read, or the
+node can't adopt batches (an older Ant).
+
+#### `swarm_getStorageStatus` → `{ batches: StorageBatch[] }` (storage tier)
+
+The batches this origin added, as the node reports them now:
+`{ batchId, owner, depth, capacityBytes, usedBytes, expiresAt, relay, usable,
+reason }`. `reason` is `expired`, `full`, `propagating`, `not-usable` or
+`not-on-node` when `usable` is false. `propagating` is a batch bought or
+connected moments ago, as the node reports it (Ant's `propagating` flag):
+the network learns of it within about 70 seconds, and uploads already work.
+A node without that flag reports such a batch as `not-usable`. `expired` is
+a batch the node reports out of balance or gone from the chain; its
+`expiresAt` is `null`. Otherwise `expiresAt` is an estimate at today's
+storage price.
+
+#### `swarm_signIn { nonce, expirationTime? }` → `{ message, signature, address }` (storage tier, prompts per call)
+
+An ERC-4361 sign-in that Freedom builds for the requesting origin. Its fixed
+fields:
+
+- statement: "Sign in with the key that owns your Swarm storage.";
+- chain ID 100;
+- resource `urn:swarm-provider:storage-owner`.
+
+It is signed (EIP-191) with the storage-owner key, and the page chooses only
+the nonce and an optional expiry. Only web origins sign in (`https`, or
+`http` on loopback; otherwise `unsupported_origin`): the server checks the
+message's domain and URI against its own. The output matches the SWIP's
+test vector.
+
+**`canPublish`.** `swarm_getCapabilities` reports the same readiness check
+every write runs. A batch a site added is not counted on its own: it makes
+`canPublish` true only once the node's readiness does, as with any other
+batch.
 
 ## Events
 

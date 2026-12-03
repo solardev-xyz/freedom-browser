@@ -191,6 +191,31 @@ describe('storage routes', () => {
     expect(second.body).toBe('{"swapEnabled":false}');
   });
 
+  test('adopts a batch with a JSON body, bounded well short of the funded writes', async () => {
+    const timeout = jest.spyOn(AbortSignal, 'timeout');
+    const fetchImpl = respond({ batchID: 'ab', relay: 'wss://relay.example/chunks/stream' }, 201);
+    await expect(
+      api.connectBatch({ batchId: 'ab', relay: 'wss://relay.example/chunks/stream' }, { fetchImpl })
+    ).resolves.toMatchObject({ ok: true, status: 201 });
+    await api.connectBatch({ batchId: 'ab', relay: null }, { fetchImpl });
+    const [[url, init], [, second]] = fetchImpl.mock.calls;
+    expect(url).toBe('http://127.0.0.1:11633/v0/storage/connect');
+    expect(init).toMatchObject({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"batchId":"ab","relay":"wss://relay.example/chunks/stream"}',
+    });
+    // No `Origin`: v0.5.80's cross-site write guard lets main through.
+    expect(init.headers).not.toHaveProperty('Origin');
+    expect(second.body).toBe('{"batchId":"ab"}');
+    // Ant answers a connect within about a minute; it must not inherit the
+    // funded writes' 17.5-minute bound.
+    expect(timeout).toHaveBeenCalledWith(api.CONNECT_TIMEOUT_MS);
+    expect(api.CONNECT_TIMEOUT_MS).toBeGreaterThan(60_000);
+    expect(api.CONNECT_TIMEOUT_MS).toBeLessThan(api.WRITE_TIMEOUT_MS);
+    timeout.mockRestore();
+  });
+
   test('a read sends no body and no content type', async () => {
     const fetchImpl = respond({});
     await api.getNode({ fetchImpl });

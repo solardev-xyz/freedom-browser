@@ -1111,6 +1111,12 @@ contextBridge.exposeInMainWorld('swarmPermissions', {
   grantMessaging: (origin) => ipcRenderer.invoke('swarm:grant-messaging', origin),
   revokeMessaging: (origin) => ipcRenderer.invoke('swarm:revoke-messaging', origin),
   hasMessagingGrant: (origin) => ipcRenderer.invoke('swarm:has-messaging-grant', origin),
+  // Storage extension (#1405): site-funded batches.
+  grantStorage: (origin) => ipcRenderer.invoke('swarm:grant-storage', origin),
+  revokeStorage: (origin) => ipcRenderer.invoke('swarm:revoke-storage', origin),
+  hasStorageGrant: (origin) => ipcRenderer.invoke('swarm:has-storage-grant', origin),
+  describeStorageBatch: (origin, params) =>
+    ipcRenderer.invoke('swarm:describe-storage-batch', origin, params),
   grantAct: (origin, publisher) => ipcRenderer.invoke('swarm:grant-act', origin, publisher),
   revokeAct: (origin, publisher) => ipcRenderer.invoke('swarm:revoke-act', origin, publisher),
   getActGrants: (origin) => ipcRenderer.invoke('swarm:get-act-grants', origin),

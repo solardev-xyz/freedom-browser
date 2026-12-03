@@ -39,6 +39,12 @@ const QUOTE_TIMEOUT_MS = 30_000;
 // a slow-but-answering RPC is no longer cut mid-flow); wait a little longer
 // so its own 504 reaches us instead of a client-side abort.
 const WRITE_TIMEOUT_MS = 17 * 60_000 + 30_000;
+// `POST /v0/storage/connect` sends no transaction: it reads the batch, with
+// each attempt bounded at 10 s (`CHAIN_RPC_TIMEOUT`) and up to three more
+// 5 s-spaced attempts while the owner still reads as zero, about a minute
+// at worst (crates/ant-gateway/src/chain.rs, v0.5.80). Two minutes leaves
+// room without the funded writes' 17.5.
+const CONNECT_TIMEOUT_MS = 2 * 60_000;
 // The most of a write's answer kept: antd's are small JSON bodies.
 const MAX_WRITE_ANSWER_BYTES = 1024 * 1024;
 
@@ -238,6 +244,19 @@ function extendStorage({ batchId, amountPerChunk, depth, maxXdaiWei }, opts = {}
 }
 
 /**
+ * Adopt a batch someone else paid for this node, optionally bound to a relay
+ * (Ant's `POST /v0/storage/connect`, freedom-hq/ant#354): the node checks
+ * on chain that it owns the batch and it is funded.
+ */
+function connectBatch({ batchId, relay }, opts = {}) {
+  return antRequest('POST', '/v0/storage/connect', {
+    timeoutMs: CONNECT_TIMEOUT_MS,
+    ...opts,
+    body: relay ? { batchId, relay } : { batchId },
+  });
+}
+
+/**
  * The deposit's state and the price of topping it up to the node's target,
  * or, with `amountPlur`, of depositing that much more (Ant v0.5.80+,
  * freedom-hq/ant#332; an older release ignores `amount` and prices the
@@ -371,6 +390,7 @@ module.exports = {
   getStorageQuote,
   buyStorage,
   extendStorage,
+  connectBatch,
   getSettlementDeposit,
   topUpSettlementDeposit,
   setSwapEnabled,
@@ -382,5 +402,6 @@ module.exports = {
   READ_TIMEOUT_MS,
   QUOTE_TIMEOUT_MS,
   WRITE_TIMEOUT_MS,
+  CONNECT_TIMEOUT_MS,
   untimedFetch,
 };

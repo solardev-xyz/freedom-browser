@@ -57,6 +57,25 @@ describe('buildSiweMessage', () => {
       )
     ).toBe(true);
   });
+
+  test('lists resources last, one per line (storage extension sign-in)', () => {
+    const message = buildSiweMessage({
+      ...fields,
+      expirationTime: '2021-09-30T16:30:24Z',
+      resources: ['urn:swarm-provider:storage-owner', 'https://example.com/terms'],
+    });
+    expect(
+      message.endsWith(
+        [
+          'Expiration Time: 2021-09-30T16:30:24Z',
+          'Resources:',
+          '- urn:swarm-provider:storage-owner',
+          '- https://example.com/terms',
+        ].join('\n')
+      )
+    ).toBe(true);
+    expect(buildSiweMessage({ ...fields, resources: [] })).not.toContain('Resources:');
+  });
 });
 
 describe('authorizationValue', () => {

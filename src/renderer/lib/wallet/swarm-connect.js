@@ -65,6 +65,26 @@ let swarmMessagingAutoApproveCheckbox;
 let swarmMessagingRejectBtn;
 let swarmMessagingConfirmBtn;
 
+// Storage approval (#1405)
+let swarmStorageScreen;
+let swarmStorageBackBtn;
+let swarmStorageTitle;
+let swarmStorageSite;
+let swarmStorageWants;
+let swarmStorageSizeRow;
+let swarmStorageSize;
+let swarmStorageExpiryRow;
+let swarmStorageExpiry;
+let swarmStorageRelayRow;
+let swarmStorageRelay;
+let swarmStorageCheckRow;
+let swarmStorageCheck;
+let swarmStorageWarning;
+let swarmStorageAutoApproveLabel;
+let swarmStorageAutoApproveCheckbox;
+let swarmStorageRejectBtn;
+let swarmStorageConfirmBtn;
+
 // DOM references — ACT approval screen (#648)
 let swarmActScreen;
 let swarmActBackBtn;
@@ -113,6 +133,9 @@ const swarmPublishQueue = createPromptQueue(presentSwarmPublishApproval, (armed)
 });
 const swarmMessagingQueue = createPromptQueue(presentSwarmMessagingApproval, (armed) => {
   setButtonsDisabled([swarmMessagingConfirmBtn, swarmMessagingRejectBtn], !armed);
+});
+const swarmStorageQueue = createPromptQueue(presentSwarmStorageApproval, (armed) => {
+  setButtonsDisabled([swarmStorageConfirmBtn, swarmStorageRejectBtn], !armed);
 });
 const swarmActQueue = createPromptQueue(presentSwarmActApproval, (armed) => {
   setButtonsDisabled([swarmActConfirmBtn, swarmActRejectBtn], !armed);
@@ -268,6 +291,32 @@ export function initSwarmConnect() {
     }
   });
 
+  swarmStorageScreen = document.getElementById('sidebar-swarm-storage-approve');
+  swarmStorageBackBtn = document.getElementById('swarm-storage-back');
+  swarmStorageTitle = document.getElementById('swarm-storage-title');
+  swarmStorageSite = document.getElementById('swarm-storage-site');
+  swarmStorageWants = document.getElementById('swarm-storage-wants');
+  swarmStorageSizeRow = document.getElementById('swarm-storage-size-row');
+  swarmStorageSize = document.getElementById('swarm-storage-size');
+  swarmStorageExpiryRow = document.getElementById('swarm-storage-expiry-row');
+  swarmStorageExpiry = document.getElementById('swarm-storage-expiry');
+  swarmStorageRelayRow = document.getElementById('swarm-storage-relay-row');
+  swarmStorageRelay = document.getElementById('swarm-storage-relay');
+  swarmStorageCheckRow = document.getElementById('swarm-storage-check-row');
+  swarmStorageCheck = document.getElementById('swarm-storage-check');
+  swarmStorageWarning = document.getElementById('swarm-storage-warning');
+  swarmStorageAutoApproveLabel = document.getElementById('swarm-storage-auto-approve-label');
+  swarmStorageAutoApproveCheckbox = document.getElementById('swarm-storage-auto-approve');
+  swarmStorageRejectBtn = document.getElementById('swarm-storage-reject');
+  swarmStorageConfirmBtn = document.getElementById('swarm-storage-confirm');
+
+  registerScreenHider(() => {
+    if (swarmStorageQueue.presenting) return;
+    const wasVisible = swarmStorageScreen && !swarmStorageScreen.classList.contains('hidden');
+    swarmStorageScreen?.classList.add('hidden');
+    if (wasVisible) rejectDismissed(swarmStorageQueue);
+  });
+
   swarmFeedScreen = document.getElementById('sidebar-swarm-feed-approve');
   swarmFeedBackBtn = document.getElementById('swarm-feed-back');
   swarmFeedTitle = document.getElementById('swarm-feed-title');
@@ -301,6 +350,7 @@ export function initSwarmConnect() {
   setupSwarmConnectScreen();
   setupSwarmPublishScreen();
   setupSwarmMessagingScreen();
+  setupSwarmStorageScreen();
   setupSwarmActScreen();
   setupSwarmFeedScreen();
 }
@@ -783,6 +833,163 @@ function rejectSwarmMessaging(pending) {
   const { reject } = pending;
   reject({ code: 4001, message: 'User rejected the request' });
   console.log('[SwarmConnect] Messaging rejected');
+}
+
+// ============================================
+// Storage approval prompt (#1405)
+// ============================================
+
+function setupSwarmStorageScreen() {
+  for (const [button, approve] of [
+    [swarmStorageBackBtn, false],
+    [swarmStorageRejectBtn, false],
+    [swarmStorageConfirmBtn, true],
+  ]) {
+    button?.addEventListener('click', () => {
+      const pending = swarmStorageQueue.claim();
+      if (!pending) return;
+      if (approve) approveSwarmStorage(pending);
+      else rejectSwarmStorage(pending);
+      closeSwarmStorageApproval();
+    });
+  }
+}
+
+const STORAGE_GRANT_WARNING =
+  'The site learns your node’s wallet address, which every site that asks sees too. It can then ' +
+  'add storage it paid for to your node and sign you in with that address. Storage it adds is ' +
+  'yours: it stays with your node if you leave the site.';
+const STORAGE_ADD_WARNING =
+  'The storage is yours and stays with your node. A relay sees what you upload through it; ' +
+  'upload private files encrypted.';
+const STORAGE_SIGN_IN_WARNING =
+  'Signing in proves to the site that you control the wallet that owns your storage. Freedom ' +
+  'writes the sign-in message; the site cannot choose what you sign.';
+
+function storageRequestLabel(method, grantMode) {
+  if (grantMode) return 'wants to provide storage for your node';
+  if (method === 'swarm_addBatch') return 'wants to add storage it paid for';
+  if (method === 'swarm_signIn') return 'wants you to sign in with your node’s wallet';
+  return 'wants to provide storage for your node';
+}
+
+/**
+ * Show the storage approval prompt (queued like the others).
+ *
+ * Grant mode (the origin's first storage call) asks for the storage tier
+ * only; a first swarm_addBatch / swarm_signIn then gets its own per-call
+ * prompt right after (swarm-provider.js). Otherwise it asks per
+ * swarm_addBatch / swarm_signIn and offers the storage auto-approve.
+ * `details` is main's description of a swarm_addBatch (its own chain
+ * reading), never the page's parameters. Resolves on approve, rejects (4001)
+ * on cancel.
+ */
+export function showSwarmStorageApproval(permissionKey, details, resolve, reject, options = {}) {
+  if (isSignatureInFlight()) {
+    reject(signatureInFlightError());
+    return;
+  }
+
+  swarmStorageQueue.show({ permissionKey, details, resolve, reject, options });
+}
+
+const STORAGE_CHECK_VERIFIED = 'Verified';
+const STORAGE_CHECK_UNVERIFIED = 'One source, not verified';
+const STORAGE_ADD_UNVERIFIED_WARNING =
+  'Only one Gnosis source answered, so the size and date above are not verified. Your node ' +
+  'checks the owner and balance again before it uses the storage.';
+
+function storageCheckText(verified) {
+  return verified ? STORAGE_CHECK_VERIFIED : STORAGE_CHECK_UNVERIFIED;
+}
+
+function setStorageRow(row, value, text) {
+  if (!row || !value) return;
+  if (text) {
+    value.textContent = text;
+    row.classList.remove('hidden');
+  } else {
+    row.classList.add('hidden');
+  }
+}
+
+function presentSwarmStorageApproval({ permissionKey, details, options }) {
+  const { method, grantMode } = options || {};
+  const isAdd = method === 'swarm_addBatch';
+
+  if (swarmStorageSite) swarmStorageSite.textContent = permissionKey || 'Unknown';
+  if (swarmStorageTitle) {
+    swarmStorageTitle.textContent = grantMode
+      ? 'Storage Access'
+      : isAdd
+        ? 'Add Storage'
+        : 'Sign In';
+  }
+  if (swarmStorageWants) swarmStorageWants.textContent = storageRequestLabel(method, grantMode);
+
+  setStorageRow(
+    swarmStorageSizeRow,
+    swarmStorageSize,
+    isAdd && details?.capacityBytes ? formatBytes(details.capacityBytes) : null,
+  );
+  setStorageRow(
+    swarmStorageExpiryRow,
+    swarmStorageExpiry,
+    isAdd && details?.expiresAt ? new Date(details.expiresAt).toLocaleDateString() : null,
+  );
+  setStorageRow(swarmStorageRelayRow, swarmStorageRelay, isAdd ? details?.relayHost || null : null);
+  // Whether main's chain reading came from a verified source (a quorum of
+  // RPCs or a proof) or from a single RPC that could show any size and
+  // expiry. The node re-checks the owner and balance when it adopts the
+  // batch either way.
+  setStorageRow(
+    swarmStorageCheckRow,
+    swarmStorageCheck,
+    isAdd && details ? storageCheckText(details.verified === true) : null,
+  );
+
+  if (swarmStorageWarning) {
+    swarmStorageWarning.textContent = grantMode
+      ? STORAGE_GRANT_WARNING
+      : isAdd
+        ? details?.verified === true
+          ? STORAGE_ADD_WARNING
+          : `${STORAGE_ADD_UNVERIFIED_WARNING} ${STORAGE_ADD_WARNING}`
+        : STORAGE_SIGN_IN_WARNING;
+  }
+
+  // Auto-approve answers later add-storage and sign-in prompts, never the grant.
+  if (swarmStorageAutoApproveLabel) swarmStorageAutoApproveLabel.classList.toggle('hidden', !!grantMode);
+  if (swarmStorageAutoApproveCheckbox) swarmStorageAutoApproveCheckbox.checked = false;
+
+  hideAllSubscreens();
+  walletState.identityView?.classList.add('hidden');
+  swarmStorageScreen?.classList.remove('hidden');
+
+  openSidebarPanel();
+}
+
+function closeSwarmStorageApproval() {
+  swarmStorageScreen?.classList.add('hidden');
+  walletState.identityView?.classList.remove('hidden');
+  swarmStorageQueue.settle();
+}
+
+async function approveSwarmStorage(pending) {
+  const { permissionKey, resolve } = pending;
+  // Read the shared checkbox before the first await (see approveSwarmPublish).
+  const alwaysAllow = !!swarmStorageAutoApproveCheckbox?.checked;
+
+  if (alwaysAllow && permissionKey) {
+    await window.swarmPermissions.setAutoApprove(permissionKey, 'storage', true);
+    console.log('[SwarmConnect] Auto-approve storage enabled for:', permissionKey);
+  }
+
+  resolve();
+}
+
+function rejectSwarmStorage(pending) {
+  pending.reject({ code: 4001, message: 'User rejected the request' });
 }
 
 // ============================================
