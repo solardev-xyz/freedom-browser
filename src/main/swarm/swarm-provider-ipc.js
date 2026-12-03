@@ -625,7 +625,7 @@ async function executeSwarmMethod(method, params, origin, meta, context = {}) {
     }
 
     if (method === 'swarm_addBatch') {
-      return handleAddBatch(params, normalizedOrigin);
+      return handleAddBatch(params, normalizedOrigin, meta);
     }
 
     if (method === 'swarm_getStorageStatus') {
@@ -746,13 +746,13 @@ const addBatchTails = new Map();
  * remember that this origin added it. The chrome prompted with main's own
  * description of the same request (SWARM_DESCRIBE_STORAGE_BATCH).
  */
-async function handleAddBatch(params, origin) {
+async function handleAddBatch(params, origin, meta) {
   if (!hasStorageGrant(origin)) return storageNotGranted();
   // One add per origin at a time: the limit check below reads the count
   // before awaiting the chain and the node, and records after, so
   // concurrent calls would all pass it.
   const previous = addBatchTails.get(origin) || Promise.resolve();
-  const run = previous.then(() => addBatchLocked(params, origin));
+  const run = previous.then(() => addBatchLocked(params, origin, meta));
   const settled = run.then(() => undefined, () => undefined);
   addBatchTails.set(origin, settled);
   settled.then(() => {
@@ -761,7 +761,7 @@ async function handleAddBatch(params, origin) {
   return run;
 }
 
-async function addBatchLocked(params, origin) {
+async function addBatchLocked(params, origin, meta) {
   // The grant may have been revoked while this call waited its turn.
   if (!hasStorageGrant(origin)) return storageNotGranted();
   // Refuses a batch the node already holds unless this origin added it: Ant's
@@ -774,6 +774,11 @@ async function addBatchLocked(params, origin) {
   const { batchId, relay } = described.value;
   const added = getStorageBatches(origin);
   const previous = added.find((b) => b.batchId === batchId);
+  // The storage auto-approve answers only a re-add of a batch this origin
+  // added before. A batch's first add needs the user's yes: batch owners are
+  // public, so a site could watch for batches bought for the node wallet
+  // and claim one another site's provider paid for, first.
+  if (!previous && meta?.approval !== 'user') return notAuthorized('batch_not_approved');
   if (!previous && added.length >= LIMITS.maxStorageBatchesPerOrigin) {
     return invalidParams('This origin has added as many batches as it may', 'limit_exceeded', {
       limit: LIMITS.maxStorageBatchesPerOrigin,

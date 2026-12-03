@@ -250,6 +250,15 @@ describe('swarm_addBatch checks', () => {
     });
     expect(await describeAdd({ batchId: BATCH }, { claimedBy: () => SITE })).toMatchObject({
       ok: true,
+      value: { addedBefore: true },
+    });
+
+    // Nobody added it and the node doesn't hold it: a first add, which the
+    // storage auto-approve doesn't answer (R2-M1).
+    mockStamps.mockResolvedValue({ ok: true, status: 200, data: { stamps: [] } });
+    expect(await describeAdd({ batchId: BATCH })).toMatchObject({
+      ok: true,
+      value: { addedBefore: false },
     });
   });
 

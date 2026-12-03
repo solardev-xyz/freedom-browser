@@ -160,6 +160,68 @@ describe('swarm-permissions', () => {
       expect(findStorageBatchOrigin(id)).toBeNull();
     });
 
+    // R2-F1: a disconnect dropped the claim, so the origin's own batch was
+    // then refused as batch_in_use (it's on the node, claimed by no one).
+    test.each(['user', 'manifest'])(
+      'a disconnect (%s) keeps the batch claims; a reconnect brings them back',
+      (source) => {
+        const id = '34'.repeat(32);
+        const other = '56'.repeat(32);
+        grantPermission('a.example');
+        grantPermission('b.example');
+        grantStorage('a.example');
+        recordStorageBatch('a.example', id, 'wss://r.example/chunks/stream');
+        recordStorageBatch('a.example', other, null);
+
+        expect(revokePermission('a.example', { source })).toBe(true);
+        expect(getPermission('a.example')).toBeNull();
+        expect(getAllPermissions().map((p) => p.origin)).toEqual(['b.example']);
+        // Still claimed: no other site may re-bind it.
+        expect(findStorageBatchOrigin(id)).toBe('a.example');
+
+        // Survives a restart (the claims are on disk).
+        _resetCache();
+        expect(findStorageBatchOrigin(id)).toBe('a.example');
+
+        grantPermission('a.example');
+        // Back, without the storage grant (as a storage revoke leaves them).
+        expect(hasStorageGrant('a.example')).toBe(false);
+        expect(findStorageBatchOrigin(id)).toBe('a.example');
+        grantStorage('a.example');
+        expect(getStorageBatches('a.example').map((b) => [b.batchId, b.relay])).toEqual([
+          [id, 'wss://r.example/chunks/stream'],
+          [other, null],
+        ]);
+        // Parked copy is gone: a later disconnect of b doesn't resurrect it.
+        _resetCache();
+        expect(fs.existsSync(path.join(tmpDir, 'swarm-storage-claims.json'))).toBe(true);
+        expect(JSON.parse(fs.readFileSync(path.join(tmpDir, 'swarm-storage-claims.json'), 'utf-8'))).toEqual({});
+      }
+    );
+
+    test('a disconnected origin\'s claim can still be dropped (a refused add in flight)', () => {
+      const id = '78'.repeat(32);
+      grantPermission('a.example');
+      grantStorage('a.example');
+      recordStorageBatch('a.example', id, null);
+      revokePermission('a.example');
+      expect(removeStorageBatch('b.example', id)).toBe(false);
+      expect(removeStorageBatch('a.example', id)).toBe(true);
+      expect(findStorageBatchOrigin(id)).toBeNull();
+      grantPermission('a.example');
+      expect(getPermission('a.example').storage).toBeUndefined();
+    });
+
+    test('re-granting a connected origin keeps its batch claims', () => {
+      const id = '9a'.repeat(32);
+      grantPermission('a.example');
+      grantStorage('a.example');
+      recordStorageBatch('a.example', id, null);
+      grantPermission('a.example');
+      expect(findStorageBatchOrigin(id)).toBe('a.example');
+      expect(getStorageBatches('a.example').map((b) => b.batchId)).toEqual([id]);
+    });
+
     test('revocation notifies the registered revoke listener', () => {
       const listener = jest.fn();
       const secondListener = jest.fn();

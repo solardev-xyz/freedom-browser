@@ -234,7 +234,7 @@ an ENS name.
 |                | `swarm_unsubscribe`                                                                                                                  | connection                   | never                                                                                                                              |
 | **ACT**        | `swarm_openAct`                                                                                                                      | connection                   | every call, unless "always allow" for **this publisher** (stored per site and publisher)                                           |
 | **Storage**    | `swarm_getStorageOwner`, `swarm_getStorageStatus`                                                                                    | connection + storage grant   | the first storage call grants the tier; then never                                                                                 |
-|                | `swarm_addBatch`, `swarm_signIn`                                                                                                     | connection + storage grant   | every call, unless `autoApprove.storage`; the first is asked right after the grant prompt                                          |
+|                | `swarm_addBatch`, `swarm_signIn`                                                                                                     | connection + storage grant   | every call, unless `autoApprove.storage` (for an add, a re-add only); the first is asked right after the grant prompt              |
 
 Notes:
 
@@ -1007,8 +1007,7 @@ the answer is `4900 node-not-ready`, as it is for `swarm_addBatch` and
 Freedom reads the batch from Gnosis through the chain-data router:
 
 - its owner must be the storage owner;
-- it must have balance left.
-
+- it must have balance left;
 - the node must not hold it already, unless this origin added it: Ant
   re-binds a registered batch to the relay it is given, so the user's own
   batches and other sites' are refused (`batch_in_use`, the same answer for
@@ -1020,11 +1019,19 @@ Freedom reads the batch from Gnosis through the chain-data router:
   added by a site.
 
 These checks run only once the origin holds the storage grant; a first call
-asks for the grant before main reads anything. The per-call prompt shows
+asks for the grant before main reads anything. `autoApprove.storage` doesn't
+answer a batch's first add, only a re-add of a batch this origin added
+(a new relay, a retry): batch owners are public, so a site could otherwise
+watch for batches bought for the node wallet and add one another site's
+provider paid for before that site does. Main refuses an automatic first add
+with `4100` (`batch_not_approved`). The per-call prompt shows
 that reading (size, paid until, the relay's host, and whether the reading
 was verified or came from a single RPC), never the page's parameters. Ant then adopts the batch, bound to `relay` when given.
 `relay` must be `wss://…/chunks/stream`, or `ws://` on a loopback host. The
-origin's batches are kept with its storage grant. `batch` is a
+origin's batches are kept with its storage grant, across a storage revoke
+and a disconnect too: they stay bound to its relay, so no other site may add
+them, and they're listed again (and still count toward the limit) once the
+origin is connected and granted storage again. `batch` is a
 `StorageBatch`, as in the status.
 
 Errors (`-32602`): `invalid_batch_id`, `batch_not_found`,

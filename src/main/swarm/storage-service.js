@@ -170,7 +170,9 @@ const REDISCOVERY_MESSAGE =
 async function checkBatchClaim(batchId, origin, claimedBy) {
   const claimant = claimedBy(batchId);
   if (claimant) {
-    return claimant === origin ? { ok: true } : invalid('batch_in_use', BATCH_IN_USE_MESSAGE);
+    return claimant === origin
+      ? { ok: true, addedBefore: true }
+      : invalid('batch_in_use', BATCH_IN_USE_MESSAGE);
   }
   const health = await antApi.getHealth({ timeoutMs: NODE_KEY_TIMEOUT_MS });
   if (!health.ok) {
@@ -293,6 +295,11 @@ async function describeAddBatch(params, { origin, claimedBy } = {}) {
       relay: relay.value,
       relayHost: relay.value ? new URL(relay.value).host : null,
       verified: batch.verified,
+      // This origin added the batch before (a new relay, a retry). Only such
+      // a re-add may run on the storage auto-approve: a batch's first add is
+      // always asked about, since anyone can see a batch bought for the node
+      // wallet on chain and a site could otherwise claim another site's.
+      addedBefore: claim.addedBefore === true,
     },
   };
 }

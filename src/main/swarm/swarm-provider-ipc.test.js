@@ -3091,6 +3091,7 @@ describe('swarm-provider-ipc', () => {
     const BATCH = 'ab'.repeat(32);
     const RELAY = 'wss://relay.storage.example/chunks/stream';
     const OWNER = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266';
+    const USER_APPROVED = { approval: 'user' };
 
     beforeEach(() => {
       mockGetPermission.mockReturnValue({ origin: ORIGIN });
@@ -3153,7 +3154,7 @@ describe('swarm-provider-ipc', () => {
           relay: RELAY,
         },
       ]);
-      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH, relay: RELAY }, ORIGIN);
+      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH, relay: RELAY }, ORIGIN, USER_APPROVED);
       expect(mockStorage.connectBatch).toHaveBeenCalledWith({ batchId: BATCH, relay: RELAY });
       expect(mockRecordStorageBatch).toHaveBeenCalledWith(ORIGIN, BATCH, RELAY);
       expect(result.result.added).toBe(true);
@@ -3182,14 +3183,14 @@ describe('swarm-provider-ipc', () => {
         reason: 'not_batch_owner',
         message: 'The batch is owned by another address',
       });
-      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN);
+      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN, USER_APPROVED);
       expect(result.error).toMatchObject({ code: -32602, data: { reason: 'not_batch_owner' } });
       expect(mockStorage.connectBatch).not.toHaveBeenCalled();
       expect(mockRecordStorageBatch).not.toHaveBeenCalled();
     });
 
     test('swarm_addBatch has main describe the batch for this origin, with the claim lookup', async () => {
-      await invokeProvider('swarm_addBatch', { batchId: BATCH, relay: RELAY }, ORIGIN);
+      await invokeProvider('swarm_addBatch', { batchId: BATCH, relay: RELAY }, ORIGIN, USER_APPROVED);
       expect(mockStorage.describeAddBatch).toHaveBeenCalledWith(
         { batchId: BATCH, relay: RELAY },
         { origin: ORIGIN, claimedBy: expect.any(Function) }
@@ -3207,7 +3208,7 @@ describe('swarm-provider-ipc', () => {
         reason: 'node-not-ready',
         message: 'This node cannot adopt batches yet; update Ant',
       });
-      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN);
+      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN, USER_APPROVED);
       expect(result.error).toMatchObject({ code: 4900, data: { reason: 'node-not-ready' } });
       // Claimed before the node was asked, dropped on its refusal.
       expect(mockRecordStorageBatch).toHaveBeenCalledWith(ORIGIN, BATCH, RELAY);
@@ -3222,7 +3223,7 @@ describe('swarm-provider-ipc', () => {
         message: 'timed out',
         uncertain: true,
       });
-      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN);
+      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN, USER_APPROVED);
       expect(result.error).toMatchObject({ code: 4900 });
       expect(mockRecordStorageBatch).toHaveBeenCalledWith(ORIGIN, BATCH, RELAY);
       expect(mockRemoveStorageBatch).not.toHaveBeenCalled();
@@ -3236,13 +3237,13 @@ describe('swarm-provider-ipc', () => {
         value: { batchId: BATCH, owner: OWNER, depth: 22, expiresAt: null, relay: null },
       });
       mockStorage.connectBatch.mockResolvedValue({ ok: false, code: 4900, reason: 'node-not-ready', message: 'x' });
-      await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN);
+      await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN, USER_APPROVED);
       // A refused re-add doesn't drop the earlier record.
       expect(mockRemoveStorageBatch).not.toHaveBeenCalled();
       expect(mockRecordStorageBatch).not.toHaveBeenCalled();
 
       mockStorage.connectBatch.mockResolvedValue({ ok: true });
-      await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN);
+      await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN, USER_APPROVED);
       expect(mockRecordStorageBatch).toHaveBeenCalledWith(ORIGIN, BATCH, RELAY);
     });
 
@@ -3273,14 +3274,35 @@ describe('swarm-provider-ipc', () => {
       const OTHER = 'https://other.example';
       const OTHER_RELAY = 'wss://other.example/chunks/stream';
       const [a, b] = await Promise.all([
-        invokeProvider('swarm_addBatch', { batchId: BATCH, relay: RELAY }, ORIGIN),
-        invokeProvider('swarm_addBatch', { batchId: BATCH, relay: OTHER_RELAY }, OTHER),
+        invokeProvider('swarm_addBatch', { batchId: BATCH, relay: RELAY }, ORIGIN, USER_APPROVED),
+        invokeProvider('swarm_addBatch', { batchId: BATCH, relay: OTHER_RELAY }, OTHER, USER_APPROVED),
       ]);
       expect(a.result?.added).toBe(true);
       expect(b.error).toMatchObject({ code: -32602, data: { reason: 'batch_in_use' } });
       expect(mockStorage.connectBatch).toHaveBeenCalledTimes(1);
       expect(mockStorage.connectBatch).toHaveBeenCalledWith({ batchId: BATCH, relay: RELAY });
       expect(claims.get(BATCH)).toBe(ORIGIN);
+    });
+
+    // R2-M1: batch owners are public, so a site with the storage
+    // auto-approve could claim a batch another site's provider bought for
+    // the node wallet. Only a re-add runs without the user's yes.
+    test('a first add needs the user\'s approval; the auto-approve answers only a re-add', async () => {
+      for (const meta of [undefined, { webContentsId: 41 }, { approval: 'auto' }]) {
+        const refused = await invokeProvider('swarm_addBatch', { batchId: BATCH, relay: RELAY }, ORIGIN, meta);
+        expect(refused.error).toMatchObject({ code: 4100 });
+      }
+      const unasked = await invokeProvider('swarm_addBatch', { batchId: BATCH, relay: RELAY }, ORIGIN);
+      expect(unasked.error.data).toEqual({ reason: 'batch_not_approved' });
+      expect(mockRecordStorageBatch).not.toHaveBeenCalled();
+      expect(mockStorage.connectBatch).not.toHaveBeenCalled();
+
+      // This origin added it before: a new relay or a retry may run unasked.
+      mockGetStorageBatches.mockReturnValue([{ batchId: BATCH, relay: null }]);
+      mockFindStorageBatchOrigin.mockReturnValue(ORIGIN);
+      const readded = await invokeProvider('swarm_addBatch', { batchId: BATCH, relay: RELAY }, ORIGIN);
+      expect(readded.result?.added).toBe(true);
+      expect(mockStorage.connectBatch).toHaveBeenCalledWith({ batchId: BATCH, relay: RELAY });
     });
 
     test('an origin may add at most maxStorageBatchesPerOrigin batches', async () => {
@@ -3290,7 +3312,7 @@ describe('swarm-provider-ipc', () => {
           relay: null,
         })),
       );
-      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN);
+      const result = await invokeProvider('swarm_addBatch', { batchId: BATCH }, ORIGIN, USER_APPROVED);
       expect(result.error).toMatchObject({ code: -32602, data: { reason: 'limit_exceeded' } });
       expect(mockStorage.connectBatch).not.toHaveBeenCalled();
     });
@@ -3312,7 +3334,7 @@ describe('swarm-provider-ipc', () => {
         return { ok: true };
       });
       const ids = Array.from({ length: 30 }, (_, i) => (i + 1).toString(16).padStart(64, '0'));
-      const results = await Promise.all(ids.map((batchId) => invokeProvider('swarm_addBatch', { batchId }, ORIGIN)));
+      const results = await Promise.all(ids.map((batchId) => invokeProvider('swarm_addBatch', { batchId }, ORIGIN, USER_APPROVED)));
       const accepted = results.filter((r) => r.result?.added);
       const refused = results.filter((r) => r.error?.data?.reason === 'limit_exceeded');
       expect(accepted).toHaveLength(LIMITS.maxStorageBatchesPerOrigin);

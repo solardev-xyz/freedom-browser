@@ -397,7 +397,11 @@ async function handleMessagingRequest(method, params, permissionKey, webview) {
 /**
  * Storage extension (#1405). The first storage call asks for the storage
  * grant; swarm_addBatch and swarm_signIn then ask per call (the first one
- * too, right after the grant) unless the storage auto-approve is on.
+ * too, right after the grant) unless the storage auto-approve is on. The
+ * auto-approve answers a swarm_addBatch only for a batch this origin added
+ * before (main's description says so, and main refuses an automatic first
+ * add): batch owners are public, so a site could otherwise claim a batch
+ * another site's provider bought for the node wallet.
  * swarm_addBatch is described by main first (its own chain reading of the
  * batch), and that is what the prompt shows; a request main would refuse
  * gets main's error and no per-call prompt. The description comes only after
@@ -412,7 +416,7 @@ async function handleStorageRequest(method, params, permissionKey, webview) {
     window.swarmPermissions.hasStorageGrant(permissionKey),
     perCall ? window.swarmPermissions.getAutoApprove(permissionKey, 'storage') : false,
   ]);
-  const autoApproved = hasGrant && Boolean(autoApprove) && !isAgentHeld(webview);
+  let autoApproved = hasGrant && Boolean(autoApprove) && !isAgentHeld(webview);
 
   if (!hasGrant) {
     await new Promise((resolve, reject) => {
@@ -435,6 +439,7 @@ async function handleStorageRequest(method, params, permissionKey, webview) {
       };
     }
     details = described.value;
+    if (details?.addedBefore !== true) autoApproved = false;
   }
 
   // The grant prompt only grants access: a first-call add or sign-in still

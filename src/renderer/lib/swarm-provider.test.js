@@ -1211,6 +1211,30 @@ describe('storage extension (#1405)', () => {
     expect(showSwarmStorageApproval).toHaveBeenCalled();
   });
 
+  // R2-M1: the auto-approve answers only a re-add of this origin's batch.
+  test('storage auto-approve still asks before a first add, not before a re-add', async () => {
+    window.swarmPermissions.getAutoApprove.mockResolvedValue(true);
+    const params = { batchId: BATCH, relay: 'wss://relay.example/chunks/stream' };
+    await call('swarm_addBatch', params);
+    expect(showSwarmStorageApproval).toHaveBeenCalledWith(
+      'app.eth', described.value, expect.any(Function), expect.any(Function),
+      { method: 'swarm_addBatch', grantMode: false }
+    );
+    expect(window.swarmProvider.execute).toHaveBeenCalledWith(
+      'swarm_addBatch', params, 'app.eth', { webContentsId: 41, approval: 'user' }
+    );
+
+    jest.clearAllMocks();
+    window.swarmPermissions.describeStorageBatch.mockResolvedValue({
+      ok: true, value: { ...described.value, addedBefore: true },
+    });
+    await call('swarm_addBatch', params);
+    expect(showSwarmStorageApproval).not.toHaveBeenCalled();
+    expect(window.swarmProvider.execute).toHaveBeenCalledWith(
+      'swarm_addBatch', params, 'app.eth', { webContentsId: 41, approval: 'auto' }
+    );
+  });
+
   test('a rejected prompt is 4001 and nothing runs', async () => {
     showSwarmStorageApproval.mockImplementation((_key, _details, _resolve, reject) =>
       reject({ code: 4001, message: 'User rejected the request' }));
