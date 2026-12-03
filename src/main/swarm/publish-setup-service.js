@@ -1401,9 +1401,9 @@ function createPublishSetupService({
     }
 
     const label = actionLabel(current.kind);
-    // An amount deposit has no quote route of its own: the node prices it when
-    // asked to pay, and refuses before sending anything when its wallet is
-    // short. That refusal is the quote (see requoteAmountDeposit).
+    // An amount deposit's pay figure comes from the node's refusal when asked
+    // to pay: it refuses before sending anything when its wallet is short,
+    // naming what it lacks (see requoteAmountDeposit).
     if (current.params.amountPlur && isShortOfXdai(res)) {
       const short = parseXdaiShortfall(res.message);
       if (short === null) {
@@ -1590,18 +1590,22 @@ function createPublishSetupService({
   }
 
   /**
-   * A deposit of an amount the user picked (freedom-hq/ant#126). The deposit
-   * route prices only a top-up to the node's target, so this one is priced by
-   * asking the node to pay it: the first quote goes straight to the write,
-   * which either deposits (the wallet had the xDAI, as a target top-up with
-   * `sufficientFunds` does) or is refused before anything is sent, naming the
-   * xDAI the wallet lacks. That becomes the pay step's figure, and the write
-   * is tried again once the wallet holds that much more.
+   * A deposit of an amount the user picked (freedom-hq/ant#126). Its pay
+   * step's figure comes from asking the node to pay it: the first quote goes
+   * straight to the write, which either deposits (the wallet had the xDAI, as
+   * a target top-up with `sufficientFunds` does) or is refused before
+   * anything is sent, naming the xDAI the wallet lacks. That becomes the pay
+   * step's figure, and the write is tried again once the wallet holds that
+   * much more.
    *
-   * The node swaps from its wallet before Freedom has any price, so that first
-   * write may spend only the xDAI the deposit screen showed the user as
-   * at stake (`walletSpendCapWei`, from the request). A wallet that has grown
-   * since fails the operation instead of spending xDAI nobody agreed to.
+   * Each deposit read asks for the amount (`?amount=`): Ant v0.5.80+
+   * (freedom-hq/ant#332) prices it there, and its `swapInputWei` caps the
+   * next write's swap (`amountSwapInputWei`, the write's `maxXdaiWei`). An
+   * older release ignores `amount` and prices the target top-up; it ignores
+   * the cap too. That first write may also spend only the xDAI the deposit
+   * screen showed the user as at stake (`walletSpendCapWei`, from the
+   * request). A wallet that has grown since fails the operation instead of
+   * spending xDAI nobody agreed to.
    *
    * An Ant release from before #126 ignores `?amount=` and would top up to its
    * target instead, so the node must report `/node`'s `settlement` first.

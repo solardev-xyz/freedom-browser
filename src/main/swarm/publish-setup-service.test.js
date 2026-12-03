@@ -1182,6 +1182,25 @@ describe('the armed purchase', () => {
     expect(service.getState().operation.phase).toBe('done');
   });
 
+  // freedom-hq/ant#332 (v0.5.80): a swap that would now cost more than the
+  // quote's cap is refused with nothing sent. Buying at the new price needs
+  // the user, so the operation fails with the node's reason, once.
+  test('a price that moved past the quoted cap fails once, with nothing bought', async () => {
+    const { service, api } = setup();
+    const moved =
+      'the cost of the xBZZ swap changed since your quote (the xBZZ price moved, or there is ' +
+      'more xBZZ to buy): the swap now needs 0.45360000 xDAI, more than the 0.43200000 xDAI ' +
+      'you approved; nothing was sent, get a new quote and try again';
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    api.buyStorage.mockResolvedValue(fail(400, moved));
+
+    service.arm({ kind: 'buy', planId: 'starter' });
+    await settle();
+    expect(service.getState().operation).toMatchObject({ phase: 'failed', error: moved });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 3);
+    expect(api.buyStorage).toHaveBeenCalledTimes(1);
+  });
+
   test('a funds race sends it back to waiting for payment with the node’s message', async () => {
     const { service, api } = setup();
     api.getStorageQuote
