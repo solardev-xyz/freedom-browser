@@ -21,7 +21,7 @@
   "dependencies": [
     {
       "name": "freedom-cored",
-      "version": "cored-v0.37.0",
+      "version": "cored-v0.38.0",
       "type": "binary",
       "scope": "runtime",
       "source": {
