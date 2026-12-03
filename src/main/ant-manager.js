@@ -15,6 +15,10 @@ const { getFreedomDataDir } = require('./freedom-root');
 const { openPrivateDir } = require('./private-files');
 const keystorePassword = require('./swarm/ant-keystore-password');
 const { readConfigPassword, yamlPasswordScalar } = require('./swarm/ant-config-password');
+const { vaultBackend } = require('./core/vault-backend');
+// Main's run, the intent journal's: it names this run's hand-offs, the
+// core's and main's own (freedom-core design 0013, 5.4c).
+const { RUN_ID } = require('./main-run');
 const { getActiveProfile } = require('./profile-resolver');
 // The profile's catalog, through freedom-cored's subcommands (freedom-core
 // design 0013, PRF-4).
@@ -72,6 +76,9 @@ let overlayRetryTimer = null;
 // sealed copy would not decrypt): the vault's next unlock re-injects the key
 // (identity-manager, through createAntLifecycle). K-3.
 let keystoreNeedsReinjection = false;
+// The hand-off of a start that has its config but no antd yet: antd's
+// --password-file, which a stop ends (stopAnt).
+let startHandoff = null;
 const statusListeners = new Set();
 
 function closeChainBridge(bridge = chainBridge) {
@@ -333,9 +340,11 @@ function isManagedAntNode() {
 }
 
 /**
- * The keystore password for this start, and whether it is sealed in the OS
- * keychain (handed to antd as a --password-file) or stays in config.yaml
- * (no OS keyring). See swarm/ant-keystore-password.js.
+ * The keystore password for this start on the no-key-store branch, where
+ * the core has no key store this start (freedom-core design 0013, "Where
+ * the core has no key store"; #946's path, T12), and whether it is sealed
+ * in the OS keychain (handed to antd as main's own --password-file) or
+ * stays in config.yaml (no OS keyring). See swarm/ant-keystore-password.js.
  *
  * `configPassword` is what config.yaml gives Ant (swarm/ant-config-password.js):
  * a decoded password, a line Freedom does not decode (kept for Ant to read,
@@ -418,11 +427,373 @@ async function resolveKeystorePassword(data, configPassword, pin) {
   };
 }
 
+// The core's key-store answers that decide a start's password step, as main
+// takes them (freedom-core design 0013, "At each Ant start", T8):
+// - `none`: no key store keeps it this start, a definitive `unavailable`
+//   (none on this OS, no service, no executor), or a forget file with no
+//   room for a new key, where the core's own identity write keeps the line
+//   too: the no-key-store branch, #946's path (T12);
+// - `dead`: the profile's key-store key is gone or no longer opens
+//   (`not_found`, `invalidated`);
+// - `refused`: the key opened and the keystore's entry didn't
+//   (`entry_refused`);
+// - `unanswered`: a key store that is there didn't answer this time
+//   (`key_store_cancelled`, `denied`, `timeout`, `backend` and the rest):
+//   nothing is rewritten, and the next start tries again.
+const NO_KEY_STORE_REASONS = new Set([
+  'no_service',
+  'no_executor',
+  'unsupported',
+  'forget_backlog',
+]);
+const DEAD_KEY_REASONS = new Set(['not_found', 'invalidated']);
+
+function keyStoreVerdict(err) {
+  if (err?.code === 'key_store_cancelled') return 'unanswered';
+  if (err?.code !== 'key_store_unavailable') return null;
+  const reason = err.data?.reason;
+  if (NO_KEY_STORE_REASONS.has(reason)) return 'none';
+  if (DEAD_KEY_REASONS.has(reason)) return 'dead';
+  if (reason === 'entry_refused') return 'refused';
+  return 'unanswered';
+}
+
+const KEYRING_MESSAGES = Object.freeze({
+  cancelled:
+    'Swarm node not started: the keyring request was cancelled. ' +
+    'Start the node again, and allow Freedom to use the keyring.',
+  denied:
+    "Swarm node not started: the system keyring refused Freedom access to the node's password. " +
+    'Allow access, then start the node again.',
+  timeout:
+    "Swarm node not started: the system keyring didn't answer in time. " +
+    'Unlock it, then start the node again.',
+  other:
+    'Swarm node not started: the system keyring reported an error. ' +
+    'Start the node again, and contact support if it keeps failing.',
+});
+
 /**
- * Write config.yaml for this start and settle the keystore password (K-3).
- * Runs under the data directory's keystore lock, so injection and automatic
- * recovery never interleave with it.
- * @returns {Promise<{configPath: string, sealedPassword: string|null}>}
+ * A key store that is there didn't answer this start (T8): the start stops
+ * with a message naming the keyring, and nothing is rewritten.
+ */
+class KeyringUnansweredError extends Error {
+  constructor(cause) {
+    const key =
+      cause?.code === 'key_store_cancelled'
+        ? 'cancelled'
+        : Object.hasOwn(KEYRING_MESSAGES, cause?.data?.reason)
+          ? cause.data.reason
+          : 'other';
+    super(KEYRING_MESSAGES[key], { cause });
+    this.name = 'KeyringUnansweredError';
+    this.code = 'ANT_KEYRING_UNANSWERED';
+  }
+}
+
+const KEYSTORE_CHANGED_MESSAGE =
+  "Swarm's keystore changed while Freedom started the node. Start the node again.";
+
+/**
+ * Why a start's password step stops, from one of the core's errors: a dead
+ * credential takes #946's re-inject message (the key gone or refused), a
+ * key store that didn't answer the keyring's, anything else its own.
+ */
+function keystoreStartError(err) {
+  const verdict = keyStoreVerdict(err);
+  if (verdict === 'dead' || verdict === 'refused') {
+    return new keystorePassword.KeystorePasswordUnavailableError(err);
+  }
+  if (verdict === 'unanswered') return new KeyringUnansweredError(err);
+  if (err?.code === 'not_found' && err.data?.reason === 'keystore_changed') {
+    return new Error(KEYSTORE_CHANGED_MESSAGE, { cause: err });
+  }
+  return new Error(
+    `Could not get the node's keystore password from the identity core: ${err?.message || err}`,
+    { cause: err }
+  );
+}
+
+// The `nodes.bee_handoff_done` calls in flight, and the hand-offs whose
+// done failed. A failed one is sent again to the next core (at its
+// `ready`, and before the next start's hand-off), so its lease doesn't hold
+// Bee identity writes off for the rest of this run (freedom-core design
+// 0013, "A live hand-off is a lease").
+const handoffsEnding = new Set();
+const handoffsOwed = new Set();
+let owedHandoffsWatch = null;
+
+function endCoreHandoff(handoff) {
+  handoffsOwed.delete(handoff);
+  const ending = vaultBackend.beeHandoffDone(handoff).then(
+    () => {},
+    (err) => {
+      // A path that isn't one of the core's hand-offs: no core takes it.
+      if (err?.code === 'invalid_argument') {
+        log.error('[Ant] The core refused to end a keystore hand-off:', err.message);
+        return;
+      }
+      log.warn(
+        '[Ant] Could not end the keystore hand-off; it goes to the next core:',
+        err?.code || err?.message
+      );
+      handoffsOwed.add(handoff);
+      if (!owedHandoffsWatch) owedHandoffsWatch = vaultBackend.onCoreReady(sendOwedHandoffs);
+    }
+  );
+  handoffsEnding.add(ending);
+  ending.finally(() => handoffsEnding.delete(ending));
+  return ending;
+}
+
+/** The hand-offs whose done failed, ended again; resolves with their answers. */
+function sendOwedHandoffs() {
+  return Promise.allSettled([...handoffsOwed].map((handoff) => endCoreHandoff(handoff)));
+}
+
+/** Resolves once every `nodes.bee_handoff_done` in flight has its answer. */
+function settleHandoffs() {
+  return Promise.allSettled([...handoffsEnding]).then(() => {});
+}
+
+/**
+ * The core's hand-off at `handoff` as the start holds it: `release()` ends
+ * it (`nodes.bee_handoff_done`) once, when antd's API answers or antd
+ * exits, or when the start stops before antd gets it.
+ */
+function coreHandoff(handoff) {
+  let ended = null;
+  return {
+    path: handoff,
+    release: () => (ended ||= endCoreHandoff(handoff)),
+  };
+}
+
+/** Main's own hand-off file on the no-key-store branch, as the start holds it. */
+function ownHandoff(file) {
+  return {
+    path: file.path,
+    release: () => {
+      file.remove();
+    },
+  };
+}
+
+/**
+ * A hand-off path main passes antd: absolute, and named as the core names
+ * this run's (`bee-<run>-<32 hex>`). Anything else is ended at once.
+ */
+function checkedCoreHandoff(handoff) {
+  if (
+    typeof handoff === 'string' &&
+    path.isAbsolute(handoff) &&
+    keystorePassword.isCoreHandoffOf(path.basename(handoff), RUN_ID)
+  ) {
+    return handoff;
+  }
+  if (typeof handoff === 'string') void endCoreHandoff(handoff);
+  throw new Error('The identity core answered a hand-off Freedom cannot pass to Ant');
+}
+
+/**
+ * #946's seal adopted into the core's entry (`nodes.adopt_bee_password
+ * { data_dir, record, password_b64 }`): true once adopted, false when there
+ * is nothing to adopt (no seal that opens, or the core's `not_found`),
+ * `'none'` with no key store this start. Throws the start's error for
+ * anything else.
+ */
+async function adoptSeal(data, beeRoot, pin) {
+  const seal = await keystorePassword.sealForAdoption(data, pin);
+  if (!seal) return false;
+  try {
+    await vaultBackend.adoptBeePassword(beeRoot, seal);
+    return true;
+  } catch (err) {
+    if (keyStoreVerdict(err) === 'none') return 'none';
+    if (err?.code !== 'not_found' || err.data?.reason === 'keystore_changed') {
+      throw keystoreStartError(err);
+    }
+    log.warn('[Ant] The core did not adopt the sealed keystore password:', err.data?.reason);
+    return false;
+  }
+}
+
+/**
+ * Bee's keystore password for this start, through the core (freedom-core
+ * design 0013, "At each Ant start"), in its order:
+ * 1. **Adoption from a line:** when config.yaml has a `password:` line
+ *    (`line.present`, judged on the key alone), at once,
+ *    `nodes.adopt_bee_password { data_dir, from_config: true }`: the core
+ *    reads the line itself, and main never decodes it (`line.read` only
+ *    where main consumes the line). Answered, the keystore has its entry,
+ *    and config.yaml loses the line.
+ * 2. **The hand-off:** `nodes.bee_handoff { data_dir, run }`, `run` main's
+ *    (the intent journal's). Its answer is the file antd reads.
+ * 3. **Adoption from a seal:** only once the hand-off answered that the
+ *    keystore has no entry: #946's seal, opened with safeStorage's
+ *    asynchronous API (`sealForAdoption`), sent as `{ record, password_b64 }`;
+ *    then the hand-off again.
+ *
+ * The answer (T8):
+ * - `{ via: 'core', handoff }`: the core's hand-off; config.yaml gets no
+ *   line, since the core holds the entry.
+ * - `{ via: 'line' }`: Ant reads config.yaml's line as it stands. Under a
+ *   dead key-store key an adoption from the line answers `not_found` or
+ *   `invalidated` and the core keeps the line where the identity write
+ *   left it (PRF-7h); re-injecting would keep it again, so the start doesn't
+ *   ask for that. The same for a line the core keeps as it stands
+ *   (`line_form`), or one too long for an entry (`too_long`), when nothing
+ *   else hands off.
+ * - `{ via: 'main' }`: no key store this start (a definitive
+ *   `unavailable`): the no-key-store branch, #946's path.
+ * - Throws #946's re-inject error for a dead credential (the key gone or
+ *   refused, or a keystore with no entry and nothing to adopt), the
+ *   keyring's start error for a key store that didn't answer this time,
+ *   and any other failure as its own; nothing is rewritten.
+ *
+ * @param {import('./private-files').PrivateDir} data the data directory
+ * @returns {Promise<{via: 'core', handoff: string}|{via: 'line', configPassword:
+ *   object}|{via: 'main'}>}
+ */
+async function keystorePasswordThroughCore(data, dataDir, line, pin) {
+  // The hello's Bee root, as core-process.js names it (`--node-root bee=`).
+  const beeRoot = path.resolve(dataDir);
+  // A done that failed against an earlier core goes first, to this one.
+  await sendOwedHandoffs();
+  // Why the core didn't adopt config.yaml's line (PRF-7h's `not_found`).
+  let lineRefused = null;
+  if (line.present) {
+    try {
+      await vaultBackend.adoptBeePassword(beeRoot, { fromConfig: true });
+    } catch (err) {
+      const verdict = keyStoreVerdict(err);
+      if (verdict === 'none') return { via: 'main' };
+      // Main reads the line now, as Ant will: its rewrite keeps it.
+      const configPassword = verdict === 'dead' ? line.read() : null;
+      if (configPassword && configPassword.kind !== 'none') {
+        log.warn("[Ant] The key store's key is gone: Ant reads config.yaml's password line");
+        return { via: 'line', configPassword };
+      }
+      // A dead key with a null line: nothing for Ant, and the hand-off
+      // below answers the key.
+      if (verdict !== 'dead') {
+        if (err?.code !== 'not_found' || err.data?.reason === 'keystore_changed') {
+          throw keystoreStartError(err);
+        }
+        lineRefused = err.data?.reason ?? null;
+        log.warn("[Ant] The core did not adopt config.yaml's password line:", lineRefused);
+      }
+    }
+  }
+  const handOff = async () => {
+    let handoff;
+    try {
+      handoff = await vaultBackend.beeHandoff(beeRoot, RUN_ID);
+    } catch (err) {
+      if (err?.code === 'not_found') return { handoff: null };
+      if (keyStoreVerdict(err) === 'none') return { none: true };
+      throw keystoreStartError(err);
+    }
+    return { handoff: checkedCoreHandoff(handoff) };
+  };
+  let answer = await handOff();
+  if (answer.none) return { via: 'main' };
+  if (!answer.handoff) {
+    // The seal, opened only now: an adopted profile never sends its
+    // password through main again. It stays for a SEC-3f build.
+    const adopted = await adoptSeal(data, beeRoot, pin);
+    if (adopted === 'none') return { via: 'main' };
+    if (adopted) {
+      answer = await handOff();
+      if (answer.none) return { via: 'main' };
+    }
+  }
+  if (answer.handoff) return { via: 'core', handoff: answer.handoff };
+  if (lineRefused === 'line_form' || lineRefused === 'too_long') {
+    const configPassword = line.read();
+    if (configPassword.kind !== 'none') {
+      log.warn("[Ant] Leaving config.yaml's password line for Ant to read");
+      return { via: 'line', configPassword };
+    }
+  }
+  throw new keystorePassword.KeystorePasswordUnavailableError();
+}
+
+// readConfigPassword's key forms at the start of a line: `password`,
+// `"password"` or `'password'`, then spaces or tabs, then `:`.
+const PASSWORD_KEYS = ['password', '"password"', "'password'"].map((key) =>
+  Buffer.from(key, 'latin1')
+);
+
+/** Whether config.yaml's bytes have a line with a `password` key, judged
+ * on the key alone, as readConfigPassword finds it: the value is never
+ * looked at. */
+function hasPasswordKey(bytes) {
+  let start = 0;
+  while (start < bytes.length) {
+    for (const key of PASSWORD_KEYS) {
+      const end = start + key.length;
+      if (end <= bytes.length && bytes.compare(key, 0, key.length, start, end) === 0) {
+        let at = end;
+        while (bytes[at] === 0x20 || bytes[at] === 0x09) at += 1;
+        if (bytes[at] === 0x3a) return true;
+      }
+    }
+    const next = bytes.indexOf(0x0a, start);
+    if (next === -1) break;
+    start = next + 1;
+  }
+  return false;
+}
+
+/**
+ * Whether config.yaml (through the data directory's handle, never a link)
+ * has a `password:` line: its bytes are scanned for the key and wiped, never
+ * decoded, so the core's path asks `from_config` with no password in main.
+ */
+function configHasPasswordLine(data) {
+  let bytes = null;
+  try {
+    bytes = data.read(CONFIG_FILE);
+    return bytes !== null && hasPasswordKey(bytes);
+  } catch {
+    log.warn('[Ant] Could not read the existing config');
+    return false;
+  } finally {
+    bytes?.fill(0);
+  }
+}
+
+/**
+ * The password config.yaml gives Ant (swarm/ant-config-password.js), for
+ * where main itself consumes it: the no-key-store branch, and a line Ant
+ * reads as it stands. The file's bytes are wiped once decoded.
+ */
+function readConfigLine(data) {
+  let bytes = null;
+  try {
+    bytes = data.read(CONFIG_FILE);
+    return bytes ? readConfigPassword(bytes.toString('utf-8')) : { kind: 'none' };
+  } catch {
+    log.warn('[Ant] Could not read the existing config');
+    return { kind: 'none' };
+  } finally {
+    bytes?.fill(0);
+  }
+}
+
+/**
+ * Write config.yaml for this start and settle the keystore password: through
+ * the core where a key store keeps it (keystorePasswordThroughCore), else
+ * #946's path (resolveKeystorePassword). Runs under the data directory's
+ * keystore lock, so injection and automatic recovery never interleave with
+ * it, and on the no-key-store branch main's own hand-off is decided and
+ * written under it (freedom-core design 0013, "Where the core has no key
+ * store").
+ * @returns {Promise<{configPath: string, handoff: {path: string, release:
+ *   () => void}|null}>} `handoff`: antd's `--password-file`, the core's or
+ *   main's own; release it once the API answers or antd exits, or if antd
+ *   never runs
  */
 function ensureConfig(dataDir, apiPort, p2pPort = DEFAULTS.ant.p2pPort) {
   // The data directory and its keys/ are opened once, never through a link,
@@ -459,66 +830,100 @@ async function writeConfig(data, keys, dataDir, apiPort, p2pPort) {
 
 async function writeConfigWithHandles(data, keys, dataDir, apiPort, p2pPort) {
   const configPath = path.join(dataDir, CONFIG_FILE);
-  // The keystore this start decides against, pinned before any await. Every
-  // commit below (a seal, config.yaml, the password handed to Ant) is
-  // preceded by the pin's synchronous guard: a keystore that appeared or
-  // changed meanwhile fails the start with the re-inject error (K-3).
+  // The keystore this start decides against, pinned before any await. On
+  // #946's path every commit below (a seal, config.yaml, main's own
+  // hand-off) is preceded by the pin's synchronous guard: a keystore that
+  // appeared or changed meanwhile fails the start with the re-inject error
+  // (K-3). The core binds its own hand-off to the keystore as it is.
   const pin = keystorePassword.pinKeystore(data);
   if (keys) keystorePassword.removeStaleSealStaging(keys);
+  // Main's own hand-offs whose removal failed earlier in this run, first.
+  keystorePassword.removeFailedHandoffs();
 
-  // The password an existing config.yaml still gives Ant, if any
-  let configPassword = { kind: 'none' };
+  // Whether config.yaml has a `password:` line, and nothing of its value:
+  // on the core's path the core reads the line itself (`from_config`), so
+  // its password never enters main. Main decodes it only where main itself
+  // consumes it: on the no-key-store branch, and where Ant reads the line.
+  const line = {
+    present: configHasPasswordLine(data),
+    read: () => readConfigLine(data),
+  };
+  const decided = await keystorePasswordThroughCore(data, dataDir, line, pin);
+  let handoff = decided.via === 'core' ? coreHandoff(decided.handoff) : null;
   try {
-    // Never through a link planted at the name (K-3).
-    const existingConfig = data.read(CONFIG_FILE);
-    if (existingConfig) configPassword = readConfigPassword(existingConfig.toString('utf-8'));
-  } catch {
-    log.warn('[Ant] Could not read the existing config');
+    let password = null;
+    let rawPasswordLine = null;
+    let sealed = false;
+    if (decided.via === 'main') {
+      // The no-key-store branch's sweep: another run's hand-offs, main's or
+      // the core's, and this process's own that antd no longer needs.
+      keystorePassword.sweepAbandonedHandoffs(getHandoffBaseDir(), RUN_ID);
+      ({ password, rawPasswordLine, sealed } = await resolveKeystorePassword(
+        data,
+        line.read(),
+        pin
+      ));
+    } else if (decided.via === 'line') {
+      // Ant reads the line as config.yaml has it.
+      const { configPassword } = decided;
+      if (configPassword.kind === 'raw') rawPasswordLine = configPassword.line;
+      else if (configPassword.kind === 'value') password = configPassword.value;
+    }
+
+    const resolverRpcEndpoint = getPrimaryEthereumRpcUrl();
+
+    // Always write config with current port
+    // Note: Newer Ant versions don't have separate debug-api-addr, debug endpoints are on main API
+    const configContent = buildAntConfigContent({
+      dataDir,
+      apiPort,
+      p2pPort,
+      // Never a line where the core holds the entry (its hand-off, or an
+      // adoption from the line just answered), nor a sealed password: antd
+      // gets those through --password-file.
+      password: sealed ? null : password,
+      rawPasswordLine,
+      resolverRpcEndpoint,
+      swapEnable: isSwapEnabledSetting(),
+      cacheCapacityBytes: resolveCacheCapacityBytes(dataDir),
+    });
+
+    // config.yaml can hold the keystore password: owner-only (K-3).
+    if (decided.via === 'main') pin.guard('config');
+    data.write(CONFIG_FILE, configContent);
+    log.info(`[Ant] Config written at ${configPath} with API:${apiPort} P2P:${p2pPort}`);
+
+    // Identity handling. Unlike bee, antd has no `init` subcommand: when an
+    // injected Web3 v3 keystore exists at `keys/swarm.key` antd loads its
+    // identity from it; otherwise antd self-generates a native identity
+    // (`identity.json`) on start. So there is no separate init step to run.
+    const keysDir = path.join(dataDir, 'keys');
+    const swarmKeyPath = path.join(keysDir, 'swarm.key');
+
+    if (fs.existsSync(swarmKeyPath)) {
+      log.info('[Ant] Using existing/injected keys from', keysDir);
+    } else {
+      log.info('[Ant] No injected keystore; antd will self-initialize its node identity on start');
+    }
+
+    if (decided.via === 'main') pin.guard('handoff');
+    if (sealed) {
+      // Main's own hand-off, written under the keystore lock that decided
+      // it, so no identity write falls between the two (design 0013).
+      try {
+        handoff = ownHandoff(
+          keystorePassword.writePasswordFile(password, getHandoffBaseDir(), RUN_ID)
+        );
+      } catch (err) {
+        log.error('[Ant] Could not write the keystore password file:', err.message);
+        throw new Error('Could not hand the keystore password to Ant', { cause: err });
+      }
+    }
+    return { configPath, handoff };
+  } catch (err) {
+    handoff?.release();
+    throw err;
   }
-
-  const { password, rawPasswordLine, sealed } = await resolveKeystorePassword(
-    data,
-    configPassword,
-    pin
-  );
-
-  const resolverRpcEndpoint = getPrimaryEthereumRpcUrl();
-
-  // Always write config with current port
-  // Note: Newer Ant versions don't have separate debug-api-addr, debug endpoints are on main API
-  const configContent = buildAntConfigContent({
-    dataDir,
-    apiPort,
-    p2pPort,
-    // A sealed password never goes into the file; antd gets it through
-    // --password-file at spawn.
-    password: sealed ? null : password,
-    rawPasswordLine,
-    resolverRpcEndpoint,
-    swapEnable: isSwapEnabledSetting(),
-    cacheCapacityBytes: resolveCacheCapacityBytes(dataDir),
-  });
-
-  // config.yaml can hold the keystore password: owner-only (K-3).
-  pin.guard('config');
-  data.write(CONFIG_FILE, configContent);
-  log.info(`[Ant] Config written at ${configPath} with API:${apiPort} P2P:${p2pPort}`);
-
-  // Identity handling. Unlike bee, antd has no `init` subcommand: when an
-  // injected Web3 v3 keystore exists at `keys/swarm.key` antd loads its
-  // identity from it; otherwise antd self-generates a native identity
-  // (`identity.json`) on start. So there is no separate init step to run.
-  const keysDir = path.join(dataDir, 'keys');
-  const swarmKeyPath = path.join(keysDir, 'swarm.key');
-
-  if (fs.existsSync(swarmKeyPath)) {
-    log.info('[Ant] Using existing/injected keys from', keysDir);
-  } else {
-    log.info('[Ant] No injected keystore; antd will self-initialize its node identity on start');
-  }
-
-  pin.guard('handoff');
-  return { configPath, sealedPassword: sealed ? password : null };
 }
 
 function updateState(newState, error = null) {
@@ -780,25 +1185,6 @@ async function startAnt() {
   const generation = ++startGeneration;
   updateState(STATUS.STARTING);
 
-  // --password-file handoffs a killed launch of this profile left behind
-  // (K-3), whatever this start then does: reuse its orphaned antd, which
-  // read its password long ago, or spawn a new one. This process holds the
-  // profile lock, the sweep runs under the keystore lock (at once when no
-  // injection or recovery holds it), and it skips the handoffs this
-  // process's own starts still own.
-  try {
-    const handoffBaseDir = getHandoffBaseDir();
-    void keystorePassword
-      .withKeystoreLock(getAntDataPath(), () =>
-        keystorePassword.sweepAbandonedHandoffs(handoffBaseDir)
-      )
-      .catch((err) => log.warn('[Ant] Could not sweep password handoffs:', err.message));
-  } catch (err) {
-    // A data directory that is refused (a link, not ours, not owner-only
-    // once narrowed) stops the start below, with its status (K-3).
-    log.warn('[Ant] Could not sweep password handoffs:', err.message);
-  }
-
   const profileConfig = getProfileAntConfig();
   const managedProfileNode = isManagedAntConfig(profileConfig);
 
@@ -1007,9 +1393,9 @@ async function startAnt() {
   if (identityBlockedNow()) return;
 
   let configPath;
-  let sealedPassword;
+  let handoff;
   try {
-    ({ configPath, sealedPassword } = await ensureConfig(dataDir, apiPort, p2pPort));
+    ({ configPath, handoff } = await ensureConfig(dataDir, apiPort, p2pPort));
     keystoreNeedsReinjection = false;
   } catch (err) {
     if (generation !== startGeneration) return;
@@ -1021,12 +1407,28 @@ async function startAnt() {
       setStatusMessage('ant', keystorePassword.REINJECT_MESSAGE);
       return;
     }
+    if (err instanceof KeyringUnansweredError) {
+      // Nothing rewritten; the next start asks the keyring again.
+      updateState(STATUS.ERROR, err.message);
+      setStatusMessage('ant', err.message);
+      return;
+    }
     updateState(STATUS.ERROR, err.message);
     setStatusMessage('ant', 'Node failed to start');
     return;
   }
-  // A keychain prompt can hold the config step; a stop meanwhile wins.
-  if (generation !== startGeneration) return;
+  // A keychain prompt can hold the config step; a stop meanwhile wins, and
+  // the hand-off antd will never read is ended.
+  if (generation !== startGeneration) {
+    handoff?.release();
+    return;
+  }
+  // Until antd runs, a stop ends it (stopAnt); then antd's exit or its API.
+  startHandoff = handoff;
+  const dropHandoff = () => {
+    if (startHandoff === handoff) startHandoff = null;
+    handoff?.release();
+  };
 
   /*
    * antd is flag-only (no `start` subcommand): it runs the node directly from
@@ -1053,37 +1455,30 @@ async function startAnt() {
   try {
     bridge = await startAntChainBridge({ allowBroadcast: true });
     if (generation !== startGeneration) {
+      dropHandoff();
       await bridge.close();
       return;
     }
     if (identityBlockedNow()) {
+      dropHandoff();
       await bridge.close();
       return;
     }
     chainBridge = bridge;
   } catch {
+    dropHandoff();
     if (generation !== startGeneration) return;
     updateState(STATUS.ERROR, 'Could not start the local Ant chain transport');
     setStatusMessage('ant', 'Node failed to start');
     return;
   }
   const args = [`--config=${configPath}`, '--no-control-socket'];
-  // The sealed keystore password reaches antd as a file only it reads, gone
-  // again once the API is up (antd reads it before that) or antd exits.
-  let passwordFile = null;
-  if (sealedPassword) {
-    try {
-      passwordFile = keystorePassword.writePasswordFile(sealedPassword, getHandoffBaseDir());
-    } catch (err) {
-      await closeChainBridge(bridge);
-      log.error('[Ant] Could not write the keystore password file:', err.message);
-      updateState(STATUS.ERROR, 'Could not hand the keystore password to Ant');
-      setStatusMessage('ant', 'Node failed to start');
-      return;
-    }
-    args.push(`--password-file=${passwordFile.path}`);
-  }
-  const removePasswordFile = () => passwordFile?.remove();
+  // The keystore password reaches antd as a file only it reads: the core's
+  // hand-off, or main's own on the no-key-store branch. It ends once the
+  // API is up (antd reads it before that) or antd exits: the core's with
+  // nodes.bee_handoff_done, main's own removed.
+  if (handoff) args.push(`--password-file=${handoff.path}`);
+  const removePasswordFile = dropHandoff;
 
   log.info(`[Ant] Starting: ${binPath} ${args.join(' ')} (private chain transport)`);
   args.push(`--gnosis-logs-rpc-url=${bridge.url}`, `--gnosis-rpc-url=${bridge.url}`);
@@ -1091,6 +1486,8 @@ async function startAnt() {
   try {
     antProcess = spawn(binPath, args);
     antSpawnedAt = Date.now();
+    // The process's handlers own the hand-off from here.
+    if (startHandoff === handoff) startHandoff = null;
     const child = antProcess;
     const markerDir = getActiveProfile()?.userDataDir;
     if (markerDir && writeAntProcessMarker(markerDir, { pid: child.pid, apiPort, dataDir }) === false) {
@@ -1247,6 +1644,14 @@ function recordOverlayUntilKnown(child, generation, markerDir, apiPort, delayMs 
 // Stop Ant and return a Promise that resolves when the process exits
 function stopAnt() {
   ++startGeneration;
+  // A start between its config step and its spawn: antd never reads its
+  // hand-off, so it ends now, before the stop resolves (an identity write
+  // waits for no lease of it).
+  if (startHandoff) {
+    const handoff = startHandoff;
+    startHandoff = null;
+    handoff.release();
+  }
   clearOverlayRetry();
   const bridgeClosed = closeChainBridge();
   return new Promise((resolve) => {
@@ -1534,12 +1939,16 @@ function createAntLifecycle(deps = {}) {
   const hasLiveProcessFn = deps.hasLiveProcess || hasLiveProcess;
   const stopFn = deps.stopAnt || stopAnt;
   const startFn = deps.startAnt || startAnt;
+  const settleFn = deps.settleHandoffs || settleHandoffs;
   const setInjected = deps.setUseInjectedIdentity || setUseInjectedIdentity;
   return {
     stop: async () => {
       const status = getStatusFn().status;
       const active = hasLiveProcessFn() || LOCK_HOLDING_STATES.has(status);
       if (active) await stopFn();
+      // The stopped node's hand-off ended before the identity write that
+      // follows looks for a lease (freedom-core design 0013).
+      await settleFn();
       return active;
     },
     start: async () => {
@@ -1581,5 +1990,6 @@ module.exports = {
   getPrimaryEthereumRpcUrl,
   isManagedAntNode,
   buildAntConfigContent,
+  settleHandoffs,
   STATUS,
 };

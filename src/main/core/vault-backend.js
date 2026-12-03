@@ -88,6 +88,17 @@ function b64(text) {
   return Buffer.from(text, 'utf8').toString('base64');
 }
 
+/** `b64(text)` for a secret: the UTF-8 copy is wiped once encoded, not
+ * left to the garbage collector (the request needs only the base64). */
+function wipedB64(text) {
+  const bytes = Buffer.from(text, 'utf8');
+  try {
+    return bytes.toString('base64');
+  } finally {
+    bytes.fill(0);
+  }
+}
+
 function unb64(value) {
   return Buffer.from(value, 'base64').toString('utf8');
 }
@@ -1753,8 +1764,61 @@ const vaultBackend = {
   },
 
   /**
+   * Bee's keystore password handed to antd (freedom-core design 0013, "At
+   * each Ant start"; cored 0.38.0): the core writes it to a new 0600 file
+   * in the hand-off directory and answers that file's path, which main
+   * passes as antd's `--password-file`; the password never enters main.
+   * `dataDir` is the hello's Bee root (`--node-root bee=`), `run` main's run
+   * id in the intent journal's form. Errors keep the core's codes:
+   * `not_found` when the keystore has no entry, `key_store_unavailable`
+   * (`data.reason`), `key_store_cancelled`, `storage`. The answer starts a
+   * lease that holds Bee identity writes off until `beeHandoffDone`.
+   * @returns {Promise<string>} the hand-off's path
+   */
+  async beeHandoff(dataDir, run) {
+    const { handoff } = await call('nodes.bee_handoff', { data_dir: dataDir, run });
+    return handoff;
+  },
+
+  /** The core's hand-off at `handoff` removed, its lease ended
+   * (`nodes.bee_handoff_done`); one already gone is success. */
+  async beeHandoffDone(handoff) {
+    await call('nodes.bee_handoff_done', { handoff });
+  },
+
+  /**
+   * #946's password adopted into the core's entry for the keystore as it is
+   * now (freedom-core design 0013, "#946's seal, read by the core"; cored
+   * 0.38.0): `{ fromConfig: true }` has the core read config.yaml's
+   * `password:` line itself, so that password never enters main;
+   * `{ record, password }` is the seal file's text and the password main
+   * opened its ciphertext to, sent as `password_b64`. Resolves once the
+   * keystore has an entry (adopted, or already there); nothing adopted is
+   * `not_found` with `data.reason` (PRF-7h's calls), and the key store's
+   * errors keep their codes.
+   */
+  async adoptBeePassword(dataDir, form) {
+    const params = form?.fromConfig
+      ? { data_dir: dataDir, from_config: true }
+      : { data_dir: dataDir, record: form.record, password_b64: wipedB64(form.password) };
+    await call('nodes.adopt_bee_password', params);
+  },
+
+  /**
+   * Calls `listener(hello)` at each start of the core after this one (its
+   * `ready`); returns its unsubscribe. With no core client, nothing is
+   * subscribed.
+   */
+  onCoreReady(listener) {
+    const core = getCoreClient();
+    if (!core) return () => {};
+    core.on('ready', listener);
+    return () => core.removeListener('ready', listener);
+  },
+
+  /**
    * Writes a node identity through the core's journal. `spec` is
-   * `{ node: 'bee', data_dir, api_port, p2p_port }` or
+   * `{ node: 'bee', data_dir, api_port, p2p_port, run }` or
    * `{ node: 'radicle', home, alias, custody: 'sealed', wipe? }` (no key
    * file; any is removed: freedom-core design 0008, "The switch" and
    * "Identity changes"). A lost reply is resolved with `nodes.op_status`.

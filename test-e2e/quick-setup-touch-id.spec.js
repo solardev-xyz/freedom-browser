@@ -170,10 +170,12 @@ test.describe('Quick Setup with Touch ID (0013, PRF-2b, PRF-2d)', () => {
     await quickSetupFinished(win, dialogs);
     expect(await touchIdPrompts(electronApp)).toEqual(['set up Freedom Browser with Touch ID']);
 
-    // The core's credential, made through main's executor in the keychain.
+    // The core's credential, made through main's executor in the keychain;
+    // beside it, the Swarm keystore's password the wizard's Bee identity
+    // write keeps there (cored 0.38.0; freedom-core design 0013, 5.4c).
     const written = secrets(dirs);
     expect(written.keys.unattended.item).toMatch(/^[0-9a-f]{32}$/);
-    expect(Object.keys(written.entries)).toEqual(['quick-unlock']);
+    expect(Object.keys(written.entries).sort()).toEqual(['bee-keystore-password', 'quick-unlock']);
     // No quick-unlock.dat (PRF-2d), and a vault the user has no password
     // for.
     const credentialPath = path.join(dirs.identity, 'quick-unlock.dat');
@@ -235,7 +237,10 @@ test.describe('Quick Setup with Touch ID (0013, PRF-2b, PRF-2d)', () => {
     await quickSetupFinished(win, dialogs);
     expect(fs.existsSync(path.join(dirs.identity, 'identity-vault.json'))).toBe(true);
     expect(fs.existsSync(path.join(dirs.identity, 'quick-unlock.dat'))).toBe(false);
-    expect(Object.keys(secrets(dirs).entries)).toEqual(['quick-unlock']);
+    expect(Object.keys(secrets(dirs).entries).sort()).toEqual([
+      'bee-keystore-password',
+      'quick-unlock',
+    ]);
 
     await expect(win.evaluate(() => window.identity.lock())).resolves.toEqual({ success: true });
     await expect(win.evaluate(() => window.quickUnlock.unlock())).resolves.toEqual({

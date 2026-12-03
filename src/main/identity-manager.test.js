@@ -279,10 +279,17 @@ describe('identity-manager profile paths', () => {
     expect(mod.getRadicleDataDir()).toBe(radicleDir);
 
     // The core writes the node identities, into the profile's directories,
-    // with the profile's Bee ports; Radicle's is the service's identity
+    // with the profile's Bee ports and main's run (the intent journal's,
+    // freedom-core design 0013, 5.4c); Radicle's is the service's identity
     // change, which writes no key file.
     expect(backend.writeNodeIdentity).toHaveBeenCalledWith(
-      { node: 'bee', data_dir: antDir, api_port: 11644, p2p_port: 12644 },
+      {
+        node: 'bee',
+        data_dir: antDir,
+        api_port: 11644,
+        p2p_port: 12644,
+        run: require('./wallet/intent-store').RUN_ID,
+      },
       expect.any(String)
     );
     expect(backend.writeNodeIdentity).toHaveBeenCalledWith(
@@ -2577,9 +2584,11 @@ describe('Swarm keystore password (K-3)', () => {
 
   /**
    * identity-manager on the core's mock. Its Bee write is the core's
-   * nodes.write_identity as main sees it: keys/swarm.key under a fresh
-   * random password, and config.yaml holding that password, both installed.
-   * `hold(n)` is awaited before the n-th write lands.
+   * nodes.write_identity where no key store answers, as main sees it
+   * (cored 0.38.0, freedom-core design 0013, "The identity write"):
+   * keys/swarm.key under a fresh random password, config.yaml holding that
+   * password, and #946's seal of the previous keystore removed, all in one
+   * journal. `hold(n)` is awaited before the n-th write lands.
    */
   function load(safeStorage, { hold = null } = {}) {
     const backend = makeVaultBackendMock();
@@ -2602,6 +2611,7 @@ describe('Swarm keystore password (K-3)', () => {
           `p2p-addr: :${spec.p2p_port}\ndata-dir: ${spec.data_dir}\npassword: ${password}\n`,
         { mode: 0o600 }
       );
+      fs.rmSync(sealPath(), { force: true });
       return { status: 'installed', address: VAULT_BEE };
     });
     const { mod } = loadMainModule(require.resolve('./identity-manager'), {
@@ -2637,15 +2647,24 @@ describe('Swarm keystore password (K-3)', () => {
   const settle = async () => {
     for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
   };
-  const beeWrite = () => ({ node: 'bee', data_dir: antDir(), api_port: 1633, p2p_port: 1634 });
+  // Main's run with each Bee write (the intent journal's, design 0013, 5.4c).
+  const beeWrite = () => ({
+    node: 'bee',
+    data_dir: antDir(),
+    api_port: 1633,
+    p2p_port: 1634,
+    run: require('./wallet/intent-store').RUN_ID,
+  });
   const gate = () => {
     let release;
     const held = new Promise((resolve) => (release = resolve));
     return { held, release: () => release() };
   };
 
-  // Step 2 of the audit: the core's password goes into config.yaml; the next
-  // node start seals it (ant-manager ensureConfig's migration).
+  // Step 2 of the audit: where no key store answers, the core's password
+  // goes into config.yaml, and its journal drops the old seal (main no
+  // longer does: PRF-7k removed forgetPreviousSeal); the next node start
+  // seals it on the no-key-store branch (ant-manager ensureConfig).
   test.each([
     ['with a keyring', keychain],
     ['without one', noKeyring],
@@ -2667,6 +2686,55 @@ describe('Swarm keystore password (K-3)', () => {
       expect(safeStorage.encryptStringAsync).not.toHaveBeenCalled();
     }
   );
+
+  // PRF-7k: the core's Bee write removes #946's seal in its own journal
+  // (cored 0.38.0), so main never touches it: whatever the write answered,
+  // the seal stays as the core left it.
+  test.each([
+    ['installed', { status: 'installed', address: VAULT_BEE }],
+    ['not installed', { status: 'pending_recovery' }],
+  ])('main removes no seal after a Bee write the core answered %s', async (_label, answer) => {
+    writeKeystore(VAULT_BEE, 'old-password');
+    writeSeal('old-password');
+    const before = fs.readFileSync(sealPath());
+    const { mod, backend } = load(keychain());
+    backend.writeNodeIdentity.mockImplementation(async (spec) =>
+      spec.node === 'bee' ? answer : { status: 'installed' }
+    );
+    await mod.createNewVault('password123');
+    await mod.injectBeeIdentity().catch(() => {});
+
+    expect(backend.writeNodeIdentity).toHaveBeenCalledWith(beeWrite(), expect.any(String));
+    expect(fs.readFileSync(sealPath())).toEqual(before);
+  });
+
+  // Round 1 on #1425: a hand-off of main's own whose removal failed is a
+  // lease of this run, which the core spares: the write removes it first.
+  test.each([
+    ['an injection', (mod) => mod.injectBeeIdentity()],
+    ['a recovery', (mod) => mod.reencryptBeeKeystore()],
+  ])('%s removes a stranded hand-off of main before the write', async (_label, write) => {
+    writeKeystore(VAULT_BEE, 'old-password');
+    const { mod, backend, keystore } = load(keychain());
+    mod.setBeeLifecycle({ start: jest.fn(async () => {}), needsKeyReinjection: () => true });
+    await mod.createNewVault('password123');
+    const { RUN_ID } = require('./main-run');
+    const file = keystore.writePasswordFile('pw-stranded', root, RUN_ID);
+    const unlink = jest.spyOn(fs, 'unlinkSync').mockImplementationOnce(() => {
+      throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+    });
+    expect(file.remove()).toBe(false);
+    unlink.mockRestore();
+    let leftAtWrite = null;
+    const written = backend.writeNodeIdentity.getMockImplementation();
+    backend.writeNodeIdentity.mockImplementation(async (...args) => {
+      leftAtWrite = fs.existsSync(file.path);
+      return written(...args);
+    });
+
+    await write(mod);
+    expect(leftAtWrite).toBe(false);
+  });
 
   // Step 1: the wipe and the write run under the keystore lock, so a node
   // start's config step that holds it (ant-manager ensureConfig, awaiting
