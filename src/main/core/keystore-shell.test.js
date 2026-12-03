@@ -338,18 +338,15 @@ describe("DPAPI's blob: an unattended open's on Windows, and no other request's"
 
 describe("the helper's argv", () => {
   test("each op, in the helper contract's order", () => {
-    expect(helperArgs(checkRequest({ op: 'forget', policy: 'unattended', item: ITEM }))).toEqual([
-      'keystore',
-      '--op',
-      'forget',
-      '--policy',
-      'unattended',
-      '--item',
-      ITEM,
-    ]);
+    expect(
+      helperArgs(checkRequest({ op: 'forget', policy: 'unattended', item: ITEM }, 'darwin'))
+    ).toEqual(['keystore', '--op', 'forget', '--policy', 'unattended', '--item', ITEM]);
     expect(
       helperArgs(
-        checkRequest({ op: 'create', policy: 'user_presence', item: ITEM, reply_key: REPLY_KEY })
+        checkRequest(
+          { op: 'create', policy: 'user_presence', item: ITEM, reply_key: REPLY_KEY },
+          'darwin'
+        )
       )
     ).toEqual([
       'keystore',
@@ -364,13 +361,16 @@ describe("the helper's argv", () => {
     ]);
     expect(
       helperArgs(
-        checkRequest({
-          op: 'open',
-          policy: 'unattended',
-          item: ITEM,
-          reply_key: REPLY_KEY,
-          reason: 'export',
-        })
+        checkRequest(
+          {
+            op: 'open',
+            policy: 'unattended',
+            item: ITEM,
+            reply_key: REPLY_KEY,
+            reason: 'export',
+          },
+          'darwin'
+        )
       )
     ).toEqual([
       'keystore',
@@ -778,10 +778,10 @@ posix('the helper run, with stand-in helpers', () => {
     for (const run of runs) {
       expect(run.stdin).toEqual({ nullDevice: true, bytes: 0, hex: '' });
       expect(run.env.FREEDOM_TEST_NOT_FOR_THE_HELPER).toBeUndefined();
-      const allowed = Object.keys(helperEnv());
-      expect(Object.keys(run.env).filter((key) => !allowed.includes(key) && key !== '_')).toEqual(
-        []
-      );
+      // What the OS adds to every process: a shell's `_`, and macOS's
+      // `__CF_USER_TEXT_ENCODING`, set at the child's own start.
+      const allowed = [...Object.keys(helperEnv()), '_', '__CF_USER_TEXT_ENCODING'];
+      expect(Object.keys(run.env).filter((key) => !allowed.includes(key))).toEqual([]);
     }
   });
 

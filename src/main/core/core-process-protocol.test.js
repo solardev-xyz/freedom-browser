@@ -144,12 +144,11 @@ test('the app speaks protocol 2 to the core, and the dweb shell and verifier att
   expect(verifier).toBeInstanceOf(DwebVerifier);
   expect(verifier.client).toBe(client);
   expect(verifier.shell).toBe(shell);
-  // The key store's `shell.keystore` (freedom-core design 0013, cored
-  // 0.16.0) has no executor in main until PRF-2: the app's client registers
-  // none, so the core's request is answered `unknown_method`
-  // (core-client.test.js), which the core reads as no key store.
-  expect(handle.mock.calls.map(([method]) => method)).not.toContain('shell.keystore');
-  expect(client.handlerFor('shell.keystore', {})).toBeUndefined();
+  // The key store's `shell.keystore` (freedom-core design 0013, PRF-2,
+  // PRF-7j): the app's client registers main's executor on macOS, Linux and
+  // Windows, so the core's key-store calls run in the helper.
+  expect(handle.mock.calls.filter(([method]) => method === 'shell.keystore')).toHaveLength(1);
+  expect(client.handlerFor('shell.keystore', {})).toEqual(expect.any(Function));
 
   // Design 0017: each start's confinement is logged from its hello, with a
   // warning naming what isn't enforced.
