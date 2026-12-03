@@ -41,10 +41,12 @@
  * - **Cancelled** (the core's cancel, or its exit): the helper is killed,
  *   or, for a call still waiting, it answers `cancelled` at once and leaves
  *   the queue.
- * - **Only where the helper has a backend:** macOS, until PRF-7 adds Linux's
- *   and Windows'. Elsewhere the core asks nothing (cored 0.17.0 answers
- *   `unsupported` without a call), and main registers no executor, so a
- *   stray request would be `unknown_method`.
+ * - **Only on macOS, until PRF-7j:** from cored 0.37.0 the helper also has
+ *   Linux's (Secret Service) and Windows' (DPAPI) backends, and the core
+ *   sends its first `shell.keystore` there too. Main registers no executor
+ *   off macOS yet, so that call answers `unknown_method`, which the core
+ *   takes as a definitive `no_executor` for the rest of its start (0013,
+ *   T2): each secret stays on its no-key-store path.
  */
 
 const { spawn: spawnProcess } = require('child_process');

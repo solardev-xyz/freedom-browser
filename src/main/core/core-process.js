@@ -292,8 +292,9 @@ async function startCore() {
   // before main sends any `eip1193.request`.
   require('../page/page-eip1193').attachEip1193(client);
   // `shell.keystore` (design 0013, PRF-2): the core's key-store calls, each
-  // run in the one-shot helper. Only where the helper has a key store
-  // (macOS); elsewhere the core asks nothing.
+  // run in the one-shot helper. Registered on macOS only until PRF-7j;
+  // on Linux and Windows the core's first call answers `unknown_method`,
+  // a definitive `no_executor` for the core's start.
   registerKeystoreShell(client);
   const starting = client;
   let hello;
