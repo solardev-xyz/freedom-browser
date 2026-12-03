@@ -19,13 +19,29 @@ const MAX_LOG_LINE = 64 * 1024;
 const MAX_ERROR_MESSAGE = 500;
 // A wide log scan gets a longer quorum budget than an interactive read would:
 // a full-history answer can take seconds. It fits the bridge's 120 s deadline
-// with room for the router's own handling.
+// with room for the router's own handling. Ant itself hangs up on any chain
+// request after 30 s since v0.5.80 (`RPC_REQUEST_TIMEOUT`, freedom-hq/ant#343)
+// and halves its log window on that as on a range limit, so a longer budget
+// here would go unheard.
 const LOG_SCAN_QUORUM_TIMEOUT_MS = 30000;
 
-// Ant v0.5.78 `is_range_limit_error` (crates/ant-chain/src/discover.rs,
-// unchanged since v0.5.45): its eth_getLogs scan shrinks the window only when
-// the error message contains one of these needles, and aborts
-// owned-batch/chequebook recovery otherwise.
+// Ant v0.5.80 `is_range_limit_error` (crates/ant-chain/src/discover.rs): its
+// eth_getLogs scan shrinks the window only when the error message contains one
+// of these needles and none of the rate-limit ones below, and aborts
+// owned-batch/chequebook recovery otherwise. The needles are unchanged since
+// v0.5.45; the rate-limit exclusion is new in v0.5.80 (a narrower window does
+// not help against a throttle).
+const ANT_LOG_SCAN_RATE_LIMIT_NEEDLES = Object.freeze([
+  'rate limit',
+  'rate-limit',
+  'ratelimit',
+  'rate limited',
+  'too many requests',
+  'request rate',
+  'requests per',
+  'per second',
+  'request limit',
+]);
 const ANT_LOG_SCAN_SHRINK_NEEDLES = Object.freeze([
   'block range',
   'range',
@@ -44,6 +60,7 @@ const ANT_LOG_SCAN_SHRINK_NEEDLES = Object.freeze([
 function antShrinksLogScanOn(message) {
   if (typeof message !== 'string') return false;
   const lower = message.toLowerCase();
+  if (ANT_LOG_SCAN_RATE_LIMIT_NEEDLES.some((needle) => lower.includes(needle))) return false;
   return ANT_LOG_SCAN_SHRINK_NEEDLES.some((needle) => lower.includes(needle));
 }
 
@@ -253,6 +270,8 @@ function antErrorReply(method, error) {
     !antShrinksLogScanOn(detail)
   ) {
     detail = `query timeout (${detail})`;
+    // Since v0.5.80 a rate-limit wording anywhere in it stops Ant halving.
+    if (!antShrinksLogScanOn(detail)) detail = 'query timeout';
   } else if (
     method === 'eth_getLogs' &&
     rankLogScanError(error) === RANK.ENDPOINT &&
@@ -280,8 +299,9 @@ function antErrorReply(method, error) {
 }
 
 // How long a transaction's receipt lookups may fail and still reach Ant as
-// "not mined yet". Ant v0.5.78's `wait_for_receipt` polls for 60 s with a
-// backoff capped at 8 s, so past 40 s at least one more poll lands before its
+// "not mined yet". Ant v0.5.80's `wait_for_receipt` polls for 60 s with a
+// backoff capped at 8 s (plus up to 10 s for a poll still open at its
+// deadline), so past 40 s at least one more poll lands before its
 // deadline and gets the real chain error, instead of Ant reporting a mined
 // transaction as "never mined" after a lasting read outage. Measured from the
 // first lookup of the hash, which is when Ant's own deadline starts.
@@ -508,8 +528,9 @@ async function startAntChainBridge({
         now() - receiptWait.first < receiptGraceMs &&
         !receiptFailureIsPermanent(error)
       ) {
-        // Ant v0.5.78 `wait_for_receipt` (crates/ant-chain/src/tx.rs) gives up
-        // on the first JSON-RPC error, even a passing one, and reports a
+        // Ant v0.5.80 `wait_for_receipt` (crates/ant-chain/src/tx.rs) polls on
+        // through transport errors (freedom-hq/ant#342) but still gives up on
+        // the first JSON-RPC error, even a passing one, and reports a
         // transaction it already sent as failed (#614: Colibri cannot prove a
         // receipt until the block after it exists). Null is "no receipt yet":
         // Ant polls again with its own backoff, and its one-shot receipt reads

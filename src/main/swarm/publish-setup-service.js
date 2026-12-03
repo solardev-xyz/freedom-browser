@@ -146,24 +146,34 @@ const MAX_TRANSIENT_RETRIES = 2;
 // antd names the funding step that failed, then why: `<step>: <cause>`
 // (freedom-hq/ant crates/ant-chain/src/funding.rs, and ant-gateway's
 // chainreader.rs for `read batch`). These are the steps each operation runs
-// before anything that moves value is sent, as of Ant v0.5.77: reads, and
+// before anything that moves value is sent, as of Ant v0.5.80: reads, and
 // the approval, which only sets an allowance, so sending it again is
 // harmless. A read can also come after the payment: a deposit reads its
 // chequebook and the swap price again once it has transferred, so neither
-// is listed for it.
+// is listed for it. `check the capped swap` (freedom-hq/ant#332, v0.5.80) is
+// the dry run of a swap capped at the quote, after the swap helper's deploy
+// has been mined and before the swap is sent.
 const STEPS_BEFORE_PAYMENT = Object.freeze({
-  buy: ['read xBZZ balance', 'read xDAI balance', 'read swap price', 'authorise payment'],
+  buy: [
+    'read xBZZ balance',
+    'read xDAI balance',
+    'read swap price',
+    'check the capped swap',
+    'authorise payment',
+  ],
   extend: [
     'read batch',
     'read xBZZ balance',
     'read xDAI balance',
     'read swap price',
+    'check the capped swap',
     'authorise payment',
   ],
   deposit: [
     'read xBZZ balance',
     'read xDAI balance',
     'verify the chequebook before depositing into it',
+    'check the capped swap',
   ],
 });
 // A step antd wraps around steps of its own, `<step>: <inner step>: <cause>`:
@@ -199,6 +209,20 @@ const SWAP_STEPS = Object.freeze(['prepare swap', 'swap xDAI for xBZZ']);
  *     insufficient funds`, `nonce too low`) or a receipt without a batch.
  *     Its reason is shown, as before #992.
  */
+// antd sent the transaction but cannot say it was mined (ant-chain's
+// TxError): it may still go through.
+const SENT_NOT_CONFIRMED = Object.freeze([
+  // TxError::Timeout up to Ant v0.5.79.
+  /^(?:rpc: )?transaction never mined\b/,
+  // TxError::Timeout since v0.5.80 (freedom-hq/ant#343), which also counts a
+  // send that timed out or dropped as sent: "transaction 0x… was sent but no
+  // receipt arrived within 70s; it may still be mined".
+  /^(?:rpc: )?transaction 0x[0-9a-f]+ was sent but no receipt arrived\b/i,
+  // TxError::HashMismatch since v0.5.80 (freedom-hq/ant#317): the receipt the
+  // RPC answered names another transaction, so this one's fate is unknown.
+  /, not the signed transaction 0x[0-9a-f]+$/i,
+]);
+
 function classifyChainFailure(res, kind) {
   if (res?.status !== 502 || typeof res.message !== 'string') return 'failed';
   const { message } = res;
@@ -215,7 +239,7 @@ function classifyChainFailure(res, kind) {
   }
   const dropped = /^(?:rpc: )?http: /.test(cause);
   if (beforePayment?.includes(step)) return dropped ? 'retry' : 'failed';
-  const unmined = /^(?:rpc: )?transaction never mined\b/.test(cause);
+  const unmined = SENT_NOT_CONFIRMED.some((re) => re.test(cause));
   if (!dropped && !unmined) return 'failed';
   if (SWAP_STEPS.includes(step)) return 'swap';
   return dropped ? 'uncertain' : 'unmined';
@@ -331,6 +355,11 @@ function normalizeQuote(data, kind) {
   ) {
     return null;
   }
+  // The write's `maxXdaiWei` (freedom-hq/ant#332, Ant v0.5.80+): the most
+  // xDAI the node may swap for this quote. A release without the cap sends
+  // none and ignores it on the write.
+  const swapInputWei = readSwapInputWei(data);
+  if (swapInputWei === undefined) return null;
   const depositPlur = kind === 'deposit' ? data.shortfallPlur : data.settlementDepositPlur;
   return {
     depth: Number.isInteger(data.depth) ? data.depth : null,
@@ -339,11 +368,22 @@ function normalizeQuote(data, kind) {
     walletAddress: data.walletAddress.toLowerCase(),
     walletXdai: formatUnits(data.walletXdaiWei, 18),
     xdaiToSendWei: String(data.xdaiToSendWei),
+    swapInputWei,
     send,
     price,
     depositXbzz: toBigInt(depositPlur) > 0n ? formatUnits(depositPlur, 16) : null,
     sufficientFunds: data.sufficientFunds,
   };
+}
+
+/**
+ * A quote's `swapInputWei` (freedom-hq/ant#332): the write's `maxXdaiWei`.
+ * `null` from a release that has none; `undefined` for a malformed one.
+ */
+function readSwapInputWei(data) {
+  if (data?.swapInputWei === undefined) return null;
+  const value = data.swapInputWei;
+  return typeof value === 'string' && /^\d{1,78}$/.test(value) ? value : undefined;
 }
 
 /**
@@ -358,6 +398,7 @@ function amountQuote(op, shortWei) {
     walletAddress: op.walletAddress,
     walletXdai: formatUnits(op.walletXdaiWei ?? 0n, 18),
     xdaiToSendWei: shortWei.toString(),
+    swapInputWei: null,
     send: roundUpToCent(shortWei),
     price: null,
     depositXbzz: formatUnits(op.params.amountPlur, 16),
@@ -1213,7 +1254,8 @@ function createPublishSetupService({
   }
 
   function fetchQuote(op) {
-    if (op.kind === 'deposit') return api.getSettlementDeposit();
+    if (op.kind === 'deposit')
+      return api.getSettlementDeposit({ amountPlur: op.params.amountPlur });
     if (op.kind === 'extend') {
       const { batchId, days, depth } = op.params;
       return api.getStorageQuote({ batchId, days, depth: depth ?? undefined });
@@ -1222,20 +1264,26 @@ function createPublishSetupService({
   }
 
   function writeOperation(op) {
+    // An amount deposit is priced by its own deposit read (amountSwapInputWei,
+    // requoteAmountDeposit), not by the pay step's quote.
+    const maxXdaiWei =
+      (op.params.amountPlur ? op.amountSwapInputWei : op.quote?.swapInputWei) ?? undefined;
     if (op.kind === 'deposit') {
-      return api.topUpSettlementDeposit({ amountPlur: op.params.amountPlur });
+      return api.topUpSettlementDeposit({ amountPlur: op.params.amountPlur, maxXdaiWei });
     }
     if (op.kind === 'extend') {
       return api.extendStorage({
         batchId: op.params.batchId,
         amountPerChunk: op.quote.amountPerChunk,
         depth: op.params.depth ?? undefined,
+        maxXdaiWei,
       });
     }
     return api.buyStorage({
       depth: op.params.depth,
       amountPerChunk: op.quote.amountPerChunk,
       immutable: op.params.immutable,
+      maxXdaiWei,
     });
   }
 
@@ -1469,7 +1517,13 @@ function createPublishSetupService({
         failOperation(current, WALLET_GREW_MESSAGE);
         return;
       }
+      const swapInputWei = readSwapInputWei(res.data);
+      if (swapInputWei === undefined) {
+        scheduleTransientRetry(current, label);
+        return;
+      }
       current.walletXdaiWei = wallet;
+      current.amountSwapInputWei = swapInputWei;
     }
     await execute(current);
   }
@@ -1576,8 +1630,16 @@ function createPublishSetupService({
       scheduleQuote(current);
       return;
     }
+    const swapInputWei = readSwapInputWei(data);
+    if (swapInputWei === undefined) {
+      current.notice = 'The Swarm node returned a price Freedom could not read.';
+      emit();
+      scheduleQuote(current);
+      return;
+    }
     current.walletAddress = data.walletAddress.toLowerCase();
     current.walletXdaiWei = wallet;
+    current.amountSwapInputWei = swapInputWei;
     if (current.xdaiNeededWei == null) {
       if (wallet > current.params.walletSpendCapWei) {
         failOperation(current, WALLET_GREW_MESSAGE);
@@ -1635,6 +1697,7 @@ function createPublishSetupService({
       walletAddress: null,
       walletXdaiWei: null,
       xdaiNeededWei: null,
+      amountSwapInputWei: null,
     };
     emit();
     void requote(operation);
