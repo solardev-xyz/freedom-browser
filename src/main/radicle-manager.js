@@ -102,12 +102,20 @@ function routesRadicleThroughTor(settings = require('./settings-store').loadSett
   return require('./radicle/radicle-network').routesRadicleThroughTor(settings);
 }
 
+/** Whether the profile's node announces the repositories it seeds: unless
+ * its "Don't announce what I seed" setting is on (`announceRadicleSeeds:
+ * false`; freedom-core design 0008, `rad.start`'s `inventory`). */
+function announcesRadicleSeeds(settings = require('./settings-store').loadSettings()) {
+  return require('./radicle/radicle-network').announcesRadicleSeeds(settings);
+}
+
 // The network policy the service's process runs under (freedom-core design
 // 0008, "Modes"; plan B18): `direct`, or `socks5` through the endpoint
 // tor-manager offers Radicle when the profile routes Radicle through Tor
-// (radicle/radicle-network.js). Made at the service's first start, with
-// the setting's hook, and tor-manager is required when first asked, so a
-// `direct` profile never loads it.
+// (radicle/radicle-network.js); and its inventory mode, `none` while "Don't
+// announce what I seed" is on, else `announce`. Made at the service's first
+// start, with the settings' hook, and tor-manager is required when first
+// asked, so a `direct` profile never loads it.
 let radicleNetwork = null;
 
 function profileRadicleNetwork() {
@@ -116,6 +124,7 @@ function profileRadicleNetwork() {
   const { RadicleNetwork } = require('./radicle/radicle-network');
   const network = new RadicleNetwork({
     routesThroughTor: () => routesRadicleThroughTor(),
+    announcesSeeds: () => announcesRadicleSeeds(),
     tor: {
       getRadicleSocksEndpoint: () => require('./tor-manager').getRadicleSocksEndpoint(),
       onRadicleSocksEndpointChange: (listener) =>
@@ -123,10 +132,17 @@ function profileRadicleNetwork() {
     },
     log,
   });
-  // The setting moving is a change of policy: the process restarts under
-  // the new one (0008, "Changing the policy restarts the process").
+  // Either setting moving is a change: the process restarts under the new
+  // policy (0008, "Changing the policy restarts the process"), or with the
+  // new inventory mode (0008: "A change takes a restart"). A node that isn't
+  // running listens to nothing, so nothing restarts.
   onSettingsChanged((merged, previous) => {
-    if (routesRadicleThroughTor(merged) !== routesRadicleThroughTor(previous)) network.changed();
+    if (
+      routesRadicleThroughTor(merged) !== routesRadicleThroughTor(previous) ||
+      announcesRadicleSeeds(merged) !== announcesRadicleSeeds(previous)
+    ) {
+      network.changed();
+    }
   });
   radicleNetwork = network;
   return network;
@@ -972,28 +988,19 @@ function allowsPrivateSeeding() {
 
 /**
  * Whether the node announces the repositories it seeds to its peers (0008,
- * "Seeding and serving"): always, for now. The inventory setting, "Don't
- * announce what I seed" (0008, question 12), is a later step. Once it
- * exists, `seedsAnnounced` reads it, and the private-seed prompt below
- * words itself by the answer, and asks again if it changes while the
- * prompt is open. Its key isn't read before then: a value only a
- * hand-edited file could hold would have the prompt say the node announces
- * nothing while it still does. Anything but `false` reads as announced, the
- * wording that says more.
+ * "Seeding and serving"): unless "Don't announce what I seed" is on, the
+ * setting the node's process starts with (`announcesRadicleSeeds`, read as
+ * the node's own inventory mode is). The private-seed prompt below words
+ * itself by the answer, and asks again if it changes while the prompt is
+ * open. Anything but `false`, and a read that fails, reads as announced, as
+ * the node's mode does, the wording that says more.
  */
-let seedsAnnounced = () => true;
 function announcesSeeds() {
   try {
-    return seedsAnnounced() !== false;
+    return announcesRadicleSeeds();
   } catch {
     return true;
   }
-}
-
-/** Test-only: stands in for the inventory setting's read until it exists
- * (no argument puts back "always"). */
-function _setSeedsAnnouncedForTests(read) {
-  seedsAnnounced = typeof read === 'function' ? read : () => true;
 }
 
 /**
@@ -1011,7 +1018,9 @@ function seedAccess(event) {
 /**
  * The prompt a private window's seed waits on (0008, question 11): it names
  * the repository, and says it stays in the profile after the window closes,
- * and, while the node announces what it seeds, that its peers are told.
+ * and what its peers learn: while the node announces what it seeds, that
+ * they are told; with "Don't announce what I seed" on, that they aren't,
+ * though the peers it fetches the repository from see the request.
  * `announced` is for the tests of both wordings.
  */
 function privateSeedPrompt(fullRid, { announced = announcesSeeds() } = {}) {
@@ -1021,7 +1030,9 @@ function privateSeedPrompt(fullRid, { announced = announcesSeeds() } = {}) {
     title: 'Seed from a private window',
     message: 'Seed this repository from a private window?',
     detail: `${fullRid}\n\n${
-      announced ? `${stays}, and your Radicle node announces it to its peers.` : `${stays}.`
+      announced
+        ? `${stays}, and your Radicle node announces it to its peers.`
+        : `${stays}. Your Radicle node doesn't announce it to its peers, though the peers it fetches it from see the request.`
     }`,
     buttons: ['Cancel', 'Seed'],
     defaultId: 0,
@@ -1318,7 +1329,6 @@ module.exports = {
   // The private-window seed's prompt, and its announcing read's stand-in,
   // for their tests.
   privateSeedPrompt,
-  _setSeedsAnnouncedForTests,
   // The seed paths' reads, for their tests.
   repoExists,
   getSeederCount,

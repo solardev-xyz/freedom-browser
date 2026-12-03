@@ -29,6 +29,7 @@ const {
   KEY_UNAVAILABLE,
   LOCK_HELD,
   REPAIRING,
+  INVENTORY_MISMATCH,
   HEALTH_INTERVAL_MS,
   STATS_FRESH_MS,
 } = require('./radicled-node');
@@ -38,6 +39,7 @@ const { radicleGrantRefusal } = require('../service-grant');
 const {
   fakeRadicled,
   statsResult,
+  startResult,
   CONFINEMENT,
   HELLO,
   RECIPIENT,
@@ -230,7 +232,10 @@ describe('the start', () => {
     expect(keys.seal).toHaveBeenCalledTimes(1);
     expect(keys.seal).toHaveBeenCalledWith(RECIPIENT);
     expect(child(0).sent('rad.identity')[0].params).toEqual({ sealed: SEALED });
-    expect(child(0).sent('rad.start')[0].params).toEqual({ alias: 'FreedomBrowser' });
+    expect(child(0).sent('rad.start')[0].params).toEqual({
+      alias: 'FreedomBrowser',
+      inventory: 'announce',
+    });
     expect(node.isUp()).toBe(true);
     expect(node.activeIdentity()).toEqual({
       did: DID,
@@ -434,7 +439,7 @@ describe('while the vault is locked (0008, "When the node can start")', () => {
       },
       start: (m, c) => {
         keys.lock();
-        c.result(m.id, { did: DID, nid: NID, alias: 'FreedomBrowser' });
+        c.result(m.id, startResult(m, { did: DID, nid: NID, alias: 'FreedomBrowser' }));
       },
     });
     const started = node.start();
@@ -481,7 +486,7 @@ describe('the switch (0008, "The switch")', () => {
       if (service.children.indexOf(c) === 0)
         c.error(m.id, 'key_file_present', 'keys/radicle exists');
       else if (step === 'identity') c.result(m.id, { did: DID, nid: NID, ephemeral: false });
-      else c.result(m.id, { did: DID, nid: NID, alias: 'FreedomBrowser' });
+      else c.result(m.id, startResult(m, { did: DID, nid: NID, alias: 'FreedomBrowser' }));
     },
   });
 
@@ -675,7 +680,11 @@ describe("readiness (0008, Main's side)", () => {
         c.result(message.id, { did: `did:key:z6MkThrowaway${throwaway}`, nid: `z6MkThrowaway${throwaway}`, ephemeral: true });
       },
       // rad.start names another DID: the node's stays rad.identity's.
-      start: (message, c) => c.result(message.id, { did: 'did:key:z6MkOther', nid: 'z6MkOther', alias: 'FreedomBrowser' }),
+      start: (message, c) =>
+        c.result(
+          message.id,
+          startResult(message, { did: 'did:key:z6MkOther', nid: 'z6MkOther', alias: 'FreedomBrowser' })
+        ),
     };
     keys.vault.exists = false;
     keys.vault.unlocked = false;
@@ -1489,6 +1498,269 @@ describe('a change of network policy (0008, "Changing the policy restarts the pr
       'socks5:127.0.0.1:9150',
       'socks5:127.0.0.1:9151',
     ]);
+    expect(keys.switchHome).toHaveBeenCalledTimes(1);
+  });
+});
+
+// "Don't announce what I seed" (0008, question 12, `rad.start`'s
+// `inventory`): the mode is the network source's, fixed for a client's life,
+// sent in every `rad.start` and checked in its reply; a change of it is a new
+// process, by a change of policy's path; a node that isn't running restarts
+// nothing.
+describe("the inventory mode (0008, rad.start's inventory)", () => {
+  /** A node of a profile whose "Don't announce what I seed" is
+   * `!setting.announces`, direct. */
+  function profile({ announces = true, script = {}, extra = {} } = {}) {
+    const setting = { announces };
+    const network = new RadicleNetwork({ announcesSeeds: () => setting.announces });
+    const node = newNode(script, { network, ...extra });
+    return { node, setting, network };
+  }
+  const inventories = () =>
+    service.children.flatMap((c) => c.sent('rad.start')).map((m) => m.params.inventory);
+
+  test('announce with a fixed policy, and by default; none while the setting is on; each rad.start sends it, and a crash restarts with it', async () => {
+    await running();
+    expect(inventories()).toEqual(['announce']);
+    service = null;
+
+    const { node } = profile({ announces: false });
+    await expect(node.start()).resolves.toBe(true);
+    expect(child(0).sent('rad.start')[0].params).toEqual({
+      alias: 'FreedomBrowser',
+      inventory: 'none',
+    });
+    child(0).exit(70);
+    await settle();
+    await clock.advance(500);
+    expect(node.state).toBe('running');
+    expect(inventories()).toEqual(['none', 'none']);
+  });
+
+  test('a source without inventory(), or one that throws or says anything but none, announces', async () => {
+    for (const inventory of [undefined, () => 'off', () => null, () => {
+      throw new Error('unreadable');
+    }]) {
+      service = null;
+      const network = { current: () => ({ mode: 'direct' }), subscribe: () => () => {}, inventory };
+      const node = newNode({}, { network });
+      await expect(node.start()).resolves.toBe(true);
+      expect(inventories()).toEqual(['announce']);
+    }
+  });
+
+  test("a reply that doesn't echo the mode: the node gives up, and its process goes", async () => {
+    for (const reply of [{ inventory: 'announce' }, { inventory: null }, {}]) {
+      service = null;
+      const { node } = profile({
+        announces: false,
+        script: {
+          start: (m, c) =>
+            c.result(m.id, { did: DID, nid: NID, alias: 'FreedomBrowser', ...reply }),
+        },
+      });
+      const started = node.start();
+      await settle();
+      await clock.advance(SHUTDOWN_GRACE_MS);
+      await expect(started).resolves.toBe(false);
+      expect(node.state).toBe('failed');
+      expect(node.failureReason).toBe(INVENTORY_MISMATCH);
+      expect(node.failureCode).toBe('inventory_mismatch');
+      expect(node.activeIdentity()).toBeNull();
+      // Its process was told to shut down, and ended: no restart.
+      expect(child(0).sent('rad.shutdown')).toHaveLength(1);
+      expect(child(0).exited).toBe(true);
+      expect(service.children).toHaveLength(1);
+      expect(child(0).sent('rad.stats')).toEqual([]);
+      expect(log.error).toHaveBeenCalledWith('[Radicle] freedom-radicled start step failed', {
+        method: 'rad.start',
+        code: 'inventory_mismatch',
+      });
+    }
+  });
+
+  test('the setting turned on, then off: each time the generation is retired, the process shut down, and one started with the new mode, its start whole again', async () => {
+    const { node, setting, network } = profile();
+    await expect(node.start()).resolves.toBe(true);
+    const before = node.writeTarget();
+    const first = node.generation;
+
+    setting.announces = false;
+    network.changed();
+    // Retired at once: nothing more goes to it, and it is down meanwhile.
+    expect(node.writeTarget()).toBeNull();
+    expect(node.isUp()).toBe(false);
+    expect(node.state).toBe('restarting');
+    await settle();
+    const [old, next] = service.children;
+    expect(old.sent('rad.shutdown')).toHaveLength(1);
+    expect(old.exited).toBe(true);
+    expect(methods(next)).toEqual([
+      'rad.hello',
+      'rad.identity',
+      'rad.reconcile',
+      'rad.start',
+      'rad.stats',
+    ]);
+    expect(inventories()).toEqual(['announce', 'none']);
+    // The same policy: only the mode changed.
+    expect(service.children.map(networkOf)).toEqual(['direct', 'direct']);
+    expect(keys.seal).toHaveBeenCalledTimes(2);
+    expect(node.state).toBe('running');
+    expect(node.generation).toBeGreaterThan(first);
+    await expect(node.write(before, 'seed', { rid: 'rad:z1' })).rejects.toMatchObject({
+      code: 'stopped',
+    });
+    expect(log.info).toHaveBeenCalledWith(
+      '[Radicle] Announcing what the node seeds changed: freedom-radicled restarts'
+    );
+
+    setting.announces = true;
+    network.changed();
+    await settle();
+    expect(inventories()).toEqual(['announce', 'none', 'announce']);
+    expect(service.children.slice(0, 2).every((c) => c.exited)).toBe(true);
+    expect(node.state).toBe('running');
+    expect(changes(node)).toEqual(['restarting', 'running', 'restarting', 'running']);
+    expect(node.onFailure).not.toHaveBeenCalled();
+  });
+
+  test('a change that leaves the mode and the policy as they were restarts nothing', async () => {
+    const { node, network } = profile({ announces: false });
+    await expect(node.start()).resolves.toBe(true);
+    network.changed();
+    await settle();
+    expect(service.children).toHaveLength(1);
+    expect(child(0).sent('rad.shutdown')).toEqual([]);
+    expect(node.state).toBe('running');
+  });
+
+  test('a node that is stopped, never started, or gave up restarts nothing', async () => {
+    // Never started.
+    const idle = profile();
+    idle.setting.announces = false;
+    idle.network.changed();
+    await settle();
+    expect(service.children).toHaveLength(0);
+
+    // Stopped.
+    const { node, setting, network } = profile();
+    await expect(node.start()).resolves.toBe(true);
+    const stopping = node.stop();
+    await settle();
+    await clock.advance(SHUTDOWN_GRACE_MS);
+    await stopping;
+    // It listens to nothing once stopped.
+    expect(network.listeners.size).toBe(0);
+    setting.announces = false;
+    network.changed();
+    await settle();
+    await clock.advance(120_000);
+    expect(service.children).toHaveLength(1);
+    expect(node.state).toBe('stopped');
+
+    // Gave up.
+    service = null;
+    const failed = profile({
+      script: { reconcile: (m, c) => c.error(m.id, 'recovery_failed', 'repair failed') },
+    });
+    await expect(failed.node.start()).resolves.toBe(false);
+    expect(failed.network.listeners.size).toBe(0);
+    failed.setting.announces = false;
+    failed.network.changed();
+    await settle();
+    await clock.advance(120_000);
+    expect(service.children).toHaveLength(1);
+    expect(failed.node.state).toBe('failed');
+  });
+
+  test("changes during the old process's shutdown: one new process, with the mode in force once it has exited", async () => {
+    const { node, setting, network } = profile({ script: { shutdown: hang } });
+    await expect(node.start()).resolves.toBe(true);
+    setting.announces = false;
+    network.changed();
+    await settle();
+    setting.announces = true;
+    network.changed();
+    await settle();
+    setting.announces = false;
+    network.changed();
+    await settle();
+    expect(service.children).toHaveLength(1);
+    await clock.advance(SHUTDOWN_GRACE_MS);
+    expect(inventories()).toEqual(['announce', 'none']);
+    expect(node.state).toBe('running');
+  });
+
+  test('through Tor with no endpoint yet, a change spawns nothing; the process Tor lets start has the mode in force then', async () => {
+    const tor = fakeTorEndpoint();
+    const setting = { announces: true };
+    const network = new RadicleNetwork({
+      routesThroughTor: () => true,
+      announcesSeeds: () => setting.announces,
+      tor,
+    });
+    const node = newNode({}, { network });
+    const started = node.start();
+    await settle();
+    setting.announces = false;
+    network.changed();
+    await settle();
+    expect(service.children).toHaveLength(0);
+    tor.offer({ ip: '127.0.0.1', port: 9150 });
+    await settle();
+    await expect(started).resolves.toBe(true);
+    expect(inventories()).toEqual(['none']);
+    expect(service.children.map(networkOf)).toEqual(['socks5:127.0.0.1:9150']);
+  });
+
+  test("a change while the start waits for the unlock: the old wait ends with its client, and the new one's process starts with the new mode", async () => {
+    keys.vault.unlocked = false;
+    const { node, setting, network } = profile();
+    const started = node.start();
+    await settle();
+    expect(changes(node)).toEqual(['waiting']);
+    setting.announces = false;
+    network.changed();
+    await settle();
+    expect(service.children).toHaveLength(0);
+    keys.unlock();
+    await settle();
+    await expect(started).resolves.toBe(true);
+    expect(inventories()).toEqual(['none']);
+  });
+
+  test('a change during the switch: the switch runs, then the process starts with the new mode', async () => {
+    let switched;
+    keys.switchHome.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          switched = () => resolve({ status: 'installed' });
+        })
+    );
+    const { node, setting, network } = profile({
+      script: {
+        identity: (m, c) => {
+          if (service.children.indexOf(c) === 0) {
+            c.error(m.id, 'key_file_present', 'keys/radicle exists');
+          } else {
+            c.result(m.id, { did: DID, nid: NID, ephemeral: false });
+          }
+        },
+      },
+    });
+    const started = node.start();
+    await settle();
+    expect(keys.switchHome).toHaveBeenCalledTimes(1);
+    setting.announces = false;
+    network.changed();
+    await settle();
+    expect(service.children).toHaveLength(1);
+    switched();
+    await settle();
+    await expect(started).resolves.toBe(true);
+    expect(service.children).toHaveLength(2);
+    expect(inventories()).toEqual(['none']);
     expect(keys.switchHome).toHaveBeenCalledTimes(1);
   });
 });

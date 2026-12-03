@@ -357,6 +357,7 @@ describe('buildSettingsSearchIndex', () => {
     expect(attribution('Start Tor when Freedom opens')).toBe('Nodes › Startup');
     expect(attribution('Enable Tor (.onion access) Beta')).toBe('Advanced');
     expect(attribution('Allow seeding from private windows Beta')).toBe('Advanced');
+    expect(attribution("Don't announce what I seed Beta")).toBe('Advanced');
     expect(attribution('Theme')).toBe('Appearance');
     expect(attribution('Show IPFS load progress in the status bar')).toBe('Appearance');
     expect(attribution('Swarm publishing')).toBe('Nodes');
@@ -763,6 +764,26 @@ describe('matchSettingsSearch', () => {
     expect(row('Seeding From Private')).toMatchObject({ sectionId: 'experimental', rank: 1 });
     // Its help line is searched too: what stays off in private windows.
     expect(row('importing')).toMatchObject({ sectionId: 'experimental', rank: 2 });
+  });
+
+  // Don't announce what I seed (freedom-core design 0008, question 12): its
+  // label finds it, a word of it ranks it above the help-text hits, and the
+  // result opens Advanced, the entry it is in.
+  test("Don't announce what I seed is found by its label, under Advanced", () => {
+    const row = (query) =>
+      search(query).find((result) => result.label === "Don't announce what I seed Beta");
+    expect(row("don't announce")).toMatchObject({
+      sectionId: 'experimental',
+      section: 'Advanced',
+      rank: 0,
+    });
+    expect(row('announce')).toMatchObject({ sectionId: 'experimental', rank: 1 });
+    expect(row('What I Seed')).toMatchObject({ sectionId: 'experimental', rank: 1 });
+    // Its help line is searched too: which repositories other nodes are told of.
+    expect(row('repositories this node seeds')).toMatchObject({
+      sectionId: 'experimental',
+      rank: 2,
+    });
   });
 
   test('a real query that needs the help text: "restart" is in no label', () => {

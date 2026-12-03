@@ -710,6 +710,7 @@ describe('copyleft', () => {
       'radicled-v0.1.3': [['colored', '2.2.0']],
       'radicled-v0.1.4': [['colored', '2.2.0']],
       'radicled-v0.2.0': [['colored', '2.2.0']],
+      'radicled-v0.3.0': [['colored', '2.2.0']],
     },
     // None: every crate colibrid-v0.1.1's notices list is permissive.
     'freedom-colibrid-bin/${os}-${arch}/': {

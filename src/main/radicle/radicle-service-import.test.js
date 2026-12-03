@@ -34,7 +34,7 @@ const os = require('os');
 const path = require('path');
 const { EventEmitter } = require('events');
 const { loadMainModule } = require('../../../test/helpers/main-process-test-utils');
-const { fakeRadicled, IMPORT_RID } = require('../../../test/helpers/fake-radicled');
+const { fakeRadicled, startResult, IMPORT_RID } = require('../../../test/helpers/fake-radicled');
 
 const DID = 'did:key:z6MkderivedFromTheVaultMnemonic00000000000000';
 const NID = 'z6MkderivedFromTheVaultMnemonic00000000000000';
@@ -174,7 +174,10 @@ function load() {
         ephemeral: child.args[0] === 'serve' ? ephemeral : false,
       }),
     start: (message, child) =>
-      child.result(message.id, { did: DID, nid: NID, alias: message.params?.alias ?? null }),
+      child.result(
+        message.id,
+        startResult(message, { did: DID, nid: NID, alias: message.params?.alias ?? null })
+      ),
     import_repo: (message, child) => {
       seenByImport = snapshot(message.params.path);
       const answer = importAnswers.shift();

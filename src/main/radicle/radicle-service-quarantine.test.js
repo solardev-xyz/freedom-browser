@@ -22,7 +22,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { loadMainModule } = require('../../../test/helpers/main-process-test-utils');
-const { fakeRadicled, statsResult } = require('../../../test/helpers/fake-radicled');
+const { fakeRadicled, startResult, statsResult } = require('../../../test/helpers/fake-radicled');
 
 const DID = 'did:key:z6MkderivedFromTheVaultMnemonic00000000000000';
 const NID = 'z6MkderivedFromTheVaultMnemonic00000000000000';
@@ -134,7 +134,10 @@ function load() {
     identity: (message, child) =>
       child.result(message.id, { did: DID, nid: NID, ephemeral: false }),
     start: (message, child) =>
-      child.result(message.id, { did: DID, nid: NID, alias: message.params?.alias ?? null }),
+      child.result(
+        message.id,
+        startResult(message, { did: DID, nid: NID, alias: message.params?.alias ?? null })
+      ),
     reconcile: (message, child) => {
       const answer = reconcileAnswers.shift();
       if (answer) return answer(message, child);

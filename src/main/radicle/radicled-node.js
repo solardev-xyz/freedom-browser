@@ -15,7 +15,8 @@
  *      `no_vault` only, never after another answer: a throwaway key, made
  *      in the process, never written (0008, "Profiles without a vault");
  *   5. `rad.reconcile`, under its 300 s;
- *   6. `rad.start { alias }`;
+ *   6. `rad.start { alias, inventory }`, the client's inventory mode (below),
+ *      whose reply must echo it;
  *   7. running, once a `rad.stats` reply says `node_alive`. The manager
  *      then runs today's background `connect_seeds(15000)` and the default
  *      repository's clone, through radicle-embedded.js's network
@@ -94,6 +95,15 @@
  *   offers one. Tor going down under `socks5` is no change: the process
  *   stays, and fails closed. Generation numbers go on across processes, so
  *   a new policy's process is never taken for an older one.
+ * - **The inventory mode** (0008, `rad.start`'s `inventory`; the setting
+ *   "Don't announce what I seed"): `network`'s `inventory()`, `announce`
+ *   unless it says `none`, read as each client is made and fixed for its
+ *   life, as the policy is, so a crash's restart starts with the same mode.
+ *   Each `rad.start` sends it, and a reply that doesn't echo it is a start
+ *   step's error: the node gives up, and its process goes
+ *   (`INVENTORY_MISMATCH`). A change of it is a new process, as a change of
+ *   policy is, by the same path; a node that is stopped, or has given up,
+ *   restarts nothing.
  * - **Before the first spawn of each start**, a control socket an older
  *   build's in-process node left at `<home>/node/control.sock` is removed
  *   under the home's gate (`removeStaleControlSocket`), so the grant check
@@ -118,7 +128,10 @@ const { spawn: spawnProcess } = require('child_process');
 const defaultLog = require('../logger');
 const { CoreError, isObject, OUT_OF_MEMORY_EXIT_CODE } = require('../core/service-client');
 const { confinementLog } = require('../ipfs/ipfsd-client');
-const { RadicledClient } = require('./radicled-client');
+const {
+  RadicledClient,
+  INVENTORY_MISMATCH: INVENTORY_MISMATCH_CODE,
+} = require('./radicled-client');
 const { getRadicledBinaryPath } = require('./radicled-binary');
 const { removeStaleControlSocket } = require('./radicled-gate');
 const { OUTCOME_UNKNOWN_MESSAGE } = require('./radicle-service-backend');
@@ -148,6 +161,8 @@ const REPAIRING = 'Radicle is still repairing its data';
 const KEY_FILE_AGAIN = 'The Radicle data still holds a key file after its switch to the service';
 const START_FAILED = 'Failed to start the Radicle node';
 const IDENTITY_MISMATCH = 'freedom-radicled answered with an identity main did not ask for';
+const INVENTORY_MISMATCH =
+  "freedom-radicled didn't start the node as Don't announce what I seed says";
 // A write whose outcome is unknown (0008, Writes).
 const OUTCOME_UNKNOWN = 'outcome_unknown';
 
@@ -209,6 +224,7 @@ function reconcileQuarantine(report) {
 function stepFailure(err) {
   const code = err?.code;
   if (code === 'deadline') return REPAIRING;
+  if (code === INVENTORY_MISMATCH_CODE) return INVENTORY_MISMATCH;
   if (STEP_MESSAGES.has(code)) {
     return typeof err.message === 'string' && err.message ? err.message : START_FAILED;
   }
@@ -289,8 +305,9 @@ class RadicledNode {
    * @param {Function} [options.removeStaleSocket] - (home, { signal, log })
    *   (`removeStaleControlSocket`)
    * @param {object} [options.network] - the policy's source
-   *   (radicle-network.js): `current()` and `subscribe(listener)`; or a
-   *   fixed policy, `{ mode, … }`; `direct` by default
+   *   (radicle-network.js): `current()`, `subscribe(listener)` and the
+   *   inventory mode, `inventory()`; or a fixed policy, `{ mode, … }`,
+   *   which announces; `direct` by default
    * @param {Function} [options.onFailure] - (reason, node) once it gives up
    *   after it was running
    * @param {Function} [options.onChange] - (state, node): `restarting`,
@@ -481,6 +498,8 @@ class RadicledNode {
       lockDir: this.lockDir,
       ownHome: this.ownHome,
       network: policy,
+      // Fixed for the client's life: a change of it is a new client.
+      inventory: this.inventoryNow(),
       ...(this.command ? { command: this.command } : {}),
       ...(this.serviceVersion !== undefined ? { serviceVersion: this.serviceVersion } : {}),
       spawn: this.spawn,
@@ -785,13 +804,39 @@ class RadicledNode {
     this.notify('waiting-tor');
   }
 
+  /** The inventory mode a process starts with now: `network`'s
+   * `inventory()`, `announce` unless it says `none` (a source without one
+   * announces). */
+  inventoryNow() {
+    let mode = 'announce';
+    try {
+      if (typeof this.network.inventory === 'function') mode = this.network.inventory();
+    } catch {
+      // Announcing, as the setting reads when it can't be read.
+    }
+    return mode === 'none' ? 'none' : 'announce';
+  }
+
   /**
-   * The policy may have changed: a node waiting for one spawns, and a
-   * process the policy now supersedes (`supersedes`) is replaced by one
-   * under it, or by none while there is none. Tor going down under
-   * `socks5` changes nothing: the policy stays, and Radicle fails closed. A
-   * change already replacing the process, or a cycle of it (the unlock, the
-   * switch), spawns under the policy in force once the old one has exited.
+   * What makes `client`'s process another than the one the profile asks
+   * for now, or null: `policy`, superseded (`supersedes`), or `inventory`,
+   * the inventory mode changed.
+   */
+  outdated(client) {
+    if (supersedes(this.network.current(), client.network)) return 'policy';
+    if (client.inventory !== this.inventoryNow()) return 'inventory';
+    return null;
+  }
+
+  /**
+   * The policy or the inventory mode may have changed: a node waiting for
+   * a policy spawns, and a process the policy now supersedes (`supersedes`),
+   * or that runs with another inventory mode, is replaced by one under the
+   * policy and mode in force, or by none while there is no policy. Tor
+   * going down under `socks5` changes nothing: the policy stays, and
+   * Radicle fails closed. A change already replacing the process, or a
+   * cycle of it (the unlock, the switch), spawns under the policy and mode
+   * in force once the old one has exited.
    */
   onNetworkChange() {
     if (this.stopping || this.state === 'failed' || this.changing || this.cycling) return;
@@ -800,20 +845,27 @@ class RadicledNode {
       if (next && this.waitingForNetwork) this.spawnUnder(next);
       return;
     }
-    if (supersedes(next, this.client.network)) this.changePolicy();
+    const what = this.outdated(this.client);
+    if (what) this.changePolicy(what);
   }
 
   /**
-   * 0008, "Changing the policy restarts the process": the generation is
-   * retired at once, so nothing more is sent to it; the process is shut
-   * down (`rad.shutdown`, the kill 10 s later), which also ends its spawn's
-   * wait for an unlock; and once it has exited, a new one is spawned under
-   * the policy then in force, with no back-off and no crash counted. The
-   * old client's events reach nothing from here on.
+   * 0008, "Changing the policy restarts the process", and a change of the
+   * inventory mode, which takes a restart too (0008, `rad.start`'s
+   * `inventory`): the generation is retired at once, so nothing more is
+   * sent to it; the process is shut down (`rad.shutdown`, the kill 10 s
+   * later), which also ends its spawn's wait for an unlock; and once it has
+   * exited, a new one is spawned under the policy and mode then in force,
+   * with no back-off and no crash counted. The old client's events reach
+   * nothing from here on.
    */
-  changePolicy() {
+  changePolicy(what = 'policy') {
     const old = this.client;
-    this.log.info('[Radicle] The network policy changed: freedom-radicled restarts');
+    this.log.info(
+      what === 'inventory'
+        ? '[Radicle] Announcing what the node seeds changed: freedom-radicled restarts'
+        : '[Radicle] The network policy changed: freedom-radicled restarts'
+    );
     this.retireGeneration();
     this.goDown();
     this.client = null;
@@ -829,8 +881,9 @@ class RadicledNode {
     this.wakeWaits();
   }
 
-  /** A new client under the policy in force, in place of `old`, which has
-   * exited. Its generations' numbers go on from `old`'s. */
+  /** A new client under the policy and inventory mode in force, in place
+   * of `old`, which has exited. Its generations' numbers go on from
+   * `old`'s. */
   replaceClient(old) {
     if (this.client === old) this.client = null;
     this.generationsBefore = old.generationBase + old.generations;
@@ -1080,8 +1133,9 @@ class RadicledNode {
       if (why === 'switch' && !(await this.switchHome())) return;
       if (this.cycling !== run) return;
       this.cycling = null;
-      // A change of policy meanwhile is a new process under it.
-      if (supersedes(this.network.current(), client.network)) {
+      // A change of policy or inventory mode meanwhile is a new process
+      // under the one in force.
+      if (this.outdated(client)) {
         this.replaceClient(client);
         return;
       }
@@ -1329,6 +1383,7 @@ module.exports = {
   reconcileQuarantine,
   KEY_FILE_AGAIN,
   START_FAILED,
+  INVENTORY_MISMATCH,
   OUTCOME_UNKNOWN,
   WRITE_REFUSALS,
 };

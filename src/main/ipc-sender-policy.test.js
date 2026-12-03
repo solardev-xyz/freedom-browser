@@ -311,6 +311,18 @@ describe('isSenderAllowed', () => {
     expect(refusedSettingsKeys(web(), on)).toEqual(['allowPrivateRadicleSeeding']);
   });
 
+  test("only Settings or the chrome may write Don't announce what I seed over settings:save", () => {
+    const { refusedSettingsKeys } = policy;
+    const on = { announceRadicleSeeds: true };
+    expect(refusedSettingsKeys(page('settings.html'), on)).toEqual([]);
+    expect(refusedSettingsKeys(chrome(), on)).toEqual([]);
+    for (const file of ['rad-browser.html', 'home.html', 'private.html', 'error.html']) {
+      expect(refusedSettingsKeys(page(file), { ...on, theme: 'dark' })).toEqual(['announceRadicleSeeds']);
+    }
+    expect(refusedSettingsKeys(page('settings.html', { subFrame: true }), on)).toEqual(['announceRadicleSeeds']);
+    expect(refusedSettingsKeys(web(), on)).toEqual(['announceRadicleSeeds']);
+  });
+
   test('a chrome sender must be the top frame of our index.html in a window', () => {
     expect(isSenderAllowed('wallet:send-transaction', chrome({ subFrame: true }))).toBe(false);
     expect(isSenderAllowed('wallet:send-transaction', chrome({ noFrame: true }))).toBe(false);

@@ -375,11 +375,14 @@ function isSenderAllowed(channel, event) {
 // private windows (`allowPrivateRadicleSeeding`, freedom-core design 0008,
 // question 11) is set there alone as well: switched on, a private window's
 // seed outlives the window, so a script in another internal page, the
-// Radicle viewer in a private window among them, must not turn it on.
+// Radicle viewer in a private window among them, must not turn it on. So is
+// "Don't announce what I seed" (`announceRadicleSeeds`, 0008, question 12):
+// turned off, the node tells its peers again which repositories it seeds.
 const SETTINGS_KEY_WRITERS = new Map([
   ['enableAi', new Set([SETTINGS_FILE])],
   ['loadOnlyVerifiedContent', new Set([SETTINGS_FILE])],
   ['allowPrivateRadicleSeeding', new Set([SETTINGS_FILE])],
+  ['announceRadicleSeeds', new Set([SETTINGS_FILE])],
 ]);
 
 /**

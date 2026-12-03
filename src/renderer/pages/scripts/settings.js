@@ -21,6 +21,7 @@ const fields = {
   routeIpfs: $('route-ipfs-through-tor'),
   routeRadicleRow: $('route-radicle-through-tor-row'),
   routeRadicle: $('route-radicle-through-tor'),
+  dontAnnounceRadicleSeeds: $('dont-announce-radicle-seeds'),
   allowPrivateRadicleSeeding: $('allow-private-radicle-seeding'),
   enableIdentity: $('enable-identity-wallet'),
   showIpfsProgressStatus: $('show-ipfs-progress-status'),
@@ -1984,6 +1985,7 @@ const currentFormState = () => ({
   startTorAtLaunch: fields.startTor.checked,
   routeIpfsThroughTor: fields.routeIpfs.checked,
   routeRadicleThroughTor: fields.routeRadicle.checked,
+  announceRadicleSeeds: !fields.dontAnnounceRadicleSeeds.checked,
   allowPrivateRadicleSeeding: fields.allowPrivateRadicleSeeding.checked,
   enableIdentityWallet: fields.enableIdentity.checked,
   showIpfsProgressStatus: fields.showIpfsProgressStatus.checked,
@@ -2013,6 +2015,7 @@ const applyFormState = (settings) => {
   fields.startTor.checked = settings.startTorAtLaunch === true;
   fields.routeIpfs.checked = settings.routeIpfsThroughTor === true;
   fields.routeRadicle.checked = settings.routeRadicleThroughTor === true;
+  fields.dontAnnounceRadicleSeeds.checked = settings.announceRadicleSeeds === false;
   fields.allowPrivateRadicleSeeding.checked = settings.allowPrivateRadicleSeeding === true;
   fields.enableIdentity.checked = settings.enableIdentityWallet === true;
   fields.showIpfsProgressStatus.checked = settings.showIpfsProgressStatus === true;
@@ -2521,6 +2524,10 @@ fields.routeRadicle.addEventListener('change', () => {
   applyRouteRadicleRowState();
   save();
 });
+// Don't announce what I seed (freedom-core design 0008, question 12): no
+// restart of Freedom either, the Radicle node's process restarts with the
+// new inventory mode at once.
+fields.dontAnnounceRadicleSeeds.addEventListener('change', save);
 // Allow seeding from private windows (freedom-core design 0008, question
 // 11): no restart, main reads it at each private window's seed.
 fields.allowPrivateRadicleSeeding.addEventListener('change', save);
