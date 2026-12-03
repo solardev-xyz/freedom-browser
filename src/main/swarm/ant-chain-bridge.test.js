@@ -483,11 +483,34 @@ test('says once why log scans fail when no source is configured (R1-M3)', async 
   expect(log.warn.mock.calls.flat().join('\n')).not.toContain('has no source');
 });
 
-test("Ant's shrink needles match v0.5.78 is_range_limit_error", () => {
+test("Ant's shrink needles match v0.5.80 is_range_limit_error", () => {
   expect(antShrinksLogScanOn('Query Timeout')).toBe(true);
   expect(antShrinksLogScanOn('Log response size exceeded')).toBe(true);
   expect(antShrinksLogScanOn('the method eth_getLogs does not exist/is not available')).toBe(false);
   expect(antShrinksLogScanOn(undefined)).toBe(false);
+  // v0.5.80 does not halve on a rate limit, even one naming a range or limit.
+  for (const throttle of [
+    'rate limit exceeded',
+    'Rate-Limit: 10 block range requests',
+    'ratelimit hit',
+    'you are rate limited',
+    'Too Many Requests',
+    'project ID request rate exceeded',
+    'max 10 requests per second',
+    'limit of 25 per second exceeded',
+    'daily request limit exceeded',
+  ]) {
+    expect(antShrinksLogScanOn(throttle)).toBe(false);
+  }
+});
+
+test('a log scan timeout that mentions a throttle still makes Ant halve', async () => {
+  router.request.mockRejectedValue(
+    Object.assign(new Error('upstream timed out: rate limited'), { failureKind: 'timeout' })
+  );
+  const response = await post(bridge.url, rpc('eth_getLogs', [{}]));
+  expect(response.body.error.message).toBe('Chain request failed: query timeout');
+  expect(antShrinksLogScanOn(response.body.error.message)).toBe(true);
 });
 
 test('preserves revert code and hex data', async () => {
