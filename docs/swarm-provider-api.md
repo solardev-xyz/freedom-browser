@@ -139,6 +139,7 @@ validation and node failures, `data`:
 | `tag_ownership_mismatch` | `swarm_getUploadStatus` for a tag this origin did not create, or one already reported `done` |
 | `shared_identity`        | `swarm_writeSingleOwnerChunk` while the origin's active identity is shared with other sites  |
 | `freedom_identity`       | `swarm_publishSingleOwnerChunk` with an `owner` that is the Ant wallet or a wallet account   |
+| `batch_not_approved`     | `swarm_addBatch` first add of a batch answered by the storage auto-approve, not the prompt   |
 | `act_not_granted`        | `swarm_openAct` answered by no prompt and no "always allow" rule for this publisher          |
 | `private_window`         | `swarm_openAct` from a private window (which has no `window.swarm` anyway)                   |
 
