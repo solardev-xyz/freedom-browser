@@ -1231,6 +1231,16 @@ jobs:
       # refusal, disable, and main killed while a replace waits on its
       # forget; then the Quick Setup e2e with a stubbed Touch ID. On every OS, a damaged secrets.json
       # refusing a password change and a vault delete in main's words.
+      # Ant's start through the core (design 0013, PRF-7k): on every OS, with
+      # no key store this start (no executor), config.yaml keeping the line,
+      # the core's identity write keeping it too with main's own hand-off
+      # named for its run, and the lease on main's branch across a core
+      # restart; with a key store (Windows' DPAPI, the temporary keychain on
+      # macOS, and Linux on the keystore-linux job's private bus), adoption
+      # from a line and from #946's seal, the hand-off (0600 in its 0700
+      # directory) as antd's --password-file and its done, sent again to the
+      # next core, a keystore-less start, and a SEC-3f build (the reference
+      # ant-manager.js) starting Ant from the seal the core left.
       - name: A temporary keychain, the default for the key-store steps (macOS)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' && runner.os == 'macOS' }}
         run: |
@@ -1253,7 +1263,7 @@ jobs:
         # into the job's 55-minute cancel (#1394, run 46198983217), whose log
         # GitHub doesn't keep; this fails the step fast instead.
         timeout-minutes: 10
-        run: npx jest src/main/core/keystore-shell.test.js src/main/keystore-drain.test.js src/main/keystore.integration.test.js src/main/quick-unlock.integration.test.js
+        run: npx jest src/main/core/keystore-shell.test.js src/main/keystore-drain.test.js src/main/keystore.integration.test.js src/main/quick-unlock.integration.test.js src/main/ant-start-core.integration.test.js
         env:
           FREEDOM_CORED_KEYSTORE_TEST: '1'
           # On macOS the keychain legs must run, not skip.
@@ -1613,7 +1623,9 @@ jobs:
   # pin moves both together; build.rs takes `testhooks` only in an
   # unoptimized debug build, which is what `cargo build` makes. The
   # toolchain is the checkout's own (rust-toolchain.toml), as freedom-core's
-  # CI installs it. The shipped binary's checks stay in e2e-desktop.
+  # CI installs it. The shipped binary's checks stay in e2e-desktop. The
+  # same build holds a Bee identity write after its lease check for PRF-7k's
+  # case of main's lock (design 0013, "Where the core has no key store").
   profile-move-held:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.code != 'false' }}
@@ -1667,6 +1679,19 @@ jobs:
           FREEDOM_CORED_TESTHOOKS: '1'
           FREEDOM_CORED_PATH: ${{ runner.temp }}/freedom-cored-target/debug/freedom-cored
 
+      # freedom-core design 0013, PRF-7k: main's lock on the no-key-store
+      # branch. A Bee identity write held right after its lease check (the
+      # core's step hold at `bee-antd-taken`) while main's start decides and
+      # writes its own hand-off: withKeystoreLock makes the start wait, so the
+      # hand-off holds the new generation's password. Only a testhooks core
+      # can hold the write there.
+      - name: "Main's lock around its own hand-off (testhooks freedom-cored)"
+        if: ${{ !cancelled() }}
+        run: npx jest src/main/ant-start-core.integration.test.js -t "main's lock"
+        env:
+          FREEDOM_CORED_TESTHOOKS: '1'
+          FREEDOM_CORED_PATH: ${{ runner.temp }}/freedom-cored-target/debug/freedom-cored
+
   # The Linux key store through main (freedom-core design 0013, PRF-7j), on
   # the Secret Service of a private session bus the step makes
   # (dbus-run-session), with a gnome-keyring of its own in a home of its
@@ -1684,7 +1709,9 @@ jobs:
   # PRF-2's forgetting tests on the Secret Service (the drain with main
   # killed at each step, the helper held or killed, two mains draining at
   # once, main killed while a disable or a vault delete waits on its
-  # forget); and the RPC API keys landing in secrets.json.
+  # forget); the RPC API keys landing in secrets.json; and Ant's start
+  # through the core with a key store (PRF-7k: adoption from a line and
+  # from a seal, the hand-off and its done, the SEC-3f downgrade).
   keystore-linux:
     name: keystore (Linux Secret Service)
     needs: code-changed
@@ -1737,7 +1764,7 @@ jobs:
       - name: The key store through main on a private bus (real freedom-cored)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         timeout-minutes: 10
-        run: dbus-run-session -- scripts/ci/keystore-secret-service.sh npx jest src/main/keystore.integration.test.js src/main/quick-unlock.integration.test.js src/main/wallet/rpc-manager.integration.test.js
+        run: dbus-run-session -- scripts/ci/keystore-secret-service.sh npx jest src/main/keystore.integration.test.js src/main/quick-unlock.integration.test.js src/main/wallet/rpc-manager.integration.test.js src/main/ant-start-core.integration.test.js
         env:
           FREEDOM_CORED_KEYSTORE_TEST: '1'
           FREEDOM_CORED_STORES_TEST: '1'
