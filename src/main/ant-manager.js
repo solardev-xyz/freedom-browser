@@ -18,7 +18,7 @@ const { readConfigPassword, yamlPasswordScalar } = require('./swarm/ant-config-p
 const { vaultBackend } = require('./core/vault-backend');
 // Main's run, the intent journal's: it names this run's hand-offs, the
 // core's and main's own (freedom-core design 0013, 5.4c).
-const { RUN_ID } = require('./wallet/intent-store');
+const { RUN_ID } = require('./main-run');
 const { getActiveProfile } = require('./profile-resolver');
 // The profile's catalog, through freedom-cored's subcommands (freedom-core
 // design 0013, PRF-4).

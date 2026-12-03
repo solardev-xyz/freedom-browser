@@ -41,7 +41,7 @@ const { withPrivateDir } = require('./private-files');
 const keystorePassword = require('./swarm/ant-keystore-password');
 // Main's run, the intent journal's: each Bee identity write names it
 // (freedom-core design 0013, 5.4c).
-const { RUN_ID } = require('./wallet/intent-store');
+const { RUN_ID } = require('./main-run');
 const { verifiedDeployments } = require('./wallet/safe/deployed-mark');
 
 // Optional Bee node lifecycle hooks, wired by the main process (see index.js).

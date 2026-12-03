@@ -114,7 +114,6 @@
  *   again.
  */
 
-const crypto = require('crypto');
 const log = require('../logger');
 const { holdsAccountLock } = require('./nonce-reservations');
 
@@ -138,11 +137,10 @@ const LIMITS = Object.freeze({
   // file is never refused as too large; see the arithmetic test.
   readBytes: 16 * 1024 * 1024,
 });
-// This run of main. Lines it writes carry it; an intent whose lines don't
-// all carry it can never be voided.
-// This run of main. Lines the core writes for it carry it; an intent whose
-// lines don't all carry it can never be voided.
-const RUN_ID = crypto.randomUUID();
+// This run of main (main-run.js, shared with Bee's keystore hand-offs).
+// Lines the core writes for it carry it; an intent whose lines don't all
+// carry it can never be voided.
+const { RUN_ID } = require('../main-run');
 
 const CORE_UNAVAILABLE = 'core_unavailable';
 
