@@ -1,0 +1,3 @@
+- The Swarm node's keystore password is kept by Freedom's identity core in the system's key store, and handed to the node at each start ([#644](https://github.com/solardev-xyz/freedom-browser/issues/644))
+  - A password an earlier version saved moves over at the next start
+  - Linux without a Secret Service keeps the earlier keychain seal or owner-only file

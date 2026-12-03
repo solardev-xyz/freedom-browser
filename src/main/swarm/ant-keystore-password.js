@@ -1,15 +1,21 @@
 /**
- * The Ant node's keystore password, kept out of config.yaml (K-3).
+ * The Ant node's keystore password where the core keeps none (K-3; #946's
+ * path, freedom-core design 0013, "Where the core has no key store").
  *
  * `keys/swarm.key` is a Web3 v3 keystore holding the node wallet key,
- * encrypted with a random password. That password used to sit in plaintext
- * in `config.yaml`, beside the keystore, so whoever could read the data
- * directory could decrypt the key. It is now sealed with Electron's
- * safeStorage (the OS keychain: Keychain on macOS, DPAPI on Windows,
- * libsecret/KWallet on Linux) in `keys/keystore-password.sealed`, and only
- * reaches antd as a `--password-file` in the profile's private handoff
- * directory (`run/ant-handoff/`), removed once the node is up; one a killed
- * launch left behind is removed at the next start.
+ * encrypted with a random password. Where an OS key store answers, the
+ * core keeps that password in the profile's secrets file and hands it to
+ * antd itself (nodes.bee_handoff, ant-manager.js). This module is main's
+ * side of the start: reading #946's seal for the core to adopt
+ * (`sealForAdoption`), and the no-key-store branch, where the core has no
+ * key store this start (a definitive `unavailable`) and #946's path stays:
+ * the password is sealed with Electron's safeStorage (the OS keychain:
+ * Keychain on macOS, DPAPI on Windows, libsecret/KWallet on Linux) in
+ * `keys/keystore-password.sealed`, and only reaches antd as a
+ * `--password-file` main writes in the profile's private handoff directory
+ * (`run/ant-handoff/`, the core's too), named for main's run
+ * (`password-<run>-<16 hex>`), removed once the node is up; one of another
+ * run is removed at that branch's next start.
  *
  * Where safeStorage has no OS keyring behind it, sealing would protect
  * nothing, so the password stays in the owner-only `config.yaml` as before.
@@ -179,9 +185,14 @@ function encodeSeal(ciphertext, keystoreSha256) {
 function readSeal(keys, name) {
   const raw = keys.read(name);
   if (raw === null) return null;
+  return parseSeal(raw.toString('utf-8'));
+}
+
+// A seal record's text, as readSeal reads it; throws on anything else.
+function parseSeal(text) {
   let record;
   try {
-    record = JSON.parse(raw.toString('utf-8'));
+    record = JSON.parse(text);
   } catch {
     throw new Error('not a seal record');
   }
@@ -467,8 +478,86 @@ function forgetSealedPassword(data) {
   });
 }
 
-// Handoff directories of this process that antd may still have to read.
+/**
+ * #946's seal, opened for the core to adopt (freedom-core design 0013,
+ * "#946's seal, read by the core"; nodes.adopt_bee_password): `record`,
+ * the seal file's text as read here, and `password`, its ciphertext opened
+ * with safeStorage's asynchronous API. Asked only once nodes.bee_handoff
+ * answered that the keystore has no entry, so an adopted profile never
+ * sends its password through main again. The seal is left as it is: a
+ * SEC-3f build still starts from it, and the core's next identity write
+ * removes it.
+ *
+ * Null, with nothing asked of the keychain, when there is no seal, when it
+ * isn't one as readSeal reads it, when it was sealed for another keystore
+ * than the pinned one, or (Linux) with no keyring's key; null too when the
+ * keychain can't open it. The caller then has nothing to adopt.
+ * @param {import('../private-files').PrivateDir} data the data directory
+ * @param {KeystorePin} pin the keystore the start decides against
+ * @returns {Promise<{record: string, password: string}|null>}
+ */
+async function sealForAdoption(data, pin) {
+  const { keys, close } = openKeys(data, { create: false });
+  try {
+    if (!hasEntry(keys, SEALED_FILE)) return null;
+    const raw = keys.read(SEALED_FILE);
+    if (raw === null) return null;
+    const text = raw.toString('utf-8');
+    let record;
+    try {
+      record = parseSeal(text);
+    } catch {
+      console.warn('[AntKeystore] keys/keystore-password.sealed is not a seal record');
+      return null;
+    }
+    // Checked before the keychain is asked, as unsealPassword does: a seal
+    // for another keystore is a broken pair, and opening it would prompt
+    // for nothing.
+    if (record.keystoreSha256 !== pin.expected) {
+      console.warn('[AntKeystore] The seal belongs to another keystore');
+      return null;
+    }
+    if (!keyedByKeyring(record.ciphertext)) {
+      console.warn('[AntKeystore] The seal was not made with a keyring key');
+      return null;
+    }
+    const storage = await availableStorage();
+    if (!storage) return null;
+    let result;
+    try {
+      ({ result } = await storage.decryptStringAsync(record.ciphertext));
+    } catch (err) {
+      console.warn('[AntKeystore] Could not open the seal:', err.message);
+      return null;
+    }
+    if (typeof result !== 'string' || !result) return null;
+    return { record: text, password: result };
+  } finally {
+    close();
+  }
+}
+
+// Handoff files of this process that antd may still have to read.
 const liveHandoffs = new Set();
+
+// Main's run id in the intent journal's form (the core's `valid_run`): it
+// names main's own hand-offs, `password-<run>-<16 hex>`, and the core's,
+// `bee-<run>-<32 hex>`, in the one hand-off directory (freedom-core design
+// 0013, "Where the core has no key store": one directory, two writers).
+const RUN_FORM = /^[A-Za-z0-9_-]{8,64}$/;
+
+function checkedRun(run) {
+  if (typeof run !== 'string' || !RUN_FORM.test(run)) {
+    throw new TypeError("A hand-off names main's run, in the intent journal's form");
+  }
+  return run;
+}
+
+/** Whether `name` is one of the core's hand-offs of main's run `run`. */
+function isCoreHandoffOf(name, run) {
+  const prefix = `bee-${run}-`;
+  return name.startsWith(prefix) && /^[0-9a-f]{32}$/.test(name.slice(prefix.length));
+}
 
 /**
  * The profile-owned parent of every --password-file handoff:
@@ -532,13 +621,18 @@ function removeHandoffEntry(root, name) {
 /**
  * Write `password` where antd's `--password-file` can read it: a 0600 file
  * of its own in the profile's one handoff directory, handoffRoot(userDataDir)
- * (0700, reused by every launch), written through held directory handles.
- * Call `remove()` once antd has read it (its API is up) or has exited; it is
- * idempotent, and a removal that failed is tried again on the next call.
+ * (0700, reused by every launch), written through held directory handles,
+ * named for main's run `run` (`password-<run>-<16 hex>`), so the core's
+ * sweep spares it while this run lives and counts it as a lease for a Bee
+ * identity write of this run (freedom-core design 0013, 5.4c). Only the
+ * no-key-store branch writes one, under the keystore lock
+ * (ant-manager.js). Call `remove()` once antd has read it (its API is up)
+ * or has exited; it is idempotent, and a removal that failed is tried
+ * again on the next call.
  * @returns {{ path: string, remove: () => boolean }}
  */
-function writePasswordFile(password, userDataDir) {
-  const name = `password-${crypto.randomBytes(8).toString('hex')}`;
+function writePasswordFile(password, userDataDir, run) {
+  const name = `password-${checkedRun(run)}-${crypto.randomBytes(8).toString('hex')}`;
   const file = path.join(handoffRoot(userDataDir), name);
   liveHandoffs.add(file);
   let removed = false;
@@ -576,11 +670,16 @@ function writePasswordFile(password, userDataDir) {
  * Remove the handoffs under `userDataDir` that no live start of this process
  * owns: the ones a crashed or killed launch left (its antd has read them, or
  * never will). Only one Freedom runs a profile at a time (profile-lock.js),
- * so nothing else can own them.
+ * so nothing else can own them. The core's hand-offs of this run (`run`)
+ * are spared: the core removes those at their nodes.bee_handoff_done
+ * (freedom-core design 0013: main's sweep spares the core's hand-offs of
+ * its own run, and takes every other run's). The no-key-store branch's
+ * sweep, under the keystore lock (ant-manager.js).
  * @returns {number} how many were removed
  */
-function sweepAbandonedHandoffs(userDataDir) {
+function sweepAbandonedHandoffs(userDataDir, run) {
   if (!userDataDir) return 0;
+  checkedRun(run);
   try {
     return withHandoffRoot(
       userDataDir,
@@ -589,6 +688,7 @@ function sweepAbandonedHandoffs(userDataDir) {
         let removed = 0;
         for (const entry of root.entries()) {
           if (liveHandoffs.has(path.join(handoffRoot(userDataDir), entry))) continue;
+          if (isCoreHandoffOf(entry, run)) continue;
           try {
             if (removeHandoffEntry(root, entry)) removed += 1;
           } catch (err) {
@@ -605,10 +705,15 @@ function sweepAbandonedHandoffs(userDataDir) {
   }
 }
 
-// One keystore operation at a time per data directory: startup migration
-// (ensureConfig), injection and automatic recovery all write swarm.key, the
-// sealed password or config.yaml, and two of them interleaved could leave a
-// keystore with another one's password.
+// One keystore operation at a time per data directory: a node start's
+// config step (ensureConfig), injection and automatic recovery all read or
+// write swarm.key, the sealed password or config.yaml, and two of them
+// interleaved could leave a keystore with another one's password. On the
+// no-key-store branch it is what orders main's own hand-off with the core's
+// identity write (freedom-core design 0013, "Where the core has no key
+// store"): ensureConfig holds it from deciding to write that hand-off
+// through writing it, and identity-manager.js around every
+// nodes.write_identity call, so one waits for the other. Never remove it.
 const keystoreLocks = new Map();
 
 function callAsync(fn) {
@@ -704,10 +809,13 @@ module.exports = {
   sealPassword,
   unsealPassword,
   forgetSealedPassword,
+  sealForAdoption,
   removeStaleSealStaging,
   writePasswordFile,
   sweepAbandonedHandoffs,
   handoffRoot,
+  isCoreHandoffOf,
+  RUN_FORM,
   withKeystoreLock,
   keystoreAddress,
   keystoreOpensWith,

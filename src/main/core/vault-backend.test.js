@@ -1485,6 +1485,11 @@ describe('vaultBackend', () => {
     await safe.messageState({ safe: 7, session: 's' });
     await safe.messageCancel({ safe: 7, session: 's' });
     await safe.messageComplete({ safe: 7, session: 's' });
+    // Design 0013, 5.4c (cored-v0.38.0): Bee's hand-off, its done and the
+    // adoption, under the key-store class.
+    await vaultBackend.beeHandoff('/bee', 'run-12345678');
+    await vaultBackend.beeHandoffDone('/run/ant-handoff/bee-x');
+    await vaultBackend.adoptBeePassword('/bee', { fromConfig: true });
 
     const sent = new Set(core.calls.map((c) => c.method));
     // Every method vault-backend.js sends was sent above.
@@ -1505,7 +1510,15 @@ describe('vaultBackend', () => {
       const { requires, ...rest } = options;
       expect([method, rest]).toEqual([
         method,
-        { watchdogMs: VAULT_QUEUE.has(method) ? 45_000 : SESSION.has(method) ? 135_000 : 15_000 },
+        {
+          watchdogMs: VAULT_QUEUE.has(method)
+            ? 45_000
+            : SESSION.has(method)
+              ? 135_000
+              : method.startsWith('nodes.') && method.includes('bee')
+                ? 85_000
+                : 15_000,
+        },
       ]);
       if (metaWrites(method, params)) {
         expect([method, requires({ store_moved: ['vault_meta'] })]).toEqual([method, true]);
@@ -1533,6 +1546,36 @@ describe('vaultBackend', () => {
         expect([method, requires]).toEqual([method, null]);
       }
     }
+  });
+
+  // Design 0013, "At each Ant start" (cored-v0.38.0): Bee's hand-off and its
+  // done, and the adoption in its two forms, main's own (`shell`), the
+  // seal's password as `password_b64` (0001's convention for secret fields).
+  test("Bee's hand-off, its done and the adoption go as the core's shapes", async () => {
+    const core = new FakeCore((method) =>
+      method === 'nodes.bee_handoff' ? { handoff: '/root/run/ant-handoff/bee-r' } : {}
+    );
+    const { vaultBackend } = load(core);
+    await expect(vaultBackend.beeHandoff('/bee', 'run-12345678')).resolves.toBe(
+      '/root/run/ant-handoff/bee-r'
+    );
+    await vaultBackend.beeHandoffDone('/root/run/ant-handoff/bee-r');
+    await vaultBackend.adoptBeePassword('/bee', { fromConfig: true });
+    await vaultBackend.adoptBeePassword('/bee', { record: '{"version":2}', password: 'pässword' });
+    expect(core.calls.map(({ method, params, context }) => [method, params, context])).toEqual([
+      ['nodes.bee_handoff', { data_dir: '/bee', run: 'run-12345678' }, { caller: 'shell' }],
+      ['nodes.bee_handoff_done', { handoff: '/root/run/ant-handoff/bee-r' }, { caller: 'shell' }],
+      ['nodes.adopt_bee_password', { data_dir: '/bee', from_config: true }, { caller: 'shell' }],
+      [
+        'nodes.adopt_bee_password',
+        {
+          data_dir: '/bee',
+          record: '{"version":2}',
+          password_b64: Buffer.from('pässword', 'utf8').toString('base64'),
+        },
+        { caller: 'shell' },
+      ],
+    ]);
   });
 
   // Design 0013, "RPC API keys" (PRF-6(e)): each RPC-key request names its

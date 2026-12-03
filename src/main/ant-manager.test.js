@@ -189,6 +189,46 @@ function createHttpGetMock(responseResolver) {
   });
 }
 
+/**
+ * A stand-in for the core's Bee requests (core/vault-backend.js): with no
+ * script, every one answers a definitive `unavailable` (no executor), the
+ * no-key-store branch, where #946's path stays (freedom-core design 0013,
+ * T12). `script` overrides a method, and the calls are recorded in order.
+ */
+function createCoreMock(script = {}) {
+  const calls = [];
+  const readyListeners = new Set();
+  const unavailable = () =>
+    Promise.reject(
+      Object.assign(new Error('The key store is unavailable'), {
+        code: 'key_store_unavailable',
+        data: { reason: 'no_executor' },
+      })
+    );
+  const recorded = (name, fallback) =>
+    jest.fn((...args) => {
+      calls.push([name, ...args]);
+      return (script[name] || fallback)(...args);
+    });
+  return {
+    calls,
+    adoptBeePassword: recorded('adoptBeePassword', unavailable),
+    beeHandoff: recorded('beeHandoff', unavailable),
+    beeHandoffDone: recorded('beeHandoffDone', async () => {}),
+    onCoreReady: jest.fn((listener) => {
+      readyListeners.add(listener);
+      return () => readyListeners.delete(listener);
+    }),
+    // The next core's `ready`.
+    ready: () => [...readyListeners].forEach((listener) => listener({})),
+  };
+}
+
+/** A core error as vault-backend throws it. */
+function coreError(code, data) {
+  return Object.assign(new Error(code), { code, data });
+}
+
 function createWindowMock() {
   return {
     webContents: {
@@ -363,11 +403,13 @@ function loadAntManagerModule(options = {}) {
     recordAntProcessOverlay: jest.fn(() => options.markerWritten),
   };
 
+  const core = options.core || createCoreMock();
   const { mod } = loadMainModule(require.resolve('./ant-manager'), {
     app,
     ipcMain,
     BrowserWindow,
     extraMocks: {
+      [require.resolve('./core/vault-backend')]: () => ({ vaultBackend: core }),
       [require.resolve('./swarm/ant-chain-bridge')]: () => ({ startAntChainBridge: startBridge }),
       child_process: () => ({
         spawn,
@@ -447,6 +489,7 @@ function loadAntManagerModule(options = {}) {
   return {
     antBinPath,
     bridge,
+    core,
     startBridge,
     BrowserWindow,
     clearErrorState,
@@ -792,10 +835,12 @@ describe('ant-manager', () => {
     );
     const config = ctx.fsMock.writeFileSync.mock.calls.find(([file]) => file === configPath)[1];
     expect(config).not.toMatch(/^password:/m);
-    // In the profile's own handoff directory, never the shared temp dir.
+    // In the profile's own handoff directory, never the shared temp dir,
+    // named for main's run (the no-key-store branch's own hand-off).
     expect(keystorePassword.writePasswordFile).toHaveBeenCalledWith(
       'legacy-keystore-password',
-      DEFAULT_USER_DATA_DIR
+      DEFAULT_USER_DATA_DIR,
+      require('./wallet/intent-store').RUN_ID
     );
     expect(ctx.spawnedProcesses[0].args).toContain('--password-file=/tmp/freedom-ant-test/password');
     expect(ctx.log.info.mock.calls.flat().join(' ')).not.toContain('legacy-keystore-password');
@@ -2142,6 +2187,454 @@ describe('ant-manager', () => {
   });
 });
 
+// freedom-core design 0013, "At each Ant start" (PRF-7k): Bee's keystore
+// password through the core, against a scripted core (createCoreMock). The
+// real core's legs are ant-start-core.integration.test.js.
+describe("Ant's start through the core (0013, PRF-7k)", () => {
+  const platform = { darwin: 'mac', linux: 'linux', win32: 'win' }[process.platform];
+  const binaryName = process.platform === 'win32' ? 'antd.exe' : 'antd';
+  const antBinPath = path.join(PROJECT_ROOT, 'ant-bin', `${platform}-${process.arch}`, binaryName);
+  const dataDir = path.join(DEFAULT_USER_DATA_DIR, 'ant-data');
+  const swarmKeyPath = path.join(dataDir, 'keys', 'swarm.key');
+  const configPath = path.join(dataDir, 'config.yaml');
+  // Main's run in the modules a start loaded (each load is a fresh
+  // registry), and the hand-off the core names for it.
+  const runOf = () => require('./wallet/intent-store').RUN_ID;
+  const handoffOf = (run) =>
+    path.join(DEFAULT_USER_DATA_DIR, 'run', 'ant-handoff', `bee-${run}-${'ab'.repeat(16)}`);
+  const handOff = async (_dir, run) => handoffOf(run);
+  const LINE = 'api-addr: 127.0.0.1:1633\npassword: line-password\n';
+  const RAW_LINE = 'api-addr: 127.0.0.1:1633\npassword: !!str raw-line\n';
+  const healthy = (url) =>
+    url === 'http://127.0.0.1:1633/health'
+      ? { statusCode: 200, body: { version: '2.1.0' } }
+      : { statusCode: 500, body: '' };
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  /**
+   * One start on `core`: keys/swarm.key there unless `keystore: false`,
+   * config.yaml holding `config` when given, the real keystore module but
+   * for `seal` (sealForAdoption's answer) and spies on main's own path.
+   */
+  async function start({
+    core,
+    config = null,
+    seal = null,
+    keystore = true,
+    up = false,
+    wait = true,
+    ...rest
+  }) {
+    jest.useFakeTimers();
+    const real = jest.requireActual('./swarm/ant-keystore-password');
+    const keystorePassword = {
+      ...real,
+      sealForAdoption: jest.fn(async () => seal),
+      unsealPassword: jest.fn(async () => null),
+      sealPassword: jest.fn(async () => false),
+      writePasswordFile: jest.fn(() => ({ path: '/tmp/main-own-handoff', remove: jest.fn() })),
+    };
+    const ctx = loadAntManagerModule({
+      core,
+      keystorePassword,
+      configContents: config ?? '',
+      existsSync: (target) =>
+        target === antBinPath ||
+        (keystore && target === swarmKeyPath) ||
+        (config !== null && target === configPath),
+      portSequence: [false],
+      httpResponse: up ? healthy : () => ({ statusCode: 500, body: '' }),
+      ...rest,
+    });
+    ctx.keystorePassword = keystorePassword;
+    if (keystore) ctx.mod.setUseInjectedIdentity(true);
+    ctx.starting = ctx.mod.startAnt();
+    if (wait) await ctx.starting;
+    await flushMicrotasks();
+    return ctx;
+  }
+  const configWritten = (ctx) =>
+    ctx.fsMock.writeFileSync.mock.calls.find(([file]) => file === configPath)?.[1] ?? null;
+  const passwordFileArg = (ctx) =>
+    ctx.spawnedProcesses[0]?.args.find((arg) => arg.startsWith('--password-file=')) ?? null;
+  const stop = async (ctx) => {
+    const stopping = ctx.mod.stopAnt();
+    await jest.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+    await stopping;
+  };
+
+  test('a password: line is adopted at once, the core reading it, then handed off; config.yaml keeps no line', async () => {
+    const core = createCoreMock({
+      adoptBeePassword: async () => {},
+      beeHandoff: handOff,
+    });
+    const ctx = await start({ core, config: LINE, up: true });
+
+    expect(core.calls).toEqual([
+      ['adoptBeePassword', dataDir, { fromConfig: true }],
+      ['beeHandoff', dataDir, runOf()],
+    ]);
+    // The core holds the entry: no line, even right after adopting it.
+    expect(configWritten(ctx)).not.toMatch(/^password:/m);
+    expect(passwordFileArg(ctx)).toBe(`--password-file=${handoffOf(runOf())}`);
+    // The line's password never went to the core from main, nor anywhere
+    // main logs; no seal opened, nothing of main's own path.
+    expect(JSON.stringify(core.calls)).not.toContain('line-password');
+    expect(JSON.stringify(ctx.log.info.mock.calls)).not.toContain('line-password');
+    expect(ctx.keystorePassword.sealForAdoption).not.toHaveBeenCalled();
+    expect(ctx.keystorePassword.writePasswordFile).not.toHaveBeenCalled();
+    expect(core.beeHandoffDone).not.toHaveBeenCalled();
+
+    // Once the API answers: the hand-off ends, once.
+    await jest.advanceTimersByTimeAsync(1000);
+    await flushMicrotasks();
+    expect(ctx.mod.getStatus()).toEqual({ status: 'running', error: null });
+    expect(core.beeHandoffDone).toHaveBeenCalledTimes(1);
+    expect(core.beeHandoffDone).toHaveBeenCalledWith(handoffOf(runOf()));
+    await stop(ctx);
+    expect(core.beeHandoffDone).toHaveBeenCalledTimes(1);
+  });
+
+  test('a seal is opened and adopted only once the hand-off answered not_found, then handed off', async () => {
+    let handoffs = 0;
+    const core = createCoreMock({
+      adoptBeePassword: async () => {},
+      beeHandoff: async (dir, run) => {
+        handoffs += 1;
+        if (handoffs === 1) throw coreError('not_found');
+        return handOff(dir, run);
+      },
+    });
+    const seal = { record: '{"version":2}', password: 'sealed-password' };
+    const ctx = await start({ core, seal });
+
+    expect(core.calls).toEqual([
+      ['beeHandoff', dataDir, runOf()],
+      ['adoptBeePassword', dataDir, seal],
+      ['beeHandoff', dataDir, runOf()],
+    ]);
+    expect(ctx.keystorePassword.sealForAdoption).toHaveBeenCalledTimes(1);
+    expect(passwordFileArg(ctx)).toBe(`--password-file=${handoffOf(runOf())}`);
+    expect(configWritten(ctx)).not.toMatch(/^password:/m);
+    await stop(ctx);
+  });
+
+  test('an adopted profile never sends its password through main: the hand-off answers first', async () => {
+    const core = createCoreMock({ beeHandoff: handOff });
+    const ctx = await start({ core, seal: { record: '{}', password: 'never-opened' } });
+
+    expect(core.calls).toEqual([['beeHandoff', dataDir, runOf()]]);
+    expect(ctx.keystorePassword.sealForAdoption).not.toHaveBeenCalled();
+    expect(passwordFileArg(ctx)).toBe(`--password-file=${handoffOf(runOf())}`);
+    await stop(ctx);
+  });
+
+  test('a keystore-less start takes the hand-off the core mints (antd ignores it)', async () => {
+    const core = createCoreMock({ beeHandoff: handOff });
+    const ctx = await start({ core, keystore: false });
+
+    expect(core.calls).toEqual([['beeHandoff', dataDir, runOf()]]);
+    expect(passwordFileArg(ctx)).toBe(`--password-file=${handoffOf(runOf())}`);
+    expect(configWritten(ctx)).not.toMatch(/^password:/m);
+    expect(ctx.randomBytes).not.toHaveBeenCalled();
+    await stop(ctx);
+  });
+
+  test('the hand-off ends when antd exits', async () => {
+    const core = createCoreMock({ beeHandoff: handOff });
+    const ctx = await start({ core });
+    expect(core.beeHandoffDone).not.toHaveBeenCalled();
+
+    ctx.spawnedProcesses[0].emit('close', 1);
+    await flushMicrotasks();
+    expect(core.beeHandoffDone).toHaveBeenCalledWith(handoffOf(runOf()));
+  });
+
+  test('a stop before antd runs ends the hand-off, and no antd runs', async () => {
+    let bridgeUp;
+    const startBridge = jest.fn(() => new Promise((resolve) => (bridgeUp = resolve)));
+    const core = createCoreMock({ beeHandoff: handOff });
+    const ctx = await start({ core, startBridge, wait: false });
+    for (let i = 0; i < 50 && !startBridge.mock.calls.length; i++) await flushMicrotasks();
+    expect(startBridge).toHaveBeenCalled();
+    expect(core.beeHandoffDone).not.toHaveBeenCalled();
+
+    await ctx.mod.stopAnt();
+    // Ended at the stop itself, before an identity write could look.
+    expect(core.beeHandoffDone).toHaveBeenCalledWith(handoffOf(runOf()));
+    bridgeUp({
+      url: 'http://127.0.0.1:1/x',
+      close: jest.fn().mockResolvedValue(),
+      pipeLog: jest.fn(),
+    });
+    await ctx.starting;
+    expect(ctx.spawn).not.toHaveBeenCalled();
+    expect(core.beeHandoffDone).toHaveBeenCalledTimes(1);
+  });
+
+  test('a done that failed goes again to the next core, once', async () => {
+    let dones = 0;
+    const core = createCoreMock({
+      beeHandoff: handOff,
+      beeHandoffDone: async () => {
+        dones += 1;
+        if (dones === 1) throw coreError('core_unavailable');
+      },
+    });
+    const ctx = await start({ core, up: true });
+    await jest.advanceTimersByTimeAsync(1000);
+    await flushMicrotasks();
+    expect(core.beeHandoffDone).toHaveBeenCalledTimes(1);
+
+    core.ready();
+    await flushMicrotasks();
+    expect(core.beeHandoffDone).toHaveBeenCalledTimes(2);
+    expect(core.beeHandoffDone).toHaveBeenLastCalledWith(handoffOf(runOf()));
+    core.ready();
+    await flushMicrotasks();
+    expect(core.beeHandoffDone).toHaveBeenCalledTimes(2);
+    await stop(ctx);
+  });
+
+  test("a done owed to an earlier core goes before the next start's hand-off", async () => {
+    let dones = 0;
+    const order = [];
+    const core = createCoreMock({
+      beeHandoff: async (dir, run) => {
+        order.push('handoff');
+        return handOff(dir, run);
+      },
+      beeHandoffDone: async () => {
+        dones += 1;
+        order.push('done');
+        if (dones === 1) throw coreError('core_unavailable');
+      },
+    });
+    const ctx = await start({ core });
+    ctx.spawnedProcesses[0].emit('close', 0);
+    await flushMicrotasks();
+    await jest.advanceTimersByTimeAsync(200);
+    await flushMicrotasks();
+    // The queued restart is the next start: the owed done goes first.
+    await ctx.mod.startAnt();
+    await flushMicrotasks();
+    expect(order).toEqual(['handoff', 'done', 'done', 'handoff']);
+    await stop(ctx);
+  });
+
+  test("a hand-off path that isn't this run's is ended and never given to antd", async () => {
+    const stray = path.join(
+      DEFAULT_USER_DATA_DIR,
+      'run',
+      'ant-handoff',
+      `bee-another-run-${'cd'.repeat(16)}`
+    );
+    const core = createCoreMock({ beeHandoff: async () => stray });
+    const ctx = await start({ core });
+
+    expect(ctx.spawn).not.toHaveBeenCalled();
+    expect(core.beeHandoffDone).toHaveBeenCalledWith(stray);
+    expect(ctx.mod.getStatus().status).toBe('error');
+  });
+
+  test("an identity write's lifecycle stop waits for the stopped node's done", async () => {
+    let doneAnswered;
+    const core = createCoreMock({
+      beeHandoff: handOff,
+      beeHandoffDone: () => new Promise((resolve) => (doneAnswered = resolve)),
+    });
+    const ctx = await start({ core });
+    const lifecycle = ctx.mod.createAntLifecycle();
+    let stopped = false;
+    const stopping = lifecycle.stop().then(() => (stopped = true));
+    await jest.advanceTimersByTimeAsync(0);
+    await flushMicrotasks();
+    expect(core.beeHandoffDone).toHaveBeenCalledWith(handoffOf(runOf()));
+    expect(stopped).toBe(false);
+
+    doneAnswered();
+    await stopping;
+    expect(stopped).toBe(true);
+  });
+
+  // T8: how each of the core's answers ends the start. `rewritten` is
+  // whether config.yaml was written; a refused start never writes it.
+  const unavailable = (reason) => coreError('key_store_unavailable', { reason });
+  const REINJECT = 'Swarm key needs re-injecting: unlock your vault';
+  describe.each([
+    ['the key gone (not_found)', unavailable('not_found')],
+    ['the key no longer valid (invalidated)', unavailable('invalidated')],
+    ['the entry refused (entry_refused)', unavailable('entry_refused')],
+  ])('a dead credential: %s', (_label, error) => {
+    test("takes #946's re-inject message; nothing is rewritten", async () => {
+      const core = createCoreMock({ beeHandoff: async () => Promise.reject(error) });
+      const ctx = await start({ core });
+      expect(ctx.mod.getStatus()).toEqual({ status: 'error', error: REINJECT });
+      expect(ctx.setStatusMessage).toHaveBeenCalledWith('ant', REINJECT);
+      expect(ctx.mod.createAntLifecycle().needsKeyReinjection()).toBe(true);
+      expect(configWritten(ctx)).toBeNull();
+      expect(ctx.spawn).not.toHaveBeenCalled();
+    });
+  });
+
+  test('a keystore with no entry and nothing to adopt is a dead credential', async () => {
+    const core = createCoreMock({ beeHandoff: async () => Promise.reject(coreError('not_found')) });
+    const ctx = await start({ core });
+    expect(core.calls).toEqual([['beeHandoff', dataDir, runOf()]]);
+    expect(ctx.mod.getStatus()).toEqual({ status: 'error', error: REINJECT });
+    expect(configWritten(ctx)).toBeNull();
+  });
+
+  test.each([
+    ['cancelled', coreError('key_store_cancelled'), /request was cancelled/],
+    ['denied', unavailable('denied'), /refused Freedom access/],
+    ['timeout', unavailable('timeout'), /didn't answer in time/],
+    ['backend', unavailable('backend'), /reported an error/],
+    ['no_collection', unavailable('no_collection'), /reported an error/],
+  ])(
+    "a key store that didn't answer (%s) stops the start naming the keyring; nothing is rewritten",
+    async (_label, error, message) => {
+      const core = createCoreMock({ beeHandoff: async () => Promise.reject(error) });
+      const ctx = await start({ core, config: LINE.replace(/^password:.*\n/m, '') });
+      const { status, error: shown } = ctx.mod.getStatus();
+      expect(status).toBe('error');
+      expect(shown).toMatch(/keyring/);
+      expect(shown).toMatch(message);
+      expect(ctx.setStatusMessage).toHaveBeenCalledWith('ant', shown);
+      expect(ctx.mod.createAntLifecycle().needsKeyReinjection()).toBe(false);
+      expect(configWritten(ctx)).toBeNull();
+      expect(ctx.spawn).not.toHaveBeenCalled();
+    }
+  );
+
+  test("an adoption from a line that the key store didn't answer rewrites nothing either", async () => {
+    const core = createCoreMock({
+      adoptBeePassword: async () => Promise.reject(unavailable('timeout')),
+    });
+    const ctx = await start({ core, config: LINE });
+    expect(core.calls).toEqual([['adoptBeePassword', dataDir, { fromConfig: true }]]);
+    expect(ctx.mod.getStatus().error).toMatch(/keyring/);
+    expect(configWritten(ctx)).toBeNull();
+  });
+
+  test.each(['no_executor', 'no_service', 'unsupported', 'forget_backlog'])(
+    "no key store this start (%s): the no-key-store branch, #946's path",
+    async (reason) => {
+      const core = createCoreMock({ beeHandoff: async () => Promise.reject(unavailable(reason)) });
+      const ctx = await start({ core, config: 'api-addr: 127.0.0.1:1633\n' });
+      expect(core.calls).toEqual([['beeHandoff', dataDir, runOf()]]);
+      // Main's own path: the seal looked for, and (with none, a keystore
+      // and no line) the re-inject error, as #946 has it.
+      expect(ctx.keystorePassword.unsealPassword).toHaveBeenCalled();
+      expect(ctx.mod.getStatus().error).toBe(REINJECT);
+    }
+  );
+
+  test.each(['not_found', 'invalidated'])(
+    'PRF-7h: a line under a dead key (%s) stays for Ant to read, with no re-inject loop',
+    async (reason) => {
+      const core = createCoreMock({
+        adoptBeePassword: async () => Promise.reject(unavailable(reason)),
+      });
+      const ctx = await start({ core, config: LINE });
+      expect(core.calls).toEqual([['adoptBeePassword', dataDir, { fromConfig: true }]]);
+      expect(configWritten(ctx)).toMatch(/^password: line-password$/m);
+      expect(passwordFileArg(ctx)).toBeNull();
+      expect(ctx.spawn).toHaveBeenCalledTimes(1);
+      expect(ctx.mod.createAntLifecycle().needsKeyReinjection()).toBe(false);
+      await stop(ctx);
+    }
+  );
+
+  test.each([
+    ['line_form', RAW_LINE, /^password: !!str raw-line$/m],
+    ['too_long', LINE, /^password: line-password$/m],
+  ])(
+    "a line the core doesn't adopt (%s), and nothing to hand off: Ant reads it",
+    async (reason, config, kept) => {
+      const core = createCoreMock({
+        adoptBeePassword: async () => Promise.reject(coreError('not_found', { reason })),
+        beeHandoff: async () => Promise.reject(coreError('not_found')),
+      });
+      const ctx = await start({ core, config });
+      expect(core.calls.map(([name]) => name)).toEqual(['adoptBeePassword', 'beeHandoff']);
+      expect(configWritten(ctx)).toMatch(kept);
+      expect(passwordFileArg(ctx)).toBeNull();
+      expect(ctx.spawn).toHaveBeenCalledTimes(1);
+      await stop(ctx);
+    }
+  );
+
+  test.each(['wrong_password', 'no_line'])(
+    'a line the core refuses (%s), with nothing else to adopt, is a dead credential; the line stays',
+    async (reason) => {
+      const core = createCoreMock({
+        adoptBeePassword: async () => Promise.reject(coreError('not_found', { reason })),
+        beeHandoff: async () => Promise.reject(coreError('not_found')),
+      });
+      const ctx = await start({ core, config: LINE });
+      expect(ctx.mod.getStatus().error).toBe(REINJECT);
+      expect(configWritten(ctx)).toBeNull();
+    }
+  );
+
+  test.each(['other_keystore', 'wrong_password', 'not_a_seal', 'too_long'])(
+    'a seal the core refuses (%s) is a dead credential',
+    async (reason) => {
+      const core = createCoreMock({
+        adoptBeePassword: async () => Promise.reject(coreError('not_found', { reason })),
+        beeHandoff: async () => Promise.reject(coreError('not_found')),
+      });
+      const ctx = await start({ core, seal: { record: '{}', password: 'pw' } });
+      expect(core.calls.map(([name]) => name)).toEqual(['beeHandoff', 'adoptBeePassword']);
+      expect(ctx.mod.getStatus().error).toBe(REINJECT);
+      expect(configWritten(ctx)).toBeNull();
+    }
+  );
+
+  test('a seal under a dead key is a dead credential', async () => {
+    const core = createCoreMock({
+      adoptBeePassword: async () => Promise.reject(unavailable('invalidated')),
+      beeHandoff: async () => Promise.reject(coreError('not_found')),
+    });
+    const ctx = await start({ core, seal: { record: '{}', password: 'pw' } });
+    expect(ctx.mod.getStatus().error).toBe(REINJECT);
+  });
+
+  test.each([
+    [
+      'a keystore that changed meanwhile (keystore_changed)',
+      coreError('not_found', { reason: 'keystore_changed' }),
+      /keystore changed/,
+    ],
+    [
+      'a write not yet recovered (pending_recovery)',
+      coreError('storage', { kind: 'pending_recovery' }),
+      /identity core/,
+    ],
+    ['a lost core', coreError('core_unavailable'), /identity core/],
+  ])(
+    '%s stops the start with its own error; nothing is rewritten',
+    async (_label, error, message) => {
+      const core = createCoreMock({
+        adoptBeePassword: async () => Promise.reject(error),
+        beeHandoff: async () => Promise.reject(error),
+      });
+      const ctx = await start({ core, config: LINE });
+      expect(ctx.mod.getStatus()).toEqual({
+        status: 'error',
+        error: expect.stringMatching(message),
+      });
+      expect(ctx.mod.createAntLifecycle().needsKeyReinjection()).toBe(false);
+      expect(configWritten(ctx)).toBeNull();
+      expect(ctx.spawn).not.toHaveBeenCalled();
+    }
+  );
+});
 
 describe('Ant private chain transport lifecycle', () => {
   afterEach(() => { jest.useRealTimers(); });

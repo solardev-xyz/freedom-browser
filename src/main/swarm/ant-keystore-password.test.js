@@ -46,6 +46,11 @@ function sealRecord(ciphertext, keystoreBytes = null) {
   });
 }
 
+// Main's run as a hand-off names it (the intent journal's form), and an
+// earlier run's.
+const RUN = 'run-0123456789abcdef';
+const OTHER_RUN = 'killed-run-fedcba98';
+
 function loadWith(safeStorage, userDataDir = os.tmpdir()) {
   const { mod } = loadMainModule(require.resolve('./ant-keystore-password'), {
     userDataDir,
@@ -273,10 +278,13 @@ describe('ant keystore password (K-3)', () => {
 
   posixTest('the --password-file is private, in the profile, and removed for good', () => {
     const keystore = loadWith(fakeSafeStorage());
-    const file = keystore.writePasswordFile('pw-456', dataDir);
+    const file = keystore.writePasswordFile('pw-456', dataDir, RUN);
     expect(fs.readFileSync(file.path, 'utf8')).toBe('pw-456');
-    // Its own file in the profile's one handoff directory, reused by launches.
+    // Its own file in the profile's one handoff directory, reused by
+    // launches, named for main's run (freedom-core design 0013, "Where the
+    // core has no key store").
     expect(path.dirname(file.path)).toBe(path.join(dataDir, 'run', 'ant-handoff'));
+    expect(path.basename(file.path)).toMatch(new RegExp(`^password-${RUN}-[0-9a-f]{16}$`));
     expect(modeOf(file.path)).toBe(0o600);
     expect(modeOf(path.join(dataDir, 'run', 'ant-handoff'))).toBe(0o700);
     expect(modeOf(path.join(dataDir, 'run'))).toBe(0o700);
@@ -287,14 +295,14 @@ describe('ant keystore password (K-3)', () => {
     expect(() => file.remove()).not.toThrow();
 
     // The next launch reuses the directory.
-    const next = keystore.writePasswordFile('pw-789', dataDir);
+    const next = keystore.writePasswordFile('pw-789', dataDir, RUN);
     expect(path.dirname(next.path)).toBe(path.dirname(file.path));
     next.remove();
   });
 
   test('a removal that failed is tried again', () => {
     const keystore = loadWith(fakeSafeStorage());
-    const file = keystore.writePasswordFile('pw-retry', dataDir);
+    const file = keystore.writePasswordFile('pw-retry', dataDir, RUN);
     const unlink = jest.spyOn(fs, 'unlinkSync').mockImplementationOnce(() => {
       throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
     });
@@ -317,7 +325,7 @@ describe('ant keystore password (K-3)', () => {
       [
         '-e',
         `const k = require(${JSON.stringify(modulePath)});
-         const f = k.writePasswordFile('pw-orphaned', ${JSON.stringify(dataDir)});
+         const f = k.writePasswordFile('pw-orphaned', ${JSON.stringify(dataDir)}, ${JSON.stringify(OTHER_RUN)});
          process.stdout.write(f.path + '\\n');
          setInterval(() => {}, 1000);`,
       ],
@@ -340,17 +348,134 @@ describe('ant keystore password (K-3)', () => {
 
     // The next launch: a fresh module, with a live handoff of its own.
     const keystore = loadWith(fakeSafeStorage());
-    const live = keystore.writePasswordFile('pw-live', dataDir);
-    expect(keystore.sweepAbandonedHandoffs(dataDir)).toBe(1);
+    const live = keystore.writePasswordFile('pw-live', dataDir, RUN);
+    expect(keystore.sweepAbandonedHandoffs(dataDir, RUN)).toBe(1);
     expect(fs.existsSync(orphan)).toBe(false);
     expect(fs.readFileSync(live.path, 'utf8')).toBe('pw-live');
 
     // Once its own antd has read it, it is no longer live either.
     live.remove();
-    expect(keystore.sweepAbandonedHandoffs(dataDir)).toBe(0);
+    expect(keystore.sweepAbandonedHandoffs(dataDir, RUN)).toBe(0);
+  });
+
+  test("a hand-off names main's run in the intent journal's form, or isn't written", () => {
+    const keystore = loadWith(fakeSafeStorage());
+    for (const run of [undefined, '', 'short', 'a'.repeat(65), 'run/../x', 'run 0123456', 7]) {
+      expect(() => keystore.writePasswordFile('pw', dataDir, run)).toThrow(TypeError);
+      expect(() => keystore.sweepAbandonedHandoffs(dataDir, run)).toThrow(TypeError);
+    }
+    expect(fs.existsSync(path.join(dataDir, 'run', 'ant-handoff'))).toBe(false);
+    // The intent journal's run id is one.
+    expect(require('../wallet/intent-store').RUN_ID).toMatch(keystore.RUN_FORM);
+  });
+
+  // One directory, two writers (freedom-core design 0013): main's sweep, on
+  // the no-key-store branch, spares the core's hand-offs of its own run and
+  // its own live ones, and takes every other run's, main's or the core's,
+  // SEC-3f's unnamed ones, and anything that is no hand-off.
+  posixTest("main's sweep spares this run's core hand-offs and takes every other run's", () => {
+    const keystore = loadWith(fakeSafeStorage());
+    const live = keystore.writePasswordFile('pw-live', dataDir, RUN);
+    const dir = path.join(dataDir, 'run', 'ant-handoff');
+    const put = (name) => fs.writeFileSync(path.join(dir, name), 'x', { mode: 0o600 });
+    const coreOfRun = `bee-${RUN}-${'0a'.repeat(16)}`;
+    const swept = [
+      `bee-${OTHER_RUN}-${'0b'.repeat(16)}`,
+      `password-${OTHER_RUN}-${'0c'.repeat(8)}`,
+      `password-${RUN}-${'0d'.repeat(8)}`,
+      'password-0123456789abcdef',
+      `bee-${RUN}-${'0A'.repeat(16)}`,
+      'stray',
+    ];
+    put(coreOfRun);
+    swept.forEach(put);
+
+    expect(keystore.sweepAbandonedHandoffs(dataDir, RUN)).toBe(swept.length);
+    expect(fs.readdirSync(dir).sort()).toEqual([coreOfRun, path.basename(live.path)].sort());
+    expect(keystore.isCoreHandoffOf(coreOfRun, RUN)).toBe(true);
+    expect(keystore.isCoreHandoffOf(coreOfRun, OTHER_RUN)).toBe(false);
+    live.remove();
   });
 });
 
+// #946's seal, opened for the core to adopt (freedom-core design 0013,
+// "#946's seal, read by the core"): the file's text as read, and its
+// password, the keychain asked only for a seal of the pinned keystore.
+describe('the seal offered for adoption', () => {
+  let dataDir;
+  beforeEach(() => {
+    dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ant-adopt-'));
+    fs.mkdirSync(path.join(dataDir, 'keys'), { recursive: true, mode: 0o700 });
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  const offered = (keystore) => {
+    const privateFiles = require('../private-files');
+    const data = privateFiles.openPrivateDir(dataDir);
+    try {
+      return keystore.sealForAdoption(data, keystore.pinKeystore(data));
+    } finally {
+      data.close();
+    }
+  };
+
+  test('a seal of this keystore: its text and password; the file stays', async () => {
+    const storage = fakeSafeStorage();
+    const keystore = loadWith(storage);
+    fs.writeFileSync(path.join(dataDir, 'keys', 'swarm.key'), '{"address":"aa"}');
+    expect(await keystore.sealPassword(dataDir, 'pw-adopted')).toBe(true);
+    const text = fs.readFileSync(keystore.sealedPasswordPath(dataDir), 'utf8');
+
+    expect(await offered(keystore)).toEqual({ record: text, password: 'pw-adopted' });
+    expect(fs.readFileSync(keystore.sealedPasswordPath(dataDir), 'utf8')).toBe(text);
+  });
+
+  test("another keystore's seal, no seal, or one that isn't one: nothing, and no keychain call", async () => {
+    const storage = fakeSafeStorage();
+    const keystore = loadWith(storage);
+    expect(await offered(keystore)).toBeNull();
+    fs.writeFileSync(path.join(dataDir, 'keys', 'swarm.key'), '{"address":"aa"}');
+    const sealed = keystore.sealedPasswordPath(dataDir);
+    fs.writeFileSync(sealed, sealRecord('v11aa', '{"address":"bb"}'));
+    expect(await offered(keystore)).toBeNull();
+    fs.writeFileSync(sealed, sealRecord('v11aa'));
+    expect(await offered(keystore)).toBeNull();
+    fs.writeFileSync(sealed, '{"version":1}');
+    expect(await offered(keystore)).toBeNull();
+    expect(storage.decryptStringAsync).not.toHaveBeenCalled();
+  });
+
+  test('a seal the keychain will not open, or no keyring: nothing', async () => {
+    fs.writeFileSync(path.join(dataDir, 'keys', 'swarm.key'), '{"address":"aa"}');
+    const keyBytes = fs.readFileSync(path.join(dataDir, 'keys', 'swarm.key'));
+    const keystore = loadWith(fakeSafeStorage());
+    fs.writeFileSync(keystore.sealedPasswordPath(dataDir), sealRecord('v11zz', keyBytes));
+    expect(await offered(keystore)).toBeNull();
+    const keyringless = loadWith(fakeSafeStorage({ available: false }));
+    fs.writeFileSync(keystore.sealedPasswordPath(dataDir), sealRecord('v1170', keyBytes));
+    expect(await offered(keyringless)).toBeNull();
+  });
+
+  linuxTest('Linux: a fallback-key (v10) seal is never opened for adoption', async () => {
+    fs.writeFileSync(path.join(dataDir, 'keys', 'swarm.key'), '{"address":"aa"}');
+    const keyBytes = fs.readFileSync(path.join(dataDir, 'keys', 'swarm.key'));
+    const storage = fakeSafeStorage();
+    const keystore = loadWith(storage);
+    fs.writeFileSync(keystore.sealedPasswordPath(dataDir), sealRecord('v1070', keyBytes));
+    expect(await offered(keystore)).toBeNull();
+    expect(storage.decryptStringAsync).not.toHaveBeenCalled();
+  });
+});
+
+// The no-key-store branch (freedom-core design 0013, "Where the core has no
+// key store"; T12): the core answers a definitive `unavailable` (here no
+// executor, as the core says with none), and #946's path stays: main seals
+// the password where Electron has a keyring, hands antd its own hand-off,
+// and keeps the line where there is none. The core's path is ant-manager's
+// and the real core's (ant-manager.test.js, ant-start-core.integration).
 describe('Ant config.yaml and the sealed password (K-3)', () => {
   let userDataDir;
   let dataDir;
@@ -370,11 +495,30 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     fs.rmSync(userDataDir, { recursive: true, force: true });
   });
 
-  function loadAntManager(safeStorage) {
+  // The core with no key store this start: every Bee request answers
+  // `key_store_unavailable` with a definitive reason.
+  const noKeyStore = () => {
+    const unavailable = () =>
+      Promise.reject(
+        Object.assign(new Error('The key store is unavailable'), {
+          code: 'key_store_unavailable',
+          data: { reason: 'no_executor' },
+        })
+      );
+    return {
+      adoptBeePassword: jest.fn(unavailable),
+      beeHandoff: jest.fn(unavailable),
+      beeHandoffDone: jest.fn(async () => {}),
+      onCoreReady: jest.fn(() => () => {}),
+    };
+  };
+
+  function loadAntManager(safeStorage, core = noKeyStore()) {
     const { mod } = loadMainModule(require.resolve('../ant-manager'), {
       userDataDir,
       electronOverrides: { safeStorage },
       extraMocks: {
+        [require.resolve('../core/vault-backend')]: () => ({ vaultBackend: core }),
         [require.resolve('../logger')]: () => ({
           info: jest.fn(),
           warn: jest.fn(),
@@ -397,6 +541,17 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
   }
 
   const configText = () => fs.readFileSync(configPath, 'utf8');
+  // ensureConfig as these tests read it: the password main's own hand-off
+  // holds (then released, as antd's start does), or null with none.
+  const configure = async (ant) => {
+    const { configPath: written, handoff } = await ant.ensureConfig(dataDir, 1633, 1634);
+    let sealedPassword = null;
+    if (handoff) {
+      sealedPassword = fs.readFileSync(handoff.path, 'utf8');
+      handoff.release();
+    }
+    return { configPath: written, sealedPassword };
+  };
   // A real Web3 v3 keystore for a fixed synthetic account (cheap scrypt).
   const { Wallet, encryptKeystoreJson } = require('ethers');
   const account = new Wallet('0x' + '11'.repeat(32));
@@ -414,7 +569,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
 
   test('a fresh node keeps its password sealed, out of config.yaml', async () => {
     const { ant, keystore } = loadAntManager(fakeSafeStorage());
-    const { configPath: written, sealedPassword } = await ant.ensureConfig(dataDir, 1633, 1634);
+    const { configPath: written, sealedPassword } = await configure(ant);
     expect(written).toBe(configPath);
     expect(sealedPassword).toMatch(/^[0-9a-f]{64}$/);
     expect(configText()).not.toMatch(/^password:/m);
@@ -423,7 +578,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
 
   test('without a keyring the password stays in the owner-only config.yaml', async () => {
     const { ant, keystore } = loadAntManager(fakeSafeStorage({ available: false }));
-    const { sealedPassword } = await ant.ensureConfig(dataDir, 1633, 1634);
+    const { sealedPassword } = await configure(ant);
     expect(sealedPassword).toBeNull();
     expect(configText()).toMatch(/^password: [0-9a-f]{64}$/m);
     expect(keystore.hasSealedPassword(dataDir)).toBe(false);
@@ -434,13 +589,13 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     fs.writeFileSync(configPath, 'api-addr: 127.0.0.1:1633\npassword: legacy-password\n');
     const { ant, keystore } = loadAntManager(fakeSafeStorage());
 
-    const { sealedPassword } = await ant.ensureConfig(dataDir, 1633, 1634);
+    const { sealedPassword } = await configure(ant);
     expect(sealedPassword).toBe('legacy-password');
     expect(configText()).not.toContain('legacy-password');
     expect(await keystore.unsealPassword(dataDir)).toBe('legacy-password');
 
     // And it stays sealed on later starts.
-    expect((await ant.ensureConfig(dataDir, 1633, 1634)).sealedPassword).toBe('legacy-password');
+    expect((await configure(ant)).sealedPassword).toBe('legacy-password');
     expect(configText()).not.toMatch(/^password:/m);
   });
 
@@ -468,7 +623,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
       fs.writeFileSync(configPath, `api-addr: 127.0.0.1:1633\n${line}\n`);
       const { ant, keystore } = loadAntManager(fakeSafeStorage());
 
-      const { sealedPassword } = await ant.ensureConfig(dataDir, 1633, 1634);
+      const { sealedPassword } = await configure(ant);
       expect(sealedPassword).toBe(decoded);
       expect(await keystore.unsealPassword(dataDir)).toBe(decoded);
       expect(configText()).not.toMatch(/^password:/m);
@@ -480,7 +635,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     fs.writeFileSync(configPath, 'password: "with space # and hash"\n');
     const { ant } = loadAntManager(fakeSafeStorage({ available: false }));
 
-    await ant.ensureConfig(dataDir, 1633, 1634);
+    await configure(ant);
     const { readConfigPassword } = require('./ant-config-password');
     expect(readConfigPassword(configText())).toEqual({
       kind: 'value',
@@ -494,7 +649,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     const storage = fakeSafeStorage();
     const { ant, keystore } = loadAntManager(storage);
 
-    const { sealedPassword } = await ant.ensureConfig(dataDir, 1633, 1634);
+    const { sealedPassword } = await configure(ant);
     expect(sealedPassword).toBeNull();
     expect(configText()).toMatch(/^password: !!str tagged-value$/m);
     expect(keystore.hasSealedPassword(dataDir)).toBe(false);
@@ -515,13 +670,13 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     });
 
     // This start keeps the password where Ant reads it...
-    expect((await ant.ensureConfig(dataDir, 1633, 1634)).sealedPassword).toBeNull();
+    expect((await configure(ant)).sealedPassword).toBeNull();
     expect(configText()).toMatch(/^password: still-valid$/m);
     expect(keystore.hasSealedPassword(dataDir)).toBe(false);
 
     // ...and the next one, with the disk back, migrates it.
     rename.mockRestore();
-    expect((await ant.ensureConfig(dataDir, 1633, 1634)).sealedPassword).toBe('still-valid');
+    expect((await configure(ant)).sealedPassword).toBe('still-valid');
     expect(configText()).not.toMatch(/^password:/m);
   });
 
@@ -540,7 +695,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
       throw new Error('Error while decrypting the ciphertext');
     });
 
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     expect(fs.readFileSync(configPath, 'utf8')).toBe(configBefore);
     expect(await opensKeystore('replacement-password')).toBe(true);
   });
@@ -564,7 +719,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
       return realParse(text, ...rest);
     });
 
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     JSON.parse.mockRestore();
     expect(swapped).toBe(true);
     expect(fs.readFileSync(configPath, 'utf8')).toBe(configBefore);
@@ -605,7 +760,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     arrange(storage, () => writeRealKeystore('replacement-password'));
     const { ant, keystore } = loadAntManager(storage);
 
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     expect(fs.existsSync(configPath)).toBe(false);
     expect(fs.readdirSync(path.join(dataDir, 'keys'))).toEqual(['swarm.key']);
     expect(await opensKeystore('replacement-password')).toBe(true);
@@ -632,7 +787,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
       return decrypt(buffer);
     });
 
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     expect(fs.readFileSync(configPath, 'utf8')).toBe(configBefore);
     expect(fs.readFileSync(keystore.sealedPasswordPath(dataDir), 'utf8')).toBe(sealBefore);
     expect(await opensKeystore('replacement-password')).toBe(true);
@@ -652,7 +807,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
       return encrypt(text);
     });
 
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     expect(fs.readFileSync(configPath, 'utf8')).toBe(configBefore);
     expect(fs.readFileSync(keystore.sealedPasswordPath(dataDir), 'utf8')).toBe(sealBefore);
     expect(fs.readdirSync(path.join(dataDir, 'keys')).sort()).toEqual([
@@ -668,7 +823,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     // The registry the module requires ethers from, after loadAntManager.
     const decrypt = jest.spyOn(require('ethers').Wallet, 'fromEncryptedJson');
 
-    expect((await ant.ensureConfig(dataDir, 1633, 1634)).sealedPassword).toBe('sealed-password');
+    expect((await configure(ant)).sealedPassword).toBe('sealed-password');
     expect(decrypt).not.toHaveBeenCalled();
   });
 
@@ -706,7 +861,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
         return password;
       });
       try {
-        await ant.ensureConfig(dataDir, 1633, 1634);
+        await configure(ant);
         events.push('returned');
       } finally {
         keystore._setGuardHookForTests(null);
@@ -862,29 +1017,36 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     fs.writeFileSync(keystore.sealedPasswordPath(dataDir), unopenable);
     fs.writeFileSync(configPath, 'password: from-config\n');
 
-    expect((await ant.ensureConfig(dataDir, 1633, 1634)).sealedPassword).toBeNull();
+    expect((await configure(ant)).sealedPassword).toBeNull();
     expect(configText()).toMatch(/^password: from-config$/m);
     // The seal is left as it was, not replaced.
     expect(fs.readFileSync(keystore.sealedPasswordPath(dataDir), 'utf8')).toBe(unopenable);
   });
 
-  posixTest('a start removes the handoff a killed launch left, whatever it starts', async () => {
+  posixTest("the no-key-store branch's start sweeps a killed launch's hand-offs", async () => {
     const handoffDir = path.join(userDataDir, 'run', 'ant-handoff');
     fs.mkdirSync(handoffDir, { recursive: true, mode: 0o700 });
     const orphan = path.join(handoffDir, 'password-0123456789abcdef');
     fs.writeFileSync(orphan, 'pw-orphaned', { mode: 0o600 });
+    const otherRun = path.join(handoffDir, `password-${OTHER_RUN}-${'0e'.repeat(8)}`);
+    fs.writeFileSync(otherRun, 'pw-other-run', { mode: 0o600 });
     // A per-launch directory of an older layout: its file goes; the directory
     // itself only where it can be removed through the handle (Linux).
     fs.mkdirSync(path.join(handoffDir, 'h-killed'), { mode: 0o700 });
     fs.writeFileSync(path.join(handoffDir, 'h-killed', 'password'), 'pw-older', { mode: 0o600 });
     const { ant } = loadAntManager(fakeSafeStorage());
+    // The core's hand-off of this run is the core's to end.
+    const { RUN_ID } = require('../wallet/intent-store');
+    const coreOfRun = path.join(handoffDir, `bee-${RUN_ID}-${'0f'.repeat(16)}`);
+    fs.writeFileSync(coreOfRun, 'pw-core', { mode: 0o600 });
 
-    // Before anything else: here it then stops at the missing antd binary.
-    await ant.startAnt();
+    const { sealedPassword } = await configure(ant);
+    expect(sealedPassword).toMatch(/^[0-9a-f]{64}$/);
     expect(fs.existsSync(orphan)).toBe(false);
+    expect(fs.existsSync(otherRun)).toBe(false);
     expect(fs.existsSync(path.join(handoffDir, 'h-killed', 'password'))).toBe(false);
     expect(fs.existsSync(path.join(handoffDir, 'h-killed'))).toBe(process.platform !== 'linux');
-    await ant.stopAnt();
+    expect(fs.readFileSync(coreOfRun, 'utf8')).toBe('pw-core');
   });
 
   test('a refused recovery is the node status, and unlocks stop retrying it', () => {
@@ -908,7 +1070,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     const keystoreBefore = fs.readFileSync(swarmKeyPath, 'utf8');
     const { ant, keystore } = loadAntManager(fakeSafeStorage());
 
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     expect(configText()).toBe('api-addr: 127.0.0.1:1633\npassword: old-config-password\n');
     expect(keystore.hasSealedPassword(dataDir)).toBe(false);
     expect(fs.readFileSync(swarmKeyPath, 'utf8')).toBe(keystoreBefore);
@@ -930,7 +1092,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     });
     const { ant, keystore } = loadAntManager(storage);
 
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     expect(fs.readFileSync(configPath, 'utf8')).toBe(configBefore);
     expect(fs.readdirSync(path.join(dataDir, 'keys'))).toEqual(['swarm.key']);
     expect(await opensKeystore('the-new-keystore-password')).toBe(true);
@@ -952,7 +1114,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
       return realWrite(target, data, ...rest);
     });
 
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     fs.writeFileSync.mockRestore();
     expect(replacement).toBeDefined();
     expect(fs.readFileSync(configPath, 'utf8')).toBe(configBefore);
@@ -984,7 +1146,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     const { ant, keystore } = loadAntManager(fakeSafeStorage());
     const spy = replaceOnSealWrite(2, REPLACEMENT);
 
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     spy.mockRestore();
     expect(fs.readFileSync(configPath, 'utf8')).toBe(configBefore);
     expect(fs.readFileSync(swarmKeyPath, 'utf8')).toBe(REPLACEMENT);
@@ -1005,14 +1167,14 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
       return realUnlink(target);
     });
 
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     spy.mockRestore();
     unlink.mockRestore();
     expect(fs.readFileSync(configPath, 'utf8')).toBe(configBefore);
     expect(fs.readFileSync(swarmKeyPath, 'utf8')).toBe(REPLACEMENT);
     // The leftover seal is bound to the checked keystore, not this one.
     await expect(keystore.unsealPassword(dataDir)).rejects.toThrow(keystore.REINJECT_MESSAGE);
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     expect(fs.readFileSync(configPath, 'utf8')).toBe(configBefore);
   });
 
@@ -1021,7 +1183,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     fs.writeFileSync(configPath, 'password: matching-password\n');
     const { ant, keystore } = loadAntManager(fakeSafeStorage());
 
-    expect((await ant.ensureConfig(dataDir, 1633, 1634)).sealedPassword).toBe('matching-password');
+    expect((await configure(ant)).sealedPassword).toBe('matching-password');
     expect(configText()).not.toMatch(/^password:/m);
     expect(await opensKeystore(await keystore.unsealPassword(dataDir))).toBe(true);
   });
@@ -1031,7 +1193,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     fs.writeFileSync(configPath, 'password: some-password\n');
     const { ant, keystore } = loadAntManager(fakeSafeStorage());
 
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     expect(configText()).toBe('password: some-password\n');
     expect(keystore.hasSealedPassword(dataDir)).toBe(false);
   });
@@ -1049,7 +1211,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
         : fakeSafeStorage({ available: false });
     const { ant } = loadAntManager(storage);
 
-    expect((await ant.ensureConfig(dataDir, 1633, 1634)).sealedPassword).toBeNull();
+    expect((await configure(ant)).sealedPassword).toBeNull();
     expect(configText()).toMatch(/^password: old-config-password$/m);
   });
 
@@ -1067,7 +1229,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     fs.writeFileSync(swarmKeyPath, '{"address":"aa","new":true}');
     storage.decryptStringAsync.mockClear();
 
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     expect(storage.decryptStringAsync).not.toHaveBeenCalled();
     expect(configText()).toBe('api-addr: 127.0.0.1:1633\n');
     expect(keystore.hasSealedPassword(dataDir)).toBe(true);
@@ -1091,7 +1253,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     expect(await keystore.sealPassword(dataDir, 'pw-orphaned')).toBe(true);
     fs.rmSync(swarmKeyPath);
 
-    const { sealedPassword } = await ant.ensureConfig(dataDir, 1633, 1634);
+    const { sealedPassword } = await configure(ant);
     expect(sealedPassword).toMatch(/^[0-9a-f]{64}$/);
     expect(await keystore.unsealPassword(dataDir)).toBe(sealedPassword);
   });
@@ -1106,7 +1268,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
       new Error('Error while decrypting the ciphertext')
     );
 
-    await expect(ant.ensureConfig(dataDir, 1633, 1634)).rejects.toThrow(keystore.REINJECT_MESSAGE);
+    await expect(configure(ant)).rejects.toThrow(keystore.REINJECT_MESSAGE);
     expect(configText()).toBe('api-addr: 127.0.0.1:1633\n');
     expect(keystore.hasSealedPassword(dataDir)).toBe(true);
   });
@@ -1116,14 +1278,14 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
     const { ant, keystore } = loadAntManager(storage);
     fs.writeFileSync(keystore.sealedPasswordPath(dataDir), 'bm90LXNlYWxlZA==');
 
-    const { sealedPassword } = await ant.ensureConfig(dataDir, 1633, 1634);
+    const { sealedPassword } = await configure(ant);
     expect(sealedPassword).toMatch(/^[0-9a-f]{64}$/);
     expect(await keystore.unsealPassword(dataDir)).toBe(sealedPassword);
   });
 
   // On integration the core writes keys/swarm.key and config.yaml together
-  // (freedom-cored nodes.rs, nodes.write_identity), and main seals the
-  // password at the next start (SEC-3f).
+  // (freedom-cored nodes.rs, nodes.write_identity), and on the no-key-store
+  // branch main seals the password at the next start (SEC-3f).
   describe('the core writes the keystore, main seals its password', () => {
     const sealPath = () => path.join(dataDir, 'keys', 'keystore-password.sealed');
     // config.yaml as the core writes it for Bee: injection.js's template,
@@ -1150,14 +1312,15 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
       fs.writeFileSync(configPath, coreConfig(password), { mode: 0o600 });
       const { ant, keystore } = loadAntManager(fakeSafeStorage());
 
-      const { sealedPassword } = await ant.ensureConfig(dataDir, 1633, 1634);
+      const { sealedPassword } = await configure(ant);
       expect(sealedPassword).toBe(password);
       expect(configText()).not.toMatch(/^password:/m);
       expect(await keystore.unsealPassword(dataDir)).toBe(password);
       expect(await opensKeystore(password)).toBe(true);
     });
 
-    // Why injection forgets the old seal once the core has installed: left
+    // Why the core's identity write removes the old seal in its journal
+    // (cored 0.38.0; main's forgetPreviousSeal did before PRF-7k): left
     // beside the new keystore, it is a broken pair, so the start uses the
     // checked config.yaml password but never migrates it.
     test("a seal of the previous keystore left beside the core's write blocks the migration", async () => {
@@ -1169,7 +1332,7 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
       await writeRealKeystore(password);
       fs.writeFileSync(configPath, coreConfig(password), { mode: 0o600 });
 
-      const { sealedPassword } = await ant.ensureConfig(dataDir, 1633, 1634);
+      const { sealedPassword } = await configure(ant);
       expect(sealedPassword).toBeNull();
       expect(configText()).toMatch(new RegExp(`^password: ${password}$`, 'm'));
       expect(keystore.hasSealedPassword(dataDir)).toBe(true);
@@ -1199,17 +1362,16 @@ describe('Ant config.yaml and the sealed password (K-3)', () => {
       storage.encryptStringAsync.mockClear();
       const { ant, keystore } = loadAntManager(storage);
 
-      const { sealedPassword } = await ant.ensureConfig(dataDir, 1633, 1634);
+      // What startAnt hands antd: main's own --password-file, holding
+      // exactly it.
+      const { sealedPassword } = await configure(ant);
       expect(sealedPassword).toBe(password);
       expect(await opensKeystore(sealedPassword)).toBe(true);
       expect(configText()).not.toMatch(/^password:/m);
       // Opened as it is, not sealed again.
       expect(fs.readFileSync(sealPath())).toEqual(seal);
       expect(storage.encryptStringAsync).not.toHaveBeenCalled();
-      // What startAnt hands antd: a --password-file holding exactly it.
-      const file = keystore.writePasswordFile(sealedPassword, userDataDir);
-      expect(fs.readFileSync(file.path, 'utf8')).toBe(password);
-      expect(file.remove()).toBe(true);
+      expect(keystore.hasSealedPassword(dataDir)).toBe(true);
     });
   });
 });

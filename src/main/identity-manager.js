@@ -39,6 +39,9 @@ const {
 } = require('./core/node-identity-guard');
 const { withPrivateDir } = require('./private-files');
 const keystorePassword = require('./swarm/ant-keystore-password');
+// Main's run, the intent journal's: each Bee identity write names it
+// (freedom-core design 0013, 5.4c).
+const { RUN_ID } = require('./wallet/intent-store');
 const { verifiedDeployments } = require('./wallet/safe/deployed-mark');
 
 // Optional Bee node lifecycle hooks, wired by the main process (see index.js).
@@ -517,29 +520,29 @@ function serializedInjection(node, task) {
 }
 
 /**
- * The core has just installed keys/swarm.key under a new password, which it
- * wrote into config.yaml (nodes.write_identity). A seal of the previous
- * keystore's password is dropped here: nothing is sealed at injection, and
- * the next node start seals the new password and removes its config.yaml
- * line (ant-manager ensureConfig, K-3). The seal's swarm.key digest would
- * refuse the old seal anyway, but left in place it would keep that start
- * from migrating. Called under the keystore lock.
+ * The Bee form of `nodes.write_identity` (freedom-core design 0013, "The
+ * identity write"): the core writes keys/swarm.key under a fresh random
+ * password, separate from the vault password, and keeps that password in the
+ * profile's secrets file where a key store answers (config.yaml then has no
+ * `password:` line), or in config.yaml's line where none does; either way it
+ * removes #946's seal of the previous keystore's password in the same
+ * journal. `run` is main's run id (the intent journal's): with it the core
+ * sweeps other runs' stale hand-offs in the pass that looks for a lease,
+ * and a live hand-off of this run (the core's until its done, or main's own
+ * on the no-key-store branch) makes the write answer `lock_held`. Called
+ * under the keystore lock (ant-manager.js), never without it: on the
+ * no-key-store branch that lock is what orders main's own hand-off with
+ * this write.
  */
-function forgetPreviousSeal(dataDir) {
-  try {
-    keystorePassword.forgetSealedPassword(dataDir);
-  } catch (err) {
-    // The next start then uses the config.yaml password, once it has
-    // checked that it opens the keystore, and leaves the seal alone.
-    console.warn('[IdentityManager] Could not remove the previous keystore seal:', err.message);
-  }
+function beeIdentitySpec(dataDir, apiPort, p2pPort) {
+  return { node: 'bee', data_dir: dataDir, api_port: apiPort, p2p_port: p2pPort, run: RUN_ID };
 }
 
 /**
  * Inject Bee identity
- * The core generates its own random password for the keystore, separate from
- * the vault password, and writes it into config.yaml; the next node start
- * seals it in the OS keychain where there is one (K-3).
+ * The core generates its own random password for the keystore and keeps it
+ * (beeIdentitySpec); the next node start hands it to antd (ant-manager
+ * ensureConfig, K-3).
  * @returns {Promise<{address: string}>}
  */
 function injectBeeIdentity() {
@@ -572,20 +575,20 @@ async function injectBeeIdentityNow() {
   let result;
   try {
     // Under the data directory's keystore lock (K-3), so neither a node
-    // start's config step (ant-manager ensureConfig: its seal, its
-    // migration) nor an automatic recovery reads or writes the keystore and
+    // start's config step (ant-manager ensureConfig: its adoption, its
+    // hand-off, and on the no-key-store branch its seal and main's own
+    // hand-off) nor an automatic recovery reads or writes the keystore and
     // its password in between.
     ({ beeWasRunning, result } = await keystorePassword.withKeystoreLock(dataDir, async () => {
       // Stop Bee (if running) and wipe its stale state before writing fresh keys.
       const wasRunning = await wipeStaleBeeState(dataDir);
-      // The core writes keys/swarm.key (under a fresh random keystore password,
-      // separate from the vault password) and config.yaml together, through
-      // its journal, so the keystore and its password always match.
+      // The core writes keys/swarm.key and its password's place (the
+      // secrets file's entry, or config.yaml's line) together, through its
+      // journal, so the keystore and its password always match.
       const written = await vaultBackend.writeNodeIdentity(
-        { node: 'bee', data_dir: dataDir, api_port: apiPort, p2p_port: p2pPort },
+        beeIdentitySpec(dataDir, apiPort, p2pPort),
         crypto.randomUUID()
       );
-      if (written.status === 'installed') forgetPreviousSeal(dataDir);
       return { beeWasRunning: wasRunning, result: written };
     }));
   } catch (err) {
@@ -621,8 +624,10 @@ async function injectBeeIdentityNow() {
 const keystoreRecoveries = new Map();
 
 /**
- * Re-encrypt the Swarm keystore with a new password after its sealed one
- * stopped decrypting (a reset keychain, a profile copied to another
+ * Re-encrypt the Swarm keystore with a new password after the node's start
+ * found no password that opens it (the core's key-store key gone or its
+ * entry refused, a keystore with no entry and nothing to adopt, or #946's
+ * seal that won't open: a reset keychain, a profile copied to another
  * machine). The core writes the same key again (nodes.write_identity), so
  * the node keeps its identity and state; nothing is wiped. Starts the node
  * again.
@@ -683,7 +688,7 @@ async function recoverBeeKeystore(dataDir) {
       let result;
       try {
         result = await vaultBackend.writeNodeIdentity(
-          { node: 'bee', data_dir: dataDir, api_port: apiPort, p2p_port: p2pPort },
+          beeIdentitySpec(dataDir, apiPort, p2pPort),
           crypto.randomUUID()
         );
       } catch (err) {
@@ -694,7 +699,6 @@ async function recoverBeeKeystore(dataDir) {
         blockNode('bee', result.status);
         throw new Error(`The Bee identity write did not finish (${result.status})`);
       }
-      forgetPreviousSeal(dataDir);
       unblockNode('bee');
       return true;
     })
