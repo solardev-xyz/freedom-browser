@@ -39,6 +39,12 @@ const QUOTE_TIMEOUT_MS = 30_000;
 // a slow-but-answering RPC is no longer cut mid-flow); wait a little longer
 // so its own 504 reaches us instead of a client-side abort.
 const WRITE_TIMEOUT_MS = 17 * 60_000 + 30_000;
+// `POST /v0/storage/connect` sends no transaction: it reads the batch, with
+// each attempt bounded at 10 s (`CHAIN_RPC_TIMEOUT`) and up to three more
+// 5 s-spaced attempts while the owner still reads as zero, about a minute
+// at worst (crates/ant-gateway/src/chain.rs, v0.5.80). Two minutes leaves
+// room without the funded writes' 17.5.
+const CONNECT_TIMEOUT_MS = 2 * 60_000;
 // The most of a write's answer kept: antd's are small JSON bodies.
 const MAX_WRITE_ANSWER_BYTES = 1024 * 1024;
 
@@ -244,7 +250,7 @@ function extendStorage({ batchId, amountPerChunk, depth, maxXdaiWei }, opts = {}
  */
 function connectBatch({ batchId, relay }, opts = {}) {
   return antRequest('POST', '/v0/storage/connect', {
-    timeoutMs: WRITE_TIMEOUT_MS,
+    timeoutMs: CONNECT_TIMEOUT_MS,
     ...opts,
     body: relay ? { batchId, relay } : { batchId },
   });
@@ -396,5 +402,6 @@ module.exports = {
   READ_TIMEOUT_MS,
   QUOTE_TIMEOUT_MS,
   WRITE_TIMEOUT_MS,
+  CONNECT_TIMEOUT_MS,
   untimedFetch,
 };
