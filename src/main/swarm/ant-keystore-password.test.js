@@ -61,11 +61,17 @@ function loadWith(safeStorage, userDataDir = os.tmpdir()) {
 
 describe('ant keystore password (K-3)', () => {
   let dataDir;
+  // Child processes a test started. Each is killed here even when its test
+  // failed or timed out first: a child left running keeps Jest from exiting.
+  const children = [];
   beforeEach(() => {
     dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ant-keystore-'));
     jest.spyOn(console, 'warn').mockImplementation(() => {});
   });
   afterEach(() => {
+    for (const child of children.splice(0)) {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
     jest.restoreAllMocks();
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
@@ -351,47 +357,68 @@ describe('ant keystore password (K-3)', () => {
 
   // A launch killed before it removed its handoff (SIGKILL, a crash, power
   // loss) leaves the plaintext file; the profile's next start removes it,
-  // and never one of its own starts' live handoffs.
-  posixTest('a handoff a killed launch left is removed at the next start', async () => {
-    const { spawn } = require('child_process');
-    const modulePath = require.resolve('./ant-keystore-password');
-    const writer = spawn(
-      process.execPath,
-      [
-        '-e',
-        `const k = require(${JSON.stringify(modulePath)});
-         const f = k.writePasswordFile('pw-orphaned', ${JSON.stringify(dataDir)}, ${JSON.stringify(OTHER_RUN)});
-         process.stdout.write(f.path + '\\n');
+  // and never one of its own starts' live handoffs. The test waits for the
+  // writer's file to appear rather than reading the writer's stdout, which
+  // a sandboxed runner's filtering of local sockets may never deliver.
+  // 30 s, since a second Node starting on a loaded host can take longer
+  // than Jest's 5 s.
+  posixTest(
+    'a handoff a killed launch left is removed at the next start',
+    async () => {
+      const { spawn } = require('child_process');
+      const modulePath = require.resolve('./ant-keystore-password');
+      const writer = spawn(
+        process.execPath,
+        [
+          '-e',
+          `const k = require(${JSON.stringify(modulePath)});
+         k.writePasswordFile('pw-orphaned', ${JSON.stringify(dataDir)}, ${JSON.stringify(OTHER_RUN)});
          setInterval(() => {}, 1000);`,
-      ],
-      { stdio: ['ignore', 'pipe', 'inherit'] }
-    );
-    const orphan = await new Promise((resolve, reject) => {
-      let out = '';
-      writer.stdout.on('data', (chunk) => {
-        out += chunk;
-        if (out.includes('\n')) resolve(out.trim());
+        ],
+        { stdio: ['ignore', 'ignore', 'inherit'] }
+      );
+      children.push(writer);
+      // The file appears whole: it is written to a dot-name, fsynced and
+      // renamed into place.
+      const root = loadWith(fakeSafeStorage()).handoffRoot(dataDir);
+      const prefix = `password-${OTHER_RUN}-`;
+      const orphan = await new Promise((resolve, reject) => {
+        const poll = setInterval(() => {
+          const names = fs.existsSync(root)
+            ? fs.readdirSync(root).filter((name) => name.startsWith(prefix))
+            : [];
+          if (names.length === 0) return;
+          clearInterval(poll);
+          resolve(path.join(root, names[0]));
+        }, 20);
+        // Never what keeps Jest running if the test times out first.
+        poll.unref();
+        const fail = (err) => {
+          clearInterval(poll);
+          reject(err);
+        };
+        writer.on('error', fail);
+        writer.on('exit', (code) => fail(new Error(`writer exited early: ${code}`)));
       });
-      writer.on('error', reject);
-      writer.on('exit', (code) => reject(new Error(`writer exited early: ${code}`)));
-    });
-    writer.removeAllListeners('exit');
-    const exited = new Promise((resolve) => writer.on('exit', resolve));
-    writer.kill('SIGKILL');
-    await exited;
-    expect(fs.readFileSync(orphan, 'utf8')).toBe('pw-orphaned');
+      writer.removeAllListeners('exit');
+      const exited = new Promise((resolve) => writer.on('exit', resolve));
+      writer.kill('SIGKILL');
+      await exited;
+      expect(fs.readFileSync(orphan, 'utf8')).toBe('pw-orphaned');
 
-    // The next launch: a fresh module, with a live handoff of its own.
-    const keystore = loadWith(fakeSafeStorage());
-    const live = keystore.writePasswordFile('pw-live', dataDir, RUN);
-    expect(keystore.sweepAbandonedHandoffs(dataDir, RUN)).toBe(1);
-    expect(fs.existsSync(orphan)).toBe(false);
-    expect(fs.readFileSync(live.path, 'utf8')).toBe('pw-live');
+      // The next launch: a fresh module, with a live handoff of its own.
+      const keystore = loadWith(fakeSafeStorage());
+      const live = keystore.writePasswordFile('pw-live', dataDir, RUN);
+      expect(keystore.sweepAbandonedHandoffs(dataDir, RUN)).toBe(1);
+      expect(fs.existsSync(orphan)).toBe(false);
+      expect(fs.readFileSync(live.path, 'utf8')).toBe('pw-live');
 
-    // Once its own antd has read it, it is no longer live either.
-    live.remove();
-    expect(keystore.sweepAbandonedHandoffs(dataDir, RUN)).toBe(0);
-  });
+      // Once its own antd has read it, it is no longer live either.
+      live.remove();
+      expect(keystore.sweepAbandonedHandoffs(dataDir, RUN)).toBe(0);
+    },
+    30_000
+  );
 
   test("a hand-off names main's run in the intent journal's form, or isn't written", () => {
     const keystore = loadWith(fakeSafeStorage());
