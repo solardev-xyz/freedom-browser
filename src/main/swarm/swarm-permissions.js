@@ -92,21 +92,31 @@ function getStorageClaimsPath() {
   return path.join(app.getPath('userData'), STORAGE_CLAIMS_FILE);
 }
 
+// An unreadable claims file (corrupt, truncated) reads as no claims, which
+// fails closed: an unclaimed batch the node already holds is batch_in_use
+// for every site. It is not cached, so the next read tries the file again,
+// and saveStorageClaims refuses to write over it: a save would replace every
+// other disconnected origin's parked claims with the few in memory.
 function loadStorageClaims() {
   if (storageClaimsCache !== null) return storageClaimsCache;
   try {
     const filePath = getStorageClaimsPath();
-    storageClaimsCache = fs.existsSync(filePath)
-      ? JSON.parse(fs.readFileSync(filePath, 'utf-8'))
-      : {};
+    const claims = fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, 'utf-8')) : {};
+    if (!claims || typeof claims !== 'object' || Array.isArray(claims)) {
+      throw new Error('not an object');
+    }
+    storageClaimsCache = claims;
+    return storageClaimsCache;
   } catch (err) {
     console.error('[SwarmPermissions] Failed to load storage claims:', err);
-    storageClaimsCache = {};
+    return {};
   }
-  return storageClaimsCache;
 }
 
 function saveStorageClaims() {
+  if (storageClaimsCache === null) {
+    throw new Error(`${STORAGE_CLAIMS_FILE} could not be read; not overwriting it`);
+  }
   const filePath = getStorageClaimsPath();
   const tempPath = `${filePath}.tmp`;
   try {
@@ -185,7 +195,9 @@ function revokePermission(origin, { source = 'user' } = {}) {
 
   if (permissions[key]) {
     // Park the origin's batch claims before the record goes: its batches
-    // stay bound to its relay, so no other site may take them over.
+    // stay bound to its relay, so no other site may take them over. An
+    // unreadable claims file throws here, keeping the record (and its
+    // claims) rather than dropping them or the other parked ones.
     const batches = permissions[key].storage?.batches;
     if (hasBatches(batches)) {
       const claims = loadStorageClaims();
