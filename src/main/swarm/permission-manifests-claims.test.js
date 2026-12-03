@@ -46,7 +46,10 @@ afterEach(() => {
 });
 
 test.each([
-  ['unparsable', () => fs.writeFileSync(path.join(tempDir, 'swarm-storage-claims.json'), '{"a.exa')],
+  [
+    'unparsable',
+    () => fs.writeFileSync(path.join(tempDir, 'swarm-storage-claims.json'), '{"a.exa'),
+  ],
   [
     'unreadable',
     () => {
@@ -72,7 +75,9 @@ test.each([
   expect(manifests.disconnect('site.example')).toBe(true);
   expect(permissions.getPermission('site.example')).toBeNull();
 
-  const store = JSON.parse(fs.readFileSync(path.join(tempDir, 'swarm-manifest-grants.json'), 'utf-8'));
+  const store = JSON.parse(
+    fs.readFileSync(path.join(tempDir, 'swarm-manifest-grants.json'), 'utf-8')
+  );
   expect(store.pending).toBeUndefined();
   // Other origins' manifest calls work.
   expect(() => manifests.getRecord('other.example')).not.toThrow();
