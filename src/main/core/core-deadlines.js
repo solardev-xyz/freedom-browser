@@ -6,6 +6,9 @@
  *
  * - immediate: answered at once, with no deadline;
  * - vault: 30 s from admission, queue time included (the vault queue);
+ * - key store: 70 s, off the vault queue, for a request that may wait on
+ *   the OS key store's prompt (freedom-core design 0013, T5: main's 60 s
+ *   for the helper, its spawn and the relay fit inside);
  * - session: 120 s, or the caller's shorter `deadline_ms` (designs 0004,
  *   0005);
  * - head: `dweb.verify`'s time to the head, 360 s (design 0009, Bounds);
@@ -54,6 +57,8 @@ const WATCHDOG_MARGIN_MS = 15_000;
 const IMMEDIATE_WATCHDOG_MS = WATCHDOG_MARGIN_MS;
 /** The vault queue's deadline. */
 const VAULT_DEADLINE_MS = 30_000;
+/** The key-store class's deadline (design 0013, T5). */
+const KEY_STORE_DEADLINE_MS = 70_000;
 /** A session's deadline, and the longest `deadline_ms` it takes. */
 const SESSION_DEADLINE_MS = 120_000;
 /** The time to the head (design 0009, Bounds: `dweb.verify`'s `head`
@@ -65,6 +70,7 @@ const SWARM_DEADLINE_MS = 300_000;
 
 const IMMEDIATE = 'immediate';
 const VAULT = 'vault';
+const KEY_STORE = 'key_store';
 const SESSION = 'session';
 const HEAD = 'head';
 const SWARM = 'swarm';
@@ -121,6 +127,14 @@ const METHOD_CLASSES = Object.freeze({
   'nodes.write_identity': VAULT,
   'nodes.op_status': VAULT,
   'nodes.seal_radicle_key': IMMEDIATE,
+  // Design 0013, 5.4c (cored-v0.38.0, PRF-7g and PRF-7h): Bee's keystore
+  // password handed to antd as a one-use file, that file removed, and
+  // #946's seal or config.yaml's line adopted into the core's entry. Main's
+  // own (ant-manager.js, at each Ant start), on the core's Bee thread, off
+  // the vault queue, under the key-store class.
+  'nodes.bee_handoff': KEY_STORE,
+  'nodes.bee_handoff_done': KEY_STORE,
+  'nodes.adopt_bee_password': KEY_STORE,
   'keys.generate_mnemonic': IMMEDIATE,
   'keys.validate_mnemonic': IMMEDIATE,
   'keys.addresses': IMMEDIATE,
@@ -498,6 +512,8 @@ function watchdogMs(method, deadlineMs) {
   switch (METHOD_CLASSES[method]) {
     case VAULT:
       return VAULT_DEADLINE_MS + WATCHDOG_MARGIN_MS;
+    case KEY_STORE:
+      return KEY_STORE_DEADLINE_MS + WATCHDOG_MARGIN_MS;
     case SESSION:
       return ownDeadline(deadlineMs, SESSION_DEADLINE_MS) + WATCHDOG_MARGIN_MS;
     case HEAD:
@@ -529,6 +545,7 @@ module.exports = {
   WATCHDOG_MARGIN_MS,
   IMMEDIATE_WATCHDOG_MS,
   VAULT_DEADLINE_MS,
+  KEY_STORE_DEADLINE_MS,
   SESSION_DEADLINE_MS,
   HEAD_DEADLINE_MS,
   SWARM_DEADLINE_MS,

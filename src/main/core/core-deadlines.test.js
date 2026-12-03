@@ -19,6 +19,7 @@ const {
   DEVICE_ONLY,
   HEAD_DEADLINE_MS,
   IDLE_WATCHDOGS,
+  KEY_STORE_DEADLINE_MS,
   LANE_QUEUE_MS,
   METHOD_CLASSES,
   PROTOCOL_2_METHODS,
@@ -93,6 +94,21 @@ describe('core deadlines', () => {
     expect(Object.keys(METHOD_CLASSES).filter((m) => METHOD_CLASSES[m] === 'vault')).toEqual(
       VAULT_QUEUE
     );
+  });
+
+  test("the key-store class (design 0013, T5) gets 70 s plus 15 s: Bee's hand-off, its done and the adoption", () => {
+    expect(KEY_STORE_DEADLINE_MS).toBe(70_000);
+    const keyStore = Object.keys(METHOD_CLASSES).filter((m) => METHOD_CLASSES[m] === 'key_store');
+    expect(keyStore).toEqual([
+      'nodes.bee_handoff',
+      'nodes.bee_handoff_done',
+      'nodes.adopt_bee_password',
+    ]);
+    for (const method of keyStore) {
+      expect(watchdogMs(method)).toBe(85_000);
+      // None takes a `deadline_ms`.
+      expect(watchdogMs(method, 10_000)).toBe(85_000);
+    }
   });
 
   test("a session gets its deadline, or the caller's shorter one, plus 15 s", () => {
@@ -390,6 +406,7 @@ function checkSchema(schema) {
   const classOf = {
     null: 'immediate',
     [VAULT_DEADLINE_MS]: 'vault',
+    [KEY_STORE_DEADLINE_MS]: 'key_store',
     [SESSION_DEADLINE_MS]: 'session',
     [HEAD_DEADLINE_MS]: 'head',
     [SWARM_DEADLINE_MS]: 'swarm',
@@ -407,6 +424,7 @@ function checkSchema(schema) {
 const DEADLINE_OF = {
   immediate: null,
   vault: VAULT_DEADLINE_MS,
+  key_store: KEY_STORE_DEADLINE_MS,
   session: SESSION_DEADLINE_MS,
   head: HEAD_DEADLINE_MS,
   swarm: SWARM_DEADLINE_MS,
@@ -551,6 +569,28 @@ describe("the check against the core's file", () => {
         const i = at(methods, 'safe.message_sign');
         methods.splice(i, 2, methods[i + 1], methods[i]);
       },
+    ];
+    for (const edit of fails) expect(() => checkSchema(edited(edit))).toThrow();
+  });
+
+  test("0013's Bee rows (cored-v0.38.0): written 70000, after nodes.seal_radicle_key, and only there", () => {
+    const written = schemaOf();
+    expect(written.methods.filter((m) => m.deadline_ms === 70_000).map((m) => m.name)).toEqual([
+      'nodes.bee_handoff',
+      'nodes.bee_handoff_done',
+      'nodes.adopt_bee_password',
+    ]);
+    const fails = [
+      // One written as a vault method's or an immediate one's, or another
+      // row written as a key-store one's.
+      (methods) => (methods[at(methods, 'nodes.bee_handoff')].deadline_ms = VAULT_DEADLINE_MS),
+      (methods) => (methods[at(methods, 'nodes.bee_handoff_done')].deadline_ms = null),
+      (methods) =>
+        (methods[at(methods, 'nodes.adopt_bee_password')].deadline_ms = SESSION_DEADLINE_MS),
+      (methods) => (methods[at(methods, 'nodes.write_identity')].deadline_ms = 70_000),
+      // A file before 0.38.0 (as 0.37.0's), or a row missing.
+      (methods) => methods.splice(at(methods, 'nodes.bee_handoff'), 3),
+      (methods) => methods.splice(at(methods, 'nodes.adopt_bee_password'), 1),
     ];
     for (const edit of fails) expect(() => checkSchema(edited(edit))).toThrow();
   });
