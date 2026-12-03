@@ -1891,12 +1891,13 @@ describe('CoreClient', () => {
       ]);
     });
 
-    test('`shell.keystore`, which main has no executor for yet, is answered unknown_method, and the core goes on', async () => {
+    test('`shell.keystore` on a client with no executor registered is answered unknown_method, and the core goes on', async () => {
       // freedom-core design 0013 (PRF-1b, cored 0.16.0): the core's key store
       // asks main through `shell.keystore`, which the core sends from 0.17.0
-      // (PRF-1c) on macOS when quick unlock is used. Main's executor is
-      // PRF-2's; until then the request finds no handler among main's
-      // `shell.*` executors and is answered `unknown_method`, which the core
+      // (PRF-1c) when quick unlock is used. Main registers its executor
+      // (PRF-2; Linux and Windows from PRF-7j) through keystore-shell.js; a
+      // client without it, as here, finds no handler among its `shell.*`
+      // executors and answers `unknown_method`, which the core
       // reads as its key store being unavailable (`key_store_unavailable`,
       // reason `no_executor`). Nothing else changes: no protocol fault, the
       // core keeps running, and its other requests are served.

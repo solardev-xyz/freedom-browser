@@ -1,7 +1,7 @@
 /**
  * Main's `shell.keystore` executor (freedom-core design 0013, "The helper,
- * `freedom-cored keystore`", step PRF-2), and the helper runs it shares with
- * the drain of the forget file (keystore-drain.js).
+ * `freedom-cored keystore`", steps PRF-2 and PRF-7j), and the helper runs it
+ * shares with the drain of the forget file (keystore-drain.js).
  *
  * The core's desktop key store asks main `shell.keystore { op, policy, item,
  * sealed?, reply_key?, reason? }`. `serve` never calls a key store itself:
@@ -12,14 +12,25 @@
  *   `forget`; `policy` `unattended` or `user_presence`; `item` 32 lowercase
  *   hex digits; `reply_key` (standard base64, padded, of 32 bytes) with
  *   `create` and `open` only; `reason` (`quick_unlock` or `export`) with an
- *   `open` only, and always with a `user_presence` one. No other member, and
- *   no `sealed`: DPAPI's blob is Windows' (PRF-7), where main has no
- *   executor yet. Anything else is `invalid_argument`, and no helper runs.
+ *   `open` only, and always with a `user_presence` one. `sealed` is DPAPI's
+ *   blob (0013, "DPAPI's blob"): standard base64, padded and canonical, of
+ *   1 to 1,024 bytes, taken only for an `unattended` `open` on Windows, and
+ *   required there; any other request carrying one is refused, a `create`
+ *   or a `forget` on Windows and every request on macOS and Linux included.
+ *   No other member. Anything else is `invalid_argument`, and no helper
+ *   runs.
  * - **The run:** `freedom-cored keystore --op <op> --policy <policy> --item
- *   <id> [--reply-key <base64>] [--reason <kind>]`. Argv only: stdin is the
- *   null device, stderr is dropped, and the environment is the core's
- *   cleared one (scrubbedEnv). The wrapping key never passes through main:
- *   the helper seals it to `reply_key`, and main relays ciphertext.
+ *   <id> [--reply-key <base64>] [--reason <kind>]`. The blob is never in
+ *   argv, which Windows shows other processes of the user and its audit
+ *   logs keep: for that one call stdin is a pipe that carries the blob's
+ *   decoded bytes and is then closed; for every other call it is the null
+ *   device. Stderr is dropped. The environment is the core's cleared one
+ *   (scrubbedEnv), plus, on Linux, the session bus the Secret Service is on
+ *   (`DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`): the helper's alone,
+ *   other services' environments don't change. The wrapping key never
+ *   passes through main: the helper seals it to `reply_key`, and main
+ *   relays ciphertext (a Windows `create`'s answer carries the new blob,
+ *   whose SHA-256 the seal binds, relayed as received like the rest).
  * - **One at a time** per main, so per profile: the executor's requests and
  *   the drain's `forget`s wait their turn in one queue.
  * - **Deadlines:** 60 s for `create` and `open`, which may wait on an
@@ -41,19 +52,30 @@
  * - **Cancelled** (the core's cancel, or its exit): the helper is killed,
  *   or, for a call still waiting, it answers `cancelled` at once and leaves
  *   the queue.
- * - **Only on macOS, until PRF-7j:** from cored 0.37.0 the helper also has
- *   Linux's (Secret Service) and Windows' (DPAPI) backends, and the core
- *   sends its first `shell.keystore` there too. Main registers no executor
- *   off macOS yet, so that call answers `unknown_method`, which the core
- *   takes as a definitive `no_executor` for the rest of its start (0013,
- *   T2): each secret stays on its no-key-store path.
+ * - **Where the helper has a backend:** macOS (the Keychain), Linux (the
+ *   Secret Service, from cored 0.37.0) and Windows (DPAPI, from cored
+ *   0.37.0). Elsewhere main registers no executor, so a stray request would
+ *   be `unknown_method`. Quick unlock's own platforms (quick-unlock.js)
+ *   stay macOS's.
  */
 
 const { spawn: spawnProcess } = require('child_process');
 const { JsonText, ShellError, scrubbedEnv } = require('./service-client');
 
-/** The OSes whose helper has a key store (cored 0.17.0: the macOS Keychain). */
-const KEYSTORE_PLATFORMS = Object.freeze(new Set(['darwin']));
+/** The OSes whose helper has a key store: the macOS Keychain (cored
+ * 0.17.0), the Linux Secret Service and Windows' DPAPI (cored 0.37.0). */
+const KEYSTORE_PLATFORMS = Object.freeze(new Set(['darwin', 'linux', 'win32']));
+
+/** Where an `unattended` key is DPAPI's, whose blob each `open` carries
+ * (0013, "DPAPI's blob"). */
+const BLOB_PLATFORM = 'win32';
+
+/** The longest blob, decoded (0013, "The bound is 1 KiB"). */
+const MAX_BLOB_BYTES = 1024;
+
+/** What the helper's environment adds to the cleared one on Linux: the
+ * session bus the Secret Service is on (0013, "The helper's own limits"). */
+const LINUX_BUS_ENV = Object.freeze(['DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR']);
 
 /** How long main lets the helper run (0013, "Deadlines"). */
 const DEADLINES_MS = Object.freeze({ create: 60_000, open: 60_000, forget: 10_000 });
@@ -68,6 +90,8 @@ const FIELDS = new Set(['op', 'policy', 'item', 'sealed', 'reply_key', 'reason']
 const ITEM = /^[0-9a-f]{32}$/;
 // 32 bytes in standard base64: 43 characters and one `=`.
 const REPLY_KEY = /^[A-Za-z0-9+/]{43}=$/;
+// The longest blob's text: 1,024 bytes in 1,368 characters.
+const MAX_BLOB_TEXT = Math.ceil(MAX_BLOB_BYTES / 3) * 4;
 const PRINTABLE_ASCII = /^[\x20-\x7e]+$/;
 
 function hasKeystoreBackend(platform = process.platform) {
@@ -86,31 +110,80 @@ function isReplyKey(text) {
 }
 
 /**
- * The request in `params`, in form: `{ op, policy, item, replyKey, reason }`
- * (the last two undefined where absent). Throws `invalid_argument` for
+ * DPAPI's blob in `text`, decoded, or null: standard base64, padded and
+ * canonical, of 1 to MAX_BLOB_BYTES bytes, as the core reads its file's.
+ * A longer text is refused before it is decoded. Node's decoder skips what
+ * isn't base64 and takes URL-safe digits, so only a text that is exactly
+ * its bytes' standard encoding is taken.
+ */
+function blobOf(text) {
+  if (typeof text !== 'string' || text.length === 0 || text.length > MAX_BLOB_TEXT) return null;
+  const bytes = Buffer.from(text, 'base64');
+  if (bytes.length < 1 || bytes.length > MAX_BLOB_BYTES) return null;
+  return bytes.toString('base64') === text ? bytes : null;
+}
+
+/**
+ * Whether a request takes DPAPI's blob, on `platform`: an `unattended`
+ * `open` on Windows, and nothing else (0013, "Only on Windows, only for
+ * `open`").
+ */
+function takesBlob(op, policy, platform) {
+  return platform === BLOB_PLATFORM && op === 'open' && policy === 'unattended';
+}
+
+/**
+ * The request in `params`, in form for `platform`: `{ op, policy, item,
+ * replyKey, reason, blob }` (each of the last three undefined where absent;
+ * `blob` the decoded bytes of `sealed`). Throws `invalid_argument` for
  * anything else.
  */
-function checkRequest(params) {
+function checkRequest(params, platform = process.platform) {
   if (typeof params !== 'object' || params === null || Array.isArray(params)) throw refused();
   if (!Object.keys(params).every((key) => FIELDS.has(key))) throw refused();
   const { op, policy, item, sealed, reply_key: replyKey, reason } = params;
   if (!OPS.has(op) || !POLICIES.has(policy)) throw refused();
   if (typeof item !== 'string' || !ITEM.test(item)) throw refused();
-  // DPAPI's blob, Windows' alone (0013, "DPAPI's blob"): PRF-7's.
-  if (sealed !== undefined) throw refused();
+  // DPAPI's blob: required for a Windows unattended open, and carried by
+  // no other request (0013, "Checked three times": main's check).
+  let blob;
+  if (takesBlob(op, policy, platform)) {
+    blob = blobOf(sealed);
+    if (blob === null) throw refused();
+  } else if (sealed !== undefined) {
+    throw refused();
+  }
   if ((op !== 'forget') !== (replyKey !== undefined)) throw refused();
   if (replyKey !== undefined && !isReplyKey(replyKey)) throw refused();
   if (reason !== undefined && (op !== 'open' || !REASONS.has(reason))) throw refused();
   if (op === 'open' && policy === 'user_presence' && reason === undefined) throw refused();
-  return { op, policy, item, replyKey, reason };
+  return { op, policy, item, replyKey, reason, blob };
 }
 
-/** The helper's argv for a request in form, after the binary's name. */
+/**
+ * The helper's argv for a request in form, after the binary's name. Never
+ * the blob, which goes on stdin.
+ */
 function helperArgs({ op, policy, item, replyKey, reason }) {
   const args = ['keystore', '--op', op, '--policy', policy, '--item', item];
   if (replyKey !== undefined) args.push('--reply-key', replyKey);
   if (reason !== undefined) args.push('--reason', reason);
   return args;
+}
+
+/**
+ * The helper's environment: the core's cleared one (scrubbedEnv), plus, on
+ * Linux, the session bus's address and the runtime directory zbus finds it
+ * by when no address is set.
+ */
+function helperEnv(env = process.env, platform = process.platform) {
+  const out = scrubbedEnv(env);
+  if (platform === 'linux') {
+    for (const key of LINUX_BUS_ENV) {
+      if (env[key] !== undefined) out[key] = env[key];
+    }
+  }
+  return out;
 }
 
 /**
@@ -150,7 +223,7 @@ function createHelperRunner({
   command,
   spawn = spawnProcess,
   deadlines = DEADLINES_MS,
-  env = () => scrubbedEnv(),
+  env = () => helperEnv(),
 } = {}) {
   // The calls waiting their turn, first first, and whether a helper runs.
   const waiting = [];
@@ -167,16 +240,25 @@ function createHelperRunner({
         reject(new ShellError('timeout'));
         return;
       }
+      // DPAPI's blob goes on stdin, never in argv: a pipe for that one
+      // call, the null device for every other.
+      const blob = request.blob;
       let child;
       try {
         child = spawn(typeof command === 'function' ? command() : command, helperArgs(request), {
           env: env(),
-          stdio: ['ignore', 'pipe', 'ignore'],
+          stdio: [blob === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
           windowsHide: true,
         });
       } catch {
         reject(new ShellError('internal'));
         return;
+      }
+      if (blob !== undefined) {
+        // A helper that exits before it reads (a refusal) closes the pipe:
+        // its answer, or its lack of one, is what counts.
+        child.stdin.on('error', () => {});
+        child.stdin.end(blob);
       }
       const chunks = [];
       let size = 0;
@@ -300,7 +382,7 @@ function registerKeystoreShell(
 ) {
   if (!hasKeystoreBackend(platform)) return false;
   client.handle('shell.keystore', async (params, { signal }) => {
-    const request = checkRequest(params);
+    const request = checkRequest(params, platform);
     const line = await runner.run(request, { signal, fromArrival: true });
     return new JsonText([line]);
   });
@@ -310,12 +392,16 @@ function registerKeystoreShell(
 module.exports = {
   DEADLINES_MS,
   KEYSTORE_PLATFORMS,
+  LINUX_BUS_ENV,
   MAX_ANSWER_BYTES,
+  MAX_BLOB_BYTES,
   answerLine,
+  blobOf,
   checkRequest,
   createHelperRunner,
   getHelperRunner,
   hasKeystoreBackend,
   helperArgs,
+  helperEnv,
   registerKeystoreShell,
 };

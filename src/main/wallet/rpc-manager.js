@@ -5,8 +5,9 @@
  * (freedom-core design 0013, "RPC API keys"; PRF-6(e)): the hello names
  * `rpc_api_keys` in `store_moved` (core-client.js), so the core is their one
  * writer. It puts each key in the profile's secrets file where it has a key
- * store (macOS), and writes rpc-api-keys.json in today's format where it
- * has none (Linux and Windows until PRF-7). Main opens neither. The
+ * store (macOS; Windows; Linux with a Secret Service on the session bus),
+ * and writes rpc-api-keys.json in today's format where it has none (Linux
+ * without one: the helper answers `no_service`). Main opens neither. The
  * provider catalog and resolved RPC URLs come from the network registry.
  *
  * - **Main's copy of the keys,** for the requests main runs itself (the

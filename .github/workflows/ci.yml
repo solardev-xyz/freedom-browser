@@ -1205,17 +1205,24 @@ jobs:
           FREEDOM_CORED_SAFE_TEST: '1'
           FREEDOM_CORE_LEDGER_VECTORS: ${{ github.workspace }}/.freedom-core-ledger/vectors
 
-      # The key store through main (freedom-core design 0013, PRF-2): main's
-      # `shell.keystore` executor and the drain of the forget file, against
-      # the same binary. On macOS, the helper against a temporary keychain
+      # The key store through main (freedom-core design 0013, PRF-2, PRF-7j):
+      # main's `shell.keystore` executor and the drain of the forget file,
+      # against the same binary, with the executor's and the drain's own
+      # suites (stand-in helpers; DPAPI's blob on stdin through Node's own
+      # spawn) on each OS. On macOS, the helper against a temporary keychain
       # this job makes, the user's only keychain and default for these steps,
       # then deletes, as freedom-core's keychain job does: the login keychain
       # is never touched, and the steps after see the runner as it was. The
       # executor end to end; the drain with main killed at each step; main
       # killed while a disable or a vault delete waits on its forget. On
-      # Linux, the drain's steps against a stand-in key store. On Linux and
-      # Windows, main runs no executor, so the pinned core's first key-store
-      # call finds none (no_executor), for the start. Quick unlock through main
+      # Windows, DPAPI through main: the create's blob relayed unchanged, each
+      # open's on stdin and never in argv, no helper for a forget, and a
+      # deleted profile's DPAPI key recorded nowhere, the drain calling no
+      # helper. On Linux, with no Secret Service on this runner (Jest points
+      # the helper at no bus), the helper answers no_service, definitive for
+      # the start, and the drain's steps run against a stand-in key store;
+      # the real Secret Service is the keystore-linux job's, on a private
+      # bus. Quick unlock through main
       # (PRF-2b, PRF-2d): on macOS the migration of a v2 and a legacy
       # quick-unlock.dat (once through the file, then the core, the file
       # removed once the enroll is confirmed), the reference quick-unlock.js
@@ -1246,7 +1253,7 @@ jobs:
         # into the job's 55-minute cancel (#1394, run 46198983217), whose log
         # GitHub doesn't keep; this fails the step fast instead.
         timeout-minutes: 10
-        run: npx jest src/main/keystore.integration.test.js src/main/quick-unlock.integration.test.js
+        run: npx jest src/main/core/keystore-shell.test.js src/main/keystore-drain.test.js src/main/keystore.integration.test.js src/main/quick-unlock.integration.test.js
         env:
           FREEDOM_CORED_KEYSTORE_TEST: '1'
           # On macOS the keychain legs must run, not skip.
@@ -1286,14 +1293,16 @@ jobs:
         env:
           FREEDOM_CORED_STORES_TEST: '1'
 
-      # freedom-core design 0013, "RPC API keys" (PRF-6(e)): the hello names
-      # `rpc_api_keys`, and the core keeps the keys. With no key store
-      # (Linux and Windows; a macOS core always has one) a set
-      # writes rpc-api-keys.json in the reference's text, which the
-      # reference key store reads back; on macOS, against the temporary
-      # keychain above, a set lands in secrets.json, a file is migrated and
-      # removed (or keeps only what the secrets file can't hold), and an id
-      # outside the entry form and a 17th key are refused. Main opens no
+      # freedom-core design 0013, "RPC API keys" (PRF-6(e), PRF-7j): the
+      # hello names `rpc_api_keys`, and the core keeps the keys. With no key
+      # store (Linux with no Secret Service: the helper answers no_service,
+      # definitive for the start) a set writes rpc-api-keys.json in the
+      # reference's text, which the reference key store reads back; with
+      # one (macOS against the temporary keychain above, Windows' DPAPI, and
+      # Linux on the keystore-linux job's private bus) a set lands in
+      # secrets.json, a file is migrated and removed (or keeps only what the
+      # secrets file can't hold), and an id outside the entry form and a
+      # 17th key are refused. Main opens no
       # key file (an fs spy). The reference with the pre-step hello gets
       # `not_moved` from all four methods, the file untouched; this build on
       # the previous release (cored-v0.22.0) fails all four
@@ -1657,6 +1666,81 @@ jobs:
         env:
           FREEDOM_CORED_TESTHOOKS: '1'
           FREEDOM_CORED_PATH: ${{ runner.temp }}/freedom-cored-target/debug/freedom-cored
+
+  # The Linux key store through main (freedom-core design 0013, PRF-7j), on
+  # the Secret Service of a private session bus the step makes
+  # (dbus-run-session), with a gnome-keyring of its own in a home of its
+  # own, unlocked with a random password (scripts/ci/keystore-secret-
+  # service.sh), as freedom-core's `keystore (Linux Secret Service)` job
+  # runs the helper (PRF-7c). No user's bus or keyring is ever used: the
+  # suites check that their session bus is the one the step made
+  # (FREEDOM_TEST_SECRET_SERVICE, test/helpers/secret-service-bus.js) and
+  # that it isn't a user's, and anywhere else Jest points the helper at no
+  # bus (test/helpers/jest-no-user-bus.js); here a missing one fails
+  # (FREEDOM_TEST_SECRET_SERVICE_REQUIRED). A job of its own, so that
+  # gnome-keyring's D-Bus service file never reaches e2e-desktop's steps,
+  # whose Linux runner is the no-Secret-Service case. On the pinned
+  # freedom-cored: the executor end to end (a create, opens and a forget);
+  # PRF-2's forgetting tests on the Secret Service (the drain with main
+  # killed at each step, the helper held or killed, two mains draining at
+  # once, main killed while a disable or a vault delete waits on its
+  # forget); and the RPC API keys landing in secrets.json.
+  keystore-linux:
+    name: keystore (Linux Secret Service)
+    needs: code-changed
+    if: ${{ !cancelled() && needs.code-changed.outputs.code != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FREEDOM_TEST_SECRET_SERVICE_REQUIRED: '1'
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        id: deps
+        uses: ./.github/actions/install-node-deps
+        with:
+          ignore-scripts: 'true'
+
+      - name: Download freedom-cored binaries
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        timeout-minutes: 7
+        shell: bash
+        run: bash scripts/ci/hang-watchdog.sh 300 node scripts/fetch-freedom-cored.js
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      # The RPC-key suite's rollout case runs the previous release too.
+      - name: Download the previous freedom-cored release (cored-v0.22.0)
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        timeout-minutes: 7
+        shell: bash
+        run: bash scripts/ci/hang-watchdog.sh 300 node scripts/fetch-freedom-cored-previous.js
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: D-Bus and gnome-keyring
+        shell: bash
+        run: |
+          "$GITHUB_WORKSPACE/scripts/ci/apt-hardening.sh" install --no-install-recommends dbus dbus-daemon gnome-keyring
+
+      - name: The key store through main on a private bus (real freedom-cored)
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        timeout-minutes: 10
+        run: dbus-run-session -- scripts/ci/keystore-secret-service.sh npx jest src/main/keystore.integration.test.js src/main/quick-unlock.integration.test.js src/main/wallet/rpc-manager.integration.test.js
+        env:
+          FREEDOM_CORED_KEYSTORE_TEST: '1'
+          FREEDOM_CORED_STORES_TEST: '1'
 
   # Package an unpacked `--dir` build for every shipped platform and fail if
   # app.asar holds anything outside the `build.files` allowlist (#576). The
@@ -3287,6 +3371,7 @@ jobs:
         e2e-live,
         e2e-renderer,
         e2e-settings-wallet,
+        keystore-linux,
         myotis-native-e2e,
         native-addons,
         packed-asar-contents,

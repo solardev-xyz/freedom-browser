@@ -32,20 +32,30 @@
  *
  * The helper runs through keystore-shell.js's runner, one at a time with the
  * core's own `shell.keystore` calls, each under `forget`'s 10 s deadline,
- * and only where the helper has a key store (macOS). Elsewhere no item is
- * made, but the drain still runs `forget-list`, which drops the records a
- * profile copied from another OS brought, and calls no helper.
+ * and only where the key store keeps an item in the OS: macOS (the
+ * Keychain) and Linux (the Secret Service). Windows' DPAPI keeps none:
+ * dropping a key's blob from the secrets file is its whole `forget`, so
+ * `profile delete` records no DPAPI item and no helper runs for one (0013,
+ * "Windows"). There, and wherever no key store is, the drain still runs
+ * `forget-list`, which drops the records a profile copied from another OS
+ * brought, and calls no helper.
  */
 
-const {
-  MAX_ANSWER_BYTES,
-  checkRequest,
-  getHelperRunner,
-  hasKeystoreBackend,
-} = require('./core/keystore-shell');
+const { MAX_ANSWER_BYTES, checkRequest, getHelperRunner } = require('./core/keystore-shell');
 const subcommands = require('./profile-subcommands');
 
 const NOOP_STEP = () => {};
+
+/** The OSes whose key store keeps an item a `forget` removes: the macOS
+ * Keychain and the Linux Secret Service. Not Windows: DPAPI keeps nothing
+ * in the OS. */
+const FORGET_PLATFORMS = Object.freeze(new Set(['darwin', 'linux']));
+
+/** Whether a deleted profile's items on `platform` are forgotten through
+ * the helper. */
+function keepsItems(platform = process.platform) {
+  return FORGET_PLATFORMS.has(platform);
+}
 
 // The helper's answer, as the core reads it (freedom-cored's
 // `keystore::Answer::parse`): one JSON object, each member at most once.
@@ -188,8 +198,8 @@ async function forgetItems(appRoot, listed, deps = {}) {
     log = defaultLog(),
   } = deps;
   const items = itemsInForm(listed);
-  // No helper call where it has no key store: nothing is forgotten.
-  if (!hasKeystoreBackend(platform)) return { forgotten: 0, kept: items.length };
+  // No helper call where the key store keeps no item: nothing is forgotten.
+  if (!keepsItems(platform)) return { forgotten: 0, kept: items.length };
   if (items.length === 0) return { forgotten: 0, kept: 0 };
   const gone = [];
   for (const request of items) {
@@ -219,8 +229,8 @@ async function forgetItems(appRoot, listed, deps = {}) {
  *
  * `forget-list` runs on every OS: it drops, with no call, each record of a
  * backend this OS doesn't have (a profile copied from another OS, 0013 "An
- * item already gone"). Where the helper has no key store (Linux and
- * Windows, until PRF-7) no helper runs for what it lists, and no
+ * item already gone"); on Windows that is every record. Where the key store
+ * keeps no item (Windows) no helper runs for what it lists, and no
  * `forget-done` either.
  */
 async function drainForgetFile(appRoot, deps = {}) {
@@ -250,9 +260,11 @@ async function drainAfterFirstWindow(deps = {}) {
 }
 
 module.exports = {
+  FORGET_PLATFORMS,
   drainAfterFirstWindow,
   drainForgetFile,
   forgetItems,
   isForgotten,
   itemsInForm,
+  keepsItems,
 };

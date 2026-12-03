@@ -7,16 +7,21 @@
  * copy) and network-ipc (the settings page's channels, relayed as the
  * chrome's).
  *
- * - **(T1) No key store** (Linux and Windows until PRF-7; a macOS core
- *   always uses its key store, and with no executor for its key-store calls
- *   it refuses a set `key_store_unavailable`): a set from the settings page
- *   writes rpc-api-keys.json in the reference's text, which the reference
- *   key store (9d4ea6251) reads back (rollback), and a remove takes it out;
- *   an id outside the entry form and an empty key are refused. Keyed
+ * - **(T1) No key store: Linux with no Secret Service** (no private bus,
+ *   as on CI's plain runner: Jest points the helper at no bus). Main's
+ *   executor runs the helper for the core's first key-store call, which
+ *   answers `no_service`, definitive for the start (PRF-7j): no later
+ *   request runs another. A set from the settings page writes
+ *   rpc-api-keys.json in the reference's text, which the reference key
+ *   store (9d4ea6251) reads back (rollback), and a remove takes it out; an
+ *   id outside the entry form and an empty key are refused. Keyed
  *   endpoints appear once main's copy is read, and the settings broadcast
- *   follows.
- * - **(T1) macOS, with the job's temporary keychain** (FREEDOM_TEST_KEYCHAIN,
- *   the user's default, as in keystore.integration.test.js): a set lands in
+ *   follows; an older build's file stays where it is.
+ * - **(T1) A key store, through main's executor:** macOS with the job's
+ *   temporary keychain (FREEDOM_TEST_KEYCHAIN, the user's default, as in
+ *   keystore.integration.test.js), Windows' DPAPI (PRF-7j: the keys move
+ *   into secrets.json there), and Linux on the key-store step's private bus
+ *   (FREEDOM_TEST_SECRET_SERVICE, secret-service-bus.js). A set lands in
  *   secrets.json and writes no file; a file in the reference's text is
  *   migrated at the core's first RPC-key request and removed, or keeps only
  *   what the secrets file can't hold (rollback: the reference reads just
@@ -37,7 +42,8 @@
  *
  * Skipped without the binaries; FREEDOM_CORED_STORES_TEST=1 requires both
  * (npm run core:download, npm run core:download:previous). CI's e2e-desktop
- * job runs it on each OS, inside the temporary keychain's steps on macOS.
+ * job runs it on each OS, inside the temporary keychain's steps on macOS,
+ * and again on Linux in its key-store step on a private bus.
  */
 
 const fs = require('fs');
@@ -52,6 +58,7 @@ const {
   watchWrites,
 } = require('../../../test/helpers/store-handover');
 const { createIpcMainMock } = require('../../../test/helpers/main-process-test-utils');
+const { secretServiceBus } = require('../../../test/helpers/secret-service-bus');
 
 const { current, previous } = coredBinaries();
 const haveCurrent = !!(current && fs.existsSync(current));
@@ -82,10 +89,19 @@ if (haveCurrent && process.env.FREEDOM_KEYSTORE_REQUIRE_KEYCHAIN === '1' && !tes
     "FREEDOM_KEYSTORE_REQUIRE_KEYCHAIN=1 needs FREEDOM_TEST_KEYCHAIN, the user's default keychain"
   );
 }
-const describeIfKeychain = haveCurrent && testKeychain ? describe : describe.skip;
-/** A core with no key store: Linux and Windows until PRF-7. */
+/** The private bus's Secret Service, on the Linux key-store step. */
+const secretService = secretServiceBus();
+/** A core with a key store, through main's executor: the temporary keychain
+ * (macOS), DPAPI (Windows), the private bus's Secret Service (Linux). */
+const describeIfKeyStore =
+  haveCurrent && (testKeychain || process.platform === 'win32' || secretService)
+    ? describe
+    : describe.skip;
+/** A core with no key store: Linux with no Secret Service. */
 const describeIfNoKeyStore =
-  haveCurrent && process.platform !== 'darwin' ? describe : describe.skip;
+  haveCurrent && process.platform === 'linux' && !secretService ? describe : describe.skip;
+// The helper's answer where the session bus has no Secret Service.
+const NO_SERVICE = '{"ok":false,"error":"unavailable","reason":"no_service"}';
 
 const quietLog = { info() {}, warn() {}, error() {}, debug() {} };
 const posix = process.platform !== 'win32';
@@ -168,10 +184,11 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
    * grant root, passed as serve's argument too except to the previous
    * release, which doesn't know it: design 0017, C1; identity in
    * `root/identity`), its hello naming `storeMoved` (default: the build's
-   * `STORE_MOVED`), with main's key-store executor when `keychain`. Not
-   * started.
+   * `STORE_MOVED`), with main's key-store executor when `executor`, as the
+   * app registers it (each helper's answer kept in `client.helperAnswers`).
+   * Not started.
    */
-  function makeCore({ binary = current, storeMoved, keychain = false } = {}) {
+  function makeCore({ binary = current, storeMoved, executor = false } = {}) {
     const { CoreClient, _internal } = require('../core/core-client');
     const client = new CoreClient({
       spawn,
@@ -190,9 +207,23 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
     });
     if (storeMoved) client.service = _internal.coreService(storeMoved);
     if (binary === previous) takePreviousHello(client);
-    if (keychain) {
+    client.helperAnswers = [];
+    if (executor) {
       const { createHelperRunner, registerKeystoreShell } = require('../core/keystore-shell');
-      registerKeystoreShell(client, { runner: createHelperRunner({ command: binary }) });
+      const inner = createHelperRunner({ command: binary });
+      const runner = {
+        async run(request, options) {
+          try {
+            const line = await inner.run(request, options);
+            client.helperAnswers.push({ op: request.op, line });
+            return line;
+          } catch (err) {
+            client.helperAnswers.push({ op: request.op, line: `failed ${err?.code}` });
+            throw err;
+          }
+        },
+      };
+      expect(registerKeystoreShell(client, { runner })).toBe(true);
     }
     return client;
   }
@@ -290,9 +321,9 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
     }
   }
 
-  describeIfNoKeyStore('with no key store in the core', () => {
+  describeIfNoKeyStore('with no key store in the core (Linux, no Secret Service)', () => {
     test('a set writes the reference text, which the reference reads back, and a remove takes it out', async () => {
-      core = makeCore();
+      core = makeCore({ executor: true });
       main = loadMain(core);
       await asMain(async () => {
         await core.start();
@@ -310,6 +341,9 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
         expect(main.chain.chainSettingsChanged).toHaveBeenCalled();
       });
 
+      // The set's create ran the helper once, and it answered no_service:
+      // definitive for the start, so the key went to the file.
+      expect(core.helperAnswers).toEqual([{ op: 'create', line: NO_SERVICE }]);
       const text = fs.readFileSync(keysPath, 'utf8');
       const stored = JSON.parse(text);
       expect(stored).toEqual({ alchemy: { apiKey: KEY, enabled: true, addedAt: expect.any(Number) } });
@@ -333,11 +367,13 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
         expect(await hasKey('alchemy')).toBe(false);
       });
       expect(loadReference().store.readRpcApiKeys()).toEqual({});
+      // No other helper ran in the start.
+      expect(core.helperAnswers).toEqual([{ op: 'create', line: NO_SERVICE }]);
     });
 
     test('an id outside the entry form and an empty key are refused, with nothing written', async () => {
       writeKeyedSources(['Custom_Up']);
-      core = makeCore();
+      core = makeCore({ executor: true });
       main = loadMain(core);
       await asMain(async () => {
         await core.start();
@@ -350,6 +386,8 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
         expect(unknown).toEqual({ success: false, error: 'Unknown provider: no-such' });
       });
       expect(fs.existsSync(keysPath)).toBe(false);
+      // Refused in form before any key-store call.
+      expect(core.helperAnswers).toEqual([]);
     });
 
     test('keyed endpoints appear once main reads the keys at the core start', async () => {
@@ -358,7 +396,7 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
         infura: { apiKey: KEY, enabled: true, addedAt: 1 },
       });
       const before = digests([keysPath]);
-      core = makeCore();
+      core = makeCore({ executor: true });
       main = loadMain(core);
       await asMain(async () => {
         expect(keyedUrls()).toEqual([]);
@@ -369,14 +407,17 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
         expect(main.chain.chainSettingsChanged).toHaveBeenCalledTimes(1);
         expect(await hasKey('infura')).toBe(true);
       });
-      // With no key store nothing moves: the file stays, the core's.
+      // With no key store nothing moves: the migration's create answered
+      // no_service, and the file stays, the core's.
+      expect(core.helperAnswers).toEqual([{ op: 'create', line: NO_SERVICE }]);
       expect(digests([keysPath])).toEqual(before);
+      expect(secretsEntries()).toEqual([]);
     });
   });
 
-  describeIfKeychain('with the temporary keychain (macOS)', () => {
+  describeIfKeyStore('with a key store (the temporary keychain, DPAPI, the private bus)', () => {
     test('a set lands in the secrets file and writes no key file', async () => {
-      core = makeCore({ keychain: true });
+      core = makeCore({ executor: true });
       main = loadMain(core);
       await asMain(async () => {
         await core.start();
@@ -389,6 +430,13 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
       expect(secretsEntries()).toContain('rpc-api-key.alchemy');
       expect(fs.existsSync(keysPath)).toBe(false);
       expect(fs.readFileSync(path.join(root, 'identity', 'secrets.json'), 'utf8')).not.toContain(KEY);
+      // The key store's create, then the read back's opens, each through
+      // main's helper and answered with a key.
+      expect(core.helperAnswers[0].op).toBe('create');
+      expect(core.helperAnswers.slice(1).every((answer) => answer.op === 'open')).toBe(true);
+      for (const answer of core.helperAnswers) {
+        expect(JSON.parse(answer.line)).toMatchObject({ ok: true, key: expect.any(String) });
+      }
       // Rollback: an older build finds no key, and asks for it again.
       expect(loadReference().store.readRpcApiKeys()).toEqual({});
     });
@@ -396,7 +444,7 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
     test('a key file is migrated at the first request and removed', async () => {
       loadReference().manager.setApiKey('alchemy', KEY);
       expect(fs.existsSync(keysPath)).toBe(true);
-      core = makeCore({ keychain: true });
+      core = makeCore({ executor: true });
       main = loadMain(core);
       await asMain(async () => {
         await core.start();
@@ -414,7 +462,7 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
         Odd_Provider: odd,
       });
       writeKeyedSources(['Odd_Provider']);
-      core = makeCore({ keychain: true });
+      core = makeCore({ executor: true });
       main = loadMain(core);
       await asMain(async () => {
         await core.start();
@@ -444,7 +492,7 @@ describe('RPC API keys through freedom-cored (0013, PRF-6(e))', () => {
     test('a 17th key is refused, and a replace at the bound taken', async () => {
       const ids = Array.from({ length: 17 }, (_, i) => `p${String(i + 1).padStart(2, '0')}`);
       writeKeyedSources(ids);
-      core = makeCore({ keychain: true });
+      core = makeCore({ executor: true });
       main = loadMain(core);
       await asMain(async () => {
         await core.start();
