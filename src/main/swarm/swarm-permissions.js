@@ -92,24 +92,46 @@ function getStorageClaimsPath() {
   return path.join(app.getPath('userData'), STORAGE_CLAIMS_FILE);
 }
 
-// An unreadable claims file (corrupt, truncated) reads as no claims, which
-// fails closed: an unclaimed batch the node already holds is batch_in_use
-// for every site. It is not cached, so the next read tries the file again,
-// and saveStorageClaims refuses to write over it: a save would replace every
-// other disconnected origin's parked claims with the few in memory.
+// A claims file that reads but doesn't parse (truncated, not an object) is
+// moved aside to `swarm-storage-claims.json.corrupt-<time>`, byte for byte,
+// and the claims start empty: the app can't use those bytes either way, and
+// saving over them would lose them for good. A file that can't be read at
+// all (EACCES, EIO) may be fine, so it is left in place, not cached (the
+// next read tries again), and saveStorageClaims refuses to write over it.
+// Either way the claims it held read as none, which fails closed: a batch
+// the node already holds and no origin claims is batch_in_use for every site.
 function loadStorageClaims() {
   if (storageClaimsCache !== null) return storageClaimsCache;
+  const filePath = getStorageClaimsPath();
+  let text;
   try {
-    const filePath = getStorageClaimsPath();
-    const claims = fs.existsSync(filePath) ? JSON.parse(fs.readFileSync(filePath, 'utf-8')) : {};
+    if (!fs.existsSync(filePath)) {
+      storageClaimsCache = {};
+      return storageClaimsCache;
+    }
+    text = fs.readFileSync(filePath, 'utf-8');
+  } catch (err) {
+    console.error('[SwarmPermissions] Failed to read storage claims:', err);
+    return {};
+  }
+  try {
+    const claims = JSON.parse(text);
     if (!claims || typeof claims !== 'object' || Array.isArray(claims)) {
       throw new Error('not an object');
     }
     storageClaimsCache = claims;
     return storageClaimsCache;
   } catch (err) {
-    console.error('[SwarmPermissions] Failed to load storage claims:', err);
-    return {};
+    const aside = `${filePath}.corrupt-${Date.now()}`;
+    try {
+      fs.renameSync(filePath, aside);
+    } catch (renameErr) {
+      console.error('[SwarmPermissions] Storage claims unparsable and could not be moved aside:', renameErr);
+      return {};
+    }
+    console.error(`[SwarmPermissions] Storage claims unparsable (${err.message}); moved to ${aside}`);
+    storageClaimsCache = {};
+    return storageClaimsCache;
   }
 }
 
@@ -195,14 +217,23 @@ function revokePermission(origin, { source = 'user' } = {}) {
 
   if (permissions[key]) {
     // Park the origin's batch claims before the record goes: its batches
-    // stay bound to its relay, so no other site may take them over. An
-    // unreadable claims file throws here, keeping the record (and its
-    // claims) rather than dropping them or the other parked ones.
+    // stay bound to its relay, so no other site may take them over. If they
+    // can't be parked (the claims file can't be read, or the write fails)
+    // the disconnect still goes ahead and the claims are dropped, which
+    // fails closed: an unclaimed batch the node holds is batch_in_use for
+    // every site, this one included. Throwing here instead would leave the
+    // user unable to disconnect, and inside a permission-manifest
+    // transaction a journal entry that replays and throws on every later
+    // manifest call and at startup.
     const batches = permissions[key].storage?.batches;
     if (hasBatches(batches)) {
-      const claims = loadStorageClaims();
-      claims[key] = { batches: { ...(claims[key]?.batches || {}), ...batches } };
-      saveStorageClaims();
+      try {
+        const claims = loadStorageClaims();
+        claims[key] = { batches: { ...(claims[key]?.batches || {}), ...batches } };
+        saveStorageClaims();
+      } catch (err) {
+        console.error(`[SwarmPermissions] Could not park batch claims for ${key}; dropping them:`, err);
+      }
     }
     delete permissions[key];
     permissionsCache = permissions;

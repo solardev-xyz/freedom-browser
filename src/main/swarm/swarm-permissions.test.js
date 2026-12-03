@@ -214,19 +214,25 @@ describe('swarm-permissions', () => {
 
     // R4-M1: a corrupt claims file read as {} and was cached, so the next
     // disconnect wrote back only its own claims, dropping every other
-    // disconnected origin's.
-    test('an unreadable claims file is never overwritten', () => {
+    // disconnected origin's. R5-F1: refusing to write made the disconnect
+    // throw, which wedged the permission-manifest journal.
+    const claimsPath = () => path.join(tmpDir, 'swarm-storage-claims.json');
+    const asideFiles = () =>
+      fs.readdirSync(tmpDir).filter((f) => f.startsWith('swarm-storage-claims.json.corrupt-'));
+
+    test.each([
+      ['truncated', (good) => good.slice(0, Math.floor(good.length / 2))],
+      ['not an object', () => '[]'],
+    ])('an unparsable (%s) claims file is moved aside, not overwritten', (_label, corruptOf) => {
       const parked = '11'.repeat(32);
       const id = '22'.repeat(32);
-      const claimsPath = path.join(tmpDir, 'swarm-storage-claims.json');
       grantPermission('a.example');
       grantStorage('a.example');
       recordStorageBatch('a.example', parked, null);
       revokePermission('a.example');
 
-      const good = fs.readFileSync(claimsPath, 'utf-8');
-      const corrupt = good.slice(0, Math.floor(good.length / 2));
-      fs.writeFileSync(claimsPath, corrupt);
+      const corrupt = corruptOf(fs.readFileSync(claimsPath(), 'utf-8'));
+      fs.writeFileSync(claimsPath(), corrupt);
       _resetCache();
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
       try {
@@ -235,40 +241,79 @@ describe('swarm-permissions', () => {
         recordStorageBatch('b.example', id, null);
         // Reads as no claims (fails closed: the node's /stamps answers).
         expect(findStorageBatchOrigin(parked)).toBeNull();
-        expect(() => revokePermission('b.example')).toThrow(/could not be read/);
-        // b keeps its record and claim; the file is untouched.
-        expect(findStorageBatchOrigin(id)).toBe('b.example');
-        expect(fs.readFileSync(claimsPath, 'utf-8')).toBe(corrupt);
-        // A disconnected origin's in-flight refusal can't rewrite it either.
-        expect(removeStorageBatch('a.example', parked)).toBe(false);
-        expect(fs.readFileSync(claimsPath, 'utf-8')).toBe(corrupt);
-
-        // Not cached: once the file is readable again, the claims are back.
-        fs.writeFileSync(claimsPath, good);
-        expect(findStorageBatchOrigin(parked)).toBe('a.example');
+        // The bytes are kept, aside.
+        expect(asideFiles()).toHaveLength(1);
+        expect(fs.readFileSync(path.join(tmpDir, asideFiles()[0]), 'utf-8')).toBe(corrupt);
+        // Parking works again: b disconnects and keeps its claim.
         expect(revokePermission('b.example')).toBe(true);
-        expect(JSON.parse(fs.readFileSync(claimsPath, 'utf-8'))).toEqual({
-          'a.example': { batches: { [parked]: expect.any(Object) } },
+        expect(getPermission('b.example')).toBeNull();
+        expect(findStorageBatchOrigin(id)).toBe('b.example');
+        expect(JSON.parse(fs.readFileSync(claimsPath(), 'utf-8'))).toEqual({
           'b.example': { batches: { [id]: expect.any(Object) } },
         });
+        expect(fs.readFileSync(path.join(tmpDir, asideFiles()[0]), 'utf-8')).toBe(corrupt);
       } finally {
         errorSpy.mockRestore();
       }
     });
 
-    test('a claims file that is not an object is not overwritten', () => {
-      const claimsPath = path.join(tmpDir, 'swarm-storage-claims.json');
-      fs.writeFileSync(claimsPath, '[]');
+    test('an unreadable claims file is left alone; a disconnect still succeeds', () => {
+      const parked = '11'.repeat(32);
+      const id = '22'.repeat(32);
+      grantPermission('a.example');
+      grantStorage('a.example');
+      recordStorageBatch('a.example', parked, null);
+      revokePermission('a.example');
+      const good = fs.readFileSync(claimsPath(), 'utf-8');
+      _resetCache();
+
+      const realRead = fs.readFileSync;
+      const readSpy = jest.spyOn(fs, 'readFileSync').mockImplementation((file, ...rest) => {
+        if (file === claimsPath()) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        return realRead(file, ...rest);
+      });
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
       try {
         grantPermission('b.example');
         grantStorage('b.example');
-        recordStorageBatch('b.example', '33'.repeat(32), null);
-        expect(() => revokePermission('b.example')).toThrow(/could not be read/);
-        expect(fs.readFileSync(claimsPath, 'utf-8')).toBe('[]');
+        recordStorageBatch('b.example', id, null);
+        expect(findStorageBatchOrigin(parked)).toBeNull();
+        // The disconnect goes ahead; b's claim is dropped (fail closed).
+        expect(revokePermission('b.example')).toBe(true);
+        expect(getPermission('b.example')).toBeNull();
+        expect(findStorageBatchOrigin(id)).toBeNull();
+        // A disconnected origin's in-flight refusal can't rewrite it either.
+        expect(removeStorageBatch('a.example', parked)).toBe(false);
+        expect(realRead(claimsPath(), 'utf-8')).toBe(good);
+        expect(asideFiles()).toHaveLength(0);
       } finally {
+        readSpy.mockRestore();
         errorSpy.mockRestore();
       }
+      // Not cached: once the file is readable again, the claims are back.
+      expect(findStorageBatchOrigin(parked)).toBe('a.example');
+    });
+
+    test('a failed claims write does not stop the disconnect', () => {
+      const id = '33'.repeat(32);
+      grantPermission('b.example');
+      grantStorage('b.example');
+      recordStorageBatch('b.example', id, null);
+      const realWrite = fs.writeFileSync;
+      const writeSpy = jest.spyOn(fs, 'writeFileSync').mockImplementation((file, ...rest) => {
+        if (String(file).startsWith(claimsPath())) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+        return realWrite(file, ...rest);
+      });
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        expect(revokePermission('b.example')).toBe(true);
+        expect(getPermission('b.example')).toBeNull();
+      } finally {
+        writeSpy.mockRestore();
+        errorSpy.mockRestore();
+      }
+      _resetCache();
+      expect(getPermission('b.example')).toBeNull();
     });
 
     test('re-granting a connected origin keeps its batch claims', () => {
