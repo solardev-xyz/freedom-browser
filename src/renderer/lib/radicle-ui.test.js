@@ -244,6 +244,57 @@ describe('radicle-ui', () => {
     expect(ctx.elements.radicleSandboxRow.hidden).toBe(true);
   });
 
+  test("Windows's restricted token from freedom-radicled 0.4.0: Partial, with its gaps and memory cap", async () => {
+    // serve's step-2 report as main keeps it (design 0010, D4): files
+    // partial under the token, local IPC still unclaimed.
+    const confinement = {
+      mechanism: 'restricted-token+job',
+      files: 'partial',
+      exec: 'partial',
+      ipc: 'unavailable',
+      network: 'none',
+      gaps: ['acl_grants', 'attributes', 'parent_process'],
+      reasons: {
+        ipc: "the restricted token limits local IPC only through each object's ACL: system pipes and RPC that grant Users or Everyone stay reachable, so nothing is claimed (design 0010, D4)",
+      },
+      resolution: null,
+      memory_cap: 2147483648,
+    };
+    const ctx = await loadRadicleModule({
+      antMenuOpen: true,
+      currentRadicleStatus: 'running',
+      windowRadicle: true,
+      statusResult: { status: 'running', error: null },
+      connectionsResult: {
+        success: true,
+        count: 2,
+        reposCount: null,
+        version: '0.8.0',
+        confinement,
+      },
+    });
+
+    ctx.mod.initRadicleUi();
+    ctx.mod.startRadicleInfoUpdates();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    await flushMicrotasks();
+
+    expect(ctx.elements.radicleSandboxRow.hidden).toBe(false);
+    expect(ctx.elements.radicleSandboxText.textContent).toBe('Partial');
+    expect(ctx.elements.radicleSandboxText.title).toBe(
+      [
+        'Files: partial',
+        'Programs: partial',
+        'Local IPC: unavailable',
+        'Network: none',
+        'Open: acl_grants, attributes, parent_process',
+        'Memory cap: 2 GiB',
+        'Mechanism: restricted-token+job',
+      ].join('\n')
+    );
+  });
+
   test('an unknown seeded-repository count renders 0, like the other counters', async () => {
     const ctx = await loadRadicleModule({
       antMenuOpen: true,

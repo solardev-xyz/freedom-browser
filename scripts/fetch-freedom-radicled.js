@@ -10,15 +10,17 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_RADICLED_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'radicled-v0.3.0';
+const PINNED_RELEASE_TAG = 'radicled-v0.4.0';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// radicled-v0.3.0: published as an immutable release (run 47009195757, from
-// freedom-core 5fc09612); this digest matches the one its publish job
-// printed and was re-checked against the downloaded assets (every archive
-// verified against it).
-const PINNED_SHA256SUMS_DIGEST = '1a8d20433d4c5826085ea11bdf19d2af6fb59e980d6fc8236b8db4a66d0d3ff3';
+// radicled-v0.4.0: published as an immutable release (run 47395322222, from
+// freedom-core f5301ec5, its tag's commit); this digest matches the one its
+// publish job printed and the release API's asset digest, and was re-checked
+// against the downloaded assets (every archive verified against it). On
+// Windows its serve process relaunches itself under the restricted token
+// (design 0010 D4), and serve's --home and --lock-dir must be absolute.
+const PINNED_SHA256SUMS_DIGEST = '45da94969c379b210d9f2884d7db01ab8c672cc92fae664e81a455dbdf2fc832';
 
 // freedom-core tags the service's releases `radicled-vX.Y.Z`. Any other
 // family is refused, including a core or IPFS service release that `latest`

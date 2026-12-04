@@ -42,7 +42,7 @@ const { RadicledClient, validRecipient } = require('./radicled-client');
 const { getLockDir } = require('../service-locks');
 const { radicleGrantRefusal } = require('../service-grant');
 const { PINNED_RADICLED_VERSION } = require('./radicled-pin');
-const { validConfinement } = require('../ipfs/ipfsd-client');
+const { confinementLog, validConfinement } = require('../ipfs/ipfsd-client');
 
 const binary = process.env.FREEDOM_RADICLED_PATH;
 const describeIfBinary = binary ? describe : describe.skip;
@@ -158,6 +158,18 @@ describeIfBinary('the freedom-radicled client with the real binary', () => {
       expect(validConfinement(hello.confinement)).toEqual(hello.confinement);
       expect(typeof hello.confinement.mechanism).toBe('string');
       if (pinned) expect(hello.service_version).toBe(PINNED_RADICLED_VERSION);
+      // What the OS gave it, for the run's log. On Windows from
+      // freedom-radicled 0.4.0 that is the restricted token with its job
+      // (design 0010, D4), its walk having granted it the home and its own
+      // HOME, both absolute as main passes them; or the job alone where its
+      // broker served on step 1 (T12).
+      expect([home(), getLockDir()].every((dir) => path.isAbsolute(dir))).toBe(true);
+      console.log(
+        `freedom-radicled serve confinement on ${process.platform}: ${JSON.stringify(confinementLog(hello.confinement))}`
+      );
+      if (process.platform === 'win32' && hello.service_version === PINNED_RADICLED_VERSION) {
+        expect(['restricted-token+job', 'job']).toContain(hello.confinement.mechanism);
+      }
       // Its own HOME, empty, and nothing made where main's points.
       expect(fs.existsSync(nowhere)).toBe(false);
       expect(fs.statSync(ownHome()).isDirectory()).toBe(true);

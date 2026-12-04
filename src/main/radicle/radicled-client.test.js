@@ -38,6 +38,7 @@ const {
   INVENTORY_MISMATCH,
 } = require('./radicled-client');
 const { getRadicledBinaryPath } = require('./radicled-binary');
+const { confinementLog, validConfinement } = require('../ipfs/ipfsd-client');
 const { PINNED_RADICLED_VERSION } = require('./radicled-pin');
 const { ServiceClient, scrubbedEnv } = require('../core/service-client');
 const { radicleGrantRefusal } = require('../service-grant');
@@ -52,8 +53,10 @@ const {
   NID,
 } = require('../../../test/helpers/fake-radicled');
 
-const HOME = path.join('app-data', 'Freedom', 'R', '1');
-const LOCK_DIR = path.join('app-data', 'Freedom', 'locks');
+// Absolute, as main passes them: from freedom-radicled 0.4.0, serve refuses
+// a relative --home or --lock-dir (exit 64).
+const HOME = path.resolve('/app-data/Freedom/R/1');
+const LOCK_DIR = path.resolve('/app-data/Freedom/locks');
 const DIRECT = { mode: 'direct' };
 const SOCKS5 = { mode: 'socks5', ip: '127.0.0.1', port: 9150 };
 const RID = 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5';
@@ -173,24 +176,24 @@ const hang = () => {};
 
 describe('the serve process', () => {
   test("serve, the Radicle home, the lock directory, the policy and main's PID", () => {
-    expect(serveArgs({ home: 'h', lockDir: 'l', network: DIRECT, parentPid: 42 })).toEqual([
+    expect(serveArgs({ home: HOME, lockDir: LOCK_DIR, network: DIRECT, parentPid: 42 })).toEqual([
       'serve',
       '--home',
-      'h',
+      HOME,
       '--lock-dir',
-      'l',
+      LOCK_DIR,
       '--network',
       'direct',
       '--parent-pid',
       '42',
     ]);
     // `direct` by default, and this process's PID.
-    expect(serveArgs({ home: 'h', lockDir: 'l' })).toEqual([
+    expect(serveArgs({ home: HOME, lockDir: LOCK_DIR })).toEqual([
       'serve',
       '--home',
-      'h',
+      HOME,
       '--lock-dir',
-      'l',
+      LOCK_DIR,
       '--network',
       'direct',
       '--parent-pid',
@@ -198,7 +201,11 @@ describe('the serve process', () => {
     ]);
     // 0007's forms: an IPv6 proxy in brackets.
     expect(
-      serveArgs({ home: 'h', lockDir: 'l', network: { mode: 'socks5', ip: '::1', port: 9150 } })
+      serveArgs({
+        home: HOME,
+        lockDir: LOCK_DIR,
+        network: { mode: 'socks5', ip: '::1', port: 9150 },
+      })
     ).toContain('socks5:[::1]:9150');
   });
 
@@ -607,6 +614,230 @@ describe('the handshake', () => {
     client = null;
     expect(newClient({}, { serviceVersion: null }).serviceVersion).toBeNull();
     client = null;
+  });
+});
+
+/**
+ * freedom-radicled 0.4.0's Windows report at step 2, under the restricted
+ * token (freedom-core design 0010, D4, and its 2026-12-03 amendment, T11):
+ * serve's `confinement` in direct mode, exactly as freedom-core's
+ * tests/process.rs printed it on windows-latest for the release (#595 at
+ * 97b139cd, whose sources differ from the tag's in RELEASING.md alone: run
+ * 47365971002, job 145181442273), the walk having put G's entry on the
+ * Radicle home and the service's own HOME.
+ */
+const STEP2_REPORT =
+  '{"mechanism":"restricted-token+job","files":"partial","exec":"partial","ipc":"unavailable","network":"none","gaps":["acl_grants","attributes","parent_process"],"reasons":{"ipc":"the restricted token limits local IPC only through each object\'s ACL: system pipes and RPC that grant Users or Everyone stay reachable, so nothing is claimed (design 0010, D4)"},"mitigations":{"dynamic_code":"set","extension_points":"set","image_load":"set"},"memory_cap":2147483648,"walk":{"changed":2,"skipped":0,"reparse_points":0,"linked_outside":0,"refused":0,"without_acls":0,"finished":true}}';
+const IPC_THROUGH_ACLS =
+  "the restricted token limits local IPC only through each object's ACL: system pipes and RPC that grant Users or Everyone stay reachable, so nothing is claimed (design 0010, D4)";
+const LATER_STEP = 'needs a restricted token or AppContainer, a later step (design 0010, D4)';
+const NO_NETWORK_RULE =
+  "no per-process network rule on Windows without AppContainer; the service's gate enforces the policy";
+const MITIGATIONS = Object.freeze({
+  dynamic_code: 'set',
+  extension_points: 'set',
+  image_load: 'set',
+});
+/**
+ * A serve broker that serves itself on step 1 (T12), as fc-service's
+ * `job::fallen_back` makes it at radicled-v0.4.0, in direct mode: an older
+ * Windows that lacks a process attribute leaves `files` `unavailable`, with
+ * the call and its code, and the rest as step 1's, with no walk.
+ */
+const STEP1_FALLBACK = Object.freeze({
+  mechanism: 'job',
+  files: 'unavailable',
+  exec: 'partial',
+  ipc: 'unavailable',
+  network: 'none',
+  gaps: ['parent_process'],
+  reasons: {
+    files:
+      "this Windows lacks a process attribute the restricted token's relaunch needs (UpdateProcThreadAttribute: Win32 error 50); served on step 1",
+    ipc: LATER_STEP,
+  },
+  mitigations: MITIGATIONS,
+  memory_cap: 2147483648,
+});
+/**
+ * The import process's report at radicled-v0.4.0: step 1, unrelaunched (its
+ * roots are the user's working copy, which the token couldn't read: T13),
+ * as fc-service's `job::report` writes it for the import's policy (offline,
+ * the 2 GiB cap) and freedom-core's tests/import.rs holds it on Windows:
+ * the job, `files` and `ipc` a later step's, `network` no rule's, no walk.
+ */
+const IMPORT_STEP1 =
+  '{"mechanism":"job","files":"unavailable","exec":"partial","ipc":"unavailable","network":"unavailable","gaps":["parent_process"],"reasons":{"files":"needs a restricted token or AppContainer, a later step (design 0010, D4)","ipc":"needs a restricted token or AppContainer, a later step (design 0010, D4)","network":"no per-process network rule on Windows without AppContainer; the service\'s gate enforces the policy"},"mitigations":{"dynamic_code":"set","extension_points":"set","image_load":"set"},"memory_cap":2147483648}';
+/** Windows paths as main passes them: absolute (0.4.0's serve refuses
+ * others). */
+const WIN_HOME = 'C:\\Users\\u\\AppData\\Roaming\\Freedom\\R\\1';
+const WIN_LOCK_DIR = 'C:\\Users\\u\\AppData\\Roaming\\Freedom\\locks';
+const WIN_COMMAND = 'C:\\Program Files\\Freedom\\resources\\freedom-radicled\\freedom-radicled.exe';
+
+describe("Windows's reports from freedom-radicled 0.4.0 (design 0010, D4)", () => {
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  afterEach(() => Object.defineProperty(process, 'platform', originalPlatform));
+
+  /** A client on Windows over a fake process whose hello reports
+   * `confinement`: serve on main's absolute directories, or with `extra`'s
+   * source the import process. The service's own HOME is this host's
+   * directory, which the fake checks as the service does. */
+  function windowsClient(confinement, extra = {}) {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    return newClient(
+      { hello: (message, c) => c.result(message.id, { ...helloFor(c.args), confinement }) },
+      {
+        home: WIN_HOME,
+        lockDir: WIN_LOCK_DIR,
+        command: WIN_COMMAND,
+        serviceVersion: PINNED_RADICLED_VERSION,
+        ...extra,
+      }
+    );
+  }
+
+  test("serve's step-2 report: the token, its gaps and memory cap; no walk or mitigations in the public part", async () => {
+    const confinement = JSON.parse(STEP2_REPORT);
+    // What the service sent besides the public part: the walk (for the
+    // service's own log) and the mitigations.
+    const { walk, mitigations, ...reported } = confinement;
+    expect(walk).toEqual({
+      changed: 2,
+      skipped: 0,
+      reparse_points: 0,
+      linked_outside: 0,
+      refused: 0,
+      without_acls: 0,
+      finished: true,
+    });
+    expect(mitigations).toEqual(MITIGATIONS);
+    const kept = {
+      mechanism: 'restricted-token+job',
+      files: 'partial',
+      exec: 'partial',
+      ipc: 'unavailable',
+      network: 'none',
+      gaps: ['acl_grants', 'attributes', 'parent_process'],
+      reasons: { ipc: IPC_THROUGH_ACLS },
+      // Off Linux, no resolution.
+      resolution: null,
+      memory_cap: 2147483648,
+    };
+    expect(validConfinement(confinement)).toEqual(kept);
+    expect(validConfinement(confinement)).toEqual({ ...reported, resolution: null });
+    expect(Object.hasOwn(validConfinement(confinement), 'walk')).toBe(false);
+    expect(Object.hasOwn(validConfinement(confinement), 'mitigations')).toBe(false);
+    // Main's log line names the token, without the reasons' text.
+    expect(confinementLog(validConfinement(confinement))).toEqual({
+      mechanism: 'restricted-token+job',
+      files: 'partial',
+      exec: 'partial',
+      ipc: 'unavailable',
+      network: 'none',
+      gaps: ['acl_grants', 'attributes', 'parent_process'],
+      resolution: null,
+      memory_cap: 2147483648,
+    });
+    // The process's hello, as main validates it.
+    expect(validHello({ ...HELLO, confinement }, DIRECT, PINNED_RADICLED_VERSION)).toEqual({
+      ...HELLO,
+      confinement: kept,
+    });
+    // Main's state for the process, on Windows: the hello it keeps names
+    // the token.
+    await expect(windowsClient(confinement).start()).resolves.toMatchObject({
+      network: DIRECT,
+      confinement: kept,
+    });
+    expect(client.hello.confinement).toEqual(kept);
+    const [{ command, args }] = service.spawned;
+    expect(command).toBe(WIN_COMMAND);
+    expect(args.slice(0, 5)).toEqual(['serve', '--home', WIN_HOME, '--lock-dir', WIN_LOCK_DIR]);
+    expect([WIN_HOME, WIN_LOCK_DIR].every((dir) => path.win32.isAbsolute(dir))).toBe(true);
+  });
+
+  test("serve's step-1 fallback is still taken, and named as step 1: the job alone", async () => {
+    const { mitigations, ...reported } = STEP1_FALLBACK;
+    expect(mitigations).toEqual(MITIGATIONS);
+    expect(validConfinement(STEP1_FALLBACK)).toEqual({ ...reported, resolution: null });
+    expect(confinementLog(validConfinement(STEP1_FALLBACK))).toEqual({
+      mechanism: 'job',
+      files: 'unavailable',
+      exec: 'partial',
+      ipc: 'unavailable',
+      network: 'none',
+      gaps: ['parent_process'],
+      resolution: null,
+      memory_cap: 2147483648,
+    });
+    // The walk stopped unfinished (a first walk over a large home, R6):
+    // `files` blocked, with the broker's reason.
+    const unfinished =
+      'the ACL walk of the read-write grants stopped unfinished: its time budget ran out, after writing 4096 entries; the next start resumes it; served on step 1';
+    const blocked = {
+      ...STEP1_FALLBACK,
+      files: 'blocked',
+      reasons: { ...STEP1_FALLBACK.reasons, files: unfinished },
+    };
+    expect(validConfinement(blocked)).toMatchObject({
+      mechanism: 'job',
+      files: 'blocked',
+      reasons: { files: unfinished },
+    });
+    for (const confinement of [STEP1_FALLBACK, blocked]) {
+      await expect(windowsClient(confinement).start()).resolves.toMatchObject({
+        confinement: { mechanism: 'job', files: confinement.files },
+      });
+      expect(client.hello.confinement.mechanism).toBe('job');
+      expect(client.hello.confinement.reasons.files).toBe(confinement.reasons.files);
+      client.removeAllListeners();
+      const stopped = client.stop();
+      await clock.advance(SHUTDOWN_GRACE_MS);
+      await stopped;
+      client = null;
+    }
+  });
+
+  test("the import process's step-1 report is still taken: the job, offline, unrelaunched", async () => {
+    const confinement = JSON.parse(IMPORT_STEP1);
+    const { mitigations, ...reported } = confinement;
+    expect(mitigations).toEqual(MITIGATIONS);
+    expect(Object.hasOwn(confinement, 'walk')).toBe(false);
+    const kept = {
+      mechanism: 'job',
+      files: 'unavailable',
+      exec: 'partial',
+      ipc: 'unavailable',
+      network: 'unavailable',
+      gaps: ['parent_process'],
+      reasons: { files: LATER_STEP, ipc: LATER_STEP, network: NO_NETWORK_RULE },
+      resolution: null,
+      memory_cap: 2147483648,
+    };
+    expect(validConfinement(confinement)).toEqual(kept);
+    expect(validConfinement(confinement)).toEqual({ ...reported, resolution: null });
+    const offline = { ...HELLO, network: { mode: 'offline' }, confinement };
+    expect(validHello(offline, OFFLINE, PINNED_RADICLED_VERSION)).toEqual({
+      ...HELLO,
+      network: OFFLINE,
+      confinement: kept,
+    });
+    const source = 'C:\\Users\\u\\src\\project';
+    await expect(windowsClient(confinement, { source }).start()).resolves.toMatchObject({
+      network: OFFLINE,
+      confinement: kept,
+    });
+    expect(client.hello.confinement.mechanism).toBe('job');
+    const [{ args }] = service.spawned;
+    expect(args.slice(0, 7)).toEqual([
+      'import',
+      '--home',
+      WIN_HOME,
+      '--lock-dir',
+      WIN_LOCK_DIR,
+      '--source',
+      source,
+    ]);
   });
 });
 

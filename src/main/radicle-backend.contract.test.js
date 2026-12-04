@@ -39,6 +39,7 @@ const {
 } = require('../../test/helpers/radicle-contract-backends');
 const { VECTORS_PATH, restoreSnapshot } = require('../../test/helpers/radicle-fixture');
 const { vectorCases } = require('../../test/helpers/radicle-contract-cases');
+const { PINNED_RADICLED_VERSION } = require('./radicle/radicled-pin');
 
 const describeContract = process.env.FREEDOM_RADICLED_PATH ? describe : describe.skip;
 
@@ -815,6 +816,38 @@ describeContract('Radicle backend contract (freedom-radicled)', () => {
         const e = backend.embedded;
         const { rid } = await e.importRepo(workingCopy, 'contract-import', 'Imported.', 'main');
         expect(rid).toMatch(RID_RE);
+        // What each process got from the OS, as main logged it at its spawn,
+        // for the run's log. On Windows from freedom-radicled 0.4.0 the
+        // import stays on step 1, unrelaunched (design 0010's 2026-12-03
+        // amendment, T13), and serve, started again after it, runs under
+        // the restricted token with its job (D4), or the job alone where
+        // its broker served on step 1 (T12).
+        const loggedConfinement = (prefix) => {
+          const marker = `${prefix} {`;
+          const line = backend
+            .recentLog()
+            .filter((entry) => entry.includes(marker))
+            .at(-1);
+          expect({ prefix, logged: line !== undefined }).toEqual({ prefix, logged: true });
+          return JSON.parse(line.slice(line.indexOf(marker) + marker.length - 1));
+        };
+        const importConfinement = loggedConfinement(
+          '[Radicle] freedom-radicled import confinement'
+        );
+        const serveConfinement = loggedConfinement('[Radicle] freedom-radicled confinement');
+        console.log(
+          `freedom-radicled import confinement on ${process.platform}: ${JSON.stringify(importConfinement)}`
+        );
+        console.log(
+          `freedom-radicled serve confinement on ${process.platform}, after the import: ${JSON.stringify(serveConfinement)}`
+        );
+        // The Radicle panel's Sandbox row reads the same process's report.
+        const { service, confinement } = await backend.manager.getConnections();
+        expect(confinement.mechanism).toBe(serveConfinement.mechanism);
+        if (process.platform === 'win32' && service === PINNED_RADICLED_VERSION) {
+          expect(importConfinement.mechanism).toBe('job');
+          expect(['restricted-token+job', 'job']).toContain(serveConfinement.mechanism);
+        }
         // Read as the service serves them: the text of each op.
         const rids = async (op) => JSON.parse(await backend.readText(op)).map((repo) => repo.rid);
         expect(await rids('list_repos')).toContain(rid);
