@@ -511,7 +511,7 @@ async function startStoresCore({ pool = new SwarmIoPool() } = {}) {
         id: message.id,
         result: {
           protocol: 2,
-          core_version: '0.38.0',
+          core_version: '0.39.0',
           safe3: true,
           capabilities: ['vault.status', 'fragments', 'streams'],
           store_moved: message.params.store_moved,
