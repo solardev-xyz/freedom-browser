@@ -127,7 +127,7 @@
     },
     {
       "name": "freedom-colibrid",
-      "version": "colibrid-v0.1.1",
+      "version": "colibrid-v0.2.0",
       "type": "binary",
       "scope": "runtime",
       "source": {
@@ -152,7 +152,7 @@
         },
         {
           "kind": "notice",
-          "details": "Statically links the C and C++ libraries colibri-stateless 3.0.3 builds, from solardev-xyz/colibri-stateless at 24d095198005e74bf3ed0a97d12d8fc7645aa93a (Colibri 3.0.3 with backported fixes; the commit colibrid-v0.1.1's Cargo.toml pins), verifier-only: Colibri's C core and its evmone and intx wrappers (MIT, Copyright (c) 2025,2026 corpus.core GmbH and Contributors), trezor-crypto in its libs/crypto (MIT), Mbed TLS's ripemd160.c there (Apache-2.0, ARM Limited), and, as its CMake fetches them, blst 0.3.13, evmone 0.23.0 with the EVMC it carries, and intx 0.15.0 (Apache-2.0). colibrid-v0.1.1's THIRD-PARTY-NOTICES lists each with its license text and ripemd160.c's header. None of the Apache-2.0 libraries ships a NOTICE file at those versions (supranational/blst v0.3.13, ipsilon/evmone v0.23.0 with its evmc/, chfast/intx v0.15.0), so section 4(d) asks for nothing beyond the license text. No prover or server source is compiled or included (freedom-core's license gate, design 0014 Licenses), so none of the sources Colibri's tree labels PolyForm-Noncommercial-1.0.0 (src/server/, and 12 files of src/chains/eth/server/) is in the binary. Every crate it links, the Rust standard library's included, is under permissive terms; none is MPL, GPL or LGPL.",
+          "details": "Statically links the C and C++ libraries colibri-stateless 3.0.3 builds, from solardev-xyz/colibri-stateless at 24d095198005e74bf3ed0a97d12d8fc7645aa93a (Colibri 3.0.3 with backported fixes; the commit colibrid-v0.2.0's Cargo.toml pins, as colibrid-v0.1.1's did), verifier-only: Colibri's C core and its evmone and intx wrappers (MIT, Copyright (c) 2025,2026 corpus.core GmbH and Contributors), trezor-crypto in its libs/crypto (MIT), Mbed TLS's ripemd160.c there (Apache-2.0, ARM Limited), and, as its CMake fetches them, blst 0.3.13, evmone 0.23.0 with the EVMC it carries, and intx 0.15.0 (Apache-2.0). colibrid-v0.2.0's THIRD-PARTY-NOTICES, byte-identical to colibrid-v0.1.1's, lists each with its license text and ripemd160.c's header. None of the Apache-2.0 libraries ships a NOTICE file at those versions (supranational/blst v0.3.13, ipsilon/evmone v0.23.0 with its evmc/, chfast/intx v0.15.0), so section 4(d) asks for nothing beyond the license text. No prover or server source is compiled or included (freedom-core's license gate, design 0014 Licenses), so none of the sources Colibri's tree labels PolyForm-Noncommercial-1.0.0 (src/server/, and 12 files of src/chains/eth/server/) is in the binary. Every crate it links, the Rust standard library's included, is under permissive terms; none is MPL, GPL or LGPL.",
           "recommended_fix": "Attribution only: keep the release's THIRD-PARTY-NOTICES beside the binary and NOTICES' summary current. On every colibrid pin bump, re-read the release's crate and C-library lists for copyleft and for new Apache-2.0 NOTICE files."
         },
         {

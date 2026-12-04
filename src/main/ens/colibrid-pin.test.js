@@ -12,10 +12,16 @@ const { PINNED_COLIBRID_VERSION, COLIBRI_VERSION, CLIENT_VERSION } = require('./
 const { COLIBRI_CLIENT_VERSION } = require('./colibri-fetch-contract');
 const { ColibridClient, COLIBRI_VERSION: HELLO_COLIBRI_VERSION } = require('./colibrid-client');
 const { makeHop } = require('../core/naming-shell');
+const { confinementLog } = require('../core/service-client');
 const fetcher = require('../../../scripts/fetch-freedom-colibrid');
 const { COLIBRID, serviceTest } = require('../../../test/helpers/colibri-service-harness');
 
-jest.mock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
+jest.mock('../logger', () => ({
+  info: jest.fn(),
+  warn: jest.fn(),
+  error: jest.fn(),
+  debug: jest.fn(),
+}));
 
 test("main's pinned freedom-colibrid version is the fetch script's pinned release", () => {
   expect(fetcher.PINNED_RELEASE_TAG).toBe(`colibrid-v${PINNED_COLIBRID_VERSION}`);
@@ -65,6 +71,15 @@ serviceTest(
       const downloaded =
         !process.env.FREEDOM_COLIBRID_PATH && !process.env.FREEDOM_COLIBRID_RELEASE_TAG;
       if (downloaded) expect(hello.service_version).toBe(PINNED_COLIBRID_VERSION);
+      // What the OS gave it, for the run's log. On Windows from
+      // colibrid-v0.2.0 that is the restricted token with its job (design
+      // 0010, D4), or the job alone where its broker served on step 1 (T12).
+      console.log(
+        `colibrid confinement on ${process.platform}: ${JSON.stringify(confinementLog(hello.confinement))}`
+      );
+      if (downloaded && process.platform === 'win32') {
+        expect(['restricted-token+job', 'job']).toContain(hello.confinement.mechanism);
+      }
     } finally {
       await client.stop();
     }

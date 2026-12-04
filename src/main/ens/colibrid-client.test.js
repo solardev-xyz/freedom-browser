@@ -39,6 +39,7 @@ const { OVERRUN_MS } = require('./colibri-markers');
 const { ColibriWorkerError } = require('./colibri-outcome');
 const { ColibriFetchPool } = require('./colibri-fetch-pool');
 const { makeHop } = require('../core/naming-shell');
+const { validConfinement, confinementLog } = require('../core/service-client');
 const { isColibriFault } = require('../core/chain-verified');
 const { isCapacityFailure } = require('../networks/chain-errors');
 const {
@@ -54,6 +55,52 @@ const RETRYABLE = /ECONN|ENOTFOUND|ETIMEDOUT|fetch failed|network|no response|ti
 /** A chain outside the package's lists: its only server is the prover. */
 const LONE = 7777;
 const PROVER = 'http://127.0.0.1:9/prover';
+
+/**
+ * colibrid-v0.2.0's Windows report at step 2, under the restricted token
+ * (freedom-core design 0010, D4, and its 2026-12-03 amendment, T11), each
+ * `confinement` exactly as freedom-core's replay on windows-latest printed
+ * it (#592: run 47307797271, job 144955145524): the persistent process's
+ * first start, whose walk put G's entry on its directory, and its second,
+ * which found it there; a private process and the checkpoint process, which
+ * are granted no file.
+ */
+const STEP2_REPORTS = {
+  'persistent, first start':
+    '{"mechanism":"restricted-token+job","files":"partial","exec":"partial","ipc":"unavailable","network":"unavailable","gaps":["acl_grants","attributes","parent_process"],"reasons":{"ipc":"the restricted token limits local IPC only through each object\'s ACL: system pipes and RPC that grant Users or Everyone stay reachable, so nothing is claimed (design 0010, D4)","network":"no per-process network rule on Windows without AppContainer; the service\'s gate enforces the policy"},"mitigations":{"dynamic_code":"set","extension_points":"set","image_load":"set"},"memory_cap":2147483648,"walk":{"changed":1,"skipped":0,"reparse_points":0,"linked_outside":0,"refused":0,"without_acls":0,"finished":true}}',
+  'persistent, second start':
+    '{"mechanism":"restricted-token+job","files":"partial","exec":"partial","ipc":"unavailable","network":"unavailable","gaps":["acl_grants","attributes","parent_process"],"reasons":{"ipc":"the restricted token limits local IPC only through each object\'s ACL: system pipes and RPC that grant Users or Everyone stay reachable, so nothing is claimed (design 0010, D4)","network":"no per-process network rule on Windows without AppContainer; the service\'s gate enforces the policy"},"mitigations":{"dynamic_code":"set","extension_points":"set","image_load":"set"},"memory_cap":2147483648,"walk":{"changed":0,"skipped":1,"reparse_points":0,"linked_outside":0,"refused":0,"without_acls":0,"finished":true}}',
+  private:
+    '{"mechanism":"restricted-token+job","files":"partial","exec":"partial","ipc":"unavailable","network":"unavailable","gaps":["acl_grants","attributes","parent_process"],"reasons":{"ipc":"the restricted token limits local IPC only through each object\'s ACL: system pipes and RPC that grant Users or Everyone stay reachable, so nothing is claimed (design 0010, D4)","network":"no per-process network rule on Windows without AppContainer; the service\'s gate enforces the policy"},"mitigations":{"dynamic_code":"set","extension_points":"set","image_load":"set"},"memory_cap":2147483648,"walk":{"changed":0,"skipped":0,"reparse_points":0,"linked_outside":0,"refused":0,"without_acls":0,"finished":true}}',
+  checkpoint:
+    '{"mechanism":"restricted-token+job","files":"partial","exec":"partial","ipc":"unavailable","network":"unavailable","gaps":["acl_grants","attributes","parent_process"],"reasons":{"ipc":"the restricted token limits local IPC only through each object\'s ACL: system pipes and RPC that grant Users or Everyone stay reachable, so nothing is claimed (design 0010, D4)","network":"no per-process network rule on Windows without AppContainer; the service\'s gate enforces the policy"},"mitigations":{"dynamic_code":"set","extension_points":"set","image_load":"set"},"memory_cap":2147483648,"walk":{"changed":0,"skipped":0,"reparse_points":0,"linked_outside":0,"refused":0,"without_acls":0,"finished":true}}',
+};
+
+/**
+ * A broker that serves itself on step 1 (T12), as fc-service's
+ * `job::fallen_back` makes it at colibrid-v0.2.0: an older Windows that
+ * lacks a process attribute leaves `files` `unavailable`, with the call and
+ * its code, and the rest as step 1's for an offline process, with no walk.
+ */
+const LATER_STEP = 'needs a restricted token or AppContainer, a later step (design 0010, D4)';
+const NO_NETWORK_RULE =
+  "no per-process network rule on Windows without AppContainer; the service's gate enforces the policy";
+const STEP1_FALLBACK = Object.freeze({
+  mechanism: 'job',
+  files: 'unavailable',
+  exec: 'partial',
+  ipc: 'unavailable',
+  network: 'unavailable',
+  gaps: ['parent_process'],
+  reasons: {
+    files:
+      "this Windows lacks a process attribute the restricted token's relaunch needs (UpdateProcThreadAttribute: Win32 error 50); served on step 1",
+    ipc: LATER_STEP,
+    network: NO_NETWORK_RULE,
+  },
+  mitigations: { dynamic_code: 'set', extension_points: 'set', image_load: 'set' },
+  memory_cap: 2147483648,
+});
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -118,7 +165,7 @@ function colibrid({ script = {}, kind = 'private', chain = 100, ...extra } = {})
     chain,
     parentPid: 4242,
     command: '/bin/freedom-colibrid',
-    serviceVersion: '0.1.1',
+    serviceVersion: '0.2.0',
     spawn: fake.spawn,
     log,
     shellVersion: '9.9.9',
@@ -257,7 +304,7 @@ describe('the process', () => {
     const { client, children } = colibrid();
     await expect(client.start()).resolves.toEqual({
       protocol: 1,
-      service_version: '0.1.1',
+      service_version: '0.2.0',
       colibri_version: '3.0.3',
       client_version: 196611,
       chain_id: 100,
@@ -274,14 +321,14 @@ describe('the process', () => {
 
   test('hello refusals, field by field', () => {
     const good = helloFor(['--chain', '100']);
-    const expected = { chain: 100, serviceVersion: '0.1.1' };
+    const expected = { chain: 100, serviceVersion: '0.2.0' };
     expect(validHello(good, expected)).not.toBeNull();
     const broken = [
       ['no protocol', { protocol: undefined }],
       ['another protocol', { protocol: 2 }],
       ['no service_version (colibrid 0.1.0)', { service_version: undefined }],
-      ['another release', { service_version: '0.1.0' }],
-      ['a release that is no version', { service_version: '0.1.1 beta' }],
+      ['another release', { service_version: '0.1.1' }],
+      ['a release that is no version', { service_version: '0.2.0 beta' }],
       ['a release as a number', { service_version: 11 }],
       ['another Colibri', { colibri_version: '3.0.4' }],
       ['no Colibri version', { colibri_version: undefined }],
@@ -318,6 +365,117 @@ describe('the process', () => {
     expect(
       validHello({ ...good, service_version: '' }, { chain: 100, serviceVersion: null })
     ).toBeNull();
+  });
+
+  test("Windows's step-2 report from colibrid-v0.2.0: the token, its gaps and memory cap; no walk or mitigations in the public part", async () => {
+    const ipc =
+      "the restricted token limits local IPC only through each object's ACL: system pipes and RPC that grant Users or Everyone stay reachable, so nothing is claimed (design 0010, D4)";
+    const kinds = {
+      'persistent, first start': ['persistent', { changed: 1, skipped: 0 }],
+      'persistent, second start': ['persistent', { changed: 0, skipped: 1 }],
+      private: ['private', { changed: 0, skipped: 0 }],
+      checkpoint: ['checkpoint', { changed: 0, skipped: 0 }],
+    };
+    expect(Object.keys(STEP2_REPORTS)).toEqual(Object.keys(kinds));
+    for (const [start, line] of Object.entries(STEP2_REPORTS)) {
+      const confinement = JSON.parse(line);
+      const [kind, walked] = kinds[start];
+      // What the service sent besides the public part: the walk (for the
+      // service's own log) and the mitigations.
+      const { walk, mitigations, ...reported } = confinement;
+      expect([start, walk]).toEqual([
+        start,
+        expect.objectContaining({ ...walked, finished: true }),
+      ]);
+      expect(mitigations).toEqual({
+        dynamic_code: 'set',
+        extension_points: 'set',
+        image_load: 'set',
+      });
+      const kept = {
+        mechanism: 'restricted-token+job',
+        files: 'partial',
+        exec: 'partial',
+        ipc: 'unavailable',
+        network: 'unavailable',
+        gaps: ['acl_grants', 'attributes', 'parent_process'],
+        reasons: { ipc, network: NO_NETWORK_RULE },
+        resolution: null,
+        memory_cap: 2147483648,
+      };
+      expect([start, validConfinement(confinement)]).toEqual([start, kept]);
+      expect([start, validConfinement(confinement)]).toEqual([
+        start,
+        { ...reported, resolution: null },
+      ]);
+      expect(confinementLog(validConfinement(confinement))).toEqual({
+        mechanism: 'restricted-token+job',
+        files: 'partial',
+        exec: 'partial',
+        ipc: 'unavailable',
+        network: 'unavailable',
+        gaps: ['acl_grants', 'attributes', 'parent_process'],
+        resolution: null,
+        memory_cap: 2147483648,
+      });
+      // Main's state for the process: the hello it keeps names the token.
+      const dirs =
+        kind === 'persistent'
+          ? {
+              dataDir: 'C:\\Users\\u\\AppData\\Roaming\\Freedom\\colibri\\100',
+              lockDir: 'C:\\Users\\u\\AppData\\Roaming\\Freedom\\locks',
+            }
+          : {};
+      const { client } = colibrid({
+        kind,
+        ...dirs,
+        platform: 'win32',
+        script: {
+          hello: (message, child) =>
+            child.result(message.id, { ...helloFor(child.args), confinement }),
+        },
+      });
+      await expect(client.start()).resolves.toMatchObject({ confinement: kept });
+      expect([start, client.hello.confinement]).toEqual([start, kept]);
+      await client.stop();
+    }
+  });
+
+  test("Windows's step-1 fallback from colibrid-v0.2.0 is still taken, and named as step 1: the job alone", async () => {
+    const { mitigations, ...reported } = STEP1_FALLBACK;
+    expect(mitigations).toBeDefined();
+    const step1 = { ...reported, resolution: null };
+    expect(validConfinement(STEP1_FALLBACK)).toEqual(step1);
+    expect(confinementLog(validConfinement(STEP1_FALLBACK))).toEqual({
+      mechanism: 'job',
+      files: 'unavailable',
+      exec: 'partial',
+      ipc: 'unavailable',
+      network: 'unavailable',
+      gaps: ['parent_process'],
+      resolution: null,
+      memory_cap: 2147483648,
+    });
+    // A relaunch refused outright: `files` blocked, with its reason.
+    const refused =
+      "the restricted token's relaunch was refused at CreateDesktopW: Win32 error 5; served on step 1";
+    expect(
+      validConfinement({
+        ...STEP1_FALLBACK,
+        files: 'blocked',
+        reasons: { ...STEP1_FALLBACK.reasons, files: refused },
+      })
+    ).toMatchObject({ mechanism: 'job', files: 'blocked', reasons: { files: refused } });
+    const { client } = colibrid({
+      kind: 'checkpoint',
+      platform: 'win32',
+      script: {
+        hello: (message, child) =>
+          child.result(message.id, { ...helloFor(child.args), confinement: STEP1_FALLBACK }),
+      },
+    });
+    await expect(client.start()).resolves.toMatchObject({ confinement: step1 });
+    expect(client.hello.confinement.mechanism).toBe('job');
   });
 
   test('a hello for another chain is a fault: the process is ended, and nothing restarts it', async () => {

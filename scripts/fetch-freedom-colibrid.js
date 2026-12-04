@@ -10,15 +10,17 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_COLIBRID_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'colibrid-v0.1.1';
+const PINNED_RELEASE_TAG = 'colibrid-v0.2.0';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// colibrid-v0.1.1: published as an immutable release (run 45343760707, from
-// freedom-core 032130ba); this digest matches the one its publish job
-// printed and the release API's asset digest, and was re-checked against the
-// downloaded assets (every archive verified against it).
-const PINNED_SHA256SUMS_DIGEST = '9181b8ab9b2ba5f9524d59feebc8178b6d451a91a757aa71707fae5f3ce1ee5a';
+// colibrid-v0.2.0: published as an immutable release (run 47319833380, from
+// freedom-core b468fec5, its tag's commit); this digest matches the one its
+// publish job printed and the release API's asset digest, and was re-checked
+// against the downloaded assets (every archive verified against it). On
+// Windows each of its processes relaunches itself under the restricted token
+// (design 0010 D4), and --data-dir and --lock-dir must be absolute.
+const PINNED_SHA256SUMS_DIGEST = 'ae8df2bd7b71d22f50884f73cc7db2c481bf194682f2f465571453abadf4619f';
 
 // freedom-core tags the service's releases `colibrid-vX.Y.Z`. Any other
 // family is refused, including a core, IPFS or Radicle service release that

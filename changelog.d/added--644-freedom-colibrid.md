@@ -1,4 +1,4 @@
-- [freedom-colibrid](https://github.com/solardev-xyz/freedom-core) 0.1.1: Colibri verifies chain data in a process of its own instead of inside the browser ([#644](https://github.com/solardev-xyz/freedom-browser/issues/644)):
+- [freedom-colibrid](https://github.com/solardev-xyz/freedom-core) 0.2.0: Colibri verifies chain data in a process of its own instead of inside the browser ([#644](https://github.com/solardev-xyz/freedom-browser/issues/644)):
   - A Colibri crash no longer takes the browser down; Myotis's checkpoint check moved too
   - Colibri's requests follow your proxy and Tor settings
   - Each chain's first verified read after updating is slower: its cache starts empty
