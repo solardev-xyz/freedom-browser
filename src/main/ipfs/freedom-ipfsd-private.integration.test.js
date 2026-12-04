@@ -24,6 +24,8 @@
 const net = require('net');
 const { PrivateInstances, MAX_INSTANCES } = require('./freedom-ipfsd-private');
 const { IpfsNetwork } = require('./ipfs-network');
+const { confinementLog } = require('./ipfsd-client');
+const { PINNED_IPFSD_VERSION } = require('./ipfsd-pin');
 const { IpfsContent, startIpfsFixture } = require('../../../test/helpers/ipfs-fixture');
 
 const binary = process.env.FREEDOM_IPFSD_PATH;
@@ -135,6 +137,15 @@ describeIfBinary('private instances on the real freedom-ipfsd', () => {
       expect(['enforced', 'partial', 'unavailable', 'blocked', 'none']).toContain(
         hello.confinement[property]
       );
+    }
+    // What the OS gave it, for the run's log. On Windows from freedom-ipfsd
+    // 0.6.0 that is the restricted token with its job (design 0010, D4), or
+    // the job alone where its broker served on step 1 (T12).
+    console.log(
+      `freedom-ipfsd ephemeral confinement on ${process.platform}: ${JSON.stringify(confinementLog(hello.confinement))}`
+    );
+    if (process.platform === 'win32' && hello.service_version === PINNED_IPFSD_VERSION) {
+      expect(['restricted-token+job', 'job']).toContain(hello.confinement.mechanism);
     }
     lease.release();
   }, 60_000);

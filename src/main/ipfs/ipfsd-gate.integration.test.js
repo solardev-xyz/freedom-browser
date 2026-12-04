@@ -19,6 +19,8 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { holdIpfsGate, withIpfsGate } = require('./ipfsd-gate');
 const { FreedomIpfsdNode } = require('./freedom-ipfsd-node');
+const { confinementLog } = require('./ipfsd-client');
+const { PINNED_IPFSD_VERSION } = require('./ipfsd-pin');
 const { deleteProfile, ensureProfile, loadCatalog } = require('../profile-catalog');
 
 const binary = process.env.FREEDOM_IPFSD_PATH;
@@ -62,6 +64,24 @@ describeIfBinary('the IPFS data directory gate with the real freedom-ipfsd', () 
   }
 
   const hold = (dataDir) => holdIpfsGate({ dataDir, lockDir, log: quietLog });
+
+  test("the persistent process starts on main's absolute directories; its confinement, for the run's log", async () => {
+    const dataDir = path.join(root, 'ipfs-data', 'freedom-ipfs');
+    expect([dataDir, lockDir].every((dir) => path.isAbsolute(dir))).toBe(true);
+    const { node } = service(dataDir);
+    await expect(node.start()).resolves.toBe(true);
+    const hello = node.serviceHello;
+    // On Windows from freedom-ipfsd 0.6.0, the restricted token with its
+    // job (design 0010, D4), its walk having granted it the data directory;
+    // or the job alone where its broker served on step 1 (T12).
+    console.log(
+      `freedom-ipfsd persistent confinement on ${process.platform}: ${JSON.stringify(confinementLog(hello.confinement))}`
+    );
+    if (process.platform === 'win32' && hello.service_version === PINNED_IPFSD_VERSION) {
+      expect(['restricted-token+job', 'job']).toContain(hello.confinement.mechanism);
+    }
+    expect(fs.existsSync(path.join(dataDir, 'freedom-ipfs.sqlite3'))).toBe(true);
+  }, 30_000);
 
   test(
     'hold-lock against a running service is refused: 75, lock_held',

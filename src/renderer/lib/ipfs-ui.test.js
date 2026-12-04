@@ -302,6 +302,29 @@ describe('ipfs-ui', () => {
         'Mechanism: job',
       ].join('\n')
     );
+    // Windows from freedom-ipfsd 0.6.0: the restricted token with its job
+    // (design 0010, D4), files partial; local IPC still unclaimed.
+    const token = {
+      mechanism: 'restricted-token+job',
+      files: 'partial',
+      exec: 'partial',
+      ipc: 'unavailable',
+      network: 'none',
+      gaps: ['acl_grants', 'attributes', 'parent_process'],
+      memory_cap: 2147483648,
+    };
+    expect(mod.sandboxLabel(token)).toBe('Partial');
+    expect(mod.sandboxDetail(token)).toBe(
+      [
+        'Files: partial',
+        'Programs: partial',
+        'Local IPC: unavailable',
+        'Network: none',
+        'Open: acl_grants, attributes, parent_process',
+        'Memory cap: 2 GiB',
+        'Mechanism: restricted-token+job',
+      ].join('\n')
+    );
     expect(mod.sandboxLabel({ mechanism: 'none', files: 'unavailable' })).toBe('Unavailable');
     expect(mod.sandboxLabel(null)).toBe('Unknown');
     expect(mod.sandboxDetail(null)).toBe('');

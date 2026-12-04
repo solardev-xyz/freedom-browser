@@ -24,10 +24,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+const mockLogInfo = jest.fn();
 const mockLogWarn = jest.fn();
 const mockLogError = jest.fn();
 jest.mock('../logger', () => ({
-  info: jest.fn(),
+  info: (...args) => mockLogInfo(...args),
   debug: jest.fn(),
   warn: (...args) => mockLogWarn(...args),
   error: (...args) => mockLogError(...args),
@@ -35,7 +36,7 @@ jest.mock('../logger', () => ({
 
 const service = require('./colibri-service');
 const { isColibriFault } = require('../core/chain-verified');
-const { fakeColibrid, helloFor } = require('../../../test/helpers/fake-colibrid');
+const { fakeColibrid, helloFor, HELLO } = require('../../../test/helpers/fake-colibrid');
 
 const { ColibriWorkerError, SERVICE_TEXTS } = service;
 /** Design 0014's idle retirement. */
@@ -99,6 +100,7 @@ let grantRefusal;
 beforeEach(() => {
   // Never a real process's: the fake children's PIDs may be anyone's.
   jest.spyOn(os, 'setPriority').mockImplementation(() => {});
+  mockLogInfo.mockReset();
   mockLogWarn.mockReset();
   mockLogError.mockReset();
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-colibri-service-'));
@@ -343,6 +345,80 @@ describe('requests', () => {
     await expect(normal.request({ method: 'eth_blockNumber' })).rejects.toThrow(
       'Colibri client was destroyed'
     );
+  });
+});
+
+describe('the confinement each process got (design 0010, "Reporting")', () => {
+  const logged = () =>
+    mockLogInfo.mock.calls.filter(([line]) =>
+      String(line).endsWith('freedom-colibrid confinement')
+    );
+
+  test("is logged at each spawn, the persistent process's and a private one's, as freedom-ipfsd's is", async () => {
+    await world();
+    await client(1).request({ method: 'eth_blockNumber' });
+    await client(1, { private: true }).request({ method: 'eth_blockNumber' });
+    const line = {
+      mechanism: 'landlock-4+seccomp',
+      files: 'enforced',
+      exec: 'enforced',
+      ipc: 'partial',
+      network: 'enforced',
+      gaps: ['signals'],
+      resolution: null,
+    };
+    expect(HELLO.confinement).toMatchObject(line);
+    expect(logged()).toEqual([
+      ['[colibri] chain 1 freedom-colibrid confinement', line],
+      ['[colibri] chain 1 (private) freedom-colibrid confinement', line],
+    ]);
+    // A restart is another spawn, logged again.
+    childOf(1, 0).exit(70);
+    await flush();
+    clock.advance(500);
+    await service.ensureWorker(1);
+    expect(fake.children).toHaveLength(3);
+    expect(logged()).toHaveLength(3);
+    expect(logged()[2][0]).toBe('[colibri] chain 1 freedom-colibrid confinement');
+  });
+
+  test("on Windows from colibrid-v0.2.0, the line names the restricted token, without the reasons' text", async () => {
+    // As #592's replay on windows-latest printed the persistent process's
+    // report, its walk and mitigations aside (colibrid-client.test.js
+    // holds the whole report).
+    const confinement = {
+      mechanism: 'restricted-token+job',
+      files: 'partial',
+      exec: 'partial',
+      ipc: 'unavailable',
+      network: 'unavailable',
+      gaps: ['acl_grants', 'attributes', 'parent_process'],
+      reasons: {
+        ipc: "the restricted token limits local IPC only through each object's ACL: system pipes and RPC that grant Users or Everyone stay reachable, so nothing is claimed (design 0010, D4)",
+        network:
+          "no per-process network rule on Windows without AppContainer; the service's gate enforces the policy",
+      },
+      memory_cap: 2147483648,
+    };
+    await world({
+      hello: (message, child) => child.result(message.id, { ...helloFor(child.args), confinement }),
+    });
+    await client(1).request({ method: 'eth_blockNumber' });
+    expect(logged()).toEqual([
+      [
+        '[colibri] chain 1 freedom-colibrid confinement',
+        {
+          mechanism: 'restricted-token+job',
+          files: 'partial',
+          exec: 'partial',
+          ipc: 'unavailable',
+          network: 'unavailable',
+          gaps: ['acl_grants', 'attributes', 'parent_process'],
+          resolution: null,
+          memory_cap: 2147483648,
+        },
+      ],
+    ]);
   });
 });
 

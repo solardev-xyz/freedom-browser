@@ -11,6 +11,7 @@ const path = require('path');
 jest.mock('electron', () => ({ app: { isPackaged: false } }), { virtual: true });
 
 const { app } = require('electron');
+const { fakeIpfsd, helloFor } = require('../../../test/helpers/fake-ipfsd');
 const {
   IpfsdClient,
   ephemeralArgs,
@@ -67,6 +68,50 @@ const HELLO = {
   confinement: CONFINEMENT,
 };
 
+/**
+ * freedom-ipfsd 0.6.0's Windows report at step 2, under the restricted token
+ * (freedom-core design 0010, D4, and its 2026-12-03 amendment, T11), each
+ * `confinement` exactly as freedom-core's tests/confinement.rs printed it on
+ * windows-latest for the release (#593 at c992cd1b: run 47315121064, job
+ * 144980060232): the persistent process in direct mode, whose walk put G's
+ * entry on its new data directory, and the ephemeral one in socks5 mode,
+ * which is granted no file.
+ */
+const STEP2_REPORTS = {
+  'persistent, direct':
+    '{"exec":"partial","files":"partial","gaps":["acl_grants","attributes","parent_process"],"ipc":"unavailable","mechanism":"restricted-token+job","memory_cap":2147483648,"mitigations":{"dynamic_code":"set","extension_points":"set","image_load":"set"},"network":"none","reasons":{"ipc":"the restricted token limits local IPC only through each object\'s ACL: system pipes and RPC that grant Users or Everyone stay reachable, so nothing is claimed (design 0010, D4)"},"walk":{"changed":1,"finished":true,"linked_outside":0,"refused":0,"reparse_points":0,"skipped":0,"without_acls":0}}',
+  'ephemeral, socks5':
+    '{"exec":"partial","files":"partial","gaps":["acl_grants","attributes","parent_process"],"ipc":"unavailable","mechanism":"restricted-token+job","memory_cap":2147483648,"mitigations":{"dynamic_code":"set","extension_points":"set","image_load":"set"},"network":"unavailable","reasons":{"ipc":"the restricted token limits local IPC only through each object\'s ACL: system pipes and RPC that grant Users or Everyone stay reachable, so nothing is claimed (design 0010, D4)","network":"no per-process network rule on Windows without AppContainer; the service\'s gate enforces the policy"},"walk":{"changed":0,"finished":true,"linked_outside":0,"refused":0,"reparse_points":0,"skipped":0,"without_acls":0}}',
+};
+const LATER_STEP = 'needs a restricted token or AppContainer, a later step (design 0010, D4)';
+const NO_NETWORK_RULE =
+  "no per-process network rule on Windows without AppContainer; the service's gate enforces the policy";
+/**
+ * A broker that serves itself on step 1 (T12), as fc-service's
+ * `job::fallen_back` makes it at ipfsd-v0.6.0, for the persistent process in
+ * direct mode: an older Windows that lacks a process attribute leaves
+ * `files` `unavailable`, with the call and its code, and the rest as step
+ * 1's, with no walk.
+ */
+const STEP1_FALLBACK = Object.freeze({
+  mechanism: 'job',
+  files: 'unavailable',
+  exec: 'partial',
+  ipc: 'unavailable',
+  network: 'none',
+  gaps: ['parent_process'],
+  reasons: {
+    files:
+      "this Windows lacks a process attribute the restricted token's relaunch needs (UpdateProcThreadAttribute: Win32 error 50); served on step 1",
+    ipc: LATER_STEP,
+  },
+  mitigations: { dynamic_code: 'set', extension_points: 'set', image_load: 'set' },
+  memory_cap: 2147483648,
+});
+/** Windows paths as main passes them: absolute (0.6.0 refuses others). */
+const WIN_DATA_DIR = 'C:\\Users\\u\\AppData\\Roaming\\Freedom\\ipfs-data\\freedom-ipfs';
+const WIN_LOCK_DIR = 'C:\\Users\\u\\AppData\\Roaming\\Freedom\\locks';
+
 test.each([
   ['darwin', 'x64', 'mac', 'freedom-ipfsd'],
   ['darwin', 'arm64', 'mac', 'freedom-ipfsd'],
@@ -93,31 +138,25 @@ test.each([
 });
 
 test("the persistent process: serve, the profile's data directory, the lock directory, the policy and main's PID", () => {
-  expect(
-    persistentArgs({ dataDir: 'data', lockDir: 'locks', network: DIRECT, parentPid: 42 })
-  ).toEqual([
-    'serve',
-    '--data-dir',
-    'data',
-    '--lock-dir',
-    'locks',
-    '--network',
-    'direct',
-    '--parent-pid',
-    '42',
-  ]);
-  expect(persistentArgs({ dataDir: 'd', lockDir: 'l', network: DIRECT }).at(-1)).toBe(
+  // Absolute, as main passes them: from freedom-ipfsd 0.6.0, serve refuses
+  // a relative one (exit 64).
+  const data = path.resolve('/profile/ipfs-data/freedom-ipfs');
+  const locks = path.resolve('/app-data/Freedom/locks');
+  expect(persistentArgs({ dataDir: data, lockDir: locks, network: DIRECT, parentPid: 42 })).toEqual(
+    ['serve', '--data-dir', data, '--lock-dir', locks, '--network', 'direct', '--parent-pid', '42']
+  );
+  expect(persistentArgs({ dataDir: data, lockDir: locks, network: DIRECT }).at(-1)).toBe(
     String(process.pid)
   );
   // An IPv6 proxy goes in brackets (freedom-core design 0007, "Spawn").
   expect(
     persistentArgs({
-      dataDir: 'd',
-      lockDir: 'l',
+      dataDir: data,
+      lockDir: locks,
       network: { mode: 'socks5', ip: '::1', port: 9150 },
     }).slice(5, 7)
   ).toEqual(['--network', 'socks5:[::1]:9150']);
-  expect(() => persistentArgs({ dataDir: 'd', lockDir: 'l', network: null })).toThrow(
+  expect(() => persistentArgs({ dataDir: data, lockDir: locks, network: null })).toThrow(
     'no network policy'
   );
 });
@@ -435,6 +474,171 @@ test("Windows's report from freedom-ipfsd 0.4.0: the job, its gap, and no mitiga
     gaps: ['parent_process'],
     resolution: null,
   });
+});
+
+/** A client on Windows over a fake process whose hello reports
+ * `confinement`: the persistent one with main's absolute directories, or
+ * the ephemeral one. */
+function windowsClient(kind, network, confinement) {
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  const fake = fakeIpfsd({
+    hello: (message, child) => child.result(message.id, { ...helloFor(child.args), confinement }),
+  });
+  const argsFor = (policy) =>
+    kind === 'persistent'
+      ? persistentArgs({ dataDir: WIN_DATA_DIR, lockDir: WIN_LOCK_DIR, network: policy })
+      : ephemeralArgs({ network: policy });
+  const client = new IpfsdClient({
+    kind,
+    network,
+    argsFor,
+    command: 'C:\\Program Files\\Freedom\\resources\\freedom-ipfsd\\freedom-ipfsd.exe',
+    spawn: fake.spawn,
+    shellVersion: '9.9.9',
+    serviceVersion: PINNED_IPFSD_VERSION,
+    log: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
+  });
+  return { client, fake };
+}
+
+test("Windows's step-2 report from freedom-ipfsd 0.6.0: the token, its gaps and memory cap; no walk or mitigations in the public part", async () => {
+  const ipc =
+    "the restricted token limits local IPC only through each object's ACL: system pipes and RPC that grant Users or Everyone stay reachable, so nothing is claimed (design 0010, D4)";
+  const processes = {
+    'persistent, direct': ['persistent', DIRECT, 'none', { ipc }, { changed: 1 }],
+    'ephemeral, socks5': [
+      'ephemeral',
+      SOCKS5,
+      'unavailable',
+      { ipc, network: NO_NETWORK_RULE },
+      { changed: 0 },
+    ],
+  };
+  expect(Object.keys(STEP2_REPORTS)).toEqual(Object.keys(processes));
+  for (const [name, line] of Object.entries(STEP2_REPORTS)) {
+    const confinement = JSON.parse(line);
+    const [kind, network, networkStatus, reasons, walked] = processes[name];
+    // What the service sent besides the public part: the walk (for the
+    // service's own log) and the mitigations.
+    const { walk, mitigations, ...reported } = confinement;
+    expect([name, walk]).toEqual([
+      name,
+      {
+        ...walked,
+        skipped: 0,
+        reparse_points: 0,
+        linked_outside: 0,
+        refused: 0,
+        without_acls: 0,
+        finished: true,
+      },
+    ]);
+    expect(mitigations).toEqual({
+      dynamic_code: 'set',
+      extension_points: 'set',
+      image_load: 'set',
+    });
+    const kept = {
+      mechanism: 'restricted-token+job',
+      files: 'partial',
+      exec: 'partial',
+      ipc: 'unavailable',
+      network: networkStatus,
+      gaps: ['acl_grants', 'attributes', 'parent_process'],
+      reasons,
+      // Off Linux, no resolution.
+      resolution: null,
+      memory_cap: 2147483648,
+    };
+    expect([name, validConfinement(confinement)]).toEqual([name, kept]);
+    expect([name, validConfinement(confinement)]).toEqual([
+      name,
+      { ...reported, resolution: null },
+    ]);
+    expect(Object.hasOwn(validConfinement(confinement), 'walk')).toBe(false);
+    expect(Object.hasOwn(validConfinement(confinement), 'mitigations')).toBe(false);
+    expect(confinementLog(validConfinement(confinement))).toEqual({
+      mechanism: 'restricted-token+job',
+      files: 'partial',
+      exec: 'partial',
+      ipc: 'unavailable',
+      network: networkStatus,
+      gaps: ['acl_grants', 'attributes', 'parent_process'],
+      resolution: null,
+      memory_cap: 2147483648,
+    });
+    // The process's hello, as main validates it.
+    const hello = {
+      ...HELLO,
+      kind,
+      network,
+      confinement,
+    };
+    expect([name, validHello(hello, kind, network, PINNED_IPFSD_VERSION)]).toEqual([
+      name,
+      { ...HELLO, kind, network, confinement: kept },
+    ]);
+    // Main's state for the process, on Windows: the hello it keeps names
+    // the token.
+    const { client, fake } = windowsClient(kind, network, confinement);
+    await expect(client.start()).resolves.toMatchObject({ kind, confinement: kept });
+    expect([name, client.hello.confinement]).toEqual([name, kept]);
+    const [{ args }] = fake.spawned;
+    if (kind === 'persistent') {
+      expect(args.slice(0, 5)).toEqual([
+        'serve',
+        '--data-dir',
+        WIN_DATA_DIR,
+        '--lock-dir',
+        WIN_LOCK_DIR,
+      ]);
+      expect([WIN_DATA_DIR, WIN_LOCK_DIR].every((dir) => path.win32.isAbsolute(dir))).toBe(true);
+    } else {
+      expect(args).not.toContain('--data-dir');
+      expect(args).not.toContain('--lock-dir');
+    }
+    await client.stop();
+  }
+});
+
+test("Windows's step-1 fallback from freedom-ipfsd 0.6.0 is still taken, and named as step 1: the job alone", async () => {
+  const { mitigations, ...reported } = STEP1_FALLBACK;
+  expect(mitigations).toBeDefined();
+  const step1 = { ...reported, resolution: null };
+  expect(validConfinement(STEP1_FALLBACK)).toEqual(step1);
+  expect(confinementLog(validConfinement(STEP1_FALLBACK))).toEqual({
+    mechanism: 'job',
+    files: 'unavailable',
+    exec: 'partial',
+    ipc: 'unavailable',
+    network: 'none',
+    gaps: ['parent_process'],
+    resolution: null,
+    memory_cap: 2147483648,
+  });
+  // The persistent process's walk stopped unfinished (its first walk over
+  // a large data directory, R6): `files` blocked, with the broker's reason.
+  const unfinished =
+    'the ACL walk of the read-write grants stopped unfinished: its time budget ran out, after writing 4096 entries; the next start resumes it; served on step 1';
+  const blocked = {
+    ...STEP1_FALLBACK,
+    files: 'blocked',
+    reasons: { ...STEP1_FALLBACK.reasons, files: unfinished },
+  };
+  expect(validConfinement(blocked)).toMatchObject({
+    mechanism: 'job',
+    files: 'blocked',
+    reasons: { files: unfinished },
+  });
+  for (const confinement of [STEP1_FALLBACK, blocked]) {
+    const { client } = windowsClient('persistent', DIRECT, confinement);
+    await expect(client.start()).resolves.toMatchObject({
+      confinement: { mechanism: 'job', files: confinement.files },
+    });
+    expect(client.hello.confinement.mechanism).toBe('job');
+    expect(client.hello.confinement.reasons.files).toBe(confinement.reasons.files);
+    await client.stop();
+  }
 });
 
 test("outside Electron (a script), `require('electron')` has no app: the dev path, and the override", () => {
