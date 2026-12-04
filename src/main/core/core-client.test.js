@@ -24,7 +24,13 @@ const {
   POOL_BYTES,
   POOL_EXEMPT_BYTES,
 } = require('./core-client');
-const { REQUIREMENT_UNMET } = require('./service-client');
+const { REQUIREMENT_UNMET, validConfinement, confinementLog } = require('./service-client');
+const {
+  STEP2_REPORT,
+  STEP1_FALLBACKS,
+  IPC_THROUGH_ACLS,
+  NO_NETWORK_RULE,
+} = require('../../../test/helpers/cored-windows-confinement');
 const {
   encodeBegin,
   encodeCredit,
@@ -205,8 +211,8 @@ function makeClient(handlers, options = {}) {
   const log = options.log || quietLog();
   const client = new CoreClient({
     spawn,
-    command: '/bin/freedom-cored',
-    args: ['serve'],
+    command: options.command ?? '/bin/freedom-cored',
+    args: options.args ?? ['serve'],
     log,
     grantRoot: options.grantRoot ?? os.tmpdir(),
     userDataDir: options.userDataDir,
@@ -281,7 +287,7 @@ describe('CoreClient', () => {
     expect(error.message).toBe('Vault is locked');
   });
 
-  // freedom-core design 0012, APR-3: the pinned core (0.38.0, as every core
+  // freedom-core design 0012, APR-3: the pinned core (0.39.0, as every core
   // from 0.14.0) requires `grant_root`, the permission files' directory; APB-2
   // moves the dApp file to the core and APB-3 Swarm's and Radicle's
   // (`grant_moved`): x402's too, from X402-2.
@@ -451,6 +457,145 @@ describe('CoreClient', () => {
     ],
   ])('a confinement report that is %s fails the hello', (_name, confinement) => {
     expect(coreInternal.validHello(helloResult({ confinement }))).toBeNull();
+  });
+
+  /**
+   * A client on Windows, as core-process.js makes it there, over a core
+   * whose hello (cored 0.39.0's) reports `confinement`: `serve` from the
+   * resources' freedom-cored.exe, on main's absolute directories (0.39.0
+   * refuses relative ones, exit 64).
+   */
+  const WIN_COMMAND = 'C:\\Program Files\\Freedom\\resources\\freedom-cored\\freedom-cored.exe';
+  const WIN_IDENTITY = 'C:\\Users\\u\\AppData\\Roaming\\Freedom\\identity';
+  const WIN_LOCKS = 'C:\\Users\\u\\AppData\\Roaming\\Freedom\\locks';
+  function windowsClient(confinement) {
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    return makeClient(
+      [
+        (message, core) => {
+          if (message.method === 'core.hello') {
+            // It exits once main has closed its stdin, as the core does.
+            core.once('stdin-closed', () => core.exit(0));
+            core.reply({
+              type: 'response',
+              id: message.id,
+              result: helloResult({ core_version: '0.39.0', confinement }),
+            });
+          } else if (message.method === 'core.shutdown') {
+            core.reply({ type: 'response', id: message.id, result: {} });
+          }
+        },
+      ],
+      {
+        command: WIN_COMMAND,
+        args: ['serve', '--data-dir', WIN_IDENTITY, '--lock-dir', WIN_LOCKS],
+      }
+    );
+  }
+
+  describe('on Windows', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    afterEach(() => Object.defineProperty(process, 'platform', platform));
+
+    // WSB-9 (freedom-core design 0010, D4): from cored-v0.39.0, `serve`
+    // relaunches itself under the restricted token. Main keeps the report's
+    // public part, as for every OS's, and logs it.
+    test('the step-2 report from cored-v0.39.0: the token and its gaps; no walk, mitigations or memory cap in the public part', async () => {
+      const confinement = JSON.parse(STEP2_REPORT);
+      // What the core sent besides the public part: the walk (for its own
+      // log) and the mitigations.
+      const { walk, mitigations, ...reported } = confinement;
+      expect(walk).toEqual({
+        changed: 5,
+        skipped: 0,
+        reparse_points: 0,
+        linked_outside: 0,
+        refused: 0,
+        without_acls: 0,
+        finished: true,
+      });
+      expect(mitigations).toEqual({
+        dynamic_code: 'set',
+        extension_points: 'set',
+        image_load: 'set',
+      });
+      const kept = {
+        mechanism: 'restricted-token+job',
+        files: 'partial',
+        exec: 'partial',
+        ipc: 'unavailable',
+        network: 'unavailable',
+        gaps: ['acl_grants', 'attributes', 'parent_process'],
+        reasons: { ipc: IPC_THROUGH_ACLS, network: NO_NETWORK_RULE },
+        // Off Linux, no resolution; the core's job has no memory cap.
+        resolution: null,
+      };
+      const valid = validConfinement(confinement);
+      expect(valid).toEqual(kept);
+      expect(valid).toEqual({ ...reported, resolution: null });
+      for (const dropped of ['walk', 'mitigations', 'memory_cap']) {
+        expect([dropped, Object.hasOwn(valid, dropped)]).toEqual([dropped, false]);
+      }
+      expect(confinementLog(valid)).toEqual({
+        mechanism: 'restricted-token+job',
+        files: 'partial',
+        exec: 'partial',
+        ipc: 'unavailable',
+        network: 'unavailable',
+        gaps: ['acl_grants', 'attributes', 'parent_process'],
+        resolution: null,
+      });
+      // The hello, as main validates it.
+      expect(
+        coreInternal.validHello(helloResult({ core_version: '0.39.0', confinement })).confinement
+      ).toEqual(kept);
+      // Main's state for the core, on Windows: the hello it keeps names the
+      // token.
+      const { client, spawn } = windowsClient(confinement);
+      await expect(client.start()).resolves.toMatchObject({
+        core_version: '0.39.0',
+        confinement: kept,
+      });
+      expect(client.hello.confinement).toEqual(kept);
+      const [command, args] = spawn.mock.calls[0];
+      expect(command).toBe(WIN_COMMAND);
+      expect(args.slice(0, 5)).toEqual([
+        'serve',
+        '--data-dir',
+        WIN_IDENTITY,
+        '--lock-dir',
+        WIN_LOCKS,
+      ]);
+      expect([WIN_IDENTITY, WIN_LOCKS].every((dir) => path.win32.isAbsolute(dir))).toBe(true);
+      await client.stop();
+    });
+
+    // T12: a broker that can't relaunch serves on step 1 itself, and main
+    // takes that report too.
+    test.each(Object.entries(STEP1_FALLBACKS))(
+      'the step-1 fallback from cored-v0.39.0 (%s) is still taken, and named as step 1: the job alone',
+      async (_name, fallback) => {
+        const { mitigations, ...reported } = fallback;
+        expect(mitigations).toBeDefined();
+        const valid = validConfinement(fallback);
+        expect(valid).toEqual({ ...reported, resolution: null });
+        expect(confinementLog(valid)).toEqual({
+          mechanism: 'job',
+          files: fallback.files,
+          exec: 'partial',
+          ipc: 'unavailable',
+          network: 'unavailable',
+          gaps: ['parent_process'],
+          resolution: null,
+        });
+        const { client } = windowsClient(fallback);
+        await expect(client.start()).resolves.toMatchObject({
+          confinement: { mechanism: 'job', files: fallback.files },
+        });
+        expect(client.hello.confinement.reasons.files).toBe(fallback.reasons.files);
+        await client.stop();
+      }
+    );
   });
 
   // freedom-core design 0013, "One writer per store": the build names

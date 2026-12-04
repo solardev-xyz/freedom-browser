@@ -1,6 +1,6 @@
 /**
  * The app's core client speaks protocol 2 (freedom-core design 0009, step
- * 6), the only one the pinned core (0.38.0) takes, so `shell.dweb_get` is
+ * 6), the only one the pinned core (0.39.0) takes, so `shell.dweb_get` is
  * registered and the `dweb.verify` verifier attaches.
  * Every 0009 feature in main waits for that verifier: the captured
  * backends' `verify`, `unsupported` and `strict`, the error page, and
@@ -54,10 +54,14 @@ const { DwebVerifier, dwebVerifier } = require('./dweb-verify');
 const core = require('./core-process');
 const log = require('../logger');
 const { prepareRadicleDataDir } = require('../profile-paths');
+const {
+  STEP2_REPORT,
+  STEP1_FALLBACKS,
+} = require('../../../test/helpers/cored-windows-confinement');
 
 const HELLO = {
   protocol: PROTOCOL_VERSION_STREAMS,
-  core_version: '0.38.0',
+  core_version: '0.39.0',
   capabilities: ['streams', 'fragments'],
   node_recovery: null,
   safe3: true,
@@ -166,7 +170,7 @@ test('the app speaks protocol 2 to the core, and the dweb shell and verifier att
   log.warn.mockClear();
   client.emit('ready', { ...HELLO, store_moved: [], confinement: report });
   expect(log.info).toHaveBeenCalledWith('[Core] confinement', {
-    core_version: '0.38.0',
+    core_version: '0.39.0',
     mechanism: 'seatbelt',
     files: 'partial',
     exec: 'enforced',
@@ -190,6 +194,52 @@ test('the app speaks protocol 2 to the core, and the dweb shell and verifier att
   client.emit('ready', { ...HELLO, core_version: '0.27.0', store_moved: [], confinement: null });
   expect(log.warn).toHaveBeenCalledWith('[Core] the core reported no confinement', {
     core_version: '0.27.0',
+  });
+  // Windows from cored-v0.39.0 (WSB-9, freedom-core design 0010, D4): the
+  // restricted token's step-2 report, as the hello keeps it. The line names
+  // the token and its gaps, the warning what it leaves partial or
+  // unclaimed; neither carries the reasons' text, the walk or the
+  // mitigations.
+  const token = client.service.validHello({ ...HELLO, confinement: JSON.parse(STEP2_REPORT) });
+  log.info.mockClear();
+  log.warn.mockClear();
+  client.emit('ready', { ...token, store_moved: [] });
+  const tokenGaps = ['acl_grants', 'attributes', 'parent_process'];
+  expect(log.info).toHaveBeenCalledWith('[Core] confinement', {
+    core_version: '0.39.0',
+    mechanism: 'restricted-token+job',
+    files: 'partial',
+    exec: 'partial',
+    ipc: 'unavailable',
+    network: 'unavailable',
+    gaps: tokenGaps,
+    resolution: null,
+  });
+  expect(log.warn).toHaveBeenCalledTimes(1);
+  expect(log.warn).toHaveBeenCalledWith('[Core] confinement not enforced', {
+    mechanism: 'restricted-token+job',
+    files: 'partial',
+    exec: 'partial',
+    ipc: 'unavailable',
+    network: 'unavailable',
+    gaps: tokenGaps,
+  });
+  // Its broker serving on step 1 (T12): the job alone, `files` blocked.
+  const fallback = client.service.validHello({
+    ...HELLO,
+    confinement: STEP1_FALLBACKS['a refused relaunch'],
+  });
+  log.info.mockClear();
+  client.emit('ready', { ...fallback, store_moved: [] });
+  expect(log.info).toHaveBeenCalledWith('[Core] confinement', {
+    core_version: '0.39.0',
+    mechanism: 'job',
+    files: 'blocked',
+    exec: 'partial',
+    ipc: 'unavailable',
+    network: 'unavailable',
+    gaps: ['parent_process'],
+    resolution: null,
   });
 
   // Each spawn waits for the Radicle home's preparation, then spawns with
