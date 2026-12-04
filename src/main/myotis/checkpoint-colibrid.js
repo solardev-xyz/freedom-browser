@@ -56,6 +56,7 @@
 
 const defaultLog = require('../logger');
 const { ColibridClient } = require('../ens/colibrid-client');
+const { confinementLog } = require('../core/service-client');
 const {
   checkpointError,
   networkFor,
@@ -275,7 +276,13 @@ function acquireColibridCheckpoint(chainId, { signal, onDiagnostic } = {}, depen
     };
 
     const run = async () => {
-      await client.start();
+      const hello = await client.start();
+      // What the process got (design 0010, "Reporting"), as colibri-service.js
+      // logs its lanes' processes at each spawn.
+      deps.log.info(
+        `[colibri] chain ${chainId} checkpoint freedom-colibrid confinement`,
+        confinementLog(hello.confinement)
+      );
       if (finishing) return null;
       const reply = await client.checkpoint(
         { minLatestBlockTs: Math.floor(now() / 1000) - FRESHNESS_S, answerRoot, onRefused },
