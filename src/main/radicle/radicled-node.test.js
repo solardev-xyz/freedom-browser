@@ -49,8 +49,10 @@ const {
 const { fakeTorEndpoint } = require('../../../test/helpers/fake-tor-endpoint');
 const { RadicleNetwork } = require('./radicle-network');
 
-const HOME = path.join('app-data', 'Freedom', 'R', '1');
-const LOCK_DIR = path.join('app-data', 'Freedom', 'locks');
+// Absolute, as main passes them: from freedom-radicled 0.4.0, serve refuses
+// a relative --home or --lock-dir (exit 64).
+const HOME = path.resolve('/app-data/Freedom/R/1');
+const LOCK_DIR = path.resolve('/app-data/Freedom/locks');
 // What the core's seal answers: HPKE's encapsulated key and the sealed key
 // with its tag, base64 (0008, "The sealed release").
 const SEALED = Object.freeze({

@@ -712,6 +712,7 @@ describe('copyleft', () => {
       'radicled-v0.1.4': [['colored', '2.2.0']],
       'radicled-v0.2.0': [['colored', '2.2.0']],
       'radicled-v0.3.0': [['colored', '2.2.0']],
+      'radicled-v0.4.0': [['colored', '2.2.0']],
     },
     // None: every crate colibrid-v0.1.1's notices list is permissive, and
     // colibrid-v0.2.0's notices are byte-identical.
