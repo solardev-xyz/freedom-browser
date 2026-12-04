@@ -87,6 +87,7 @@ const fs = require('fs');
 const path = require('path');
 const log = require('../logger');
 const { ColibridClient, COLIBRID_TEXTS, DEFAULT_DEADLINE_MS } = require('./colibrid-client');
+const { confinementLog } = require('../core/service-client');
 const { DEATH_REASONS } = require('./colibri-markers');
 const { ColibriWorkerError, replyOutcome } = require('./colibri-outcome');
 const { PINNED_COLIBRID_VERSION } = require('./colibrid-pin');
@@ -406,13 +407,18 @@ function spawnProc(proc) {
   client.on('exit', (exit) => onExit(proc, exit));
   client.on('failed', (reason) => onFailed(proc, reason));
   client.start().then(
-    () => onReady(proc),
+    (hello) => onReady(proc, hello),
     () => failReady(proc, unavailable())
   );
 }
 
-function onReady(proc) {
+function onReady(proc, hello) {
   if (proc.state !== 'starting') return;
+  // What the process got (design 0010, "Reporting"): logged at each spawn.
+  log.info(
+    `[colibri] ${laneName(proc.lane)} freedom-colibrid confinement`,
+    confinementLog(hello.confinement)
+  );
   proc.state = 'ready';
   proc.lastUsed = now();
   proc.lane.recycled = false;
