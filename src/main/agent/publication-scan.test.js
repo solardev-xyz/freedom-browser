@@ -166,6 +166,12 @@ describe('seed phrase rule', () => {
     }
   });
 
+  test("BIP-39's whole English list reads as one phrase: every word counts", () => {
+    const findings = scanText('a', wordlist.join(' ')).filter(finding => finding.rule === 'bip39-seed-phrase');
+    expect(findings).toHaveLength(1);
+    expect(findings[0].excerpt).toMatch(/^abandon •••• \(2048 words\)$/);
+  });
+
   test('eleven wordlist words, public test mnemonics and prose do not trip it', () => {
     const phrase = generateMnemonic(wordlist).split(' ');
     expect(rulesIn(phrase.slice(0, 11).join(' '))).not.toContain('bip39-seed-phrase');
