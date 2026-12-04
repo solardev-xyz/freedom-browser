@@ -22,8 +22,10 @@ const { IpfsNetwork } = require('./ipfs-network');
 const { fakeTorEndpoint } = require('../../../test/helpers/fake-tor-endpoint');
 const { fakeIpfsd, statsResult, startRefusal, HELLO } = require('../../../test/helpers/fake-ipfsd');
 
-const DATA_DIR = path.join('profile', 'ipfs-data', 'freedom-ipfs');
-const LOCK_DIR = path.join('app-data', 'Freedom', 'locks');
+// Absolute, as main passes them: from freedom-ipfsd 0.6.0, serve refuses a
+// relative one (exit 64).
+const DATA_DIR = path.resolve('/profile/ipfs-data/freedom-ipfs');
+const LOCK_DIR = path.resolve('/app-data/Freedom/locks');
 const CID = 'bafkreigh2akiscaildcqabsyg3dfr6chu3fgpregiymsck7e7aqa4s52zy';
 
 /** Timers that run only when the test advances the clock. */
