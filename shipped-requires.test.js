@@ -47,12 +47,20 @@ const CONSTANT = /\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*['"]([^'"]+)['"]/g;
 // (`require(tabId) {`), isn't one.
 const DYNAMIC = /(?<![.\w$])(?:require|import)\(\s*([^'"`\s)][^)]*)\)(?!\s*\{)/g;
 
-// Packages shipped code finds by path rather than by require, each with the
-// file that does it and the name as written there. mcp-connections.js locates
-// @earendil-works/pi-mcp through pi-coding-agent's resolver and imports its
-// entry files by URL.
+// Packages shipped code finds by path rather than by require: the file that
+// does it, the name as written there, and each dynamic load that uses the
+// path, as DYNAMIC matches it. Only those exact loads are exempt; any other
+// in the file still fails. mcp-connections.js locates @earendil-works/pi-mcp
+// through pi-coding-agent's resolver and imports its entry files by URL.
 const LOCATED_BY_PATH = [
-  { name: '@earendil-works/pi-mcp', file: 'src/main/agent/mcp-connections.js' },
+  {
+    name: '@earendil-works/pi-mcp',
+    file: 'src/main/agent/mcp-connections.js',
+    loads: [
+      "import(pathToFileURL(path.join(root, metadata.exports['.'].import)",
+      "import(pathToFileURL(path.join(root, metadata.exports['./oauth'].import)",
+    ],
+  },
 ];
 
 /** `{ name, file }` for each package shipped code loads, and the dynamic
@@ -70,12 +78,17 @@ function scan() {
     };
     for (const [, specifier] of source.matchAll(SPECIFIER)) add(specifier);
     const constants = new Map([...source.matchAll(CONSTANT)].map(([, name, value]) => [name, value]));
-    const locates = LOCATED_BY_PATH.some((entry) => entry.file === rel);
+    // Each exempt load counts once: a second copy of it is unchecked too.
+    const exempt = LOCATED_BY_PATH.filter((entry) => entry.file === rel).flatMap((entry) => entry.loads);
     for (const [call, argument] of source.matchAll(DYNAMIC)) {
       const value = constants.get(argument.trim());
+      const at = exempt.indexOf(call);
       if (value !== undefined && BARE.test(value)) add(value);
-      else if (!locates) unchecked.push(`${rel}: ${call.trim()}`);
+      else if (at !== -1) exempt.splice(at, 1);
+      else unchecked.push(`${rel}: ${call.trim()}`);
     }
+    // An exempt load no longer in its file: the list is stale.
+    for (const call of exempt) unchecked.push(`${rel}: listed in LOCATED_BY_PATH but gone: ${call}`);
   }
   for (const { name, file } of LOCATED_BY_PATH) found.push({ name, file });
   return { found, unchecked };
@@ -106,8 +119,9 @@ test('every dynamic load is one the scan can name', () => {
 });
 
 test('each package located by path is still named where it is located', () => {
-  for (const { name, file } of LOCATED_BY_PATH) {
+  for (const { name, file, loads } of LOCATED_BY_PATH) {
     expect(fs.readFileSync(path.join(ROOT, file), 'utf8')).toContain(`'${name}'`);
+    expect(loads.length).toBeGreaterThan(0);
   }
 });
 
