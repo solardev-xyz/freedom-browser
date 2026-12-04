@@ -133,6 +133,27 @@ describe('the one-shot process and its call', () => {
     }
   );
 
+  test("the process's confinement is logged once it has said hello (design 0010, Reporting)", async () => {
+    const f = checkpointFixture(1);
+    const lines = [];
+    const log = { ...quietLog, info: (...args) => lines.push(args) };
+    const { promise } = start(f, { extra: { log } });
+    await promise;
+
+    expect(lines).toContainEqual([
+      '[colibri] chain 1 checkpoint freedom-colibrid confinement',
+      {
+        mechanism: 'landlock-4+seccomp',
+        files: 'enforced',
+        exec: 'enforced',
+        ipc: 'partial',
+        network: 'enforced',
+        gaps: ['signals'],
+        resolution: null,
+      },
+    ]);
+  });
+
   test("the proof is main's own POST to the chain's prover, through the hop: the pinned version, zk_proof, nothing from the service", async () => {
     const f = checkpointFixture(100);
     const { promise, fake } = start(f);
