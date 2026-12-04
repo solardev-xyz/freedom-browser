@@ -13,14 +13,18 @@
 // with a true positive and a placeholder that must not match.
 
 const path = require('path');
-const { wordlist: BIP39_ENGLISH } = require('@scure/bip39/wordlists/english.js');
+// BIP-39's English list from ethers, which ships: @scure/bip39 is a
+// devDependency in this branch (the JS vault moved to the core), so it isn't
+// in the packaged app (shipped-requires.test.js).
+const { LangEn } = require('ethers/wordlists');
 const { historyContainsSecret } = require('./workspace-history-policy');
 
 const MAX_FINDINGS = 200;
 // Caps warnings only: every secret in a file is listed, because one the card
 // never shows could not be held back (capFindings refuses more than MAX_FINDINGS).
 const MAX_WARNINGS_PER_FILE = 25;
-const BIP39_WORDS = new Set(BIP39_ENGLISH);
+const BIP39_ENGLISH = LangEn.wordlist();
+const BIP39_WORDS = new Set(Array.from({ length: 2048 }, (_, i) => BIP39_ENGLISH.getWord(i)));
 const MIN_SEED_WORDS = 12;
 
 const FINDING_KINDS = Object.freeze(['secret', 'personal', 'metadata', 'scope', 'third-party']);
