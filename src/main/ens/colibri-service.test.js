@@ -152,7 +152,7 @@ async function world({ request = serveLater(), ...script } = {}) {
     spawn,
     command: '/bin/freedom-colibrid',
     lockDir: '/profile/locks',
-    serviceVersion: '0.1.1',
+    serviceVersion: '0.2.0',
     parentPid: 4242,
     shellVersion: '9.9.9',
     checkGrant: (dir, chain) => {
