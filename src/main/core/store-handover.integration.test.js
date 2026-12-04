@@ -39,6 +39,8 @@ const {
   watchWrites,
   SET_A_WRITES,
 } = require('../../../test/helpers/store-handover');
+const { confinementLog } = require('./service-client');
+const { PINNED_RELEASE_TAG } = require('../../../scripts/fetch-freedom-cored');
 
 const { current, previous } = coredBinaries();
 const describeIfCurrent = current && fs.existsSync(current) ? describe : describe.skip;
@@ -122,6 +124,24 @@ describeIfCurrent('the set-A stores before any moves, on the pinned freedom-core
   afterAll(async () => {
     await core?.stop();
     if (root) fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  // The confinement the pinned core got, for the run's log, on absolute
+  // directories as main passes them (from 0.39.0, `serve` refuses relative
+  // ones, exit 64). On Windows from 0.39.0 that is the restricted token with
+  // its job (freedom-core design 0010, D4), or the job alone where its
+  // broker served on step 1 (T12).
+  test("the pinned core's confinement, on absolute directories, for the run's log", () => {
+    const dirs = [path.join(root, 'identity'), path.join(root, 'locks')];
+    expect(dirs.every((dir) => path.isAbsolute(dir))).toBe(true);
+    const { hello } = core;
+    expect(hello.confinement).not.toBeNull();
+    console.log(
+      `freedom-cored ${hello.core_version} serve confinement on ${process.platform}: ${JSON.stringify(confinementLog(hello.confinement))}`
+    );
+    if (process.platform === 'win32' && `cored-v${hello.core_version}` === PINNED_RELEASE_TAG) {
+      expect(['restricted-token+job', 'job']).toContain(hello.confinement.mechanism);
+    }
   });
 
   test("the build's hello names its stores, in STORES order, and the echo has them all", async () => {
