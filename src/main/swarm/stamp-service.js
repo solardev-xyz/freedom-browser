@@ -98,6 +98,15 @@ function normalizeBatch(batch, raw = null) {
     // The relay the node uploads this batch's chunks through (Ant's relay
     // upload mode, freedom-hq/ant#345), or null when it pushes them itself.
     relay: typeof raw?.relay === 'string' ? raw.relay : null,
+    // How full the fullest collision bucket is, 0 to 1 (bee-js's `usage`).
+    // The batch takes no new chunks at 1, so this is how close it is to
+    // full; it overstates what was stored, up to 2^bucketDepth times.
+    fullness: Math.min(1, Math.max(0, usageRaw)),
+    // How many chunks the node stamped with the batch, each once (Ant's
+    // `stampedChunks`, freedom-hq/pinnow#17), or null when the node
+    // doesn't say.
+    stampedChunks:
+      Number.isSafeInteger(raw?.stampedChunks) && raw.stampedChunks >= 0 ? raw.stampedChunks : null,
   };
 }
 

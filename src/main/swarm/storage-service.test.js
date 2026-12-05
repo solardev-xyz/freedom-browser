@@ -378,6 +378,8 @@ describe('swarm_getStorageStatus', () => {
           usable: true,
           sizeBytes: 1000,
           remainingBytes: 250,
+          fullness: 0.75,
+          stampedChunks: null,
           ttlSeconds: 86_400,
           expiresApprox: '2026-12-01T00:00:00.000Z',
           relay: 'wss://r.example/chunks/stream',
@@ -392,6 +394,7 @@ describe('swarm_getStorageStatus', () => {
         depth: 22,
         capacityBytes: 1000,
         usedBytes: 750,
+        fullness: 0.75,
         expiresAt: '2026-12-01T00:00:00.000Z',
         relay: 'wss://r.example/chunks/stream',
         usable: true,
@@ -403,12 +406,37 @@ describe('swarm_getStorageStatus', () => {
         depth: null,
         capacityBytes: 0,
         usedBytes: 0,
+        fullness: 0,
         expiresAt: null,
         relay: null,
         usable: false,
         reason: 'not-on-node',
       },
     ]);
+  });
+
+  // freedom-hq/pinnow#17: 40 kB in a fresh depth-20 batch put one chunk in
+  // some buckets, a 16th of a bucket each. usedBytes is what was stamped
+  // (the SWIP's "stamps issued × 4096"); fullness keeps the fullest bucket.
+  test('usedBytes is what the node stamped; fullness is the fullest bucket', () => {
+    const { normalizeBatch } = jest.requireActual('./stamp-service');
+    const beeJs = { batchID: BATCH, depth: 20, usable: true, usage: 1 / 16 };
+    const counted = normalizeBatch(beeJs, { usable: true, stampedChunks: 12 });
+    const [status] = storage.storageStatus([{ batchId: BATCH, relay: null }], [counted], OWNER);
+    expect(status).toMatchObject({
+      capacityBytes: 687_620_000,
+      usedBytes: 12 * 4096,
+      fullness: 1 / 16,
+      usable: true,
+    });
+    // A node that doesn't count: the fullest bucket's figure, as before.
+    const [old] = storage.storageStatus(
+      [{ batchId: BATCH, relay: null }],
+      [normalizeBatch(beeJs, { usable: true })],
+      OWNER
+    );
+    expect(old.usedBytes).toBe(687_620_000 - Math.ceil(687_620_000 * (15 / 16)));
+    expect(old.fullness).toBe(1 / 16);
   });
 
   // R1-M2: only a node that says so (Ant's `propagating`) makes a batch

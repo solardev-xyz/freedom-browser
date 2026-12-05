@@ -84,6 +84,8 @@ describe('stamp-service', () => {
         ttlSeconds: 2592000,
         expiresApprox: '2026-04-14T00:00:00.000Z',
         relay: null,
+        fullness: 0.255,
+        stampedChunks: null,
       });
     });
 
@@ -125,6 +127,8 @@ describe('stamp-service', () => {
         ttlSeconds: 86400,
         expiresApprox: null,
         relay: null,
+        fullness: 0.5,
+        stampedChunks: null,
       });
     });
 
@@ -179,6 +183,20 @@ describe('stamp-service', () => {
       expect(batch).toMatchObject(expected);
       // bee-js's clamp: the TTL alone can't tell an expired batch.
       expect(batch.ttlSeconds).toBe(1);
+    });
+
+    // freedom-hq/pinnow#17: what was stored (Ant's count) apart from how
+    // full the fullest bucket is (bee-js's usage).
+    test("reads the node's stamped-chunk count, and how full the fullest bucket is", () => {
+      const batch = makeBatch({ depth: 20, usage: 1 / 16 });
+      expect(normalizeBatch(batch, { usable: true, stampedChunks: 10 })).toMatchObject({
+        stampedChunks: 10,
+        fullness: 1 / 16,
+      });
+      for (const stampedChunks of [undefined, null, -1, 1.5, '10']) {
+        expect(normalizeBatch(batch, { usable: true, stampedChunks }).stampedChunks).toBeNull();
+      }
+      expect(normalizeBatch(batch).stampedChunks).toBeNull();
     });
 
     test('without a raw entry a batch is neither propagating nor expired', () => {
@@ -236,6 +254,8 @@ describe('stamp-service', () => {
         ttlSeconds: 2592000,
         expiresApprox: '2026-04-14T00:00:00.000Z',
         relay: null,
+        fullness: 0.255,
+        stampedChunks: null,
       });
     });
 

@@ -818,6 +818,7 @@ async function addBatchLocked(params, origin, meta) {
         depth: described.value.depth,
         capacityBytes: 0,
         usedBytes: 0,
+        fullness: 0,
         expiresAt: described.value.expiresAt,
         relay,
         usable: false,
