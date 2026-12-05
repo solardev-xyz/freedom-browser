@@ -81,7 +81,7 @@ freedom-radicled (Radicle service)
   (https://github.com/solardev-xyz/git2-rs at commit
   39fe2663a093959ad166f0325409d7d8f921cbfa). To relink freedom-radicled
   against a modified libgit2 or LibXDiff, its complete source is
-  https://github.com/solardev-xyz/freedom-core at the tag radicled-v0.4.0
+  https://github.com/solardev-xyz/freedom-core at the tag radicled-v0.4.1
   (services/freedom-radicled, with its Cargo.lock; RELEASING.md describes
   the build).
   It includes colored 2.2.0, unmodified, under the Mozilla Public License
