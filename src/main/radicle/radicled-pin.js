@@ -12,6 +12,6 @@
  * guard (`radicled-pin.test.js`) fails when they differ.
  */
 
-const PINNED_RADICLED_VERSION = '0.4.0';
+const PINNED_RADICLED_VERSION = '0.4.1';
 
 module.exports = { PINNED_RADICLED_VERSION };
