@@ -26,6 +26,16 @@
 // harness's fixed operations instead (`electronApp.appFacts()` /
 // `electronApp.testOp()`, see src/main/test-harness.js), and everything else
 // through the chrome window like any renderer spec.
+//
+// Downloads stay the app's. `connectOverCDP` takes them over by default: it
+// sends `Browser.setDownloadBehavior` (`allowAndName`, into Playwright's own
+// artifacts directory), and Chromium then saves every download there under a
+// GUID, past the app's `will-download` save path. A packaged run would never
+// exercise the app's download path, and a driver on another machine sends a
+// directory of its own file system: attached from Linux to the Windows
+// desktop, every download from an ipfs:// page came out "interrupted"
+// (2026-12-05). `attach` hands them back, as Playwright's Electron launcher
+// leaves them for a source run (`acceptDownloads: 'internal-browser-default'`).
 
 const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
@@ -106,6 +116,20 @@ const OUTPUT_TAIL_BYTES = 64 * 1024;
 // purpose: a hard kill is reported as such (see live-fixtures' watchProcessExit)
 // rather than hidden, but it should only ever mean "hung".
 const QUIT_TIMEOUT_MS = 90_000;
+
+// Playwright over CDP, with downloads left to the app (see the header).
+async function attach(endpoint, options) {
+  const browser = await chromium.connectOverCDP(endpoint, options);
+  try {
+    const session = await browser.newBrowserCDPSession();
+    await session.send('Browser.setDownloadBehavior', { behavior: 'default' });
+    await session.detach();
+  } catch (error) {
+    await browser.close().catch(() => {});
+    throw error;
+  }
+  return browser;
+}
 
 function waitForExit(child, ms) {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
@@ -286,7 +310,7 @@ async function launchPackagedApp({ executablePath, args = [], env, cwd, timeout 
 
   let browser;
   try {
-    browser = await chromium.connectOverCDP(wsEndpoint, { timeout });
+    browser = await attach(wsEndpoint, { timeout });
   } catch (error) {
     child.kill('SIGKILL');
     throw new Error(`Could not attach over CDP to ${wsEndpoint}: ${error.message}\n${output()}`, {
