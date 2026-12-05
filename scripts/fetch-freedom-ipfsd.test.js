@@ -21,15 +21,15 @@ const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[ke
 const originalExitCode = process.exitCode;
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 const TEST_TAG = 'ipfsd-v0.1.0-test';
-const PINNED_TAG = 'ipfsd-v0.6.0';
-// The SHA256SUMS ipfsd-v0.6.0 published, byte for byte. Its sha256 is the
+const PINNED_TAG = 'ipfsd-v0.6.1';
+// The SHA256SUMS ipfsd-v0.6.1 published, byte for byte. Its sha256 is the
 // pinned digest, so a bump has to replace it along with the tag and digest.
 const PUBLISHED_SUMS = [
-  'e9c0068b6fb64eeb48f1cb31736d0fb6b8e0b68077ad1bfb8e4b0e3e252e750a  freedom-ipfsd-v0.6.0-darwin-amd64.tar.gz',
-  'b77cf2bbd799da7f1bf231f310515d64876f18cebf6fa21ab3556e9a93232f0a  freedom-ipfsd-v0.6.0-darwin-arm64.tar.gz',
-  '6c0553aff7bf5cfa415dc0284df44b2e8c67fc743d8993fab4ffc6250a195cba  freedom-ipfsd-v0.6.0-linux-amd64.tar.gz',
-  '4ac37b09f493ec437b1212ac4a5c97665b3d91bb784d79ad313854711ecb4d73  freedom-ipfsd-v0.6.0-linux-arm64.tar.gz',
-  'd0de8b044d5c24e5dda3fda41a24a66aa491c5f9c8d4572d3fec4746227e8f82 *freedom-ipfsd-v0.6.0-windows-amd64.zip',
+  'd254c1cf91aa81a09f15336141351864ee9436db2295b2168d4df68e32493be9  freedom-ipfsd-v0.6.1-darwin-amd64.tar.gz',
+  '7b76f9c2e27330de93d39289e0d8fb8861d40bfbce2057e37027f7671269248b  freedom-ipfsd-v0.6.1-darwin-arm64.tar.gz',
+  'd0fcb102ea50a1ba362ccb903c8766bda1723d565d9f474dd780cb03464d8b40  freedom-ipfsd-v0.6.1-linux-amd64.tar.gz',
+  '4397036ff294949cb797eec23ef5c15beb41d5903f623b9b0197b5d6db74d190  freedom-ipfsd-v0.6.1-linux-arm64.tar.gz',
+  'a935adcab5529f7bdc7acd88134077066c34e00227b9cd1080992067447e5794 *freedom-ipfsd-v0.6.1-windows-amd64.zip',
   '',
 ].join('\n');
 const noWait = { sleep: () => Promise.resolve(), log: () => {} };
@@ -262,13 +262,13 @@ describe('manifest and asset selection', () => {
   });
 
   test('an ipfsd-v tag names its archives by the version alone', () => {
-    expect(fetcher.archiveVersion(PINNED_TAG)).toBe('v0.6.0');
+    expect(fetcher.archiveVersion(PINNED_TAG)).toBe('v0.6.1');
     // Only the service's prefix is dropped.
     expect(fetcher.archiveVersion('cored-v0.1.0')).toBe('cored-v0.1.0');
     const { release } = releaseFixture(PINNED_TAG);
     for (const target of fetcher.TARGETS) {
       const asset = fetcher.assetFor(release.assets, target, PINNED_TAG);
-      expect(asset.name).toMatch(/^freedom-ipfsd-v0\.6\.0-/);
+      expect(asset.name).toMatch(/^freedom-ipfsd-v0\.6\.1-/);
       // The tag's own spelling is never an archive name.
       const prefixed = {
         ...asset,
@@ -354,7 +354,7 @@ describe('verified installation', () => {
       'Error:',
       expect.objectContaining({
         message: expect.stringMatching(
-          /^Checksum mismatch for freedom-ipfsd-v0\.6\.0-darwin-arm64\.tar\.gz: expected b77cf2bb/
+          /^Checksum mismatch for freedom-ipfsd-v0\.6\.1-darwin-arm64\.tar\.gz: expected 7b76f9c2/
         ),
       })
     );
