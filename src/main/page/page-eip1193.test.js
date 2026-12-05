@@ -1357,6 +1357,38 @@ describe('sends through the relay (0012 APB-4c)', () => {
     expect(env.state.discarded).toEqual([TOKEN]);
   });
 
+  // The core prepares the send through its own chain machine (its
+  // estimate, its fee quote): before the running core's chain data is
+  // configured (as the app starts) it would find the chain unsupported,
+  // and its prompt would show no fee.
+  test("as the app starts, a vault send waits for the core's chain data, then goes to that process alone, and its prompt shows the core's fee", async () => {
+    const { env, paid } = sendSetup();
+    // No Safe listed: nothing about the send is a Safe's.
+    env.state.wallets = DEVICE_WALLETS.filter((wallet) => wallet.type !== 'safe');
+    let release;
+    env.state.chainHold = new Promise((resolve) => {
+      release = resolve;
+    });
+    env.state.chainGen = env.core.generation;
+    const page = env.tab();
+    sending(env, sendAsk, (answer) => tokenSend(answer));
+    const asked = page.ask('eth_sendTransaction', [CALL]);
+    await flush();
+    expect(env.state.chainWaits).toBe(1);
+    expect(env.core.sent).toEqual([]);
+    expect(env.prompts()).toEqual([]);
+    release();
+    await flush();
+    expect(env.core.requestTo).toHaveBeenCalledTimes(1);
+    expect(env.core.requestTo.mock.calls[0][0]).toBe(env.core.generation);
+    expect(env.core.sent[0].params).toMatchObject({ method: 'eth_sendTransaction', params: [CALL], world: { paused: false } });
+    const [shown] = env.prompts();
+    expect(shown.view.fee).toEqual(FEE);
+    expect(await env.decide(shown.handle, true, {})).toEqual({ ok: true });
+    expect(await asked).toEqual({ result: SEND_HASH });
+    expect(paid.signed).toHaveLength(1);
+  });
+
   test('a type-2 send: the core\'s two fees pass unchanged, with the nonce the only field added', async () => {
     const { env, paid } = sendSetup();
     const page = env.tab();
@@ -2651,7 +2683,7 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
   // Under `safe3` the core reads the Safe inside the page's request, before
   // its prompt: as the app starts, before the running core's chain data is
   // configured, it would find no Gnosis endpoint (r1 of #1399).
-  test("as the app starts, a send that may be a Safe's waits for the core's chain data before it goes; then it goes, with the world read again, and prompts", async () => {
+  test("as the app starts, a Safe's send waits for the core's chain data before it goes; then it goes, with the world read after the wait, and prompts", async () => {
     const { env } = coreSetup();
     let release;
     env.state.chainHold = new Promise((resolve) => {
@@ -2683,27 +2715,49 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
     expect((await asked).error.code).toBe(4001);
   });
 
-  test("no other request waits for the core's chain data: a send on another chain, a send while no Safe is listed, a Safe's signature, a read", async () => {
+  test("as the app starts, only a read or a send waits for the core's chain data: a send on another chain or while no Safe is listed too; a Safe's signature, eth_chainId, eth_accounts and a connect don't", async () => {
     const { env } = coreSetup();
-    env.state.chainHold = new Promise(() => {});
+    let release;
+    env.state.chainHold = new Promise((resolve) => {
+      release = resolve;
+    });
+    env.state.chainGen = env.core.generation;
     env.core.script = async () => ({ result: '0x1' });
     const page = env.tab();
-    // Chain 1 (the window's): a Safe signs on Gnosis only.
-    env.state.selected.set(1, 1);
-    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: '0x1' });
-    env.state.selected.delete(1);
     expect(await page.ask('personal_sign', [MESSAGE, SAFE_ADDRESS])).toEqual({ result: '0x1' });
     expect(await page.ask('eth_chainId', [])).toEqual({ result: '0x1' });
+    expect(await page.ask('eth_accounts', [])).toEqual({ result: '0x1' });
+    expect(await page.ask('eth_requestAccounts', [])).toEqual({ result: '0x1' });
+    expect(env.state.chainWaits).toBe(0);
+    // Asked while the window is on chain 1, where no Safe signs: it waits too.
+    env.state.selected.set(1, 1);
+    const elsewhere = page.ask('eth_sendTransaction', [CALL]);
+    await flush();
+    env.state.selected.delete(1);
     env.state.wallets = DEVICE_WALLETS.filter((wallet) => wallet.type !== 'safe');
-    expect(await page.ask('eth_sendTransaction', [CALL])).toEqual({ result: '0x1' });
+    const noSafe = page.ask('eth_sendTransaction', [CALL]);
+    const balance = page.ask('eth_getBalance', [ACCOUNT, 'latest']);
+    await flush();
+    expect(env.state.chainWaits).toBe(3);
     expect(env.core.sent.map(({ params }) => params.method)).toEqual([
-      'eth_sendTransaction',
       'personal_sign',
       'eth_chainId',
+      'eth_accounts',
+      'eth_requestAccounts',
+    ]);
+    release();
+    expect(await elsewhere).toEqual({ result: '0x1' });
+    expect(await noSafe).toEqual({ result: '0x1' });
+    expect(await balance).toEqual({ result: '0x1' });
+    // Each to the process whose chain data is configured, alone (a send
+    // reads D12's pause first, so the read may go ahead of it).
+    expect(env.core.sent.slice(4).map(({ params }) => params.method).sort()).toEqual([
+      'eth_getBalance',
+      'eth_sendTransaction',
       'eth_sendTransaction',
     ]);
-    expect(env.state.chainWaits).toBe(0);
-    expect(env.core.requestTo).not.toHaveBeenCalled();
+    expect(env.core.requestTo).toHaveBeenCalledTimes(3);
+    expect(env.core.requestTo.mock.calls.every(([gen]) => gen === env.core.generation)).toBe(true);
   });
 
   // Codex r2 on #1399: the core restarting while the send waits for its
