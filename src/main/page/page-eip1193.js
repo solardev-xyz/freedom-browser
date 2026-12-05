@@ -19,7 +19,10 @@
  *     it: the Identity & Wallet switch, an onchain app's own chain and the
  *     window's, the wallets as main lists them, the registry's networks
  *     (each one's name, whether it has a source, and its native symbol),
- *     the active account, and, for a send only (APB-4c), D12's pause.
+ *     the active account, and, for a send only (APB-4c), D12's pause. A
+ *     read or a send, which the core answers from its own chain data,
+ *     waits until the running core's chain data is configured, and goes to
+ *     that process alone (core/chain.js `chainServingGeneration`).
  *   - **A DNS name over IPNS** (APB-4e, cored 0.21.0's APR-5f): the
  *     PageContext carries the document's `transport_key` (`ipns://` and
  *     the IPNS key), and the core resolves the name itself at each of the
@@ -134,6 +137,7 @@ const { ShellError, REQUIREMENT_UNMET } = require('../core/service-client');
 const { bindingOf, pageContextOf, createCoreRequests, getCoreRequests } = require('./page-core-requests');
 const { txOf, selectorOf } = require('./page-core-sends');
 const { feeCheckError, FEE_CHECK_ASK_AGAIN } = require('../wallet/fee-check');
+const { ETHEREUM_RPC_READS } = require('./page-methods');
 
 // What the chrome's getCurrentChainId falls back to (`page-ethereum.js`).
 const FALLBACK_CHAIN_ID = 100;
@@ -226,6 +230,12 @@ const PROMPT_KEYS = new Set(['request', 'prompt', 'page', 'kind', 'view', 'choic
 // D12's pause is read only for a send's rule (APB-4c): the core reads it
 // nowhere else, and a missing one counts as paused.
 const PAUSE_METHODS = new Set(['eth_sendTransaction']);
+// The methods the core answers from its own chain data (design 0012):
+// the 23 read-only methods, each one read through its chain machine
+// (APR-5b), and a send, which it prepares there (APR-5e-1: its estimate,
+// its fee quote and its fee evidence; a Safe's, under the hello's `safe3`,
+// the Safe's reads too). No other method reads the chain in the core.
+const READS_CHAIN = new Set([...ETHEREUM_RPC_READS, SEND_METHOD]);
 
 function isPlainObject(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -293,21 +303,6 @@ function defaultDependencies() {
       (agentPromptRoute ? agentPromptRoute(guestId, prompt, options) : { handled: false }),
     chainServingGeneration: () => require('../core/chain').chainServingGeneration(),
   };
-}
-
-/**
- * Whether a page's request may be a Safe's send (`world`, `worldFor`'s):
- * `eth_sendTransaction` on Gnosis, the page's chain as the core reads it
- * (its own, else its window's, else Gnosis), while main's wallet list holds
- * a Safe. Under the hello's `safe3` (freedom-core design 0016, C1) the core
- * runs `safe.prepare`'s eight chain reads inside that request before its
- * prompt. Which account sends is the site's grant's, read by the core: any
- * other request, and any send while no Safe is listed, is none.
- */
-function maySendFromSafe(method, world) {
-  if (method !== SEND_METHOD) return false;
-  if ((world.chain || world.window_chain || FALLBACK_CHAIN_ID) !== SAFE_CHAIN_ID) return false;
-  return world.wallets.some((wallet) => wallet?.type === 'safe');
 }
 
 /**
@@ -870,26 +865,29 @@ function createEip1193Relay(deps = {}) {
     const client = read(coreClient, null);
     if (!client) return { error: { code: INTERNAL_ERROR_CODE, message: 'The identity core is not running' } };
     const page = pageOf(context);
-    let world = await worldFor(context, method);
-    // A Safe's send (`maySendFromSafe`) reads the Safe in the core before its
-    // prompt: sent before the running core's chain data is configured (as
-    // the app starts), or to a replacement process whose chain data isn't
-    // configured yet, the core would find no Gnosis endpoint and refuse it
-    // unverified, with no prompt. It waits for the process whose chain data
-    // is configured and goes to it alone (core/chain.js
-    // `chainServingGeneration`, at once once configured; `to`), as main's
-    // own Safe requests do (vault-backend.js `safeProcess`); that process
-    // gone meanwhile, the page gets -32603, nothing sent. The world is read
-    // again after the wait.
+    // A request the core answers from its own chain data (`READS_CHAIN`: a
+    // read, a send) waits for that chain data. Sent before the running
+    // core's chain data is configured (as the app starts, main's first
+    // `chain.configure` waits up to STARTUP_CHECKS_MS for its endpoints'
+    // checks, chain-config.js), or to a replacement process whose chain
+    // data isn't configured yet, the core finds the page's chain
+    // unsupported: a read fails, and so do a send's estimate and fee quote,
+    // so its prompt shows no fee and a site's rule answers it with the
+    // failure; a Safe's send is refused unverified, with no prompt. It
+    // waits for the process whose chain data is configured and goes to it
+    // alone (core/chain.js `chainServingGeneration`, at once once
+    // configured; `to`), as main's own Safe requests do (vault-backend.js
+    // `safeProcess`); that process gone meanwhile, the page gets -32603,
+    // nothing sent. The world is read after the wait.
     let to = null;
-    if (maySendFromSafe(method, world)) {
+    if (READS_CHAIN.has(method)) {
       try {
         to = await chainServingGeneration();
       } catch (err) {
         return failure(err);
       }
-      world = await worldFor(context, method);
     }
+    const world = await worldFor(context, method);
     // A bound document's name is the core's to check (APR-5f): only a core
     // that checks it gets the request, by the hello of the process it is
     // written to (`requires`, checked as the frame is written). Otherwise,
