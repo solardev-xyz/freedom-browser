@@ -1,0 +1,1 @@
+- The storage screen shows who pays for each batch, links storage a site funds back to that site, and warns before a batch expires or fills ([#1406](https://github.com/solardev-xyz/freedom-browser/issues/1406))

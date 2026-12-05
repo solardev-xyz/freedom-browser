@@ -5,15 +5,29 @@
  * and grow options priced in xDAI, and a warning when the chequebook deposit
  * has run dry. Every purchase goes through the publish setup's pay step
  * (publish-setup.js), which the main-process setup service drives.
+ *
+ * A batch a site added with swarm_addBatch (#1406) is that site's to fund:
+ * its card says so, links back to the site, and offers no Make Bigger. Keep
+ * Longer stays, as a quiet "Pay to Keep Longer", for a user who wants to pay
+ * on top. Every card warns when its batch is about to expire, has expired, or
+ * is nearly full.
  */
 
 import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
 import { formatDays, formatStorageSize } from './swarm-readiness.js';
+import { createTab } from '../tabs.js';
 
 const TTL_WARN_SECONDS = 7 * 86400; // 7 days
 const TTL_CRITICAL_SECONDS = 86400; // 1 day
+// The fullest collision bucket's share from which a card says the batch is
+// nearly full: no chunk can be stamped once one bucket is (the SWIP's
+// `fullness`), however little the batch holds overall.
+const NEARLY_FULL = 0.75;
+// What one stamp covers: a stamped chunk is 4096 bytes of storage.
+const CHUNK_BYTES = 4096;
+const SVG_NS = 'http://www.w3.org/2000/svg';
 // A typed number of days for "Keep Longer" is priced once typing pauses.
 const CUSTOM_DAYS_QUOTE_DELAY_MS = 400;
 
@@ -360,12 +374,17 @@ async function startOperation(request) {
 // batches would rebuild the cards on every refresh.
 function cardSignature(batch) {
   const ttl = batch.ttlSeconds;
+  const stored = storedBytes(batch);
   return [
     batch.batchId,
     batch.usable,
     batch.pending,
+    batch.expired === true,
     batch.sizeBytes,
-    batch.usagePercent,
+    stored === null ? batch.usagePercent : formatStoredSize(stored),
+    batch.fullness >= NEARLY_FULL,
+    batch.fundedBy || null,
+    batch.relay || null,
     batch.depth,
     formatDuration(ttl),
     ttl > 0 && ttl < TTL_CRITICAL_SECONDS
@@ -404,76 +423,221 @@ function renderBatchList(stamps, { stale = false } = {}) {
   if (buyMoreBtn) buyMoreBtn.textContent = stamps.length > 0 ? 'Buy More Storage' : 'Buy Storage';
   buyMoreBtn?.classList.toggle('hidden', setupState?.canBuy === false);
 
-  stamps.forEach((batch) => {
-    const card = document.createElement('div');
-    card.className = 'stamp-batch-card';
-    const status = batch.usable ? 'usable' : batch.pending ? 'pending' : 'unusable';
-    if (status === 'unusable') card.classList.add('unusable');
-
-    const statusBadge = document.createElement('div');
-    statusBadge.className = 'stamp-batch-status';
-    statusBadge.dataset.status = status;
-    statusBadge.textContent = { usable: 'Usable', pending: 'Confirming', unusable: 'Not usable' }[
-      status
-    ];
-    card.appendChild(statusBadge);
-
-    // Decimal, like the plans that sold it (#1257).
-    card.appendChild(createRow('Size', formatStorageSize(batch.sizeBytes)));
-    card.appendChild(createRow('Used', `${batch.usagePercent}%`));
-
-    const ttlRow = createRow('Time remaining', formatDuration(batch.ttlSeconds));
-    const ttlValueEl = ttlRow.querySelector('.stamp-batch-value');
-    if (ttlValueEl && batch.ttlSeconds > 0) {
-      if (batch.ttlSeconds < TTL_CRITICAL_SECONDS) {
-        ttlValueEl.classList.add('ttl-critical');
-      } else if (batch.ttlSeconds < TTL_WARN_SECONDS) {
-        ttlValueEl.classList.add('ttl-warn');
-      }
-    }
-    card.appendChild(ttlRow);
-
-    const idRow = document.createElement('div');
-    idRow.className = 'stamp-batch-id';
-    idRow.textContent = batch.batchId
-      ? `${batch.batchId.slice(0, 8)}…${batch.batchId.slice(-8)}`
-      : '--';
-    idRow.title = batch.batchId || '';
-    card.appendChild(idRow);
-
-    if (batch.usable && batch.batchId && setupState?.canBuy !== false) {
-      const actions = document.createElement('div');
-      actions.className = 'stamp-batch-actions';
-
-      const extendBtn = document.createElement('button');
-      extendBtn.type = 'button';
-      extendBtn.className = 'stamp-batch-action-btn';
-      extendBtn.textContent = 'Keep Longer';
-      extendBtn.addEventListener('click', () => showExtensionForm(card, batch, 'duration'));
-      actions.appendChild(extendBtn);
-
-      if (largerSizes(batch).length > 0) {
-        const growBtn = document.createElement('button');
-        growBtn.type = 'button';
-        growBtn.className = 'stamp-batch-action-btn';
-        growBtn.textContent = 'Make Bigger';
-        growBtn.addEventListener('click', () => showExtensionForm(card, batch, 'size'));
-        actions.appendChild(growBtn);
-      }
-
-      card.appendChild(actions);
-    }
-
-    batchListContainer.appendChild(card);
-  });
+  stamps.forEach((batch) => batchListContainer.appendChild(createCard(batch)));
   setActionsLive(!stale);
+}
+
+function createCard(batch) {
+  const card = document.createElement('div');
+  card.className = 'stamp-batch-card';
+  const status = batch.usable ? 'usable' : batch.pending ? 'pending' : 'unusable';
+  if (status === 'unusable') card.classList.add('unusable');
+
+  const statusBadge = document.createElement('div');
+  statusBadge.className = 'stamp-batch-status';
+  statusBadge.dataset.status = status;
+  statusBadge.textContent =
+    status === 'unusable' && batch.expired === true
+      ? 'Expired'
+      : { usable: 'Usable', pending: 'Confirming', unusable: 'Not usable' }[status];
+  card.appendChild(statusBadge);
+
+  // Who pays for it (#1406): the site that added it, or the node itself.
+  const site = siteLabel(batch.fundedBy);
+  card.appendChild(createRow('Paid by', site || 'Your node wallet'));
+  // Decimal, like the plans that sold it (#1257).
+  card.appendChild(createRow('Size', formatStorageSize(batch.sizeBytes)));
+  // What was stored with it, when the node counts its stamps
+  // (freedom-hq/pinnow#17); otherwise how full its fullest bucket is.
+  const stored = storedBytes(batch);
+  card.appendChild(
+    stored === null
+      ? createRow('Used', `${batch.usagePercent}%`)
+      : createRow('Stored', formatStoredSize(stored))
+  );
+
+  const ttlRow = createRow('Time remaining', formatDuration(batch.ttlSeconds));
+  const ttlValueEl = ttlRow.querySelector('.stamp-batch-value');
+  if (ttlValueEl && batch.ttlSeconds > 0) {
+    if (batch.ttlSeconds < TTL_CRITICAL_SECONDS) {
+      ttlValueEl.classList.add('ttl-critical');
+    } else if (batch.ttlSeconds < TTL_WARN_SECONDS) {
+      ttlValueEl.classList.add('ttl-warn');
+    }
+  }
+  card.appendChild(ttlRow);
+  if (batch.relay) card.appendChild(createRow('Relay', relayLabel(batch.relay)));
+
+  const warnings = batchWarnings(batch, site);
+  if (warnings.length > 0) {
+    const wrap = document.createElement('div');
+    wrap.className = 'stamp-batch-warnings';
+    warnings.forEach((text) => wrap.appendChild(warningCallout(text)));
+    card.appendChild(wrap);
+  }
+
+  const idRow = document.createElement('div');
+  idRow.className = 'stamp-batch-id';
+  idRow.textContent = batch.batchId
+    ? `${batch.batchId.slice(0, 8)}…${batch.batchId.slice(-8)}`
+    : '--';
+  idRow.title = batch.batchId || '';
+  card.appendChild(idRow);
+
+  const canExtend = batch.usable && batch.batchId && setupState?.canBuy !== false;
+  if (site) {
+    // The site sells and renews this storage, so its card leads there. A
+    // user who wants to add time themselves still can, from their node
+    // wallet; growing it would change the batch the site manages.
+    const actions = document.createElement('div');
+    actions.className = 'stamp-batch-actions';
+    const manageBtn = document.createElement('button');
+    manageBtn.type = 'button';
+    manageBtn.className = 'stamp-batch-action-btn';
+    // A link, not an operation: a stale list leaves it on (setActionsLive).
+    manageBtn.dataset.link = 'true';
+    manageBtn.textContent = `Manage at ${site}`;
+    manageBtn.title = batch.fundedBy;
+    manageBtn.addEventListener('click', () => createTab(batch.fundedBy));
+    actions.appendChild(manageBtn);
+    card.appendChild(actions);
+    if (canExtend) {
+      // Its own line: the sidebar is too narrow for both side by side.
+      const own = document.createElement('div');
+      own.className = 'stamp-batch-actions';
+      const ownBtn = document.createElement('button');
+      ownBtn.type = 'button';
+      ownBtn.className = 'ui-button ui-button--ghost ui-button--sm stamp-batch-self-extend';
+      ownBtn.textContent = 'Pay to Keep Longer';
+      ownBtn.addEventListener('click', () => showExtensionForm(card, batch, 'duration'));
+      own.appendChild(ownBtn);
+      card.appendChild(own);
+    }
+  } else if (canExtend) {
+    const actions = document.createElement('div');
+    actions.className = 'stamp-batch-actions';
+
+    const extendBtn = document.createElement('button');
+    extendBtn.type = 'button';
+    extendBtn.className = 'stamp-batch-action-btn';
+    extendBtn.textContent = 'Keep Longer';
+    extendBtn.addEventListener('click', () => showExtensionForm(card, batch, 'duration'));
+    actions.appendChild(extendBtn);
+
+    if (largerSizes(batch).length > 0) {
+      const growBtn = document.createElement('button');
+      growBtn.type = 'button';
+      growBtn.className = 'stamp-batch-action-btn';
+      growBtn.textContent = 'Make Bigger';
+      growBtn.addEventListener('click', () => showExtensionForm(card, batch, 'size'));
+      actions.appendChild(growBtn);
+    }
+
+    card.appendChild(actions);
+  }
+  return card;
+}
+
+// The origin a site-funded batch came from, as the card names it: the host
+// of a web origin, any other origin (an ENS name, bzz://…) as it is. Null
+// for a batch the node bought itself.
+function siteLabel(origin) {
+  if (!origin) return null;
+  try {
+    const url = new URL(origin);
+    if (url.protocol === 'https:' || url.protocol === 'http:') return url.host;
+  } catch {
+    // A bare name (myapp.eth) is no URL.
+  }
+  return origin;
+}
+
+function relayLabel(relay) {
+  try {
+    return new URL(relay).host || relay;
+  } catch {
+    return relay;
+  }
+}
+
+/** Bytes stored with the batch, or null when the node doesn't count them. */
+function storedBytes(batch) {
+  return Number.isSafeInteger(batch.stampedChunks) && batch.stampedChunks >= 0
+    ? batch.stampedChunks * CHUNK_BYTES
+    : null;
+}
+
+// formatStorageSize rounds to whole MB; a first upload is often kilobytes.
+function formatStoredSize(bytes) {
+  if (bytes === 0) return 'Nothing yet';
+  if (bytes < 1e6) return `${Math.max(1, Math.round(bytes / 1e3))} kB`;
+  return formatStorageSize(bytes);
+}
+
+// What a card warns about: an expiry within TTL_WARN_SECONDS (#1406), an
+// expired batch, and one nearly full. A site-funded batch's warnings point
+// at the site, which renews and resizes it.
+function batchWarnings(batch, site) {
+  if (batch.expired === true) {
+    return [
+      site
+        ? `Expired: ${site} no longer pays for it, so what you stored with it is no longer kept on Swarm.`
+        : 'Expired, so what you stored with it is no longer kept on Swarm.',
+    ];
+  }
+  if (!batch.usable) return [];
+  const warnings = [];
+  const ttl = batch.ttlSeconds;
+  if (ttl > 0 && ttl < TTL_WARN_SECONDS) {
+    const left = formatDuration(ttl);
+    warnings.push(
+      site
+        ? `Expires in ${left} unless ${site} renews it. Check your subscription there.`
+        : `Expires in ${left}. Keep it longer, or what you stored with it stops being kept on Swarm.`
+    );
+  }
+  if (batch.fullness >= NEARLY_FULL) {
+    warnings.push(
+      site
+        ? `Nearly full: once it is, nothing more can be stored with it. ${site} may offer more space.`
+        : 'Nearly full: once it is, nothing more can be stored with it. Make it bigger, or buy more storage.'
+    );
+  }
+  return warnings;
+}
+
+function warningCallout(text) {
+  const callout = document.createElement('div');
+  callout.className = 'ui-callout ui-callout--warning';
+  const icon = document.createElementNS(SVG_NS, 'svg');
+  icon.setAttribute('class', 'ui-callout__icon');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('fill', 'none');
+  icon.setAttribute('stroke', 'currentColor');
+  icon.setAttribute('stroke-width', '2');
+  icon.setAttribute('stroke-linecap', 'round');
+  icon.setAttribute('aria-hidden', 'true');
+  for (const d of ['M12 3l9 16H3z', 'M12 10v4', 'M12 17h.01']) {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', d);
+    icon.appendChild(path);
+  }
+  const body = document.createElement('span');
+  body.className = 'ui-callout__body';
+  body.textContent = text;
+  callout.append(icon, body);
+  return callout;
 }
 
 // Covers an extension form opened while the list was live, too: a reload
 // that then fails must not leave its presets able to start an operation.
 function setActionsLive(live) {
   actionsLive = live;
-  batchListContainer?.querySelectorAll('.stamp-batch-action-btn').forEach((btn) => {
+  const operations = [
+    ...(batchListContainer?.querySelectorAll('.stamp-batch-action-btn') || []),
+    ...(batchListContainer?.querySelectorAll('.stamp-batch-self-extend') || []),
+  ].filter((btn) => btn.dataset.link !== 'true');
+  operations.forEach((btn) => {
     btn.disabled = !live;
     btn.title = live ? '' : 'Available once your storage list is up to date.';
   });
@@ -574,7 +738,12 @@ async function loadExtensionOptions(form, presetRow, statusEl, batch, type) {
   });
 
   const error = options?.error || entries.find((e) => e.option.error)?.option.error;
-  statusEl.textContent = error || 'You pay in xDAI, the same way as for a new plan.';
+  const site = siteLabel(batch.fundedBy);
+  statusEl.textContent =
+    error ||
+    (site
+      ? `You pay in xDAI from your node wallet. This adds time on top of what ${site} pays for.`
+      : 'You pay in xDAI, the same way as for a new plan.');
 }
 
 // "Keep Longer" by any number of days (#1257): a days field and a button

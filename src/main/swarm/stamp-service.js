@@ -6,12 +6,18 @@
  * the renderer receives normalized Freedom batch model objects. Buying, extending and resizing batches, and the chequebook
  * deposit, go through the node's xDAI storage routes instead
  * (publish-setup-service.js), which price and pay for them in one step.
+ *
+ * Each batch also says which site funds it (`fundedBy`): the origin that
+ * added it with swarm_addBatch (swarm-permissions.js), or null for one the
+ * node bought itself. The Storage screen shows it (#1406); a site's own
+ * storage status (storage-service.js storageStatus) never passes it on.
  */
 
 const { ipcMain } = require('electron');
 const { getBee, isPendingStamp, isPropagatingStamp, batchIdKey } = require('./swarm-service');
 const antApi = require('./ant-storage-api');
 const { usableBytesForDepth } = require('./batch-sizes');
+const { findStorageBatchOrigin } = require('./swarm-permissions');
 const log = require('electron-log');
 
 /** Whether the node's raw `/stamps` entry is expired or gone from the chain. */
@@ -125,7 +131,11 @@ async function getStamps() {
   return batches.map((batch) => {
     const id = batch.batchID;
     const hex = id && typeof id.toHex === 'function' ? id.toHex() : String(id || '');
-    return normalizeBatch(batch, raw.get(batchIdKey(hex)) || null);
+    const key = batchIdKey(hex);
+    return {
+      ...normalizeBatch(batch, raw.get(key) || null),
+      fundedBy: findStorageBatchOrigin(key),
+    };
   });
 }
 
