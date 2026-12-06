@@ -7,6 +7,9 @@
 // app.getPath('downloads') into the per-run temp userData dir, so nothing
 // is written to the real ~/Downloads.
 
+const fs = require('fs');
+const path = require('path');
+
 const { test, expect, clickOverGuest } = require('./fixtures');
 
 // "freedom-downloads-e2e" as base64 (application/octet-stream forces the
@@ -263,4 +266,79 @@ test("the shelf's Full Download History action opens, then focuses, the download
   await clickOverGuest(historyRow);
   await expect.poll(activeUrl, { timeout: 10_000 }).toMatch(/pages\/downloads\.html/);
   await expect(tabs).toHaveCount(initialTabs + 1);
+});
+
+// A bare ipfs:// CID of a file Chromium can't render (application/octet-stream)
+// is a download, and the real `ipfs:` handler hands it over whole: the core
+// plans the request (`dweb.open`), main executes the fetch plan and streams
+// the body through its idle bound (`dweb/plan-executor.js`), and Chromium turns
+// the navigation into a download. Only the node is a stand-in, answering as
+// freedom-ipfsd does: a declared length and a body pulled in pieces, the last
+// one after the navigation has become a download. The size is the 2026-12-05
+// report's (a CID that came out "interrupted" on a Windows desktop driven over
+// CDP: packaged/downloads.spec.js).
+const IPFS_FILE_CID = 'bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi';
+const IPFS_FILE_SIZE = 119_762;
+const ipfsFileByte = (i) => (i * 7 + 3) & 0xff;
+
+test('an ipfs:// file Chromium cannot render downloads whole through the ipfs: handler', async ({
+  window,
+  electronApp,
+  userDataDir,
+}) => {
+  await electronApp.evaluate(
+    async ({ session }, { size }) => {
+      const load = process.mainModule.require.bind(process.mainModule);
+      const { handleRequest } = load('./src/main/ipfs/ipfs-protocol');
+      const { serveLabelled } = load('./src/main/dweb/content-trust');
+      const bytes = Uint8Array.from({ length: size }, (_, i) => (i * 7 + 3) & 0xff);
+      globalThis.__ipfsFileRequests = 0;
+      const requestImpl = ({ method }) => {
+        globalThis.__ipfsFileRequests += 1;
+        let offset = 0;
+        const body = new ReadableStream(
+          {
+            async pull(controller) {
+              await new Promise((resolve) => setTimeout(resolve, 20));
+              if (offset >= size) {
+                controller.close();
+                return;
+              }
+              const end = Math.min(offset + 48 * 1024, size);
+              controller.enqueue(bytes.slice(offset, end));
+              offset = end;
+            },
+          },
+          { highWaterMark: 0 }
+        );
+        return Promise.resolve(
+          new Response(method === 'HEAD' ? null : body, {
+            status: 200,
+            headers: {
+              'content-type': 'application/octet-stream',
+              'content-length': String(size),
+            },
+          })
+        );
+      };
+      session.defaultSession.protocol.unhandle('ipfs');
+      session.defaultSession.protocol.handle('ipfs', (request) =>
+        serveLabelled((onTrust) => handleRequest('ipfs', request, { requestImpl, onTrust }))
+      );
+    },
+    { size: IPFS_FILE_SIZE }
+  );
+
+  const input = window.locator('[data-test="address-input"]');
+  await input.click();
+  await input.fill(`ipfs://${IPFS_FILE_CID}`);
+  await input.press('Enter');
+
+  const card = window.locator('#download-shelf .download-card');
+  await expect(card.locator('[data-test="download-open"]')).toBeVisible({ timeout: 15_000 });
+  expect(await electronApp.evaluate(() => globalThis.__ipfsFileRequests)).toBe(1);
+
+  const saved = path.join(userDataDir, 'downloads', 'download');
+  const expected = Buffer.from(Array.from({ length: IPFS_FILE_SIZE }, (_, i) => ipfsFileByte(i)));
+  expect(fs.readFileSync(saved).equals(expected)).toBe(true);
 });
