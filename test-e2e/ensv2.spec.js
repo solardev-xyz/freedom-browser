@@ -7,7 +7,22 @@ const names = [
   ['gregskril.com', '0x179A862703a4adfb29896552DF9e307980D19285'],
   ['test.ses.eth', '0x2B0F09F23193de2Fb66258a10886B9f06903276c', 1],
   ['test.ses.eth', '0x7d3a48269416507E6d207a9449E7800971823Ffa', 8453],
+  // cored 0.40.0 (freedom-core #623): off chain 1 the core names the record
+  // an address came from, and the review notes the default and Ethereum
+  // ones. Scripted names, so not in the live run.
+  ...(live
+    ? []
+    : [
+        ['eth-only.eth', '0x3333333333333333333333333333333333333333', 100, 'ethereum'],
+        ['default-only.eth', '0x4444444444444444444444444444444444444444', 100, 'default'],
+        ['own-record.eth', '0x5555555555555555555555555555555555555555', 100, 'chain'],
+      ]),
 ];
+const CHAIN_NAMES = { 1: 'Ethereum', 100: 'Gnosis', 8453: 'Base' };
+const RECORD_NOTES = {
+  ethereum: (name) => `Using ${name}'s Ethereum address`,
+  default: (name) => `Using ${name}'s default address for EVM chains`,
+};
 for (const theme of ['dark', 'light']) {
   test.describe(`ENSv2 ${theme}`, () => {
     test.use({ seedSettings: { theme } });
@@ -37,24 +52,25 @@ for (const theme of ['dark', 'light']) {
           ipcMain.handle('ens:resolve-address', async (_event, payload) => {
             globalThis.__ensv2Requests.push(payload);
             if (live) return resolver.resolveEnsAddress(payload.name, payload.chainId);
-            const address = names.find(
+            const found = names.find(
               ([name, , chainId = 1]) => name === payload.name && chainId === payload.chainId
-            )?.[1];
-            return { success: !!address, address, name: payload.name };
+            );
+            const [, address, , record] = found ?? [];
+            return { success: !!address, address, name: payload.name, ...(record ? { record } : {}) };
           });
         },
         { names, live }
       );
       await recipes.sendForm({ app: electronApp, win: window });
-      for (const [name, address, chainId = 1] of names) {
+      for (const [name, address, chainId = 1, record] of names) {
         await window.evaluate(
-          async ({ recipient, chainId }) => {
+          async ({ recipient, chainId, chainName }) => {
             const { walletState } = await import('./lib/wallet/wallet-state.js');
             const { openSend } = await import('./lib/wallet/send.js');
             walletState.registeredChains = {
               [chainId]: {
                 chainId,
-                name: chainId === 1 ? 'Ethereum' : 'Base',
+                name: chainName,
                 nativeSymbol: 'ETH',
               },
             };
@@ -71,12 +87,30 @@ for (const theme of ['dark', 'light']) {
             walletState.currentBalances = { 'eth-native': { formatted: '1.0', symbol: 'ETH' } };
             openSend({ recipient, chainId });
           },
-          { recipient: name, chainId }
+          { recipient: name, chainId, chainName: CHAIN_NAMES[chainId] }
         );
         await window.fill('#send-amount', '0.001');
         await window.click('#send-continue-btn');
         await expect(window.locator('#send-review-to')).toContainText(name, { timeout: 60000 });
         await expect(window.locator('#send-review-to')).toContainText(address);
+        // The record's quiet note, in the theme's muted text; none for the
+        // chain's own record or on chain 1.
+        const note = window.locator('#send-review-to .send-review-note');
+        if (RECORD_NOTES[record]) {
+          await expect(note).toHaveText(RECORD_NOTES[record](name));
+          await expect(note).toBeVisible();
+          const [color, muted] = await note.evaluate((el) => {
+            const probe = document.createElement('span');
+            probe.style.color = 'var(--muted)';
+            el.parentElement.append(probe);
+            const shown = [getComputedStyle(el).color, getComputedStyle(probe).color];
+            probe.remove();
+            return shown;
+          });
+          expect(color).toBe(muted);
+        } else {
+          await expect(note).toHaveCount(0);
+        }
         await window.screenshot({
           path: testInfo.outputPath(`${theme}-${name}${chainId === 1 ? '' : `-${chainId}`}.png`),
         });
