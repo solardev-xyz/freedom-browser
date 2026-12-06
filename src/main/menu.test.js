@@ -170,7 +170,12 @@ function loadMenuModule(platform, options = {}) {
   // Main windows in focus order (last = most recently focused), as
   // mainWindow.js keeps them; focusedWindow overrides what has OS focus.
   const mainWindows = options.mainWindows || (targetWindow ? [targetWindow] : []);
-  const focusedWindow = 'focusedWindow' in options ? options.focusedWindow : targetWindow;
+  // Mutable so a test can move OS focus between windows.
+  let focusedWindow = 'focusedWindow' in options ? options.focusedWindow : targetWindow;
+  // Windows with hidden toolbars, and the menu's subscription to changes, as
+  // browser-fullscreen.js keeps them.
+  const toolbarsHiddenWindows = new Set();
+  const toolbarsHiddenListeners = [];
 
   const setApplicationMenu = jest.fn();
   // Every window the test knows of, for BrowserWindow.fromId/fromWebContents.
@@ -211,6 +216,14 @@ function loadMenuModule(platform, options = {}) {
         getMainWindows: () => [...mainWindows],
         getLastFocusedMainWindow: () => mainWindows[mainWindows.length - 1] || null,
         createMainWindow,
+      }),
+      [require.resolve('./browser-fullscreen')]: () => ({
+        isToolbarsHidden: (win) => toolbarsHiddenWindows.has(win),
+        toggleToolbarsHidden: jest.fn(),
+        onToolbarsHiddenChanged: (listener) => {
+          toolbarsHiddenListeners.push(listener);
+          return () => {};
+        },
       }),
       [require.resolve('./updater')]: () => ({
         checkForUpdates,
@@ -286,6 +299,15 @@ function loadMenuModule(platform, options = {}) {
     restorePlatform,
     historyMock,
     emitHistoryChanged: () => historyListeners.forEach((listener) => listener()),
+    // Hide or show a window's toolbars and report it, as browser-fullscreen.js does.
+    setToolbarsHidden: (win, on) => {
+      if (on) toolbarsHiddenWindows.add(win);
+      else toolbarsHiddenWindows.delete(win);
+      toolbarsHiddenListeners.forEach((listener) => listener(win));
+    },
+    setFocusedWindow: (win) => {
+      focusedWindow = win;
+    },
     ipcMain,
     app,
     menuInstance,
@@ -1097,6 +1119,38 @@ describe('History menu', () => {
     ctx.app.emit('browser-window-focus', {}, left);
     expect(items['history-back'].enabled).toBe(false);
     expect(items['history-forward'].enabled).toBe(true);
+  });
+
+  test('View → Show/Hide Toolbars follows the focused window and its toolbars changing', () => {
+    const left = makeWindow(1);
+    const right = makeWindow(2);
+    const ctx = loadMenuModule('linux', { mainWindows: [left, right], focusedWindow: right });
+    const label = () =>
+      findTopLabel(ctx.capturedTemplate, 'View').submenu.find((item) => item.id === 'hide-toolbars')
+        .label;
+
+    expect(label()).toBe('Hide Toolbars');
+
+    // Hiding the focused window's toolbars relabels it.
+    ctx.setToolbarsHidden(right, true);
+    expect(label()).toBe('Show Toolbars');
+
+    // Focusing a window with its toolbars showing relabels it back, and
+    // focusing the hidden one again flips it once more.
+    ctx.setFocusedWindow(left);
+    ctx.app.emit('browser-window-focus', {}, left);
+    expect(label()).toBe('Hide Toolbars');
+    ctx.setFocusedWindow(right);
+    ctx.app.emit('browser-window-focus', {}, right);
+    expect(label()).toBe('Show Toolbars');
+
+    // A background window's change leaves the focused window's label alone.
+    ctx.setToolbarsHidden(left, true);
+    ctx.setToolbarsHidden(left, false);
+    expect(label()).toBe('Show Toolbars');
+
+    ctx.setToolbarsHidden(right, false);
+    expect(label()).toBe('Hide Toolbars');
   });
 
   describe('Recently Closed', () => {

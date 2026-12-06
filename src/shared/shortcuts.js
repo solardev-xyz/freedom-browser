@@ -312,8 +312,12 @@ const SHORTCUTS = [
     id: 'view.hideToolbars',
     description: 'Hide Toolbars',
     settingsLabel: 'Hide toolbars',
-    // Not Cmd/Ctrl+Shift+F: web apps bind that (search in files in web
-    // IDEs), and a menu accelerator takes it before the page sees it.
+    // A menu accelerator takes its chord before the page sees it, and every
+    // short chord is some web app's: this one is VS Code's Run and Debug in
+    // vscode.dev/github.dev (and bookmark-all-tabs in Chrome and Firefox,
+    // which Freedom does not have). Picked over Cmd/Ctrl+Shift+F (search in
+    // files in web IDEs) and the four-key Cmd/Ctrl+Alt+Shift+F as the
+    // trade-off; anyone it gets in the way of can remap it in Settings.
     defaultAccelerator: 'CmdOrCtrl+Shift+D',
     context: 'both',
     category: 'Window',
