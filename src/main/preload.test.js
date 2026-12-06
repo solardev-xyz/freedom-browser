@@ -558,6 +558,9 @@ describe('preload', () => {
       [exposures.electronAPI, 'minimizeWindow', [], IPC.WINDOW_MINIMIZE, []],
       [exposures.electronAPI, 'maximizeWindow', [], IPC.WINDOW_MAXIMIZE, []],
       [exposures.electronAPI, 'toggleFullscreen', [], IPC.WINDOW_TOGGLE_FULLSCREEN, []],
+      [exposures.electronAPI, 'toggleToolbarsHidden', [], IPC.WINDOW_TOGGLE_TOOLBARS_HIDDEN, []],
+      [exposures.electronAPI, 'revealEdgeBar', [], IPC.WINDOW_REVEAL_EDGE_BAR, []],
+      [exposures.electronAPI, 'foldEdgeBar', [], IPC.WINDOW_REVEAL_EDGE_BAR, [false]],
       [exposures.electronAPI, 'newWindow', [], IPC.WINDOW_NEW, []],
       [
         exposures.electronAPI,

@@ -117,6 +117,16 @@ module.exports = {
   // main → chrome: the window entered (true) or left (false) full screen;
   // the chrome hides itself while it is (browser-fullscreen.js, #78).
   WINDOW_FULLSCREEN_CHANGED: 'window:fullscreen-changed',
+  WINDOW_TOGGLE_TOOLBARS_HIDDEN: 'window:toggle-toolbars-hidden',
+  // main → chrome: the window became toolbarsHidden (true) or got its chrome back
+  // (false); the chrome hides itself as in full screen (browser-fullscreen.js).
+  WINDOW_TOOLBARS_HIDDEN_CHANGED: 'window:toolbars-hidden-changed',
+  // chrome → main: the pointer reached the top edge of a window with its toolbars hidden.
+  WINDOW_REVEAL_EDGE_BAR: 'window:reveal-edge-bar',
+  // main → chrome: show (true) or fold (false) the edge bar.
+  WINDOW_EDGE_BAR_CHANGED: 'window:edge-bar-changed',
+  // chrome → main: a drag on the edge bar, 'start' | 'move' | 'end'.
+  WINDOW_EDGE_BAR_DRAG: 'window:edge-bar-drag',
   WINDOW_NEW: 'window:new',
   // Private windows (ephemeral, non-persisted partition per window)
   WINDOW_NEW_PRIVATE: 'window:new-private',
