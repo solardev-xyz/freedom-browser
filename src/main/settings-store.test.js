@@ -321,6 +321,75 @@ describe('settings-store', () => {
     expect(nativeTheme.themeSource).toBe('system');
   });
 
+  // PowerShell 5's `Set-Content -Encoding UTF8` and some Windows editors
+  // save UTF-8 with a byte-order mark (seen on a real Windows 11 desktop,
+  // 2026-12-05). Built at run time so the file holds the mark's bytes.
+  test('reads a settings file saved with a UTF-8 byte-order mark', () => {
+    const settingsPath = path.join(userDataDir, 'settings.json');
+    const bom = String.fromCharCode(0xfeff);
+    fs.writeFileSync(settingsPath, bom + JSON.stringify({ theme: 'dark', startRadicleAtLaunch: true }), 'utf-8');
+    expect(fs.readFileSync(settingsPath).subarray(0, 3)).toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
+
+    const { mod, logger } = loadSettingsStore({ userDataDir });
+
+    expect(mod.peekSettings()).toEqual(expect.objectContaining({ theme: 'dark', startRadicleAtLaunch: true }));
+    expect(mod.loadSettings()).toEqual(expect.objectContaining({ theme: 'dark', startRadicleAtLaunch: true }));
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(fs.readdirSync(userDataDir).filter((name) => name.includes('malformed'))).toEqual([]);
+  });
+
+  const malformedCopies = () =>
+    fs.readdirSync(userDataDir).filter((name) => name.startsWith('settings.json.malformed-'));
+
+  test.each([
+    ['text that is not JSON', '{not-valid-json'],
+    ['a JSON array', '[]'],
+    ['JSON null', 'null'],
+    ['a JSON number', '5'],
+  ])('keeps a copy of a malformed settings file (%s) before a save replaces it', (_label, stored) => {
+    const settingsPath = path.join(userDataDir, 'settings.json');
+    fs.writeFileSync(settingsPath, stored, 'utf-8');
+
+    const { mod, logger } = loadSettingsStore({ userDataDir });
+
+    expect(mod.loadSettings()).toEqual(expect.objectContaining({ theme: 'system' }));
+    const copies = malformedCopies();
+    expect(copies).toHaveLength(1);
+    expect(copies[0]).toMatch(/^settings\.json\.malformed-[0-9a-f]{16}$/);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(copies[0]));
+
+    expect(mod.saveSettings({ theme: 'light' })).toBe(true);
+    expect(JSON.parse(fs.readFileSync(settingsPath, 'utf-8')).theme).toBe('light');
+    expect(fs.readFileSync(path.join(userDataDir, copies[0]), 'utf-8')).toBe(stored);
+  });
+
+  test('a file left malformed across starts is copied once', () => {
+    const settingsPath = path.join(userDataDir, 'settings.json');
+    fs.writeFileSync(settingsPath, '{not-valid-json', 'utf-8');
+
+    loadSettingsStore({ userDataDir }).mod.loadSettings();
+    const { mod, logger } = loadSettingsStore({ userDataDir });
+    mod.loadSettings();
+
+    expect(malformedCopies()).toHaveLength(1);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('already holds it'));
+
+    fs.writeFileSync(settingsPath, '{also-not-json', 'utf-8');
+    loadSettingsStore({ userDataDir }).mod.loadSettings();
+    expect(malformedCopies()).toHaveLength(2);
+  });
+
+  test('peekSettings keeps no copy of a malformed file; a valid file gets none', () => {
+    const settingsPath = path.join(userDataDir, 'settings.json');
+    fs.writeFileSync(settingsPath, '{not-valid-json', 'utf-8');
+    loadSettingsStore({ userDataDir }).mod.peekSettings();
+    expect(malformedCopies()).toEqual([]);
+
+    fs.writeFileSync(settingsPath, JSON.stringify({ theme: 'dark' }), 'utf-8');
+    loadSettingsStore({ userDataDir }).mod.loadSettings();
+    expect(malformedCopies()).toEqual([]);
+  });
+
   test('saveSettings persists a merged payload and updates the theme', () => {
     const { mod, nativeTheme } = loadSettingsStore({ userDataDir });
 

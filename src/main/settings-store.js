@@ -1,6 +1,7 @@
 const log = require('./logger');
 const { ipcMain, nativeTheme } = require('electron');
 const { getFreedomDataPath } = require('./freedom-root');
+const crypto = require('crypto');
 const fs = require('fs');
 const { writeFileAtomicSync } = require('./lib/atomic-file');
 const IPC = require('../shared/ipc-channels');
@@ -301,13 +302,27 @@ function migrateRemovedKeys(parsed) {
   return migrated;
 }
 
+// The file's text as JSON. A leading byte-order mark is dropped: a file
+// saved as UTF-8 with one (Windows PowerShell 5's `Set-Content -Encoding
+// UTF8`, some Windows editors) is the same settings, and JSON.parse refuses
+// the U+FEFF that the UTF-8 decoder leaves at the start. Anything but a JSON
+// object is malformed, as text that doesn't parse is: a SyntaxError.
+function parseSettingsText(text) {
+  const parsed = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new SyntaxError(`${SETTINGS_FILE} is not a JSON object`);
+  }
+  return parsed;
+}
+
 // The file's settings, its migrations applied to the parsed object in
 // memory: `changed` says whether the file needs writing back. `parsed` is
-// null when there is no file. Throws on an unreadable or malformed file.
+// null when there is no file. Throws on an unreadable or malformed file
+// (a malformed one: a SyntaxError).
 function readStoredSettings() {
   const filePath = getSettingsPath();
   if (!fs.existsSync(filePath)) return { filePath, parsed: null, changed: false };
-  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  const parsed = parseSettingsText(fs.readFileSync(filePath, 'utf-8'));
   const keysMigrated = migrateRenamedKeys(parsed);
   const removedKeysMigrated = migrateRemovedKeys(parsed);
   const structuredSettingsChanged = normalizeStructuredSettings(parsed);
@@ -329,6 +344,34 @@ function withDefaults(parsed) {
   return settings;
 }
 
+// A malformed settings.json runs on the defaults, and the next save would
+// replace it with them: the user's own settings, whatever made the file
+// unreadable, would be gone. So the load that finds it keeps a copy beside
+// it first, logging the copy's name. The copy is named for its bytes,
+// `settings.json.malformed-<first 16 hex digits of their SHA-256>`, so a
+// file left malformed across starts is kept once, not once per start, and
+// a copy is never replaced. Only loadSettings does this: peekSettings runs
+// before main holds the profile gate and writes nothing. A file that
+// couldn't be read at all (permissions, a lock) isn't copied: it may be
+// whole.
+function keepMalformedFile() {
+  const filePath = getSettingsPath();
+  let copyName = null;
+  try {
+    const bytes = fs.readFileSync(filePath);
+    const digest = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+    copyName = `${SETTINGS_FILE}.malformed-${digest}`;
+    fs.writeFileSync(getFreedomDataPath(copyName), bytes, { flag: 'wx', mode: 0o600 });
+    log.warn(`[settings] ${SETTINGS_FILE} is malformed; the defaults apply, and a copy is kept as ${copyName}`);
+  } catch (err) {
+    if (err.code === 'EEXIST') {
+      log.warn(`[settings] ${SETTINGS_FILE} is malformed; the defaults apply, and ${copyName} already holds it`);
+      return;
+    }
+    log.error(`[settings] Could not keep a copy of the malformed ${SETTINGS_FILE}:`, err);
+  }
+}
+
 function loadSettings() {
   if (cachedSettings) {
     return cachedSettings;
@@ -346,6 +389,7 @@ function loadSettings() {
     cachedSettings = withDefaults(parsed);
   } catch (err) {
     log.error('Failed to load settings:', err);
+    if (err instanceof SyntaxError) keepMalformedFile();
     cachedSettings = { ...DEFAULT_SETTINGS };
   }
 
