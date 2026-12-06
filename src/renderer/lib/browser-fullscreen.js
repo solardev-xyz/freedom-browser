@@ -24,8 +24,8 @@
  * async start-up is still awaiting settings, and a report with no listener
  * yet is simply lost. One that arrives early is held and applied on init.
  *
- * Hide toolbars (the toggle at the tab strip's top right, View → Hide
- * Toolbars, or its shortcut) hides the chrome the same way while the window stays
+ * Hide toolbars (the hamburger menu row, View → Hide Toolbars, or its
+ * shortcut) hides the chrome the same way while the window stays
  * a window, for screen recordings and live streams. Main reports it on its
  * own channel; either state puts `browser-fullscreen` on the body, so every
  * rule that hides the chrome for full screen covers it too, and hidden toolbars
@@ -179,9 +179,9 @@ export function initBrowserFullscreen({
     if (!nativeDrag && !onToggle(event)) api?.maximizeWindow?.();
   });
 
-  for (const id of ['toolbars-hidden-toggle', 'edge-bar-toggle']) {
-    document.getElementById(id)?.addEventListener?.('click', () => api?.toggleToolbarsHidden?.());
-  }
+  document
+    .getElementById('edge-bar-toggle')
+    ?.addEventListener?.('click', () => api?.toggleToolbarsHidden?.());
 
   // The chrome is hidden while either state holds.
   const conceal = (next) => {

@@ -21,14 +21,12 @@ async function load({
   hint.hidden = true;
   const dragSensor = createElement('div');
   const dragBar = createElement('div');
-  const toggle = createElement('button');
   const barToggle = createElement('button');
   const document = createDocument({
     elementsById: {
       'fullscreen-exit-hint': hint,
       'edge-sensor': dragSensor,
       'edge-bar': dragBar,
-      'toolbars-hidden-toggle': toggle,
       'edge-bar-toggle': barToggle,
     },
   });
@@ -105,7 +103,6 @@ async function load({
     hint,
     dragSensor,
     dragBar,
-    toggle,
     barToggle,
     bar: (state) => onBar(state),
     // The document's own pointer events (the fake keeps one handler a type).
@@ -315,11 +312,10 @@ describe('Hide toolbars', () => {
     expect(t.dragBar.classList.contains('revealed')).toBe(false);
   });
 
-  test('both toggles, in the tab strip and in the bar, hide and show the toolbars', async () => {
+  test("the bar's toggle shows the toolbars again", async () => {
     const t = await load();
-    t.toggle.dispatch('click');
     t.barToggle.dispatch('click');
-    expect(t.electronAPI.toggleToolbarsHidden).toHaveBeenCalledTimes(2);
+    expect(t.electronAPI.toggleToolbarsHidden).toHaveBeenCalledTimes(1);
   });
 
   describe('dragging the bar', () => {
