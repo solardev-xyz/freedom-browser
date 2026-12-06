@@ -695,6 +695,19 @@ describe('menu', () => {
     }
   });
 
+  test('View menu names the toolbars action as Hide or Show, not a checkbox', () => {
+    const { mod } = loadMenuModule('linux');
+    const toolbarsItem = (toolbarsHidden) =>
+      findTopLabel(
+        mod.buildApplicationMenuTemplate({ platform: 'linux', toolbarsHidden }),
+        'View'
+      ).submenu.find((entry) => entry.id === 'hide-toolbars');
+
+    expect(toolbarsItem(false).label).toBe('Hide Toolbars');
+    expect(toolbarsItem(true).label).toBe('Show Toolbars');
+    expect(toolbarsItem(true).type).toBeUndefined();
+  });
+
   test('zoom aliases get hidden rows, so no action is duplicated in the View menu', () => {
     for (const platform of ['darwin', 'win32', 'linux']) {
       const send = jest.fn();

@@ -209,7 +209,7 @@ function dragEdgeBar(win, phase) {
 }
 
 // Called with the window whenever its toolbars are hidden or shown again
-// (menu.js keeps View → Hide Toolbars ticked for the focused window).
+// (menu.js labels View → Show/Hide Toolbars for the focused window).
 const toolbarsHiddenListeners = new Set();
 
 function onToolbarsHiddenChanged(listener) {
