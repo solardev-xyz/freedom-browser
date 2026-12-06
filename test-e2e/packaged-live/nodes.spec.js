@@ -48,13 +48,34 @@ function makeShortRadicleHome() {
   return fs.mkdtempSync(prefix);
 }
 
+// The home's config.json names no peer: no preferred seeds, static peers, no
+// `connect` and no listen address, as radicle-fixtures.js writes it. It is
+// written before the service first runs, which keeps a home's config.json
+// (libradicle writes heartwood's defaults only into a home with none). Those
+// defaults make a dynamic main-network home with no preferred seeds, which
+// from radicled-v0.4.2 on dials the shipped seed book (libradicle#48 in
+// solardev-xyz's fork), and the manager's background start would then clone
+// the default repository from the public seeds. This smoke asserts that the
+// bundled node starts, not what it reaches, so its node stays off the
+// Radicle network.
+function isolatedRadicleConfig() {
+  return {
+    preferredSeeds: [],
+    node: { alias: 'packaged-smoke', peers: { type: 'static' }, connect: [], listen: [] },
+  };
+}
+
 // Applied to every test in the file rather than only the Radicle one: it costs
-// an empty temp directory, and it keeps the launch environment identical
-// across the four node tests.
+// a temp directory with one file, and it keeps the launch environment
+// identical across the four node tests.
 const test = liveTest.extend({
   // eslint-disable-next-line no-empty-pattern
   launchEnv: async ({}, use) => {
     const radicleHome = makeShortRadicleHome();
+    fs.writeFileSync(
+      path.join(radicleHome, 'config.json'),
+      JSON.stringify(isolatedRadicleConfig(), null, 2)
+    );
     await use({ FREEDOM_RADICLE_DATA: radicleHome });
     try {
       fs.rmSync(radicleHome, { recursive: true, force: true });
@@ -255,10 +276,20 @@ test.describe('packaged bundled nodes', () => {
   test.describe('Radicle', () => {
     test.use({ seedSettings: { ...NODES_OFF, startRadicleAtLaunch: true } });
 
-    test('the bundled freedom-radicled node starts', async ({ window }) => {
+    test('the bundled freedom-radicled node starts', async ({ window, launchEnv }) => {
       await expectNodeRunning(window, 'radicle', {
         label: 'Radicle',
         timeout: NODE_START_TIMEOUT_MS,
+      });
+
+      // The service kept the config written before its first run, so the
+      // node it started names no peer to dial.
+      const config = JSON.parse(
+        fs.readFileSync(path.join(launchEnv.FREEDOM_RADICLE_DATA, 'config.json'), 'utf8')
+      );
+      expect(config).toMatchObject({
+        preferredSeeds: [],
+        node: { peers: { type: 'static' }, connect: [] },
       });
 
       // 'embedded' is the mode the node publishes once it runs in this
