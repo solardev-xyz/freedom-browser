@@ -137,6 +137,33 @@ test('surfaces native fetch failures and allows retry', async () => {
   });
 });
 
+// #1448: a fetch past its deadline goes on, and lands in storage after its
+// record failed. The status read asks storage again, so the repository shows
+// as fetched once it is there; until then, the failure.
+test('a failed fetch whose repository lands in storage later reads as fetched, in storage', async () => {
+  const failed = tracker.startFetch(RID, {
+    fetchRepo: async () => {
+      throw new Error('rad.clone is past its deadline');
+    },
+  });
+  await failed.done;
+  await expect(tracker.getStatus(RID, { repoExists: async () => false })).resolves.toMatchObject({
+    state: 'failed',
+    inStorage: false,
+    lastError: 'rad.clone is past its deadline',
+  });
+
+  await expect(tracker.getStatus(RID, { repoExists: async () => true })).resolves.toMatchObject({
+    state: 'fetched',
+    inStorage: true,
+  });
+  // It stays fetched: a later read without the storage check says so too.
+  await expect(tracker.getStatus(RID)).resolves.toMatchObject({
+    state: 'fetched',
+    inStorage: true,
+  });
+});
+
 test('marks native no-seed failures as zero reachable seeds', async () => {
   const failed = tracker.startFetch(RID, {
     fetchRepo: async () => { throw new Error(`no seeds found for ${RID}`); },
