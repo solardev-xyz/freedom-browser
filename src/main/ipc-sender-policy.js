@@ -44,6 +44,14 @@
  *     the chrome: a decision there is the user's, and the chrome must not
  *     be able to make one. Main then checks the sender is that window's own
  *     view (src/main/approvals/approvals-document.js).
+ *   - The phone panel's channels (`phone:ready`, `phone:request-sent`,
+ *     `phone:response`, `phone:qr`; freedom-core design 0012, "The phone
+ *     panel (PHN-3)") take only the top frame of
+ *     `renderer/phone/phone.html`, and never the chrome: the panel holds
+ *     the phone's sessions, and the chrome must not answer or see a job.
+ *     Main then checks the sender is that window's own panel, and a job's
+ *     messages its own panel's (src/main/wallet/remote/phone-panel.js,
+ *     bridge.js).
  *   - Anything else (another webContents type, a sub-frame of the chrome, a
  *     frame that already navigated away) is refused.
  *
@@ -59,6 +67,7 @@ const RENDERER_DIR = path.resolve(__dirname, '..', 'renderer');
 const CHROME_INDEX = path.join(RENDERER_DIR, 'index.html');
 const PAGES_DIR = path.join(RENDERER_DIR, 'pages');
 const APPROVALS_HTML = path.join(RENDERER_DIR, 'approvals', 'approvals.html');
+const PHONE_HTML = path.join(RENDERER_DIR, 'phone', 'phone.html');
 
 const internalPages = require('../shared/internal-pages.json');
 const INTERNAL_PAGE_FILES = new Set([
@@ -76,6 +85,7 @@ const TIER = Object.freeze({
   PROFILE_MANAGER: 'profile-manager',
   PAGE: 'page',
   APPROVALS: 'approvals',
+  PHONE: 'phone',
 });
 
 // Channels webview-preload.js reaches main on, outside any freedomAPI guard.
@@ -240,6 +250,16 @@ const APPROVALS_CHANNELS = [
 ];
 const APPROVALS_CHANNEL_SET = new Set(APPROVALS_CHANNELS);
 
+// The phone panel's own channels (PHN-3): its top frame only. Like the
+// approvals document's, these refuse the chrome.
+const PHONE_CHANNELS = [
+  'phone:ready',
+  'phone:request-sent',
+  'phone:response',
+  'phone:qr',
+];
+const PHONE_CHANNEL_SET = new Set(PHONE_CHANNELS);
+
 const WEBVIEW_CHANNEL_TIERS = new Map([
   ...PUBLIC_CHANNELS.map((c) => [c, TIER.PUBLIC]),
   ...PAGE_CHANNELS.map((c) => [c, TIER.PAGE]),
@@ -332,12 +352,25 @@ function isApprovalsSender(event) {
   return topFrameFilePath(event) === APPROVALS_HTML;
 }
 
+// The phone panel: a view's top frame, not detached, on the packaged file.
+// Main checks the exact view itself.
+function isPhoneSender(event) {
+  if (senderType(event) !== 'window') return false;
+  try {
+    if (event.senderFrame?.detached) return false;
+  } catch {
+    return false;
+  }
+  return topFrameFilePath(event) === PHONE_HTML;
+}
+
 /**
  * @returns {boolean} whether `event`'s sender may use `channel`.
  */
 function isSenderAllowed(channel, event) {
   if (PAGE_CHANNEL_SET.has(channel)) return isPageSender(event);
   if (APPROVALS_CHANNEL_SET.has(channel)) return isApprovalsSender(event);
+  if (PHONE_CHANNEL_SET.has(channel)) return isPhoneSender(event);
   if (isChromeSender(event)) return true;
   // The isolated PDF worker is a separate BrowserWindow, not chrome or a tab.
   // Only its result channel crosses this boundary; PdfProcessor additionally
@@ -503,7 +536,9 @@ module.exports = {
   PROFILE_MANAGER_CHANNELS,
   PAGE_CHANNELS,
   APPROVALS_CHANNELS,
+  PHONE_CHANNELS,
   CHROME_INDEX,
   PAGES_DIR,
   APPROVALS_HTML,
+  PHONE_HTML,
 };

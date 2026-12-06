@@ -1,10 +1,16 @@
 /**
- * The bridge is main's only path to the renderer session broker; these
- * tests fake electron's window/IPC surface and drive both directions:
- * job publication (webContents.send) and response settlement (ipcMain.on).
- * `requestRemoteSignature` is main's own relay, kept for the account check
- * (./account-proof.js); `requestPhoneJob` relays the identity core's jobs,
- * with the core's phone methods mocked.
+ * The bridge is main's only path to the phone panel's session broker
+ * (freedom-core design 0012, "The phone panel (PHN-3)"); these tests fake
+ * electron's window/IPC surface and the window's panel
+ * (test/helpers/fake-phone-panels.js), and drive both directions: job
+ * publication (the panel's `phone:job`) and response settlement
+ * (`phone:response`). `requestAccountCheck` is main's own relay, for the
+ * account check (./account-proof.js); `requestPhoneJob` relays the identity
+ * core's jobs, with the core's phone methods mocked.
+ *
+ * `mockWebContents` (id 7) is the focused window's phone panel; the window's
+ * chrome is another webContents (id 70), which no job goes to and whose
+ * messages count for nothing.
  */
 
 const mockWebContents = {
@@ -12,7 +18,8 @@ const mockWebContents = {
   isDestroyed: jest.fn(() => false),
   send: jest.fn(),
 };
-const mockWindow = { webContents: mockWebContents };
+const mockChromeContents = { id: 70, isDestroyed: () => false, send: jest.fn() };
+const mockWindow = { id: 1, webContents: mockChromeContents, panelContents: mockWebContents, isDestroyed: () => false };
 
 let mockFocusedWindow = mockWindow;
 let mockAllWindows = [mockWindow];
@@ -41,26 +48,31 @@ jest.mock('electron', () => ({
 const mockPhone = { job: jest.fn(), sent: jest.fn(), result: jest.fn() };
 jest.mock('../../core/vault-backend', () => ({ vaultBackend: { phone: mockPhone } }));
 
+const { installFakePhonePanels } = require('../../../../test/helpers/fake-phone-panels');
+
+installFakePhonePanels();
+const { SIGNALING_RELAYS } = require('./phone-panel');
+
 const {
   endPhoneRelay,
   phoneTarget,
   relayPhoneJob,
   requestPhoneJob,
-  requestRemoteSignature,
+  requestAccountCheck,
   registerRemoteSignerIpc,
 } = require('./bridge');
 
 registerRemoteSignerIpc();
 const respond = (senderId, payload) =>
-  mockIpcMainHandlers['remote-signer:response']({ sender: { id: senderId } }, payload);
+  mockIpcMainHandlers['phone:response']({ sender: { id: senderId } }, payload);
 const requestSent = (senderId, jobId) =>
-  mockIpcMainHandlers['remote-signer:request-sent']({ sender: { id: senderId } }, { jobId });
+  mockIpcMainHandlers['phone:request-sent']({ sender: { id: senderId } }, { jobId });
 
 const JOB = { walletIndex: 3, address: '0xabc', method: 'personal_sign', params: ['0x68690a', '0xabc'] };
 
 /** The jobId assigned to the most recently published job. */
 function sentJobId() {
-  const calls = mockWebContents.send.mock.calls.filter(([ch]) => ch === 'remote-signer:request');
+  const calls = mockWebContents.send.mock.calls.filter(([ch]) => ch === 'phone:job');
   return calls[calls.length - 1][1].jobId;
 }
 
@@ -79,7 +91,7 @@ describe('delivery, for callers journaling a send', () => {
   const SEND = { ...JOB, method: 'eth_sendTransaction', params: [{ to: '0xdef' }] };
 
   test('a refusal of the delivered payment proves nothing was sent', async () => {
-    const promise = requestRemoteSignature(SEND);
+    const promise = requestAccountCheck(SEND);
     const jobId = sentJobId();
     requestSent(7, jobId);
     respond(7, { jobId, attempt: 1, error: { rpcCode: 4001, message: 'no' } });
@@ -93,7 +105,7 @@ describe('delivery, for callers journaling a send', () => {
   });
 
   test("a refusal before the request went (the chain switch) is proof", async () => {
-    const promise = requestRemoteSignature(SEND);
+    const promise = requestAccountCheck(SEND);
     const jobId = sentJobId();
     respond(7, { jobId, attempt: 1, error: { rpcCode: 4001, message: 'no' } });
     const err = await promise.catch((e) => e);
@@ -104,7 +116,7 @@ describe('delivery, for callers journaling a send', () => {
   test("a delivered payment's lost answer is no proof", async () => {
     jest.useFakeTimers();
     try {
-      const promise = requestRemoteSignature(SEND, 1000);
+      const promise = requestAccountCheck(SEND, 1000);
       requestSent(7, sentJobId());
       jest.advanceTimersByTime(1001);
       const err = await promise.catch((e) => e);
@@ -118,7 +130,7 @@ describe('delivery, for callers journaling a send', () => {
   test('a refusal of a request that is not a payment counts another attempt as delivered', async () => {
     // Such a request may get a new code after it went, so another attempt
     // may have reached the phone: fail closed.
-    const promise = requestRemoteSignature(JOB);
+    const promise = requestAccountCheck(JOB);
     const jobId = sentJobId();
     requestSent(7, jobId);
     respond(7, { jobId, error: { rpcCode: 4001, message: 'no' } });
@@ -128,12 +140,12 @@ describe('delivery, for callers journaling a send', () => {
   });
 });
 
-describe('requestRemoteSignature', () => {
+describe('requestAccountCheck', () => {
   test('publishes the job to the renderer and resolves with its result', async () => {
-    const promise = requestRemoteSignature(JOB);
+    const promise = requestAccountCheck(JOB);
 
     expect(mockWebContents.send).toHaveBeenCalledWith(
-      'remote-signer:request',
+      'phone:job',
       expect.objectContaining({ ...JOB, jobId: expect.any(String) }),
     );
 
@@ -142,20 +154,20 @@ describe('requestRemoteSignature', () => {
   });
 
   test('rejects with the renderer-reported error code and message', async () => {
-    const promise = requestRemoteSignature(JOB);
+    const promise = requestAccountCheck(JOB);
     respond(7, { jobId: sentJobId(), error: { code: 'REMOTE_USER_CANCELLED' } });
     await expect(promise).rejects.toMatchObject({ code: 'REMOTE_USER_CANCELLED' });
   });
 
   test('maps phone JSON-RPC errors (EIP-1193) to REMOTE_* codes', async () => {
-    const promise = requestRemoteSignature(JOB);
+    const promise = requestAccountCheck(JOB);
     respond(7, { jobId: sentJobId(), error: { rpcCode: 4001, message: 'User denied.' } });
     await expect(promise).rejects.toMatchObject({ code: 'REMOTE_USER_REJECTED' });
   });
 
   test('falls back to the first window when none is focused', async () => {
     mockFocusedWindow = null;
-    const promise = requestRemoteSignature(JOB);
+    const promise = requestAccountCheck(JOB);
     respond(7, { jobId: sentJobId(), result: 'ok' });
     await expect(promise).resolves.toBe('ok');
   });
@@ -163,11 +175,11 @@ describe('requestRemoteSignature', () => {
   test('rejects with REMOTE_NO_UI when no window exists', async () => {
     mockFocusedWindow = null;
     mockAllWindows = [];
-    await expect(requestRemoteSignature(JOB)).rejects.toMatchObject({ code: 'REMOTE_NO_UI' });
+    await expect(requestAccountCheck(JOB)).rejects.toMatchObject({ code: 'REMOTE_NO_UI' });
   });
 
   test('ignores responses from a webContents the job was not sent to', async () => {
-    const promise = requestRemoteSignature(JOB);
+    const promise = requestAccountCheck(JOB);
     const jobId = sentJobId();
 
     // A dApp webview must not be able to answer signing jobs.
@@ -185,18 +197,18 @@ describe('requestRemoteSignature', () => {
   test('records on each rejection whether the request reached the phone', async () => {
     jest.useFakeTimers();
     try {
-      const undelivered = requestRemoteSignature(JOB, 1000);
+      const undelivered = requestAccountCheck(JOB, 1000);
       // A handshake from another webContents does not count.
       requestSent(99, sentJobId());
       jest.advanceTimersByTime(1001);
       await expect(undelivered).rejects.toMatchObject({ code: 'REMOTE_TIMEOUT', requestDelivered: false });
 
-      const late = requestRemoteSignature(JOB, 1000);
+      const late = requestAccountCheck(JOB, 1000);
       requestSent(7, sentJobId());
       jest.advanceTimersByTime(1001);
       await expect(late).rejects.toMatchObject({ code: 'REMOTE_TIMEOUT', requestDelivered: true });
 
-      const cancelled = requestRemoteSignature(JOB, 1000);
+      const cancelled = requestAccountCheck(JOB, 1000);
       const jobId = sentJobId();
       requestSent(7, jobId);
       respond(7, { jobId, error: { code: 'REMOTE_USER_CANCELLED' } });
@@ -209,18 +221,18 @@ describe('requestRemoteSignature', () => {
   test('a missing window rejects as undelivered', async () => {
     mockFocusedWindow = null;
     mockAllWindows = [];
-    await expect(requestRemoteSignature(JOB)).rejects.toMatchObject({ code: 'REMOTE_NO_UI', requestDelivered: false });
+    await expect(requestAccountCheck(JOB)).rejects.toMatchObject({ code: 'REMOTE_NO_UI', requestDelivered: false });
   });
 
   test('times out with REMOTE_TIMEOUT and tells the renderer to abort', async () => {
     jest.useFakeTimers();
     try {
-      const promise = requestRemoteSignature(JOB, 1000);
+      const promise = requestAccountCheck(JOB, 1000);
       const jobId = sentJobId();
 
       jest.advanceTimersByTime(1001);
       await expect(promise).rejects.toMatchObject({ code: 'REMOTE_TIMEOUT' });
-      expect(mockWebContents.send).toHaveBeenCalledWith('remote-signer:abort', { jobId });
+      expect(mockWebContents.send).toHaveBeenCalledWith('phone:abort', { jobId });
 
       // A late renderer response for the dead job is ignored.
       expect(() => respond(7, { jobId, result: '0xlate' })).not.toThrow();
@@ -245,7 +257,7 @@ describe('a payment whose request reached the phone', () => {
   afterEach(() => jest.useRealTimers());
 
   test("main's timeout is an unknown outcome, and the renderer is told to stop", async () => {
-    const promise = requestRemoteSignature(PAYMENT, 1000);
+    const promise = requestAccountCheck(PAYMENT, 1000);
     const jobId = sentJobId();
     requestSent(7, jobId);
 
@@ -254,7 +266,7 @@ describe('a payment whose request reached the phone', () => {
       code: 'REMOTE_OUTCOME_UNKNOWN',
       message: expect.stringMatching(/unknown whether this payment was sent.*phone's wallet/),
     });
-    expect(mockWebContents.send).toHaveBeenCalledWith('remote-signer:abort', { jobId });
+    expect(mockWebContents.send).toHaveBeenCalledWith('phone:abort', { jobId });
   });
 
   test.each([
@@ -265,7 +277,7 @@ describe('a payment whose request reached the phone', () => {
     ],
     ['no code at all', {}],
   ])('a renderer-reported failure (%s) is an unknown outcome', async (_name, error) => {
-    const promise = requestRemoteSignature(PAYMENT);
+    const promise = requestAccountCheck(PAYMENT);
     const jobId = sentJobId();
     requestSent(7, jobId);
     respond(7, { jobId, error });
@@ -273,7 +285,7 @@ describe('a payment whose request reached the phone', () => {
   });
 
   test("the phone wallet's own error is its answer: the outcome is known", async () => {
-    const promise = requestRemoteSignature(PAYMENT);
+    const promise = requestAccountCheck(PAYMENT);
     const jobId = sentJobId();
     requestSent(7, jobId);
     respond(7, { jobId, error: { rpcCode: 4001, message: 'User denied.' } });
@@ -281,7 +293,7 @@ describe('a payment whose request reached the phone', () => {
   });
 
   test('a hash from the phone still resolves', async () => {
-    const promise = requestRemoteSignature(PAYMENT);
+    const promise = requestAccountCheck(PAYMENT);
     const jobId = sentJobId();
     requestSent(7, jobId);
     respond(7, { jobId, result: '0x' + 'ab'.repeat(32) });
@@ -296,26 +308,26 @@ describe('before the request reached the phone, or for a signature', () => {
   afterEach(() => jest.useRealTimers());
 
   test('a payment never sent to the phone times out as before', async () => {
-    const promise = requestRemoteSignature(PAYMENT, 1000);
+    const promise = requestAccountCheck(PAYMENT, 1000);
     jest.advanceTimersByTime(1001);
     await expect(promise).rejects.toMatchObject({ code: 'REMOTE_TIMEOUT' });
   });
 
   test('a payment never sent to the phone is cancelled as before', async () => {
-    const promise = requestRemoteSignature(PAYMENT);
+    const promise = requestAccountCheck(PAYMENT);
     respond(7, { jobId: sentJobId(), error: { code: 'REMOTE_USER_CANCELLED' } });
     await expect(promise).rejects.toMatchObject({ code: 'REMOTE_USER_CANCELLED' });
   });
 
   test('a signature on the phone times out as before: a signature pays nothing', async () => {
-    const promise = requestRemoteSignature(JOB, 1000);
+    const promise = requestAccountCheck(JOB, 1000);
     requestSent(7, sentJobId());
     jest.advanceTimersByTime(1001);
     await expect(promise).rejects.toMatchObject({ code: 'REMOTE_TIMEOUT' });
   });
 
   test('only the webContents the job went to can say its request was sent', async () => {
-    const promise = requestRemoteSignature(PAYMENT, 1000);
+    const promise = requestAccountCheck(PAYMENT, 1000);
     const jobId = sentJobId();
     requestSent(999, jobId);
     expect(() => requestSent(7, 'no-such-job')).not.toThrow();
@@ -333,14 +345,14 @@ describe('remote-signer:request-sent is a handshake', () => {
   afterEach(() => jest.useRealTimers());
 
   test('a live job is allowed and marked; a timed-out one is refused and stays a timeout', async () => {
-    const live = requestRemoteSignature(PAYMENT, 1000);
+    const live = requestAccountCheck(PAYMENT, 1000);
     // The mark is made in the handler's own turn, before its reply.
     const allowed = requestSent(7, sentJobId());
     jest.advanceTimersByTime(1001);
     await expect(allowed).resolves.toEqual({ allowed: true });
     await expect(live).rejects.toMatchObject({ code: 'REMOTE_OUTCOME_UNKNOWN' });
 
-    const late = requestRemoteSignature(PAYMENT, 1000);
+    const late = requestAccountCheck(PAYMENT, 1000);
     const jobId = sentJobId();
     jest.advanceTimersByTime(1001);
     await expect(late).rejects.toMatchObject({ code: 'REMOTE_TIMEOUT' });
@@ -348,14 +360,14 @@ describe('remote-signer:request-sent is a handshake', () => {
   });
 
   test('another webContents is refused, and marks nothing', async () => {
-    const promise = requestRemoteSignature(PAYMENT, 1000);
+    const promise = requestAccountCheck(PAYMENT, 1000);
     await expect(requestSent(999, sentJobId())).resolves.toEqual({ allowed: false });
     jest.advanceTimersByTime(1001);
     await expect(promise).rejects.toMatchObject({ code: 'REMOTE_TIMEOUT' });
   });
 
   test("main's own relay never asks the identity core", async () => {
-    const promise = requestRemoteSignature(PAYMENT, 1000);
+    const promise = requestAccountCheck(PAYMENT, 1000);
     await expect(requestSent(7, sentJobId())).resolves.toEqual({ allowed: true });
     jest.advanceTimersByTime(1001);
     await expect(promise).rejects.toMatchObject({ code: 'REMOTE_OUTCOME_UNKNOWN' });
@@ -369,7 +381,7 @@ describe('remote-signer:request-sent is a handshake', () => {
 describe("the phone's error answers to a payment it may hold", () => {
   const PAYMENT = { ...JOB, method: 'eth_sendTransaction', params: [{}] };
   const answer = async (job, error, { sent = true } = {}) => {
-    const promise = requestRemoteSignature(job);
+    const promise = requestAccountCheck(job);
     const jobId = sentJobId();
     if (sent) requestSent(7, jobId);
     respond(7, { jobId, error });
@@ -402,8 +414,14 @@ describe("the phone's error answers to a payment it may hold", () => {
 describe('the window that asked (design 0011, APS-4)', () => {
   const { runInWindow } = require('../../windows/request-window');
   const FLAG = 'FREEDOM_APPROVALS_DOCUMENT';
+  // Window 2's phone panel (id 9); its chrome is id 90.
   const otherContents = { id: 9, isDestroyed: jest.fn(() => false), send: jest.fn() };
-  const otherWindow = { id: 2, webContents: otherContents, isDestroyed: jest.fn(() => false) };
+  const otherWindow = {
+    id: 2,
+    webContents: { id: 90, isDestroyed: () => false, send: jest.fn() },
+    panelContents: otherContents,
+    isDestroyed: jest.fn(() => false),
+  };
   let saved;
 
   beforeEach(() => {
@@ -418,12 +436,12 @@ describe('the window that asked (design 0011, APS-4)', () => {
     else process.env[FLAG] = saved;
   });
 
-  const requestsTo = (contents) => contents.send.mock.calls.filter(([channel]) => channel === 'remote-signer:request');
+  const requestsTo = (contents) => contents.send.mock.calls.filter(([channel]) => channel === 'phone:job');
 
   test('with the document on, the job goes to the window that asked, not the focused one', async () => {
     process.env[FLAG] = '1';
     // Window 2 asks; window 1 (mockWindow) has focus.
-    const pending = runInWindow(2, () => requestRemoteSignature(JOB, 60_000));
+    const pending = runInWindow(2, () => requestAccountCheck(JOB, 60_000));
     expect(requestsTo(otherContents)).toHaveLength(1);
     expect(requestsTo(mockWebContents)).toHaveLength(0);
     const { jobId } = requestsTo(otherContents)[0][1];
@@ -438,7 +456,7 @@ describe('the window that asked (design 0011, APS-4)', () => {
     const pending = runInWindow(2, async () => {
       await Promise.resolve();
       await new Promise((resolve) => setImmediate(resolve));
-      return requestRemoteSignature(JOB, 60_000);
+      return requestAccountCheck(JOB, 60_000);
     });
     await new Promise((resolve) => setImmediate(resolve));
     await new Promise((resolve) => setImmediate(resolve));
@@ -450,16 +468,16 @@ describe('the window that asked (design 0011, APS-4)', () => {
   test('a window that asked and has closed gets nothing, and no other window does', async () => {
     process.env[FLAG] = '1';
     otherWindow.isDestroyed.mockReturnValue(true);
-    await expect(runInWindow(2, () => requestRemoteSignature(JOB))).rejects.toMatchObject({ code: 'REMOTE_NO_UI' });
+    await expect(runInWindow(2, () => requestAccountCheck(JOB))).rejects.toMatchObject({ code: 'REMOTE_NO_UI' });
     mockWindowsById.clear();
-    await expect(runInWindow(2, () => requestRemoteSignature(JOB))).rejects.toMatchObject({ code: 'REMOTE_NO_UI' });
+    await expect(runInWindow(2, () => requestAccountCheck(JOB))).rejects.toMatchObject({ code: 'REMOTE_NO_UI' });
     expect(requestsTo(otherContents)).toHaveLength(0);
     expect(requestsTo(mockWebContents)).toHaveLength(0);
   });
 
   test('without a window that asked (work outside every entry point), the focused window, as before', async () => {
     process.env[FLAG] = '1';
-    const pending = requestRemoteSignature(JOB, 60_000);
+    const pending = requestAccountCheck(JOB, 60_000);
     expect(requestsTo(mockWebContents)).toHaveLength(1);
     respond(7, { jobId: sentJobId(), result: '0xok' });
     await expect(pending).resolves.toBe('0xok');
@@ -467,7 +485,7 @@ describe('the window that asked (design 0011, APS-4)', () => {
 
   test('with the document off, the focused window, whichever window asked', async () => {
     process.env[FLAG] = '0';
-    const pending = runInWindow(2, () => requestRemoteSignature(JOB, 60_000));
+    const pending = runInWindow(2, () => requestAccountCheck(JOB, 60_000));
     expect(requestsTo(mockWebContents)).toHaveLength(1);
     expect(requestsTo(otherContents)).toHaveLength(0);
     respond(7, { jobId: sentJobId(), result: '0xok' });
@@ -524,7 +542,7 @@ describe('requestPhoneJob', () => {
   /** The request relayed to the chrome last, once the bridge has relayed it. */
   async function relayed() {
     await settle();
-    const calls = mockWebContents.send.mock.calls.filter(([ch]) => ch === 'remote-signer:request');
+    const calls = mockWebContents.send.mock.calls.filter(([ch]) => ch === 'phone:job');
     return calls.length ? calls[calls.length - 1][1] : null;
   }
 
@@ -579,6 +597,9 @@ describe('requestPhoneJob', () => {
         params: SEND_REQUEST.params,
         chain: { chainId: '0x64' },
         purpose: 'pay',
+        // The panel's session kind, and main's relays (phone-panel.js).
+        kind: 'signing',
+        relays: SIGNALING_RELAYS,
       });
     });
 
@@ -635,7 +656,7 @@ describe('requestPhoneJob', () => {
       try {
         requestPhoneJob({ ...MESSAGE, beforeRelay: async () => order.push('beforeRelay') });
         await relayed();
-        expect(order).toEqual(['phone.job', 'beforeRelay', 'remote-signer:request']);
+        expect(order).toEqual(['phone.job', 'beforeRelay', 'phone:job']);
       } finally {
         mockWebContents.send.mockImplementation(() => {});
       }
@@ -954,7 +975,7 @@ describe('requestPhoneJob', () => {
         { job: jobId, sender: 7, error: { code: 'REMOTE_TIMEOUT' } },
         null
       );
-      expect(mockWebContents.send).toHaveBeenCalledWith('remote-signer:abort', { jobId });
+      expect(mockWebContents.send).toHaveBeenCalledWith('phone:abort', { jobId });
       // A late answer for the dead job never reaches the core.
       mockPhone.result.mockClear();
       respond(7, { jobId, result: '0xlate' });
@@ -1008,7 +1029,7 @@ describe('requestPhoneJob', () => {
       respond(7, { jobId, result: '0xsig' });
       jest.advanceTimersByTime(1001);
       expect(mockPhone.result).toHaveBeenCalledTimes(1);
-      expect(mockWebContents.send).not.toHaveBeenCalledWith('remote-signer:abort', { jobId });
+      expect(mockWebContents.send).not.toHaveBeenCalledWith('phone:abort', { jobId });
       judged({ signature: '0xsig' });
       await expect(pending).resolves.toBe('0xsig');
     });
@@ -1037,11 +1058,11 @@ describe('relayPhoneJob: a job a Safe step opened', () => {
   }
   async function relayedTo() {
     await settle();
-    const calls = mockWebContents.send.mock.calls.filter(([ch]) => ch === 'remote-signer:request');
+    const calls = mockWebContents.send.mock.calls.filter(([ch]) => ch === 'phone:job');
     return calls.length ? calls[calls.length - 1][1] : null;
   }
   const relay = (job, options = {}, timeoutMs) =>
-    relayPhoneJob(job, { win: mockWindow, walletIndex: 6, address: '0xabc', chain: CHAIN, ...options }, timeoutMs);
+    relayPhoneJob(job, { panel: phoneTarget(), walletIndex: 6, address: '0xabc', chain: CHAIN, ...options }, timeoutMs);
 
   beforeEach(() => {
     jest.useFakeTimers();
@@ -1053,8 +1074,10 @@ describe('relayPhoneJob: a job a Safe step opened', () => {
     console.warn.mockRestore();
   });
 
-  test("phoneTarget: the window main relays to, whose id the step names; none is REMOTE_NO_UI", () => {
-    expect(phoneTarget()).toBe(mockWindow);
+  test("phoneTarget: the panel of the window main relays to, whose id the step names; none is REMOTE_NO_UI", () => {
+    // The panel's webContents, never the chrome's (PHN-3).
+    expect(phoneTarget()).toMatchObject({ window: mockWindow, contentsId: 7 });
+    expect(phoneTarget().contentsId).not.toBe(mockWindow.webContents.id);
     mockFocusedWindow = null;
     mockAllWindows = [];
     expect(() => phoneTarget()).toThrow(expect.objectContaining({ code: 'REMOTE_NO_UI', requestDelivered: false }));
@@ -1071,6 +1094,8 @@ describe('relayPhoneJob: a job a Safe step opened', () => {
       method: 'eth_signTypedData_v4',
       params: SAFE_REQUEST.params,
       chain: CHAIN,
+      kind: 'signing',
+      relays: SIGNALING_RELAYS,
     });
     // The caller's last check sees the core's own request, before the relay.
     expect(order).toEqual([SAFE_REQUEST]);
@@ -1136,7 +1161,7 @@ describe('relayPhoneJob: a job a Safe step opened', () => {
     jest.advanceTimersByTime(1);
     await expect(pending).rejects.toMatchObject({ code: 'REMOTE_TIMEOUT' });
     expect(mockPhone.result).toHaveBeenCalledWith({ job: job.job, sender: 7, error: { code: 'REMOTE_TIMEOUT' } }, null);
-    expect(mockWebContents.send).toHaveBeenCalledWith('remote-signer:abort', { jobId: job.job });
+    expect(mockWebContents.send).toHaveBeenCalledWith('phone:abort', { jobId: job.job });
   });
 
   test("the core's refusal of the answer is the caller's reading of it (a Safe's code)", async () => {
@@ -1200,7 +1225,7 @@ describe('relayPhoneJob: a job a Safe step opened', () => {
       await relayedTo();
       mockPhone.result.mockResolvedValue({ outcome: 'failed', code: 'REMOTE_USER_CANCELLED' });
       await expect(endPhoneRelay(job.job)).resolves.toBe(true);
-      expect(mockWebContents.send).toHaveBeenCalledWith('remote-signer:abort', { jobId: job.job });
+      expect(mockWebContents.send).toHaveBeenCalledWith('phone:abort', { jobId: job.job });
       expect(mockPhone.result).toHaveBeenCalledWith(
         { job: job.job, sender: 7, error: { code: 'REMOTE_USER_CANCELLED' } },
         null
@@ -1222,7 +1247,7 @@ describe('relayPhoneJob: a job a Safe step opened', () => {
       mockPhone.result.mockReturnValue(new Promise((resolve) => (judged = resolve)));
       respond(7, { jobId: job.job, result: '0xsig' });
       await expect(endPhoneRelay(job.job)).resolves.toBe(false);
-      expect(mockWebContents.send).not.toHaveBeenCalledWith('remote-signer:abort', { jobId: job.job });
+      expect(mockWebContents.send).not.toHaveBeenCalledWith('phone:abort', { jobId: job.job });
       judged({ state: STATE });
       await expect(pending).resolves.toEqual({ state: STATE });
     });

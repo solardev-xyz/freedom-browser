@@ -73,13 +73,13 @@ if (archs.length === 0) {
 // (personal test deployment — see the pre-merge checklist on PR #159).
 // Override for local experiments only: FREEDOM_ALLOW_INTERIM_BRIDGE=1.
 if (dist && process.env.FREEDOM_ALLOW_INTERIM_BRIDGE !== '1') {
-  const remoteSession = fs.readFileSync(
-    path.join(__dirname, '..', 'src', 'renderer', 'lib', 'wallet', 'remote-session.js'),
+  const remoteBridge = fs.readFileSync(
+    path.join(__dirname, '..', 'src', 'main', 'wallet', 'remote', 'bridge.js'),
     'utf8'
   );
-  if (remoteSession.includes('florianglatz.eth.limo')) {
+  if (remoteBridge.includes('florianglatz.eth.limo')) {
     console.error(
-      'Error: BRIDGE_ORIGIN in src/renderer/lib/wallet/remote-session.js still points at the ' +
+      'Error: BRIDGE_ORIGIN in src/main/wallet/remote/bridge.js still points at the ' +
         'interim test deployment. Deploy freedom-bridge to the production origin and update the ' +
         'constant before building a distributable (FREEDOM_ALLOW_INTERIM_BRIDGE=1 to override locally).'
     );

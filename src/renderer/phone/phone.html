@@ -1,0 +1,36 @@
+<!doctype html>
+<!--
+  The phone panel (freedom-core design 0012, "The phone panel (PHN-3)").
+  Main serves it from its own partition with a strict CSP and Trusted Types
+  (src/main/wallet/remote/phone-panel.js). It runs the phone's openlv
+  sessions and shows the code main drew for the job main says it shows.
+  Every text is set as text (phone-view.js).
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Phone</title>
+    <link rel="stylesheet" href="../styles/variables.css" />
+    <link rel="stylesheet" href="./phone.css" />
+  </head>
+  <body>
+    <main id="phone-panel" class="panel" aria-labelledby="phone-heading" hidden>
+      <header class="panel-header">
+        <h1 id="phone-heading" class="panel-heading">Confirm on Your Phone</h1>
+      </header>
+      <div class="panel-body">
+        <p id="phone-request-label" class="label">Signature request</p>
+        <div class="qr">
+          <img id="phone-qr-image" class="qr-image" alt="Code for your phone" />
+        </div>
+        <p class="status">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="phone-status-text">Preparing a code…</span>
+        </p>
+        <button type="button" id="phone-new-code" class="secondary">Generate a new code</button>
+        <button type="button" id="phone-cancel" class="primary">Cancel</button>
+      </div>
+    </main>
+    <script type="module" src="./phone.js"></script>
+  </body>
+</html>

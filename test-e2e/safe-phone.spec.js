@@ -25,6 +25,7 @@ const {
   VAULT_PASSWORD,
   PHONE_KEY,
 } = require('./safe-phone-fixtures');
+const { phonePanelPage, shownBridgeUrl } = require('./phone-panel');
 const { approvalsPage, approvalsState, chromeWindowId, decideInPanel } = require('./approvals-fixtures');
 
 test.skip(
@@ -175,16 +176,12 @@ test('a phone owner co-signs a Safe send through the bridge page', async ({
 
   await decideInPanel(electronApp, { panel, heading: 'Collect signatures', check: ['Sign with E2E Phone'] });
 
-  // The QR panel publishes its bridge URL for machines.
-  await expect(win.locator('#sidebar-remote-signing')).toBeVisible({ timeout: 30_000 });
-  await expect(win.locator('#sidebar-remote-signing')).toHaveAttribute(
-    'data-bridge-url',
-    /#openlv:\/\//,
-    { timeout: 30_000 }
-  );
-  const bridgeUrl = await win
-    .locator('#sidebar-remote-signing')
-    .getAttribute('data-bridge-url');
+  // The window's phone panel (freedom-core design 0012, PHN-3) publishes the
+  // code's bridge URL for machines; the chrome never holds it.
+  const bridgeUrl = await shownBridgeUrl(electronApp);
+  const phonePanel = await phonePanelPage(electronApp);
+  await expect(phonePanel.locator('#phone-request-label')).toHaveText(/multi-owner transaction/);
+  expect(await win.evaluate(() => document.documentElement.outerHTML.includes('openlv://'))).toBe(false);
 
   const phoneAsked = [];
   const phonePage = await openPhonePage(phoneBrowser, phoneAsked);

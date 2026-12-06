@@ -1267,6 +1267,7 @@ module.exports = {
   viewParts,
   panelBounds,
   panelFits,
+  clampTop,
   createApprovalsDocuments,
   getApprovalsDocuments,
   attachApprovalsDocument,

@@ -22,7 +22,7 @@
  * gundb and ntfy backends are no longer tree-shakeable — bundling them
  * would drag the whole GUN library (~45 KiB minified) into the renderer
  * for a code path freedom can never reach: every URI freedom mints
- * carries `p=mqtt` (see SIGNALING_CANDIDATES in remote-session.js), and
+ * carries `p=mqtt` (see SIGNALING_RELAYS in src/main/wallet/remote/phone-panel.js), and
  * the bridge/mobile clients only ever join a freedom-minted URI. They
  * are replaced with stubs that throw if a session ever asks for them.
  *

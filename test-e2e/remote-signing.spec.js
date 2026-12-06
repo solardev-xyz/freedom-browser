@@ -1,6 +1,8 @@
 // End-to-end remote (phone) signing over the real openlv stack.
 //
-// Freedom (Electron) hosts the sessions and shows QR codes; the "phone"
+// Freedom (Electron) hosts the sessions and shows QR codes in the window's
+// phone panel, a view main owns (freedom-core design 0012, PHN-3), never in
+// the chrome; the "phone"
 // is the bridge page (sibling freedom-bridge checkout) in a plain Chromium
 // context with a faked window.ethereum that signs with an ethers test
 // key. Signaling runs over an in-test local MQTT broker; transport is
@@ -13,6 +15,7 @@
 const { Wallet, getBytes } = require('ethers');
 const { bridgeE2eAvailable } = require('../scripts/serve-bridge');
 const { test, expect } = require('./remote-signing-fixtures');
+const { phonePanelPage, shownBridgeUrl, panelShows } = require('./phone-panel');
 
 // The "phone" side is the bridge page, which lives in its own repo —
 // skip (don't fail) for contributors without the sibling checkout. CI's
@@ -72,6 +75,7 @@ async function scanQr(phonePage, bridgeOrigin, bridgeUrl) {
 }
 
 test('connect a phone account and sign a message through the bridge page', async ({
+  electronApp,
   window: win,
   phoneBrowser,
   services,
@@ -84,13 +88,13 @@ test('connect a phone account and sign a message through the bridge page', async
   await win.click('#wallet-selector-btn');
   await win.click('#wallet-connect-phone-btn');
 
-  // The connect screen publishes the QR contents for machines.
-  await expect(win.locator('#sidebar-connect-phone')).toHaveAttribute(
-    'data-bridge-url',
-    /#openlv:\/\//,
-    { timeout: 30_000 }
-  );
-  const connectUrl = await win.locator('#sidebar-connect-phone').getAttribute('data-bridge-url');
+  // The code shows in the phone panel, which publishes it for machines; the
+  // chrome's connect screen has none.
+  const connectUrl = await shownBridgeUrl(electronApp);
+  const panel = await phonePanelPage(electronApp);
+  await expect(panel.locator('#phone-request-label')).toHaveText(/to connect it/);
+  expect(await win.locator('#sidebar-connect-phone').getAttribute('data-bridge-url')).toBeNull();
+  expect(await win.evaluate(() => document.documentElement.outerHTML.includes('openlv://'))).toBe(false);
 
   const phonePage = await openPhonePage(phoneBrowser);
   await scanQr(phonePage, services.bridgeOrigin, connectUrl);
@@ -104,14 +108,9 @@ test('connect a phone account and sign a message through the bridge page', async
   await win.click('#connect-phone-submit');
 
   // Main has the phone sign a check as the account before adding it
-  // (#1078): a fresh session, in the signing panel.
-  await expect(win.locator('#sidebar-remote-signing')).toBeVisible({ timeout: 30_000 });
-  await expect(win.locator('#remote-signing-request-label')).toHaveText(/show this account is yours/);
-  await expect(win.locator('#sidebar-remote-signing')).toHaveAttribute(
-    'data-bridge-url',
-    /#openlv:\/\//
-  );
-  const checkUrl = await win.locator('#sidebar-remote-signing').getAttribute('data-bridge-url');
+  // (#1078): a fresh session, in the phone panel.
+  const checkUrl = await shownBridgeUrl(electronApp, { previous: connectUrl });
+  await expect(panel.locator('#phone-request-label')).toHaveText(/show this account is yours/);
   expect(checkUrl).not.toBe(connectUrl);
   await scanQr(phonePage, services.bridgeOrigin, checkUrl);
 
@@ -122,6 +121,7 @@ test('connect a phone account and sign a message through the bridge page', async
   const active = await win.evaluate(() => window.wallet.getActiveIndex());
   expect(active.success).toBe(true);
 
-  // The panel cleans up after itself.
-  await expect(win.locator('#sidebar-remote-signing')).toBeHidden({ timeout: 10_000 });
+  // The panel hides once no job of its own is open, and the chrome never held a code.
+  await expect.poll(() => panelShows(electronApp), { timeout: 10_000 }).toBe(false);
+  expect(await win.evaluate(() => document.documentElement.outerHTML.includes('openlv://'))).toBe(false);
 });

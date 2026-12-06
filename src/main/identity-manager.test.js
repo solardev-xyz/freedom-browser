@@ -207,7 +207,7 @@ function makePhone() {
   const phone = {
     wallet: new Wallet(PHONE_KEY),
     answer: ({ params }) => phone.wallet.signMessage(getBytes(params[0])),
-    requestRemoteSignature: jest.fn(async (job) => phone.answer(job)),
+    requestAccountCheck: jest.fn(async (job) => phone.answer(job)),
   };
   return phone;
 }
@@ -837,7 +837,7 @@ describe('identity-manager ledger accounts', () => {
       extraMocks: {
         ...vaultBackendMocks(backend),
         [require.resolve('./wallet/remote/bridge')]: () => ({
-          requestRemoteSignature: phone.requestRemoteSignature,
+          requestAccountCheck: phone.requestAccountCheck,
         }),
       },
     });
@@ -1123,8 +1123,8 @@ describe('identity-manager ledger accounts', () => {
 
     await identityManager.addRemoteWallet('My Phone', phone.wallet.address);
 
-    expect(phone.requestRemoteSignature).toHaveBeenCalledTimes(1);
-    const [job] = phone.requestRemoteSignature.mock.calls[0];
+    expect(phone.requestAccountCheck).toHaveBeenCalledTimes(1);
+    const [job] = phone.requestAccountCheck.mock.calls[0];
     expect(job).toMatchObject({
       method: 'personal_sign',
       address: phone.wallet.address,
@@ -1229,7 +1229,7 @@ describe('identity-manager ledger accounts', () => {
       identityManager.addRemoteWallet('Again', LEDGER_ADDRESS.toLowerCase())
     ).rejects.toThrow(/already in your wallet list/);
     // Neither asks the phone.
-    expect(phone.requestRemoteSignature).not.toHaveBeenCalled();
+    expect(phone.requestAccountCheck).not.toHaveBeenCalled();
   });
 
   test('remote accounts behave like device accounts across the record seams', async () => {
@@ -1307,7 +1307,7 @@ describe('identity-manager ledger accounts', () => {
         index: HARDWARE_INDEX_BASE,
         addressCheck: 'matched',
       });
-      expect(phone.requestRemoteSignature).toHaveBeenCalledWith(
+      expect(phone.requestAccountCheck).toHaveBeenCalledWith(
         expect.objectContaining({ walletIndex: HARDWARE_INDEX_BASE, purpose: 'account-check' })
       );
       expect(readVaultMeta().derivedWallets[1]).toMatchObject({ addressCheck: 'matched' });
@@ -1348,7 +1348,7 @@ describe('identity-manager ledger accounts', () => {
       await expect(identityManager.checkRemoteWallet(HARDWARE_INDEX_BASE + 5)).rejects.toThrow(
         /not a phone account/
       );
-      expect(phone.requestRemoteSignature).not.toHaveBeenCalled();
+      expect(phone.requestAccountCheck).not.toHaveBeenCalled();
     });
 
     test('the check IPC answers with the state, or the failure and its code', async () => {
@@ -1401,7 +1401,7 @@ describe('identity-manager safe accounts', () => {
       extraMocks: {
         ...vaultBackendMocks(backend),
         [require.resolve('./wallet/remote/bridge')]: () => ({
-          requestRemoteSignature: phone.requestRemoteSignature,
+          requestAccountCheck: phone.requestAccountCheck,
         }),
       },
     }).mod;

@@ -115,7 +115,7 @@
 
   const DEVICE_NOTES = Object.freeze({
     ledger: 'You confirm this on your Ledger after you approve here.',
-    remote: 'You confirm this on your phone after you approve here: its code opens in the sidebar.',
+    remote: 'You confirm this on your phone after you approve here: its code opens here.',
   });
 
   // --- Typed data, as the core's view says it (design 0002, #88) -------------

@@ -1,0 +1,1 @@
+- Phone signing now runs in a panel the browser itself owns, beside the approvals panel: the code you scan and the connection to your phone are out of reach of the browser's interface, so a compromised interface can no longer change what your phone is asked to sign or keep its answer ([#1454](https://github.com/solardev-xyz/freedom-browser/pull/1454))

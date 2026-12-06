@@ -97,6 +97,11 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
   const tabs = new Map();
   const hostSend = jest.fn();
   const chrome = { id: 1, send: hostSend, isDestroyed: () => false };
+  // The window's phone panel (freedom-core design 0012, PHN-3): where the
+  // phone's job goes, never the chrome.
+  const panelSend = jest.fn();
+  const phonePanel = { id: 2, send: panelSend, isDestroyed: () => false };
+  const mockFocusedWindow = { id: 1, isDestroyed: () => false, webContents: chrome, panelContents: phonePanel };
   let activeIndex = 0;
   let seq = 100;
 
@@ -139,10 +144,10 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
         removeHandler() {},
       },
       webContents: { fromId: (id) => tabs.get(id) ?? null },
-      // The phone's job goes to the chrome (main's bridge, no approvals
-      // document): this window's.
+      // The phone's job goes to the focused window's phone panel (main's
+      // bridge, no approvals document): this window's.
       BrowserWindow: {
-        getFocusedWindow: () => ({ isDestroyed: () => false, webContents: chrome }),
+        getFocusedWindow: () => mockFocusedWindow,
         getAllWindows: () => [],
         fromWebContents: () => null,
       },
@@ -186,6 +191,7 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
     signFlow = require('./sign-flow');
     ({ vaultBackend } = require('../core/vault-backend'));
     require('./ipc').registerX402Ipc();
+    require('../../../test/helpers/fake-phone-panels').installFakePhonePanels();
     require('../wallet/remote/bridge').registerRemoteSignerIpc();
     await core.start();
     expect(await require('../core/grants').grantStore('x402').whenLoaded()).toBe(true);
@@ -595,14 +601,16 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
   });
 
   describe('X402-2b: a phone pays through the core\'s device path', () => {
-    test("a phone's payment: the core's phone job relays the core's typed data to the chrome, and the phone's signature pays", async () => {
+    test("a phone's payment: the core's phone job relays the core's typed data to the phone panel, and the phone's signature pays", async () => {
       activeIndex = PHONE_INDEX;
       const stored = await card(41);
       const token = await approveToken(stored, { tabId: 41, account: PHONE_INDEX });
       const paying = approve(41, stored, token);
-      // The bridge relays the core's job to this window's chrome.
-      await waitFor(() => hostSend.mock.calls.some(([channel]) => channel === 'remote-signer:request'));
-      const [, job] = hostSend.mock.calls.find(([channel]) => channel === 'remote-signer:request');
+      // The bridge relays the core's job to this window's phone panel, and
+      // nothing of it to the chrome.
+      await waitFor(() => panelSend.mock.calls.some(([channel]) => channel === 'phone:job'));
+      const [, job] = panelSend.mock.calls.find(([channel]) => channel === 'phone:job');
+      expect(hostSend.mock.calls.some(([channel]) => String(channel).startsWith('phone:'))).toBe(false);
       expect(job.method).toBe('eth_signTypedData_v4');
       expect(job.params[0]).toBe(PHONE_KEY.address);
       const authorize = calls.find(({ method }) => method === 'x402.authorize');
@@ -614,7 +622,7 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
       const types = { ...view.types };
       delete types.EIP712Domain;
       const signature = await PHONE_KEY.signTypedData(view.domain, types, view.message);
-      handlers['remote-signer:response']({ sender: { id: chrome.id } }, { jobId: job.jobId, result: signature });
+      handlers['phone:response']({ sender: { id: phonePanel.id } }, { jobId: job.jobId, result: signature });
       expect(await paying).toEqual({ success: true });
       const header = headerOf(retry(41, stored.url));
       expect(header.payload.signature).toBe(signature);

@@ -175,16 +175,18 @@ describe('preload', () => {
       'swarmFeedStore',
     ]);
     expect(ipcRenderer.sendSync).toHaveBeenCalledWith(IPC.GET_INTERNAL_PAGES);
+    // The relay override is main's alone since PHN-3: the chrome runs no
+    // phone session (freedom-core design 0012, "The phone panel").
     expect(exposures.nodeConfig).toEqual({
       antApi: 'http://127.0.0.1:1700',
-      openlvSignaling: null,
     });
     expect(exposures.internalPages).toBe(internalPages);
     // Read synchronously by renderer/platform-init.js before first paint.
     expect(exposures.electronAPI.platform).toBe(process.platform);
 
     const invokeCases = [
-      [exposures.remoteSigner, 'requestSent', ['job-1'], 'remote-signer:request-sent', [{ jobId: 'job-1' }]],
+      // The chrome's connect call, for its own window's phone panel (PHN-3).
+      [exposures.remoteSigner, 'connect', [], 'remote-signer:connect', []],
       // Question 4's line for the Nodes panel (design 0015, Messaging).
       [exposures.swarmMessages, 'getRoute', [], IPC.SWARM_MESSAGES_ROUTE_GET, []],
       [
@@ -623,7 +625,7 @@ describe('preload', () => {
       ],
       [exposures.electronAPI, 'restartAndInstallUpdate', [], 'update:restart-and-install', []],
       [exposures.electronAPI, 'checkForUpdates', [], 'update:check', []],
-      [exposures.remoteSigner, 'respond', [{ jobId: 'job-1', result: '0x01' }], 'remote-signer:response', [{ jobId: 'job-1', result: '0x01' }]],
+      [exposures.remoteSigner, 'cancelConnect', [], 'remote-signer:connect-cancel', []],
     ];
 
     for (const [target, method, args, channel, expectedArgs] of sendCases) {
@@ -986,7 +988,6 @@ describe('preload', () => {
 
     expect(exposures.nodeConfig).toEqual({
       antApi: null,
-      openlvSignaling: null,
     });
   });
 
@@ -1169,5 +1170,27 @@ describe('preload', () => {
       }
       expect(ipcRenderer.invoke).not.toHaveBeenCalled();
     });
+  });
+
+  // Freedom-core design 0012, "The phone panel (PHN-3)": the chrome runs no
+  // phone session. Its preload keeps the connect call, its cancel, and the
+  // account add and check, and nothing that receives a job, answers one or
+  // marks one sent.
+  test("the chrome's remoteSigner is the connect call, its cancel and the account calls, and no job channel", () => {
+    const { exposures, ipcRenderer } = loadPreloadModule();
+    expect(Object.keys(exposures.remoteSigner).sort()).toEqual(['addAccount', 'cancelConnect', 'checkAccount', 'connect']);
+    const channels = [
+      ...ipcRenderer.on.mock.calls.map(([channel]) => channel),
+      ...ipcRenderer.send.mock.calls.map(([channel]) => channel),
+      ...ipcRenderer.invoke.mock.calls.map(([channel]) => channel),
+    ];
+    for (const channel of ['remote-signer:request', 'remote-signer:abort', 'remote-signer:response', 'remote-signer:request-sent']) {
+      expect(channels).not.toContain(channel);
+    }
+    expect(channels.some((channel) => channel.startsWith('phone:'))).toBe(false);
+    const source = require('fs').readFileSync(require.resolve('./preload'), 'utf8');
+    for (const channel of ['remote-signer:request', 'remote-signer:abort', 'remote-signer:response', "'phone:"]) {
+      expect(source).not.toContain(channel);
+    }
   });
 });

@@ -13,7 +13,7 @@
  * the vault-meta.json the core reads and writes, as the app reads it
  * through `accounts.*`), the vault's auto-lock timer, a phone account's
  * own backend (a Safe's phone owner goes through main's bridge to
- * phoneChrome instead), core/chain.js
+ * phonePanel instead), core/chain.js
  * (`world.driver`), and the approvals document's wallet prompts
  * (`world.approvals`, none: the chrome's own screens, a development build's
  * FREEDOM_APPROVALS_DOCUMENT=0). Call it first, then require main's modules.
@@ -29,7 +29,8 @@
  * `restartCore(world)` stops it and starts another on the same directory
  * (main's copy of the pending store reloads).
  *
- * `phoneChrome(world)` is the chrome a Safe's phone owner's job goes to,
+ * `phonePanel(world)` is the window's phone panel a Safe's phone owner's job
+ * goes to (freedom-core design 0012, PHN-3),
  * and `phoneSignature(wallet, request)` a phone's answer to it.
  *
  * `pageHarness(world)` is a page in a tab of window 1 (main's page
@@ -86,7 +87,7 @@ function readWallets(world) {
 
 function mockSafeCoreModules(world) {
   world.errors = [];
-  // Main's IPC handlers by channel (phoneChrome answers through the bridge's).
+  // Main's IPC handlers by channel (phonePanel answers through the bridge's).
   world.ipc = new Map();
   // Each phone account's address check main recorded (#1078): [index, matched].
   world.addressChecks = [];
@@ -100,7 +101,7 @@ function mockSafeCoreModules(world) {
         removeHandler() {},
         removeAllListeners() {},
       },
-      // The focused window: phoneChrome's, once a test has one (the bridge's
+      // The focused window: phonePanel's, once a test has one (the bridge's
       // target with the approvals document off).
       BrowserWindow: { fromId: () => null, getFocusedWindow: () => world.chrome ?? null, getAllWindows: () => [] },
       // A page's tab, by its id (pageHarness's guests): main watches the
@@ -138,7 +139,7 @@ function mockSafeCoreModules(world) {
   });
   jest.doMock(main('vault-timer.js'), () => ({ resetVaultAutoLockTimer() {} }));
   // A Safe's phone owner signs through the core's job and main's bridge
-  // (phoneChrome), never a phone account's own backend; Gnosis's EIP-3085
+  // (phonePanel), never a phone account's own backend; Gnosis's EIP-3085
   // descriptor is main's.
   jest.doMock(main('wallet/remote/signer.js'), () => ({
     buildChainDescriptor: (...args) => jest.requireActual(main('wallet/remote/signer.js')).buildChainDescriptor(...args),
@@ -349,33 +350,45 @@ const until = async (check, what = 'a condition', ms = 15_000) => {
 };
 
 /**
- * The chrome a Safe's phone owner's job goes to (freedom-core design 0016,
- * "Phone owners"; the phone-owners plan's P2), in place of the renderer's
- * openlv session and the phone: the window main's bridge relays to (the
- * focused one, the approvals document off; its webContents' id the job's
- * `target`), recording what main sends it, and main's own `remote-signer:*`
- * handlers (bridge.js `registerRemoteSignerIpc`) to answer through, each
- * from the chrome's webContents unless `sender` names another.
+ * The phone panel a Safe's phone owner's job goes to (freedom-core design
+ * 0016, "Phone owners", and 0012, "The phone panel (PHN-3)"; the
+ * phone-owners plan's P2), in place of the panel's openlv session and the
+ * phone: the focused window's panel (the approvals document off; its
+ * webContents' id the job's `target`), recording what main sends it, and
+ * main's own `phone:*` handlers (bridge.js `registerRemoteSignerIpc`) to
+ * answer through, each from the panel's webContents unless `sender` names
+ * another. The window's chrome is another webContents (`chromeId`), which
+ * no job goes to.
  */
-function phoneChrome(world, { id = 701 } = {}) {
+function phonePanel(world, { id = 701 } = {}) {
   const sent = [];
-  const webContents = { id, isDestroyed: () => false, send: (channel, payload) => sent.push({ channel, payload }) };
-  world.chrome = { id: 1, isDestroyed: () => false, webContents };
+  const toChrome = [];
+  const panelContents = { id, isDestroyed: () => false, send: (channel, payload) => sent.push({ channel, payload }) };
+  const chromeId = id + 100;
+  world.chrome = {
+    id: 1,
+    isDestroyed: () => false,
+    webContents: { id: chromeId, isDestroyed: () => false, send: (channel) => toChrome.push(channel) },
+    panelContents,
+  };
+  require('./fake-phone-panels').installFakePhonePanels();
   require(main('wallet/remote/bridge.js')).registerRemoteSignerIpc();
   const from = (sender) => ({ sender: { id: sender ?? id } });
   const of = (channel) => sent.filter((one) => one.channel === channel).map((one) => one.payload);
   return {
     id,
+    chromeId,
     sent,
-    requests: () => of('remote-signer:request'),
-    aborts: () => of('remote-signer:abort').map((one) => one.jobId),
+    toChrome,
+    requests: () => of('phone:job'),
+    aborts: () => of('phone:abort').map((one) => one.jobId),
     /** The request relayed after the first `seen`, once main has sent it. */
     request: async (seen) => {
-      await until(() => of('remote-signer:request').length > seen, 'the phone job relayed to the chrome');
-      return of('remote-signer:request')[seen];
+      await until(() => of('phone:job').length > seen, 'the phone job relayed to the panel');
+      return of('phone:job')[seen];
     },
-    markSent: (jobId, sender) => world.ipc.get('remote-signer:request-sent')(from(sender), { jobId }),
-    respond: (jobId, answer, sender) => world.ipc.get('remote-signer:response')(from(sender), { jobId, ...answer }),
+    markSent: (jobId, sender) => world.ipc.get('phone:request-sent')(from(sender), { jobId }),
+    respond: (jobId, answer, sender) => world.ipc.get('phone:response')(from(sender), { jobId, ...answer }),
   };
 }
 
@@ -561,7 +574,7 @@ function pageHarness(world) {
 module.exports = {
   LEDGER_INDEX,
   PHONE_INDEX,
-  phoneChrome,
+  phonePanel,
   phoneSignature,
   relayedTypedData,
   createPageRelay,

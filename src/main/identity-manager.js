@@ -1301,6 +1301,9 @@ async function addRemoteWallet(name, address) {
   try {
     matched = await proveRemoteAccount(address);
   } catch (err) {
+    // Another check open for the window: refused at once, nothing asked
+    // (freedom-core design 0012, "One check per window").
+    if (err?.code === REMOTE_ERROR_CODES.BUSY) throw err;
     const unproven = createRemoteError(REMOTE_ERROR_CODES.ADDRESS_UNPROVEN);
     unproven.cause = err;
     throw unproven;

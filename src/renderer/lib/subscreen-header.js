@@ -7,6 +7,8 @@
 //   2. "‹  Title"               — dApp Confirm Transaction, Sign Message,
 //                                 Payment Required (chevron, no "Back")
 //   3. "Title"                  — the remote-signing panel, no way back
+//                                 (since PHN-3 the phone panel main owns,
+//                                 outside the sidebar)
 //
 // A sub-screen now *declares* its header instead of spelling it out:
 //
@@ -18,10 +20,9 @@
 // the <h3>. The button and heading ids are unchanged, so every existing
 // handler, test and disabled-while-signing toggle keeps working.
 //
-//   data-back      id for the back button. Omitted only by the
-//                  remote-signing panel, which deliberately offers no way
-//                  back: it appears *after* the user already confirmed, and
-//                  the phone is the only thing that can settle it.
+//   data-back      id for the back button. Every sub-screen has one: the
+//                  remote-signing panel that had none is the phone panel
+//                  main owns since PHN-3 (freedom-core design 0012).
 //   data-title     the heading text.
 //   data-title-id  id for the <h3>, for the four screens that retitle
 //                  themselves at runtime (Collect signatures, Messaging
@@ -36,8 +37,7 @@
 // consistently absent here, and consistently the sidebar's everywhere else.
 
 // Static markup, never interpolated. `aria-hidden` because the adjacent
-// "Back" label already names the button (and, on the remote-signing panel,
-// there is no button at all).
+// "Back" label already names the button.
 const CHEVRON_SVG =
   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' +
   '<polyline points="15 18 9 12 15 6" />' +

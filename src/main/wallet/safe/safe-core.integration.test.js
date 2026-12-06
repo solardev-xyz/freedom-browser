@@ -74,7 +74,7 @@ const {
   PHONE_INDEX,
   createPageRelay,
   pageHarness,
-  phoneChrome,
+  phonePanel,
   phoneSignature,
   relayedTypedData,
   restartCore,
@@ -426,12 +426,12 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
   // A Safe's phone owner (freedom-core design 0016, "Phone owners"; 0012's
   // "A Safe owner's job"; cored 0.35.0; the phone-owners plan's P2): the
   // core's step opens a phone job bound to the SafeTx or SafeMessage, main
-  // checks the core's request against its own before the chrome gets it
+  // checks the core's request against its own before the panel gets it
   // (phone-owners.js), main's bridge relays it, and a scripted phone answers
-  // as a wallet would, through main's `remote-signer:*` handlers. Safe C:
+  // as a wallet would, through main's `phone:*` handlers. Safe C:
   // the vault's first account, the phone and the Ledger, 2 of 3.
   describe("a phone owner, through the core's job, main's binding and bridge, and a scripted phone", () => {
-    let chrome;
+    let panel;
     let safeC;
     let messages;
     // What main sent the core from here on, and the scripted core's edits of
@@ -478,10 +478,10 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
 
     /** The phone owner's signature of `safeTxHash` asked from the board, and the request the chrome got for it. */
     async function askPhone(safeTxHash) {
-      const seen = chrome.requests().length;
+      const seen = panel.requests().length;
       const signing = transactions.signSafePending(safeC.index, PHONE_INDEX, { safeTxHash });
       signing.catch(() => {});
-      return { signing, request: await chrome.request(seen) };
+      return { signing, request: await panel.request(seen) };
     }
 
     /** `promise`, or a failure after `ms`: a step that should have settled fails the test now, not at its timeout. */
@@ -500,7 +500,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
     beforeAll(async () => {
       if (!(await vaultBackend.status()).unlocked) await vaultBackend.unlock(PASSWORD);
       messages = require('./core-messages');
-      chrome = phoneChrome(world);
+      panel = phonePanel(world);
       watchCore();
       safeC = await service.createSafeAccount({ name: 'Joint C', ownerIndexes: [0, PHONE_INDEX, LEDGER_INDEX], threshold: 2 });
       await service.activateSafe(safeC.index, {});
@@ -511,7 +511,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
       scripts.clear();
       // A failed test's job still waiting: ended, so it holds no later test's Safe.
       const { endPhoneRelay } = require('../remote/bridge');
-      for (const { jobId } of chrome.requests()) await endPhoneRelay(jobId);
+      for (const { jobId } of panel.requests()) await endPhoneRelay(jobId);
     });
 
     test("a pending SafeTx: the core's job for the phone owner, bound by main and relayed with Gnosis's descriptor; the phone's v 0/1 signature checked by the core, kept as v 27/28, and executed with the vault owner's", async () => {
@@ -524,7 +524,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         safe: safeC.index,
         owner: PHONE_INDEX,
         safe_tx_hash: safeTxHash,
-        target: chrome.id,
+        target: panel.id,
       });
       // The core's request as it gave it: the owner's address and the SafeTx.
       expect(request).toMatchObject({
@@ -539,17 +539,17 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
       const typed = relayedTypedData(request);
       expect(typed.primaryType).toBe('SafeTx');
       expect(TypedDataEncoder.hash(typed.domain, { SafeTx: typed.types.SafeTx }, typed.message)).toBe(safeTxHash);
-      expect(await chrome.markSent(request.jobId)).toEqual({ allowed: true });
+      expect(await panel.markSent(request.jobId)).toEqual({ allowed: true });
       const answer = phoneSignature(PHONE, request, { v01: true });
       expect(answer.slice(-2)).toMatch(/^0[01]$/);
-      chrome.respond(request.jobId, { result: answer });
+      panel.respond(request.jobId, { result: answer });
       const state = await signing;
       expect(state).toMatchObject({ safeTxHash, collected: 2, threshold: 2 });
       expect(state.owners.filter((owner) => owner.signed).map((owner) => owner.index)).toEqual(
         expect.arrayContaining([0, PHONE_INDEX])
       );
       // The chrome's answer, from the chrome; the record's check reported.
-      expect(callsOf('phone.result').at(-1).params).toMatchObject({ job: request.jobId, sender: chrome.id });
+      expect(callsOf('phone.result').at(-1).params).toMatchObject({ job: request.jobId, sender: panel.id });
       expect(world.addressChecks.at(-1)).toEqual([PHONE_INDEX, true]);
       // Kept as v 27/28, the same r and s.
       const kept = phoneSigned(safeC.index);
@@ -584,8 +584,8 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
           code: 'SAFE_BUSY',
         });
         expect(pendingStore.getPending(safeC.index)).toMatchObject({ safeTxHash });
-        expect(await chrome.markSent(request.jobId)).toEqual({ allowed: true });
-        chrome.respond(request.jobId, { error: { rpcCode: 4001, message: 'User rejected the request.' } });
+        expect(await panel.markSent(request.jobId)).toEqual({ allowed: true });
+        panel.respond(request.jobId, { error: { rpcCode: 4001, message: 'User rejected the request.' } });
         await expect(signing).rejects.toMatchObject({ code: 'REMOTE_USER_REJECTED' });
         expect(phoneSigned(safeC.index)).toBeNull();
         await expectFree(safeTxHash);
@@ -593,22 +593,26 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
 
       test('a signature from another key: the core refuses it (REMOTE_WRONG_ACCOUNT), the record reported unmatched, nothing kept, the Safe free', async () => {
         const { signing, request } = await askPhone(safeTxHash);
-        await chrome.markSent(request.jobId);
-        chrome.respond(request.jobId, { result: phoneSignature(OTHER, request) });
+        await panel.markSent(request.jobId);
+        panel.respond(request.jobId, { result: phoneSignature(OTHER, request) });
         await expect(signing).rejects.toMatchObject({ code: 'REMOTE_WRONG_ACCOUNT' });
         expect(world.addressChecks.at(-1)).toEqual([PHONE_INDEX, false]);
         expect(phoneSigned(safeC.index)).toBeNull();
         await expectFree(safeTxHash);
       });
 
-      test("an answer from another webContents: ignored by main, the job still the chrome's, whose answer then counts", async () => {
+      test("an answer from another webContents, the chrome's included: ignored by main, the job still the panel's, whose answer then counts", async () => {
         const { signing, request } = await askPhone(safeTxHash);
-        expect(await chrome.markSent(request.jobId, chrome.id + 1)).toEqual({ allowed: false });
-        chrome.respond(request.jobId, { result: phoneSignature(PHONE, request) }, chrome.id + 1);
+        for (const other of [panel.id + 1, panel.chromeId]) {
+          expect(await panel.markSent(request.jobId, other)).toEqual({ allowed: false });
+          panel.respond(request.jobId, { result: phoneSignature(PHONE, request) }, other);
+        }
+        // Nothing of the job reached the chrome (PHN-3).
+        expect(panel.toChrome).toEqual([]);
         await new Promise((resolve) => setTimeout(resolve, 200));
         expect(phoneSigned(safeC.index)).toBeNull();
-        expect(await chrome.markSent(request.jobId)).toEqual({ allowed: true });
-        chrome.respond(request.jobId, { error: { rpcCode: 4001, message: 'User rejected the request.' } });
+        expect(await panel.markSent(request.jobId)).toEqual({ allowed: true });
+        panel.respond(request.jobId, { error: { rpcCode: 4001, message: 'User rejected the request.' } });
         await expect(signing).rejects.toMatchObject({ code: 'REMOTE_USER_REJECTED' });
         await expectFree(safeTxHash);
       });
@@ -631,14 +635,14 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
           const params = [signer ?? request.params[0], typeof request.params[1] === 'string' ? JSON.stringify(edited) : edited];
           return { ...reply, phone: { ...reply.phone, request: { ...request, params } } };
         });
-        const seen = chrome.requests().length;
+        const seen = panel.requests().length;
         // Relayed after all (a binding that let it through): refused at once,
         // so the test fails now, not at its timeout.
         let watching = true;
         const watch = (async () => {
           while (watching) {
-            const relayed = chrome.requests()[seen];
-            if (relayed) return chrome.respond(relayed.jobId, { error: { rpcCode: 4001, message: 'relayed' } });
+            const relayed = panel.requests()[seen];
+            if (relayed) return panel.respond(relayed.jobId, { error: { rpcCode: 4001, message: 'relayed' } });
             await new Promise((resolve) => setTimeout(resolve, 20));
           }
         })();
@@ -650,11 +654,11 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
           watching = false;
           await watch;
         }
-        expect(chrome.requests()).toHaveLength(seen);
+        expect(panel.requests()).toHaveLength(seen);
         // Main's own end of the job, as the shell.
         expect(callsOf('phone.result').at(-1).params).toEqual({
           job: jobId,
-          sender: chrome.id,
+          sender: panel.id,
           error: { code: 'REMOTE_USER_CANCELLED' },
         });
         expect(phoneSigned(safeC.index)).toBeNull();
@@ -665,15 +669,15 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
       test("main's backstop (the job's expires_in_ms, scripted short): the QR closed, REMOTE_TIMEOUT, the Safe free; the late answer kept by no one", async () => {
         scripts.set('safe.sign_owner', (reply) => ({ ...reply, phone: { ...reply.phone, expires_in_ms: 400 } }));
         const { signing, request } = await askPhone(safeTxHash);
-        await chrome.markSent(request.jobId);
+        await panel.markSent(request.jobId);
         await expect(within(signing)).rejects.toMatchObject({ code: 'REMOTE_TIMEOUT' });
-        expect(chrome.aborts()).toContain(request.jobId);
+        expect(panel.aborts()).toContain(request.jobId);
         await expectFree(safeTxHash);
         // The phone answers late: main has no job for it, and the core none open.
         const late = phoneSignature(PHONE, request);
-        chrome.respond(request.jobId, { result: late });
-        expect(await chrome.markSent(request.jobId)).toEqual({ allowed: false });
-        await expect(vaultBackend.phone.result({ job: request.jobId, sender: chrome.id, result: late })).rejects.toThrow();
+        panel.respond(request.jobId, { result: late });
+        expect(await panel.markSent(request.jobId)).toEqual({ allowed: false });
+        await expect(vaultBackend.phone.result({ job: request.jobId, sender: panel.id, result: late })).rejects.toThrow();
         expect(phoneSigned(safeC.index)).toBeNull();
       });
 
@@ -691,10 +695,10 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
           reply?.state ? { ...reply, state: { ...reply.state, safeTxHash: other } } : reply
         );
         const { signing, request } = await askPhone(safeTxHash);
-        await chrome.markSent(request.jobId);
-        chrome.respond(request.jobId, { result: phoneSignature(PHONE, request) });
+        await panel.markSent(request.jobId);
+        panel.respond(request.jobId, { result: phoneSignature(PHONE, request) });
         await expect(within(signing)).rejects.toThrow("The identity core answered no state for the phone's signature");
-        expect(callsOf('phone.result').at(-1).params).toMatchObject({ job: request.jobId, sender: chrome.id });
+        expect(callsOf('phone.result').at(-1).params).toMatchObject({ job: request.jobId, sender: panel.id });
         expect(world.addressChecks).toHaveLength(checks);
         expect(coreSends.cachedState(safeC.index)).toEqual(cached);
         // The core kept the signature on this SafeTx (only its answer was
@@ -716,7 +720,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         expect(phoneSigned(safeC.index)).not.toBeNull();
         const cached = coreSends.cachedState(safeC.index);
         const checks = world.addressChecks.length;
-        const seen = chrome.requests().length;
+        const seen = panel.requests().length;
         let genuine = null;
         scripts.set('safe.sign_owner', (reply) => {
           genuine = reply;
@@ -728,7 +732,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         // The core's own answer was the state, this SafeTx's: no job opened.
         expect(genuine).toMatchObject({ safeIndex: safeC.index, safeTxHash });
         expect(genuine).not.toHaveProperty('phone');
-        expect(chrome.requests()).toHaveLength(seen);
+        expect(panel.requests()).toHaveLength(seen);
         expect(world.addressChecks).toHaveLength(checks);
         expect(coreSends.cachedState(safeC.index)).toEqual(cached);
       });
@@ -762,10 +766,10 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         const board = await asked.prompt(2);
         expect(board).toMatchObject({ kind: 'eth.safe_message', view: { safeIndex: safeC.index } });
         expect(board.view.state).toMatchObject({ collected: 1, threshold: 2, hash: safeMessageHash(text), complete: false });
-        const seen = chrome.requests().length;
+        const seen = panel.requests().length;
         const signing = messages.sign(safeC.index, PHONE_INDEX, board.view.state.token);
         signing.catch(() => {});
-        return { asked, decided, board, signing, request: await chrome.request(seen) };
+        return { asked, decided, board, signing, request: await panel.request(seen) };
       }
 
       beforeAll(async () => {
@@ -780,7 +784,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
           safe: safeC.index,
           session: expect.any(String),
           owner: PHONE_INDEX,
-          target: chrome.id,
+          target: panel.id,
         });
         expect(request).toMatchObject({ method: 'eth_signTypedData_v4', address: PHONE.address, chain: { chainId: '0x64' } });
         expect(getAddress(request.params[0])).toBe(PHONE.address);
@@ -789,8 +793,8 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         expect(TypedDataEncoder.hash(typed.domain, { SafeMessage: typed.types.SafeMessage }, typed.message)).toBe(
           safeMessageHash(text)
         );
-        await chrome.markSent(request.jobId);
-        chrome.respond(request.jobId, { result: phoneSignature(PHONE, request, { v01: true }) });
+        await panel.markSent(request.jobId);
+        panel.respond(request.jobId, { result: phoneSignature(PHONE, request, { v01: true }) });
         expect(await signing).toMatchObject({ collected: 2, threshold: 2, complete: true });
         expect(world.addressChecks.at(-1)).toEqual([PHONE_INDEX, true]);
         expect(await env.decide(board.handle, true, {})).toEqual({ ok: true });
@@ -811,8 +815,8 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
       test("a faulty core's answer to safe.message_sign itself, the phone signed already: refused, nothing relayed", async () => {
         const text = 'freedom phone owner, signed already';
         const { asked, decided, board, signing, request } = await asking(text);
-        await chrome.markSent(request.jobId);
-        chrome.respond(request.jobId, { result: phoneSignature(PHONE, request) });
+        await panel.markSent(request.jobId);
+        panel.respond(request.jobId, { result: phoneSignature(PHONE, request) });
         expect(await signing).toMatchObject({ collected: 2, complete: true });
         for (const edit of [
           (state) => ({ ...state, hash: '0x' + 'cd'.repeat(32) }),
@@ -823,12 +827,12 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
             genuine = reply;
             return edit(reply);
           });
-          const seen = chrome.requests().length;
+          const seen = panel.requests().length;
           await expect(messages.sign(safeC.index, PHONE_INDEX, board.view.state.token)).rejects.toThrow(
             "The identity core answered no state for the phone's signature"
           );
           expect(genuine).toMatchObject({ safeIndex: safeC.index, kind: 'message', hash: safeMessageHash(text) });
-          expect(chrome.requests()).toHaveLength(seen);
+          expect(panel.requests()).toHaveLength(seen);
         }
         scripts.clear();
         // The page's request ends with the board refused; the session goes.
@@ -839,19 +843,19 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
 
       test("cancelled while the phone waits: main's relay ends first (the QR closed), the page refused, the late answer kept by no one, the Safe free", async () => {
         const { asked, decided, board, signing, request } = await asking('freedom phone owner, cancelled');
-        await chrome.markSent(request.jobId);
+        await panel.markSent(request.jobId);
         // The board refused: the page's request ends, and its session is cancelled.
         expect(await env.decide(board.handle, false, {})).toEqual({ ok: true });
         expect((await asked.answer).error).toMatchObject({ code: 4001 });
         await within(decided);
         await expect(within(signing)).rejects.toMatchObject({ code: 'REMOTE_USER_CANCELLED' });
-        expect(chrome.aborts()).toContain(request.jobId);
+        expect(panel.aborts()).toContain(request.jobId);
         expect(callsOf('safe.message_cancel')).not.toHaveLength(0);
         expect(messages.getSession(safeC.index)).toBeFalsy();
         const late = phoneSignature(PHONE, request);
-        chrome.respond(request.jobId, { result: late });
-        expect(await chrome.markSent(request.jobId)).toEqual({ allowed: false });
-        await expect(vaultBackend.phone.result({ job: request.jobId, sender: chrome.id, result: late })).rejects.toThrow();
+        panel.respond(request.jobId, { result: late });
+        expect(await panel.markSent(request.jobId)).toEqual({ allowed: false });
+        await expect(vaultBackend.phone.result({ job: request.jobId, sender: panel.id, result: late })).rejects.toThrow();
         // Free: the next send proposes and the vault owner signs it.
         const next = await propose(safeC, '3000');
         expect(next).toMatchObject({ collected: 1, proposed: true });

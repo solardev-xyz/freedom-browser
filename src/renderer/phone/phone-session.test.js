@@ -1,8 +1,9 @@
 /**
- * Broker unit tests with a scripted openlv stack: what matters here is
- * the job protocol against main (respond exactly once, cancel/abort
- * semantics) and the event stream the QR dialog will consume. Real
- * protocol round-trips live in the openlv integration test.
+ * The phone panel's session broker (freedom-core design 0012, "The phone
+ * panel (PHN-3)"), with a scripted openlv stack: what matters here is the
+ * job protocol against main (respond exactly once, cancel/abort semantics)
+ * and the event stream the panel's view consumes. Real protocol round-trips
+ * live in the openlv integration test and the phone e2e.
  */
 
 function deferred() {
@@ -92,8 +93,8 @@ function createHarness() {
     ),
   };
   const handlers = {};
-  const remoteSigner = {
-    onRequest: jest.fn((cb) => {
+  const host = {
+    onJob: jest.fn((cb) => {
       handlers.request = cb;
       return () => delete handlers.request;
     }),
@@ -104,32 +105,41 @@ function createHarness() {
     respond: jest.fn(),
     // Main allows the request to go (its handshake; see bridge.js).
     requestSent: jest.fn(async () => ({ allowed: true })),
+    // Main draws the session's code (bridge.js `phone:qr`).
+    qr: jest.fn(async (jobId, uri) => ({ dataUrl: 'data:image/png;base64,AA', bridgeUrl: `https://bridge.test/#${uri}` })),
   };
-  return { session, openlv, remoteSigner, handlers };
+  return { session, openlv, host, handlers };
 }
 
 async function startBroker(harness) {
-  const { createRemoteSessionBroker } = await import('./remote-session.js');
-  const broker = createRemoteSessionBroker({
+  const { createPhoneSessionBroker } = await import('./phone-session.js');
+  const broker = createPhoneSessionBroker({
     openlv: harness.openlv,
-    remoteSigner: harness.remoteSigner,
-    // Explicit relay: without it the broker PROBES the public brokers
-    // with a real WebSocket — a unit test must never touch the network.
-    signaling: { p: 'mqtt', s: 'wss://relay.test/mqtt' },
-    bridgeOrigin: 'https://bridge.test',
+    host: harness.host,
   });
   broker.start();
   return broker;
 }
 
-const JOB = { jobId: 'job-1', walletIndex: 4, address: '0xabc', method: 'personal_sign', params: ['0x6869', '0xabc'] };
+// One relay, as main gives it: without a single relay the broker PROBES
+// the relays with a real WebSocket — a unit test must never touch the network.
+const RELAYS = ['wss://relay.test/mqtt'];
+const JOB = {
+  jobId: 'job-1',
+  kind: 'signing',
+  walletIndex: 4,
+  address: '0xabc',
+  method: 'personal_sign',
+  params: ['0x6869', '0xabc'],
+  relays: RELAYS,
+};
 
 // Let the runJob microtasks (and main's answer to requestSent) settle.
 const tick = async () => {
   for (let i = 0; i < 3; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
 };
 
-describe('remote-session broker', () => {
+describe('the phone panel session broker', () => {
   test('runs a job end to end: session, QR event, request, response to main', async () => {
     const harness = createHarness();
     const broker = await startBroker(harness);
@@ -148,11 +158,14 @@ describe('remote-session broker', () => {
       expect.any(Function),
     );
 
-    // QR event exposes the raw URI and the fragment-carrying bridge URL.
+    // The QR event carries the session's URI, for main to draw (the view
+    // asks main; the bridge URL is main's): no bridge URL of its own.
     const qrEvent = events.find((e) => e.phase === 'qr');
     expect(qrEvent.uri).toMatch(/^openlv:\/\/abcdef1234567890@1\?/);
-    expect(qrEvent.bridgeUrl).toBe(`https://bridge.test/#${qrEvent.uri}`);
+    expect(qrEvent).not.toHaveProperty('bridgeUrl');
     expect(qrEvent.method).toBe('personal_sign');
+    // The relay is main's one relay, as given with the job.
+    expect(harness.openlv.createSession.mock.calls[0][0]).toEqual({ p: 'mqtt', s: 'wss://relay.test/mqtt' });
 
     harness.session.link.resolve();
     await tick();
@@ -164,7 +177,7 @@ describe('remote-session broker', () => {
 
     harness.session.response.resolve({ result: '0xsignature' });
     await tick();
-    expect(harness.remoteSigner.respond).toHaveBeenCalledWith({ jobId: 'job-1', attempt: 1, result: '0xsignature' });
+    expect(harness.host.respond).toHaveBeenCalledWith({ jobId: 'job-1', attempt: 1, result: '0xsignature' });
     expect(harness.session.close).toHaveBeenCalled();
   });
 
@@ -192,12 +205,12 @@ describe('remote-session broker', () => {
 
     harness.handlers.request(JOB);
     await tick();
-    expect(harness.remoteSigner.requestSent).not.toHaveBeenCalled();
+    expect(harness.host.requestSent).not.toHaveBeenCalled();
 
     harness.session.link.resolve();
     await tick();
-    expect(harness.remoteSigner.requestSent).toHaveBeenCalledWith('job-1');
-    expect(harness.remoteSigner.requestSent.mock.invocationCallOrder[0])
+    expect(harness.host.requestSent).toHaveBeenCalledWith('job-1');
+    expect(harness.host.requestSent.mock.invocationCallOrder[0])
       .toBeLessThan(harness.session.send.mock.invocationCallOrder[0]);
   });
 
@@ -212,7 +225,7 @@ describe('remote-session broker', () => {
     harness.session.response.resolve('0xbaresig');
     await tick();
 
-    expect(harness.remoteSigner.respond).toHaveBeenCalledWith({ jobId: 'job-1', attempt: 1, result: '0xbaresig' });
+    expect(harness.host.respond).toHaveBeenCalledWith({ jobId: 'job-1', attempt: 1, result: '0xbaresig' });
   });
 
   test('forwards phone JSON-RPC errors to main as rpcCode', async () => {
@@ -226,7 +239,7 @@ describe('remote-session broker', () => {
     harness.session.response.resolve({ error: { code: 4001, message: 'User denied.' } });
     await tick();
 
-    expect(harness.remoteSigner.respond).toHaveBeenCalledWith({
+    expect(harness.host.respond).toHaveBeenCalledWith({
       jobId: 'job-1', attempt: 1,
       error: { rpcCode: 4001, message: 'User denied.' },
     });
@@ -282,7 +295,7 @@ describe('remote-session broker', () => {
     harness.session.status.set('disconnected');
     await tick();
 
-    expect(harness.remoteSigner.respond).toHaveBeenCalledWith({
+    expect(harness.host.respond).toHaveBeenCalledWith({
       jobId: 'job-1', attempt: 1,
       error: { code: 'REMOTE_UNKNOWN', message: 'No common transport with peer' },
     });
@@ -299,7 +312,7 @@ describe('remote-session broker', () => {
     harness.session.status.set('disconnected'); // no error reported
     await tick();
 
-    expect(harness.remoteSigner.respond).toHaveBeenCalledWith({
+    expect(harness.host.respond).toHaveBeenCalledWith({
       jobId: 'job-1', attempt: 1,
       error: { code: 'REMOTE_UNKNOWN', message: 'Session failed to connect' },
     });
@@ -314,7 +327,7 @@ describe('remote-session broker', () => {
     harness.session.link.reject(new Error('Session failed to connect'));
     await tick();
 
-    expect(harness.remoteSigner.respond).toHaveBeenCalledWith({
+    expect(harness.host.respond).toHaveBeenCalledWith({
       jobId: 'job-1', attempt: 1,
       error: { code: 'REMOTE_UNKNOWN', message: 'Session failed to connect' },
     });
@@ -329,7 +342,7 @@ describe('remote-session broker', () => {
     await tick();
     broker.cancelJob('job-1');
 
-    expect(harness.remoteSigner.respond).toHaveBeenCalledWith({
+    expect(harness.host.respond).toHaveBeenCalledWith({
       jobId: 'job-1',
       error: { code: 'REMOTE_USER_CANCELLED' },
     });
@@ -339,7 +352,7 @@ describe('remote-session broker', () => {
     harness.session.link.resolve();
     harness.session.response.resolve({ result: '0xlate' });
     await tick();
-    expect(harness.remoteSigner.respond).toHaveBeenCalledTimes(1);
+    expect(harness.host.respond).toHaveBeenCalledTimes(1);
   });
 
   test('abort from main tears the session down without responding', async () => {
@@ -353,14 +366,14 @@ describe('remote-session broker', () => {
     harness.handlers.abort({ jobId: 'job-1' });
 
     expect(harness.session.close).toHaveBeenCalled();
-    expect(harness.remoteSigner.respond).not.toHaveBeenCalled();
+    expect(harness.host.respond).not.toHaveBeenCalled();
     expect(events.some((e) => e.phase === 'aborted')).toBe(true);
 
     // A phone answer for the aborted job must not reach main either.
     harness.session.link.resolve();
     harness.session.response.resolve({ result: '0xlate' });
     await tick();
-    expect(harness.remoteSigner.respond).not.toHaveBeenCalled();
+    expect(harness.host.respond).not.toHaveBeenCalled();
   });
 
   test('answers unexpected phone-initiated requests with method-not-found', async () => {
@@ -375,55 +388,55 @@ describe('remote-session broker', () => {
     });
   });
 
-  test('connectPhone discovers accounts over eth_requestAccounts', async () => {
+  test("main's connect job runs eth_requestAccounts and answers main, without asking it first", async () => {
     const harness = createHarness();
     const broker = await startBroker(harness);
     const events = [];
     broker.onJobEvent((e) => events.push(e));
 
-    const { jobId, accounts } = broker.connectPhone();
-    expect(jobId).toMatch(/^connect-/);
+    harness.handlers.request({ jobId: 'connect-1', kind: 'connect', method: 'eth_requestAccounts', params: [], relays: RELAYS });
     await tick();
-
     const qrEvent = events.find((e) => e.phase === 'qr');
-    expect(qrEvent.jobId).toBe(jobId);
-    expect(qrEvent.bridgeUrl).toMatch(/^https:\/\/bridge\.test\/#openlv:\/\//);
+    expect(qrEvent).toMatchObject({ jobId: 'connect-1', kind: 'connect', context: 'connect' });
 
     harness.session.link.resolve();
     await tick();
     expect(harness.session.send).toHaveBeenCalledWith({ method: 'eth_requestAccounts', params: [] });
+    // A connect job asks for no payment: main isn't asked before it goes.
+    expect(harness.host.requestSent).not.toHaveBeenCalled();
 
     harness.session.response.resolve({ result: ['0xAbC0000000000000000000000000000000000001'] });
-    await expect(accounts).resolves.toEqual(['0xAbC0000000000000000000000000000000000001']);
-    // Local flow: nothing goes to main.
-    expect(harness.remoteSigner.respond).not.toHaveBeenCalled();
+    await tick();
+    // Main checks the accounts (bridge.js `connectAccounts`).
+    expect(harness.host.respond).toHaveBeenCalledWith({
+      jobId: 'connect-1',
+      attempt: 1,
+      result: ['0xAbC0000000000000000000000000000000000001'],
+    });
     expect(harness.session.close).toHaveBeenCalled();
   });
 
-  test('connectPhone rejects when the phone shares no accounts', async () => {
+  test('cancelJob ends a connect job with USER_CANCELLED to main', async () => {
     const harness = createHarness();
     const broker = await startBroker(harness);
 
-    const { accounts } = broker.connectPhone();
+    harness.handlers.request({ jobId: 'connect-2', kind: 'connect', method: 'eth_requestAccounts', params: [], relays: RELAYS });
     await tick();
-    harness.session.link.resolve();
-    await tick();
-    harness.session.response.resolve({ result: [] });
+    broker.cancelJob('connect-2');
 
-    await expect(accounts).rejects.toMatchObject({ code: 'REMOTE_BAD_RESPONSE' });
+    expect(harness.host.respond).toHaveBeenCalledWith({ jobId: 'connect-2', error: { code: 'REMOTE_USER_CANCELLED' } });
+    expect(harness.session.close).toHaveBeenCalled();
   });
 
-  test('cancelJob aborts a connectPhone discovery', async () => {
+  test('a job with no relay fails, and one with several probes them in order (no network here)', async () => {
     const harness = createHarness();
-    const broker = await startBroker(harness);
-
-    const { jobId, accounts } = broker.connectPhone();
+    await startBroker(harness);
+    harness.handlers.request({ ...JOB, jobId: 'no-relay', relays: [] });
     await tick();
-    broker.cancelJob(jobId);
-
-    await expect(accounts).rejects.toMatchObject({ code: 'REMOTE_USER_CANCELLED' });
-    expect(harness.session.close).toHaveBeenCalled();
-    expect(harness.remoteSigner.respond).not.toHaveBeenCalled();
+    expect(harness.host.respond).toHaveBeenCalledWith(
+      expect.objectContaining({ jobId: 'no-relay', error: expect.objectContaining({ code: 'REMOTE_UNKNOWN' }) })
+    );
+    expect(harness.openlv.createSession).not.toHaveBeenCalled();
   });
 
   describe('chain switching (jobs carrying a chain descriptor)', () => {
@@ -440,6 +453,7 @@ describe('remote-session broker', () => {
       method: 'eth_sendTransaction',
       params: [{ from: '0xabc', to: '0xdef', value: '0x1', chainId: '0x64' }],
       chain: CHAIN,
+      relays: RELAYS,
     };
 
     /** Run TX_JOB against a scripted per-method send handler. */
@@ -470,7 +484,7 @@ describe('remote-session broker', () => {
         method: 'wallet_switchEthereumChain',
         params: [{ chainId: '0x64' }],
       });
-      expect(harness.remoteSigner.respond).toHaveBeenCalledWith({
+      expect(harness.host.respond).toHaveBeenCalledWith({
         jobId: 'job-tx',
         attempt: 1,
         result: '0x' + 'ab'.repeat(32),
@@ -502,7 +516,7 @@ describe('remote-session broker', () => {
         'wallet_switchEthereumChain',
         'eth_sendTransaction',
       ]);
-      expect(harness.remoteSigner.respond).toHaveBeenCalledWith(
+      expect(harness.host.respond).toHaveBeenCalledWith(
         expect.objectContaining({ jobId: 'job-tx', result: expect.any(String) }),
       );
     });
@@ -519,7 +533,7 @@ describe('remote-session broker', () => {
       });
 
       expect(calls).toEqual(['wallet_switchEthereumChain']);
-      expect(harness.remoteSigner.respond).toHaveBeenCalledWith({
+      expect(harness.host.respond).toHaveBeenCalledWith({
         jobId: 'job-tx',
         attempt: 1,
         error: { rpcCode: 4001, message: 'User rejected the request.' },
@@ -539,7 +553,7 @@ describe('remote-session broker', () => {
       harness.session.link.resolve();
       await tick();
 
-      expect(harness.remoteSigner.respond).toHaveBeenCalledWith({
+      expect(harness.host.respond).toHaveBeenCalledWith({
         jobId: 'job-tx',
         attempt: 1,
         error: { rpcCode: 4902, message: 'Unrecognized chain ID' },
@@ -571,14 +585,14 @@ describe('remote-session broker', () => {
     firstSession.link.resolve();
     firstSession.response.resolve({ result: '0xstale' });
     await tick();
-    expect(harness.remoteSigner.respond).not.toHaveBeenCalled();
+    expect(harness.host.respond).not.toHaveBeenCalled();
 
     // …the second attempt's does.
     secondSession.link.resolve();
     await tick();
     secondSession.response.resolve({ result: '0xfresh' });
     await tick();
-    expect(harness.remoteSigner.respond).toHaveBeenCalledWith({ jobId: 'job-1', attempt: 2, result: '0xfresh' });
+    expect(harness.host.respond).toHaveBeenCalledWith({ jobId: 'job-1', attempt: 2, result: '0xfresh' });
   });
 
   test('retryJob is a no-op for settled or unknown jobs', async () => {
@@ -607,13 +621,14 @@ describe('remote-session broker', () => {
       method: 'eth_sendTransaction',
       params: [{ from: '0xabc', to: '0xdef', value: '0x1', chainId: '0x64' }],
       chain: { chainId: '0x64' },
+      relays: RELAYS,
     };
 
     test('main is told just before the request goes, after the network switch', async () => {
       const harness = createHarness();
       const broker = await startBroker(harness);
       const order = [];
-      harness.remoteSigner.requestSent.mockImplementation(async (jobId) => {
+      harness.host.requestSent.mockImplementation(async (jobId) => {
         order.push(`sent:${jobId}`);
         return { allowed: true };
       });
@@ -626,7 +641,7 @@ describe('remote-session broker', () => {
 
       harness.handlers.request(PAYMENT);
       await tick();
-      expect(harness.remoteSigner.requestSent).not.toHaveBeenCalled();
+      expect(harness.host.requestSent).not.toHaveBeenCalled();
       harness.session.link.resolve();
       await tick();
 
@@ -643,7 +658,7 @@ describe('remote-session broker', () => {
       const broker = await startBroker(harness);
       const events = [];
       broker.onJobEvent((e) => events.push(e));
-      harness.remoteSigner.requestSent.mockResolvedValue({ allowed: false });
+      harness.host.requestSent.mockResolvedValue({ allowed: false });
       harness.session.send.mockImplementation(async () => ({ result: null }));
 
       harness.handlers.request(PAYMENT);
@@ -654,7 +669,7 @@ describe('remote-session broker', () => {
       expect(harness.session.send.mock.calls.map(([m]) => m.method)).toEqual([
         'wallet_switchEthereumChain',
       ]);
-      expect(harness.remoteSigner.respond).not.toHaveBeenCalled();
+      expect(harness.host.respond).not.toHaveBeenCalled();
       expect(events.some((e) => e.phase === 'aborted')).toBe(true);
       expect(harness.session.close).toHaveBeenCalled();
     });
@@ -663,7 +678,7 @@ describe('remote-session broker', () => {
       const harness = createHarness();
       const broker = await startBroker(harness);
       let answer;
-      harness.remoteSigner.requestSent.mockImplementation(
+      harness.host.requestSent.mockImplementation(
         () => new Promise((resolve) => (answer = resolve))
       );
       harness.session.send.mockImplementation(async () => ({ result: null }));
@@ -679,8 +694,8 @@ describe('remote-session broker', () => {
       expect(harness.session.send.mock.calls.map(([m]) => m.method)).toEqual([
         'wallet_switchEthereumChain',
       ]);
-      expect(harness.remoteSigner.respond).toHaveBeenCalledTimes(1);
-      expect(harness.remoteSigner.respond).toHaveBeenCalledWith({
+      expect(harness.host.respond).toHaveBeenCalledTimes(1);
+      expect(harness.host.respond).toHaveBeenCalledWith({
         jobId: 'job-pay',
         error: { code: 'REMOTE_USER_CANCELLED' },
       });
@@ -689,7 +704,7 @@ describe('remote-session broker', () => {
     test("main can't be asked: nothing goes, and the job fails as not sent", async () => {
       const harness = createHarness();
       await startBroker(harness);
-      harness.remoteSigner.requestSent.mockRejectedValue(new Error('IPC channel closed'));
+      harness.host.requestSent.mockRejectedValue(new Error('IPC channel closed'));
       harness.session.send.mockImplementation(async () => ({ result: null }));
 
       harness.handlers.request(PAYMENT);
@@ -700,7 +715,7 @@ describe('remote-session broker', () => {
       expect(harness.session.send.mock.calls.map(([m]) => m.method)).toEqual([
         'wallet_switchEthereumChain',
       ]);
-      expect(harness.remoteSigner.respond).toHaveBeenCalledWith({
+      expect(harness.host.respond).toHaveBeenCalledWith({
         jobId: 'job-pay',
         attempt: 1,
         error: { code: 'REMOTE_UNKNOWN', message: 'IPC channel closed' },
@@ -730,7 +745,7 @@ describe('remote-session broker', () => {
 
       // The user stops waiting: main hears of it, and decides it is unknown.
       broker.cancelJob('job-pay');
-      expect(harness.remoteSigner.respond).toHaveBeenCalledWith({
+      expect(harness.host.respond).toHaveBeenCalledWith({
         jobId: 'job-pay',
         error: { code: 'REMOTE_USER_CANCELLED' },
       });
@@ -748,7 +763,7 @@ describe('remote-session broker', () => {
       expect(broker.retryJob('job-pay')).toBe(true);
       await tick();
       expect(harness.openlv.createSession).toHaveBeenCalledTimes(2);
-      expect(harness.remoteSigner.requestSent).not.toHaveBeenCalled();
+      expect(harness.host.requestSent).not.toHaveBeenCalled();
     });
 
     test('a signature keeps its new code: it pays nothing', async () => {
@@ -759,22 +774,22 @@ describe('remote-session broker', () => {
       await tick();
       harness.session.link.resolve();
       await tick();
-      expect(harness.remoteSigner.requestSent).toHaveBeenCalledWith('job-1');
+      expect(harness.host.requestSent).toHaveBeenCalledWith('job-1');
       harness.openlv.createSession.mockImplementation(async () => createFakeSession());
 
       expect(broker.retryJob('job-1')).toBe(true);
     });
 
-    test("connecting a phone tells main nothing: it isn't main's job", async () => {
+    test("a connect job doesn't ask main before it goes: it asks for no payment", async () => {
       const harness = createHarness();
-      const broker = await startBroker(harness);
+      await startBroker(harness);
 
-      broker.connectPhone();
+      harness.handlers.request({ jobId: 'connect-3', kind: 'connect', method: 'eth_requestAccounts', params: [], relays: RELAYS });
       await tick();
       harness.session.link.resolve();
       await tick();
       expect(harness.session.send).toHaveBeenCalled();
-      expect(harness.remoteSigner.requestSent).not.toHaveBeenCalled();
+      expect(harness.host.requestSent).not.toHaveBeenCalled();
     });
   });
 

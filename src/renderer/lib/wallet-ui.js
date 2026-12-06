@@ -35,8 +35,6 @@ import { initCreateSafe, openCreateSafe, closeCreateSafe } from './wallet/create
 import { initSafeSigning, closeSafeSigning } from './wallet/safe-signing.js';
 import { initSafePendingList, closeSafePendingList } from './wallet/safe-pending-list.js';
 import { initHeldPayments, closeHeldPayments } from './wallet/held-payments.js';
-import { initRemoteSession } from './wallet/remote-session.js';
-import { initRemoteSigningPanel } from './wallet/remote-signing-panel.js';
 import { initPublishSetup, openPublishSetup, closePublishSetup } from './wallet/publish-setup.js';
 import { initStampManager, openStampManager, closeStampManager } from './wallet/stamp-manager.js';
 import { initChequebookDeposit, closeChequebookDeposit } from './wallet/chequebook-deposit.js';
@@ -113,8 +111,6 @@ export function initWalletUi() {
   initSafeSigning();
   initSafePendingList();
   initHeldPayments();
-  initRemoteSession();
-  initRemoteSigningPanel(); // after initRemoteSession — subscribes to its broker
   initPublishSetup();
   initStampManager();
   initChequebookDeposit();

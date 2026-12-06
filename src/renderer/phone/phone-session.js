@@ -1,38 +1,34 @@
 /**
- * Remote-signer session broker.
+ * The phone panel's session broker (freedom-core design 0012, "The phone
+ * panel (PHN-3)").
  *
- * Main's remote signer backend publishes signing jobs over IPC (see
- * src/main/wallet/remote/bridge.js); this module runs them: it hosts an
- * openlv session (P2P, end-to-end encrypted — the signaling relay only
- * sees ciphertext), exposes the session URI for the QR dialog, tunnels
- * the wallet JSON-RPC request to the phone, and responds to main with
- * the phone's answer. Main verifies every signature before using it —
- * nothing here is trusted with more than transporting bytes.
+ * Main relays each phone job to the window's phone panel, a document main
+ * owns (src/main/wallet/remote/phone-panel.js, bridge.js); this module runs
+ * them: it hosts an openlv session per job (P2P, end-to-end encrypted — the
+ * signaling relay only sees ciphertext), hands the session's URI to main to
+ * draw as a QR (`qr`, in phone-view.js), tunnels the wallet JSON-RPC
+ * request to the phone, and answers main with the phone's answer. Main and
+ * the identity core check every answer: nothing here is trusted with more
+ * than transporting bytes. The chrome never sees a job, its request, its
+ * answer or its session's URI.
  *
  * One session per job (per-request QR): no session secrets outlive the
- * request. UI (WP-R3) subscribes via onJobEvent to render QR / waiting /
- * error states and calls cancelJob when the user closes the dialog.
+ * request. The view (phone-view.js) subscribes via onJobEvent to render QR /
+ * waiting / error states for the job main shows, and calls cancelJob or
+ * retryJob from the panel's buttons.
  *
  * A payment (eth_sendTransaction) is signed and broadcast by the phone
  * itself. Once its request has gone to the phone, no new code is minted
  * for it: a second session would ask the phone to pay again while the
  * first request may still be approved. Main must allow the request first
- * (`remoteSigner.requestSent`, answered): it marks a live job as possibly
- * sent, so that a lost answer from then on is reported as unknown, never
- * as failed (freedom-core design 0005, "Retrying an intent"), and refuses
- * a job it has already given up on, which then sends nothing.
+ * (`requestSent`, answered): it marks a live job as possibly sent, so that
+ * a lost answer from then on is reported as unknown, never as failed
+ * (freedom-core design 0005, "Retrying an intent"), and refuses a job it
+ * has already given up on, which then sends nothing.
+ *
+ * Main's connect job (`kind: 'connect'`, the phone's `eth_requestAccounts`
+ * for the chrome's connect call) runs here the same way.
  */
-
-// Public signaling relays, in preference order (the spec default
-// first). They carry only encrypted handshake/negotiation frames —
-// never wallet data in the clear — and the chosen relay rides inside
-// the QR, so the phone always joins the same one. Public test brokers
-// go down routinely; the broker probes for the first reachable one.
-const SIGNALING_CANDIDATES = [
-  'wss://test.mosquitto.org:8081/mqtt',
-  'wss://broker.emqx.io:8084/mqtt',
-  'wss://broker.hivemq.com:8884/mqtt',
-];
 
 // How long a probed relay is trusted before re-probing. Short: a relay
 // can die between sessions, and the probe is one WebSocket handshake.
@@ -65,16 +61,9 @@ function probeRelay(url, timeoutMs = 4000) {
   });
 }
 
-// Where the dual-purpose QR sends phones without an openlv-native wallet
-// (solardev-xyz/freedom-bridge must be deployed at this origin). The
-// session secret rides in the URL *fragment*, which browsers never send
-// to the server. Interim test deployment; final hostname TBD.
-const BRIDGE_ORIGIN = 'https://bridge.freedom.baby';
-
-// The openlv SDK (80 KiB vendor bundle) is only needed once a signing
-// job actually arrives — keep it off the renderer boot path.
+// The openlv SDK (80 KiB vendor bundle), loaded once the first job arrives.
 let vendorPromise = null;
-const loadVendorOpenlv = () => (vendorPromise ??= import('../../vendor/openlv.esm.js'));
+const loadVendorOpenlv = () => (vendorPromise ??= import('../vendor/openlv.esm.js'));
 
 /** The one method whose request makes the phone pay: it broadcasts itself. */
 export const PAYMENT_METHOD = 'eth_sendTransaction';
@@ -86,8 +75,7 @@ const paymentWithPhone = (entry) => entry.method === PAYMENT_METHOD && entry.req
 export const ACCOUNT_CHECK_PURPOSE = 'account-check';
 
 /**
- * User-facing status line per job-event phase, shared by the QR UIs
- * (connect-phone screen, remote-signing panel). Keys are the phases this
+ * User-facing status line per job-event phase. Keys are the phases this
  * module emits; phases without an entry keep the previous status.
  */
 export const PHASE_STATUS_TEXT = {
@@ -129,19 +117,10 @@ function unwrapResponse(payload) {
 /**
  * @param {Object} deps
  * @param {Object} [deps.openlv] - openlv SDK surface (injectable for tests; lazy vendor load otherwise)
- * @param {typeof window.remoteSigner} [deps.remoteSigner] - preload IPC bridge
- * @param {{p: string, s: string}} [deps.signaling]
- * @param {string} [deps.bridgeOrigin]
+ * @param {typeof window.phonePanel} [deps.host] - the panel's preload bridge to main
  */
-export function createRemoteSessionBroker({
-  openlv = null,
-  remoteSigner = window.remoteSigner,
-  signaling = globalThis.window?.nodeConfig?.openlvSignaling
-    ? { p: 'mqtt', s: globalThis.window.nodeConfig.openlvSignaling }
-    : null, // null → probe SIGNALING_CANDIDATES per session
-  bridgeOrigin = BRIDGE_ORIGIN,
-} = {}) {
-  /** jobId → { session, settled, respond } */
+export function createPhoneSessionBroker({ openlv = null, host = globalThis.window?.phonePanel } = {}) {
+  /** jobId → { session, settled, respond, … } */
   const jobs = new Map();
   const listeners = new Set();
   const disposers = [];
@@ -151,7 +130,7 @@ export function createRemoteSessionBroker({
       try {
         listener(event);
       } catch (err) {
-        console.error('[RemoteSession] job listener failed:', err);
+        console.error('[PhoneSession] job listener failed:', err);
       }
     }
   }
@@ -178,7 +157,7 @@ export function createRemoteSessionBroker({
     job.unsubscribeStatus = null;
     if (job.session) {
       Promise.resolve(job.session.close()).catch((err) => {
-        console.warn('[RemoteSession] session close failed:', err.message);
+        console.warn('[PhoneSession] session close failed:', err.message);
       });
     }
   }
@@ -189,7 +168,7 @@ export function createRemoteSessionBroker({
   const onIncomingMessage = async () => ({ error: { code: -32601, message: 'Method not found' } });
 
   /**
-   * Put the phone's wallet on the tx's chain before the real request:
+   * Put the phone's wallet on the job's chain before the real request:
    * in-app wallet sessions default to Ethereum mainnet no matter what
    * the user selected in the wallet. Unknown chain (4902) → offer to
    * add it (EIP-3085) when we have public RPC endpoints to describe it
@@ -219,22 +198,25 @@ export function createRemoteSessionBroker({
     return switchChain();
   }
 
-  // Probed-relay cache: {signaling, at}
+  // Probed-relay cache: {signaling, at, from}
   let cachedRelay = null;
 
   /**
-   * The signaling relay for a new session: the explicit override when
-   * one was injected (env/tests), else the first reachable public
-   * candidate (cached briefly — these brokers go down routinely).
+   * The signaling relay for a new session, from main's list (`relays`):
+   * its one relay when it names one (an override), else the first reachable
+   * of them, cached briefly (public brokers go down routinely).
    */
-  async function resolveSignaling() {
-    if (signaling) return signaling;
-    if (cachedRelay && Date.now() - cachedRelay.at < RELAY_CACHE_MS) {
+  async function resolveSignaling(relays) {
+    const list = Array.isArray(relays) ? relays.filter((url) => typeof url === 'string') : [];
+    if (list.length === 0) throw new Error('No signaling relay configured');
+    if (list.length === 1) return { p: 'mqtt', s: list[0] };
+    const key = list.join(' ');
+    if (cachedRelay && cachedRelay.from === key && Date.now() - cachedRelay.at < RELAY_CACHE_MS) {
       return cachedRelay.signaling;
     }
-    for (const url of SIGNALING_CANDIDATES) {
+    for (const url of list) {
       if (await probeRelay(url)) {
-        cachedRelay = { signaling: { p: 'mqtt', s: url }, at: Date.now() };
+        cachedRelay = { signaling: { p: 'mqtt', s: url }, at: Date.now(), from: key };
         return cachedRelay.signaling;
       }
     }
@@ -259,29 +241,29 @@ export function createRemoteSessionBroker({
   }
 
   /**
-   * What a job is for, as the panel words it: main's check that the
-   * phone holds an account (#1078), a co-signature for the user's own
-   * Safe, or a dApp's request.
+   * What a job is for, as the panel words it: connecting a phone, main's
+   * check that the phone holds an account (#1078), a co-signature for the
+   * user's own Safe, or a dApp's request.
    */
-  function jobContext(purpose, method, params) {
+  function jobContext(kind, purpose, method, params) {
+    if (kind === 'connect') return 'connect';
     if (purpose === ACCOUNT_CHECK_PURPOSE) return ACCOUNT_CHECK_PURPOSE;
     return safeSignatureContext(method, params) || 'dapp';
   }
 
-  /**
-   * Host a session for one request and deliver the outcome via `respond`
-   * — main's IPC reply for signing jobs, a local promise for the
-   * connect-phone flow. `kind` ('signing' | 'connect') rides on every
-   * emitted event so UI consumers can tell the flows apart.
-   */
-  async function runJob({ jobId, method, params, chain, purpose }, kind, respond) {
-    if (jobs.has(jobId)) return;
+  /** Host a session for one of main's jobs and answer main with its outcome. */
+  async function runJob({ jobId, kind, method, params, chain, purpose, relays }) {
+    if (typeof jobId !== 'string' || jobs.has(jobId)) return;
+    const jobKind = kind === 'connect' ? 'connect' : 'signing';
     const entry = {
-      jobId, method, params, chain, kind, respond, purpose,
+      jobId, method, params, chain, kind: jobKind, purpose, relays,
+      context: jobContext(jobKind, purpose, method, params),
+      respond: (payload) => host.respond({ jobId, ...payload }),
       session: null, settled: false, attempt: 0, unsubscribeStatus: null,
       requestSent: false,
     };
     jobs.set(jobId, entry);
+    emit({ jobId, kind: jobKind, phase: 'job', method, context: entry.context });
     await runAttempt(entry);
   }
 
@@ -291,7 +273,7 @@ export function createRemoteSessionBroker({
    * settle the job nor emit UI events, hence the staleness guard.
    */
   async function runAttempt(entry) {
-    const { jobId, method, params, chain, kind, purpose } = entry;
+    const { jobId, method, params, chain, kind, relays } = entry;
     const attempt = ++entry.attempt;
     const stale = () => entry.settled || entry.attempt !== attempt;
 
@@ -307,7 +289,7 @@ export function createRemoteSessionBroker({
 
     try {
       const sdk = openlv || (await loadVendorOpenlv());
-      const relay = await resolveSignaling();
+      const relay = await resolveSignaling(relays);
       if (stale()) return;
       // Since 0.2.0 the signaling layer is not passed in: createSession
       // loads the backend named by the relay's `p` (always 'mqtt' here).
@@ -323,19 +305,10 @@ export function createRemoteSessionBroker({
       }
       entry.session = session;
 
+      // The URI carries the session's secret: it goes only to main, which
+      // draws the code (phone-view.js).
       const uri = sdk.encodeConnectionURL(session.getHandshakeParameters());
-      emit({
-        jobId,
-        kind,
-        phase: 'qr',
-        method,
-        // A Safe signature is the user's own multi-owner account at
-        // work, and an account check is main's own; neither is a dApp
-        // request, and the panel words them accordingly.
-        context: jobContext(purpose, method, params),
-        uri,
-        bridgeUrl: `${bridgeOrigin}/#${uri}`,
-      });
+      emit({ jobId, kind, phase: 'qr', method, context: entry.context, uri, attempt });
 
       // Status is an observable since 0.2.0 (subscribe replays the
       // current value, so no state can slip past between create and
@@ -373,7 +346,7 @@ export function createRemoteSessionBroker({
       // answer is unknown, never failed. No new code is offered from here.
       entry.requestSent = true;
       if (kind === 'signing') {
-        const admitted = await Promise.race([remoteSigner.requestSent(jobId), aborted]);
+        const admitted = await Promise.race([host.requestSent(jobId), aborted]);
         if (stale()) return;
         if (!admitted?.allowed) {
           // Main has given up on the job: nothing goes to the phone.
@@ -398,7 +371,7 @@ export function createRemoteSessionBroker({
       }
     } catch (err) {
       if (stale()) return; // failures of a torn-down session are noise
-      console.error('[RemoteSession] job failed:', err);
+      console.error('[PhoneSession] job failed:', err);
       // Non-Error rejections (SDK internals) must not collapse into the
       // generic registry text — surface what actually happened.
       const message = err?.message || String(err);
@@ -408,16 +381,12 @@ export function createRemoteSessionBroker({
   }
 
   return {
-    /** Start listening for signing jobs from main. */
+    /** Start listening for main's jobs. */
     start() {
+      disposers.push(host.onJob((job) => runJob(job)));
       disposers.push(
-        remoteSigner.onRequest((job) =>
-          runJob(job, 'signing', (payload) => remoteSigner.respond({ jobId: job.jobId, ...payload })),
-        ),
-      );
-      disposers.push(
-        remoteSigner.onAbort(({ jobId }) => {
-          // Main already failed the job (timeout) — settle silently.
+        host.onAbort(({ jobId } = {}) => {
+          // Main already ended the job (timeout, cancel) — settle silently.
           const kind = jobs.get(jobId)?.kind;
           if (settle(jobId)) {
             emit({ jobId, kind, phase: 'aborted' });
@@ -427,11 +396,14 @@ export function createRemoteSessionBroker({
     },
 
     stop() {
-      while (disposers.length) disposers.pop()();
+      while (disposers.length) {
+        const dispose = disposers.pop();
+        if (typeof dispose === 'function') dispose();
+      }
       for (const jobId of [...jobs.keys()]) teardown(jobId);
     },
 
-    /** User closed the QR dialog — tell main and drop the session. */
+    /** The user cancelled the job from the panel — tell main and drop the session. */
     cancelJob(jobId) {
       const kind = jobs.get(jobId)?.kind;
       if (settle(jobId, { error: { code: 'REMOTE_USER_CANCELLED' } })) {
@@ -442,9 +414,10 @@ export function createRemoteSessionBroker({
     /**
      * Abandon the current session and mint a fresh QR for the same job
      * (e.g. the phone failed to connect, or the QR sat unscanned too
-     * long for the user's comfort). No-op for settled/unknown jobs, and
-     * for a payment whose request already went to the phone: a new code
-     * would ask the phone to pay a second time.
+     * long for the user's comfort). The job keeps its place in the panel.
+     * No-op for settled/unknown jobs, and for a payment whose request
+     * already went to the phone: a new code would ask the phone to pay a
+     * second time.
      *
      * @returns {boolean} whether a new code is being minted
      */
@@ -464,31 +437,12 @@ export function createRemoteSessionBroker({
       return true;
     },
 
-    /**
-     * Connect-phone flow (no main involvement): host a session whose only
-     * request is eth_requestAccounts, so the user can pick an account to
-     * add. Follow progress via onJobEvent with the returned jobId; abort
-     * with cancelJob.
-     *
-     * @returns {{jobId: string, accounts: Promise<string[]>}}
-     */
-    connectPhone() {
-      const jobId = `connect-${crypto.randomUUID()}`;
-      const accounts = new Promise((resolve, reject) => {
-        runJob({ jobId, method: 'eth_requestAccounts', params: [] }, 'connect', ({ result, error }) => {
-          if (error || !Array.isArray(result) || result.length === 0) {
-            const err = new Error(error?.message || 'Your phone reported no accounts');
-            err.code = error?.code || 'REMOTE_BAD_RESPONSE';
-            reject(err);
-          } else {
-            resolve(result);
-          }
-        });
-      });
-      // The screen owns the rejection UX; avoid unhandled-rejection noise
-      // when it cancels before subscribing.
-      accounts.catch(() => {});
-      return { jobId, accounts };
+    /** Whether job `jobId` is open, its kind, method and context. */
+    jobInfo(jobId) {
+      const entry = jobs.get(jobId);
+      return entry
+        ? { kind: entry.kind, method: entry.method, context: entry.context, requestSent: entry.requestSent }
+        : null;
     },
 
     /** Subscribe to job lifecycle events; returns a disposer. */
@@ -497,20 +451,4 @@ export function createRemoteSessionBroker({
       return () => listeners.delete(listener);
     },
   };
-}
-
-let defaultBroker = null;
-
-/** Wire the singleton broker to the preload bridge (called from wallet-ui). */
-export function initRemoteSession() {
-  if (!defaultBroker) {
-    defaultBroker = createRemoteSessionBroker();
-    defaultBroker.start();
-  }
-  return defaultBroker;
-}
-
-/** The running broker, for UI modules (QR dialog) to subscribe/cancel. */
-export function getRemoteSessionBroker() {
-  return defaultBroker;
 }

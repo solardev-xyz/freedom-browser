@@ -7,12 +7,18 @@
 // Real on both sides of IPC: main's step for the identity core's `{ device }`
 // answer to a phone account's send (freedom-core design 0012, APB-4c:
 // page/page-core-sends.js), transaction service, phone signer and bridge;
-// the renderer's session broker (over a scripted openlv session). Mocked:
+// the phone panel's session broker (over a scripted openlv session; freedom-core
+// design 0012, "The phone panel (PHN-3)"), the window's panel faked at its
+// IPC (test/helpers/fake-phone-panels.js). Mocked:
 // chain data, permissions, and the phone itself; simulated: the core's
 // decision (the transaction it prepared, and the token it minted once the
 // user approved its prompt) and its phone jobs (design 0012, PHN-2), whose
 // judgement of the answer decides (the real core's runs in
 // main/wallet/remote/phone-jobs.integration.test.js).
+
+// One relay, as an override names it: the panel's broker then never probes
+// the public relays, and the test never touches the network.
+process.env.FREEDOM_OPENLV_SIGNALING = 'wss://relay.test/mqtt';
 
 const fs = require('fs');
 const os = require('os');
@@ -21,8 +27,9 @@ const { Wallet, toQuantity } = require('ethers');
 
 // Main's IPC registry, a fresh one per test (startPhone).
 const mockMain = { handle: new Map(), on: new Map() };
-// The chrome window's webContents, a fresh one per test (startPhone).
-const mockWindow = { webContents: null };
+// The chrome window: its chrome's webContents and its phone panel's, fresh
+// ones per test (startPhone).
+const mockWindow = { id: 1, webContents: null, panelContents: null };
 // The wallet's records (intent store, payment history) live in a scratch
 // profile per test.
 let mockUserData;
@@ -222,6 +229,7 @@ async function startPhone({ answer, holdRequestSent = null, holdAbort = false } 
   mockMain.on = registry.on;
 
   mockPhoneCore.jobs.clear();
+  require('../../../../test/helpers/fake-phone-panels').installFakePhonePanels();
   const { createRemoteBackend } = require('../../../main/wallet/remote/signer');
   const backend = createRemoteBackend({ index: PHONE_INDEX, address: PHONE.address });
   // The signer factory's part (signers.js, tested in signers.test.js): the
@@ -237,35 +245,40 @@ async function startPhone({ answer, holdRequestSent = null, holdAbort = false } 
   };
   require('../../../main/wallet/remote/bridge').registerRemoteSignerIpc();
   require('../../../main/wallet/wallet-ipc').registerWalletIpc();
+  // The chrome (7) calls the wallet's handlers; the phone panel (77) runs
+  // the session and answers main's job.
   const chrome = { sender: { id: 7 } };
+  const panel = { sender: { id: 77 } };
   const invoke = (channel, ...args) => registry.handle.get(channel)(chrome, ...args);
-  const fromChrome = (channel, payload) => registry.on.get(channel)(chrome, payload);
+  const fromPanel = (channel, payload) => registry.on.get(channel)(panel, payload);
+  const invokeAsPanel = (channel, ...args) => registry.handle.get(channel)(panel, ...args);
 
   const held = { requestSent: [], abort: [] };
   const toRenderer = {};
-  const webContents = { id: 7, isDestroyed: () => false, send: jest.fn() };
-  mockWindow.webContents = webContents;
+  mockWindow.webContents = { id: 7, isDestroyed: () => false, send: jest.fn() };
+  const webContents = { id: 77, isDestroyed: () => false, send: jest.fn() };
+  mockWindow.panelContents = webContents;
   webContents.send.mockImplementation((channel, payload) => {
     const deliver = () => setImmediate(() => toRenderer[channel]?.(payload));
-    if (holdAbort && channel === 'remote-signer:abort') held.abort.push(deliver);
+    if (holdAbort && channel === 'phone:abort') held.abort.push(deliver);
     else deliver();
   });
   const openlv = scriptedOpenlv(answer);
-  const { createRemoteSessionBroker } = await import('./remote-session.js');
-  const broker = createRemoteSessionBroker({
+  const { createPhoneSessionBroker } = await import('../../phone/phone-session.js');
+  const broker = createPhoneSessionBroker({
     openlv: openlv.sdk,
-    remoteSigner: {
-      onRequest: (callback) => {
-        toRenderer['remote-signer:request'] = callback;
+    host: {
+      onJob: (callback) => {
+        toRenderer['phone:job'] = callback;
         return () => {};
       },
       onAbort: (callback) => {
-        toRenderer['remote-signer:abort'] = callback;
+        toRenderer['phone:abort'] = callback;
         return () => {};
       },
-      respond: (payload) => fromChrome('remote-signer:response', payload),
+      respond: (payload) => fromPanel('phone:response', payload),
       requestSent: (jobId) => {
-        const ask = () => invoke('remote-signer:request-sent', { jobId });
+        const ask = () => invokeAsPanel('phone:request-sent', { jobId });
         if (holdRequestSent === 'question') {
           return new Promise((resolve) => held.requestSent.push(() => resolve(ask())));
         }
@@ -276,8 +289,6 @@ async function startPhone({ answer, holdRequestSent = null, holdAbort = false } 
         return Promise.resolve(answered);
       },
     },
-    signaling: { p: 'mqtt', s: 'wss://relay.test/mqtt' },
-    bridgeOrigin: 'https://bridge.test',
   });
   broker.start();
   const jobs = [];
