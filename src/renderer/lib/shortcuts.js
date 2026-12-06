@@ -295,7 +295,7 @@ export const SHORTCUTS = [
     settingsLabel: 'Hide toolbars',
     // Not Cmd/Ctrl+Shift+F: web apps bind that (search in files in web
     // IDEs), and a menu accelerator takes it before the page sees it.
-    defaultAccelerator: 'CmdOrCtrl+Shift+Alt+F',
+    defaultAccelerator: 'CmdOrCtrl+Shift+D',
     context: 'both',
     category: 'Window',
     editable: true,

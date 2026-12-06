@@ -318,7 +318,7 @@ describe('menus', () => {
         'Ctrl+H',
         // Downloads sits directly after History, Chrome's order (#326).
         'Ctrl+Shift+J',
-        'Ctrl+Alt+Shift+F',
+        'Ctrl+Shift+D',
         'Ctrl+Alt+I',
       ]);
     });
@@ -357,7 +357,7 @@ describe('menus', () => {
       '⇧⌘N',
       '⌘Y',
       '⇧⌘J',
-      '⌥⇧⌘F',
+      '⇧⌘D',
       '⌥⌘I',
     ]);
   });
