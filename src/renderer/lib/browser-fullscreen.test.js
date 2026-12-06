@@ -22,12 +22,14 @@ async function load({
   const dragSensor = createElement('div');
   const dragBar = createElement('div');
   const barToggle = createElement('button');
+  const barTitle = createElement('span');
   const document = createDocument({
     elementsById: {
       'fullscreen-exit-hint': hint,
       'edge-sensor': dragSensor,
       'edge-bar': dragBar,
       'edge-bar-toggle': barToggle,
+      'edge-bar-title': barTitle,
     },
   });
   global.document = document;
@@ -80,7 +82,11 @@ async function load({
   earlyToolbarsHidden.forEach((state) => onToolbarsHidden(state));
   const setSidebarConcealed = jest.fn();
   const closeMenus = jest.fn();
-  mod.initBrowserFullscreen({ setSidebarConcealed, closeMenus, platform });
+  let onTabs = null;
+  const subscribeTabs = (listener) => {
+    onTabs = listener;
+  };
+  mod.initBrowserFullscreen({ setSidebarConcealed, closeMenus, platform, subscribeTabs });
 
   const press = (init = {}) => {
     const event = {
@@ -104,6 +110,8 @@ async function load({
     dragSensor,
     dragBar,
     barToggle,
+    barTitle,
+    tabs: (list) => onTabs(list),
     bar: (state) => onBar(state),
     // The document's own pointer events (the fake keeps one handler a type).
     pointer: (type, event) => document.handlers[type]?.(event),
@@ -310,6 +318,26 @@ describe('Hide toolbars', () => {
     t.bar(true);
     t.toolbarsHidden(false);
     expect(t.dragBar.classList.contains('revealed')).toBe(false);
+  });
+
+  test("the bar carries the active tab's title, live, its host while it has none", async () => {
+    const t = await load();
+    t.tabs([
+      { title: 'Docs', url: 'https://docs.example.test/', isActive: false },
+      { title: 'Swarm', url: 'https://swarm.example.test/', isActive: true },
+    ]);
+    expect(t.barTitle.textContent).toBe('Swarm');
+    t.tabs([{ title: '', url: 'https://example.test/path?q=1', isActive: true }]);
+    expect(t.barTitle.textContent).toBe('example.test');
+    t.tabs([]);
+    expect(t.barTitle.textContent).toBe('');
+  });
+
+  test('the bar title is never a file path, and carries no app suffix', async () => {
+    const { mod } = await load();
+    expect(mod.edgeBarTitle({ title: '', url: 'file:///Users/someone/page.html' })).toBe('');
+    expect(mod.edgeBarTitle({ title: '  Inbox  ', url: 'https://mail.example.test/' })).toBe('Inbox');
+    expect(mod.edgeBarTitle({ title: '', url: 'not a url' })).toBe('');
   });
 
   test("the bar's toggle shows the toolbars again", async () => {

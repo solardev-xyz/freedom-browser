@@ -81,6 +81,19 @@ const showHint = (hint, text) => {
   hintTimer = setTimeout(() => hideHint(hint), EXIT_HINT_MS);
 };
 
+// The page's title alone, no app suffix; its host while it has none. Never a
+// path: a file:// page has no host, so it shows nothing rather than where it
+// sits on disk.
+export const edgeBarTitle = (tab) => {
+  const pageTitle = tab?.title?.trim();
+  if (pageTitle) return pageTitle;
+  try {
+    return new URL(tab?.url || '').host;
+  } catch {
+    return '';
+  }
+};
+
 export const isBrowserFullscreen = () => fullscreen;
 export const isToolbarsHidden = () => toolbarsHidden;
 
@@ -107,11 +120,15 @@ export function listenForFullscreenChanges(api = window.electronAPI) {
  * @param {(on: boolean) => void} [deps.setSidebarConcealed]
  * @param {() => void} [deps.closeMenus] closes any chrome menu still open
  * @param {string} [deps.platform]
+ * @param {(listener: (tabs: Array<{title?: string, isActive: boolean}>) => void) => void}
+ *   [deps.subscribeTabs] reports the window's tabs on every change, so the
+ *   bar can carry the active tab's title
  */
 export function initBrowserFullscreen({
   setSidebarConcealed = () => {},
   closeMenus = () => {},
   platform = window.electronAPI?.platform,
+  subscribeTabs = () => {},
 } = {}) {
   const hint = document.getElementById('fullscreen-exit-hint');
   const api = window.electronAPI;
@@ -182,6 +199,16 @@ export function initBrowserFullscreen({
   document
     .getElementById('edge-bar-toggle')
     ?.addEventListener?.('click', () => api?.toggleToolbarsHidden?.());
+
+  // The bar stands in for a title bar, so it names the page as one would:
+  // the active tab's own title, or its host while it has none.
+  const title = document.getElementById('edge-bar-title');
+  if (title) {
+    subscribeTabs((tabs) => {
+      const next = edgeBarTitle(tabs.find((tab) => tab.isActive));
+      if (title.textContent !== next) title.textContent = next;
+    });
+  }
 
   // The chrome is hidden while either state holds.
   const conceal = (next) => {

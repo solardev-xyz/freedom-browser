@@ -42,10 +42,11 @@
     </div>
 
     <!-- Hide toolbars: a strip along the top edge that, hovered, reveals a
-         thin bar to drag the window by, with the traffic lights and the
-         Show toolbars toggle (lib/browser-fullscreen.js) -->
+         thin bar to drag the window by, with the traffic lights, the active
+         tab's title and the Show toolbars toggle (lib/browser-fullscreen.js) -->
     <div id="edge-sensor" class="edge-sensor" aria-hidden="true"></div>
     <div id="edge-bar" class="edge-bar">
+      <span id="edge-bar-title" class="edge-bar-title" data-test="edge-bar-title"></span>
       <button
         id="edge-bar-toggle"
         class="menu-button toolbars-hidden-toggle"

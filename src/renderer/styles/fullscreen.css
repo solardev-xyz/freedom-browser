@@ -111,6 +111,29 @@ body.browser-toolbars-hidden .edge-bar.native-drag {
   }
 }
 
+/* The active tab's title, centred on the window as a window title is: the
+   same inset on both sides, wide enough to clear the traffic lights on the
+   left (macOS, 14px in and 52px wide), so it never runs under them or the
+   Show toolbars toggle on the right. One line, cut with an ellipsis. It
+   takes no pointer and no selection, so pressing on it drags the window
+   like the rest of the bar. Drawn like a tab title, 12px regular, in the
+   muted text colour, which a private window turns its plum lavender as it
+   does the tabs'. */
+.edge-bar-title {
+  position: absolute;
+  left: 80px;
+  right: 80px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+  font-weight: normal;
+  pointer-events: none;
+  user-select: none;
+}
+
 /* The edge bar's Show toolbars toggle: a .menu-button like the Nodes and
    main menu buttons (menus.css paints it, hover and light theme included),
    sized down to fit the bar's right end. */
