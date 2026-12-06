@@ -694,6 +694,27 @@ describe('legacy-config migration on load', () => {
     expect(written).toBeDefined();
   });
 
+  // A legacy settings.json saved with a UTF-8 byte-order mark (PowerShell 5,
+  // some Windows editors) migrates as the same settings. Built at run time,
+  // so the text holds the mark itself.
+  test('a legacy settings.json with a byte-order mark migrates', () => {
+    setFiles();
+    mockFiles['settings.json'] =
+      String.fromCharCode(0xfeff) + JSON.stringify({ enableEnsCustomRpc: true, ensRpcUrl: 'http://localhost:8545' });
+    registry.invalidate();
+    expect(registry.getNetwork(1).verification.primary).toBe('direct');
+    expect(registry.getEndpoints(1, 'rpc')).toContain('http://localhost:8545');
+  });
+
+  test('a network-config.json with a byte-order mark loads, and is not treated as corrupt', () => {
+    setFiles({ settings: { enableEnsCustomRpc: true, ensRpcUrl: 'http://localhost:8545' } });
+    mockFiles['network-config.json'] =
+      String.fromCharCode(0xfeff) + JSON.stringify({ networks: { '1': { verification: { primary: 'quorum' } } } });
+    registry.invalidate();
+    expect(registry.getNetwork(1).verification.primary).toBe('quorum');
+    expect(mockWriteFileAtomicSync).not.toHaveBeenCalled();
+  });
+
   test('no settings.json (fresh install) → no migration, no write', () => {
     setFiles();
     registry.getNetwork(1);

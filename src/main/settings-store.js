@@ -1,8 +1,11 @@
 const log = require('./logger');
 const { ipcMain, nativeTheme } = require('electron');
 const { getFreedomDataPath } = require('./freedom-root');
+const crypto = require('crypto');
 const fs = require('fs');
+const path = require('path');
 const { writeFileAtomicSync } = require('./lib/atomic-file');
+const { parseJsonText } = require('./lib/json-text');
 const IPC = require('../shared/ipc-channels');
 const { broadcastToAllWebContents } = require('./lib/broadcast-to-all-webcontents');
 const { sanitizeOverrides } = require('../shared/shortcuts');
@@ -181,6 +184,10 @@ const DEFAULT_SETTINGS = {
 };
 
 let cachedSettings = null;
+// False while settings.json is malformed and keepMalformedFile couldn't keep
+// a copy of it: then no save replaces it, so the user's only copy survives
+// until a later start keeps one (or the user fixes the file).
+let settingsFileReplaceable = true;
 
 // Shortcut remaps sanitizeOverrides had to revert because their chord is now
 // taken by another shortcut's default or fixed alias. Kept in memory (id →
@@ -270,6 +277,9 @@ function getSettingsPath() {
 // crash mid-save leaves the old file or the new one, never a torn one. Throws
 // as an in-place write did; a save whose flush failed is in place, and logged.
 function writeSettingsFile(filePath, settings) {
+  if (!settingsFileReplaceable) {
+    throw new Error(`${SETTINGS_FILE} is malformed and no copy of it could be kept: not replacing it`);
+  }
   const { durable } = writeFileAtomicSync(filePath, JSON.stringify(settings, null, 2));
   if (!durable) {
     log.warn(`[settings] ${SETTINGS_FILE} saved, but not flushed to disk (durable: false)`);
@@ -301,13 +311,25 @@ function migrateRemovedKeys(parsed) {
   return migrated;
 }
 
+// The file's text as JSON (a leading byte-order mark dropped:
+// lib/json-text.js). Anything but a JSON object is malformed, as text that
+// doesn't parse is: a SyntaxError.
+function parseSettingsText(text) {
+  const parsed = parseJsonText(text);
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new SyntaxError(`${SETTINGS_FILE} is not a JSON object`);
+  }
+  return parsed;
+}
+
 // The file's settings, its migrations applied to the parsed object in
 // memory: `changed` says whether the file needs writing back. `parsed` is
-// null when there is no file. Throws on an unreadable or malformed file.
+// null when there is no file. Throws on an unreadable or malformed file
+// (a malformed one: a SyntaxError).
 function readStoredSettings() {
   const filePath = getSettingsPath();
   if (!fs.existsSync(filePath)) return { filePath, parsed: null, changed: false };
-  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  const parsed = parseSettingsText(fs.readFileSync(filePath, 'utf-8'));
   const keysMigrated = migrateRenamedKeys(parsed);
   const removedKeysMigrated = migrateRemovedKeys(parsed);
   const structuredSettingsChanged = normalizeStructuredSettings(parsed);
@@ -329,6 +351,90 @@ function withDefaults(parsed) {
   return settings;
 }
 
+// A malformed settings.json runs on the defaults, and the next save would
+// replace it with them: the user's own settings, whatever made the file
+// unreadable, would be gone. So the load that finds it keeps a copy beside
+// it first, logging the copy's name, and answers whether the copy holds the
+// file's bytes; until one does, no save replaces the file
+// (settingsFileReplaceable).
+// - The copy is named for its bytes, `settings.json.malformed-<first 16 hex
+//   digits of their SHA-256>`: a file left malformed across starts is kept
+//   once, not once per start. A copy found under that name counts only if
+//   it holds those bytes; anything else there (a torn copy, a directory) is
+//   replaced or fails the keep.
+// - It is written as settings.json is (lib/atomic-file.js: a temp file, a
+//   flush and a rename), then read back.
+// - At most MALFORMED_COPIES_KEPT copies stay: the oldest others go once
+//   this one is kept.
+// Only loadSettings does this: peekSettings runs before main holds the
+// profile gate and writes nothing. A file that couldn't be read at all
+// (permissions, a lock) isn't copied: it may be whole.
+const MALFORMED_COPIES_KEPT = 3;
+const MALFORMED_COPY_NAME = /^settings\.json\.malformed-[0-9a-f]{16}$/;
+
+function holdsBytes(filePath, bytes) {
+  try {
+    return fs.readFileSync(filePath).equals(bytes);
+  } catch {
+    return false;
+  }
+}
+
+function keepMalformedFile() {
+  const filePath = getSettingsPath();
+  try {
+    const bytes = fs.readFileSync(filePath);
+    const digest = crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+    const copyName = `${SETTINGS_FILE}.malformed-${digest}`;
+    const copyPath = path.join(path.dirname(filePath), copyName);
+    if (holdsBytes(copyPath, bytes)) {
+      log.warn(
+        `[settings] ${SETTINGS_FILE} is malformed; the defaults apply, and ${copyName} already holds it`
+      );
+    } else {
+      const { durable } = writeFileAtomicSync(copyPath, bytes);
+      if (!holdsBytes(copyPath, bytes)) {
+        throw new Error(`${copyName} doesn't hold the file's bytes after its write`);
+      }
+      log.warn(
+        `[settings] ${SETTINGS_FILE} is malformed; the defaults apply, and a copy is kept as ${copyName}` +
+          (durable ? '' : ' (not flushed to disk: durable: false)')
+      );
+    }
+    pruneMalformedCopies(path.dirname(filePath), copyName);
+    return true;
+  } catch (err) {
+    log.error(
+      `[settings] Could not keep a copy of the malformed ${SETTINGS_FILE}; it won't be replaced:`,
+      err
+    );
+    return false;
+  }
+}
+
+// The newest MALFORMED_COPIES_KEPT copies stay, `kept` among them; a copy
+// that can't be read or removed is left, and logged.
+function pruneMalformedCopies(dir, kept) {
+  const others = [];
+  for (const name of fs.readdirSync(dir)) {
+    if (name === kept || !MALFORMED_COPY_NAME.test(name)) continue;
+    try {
+      others.push({ name, at: fs.statSync(path.join(dir, name)).mtimeMs });
+    } catch (err) {
+      log.warn(`[settings] Could not read ${name}'s age:`, err);
+    }
+  }
+  others.sort((a, b) => b.at - a.at);
+  for (const { name } of others.slice(MALFORMED_COPIES_KEPT - 1)) {
+    try {
+      fs.rmSync(path.join(dir, name));
+      log.warn(`[settings] Removed ${name}: at most ${MALFORMED_COPIES_KEPT} malformed copies are kept`);
+    } catch (err) {
+      log.warn(`[settings] Could not remove ${name}:`, err);
+    }
+  }
+}
+
 function loadSettings() {
   if (cachedSettings) {
     return cachedSettings;
@@ -346,6 +452,7 @@ function loadSettings() {
     cachedSettings = withDefaults(parsed);
   } catch (err) {
     log.error('Failed to load settings:', err);
+    if (err instanceof SyntaxError) settingsFileReplaceable = keepMalformedFile();
     cachedSettings = { ...DEFAULT_SETTINGS };
   }
 
