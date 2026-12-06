@@ -52,7 +52,9 @@ freedom-ipfsd (IPFS service)
 
 freedom-radicled (Radicle service)
   https://github.com/solardev-xyz/freedom-core
-  License: not chosen yet (pending the maintainer's decision).
+  License: Mozilla Public License 2.0, since radicled-v0.4.3 (its text is
+  resources/LICENSE, the same as Freedom's). Its source is
+  https://github.com/solardev-xyz/freedom-core at the tag radicled-v0.4.3.
   Runs the profile's Radicle node in every build.
   Statically links third-party Rust crates, among them libradicle's and
   Radicle Heartwood's (MIT OR Apache-2.0), the C libraries libgit2 1.9.6,
@@ -81,7 +83,7 @@ freedom-radicled (Radicle service)
   (https://github.com/solardev-xyz/git2-rs at commit
   39fe2663a093959ad166f0325409d7d8f921cbfa). To relink freedom-radicled
   against a modified libgit2 or LibXDiff, its complete source is
-  https://github.com/solardev-xyz/freedom-core at the tag radicled-v0.4.2
+  https://github.com/solardev-xyz/freedom-core at the tag radicled-v0.4.3
   (services/freedom-radicled, with its Cargo.lock; RELEASING.md describes
   the build).
   It includes colored 2.2.0, unmodified, under the Mozilla Public License

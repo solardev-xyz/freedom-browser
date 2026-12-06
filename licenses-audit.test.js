@@ -720,6 +720,7 @@ describe('copyleft', () => {
       'radicled-v0.4.0': [['colored', '2.2.0']],
       'radicled-v0.4.1': [['colored', '2.2.0']],
       'radicled-v0.4.2': [['colored', '2.2.0']],
+      'radicled-v0.4.3': [['colored', '2.2.0']],
     },
     // None: every crate colibrid-v0.1.1's notices list is permissive, and
     // colibrid-v0.2.0's notices are byte-identical.
@@ -830,18 +831,38 @@ describe('audit files agree with each other', () => {
   // The MSVC static runtime was the second blocker until the maintainer
   // accepted it as standard practice (2026-12-06), so freedom-core's license
   // is the one left.
+  //
+  // freedom-core's license is MPL-2.0 (the maintainer's decision, 2026-12-06;
+  // freedom-core #620), and only its releases cut since carry it: from
+  // radicled-v0.4.3 every freedom-radicled archive holds freedom-core's
+  // LICENSE, byte-identical to Freedom's own. A service whose pin carries it
+  // records MPL-2.0 and leaves the blocker; the blocker stays, and the
+  // verdict BLOCKED, while any other pin carries none.
   const VERDICT_LINE = /^\*\*VERDICT: ([A-Z][A-Z ]+?)\b[^*]*\*\*/m;
   const redEntries = () =>
     [...audit.dependencies, ...(audit.assets ?? [])].filter((entry) => entry.risk === 'red');
   const MSVC_STATIC = staticMsvcEntry['licenses-audit.json'];
   const blockersOf = (name) => audit.blockers.filter((b) => b.components.includes(name));
+  const CORE_SERVICES = ['freedom-cored', 'freedom-ipfsd', 'freedom-radicled', 'freedom-colibrid'];
+  const LICENSED_CORE_SERVICES = new Set(['freedom-radicled']);
 
-  it('lists the one release blocker: freedom-core has no license', () => {
+  it('lists the one release blocker: the freedom-core services whose pins carry no license', () => {
     expect(audit.blockers.map((b) => b.id)).toEqual(['freedom-core-license']);
-    for (const name of ['freedom-cored', 'freedom-ipfsd', 'freedom-radicled', 'freedom-colibrid']) {
-      expect({ name, kinds: blockersOf(name).map((b) => b.kind) }).toEqual({
+    for (const name of CORE_SERVICES) {
+      const licensed = LICENSED_CORE_SERVICES.has(name);
+      const { license, issues } = auditByName.get(name);
+      expect({
         name,
-        kinds: ['missing-license'],
+        kinds: blockersOf(name).map((b) => b.kind),
+        spdx: license.spdx,
+        files: license.license_files,
+        missing: issues.filter((issue) => issue.kind === 'missing-license').length,
+      }).toEqual({
+        name,
+        kinds: licensed ? [] : ['missing-license'],
+        spdx: licensed ? ['MPL-2.0'] : [],
+        files: licensed ? ['LICENSE'] : [],
+        missing: licensed ? 0 : 1,
       });
     }
     expect({ name: MSVC_STATIC, kinds: blockersOf(MSVC_STATIC).map((b) => b.kind) }).toEqual({
@@ -860,6 +881,33 @@ describe('audit files agree with each other', () => {
         });
       }
     }
+  });
+
+  it("says in NOTICES which services carry freedom-core's MPL-2.0, whose text ships as resources/LICENSE", () => {
+    // NOTICES is what a recipient reads: a licensed service's entry names
+    // MPL-2.0, its text (Freedom's own LICENSE, which the archives' copy is
+    // byte for byte) and its source at the pinned tag, as section 3.2(a)
+    // asks of an executable. The others still say none is chosen.
+    for (const name of CORE_SERVICES) {
+      const meta = Object.values(EXTRA_RESOURCES).find((m) => m.auditName === name);
+      const entry = notices.slice(notices.search(meta.noticeMatch)).split(/\n(?=\S)/)[0];
+      const pin = read(meta.pin.file).match(meta.pin.re)[1];
+      const licensed = LICENSED_CORE_SERVICES.has(name);
+      expect({
+        name,
+        mpl: /^ {2}License: Mozilla Public License 2\.0\b/m.test(entry),
+        text: entry.includes('resources/LICENSE'),
+        source:
+          !licensed ||
+          entry.includes(`https://github.com/solardev-xyz/freedom-core at the tag ${pin}`),
+        unchosen: /^ {2}License: not chosen yet\b/m.test(entry),
+      }).toEqual({ name, mpl: licensed, text: licensed, source: true, unchosen: !licensed });
+    }
+    const shipped = (pkg.build.extraResources ?? []).filter(
+      (r) => typeof r === 'object' && r.from === 'LICENSE' && r.to === 'LICENSE'
+    );
+    expect(shipped.length).toBe(1);
+    expect(read('LICENSE').split('\n')[0]).toBe('Mozilla Public License Version 2.0');
   });
 
   it('gives no shipping verdict while a blocker remains, in either file', () => {

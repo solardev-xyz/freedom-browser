@@ -10,18 +10,18 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_RADICLED_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'radicled-v0.4.2';
+const PINNED_RELEASE_TAG = 'radicled-v0.4.3';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// radicled-v0.4.2: published as an immutable release (run 47611406979, from
-// freedom-core 0bfb290b, its tag's commit); this digest matches the one its
+// radicled-v0.4.3: published as an immutable release (run 47693205469, from
+// freedom-core 5d66f2a9, its tag's commit); this digest matches the one its
 // publish job printed and the release API's asset digest, and was re-checked
-// against the downloaded assets (every archive verified against it). A dirty
-// restart's cache rebuild keeps COBs heartwood's own load leaves out instead
-// of quarantining the repository, and a dynamic main-network home with no
-// preferred seeds dials the shipped seed book.
-const PINNED_SHA256SUMS_DIGEST = '9f47dbf4034248cf3f4b2629993f657f6aa6ad23ebaeec0bbf2866a5190285b0';
+// against the downloaded assets (every archive verified against it). A stop
+// in a fresh node's first gossip window is clean, a clone's thread is bounded
+// by its timeout, and its archives are the first to carry freedom-core's
+// LICENSE (MPL-2.0).
+const PINNED_SHA256SUMS_DIGEST = '3ede5ae83f609440f5914d92ad307ecf54c6949fb8025e6c94827482ad6d3a76';
 
 // freedom-core tags the service's releases `radicled-vX.Y.Z`. Any other
 // family is refused, including a core or IPFS service release that `latest`
