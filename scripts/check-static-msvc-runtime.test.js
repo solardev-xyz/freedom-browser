@@ -186,10 +186,10 @@ describe('the import guard', () => {
 
   it('fails closed on import tables it cannot read', () => {
     const readImports = () => {
-      throw new Error("the import directory's table address can't be followed");
+      throw new Error('the import directory ends after 20 bytes, before its null descriptor');
     };
     expect(checkServiceImports(cored, { readImports })).toMatch(
-      /freedom-cored\.exe \(cored-v[^)]+\): its import tables can't be read \(the import directory's table address can't be followed\)/
+      /freedom-cored\.exe \(cored-v[^)]+\): its import tables can't be read \(the import directory ends after 20 bytes, before its null descriptor\)/
     );
   });
 
@@ -231,7 +231,7 @@ describe('the import guard', () => {
       const buf = fakePe(['kernel32.dll']);
       buf.writeUInt32LE(0x9000, IMPORT_DIRECTORY_RVA);
       const file = write('c.exe', buf);
-      expect(() => readImportTables(file)).toThrow(/can't be followed/);
+      expect(() => readImportTables(file)).toThrow(/isn't within one section's raw data/);
       expect(checkServiceImports(cored, { readImports: () => readImportTables(file) })).toMatch(
         /its import tables can't be read/
       );

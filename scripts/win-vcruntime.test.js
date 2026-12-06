@@ -11,7 +11,15 @@ const {
 } = require('./win-vcruntime');
 
 // A minimal PE32+ image, enough for readPeImports (test/helpers/fake-pe.js).
-const { fakePe, IMPORT_DIRECTORY_RVA, SECTION_RVA } = require('../test/helpers/fake-pe');
+const {
+  fakePe,
+  IMPORT_DIRECTORY_RVA,
+  IMPORT_DIRECTORY_SIZE,
+  DELAY_DIRECTORY_SIZE,
+  DIRECTORY_COUNT,
+  SECTION_VIRTUAL_SIZE,
+  SECTION_RAW_SIZE,
+} = require('../test/helpers/fake-pe');
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'win-vcruntime-'));
@@ -73,7 +81,7 @@ describe('readPeImports', () => {
     lost.writeUInt32LE(0x9000, IMPORT_DIRECTORY_RVA);
     expect(readPeImports(lost)).toEqual([]);
     expect(() => readPeImports(lost, { strict: true })).toThrow(
-      "the import directory's table address can't be followed"
+      "the import directory (40 bytes at RVA 0x9000) isn't within one section's raw data"
     );
 
     // A DLL name's RVA points outside every section.
@@ -81,13 +89,72 @@ describe('readPeImports', () => {
     badName.writeUInt32LE(0x9000, 0x200 + 20 + 12);
     expect(readPeImports(badName)).toEqual(['kernel32.dll']);
     expect(() => readPeImports(badName, { strict: true })).toThrow(
-      "the import directory's DLL name can't be followed"
+      "the import directory names a DLL at RVA 0x9000, outside every section's raw data"
     );
+  });
 
-    // The descriptor table runs off the end of the file, unterminated.
-    const open = fakePe(['kernel32.dll']);
-    open.writeUInt32LE(SECTION_RVA + open.length - 0x200 - 20, IMPORT_DIRECTORY_RVA);
-    expect(() => readPeImports(open, { strict: true })).toThrow(/can't be followed/);
+  describe('strict mode stops at the bounds the headers declare', () => {
+    test("throws on a delay-import directory whose Size doesn't hold its descriptors", () => {
+      const buf = fakePe(['kernel32.dll'], { delay: ['vcruntime140.dll'] });
+      // One byte, then one descriptor without its null terminator.
+      for (const size of [1, 32]) {
+        buf.writeUInt32LE(size, DELAY_DIRECTORY_SIZE);
+        expect(readPeImports(buf, { delayLoad: true })).toEqual(['vcruntime140.dll']);
+        expect(() => readPeImports(buf, { delayLoad: true, strict: true })).toThrow(
+          `the delay-import directory ends after ${size} bytes, before its null descriptor`
+        );
+      }
+    });
+
+    test("throws on an import directory whose Size doesn't hold its terminator", () => {
+      const buf = fakePe(['kernel32.dll', 'user32.dll']);
+      buf.writeUInt32LE(40, IMPORT_DIRECTORY_SIZE);
+      expect(readPeImports(buf)).toEqual(['kernel32.dll', 'user32.dll']);
+      expect(() => readPeImports(buf, { strict: true })).toThrow(
+        'the import directory ends after 40 bytes, before its null descriptor'
+      );
+    });
+
+    test("throws on a descriptor in a section's virtual-only tail", () => {
+      // The section's file data stops after the first descriptor: the null
+      // terminator is in memory only, past SizeOfRawData.
+      const buf = fakePe(['kernel32.dll']);
+      buf.writeUInt32LE(24, SECTION_RAW_SIZE);
+      expect(readPeImports(buf)).toEqual(['kernel32.dll']);
+      expect(() => readPeImports(buf, { strict: true })).toThrow(
+        "the import directory (40 bytes at RVA 0x1000) isn't within one section's raw data"
+      );
+    });
+
+    test("throws on a DLL name that isn't terminated within its section's raw data", () => {
+      // The section ends one byte early, on the name's last character; the
+      // NUL after it is in the file but outside the section.
+      const buf = fakePe(['kernel32.dll']);
+      const extent = buf.readUInt32LE(SECTION_RAW_SIZE) - 1;
+      buf.writeUInt32LE(extent, SECTION_RAW_SIZE);
+      buf.writeUInt32LE(extent, SECTION_VIRTUAL_SIZE);
+      expect(readPeImports(buf)).toEqual(['kernel32.dll']);
+      expect(() => readPeImports(buf, { strict: true })).toThrow(
+        "the import directory names a DLL whose name runs past its section's raw data unterminated"
+      );
+    });
+
+    test("throws on a data directory array that doesn't fit the optional header", () => {
+      const buf = fakePe(['kernel32.dll']);
+      buf.writeUInt32LE(17, DIRECTORY_COUNT);
+      expect(readPeImports(buf)).toEqual(['kernel32.dll']);
+      expect(() => readPeImports(buf, { strict: true })).toThrow(
+        "NumberOfRvaAndSizes (17) doesn't fit the optional header"
+      );
+    });
+
+    test('reads a header that declares no import directory as importing nothing', () => {
+      // NumberOfRvaAndSizes 1: the array stops before the import directory.
+      const buf = fakePe(['kernel32.dll'], { delay: ['vcruntime140.dll'] });
+      buf.writeUInt32LE(1, DIRECTORY_COUNT);
+      expect(readPeImports(buf, { strict: true })).toEqual([]);
+      expect(readPeImports(buf, { delayLoad: true, strict: true })).toEqual([]);
+    });
   });
 });
 

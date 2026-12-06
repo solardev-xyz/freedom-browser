@@ -1079,10 +1079,25 @@
     "green": 280,
     "yellow": 3,
     "orange": 5,
-    "red": 0,
+    "red": 5,
     "unknown": 0
   },
-  "blockers": [],
+  "blockers": [
+    {
+      "id": "freedom-core-license",
+      "kind": "missing-license",
+      "components": ["freedom-cored", "freedom-ipfsd", "freedom-radicled", "freedom-colibrid"],
+      "details": "freedom-core has no license yet, and every build ships its four service binaries; nothing grants recipients the right to use or redistribute them, and for freedom-radicled nothing grants the modification and reverse engineering LGPL-2.1 section 6 asks for LibXDiff.",
+      "resolution": "The maintainer chooses freedom-core's license (for freedom-radicled one that permits what LGPL-2.1 section 6 asks), and the four pins move to releases that carry it."
+    },
+    {
+      "id": "msvc-static-runtime-grant",
+      "kind": "unresolved-grant",
+      "components": ["Microsoft Visual C++ runtime, statically linked"],
+      "details": "freedom-core's four Windows executables link MSVC's static C runtime and C++ library (libcmt.lib, libvcruntime.lib, libcpmt.lib). Visual Studio's license grants redistribution of what its Distributable List names, and the list names only the runtime DLLs and merge modules, so no Microsoft term or list grants redistributing the static libraries linked into a program. Choosing freedom-core's license doesn't settle it. The static UCRT is covered by the Windows SDK's REDIST.TXT.",
+      "resolution": "Confirm Microsoft's right to redistribute them linked into a program, in writing or in license terms; or switch the four services' Windows builds to the dynamic runtime, whose DLLs are on the Distributable List and which scripts/after-pack.js places beside the binaries that import them."
+    }
+  ],
   "resolved_since_last_audit": [
     {
       "kind": "copyleft",
@@ -1098,8 +1113,8 @@
     }
   ],
   "verdict": {
-    "status": "OK_TO_SHIP",
-    "message": "Compatible with distributing Freedom under MPL-2.0, provided NOTICES stays as written. No GPL/AGPL code ships: the unreferenced qrious bundle was removed in 0.8.5, and pdfjs-dist's GPL-2.0 Liberation Sans 1.x fonts are left out of the package in favour of OFL-licensed Liberation Sans 2.1.5 (#962). The weak copyleft that does ship is handled: MPL-2.0 packages are consumed unmodified and MPL-2.0 is Freedom's own license; the one MPL-2.0 crate the freedom-ipfsd binary links (attohttpc) ships in executable form, so NOTICES names its exact source (section 3.2(a)), as it does for the freedom-radicled binary's (colored); freedom-radicled links libgit2 (GPL-2.0 under libgit2's linking exception, so no GPL obligation reaches the binary) and the LGPL-2.1 LibXDiff it bundles, whose source and relinking pointers NOTICES carries (section 6's terms wait on freedom-core's license, as the binary's own license does); the LGPL-3.0 OpenLV stack ships as one standalone, regenerable vendor bundle containing no Freedom code, which is what makes LGPL section 4 relinking possible."
+    "status": "BLOCKED",
+    "message": "Not shippable until the two release blockers in blockers are resolved: freedom-core's license, not chosen yet, for freedom-cored, freedom-ipfsd, freedom-radicled and freedom-colibrid; and the right to redistribute MSVC's static C runtime and C++ library linked into their Windows builds. Otherwise compatible with distributing Freedom under MPL-2.0, provided NOTICES stays as written. No GPL/AGPL code ships: the unreferenced qrious bundle was removed in 0.8.5, and pdfjs-dist's GPL-2.0 Liberation Sans 1.x fonts are left out of the package in favour of OFL-licensed Liberation Sans 2.1.5 (#962). The weak copyleft that does ship is handled: MPL-2.0 packages are consumed unmodified and MPL-2.0 is Freedom's own license; the one MPL-2.0 crate the freedom-ipfsd binary links (attohttpc) ships in executable form, so NOTICES names its exact source (section 3.2(a)), as it does for the freedom-radicled binary's (colored); freedom-radicled links libgit2 (GPL-2.0 under libgit2's linking exception, so no GPL obligation reaches the binary) and the LGPL-2.1 LibXDiff it bundles, whose source and relinking pointers NOTICES carries (section 6's terms wait on freedom-core's license, as the binary's own license does); the LGPL-3.0 OpenLV stack ships as one standalone, regenerable vendor bundle containing no Freedom code, which is what makes LGPL section 4 relinking possible."
   },
   "required_actions": [
     {

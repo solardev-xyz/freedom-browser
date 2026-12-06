@@ -66,7 +66,27 @@ function fakePe(dlls, { delay = [], delayAddresses = false } = {}) {
   return buf;
 }
 
-/** Where the import directory's RVA sits, to blank or redirect it. */
+/** Where the import directory's RVA and Size sit, to blank or redirect them. */
 const IMPORT_DIRECTORY_RVA = OPT + 112 + 8;
+const IMPORT_DIRECTORY_SIZE = IMPORT_DIRECTORY_RVA + 4;
+/** Where the delay-import directory's RVA and Size sit. */
+const DELAY_DIRECTORY_RVA = OPT + 112 + 13 * 8;
+const DELAY_DIRECTORY_SIZE = DELAY_DIRECTORY_RVA + 4;
+/** NumberOfRvaAndSizes, the length of the data directory array. */
+const DIRECTORY_COUNT = OPT + 108;
+/** The one section's VirtualSize and SizeOfRawData. */
+const SECTION_VIRTUAL_SIZE = OPT + OPT_SIZE + 8;
+const SECTION_RAW_SIZE = OPT + OPT_SIZE + 16;
 
-module.exports = { fakePe, IMPORT_DIRECTORY_RVA, SECTION_RVA, SECTION_FILE };
+module.exports = {
+  fakePe,
+  IMPORT_DIRECTORY_RVA,
+  IMPORT_DIRECTORY_SIZE,
+  DELAY_DIRECTORY_RVA,
+  DELAY_DIRECTORY_SIZE,
+  DIRECTORY_COUNT,
+  SECTION_VIRTUAL_SIZE,
+  SECTION_RAW_SIZE,
+  SECTION_RVA,
+  SECTION_FILE,
+};

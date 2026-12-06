@@ -814,9 +814,71 @@ describe('copyleft', () => {
 });
 
 describe('audit files agree with each other', () => {
-  it('reports no unresolved blockers and an OK_TO_SHIP verdict', () => {
-    expect(audit.blockers).toEqual([]);
-    expect(audit.verdict.status).toBe('OK_TO_SHIP');
+  // The verdict is what a reader, or a release gate, takes from the audit, so
+  // it must not say ship while a release blocker is recorded. This pinned
+  // OK_TO_SHIP with `blockers: []` while the four freedom-core services had
+  // no license and their Windows builds linked MSVC's static runtime with no
+  // grant found (#1316): both red, neither in `blockers`, and `summary.red`
+  // at 0. Nothing in scripts/ or .github/workflows/ reads the verdict today;
+  // this is where it is held true.
+  const VERDICT_LINE = /^\*\*VERDICT: ([A-Z][A-Z ]+?)\b[^*]*\*\*/m;
+  const redEntries = () =>
+    [...audit.dependencies, ...(audit.assets ?? [])].filter((entry) => entry.risk === 'red');
+
+  it('lists the release blockers: freedom-core has no license, and no grant covers MSVC’s static runtime', () => {
+    const blocked = (name) => audit.blockers.filter((b) => b.components.includes(name));
+    for (const name of ['freedom-cored', 'freedom-ipfsd', 'freedom-radicled', 'freedom-colibrid']) {
+      expect({ name, kinds: blocked(name).map((b) => b.kind) }).toEqual({
+        name,
+        kinds: ['missing-license'],
+      });
+    }
+    expect(blocked('Microsoft Visual C++ runtime, statically linked').map((b) => b.kind)).toEqual([
+      'unresolved-grant',
+    ]);
+    for (const blocker of audit.blockers) {
+      expect(Object.keys(blocker).sort()).toEqual(
+        ['components', 'details', 'id', 'kind', 'resolution'].sort()
+      );
+      for (const name of blocker.components) {
+        expect({ id: blocker.id, name, recorded: auditByName.has(name) }).toEqual({
+          id: blocker.id,
+          name,
+          recorded: true,
+        });
+      }
+    }
+  });
+
+  it('gives no shipping verdict while a blocker remains, in either file', () => {
+    // A blocker lifted means its entry and this test both change; a verdict
+    // flipped back to OK with a blocker still recorded fails here.
+    const status = audit.blockers.length > 0 ? 'BLOCKED' : 'OK_TO_SHIP';
+    expect({ blockers: audit.blockers.length, status: audit.verdict.status }).toEqual({
+      blockers: audit.blockers.length,
+      status,
+    });
+    const line = auditDoc.match(VERDICT_LINE);
+    expect({ verdictLine: line?.[1] }).toEqual({
+      verdictLine: status === 'BLOCKED' ? 'BLOCKED' : 'OK TO SHIP',
+    });
+    if (status === 'BLOCKED') {
+      // The prose verdict names each blocker, as the JSON does.
+      const verdict = auditDoc.slice(line.index).split('\n')[0];
+      expect(verdict).toMatch(/freedom-core's license/);
+      expect(verdict).toMatch(/MSVC's static C runtime and C\+\+ library/);
+    }
+  });
+
+  it('records every red entry as a release blocker, and counts it', () => {
+    const blocked = new Set(audit.blockers.flatMap((b) => b.components));
+    for (const entry of redEntries()) {
+      expect({ name: entry.name, blocker: blocked.has(entry.name) }).toEqual({
+        name: entry.name,
+        blocker: true,
+      });
+    }
+    expect({ red: audit.summary.red }).toEqual({ red: redEntries().length });
   });
 
   it('does not claim zero copyleft while shipping copyleft', () => {

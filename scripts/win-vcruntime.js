@@ -53,9 +53,9 @@ const IMPORT_TABLES = {
 // that is what after-pack has always used, and delay-load imports are not
 // followed there, since none of the bundled binaries delay-load the runtime,
 // which is loaded at startup. `delayLoad: true` reads the delay-import
-// directory instead. `strict: true` throws on a directory, descriptor table or
-// name it can't follow, rather than leaving it out, for a caller that has to
-// fail closed (check-static-msvc-runtime.js).
+// directory instead. `strict: true` reads within the bounds the headers
+// declare and throws on anything outside them (readTableStrict), for a caller
+// that has to fail closed (check-static-msvc-runtime.js).
 function readPeImports(buf, { delayLoad = false, strict = false } = {}) {
   if (buf.length < 64 || buf.readUInt16LE(0) !== 0x5a4d) return null; // "MZ"
   const pe = buf.readUInt32LE(0x3c);
@@ -79,17 +79,18 @@ function readPeImports(buf, { delayLoad = false, strict = false } = {}) {
     imageBase = BigInt(buf.readUInt32LE(opt + 28));
   } else return null;
   const table = delayLoad ? IMPORT_TABLES.delayLoad : IMPORT_TABLES.imports;
-  const which = delayLoad ? 'delay-import' : 'import';
-  const unreadable = (what) => {
-    if (strict) throw new Error(`the ${which} directory's ${what} can't be followed`);
-  };
+  const sectionTable = opt + optSize;
+  if (strict) {
+    const headers = { opt, optSize, dataDirs, dirCount, sections, sectionTable, imageBase };
+    return readTableStrict(buf, headers, table, delayLoad);
+  }
+
   // The import directory is read as it always was; the delay-import one only
   // when the header says the directory array reaches it.
   if (delayLoad && buf.readUInt32LE(dirCount) <= table.directory) return [];
   const tableRva = buf.readUInt32LE(dataDirs + table.directory * 8);
   if (tableRva === 0) return [];
 
-  const sectionTable = opt + optSize;
   const toOffset = (rva) => {
     for (let i = 0; i < sections; i++) {
       const s = sectionTable + i * 40;
@@ -102,34 +103,96 @@ function readPeImports(buf, { delayLoad = false, strict = false } = {}) {
 
   const names = [];
   let desc = toOffset(tableRva);
-  if (desc < 0) {
-    unreadable('table address');
-    return [];
-  }
+  if (desc < 0) return [];
   // The table ends with an all-zero descriptor.
-  let terminated = false;
   for (; desc + table.size <= buf.length; desc += table.size) {
     let nameRva = buf.readUInt32LE(desc + table.name);
-    if (nameRva === 0) {
-      terminated = true;
-      break;
-    }
-    // A delay-load descriptor whose Attributes lack bit 0 (the old Visual C++
-    // 6 layout) holds addresses, not RVAs.
-    if (delayLoad && (buf.readUInt32LE(desc) & 1) === 0) {
-      nameRva = Number(BigInt(nameRva) - imageBase);
-    }
+    if (nameRva === 0) break;
+    if (delayLoad) nameRva = delayNameRva(buf, desc, nameRva, imageBase);
     const at = nameRva < 0 ? -1 : toOffset(nameRva);
-    if (at < 0) {
-      unreadable('DLL name');
-      continue;
-    }
+    if (at < 0) continue;
     const end = buf.indexOf(0, at);
-    if (end < 0) unreadable('DLL name');
     names.push(buf.toString('latin1', at, end < 0 ? buf.length : end).toLowerCase());
   }
-  if (!terminated) unreadable('descriptor table');
   return names;
+}
+
+// A delay-load descriptor whose Attributes lack bit 0 (the old Visual C++ 6
+// layout) holds an address, not an RVA.
+function delayNameRva(buf, desc, nameRva, imageBase) {
+  return (buf.readUInt32LE(desc) & 1) === 0 ? Number(BigInt(nameRva) - imageBase) : nameRva;
+}
+
+// readPeImports' strict reading: the data directory array has to fit the
+// optional header, the table has to lie within the size its data directory
+// declares and within one section's raw data (not the virtual-only tail past
+// SizeOfRawData, which the file doesn't hold), its null descriptor included,
+// and each DLL name has to start and end, NUL included, within raw data.
+// Anything else throws.
+function readTableStrict(buf, headers, table, delayLoad) {
+  const { opt, optSize, dataDirs, dirCount, sections, sectionTable, imageBase } = headers;
+  const which = delayLoad ? 'the delay-import directory' : 'the import directory';
+  const hex = (n) => `0x${n.toString(16)}`;
+  const count = buf.readUInt32LE(dirCount);
+  if (count > 16 || dataDirs + count * 8 > opt + optSize) {
+    throw new Error(`NumberOfRvaAndSizes (${count}) doesn't fit the optional header`);
+  }
+  if (sectionTable + sections * 40 > buf.length) {
+    throw new Error(`the section table (${sections} sections) runs past the end of the file`);
+  }
+  // A header whose directory array stops short of the table declares none.
+  if (count <= table.directory) return [];
+  const rva = buf.readUInt32LE(dataDirs + table.directory * 8);
+  const size = buf.readUInt32LE(dataDirs + table.directory * 8 + 4);
+  if (rva === 0) return [];
+
+  // The file offset of [start, start + length) and the end of the raw data
+  // it lies in, or null when no one section's raw data holds all of it.
+  const raw = (start, length) => {
+    for (let i = 0; i < sections; i++) {
+      const s = sectionTable + i * 40;
+      const virtualSize = buf.readUInt32LE(s + 8);
+      const va = buf.readUInt32LE(s + 12);
+      const rawSize = buf.readUInt32LE(s + 16);
+      const rawAt = buf.readUInt32LE(s + 20);
+      // Raw bytes past VirtualSize are file alignment padding, not the section.
+      const extent = virtualSize ? Math.min(virtualSize, rawSize) : rawSize;
+      if (start >= va && start + length <= va + extent && rawAt + extent <= buf.length) {
+        return { at: start - va + rawAt, end: rawAt + extent };
+      }
+    }
+    return null;
+  };
+
+  const directory = raw(rva, size);
+  if (!directory) {
+    throw new Error(
+      `${which} (${size} bytes at RVA ${hex(rva)}) isn't within one section's raw data`
+    );
+  }
+  const names = [];
+  for (let offset = 0; ; offset += table.size) {
+    if (offset + table.size > size) {
+      throw new Error(`${which} ends after ${size} bytes, before its null descriptor`);
+    }
+    const desc = directory.at + offset;
+    let nameRva = buf.readUInt32LE(desc + table.name);
+    if (nameRva === 0) return names;
+    if (delayLoad) nameRva = delayNameRva(buf, desc, nameRva, imageBase);
+    const name = nameRva < 0 ? null : raw(nameRva, 1);
+    if (!name) {
+      throw new Error(
+        `${which} names a DLL at RVA ${hex(nameRva)}, outside every section's raw data`
+      );
+    }
+    const end = buf.indexOf(0, name.at);
+    if (end < 0 || end >= name.end) {
+      throw new Error(
+        `${which} names a DLL whose name runs past its section's raw data unterminated`
+      );
+    }
+    names.push(buf.toString('latin1', name.at, end).toLowerCase());
+  }
 }
 
 function* walkBinaries(dir) {
