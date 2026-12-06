@@ -48,7 +48,7 @@ body {
 }
 
 .qr {
-  /* Black on white whatever the theme: phones scan it. */
+  /* theme-literal: the code's white quiet zone, the same in both themes so phones can scan it */
   background: #ffffff;
   border-radius: 8px;
   padding: 8px;
