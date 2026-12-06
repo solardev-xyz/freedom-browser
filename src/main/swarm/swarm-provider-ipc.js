@@ -33,7 +33,20 @@
 const { ipcMain, webContents } = require('electron');
 const IPC = require('../../shared/ipc-channels');
 const { normalizeOrigin } = require('../../shared/origin-utils');
-const { getPermission, hasMessagingGrant, hasActGrant, onRevoke } = require('./swarm-permissions');
+const {
+  getPermission,
+  hasMessagingGrant,
+  hasActGrant,
+  hasStorageGrant,
+  recordStorageBatch,
+  removeStorageBatch,
+  findStorageBatchOrigin,
+  getStorageBatches,
+  onRevoke,
+} = require('./swarm-permissions');
+const storageService = require('./storage-service');
+// Loaded on first use, like storage-service's chain reads.
+const getStamps = (...args) => require('./stamp-service').getStamps(...args);
 const { validateActRequest } = require('./act-request');
 const { validateSharedSecretsRequest, MAX_SHARED_SECRET_KEYS } = require('./shared-secrets-request');
 const { openActShare } = require('./act-service');
@@ -77,6 +90,7 @@ const { isNoUsableBatchError } = require('./batch-errors');
 const {
   getDerivedKeys,
   getPublisherKey,
+  getSitePublisherKey,
   getSiteEncryptionKey,
   getUserWalletKey,
   getFreedomSigningAddresses,
@@ -102,6 +116,8 @@ const LIMITS = {
   maxSubscriptions: 32,
   // Public keys per swarm_deriveSharedSecrets call (shared-secrets-request.js).
   maxSharedSecretKeys: MAX_SHARED_SECRET_KEYS,
+  // Storage extension: batches one origin may add (storage-service.js).
+  maxStorageBatchesPerOrigin: storageService.MAX_STORAGE_BATCHES_PER_ORIGIN,
 };
 
 const SPEC_VERSION = '1.0';
@@ -192,6 +208,10 @@ const KNOWN_METHODS = [
   'swarm_sendPss',
   'swarm_sendGsoc',
   'swarm_openAct',
+  'swarm_getStorageOwner',
+  'swarm_addBatch',
+  'swarm_getStorageStatus',
+  'swarm_signIn',
 ];
 
 // Tag ownership: tagUid → origin. Session-scoped, not persisted.
@@ -252,6 +272,8 @@ const AUTO_APPROVABLE_METHODS = new Set([
   // Its "always allow" is per publisher (#648), but it is still a rule
   // answering for the user, so an Agent-held tab is prompted instead.
   'swarm_openAct',
+  'swarm_addBatch',
+  'swarm_signIn',
 ]);
 
 function agentCustodyRefusal(sender, method, meta) {
@@ -272,6 +294,10 @@ function notConnected() {
 
 function feedNotGranted() {
   return notAuthorized('feed_not_granted');
+}
+
+function storageNotGranted() {
+  return notAuthorized('storage_not_granted');
 }
 
 function validateEmptyOptions(options) {
@@ -593,6 +619,25 @@ async function executeSwarmMethod(method, params, origin, meta, context = {}) {
       return handleOpenAct(params, normalizedOrigin, meta, context.sender);
     }
 
+    // Storage extension (#1405): batches a site pays for, owned by the node.
+    if (method === 'swarm_getStorageOwner') {
+      return handleGetStorageOwner(normalizedOrigin);
+    }
+
+    if (method === 'swarm_addBatch') {
+      return handleAddBatch(params, normalizedOrigin, meta);
+    }
+
+    if (method === 'swarm_getStorageStatus') {
+      return handleGetStorageStatus(normalizedOrigin);
+    }
+
+    if (method === 'swarm_signIn') {
+      const result = await handleSignIn(params, normalizedOrigin, meta);
+      if (result.result) resetVaultAutoLockTimer();
+      return result;
+    }
+
     return { error: ERRORS.INTERNAL_ERROR };
   } catch (err) {
     log.error('[SwarmProvider] executeSwarmMethod failed:', err.message);
@@ -615,15 +660,22 @@ async function handleGetCapabilities(origin) {
   // A status read: answers at once, `node-not-ready` while the node restarts.
   const preFlight = await checkSwarmPreFlight({ waitForNode: false });
 
+  // `canPublish` is the very pre-flight every write runs (swarm_publishData
+  // and the rest refuse on it), so it can't promise a write that pre-flight
+  // refuses. A batch a site added (swarm_addBatch) isn't counted on its own:
+  // only through the node's readiness, like any other batch.
   return {
     result: {
       specVersion: SPEC_VERSION,
       canPublish: isConnected && preFlight.ok,
       reason: !isConnected ? 'not-connected' : (preFlight.ok ? null : preFlight.reason),
       publisherIdentityModes: ['app-scoped', 'bee-wallet', 'ethereum-wallet'],
+      // Storage extension: the node stamps with one key, its wallet, so
+      // batches are owned by it (app-scoped owners need freedom-hq/ant#349).
+      storageOwnerModes: ['bee-wallet'],
       // Extensions a page can detect, named as in the Swarm provider SWIP's
-      // companion drafts (messaging, encryption key).
-      features: ['messaging', 'encryption-key'],
+      // companion drafts (messaging, encryption key, storage).
+      features: ['messaging', 'encryption-key', 'storage'],
       extensions: {
         ethereumWalletPublisherIdentity: true,
         publisherSigning: true,
@@ -632,6 +684,13 @@ async function handleGetCapabilities(origin) {
         pageSignedSingleOwnerChunks: true,
         // swarm_openAct: content shared with this node through ACT (#648).
         actShares: true,
+        // swarm_subscribe's PSS `history` (the node's mailbox) works here.
+        // While the node is still starting nobody knows yet whether Ant
+        // spawns its own antd or reuses a node on the port: report what is
+        // possible then, and let swarm_subscribe decide once it settles.
+        pssHistory: require('../ant-manager').isNodeSettled()
+          ? nodeHasMailbox()
+          : nodeMayHaveMailbox(),
       },
       limits: {
         maxDataBytes: LIMITS.maxDataBytes,
@@ -643,9 +702,148 @@ async function handleGetCapabilities(origin) {
         maxTargetDepth: LIMITS.maxTargetDepth,
         maxSubscriptions: LIMITS.maxSubscriptions,
         maxSharedSecretKeys: LIMITS.maxSharedSecretKeys,
+        maxStorageBatchesPerOrigin: LIMITS.maxStorageBatchesPerOrigin,
       },
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Storage extension (#1404, #1405; storage-service.js)
+// ---------------------------------------------------------------------------
+
+/** A storage-service failure as a provider error. */
+function storageError(failure) {
+  if (failure.code === -32602) {
+    return invalidParams(failure.message, failure.reason, failure.option ? { option: failure.option } : {});
+  }
+  if (failure.code === 4900) {
+    return { error: { ...ERRORS.NODE_UNAVAILABLE, message: failure.message, data: { reason: failure.reason } } };
+  }
+  // `vault_locked` keeps its reason, so the site can ask the user to unlock.
+  const data = failure.reason ? { data: { reason: failure.reason } } : {};
+  return { error: { ...ERRORS.INTERNAL_ERROR, message: failure.message, ...data } };
+}
+
+async function handleGetStorageOwner(origin) {
+  if (!hasStorageGrant(origin)) return storageNotGranted();
+  const owner = await storageService.getStorageOwner();
+  return owner.ok ? { result: owner.value } : storageError(owner);
+}
+
+/** The origin's batches as the node reports them now. */
+async function storageStatusFor(origin) {
+  const [owner, stamps] = await Promise.all([storageService.getStorageOwner(), getStamps()]);
+  return storageService.storageStatus(getStorageBatches(origin), stamps, owner.ok ? owner.value.owner : null);
+}
+
+/** Per-origin queue for swarm_addBatch (handleAddBatch). */
+const addBatchTails = new Map();
+
+/**
+ * Handle swarm_addBatch: check the batch on chain (owner = this origin's
+ * storage owner, still funded), have the node adopt it with the relay, and
+ * remember that this origin added it. The chrome prompted with main's own
+ * description of the same request (SWARM_DESCRIBE_STORAGE_BATCH).
+ */
+async function handleAddBatch(params, origin, meta) {
+  if (!hasStorageGrant(origin)) return storageNotGranted();
+  // One add per origin at a time: the limit check below reads the count
+  // before awaiting the chain and the node, and records after, so
+  // concurrent calls would all pass it.
+  const previous = addBatchTails.get(origin) || Promise.resolve();
+  const run = previous.then(() => addBatchLocked(params, origin, meta));
+  const settled = run.then(() => undefined, () => undefined);
+  addBatchTails.set(origin, settled);
+  settled.then(() => {
+    if (addBatchTails.get(origin) === settled) addBatchTails.delete(origin);
+  });
+  return run;
+}
+
+async function addBatchLocked(params, origin, meta) {
+  // The grant may have been revoked while this call waited its turn.
+  if (!hasStorageGrant(origin)) return storageNotGranted();
+  // Refuses a batch the node already holds unless this origin added it: Ant's
+  // connect re-binds a registered batch's relay (storage-service.js).
+  const described = await storageService.describeAddBatch(params, {
+    origin,
+    claimedBy: findStorageBatchOrigin,
+  });
+  if (!described.ok) return storageError(described);
+  const { batchId, relay } = described.value;
+  const added = getStorageBatches(origin);
+  const previous = added.find((b) => b.batchId === batchId);
+  // The storage auto-approve answers only a re-add of a batch this origin
+  // added before. A batch's first add needs the user's yes: batch owners are
+  // public, so a site could watch for batches bought for the node wallet
+  // and claim one another site's provider paid for, first.
+  if (!previous && meta?.approval !== 'user') return notAuthorized('batch_not_approved');
+  if (!previous && added.length >= LIMITS.maxStorageBatchesPerOrigin) {
+    return invalidParams('This origin has added as many batches as it may', 'limit_exceeded', {
+      limit: LIMITS.maxStorageBatchesPerOrigin,
+      actual: added.length + 1,
+    });
+  }
+  // Claim the batch before the node is asked, in the same tick as this
+  // re-check: another origin's add of the same batch, running alongside
+  // (the queue above is per origin), then finds the claim and is refused
+  // instead of re-binding the relay after this one.
+  const claimant = findStorageBatchOrigin(batchId);
+  if (claimant && claimant !== origin) {
+    return invalidParams('The node already holds this batch', 'batch_in_use');
+  }
+  if (!previous && !recordStorageBatch(origin, batchId, relay)) return storageNotGranted();
+  const connected = await storageService.connectBatch({ batchId, relay });
+  if (!connected.ok) {
+    // A refusal drops the claim; no answer keeps it, since the node may have
+    // adopted the batch, so the same origin can retry and no other can.
+    if (!previous && !connected.uncertain) removeStorageBatch(origin, batchId);
+    return storageError(connected);
+  }
+  // Without `relay`, Ant keeps the batch's earlier binding.
+  recordStorageBatch(origin, batchId, relay || previous?.relay || null);
+  let batch;
+  try {
+    batch = (await storageStatusFor(origin)).find((b) => b.batchId === batchId);
+  } catch {
+    batch = null;
+  }
+  return {
+    result: {
+      added: true,
+      batch: batch || {
+        batchId,
+        owner: described.value.owner,
+        depth: described.value.depth,
+        capacityBytes: 0,
+        usedBytes: 0,
+        expiresAt: described.value.expiresAt,
+        relay,
+        usable: false,
+        reason: 'not-on-node',
+      },
+    },
+  };
+}
+
+async function handleGetStorageStatus(origin) {
+  if (!hasStorageGrant(origin)) return storageNotGranted();
+  try {
+    return { result: { batches: await storageStatusFor(origin) } };
+  } catch (err) {
+    return { error: { ...ERRORS.NODE_UNAVAILABLE, message: err.message, data: { reason: 'node-stopped' } } };
+  }
+}
+
+/**
+ * Handle swarm_signIn: the ERC-4361 message storage-service builds for this
+ * origin, signed with the storage-owner key. The chrome prompted first.
+ */
+async function handleSignIn(params, origin) {
+  if (!hasStorageGrant(origin)) return storageNotGranted();
+  const signed = await storageService.signIn(origin, params);
+  return signed.ok ? { result: signed.value } : storageError(signed);
 }
 
 /**
@@ -1473,6 +1671,7 @@ function getActiveOriginIdentity(originEntry) {
       id: originEntry.activeIdentityId || null,
       mode: originEntry.identityMode,
       publisherKeyIndex: originEntry.publisherKeyIndex ?? null,
+      siteKey: originEntry.siteKey ?? null,
     };
   }
   return null;
@@ -1513,11 +1712,15 @@ async function resolveSignerKey(identity) {
   }
 
   if (identityMode === 'app-scoped') {
-    if (typeof identity.publisherKeyIndex !== 'number') {
-      throw new Error('App-scoped identity is missing a publisher key index');
+    // Either kind: counter-numbered, or derived from the site (#1155).
+    if (typeof identity.publisherKeyIndex === 'number') {
+      return (await getPublisherKey(identity.publisherKeyIndex)).privateKey;
     }
-    const publisherKey = await getPublisherKey(identity.publisherKeyIndex);
-    return publisherKey.privateKey;
+    const siteKey = identity.siteKey;
+    if (typeof siteKey?.site === 'string' && Number.isInteger(siteKey.index)) {
+      return (await getSitePublisherKey(siteKey.site, siteKey.index)).privateKey;
+    }
+    throw new Error('App-scoped identity is missing a publisher key index');
   }
 
   if (identityMode === 'ethereum-wallet') {
@@ -2388,6 +2591,23 @@ async function handleSubscribe(params, origin, meta) {
     return invalidParams('kind must be "gsoc" or "pss"', 'invalid_kind');
   }
 
+  // `history` asks for the PSS mailbox: messages sent to the node on this
+  // topic while nobody listened (#1157). GSOC has no backlog, so the SWIP
+  // ignores the field there.
+  if (params.history !== undefined && typeof params.history !== 'boolean') {
+    return invalidParams('history must be a boolean', 'invalid_params');
+  }
+  const history = kind === 'pss' && params.history === true;
+  // Only Freedom's own Ant is known to have the mailbox (since v0.5.50). A
+  // reused or external node may be Bee or an older Ant, which would ignore
+  // `?history=true` without a word: refuse it there, as the SWIP asks. A node
+  // known to be someone else's is refused here, before any prompt; one still
+  // starting is checked again below, once checkBeeReachable has waited for
+  // Ant to settle on spawning its own antd or reusing the one on the port.
+  if (history && !nodeMayHaveMailbox()) {
+    return historyUnsupported();
+  }
+
   const hasTopic = params.topic !== undefined && params.topic !== null;
   const hasAddress = params.address !== undefined && params.address !== null;
 
@@ -2432,6 +2652,9 @@ async function handleSubscribe(params, origin, meta) {
   const reachable = await checkBeeReachable();
   if (!reachable.ok) {
     return { error: { ...ERRORS.NODE_UNAVAILABLE, message: `Node not available: ${reachable.reason}`, data: { reason: reachable.reason } } };
+  }
+  if (history && !nodeHasMailbox()) {
+    return historyUnsupported();
   }
 
   if (!key) {
@@ -2491,6 +2714,7 @@ async function handleSubscribe(params, origin, meta) {
       webContentsId,
       kind,
       key,
+      ...(history && { history: true }),
     });
     log.info(`[SwarmProvider] subscribe succeeded for ${origin}: ${kind}:${key}`);
     return { result: { subscriptionId, kind, key } };
@@ -2544,12 +2768,16 @@ function handleUnsubscribe(params, origin) {
     return invalidParams('subscriptionId is required', 'invalid_params');
   }
 
+  // Idempotent (#1157): an id that is already closed, never existed or is
+  // another origin's gets the same answer as a live one, so a page tearing
+  // down needn't track what the provider already closed, and no origin can
+  // probe for another's subscription ids.
   try {
     subscriptionRegistry.unsubscribe(origin, subscriptionId);
     return { result: { unsubscribed: true } };
   } catch (err) {
     if (err.reason === 'subscription_not_found') {
-      return invalidParams(err.message, 'subscription_not_found');
+      return { result: { unsubscribed: true } };
     }
     return { error: { ...ERRORS.INTERNAL_ERROR, message: err.message } };
   }
@@ -2617,6 +2845,34 @@ async function checkSwarmPreFlight({ waitForNode = true } = {}) {
     log.error('[SwarmProvider] Pre-flight check failed:', err.message);
     return { ok: false, reason: 'node-stopped' };
   }
+}
+
+/**
+ * The node is Freedom's own antd, so it has the PSS mailbox. False while Ant
+ * is still deciding (launch, a start in flight), when it may yet reuse a Bee
+ * or an older Ant on the port.
+ */
+function nodeHasMailbox() {
+  try {
+    return require('../ant-manager').isBundledAntNode() === true;
+  } catch {
+    return false;
+  }
+}
+
+/** Not known to be a node without the mailbox (external, disabled, reused). */
+function nodeMayHaveMailbox() {
+  try {
+    return require('../ant-manager').isManagedAntNode() === true;
+  } catch {
+    return false;
+  }
+}
+
+function historyUnsupported() {
+  return invalidParams('history is not available on this node', 'unsupported_option', {
+    option: 'history',
+  });
 }
 
 /**

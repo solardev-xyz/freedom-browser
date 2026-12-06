@@ -10,9 +10,20 @@
 
 const { TypedDataEncoder } = require('ethers');
 
-/** 0x-hex dApp messages are signatures over the bytes, not the hex text. */
+const { isHexMessage, HEX_MESSAGE } = require('../../shared/personal-message');
+
+/**
+ * 0x-hex dApp messages are signatures over the bytes, not the hex text.
+ * Buffer.from(hex, 'hex') truncates at the first invalid nibble, so malformed
+ * hex is refused here: the bytes the user approves must be the bytes signed.
+ * Empty messages are refused by the signer wrapper (and by the Ledger backend
+ * on its own), so direct backend calls keep their own error contract.
+ */
 function normalizeMessage(message) {
-  if (typeof message === 'string' && message.startsWith('0x')) {
+  if (isHexMessage(message) && !HEX_MESSAGE.test(message)) {
+    throw new Error('Invalid hex message: expected 0x followed by an even number of hex digits');
+  }
+  if (isHexMessage(message)) {
     return Buffer.from(message.slice(2), 'hex');
   }
   return message;

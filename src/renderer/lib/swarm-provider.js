@@ -13,7 +13,7 @@
 import { getPermissionKey } from './dapp-provider.js';
 import { getDisplayUrlForWebview, getNavigationKeyForWebview, getTabs, isTabAgentOwned } from './tabs.js';
 import { trackGuestMainFrame, isFromGuestMainFrame } from './guest-main-frame.js';
-import { showSwarmConnect, updateSwarmConnectionBanner, showSwarmPublishApproval, showSwarmFeedApproval, showSwarmMessagingApproval, showSwarmActApproval, showVaultUnlock, showPermissionManifest, routeToPublishSetup } from './wallet-ui.js';
+import { showSwarmConnect, updateSwarmConnectionBanner, showSwarmPublishApproval, showSwarmFeedApproval, showSwarmMessagingApproval, showSwarmStorageApproval, showSwarmActApproval, showVaultUnlock, showPermissionManifest, routeToPublishSetup } from './wallet-ui.js';
 
 const ERRORS = {
   USER_REJECTED: { code: 4001, message: 'User rejected the request' },
@@ -74,6 +74,20 @@ const SETUP_REASONS = new Set([
   'ultra-light-mode',
   'no-usable-stamps',
 ]);
+
+// Same answer main gives (#1157); refused here first so a malformed request
+// never reaches a sheet or prompt.
+const SUBSCRIBE_HISTORY_NOT_BOOLEAN = {
+  code: -32602,
+  message: 'history must be a boolean',
+  data: { reason: 'invalid_params' },
+};
+
+const PSS_HISTORY_UNAVAILABLE = {
+  code: -32602,
+  message: 'history is not available on this node',
+  data: { reason: 'unsupported_option', option: 'history' },
+};
 
 const PUBLIC_METHODS = new Set([
   'swarm_getCapabilities',
@@ -178,6 +192,27 @@ async function handleSwarmRequest(webview, request) {
   try {
     let result;
 
+    // A malformed `history`, or a PSS mailbox request on a node without the
+    // mailbox, is refused before any sheet or prompt, so it can't leave a
+    // grant behind; main refuses both too (#1157). If the capabilities can't
+    // be read, main decides. Main checks `kind` first, so only a valid kind
+    // is refused for `history` here.
+    if (
+      method === 'swarm_subscribe' &&
+      (params?.kind === 'pss' || params?.kind === 'gsoc') &&
+      params.history !== undefined &&
+      typeof params.history !== 'boolean'
+    ) {
+      throw SUBSCRIBE_HISTORY_NOT_BOOLEAN;
+    }
+    if (method === 'swarm_subscribe' && params?.kind === 'pss' && params?.history === true) {
+      const capabilities = await forwardToMain('swarm_getCapabilities', {}, permissionKey).catch(() => null);
+      // The asking document is gone: nothing more may run on its behalf (a
+      // manifest check would read the new document's navigation key).
+      if (getNavigationGeneration(webview) !== generation) return;
+      if (capabilities?.extensions?.pssHistory === false) throw PSS_HISTORY_UNAVAILABLE;
+    }
+
     if (!PUBLIC_METHODS.has(method)) {
       await ensureManifestFresh(webview, displayUrl, permissionKey, method === 'swarm_requestAccess');
     }
@@ -238,6 +273,13 @@ async function handleSwarmRequest(webview, request) {
       result = await handleMessagingRequest(method, params, permissionKey, webview);
     } else if (method === 'swarm_openAct') {
       result = await handleActRequest(params, permissionKey, webview);
+    } else if (
+      method === 'swarm_getStorageOwner' ||
+      method === 'swarm_addBatch' ||
+      method === 'swarm_getStorageStatus' ||
+      method === 'swarm_signIn'
+    ) {
+      result = await handleStorageRequest(method, params, permissionKey, webview);
     } else {
       // All other methods: check permission, forward to main
       result = await executeWithPermission(method, params, permissionKey);
@@ -349,6 +391,66 @@ async function handleMessagingRequest(method, params, permissionKey, webview) {
   // Subscriptions push messages back to the page: main needs to know
   // which webview to deliver to, and only the renderer can map the
   // request to its webContents.
+  return executeWithPermission(method, params, permissionKey, approvalMeta(webview, autoApproved));
+}
+
+/**
+ * Storage extension (#1405). The first storage call asks for the storage
+ * grant; swarm_addBatch and swarm_signIn then ask per call (the first one
+ * too, right after the grant) unless the storage auto-approve is on. The
+ * auto-approve answers a swarm_addBatch only for a batch this origin added
+ * before (main's description says so, and main refuses an automatic first
+ * add): batch owners are public, so a site could otherwise claim a batch
+ * another site's provider bought for the node wallet.
+ * swarm_addBatch is described by main first (its own chain reading of the
+ * batch), and that is what the prompt shows; a request main would refuse
+ * gets main's error and no per-call prompt. The description comes only after
+ * the grant: whether a batch is the node's says which address the node
+ * wallet is, which is what the grant gates (main refuses it without one).
+ */
+async function handleStorageRequest(method, params, permissionKey, webview) {
+  await requirePermission(permissionKey);
+
+  const perCall = method === 'swarm_addBatch' || method === 'swarm_signIn';
+  const [hasGrant, autoApprove] = await Promise.all([
+    window.swarmPermissions.hasStorageGrant(permissionKey),
+    perCall ? window.swarmPermissions.getAutoApprove(permissionKey, 'storage') : false,
+  ]);
+  let autoApproved = hasGrant && Boolean(autoApprove) && !isAgentHeld(webview);
+
+  if (!hasGrant) {
+    await new Promise((resolve, reject) => {
+      showSwarmStorageApproval(permissionKey, null, resolve, reject, { method, grantMode: true });
+    });
+    await window.swarmPermissions.grantStorage(permissionKey);
+  }
+
+  let details = null;
+  if (method === 'swarm_addBatch') {
+    const described = await window.swarmPermissions.describeStorageBatch(permissionKey, params);
+    if (!described?.ok) {
+      throw {
+        code: described?.code ?? -32602,
+        message: described?.message || 'Invalid parameters',
+        data: {
+          reason: described?.reason || 'invalid_params',
+          ...(described?.option && { option: described.option }),
+        },
+      };
+    }
+    details = described.value;
+    if (details?.addedBefore !== true) autoApproved = false;
+  }
+
+  // The grant prompt only grants access: a first-call add or sign-in still
+  // gets its own prompt, with main's reading of the batch or the sign-in
+  // warning (a fresh grant has no auto-approve yet).
+  if (perCall && !autoApproved) {
+    await new Promise((resolve, reject) => {
+      showSwarmStorageApproval(permissionKey, details, resolve, reject, { method, grantMode: false });
+    });
+  }
+
   return executeWithPermission(method, params, permissionKey, approvalMeta(webview, autoApproved));
 }
 

@@ -774,8 +774,10 @@ contextBridge.exposeInMainWorld('identity', {
   generateMnemonic: (strength = 256) => ipcRenderer.invoke('identity:generate-mnemonic', strength),
   createVault: (password, strength = 256, userKnowsPassword = true) =>
     ipcRenderer.invoke('identity:create-vault', password, strength, userKnowsPassword),
-  importMnemonic: (password, mnemonic, userKnowsPassword = true) =>
-    ipcRenderer.invoke('identity:import-mnemonic', password, mnemonic, userKnowsPassword),
+  importMnemonic: (password, mnemonic, userKnowsPassword = true, options) =>
+    ipcRenderer.invoke('identity:import-mnemonic', password, mnemonic, userKnowsPassword, options),
+  previewImport: (mnemonic, options) =>
+    ipcRenderer.invoke('identity:preview-import', mnemonic, options),
   unlock: (password) => ipcRenderer.invoke('identity:unlock', password),
   lock: () => ipcRenderer.invoke('identity:lock'),
   injectAll: (radicleAlias = 'FreedomBrowser', force = false) =>
@@ -1048,6 +1050,46 @@ contextBridge.exposeInMainWorld('sitePermissions', {
   allowPopups: (origin) => ipcRenderer.invoke('popups:allow-site', origin),
 });
 
+// Screen sharing (#951): the picker a site's getDisplayMedia() opens in this
+// window. Main sends {id, guestId, origin, audio: {tab, screen}, platform};
+// the picker lists one pane at a time ('tab' | 'window' | 'screen') and
+// answers with a listed source id, or null to cancel.
+contextBridge.exposeInMainWorld('screenShare', {
+  onPickerOpen: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:picker-open', handler);
+    return () => ipcRenderer.removeListener('screen-share:picker-open', handler);
+  },
+  // Main ended the request without a pick ({id}): the tab navigated or closed.
+  onPickerClose: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:picker-close', handler);
+    return () => ipcRenderer.removeListener('screen-share:picker-close', handler);
+  },
+  // A page asked through getUserMedia's chromeMediaSource and was stopped
+  // ({origin, guestId}).
+  onBlocked: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:blocked', handler);
+    return () => ipcRenderer.removeListener('screen-share:blocked', handler);
+  },
+  // A tab in this window is being shared ({guestId}), or no longer is.
+  onTabShared: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:tab-shared', handler);
+    return () => ipcRenderer.removeListener('screen-share:tab-shared', handler);
+  },
+  onTabUnshared: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:tab-unshared', handler);
+    return () => ipcRenderer.removeListener('screen-share:tab-unshared', handler);
+  },
+  listSources: (id, kind) => ipcRenderer.invoke('screen-share:list-sources', { id, kind }),
+  respond: (id, sourceId, audio) =>
+    ipcRenderer.invoke('screen-share:respond', { id, sourceId, audio }),
+  openSystemSettings: (id) => ipcRenderer.invoke('screen-share:open-system-settings', { id }),
+});
+
 // External-protocol URLs typed into the address bar (magnet:, mailto:, …).
 // Resolves {opened, reason?}; `opened: false` means "not ours — search it"
 // (no OS handler for the scheme) or a blocked scheme. See #406.
@@ -1084,6 +1126,12 @@ contextBridge.exposeInMainWorld('swarmPermissions', {
   grantMessaging: (origin) => ipcRenderer.invoke('swarm:grant-messaging', origin),
   revokeMessaging: (origin) => ipcRenderer.invoke('swarm:revoke-messaging', origin),
   hasMessagingGrant: (origin) => ipcRenderer.invoke('swarm:has-messaging-grant', origin),
+  // Storage extension (#1405): site-funded batches.
+  grantStorage: (origin) => ipcRenderer.invoke('swarm:grant-storage', origin),
+  revokeStorage: (origin) => ipcRenderer.invoke('swarm:revoke-storage', origin),
+  hasStorageGrant: (origin) => ipcRenderer.invoke('swarm:has-storage-grant', origin),
+  describeStorageBatch: (origin, params) =>
+    ipcRenderer.invoke('swarm:describe-storage-batch', origin, params),
   grantAct: (origin, publisher) => ipcRenderer.invoke('swarm:grant-act', origin, publisher),
   revokeAct: (origin, publisher) => ipcRenderer.invoke('swarm:revoke-act', origin, publisher),
   getActGrants: (origin) => ipcRenderer.invoke('swarm:get-act-grants', origin),

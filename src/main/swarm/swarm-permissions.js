@@ -20,6 +20,13 @@
  * so a per-site flag would hand everything ever shared with the user to any
  * site allowed once. It lives in the origin's record, so disconnecting the
  * origin drops it with everything else.
+ *
+ * `storage.batches` (the batches the origin added with swarm_addBatch) is
+ * the one thing a disconnect keeps: those batches stay with the node, bound
+ * to the origin's relay, and the record is the origin's claim on them (no
+ * other site may re-bind them, storage-service.js checkBatchClaim). A
+ * disconnected origin's claims move to `swarm-storage-claims.json` and come
+ * back, without the storage grant, when it connects again.
  */
 
 const { app, ipcMain } = require('electron');
@@ -38,8 +45,11 @@ function isPrivateSender(event) {
 }
 
 const PERMISSIONS_FILE = 'swarm-permissions.json';
+const STORAGE_CLAIMS_FILE = 'swarm-storage-claims.json';
 
 let permissionsCache = null;
+// Disconnected origins' batch claims: { [origin]: { batches } }.
+let storageClaimsCache = null;
 
 function getPermissionsPath() {
   return path.join(app.getPath('userData'), PERMISSIONS_FILE);
@@ -78,6 +88,72 @@ function savePermissions() {
   }
 }
 
+function getStorageClaimsPath() {
+  return path.join(app.getPath('userData'), STORAGE_CLAIMS_FILE);
+}
+
+// A claims file that reads but doesn't parse (truncated, not an object) is
+// moved aside to `swarm-storage-claims.json.corrupt-<time>`, byte for byte,
+// and the claims start empty: the app can't use those bytes either way, and
+// saving over them would lose them for good. A file that can't be read at
+// all (EACCES, EIO) may be fine, so it is left in place, not cached (the
+// next read tries again), and saveStorageClaims refuses to write over it.
+// Either way the claims it held read as none, which fails closed: a batch
+// the node already holds and no origin claims is batch_in_use for every site.
+function loadStorageClaims() {
+  if (storageClaimsCache !== null) return storageClaimsCache;
+  const filePath = getStorageClaimsPath();
+  let text;
+  try {
+    if (!fs.existsSync(filePath)) {
+      storageClaimsCache = {};
+      return storageClaimsCache;
+    }
+    text = fs.readFileSync(filePath, 'utf-8');
+  } catch (err) {
+    console.error('[SwarmPermissions] Failed to read storage claims:', err);
+    return {};
+  }
+  try {
+    const claims = JSON.parse(text);
+    if (!claims || typeof claims !== 'object' || Array.isArray(claims)) {
+      throw new Error('not an object');
+    }
+    storageClaimsCache = claims;
+    return storageClaimsCache;
+  } catch (err) {
+    const aside = `${filePath}.corrupt-${Date.now()}`;
+    try {
+      fs.renameSync(filePath, aside);
+    } catch (renameErr) {
+      console.error('[SwarmPermissions] Storage claims unparsable and could not be moved aside:', renameErr);
+      return {};
+    }
+    console.error(`[SwarmPermissions] Storage claims unparsable (${err.message}); moved to ${aside}`);
+    storageClaimsCache = {};
+    return storageClaimsCache;
+  }
+}
+
+function saveStorageClaims() {
+  if (storageClaimsCache === null) {
+    throw new Error(`${STORAGE_CLAIMS_FILE} could not be read; not overwriting it`);
+  }
+  const filePath = getStorageClaimsPath();
+  const tempPath = `${filePath}.tmp`;
+  try {
+    fs.writeFileSync(tempPath, JSON.stringify(storageClaimsCache, null, 2), 'utf-8');
+    fs.renameSync(tempPath, filePath);
+  } catch (err) {
+    storageClaimsCache = null;
+    throw err;
+  }
+}
+
+function hasBatches(batches) {
+  return !!batches && typeof batches === 'object' && Object.keys(batches).length > 0;
+}
+
 /**
  * Check if an origin has Swarm publishing permission.
  * @param {string} origin
@@ -105,10 +181,26 @@ function grantPermission(origin) {
     lastUsed: now,
     autoApprove: DEFAULT_AUTO_APPROVE(),
   };
+  // The batches it added (before a disconnect, or on a live record this
+  // grant replaces) come back without the storage grant, as revokeStorage
+  // leaves them: listed again once storage is granted, counted toward
+  // maxStorageBatchesPerOrigin, and still this origin's to re-add.
+  const claims = loadStorageClaims();
+  const batches = {
+    ...(claims[key]?.batches || {}),
+    ...(permissions[key]?.storage?.batches || {}),
+  };
+  if (hasBatches(batches)) permission.storage = { batches };
 
   permissions[key] = permission;
   permissionsCache = permissions;
+  // Restore the record before dropping the parked claim, so a failed write
+  // leaves the claim in one place or both, never neither.
   savePermissions();
+  if (claims[key]) {
+    delete claims[key];
+    saveStorageClaims();
+  }
 
   console.log('[SwarmPermissions] Granted permission to:', key);
   return permission;
@@ -124,6 +216,25 @@ function revokePermission(origin, { source = 'user' } = {}) {
   const key = normalizeOrigin(origin);
 
   if (permissions[key]) {
+    // Park the origin's batch claims before the record goes: its batches
+    // stay bound to its relay, so no other site may take them over. If they
+    // can't be parked (the claims file can't be read, or the write fails)
+    // the disconnect still goes ahead and the claims are dropped, which
+    // fails closed: an unclaimed batch the node holds is batch_in_use for
+    // every site, this one included. Throwing here instead would leave the
+    // user unable to disconnect, and inside a permission-manifest
+    // transaction a journal entry that replays and throws on every later
+    // manifest call and at startup.
+    const batches = permissions[key].storage?.batches;
+    if (hasBatches(batches)) {
+      try {
+        const claims = loadStorageClaims();
+        claims[key] = { batches: { ...(claims[key]?.batches || {}), ...batches } };
+        saveStorageClaims();
+      } catch (err) {
+        console.error(`[SwarmPermissions] Could not park batch claims for ${key}; dropping them:`, err);
+      }
+    }
     delete permissions[key];
     permissionsCache = permissions;
     savePermissions();
@@ -200,12 +311,13 @@ function updateLastUsed(origin) {
   return false;
 }
 
-const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging']);
+const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging', 'storage']);
 const DEFAULT_AUTO_APPROVE = () => ({
   publish: false,
   feeds: false,
   signing: false,
   messaging: false,
+  storage: false,
 });
 
 /**
@@ -290,6 +402,134 @@ function revokeMessaging(origin, { source = 'user' } = {}) {
 function hasMessagingGrant(origin) {
   const permission = getPermission(origin);
   return !!permission?.messaging;
+}
+
+/**
+ * Grant the storage tier (site-funded batches, #1405) to an already-connected
+ * origin. Batches it added before keep being listed.
+ * @param {string} origin
+ * @returns {boolean} True if granted
+ */
+function grantStorage(origin, { source = 'user' } = {}) {
+  const permissions = loadPermissions();
+  const key = normalizeOrigin(origin);
+
+  if (!permissions[key]) return false;
+
+  permissions[key].storage = {
+    grantedAt: Date.now(),
+    batches: permissions[key].storage?.batches || {},
+  };
+  permissionsCache = permissions;
+  savePermissions();
+  if (source === 'user') notifyManifestMutation(key, 'storageGrant');
+
+  console.log('[SwarmPermissions] Storage granted for:', key);
+  return true;
+}
+
+/**
+ * Revoke the storage tier. The batches the origin added stay with the node
+ * (the user owns them); the origin just stops seeing them. Their record is
+ * kept (without `grantedAt`), so a later re-grant lists them again and they
+ * still count toward maxStorageBatchesPerOrigin: revoking and re-granting
+ * doesn't reset the limit.
+ */
+function revokeStorage(origin, { source = 'user' } = {}) {
+  const permissions = loadPermissions();
+  const key = normalizeOrigin(origin);
+  if (!permissions[key]?.storage?.grantedAt) return false;
+
+  permissions[key].storage = { batches: permissions[key].storage.batches || {} };
+  if (permissions[key].autoApprove) permissions[key].autoApprove.storage = false;
+  permissionsCache = permissions;
+  savePermissions();
+  notifyRevokeListeners(key, 'storage');
+  if (source === 'user') notifyManifestMutation(key, 'storageGrant');
+  return true;
+}
+
+/**
+ * Check whether an origin holds the storage-tier grant.
+ * @param {string} origin
+ * @returns {boolean}
+ */
+function hasStorageGrant(origin) {
+  const permission = getPermission(origin);
+  return !!permission?.storage?.grantedAt;
+}
+
+/**
+ * Remember that an origin added a batch (swarm_addBatch), with its relay.
+ * @returns {boolean} True if recorded
+ */
+function recordStorageBatch(origin, batchId, relay) {
+  const permissions = loadPermissions();
+  const key = normalizeOrigin(origin);
+  const storage = permissions[key]?.storage;
+  if (!storage?.grantedAt) return false;
+  storage.batches = storage.batches || {};
+  storage.batches[batchId] = { relay: relay || null, addedAt: Date.now() };
+  permissionsCache = permissions;
+  savePermissions();
+  return true;
+}
+
+/**
+ * Forget a batch an origin's swarm_addBatch recorded before the node
+ * refused it (swarm-provider-ipc.js records first, so a second origin can't
+ * claim the same batch while the node is still answering).
+ * @returns {boolean} True if removed
+ */
+function removeStorageBatch(origin, batchId) {
+  const permissions = loadPermissions();
+  const key = normalizeOrigin(origin);
+  const batches = permissions[key]?.storage?.batches;
+  if (batches && Object.prototype.hasOwnProperty.call(batches, batchId)) {
+    delete batches[batchId];
+    permissionsCache = permissions;
+    savePermissions();
+    return true;
+  }
+  // The origin disconnected while the node was refusing the batch: its
+  // claim was parked with the rest.
+  const claims = loadStorageClaims();
+  const parked = claims[key]?.batches;
+  if (!parked || !Object.prototype.hasOwnProperty.call(parked, batchId)) return false;
+  delete parked[batchId];
+  if (!hasBatches(parked)) delete claims[key];
+  saveStorageClaims();
+  return true;
+}
+
+/**
+ * The origin that added a batch (swarm_addBatch), or null. Every origin's
+ * record counts, a revoked grant's and a disconnected origin's too: its
+ * batch is still bound to its relay.
+ * @param {string} batchId - lower-case hex, no 0x
+ * @returns {string|null}
+ */
+function findStorageBatchOrigin(batchId) {
+  const stores = [loadPermissions(), loadStorageClaims()];
+  for (const store of stores) {
+    for (const [origin, record] of Object.entries(store)) {
+      const batches = record?.storage?.batches || record?.batches;
+      if (batches && Object.prototype.hasOwnProperty.call(batches, batchId)) return origin;
+    }
+  }
+  return null;
+}
+
+/**
+ * The batches an origin added, oldest first. Kept across a storage revoke
+ * (callers check the grant before showing them).
+ * @returns {Array<{ batchId: string, relay: string|null, addedAt: number }>}
+ */
+function getStorageBatches(origin) {
+  const batches = getPermission(origin)?.storage?.batches || {};
+  return Object.entries(batches)
+    .map(([batchId, entry]) => ({ batchId, relay: entry?.relay || null, addedAt: Number(entry?.addedAt) || 0 }))
+    .sort((a, b) => a.addedAt - b.addedAt);
 }
 
 /**
@@ -452,6 +692,39 @@ function registerSwarmPermissionsIpc() {
     return withOriginLock(origin, () => revokeMessaging(origin));
   });
 
+  ipcMain.handle(IPC.SWARM_GRANT_STORAGE, (_event, origin) => {
+    return withOriginLock(origin, () => grantStorage(origin));
+  });
+
+  ipcMain.handle(IPC.SWARM_HAS_STORAGE_GRANT, (_event, origin) => {
+    return hasStorageGrant(origin);
+  });
+
+  ipcMain.handle(IPC.SWARM_REVOKE_STORAGE, (_event, origin) => {
+    return withOriginLock(origin, () => revokeStorage(origin));
+  });
+
+  // What the swarm_addBatch prompt shows: main's own reading of the batch on
+  // chain (storage-service.js), never the page's text. A request main would
+  // refuse gets its error and no prompt.
+  // Only for an origin that holds the storage grant: the answer (owner
+  // mismatch, a batch the node holds) says things about the node wallet that
+  // the grant exists to gate, so the chrome grants first, then describes.
+  ipcMain.handle(IPC.SWARM_DESCRIBE_STORAGE_BATCH, (_event, origin, params) => {
+    if (typeof origin !== 'string' || !hasStorageGrant(origin)) {
+      return {
+        ok: false,
+        code: 4100,
+        reason: 'storage_not_granted',
+        message: 'The origin has no storage grant',
+      };
+    }
+    return require('./storage-service').describeAddBatch(params, {
+      origin: normalizeOrigin(origin),
+      claimedBy: findStorageBatchOrigin,
+    });
+  });
+
   // A private window gets no lasting ACT grant (#648). It has no
   // window.swarm to ask from, so this refusal is defence in depth; an
   // unclassifiable sender counts as private (private-sender.js).
@@ -482,6 +755,7 @@ function registerSwarmPermissionsIpc() {
 // Exported for testing
 function _resetCache() {
   permissionsCache = null;
+  storageClaimsCache = null;
 }
 
 module.exports = {
@@ -495,6 +769,13 @@ module.exports = {
   grantMessaging,
   revokeMessaging,
   hasMessagingGrant,
+  grantStorage,
+  revokeStorage,
+  hasStorageGrant,
+  recordStorageBatch,
+  removeStorageBatch,
+  findStorageBatchOrigin,
+  getStorageBatches,
   grantActPublisher,
   revokeActPublisher,
   hasActGrant,

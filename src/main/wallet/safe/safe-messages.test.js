@@ -234,6 +234,20 @@ describe('startSafeMessage', () => {
     );
   });
 
+  test.each([
+    ['empty text', ''],
+    ['empty hex', '0x'],
+    ['odd-length hex', '0xabc'],
+    ['non-hex digits', '0xdeadZZbeef'],
+  ])('refuses %s before any owner signs (auto-approve skips the dialog)', async (_l, message) => {
+    await expect(startPersonal(5, message)).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringMatching(/Empty messages cannot be signed|Invalid hex message/),
+    });
+    expect(mockCollectOwnerSignature).not.toHaveBeenCalled();
+    expect(getSession(5)).toBeFalsy();
+  });
+
   test('wraps dApp typed data (JSON-string param), matching protocol-kit hashing', async () => {
     const state = await startSafeMessage({
       safeIndex: 5,

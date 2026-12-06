@@ -25,6 +25,9 @@ jest.mock('./swarm-permissions', () => ({
   hasMessagingGrant: jest.fn((origin) => mockPermissionState[origin]?.messaging === true),
   grantMessaging: jest.fn((origin) => { mockPermissionState[origin].messaging = true; }),
   revokeMessaging: jest.fn((origin) => { delete mockPermissionState[origin].messaging; }),
+  hasStorageGrant: jest.fn((origin) => mockPermissionState[origin]?.storage === true),
+  grantStorage: jest.fn((origin) => { mockPermissionState[origin].storage = true; }),
+  revokeStorage: jest.fn((origin) => { delete mockPermissionState[origin].storage; }),
   onManifestMutation: jest.fn(),
 }));
 
@@ -323,6 +326,21 @@ describe('permission manifests', () => {
     expect(mockPermissionState['app.eth'].autoApprove).toMatchObject({ feeds: true, signing: true });
     expect(mockFeedState['app.eth']).toEqual({ identity: true, granted: true });
     expect(getRecord('app.eth').managed.feedGrant).toEqual(['feeds', 'signing']);
+  });
+
+  test('projects a storage capability into the storage grant and its auto-approve', async () => {
+    const fetchManifest = async () => responseFor(manifest({ storage: { why: 'Keep your files online' } }));
+    const check = await checkManifest({
+      origin: 'app.eth',
+      committedUrl: 'bzz://app.eth/',
+      eager: true,
+    }, { fetchManifest });
+
+    expect(check.kind).toBe('consent');
+    expect(decideManifest(check.token, 'allow')).toEqual({ allowed: true, mode: 'allow' });
+    expect(mockPermissionState['app.eth'].storage).toBe(true);
+    expect(mockPermissionState['app.eth'].autoApprove).toMatchObject({ storage: true });
+    expect(getRecord('app.eth').managed.storageGrant).toEqual(['storage']);
   });
 
   test('persists individual approvals without batch flags', async () => {
