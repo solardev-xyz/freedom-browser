@@ -1,0 +1,2 @@
+- Sending to an ENS name on Gnosis or another EVM chain now uses the name's default or Ethereum address when it sets none for that chain ([#644](https://github.com/solardev-xyz/freedom-browser/issues/644))
+  - The review says which of the name's addresses it used

@@ -125,6 +125,30 @@ describe('NamingDriver', () => {
     });
   });
 
+  // cored 0.40.0 (freedom-core #623): off chain 1 an address's answer names
+  // the record it used, after `address`; main keeps every member, so the
+  // send screen gets it.
+  test("an address's answer keeps every member: `record`, in its place, beside the mapped trust", async () => {
+    const { driver } = setUp(() =>
+      ok({
+        success: true,
+        name: 'nick.eth',
+        address: '0x' + 'cd'.repeat(20),
+        record: 'ethereum',
+        trust: { level: 'verified', agreed: [{ ref: 'e1' }], queried: [{ ref: 'e1' }] },
+      })
+    );
+    const answer = await driver.resolveAddress('nick.eth', 100);
+    expect(answer).toEqual({
+      success: true,
+      name: 'nick.eth',
+      address: '0x' + 'cd'.repeat(20),
+      record: 'ethereum',
+      trust: { level: 'verified', agreed: ['a.rpc.example'], queried: ['a.rpc.example'] },
+    });
+    expect(Object.keys(answer)).toEqual(['success', 'name', 'address', 'record', 'trust']);
+  });
+
   test("Tezos' agreed endpoints are URLs, its groups hosts; its records are data", async () => {
     const { driver } = setUp(() =>
       ok(

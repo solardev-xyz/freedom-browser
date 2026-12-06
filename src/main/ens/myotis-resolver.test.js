@@ -150,6 +150,44 @@ test('does not accept a response across a node lifecycle change', async () => {
   );
 });
 
+test('a name with no resolver: an address record answers noResolver, any other record noRecord; a resolver without the record, noRecord', async () => {
+  // The Universal Resolver's ResolverNotFound(bytes), proven by Myotis.
+  const noResolver = {
+    status: 'revert',
+    blockNumber: 26000000,
+    verified: false,
+    dataHex: new ethers.Interface(['error ResolverNotFound(bytes name)']).encodeErrorResult(
+      'ResolverNotFound',
+      [ethers.dnsEncode('nobody.eth')]
+    ),
+  };
+  const metadata = { verified: false, blockNumber: null };
+  mockCall.mockResolvedValue(noResolver);
+  for (const coinType of [60n, 2147483748n, 2147483648n]) {
+    expect(await resolveRecord({ method: 'addr', name: 'nobody.eth', coinType })).toEqual({
+      ...metadata,
+      status: 'noResolver',
+    });
+  }
+  expect(await resolveRecord({ method: 'contenthash', name: 'nobody.eth' })).toEqual({
+    ...metadata,
+    status: 'noRecord',
+  });
+  // A resolver that has no address set for the name: no record.
+  mockCall.mockResolvedValue({
+    status: 'ok',
+    blockNumber: 26000000,
+    verified: false,
+    resultHex: abi.encode(
+      ['bytes', 'address'],
+      [abi.encode(['address'], [ethers.ZeroAddress]), UR]
+    ),
+  });
+  expect(await resolveRecord({ method: 'addr', name: 'empty.eth' })).toMatchObject({
+    status: 'noRecord',
+  });
+});
+
 test('propagates unavailability and malformed responses instead of treating them as absent records', async () => {
   for (const result of [{ status: 'unavailable' }, { status: 'ok', resultHex: 'invalid' }]) {
     mockCall.mockResolvedValue(result);

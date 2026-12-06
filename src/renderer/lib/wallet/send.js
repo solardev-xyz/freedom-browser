@@ -1177,7 +1177,11 @@ async function handleSendContinue() {
       }
       if (!resolved) return; // error already surfaced on the recipient field
       sendTxState.recipient = resolved.address;
-      sendTxState.recipientResolution = { name: resolved.name, trust: resolved.trust };
+      sendTxState.recipientResolution = {
+        name: resolved.name,
+        trust: resolved.trust,
+        note: resolved.note,
+      };
     } else {
       sendTxState.recipient = recipientClass.value;
       // Best-effort reverse lookup so the review screen can show the
@@ -1264,6 +1268,22 @@ async function lookupPrimaryNameForAddress(address, chainId = sendTxState.chainI
   }
 }
 
+// Which of a name's records its address came from off chain 1, as the
+// identity core names it (cored 0.40.0, freedom-core design 0004, "Address
+// on any EVM chain"): the chain's own, else the default for EVM chains, else
+// its Ethereum address. A quiet note says so for the last two; it blocks
+// nothing.
+const RECORD_NOTES = Object.freeze({
+  ethereum: (name) => `Using ${name}'s Ethereum address`,
+  default: (name) => `Using ${name}'s default address for EVM chains`,
+});
+
+/** The review's note for the record a name's address came from, or null. */
+function recordNote(name, record, chainId) {
+  if (chainId === 1 || !Object.hasOwn(RECORD_NOTES, record)) return null;
+  return RECORD_NOTES[record](name);
+}
+
 async function resolveRecipientEns(name) {
   const api = window.electronAPI;
   if (!api?.resolveEnsAddress) {
@@ -1271,9 +1291,10 @@ async function resolveRecipientEns(name) {
     return null;
   }
 
+  const chainId = sendTxState.chainId || 1;
   let result;
   try {
-    result = await api.resolveEnsAddress(name, sendTxState.chainId || 1);
+    result = await api.resolveEnsAddress(name, chainId);
   } catch (err) {
     showSendError('recipient', err.message || 'Name resolution failed');
     return null;
@@ -1288,10 +1309,12 @@ async function resolveRecipientEns(name) {
     return null;
   }
 
+  const resolvedName = result.name || name;
   return {
-    name: result.name || name,
+    name: resolvedName,
     address: result.address,
     trust: result.trust || null,
+    note: recordNote(resolvedName, result.record, chainId),
   };
 }
 
@@ -1500,6 +1523,14 @@ function renderRecipientReview(container, address, resolution) {
   addressSpan.className = 'send-review-recipient-address';
   addressSpan.textContent = ` (${address})`;
   children.push(addressSpan);
+
+  // Which record the address came from, when it isn't the chain's own.
+  if (resolution.note) {
+    const note = document.createElement('span');
+    note.className = 'send-review-note';
+    note.textContent = resolution.note;
+    children.push(note);
+  }
 
   container.replaceChildren(...children);
 }
@@ -1825,6 +1856,7 @@ async function handleSendConfirm() {
 
 export const __test__ = {
   confirmSafeSend,
+  recordNote,
   lookupPrimaryNameForAddress,
   showSendSuccessView,
   renderRecipientReview,

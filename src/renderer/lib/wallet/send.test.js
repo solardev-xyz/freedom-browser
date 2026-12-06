@@ -243,6 +243,28 @@ describe('send wallet review', () => {
     expect(warning.title).not.toContain('prover.example');
   });
 
+  test("the record note: the Ethereum and the default record's, none for the chain's own, chain 1 or anything else", async () => {
+    installDocument();
+    global.window = { location: { href: 'file:///app/index.html' }, internalPages: { routable: {} } };
+    const { recordNote } = await loadSendTestApi();
+    expect(recordNote('pay.eth', 'ethereum', 100)).toBe("Using pay.eth's Ethereum address");
+    expect(recordNote('pay.eth', 'default', 8453)).toBe(
+      "Using pay.eth's default address for EVM chains"
+    );
+    for (const [record, chainId] of [
+      ['chain', 100],
+      [undefined, 100],
+      [null, 100],
+      ['ethereum', 1],
+      ['default', 1],
+      ['toString', 100],
+      ['__proto__', 100],
+    ]) {
+      const note = recordNote('pay.eth', record, chainId);
+      expect([record, chainId, note]).toEqual([record, chainId, null]);
+    }
+  });
+
   test('a recipient name the quorum verified keeps its checkmark', async () => {
     installDocument();
     global.window = { location: { href: 'file:///app/index.html' }, internalPages: { routable: {} } };
@@ -584,6 +606,50 @@ describe('send screen sidebar ownership', () => {
     expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
     expect(elements['send-general-error'].textContent).toContain('Network changed');
     expect(reviewRecipientText(elements)).not.toContain('gnosis-only.eth');
+  });
+
+  // cored 0.40.0 (freedom-core #623): off chain 1 a name's address is its
+  // chain's own record, else its default for EVM chains, else its Ethereum
+  // address, and the core names the one it used. The review says so,
+  // quietly, for the last two.
+  test.each([
+    ['ethereum', 100, "Using pay.eth's Ethereum address"],
+    ['default', 100, "Using pay.eth's default address for EVM chains"],
+    ['chain', 100, null],
+    [undefined, 100, null],
+    [undefined, 1, null],
+  ])("an ENS recipient's record %s on chain %s: the review's note is %s, and the send goes on", async (record, chainId, note) => {
+    const { mod, elements } = await loadSendScreen({
+      chains: [
+        { chainId: 100, name: 'Gnosis' },
+        { chainId: 1, name: 'Ethereum' },
+      ],
+    });
+    window.electronAPI.resolveEnsAddress = jest.fn().mockResolvedValue({
+      success: true,
+      name: 'pay.eth',
+      address: ADDRESS,
+      trust: { level: 'verified', quorum: { k: 3, m: 2, achieved: true } },
+      ...(record ? { record } : {}),
+    });
+    await mod.openSend({ chainId, tokenKey: 'gnosis-native', recipient: 'pay.eth', amount: '1' });
+    elements['send-continue-btn'].dispatch('click');
+    for (let i = 0; i < 4; i += 1) await flush();
+
+    expect(window.electronAPI.resolveEnsAddress).toHaveBeenCalledWith('pay.eth', chainId);
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(false);
+    const shown = elements['send-review-to'].children;
+    const notes = shown.filter((child) => child.className === 'send-review-note');
+    expect(notes.map((child) => child.textContent)).toEqual(note ? [note] : []);
+    expect(shown.map((child) => child.className)).toEqual([
+      'send-review-name',
+      'send-review-verified',
+      'send-review-recipient-address',
+      ...(note ? ['send-review-note'] : []),
+    ]);
+    // A note, not a warning: Confirm stays as it is.
+    expect(elements['send-recipient-error'].textContent || '').toBe('');
+    expect(elements['send-confirm-btn'].disabled).toBe(false);
   });
 
   test('a reverse-lookup name that settles on the same chain still shows', async () => {

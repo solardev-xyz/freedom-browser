@@ -204,6 +204,24 @@ describe('lookups go to the naming core', () => {
     expect(mockUrReverse).not.toHaveBeenCalled();
   });
 
+  // cored 0.40.0 (freedom-core #623): the record an address off chain 1
+  // came from reaches the send screen as the core named it.
+  test("an address's answer reaches the renderer whole, the record it used among it", async () => {
+    mockCoreDriver = coreDriver();
+    const answer = {
+      success: true,
+      name: 'nick.eth',
+      address: ADDRESS,
+      record: 'default',
+      trust: { level: 'verified' },
+    };
+    mockCoreDriver.resolveAddress.mockResolvedValue(answer);
+    expect(
+      await handlerFor(IPC.ENS_RESOLVE_ADDRESS)(normalEvent, { name: 'nick.eth', chainId: 100 })
+    ).toEqual(answer);
+    expect(mockCoreDriver.resolveAddress).toHaveBeenCalledWith('nick.eth', 100);
+  });
+
   test('without a core, the IPC handlers answer in their error shapes', async () => {
     expect(await handlerFor(IPC.ENS_RESOLVE)(normalEvent, { name: ' Vitalik.ETH ' })).toEqual({
       type: 'error',

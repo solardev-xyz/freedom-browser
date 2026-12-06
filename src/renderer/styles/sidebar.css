@@ -4978,6 +4978,17 @@
   cursor: help;
 }
 
+/* A quiet line under an ENS recipient: which of the name's records its
+   address came from, when it isn't the chain's own. Informative only. */
+.send-review-note {
+  display: block;
+  margin-top: 4px;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-size: 12px;
+  color: var(--muted);
+  word-break: normal;
+}
+
 .send-review-amount {
   font-weight: 600;
   font-size: 15px;
