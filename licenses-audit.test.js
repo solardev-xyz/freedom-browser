@@ -34,6 +34,10 @@
 
 const fs = require('fs');
 const path = require('path');
+const {
+  STATIC_ENTRY: staticMsvcEntry,
+  staticEntries,
+} = require('./scripts/check-static-msvc-runtime');
 
 const repoRoot = __dirname;
 const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
@@ -822,21 +826,28 @@ describe('audit files agree with each other', () => {
   // grant found (#1316): both red, neither in `blockers`, and `summary.red`
   // at 0. Nothing in scripts/ or .github/workflows/ reads the verdict today;
   // this is where it is held true.
+  //
+  // The MSVC static runtime was the second blocker until the maintainer
+  // accepted it as standard practice (2026-12-06), so freedom-core's license
+  // is the one left.
   const VERDICT_LINE = /^\*\*VERDICT: ([A-Z][A-Z ]+?)\b[^*]*\*\*/m;
   const redEntries = () =>
     [...audit.dependencies, ...(audit.assets ?? [])].filter((entry) => entry.risk === 'red');
+  const MSVC_STATIC = staticMsvcEntry['licenses-audit.json'];
+  const blockersOf = (name) => audit.blockers.filter((b) => b.components.includes(name));
 
-  it('lists the release blockers: freedom-core has no license, and no grant covers MSVC’s static runtime', () => {
-    const blocked = (name) => audit.blockers.filter((b) => b.components.includes(name));
+  it('lists the one release blocker: freedom-core has no license', () => {
+    expect(audit.blockers.map((b) => b.id)).toEqual(['freedom-core-license']);
     for (const name of ['freedom-cored', 'freedom-ipfsd', 'freedom-radicled', 'freedom-colibrid']) {
-      expect({ name, kinds: blocked(name).map((b) => b.kind) }).toEqual({
+      expect({ name, kinds: blockersOf(name).map((b) => b.kind) }).toEqual({
         name,
         kinds: ['missing-license'],
       });
     }
-    expect(blocked('Microsoft Visual C++ runtime, statically linked').map((b) => b.kind)).toEqual([
-      'unresolved-grant',
-    ]);
+    expect({ name: MSVC_STATIC, kinds: blockersOf(MSVC_STATIC).map((b) => b.kind) }).toEqual({
+      name: MSVC_STATIC,
+      kinds: [],
+    });
     for (const blocker of audit.blockers) {
       expect(Object.keys(blocker).sort()).toEqual(
         ['components', 'details', 'id', 'kind', 'resolution'].sort()
@@ -864,10 +875,66 @@ describe('audit files agree with each other', () => {
       verdictLine: status === 'BLOCKED' ? 'BLOCKED' : 'OK TO SHIP',
     });
     if (status === 'BLOCKED') {
-      // The prose verdict names each blocker, as the JSON does.
+      // Both verdicts name the blocker, freedom-core's license.
       const verdict = auditDoc.slice(line.index).split('\n')[0];
       expect(verdict).toMatch(/freedom-core's license/);
-      expect(verdict).toMatch(/MSVC's static C runtime and C\+\+ library/);
+      expect(audit.verdict.message).toMatch(/freedom-core's license/);
+    }
+  });
+
+  it("records the maintainer's acceptance of MSVC's static runtime, which no blocker names", () => {
+    // The Distributable List names the runtime DLLs, not the static libraries
+    // linked into the four services' Windows builds; static linking rests on
+    // Microsoft's documentation, which presents it as a deployment method. The
+    // maintainer accepted it as standard practice, so the entry is no release
+    // blocker, and its unresolved-grant issue carries the decision the way the
+    // file records decisions ("Decided by the maintainer (<date>): …"). The
+    // blocker back without the decision, or the decision dropped, fails here.
+    const decision = {
+      by: 'the maintainer',
+      date: '2026-12-06',
+      quote: 're microsoft runtime: Accept it as standard practice.',
+    };
+    const entry = auditByName.get(MSVC_STATIC);
+    const grants = entry.issues.filter((issue) => issue.kind === 'unresolved-grant');
+    expect(grants.length).toBe(1);
+    const [grant] = grants;
+    expect({
+      decided: grant.recommended_fix.startsWith(`Decided by ${decision.by} (${decision.date}):`),
+      quoted: grant.recommended_fix.includes(decision.quote),
+      stillBlocker: /^Release blocker\b/.test(grant.details),
+    }).toEqual({ decided: true, quoted: true, stillBlocker: false });
+    // Accepted, proprietary and owing no notice: green, like the proprietary
+    // assets, and so in no blocker and no red count.
+    expect({ risk: entry.risk, notice: entry.license.notice_required }).toEqual({
+      risk: 'green',
+      notice: false,
+    });
+    expect({ name: MSVC_STATIC, blockers: blockersOf(MSVC_STATIC).map((b) => b.id) }).toEqual({
+      name: MSVC_STATIC,
+      blockers: [],
+    });
+    const msvcActions = audit.required_actions.filter((a) => /MSVC/.test(a.action));
+    expect(msvcActions.length).toBe(1);
+    expect(
+      msvcActions.filter((a) => /^Release blocker\b/.test(a.details)).map((a) => a.action)
+    ).toEqual([]);
+    // LICENSE_AUDIT.md: the checklist item ticked, and the entry, each with
+    // the date and the maintainer's words.
+    const items = auditDoc.split('\n').filter((l) => /^- \[[ x]\] .*`libcmt\.lib`/.test(l));
+    expect(items.length).toBe(1);
+    expect({ checklist: items[0].slice(0, 6) }).toEqual({ checklist: '- [x] ' });
+    const bullet = staticEntries({ notices, auditDoc, audit })['LICENSE_AUDIT.md']?.text ?? '';
+    for (const [where, text] of [
+      ['checklist', items[0]],
+      ['entry', bullet],
+    ]) {
+      expect({
+        where,
+        decided: new RegExp(`\\bmaintainer\\b[^\\n]*\\b${decision.date}\\b`, 'i').test(text),
+        quoted: text.includes(`"${decision.quote}"`),
+        stillBlocker: /\*\*Release blocker:\*\*/.test(text),
+      }).toEqual({ where, decided: true, quoted: true, stillBlocker: false });
     }
   });
 
