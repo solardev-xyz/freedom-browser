@@ -30,7 +30,7 @@
       },
       "license": {
         "spdx": [],
-        "raw": "Not selected yet",
+        "raw": "None in the pinned release: cored-v0.39.0 predates freedom-core's license, MPL-2.0 (the maintainer's decision, 2026-12-06, freedom-core #620), and neither its archives nor its tag's tree carry a LICENSE.",
         "license_files": [],
         "notice_required": true
       },
@@ -41,8 +41,8 @@
       "issues": [
         {
           "kind": "missing-license",
-          "details": "freedom-core has no license yet (the maintainer's decision). The notices of the third-party code it statically links ship beside the binary (THIRD-PARTY-NOTICES, THIRD-PARTY-NOTICES-rust-std.html).",
-          "recommended_fix": "Choose freedom-core's license, then ship a release that carries it."
+          "details": "freedom-core is MPL-2.0 (the maintainer's decision, 2026-12-06, freedom-core #620), but the pinned release, cored-v0.39.0, predates it: neither its archives nor its tag's tree carry a LICENSE, so nothing in what Freedom ships grants a license to it. The notices of the third-party code it statically links ship beside the binary (THIRD-PARTY-NOTICES, THIRD-PARTY-NOTICES-rust-std.html).",
+          "recommended_fix": "Move the pin to a freedom-cored release that carries freedom-core's LICENSE (MPL-2.0), as freedom-radicled's did with radicled-v0.4.3."
         }
       ]
     },
@@ -57,7 +57,7 @@
       },
       "license": {
         "spdx": [],
-        "raw": "Not selected yet",
+        "raw": "None in the pinned release: ipfsd-v0.6.1 predates freedom-core's license, MPL-2.0 (the maintainer's decision, 2026-12-06, freedom-core #620), and neither its archives nor its tag's tree carry a LICENSE.",
         "license_files": [],
         "notice_required": true
       },
@@ -68,8 +68,8 @@
       "issues": [
         {
           "kind": "missing-license",
-          "details": "freedom-ipfsd is released from freedom-core, which has no license yet (the maintainer's decision). Packaged builds ship it and run it as their IPFS node (freedom-core design 0007). The notices of the third-party code it statically links ship beside the binary (THIRD-PARTY-NOTICES, THIRD-PARTY-NOTICES-rust-std.html).",
-          "recommended_fix": "Choose freedom-core's license, then ship a release that carries it."
+          "details": "freedom-ipfsd is released from freedom-core. freedom-core is MPL-2.0 (the maintainer's decision, 2026-12-06, freedom-core #620), but the pinned release, ipfsd-v0.6.1, predates it: neither its archives nor its tag's tree carry a LICENSE, so nothing in what Freedom ships grants a license to it. Packaged builds ship it and run it as their IPFS node (freedom-core design 0007). The notices of the third-party code it statically links ship beside the binary (THIRD-PARTY-NOTICES, THIRD-PARTY-NOTICES-rust-std.html).",
+          "recommended_fix": "Move the pin to a freedom-ipfsd release that carries freedom-core's LICENSE (MPL-2.0), as freedom-radicled's did with radicled-v0.4.3."
         },
         {
           "kind": "copyleft",
@@ -136,7 +136,7 @@
       },
       "license": {
         "spdx": [],
-        "raw": "Not selected yet",
+        "raw": "None in the pinned release: colibrid-v0.2.0 predates freedom-core's license, MPL-2.0 (the maintainer's decision, 2026-12-06, freedom-core #620), and neither its archives nor its tag's tree carry a LICENSE.",
         "license_files": [],
         "notice_required": true
       },
@@ -147,8 +147,8 @@
       "issues": [
         {
           "kind": "missing-license",
-          "details": "freedom-colibrid is released from freedom-core, which has no license yet (the maintainer's decision). Every build ships it, and it is Colibri's verifier: since COL-6 (freedom-core design 0014) the app runs no other, and the npm package whose WASM build it replaced is no longer a dependency. The notices of the third-party code it statically links ship beside the binary (THIRD-PARTY-NOTICES, THIRD-PARTY-NOTICES-rust-std.html).",
-          "recommended_fix": "Choose freedom-core's license, then ship a release that carries it."
+          "details": "freedom-colibrid is released from freedom-core. freedom-core is MPL-2.0 (the maintainer's decision, 2026-12-06, freedom-core #620), but the pinned release, colibrid-v0.2.0, predates it: neither its archives nor its tag's tree carry a LICENSE, so nothing in what Freedom ships grants a license to it. Every build ships it, and it is Colibri's verifier: since COL-6 (freedom-core design 0014) the app runs no other, and the npm package whose WASM build it replaced is no longer a dependency. The notices of the third-party code it statically links ship beside the binary (THIRD-PARTY-NOTICES, THIRD-PARTY-NOTICES-rust-std.html).",
+          "recommended_fix": "Move the pin to a freedom-colibrid release that carries freedom-core's LICENSE (MPL-2.0), as freedom-radicled's did with radicled-v0.4.3."
         },
         {
           "kind": "notice",
@@ -349,7 +349,7 @@
         {
           "kind": "distribution-terms",
           "details": "The terms' distribution requirements ask whoever distributes the code to add significant primary functionality, to require distributors and end users to agree to terms that protect it at least as much as the license, to indemnify Microsoft, to leave Microsoft's notices unaltered and, in the Windows SDK's terms, to display a valid copyright notice on the programs.",
-          "recommended_fix": "Settle the distribution requirements together with freedom-core's license, which governs the four executables: the terms end users agree to, and the programs' copyright notice."
+          "recommended_fix": "Settle the distribution requirements under freedom-core's license, MPL-2.0 (chosen 2026-12-06), which governs the four executables once their pins carry it: the terms end users agree to, and the programs' copyright notice."
         }
       ]
     },

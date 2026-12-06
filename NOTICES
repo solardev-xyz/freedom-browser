@@ -23,7 +23,8 @@ Optional local dictation downloads
 
 freedom-cored (Rust identity core)
   https://github.com/solardev-xyz/freedom-core
-  License: not chosen yet (pending the maintainer's decision).
+  License: none in this release, cored-v0.39.0, which predates
+  freedom-core's choice of the Mozilla Public License 2.0 (2026-12-06).
   Statically links third-party Rust crates, the C library SQLite 3.54.1
   (public domain) and the Rust toolchain's runtime (on Linux also musl and
   LLVM's libunwind). Their notices ship beside the binary:
@@ -32,7 +33,8 @@ freedom-cored (Rust identity core)
 
 freedom-ipfsd (IPFS service)
   https://github.com/solardev-xyz/freedom-core
-  License: not chosen yet (pending the maintainer's decision).
+  License: none in this release, ipfsd-v0.6.1, which predates
+  freedom-core's choice of the Mozilla Public License 2.0 (2026-12-06).
   Statically links third-party Rust crates, among them freedom-ipfs's
   (MIT OR Apache-2.0), the C library SQLite 3.54.1 (public domain), and
   the Rust toolchain's runtime. On Linux it is dynamically linked against
@@ -96,7 +98,8 @@ freedom-radicled (Radicle service)
 
 freedom-colibrid (Colibri service)
   https://github.com/solardev-xyz/freedom-core
-  License: not chosen yet (pending the maintainer's decision).
+  License: none in this release, colibrid-v0.2.0, which predates
+  freedom-core's choice of the Mozilla Public License 2.0 (2026-12-06).
   Ships in every packaged build, and runs Colibri's verification of chain
   reads and Myotis's checkpoint check.
   Statically links third-party Rust crates, among them colibri-stateless's
