@@ -26,14 +26,14 @@
 const IPC = require('../shared/ipc-channels');
 
 /*
- * Free Mode: the same chrome-hiding as full screen, but the window keeps its
+ * Hide toolbars: the same chrome-hiding as full screen, but the window keeps its
  * size and place on the desktop, for showing one page in a screen recording
  * or a live stream without the tab strip, toolbar or (on macOS) the traffic
  * lights in the shot. It is per window and lasts as long as the window does;
  * nothing is saved.
  *
  * Pointing at the window's top edge reveals a thin bar (the chrome's
- * #free-mode-bar) to move the window by, with the traffic lights back in it.
+ * #edge-bar) to move the window by, with the traffic lights back in it.
  * Main folds it the moment the cursor leaves it, watching the cursor while
  * it is up: the traffic lights are native and sit over the bar, so the
  * chrome's own pointer events would call the bar left as the pointer reached
@@ -44,7 +44,7 @@ const IPC = require('../shared/ipc-channels');
  * bounds trail the cursor (and macOS holds the window at the menu bar while
  * the cursor goes on), so the cursor read as off the bar and the bar folded
  * under the drag. Here the chrome says when a drag starts, moves and ends,
- * and the bar stays for exactly that long. Entering Free Mode with the
+ * and the bar stays for exactly that long. Hiding the toolbars with the
  * cursor already where the bar goes (the toggle is there) reveals it
  * straight away.
  *
@@ -58,14 +58,14 @@ const IPC = require('../shared/ipc-channels');
  * hide them). The chrome sees no pointer over a drag region, so it folds the
  * bar when the pointer next arrives anywhere else, the page included, rather
  * than on leaving the bar (lib/browser-fullscreen.js). Main tells the chrome which way
- * to go along with each Free Mode report.
+ * to go along with each hidden-toolbars report.
  */
-const freeModeWindows = new WeakSet();
+const toolbarsHiddenWindows = new WeakSet();
 // win -> interval watching the cursor while the bar is revealed
 const revealedBars = new Map();
 
-// Height of the chrome's #free-mode-bar (fullscreen.css).
-const FREE_MODE_BAR_HEIGHT = 28;
+// Height of the chrome's #edge-bar (fullscreen.css).
+const EDGE_BAR_HEIGHT = 28;
 // How often the cursor is checked while the bar is up: a frame at 60 Hz, so
 // folding reads as immediate.
 const BAR_WATCH_MS = 16;
@@ -74,11 +74,11 @@ const drags = new Map();
 
 const isBeingDragged = (win) => drags.has(win);
 // Where macOS draws the traffic lights: in the tab strip normally, and
-// centred in the thinner Free Mode bar.
+// centred in the thinner edge bar.
 const TRAFFIC_LIGHTS = { x: 14, y: 14 };
-const FREE_MODE_TRAFFIC_LIGHTS = { x: 14, y: 8 };
+const TOOLBARS_HIDDEN_TRAFFIC_LIGHTS = { x: 14, y: 8 };
 
-const isFreeMode = (win) => freeModeWindows.has(win);
+const isToolbarsHidden = (win) => toolbarsHiddenWindows.has(win);
 
 // Read on every call rather than once, so a test can set the session.
 // WAYLAND_DISPLAY as well as XDG_SESSION_TYPE, as Chromium's own Ozone
@@ -105,21 +105,21 @@ function sendFullscreenState(win) {
   sendTo(win, IPC.WINDOW_FULLSCREEN_CHANGED, win.isFullScreen());
 }
 
-function sendFreeModeState(win) {
+function sendToolbarsHiddenState(win) {
   // The second value: whether the bar is a native drag region (Wayland).
-  sendTo(win, IPC.WINDOW_FREE_MODE_CHANGED, isFreeMode(win), isWaylandSession());
+  sendTo(win, IPC.WINDOW_TOOLBARS_HIDDEN_CHANGED, isToolbarsHidden(win), isWaylandSession());
 }
 
 // macOS draws the traffic lights over the chrome's own title bar
-// (titleBarStyle 'hiddenInset'). In Free Mode they would sit on the page, so
+// (titleBarStyle 'hiddenInset'). With the toolbars hidden they would sit on the page, so
 // they show only while the bar is revealed, moved to fit it.
 // macOS lays the lights out again only while they are showing: moved while
 // hidden, they come back where they were. So they are shown before they are
 // moved, and moved before they are hidden.
 function applyWindowButtons(win) {
   if (process.platform !== 'darwin' || win.isDestroyed()) return;
-  const visible = !isFreeMode(win) || isBarRevealed(win);
-  const position = isFreeMode(win) ? FREE_MODE_TRAFFIC_LIGHTS : TRAFFIC_LIGHTS;
+  const visible = !isToolbarsHidden(win) || isBarRevealed(win);
+  const position = isToolbarsHidden(win) ? TOOLBARS_HIDDEN_TRAFFIC_LIGHTS : TRAFFIC_LIGHTS;
   if (visible) {
     win.setWindowButtonVisibility?.(true);
     win.setWindowButtonPosition?.(position);
@@ -138,28 +138,28 @@ function cursorOverBar(win) {
     point.x >= bounds.x &&
     point.x < bounds.x + bounds.width &&
     point.y >= bounds.y &&
-    point.y < bounds.y + FREE_MODE_BAR_HEIGHT
+    point.y < bounds.y + EDGE_BAR_HEIGHT
   );
 }
 
-function foldFreeModeBar(win) {
+function foldEdgeBar(win) {
   drags.delete(win);
   if (!isBarRevealed(win)) return;
   clearInterval(revealedBars.get(win));
   revealedBars.delete(win);
   applyWindowButtons(win);
-  sendTo(win, IPC.WINDOW_FREE_MODE_BAR_CHANGED, false);
+  sendTo(win, IPC.WINDOW_EDGE_BAR_CHANGED, false);
 }
 
-/** The pointer reached the top edge of a Free Mode window: show the bar. */
-function revealFreeModeBar(win) {
-  if (!win || win.isDestroyed() || !isFreeMode(win) || win.isFullScreen()) return;
+/** The pointer reached the top edge of a window with its toolbars hidden: show the bar. */
+function revealEdgeBar(win) {
+  if (!win || win.isDestroyed() || !isToolbarsHidden(win) || win.isFullScreen()) return;
   if (isBarRevealed(win)) return;
   if (isWaylandSession()) {
     // No cursor to read: the chrome's own pointer events decide.
     revealedBars.set(win, null);
     applyWindowButtons(win);
-    sendTo(win, IPC.WINDOW_FREE_MODE_BAR_CHANGED, true);
+    sendTo(win, IPC.WINDOW_EDGE_BAR_CHANGED, true);
     return;
   }
   // The chrome's ask can be stale: Chromium re-sends the pointer to the strip
@@ -168,12 +168,12 @@ function revealFreeModeBar(win) {
   revealedBars.set(
     win,
     setInterval(() => {
-      if (win.isDestroyed()) foldFreeModeBar(win);
-      else if (!isBeingDragged(win) && !cursorOverBar(win)) foldFreeModeBar(win);
+      if (win.isDestroyed()) foldEdgeBar(win);
+      else if (!isBeingDragged(win) && !cursorOverBar(win)) foldEdgeBar(win);
     }, BAR_WATCH_MS)
   );
   applyWindowButtons(win);
-  sendTo(win, IPC.WINDOW_FREE_MODE_BAR_CHANGED, true);
+  sendTo(win, IPC.WINDOW_EDGE_BAR_CHANGED, true);
 }
 
 /**
@@ -181,9 +181,9 @@ function revealFreeModeBar(win) {
  * by this; elsewhere main watches the cursor itself, since the chrome sees no
  * pointer over macOS's traffic lights and would fold the bar under them.
  */
-function foldFreeModeBarFromChrome(win) {
+function foldEdgeBarFromChrome(win) {
   if (!win || win.isDestroyed() || !isWaylandSession()) return;
-  foldFreeModeBar(win);
+  foldEdgeBar(win);
 }
 
 /**
@@ -191,7 +191,7 @@ function foldFreeModeBarFromChrome(win) {
  * moves, 'end' on release. The window follows the cursor from where it was
  * pressed, read here rather than sent, so a page cannot steer the window.
  */
-function dragFreeModeBar(win, phase) {
+function dragEdgeBar(win, phase) {
   // On Wayland the bar is a native drag region and setPosition does nothing.
   if (!win || win.isDestroyed() || isWaylandSession()) return;
   if (phase === 'start') {
@@ -208,35 +208,45 @@ function dragFreeModeBar(win, phase) {
   }
 }
 
-function setFreeMode(win, on) {
-  if (!win || win.isDestroyed()) return;
-  if (on) freeModeWindows.add(win);
-  else {
-    foldFreeModeBar(win);
-    freeModeWindows.delete(win);
-  }
-  applyWindowButtons(win);
-  sendFreeModeState(win);
-  if (on && !isWaylandSession() && cursorOverBar(win)) revealFreeModeBar(win);
+// Called with the window whenever its toolbars are hidden or shown again
+// (menu.js keeps View → Hide Toolbars ticked for the focused window).
+const toolbarsHiddenListeners = new Set();
+
+function onToolbarsHiddenChanged(listener) {
+  toolbarsHiddenListeners.add(listener);
+  return () => toolbarsHiddenListeners.delete(listener);
 }
 
-function toggleFreeMode(win) {
-  setFreeMode(win, !isFreeMode(win));
+function setToolbarsHidden(win, on) {
+  if (!win || win.isDestroyed()) return;
+  if (on) toolbarsHiddenWindows.add(win);
+  else {
+    foldEdgeBar(win);
+    toolbarsHiddenWindows.delete(win);
+  }
+  applyWindowButtons(win);
+  sendToolbarsHiddenState(win);
+  for (const listener of toolbarsHiddenListeners) listener(win);
+  if (on && !isWaylandSession() && cursorOverBar(win)) revealEdgeBar(win);
+}
+
+function toggleToolbarsHidden(win) {
+  setToolbarsHidden(win, !isToolbarsHidden(win));
 }
 
 /**
- * Report a chrome window's full-screen and Free Mode state to its renderer,
+ * Report a chrome window's full-screen and hidden-toolbars state to its renderer,
  * now and on every change.
  */
 function attachFullscreenChromeSync(win) {
   win.on('enter-full-screen', () => {
-    foldFreeModeBar(win);
+    foldEdgeBar(win);
     sendFullscreenState(win);
   });
   win.on('leave-full-screen', () => {
     sendFullscreenState(win);
     // macOS puts the traffic lights back on its way out of full screen.
-    if (isFreeMode(win)) applyWindowButtons(win);
+    if (isToolbarsHidden(win)) applyWindowButtons(win);
   });
   win.on('closed', () => {
     clearInterval(revealedBars.get(win));
@@ -248,20 +258,21 @@ function attachFullscreenChromeSync(win) {
     // too. Otherwise a Wayland bar revealed before the reload stays revealed
     // here, every new ask returns early, and the chrome, which thinks it is
     // folded, never sends the fold that would clear it.
-    foldFreeModeBar(win);
+    foldEdgeBar(win);
     sendFullscreenState(win);
-    sendFreeModeState(win);
+    sendToolbarsHiddenState(win);
   });
 }
 
 module.exports = {
   TRAFFIC_LIGHTS,
   attachFullscreenChromeSync,
-  isFreeMode,
-  setFreeMode,
-  toggleFreeMode,
-  revealFreeModeBar,
-  foldFreeModeBarFromChrome,
-  dragFreeModeBar,
+  isToolbarsHidden,
+  setToolbarsHidden,
+  toggleToolbarsHidden,
+  onToolbarsHiddenChanged,
+  revealEdgeBar,
+  foldEdgeBarFromChrome,
+  dragEdgeBar,
   isWaylandSession,
 };

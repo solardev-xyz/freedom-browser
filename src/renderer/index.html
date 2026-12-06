@@ -41,18 +41,18 @@
       </div>
     </div>
 
-    <!-- Free Mode: a strip along the top edge that, hovered, reveals a
+    <!-- Hide toolbars: a strip along the top edge that, hovered, reveals a
          thin bar to drag the window by, with the traffic lights and the
-         Free Mode toggle (lib/browser-fullscreen.js) -->
-    <div id="free-mode-sensor" class="free-mode-sensor" aria-hidden="true"></div>
-    <div id="free-mode-bar" class="free-mode-bar">
+         Show toolbars toggle (lib/browser-fullscreen.js) -->
+    <div id="edge-sensor" class="edge-sensor" aria-hidden="true"></div>
+    <div id="edge-bar" class="edge-bar">
       <button
-        id="free-mode-bar-toggle"
-        class="menu-button free-mode-toggle"
+        id="edge-bar-toggle"
+        class="menu-button toolbars-hidden-toggle"
         type="button"
-        aria-label="Leave Free Mode"
-        title="Leave Free Mode"
-        data-test="free-mode-bar-toggle"
+        aria-label="Show toolbars"
+        title="Show toolbars"
+        data-test="edge-bar-toggle"
       >
         <svg
           xmlns="http://www.w3.org/2000/svg"
@@ -195,14 +195,14 @@
           </button>
         </div>
       </div>
-      <!-- Free Mode: hides the browser controls, the window stays a window -->
+      <!-- Hide toolbars: hides the browser controls, the window stays a window -->
       <button
-        id="free-mode-toggle"
-        class="menu-button free-mode-toggle"
+        id="toolbars-hidden-toggle"
+        class="menu-button toolbars-hidden-toggle"
         type="button"
-        aria-label="Free Mode"
-        title="Free Mode"
-        data-test="free-mode-toggle"
+        aria-label="Hide toolbars"
+        title="Hide toolbars"
+        data-test="toolbars-hidden-toggle"
       >
         <svg
           xmlns="http://www.w3.org/2000/svg"

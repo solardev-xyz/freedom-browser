@@ -1079,7 +1079,7 @@ describe('Agent UI', () => {
     }
   });
 
-  test('keeps the compact layout following resizes in Free Mode, not in real full screen', async () => {
+  test('keeps the compact layout following resizes with the toolbars hidden, not in real full screen', async () => {
     const ctx = await loadAgentUi({ windowGlobals: { innerWidth: 1280 } });
     const resize = () => window.addEventListener.mock.calls
       .filter(([type]) => type === 'resize')
@@ -1100,9 +1100,9 @@ describe('Agent UI', () => {
     window.innerWidth = 1280;
     resize();
 
-    // Free Mode carries the same class, but the window is a window the user
+    // Hidden toolbars carry the same class, but the window is a window the user
     // resizes: the layout follows, so it is right on leaving.
-    body.classList.add('browser-fullscreen', 'browser-free-mode');
+    body.classList.add('browser-fullscreen', 'browser-toolbars-hidden');
     window.innerWidth = 1000;
     resize();
     expect(closed()).toBe(true);

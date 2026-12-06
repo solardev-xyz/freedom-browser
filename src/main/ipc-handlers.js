@@ -43,10 +43,10 @@ const { readProfileFocusAck, requestProfileQuitAsync } = require('./profile-focu
 const { isProfileLocked } = require('./profile-lock');
 const { relaunchArgs } = require('./launch-urls');
 const {
-  toggleFreeMode,
-  revealFreeModeBar,
-  foldFreeModeBarFromChrome,
-  dragFreeModeBar,
+  toggleToolbarsHidden,
+  revealEdgeBar,
+  foldEdgeBarFromChrome,
+  dragEdgeBar,
 } = require('./browser-fullscreen');
 const { awaitScrollEnd, getSwipeNavigationState } = require('./swipe-navigation');
 
@@ -864,24 +864,24 @@ function registerBaseIpcHandlers(callbacks = {}) {
     }
   });
 
-  ipcMain.on(IPC.WINDOW_TOGGLE_FREE_MODE, (event) => {
+  ipcMain.on(IPC.WINDOW_TOGGLE_TOOLBARS_HIDDEN, (event) => {
     const win = event.sender.getOwnerBrowserWindow();
-    if (win) toggleFreeMode(win);
+    if (win) toggleToolbarsHidden(win);
   });
 
   // `false` folds it (honoured on a Wayland session only, see
   // browser-fullscreen.js); anything else reveals it.
-  ipcMain.on(IPC.WINDOW_REVEAL_FREE_MODE_BAR, (event, reveal) => {
+  ipcMain.on(IPC.WINDOW_REVEAL_EDGE_BAR, (event, reveal) => {
     const win = event.sender.getOwnerBrowserWindow();
     if (!win) return;
-    if (reveal === false) foldFreeModeBarFromChrome(win);
-    else revealFreeModeBar(win);
+    if (reveal === false) foldEdgeBarFromChrome(win);
+    else revealEdgeBar(win);
   });
 
-  ipcMain.on(IPC.WINDOW_FREE_MODE_DRAG, (event, phase) => {
+  ipcMain.on(IPC.WINDOW_EDGE_BAR_DRAG, (event, phase) => {
     if (!['start', 'move', 'end'].includes(phase)) return;
     const win = event.sender.getOwnerBrowserWindow();
-    if (win) dragFreeModeBar(win, phase);
+    if (win) dragEdgeBar(win, phase);
   });
 
   ipcMain.on(IPC.WINDOW_NEW, () => {

@@ -11,7 +11,7 @@ async function load({
   platform = 'linux',
   overrides = {},
   early = [],
-  earlyFreeMode = [],
+  earlyToolbarsHidden = [],
   focused = null,
 } = {}) {
   jest.resetModules();
@@ -26,10 +26,10 @@ async function load({
   const document = createDocument({
     elementsById: {
       'fullscreen-exit-hint': hint,
-      'free-mode-sensor': dragSensor,
-      'free-mode-bar': dragBar,
-      'free-mode-toggle': toggle,
-      'free-mode-bar-toggle': barToggle,
+      'edge-sensor': dragSensor,
+      'edge-bar': dragBar,
+      'toolbars-hidden-toggle': toggle,
+      'edge-bar-toggle': barToggle,
     },
   });
   global.document = document;
@@ -45,24 +45,24 @@ async function load({
     focused === 'address' ? addressInput : focused === 'other' ? pageControl : document.body;
 
   let onChange = null;
-  let onFreeMode = null;
+  let onToolbarsHidden = null;
   let onBar = null;
   const keydown = [];
   const electronAPI = {
     onFullscreenChanged: jest.fn((cb) => {
       onChange = cb;
     }),
-    onFreeModeChanged: jest.fn((cb) => {
-      onFreeMode = cb;
+    onToolbarsHiddenChanged: jest.fn((cb) => {
+      onToolbarsHidden = cb;
     }),
-    onFreeModeBarChanged: jest.fn((cb) => {
+    onEdgeBarChanged: jest.fn((cb) => {
       onBar = cb;
     }),
-    revealFreeModeBar: jest.fn(),
-    foldFreeModeBar: jest.fn(),
-    dragFreeModeBar: jest.fn(),
+    revealEdgeBar: jest.fn(),
+    foldEdgeBar: jest.fn(),
+    dragEdgeBar: jest.fn(),
     maximizeWindow: jest.fn(),
-    toggleFreeMode: jest.fn(),
+    toggleToolbarsHidden: jest.fn(),
     toggleFullscreen: jest.fn(),
   };
   global.window = {
@@ -79,7 +79,7 @@ async function load({
   // index.js listens as soon as its script runs, before start-up's awaits.
   mod.listenForFullscreenChanges();
   early.forEach((state) => onChange(state));
-  earlyFreeMode.forEach((state) => onFreeMode(state));
+  earlyToolbarsHidden.forEach((state) => onToolbarsHidden(state));
   const setSidebarConcealed = jest.fn();
   const closeMenus = jest.fn();
   mod.initBrowserFullscreen({ setSidebarConcealed, closeMenus, platform });
@@ -117,7 +117,7 @@ async function load({
     addressInput,
     pageControl,
     change: (state) => onChange(state),
-    freeMode: (state, nativeDrag) => onFreeMode(state, nativeDrag),
+    toolbarsHidden: (state, nativeDrag) => onToolbarsHidden(state, nativeDrag),
     press,
   };
 }
@@ -229,47 +229,47 @@ describe('Escape', () => {
   });
 });
 
-describe('Free Mode', () => {
+describe('Hide toolbars', () => {
   test('hides the chrome as full screen does, with no hint in the shot', async () => {
     const t = await load({ platform: 'darwin' });
-    t.freeMode(true);
+    t.toolbarsHidden(true);
     expect(t.body.classList.contains('browser-fullscreen')).toBe(true);
-    expect(t.body.classList.contains('browser-free-mode')).toBe(true);
-    expect(t.mod.isFreeMode()).toBe(true);
+    expect(t.body.classList.contains('browser-toolbars-hidden')).toBe(true);
+    expect(t.mod.isToolbarsHidden()).toBe(true);
     expect(t.mod.isBrowserFullscreen()).toBe(false);
     expect(t.setSidebarConcealed).toHaveBeenLastCalledWith(true);
     expect(t.hint.hidden).toBe(true);
 
-    t.freeMode(false);
+    t.toolbarsHidden(false);
     expect(t.body.classList.contains('browser-fullscreen')).toBe(false);
-    expect(t.body.classList.contains('browser-free-mode')).toBe(false);
+    expect(t.body.classList.contains('browser-toolbars-hidden')).toBe(false);
     expect(t.setSidebarConcealed).toHaveBeenLastCalledWith(false);
   });
 
   test('full screen on top keeps the chrome hidden on the way back out', async () => {
     const t = await load();
-    t.freeMode(true);
+    t.toolbarsHidden(true);
     t.change(true);
-    expect(t.body.classList.contains('browser-free-mode')).toBe(false);
+    expect(t.body.classList.contains('browser-toolbars-hidden')).toBe(false);
     expect(t.hint.textContent).toBe('Press F11 to exit full screen');
     t.change(false);
     expect(t.body.classList.contains('browser-fullscreen')).toBe(true);
-    expect(t.body.classList.contains('browser-free-mode')).toBe(true);
+    expect(t.body.classList.contains('browser-toolbars-hidden')).toBe(true);
     expect(t.setSidebarConcealed).toHaveBeenCalledTimes(1);
   });
 
   test('a report before init is held', async () => {
-    const t = await load({ earlyFreeMode: [true] });
-    expect(t.body.classList.contains('browser-free-mode')).toBe(true);
+    const t = await load({ earlyToolbarsHidden: [true] });
+    expect(t.body.classList.contains('browser-toolbars-hidden')).toBe(true);
   });
 
-  test('pointing at the top edge asks main for the bar, only in Free Mode', async () => {
+  test('pointing at the top edge asks main for the bar, only with the toolbars hidden', async () => {
     const t = await load();
     t.dragSensor.dispatch('mouseenter');
-    expect(t.electronAPI.revealFreeModeBar).not.toHaveBeenCalled();
-    t.freeMode(true);
+    expect(t.electronAPI.revealEdgeBar).not.toHaveBeenCalled();
+    t.toolbarsHidden(true);
     t.dragSensor.dispatch('mouseenter');
-    expect(t.electronAPI.revealFreeModeBar).toHaveBeenCalledTimes(1);
+    expect(t.electronAPI.revealEdgeBar).toHaveBeenCalledTimes(1);
   });
 
   // A frameless Linux window's resize border covers the sensor's top rows:
@@ -277,49 +277,49 @@ describe('Free Mode', () => {
   test('the pointer leaving the document at the very top asks for the bar too', async () => {
     const t = await load();
     t.pointer('mouseout', { relatedTarget: null, clientY: 0 });
-    expect(t.electronAPI.revealFreeModeBar).not.toHaveBeenCalled();
-    t.freeMode(true);
+    expect(t.electronAPI.revealEdgeBar).not.toHaveBeenCalled();
+    t.toolbarsHidden(true);
     t.pointer('mouseout', { relatedTarget: null, clientY: 2 });
-    expect(t.electronAPI.revealFreeModeBar).toHaveBeenCalledTimes(1);
+    expect(t.electronAPI.revealEdgeBar).toHaveBeenCalledTimes(1);
   });
 
   test('leaving lower down, or for another element, does not', async () => {
     const t = await load();
-    t.freeMode(true);
+    t.toolbarsHidden(true);
     t.pointer('mouseout', { relatedTarget: null, clientY: 6 });
     t.pointer('mouseout', { relatedTarget: null, clientY: -3 });
     t.pointer('mouseout', { relatedTarget: t.dragSensor, clientY: 2 });
-    expect(t.electronAPI.revealFreeModeBar).not.toHaveBeenCalled();
+    expect(t.electronAPI.revealEdgeBar).not.toHaveBeenCalled();
   });
 
   test('the bar follows main: shown on reveal, folded the moment main says', async () => {
     const t = await load();
-    t.freeMode(true);
+    t.toolbarsHidden(true);
     t.bar(true);
     expect(t.dragBar.classList.contains('revealed')).toBe(true);
     t.bar(false);
     expect(t.dragBar.classList.contains('revealed')).toBe(false);
   });
 
-  test('a late reveal after leaving Free Mode shows nothing', async () => {
+  test('a late reveal after showing the toolbars shows nothing', async () => {
     const t = await load();
     t.bar(true);
     expect(t.dragBar.classList.contains('revealed')).toBe(false);
   });
 
-  test('leaving Free Mode takes the bar down at once', async () => {
+  test('showing the toolbars again takes the bar down at once', async () => {
     const t = await load();
-    t.freeMode(true);
+    t.toolbarsHidden(true);
     t.bar(true);
-    t.freeMode(false);
+    t.toolbarsHidden(false);
     expect(t.dragBar.classList.contains('revealed')).toBe(false);
   });
 
-  test('both toggles, in the tab strip and in the bar, switch Free Mode', async () => {
+  test('both toggles, in the tab strip and in the bar, hide and show the toolbars', async () => {
     const t = await load();
     t.toggle.dispatch('click');
     t.barToggle.dispatch('click');
-    expect(t.electronAPI.toggleFreeMode).toHaveBeenCalledTimes(2);
+    expect(t.electronAPI.toggleToolbarsHidden).toHaveBeenCalledTimes(2);
   });
 
   describe('dragging the bar', () => {
@@ -328,7 +328,7 @@ describe('Free Mode', () => {
 
     test('reports start, moves and end; the pointer is captured', async () => {
       const t = await load();
-      t.freeMode(true);
+      t.toolbarsHidden(true);
       t.bar(true);
       t.dragBar.setPointerCapture = jest.fn();
       t.dragBar.dispatch('pointermove', { target: page });
@@ -338,7 +338,7 @@ describe('Free Mode', () => {
       t.dragBar.dispatch('pointerup', { target: page });
       t.dragBar.dispatch('lostpointercapture', { target: page });
       expect(t.dragBar.setPointerCapture).toHaveBeenCalledWith(7);
-      expect(t.electronAPI.dragFreeModeBar.mock.calls).toEqual([
+      expect(t.electronAPI.dragEdgeBar.mock.calls).toEqual([
         ['start'],
         ['move'],
         ['move'],
@@ -348,20 +348,20 @@ describe('Free Mode', () => {
 
     test('not from the toggle or another button', async () => {
       const t = await load();
-      t.freeMode(true);
+      t.toolbarsHidden(true);
       t.dragBar.dispatch('pointerdown', { button: 0, target: toggleTarget });
       t.dragBar.dispatch('pointerdown', { button: 2, target: page });
-      expect(t.electronAPI.dragFreeModeBar).not.toHaveBeenCalled();
+      expect(t.electronAPI.dragEdgeBar).not.toHaveBeenCalled();
     });
 
     test('ends when the bar folds', async () => {
       const t = await load();
-      t.freeMode(true);
+      t.toolbarsHidden(true);
       t.bar(true);
       t.dragBar.dispatch('pointerdown', { button: 0, target: page });
-      t.freeMode(false);
+      t.toolbarsHidden(false);
       t.bar(false);
-      expect(t.electronAPI.dragFreeModeBar).toHaveBeenLastCalledWith('end');
+      expect(t.electronAPI.dragEdgeBar).toHaveBeenLastCalledWith('end');
     });
 
     test('a double click zooms the window, as on a title bar', async () => {
@@ -379,20 +379,20 @@ describe('Free Mode', () => {
 
     test('the bar is marked as a drag region, and only while main says so', async () => {
       const t = await load();
-      t.freeMode(true, true);
+      t.toolbarsHidden(true, true);
       expect(t.dragBar.classList.contains('native-drag')).toBe(true);
-      t.freeMode(true, false);
+      t.toolbarsHidden(true, false);
       expect(t.dragBar.classList.contains('native-drag')).toBe(false);
     });
 
     test('a press is left to the compositor: no drag through main, no extra zoom', async () => {
       const t = await load();
-      t.freeMode(true, true);
+      t.toolbarsHidden(true, true);
       t.bar(true);
       t.dragBar.dispatch('pointerdown', { button: 0, pointerId: 1, target: page });
       t.dragBar.dispatch('pointermove', { target: page });
       t.dragBar.dispatch('dblclick', { target: page });
-      expect(t.electronAPI.dragFreeModeBar).not.toHaveBeenCalled();
+      expect(t.electronAPI.dragEdgeBar).not.toHaveBeenCalled();
       expect(t.electronAPI.maximizeWindow).not.toHaveBeenCalled();
     });
 
@@ -401,34 +401,34 @@ describe('Free Mode', () => {
     // fires on leaving it for the page (R2-F2, measured with a real pointer).
     test('the bar folds when the pointer arrives anywhere outside it', async () => {
       const t = await load();
-      t.freeMode(true, true);
+      t.toolbarsHidden(true, true);
       const webview = createElement('webview');
       t.pointer('mouseover', { target: webview });
-      expect(t.electronAPI.foldFreeModeBar).not.toHaveBeenCalled();
+      expect(t.electronAPI.foldEdgeBar).not.toHaveBeenCalled();
       t.bar(true);
       t.pointer('mouseover', { target: webview });
-      expect(t.electronAPI.foldFreeModeBar).toHaveBeenCalledTimes(1);
+      expect(t.electronAPI.foldEdgeBar).toHaveBeenCalledTimes(1);
     });
 
     test('not when the pointer reaches the drag region, or the toggle on it', async () => {
       const t = await load();
-      t.freeMode(true, true);
+      t.toolbarsHidden(true, true);
       t.bar(true);
       t.dragBar.appendChild(t.barToggle);
       t.dragBar.dispatch('mouseleave', { relatedTarget: null });
       t.pointer('mouseout', { target: t.barToggle, relatedTarget: null, clientY: 14 });
       t.pointer('mouseover', { target: t.barToggle });
       t.pointer('mouseover', { target: t.dragBar });
-      expect(t.electronAPI.foldFreeModeBar).not.toHaveBeenCalled();
+      expect(t.electronAPI.foldEdgeBar).not.toHaveBeenCalled();
     });
 
     test('elsewhere the chrome never folds it: main watches the cursor', async () => {
       const t = await load();
-      t.freeMode(true);
+      t.toolbarsHidden(true);
       t.bar(true);
       t.dragBar.dispatch('mouseleave');
       t.pointer('mouseover', { target: createElement('webview') });
-      expect(t.electronAPI.foldFreeModeBar).not.toHaveBeenCalled();
+      expect(t.electronAPI.foldEdgeBar).not.toHaveBeenCalled();
     });
   });
 });

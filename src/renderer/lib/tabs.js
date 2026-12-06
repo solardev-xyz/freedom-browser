@@ -3084,9 +3084,9 @@ export const initTabs = async () => {
       event.preventDefault();
       electronAPI?.toggleFullscreen?.();
     }
-    if (matchesShortcut(event, 'view.freeMode')) {
+    if (matchesShortcut(event, 'view.hideToolbars')) {
       event.preventDefault();
-      electronAPI?.toggleFreeMode?.();
+      electronAPI?.toggleToolbarsHidden?.();
     }
   });
 

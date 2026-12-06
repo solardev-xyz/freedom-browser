@@ -21,7 +21,11 @@ const { getEffectiveAccelerator, getAliasAccelerators } = require('../shared/sho
 const { loadSettings, onSettingsChanged } = require('./settings-store');
 const { getRecentHistory, onHistoryChanged } = require('./history');
 const { getCachedFavicon } = require('./favicons');
-const { toggleFreeMode } = require('./browser-fullscreen');
+const {
+  isToolbarsHidden,
+  toggleToolbarsHidden,
+  onToolbarsHiddenChanged,
+} = require('./browser-fullscreen');
 
 // Every menu accelerator comes from the shared shortcut registry
 // (src/shared/shortcuts.js) — menu.test.js rejects accelerator literals in
@@ -499,12 +503,13 @@ function buildViewSubmenu({ isFullScreen: fullScreen, showAppDevtools }) {
       },
     },
     {
-      id: 'free-mode',
-      label: 'Toggle Free Mode',
-      accelerator: acc('view.freeMode'),
+      id: 'hide-toolbars',
+      label: 'Hide Toolbars',
+      type: 'checkbox',
+      accelerator: acc('view.hideToolbars'),
       click: () => {
         const win = getTargetWindow();
-        if (win) toggleFreeMode(win);
+        if (win) toggleToolbarsHidden(win);
       },
     },
     { type: 'separator' },
@@ -1066,6 +1071,7 @@ function setupApplicationMenu() {
   closeTabMenuItem = menu.getMenuItemById('close-tab');
   toggleBookmarkBarMenuItem = menu.getMenuItemById('toggle-bookmark-bar');
   updateTabMenuItems();
+  syncHideToolbarsMenuItem();
   // Restore renderer-pushed state the rebuild just reset.
   const tabStateToApply = tabStateForTargetWindow() || lastTabState;
   if (tabStateToApply) applyTabState(tabStateToApply);
@@ -1265,8 +1271,20 @@ app.on('browser-window-created', (_event, win) => {
   });
 });
 
+// View → Hide Toolbars is ticked for the window the user is in. Electron
+// flips a checkbox on every click, so a click is corrected here too.
+function syncHideToolbarsMenuItem() {
+  const item = Menu.getApplicationMenu()?.getMenuItemById('hide-toolbars');
+  if (!item) return;
+  const win = getTargetWindow();
+  item.checked = Boolean(win && isToolbarsHidden(win));
+}
+
+onToolbarsHiddenChanged(syncHideToolbarsMenuItem);
+
 // Back/Forward and the tab rows follow the window the user is in.
 app.on('browser-window-focus', (_event, win) => {
+  syncHideToolbarsMenuItem();
   const state = win ? tabStateByWindow.get(win.id) : null;
   if (state) applyTabState(state);
 });

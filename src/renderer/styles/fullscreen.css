@@ -31,7 +31,7 @@ body.browser-fullscreen .toolbar:not(:focus-within):not(:has(.permission-prompt:
   pointer-events: none !important;
 }
 
-/* Free Mode: with the tab strip gone there is nothing to drag the window by
+/* Hide toolbars: with the tab strip gone there is nothing to drag the window by
    (macOS draws no title bar of its own, Linux is frameless). An invisible
    strip along the very top edge senses the pointer and asks main to reveal
    the 28px bar over it, painted like the tab strip, with macOS's traffic
@@ -51,12 +51,12 @@ body.browser-fullscreen .toolbar:not(:focus-within):not(:has(.permission-prompt:
    edge lands on the strip and the slide turns round; it goes `visibility: hidden`
    only once it is out of sight, which takes its toggle out of the tab order
    too. */
-.free-mode-sensor,
-.free-mode-bar {
+.edge-sensor,
+.edge-bar {
   display: none;
 }
 
-body.browser-free-mode .free-mode-sensor {
+body.browser-toolbars-hidden .edge-sensor {
   display: block;
   position: fixed;
   top: 0;
@@ -67,7 +67,7 @@ body.browser-free-mode .free-mode-sensor {
   -webkit-app-region: no-drag;
 }
 
-body.browser-free-mode .free-mode-bar {
+body.browser-toolbars-hidden .edge-bar {
   display: flex;
   align-items: center;
   justify-content: flex-end;
@@ -89,7 +89,7 @@ body.browser-free-mode .free-mode-bar {
     visibility 0s linear 140ms;
 }
 
-body.browser-free-mode .free-mode-bar.revealed {
+body.browser-toolbars-hidden .edge-bar.revealed {
   transform: none;
   visibility: visible;
   pointer-events: auto;
@@ -100,22 +100,22 @@ body.browser-free-mode .free-mode-bar.revealed {
 
 /* On a Wayland session the window cannot place itself, so the bar is a
    native drag region and the compositor moves the window. */
-body.browser-free-mode .free-mode-bar.native-drag {
+body.browser-toolbars-hidden .edge-bar.native-drag {
   -webkit-app-region: drag;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  body.browser-free-mode .free-mode-bar,
-  body.browser-free-mode .free-mode-bar.revealed {
+  body.browser-toolbars-hidden .edge-bar,
+  body.browser-toolbars-hidden .edge-bar.revealed {
     transition: none;
   }
 }
 
-/* The Free Mode toggle: a .menu-button like the Nodes and main menu buttons
+/* The Hide toolbars toggle: a .menu-button like the Nodes and main menu buttons
    (menus.css paints it, hover and light theme included), sized down to fit
-   the tab strip's top right, level with the traffic lights, and the Free
-   Mode bar's right end, to leave again. */
-.free-mode-toggle {
+   the tab strip's top right, level with the traffic lights, and the edge
+   bar's right end, to show them again. */
+.toolbars-hidden-toggle {
   flex-shrink: 0;
   width: 30px;
   height: 30px;
@@ -126,32 +126,32 @@ body.browser-free-mode .free-mode-bar.native-drag {
 /* The icon sits 14px in from the right edge, as far as the traffic lights
    sit from the left: the strip's 10px padding plus half of what the button
    is wider than its icon, less 5px. */
-.title-bar > .free-mode-toggle {
+.title-bar > .toolbars-hidden-toggle {
   align-self: flex-start;
   margin: 0 -5px 0 8px;
 }
 
 /* Agent-first mode lays the strip out as its own title bar, whose columns
    take the full width and whose colours follow the columns below them
-   (agent.css): the toggle would take its right end. Free Mode is still a
+   (agent.css): the toggle would take its right end. Hide Toolbars is still a
    View menu item and a shortcut there. */
-body.agent-first-mode .title-bar > .free-mode-toggle {
+body.agent-first-mode .title-bar > .toolbars-hidden-toggle {
   display: none;
 }
 
 /* Drawn like its neighbours in the strip, the new-tab plus and the tabs'
    close cross: 12px, with a 1.5px line. */
-.title-bar > .free-mode-toggle svg {
+.title-bar > .toolbars-hidden-toggle svg {
   width: 12px;
   height: 12px;
 }
 
-.free-mode-bar .free-mode-toggle {
+.edge-bar .toolbars-hidden-toggle {
   width: 24px;
   height: 24px;
 }
 
-.free-mode-bar .free-mode-toggle svg {
+.edge-bar .toolbars-hidden-toggle svg {
   width: 14px;
   height: 14px;
 }

@@ -92,9 +92,9 @@ describe('reporting full screen to the chrome', () => {
   });
 });
 
-// Free Mode: the chrome hides as in full screen while the window stays
+// Hide toolbars: the chrome hides as in full screen while the window stays
 // a window, for recordings and streams.
-describe('Free Mode', () => {
+describe('Hide toolbars', () => {
   const realPlatform = process.platform;
   const setPlatform = (value) => Object.defineProperty(process, 'platform', { value });
   afterEach(() => setPlatform(realPlatform));
@@ -102,13 +102,13 @@ describe('Free Mode', () => {
   test('toggling reports each state to the chrome', () => {
     const win = chromeWindow();
     const mod = load();
-    mod.toggleFreeMode(win);
-    expect(mod.isFreeMode(win)).toBe(true);
-    mod.toggleFreeMode(win);
-    expect(mod.isFreeMode(win)).toBe(false);
+    mod.toggleToolbarsHidden(win);
+    expect(mod.isToolbarsHidden(win)).toBe(true);
+    mod.toggleToolbarsHidden(win);
+    expect(mod.isToolbarsHidden(win)).toBe(false);
     expect(win.webContents.send.mock.calls).toEqual([
-      ['window:free-mode-changed', true, false],
-      ['window:free-mode-changed', false, false],
+      ['window:toolbars-hidden-changed', true, false],
+      ['window:toolbars-hidden-changed', false, false],
     ]);
   });
 
@@ -116,18 +116,34 @@ describe('Free Mode', () => {
     const a = chromeWindow();
     const b = chromeWindow();
     const mod = load();
-    mod.setFreeMode(a, true);
-    expect(mod.isFreeMode(b)).toBe(false);
+    mod.setToolbarsHidden(a, true);
+    expect(mod.isToolbarsHidden(b)).toBe(false);
   });
 
-  test('a reloaded chrome is told the Free Mode state too', () => {
+  test('tells its listeners which window changed, until they unsubscribe', () => {
+    const win = chromeWindow();
+    const mod = load();
+    const listener = jest.fn();
+    const unsubscribe = mod.onToolbarsHiddenChanged(listener);
+    mod.setToolbarsHidden(win, true);
+    expect(listener).toHaveBeenCalledWith(win);
+    unsubscribe();
+    mod.setToolbarsHidden(win, false);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  test('a reloaded chrome is told the hidden-toolbars state too', () => {
     const win = chromeWindow();
     const mod = load();
     mod.attachFullscreenChromeSync(win);
-    mod.setFreeMode(win, true);
+    mod.setToolbarsHidden(win, true);
     win.webContents.send.mockClear();
     win.webContents.emit('did-finish-load');
-    expect(win.webContents.send).toHaveBeenCalledWith('window:free-mode-changed', true, false);
+    expect(win.webContents.send).toHaveBeenCalledWith(
+      'window:toolbars-hidden-changed',
+      true,
+      false
+    );
   });
 
   test('hides the macOS traffic lights, and again after leaving full screen', () => {
@@ -135,12 +151,12 @@ describe('Free Mode', () => {
     const win = chromeWindow();
     const mod = load();
     mod.attachFullscreenChromeSync(win);
-    mod.setFreeMode(win, true);
+    mod.setToolbarsHidden(win, true);
     expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(false);
     win.setWindowButtonVisibility.mockClear();
     win.emit('leave-full-screen');
     expect(win.setWindowButtonVisibility).toHaveBeenCalledWith(false);
-    mod.setFreeMode(win, false);
+    mod.setToolbarsHidden(win, false);
     expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(true);
   });
 
@@ -148,7 +164,7 @@ describe('Free Mode', () => {
     setPlatform('linux');
     const win = chromeWindow();
     const mod = load();
-    mod.setFreeMode(win, true);
+    mod.setToolbarsHidden(win, true);
     expect(win.setWindowButtonVisibility).not.toHaveBeenCalled();
   });
 
@@ -160,33 +176,33 @@ describe('Free Mode', () => {
     afterEach(() => jest.useRealTimers());
 
     const barCalls = (win) =>
-      win.webContents.send.mock.calls.filter(([channel]) => channel === 'window:free-mode-bar-changed');
+      win.webContents.send.mock.calls.filter(([channel]) => channel === 'window:edge-bar-changed');
 
     test('reveals with the traffic lights, moved into the bar', () => {
       const win = chromeWindow();
       const mod = load();
-      mod.setFreeMode(win, true);
+      mod.setToolbarsHidden(win, true);
       expect(win.setWindowButtonPosition).toHaveBeenLastCalledWith({ x: 14, y: 8 });
       mockCursor = { x: 300, y: 52 };
-      mod.revealFreeModeBar(win);
-      expect(barCalls(win)).toEqual([['window:free-mode-bar-changed', true]]);
+      mod.revealEdgeBar(win);
+      expect(barCalls(win)).toEqual([['window:edge-bar-changed', true]]);
       expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(true);
     });
 
     test('stays while the pointer is over it and folds the moment it leaves', () => {
       const win = chromeWindow();
       const mod = load();
-      mod.setFreeMode(win, true);
+      mod.setToolbarsHidden(win, true);
       mockCursor = { x: 300, y: 52 };
-      mod.revealFreeModeBar(win);
+      mod.revealEdgeBar(win);
       // A drag: the window and the pointer move together.
       jest.advanceTimersByTime(200);
       expect(barCalls(win)).toHaveLength(1);
       mockCursor = { x: 300, y: 50 + 28 };
       jest.advanceTimersByTime(16);
       expect(barCalls(win)).toEqual([
-        ['window:free-mode-bar-changed', true],
-        ['window:free-mode-bar-changed', false],
+        ['window:edge-bar-changed', true],
+        ['window:edge-bar-changed', false],
       ]);
       expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(false);
     });
@@ -194,33 +210,33 @@ describe('Free Mode', () => {
     test('folds when the pointer leaves out of the window', () => {
       const win = chromeWindow();
       const mod = load();
-      mod.setFreeMode(win, true);
+      mod.setToolbarsHidden(win, true);
       mockCursor = { x: 300, y: 52 };
-      mod.revealFreeModeBar(win);
+      mod.revealEdgeBar(win);
       mockCursor = { x: 300, y: 40 };
       jest.advanceTimersByTime(16);
-      expect(barCalls(win).at(-1)).toEqual(['window:free-mode-bar-changed', false]);
+      expect(barCalls(win).at(-1)).toEqual(['window:edge-bar-changed', false]);
     });
 
-    test('is not revealed outside Free Mode or in full screen', () => {
+    test('is not revealed while the toolbars show or in full screen', () => {
       const plain = chromeWindow();
       const full = chromeWindow({ fullScreen: true });
       const mod = load();
-      mod.setFreeMode(full, true);
-      mod.revealFreeModeBar(plain);
-      mod.revealFreeModeBar(full);
+      mod.setToolbarsHidden(full, true);
+      mod.revealEdgeBar(plain);
+      mod.revealEdgeBar(full);
       expect(barCalls(plain)).toHaveLength(0);
       expect(barCalls(full)).toHaveLength(0);
     });
 
-    test('leaving Free Mode folds it and puts the traffic lights back', () => {
+    test('showing the toolbars again folds it and puts the traffic lights back', () => {
       const win = chromeWindow();
       const mod = load();
-      mod.setFreeMode(win, true);
+      mod.setToolbarsHidden(win, true);
       mockCursor = { x: 300, y: 52 };
-      mod.revealFreeModeBar(win);
-      mod.setFreeMode(win, false);
-      expect(barCalls(win).at(-1)).toEqual(['window:free-mode-bar-changed', false]);
+      mod.revealEdgeBar(win);
+      mod.setToolbarsHidden(win, false);
+      expect(barCalls(win).at(-1)).toEqual(['window:edge-bar-changed', false]);
       expect(win.setWindowButtonPosition).toHaveBeenLastCalledWith({ x: 14, y: 14 });
       expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(true);
     });
@@ -233,20 +249,20 @@ describe('Free Mode', () => {
         position = [x, y];
       });
       const mod = load();
-      mod.setFreeMode(win, true);
+      mod.setToolbarsHidden(win, true);
       mockCursor = { x: 300, y: 60 };
-      mod.revealFreeModeBar(win);
-      mod.dragFreeModeBar(win, 'start');
+      mod.revealEdgeBar(win);
+      mod.dragEdgeBar(win, 'start');
       // The cursor runs ahead of the window (or past the menu bar).
       mockCursor = { x: 420, y: 20 };
-      mod.dragFreeModeBar(win, 'move');
+      mod.dragEdgeBar(win, 'move');
       expect(win.setPosition).toHaveBeenLastCalledWith(220, -18);
       jest.advanceTimersByTime(200);
       expect(barCalls(win)).toHaveLength(1);
       // Released with the cursor off the (stubbed, unmoved) bar: it goes.
-      mod.dragFreeModeBar(win, 'end');
+      mod.dragEdgeBar(win, 'end');
       jest.advanceTimersByTime(16);
-      expect(barCalls(win).at(-1)).toEqual(['window:free-mode-bar-changed', false]);
+      expect(barCalls(win).at(-1)).toEqual(['window:edge-bar-changed', false]);
     });
 
     test('a drag needs the bar up, and moves nothing once ended', () => {
@@ -254,32 +270,32 @@ describe('Free Mode', () => {
       win.getPosition = () => [0, 0];
       win.setPosition = jest.fn();
       const mod = load();
-      mod.setFreeMode(win, true);
-      mod.dragFreeModeBar(win, 'start');
-      mod.dragFreeModeBar(win, 'move');
+      mod.setToolbarsHidden(win, true);
+      mod.dragEdgeBar(win, 'start');
+      mod.dragEdgeBar(win, 'move');
       expect(win.setPosition).not.toHaveBeenCalled();
       mockCursor = { x: 300, y: 60 };
-      mod.revealFreeModeBar(win);
-      mod.dragFreeModeBar(win, 'start');
-      mod.dragFreeModeBar(win, 'end');
-      mod.dragFreeModeBar(win, 'move');
+      mod.revealEdgeBar(win);
+      mod.dragEdgeBar(win, 'start');
+      mod.dragEdgeBar(win, 'end');
+      mod.dragEdgeBar(win, 'move');
       expect(win.setPosition).not.toHaveBeenCalled();
     });
 
-    test('entering Free Mode with the cursor on the bar shows it at once', () => {
+    test('hiding the toolbars with the cursor on the bar shows it at once', () => {
       const win = chromeWindow();
       const mod = load();
       mockCursor = { x: 880, y: 60 };
-      mod.setFreeMode(win, true);
-      expect(barCalls(win)).toEqual([['window:free-mode-bar-changed', true]]);
+      mod.setToolbarsHidden(win, true);
+      expect(barCalls(win)).toEqual([['window:edge-bar-changed', true]]);
       expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(true);
     });
 
-    test('entering Free Mode with the cursor on the page leaves it folded', () => {
+    test('hiding the toolbars with the cursor on the page leaves it folded', () => {
       const win = chromeWindow();
       const mod = load();
       mockCursor = { x: 300, y: 300 };
-      mod.setFreeMode(win, true);
+      mod.setToolbarsHidden(win, true);
       expect(barCalls(win)).toHaveLength(0);
     });
   
@@ -289,9 +305,9 @@ describe('Free Mode', () => {
       win.setWindowButtonVisibility = jest.fn((v) => order.push(`visible:${v}`));
       win.setWindowButtonPosition = jest.fn((p) => order.push(`y:${p.y}`));
       const mod = load();
-      mod.setFreeMode(win, true);
+      mod.setToolbarsHidden(win, true);
       order.length = 0;
-      mod.setFreeMode(win, false);
+      mod.setToolbarsHidden(win, false);
       expect(order).toEqual(['visible:true', 'y:14']);
     });
   
@@ -308,35 +324,39 @@ describe('Free Mode', () => {
       test('the chrome is told the bar is a native drag region', () => {
         const win = chromeWindow();
         const mod = load();
-        mod.setFreeMode(win, true);
-        expect(win.webContents.send).toHaveBeenCalledWith('window:free-mode-changed', true, true);
+        mod.setToolbarsHidden(win, true);
+        expect(win.webContents.send).toHaveBeenCalledWith(
+          'window:toolbars-hidden-changed',
+          true,
+          true
+        );
       });
 
       test('reveals on the chrome\'s ask with no cursor to read, folds on its word', () => {
         const win = chromeWindow();
         const mod = load();
-        mod.setFreeMode(win, true);
+        mod.setToolbarsHidden(win, true);
         // Where a Wayland client's cursor reads nothing useful.
         mockCursor = { x: 0, y: 0 };
-        mod.revealFreeModeBar(win);
+        mod.revealEdgeBar(win);
         jest.advanceTimersByTime(500);
-        expect(barCalls(win)).toEqual([['window:free-mode-bar-changed', true]]);
-        mod.foldFreeModeBarFromChrome(win);
-        expect(barCalls(win).at(-1)).toEqual(['window:free-mode-bar-changed', false]);
+        expect(barCalls(win)).toEqual([['window:edge-bar-changed', true]]);
+        mod.foldEdgeBarFromChrome(win);
+        expect(barCalls(win).at(-1)).toEqual(['window:edge-bar-changed', false]);
       });
 
       test('a reloaded chrome starts folded, and the bar can be revealed again', () => {
         const win = chromeWindow();
         const mod = load();
         mod.attachFullscreenChromeSync(win);
-        mod.setFreeMode(win, true);
-        mod.revealFreeModeBar(win);
-        expect(barCalls(win)).toEqual([['window:free-mode-bar-changed', true]]);
+        mod.setToolbarsHidden(win, true);
+        mod.revealEdgeBar(win);
+        expect(barCalls(win)).toEqual([['window:edge-bar-changed', true]]);
         // The fresh chrome thinks the bar is folded, so it never says so.
         win.webContents.emit('did-finish-load');
         win.webContents.send.mockClear();
-        mod.revealFreeModeBar(win);
-        expect(barCalls(win)).toEqual([['window:free-mode-bar-changed', true]]);
+        mod.revealEdgeBar(win);
+        expect(barCalls(win)).toEqual([['window:edge-bar-changed', true]]);
       });
 
       test('never moves the window itself (setPosition does nothing there)', () => {
@@ -344,10 +364,10 @@ describe('Free Mode', () => {
         win.getPosition = jest.fn(() => [0, 0]);
         win.setPosition = jest.fn();
         const mod = load();
-        mod.setFreeMode(win, true);
-        mod.revealFreeModeBar(win);
-        mod.dragFreeModeBar(win, 'start');
-        mod.dragFreeModeBar(win, 'move');
+        mod.setToolbarsHidden(win, true);
+        mod.revealEdgeBar(win);
+        mod.dragEdgeBar(win, 'start');
+        mod.dragEdgeBar(win, 'move');
         expect(win.setPosition).not.toHaveBeenCalled();
       });
     });
@@ -360,12 +380,16 @@ describe('Free Mode', () => {
       try {
         const win = chromeWindow();
         const mod = load();
-        mod.setFreeMode(win, true);
-        expect(win.webContents.send).toHaveBeenCalledWith('window:free-mode-changed', true, false);
+        mod.setToolbarsHidden(win, true);
+        expect(win.webContents.send).toHaveBeenCalledWith(
+          'window:toolbars-hidden-changed',
+          true,
+          false
+        );
         mockCursor = { x: 300, y: 52 };
-        mod.revealFreeModeBar(win);
-        mod.foldFreeModeBarFromChrome(win);
-        expect(barCalls(win)).toEqual([['window:free-mode-bar-changed', true]]);
+        mod.revealEdgeBar(win);
+        mod.foldEdgeBarFromChrome(win);
+        expect(barCalls(win)).toEqual([['window:edge-bar-changed', true]]);
       } finally {
         process.env = { ...env };
       }
@@ -374,9 +398,9 @@ describe('Free Mode', () => {
     test('an ask with the cursor off the bar (a stale one) reveals nothing', () => {
       const win = chromeWindow();
       const mod = load();
-      mod.setFreeMode(win, true);
+      mod.setToolbarsHidden(win, true);
       mockCursor = { x: 300, y: 300 };
-      mod.revealFreeModeBar(win);
+      mod.revealEdgeBar(win);
       expect(barCalls(win)).toHaveLength(0);
     });
   });

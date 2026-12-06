@@ -38,20 +38,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('window:fullscreen-changed', handler);
     return () => ipcRenderer.removeListener('window:fullscreen-changed', handler);
   },
-  toggleFreeMode: () => ipcRenderer.send('window:toggle-free-mode'),
-  onFreeModeChanged: (callback) => {
-    const handler = (_event, isFreeMode, nativeDrag) =>
-      callback(isFreeMode === true, nativeDrag === true);
-    ipcRenderer.on('window:free-mode-changed', handler);
-    return () => ipcRenderer.removeListener('window:free-mode-changed', handler);
+  toggleToolbarsHidden: () => ipcRenderer.send('window:toggle-toolbars-hidden'),
+  onToolbarsHiddenChanged: (callback) => {
+    const handler = (_event, isToolbarsHidden, nativeDrag) =>
+      callback(isToolbarsHidden === true, nativeDrag === true);
+    ipcRenderer.on('window:toolbars-hidden-changed', handler);
+    return () => ipcRenderer.removeListener('window:toolbars-hidden-changed', handler);
   },
-  revealFreeModeBar: () => ipcRenderer.send('window:reveal-free-mode-bar'),
-  foldFreeModeBar: () => ipcRenderer.send('window:reveal-free-mode-bar', false),
-  dragFreeModeBar: (phase) => ipcRenderer.send('window:free-mode-drag', phase),
-  onFreeModeBarChanged: (callback) => {
+  revealEdgeBar: () => ipcRenderer.send('window:reveal-edge-bar'),
+  foldEdgeBar: () => ipcRenderer.send('window:reveal-edge-bar', false),
+  dragEdgeBar: (phase) => ipcRenderer.send('window:edge-bar-drag', phase),
+  onEdgeBarChanged: (callback) => {
     const handler = (_event, revealed) => callback(revealed === true);
-    ipcRenderer.on('window:free-mode-bar-changed', handler);
-    return () => ipcRenderer.removeListener('window:free-mode-bar-changed', handler);
+    ipcRenderer.on('window:edge-bar-changed', handler);
+    return () => ipcRenderer.removeListener('window:edge-bar-changed', handler);
   },
   newWindow: () => ipcRenderer.send('window:new'),
   newPrivateWindow: () => ipcRenderer.send('window:new-private'),
