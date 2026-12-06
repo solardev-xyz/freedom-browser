@@ -11,10 +11,14 @@
 // scripts/after-pack.js places beside the binaries that import them (#563).
 //
 // Two things can make that entry wrong, and this checks both: a service
-// release that links the runtime dynamically again (its .exe then imports
-// vcruntime140.dll or the UCRT's api-ms-win-crt-* DLLs), and an audit entry
-// that stops naming one of the four. The import table is read with
-// after-pack's own reader (win-vcruntime.js), not a second PE parser.
+// release that links the runtime dynamically again (its .exe then imports or
+// delay-loads vcruntime140.dll, the UCRT's api-ms-win-crt-* DLLs, or a debug
+// build of either), and an audit entry that stops saying what it has to: the
+// four executables, what they carry, the Windows-only scope, the terms'
+// sources and the finding that no notice is required. Both import tables are
+// read with after-pack's own reader (win-vcruntime.js), not a second PE
+// parser, and the guard fails closed: a table it can't follow, or an empty
+// one, is a failure, since each of the four imports Windows' own DLLs.
 
 const fs = require('fs');
 const path = require('path');
@@ -22,14 +26,19 @@ const { readPeImports } = require('./win-vcruntime');
 
 const REPO_ROOT = path.join(__dirname, '..');
 
-// The DLLs a dynamically linked MSVC runtime is imported from: the Visual C++
-// runtime (vcruntime140*, msvcp140*, concrt140, vccorlib140) and the Universal
-// CRT (ucrtbase.dll, and the api-ms-win-crt-* API sets that forward to it).
+// The DLLs a dynamically linked Microsoft C runtime is imported from, release
+// and debug builds alike: the Visual C++ runtime (vcruntime140, its _1 and
+// _threads companions, msvcp140 and its _1, _2, _atomic_wait and
+// _codecvt_ids parts, concrt140, vccorlib140, each also with a `d`), the
+// Universal CRT (ucrtbase, ucrtbased, and the api-ms-win-crt-* API sets that
+// forward to it), and the older msvcrt and msvcrNNN runtimes. Matched by
+// family and version prefix, so a new companion DLL is caught too; Windows'
+// own msvcp_win.dll has no version and is not matched.
 // after-pack's VC_RUNTIME_DLL leaves the UCRT out on purpose, since Windows
 // 10/11 carry it and nothing needs shipping; here it counts, because a binary
 // importing it no longer carries the static UCRT the entry names.
 const MSVC_RUNTIME_IMPORT =
-  /^(vcruntime140(_\w+)?|msvcp140(_\w+)?|concrt140|vccorlib140|ucrtbase|api-ms-win-crt-[a-z0-9-]+)\.dll$/i;
+  /^(vcruntime\d+|msvcp\d+|msvcr(t|\d+)|concrt\d+|vccorlib\d+|ucrtbase|api-ms-win-crt-)[\w-]*\.dll$/i;
 
 // The four freedom-core services the browser ships, each with its pin and the
 // win-x64 executable its fetch script installs (win-arm64 is a copy of it).
@@ -90,22 +99,43 @@ function runtimeImports(imports) {
   return imports.filter((name) => MSVC_RUNTIME_IMPORT.test(name));
 }
 
-const readImportsFromFile = (file) => readPeImports(fs.readFileSync(file));
+/**
+ * Both import tables of the PE file at `file`, as { imports, delayImports },
+ * or null when it is not a PE image. Throws on a table it can't follow.
+ */
+function readImportTables(file) {
+  const buf = fs.readFileSync(file);
+  const imports = readPeImports(buf, { strict: true });
+  if (imports === null) return null;
+  return { imports, delayImports: readPeImports(buf, { delayLoad: true, strict: true }) };
+}
 
 /**
  * Why the static entry is wrong for `service`'s executable, or null when it
- * imports no MSVC runtime DLL. `readImports(file)` defaults to after-pack's
- * reader; the unit tests pass their own.
+ * imports and delay-loads no MSVC runtime DLL. `readImports(file)` defaults to
+ * readImportTables; the unit tests pass their own.
  */
-function checkServiceImports(
-  service,
-  { root = REPO_ROOT, readImports = readImportsFromFile } = {}
-) {
+function checkServiceImports(service, { root = REPO_ROOT, readImports = readImportTables } = {}) {
   const exe = executablePath(service);
-  const imports = readImports(path.join(root, exe));
   const tag = pinnedTag(service, root);
-  if (imports === null) return `${exe} (${tag}) is not a Windows PE executable`;
-  const dlls = runtimeImports(imports);
+  const unknown = "so the guard can't tell a static runtime from a dynamic one";
+  let tables;
+  try {
+    tables = readImports(path.join(root, exe));
+  } catch (err) {
+    return `${exe} (${tag}): its import tables can't be read (${err.message}), ${unknown}`;
+  }
+  if (tables === null) return `${exe} (${tag}) is not a Windows PE executable`;
+  if (tables.imports.length === 0) {
+    return (
+      `${exe} (${tag}) has an empty import table, where each of the four imports ` +
+      `Windows' own DLLs (kernel32.dll at least), ${unknown}`
+    );
+  }
+  const dlls = [
+    ...runtimeImports(tables.imports),
+    ...runtimeImports(tables.delayImports).map((name) => `${name} (delay-loaded)`),
+  ];
   if (dlls.length === 0) return null;
   return (
     `${exe} (${tag}) imports ${dlls.join(', ')}: it links Microsoft's runtime ` +
@@ -120,52 +150,108 @@ function checkServiceImports(
   );
 }
 
-/** A block of an audit file: from its first line to the next one at its indent. */
+/** A block of an audit file: from the line `firstLine` finds to `nextBlock`. */
 function block(text, firstLine, nextBlock) {
-  const start = text.indexOf(firstLine);
-  if (start < 0) return null;
-  const rest = text.slice(start + firstLine.length);
+  const found = firstLine.exec(text);
+  if (!found) return null;
+  const rest = text.slice(found.index + found[0].length);
   const end = rest.search(nextBlock);
-  return firstLine + (end < 0 ? rest : rest.slice(0, end));
+  return found[0] + (end < 0 ? rest : rest.slice(0, end));
 }
 
-/** The static entry's text in each audit file, or null where it is missing. */
+/**
+ * The static entry in each audit file, or null where it is missing: its text,
+ * and for licenses-audit.json the entry itself. Found by its name alone, so a
+ * changed scope in the heading reads as a missing scope, not a missing entry.
+ */
 function staticEntries({ notices, auditDoc, audit }) {
   const json = [...(audit.dependencies ?? [])].find(
     (entry) => entry.name === STATIC_ENTRY['licenses-audit.json']
   );
+  const notice = block(
+    notices,
+    /^Microsoft Visual C\+\+ runtime, statically linked\b.*$/m,
+    /\n(?=\S)/
+  );
+  const bullet = block(
+    auditDoc,
+    /^- \*\*Microsoft Visual C\+\+ runtime, statically linked\*\*.*$/m,
+    /\n(?=- |\n|$)/
+  );
   return {
-    // NOTICES: the heading and its indented lines.
-    NOTICES: block(notices, `\n${STATIC_ENTRY.NOTICES}\n`, /\n(?=\S)/),
-    // LICENSE_AUDIT.md: the bullet and its sub-bullets.
-    'LICENSE_AUDIT.md': block(
-      auditDoc,
-      `\n- ${STATIC_ENTRY['LICENSE_AUDIT.md']}:`,
-      /\n(?=- |\n|$)/
-    ),
-    'licenses-audit.json': json ? JSON.stringify(json) : null,
+    NOTICES: notice === null ? null : { text: notice },
+    'LICENSE_AUDIT.md': bullet === null ? null : { text: bullet },
+    'licenses-audit.json': json ? { text: JSON.stringify(json), entry: json } : null,
   };
 }
 
 /**
+ * What every static entry has to say, by key phrase rather than sentence, so
+ * rewording keeps it: `strip` removes every phrase `holds` accepts (the tests'
+ * mutations use it). licenses-audit.json states the no-notice finding in its
+ * structured field, `license.notice_required: false`.
+ */
+const FACTS = [
+  {
+    fact: 'the Windows-only scope',
+    holds: (text) => /Windows (builds )?only/i.test(text),
+    strip: /Windows (builds )?only/gi,
+  },
+  {
+    fact: 'the static C runtime (libcmt, libvcruntime)',
+    holds: (text) => /libcmt|libvcruntime|(?<!Universal )\bC runtime\b/i.test(text),
+    strip: /libcmt|libvcruntime|(?<!Universal )\bC runtime\b/gi,
+  },
+  {
+    fact: 'the static Universal C Runtime (libucrt)',
+    holds: (text) => /libucrt|Universal C Runtime/i.test(text),
+    strip: /libucrt|Universal C Runtime/gi,
+  },
+  {
+    fact: "the terms' sources, Visual Studio and the Windows SDK",
+    holds: (text) => /Visual Studio/.test(text) && /Windows SDK/.test(text),
+    strip: /Visual Studio|Windows SDK/g,
+  },
+  {
+    fact: 'the finding that no notice is required',
+    holds: (text, entry) =>
+      entry
+        ? entry.license?.notice_required === false
+        : /\bno notice\b|\b(neither|nor)\b[^.]*\b(asks?|requires?)\b[^.]*\bnotice/i.test(text),
+    strip: /\bno notice\b|\b(neither|nor)\b[^.]*\b(asks?|requires?)\b[^.]*\bnotice/gi,
+  },
+];
+
+/** What freedom-colibrid's line has to say besides the rest. */
+const CXX = {
+  fact: 'the static C++ standard library (libcpmt)',
+  holds: (text) => /C\+\+ standard library|libcpmt/.test(text),
+  strip: /C\+\+ standard library|libcpmt/g,
+};
+
+/**
  * What each audit file's static entry fails to say, as
- * [{ file, service?, missing }]: the entry itself, a service's executable, or
- * freedom-colibrid's static C++ standard library.
+ * [{ file, service?, missing }]: the entry itself, a service's executable, a
+ * fact from FACTS, or freedom-colibrid's static C++ standard library.
  */
 function auditFindings(texts) {
   const findings = [];
-  for (const [file, entry] of Object.entries(staticEntries(texts))) {
-    if (entry === null) {
+  for (const [file, found] of Object.entries(staticEntries(texts))) {
+    if (found === null) {
       findings.push({ file, missing: `the entry "${STATIC_ENTRY[file]}"` });
       continue;
     }
+    const { text, entry } = found;
     for (const service of SERVICES) {
-      if (!entry.includes(`${service.name}.exe`)) {
+      if (!text.includes(`${service.name}.exe`)) {
         findings.push({ file, service: service.name, missing: `${service.name}.exe` });
       }
-      if (service.cxx && !/C\+\+ standard library/.test(entry)) {
-        findings.push({ file, service: service.name, missing: 'the static C++ standard library' });
+      if (service.cxx && !CXX.holds(text)) {
+        findings.push({ file, service: service.name, missing: CXX.fact });
       }
+    }
+    for (const { fact, holds } of FACTS) {
+      if (!holds(text, entry)) findings.push({ file, missing: fact });
     }
   }
   return findings;
@@ -186,9 +272,12 @@ module.exports = {
   SERVICES,
   STATIC_ENTRY,
   DLL_ENTRY,
+  FACTS,
+  CXX,
   executablePath,
   pinnedTag,
   runtimeImports,
+  readImportTables,
   checkServiceImports,
   staticEntries,
   auditFindings,

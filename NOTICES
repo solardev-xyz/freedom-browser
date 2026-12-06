@@ -176,10 +176,10 @@ Microsoft Visual C++ runtime, statically linked (Windows builds only)
   static C++ standard library (libcpmt), which freedom-core's Windows
   release builds link into each executable. No runtime DLL ships for them.
   Copyright (c) Microsoft Corporation. All rights reserved.
-  The C runtime and C++ library come with Microsoft Visual Studio, under
-  its license terms; the Universal C Runtime comes with the Windows SDK,
-  whose license terms let its static .lib files ship linked into a
-  program. Neither asks for a notice: this entry is a record.
+  The C runtime and C++ library come with Microsoft Visual Studio; the
+  Universal C Runtime comes with the Windows SDK, whose license terms let
+  its static .lib files ship linked into a program. Neither set of terms
+  asks for a notice: this entry is a record.
   https://learn.microsoft.com/cpp/c-runtime-library/crt-library-features
   https://learn.microsoft.com/legal/windows-sdk/redist
 

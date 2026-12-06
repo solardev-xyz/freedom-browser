@@ -1,16 +1,21 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const {
   MSVC_RUNTIME_IMPORT,
   SERVICES,
   STATIC_ENTRY,
+  FACTS,
+  CXX,
   executablePath,
   pinnedTag,
+  readImportTables,
   checkServiceImports,
   auditFindings,
   readAuditTexts,
 } = require('./check-static-msvc-runtime');
+const { fakePe, IMPORT_DIRECTORY_RVA } = require('../test/helpers/fake-pe');
 
 const REPO_ROOT = path.join(__dirname, '..');
 
@@ -43,8 +48,8 @@ describe('the pinned service executables carry the static runtime the audit name
   }
 });
 
-describe("the audit's static entry names each service", () => {
-  it("in NOTICES, LICENSE_AUDIT.md and licenses-audit.json, with freedom-colibrid's C++ library", () => {
+describe("the audit's static entry says what it has to", () => {
+  it("in NOTICES, LICENSE_AUDIT.md and licenses-audit.json, freedom-colibrid's C++ library included", () => {
     expect(auditFindings(readAuditTexts())).toEqual([]);
   });
 
@@ -61,25 +66,43 @@ describe("the audit's static entry names each service", () => {
   });
 });
 
-describe('the guard itself', () => {
+describe('the import guard', () => {
   const cored = SERVICES.find((s) => s.name === 'freedom-cored');
   const colibrid = SERVICES.find((s) => s.name === 'freedom-colibrid');
+  const windowsOnly = ['kernel32.dll', 'api-ms-win-core-synch-l1-2-0.dll', 'ntdll.dll'];
+  const tables =
+    (imports, delayImports = []) =>
+    () => ({ imports, delayImports });
 
-  it('matches the Visual C++ runtime and the Universal CRT, and nothing else', () => {
+  it('matches every release and debug runtime DLL, and none of Windows own', () => {
     for (const name of [
       'VCRUNTIME140.dll',
       'vcruntime140_1.dll',
+      'vcruntime140_threads.dll',
       'msvcp140.dll',
+      'msvcp140_1.dll',
+      'msvcp140_2.dll',
       'MSVCP140_ATOMIC_WAIT.dll',
+      'msvcp140_codecvt_ids.dll',
       'concrt140.dll',
+      'vccorlib140.dll',
       'ucrtbase.dll',
       'api-ms-win-crt-runtime-l1-1-0.dll',
       'API-MS-WIN-CRT-HEAP-L1-1-0.DLL',
+      'vcruntime140d.dll',
+      'vcruntime140_1d.dll',
+      'msvcp140d.dll',
+      'msvcp140d_atomic_wait.dll',
+      'concrt140d.dll',
+      'vccorlib140d.dll',
+      'ucrtbased.dll',
+      'msvcrt.dll',
+      'msvcr120.dll',
     ]) {
       expect(name).toMatch(MSVC_RUNTIME_IMPORT);
     }
     // What the four pinned executables import (read with after-pack's
-    // reader on 2026-12-06): Windows itself, never the runtime.
+    // reader on 2026-12-06), and Windows' own C++ library: never the runtime.
     for (const name of [
       'kernel32.dll',
       'ntdll.dll',
@@ -93,21 +116,22 @@ describe('the guard itself', () => {
       'crypt32.dll',
       'oleaut32.dll',
       'secur32.dll',
+      'msvcp_win.dll',
     ]) {
       expect(name).not.toMatch(MSVC_RUNTIME_IMPORT);
     }
   });
 
   it('passes an executable whose imports are Windows alone', () => {
-    const readImports = () => ['kernel32.dll', 'api-ms-win-core-synch-l1-2-0.dll', 'ntdll.dll'];
-    expect(checkServiceImports(cored, { readImports })).toBeNull();
+    expect(checkServiceImports(cored, { readImports: tables(windowsOnly) })).toBeNull();
   });
 
   it('fails a service that imports VCRUNTIME140.dll, and says which entry to change', () => {
     // Mutation: the import reader answers as it would for a release built
     // without +crt-static.
-    const readImports = () => ['kernel32.dll', 'VCRUNTIME140.dll'];
-    const finding = checkServiceImports(cored, { readImports });
+    const finding = checkServiceImports(cored, {
+      readImports: tables(['kernel32.dll', 'VCRUNTIME140.dll']),
+    });
     expect(finding).toContain('freedom-cored-bin/win-x64/freedom-cored.exe');
     expect(finding).toContain('VCRUNTIME140.dll');
     expect(finding).toContain(`NOTICES' "${STATIC_ENTRY.NOTICES}"`);
@@ -116,10 +140,56 @@ describe('the guard itself', () => {
     expect(finding).toContain('"Microsoft Visual C++ runtime (Windows builds only)"');
   });
 
+  // Mutation: a debug build's runtime.
+  it.each([
+    'vcruntime140d.dll',
+    'msvcp140d.dll',
+    'ucrtbased.dll',
+    'concrt140d.dll',
+    'vccorlib140d.dll',
+  ])('fails a service that imports the debug runtime %s', (dll) => {
+    expect(checkServiceImports(cored, { readImports: tables(['kernel32.dll', dll]) })).toMatch(
+      new RegExp(
+        `^freedom-cored-bin/win-x64/freedom-cored\\.exe \\(cored-v[^)]+\\) imports ${dll.replace('.', '\\.')}:`
+      )
+    );
+  });
+
   it('fails a service that imports the Universal CRT alone', () => {
-    const readImports = () => ['kernel32.dll', 'api-ms-win-crt-runtime-l1-1-0.dll', 'ucrtbase.dll'];
+    const readImports = tables([
+      'kernel32.dll',
+      'api-ms-win-crt-runtime-l1-1-0.dll',
+      'ucrtbase.dll',
+    ]);
     expect(checkServiceImports(colibrid, { readImports })).toMatch(
       /^freedom-colibrid-bin\/win-x64\/freedom-colibrid\.exe \(colibrid-v[^)]+\) imports api-ms-win-crt-runtime-l1-1-0\.dll, ucrtbase\.dll:/
+    );
+  });
+
+  it('fails a service that delay-loads the runtime, with nothing in its import table', () => {
+    // Mutation: the runtime only in the delay-import table.
+    const finding = checkServiceImports(cored, {
+      readImports: tables(windowsOnly, ['vcruntime140.dll']),
+    });
+    expect(finding).toMatch(
+      /freedom-cored\.exe \(cored-v[^)]+\) imports vcruntime140\.dll \(delay-loaded\):/
+    );
+  });
+
+  it('fails closed on an empty import table', () => {
+    // Mutation: the reader finds no imports at all, which none of the four
+    // has; a parse that lost the table must not read as static.
+    expect(checkServiceImports(cored, { readImports: tables([]) })).toMatch(
+      /freedom-cored\.exe \(cored-v[^)]+\) has an empty import table.*can't tell a static runtime from a dynamic one/
+    );
+  });
+
+  it('fails closed on import tables it cannot read', () => {
+    const readImports = () => {
+      throw new Error("the import directory's table address can't be followed");
+    };
+    expect(checkServiceImports(cored, { readImports })).toMatch(
+      /freedom-cored\.exe \(cored-v[^)]+\): its import tables can't be read \(the import directory's table address can't be followed\)/
     );
   });
 
@@ -129,17 +199,71 @@ describe('the guard itself', () => {
     );
   });
 
+  describe("reading the files with after-pack's reader", () => {
+    let dir;
+    const write = (name, buf) => {
+      const file = path.join(dir, name);
+      fs.writeFileSync(file, buf);
+      return file;
+    };
+    beforeEach(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), 'static-msvc-runtime-'));
+    });
+    afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    it('reads both tables', () => {
+      const file = write('a.exe', fakePe(['KERNEL32.dll'], { delay: ['VCRUNTIME140.dll'] }));
+      expect(readImportTables(file)).toEqual({
+        imports: ['kernel32.dll'],
+        delayImports: ['vcruntime140.dll'],
+      });
+      expect(checkServiceImports(cored, { readImports: () => readImportTables(file) })).toMatch(
+        /imports vcruntime140\.dll \(delay-loaded\):/
+      );
+    });
+
+    it('reads an image with no delay-import directory as delay-loading nothing', () => {
+      const file = write('b.exe', fakePe(['kernel32.dll']));
+      expect(readImportTables(file)).toEqual({ imports: ['kernel32.dll'], delayImports: [] });
+    });
+
+    it('throws on an import directory it cannot follow, which the guard reports', () => {
+      const buf = fakePe(['kernel32.dll']);
+      buf.writeUInt32LE(0x9000, IMPORT_DIRECTORY_RVA);
+      const file = write('c.exe', buf);
+      expect(() => readImportTables(file)).toThrow(/can't be followed/);
+      expect(checkServiceImports(cored, { readImports: () => readImportTables(file) })).toMatch(
+        /its import tables can't be read/
+      );
+    });
+
+    it('is null for a file that is not a PE image', () => {
+      expect(readImportTables(write('d.exe', Buffer.from('\x7fELF', 'latin1')))).toBeNull();
+    });
+  });
+});
+
+describe('the audit-text guard', () => {
+  const TEXT_FILES = { NOTICES: 'notices', 'LICENSE_AUDIT.md': 'auditDoc' };
+  const jsonEntry = (audit) =>
+    audit.dependencies.find((d) => d.name === STATIC_ENTRY['licenses-audit.json']);
+  /** The audit texts with licenses-audit.json's static entry rewritten by `edit`. */
+  const withJsonEntry = (texts, edit) => {
+    const audit = JSON.parse(JSON.stringify(texts.audit));
+    const entry = jsonEntry(audit);
+    const edited = edit(entry);
+    if (edited) Object.assign(entry, edited);
+    return { ...texts, audit };
+  };
+
   // Mutation: each audit file loses one service's name in turn.
   it.each(SERVICES.map((s) => s.name))('fails when the audit drops %s', (name) => {
     const texts = readAuditTexts();
     const without = (text) => text.split(`${name}.exe`).join('(dropped)');
-    const json = JSON.parse(JSON.stringify(texts.audit));
-    const entry = json.dependencies.find((d) => d.name === STATIC_ENTRY['licenses-audit.json']);
-    Object.assign(entry, JSON.parse(without(JSON.stringify(entry))));
     const dropped = auditFindings({
+      ...withJsonEntry(texts, (entry) => JSON.parse(without(JSON.stringify(entry)))),
       notices: without(texts.notices),
       auditDoc: without(texts.auditDoc),
-      audit: json,
     });
     expect(dropped).toEqual([
       { file: 'NOTICES', service: name, missing: `${name}.exe` },
@@ -165,15 +289,42 @@ describe('the guard itself', () => {
     ]);
   });
 
-  it("fails when the entry leaves out freedom-colibrid's C++ library", () => {
+  // Mutation: each fact leaves each text file's entry in turn.
+  const textCases = Object.keys(TEXT_FILES).flatMap((file) =>
+    [...FACTS, CXX].map((f) => [file, f.fact, f])
+  );
+  it.each(textCases)('fails when %s leaves out %s', (file, fact, f) => {
     const texts = readAuditTexts();
-    const auditDoc = texts.auditDoc.split('C++ standard library').join('C++ code');
-    expect(auditFindings({ ...texts, auditDoc })).toEqual([
-      {
-        file: 'LICENSE_AUDIT.md',
-        service: 'freedom-colibrid',
-        missing: 'the static C++ standard library',
-      },
+    const key = TEXT_FILES[file];
+    const stripped = { ...texts, [key]: texts[key].replace(f.strip, 'X') };
+    const expected =
+      f === CXX ? { file, service: 'freedom-colibrid', missing: fact } : { file, missing: fact };
+    expect(auditFindings(stripped)).toEqual([expected]);
+  });
+
+  // Mutation: each fact leaves licenses-audit.json's entry in turn; the
+  // no-notice finding is its structured field.
+  const jsonCases = [...FACTS, CXX]
+    .filter((f) => f.fact !== 'the finding that no notice is required')
+    .map((f) => [f.fact, f]);
+  it.each(jsonCases)('fails when licenses-audit.json leaves out %s', (fact, f) => {
+    const texts = withJsonEntry(readAuditTexts(), (entry) =>
+      JSON.parse(JSON.stringify(entry).replace(f.strip, 'X'))
+    );
+    const expected =
+      f === CXX
+        ? { file: 'licenses-audit.json', service: 'freedom-colibrid', missing: fact }
+        : { file: 'licenses-audit.json', missing: fact };
+    expect(auditFindings(texts)).toEqual([expected]);
+  });
+
+  it.each([
+    ['says a notice is required', (entry) => void (entry.license.notice_required = true)],
+    ['drops notice_required', (entry) => void delete entry.license.notice_required],
+  ])('fails when licenses-audit.json %s', (_, edit) => {
+    const texts = withJsonEntry(readAuditTexts(), edit);
+    expect(auditFindings(texts)).toEqual([
+      { file: 'licenses-audit.json', missing: 'the finding that no notice is required' },
     ]);
   });
 
