@@ -317,6 +317,38 @@
       ]
     },
     {
+      "name": "Microsoft Visual C++ runtime, statically linked",
+      "version": "MSVC 14.52.37029 (Visual Studio Enterprise 2026 18.12) and Windows SDK 10.0.26100.0, as the four pinned service releases were built",
+      "type": "static-runtime",
+      "scope": "runtime",
+      "source": {
+        "ecosystem": "toolchain",
+        "url": "https://learn.microsoft.com/cpp/c-runtime-library/crt-library-features"
+      },
+      "license": {
+        "spdx": [],
+        "raw": "Proprietary (Microsoft Corporation). The C runtime (libcmt.lib, libvcruntime.lib) and C++ standard library (libcpmt.lib) under the Microsoft Visual Studio 2026 license terms; the Universal C Runtime (libucrt.lib) under the Microsoft Windows SDK license terms, whose REDIST.TXT list makes its static .lib files Distributable Code when built as part of a program.",
+        "license_files": [],
+        "notice_required": false
+      },
+      "version_pin": "the toolchain of freedom-core's Windows release builds (GitHub's windows-2025-vs2026 image 20261129.326.1) at the tags in scripts/fetch-freedom-cored.js, scripts/fetch-freedom-ipfsd.js, scripts/fetch-freedom-radicled.js and scripts/fetch-freedom-colibrid.js PINNED_RELEASE_TAG",
+      "bundled_with_app": true,
+      "linking_or_integration": "statically linked into freedom-cored.exe, freedom-ipfsd.exe, freedom-radicled.exe and freedom-colibrid.exe",
+      "risk": "yellow",
+      "issues": [
+        {
+          "kind": "notice",
+          "details": "Windows builds only (#1316). freedom-core's Windows release builds (x86_64-pc-windows-msvc, RUSTFLAGS -C target-feature=+crt-static, at cored-v0.39.0, ipfsd-v0.6.1, radicled-v0.4.1 and colibrid-v0.2.0) link Microsoft's C runtime (libcmt.lib, libvcruntime.lib) and Universal C Runtime (libucrt.lib) into freedom-cored.exe, freedom-ipfsd.exe, freedom-radicled.exe and freedom-colibrid.exe, and freedom-colibrid.exe also carries the static C++ standard library (libcpmt.lib): its C/C++ core is built /MT since the Colibri fork's 6feb0287, which the pinned fork commit 24d09519 contains. None of the four imports a Visual C++ or UCRT DLL (vcruntime140*, msvcp140*, api-ms-win-crt-*, ucrtbase.dll), read on 2026-12-06 from each pinned release's windows-amd64 archive with scripts/win-vcruntime.js's import reader, so scripts/after-pack.js places no runtime DLL beside them. Neither set of terms asks for a notice or attribution of Microsoft or its code: the NOTICES entry is a record. The services' own THIRD-PARTY-NOTICES stay as they are (decided): freedom-core's scripts/third-party-notices.py lists what Cargo links, and this audit records what Freedom ships.",
+          "recommended_fix": "Keep the entry true: scripts/check-static-msvc-runtime.test.js fails, naming the entries to change, if a pinned service executable imports a Visual C++ or UCRT DLL, or if NOTICES', LICENSE_AUDIT.md's or this entry stops naming one of the four. CI's e2e-desktop job runs it on Linux against all four pinned releases."
+        },
+        {
+          "kind": "distribution-terms",
+          "details": "The Visual Studio 2026 license terms make Distributable Code of the files on the Distributable List (https://aka.ms/vs/18/redistribution), which names the runtime DLLs and merge modules, not the static libraries; the terms say nothing about code linked from them. Microsoft's CRT documentation marks only the debug static libraries Not redistributable, and its deployment guide offers static linking as a way to deploy. The Windows SDK's REDIST.TXT (https://learn.microsoft.com/legal/windows-sdk/redist) names the UCRT's static .lib files, which may be distributed when built as part of a program. The terms' distribution requirements ask whoever distributes the code to add significant primary functionality, to require distributors and end users to agree to terms that protect it at least as much as the license, to indemnify Microsoft, to leave Microsoft's notices unaltered and, in the SDK's terms, to display a valid copyright notice on the programs.",
+          "recommended_fix": "Settle the distribution requirements together with freedom-core's license, which governs the four executables: the terms end users agree to, and the programs' copyright notice."
+        }
+      ]
+    },
+    {
       "name": "openlv (@openlv/core, @openlv/session, @openlv/signaling, @openlv/transport)",
       "version": "0.2.0",
       "type": "vendored-bundle",
