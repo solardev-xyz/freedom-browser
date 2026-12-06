@@ -1,0 +1,2 @@
+- Typed-data signature requests that define types the signed data doesn't use now go through, as in MetaMask ([#644](https://github.com/solardev-xyz/freedom-browser/issues/644))
+  - A Ledger is shown and sent only the types that are signed
