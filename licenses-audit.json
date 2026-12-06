@@ -327,14 +327,14 @@
       },
       "license": {
         "spdx": [],
-        "raw": "Proprietary (Microsoft Corporation). The C runtime (libcmt.lib, libvcruntime.lib) and C++ standard library (libcpmt.lib) come with Microsoft Visual Studio 2026, whose license terms grant redistribution of what its Distributable List names, and the list does not name them: the right to redistribute them linked into a program is unconfirmed. The Universal C Runtime (libucrt.lib) comes with the Windows SDK, whose REDIST.TXT list makes its static .lib files Distributable Code when built as part of a program.",
+        "raw": "Proprietary (Microsoft Corporation). The C runtime (libcmt.lib, libvcruntime.lib) and C++ standard library (libcpmt.lib) come with Microsoft Visual Studio 2026, whose license terms grant redistribution of what its Distributable List names, and the list does not name them; the maintainer accepted redistributing them linked into a program as standard practice (2026-12-06), resting on Microsoft's documentation, which presents static linking as a deployment method. The Universal C Runtime (libucrt.lib) comes with the Windows SDK, whose REDIST.TXT list makes its static .lib files Distributable Code when built as part of a program.",
         "license_files": [],
         "notice_required": false
       },
       "version_pin": "the toolchain of freedom-core's Windows release builds (GitHub's windows-2025-vs2026 image 20261129.326.1) at the tags in scripts/fetch-freedom-cored.js, scripts/fetch-freedom-ipfsd.js, scripts/fetch-freedom-radicled.js and scripts/fetch-freedom-colibrid.js PINNED_RELEASE_TAG",
       "bundled_with_app": true,
       "linking_or_integration": "statically linked into freedom-cored.exe, freedom-ipfsd.exe, freedom-radicled.exe and freedom-colibrid.exe",
-      "risk": "red",
+      "risk": "green",
       "issues": [
         {
           "kind": "notice",
@@ -343,8 +343,8 @@
         },
         {
           "kind": "unresolved-grant",
-          "details": "Release blocker. The Visual Studio 2026 license terms make Distributable Code of the files on the Distributable List (https://aka.ms/vs/18/redistribution), which names the runtime DLLs and merge modules, not the static libraries libcmt.lib, libvcruntime.lib and libcpmt.lib; the terms say nothing about code linked from them. Microsoft's CRT documentation marks only the debug static libraries Not redistributable, and its deployment guide offers static linking as a way to deploy, but documentation grants nothing. So no Microsoft license term or list grants the right to redistribute MSVC's static C runtime and C++ library linked into freedom-core's four Windows executables. The static UCRT is not part of this: the Windows SDK's REDIST.TXT (https://learn.microsoft.com/legal/windows-sdk/redist) names its static .lib files, which may be distributed when built as part of a program.",
-          "recommended_fix": "Before release, one of two: confirm Microsoft's right to redistribute libcmt.lib, libvcruntime.lib and libcpmt.lib linked into a program, in writing or in license terms; or switch the four services' Windows builds to the dynamic runtime, whose DLLs are on the Distributable List and which scripts/after-pack.js already places beside the binaries that import them (the guard then names the entries to move). Choosing freedom-core's license doesn't settle it: the right is Microsoft's to grant."
+          "details": "The Visual Studio 2026 license terms make Distributable Code of the files on the Distributable List (https://aka.ms/vs/18/redistribution), which names the runtime DLLs and merge modules, not the static libraries libcmt.lib, libvcruntime.lib and libcpmt.lib; the terms say nothing about code linked from them. Microsoft's CRT documentation marks only the debug static libraries Not redistributable, and its deployment guide offers static linking as a way to deploy. No Microsoft license term or list names MSVC's static C runtime and C++ library, so the right to redistribute them linked into freedom-core's four Windows executables rests on that documentation. The static UCRT is not part of this: the Windows SDK's REDIST.TXT (https://learn.microsoft.com/legal/windows-sdk/redist) names its static .lib files, which may be distributed when built as part of a program.",
+          "recommended_fix": "Decided by the maintainer (2026-12-06): accepted as standard practice, in the maintainer's words 're microsoft runtime: Accept it as standard practice.' Static linking is a deployment method Microsoft's documentation presents, so the four services stay statically linked and this is not a release blocker. The alternative was the dynamic runtime, whose DLLs are on the Distributable List and which scripts/after-pack.js already places beside the binaries that import them; if a service moves to it, the guard names the entries to move. Re-read the Visual Studio terms and Distributable List when freedom-core's Windows builds move to a new Visual Studio version."
         },
         {
           "kind": "distribution-terms",
@@ -1076,10 +1076,10 @@
     }
   ],
   "summary": {
-    "green": 280,
+    "green": 281,
     "yellow": 3,
     "orange": 5,
-    "red": 5,
+    "red": 4,
     "unknown": 0
   },
   "blockers": [
@@ -1089,13 +1089,6 @@
       "components": ["freedom-cored", "freedom-ipfsd", "freedom-radicled", "freedom-colibrid"],
       "details": "freedom-core has no license yet, and every build ships its four service binaries; nothing grants recipients the right to use or redistribute them, and for freedom-radicled nothing grants the modification and reverse engineering LGPL-2.1 section 6 asks for LibXDiff.",
       "resolution": "The maintainer chooses freedom-core's license (for freedom-radicled one that permits what LGPL-2.1 section 6 asks), and the four pins move to releases that carry it."
-    },
-    {
-      "id": "msvc-static-runtime-grant",
-      "kind": "unresolved-grant",
-      "components": ["Microsoft Visual C++ runtime, statically linked"],
-      "details": "freedom-core's four Windows executables link MSVC's static C runtime and C++ library (libcmt.lib, libvcruntime.lib, libcpmt.lib). Visual Studio's license grants redistribution of what its Distributable List names, and the list names only the runtime DLLs and merge modules, so no Microsoft term or list grants redistributing the static libraries linked into a program. Choosing freedom-core's license doesn't settle it. The static UCRT is covered by the Windows SDK's REDIST.TXT.",
-      "resolution": "Confirm Microsoft's right to redistribute them linked into a program, in writing or in license terms; or switch the four services' Windows builds to the dynamic runtime, whose DLLs are on the Distributable List and which scripts/after-pack.js places beside the binaries that import them."
     }
   ],
   "resolved_since_last_audit": [
@@ -1114,7 +1107,7 @@
   ],
   "verdict": {
     "status": "BLOCKED",
-    "message": "Not shippable until the two release blockers in blockers are resolved: freedom-core's license, not chosen yet, for freedom-cored, freedom-ipfsd, freedom-radicled and freedom-colibrid; and the right to redistribute MSVC's static C runtime and C++ library linked into their Windows builds. Otherwise compatible with distributing Freedom under MPL-2.0, provided NOTICES stays as written. No GPL/AGPL code ships: the unreferenced qrious bundle was removed in 0.8.5, and pdfjs-dist's GPL-2.0 Liberation Sans 1.x fonts are left out of the package in favour of OFL-licensed Liberation Sans 2.1.5 (#962). The weak copyleft that does ship is handled: MPL-2.0 packages are consumed unmodified and MPL-2.0 is Freedom's own license; the one MPL-2.0 crate the freedom-ipfsd binary links (attohttpc) ships in executable form, so NOTICES names its exact source (section 3.2(a)), as it does for the freedom-radicled binary's (colored); freedom-radicled links libgit2 (GPL-2.0 under libgit2's linking exception, so no GPL obligation reaches the binary) and the LGPL-2.1 LibXDiff it bundles, whose source and relinking pointers NOTICES carries (section 6's terms wait on freedom-core's license, as the binary's own license does); the LGPL-3.0 OpenLV stack ships as one standalone, regenerable vendor bundle containing no Freedom code, which is what makes LGPL section 4 relinking possible."
+    "message": "Not shippable until the release blocker in blockers is resolved: freedom-core's license, which no pinned release of freedom-cored, freedom-ipfsd, freedom-radicled or freedom-colibrid carries yet. Otherwise compatible with distributing Freedom under MPL-2.0, provided NOTICES stays as written. No GPL/AGPL code ships: the unreferenced qrious bundle was removed in 0.8.5, and pdfjs-dist's GPL-2.0 Liberation Sans 1.x fonts are left out of the package in favour of OFL-licensed Liberation Sans 2.1.5 (#962). The weak copyleft that does ship is handled: MPL-2.0 packages are consumed unmodified and MPL-2.0 is Freedom's own license; the one MPL-2.0 crate the freedom-ipfsd binary links (attohttpc) ships in executable form, so NOTICES names its exact source (section 3.2(a)), as it does for the freedom-radicled binary's (colored); freedom-radicled links libgit2 (GPL-2.0 under libgit2's linking exception, so no GPL obligation reaches the binary) and the LGPL-2.1 LibXDiff it bundles, whose source and relinking pointers NOTICES carries (section 6's terms wait on freedom-core's license, as the binary's own license does); the LGPL-3.0 OpenLV stack ships as one standalone, regenerable vendor bundle containing no Freedom code, which is what makes LGPL section 4 relinking possible."
   },
   "required_actions": [
     {
@@ -1154,8 +1147,8 @@
     },
     {
       "priority": "required",
-      "action": "Settle the right to redistribute MSVC's static runtime before release",
-      "details": "Release blocker. freedom-core's four Windows executables link MSVC's static C runtime and C++ library (libcmt.lib, libvcruntime.lib, libcpmt.lib), which Visual Studio's Distributable List does not name. Confirm Microsoft's right to redistribute them linked into a program, in writing or in license terms, or switch the services to the dynamic runtime, whose DLLs the list names and scripts/after-pack.js places beside the binaries that import them. Choosing freedom-core's license doesn't settle it. The static UCRT is covered by the Windows SDK's REDIST.TXT."
+      "action": "Keep the statically linked MSVC runtime's entry true",
+      "details": "freedom-core's four Windows executables link MSVC's static C runtime and C++ library (libcmt.lib, libvcruntime.lib, libcpmt.lib), which Visual Studio's Distributable List does not name. The maintainer accepted that as standard practice (2026-12-06), resting on Microsoft's documentation, which presents static linking as a deployment method. The static UCRT is covered by the Windows SDK's REDIST.TXT. scripts/check-static-msvc-runtime.test.js fails, naming the entries to change, if a pinned service starts importing the runtime DLLs, which the DLL entry covers. Re-read the Visual Studio terms and Distributable List when freedom-core's Windows builds move to a new Visual Studio version."
     },
     {
       "priority": "required",
