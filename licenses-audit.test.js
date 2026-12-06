@@ -720,6 +720,7 @@ describe('copyleft', () => {
       'radicled-v0.4.0': [['colored', '2.2.0']],
       'radicled-v0.4.1': [['colored', '2.2.0']],
       'radicled-v0.4.2': [['colored', '2.2.0']],
+      'radicled-v0.4.3': [['colored', '2.2.0']],
     },
     // None: every crate colibrid-v0.1.1's notices list is permissive, and
     // colibrid-v0.2.0's notices are byte-identical.
@@ -830,18 +831,66 @@ describe('audit files agree with each other', () => {
   // The MSVC static runtime was the second blocker until the maintainer
   // accepted it as standard practice (2026-12-06), so freedom-core's license
   // is the one left.
+  //
+  // freedom-core's license is MPL-2.0 (the maintainer's decision, 2026-12-06;
+  // freedom-core #620), and only its releases cut since carry it: from
+  // radicled-v0.4.3 every freedom-radicled archive holds freedom-core's
+  // LICENSE, byte-identical to Freedom's own. A service whose pin carries it
+  // records MPL-2.0 and leaves the blocker; the blocker stays, and the
+  // verdict BLOCKED, while any other pin carries none.
   const VERDICT_LINE = /^\*\*VERDICT: ([A-Z][A-Z ]+?)\b[^*]*\*\*/m;
   const redEntries = () =>
     [...audit.dependencies, ...(audit.assets ?? [])].filter((entry) => entry.risk === 'red');
   const MSVC_STATIC = staticMsvcEntry['licenses-audit.json'];
   const blockersOf = (name) => audit.blockers.filter((b) => b.components.includes(name));
+  const CORE_SERVICES = ['freedom-cored', 'freedom-ipfsd', 'freedom-radicled', 'freedom-colibrid'];
+  const LICENSED_CORE_SERVICES = new Set(['freedom-radicled']);
+  /** A freedom-core service's pinned tag and its NOTICES entry. */
+  const coreService = (name) => {
+    const meta = Object.values(EXTRA_RESOURCES).find((m) => m.auditName === name);
+    return {
+      pin: read(meta.pin.file).match(meta.pin.re)[1],
+      notice: notices.slice(notices.search(meta.noticeMatch)).split(/\n(?=\S)/)[0],
+    };
+  };
+  // What the audit said before freedom-core's license was chosen. True only
+  // in LICENSE_AUDIT.md's dated revision notes (its leading blockquote),
+  // which keep what was true on their date.
+  const PRE_DECISION =
+    /not chosen|still to be chosen|licen[sc]e (is )?pending|not selected yet|choose (a|freedom-core's) licen[sc]e|(has|have) no licen[sc]e yet|waits? on freedom-core's licen[sc]e/i;
 
-  it('lists the one release blocker: freedom-core has no license', () => {
+  it('lists the one release blocker: the freedom-core services whose pins carry no license', () => {
     expect(audit.blockers.map((b) => b.id)).toEqual(['freedom-core-license']);
-    for (const name of ['freedom-cored', 'freedom-ipfsd', 'freedom-radicled', 'freedom-colibrid']) {
-      expect({ name, kinds: blockersOf(name).map((b) => b.kind) }).toEqual({
+    for (const name of CORE_SERVICES) {
+      const licensed = LICENSED_CORE_SERVICES.has(name);
+      const { pin } = coreService(name);
+      const { license, issues } = auditByName.get(name);
+      // An unlicensed pin predates the license, and its fix is a pin update.
+      const fixes = issues
+        .filter((issue) => issue.kind === 'missing-license')
+        .map((issue) => issue.recommended_fix);
+      expect({
         name,
-        kinds: ['missing-license'],
+        kinds: blockersOf(name).map((b) => b.kind),
+        spdx: license.spdx,
+        files: license.license_files,
+        raw: license.raw.startsWith(
+          licensed
+            ? 'MPL-2.0: '
+            : `None in the pinned release: ${pin} predates freedom-core's license, MPL-2.0`
+        ),
+        fixes: fixes.map((fix) =>
+          fix.startsWith(
+            `Move the pin to a ${name} release that carries freedom-core's LICENSE (MPL-2.0)`
+          )
+        ),
+      }).toEqual({
+        name,
+        kinds: licensed ? [] : ['missing-license'],
+        spdx: licensed ? ['MPL-2.0'] : [],
+        files: licensed ? ['LICENSE'] : [],
+        raw: true,
+        fixes: licensed ? [] : [true],
       });
     }
     expect({ name: MSVC_STATIC, kinds: blockersOf(MSVC_STATIC).map((b) => b.kind) }).toEqual({
@@ -859,6 +908,80 @@ describe('audit files agree with each other', () => {
           recorded: true,
         });
       }
+    }
+  });
+
+  it("states each freedom-core service's license as its pin has it, in NOTICES and LICENSE_AUDIT.md", () => {
+    // freedom-core is MPL-2.0 since 2026-12-06. NOTICES is what a recipient
+    // reads: a licensed service's entry names MPL-2.0, its text (Freedom's
+    // own LICENSE, which the archives' copy is byte for byte) and its source
+    // at the pinned tag, as section 3.2(a) asks of an executable. An older
+    // pin's says it carries none and predates the license. LICENSE_AUDIT.md's
+    // inventory row and the service's License line say the same.
+    for (const name of CORE_SERVICES) {
+      const { pin, notice } = coreService(name);
+      const licensed = LICENSED_CORE_SERVICES.has(name);
+      const row = auditDoc.split('\n').find((l) => l.startsWith(`  - \`${name}\` (`)) ?? '';
+      const section = auditDoc.slice(auditDoc.indexOf(`\n### ${name} (`) + 1).split('\n### ')[0];
+      const licenseLine = section.split('\n').find((l) => l.startsWith('- **License:** ')) ?? '';
+      expect({
+        name,
+        mpl: /^ {2}License: Mozilla Public License 2\.0\b/m.test(notice),
+        text: notice.includes('resources/LICENSE'),
+        source:
+          !licensed ||
+          notice.includes(`https://github.com/solardev-xyz/freedom-core at the tag ${pin}`),
+        none: new RegExp(
+          `^ {2}License: none in this release, ${pin.replace(/\./g, '\\.')}, which predates\\s+` +
+            "freedom-core's choice of the Mozilla Public License 2\\.0\\b",
+          'm'
+        ).test(notice),
+        row: licensed
+          ? /; MPL-2\.0; see below$/.test(row)
+          : row.includes(
+              `the pinned \`${pin}\` predates freedom-core's MPL-2.0 and carries no license`
+            ),
+        license: licensed
+          ? licenseLine.startsWith("- **License:** MPL-2.0, freedom-core's license")
+          : licenseLine.startsWith('- **License:** none in the pinned release.') &&
+            licenseLine.includes(`\`${pin}\` predates it`),
+      }).toEqual({
+        name,
+        mpl: licensed,
+        text: licensed,
+        source: true,
+        none: !licensed,
+        row: true,
+        license: true,
+      });
+    }
+    const shipped = (pkg.build.extraResources ?? []).filter(
+      (r) => typeof r === 'object' && r.from === 'LICENSE' && r.to === 'LICENSE'
+    );
+    expect(shipped.length).toBe(1);
+    expect(read('LICENSE').split('\n')[0]).toBe('Mozilla Public License Version 2.0');
+  });
+
+  it("keeps no wording from before freedom-core's license was chosen, but in the dated notes", () => {
+    // Round 1 of #1455 left "not chosen yet", "license pending" and "Choose
+    // freedom-core's license" in all three files after the license was
+    // chosen. Every string value of licenses-audit.json is read, and every
+    // line of NOTICES and of LICENSE_AUDIT.md outside its dated notes.
+    const strings = (value) =>
+      typeof value === 'string'
+        ? [value]
+        : value && typeof value === 'object'
+          ? Object.values(value).flatMap(strings)
+          : [];
+    for (const [file, texts] of [
+      ['NOTICES', notices.split('\n')],
+      ['LICENSE_AUDIT.md', auditDoc.split('\n').filter((l) => !l.startsWith('>'))],
+      ['licenses-audit.json', strings(audit)],
+    ]) {
+      expect({ file, stale: texts.filter((text) => PRE_DECISION.test(text)) }).toEqual({
+        file,
+        stale: [],
+      });
     }
   });
 
