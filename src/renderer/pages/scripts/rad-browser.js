@@ -1127,7 +1127,14 @@ function getErrorMessage(resultOrError) {
   return 'Unknown error';
 }
 
+// The seed's line while it fetches: what the fetch is doing, and that it can
+// take a while. One seed's fetch of a repository of heartwood's size takes
+// about 5 minutes (#1448).
 function seedProgressText(status) {
+  return `${seedPhaseText(status)} A large repository can take several minutes.`;
+}
+
+function seedPhaseText(status) {
   const progress = status?.progress;
   switch (progress?.phase) {
     case 'resolving':
@@ -1177,6 +1184,26 @@ async function offerSeed() {
   seedOffered = true;
   seedBtn.addEventListener('click', seedRepository);
   window.freedomAPI?.onSettingsUpdated?.(() => refreshSeedOffer());
+}
+
+// How long the page waits for the seed's last status before it stops
+// watching. Main bounds a user's seed at 15 minutes (radicle-manager.js,
+// SEED_FETCH_TIMEOUT_MS), the service answers within 30 s of that, and
+// main's hang watchdog 15 s later: past all three, main has told the page.
+const SEED_WATCH_MS = 17 * 60 * 1000;
+
+// Whether storage has the repository now, by main's status read, which asks
+// storage again (`inStorage`). A fetch can land after its own failure: one
+// past its deadline goes on in the service (#1448). One read, when a seed
+// ends otherwise, so a retry after an earlier fetch landed opens the
+// repository rather than failing.
+async function repositoryInStorage(requestedRid) {
+  try {
+    const result = await window.freedomAPI?.getRadicleSeedStatus?.(requestedRid);
+    return result?.success === true && result.status?.inStorage === true;
+  } catch {
+    return false;
+  }
 }
 
 async function seedRepository() {
@@ -1237,9 +1264,13 @@ async function seedRepository() {
         rejectTerminal(
           new Error('The fetch is still running in the background — reload this page later')
         ),
-      240_000
+      SEED_WATCH_MS
     );
-    await terminal;
+    try {
+      await terminal;
+    } catch (err) {
+      if (!(await repositoryInStorage(requestedRid))) throw err;
+    }
     seedStatus.className = 'seed-status show success';
     seedStatus.textContent = 'Repository fetched! Reloading…';
     setTimeout(() => window.location.reload(), 800);

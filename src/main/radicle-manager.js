@@ -622,6 +622,16 @@ function getSeederCount(rid) {
   return embedded.callScoped('seeders', { rid }, async (info) => info?.seeding);
 }
 
+// A user's seed or sync: the bound on its `rad.clone` (#1448). One seed's
+// fetch of a repository of heartwood's size takes about 5 minutes, and
+// libradicle uses the bound for each peer too (`FetchPolicy::from_timeout`),
+// not only for the whole clone. A fetch can't be cancelled once it runs: past
+// its bound it goes on and lands in storage, so a shorter bound only reports
+// a failure while the work goes on. The service's own deadline is this + 30 s,
+// and main's hang watchdog 15 s past that (radicled-client.js). The background
+// clone of Freedom's own repository keeps its 120 s (connectAndSeedDefault).
+const SEED_FETCH_TIMEOUT_MS = 15 * 60 * 1000;
+
 // The fetch: `rad.clone` with its `rad.progress` events (radicle-embedded.js), whose peer failures past 8
 // may come folded into one summary (seed-status.js).
 function startTrackedFetch(rid, onStatus) {
@@ -637,7 +647,7 @@ function startTrackedFetch(rid, onStatus) {
   };
   const status = seedStatus.startFetch(rid, {
     fetchRepo: (value, onProgress) =>
-      embedded.cloneRepoWithProgress(value, 120000, onProgress),
+      embedded.cloneRepoWithProgress(value, SEED_FETCH_TIMEOUT_MS, onProgress),
     getSeeders: getSeederCount,
     onStatus: publishStatus,
   });
@@ -1338,6 +1348,7 @@ module.exports = {
   getSeedFetchStatus,
   unsubscribeSeedStatus,
   refetchRepository,
+  SEED_FETCH_TIMEOUT_MS,
   validateAndNormalizeRid,
   getNodeAlias,
   setNodeAlias,

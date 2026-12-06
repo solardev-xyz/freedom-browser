@@ -18,6 +18,8 @@
  *   `blob_at` (B8), and the raw endpoint's from one `rad.blob` (B17);
  * - `radicle-network.json`: the background network start, each clone's
  *   progress and end, and what the service's progress queue writes (B9);
+ *   and a user's seed's clone has 15 minutes, radicle-manager.js's
+ *   SEED_FETCH_TIMEOUT_MS, where the vectors recorded 120 s (#1448);
  * - `radicle-import.json`: `importGitHubRepo` whole over the one-shot
  *   import process (B14).
  *
@@ -300,6 +302,9 @@ const networkVectors = vectors['radicle-network.json'];
  */
 function serviceCalls(addonCalls) {
   const out = [];
+  // A user's seed (the clone with progress) has SEED_FETCH_TIMEOUT_MS since
+  // #1448; the background clone keeps the 120 s the vectors recorded.
+  const SEED_FETCH_TIMEOUT_MS = 900_000;
   for (const { export: name, args } of addonCalls) {
     switch (name) {
       case 'connectSeeds':
@@ -314,7 +319,7 @@ function serviceCalls(addonCalls) {
       case 'cloneRepoWithProgress':
         out.push({
           method: 'rad.clone',
-          params: { rid: args[0], timeout_ms: args[1], progress: true },
+          params: { rid: args[0], timeout_ms: SEED_FETCH_TIMEOUT_MS, progress: true },
         });
         break;
       case 'listRepos':
@@ -468,6 +473,28 @@ const mainLines = (lines) => lines.filter((line) => !line.startsWith('[RadicleEm
         );
       }
     );
+
+    // #1448's difference, as the vectors stand: each clone with progress
+    // was recorded with 120 s, and the background clone keeps it.
+    test("a seed's clone has 15 minutes where the vectors recorded 120 s; the background clone keeps its 120 s (#1448)", () => {
+      const clones = (name) =>
+        [...networkVectors.reports, ...networkVectors.progress]
+          .flatMap((c) => c.main.calls)
+          .filter((call) => call.export === name)
+          .map((call) => call.args[1]);
+      expect(clones('cloneRepoWithProgress').length).toBeGreaterThan(0);
+      expect(new Set(clones('cloneRepoWithProgress'))).toEqual(new Set([120000]));
+      expect(clones('cloneRepo').length).toBeGreaterThan(0);
+      expect(new Set(clones('cloneRepo'))).toEqual(new Set([120000]));
+      expect(
+        serviceCalls([{ export: 'cloneRepoWithProgress', args: [harness.RID, 120000] }])
+      ).toEqual([
+        { method: 'rad.clone', params: { rid: harness.RID, timeout_ms: 900_000, progress: true } },
+      ]);
+      expect(serviceCalls([{ export: 'cloneRepo', args: [harness.RID, 120000] }])).toEqual([
+        { method: 'rad.clone', params: { rid: harness.RID, timeout_ms: 120000, progress: false } },
+      ]);
+    });
 
     test("the service's own texts are the deliberate differences: a closed repository's, and the deadline's and the stop's", () => {
       const differ = networkVectors.results

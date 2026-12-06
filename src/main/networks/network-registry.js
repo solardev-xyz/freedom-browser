@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const log = require('../logger');
 const { writeFileAtomicSync } = require('../lib/atomic-file');
+const { parseJsonText } = require('../lib/json-text');
 const { migrateLegacyConfig } = require('./migration');
 
 // The unified source of chain + endpoint configuration. Three layers:
@@ -41,7 +42,7 @@ function writeUserFile(name, value) {
 // the user customizes something. Only genuine read/parse errors are logged.
 function readJson(filePath, fallback) {
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+    return parseJsonText(fs.readFileSync(filePath, 'utf-8'));
   } catch (err) {
     if (err.code !== 'ENOENT') {
       log.error(`[network-registry] failed to read ${filePath}: ${err.message}`);
@@ -311,7 +312,7 @@ function resolveUserConfig(builtinSources) {
   }
   if (rawConfig !== null) {
     try {
-      return JSON.parse(rawConfig);
+      return parseJsonText(rawConfig);
     } catch (err) {
       log.error(
         `[network-registry] network-config.json is corrupt, using defaults ` +
@@ -570,7 +571,7 @@ function getKeyedSources(role) {
 // it — a corrupt config was already not in effect.
 function readUserConfig() {
   try {
-    return JSON.parse(fs.readFileSync(userDataPath('network-config.json'), 'utf-8'));
+    return parseJsonText(fs.readFileSync(userDataPath('network-config.json'), 'utf-8'));
   } catch {
     return { networks: {}, endpointSources: {}, removedSources: [] };
   }
