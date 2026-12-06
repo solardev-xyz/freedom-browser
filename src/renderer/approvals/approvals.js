@@ -133,7 +133,7 @@
 
   const WAITING_COPY = Object.freeze({
     ledger: 'Confirm on your Ledger…',
-    remote: 'Confirm on your phone: its code is in the sidebar…',
+    remote: 'Confirm on your phone…',
   });
   // A page's prompt, or a Safe board's owner (APS-3b): the wallet's other
   // prompts are answered once their token is minted, and the chrome's screen

@@ -11,9 +11,11 @@ const {
   WEBVIEW_CHANNEL_TIERS,
   PAGE_CHANNELS,
   APPROVALS_CHANNELS,
+  PHONE_CHANNELS,
   CHROME_INDEX,
   PAGES_DIR,
   APPROVALS_HTML,
+  PHONE_HTML,
 } = policy;
 
 function makeEvent({ type = 'webview', url, subFrame = false, noFrame = false } = {}) {
@@ -156,6 +158,57 @@ describe('isSenderAllowed', () => {
       expect(isSenderAllowed(channel, chrome({ noFrame: true }))).toBe(false);
       // Any other channel still takes the chrome, page:decide included.
       expect(isSenderAllowed('page:decide', chrome())).toBe(true);
+    }
+  });
+
+  // freedom-core design 0012, "The phone panel (PHN-3)": the panel's own
+  // top frame only, never the chrome, a page or an internal page, which must
+  // not answer a phone job, mark one sent, or have a session's code drawn.
+  // Main then checks the exact view, and the job's own panel (phone-panel.js,
+  // bridge.js).
+  test("the phone channels take the phone panel's top frame and refuse the chrome", () => {
+    expect(PHONE_CHANNELS).toEqual(['phone:ready', 'phone:request-sent', 'phone:response', 'phone:qr']);
+    expect(PHONE_HTML).toBe(path.join(path.dirname(CHROME_INDEX), 'phone', 'phone.html'));
+    // The same list the panel's module names for its document.
+    expect(PHONE_CHANNELS).toEqual([...require('./wallet/remote/phone-panel').DOCUMENT_CHANNELS]);
+    const panel = (extra = {}) => makeEvent({ type: 'window', url: fileUrl(PHONE_HTML), ...extra });
+    const approvalsDoc = makeEvent({ type: 'window', url: fileUrl(APPROVALS_HTML) });
+    for (const channel of PHONE_CHANNELS) {
+      expect(WEBVIEW_CHANNEL_TIERS.has(channel)).toBe(false);
+      expect(isSenderAllowed(channel, panel())).toBe(true);
+      // The chrome, a page, an internal page, the approvals document, and the panel's file in a tab.
+      expect(isSenderAllowed(channel, chrome())).toBe(false);
+      expect(isSenderAllowed(channel, web())).toBe(false);
+      expect(isSenderAllowed(channel, page('settings.html'))).toBe(false);
+      expect(isSenderAllowed(channel, approvalsDoc)).toBe(false);
+      expect(isSenderAllowed(channel, makeEvent({ type: 'webview', url: fileUrl(PHONE_HTML) }))).toBe(false);
+      // A sub-frame, a frame gone or detached, and a copy elsewhere on disk.
+      expect(isSenderAllowed(channel, panel({ subFrame: true }))).toBe(false);
+      expect(isSenderAllowed(channel, panel({ noFrame: true }))).toBe(false);
+      const detached = panel();
+      detached.senderFrame.detached = true;
+      expect(isSenderAllowed(channel, detached)).toBe(false);
+      expect(isSenderAllowed(channel, makeEvent({ type: 'window', url: fileUrl('/tmp/renderer/phone/phone.html') }))).toBe(false);
+      expect(isSenderAllowed(channel, makeEvent({ type: 'window', url: 'https://evil.example/phone/phone.html' }))).toBe(false);
+    }
+    // The panel reaches nothing else: not the chrome's connect call, not the
+    // wallet's, not the approvals document's.
+    for (const channel of [
+      'remote-signer:connect',
+      'remote-signer:connect-cancel',
+      'wallet:add-remote-wallet',
+      'wallet:generate-qr',
+      'approvals:decide',
+      'page:approvals-anchor',
+      'settings:get',
+    ]) {
+      expect(isSenderAllowed(channel, panel())).toBe(false);
+    }
+    // The connect call and its cancel are the chrome's; no page reaches them.
+    for (const channel of ['remote-signer:connect', 'remote-signer:connect-cancel']) {
+      expect(isSenderAllowed(channel, chrome())).toBe(true);
+      expect(isSenderAllowed(channel, web())).toBe(false);
+      expect(isSenderAllowed(channel, page('settings.html'))).toBe(false);
     }
   });
 

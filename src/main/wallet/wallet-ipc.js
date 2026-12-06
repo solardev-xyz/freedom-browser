@@ -739,6 +739,18 @@ function registerWalletIpc() {
   // signatures), sign one owner per user action, execute as its own
   // idempotent step, render from state. Half-signed transactions are the
   // core's (safe-pending.json); signature failures never destroy them.
+  // A Safe owner's phone step the chrome starts (freedom-core design 0012,
+  // "The phone panel (PHN-3)", tier 1's "One per window"): at most one open
+  // per window, across its Safes and both calls; another is refused
+  // REMOTE_BUSY at once, before anything is opened or any Safe held. A step
+  // the approvals document's board starts doesn't pass here.
+  const chromeStep = (ownerIndex, fn) => {
+    const owner = ownerIndex ?? undefined;
+    if (owner === undefined || !require('./safe/phone-owners').isPhoneOwner(owner)) return fn();
+    const { requestWindowId } = require('../windows/request-window');
+    return require('./remote/bridge').withChromeSafeStep(requestWindowId(), fn);
+  };
+
   const safeStateHandler = (fn) => async (_event, ...args) => {
     try {
       const state = await fn(...args);
@@ -788,7 +800,9 @@ function registerWalletIpc() {
         discardConfirmation(authorization.confirmation);
         throw notAuthorized('this transaction needs no new confirmation');
       }
-      return signSafePending(safeIndex, ownerIndex ?? undefined, { safeTxHash: shownSafeTx(shownHash) });
+      return chromeStep(ownerIndex, () =>
+        signSafePending(safeIndex, ownerIndex ?? undefined, { safeTxHash: shownSafeTx(shownHash) })
+      );
     })
   );
 
@@ -865,7 +879,7 @@ function registerWalletIpc() {
     'wallet:safe-message-sign',
     safeStateHandler((safeIndex, ownerIndex, token) => {
       const { sign } = require('./safe/core-messages');
-      return sign(safeIndex, ownerIndex, token);
+      return chromeStep(ownerIndex, () => sign(safeIndex, ownerIndex, token));
     })
   );
 

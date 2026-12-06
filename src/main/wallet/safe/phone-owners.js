@@ -6,8 +6,9 @@
  * SafeMessage, by main's own record of the owner (a phone's, `remote`).
  *
  * - **The step opens the job.** `safe.sign_owner` or `safe.message_sign`
- *   goes with `target`, the webContents id of the chrome main relays to
- *   (remote/bridge.js `phoneTarget`). After its checks and the Safe's
+ *   goes with `target`, the webContents id of the phone panel main relays
+ *   to (remote/bridge.js `phoneTarget`; freedom-core design 0012, "The
+ *   phone panel (PHN-3)"). After its checks and the Safe's
  *   verified reads the core opens a phone job of 0012's, bound to the
  *   SafeTx's or SafeMessage's hash and fc-safe's typed data, and answers `{
  *   phone: { job, expires_in_ms, request } }`. An owner that signed already
@@ -28,7 +29,7 @@
  *   SafeMessage's is main's own for the page's request it holds with the
  *   session (`safeMessageTypedData`), whose hash must be the session's. On
  *   any difference main ends the job as its own (REMOTE_USER_CANCELLED)
- *   before a byte reaches the chrome, so a faulty core can't put another
+ *   before a byte leaves main, so a faulty core can't put another
  *   SafeTx or SafeMessage on the phone. The request then goes as the core
  *   gave it, never main's rebuilt one.
  * - **The relay** is the bridge's (`relayPhoneJob`), with Gnosis's EIP-3085
@@ -48,11 +49,10 @@
  *   meanwhile. A page's Safe message cancelled while its phone waits ends
  *   main's relay first (`endRelay`), then the cancel goes.
  *
- * What main's binding doesn't cover is the chrome, which holds the openlv
- * session: a compromised chrome can still put another request on the
- * phone and keep its signature (0016's threat table; PHN-3, later work).
- * Nothing passes the job's id to a renderer beyond the bridge's own
- * `jobId`, and nothing here logs it.
+ * The openlv session runs in the window's phone panel, a view main owns
+ * (PHN-3), so the chrome never holds the request or the phone's answer.
+ * Nothing passes the job's id to a renderer beyond the bridge's own `jobId`
+ * to the panel, and nothing here logs it.
  */
 
 const { TypedDataEncoder } = require('ethers');
@@ -234,7 +234,7 @@ const noState = () => new Error("The identity core answered no state for the pho
  * matched by it. `entry`, a message session's, keeps the job's id
  * meanwhile, for `endRelay`.
  */
-async function relayed(answer, { win, owner, phone, own, notBound, stateOf, entry = null }) {
+async function relayed(answer, { panel, owner, phone, own, notBound, stateOf, entry = null }) {
   if (!isRecord(answer) || !Object.hasOwn(answer, 'phone')) {
     if (!isRecord(answer) || !stateOf(answer)) throw noState();
     return answer;
@@ -249,7 +249,7 @@ async function relayed(answer, { win, owner, phone, own, notBound, stateOf, entr
   let reply;
   try {
     reply = await bridge().relayPhoneJob(opened, {
-      win,
+      panel,
       walletIndex: owner,
       address: phone.address,
       chain: buildChainDescriptor(records.SAFE_CHAIN_ID),
@@ -291,15 +291,15 @@ async function signPending(safeIndex, owner, safeTxHash) {
     throw pendingNotBound();
   }
   if (bound.hash !== facts.safeTxHash) throw pendingNotBound();
-  const win = bridge().phoneTarget();
+  const panel = bridge().phoneTarget();
   const answer = await vault().safe.signOwner({
     safe: safeIndex,
     owner,
     safe_tx_hash: safeTxHash,
-    target: win.webContents.id,
+    target: panel.contentsId,
   });
   return relayed(answer, {
-    win,
+    panel,
     owner,
     phone,
     own: { typedData: bound.typedData, hash: facts.safeTxHash },
@@ -328,15 +328,15 @@ async function signMessage(safeIndex, owner, entry) {
     throw messageNotBound();
   }
   if (!sameText(bound.hash, entry.hash)) throw messageNotBound();
-  const win = bridge().phoneTarget();
+  const panel = bridge().phoneTarget();
   const answer = await vault().safe.messageSign({
     safe: safeIndex,
     session: entry.session,
     owner,
-    target: win.webContents.id,
+    target: panel.contentsId,
   });
   return relayed(answer, {
-    win,
+    panel,
     owner,
     phone,
     own: { typedData: bound.typedData, hash: bound.hash },

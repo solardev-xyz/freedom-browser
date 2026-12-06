@@ -1188,15 +1188,16 @@ jobs:
       # page and executed past the site's guard. A phone owner (0016 "Phone
       # owners", the phone-owners plan's P2): a 2-of-3 of a vault owner, a
       # phone and the Ledger, the core's phone job bound by main and relayed
-      # by main's bridge to a fake chrome at the remote-signer:* IPC, where a
+      # by main's bridge to a fake phone panel at the phone:* IPC (0012's
+      # "The phone panel (PHN-3)"; the chrome is another webContents), where a
       # scripted phone signs with a test key: a pending SafeTx signed (v 0/1
       # kept as 27/28) and executed, a site's SafeMessage signed by both; the
       # Safe held through the phone's wait (main's steps and the core's own
       # answer SAFE_BUSY); a refusal, another key, another webContents, a
       # scripted core's changed request (refused before the chrome), main's
       # backstop, a cancel, and a late answer. Only Electron,
-      # identity-manager.js's reads of the wallet list and the phone (with
-      # its openlv session) are stand-ins.
+      # identity-manager.js's reads of the wallet list and the phone panel
+      # (with its openlv session) are stand-ins.
       - name: SAFE-3's gates, Safes on the core (real freedom-cored, two-endpoint stub)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         timeout-minutes: 10
@@ -2320,7 +2321,12 @@ jobs:
       # connects a phone account (main's check that the phone signs as the
       # account); `safe-phone.spec.js` has the phone co-sign a 2-of-3 Safe send
       # on the anvil fork through the real freedom-cored, picked in the
-      # approvals panel's board. The page is checked out at a pinned commit:
+      # approvals panel's board; `phone-panel.spec.js` runs a compromised
+      # chrome (a forged preload with a raw ipcRenderer) through a connect and
+      # main's account check, and finds it hears no job and no session URI and
+      # can't answer one (0012's "The phone panel (PHN-3)"). Every session
+      # and its code run in the window's phone panel, a view main owns, and
+      # the specs read the code there. The page is checked out at a pinned commit:
       # freedom-bridge#2's merge, the first that speaks openlv 0.2.0 as the app
       # does (the 0.0.3 page before it never completes the handshake).
       # FREEDOM_PHONE_E2E_REQUIRED=1 turns a missing checkout, anvil or fork
@@ -2352,7 +2358,8 @@ jobs:
         run: |
           xvfb-run -a npm run test:e2e -- --output=test-results/e2e-phone \
             test-e2e/remote-signing.spec.js \
-            test-e2e/safe-phone.spec.js
+            test-e2e/safe-phone.spec.js \
+            test-e2e/phone-panel.spec.js
 
       # ── was the `e2e-settings` job ──
       # Settings navigation, persistence, and chain policy are shipped control

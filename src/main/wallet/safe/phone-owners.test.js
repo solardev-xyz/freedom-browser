@@ -35,12 +35,12 @@ jest.mock(
   () => ({
     app: { isPackaged: false, getPath: () => require('os').tmpdir() },
     ipcMain: {
-      on: (channel, fn) => (mockChrome.handlers[channel] = fn),
-      handle: (channel, fn) => (mockChrome.handlers[channel] = fn),
+      on: (channel, fn) => (mockMain.handlers[channel] = fn),
+      handle: (channel, fn) => (mockMain.handlers[channel] = fn),
     },
     BrowserWindow: {
       fromId: () => null,
-      getFocusedWindow: () => mockChrome.window,
+      getFocusedWindow: () => mockMain.window,
       getAllWindows: () => [],
     },
     webContents: { fromId: () => null },
@@ -54,7 +54,7 @@ jest.mock('../../core/core-process', () => ({
   getLedgerRelay: () => null,
 }));
 // The chrome of the window main relays to: what it was sent, and its IPC.
-const mockChrome = { handlers: {}, sent: [], window: null };
+const mockMain = { handlers: {}, sent: [], toChrome: [], window: null };
 const mockChecks = [];
 // freedom-core fbc2f36d's vectors/safe.json: S4 (owners D, A, E; 2 of 3),
 // the vault owner A and the phone owner E.
@@ -100,6 +100,7 @@ const { ledgerVectors, ledgerVectorsRequired } = require('../../../../test/helpe
 const { safeMessageDigest, safeMessageTypedData, safeTxTypedData } = require('../ledger/apdu-binding');
 const { _internal } = require('../../core/vault-backend');
 const { createWalletApprovals } = require('../../approvals/wallet-approvals');
+require('../../../../test/helpers/fake-phone-panels').installFakePhonePanels();
 const bridge = require('../remote/bridge');
 const coreSends = require('./core-sends');
 const coreMessages = require('./core-messages');
@@ -114,7 +115,7 @@ bridge.registerRemoteSignerIpc();
 const SAFE_INDEX = 5;
 const PHONE_INDEX = 6;
 const VAULT_INDEX = 0;
-const CHROME = 42;
+const PANEL = 42;
 const SAFE = mockRecords[SAFE_INDEX].address;
 const PHONE = mockRecords[PHONE_INDEX].address;
 const ZERO = '0x' + '00'.repeat(20);
@@ -314,14 +315,14 @@ async function until(check, what) {
   }
   throw new Error(`timed out waiting for ${what}`);
 }
-const requestsToChrome = () => mockChrome.sent.filter((m) => m.channel === 'remote-signer:request');
-const from = (id = CHROME) => ({ sender: { id } });
-const markSent = (jobId, id = CHROME) => mockChrome.handlers['remote-signer:request-sent'](from(id), { jobId });
-const respond = (jobId, answer, id = CHROME) => mockChrome.handlers['remote-signer:response'](from(id), { jobId, ...answer });
+const requestsToPanel = () => mockMain.sent.filter((m) => m.channel === 'phone:job');
+const from = (id = PANEL) => ({ sender: { id } });
+const markSent = (jobId, id = PANEL) => mockMain.handlers['phone:request-sent'](from(id), { jobId });
+const respond = (jobId, answer, id = PANEL) => mockMain.handlers['phone:response'](from(id), { jobId, ...answer });
 /** The job the bridge relayed to the chrome, once it has. */
 async function relayedJob() {
-  await until(() => requestsToChrome().length > 0, 'the relay to the chrome');
-  return requestsToChrome().at(-1).payload;
+  await until(() => requestsToPanel().length > 0, 'the relay to the chrome');
+  return requestsToPanel().at(-1).payload;
 }
 /**
  * A step main refuses before the chrome: it settles with nothing relayed.
@@ -335,8 +336,8 @@ async function refusedUnrelayed(step) {
     (err) => err
   );
   outcome.then(() => (settled = true));
-  await until(() => settled || requestsToChrome().length > 0, 'the step to end or relay');
-  const relayed = requestsToChrome();
+  await until(() => settled || requestsToPanel().length > 0, 'the step to end or relay');
+  const relayed = requestsToPanel();
   if (relayed.length) respond(relayed[0].payload.jobId, { error: { code: 'REMOTE_USER_CANCELLED' } });
   expect(relayed).toEqual([]);
   return outcome;
@@ -378,11 +379,16 @@ beforeEach(() => {
   pendingStore._reset();
   _internal.reset();
   mockChecks.length = 0;
-  mockChrome.sent = [];
-  mockChrome.window = {
+  mockMain.sent = [];
+  // The window main relays to: its chrome (41), which gets nothing, and its
+  // phone panel (PANEL), which gets the job (freedom-core design 0012, PHN-3).
+  mockMain.window = {
+    id: 1,
     isDestroyed: () => false,
-    webContents: { id: CHROME, isDestroyed: () => false, send: (channel, payload) => mockChrome.sent.push({ channel, payload }) },
+    webContents: { id: 41, isDestroyed: () => false, send: () => mockMain.toChrome.push(true) },
+    panelContents: { id: PANEL, isDestroyed: () => false, send: (channel, payload) => mockMain.sent.push({ channel, payload }) },
   };
+  mockMain.toChrome = [];
   mockPanel.approvals = null;
 });
 
@@ -402,7 +408,7 @@ describe("a phone owner's SafeTx", () => {
     const job = await phoneSigns();
     const state = await signed;
     expect(core().sent('safe.sign_owner').map((m) => m.params)).toEqual([
-      { safe: SAFE_INDEX, owner: PHONE_INDEX, safe_tx_hash: SAFE_TX_HASH, target: CHROME },
+      { safe: SAFE_INDEX, owner: PHONE_INDEX, safe_tx_hash: SAFE_TX_HASH, target: PANEL },
     ]);
     // The core's own request, never main's rebuilt one, under the core's job id.
     const [{ params: opened }] = core().sent('phone.sent');
@@ -413,12 +419,14 @@ describe("a phone owner's SafeTx", () => {
       method: 'eth_signTypedData_v4',
       params: world.txRequest.params,
       chain: expect.objectContaining({ chainId: '0x64', rpcUrls: ['https://rpc.gnosischain.com'] }),
+      kind: 'signing',
+      relays: expect.any(Array),
     });
     expect(core().sent('phone.sent').map((m) => [m.params, m.context.caller])).toEqual([
-      [{ job: job.jobId, sender: CHROME }, 'chrome'],
+      [{ job: job.jobId, sender: PANEL }, 'chrome'],
     ]);
     expect(core().sent('phone.result').map((m) => [m.params, m.context.caller])).toEqual([
-      [{ job: job.jobId, sender: CHROME, result: '0x' + '11'.repeat(65) }, 'chrome'],
+      [{ job: job.jobId, sender: PANEL, result: '0x' + '11'.repeat(65) }, 'chrome'],
     ]);
     expect(state).toMatchObject({ safeIndex: SAFE_INDEX, collected: 2, safeTxHash: SAFE_TX_HASH });
     expect(state.owners.find((o) => o.index === PHONE_INDEX).signed).toBe(true);
@@ -446,7 +454,7 @@ describe("a phone owner's SafeTx", () => {
     world.board = board(true);
     const state = await coreSends.signOwner(SAFE_INDEX, PHONE_INDEX, { safeTxHash: SAFE_TX_HASH });
     expect(state.collected).toBe(2);
-    expect(requestsToChrome()).toEqual([]);
+    expect(requestsToPanel()).toEqual([]);
     expect(coreMethods()).not.toContain('phone.result');
   });
 
@@ -456,7 +464,7 @@ describe("a phone owner's SafeTx", () => {
     expect(core().sent('safe.sign_owner').map((m) => m.params)).toEqual([
       { safe: SAFE_INDEX, owner: VAULT_INDEX, safe_tx_hash: SAFE_TX_HASH },
     ]);
-    expect(requestsToChrome()).toEqual([]);
+    expect(requestsToPanel()).toEqual([]);
   });
 
   // The phone-owners plan's P1: each change of the core's request is
@@ -509,7 +517,7 @@ describe("a phone owner's SafeTx", () => {
     const err = await refusedUnrelayed(coreSends.signOwner(SAFE_INDEX, PHONE_INDEX, { safeTxHash: SAFE_TX_HASH }));
     expect(err?.message).toBe("The identity core's request isn't the one approved, so the phone wasn't asked");
     const [{ params: ended, context }] = core().sent('phone.result');
-    expect(ended).toMatchObject({ sender: CHROME, error: { code: 'REMOTE_USER_CANCELLED' } });
+    expect(ended).toMatchObject({ sender: PANEL, error: { code: 'REMOTE_USER_CANCELLED' } });
     expect(context.caller).toBe('shell');
     expect(coreMethods()).not.toContain('phone.sent');
     expect(mockChecks).toEqual([]);
@@ -646,7 +654,7 @@ describe("a phone owner's SafeTx", () => {
     await expect(coreSends.signOwner(SAFE_INDEX, PHONE_INDEX, { safeTxHash: SAFE_TX_HASH })).rejects.toThrow(
       "The identity core answered no state for the phone's signature"
     );
-    expect(requestsToChrome()).toEqual([]);
+    expect(requestsToPanel()).toEqual([]);
     expect(mockChecks).toEqual([]);
     expect(coreSends.cachedState(SAFE_INDEX)).toEqual(before);
     expect(safeApprovals.stepRunning(SAFE_INDEX)).toBe(false);
@@ -684,7 +692,7 @@ describe("a phone owner's SafeMessage", () => {
     const job = await phoneSigns();
     const state = await signed;
     expect(core().sent('safe.message_sign').map((m) => m.params)).toEqual([
-      { safe: SAFE_INDEX, session: SESSION_ID, owner: PHONE_INDEX, target: CHROME },
+      { safe: SAFE_INDEX, session: SESSION_ID, owner: PHONE_INDEX, target: PANEL },
     ]);
     expect(job.params).toEqual(world.messageRequest.params);
     expect(job.chain).toMatchObject({ chainId: '0x64' });
@@ -719,7 +727,7 @@ describe("a phone owner's SafeMessage", () => {
     await expect(coreMessages.sign(SAFE_INDEX, PHONE_INDEX, session.token)).rejects.toThrow(
       "The identity core answered no state for the phone's signature"
     );
-    expect(requestsToChrome()).toEqual([]);
+    expect(requestsToPanel()).toEqual([]);
     expect(mockChecks).toEqual([]);
   });
 
@@ -767,11 +775,13 @@ describe("a phone owner's SafeMessage", () => {
     const job = await relayedJob();
     await coreMessages.cancel(SAFE_INDEX, session.token);
     await expect(signed).rejects.toMatchObject({ code: 'REMOTE_USER_CANCELLED' });
-    expect(mockChrome.sent.map((m) => m.channel)).toEqual(['remote-signer:request', 'remote-signer:abort']);
+    expect(mockMain.sent.map((m) => m.channel).filter((channel) => channel !== 'phone:show')).toEqual(['phone:job', 'phone:abort']);
+    // The chrome got nothing of the job (PHN-3).
+    expect(mockMain.toChrome).toEqual([]);
     const methods = coreMethods();
     expect(methods.indexOf('phone.result')).toBeLessThan(methods.indexOf('safe.message_cancel'));
     expect(core().sent('phone.result').map((m) => [m.params, m.context.caller])).toEqual([
-      [{ job: job.jobId, sender: CHROME, error: { code: 'REMOTE_USER_CANCELLED' } }, 'shell'],
+      [{ job: job.jobId, sender: PANEL, error: { code: 'REMOTE_USER_CANCELLED' } }, 'shell'],
     ]);
     // A late answer from the chrome reaches nothing.
     respond(job.jobId, { result: '0x' + '11'.repeat(65) });

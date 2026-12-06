@@ -4,8 +4,9 @@
  * A phone account's address reaches main from the chrome: the connect
  * screen relays what the phone answered to eth_requestAccounts. Main
  * doesn't take its word for it. It has the phone sign a challenge that
- * names the account and carries a fresh nonce, over the same per-request
- * session and QR panel as any phone signature, and recovers the signer
+ * names the account and carries a fresh nonce, over a session of its own
+ * in the window's phone panel (./phone-panel.js; one check per window, below
+ * every core job: ./bridge.js `requestAccountCheck`), and recovers the signer
  * with the check every phone signature gets (./signer.js). The challenge
  * is built and checked within one call, so no earlier signature can
  * answer it.
@@ -19,7 +20,7 @@ const { randomBytes } = require('crypto');
 
 const { getAddress, verifyMessage } = require('ethers');
 
-const { requestRemoteSignature } = require('./bridge');
+const { requestAccountCheck } = require('./bridge');
 const { REMOTE_ERROR_CODES } = require('./errors');
 const { verifiedSignature } = require('./signer');
 const { messageToBytes } = require('../signing-utils');
@@ -59,7 +60,7 @@ function buildAccountChallenge(address, nonce) {
 async function proveRemoteAccount(address, walletIndex = null) {
   const bytes = messageToBytes(buildAccountChallenge(address, randomBytes(32).toString('hex')));
   try {
-    const signature = await requestRemoteSignature({
+    const signature = await requestAccountCheck({
       walletIndex,
       address,
       method: 'personal_sign',

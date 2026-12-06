@@ -565,6 +565,7 @@ const { registerIntentIpc } = require('./wallet/intent-ipc');
 const { getIntentTracker } = require('./wallet/intent-tracker');
 const { registerLedgerIpc } = require('./wallet/ledger/ipc');
 const { registerRemoteSignerIpc } = require('./wallet/remote/bridge');
+const { registerPhonePanelIpc } = require('./wallet/remote/phone-panel');
 const { registerTokenRegistryIpc } = require('./token-registry');
 const { registerNetworkConfigIpc } = require('./networks/network-ipc');
 const { registerDappPermissionsIpc } = require('./wallet/dapp-permissions');
@@ -795,6 +796,9 @@ async function bootstrap() {
   registerIntentIpc();
   registerLedgerIpc();
   registerRemoteSignerIpc();
+  // Each window's phone panel, which runs the phone's sessions and draws
+  // their codes (freedom-core design 0012, "The phone panel (PHN-3)").
+  registerPhonePanelIpc();
   // The wallet's durable intent records (freedom-core design 0005, "Retrying
   // an intent"), which the identity core keeps (design 0013, "The intent
   // journal"; PRF-6(b2)): its first `intents.usage`, once the core is up,

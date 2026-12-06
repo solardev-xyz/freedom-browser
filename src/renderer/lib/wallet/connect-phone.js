@@ -1,30 +1,28 @@
 /**
  * Connect Phone Module
  *
- * "Connect Phone / Other Device" subscreen: hosts an openlv session,
- * shows its QR code, and asks the phone for its accounts
- * (eth_requestAccounts) so the user can pick one to add to the wallet
- * list. No vault unlock involved — the key never leaves the phone.
+ * "Connect Phone / Other Device" subscreen: asks main to connect a phone
+ * (`remoteSigner.connect`), and lists the phone's accounts so the user can
+ * pick one to add to the wallet list. No vault unlock involved — the key
+ * never leaves the phone.
  *
- * The QR encodes the dual-purpose URL: openlv-native wallets (freedom
- * mobile) claim it directly; any other phone opens the bridge page,
- * which speaks openlv on one side and the phone wallet's window.ethereum
- * on the other. The session secret lives in the URL fragment and never
- * reaches the bridge server.
+ * The session and its code run in the window's phone panel, a view main
+ * owns beside this screen (freedom-core design 0012, "The phone panel
+ * (PHN-3)"): the chrome never sees the session's URI. It gets the phone's
+ * accounts, which main checks, and main has the phone sign a check as the
+ * picked account before it is added (#1078).
  */
 
 import { walletState, registerScreenHider } from './wallet-state.js';
 import { loadDerivedWallets, activateAddedWallet } from './wallet-selector.js';
 import { refreshBalances } from './balance-display.js';
-import { showInlineError, hideInlineError, generateScannableQr } from './wallet-utils.js';
+import { showInlineError, hideInlineError } from './wallet-utils.js';
 import { renderDeviceAccountList, existingWalletAddresses } from './device-account-list.js';
-import { getRemoteSessionBroker, PHASE_STATUS_TEXT } from './remote-session.js';
 
 // DOM references
 let screen;
 let backBtn;
 let qrStep;
-let qrImage;
 let statusSpinner;
 let statusText;
 let retryBtn;
@@ -39,9 +37,9 @@ let resultName;
 let resultAddress;
 let doneBtn;
 
-// Flow state
-let currentJobId = null;
-let disposeJobEvents = null;
+// Flow state: each discovery attempt, so a late answer of an older one is dropped.
+let attempt = 0;
+let discovering = false;
 let discoveredAccounts = [];
 let selectedAccount = null;
 let accountAdded = false;
@@ -50,7 +48,6 @@ export function initConnectPhone() {
   screen = document.getElementById('sidebar-connect-phone');
   backBtn = document.getElementById('connect-phone-back');
   qrStep = document.getElementById('connect-phone-qr-step');
-  qrImage = document.getElementById('connect-phone-qr-image');
   statusSpinner = document.getElementById('connect-phone-status-spinner');
   statusText = document.getElementById('connect-phone-status-text');
   retryBtn = document.getElementById('connect-phone-retry');
@@ -101,11 +98,10 @@ export async function closeConnectPhone() {
 }
 
 function abandonDiscovery() {
-  disposeJobEvents?.();
-  disposeJobEvents = null;
-  if (currentJobId) {
-    getRemoteSessionBroker()?.cancelJob(currentJobId);
-    currentJobId = null;
+  attempt += 1;
+  if (discovering) {
+    discovering = false;
+    window.remoteSigner?.cancelConnect();
   }
 }
 
@@ -135,54 +131,35 @@ function startDiscovery() {
   hideInlineError(qrErrorEl);
   retryBtn?.classList.add('hidden');
   statusSpinner?.classList.remove('hidden');
-  if (qrImage) qrImage.src = '';
-  if (screen) delete screen.dataset.bridgeUrl; // no stale session URL between attempts
-  setStatus('Preparing connection…');
+  setStatus('Scan the code beside this screen with your phone…');
 
-  const broker = getRemoteSessionBroker();
-  if (!broker) {
+  if (!window.remoteSigner?.connect) {
     failDiscovery('Wallet is still starting up. Try again in a moment.');
     return;
   }
 
-  const { jobId, accounts } = broker.connectPhone();
-  currentJobId = jobId;
-  disposeJobEvents = broker.onJobEvent((event) => {
-    if (event.jobId !== currentJobId) return;
-    if (event.phase === 'qr') {
-      // Machine-readable copy of what the QR encodes (for E2E tests).
-      if (screen) screen.dataset.bridgeUrl = event.bridgeUrl;
-      renderQr(event.bridgeUrl);
-    } else if (PHASE_STATUS_TEXT[event.phase]) {
-      setStatus(PHASE_STATUS_TEXT[event.phase]);
-    }
-  });
-
-  accounts
-    .then((addresses) => {
-      if (jobId !== currentJobId) return; // superseded by a retry / close
-      discoveredAccounts = addresses;
-      selectedAccount = addresses.length === 1 ? addresses[0] : null;
+  const mine = ++attempt;
+  discovering = true;
+  window.remoteSigner
+    .connect()
+    .then((answer) => {
+      if (mine !== attempt) return; // superseded by a retry / close
+      discovering = false;
+      if (!Array.isArray(answer?.accounts)) {
+        failDiscovery(answer?.error?.message || 'Your phone reported no accounts');
+        return;
+      }
+      discoveredAccounts = answer.accounts;
+      selectedAccount = discoveredAccounts.length === 1 ? discoveredAccounts[0] : null;
       if (submitBtn) submitBtn.disabled = !selectedAccount;
       renderAccountList();
       showStep('accounts');
     })
     .catch((err) => {
-      if (jobId !== currentJobId) return;
-      failDiscovery(err.message || 'Connection failed');
+      if (mine !== attempt) return;
+      discovering = false;
+      failDiscovery(err?.message || 'Connection failed');
     });
-}
-
-async function renderQr(bridgeUrl) {
-  const result = await generateScannableQr(bridgeUrl);
-  if (!result.success) {
-    failDiscovery(result.error || 'Failed to render the QR code');
-    return;
-  }
-  if (qrImage) {
-    qrImage.src = result.dataUrl;
-    setStatus('Waiting for your phone…');
-  }
 }
 
 function failDiscovery(message) {

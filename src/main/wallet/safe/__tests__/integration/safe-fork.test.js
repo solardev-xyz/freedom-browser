@@ -26,8 +26,8 @@
  *   EIP-1271).
  * - A phone owner (design 0016, "Phone owners"; the phone-owners plan's
  *   P2): a 2-of-3 of a vault owner, a phone and the Ledger. The core's job
- *   goes through main's binding and bridge to a fake chrome (phoneChrome,
- *   at the `remote-signer:*` IPC), where a scripted phone signs with a test
+ *   goes through main's binding and bridge to a fake phone panel (phonePanel,
+ *   at the `phone:*` IPC; design 0012, PHN-3), where a scripted phone signs with a test
  *   key, its v 0/1 as some wallets send it. The real Safe executes the
  *   SafeTx with the phone's and the vault owner's signatures, and accepts a
  *   page's message both signed (EIP-1271).
@@ -63,7 +63,7 @@ const {
   PHONE_INDEX,
   createPageRelay,
   pageHarness,
-  phoneChrome,
+  phonePanel,
   phoneSignature,
   relayedTypedData,
   startSafeCoreWorld,
@@ -319,23 +319,23 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
   });
 
   describe('a phone owner: a vault owner, the phone and the Ledger, 2 of 3', () => {
-    let chrome;
+    let panel;
     let phoneSafe;
 
     /** The phone's answer to the next request the chrome gets, from `ask()`; v 0/1. */
     async function phoneAnswers(ask) {
-      const seen = chrome.requests().length;
+      const seen = panel.requests().length;
       const asked = ask();
-      const request = await chrome.request(seen);
+      const request = await panel.request(seen);
       expect(request).toMatchObject({ method: 'eth_signTypedData_v4', address: PHONE.address, chain: { chainId: '0x64' } });
       expect(getAddress(request.params[0])).toBe(PHONE.address);
-      expect(await chrome.markSent(request.jobId)).toEqual({ allowed: true });
-      chrome.respond(request.jobId, { result: phoneSignature(PHONE, request, { v01: true }) });
+      expect(await panel.markSent(request.jobId)).toEqual({ allowed: true });
+      panel.respond(request.jobId, { result: phoneSignature(PHONE, request, { v01: true }) });
       return { request, answer: await asked };
     }
 
     beforeAll(async () => {
-      chrome = phoneChrome(world);
+      panel = phonePanel(world);
       if (!(await vaultBackend.status()).unlocked) await vaultBackend.unlock(PASSWORD);
       phoneSafe = await service.createSafeAccount({
         name: 'Fork Phone Joint',

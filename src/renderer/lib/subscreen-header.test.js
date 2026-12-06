@@ -153,14 +153,16 @@ describe('index.html sub-screen headers', () => {
     expect(INDEX_HTML).not.toContain('subscreen-title');
   });
 
-  test('every declaration carries a title, and a back id unless it is the remote-signing panel', () => {
+  test('every declaration carries a title and a back id', () => {
     const titleless = found.filter((attrs) => !attr(attrs, 'data-title'));
     expect(titleless).toEqual([]);
 
-    // The one screen with no way back, named explicitly so adding a second
-    // one is a decision someone has to make here rather than a copy-paste.
+    // No screen goes without a way back: the one that did, the phone's QR
+    // panel, is the phone panel main owns since PHN-3 (freedom-core design
+    // 0012), outside the sidebar. A screen without one is a decision
+    // someone has to make here rather than a copy-paste.
     const backless = found.filter((attrs) => !attr(attrs, 'data-back'));
-    expect(backless.map((attrs) => attr(attrs, 'data-title'))).toEqual(['Confirm on Your Phone']);
+    expect(backless.map((attrs) => attr(attrs, 'data-title'))).toEqual([]);
   });
 
   test('every declared id is unique and is actually wired up in the renderer', () => {

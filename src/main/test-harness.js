@@ -1377,6 +1377,9 @@ function installTestHarness({ defaultSession, agentRuntime }) {
   // The approvals documents (0011 APS-1), on unless FREEDOM_APPROVALS_DOCUMENT=0:
   // each window's panel and what main did with it.
   globalThis.__FREEDOM_TEST_APPROVALS__ = enableApprovalsTestHooks();
+  // Each window's phone panel (freedom-core design 0012, PHN-3): its state
+  // and what main did with it.
+  globalThis.__FREEDOM_TEST_PHONE_PANEL__ = require('./wallet/remote/phone-panel').enablePhonePanelTestHooks();
   // Naming's exchanges with the network (freedom-core design 0004), which a
   // spec may answer itself: the identity core checks a DNS name over IPNS
   // with its own naming (0012 APR-5f), and its reads come to main's naming

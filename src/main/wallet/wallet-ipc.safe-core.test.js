@@ -12,7 +12,12 @@
 jest.mock('electron', () => ({
   ipcMain: { handle: jest.fn() },
   webContents: { fromId: jest.fn(() => null) },
-  BrowserWindow: { fromWebContents: jest.fn(() => null) },
+  // A chrome's window, by its webContents (`windowId` on the test's fakes).
+  BrowserWindow: {
+    fromWebContents: jest.fn((contents) =>
+      Number.isInteger(contents?.windowId) ? { id: contents.windowId, webContents: contents, isDestroyed: () => false } : null
+    ),
+  },
 }));
 jest.mock('qrcode', () => ({}));
 jest.mock('./balance-service', () => ({}));
@@ -22,8 +27,15 @@ jest.mock('./transaction-service', () => ({ namesOwnFees: () => true }));
 jest.mock('./tx-recorder', () => ({ signAndRecord: jest.fn(), KINDS: { WALLET_SEND: 'wallet-send' } }));
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: jest.fn(() => 0),
-  getWalletRecord: (index) => (index === 7 ? { index, type: 'safe', address: '0x' + '77'.repeat(20) } : null),
+  getWalletRecord: (index) =>
+    index === 7
+      ? { index, type: 'safe', address: '0x' + '77'.repeat(20) }
+      : index === 6
+        ? { index, type: 'remote', address: '0x' + '66'.repeat(20) }
+        : null,
+  WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
+jest.mock('./safe/core-messages', () => ({ sign: jest.fn(), state: jest.fn(), cancel: jest.fn() }));
 jest.mock('./rpc-manager', () => ({ retiredApiKeys: () => [] }));
 jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => String(text) }));
 jest.mock('./signers', () => ({ getSigner: jest.fn() }));
@@ -261,5 +273,55 @@ describe('the legacy safe-send is gone', () => {
 
   test('the built form binds the SafeTx the core built, never a call alone', () => {
     expect(() => confirmations.bindingFor('safe-send', 7, PAYLOAD)).toThrow();
+  });
+});
+
+// A Safe owner's phone step the chrome starts (freedom-core design 0012, "The
+// phone panel (PHN-3)", tier 1's "One per window"): one open per window,
+// across its Safes and both calls; another refused REMOTE_BUSY at once,
+// nothing asked of the core.
+describe("one Safe owner's phone step the chrome started, per window", () => {
+  const PHONE_OWNER = 6;
+  const chromeOf = (windowId) => ({ sender: { id: 40 + windowId, windowId } });
+  let release;
+
+  beforeEach(() => {
+    const coreMessages = require('./safe/core-messages');
+    coreMessages.sign.mockReset();
+    transactions.signSafePending.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ collected: 2 });
+        })
+    );
+  });
+
+  test('a second step for another Safe, through either call, is refused while the first is open', async () => {
+    const coreMessages = require('./safe/core-messages');
+    const first = handlers['wallet:safe-sign'](chromeOf(1), 7, PHONE_OWNER, null, SHOWN);
+    await Promise.resolve();
+    expect(transactions.signSafePending).toHaveBeenCalledTimes(1);
+    // Another Safe's SafeTx, and a page's SafeMessage: refused, nothing asked.
+    expect(await handlers['wallet:safe-sign'](chromeOf(1), 8, PHONE_OWNER, null, SHOWN)).toMatchObject({
+      success: false,
+      code: 'REMOTE_BUSY',
+    });
+    expect(await handlers['wallet:safe-message-sign'](chromeOf(1), 7, PHONE_OWNER, 'token')).toMatchObject({
+      success: false,
+      code: 'REMOTE_BUSY',
+    });
+    expect(transactions.signSafePending).toHaveBeenCalledTimes(1);
+    expect(coreMessages.sign).not.toHaveBeenCalled();
+    // A vault owner's step isn't a phone's: not counted.
+    transactions.signSafePending.mockResolvedValueOnce({ collected: 1 });
+    expect(await handlers['wallet:safe-sign'](chromeOf(1), 7, undefined, null, SHOWN)).toMatchObject({ success: true });
+    // Another window's chrome starts its own.
+    coreMessages.sign.mockResolvedValueOnce({ collected: 1 });
+    expect(await handlers['wallet:safe-message-sign'](chromeOf(2), 7, PHONE_OWNER, 'token')).toMatchObject({ success: true });
+    // Once the first ends, the window may start one again.
+    release();
+    expect(await first).toEqual({ success: true, state: { collected: 2 } });
+    coreMessages.sign.mockResolvedValueOnce({ collected: 2 });
+    expect(await handlers['wallet:safe-message-sign'](chromeOf(1), 7, PHONE_OWNER, 'token')).toMatchObject({ success: true });
   });
 });

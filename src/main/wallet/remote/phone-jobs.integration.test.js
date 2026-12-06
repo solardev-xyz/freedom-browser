@@ -1,8 +1,11 @@
 /**
  * Phone jobs through the real freedom-cored (freedom-core design 0012,
  * PHN-2; cored 0.18.0): main's bridge (./bridge.js) and the phone's signer
- * backend (./signer.js) against the binary, with a fake chrome in place of
- * the openlv session and a local JSON-RPC node in place of the network.
+ * backend (./signer.js) against the binary, with a fake phone panel (the
+ * window's view main owns, freedom-core design 0012, "The phone panel
+ * (PHN-3)") in place of the openlv session, and a local JSON-RPC node in
+ * place of the network. The window's chrome is another webContents, which
+ * the job never goes to and the core refuses (`wrong_sender`).
  * bridge.test.js's and signer.test.js's cases, where the core now decides:
  * the job is the core's (`phone.job`), relayed under its id; an answer or a
  * "sent" mark from a webContents the job wasn't sent to is refused by the
@@ -37,7 +40,9 @@ const quietLog = { info() {}, warn() {}, error() {} };
 const PHONE = new Wallet('0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d');
 const OTHER = new Wallet('0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a');
 const INDEX = 1000001;
-const CHROME = 7;
+const PANEL = 7;
+// The window's chrome: no job goes to it, and its answers count for nothing.
+const CHROME_CONTENTS = 70;
 const WEBVIEW = 8;
 const TO = '0x1111111111111111111111111111111111111111';
 const CHAIN = 100;
@@ -132,10 +137,16 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
     jest.resetModules();
     handlers = {};
     relayed = [];
-    const chrome = {
-      id: CHROME,
+    const panel = {
+      id: PANEL,
       isDestroyed: () => false,
       send: (channel, payload) => relayed.push({ channel, payload }),
+    };
+    const chromeWindow = {
+      id: 1,
+      isDestroyed: () => false,
+      webContents: { id: CHROME_CONTENTS, isDestroyed: () => false, send: () => relayed.push({ channel: 'to-the-chrome' }) },
+      panelContents: panel,
     };
     jest.doMock('../../core/core-process', () => ({ getCoreClient: () => core }));
     jest.doMock('electron', () => ({
@@ -144,7 +155,7 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
         handle: (channel, fn) => (handlers[channel] = fn),
       },
       BrowserWindow: {
-        getFocusedWindow: () => ({ isDestroyed: () => false, webContents: chrome }),
+        getFocusedWindow: () => chromeWindow,
         getAllWindows: () => [],
       },
     }));
@@ -196,6 +207,7 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
     );
     chain.generation = generations[String(CHAIN)];
 
+    require('../../../../test/helpers/fake-phone-panels').installFakePhonePanels();
     bridge = require('./bridge');
     bridge.registerRemoteSignerIpc();
     ({ vaultBackend } = require('../../core/vault-backend'));
@@ -222,12 +234,12 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
   const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
   // The job the bridge relayed last, once it has.
   async function relayedJob() {
-    for (let i = 0; i < 200 && !relayed.some((r) => r.channel === 'remote-signer:request'); i += 1) await tick();
-    return relayed.filter((r) => r.channel === 'remote-signer:request').at(-1).payload;
+    for (let i = 0; i < 200 && !relayed.some((r) => r.channel === 'phone:job'); i += 1) await tick();
+    return relayed.filter((r) => r.channel === 'phone:job').at(-1).payload;
   }
   const from = (id) => ({ sender: { id } });
-  const markSent = (jobId, id = CHROME) => handlers['remote-signer:request-sent'](from(id), { jobId });
-  const respond = (jobId, answer, id = CHROME) => handlers['remote-signer:response'](from(id), { jobId, ...answer });
+  const markSent = (jobId, id = PANEL) => handlers['phone:request-sent'](from(id), { jobId });
+  const respond = (jobId, answer, id = PANEL) => handlers['phone:response'](from(id), { jobId, ...answer });
   const coreCalls = (method) => calls.filter((call) => call.method === method);
   async function until(check) {
     for (let i = 0; i < 300; i += 1) {
@@ -245,34 +257,41 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
       expect(coreCalls('phone.job')).toEqual([
         expect.objectContaining({
           context: { caller: 'shell' },
-          params: { account: INDEX, address: PHONE.address, method: 'message', payload: { message: '0x68656c6c6f' }, target: CHROME },
+          params: { account: INDEX, address: PHONE.address, method: 'message', payload: { message: '0x68656c6c6f' }, target: PANEL },
         }),
       ]);
       expect(job).toMatchObject({ jobId: expect.stringMatching(/^[0-9a-f]{32}$/), method: 'personal_sign', params: ['0x68656c6c6f', PHONE.address] });
       expect(await markSent(job.jobId)).toEqual({ allowed: true });
       respond(job.jobId, { result: await PHONE.signMessage('hello') });
       expect(await signing).toBe(await PHONE.signMessage('hello'));
-      expect(coreCalls('phone.result')[0]).toMatchObject({ context: { caller: 'chrome' }, params: { job: job.jobId, sender: CHROME } });
+      expect(coreCalls('phone.result')[0]).toMatchObject({ context: { caller: 'chrome' }, params: { job: job.jobId, sender: PANEL } });
       expect(checks).toEqual([true]);
     });
 
-    test('an answer or a sent mark from another webContents: ignored by the bridge, refused by the core, and the job still open for its own chrome', async () => {
+    test('an answer or a sent mark from another webContents, the chrome included: ignored by the bridge, refused by the core, and the job still open for its own panel', async () => {
       const signing = backend.signMessage(Buffer.from('hello'));
       const job = await relayedJob();
       const signature = await PHONE.signMessage('hello');
-      // The bridge never passes them on.
-      expect(await markSent(job.jobId, WEBVIEW)).toEqual({ allowed: false });
-      respond(job.jobId, { result: signature }, WEBVIEW);
+      for (const other of [WEBVIEW, CHROME_CONTENTS]) {
+        // The bridge never passes them on.
+        expect(await markSent(job.jobId, other)).toEqual({ allowed: false });
+        respond(job.jobId, { result: signature }, other);
+      }
       await tick();
       expect(coreCalls('phone.sent')).toEqual([]);
       expect(coreCalls('phone.result')).toEqual([]);
-      // Nor does the core take them, if they reached it.
-      expect(await reasonOf(vaultBackend.phone.sent({ job: job.jobId, sender: WEBVIEW }))).toBe('wrong_sender');
-      expect(await reasonOf(vaultBackend.phone.result({ job: job.jobId, sender: WEBVIEW, result: signature }))).toBe('wrong_sender');
+      for (const other of [WEBVIEW, CHROME_CONTENTS]) {
+        // Nor does the core take them, if they reached it (PHN-3: the
+        // job's target is the panel, never the chrome).
+        expect(await reasonOf(vaultBackend.phone.sent({ job: job.jobId, sender: other }))).toBe('wrong_sender');
+        expect(await reasonOf(vaultBackend.phone.result({ job: job.jobId, sender: other, result: signature }))).toBe('wrong_sender');
+      }
+      // Nothing of the job went to the chrome.
+      expect(relayed.filter((r) => r.channel === 'to-the-chrome')).toEqual([]);
       // Its own chrome's answer still settles it, once.
       respond(job.jobId, { result: signature });
       expect(await signing).toBe(signature);
-      expect(await reasonOf(vaultBackend.phone.result({ job: job.jobId, sender: CHROME, result: signature }))).toBe('settled');
+      expect(await reasonOf(vaultBackend.phone.result({ job: job.jobId, sender: PANEL, result: signature }))).toBe('settled');
     });
 
     test('a signature from another account: REMOTE_WRONG_ACCOUNT, reported on the record; a malformed one: REMOTE_BAD_RESPONSE', async () => {
@@ -323,7 +342,7 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
       expect(relayed).toEqual([]);
       const [opened] = coreCalls('phone.job');
       const { job } = await opened.reply;
-      expect(await reasonOf(vaultBackend.phone.result({ job, sender: CHROME, result: '0x' }))).toBe('settled');
+      expect(await reasonOf(vaultBackend.phone.result({ job, sender: PANEL, result: '0x' }))).toBe('settled');
     }, 30_000);
   });
 
@@ -344,7 +363,7 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
         method: 'typed_data',
         payload: { typed_data: coreTyped, expected_hash: digest },
         authorization: { safe: '00'.repeat(16) },
-        target: CHROME,
+        target: PANEL,
       });
       expect(await reasonOf(opening)).toBe('unknown_token');
       expect(relayed).toEqual([]);
@@ -354,10 +373,10 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
         address: PHONE.address,
         method: 'typed_data',
         payload: { typed_data: coreTyped, expected_hash: digest },
-        target: CHROME,
+        target: PANEL,
       });
       expect(job).toMatch(/^[0-9a-f]{32}$/);
-      await vaultBackend.phone.result({ job, sender: CHROME, error: { code: 'REMOTE_USER_CANCELLED' } }, null);
+      await vaultBackend.phone.result({ job, sender: PANEL, error: { code: 'REMOTE_USER_CANCELLED' } }, null);
     });
   });
 
