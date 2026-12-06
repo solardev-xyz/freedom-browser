@@ -46,7 +46,9 @@ body.browser-fullscreen .toolbar:not(:focus-within):not(:has(.permission-prompt:
    pointer is at that edge, so none of it is in a recording.
 
    It slides rather than cutting in and out: down in 100ms to show, back up
-   in 140ms to fold, so it is seen going to the edge it comes from. Folding,
+   in 140ms to fold, so it is seen going to the edge it comes from. Main
+   shows macOS's traffic lights last, once the 100ms are up
+   (EDGE_BAR_SLIDE_IN_MS in src/main/browser-fullscreen.js). Folding,
    it lets go of the pointer at once, so a pointer coming back to the top
    edge lands on the strip and the slide turns round; it goes `visibility: hidden`
    only once it is out of sight, which takes its toggle out of the tab order

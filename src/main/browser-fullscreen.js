@@ -66,6 +66,12 @@ const revealedBars = new Map();
 
 // Height of the chrome's #edge-bar (fullscreen.css).
 const EDGE_BAR_HEIGHT = 28;
+// How long the bar takes to slide down (fullscreen.css). The traffic lights
+// come last, once it is in place: shown at once they would sit on the page
+// above a bar still on its way.
+const EDGE_BAR_SLIDE_IN_MS = 100;
+// win -> timeout that shows the traffic lights once the bar has slid down
+const pendingLights = new Map();
 // How often the cursor is checked while the bar is up: a frame at 60 Hz, so
 // folding reads as immediate.
 const BAR_WATCH_MS = 16;
@@ -118,7 +124,7 @@ function sendToolbarsHiddenState(win) {
 // moved, and moved before they are hidden.
 function applyWindowButtons(win) {
   if (process.platform !== 'darwin' || win.isDestroyed()) return;
-  const visible = !isToolbarsHidden(win) || isBarRevealed(win);
+  const visible = !isToolbarsHidden(win) || (isBarRevealed(win) && !pendingLights.has(win));
   const position = isToolbarsHidden(win) ? TOOLBARS_HIDDEN_TRAFFIC_LIGHTS : TRAFFIC_LIGHTS;
   if (visible) {
     win.setWindowButtonVisibility?.(true);
@@ -142,8 +148,27 @@ function cursorOverBar(win) {
   );
 }
 
+function cancelPendingLights(win) {
+  clearTimeout(pendingLights.get(win));
+  pendingLights.delete(win);
+}
+
+// Show the traffic lights once the bar has slid into place.
+function showLightsAfterSlide(win) {
+  if (process.platform !== 'darwin') return;
+  cancelPendingLights(win);
+  pendingLights.set(
+    win,
+    setTimeout(() => {
+      pendingLights.delete(win);
+      if (!win.isDestroyed() && isBarRevealed(win)) applyWindowButtons(win);
+    }, EDGE_BAR_SLIDE_IN_MS)
+  );
+}
+
 function foldEdgeBar(win) {
   drags.delete(win);
+  cancelPendingLights(win);
   if (!isBarRevealed(win)) return;
   clearInterval(revealedBars.get(win));
   revealedBars.delete(win);
@@ -158,7 +183,6 @@ function revealEdgeBar(win) {
   if (isWaylandSession()) {
     // No cursor to read: the chrome's own pointer events decide.
     revealedBars.set(win, null);
-    applyWindowButtons(win);
     sendTo(win, IPC.WINDOW_EDGE_BAR_CHANGED, true);
     return;
   }
@@ -172,8 +196,8 @@ function revealEdgeBar(win) {
       else if (!isBeingDragged(win) && !cursorOverBar(win)) foldEdgeBar(win);
     }, BAR_WATCH_MS)
   );
-  applyWindowButtons(win);
   sendTo(win, IPC.WINDOW_EDGE_BAR_CHANGED, true);
+  showLightsAfterSlide(win);
 }
 
 /**

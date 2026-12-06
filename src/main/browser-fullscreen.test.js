@@ -178,7 +178,7 @@ describe('Hide toolbars', () => {
     const barCalls = (win) =>
       win.webContents.send.mock.calls.filter(([channel]) => channel === 'window:edge-bar-changed');
 
-    test('reveals with the traffic lights, moved into the bar', () => {
+    test('reveals with the traffic lights moved into the bar, last, once it has slid down', () => {
       const win = chromeWindow();
       const mod = load();
       mod.setToolbarsHidden(win, true);
@@ -186,7 +186,24 @@ describe('Hide toolbars', () => {
       mockCursor = { x: 300, y: 52 };
       mod.revealEdgeBar(win);
       expect(barCalls(win)).toEqual([['window:edge-bar-changed', true]]);
+      expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(false);
+      jest.advanceTimersByTime(99);
+      expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(false);
+      jest.advanceTimersByTime(1);
       expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(true);
+    });
+
+    test('a bar that folds before it has slid down never shows the traffic lights', () => {
+      const win = chromeWindow();
+      const mod = load();
+      mod.setToolbarsHidden(win, true);
+      mockCursor = { x: 300, y: 52 };
+      mod.revealEdgeBar(win);
+      mockCursor = { x: 300, y: 300 };
+      jest.advanceTimersByTime(16);
+      expect(barCalls(win).at(-1)).toEqual(['window:edge-bar-changed', false]);
+      jest.advanceTimersByTime(200);
+      expect(win.setWindowButtonVisibility).not.toHaveBeenCalledWith(true);
     });
 
     test('stays while the pointer is over it and folds the moment it leaves', () => {
@@ -288,6 +305,7 @@ describe('Hide toolbars', () => {
       mockCursor = { x: 880, y: 60 };
       mod.setToolbarsHidden(win, true);
       expect(barCalls(win)).toEqual([['window:edge-bar-changed', true]]);
+      jest.advanceTimersByTime(100);
       expect(win.setWindowButtonVisibility).toHaveBeenLastCalledWith(true);
     });
 
