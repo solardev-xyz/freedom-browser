@@ -290,17 +290,42 @@ describe('resolveRevision', () => {
 });
 
 describe('seedProgressText', () => {
-  const { seedProgressText } = loadHelpers(['seedProgressText']);
+  const { seedProgressText, seedPhaseText } = loadHelpers(['seedProgressText', 'seedPhaseText']);
+  const WAIT = 'A large repository can take several minutes.';
 
   test("a peer's failure names its position; a summary of several, their count", () => {
     expect(
-      seedProgressText({ progress: { phase: 'peer-failed', nid: 'z6Mk', index: 2, total: 5 } })
+      seedPhaseText({ progress: { phase: 'peer-failed', nid: 'z6Mk', index: 2, total: 5 } })
     ).toBe('Trying another seed (2/5)…');
     expect(
-      seedProgressText({ progress: { phase: 'peer-failed', count: 12, reason: 'refused' } })
+      seedPhaseText({ progress: { phase: 'peer-failed', count: 12, reason: 'refused' } })
     ).toBe('12 seeds failed; trying another…');
-    expect(seedProgressText({ progress: { phase: 'peer-failed', count: 1, reason: 'x' } })).toBe(
+    expect(seedPhaseText({ progress: { phase: 'peer-failed', count: 1, reason: 'x' } })).toBe(
       '1 seed failed; trying another…'
+    );
+  });
+
+  // #1448: one seed's fetch of a repository of heartwood's size takes about
+  // 5 minutes, so every line the page shows while it fetches says so.
+  test('every line while the fetch runs says a large repository can take several minutes', () => {
+    const statuses = [
+      { progress: { phase: 'starting' }, seedersKnown: null },
+      { progress: { phase: 'starting' }, seedersKnown: 3 },
+      { progress: { phase: 'resolving', candidates: 2 } },
+      { progress: { phase: 'connecting', addr: 'seed.example:8776', index: 1, total: 2 } },
+      { progress: { phase: 'fetching', nid: 'z6Mk', index: 1, total: 2 } },
+      { progress: { phase: 'peer-failed', nid: 'z6Mk', index: 1, total: 2 } },
+      { progress: { phase: 'peer-failed', count: 9, reason: 'refused' } },
+      { progress: null, seedersKnown: null },
+    ];
+    for (const status of statuses) {
+      expect(seedProgressText(status)).toBe(`${seedPhaseText(status)} ${WAIT}`);
+    }
+    expect(seedProgressText(statuses[4])).toBe(
+      'Fetching repository (1/2)… A large repository can take several minutes.'
+    );
+    expect(seedProgressText(statuses[0])).toBe(
+      'Fetching from the network… A large repository can take several minutes.'
     );
   });
 });
@@ -471,7 +496,7 @@ describe('the Seed offer (0008, question 11)', () => {
 
   function page(freedomAPI) {
     const ui = {
-      window: { freedomAPI },
+      window: { freedomAPI, location: { reload: jest.fn() } },
       seedBtn: { classList: classes(), addEventListener: jest.fn(), disabled: true },
       seedPrivateNote: { classList: classes('hidden') },
       seedStatus: { className: 'seed-status show seeding', textContent: 'Setting seeding policy…' },
@@ -479,7 +504,16 @@ describe('the Seed offer (0008, question 11)', () => {
     };
     globalThis.__radSeedPage = ui;
     const helpers = loadHelpers(
-      ['refreshSeedOffer', 'offerSeed', 'getErrorMessage', 'seedProgressText', 'seedRepository'],
+      [
+        'refreshSeedOffer',
+        'offerSeed',
+        'getErrorMessage',
+        'seedProgressText',
+        'seedPhaseText',
+        'SEED_WATCH_MS',
+        'repositoryInStorage',
+        'seedRepository',
+      ],
       'const { window, seedBtn, seedPrivateNote, seedStatus, rid } = globalThis.__radSeedPage; let seedOffered = false;'
     );
     const shown = () => ({
@@ -570,6 +604,173 @@ describe('the Seed offer (0008, question 11)', () => {
     expect(ui.seedStatus).toEqual({
       className: 'seed-status show error',
       textContent: 'Could not fetch repository: Seeding is not available in private windows',
+    });
+  });
+
+  // #1448: a seed the page watches for as long as main's bound on it, and
+  // a fetch that landed after its own failure picked up by main's status
+  // read (`inStorage`), once, when a seed ends otherwise.
+  describe('a long fetch, and one that lands after a failure (#1448)', () => {
+    const RID = 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5';
+    const WAIT = 'A large repository can take several minutes.';
+    const settle = async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    };
+
+    beforeEach(() => jest.useFakeTimers());
+    afterEach(() => jest.useRealTimers());
+
+    /** The page with a seed that starts, its statuses the test's to send,
+     * and main's status read answering `inStorage`. */
+    function seeding({ inStorage = false } = {}) {
+      let push = null;
+      const ui = page({
+        seedRadicle: jest.fn(async () => ({
+          success: true,
+          status: {
+            rid: RID,
+            state: 'fetching',
+            inStorage: false,
+            progress: { phase: 'starting' },
+          },
+        })),
+        onRadicleSeedStatus: jest.fn((listener) => {
+          push = listener;
+          return () => {
+            push = null;
+          };
+        }),
+        getRadicleSeedStatus: jest.fn(async () => ({
+          success: true,
+          status: { rid: RID, state: inStorage ? 'fetched' : 'failed', inStorage },
+        })),
+      });
+      const done = ui.seedRepository();
+      return { ...ui, done, push: (status) => push?.({ rid: RID, ...status }) };
+    }
+
+    test("the page watches past main's whole bound: 15 minutes, the service's 30 s, the hang watchdog's 15 s", () => {
+      const { SEED_WATCH_MS } = page({});
+      const manager = fs.readFileSync(
+        path.join(__dirname, '..', '..', '..', 'main', 'radicle-manager.js'),
+        'utf8'
+      );
+      const bound = manager.match(/^const SEED_FETCH_TIMEOUT_MS = ([\d\s*]+);$/m);
+      const seedFetchTimeoutMs = new Function(`return ${bound[1]};`)();
+      expect(seedFetchTimeoutMs).toBe(900_000);
+      expect(SEED_WATCH_MS).toBeGreaterThan(seedFetchTimeoutMs + 30_000 + 15_000);
+    });
+
+    test('a fetch past 4 minutes is still shown as fetching, with the wait named; it opens once fetched', async () => {
+      const ui = seeding();
+      await settle();
+      expect(ui.seedStatus).toEqual({
+        className: 'seed-status show seeding',
+        textContent: `Fetching from the network… ${WAIT}`,
+      });
+      ui.push({
+        state: 'fetching',
+        progress: { phase: 'fetching', nid: 'z6Mk', index: 1, total: 1 },
+      });
+      expect(ui.seedStatus.textContent).toBe(`Fetching repository (1/1)… ${WAIT}`);
+
+      // heartwood's fetch from one seed: about 5 minutes.
+      await jest.advanceTimersByTimeAsync(5 * 60 * 1000);
+      expect(ui.seedStatus.className).toBe('seed-status show seeding');
+      expect(ui.seedStatus.textContent).toBe(`Fetching repository (1/1)… ${WAIT}`);
+
+      ui.push({ state: 'fetched', inStorage: true, progress: { phase: 'done' } });
+      await ui.done;
+      expect(ui.seedStatus).toEqual({
+        className: 'seed-status show success',
+        textContent: 'Repository fetched! Reloading…',
+      });
+      await jest.advanceTimersByTimeAsync(800);
+      expect(ui.window.location.reload).toHaveBeenCalledTimes(1);
+      expect(ui.window.freedomAPI.getRadicleSeedStatus).not.toHaveBeenCalled();
+    });
+
+    test('past its own watch the page stops watching, and says the fetch goes on', async () => {
+      const ui = seeding();
+      await settle();
+      await jest.advanceTimersByTimeAsync(ui.SEED_WATCH_MS - 1);
+      expect(ui.seedStatus.className).toBe('seed-status show seeding');
+      await jest.advanceTimersByTimeAsync(1);
+      await ui.done;
+      expect(ui.window.freedomAPI.getRadicleSeedStatus).toHaveBeenCalledTimes(1);
+      expect(ui.seedStatus).toEqual({
+        className: 'seed-status show error',
+        textContent:
+          'Could not fetch repository: The fetch is still running in the background — reload this page later',
+      });
+      expect(ui.seedBtn.disabled).toBe(false);
+    });
+
+    test('a failed seed while storage has the repository (an earlier fetch landed): it opens', async () => {
+      const ui = seeding({ inStorage: true });
+      await settle();
+      ui.push({
+        state: 'failed',
+        lastError: 'peer z6Mk is not connected; cannot initiate fetch',
+        progress: { phase: 'failed' },
+      });
+      await ui.done;
+      expect(ui.window.freedomAPI.getRadicleSeedStatus).toHaveBeenCalledTimes(1);
+      expect(ui.window.freedomAPI.getRadicleSeedStatus).toHaveBeenCalledWith(RID);
+      expect(ui.seedStatus).toEqual({
+        className: 'seed-status show success',
+        textContent: 'Repository fetched! Reloading…',
+      });
+      await jest.advanceTimersByTimeAsync(800);
+      expect(ui.window.location.reload).toHaveBeenCalledTimes(1);
+    });
+
+    test('a failed seed with nothing in storage: the failure, once asked', async () => {
+      const ui = seeding({ inStorage: false });
+      await settle();
+      ui.push({
+        state: 'failed',
+        lastError: 'rad.clone is past its deadline',
+        progress: { phase: 'failed' },
+      });
+      await ui.done;
+      expect(ui.window.freedomAPI.getRadicleSeedStatus).toHaveBeenCalledTimes(1);
+      expect(ui.seedStatus).toEqual({
+        className: 'seed-status show error',
+        textContent: 'Could not fetch repository: rad.clone is past its deadline',
+      });
+      expect(ui.seedBtn.disabled).toBe(false);
+      await jest.advanceTimersByTimeAsync(800);
+      expect(ui.window.location.reload).not.toHaveBeenCalled();
+    });
+
+    test("a status read that fails or can't be made: the failure", async () => {
+      for (const getRadicleSeedStatus of [
+        undefined,
+        jest.fn(async () => {
+          throw new Error('gone');
+        }),
+        jest.fn(async () => ({ success: false, error: { code: 'INVALID_RID' } })),
+        jest.fn(async () => ({ success: true, status: { inStorage: 'yes' } })),
+      ]) {
+        let push = null;
+        const ui = page({
+          seedRadicle: jest.fn(async () => ({
+            success: true,
+            status: { rid: RID, state: 'fetching', progress: { phase: 'starting' } },
+          })),
+          onRadicleSeedStatus: jest.fn((listener) => {
+            push = listener;
+            return () => {};
+          }),
+          getRadicleSeedStatus,
+        });
+        const done = ui.seedRepository();
+        await settle();
+        push({ rid: RID, state: 'failed', lastError: 'no seeds found' });
+        await done;
+        expect(ui.seedStatus.textContent).toBe('Could not fetch repository: no seeds found');
+      }
     });
   });
 

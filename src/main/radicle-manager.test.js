@@ -670,7 +670,7 @@ describe('Allow seeding from private windows (0008, question 11)', () => {
     expect(ctx.embedded.cloneRepoWithProgress).toHaveBeenCalledTimes(1);
     expect(ctx.embedded.cloneRepoWithProgress).toHaveBeenCalledWith(
       RID,
-      120000,
+      900_000,
       expect.any(Function)
     );
     // Its progress reaches the page that asked, as a normal window's does.
@@ -2285,7 +2285,7 @@ describe('the freedom-radicled node', () => {
       await started.status.done;
       expect(ctx.embedded.cloneRepoWithProgress).toHaveBeenCalledWith(
         RID,
-        120000,
+        900_000,
         expect.any(Function)
       );
       expect(statuses.map((s) => s.progress)).toEqual([
@@ -2334,6 +2334,77 @@ describe('the freedom-radicled node', () => {
           ['seeders', { rid: RID }],
         ])
       );
+      await ctx.mod.stopRadicle();
+    });
+
+    // #1448: a large repository's fetch from one seed takes about 5 minutes,
+    // and can't be cancelled past its bound. A user's seed and sync get 15
+    // minutes; the background clone of Freedom's own repository keeps 120 s.
+    test("a user's seed and sync get SEED_FETCH_TIMEOUT_MS, 15 minutes; the background clone keeps 120 s", async () => {
+      const ctx = await runningService({
+        embedded: {
+          callScoped: scoped({
+            list_seeded_repos: [{ rid: RID }],
+            seeders: { seeding: 1 },
+            node_info: { connected_peers: 6, repos_total: 2, repos_error: null },
+          }),
+        },
+      });
+      expect(ctx.mod.SEED_FETCH_TIMEOUT_MS).toBe(900_000);
+      expect(ctx.embedded.cloneRepo).toHaveBeenCalledWith(FREEDOM_BROWSER_RID, 120000);
+
+      const seeded = await ctx.mod.seedRepository(RID);
+      expect(seeded).toMatchObject({ success: true });
+      await seeded.status.done;
+      const synced = await ctx.mod.refetchRepository(RID);
+      expect(synced).toMatchObject({ success: true });
+      await synced.status.done;
+
+      expect(ctx.embedded.cloneRepoWithProgress.mock.calls.map(([rid, ms]) => [rid, ms])).toEqual([
+        [RID, ctx.mod.SEED_FETCH_TIMEOUT_MS],
+        [RID, ctx.mod.SEED_FETCH_TIMEOUT_MS],
+      ]);
+      expect(ctx.embedded.cloneRepo.mock.calls).toEqual([[FREEDOM_BROWSER_RID, 120000]]);
+      await ctx.mod.stopRadicle();
+    });
+
+    // #1448: a fetch past its deadline goes on in the service and lands in
+    // storage later. The status read asks storage again (`repo_info`), so
+    // the repository shows as fetched once it is there.
+    test('a seed that failed past its deadline, whose fetch lands later: the status read shows it fetched, in storage', async () => {
+      const answers = {
+        seeders: { seeding: 1 },
+        node_info: { connected_peers: 6, repos_total: 2, repos_error: null },
+      };
+      const ctx = await runningService({
+        embedded: {
+          cloneRepoWithProgress: jest.fn(async (_rid, _timeout, onProgress) => {
+            onProgress({ phase: 'resolving', candidates: 1 });
+            throw Object.assign(new Error('rad.clone is past its deadline'), { code: 'deadline' });
+          }),
+          callScoped: scoped(answers),
+        },
+      });
+      const started = await ctx.mod.seedRepository(RID);
+      await started.status.done;
+      await expect(ctx.mod.getSeedFetchStatus(RID)).resolves.toMatchObject({
+        success: true,
+        status: {
+          rid: RID,
+          state: 'failed',
+          inStorage: false,
+          lastError: 'rad.clone is past its deadline',
+        },
+      });
+
+      // The service's fetch lands: storage has the repository.
+      answers.repo_info = { rid: RID };
+      await expect(ctx.mod.getSeedFetchStatus(RID)).resolves.toMatchObject({
+        success: true,
+        status: { rid: RID, state: 'fetched', inStorage: true },
+      });
+      // Nothing was fetched again for it.
+      expect(ctx.embedded.cloneRepoWithProgress).toHaveBeenCalledTimes(1);
       await ctx.mod.stopRadicle();
     });
 
@@ -2514,7 +2585,7 @@ describe('the freedom-radicled node', () => {
       expect(ctx.embedded.cloneRepoWithProgress).toHaveBeenCalledTimes(1);
       expect(ctx.embedded.cloneRepoWithProgress).toHaveBeenCalledWith(
         RID,
-        120000,
+        900_000,
         expect.any(Function)
       );
       expect(privateGuest.send).toHaveBeenCalledWith(

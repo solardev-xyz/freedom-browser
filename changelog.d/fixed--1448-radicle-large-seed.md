@@ -1,0 +1,2 @@
+- Seeding a large Radicle repository no longer fails after two minutes while its fetch carries on ([#1448](https://github.com/solardev-xyz/freedom-browser/issues/1448))
+  - The repository page says a large repository can take several minutes
