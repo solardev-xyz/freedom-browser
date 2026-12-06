@@ -9,19 +9,21 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_CORE_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'cored-v0.39.0';
+const PINNED_RELEASE_TAG = 'cored-v0.40.0';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// cored-v0.39.0: published as an immutable release (run 47349475856, from
-// freedom-core c4fa6c58, its tag's commit); this digest matches the one its
+// cored-v0.40.0: published as an immutable release (run 47703834674, from
+// freedom-core 1a83e3e5, its tag's commit); this digest matches the one its
 // publish job printed, the release API's asset digest and the subject of its
-// provenance attestation (release.yml at refs/tags/cored-v0.39.0, read via
+// provenance attestation (release.yml at refs/tags/cored-v0.40.0, read via
 // the API), and was re-checked against the downloaded assets (every archive
-// verified against it). On Windows `serve` relaunches itself under the
-// restricted token (design 0010 D4), and its --data-dir and --lock-dir must
-// be absolute.
-const PINNED_SHA256SUMS_DIGEST = '47e67ccb24f6d5a884e3b60db2b6805158f486962006d565bc374ad8771a3073';
+// verified against it). Typed data that names its primaryType hashes that
+// type's tree (unused types allowed, still checked), and an ENS name's
+// address off chain 1 falls back to its default EVM and Ethereum records,
+// naming the one used (`record`). Its archives also hold `LICENSE`
+// (MPL-2.0), which this fetcher doesn't extract.
+const PINNED_SHA256SUMS_DIGEST = '9e65c50511ea877dac1a0a92bbdf6d57118c34f41b419fa7552be8798882c75d';
 
 // freedom-core tags the core's releases `cored-vX.Y.Z` from 0.6.0 on (its
 // service binaries get tags of their own, `ipfsd-v*`, `radicled-v*` and

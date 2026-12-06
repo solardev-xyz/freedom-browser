@@ -21,7 +21,7 @@
   "dependencies": [
     {
       "name": "freedom-cored",
-      "version": "cored-v0.39.0",
+      "version": "cored-v0.40.0",
       "type": "binary",
       "scope": "runtime",
       "source": {
@@ -338,7 +338,7 @@
       "issues": [
         {
           "kind": "notice",
-          "details": "Windows builds only (#1316). freedom-core's Windows release builds (x86_64-pc-windows-msvc, RUSTFLAGS -C target-feature=+crt-static, at cored-v0.39.0, ipfsd-v0.6.1, radicled-v0.4.1 and colibrid-v0.2.0) link Microsoft's C runtime (libcmt.lib, libvcruntime.lib) and Universal C Runtime (libucrt.lib) into freedom-cored.exe, freedom-ipfsd.exe, freedom-radicled.exe and freedom-colibrid.exe, and freedom-colibrid.exe also carries the static C++ standard library (libcpmt.lib): its C/C++ core is built /MT since the Colibri fork's 6feb0287, which the pinned fork commit 24d09519 contains. None of the four imports a Visual C++ or UCRT DLL (vcruntime140*, msvcp140*, api-ms-win-crt-*, ucrtbase.dll), read on 2026-12-06 from each pinned release's windows-amd64 archive with scripts/win-vcruntime.js's import reader, so scripts/after-pack.js places no runtime DLL beside them. Neither set of terms asks for a notice or attribution of Microsoft or its code: the NOTICES entry is a record. The services' own THIRD-PARTY-NOTICES stay as they are (decided): freedom-core's scripts/third-party-notices.py lists what Cargo links, and this audit records what Freedom ships.",
+          "details": "Windows builds only (#1316). freedom-core's Windows release builds (x86_64-pc-windows-msvc, RUSTFLAGS -C target-feature=+crt-static, at cored-v0.40.0, ipfsd-v0.6.1, radicled-v0.4.1 and colibrid-v0.2.0) link Microsoft's C runtime (libcmt.lib, libvcruntime.lib) and Universal C Runtime (libucrt.lib) into freedom-cored.exe, freedom-ipfsd.exe, freedom-radicled.exe and freedom-colibrid.exe, and freedom-colibrid.exe also carries the static C++ standard library (libcpmt.lib): its C/C++ core is built /MT since the Colibri fork's 6feb0287, which the pinned fork commit 24d09519 contains. None of the four imports a Visual C++ or UCRT DLL (vcruntime140*, msvcp140*, api-ms-win-crt-*, ucrtbase.dll), read on 2026-12-06 from each pinned release's windows-amd64 archive with scripts/win-vcruntime.js's import reader, so scripts/after-pack.js places no runtime DLL beside them. Neither set of terms asks for a notice or attribution of Microsoft or its code: the NOTICES entry is a record. The services' own THIRD-PARTY-NOTICES stay as they are (decided): freedom-core's scripts/third-party-notices.py lists what Cargo links, and this audit records what Freedom ships.",
           "recommended_fix": "Keep the entry true: scripts/check-static-msvc-runtime.test.js fails, naming the entries to change, if a pinned service executable imports or delay-loads a Visual C++ or UCRT DLL (release or debug), or if its import tables can't be read or are empty; and if NOTICES', LICENSE_AUDIT.md's or this entry stops naming the four executables, the static C runtime, the UCRT, freedom-colibrid's C++ standard library, the Windows-only scope, Visual Studio and the Windows SDK, or the no-notice finding (license.notice_required false here). CI's e2e-desktop job runs it on Linux against all four pinned releases."
         },
         {
