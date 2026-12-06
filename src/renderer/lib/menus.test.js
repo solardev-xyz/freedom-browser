@@ -70,6 +70,7 @@ const loadMenusModule = async ({
   const zoomInBtn = createElement();
   const zoomLevelDisplay = createElement();
   const fullscreenBtn = createElement();
+  const hideToolbarsMenuBtn = createElement();
   const printBtn = createElement();
   const devtoolsBtn = createElement();
   const aboutBtn = createElement();
@@ -101,6 +102,7 @@ const loadMenusModule = async ({
     getPlatform: jest.fn().mockResolvedValue(platform),
     newWindow: jest.fn(),
     toggleFullscreen: jest.fn(),
+    toggleToolbarsHidden: jest.fn(),
     showAbout: jest.fn(),
     checkForUpdates: jest.fn(),
     onZoomIn: jest.fn((callback) => {
@@ -165,6 +167,7 @@ const loadMenusModule = async ({
         'zoom-in-btn': zoomInBtn,
         'zoom-level': zoomLevelDisplay,
         'fullscreen-btn': fullscreenBtn,
+        'hide-toolbars-menu-btn': hideToolbarsMenuBtn,
         'print-btn': printBtn,
         'devtools-btn': devtoolsBtn,
         'about-btn': aboutBtn,
@@ -227,6 +230,7 @@ const loadMenusModule = async ({
       zoomInBtn,
       zoomLevelDisplay,
       fullscreenBtn,
+      hideToolbarsMenuBtn,
       printBtn,
       devtoolsBtn,
       aboutBtn,
@@ -314,6 +318,7 @@ describe('menus', () => {
         'Ctrl+H',
         // Downloads sits directly after History, Chrome's order (#326).
         'Ctrl+Shift+J',
+        'Ctrl+Alt+Shift+F',
         'Ctrl+Alt+I',
       ]);
     });
@@ -352,6 +357,7 @@ describe('menus', () => {
       '⇧⌘N',
       '⌘Y',
       '⇧⌘J',
+      '⌥⇧⌘F',
       '⌥⌘I',
     ]);
   });
@@ -431,6 +437,7 @@ describe('menus', () => {
     elements.zoomInBtn.handlers.click();
     elements.zoomOutBtn.handlers.click();
     elements.fullscreenBtn.handlers.click();
+    elements.hideToolbarsMenuBtn.handlers.click();
     elements.printBtn.handlers.click();
     elements.devtoolsBtn.handlers.click();
     elements.devtoolsBtn.handlers.click();
@@ -445,6 +452,7 @@ describe('menus', () => {
     expect(webview.setZoomFactor).toHaveBeenCalledWith(1.1);
     expect(webview.setZoomFactor).toHaveBeenCalledWith(1);
     expect(mocks.electronAPI.toggleFullscreen).toHaveBeenCalled();
+    expect(mocks.electronAPI.toggleToolbarsHidden).toHaveBeenCalled();
     expect(webview.print).toHaveBeenCalled();
     expect(webview.openDevTools).toHaveBeenCalled();
     expect(webview.closeDevTools).toHaveBeenCalled();

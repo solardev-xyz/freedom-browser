@@ -27,6 +27,7 @@ let zoomOutBtn = null;
 let zoomInBtn = null;
 let zoomLevelDisplay = null;
 let fullscreenBtn = null;
+let hideToolbarsMenuBtn = null;
 let printBtn = null;
 let devtoolsBtn = null;
 let aboutBtn = null;
@@ -302,6 +303,7 @@ export const initMenus = () => {
   zoomInBtn = document.getElementById('zoom-in-btn');
   zoomLevelDisplay = document.getElementById('zoom-level');
   fullscreenBtn = document.getElementById('fullscreen-btn');
+  hideToolbarsMenuBtn = document.getElementById('hide-toolbars-menu-btn');
   printBtn = document.getElementById('print-btn');
   devtoolsBtn = document.getElementById('devtools-btn');
   aboutBtn = document.getElementById('about-btn');
@@ -458,6 +460,13 @@ export const initMenus = () => {
   fullscreenBtn?.addEventListener('click', () => {
     setMenuOpen(false);
     electronAPI?.toggleFullscreen?.();
+  });
+
+  // Hide toolbars: the row is only reachable while the toolbars show, so it
+  // never needs a "Show" label; the edge bar's button brings them back.
+  hideToolbarsMenuBtn?.addEventListener('click', () => {
+    setMenuOpen(false);
+    electronAPI?.toggleToolbarsHidden?.();
   });
 
   // Print
