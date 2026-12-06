@@ -22,15 +22,15 @@ const originalEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[ke
 const originalExitCode = process.exitCode;
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
 const TEST_TAG = 'radicled-v0.1.0-test';
-const PINNED_TAG = 'radicled-v0.4.1';
-// The SHA256SUMS radicled-v0.4.1 published, byte for byte. Its sha256 is the
+const PINNED_TAG = 'radicled-v0.4.2';
+// The SHA256SUMS radicled-v0.4.2 published, byte for byte. Its sha256 is the
 // pinned digest, so a bump has to replace it along with the tag and digest.
 const PUBLISHED_SUMS = [
-  'eb00942bf999f5f4baea1d2cac0b6a672cd6eee23bdfcbf5c49f0677360e3b58  freedom-radicled-v0.4.1-darwin-amd64.tar.gz',
-  'b2b8d9660c5bf17fb3c94b8b88f17f03a7ae2af2213c98ab6a7da298bb8c0a6c  freedom-radicled-v0.4.1-darwin-arm64.tar.gz',
-  '96941dc8145941573f749a60b0c6b0e200d27e5927568ce309b1b195966d645f  freedom-radicled-v0.4.1-linux-amd64.tar.gz',
-  '221a9a14bdf0bc29f426cb746af5bdd410f230d778cac2aa85bde3043cd564d1  freedom-radicled-v0.4.1-linux-arm64.tar.gz',
-  '993dc066396eaeb64cec291e7c2b0ac3542c5ce5396d836572ab6ae2fc9762fe *freedom-radicled-v0.4.1-windows-amd64.zip',
+  '8ddbf0a800eaac47bceada81d919323dc8e5ef55deea2f154d2e79ff8e7cba4c  freedom-radicled-v0.4.2-darwin-amd64.tar.gz',
+  '673e762aaaf1024610b33bbdcb5ed0baaf0beaed75b3c3414428ba87b78d4460  freedom-radicled-v0.4.2-darwin-arm64.tar.gz',
+  'c56484fe41fecdd17d0b7c26b31820af6e3ee64a5b7532234e4717784e31de48  freedom-radicled-v0.4.2-linux-amd64.tar.gz',
+  '6130070831753be6a4ec127536e3c2c02db814675a3da298f812522eeb1c9d3a  freedom-radicled-v0.4.2-linux-arm64.tar.gz',
+  '7a90ed344c3e17a840da194cf300b68b90ff6f35a962f901e83d65d07df4d433 *freedom-radicled-v0.4.2-windows-amd64.zip',
   '',
 ].join('\n');
 const noWait = { sleep: () => Promise.resolve(), log: () => {} };
@@ -265,14 +265,14 @@ describe('manifest and asset selection', () => {
   });
 
   test('a radicled-v tag names its archives by the version alone', () => {
-    expect(fetcher.archiveVersion(PINNED_TAG)).toBe('v0.4.1');
+    expect(fetcher.archiveVersion(PINNED_TAG)).toBe('v0.4.2');
     // Only the service's prefix is dropped.
     expect(fetcher.archiveVersion('cored-v0.1.0')).toBe('cored-v0.1.0');
     expect(fetcher.archiveVersion('ipfsd-v0.1.0')).toBe('ipfsd-v0.1.0');
     const { release } = releaseFixture(PINNED_TAG);
     for (const target of fetcher.TARGETS) {
       const asset = fetcher.assetFor(release.assets, target, PINNED_TAG);
-      expect(asset.name).toMatch(/^freedom-radicled-v0\.4\.1-/);
+      expect(asset.name).toMatch(/^freedom-radicled-v0\.4\.2-/);
       // The tag's own spelling is never an archive name.
       const prefixed = {
         ...asset,
@@ -358,7 +358,7 @@ describe('verified installation', () => {
       'Error:',
       expect.objectContaining({
         message: expect.stringMatching(
-          /^Checksum mismatch for freedom-radicled-v0\.4\.1-darwin-arm64\.tar\.gz: expected b2b8d966/
+          /^Checksum mismatch for freedom-radicled-v0\.4\.2-darwin-arm64\.tar\.gz: expected 673e762a/
         ),
       })
     );

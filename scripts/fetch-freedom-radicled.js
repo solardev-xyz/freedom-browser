@@ -10,18 +10,18 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_RADICLED_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'radicled-v0.4.1';
+const PINNED_RELEASE_TAG = 'radicled-v0.4.2';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// radicled-v0.4.1: published as an immutable release (run 47560958653, from
-// freedom-core f1866690, its tag's commit); this digest matches the one its
+// radicled-v0.4.2: published as an immutable release (run 47611406979, from
+// freedom-core 0bfb290b, its tag's commit); this digest matches the one its
 // publish job printed and the release API's asset digest, and was re-checked
-// against the downloaded assets (every archive verified against it). Its
-// SQLite keeps temp files in memory under a 256 MiB heap limit, so a
-// confined read that sorts no longer fails; on Windows, NAT64 discovery asks
-// a placeholder DNS address only through the adapter that routes it.
-const PINNED_SHA256SUMS_DIGEST = '50f978ff9bf198bf3a002327ac87c1f752e05a6df5323e0727b51b1c057a8a6e';
+// against the downloaded assets (every archive verified against it). A dirty
+// restart's cache rebuild keeps COBs heartwood's own load leaves out instead
+// of quarantining the repository, and a dynamic main-network home with no
+// preferred seeds dials the shipped seed book.
+const PINNED_SHA256SUMS_DIGEST = '9f47dbf4034248cf3f4b2629993f657f6aa6ad23ebaeec0bbf2866a5190285b0';
 
 // freedom-core tags the service's releases `radicled-vX.Y.Z`. Any other
 // family is refused, including a core or IPFS service release that `latest`
