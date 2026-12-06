@@ -379,6 +379,74 @@ describe('settings-store', () => {
     expect(malformedCopies()).toHaveLength(2);
   });
 
+  const copyNameFor = (stored) =>
+    `settings.json.malformed-${require('crypto')
+      .createHash('sha256')
+      .update(Buffer.from(stored, 'utf-8'))
+      .digest('hex')
+      .slice(0, 16)}`;
+
+  test('a malformed file no copy could be kept for is never replaced by a save', () => {
+    const settingsPath = path.join(userDataDir, 'settings.json');
+    fs.writeFileSync(settingsPath, '{not-valid-json', 'utf-8');
+    // A directory where the copy goes: the copy can't be written.
+    fs.mkdirSync(path.join(userDataDir, copyNameFor('{not-valid-json')));
+
+    const { mod, logger } = loadSettingsStore({ userDataDir });
+
+    expect(mod.loadSettings()).toEqual(expect.objectContaining({ theme: 'system' }));
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("it won't be replaced"),
+      expect.anything()
+    );
+    expect(mod.saveSettings({ theme: 'light' })).toBe(false);
+    expect(fs.readFileSync(settingsPath, 'utf-8')).toBe('{not-valid-json');
+
+    // The next start keeps it once it can, and saves work again.
+    fs.rmdirSync(path.join(userDataDir, copyNameFor('{not-valid-json')));
+    const next = loadSettingsStore({ userDataDir }).mod;
+    next.loadSettings();
+    expect(malformedCopies()).toEqual([copyNameFor('{not-valid-json')]);
+    expect(next.saveSettings({ theme: 'light' })).toBe(true);
+    expect(JSON.parse(fs.readFileSync(settingsPath, 'utf-8')).theme).toBe('light');
+  });
+
+  test('a copy under the name that does not hold the bytes (a torn write) is replaced', () => {
+    const settingsPath = path.join(userDataDir, 'settings.json');
+    fs.writeFileSync(settingsPath, '{not-valid-json', 'utf-8');
+    const copyPath = path.join(userDataDir, copyNameFor('{not-valid-json'));
+    fs.writeFileSync(copyPath, '{not-va', 'utf-8');
+
+    const { mod, logger } = loadSettingsStore({ userDataDir });
+    mod.loadSettings();
+
+    expect(fs.readFileSync(copyPath, 'utf-8')).toBe('{not-valid-json');
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('a copy is kept as'));
+    expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('already holds it'));
+    expect(mod.saveSettings({ theme: 'light' })).toBe(true);
+  });
+
+  test('at most three malformed copies are kept, the newest', () => {
+    const settingsPath = path.join(userDataDir, 'settings.json');
+    const contents = ['{a', '{b', '{c', '{d', '{e'];
+    for (const stored of contents) {
+      // Every copy there ages a minute per start: each is a minute older
+      // than the one kept after it.
+      for (const name of malformedCopies()) {
+        const copyPath = path.join(userDataDir, name);
+        const at = new Date(fs.statSync(copyPath).mtimeMs - 60_000);
+        fs.utimesSync(copyPath, at, at);
+      }
+      fs.writeFileSync(settingsPath, stored, 'utf-8');
+      loadSettingsStore({ userDataDir }).mod.loadSettings();
+    }
+
+    expect(malformedCopies().sort()).toEqual(['{c', '{d', '{e'].map(copyNameFor).sort());
+    for (const stored of ['{c', '{d', '{e']) {
+      expect(fs.readFileSync(path.join(userDataDir, copyNameFor(stored)), 'utf-8')).toBe(stored);
+    }
+  });
+
   test('peekSettings keeps no copy of a malformed file; a valid file gets none', () => {
     const settingsPath = path.join(userDataDir, 'settings.json');
     fs.writeFileSync(settingsPath, '{not-valid-json', 'utf-8');
