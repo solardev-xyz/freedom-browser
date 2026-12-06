@@ -1551,6 +1551,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
 
+      # #1316: the licence audit's Windows-only entry for Microsoft's
+      # statically linked runtime names freedom-cored, freedom-ipfsd,
+      # freedom-radicled and freedom-colibrid, and says none of their Windows
+      # executables imports a Visual C++ or UCRT DLL. The four fetches above
+      # install every platform's archive, digest-checked, so each win-x64
+      # .exe is here on any OS; this reads their import tables with
+      # after-pack's reader. One OS is enough for a file read. Required here,
+      # so a missing executable fails rather than skips.
+      - name: The audit's static MSVC runtime entry against the pinned Windows executables
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && runner.os == 'Linux' }}
+        run: npx jest scripts/check-static-msvc-runtime.test.js
+        env:
+          FREEDOM_STATIC_CRT_REQUIRED: '1'
+
       # Upgrade-path proof on every desktop platform: antd must adopt a
       # migrated bee-era identity (decrypt keys/swarm.key with the carried-over
       # config password) instead of self-generating a throwaway wallet. The

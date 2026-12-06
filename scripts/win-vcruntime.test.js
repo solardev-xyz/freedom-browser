@@ -10,44 +10,16 @@ const {
   missingVcRuntime,
 } = require('./win-vcruntime');
 
-// A minimal PE32+ image: DOS header, PE header, optional header with the
-// import data directory, one section holding the import descriptors and the
-// DLL name strings. Enough for readPeImports, which is all it has to satisfy.
-function fakePe(dlls) {
-  const SECTION_RVA = 0x1000;
-  const SECTION_FILE = 0x200;
-  const pe = 0x40;
-  const opt = pe + 24;
-  const optSize = 240; // PE32+ optional header with 16 data directories
-  const sectionTable = opt + optSize;
-
-  const descriptors = Buffer.alloc((dlls.length + 1) * 20);
-  const names = [];
-  let nameAt = descriptors.length;
-  dlls.forEach((dll, i) => {
-    descriptors.writeUInt32LE(SECTION_RVA + nameAt, i * 20 + 12);
-    names.push(Buffer.from(`${dll}\0`, 'latin1'));
-    nameAt += dll.length + 1;
-  });
-  const section = Buffer.concat([descriptors, ...names]);
-
-  const buf = Buffer.alloc(SECTION_FILE + section.length);
-  buf.writeUInt16LE(0x5a4d, 0); // MZ
-  buf.writeUInt32LE(pe, 0x3c);
-  buf.writeUInt32LE(0x00004550, pe); // PE\0\0
-  buf.writeUInt16LE(1, pe + 6); // one section
-  buf.writeUInt16LE(optSize, pe + 20);
-  buf.writeUInt16LE(0x20b, opt); // PE32+
-  buf.writeUInt32LE(SECTION_RVA, opt + 112 + 8); // import directory RVA
-  buf.writeUInt32LE(section.length, opt + 112 + 12);
-  buf.write('.idata', sectionTable, 'latin1');
-  buf.writeUInt32LE(section.length, sectionTable + 8); // virtual size
-  buf.writeUInt32LE(SECTION_RVA, sectionTable + 12);
-  buf.writeUInt32LE(section.length, sectionTable + 16); // raw size
-  buf.writeUInt32LE(SECTION_FILE, sectionTable + 20);
-  section.copy(buf, SECTION_FILE);
-  return buf;
-}
+// A minimal PE32+ image, enough for readPeImports (test/helpers/fake-pe.js).
+const {
+  fakePe,
+  IMPORT_DIRECTORY_RVA,
+  IMPORT_DIRECTORY_SIZE,
+  DELAY_DIRECTORY_SIZE,
+  DIRECTORY_COUNT,
+  SECTION_VIRTUAL_SIZE,
+  SECTION_RAW_SIZE,
+} = require('../test/helpers/fake-pe');
 
 function tmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'win-vcruntime-'));
@@ -75,8 +47,114 @@ describe('readPeImports', () => {
 
   test('an image with no import directory imports nothing', () => {
     const buf = fakePe([]);
-    buf.writeUInt32LE(0, 0x40 + 24 + 112 + 8);
+    buf.writeUInt32LE(0, IMPORT_DIRECTORY_RVA);
     expect(readPeImports(buf)).toEqual([]);
+  });
+
+  test('leaves the delay-import directory out by default, as after-pack has always read it', () => {
+    const buf = fakePe(['kernel32.dll'], { delay: ['VCRUNTIME140.dll'] });
+    expect(readPeImports(buf)).toEqual(['kernel32.dll']);
+  });
+
+  test('reads the delay-import directory with delayLoad', () => {
+    const buf = fakePe(['kernel32.dll'], { delay: ['VCRUNTIME140.dll', 'MSVCP140.dll'] });
+    expect(readPeImports(buf, { delayLoad: true })).toEqual(['vcruntime140.dll', 'msvcp140.dll']);
+    expect(readPeImports(buf, { delayLoad: true, strict: true })).toEqual([
+      'vcruntime140.dll',
+      'msvcp140.dll',
+    ]);
+  });
+
+  test("reads the old Visual C++ 6 layout's addresses in the delay-import directory", () => {
+    const buf = fakePe(['kernel32.dll'], { delay: ['vcruntime140d.dll'], delayAddresses: true });
+    expect(readPeImports(buf, { delayLoad: true, strict: true })).toEqual(['vcruntime140d.dll']);
+  });
+
+  test('an image with no delay-import directory delay-loads nothing', () => {
+    expect(readPeImports(fakePe(['kernel32.dll']), { delayLoad: true, strict: true })).toEqual([]);
+    expect(readPeImports(Buffer.alloc(0), { delayLoad: true })).toBe(null);
+  });
+
+  test('skips what it cannot follow by default, and throws on it when strict', () => {
+    // The import directory points outside every section.
+    const lost = fakePe(['kernel32.dll']);
+    lost.writeUInt32LE(0x9000, IMPORT_DIRECTORY_RVA);
+    expect(readPeImports(lost)).toEqual([]);
+    expect(() => readPeImports(lost, { strict: true })).toThrow(
+      "the import directory (40 bytes at RVA 0x9000) isn't within one section's raw data"
+    );
+
+    // A DLL name's RVA points outside every section.
+    const badName = fakePe(['kernel32.dll', 'vcruntime140.dll']);
+    badName.writeUInt32LE(0x9000, 0x200 + 20 + 12);
+    expect(readPeImports(badName)).toEqual(['kernel32.dll']);
+    expect(() => readPeImports(badName, { strict: true })).toThrow(
+      "the import directory names a DLL at RVA 0x9000, outside every section's raw data"
+    );
+  });
+
+  describe('strict mode stops at the bounds the headers declare', () => {
+    test("throws on a delay-import directory whose Size doesn't hold its descriptors", () => {
+      const buf = fakePe(['kernel32.dll'], { delay: ['vcruntime140.dll'] });
+      // One byte, then one descriptor without its null terminator.
+      for (const size of [1, 32]) {
+        buf.writeUInt32LE(size, DELAY_DIRECTORY_SIZE);
+        expect(readPeImports(buf, { delayLoad: true })).toEqual(['vcruntime140.dll']);
+        expect(() => readPeImports(buf, { delayLoad: true, strict: true })).toThrow(
+          `the delay-import directory ends after ${size} bytes, before its null descriptor`
+        );
+      }
+    });
+
+    test("throws on an import directory whose Size doesn't hold its terminator", () => {
+      const buf = fakePe(['kernel32.dll', 'user32.dll']);
+      buf.writeUInt32LE(40, IMPORT_DIRECTORY_SIZE);
+      expect(readPeImports(buf)).toEqual(['kernel32.dll', 'user32.dll']);
+      expect(() => readPeImports(buf, { strict: true })).toThrow(
+        'the import directory ends after 40 bytes, before its null descriptor'
+      );
+    });
+
+    test("throws on a descriptor in a section's virtual-only tail", () => {
+      // The section's file data stops after the first descriptor: the null
+      // terminator is in memory only, past SizeOfRawData.
+      const buf = fakePe(['kernel32.dll']);
+      buf.writeUInt32LE(24, SECTION_RAW_SIZE);
+      expect(readPeImports(buf)).toEqual(['kernel32.dll']);
+      expect(() => readPeImports(buf, { strict: true })).toThrow(
+        "the import directory (40 bytes at RVA 0x1000) isn't within one section's raw data"
+      );
+    });
+
+    test("throws on a DLL name that isn't terminated within its section's raw data", () => {
+      // The section ends one byte early, on the name's last character; the
+      // NUL after it is in the file but outside the section.
+      const buf = fakePe(['kernel32.dll']);
+      const extent = buf.readUInt32LE(SECTION_RAW_SIZE) - 1;
+      buf.writeUInt32LE(extent, SECTION_RAW_SIZE);
+      buf.writeUInt32LE(extent, SECTION_VIRTUAL_SIZE);
+      expect(readPeImports(buf)).toEqual(['kernel32.dll']);
+      expect(() => readPeImports(buf, { strict: true })).toThrow(
+        "the import directory names a DLL whose name runs past its section's raw data unterminated"
+      );
+    });
+
+    test("throws on a data directory array that doesn't fit the optional header", () => {
+      const buf = fakePe(['kernel32.dll']);
+      buf.writeUInt32LE(17, DIRECTORY_COUNT);
+      expect(readPeImports(buf)).toEqual(['kernel32.dll']);
+      expect(() => readPeImports(buf, { strict: true })).toThrow(
+        "NumberOfRvaAndSizes (17) doesn't fit the optional header"
+      );
+    });
+
+    test('reads a header that declares no import directory as importing nothing', () => {
+      // NumberOfRvaAndSizes 1: the array stops before the import directory.
+      const buf = fakePe(['kernel32.dll'], { delay: ['vcruntime140.dll'] });
+      buf.writeUInt32LE(1, DIRECTORY_COUNT);
+      expect(readPeImports(buf, { strict: true })).toEqual([]);
+      expect(readPeImports(buf, { delayLoad: true, strict: true })).toEqual([]);
+    });
   });
 });
 
