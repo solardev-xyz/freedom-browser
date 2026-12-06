@@ -108,7 +108,8 @@
  *   else none; `expectedHash`: `x402.settle`'s and the Safe rows', main's
  *   own hash of what it holds (`sign.typed_data` takes its params'
  *   `expected_hash`); `typedData`: the Safe rows', main's own typed data
- *   (`x402.settle` and `sign.typed_data` take their params').
+ *   (`x402.settle` and `sign.typed_data` take their params', and
+ *   `sign.typed_data` its params' `primary_type`, the type it signs).
  * - `hashOnlySurface({ domainSeparator, structHash, signal, cancel })`:
  *   puts the hash-only warning with those two hashes (`0x` hex, main's
  *   binding's) on screen in the surface that waits on the device, and
@@ -279,6 +280,9 @@ class LedgerRelay {
       const binding = bindTypedData({
         typedData: safe ? own : params.typed_data,
         expectedHash: operation === 'sign.typed_data' ? params.expected_hash : expectedHash,
+        // A page's request names the type signed (cored 0.40.0); main's own
+        // typed data, x402's and a Safe's, names none.
+        primaryType: operation === 'sign.typed_data' ? params.primary_type : undefined,
       });
       if (binding.rule) {
         return {

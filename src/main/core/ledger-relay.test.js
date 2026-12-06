@@ -53,6 +53,8 @@ const {
   safeTxTypedData,
 } = require('../wallet/ledger/apdu-binding');
 const { apduWatchdogMs } = require('./core-deadlines');
+const { normalizeTypedData, toCoreTypedData } = require('../wallet/signing-utils');
+const { testDappV4Text, ETH_SIG_UTIL_V4 } = require('../../../test/helpers/metamask-test-dapp');
 const {
   fakeClock,
   fakeLedgerDevices,
@@ -484,6 +486,44 @@ describe('the parent registry', () => {
     expect(await ask(parent, stream[0].apdu)).toEqual({ refused: 'payload' });
     expect(await ask(parent, stream[1].apdu)).toEqual({ refused: 'ended' });
     expect(devices.bytes()).toEqual([]);
+  });
+
+  test("sign.typed_data binds the type its params name (primary_type, cored 0.40.0): MetaMask's test dApp's request, Group never defined", () => {
+    const relay = new LedgerRelay();
+    const params = {
+      key: LEDGER,
+      typed_data: toCoreTypedData(normalizeTypedData(testDappV4Text(1))),
+      expected_hash: ETH_SIG_UTIL_V4[1],
+    };
+    const prepared = relay.prepare({
+      method: 'sign.typed_data',
+      params: { ...params, primary_type: 'Mail' },
+      path: PATH,
+    });
+    expect(prepared.ok).toBe(true);
+    expect(prepared.hashes).toEqual({
+      domainSeparator: '0xf2cee375fa42b42143804025fc449deafd50cc031ca257e0b194a650a912090f',
+      structHash: '0x37868e3d4cab67e747febe2ac4c6138c4d02671f4770392f2d828a03064b43a4',
+    });
+    const defined = prepared.admission.slots
+      .map((slot) => hex(slot.apdu))
+      .filter((apdu) => apdu.startsWith('e01a0000'))
+      .map((apdu) => Buffer.from(apdu.slice(10), 'hex').toString('latin1'));
+    expect(defined).toEqual(['EIP712Domain', 'Mail', 'Person']);
+    // No name: ethers' single root, which Group makes two. Another name: refused.
+    expect(relay.prepare({ method: 'sign.typed_data', params, path: PATH })).toEqual({
+      ok: false,
+      rule: 'payload',
+      reason: 'typed-data',
+      check: 'primary-type',
+    });
+    expect(
+      relay.prepare({
+        method: 'sign.typed_data',
+        params: { ...params, primary_type: 'Order' },
+        path: PATH,
+      })
+    ).toEqual({ ok: false, rule: 'payload', reason: 'typed-data', check: 'named-primary' });
   });
 
   test('open() takes a parent once, with its controller', async () => {

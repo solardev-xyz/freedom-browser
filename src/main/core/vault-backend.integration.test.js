@@ -11,6 +11,7 @@ const { Wallet, TypedDataEncoder } = require('ethers');
 const { CoreClient } = require('./core-client');
 const { toCoreTransaction, toCoreTypedData } = require('../wallet/signing-utils');
 const { writeIdentity } = require('../../../test/helpers/radicle-fixture');
+const { testDappV4Text, ETH_SIG_UTIL_V4 } = require('../../../test/helpers/metamask-test-dapp');
 
 const binary = process.env.FREEDOM_CORED_PATH;
 const describeIfBinary = binary ? describe : describe.skip;
@@ -211,8 +212,31 @@ describeIfBinary('vault-backend with the real freedom-cored', () => {
         chain: 'mismatch',
       },
     });
-    const unknown = await vaultBackend.typedDataView(data, { primaryType: null });
-    expect(unknown.view).toMatchObject({ named_type: 'mismatch', chain: 'unknown' });
+    // Without one, the root's name is unknown; a named type is the one
+    // signed (cored 0.40.0), so a null, which names none of the types, is
+    // refused rather than reported a mismatch.
+    const unknown = await vaultBackend.typedDataView(data);
+    expect(unknown.view).toMatchObject({ named_type: 'unknown', chain: 'unknown' });
+    await expect(vaultBackend.typedDataView(data, { primaryType: null })).rejects.toMatchObject({
+      code: 'invalid_argument',
+    });
+    // MetaMask's test dApp's v4 request, Mail named beside an unused Group:
+    // eth-sig-util's hash, the vault's signature over it, and Mail's tree
+    // alone in the view.
+    const dapp = toCoreTypedData(JSON.parse(testDappV4Text(1)));
+    const dappView = await vaultBackend.typedDataView(dapp, { primaryType: 'Mail', chainId: 1 });
+    expect(dappView.hash).toBe(ETH_SIG_UTIL_V4[1]);
+    expect(Object.keys(dappView.view.types)).toEqual(['Mail', 'Person', 'EIP712Domain']);
+    const { Group: _group, ...tree } = dapp.types;
+    expect(
+      await vaultBackend.sign.typedData(key, dapp, ETH_SIG_UTIL_V4[1], {
+        primaryType: 'Mail',
+        chainId: '1',
+      })
+    ).toBe(await wallet.signTypedData(dapp.domain, tree, dapp.message));
+    await expect(vaultBackend.sign.typedData(key, dapp, ETH_SIG_UTIL_V4[1])).rejects.toMatchObject({
+      code: 'invalid_argument',
+    });
     // Stricter than ethers: a bool given "false".
     const bool = {
       domain: {},

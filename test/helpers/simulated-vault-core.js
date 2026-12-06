@@ -9,7 +9,7 @@
  * `core.calls` as `[method, ...args]`.
  */
 const { Wallet, TypedDataEncoder } = require('ethers');
-const { simulatedApprovals } = require('./simulated-approvals');
+const { hashedTypes, simulatedApprovals } = require('./simulated-approvals');
 
 /**
  * `core.approvals` (made here if the test gave none) simulates the core's
@@ -77,7 +77,8 @@ function simulatedVaultBackend(identity, core) {
           },
           options
         );
-        const hash = TypedDataEncoder.hash(data.domain, data.types, data.message);
+        const types = hashedTypes(data.types, options.primaryType);
+        const hash = TypedDataEncoder.hash(data.domain, types, data.message);
         if (expectedHash !== hash) {
           throw Object.assign(
             new Error('invalid typed data: typed data hash is not the confirmed one (expected_hash)'),
@@ -87,15 +88,16 @@ function simulatedVaultBackend(identity, core) {
         if (!identity.isUnlocked()) {
           throw Object.assign(new Error('Vault is locked'), { code: 'vault_locked' });
         }
-        return wallet().signTypedData(data.domain, data.types, data.message);
+        return wallet().signTypedData(data.domain, types, data.message);
       },
     },
     approval: approvals.approval,
     typedDataView: async (data, options = {}) => {
       core.calls.push(['typed_data.hash', data, options]);
+      const named = { ...data, types: hashedTypes(data.types, options.primaryType) };
       return {
-        hash: TypedDataEncoder.hash(data.domain, data.types, data.message),
-        view: simulatedView(data, options),
+        hash: TypedDataEncoder.hash(named.domain, named.types, named.message),
+        view: simulatedView(named, options),
       };
     },
     typedDataHash: async (data) => {
@@ -107,7 +109,11 @@ function simulatedVaultBackend(identity, core) {
 
 /**
  * The core's view of typed data (freedom-core design 0002, #88): ethers'
- * getPayload with primaryType as primary_type, and the three reports.
+ * getPayload with primaryType as primary_type, and the three reports. The
+ * simulated core passes the types it hashed (`hashedTypes`), so its view
+ * names a primary type `match` or none `unknown`, as cored 0.40.0 does;
+ * given other types, as the renderer's tests give it, the report reads
+ * `mismatch` for a named type that isn't the root, as an older core's did.
  */
 function simulatedView(data, { primaryType, chainId } = {}) {
   const payload = TypedDataEncoder.getPayload(data.domain, data.types, data.message);

@@ -130,7 +130,8 @@ function assertBoundedTypeGraph(types) {
 /**
  * The core's `typed_data` (freedom-core design 0002): the domain (absent
  * means empty, as in ethers), the types without EIP712Domain, the message.
- * primaryType is dropped; the core infers it as ethers does.
+ * primaryType isn't in it: the dApp's goes beside it as `primary_type`
+ * (`typedDataViewOptions`) and names the type the core signs.
  */
 function toCoreTypedData(typedData) {
   return {
@@ -143,9 +144,10 @@ function toCoreTypedData(typedData) {
 /**
  * What the core is told beside a dApp's typed data for its view
  * (freedom-core design 0002, #88): the dApp's `primaryType` exactly as it
- * came, whatever its JSON type, when it sent one (a non-string keeps its
- * type and reads `mismatch`), and the dApp's active chain. Neither changes
- * what is signed.
+ * came, whatever its JSON type, when it sent one, and the dApp's active
+ * chain. The chain changes nothing signed; a named `primaryType` is the
+ * type signed, and one that isn't a string naming a type of the request is
+ * refused (cored 0.40.0, `namedTypes`).
  *
  * @param {object} typedData - normalized (normalizeTypedData)
  * @param {number} [chainId]
@@ -159,6 +161,50 @@ function typedDataViewOptions(typedData, chainId) {
     options.chainId = chainId;
   }
   return options;
+}
+
+/**
+ * The types the core hashes, shows and sends a device for typed data whose
+ * request names `primaryType` (freedom-core design 0002, "The named
+ * primary type", deviation `named-primary`, MetaMask's rule; cored
+ * 0.40.0): that type and every type it reaches, in the request's order, of
+ * which it is then the single root, so ethers infers it. A type it doesn't
+ * reach plays no part. `types` as they are when none is named
+ * (`undefined`): ethers' rule, the single root. Throws, as the core
+ * refuses it, for a name that isn't a string naming one of `types`.
+ *
+ * @param {object} types - without EIP712Domain (`withoutDomainType`)
+ * @param {unknown} primaryType - the request's, `undefined` when it names none
+ * @returns {object}
+ */
+function namedTypes(types, primaryType) {
+  if (primaryType === undefined) return types;
+  const own = (name) => Object.prototype.hasOwnProperty.call(types, name);
+  if (typeof primaryType !== 'string' || primaryType === 'EIP712Domain' || !own(primaryType)) {
+    throw new Error('Typed data names a primary type it does not define');
+  }
+  // Breadth first, each type once; linear on dApp input, so indexOf and no
+  // regex (as assertBoundedTypeGraph).
+  const reached = [primaryType];
+  const seen = new Set(reached);
+  for (let i = 0; i < reached.length; i += 1) {
+    const fields = types[reached[i]];
+    for (const field of Array.isArray(fields) ? fields : []) {
+      const type = field?.type;
+      if (typeof type !== 'string') continue;
+      const bracket = type.indexOf('[');
+      const base = bracket === -1 ? type : type.slice(0, bracket);
+      if (own(base) && !seen.has(base)) {
+        seen.add(base);
+        reached.push(base);
+      }
+    }
+  }
+  return Object.fromEntries(
+    Object.keys(types)
+      .filter((name) => seen.has(name))
+      .map((name) => [name, types[name]])
+  );
 }
 
 /**
@@ -306,4 +352,5 @@ module.exports = {
   RAW_HASH_LENGTH,
   typedDataViewOptions,
   typedDataWarnings,
+  namedTypes,
 };

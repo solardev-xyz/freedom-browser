@@ -86,6 +86,7 @@
  */
 const crypto = require('crypto');
 const { TypedDataEncoder, recoverAddress } = require('ethers');
+const { namedTypes } = require('../../src/main/wallet/signing-utils');
 const { normalizeOrigin } = require('../../src/shared/origin-utils');
 const { VAULT_LOCKED_MESSAGE } = require('../../src/main/wallet/vault-errors');
 
@@ -100,6 +101,22 @@ const coded = (message, code) => Object.assign(new Error(message), { code });
 // Safe's, whatever its `to` (cored 0.16.0, APR-4b).
 const EXEC_TRANSACTION = '0x6a761202';
 const SAFE_TYPES = ['SafeTx', 'SafeMessage'];
+
+/**
+ * The types the core hashes for typed data and the `primary_type` beside
+ * it (cored 0.40.0, deviation `named-primary`): the named type's tree, or
+ * every type without a name; a name that isn't a string naming one of the
+ * types is the core's `invalid_argument`.
+ */
+function hashedTypes(types, primaryType) {
+  try {
+    return namedTypes(types, primaryType);
+  } catch (err) {
+    throw Object.assign(new Error(`invalid typed data: ${err.message}`), {
+      code: 'invalid_argument',
+    });
+  }
+}
 
 /**
  * The caller a request's context names, as vault-backend sends it: a page's
@@ -697,7 +714,8 @@ function simulatedApprovals() {
       let typed = {};
       if (kind === 'sign-typed-data') {
         const { domain, types, message } = payload.typed_data;
-        entry.hash = TypedDataEncoder.hash(domain, types, message);
+        const hashed = hashedTypes(types, payload.primary_type);
+        entry.hash = TypedDataEncoder.hash(domain, hashed, message);
         typed = { hash: entry.hash, view: { primary_type: payload.primary_type ?? null } };
       }
       if (kind === 'intent-replace') entry.sender = payload.sender;
@@ -1043,4 +1061,4 @@ function coreCheckedSigner(approvals, signer, index, authorized = {}) {
   };
 }
 
-module.exports = { simulatedApprovals, coreCheckedSigner };
+module.exports = { simulatedApprovals, coreCheckedSigner, hashedTypes };

@@ -4,14 +4,19 @@
  * of the module's table, typed data fc-evm refuses is refused `payload`
  * with that rule's `check`, before any APDU, even under ethers' own hash of
  * it; and the edge fc-evm accepts still binds (or reaches a Ledger bound,
- * where fc-evm's edge is past the device's). Then the core's order where it
- * decides the reason. apdu-binding.vectors.test.js runs fc-evm's own
- * typed-data vectors (vectors/signing.json) through the binding too.
+ * where fc-evm's edge is past the device's). A case `naming` a primary type
+ * is a request that names it beside the typed data (cored 0.40.0, design
+ * 0002's named primary type): a type it doesn't reach is checked all the
+ * same, but plays no part in what is hashed and sent. Then the core's
+ * order where it decides the reason. apdu-binding.vectors.test.js runs
+ * fc-evm's own typed-data vectors (vectors/signing.json) through the
+ * binding too.
  */
 
 const { TypedDataEncoder, getIcapAddress } = require('ethers');
 const { bindTypedData } = require('./apdu-binding');
 const { LIMITS, MAX_VIEW_LEN, checkTypedDataSubset } = require('./typed-data-subset');
+const { namedTypes } = require('../signing-utils');
 
 const ZERO_HASH = '0x' + '00'.repeat(32);
 const ADDRESS = '0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826';
@@ -25,17 +30,37 @@ function one(type, value) {
   return typed({ T: [{ name: 'v', type }] }, { v: value });
 }
 
-/** ethers' own hash where it has one: a refusal below is never a hash mismatch. */
-function hashOf(typedData) {
+/** A request naming `primaryType` beside `typedData`, as main sends `primary_type`. */
+function naming(primaryType, typedData) {
+  return { naming: true, primaryType, typedData };
+}
+
+/** A case's typed data and the primary type it names (undefined: none). */
+function requestOf(input) {
+  return input?.naming === true ? input : { typedData: input, primaryType: undefined };
+}
+
+/**
+ * ethers' own hash where it has one (of the named type's tree, for a named
+ * one): a refusal below is never a hash mismatch.
+ */
+function hashOf(typedData, primaryType) {
   try {
-    return TypedDataEncoder.hash(typedData.domain, typedData.types, typedData.message);
+    const types = namedTypes(typedData.types, primaryType);
+    return TypedDataEncoder.hash(typedData.domain, types, typedData.message);
   } catch {
     return ZERO_HASH;
   }
 }
 
-function bind(typedData) {
-  return bindTypedData({ typedData, expectedHash: hashOf(typedData) });
+function bind(input) {
+  const { typedData, primaryType } = requestOf(input);
+  return bindTypedData({ typedData, expectedHash: hashOf(typedData, primaryType), primaryType });
+}
+
+function subsetOf(input) {
+  const { typedData, primaryType } = requestOf(input);
+  return checkTypedDataSubset(typedData, primaryType);
 }
 
 const nested = (depth, leaf) => (depth === 0 ? leaf : [nested(depth - 1, leaf)]);
@@ -154,13 +179,15 @@ function values(total) {
 }
 
 /**
- * Typed data whose view, as the core writes it with the longest reports, is
- * `length` bytes: T's string `s` (quotes, a backslash, control characters,
- * é and an emoji, escaped as serde_json escapes them), and one key T doesn't
- * declare, padded. The view's text is JSON.stringify's, which escapes as
- * serde_json does.
+ * Typed data whose view, as the core writes it with the chain's longest
+ * report, is `length` bytes: T's string `s` (quotes, a backslash, control
+ * characters, é and an emoji, escaped as serde_json escapes them), and one
+ * key T doesn't declare, padded. The view's text is JSON.stringify's, which
+ * escapes as serde_json does. `named`: the request names T, beside a type
+ * U T doesn't reach, which the view leaves out, and `named_type` is
+ * `match`; else it names none, and `named_type` is `unknown`.
  */
-function viewOf(length, domain = {}) {
+function viewOf(length, domain = {}, { named = false } = {}) {
   const s = `q"\\${String.fromCharCode(1)}${String.fromCharCode(10)}é😀`;
   const present = Object.keys(domain);
   const view = (key) =>
@@ -181,11 +208,36 @@ function viewOf(length, domain = {}) {
       primary_type: 'T',
       message: { s },
       ignored: [key],
-      named_type: 'mismatch',
+      named_type: named ? 'match' : 'unknown',
       chain: present.includes('chainId') ? 'mismatch' : 'absent',
     });
   const key = 'k'.repeat(length - Buffer.byteLength(view(''), 'utf8'));
-  return typed({ T: [{ name: 's', type: 'string' }] }, { s, [key]: 0 }, domain);
+  if (!named) return typed({ T: [{ name: 's', type: 'string' }] }, { s, [key]: 0 }, domain);
+  const unused = [{ name: 'u'.repeat(200), type: 'string' }];
+  return naming(
+    'T',
+    typed({ T: [{ name: 's', type: 'string' }], U: unused }, { s, [key]: 0 }, domain)
+  );
+}
+
+/** Mail and Person, as MetaMask's test dApp has them, beside a Group nothing references. */
+const MAIL_TYPES = {
+  Group: [
+    { name: 'name', type: 'string' },
+    { name: 'members', type: 'Person[]' },
+  ],
+  Mail: [
+    { name: 'from', type: 'Person' },
+    { name: 'contents', type: 'string' },
+  ],
+  Person: [{ name: 'name', type: 'string' }],
+};
+const MAIL_MESSAGE = { from: { name: 'Cow' }, contents: 'hi' };
+
+/** Mail named, beside `unused`, a type Mail doesn't reach (or several). */
+function mailBeside(unused) {
+  const { Group: _group, ...types } = MAIL_TYPES;
+  return naming('Mail', typed({ ...types, ...unused }, MAIL_MESSAGE));
 }
 
 const LONE_HIGH = String.fromCharCode(0xd83d);
@@ -208,6 +260,7 @@ const RULES = [
       ['a Uint8Array (ethers takes it)', one('bytes', new Uint8Array([1]))],
       ['a hole', one('uint8[]', [, 1])], // eslint-disable-line no-sparse-arrays
       ['a Date', typed({ T: [] }, { extra: new Date(0) })],
+      ['a BigInt named as the primary type', naming(1n, typed({ T: [] }, {}))],
     ],
     accepted: [
       ['their JSON forms', one('uint256', '1')],
@@ -228,6 +281,7 @@ const RULES = [
       ['a lone high surrogate', one('string', `${LONE_HIGH}a`)],
       ['in a key T leaves unread', typed({ T: [] }, { [`k${LONE_LOW}`]: 1 })],
       ['in the domain', typed({ T: [] }, {}, { name: LONE_LOW })],
+      ['in the named primary type', naming(`T${LONE_LOW}`, typed({ T: [] }, {}))],
     ],
     accepted: [['a surrogate pair', one('string', `${LONE_HIGH}${LONE_LOW}`)]],
   },
@@ -290,6 +344,19 @@ const RULES = [
           '{"domain":{},"types":{"T":[{"name":"__proto__","type":"uint8"}]},"message":{"__proto__":1}}'
         ),
       ],
+      [
+        'a type the named one doesn’t reach',
+        naming(
+          'T',
+          JSON.parse(
+            '{"domain":{},"types":{"T":[],"__proto__":[{"name":"v","type":"uint8"}]},"message":{}}'
+          )
+        ),
+      ],
+      [
+        'a field of a type the named one doesn’t reach',
+        mailBeside({ U: [{ name: '__proto__', type: 'uint8' }] }),
+      ],
     ],
     accepted: [
       [
@@ -313,6 +380,11 @@ const RULES = [
       [
         'a field of 257 characters',
         typed({ T: [{ name: 'f'.repeat(257), type: 'string' }] }, { ['f'.repeat(257)]: '' }),
+      ],
+      ['a type Té the named one doesn’t reach', mailBeside({ Té: [] })],
+      [
+        'a field a b of a type the named one doesn’t reach',
+        mailBeside({ U: [{ name: 'a b', type: 'uint8' }] }),
       ],
     ],
     accepted: [
@@ -340,13 +412,20 @@ const RULES = [
       'uint08',
       'bytes33',
       'int0',
-    ].map((name) => [
-      name,
-      typed(
-        { [name]: [{ name: 'v', type: 'uint8' }], T: [{ name: 'w', type: name }] },
-        { w: { v: 1 } }
-      ),
-    ]),
+    ]
+      .map((name) => [
+        name,
+        typed(
+          { [name]: [{ name: 'v', type: 'uint8' }], T: [{ name: 'w', type: name }] },
+          { w: { v: 1 } }
+        ),
+      ])
+      .concat([
+        [
+          'bool, a type the named one doesn’t reach',
+          mailBeside({ bool: [{ name: 'v', type: 'uint8' }] }),
+        ],
+      ]),
     accepted: [
       [
         'uint and int, which shadow the aliases',
@@ -378,6 +457,7 @@ const RULES = [
     refused: [
       ['257 fields in a type', fields(257)],
       ['1,025 in all', totalFields(1)],
+      ['257 fields in a type the named one doesn’t reach', mailBeside({ U: fields(257).types.T })],
     ],
     accepted: [
       ['256 fields in a type', fields(256)],
@@ -390,6 +470,7 @@ const RULES = [
       ['no type', typed({ T: [{ name: 'v' }] }, {})],
       ['a number for a name', typed({ T: [{ name: 1, type: 'uint8' }] }, {})],
       ['a field that is a string', typed({ T: ['uint8 v'] }, {})],
+      ['no type, in a type the named one doesn’t reach', mailBeside({ U: [{ name: 'v' }] })],
     ],
     accepted: [
       [
@@ -413,6 +494,15 @@ const RULES = [
           { v: 1 }
         ),
       ],
+      [
+        'two fields v in a type the named one doesn’t reach',
+        mailBeside({
+          U: [
+            { name: 'v', type: 'uint8' },
+            { name: 'v', type: 'bool' },
+          ],
+        }),
+      ],
     ],
     accepted: [
       [
@@ -431,7 +521,13 @@ const RULES = [
   },
   {
     check: 'dimensions',
-    refused: [['33 dimensions', one('uint8' + '[]'.repeat(33), [])]],
+    refused: [
+      ['33 dimensions', one('uint8' + '[]'.repeat(33), [])],
+      [
+        '33 in a type the named one doesn’t reach',
+        mailBeside({ U: [{ name: 'v', type: 'uint8' + '[]'.repeat(33) }] }),
+      ],
+    ],
     accepted: [['32 dimensions', one('uint8' + '[]'.repeat(32), [])]],
   },
   {
@@ -449,6 +545,24 @@ const RULES = [
           { a: [] }
         ),
       ],
+      [
+        'a field of its own type, in a type the named one doesn’t reach',
+        mailBeside({ U: [{ name: 'u', type: 'U[]' }] }),
+      ],
+      [
+        'a cycle the named type is in',
+        naming(
+          'A',
+          typed(
+            {
+              M: [{ name: 'v', type: 'uint8' }],
+              A: [{ name: 'b', type: 'B[]' }],
+              B: [{ name: 'a', type: 'A[]' }],
+            },
+            { b: [] }
+          )
+        ),
+      ],
     ],
     accepted: [
       [
@@ -460,6 +574,20 @@ const RULES = [
             B: [{ name: 'a', type: 'A[]' }],
           },
           { v: 1 }
+        ),
+      ],
+      [
+        'a cycle the named type doesn’t reach',
+        naming(
+          'M',
+          typed(
+            {
+              M: [{ name: 'v', type: 'uint8' }],
+              A: [{ name: 'b', type: 'B[]' }],
+              B: [{ name: 'a', type: 'A[]' }],
+            },
+            { v: 1 }
+          )
         ),
       ],
     ],
@@ -476,7 +604,14 @@ const RULES = [
       'bytes33',
       'bytes01',
       'uint1' + '0'.repeat(20),
-    ].map((type) => [type, one(type, 0)]),
+    ]
+      .map((type) => [type, one(type, 0)])
+      .concat([
+        [
+          'uint7 in a type the named one doesn’t reach',
+          mailBeside({ U: [{ name: 'v', type: 'uint7' }] }),
+        ],
+      ]),
     accepted: [
       ['uint8', one('uint8', 255)],
       ['int256', one('int256', -1)],
@@ -491,8 +626,38 @@ const RULES = [
       ['EIP712Domain', one('EIP712Domain', {})],
       ['a suffix split_array doesn’t read', one('uint8[a]', [])],
       ['a space', one('uint8 ', 0)],
+      [
+        'a type not declared, in a type the named one doesn’t reach',
+        mailBeside({ U: [{ name: 'v', type: 'Missing' }] }),
+      ],
     ],
     accepted: [['a declared one', typed({ T: [{ name: 's', type: 'S' }], S: [] }, { s: {} })]],
+  },
+  {
+    check: 'named-primary',
+    refused: [
+      ['a type not declared', naming('Order', typed(MAIL_TYPES, MAIL_MESSAGE))],
+      ['EIP712Domain', naming('EIP712Domain', typed(MAIL_TYPES, MAIL_MESSAGE))],
+      ['another case', naming('mail', typed(MAIL_TYPES, MAIL_MESSAGE))],
+      ...[true, false, null, 7, ['Mail'], { Mail: [] }].map((name) => [
+        `${JSON.stringify(name)}, not a string`,
+        naming(name, typed(MAIL_TYPES, MAIL_MESSAGE)),
+      ]),
+      [
+        'true beside a type named "true"',
+        naming(true, typed({ true: [{ name: 'v', type: 'uint8' }] }, { v: 1 })),
+      ],
+    ],
+    accepted: [
+      [
+        'Mail beside Group, which nothing references',
+        naming('Mail', typed(MAIL_TYPES, MAIL_MESSAGE)),
+      ],
+      [
+        '"true", a type named so',
+        naming('true', typed({ true: [{ name: 'v', type: 'uint8' }] }, { v: 1 })),
+      ],
+    ],
   },
   {
     check: 'primary-type',
@@ -500,13 +665,27 @@ const RULES = [
       ['two roots', typed({ T: [], U: [] }, {})],
       ['none', typed({ A: [{ name: 'b', type: 'B[]' }], B: [{ name: 'a', type: 'A[]' }] }, {})],
       ['no type', typed({}, {})],
+      ['Mail beside Group, named none', typed(MAIL_TYPES, MAIL_MESSAGE)],
     ],
-    accepted: [['one', typed({ T: [] }, {})]],
+    accepted: [
+      ['one', typed({ T: [] }, {})],
+      ['two roots, one named', naming('T', typed({ T: [], U: [] }, {}))],
+      [
+        'a type that isn’t a root, named: its own tree',
+        naming('Person', typed(MAIL_TYPES, { name: 'Cow' })),
+      ],
+    ],
   },
   {
     check: 'type-text',
     refused: [['1 MiB and a byte', typeTextOf(LIMITS.typeText + 1)]],
-    accepted: [['1 MiB', typeTextOf(LIMITS.typeText)]],
+    accepted: [
+      ['1 MiB', typeTextOf(LIMITS.typeText)],
+      [
+        '1 MiB and a byte in types the named one doesn’t reach',
+        naming('R', typed({ ...typeTextOf(LIMITS.typeText + 1).types, R: [] }, {})),
+      ],
+    ],
   },
   {
     check: 'domain-object',
@@ -707,10 +886,15 @@ const RULES = [
         'with a chainId, counted as a mismatch',
         viewOf(MAX_VIEW_LEN + 1, { name: 'N', chainId: 31 }),
       ],
+      [
+        'named: match, and a type it doesn’t reach left out',
+        viewOf(MAX_VIEW_LEN + 1, {}, { named: true }),
+      ],
     ],
     accepted: [
       ['the longest view', viewOf(MAX_VIEW_LEN)],
       ['with a chainId', viewOf(MAX_VIEW_LEN, { name: 'N', chainId: 31 })],
+      ['named', viewOf(MAX_VIEW_LEN, {}, { named: true })],
     ],
   },
 ];
@@ -751,7 +935,7 @@ describe.each(RULES)('rule $check', ({ check, refused, accepted }) => {
 
   test('the edge fc-evm accepts binds', () => {
     for (const [label, typedData, deviceBound] of accepted) {
-      expect([label, checkTypedDataSubset(typedData)]).toStrictEqual([label, null]);
+      expect([label, subsetOf(typedData)]).toStrictEqual([label, null]);
       const result = bind(typedData);
       if (deviceBound) {
         expect([label, result.reason, result.bound?.name]).toStrictEqual([
@@ -819,6 +1003,12 @@ describe("the core's order, where it decides the reason", () => {
     expect(
       bind(typed({ T: [{ name: 'v', type: 'uint8' }] }, { v: '+1' }, { colour: 1 })).check
     ).toBe('domain-key');
+  });
+
+  test('every type, used or not, before the named primary type; it before the domain', () => {
+    const unusedWidth = typed({ T: [], U: [{ name: 'v', type: 'uint7' }] }, {});
+    expect(bind(naming('Order', unusedWidth)).check).toBe('width');
+    expect(bind(naming('Order', typed({ T: [] }, {}, { colour: 1 }))).check).toBe('named-primary');
   });
 
   test('fc-evm before the hash: under another hash, the check still', () => {

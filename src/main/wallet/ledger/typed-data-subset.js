@@ -1,8 +1,9 @@
 /**
  * The typed data the pinned core accepts for `sign.typed_data` before
- * fc-ledger reads it (cored-v0.30.0, freedom-core b4e0cef4): the params
- * read by fc-evm's `parse_json`, `typed_data` an object, and fc-evm's
- * `typed_data_view` at the core's view bound. Main's typed-data
+ * fc-ledger reads it (cored-v0.30.0, freedom-core b4e0cef4; with the named
+ * primary type of cored-v0.40.0, below): the params read by fc-evm's
+ * `parse_json`, `typed_data` an object, and fc-evm's `typed_data_view` at
+ * the core's view bound, with the request's `primary_type`. Main's typed-data
  * binding (apdu-binding.js) checks this before ethers normalizes anything:
  * `getPayload` turns `"+1"`, `" 1"` and `"0b1"` into `"1"`, a struct given as
  * `null` into `{}`, and an ICAP `verifyingContract` into hex, and walks no
@@ -11,11 +12,26 @@
  * vectors hold none of them). Pure, no ethers normalization, linear in the
  * input.
  *
- * `checkTypedDataSubset(typedData)` is `null` for typed data the core
- * accepts, else `{ reason, check }`: `check` names the rule below that
- * refused it, the first in the core's order; `reason` is `name-ascii` for
- * `identifier` and `proto-name` (deviation `name-ascii`, F-2), `typed-data`
- * for every other rule.
+ * `checkTypedDataSubset(typedData, primaryType)` is `null` for typed data
+ * the core accepts, else `{ reason, check }`: `check` names the rule below
+ * that refused it, the first in the core's order; `reason` is `name-ascii`
+ * for `identifier` and `proto-name` (deviation `name-ascii`, F-2),
+ * `typed-data` for every other rule. `primaryType` is the request's
+ * `primary_type`, any JSON value, `undefined` when it names none (main
+ * sends none then).
+ *
+ * **The named primary type** (cored-v0.40.0, freedom-core 1a83e3e5; design
+ * 0002, "The named primary type", deviation `named-primary`, MetaMask's
+ * rule): when the request names one, it must be a string naming a type of
+ * `types` (`named-primary`, eip712.rs:337-338, 632-646; `EIP712Domain` is
+ * never one). That type is the primary type, and only it and the types it
+ * reaches are hashed, shown in the view (in the request's order) and sent
+ * to a device (eip712.rs:394-398): a type it doesn't reach plays no part,
+ * and neither does a cycle among such types. Every type, used or not, is
+ * still held to the rules before `named-primary` in the table, so a
+ * malformed unused type is refused. Without a name, `primary-type` is
+ * ethers' rule, the single root. No other rule changed from b4e0cef4 to
+ * 1a83e3e5; the table's other line numbers are b4e0cef4's.
  *
  * Every rule, in the core's order (freedom-core b4e0cef4; `eip712.rs`,
  * `u256.rs`, `hex.rs`, `address.rs` and `json.rs` are `crates/fc-evm/src/`,
@@ -55,8 +71,10 @@
  * | width             | eip712.rs:304, 152-161     | `uint`/`int` not 8..256 by 8, `bytes` not 1..32, |
  * |                   |                            | or leading 0s                                    |
  * | unknown-type      | eip712.rs:306-313          | a field of a type not declared                   |
+ * | named-primary     | 1a83e3e5's eip712.rs:      | a named primary type not a string naming a type  |
+ * |                   | 337-338, 632-646           | of `types` (only when one is named)              |
  * | primary-type      | eip712.rs:323-337          | no type, or more than one, that no field refers  |
- * |                   |                            | to                                               |
+ * |                   |                            | to (only when none is named)                     |
  * | circular          | eip712.rs:342-344, 605-628 | a cycle reachable from the primary type          |
  * | type-text         | eip712.rs:50, 354-365      | over 1 MiB of encodeType text across the type    |
  * |                   |                            | hashes                                           |
@@ -99,11 +117,13 @@
  * The scalars are checked in the domain (`name` and `version` strings,
  * `chainId` a uint256, `verifyingContract` an address, `salt` a bytes32)
  * after the types, then in the message depth first. The view is fc-evm's
- * text of `getPayload` and the reports; main doesn't know the request's
- * `primary_type` and `chain_id` here, so `named_type` and `chain` count as
- * their longest (`"mismatch"`, or `"absent"` without a `chainId`), and main
- * refuses a view within those few bytes of the bound that the core would
- * take (0016's joint contract: where the two differ, main refuses).
+ * text of `getPayload` (of the named type's tree, with a named primary
+ * type) and the reports: `named_type` is `"match"` with a named primary
+ * type and `"unknown"` without; main doesn't know the request's `chain_id`
+ * here, so `chain` counts as its longest (`"mismatch"`, or `"absent"`
+ * without a `chainId`), and main refuses a view within those few bytes of
+ * the bound that the core would take (0016's joint contract: where the two
+ * differ, main refuses).
  */
 
 const { getAddress } = require('ethers');
@@ -147,6 +167,8 @@ const DOMAIN_FIELDS = [
   ['salt', 'bytes32'],
 ];
 const NAME_CHECKS = new Set(['identifier', 'proto-name']);
+/** What a request that names no primary type gives: none named. */
+const UNNAMED = undefined;
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 /** What `primitive` reads, as a type or an error (eip712.rs:152-179). */
@@ -220,15 +242,18 @@ function checkJson(value, depth) {
 
 /**
  * An object (signing.rs:429-432), whose domain, types and message are its
- * own (an absent one is fc-evm's null) and JSON. Its other keys aren't read:
- * a `sign.typed_data` request has none (signing.rs:217-238), and main's own
- * typed data, x402's among them, may carry a `primaryType`.
+ * own (an absent one is fc-evm's null) and JSON, beside the request's
+ * `primary_type`, a member of the params as `typed_data` is. Its other keys
+ * aren't read: a `sign.typed_data` request has none (signing.rs:217-238),
+ * and main's own typed data, x402's among them, may carry a `primaryType`
+ * (the core's own typed data names none: its single root is signed).
  */
-function checkObject(typedData) {
+function checkObject(typedData, primaryType) {
   if (!isPlainObject(typedData)) refuse('typed-data-object');
   for (const key of TYPED_DATA_MEMBERS) {
     if (hasOwn(typedData, key)) checkJson(typedData[key], 2);
   }
+  if (primaryType !== UNNAMED) checkJson(primaryType, 1);
 }
 
 /** eip712.rs:107-116. */
@@ -273,8 +298,22 @@ function primitive(base) {
   return kind === 'bytes' ? { kind: 'fixedBytes', size: width } : { kind, bits: width };
 }
 
-/** `Types::parse` (eip712.rs:218-381). */
-function parseTypes(types) {
+/**
+ * The request's named primary type (1a83e3e5's `named_primary`,
+ * eip712.rs:632-646): a string naming one of `types`, which never holds
+ * `EIP712Domain`.
+ */
+function namedPrimary(named, fields) {
+  if (typeof named !== 'string' || named === DOMAIN_TYPE || !fields.has(named))
+    refuse('named-primary');
+  return named;
+}
+
+/**
+ * `Types::parse` (eip712.rs:218-381; 1a83e3e5's `parse(value, named)`):
+ * `named` the request's primary type, `UNNAMED` without one.
+ */
+function parseTypes(types, named) {
   if (!isPlainObject(types)) refuse('types-object');
   const names = Object.keys(types);
   if (names.length > LIMITS.types) refuse('types-count');
@@ -324,9 +363,14 @@ function parseTypes(types) {
     links.set(name, children);
     fields.set(name, parsed);
   }
-  const roots = names.filter((name) => parents.get(name) === 0);
-  if (roots.length !== 1) refuse('primary-type');
-  const primary = roots[0];
+  let primary;
+  if (named === UNNAMED) {
+    const roots = names.filter((name) => parents.get(name) === 0);
+    if (roots.length !== 1) refuse('primary-type');
+    primary = roots[0];
+  } else {
+    primary = namedPrimary(named, fields);
+  }
 
   // Each reachable type's descendants, a cycle refused (eip712.rs:605-628).
   const descendants = new Map();
@@ -359,7 +403,10 @@ function parseTypes(types) {
     for (const subtype of subtypes) text += own.get(subtype);
     if (text > LIMITS.typeText) refuse('type-text');
   }
-  return { order: names, fields, primary };
+  // The view lists every type, or with a named primary type the types it
+  // reaches (`descendants` holds it and them), in the request's order.
+  const listed = named === UNNAMED ? names : names.filter((name) => descendants.has(name));
+  return { listed, fields, primary };
 }
 
 /** `domain_fields` (eip712.rs:783-804): the fields present, in the canonical order. */
@@ -588,14 +635,14 @@ class Encoder {
 }
 
 /** `typed_data_view` (eip712.rs:981-1026) at the core's bound. */
-function checkView({ domain, types, message }) {
-  const parsed = parseTypes(types);
+function checkView({ domain, types, message }, primaryType) {
+  const parsed = parseTypes(types, primaryType);
   const present = domainFields(domain);
   for (const field of present) parseScalar(field.base, field.value);
 
   const view = new ViewLength();
   view.raw('{"types":{');
-  for (const name of parsed.order) {
+  for (const name of parsed.listed) {
     view.string(name);
     view.raw(':');
     view.fieldList(parsed.fields.get(name).map((field) => [field.name, field.typeText]));
@@ -618,7 +665,9 @@ function checkView({ domain, types, message }) {
   const encoder = new Encoder(parsed, view);
   encoder.hash(encoder.struct(parsed.primary, message, 0));
 
-  // The reports (eip712.rs:1178-1221), named_type and chain at their longest.
+  // The reports (eip712.rs:1178-1221): named_type as the core writes it (a
+  // named primary type is the primary type, or was refused), chain at its
+  // longest.
   const declared = new Set(parsed.fields.get(parsed.primary).map((field) => field.name));
   view.raw(',"ignored":[');
   Object.keys(message)
@@ -627,26 +676,35 @@ function checkView({ domain, types, message }) {
       if (index > 0) view.raw(',');
       view.string(key);
     });
-  view.raw('],"named_type":"mismatch","chain":');
+  view.raw(
+    primaryType === UNNAMED
+      ? '],"named_type":"unknown","chain":'
+      : '],"named_type":"match","chain":'
+  );
   view.raw(present.some((field) => field.name === 'chainId') ? '"mismatch"' : '"absent"');
   view.raw('}');
 }
 
 /**
- * Whether the pinned core accepts `typedData`'s domain, types and message
- * before fc-ledger reads them.
+ * Whether the pinned core accepts `typedData`'s domain, types and message,
+ * with the request's `primaryType`, before fc-ledger reads them.
  *
  * @param {unknown} typedData
+ * @param {unknown} [primaryType] - the request's `primary_type`, any JSON
+ *   value; `undefined` when it names none
  * @returns {null | { reason: 'name-ascii' | 'typed-data', check: string }}
  */
-function checkTypedDataSubset(typedData) {
+function checkTypedDataSubset(typedData, primaryType = UNNAMED) {
   try {
-    checkObject(typedData);
-    checkView({
-      domain: hasOwn(typedData, 'domain') ? typedData.domain : null,
-      types: hasOwn(typedData, 'types') ? typedData.types : null,
-      message: hasOwn(typedData, 'message') ? typedData.message : null,
-    });
+    checkObject(typedData, primaryType);
+    checkView(
+      {
+        domain: hasOwn(typedData, 'domain') ? typedData.domain : null,
+        types: hasOwn(typedData, 'types') ? typedData.types : null,
+        message: hasOwn(typedData, 'message') ? typedData.message : null,
+      },
+      primaryType
+    );
     return null;
   } catch (err) {
     if (!(err instanceof Refused)) throw err;

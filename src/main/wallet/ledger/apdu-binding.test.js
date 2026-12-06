@@ -8,7 +8,9 @@
  */
 
 const { TypedDataEncoder, getIcapAddress, keccak256, concat } = require('ethers');
-const { BOUNDS, HEADER, bindTypedData } = require('./apdu-binding');
+const { BOUNDS, HEADER, bindTypedData, safeMessageDigest } = require('./apdu-binding');
+const { normalizeTypedData, toCoreTypedData } = require('../signing-utils');
+const { testDappV4Text, ETH_SIG_UTIL_V4 } = require('../../../../test/helpers/metamask-test-dapp');
 
 // 44'/60'/0'/0/0, as the grammar encodes a path: n, then n big-endian elements.
 const P = '058000002c8000003c800000000000000000000000';
@@ -584,6 +586,113 @@ describe('refused before the first APDU, rule payload', () => {
       message: { v: Array(8).fill('a'.repeat(65535)) },
     });
     expect(pieces.bound.name).toBe('apdus_per_operation');
+  });
+});
+
+// cored 0.40.0 (freedom-core #622; design 0002, "The named primary type",
+// deviation `named-primary`): a request that names its primaryType signs
+// that type's tree, as MetaMask does, and the device is sent that tree alone.
+describe("the request's named primary type (sign.typed_data's primary_type)", () => {
+  const dapp = (chainId = 1) => toCoreTypedData(normalizeTypedData(testDappV4Text(chainId)));
+  const named = (typedData, primaryType, expectedHash = ETH_SIG_UTIL_V4[1]) =>
+    bindTypedData({ typedData, expectedHash, primaryType });
+  /** The type names the binding defines on the device, in order. */
+  const defined = (binding) =>
+    binding.apdus
+      .filter((a) => a.subarray(0, 4).toString('hex') === HEADER.TYPE_NAME)
+      .map((a) => a.subarray(5).toString('latin1'));
+
+  test("MetaMask's test dApp's v4 request, Mail named: eth-sig-util's hash and its two halves, Group never defined or sent", () => {
+    const binding = named(dapp(), 'Mail');
+    expect(binding.rule).toBeUndefined();
+    expect(defined(binding)).toStrictEqual(['EIP712Domain', 'Mail', 'Person']);
+    expect(Buffer.concat(binding.apdus).includes(Buffer.from('Group'))).toBe(false);
+    // eth-sig-util's domain separator and hashStruct(Mail) (#622's body).
+    expect('0x' + binding.domainSeparator.toString('hex')).toBe(
+      '0xf2cee375fa42b42143804025fc449deafd50cc031ca257e0b194a650a912090f'
+    );
+    expect('0x' + binding.structHash.toString('hex')).toBe(
+      '0x37868e3d4cab67e747febe2ac4c6138c4d02671f4770392f2d828a03064b43a4'
+    );
+    expect(keccak256(concat(['0x1901', binding.domainSeparator, binding.structHash]))).toBe(
+      ETH_SIG_UTIL_V4[1]
+    );
+    // The stream of Mail's tree alone, as if the request had sent only it.
+    const { Group: _group, ...tree } = dapp().types;
+    const alone = bindTypedData({
+      typedData: { ...dapp(), types: tree },
+      expectedHash: ETH_SIG_UTIL_V4[1],
+    });
+    expect(binding.apdus).toStrictEqual(alone.apdus);
+    // On Sepolia, eth-sig-util's Sepolia hash.
+    expect(named(dapp(11155111), 'Mail', ETH_SIG_UTIL_V4[11155111]).rule).toBeUndefined();
+    expect(named(dapp(11155111), 'Mail').reason).toBe('hash-mismatch');
+  });
+
+  test("without the name it is refused, as fc-evm refuses it (ethers' single root), before the hash", () => {
+    expect(named(dapp(), undefined)).toStrictEqual({
+      rule: 'payload',
+      reason: 'typed-data',
+      check: 'primary-type',
+    });
+  });
+
+  test("a name that isn't a string naming one of the types is refused, before any APDU", () => {
+    for (const primaryType of [
+      'Order',
+      'EIP712Domain',
+      'mail',
+      true,
+      null,
+      7,
+      ['Mail'],
+      { Mail: [] },
+    ]) {
+      expect([primaryType, named(dapp(), primaryType)]).toStrictEqual([
+        primaryType,
+        { rule: 'payload', reason: 'typed-data', check: 'named-primary' },
+      ]);
+    }
+  });
+
+  test("an ill-formed type the named one doesn't reach is still refused, by the rule it breaks", () => {
+    const beside = (Group) => ({ ...dapp(), types: { ...dapp().types, Group } });
+    expect(named(beside([{ name: 'name', type: 'uint7' }]), 'Mail').check).toBe('width');
+    expect(named(beside([{ name: 'members', type: 'Missing[]' }]), 'Mail').check).toBe(
+      'unknown-type'
+    );
+    expect(named(beside([{ name: 'a b', type: 'string' }]), 'Mail').reason).toBe('name-ascii');
+    // Well formed, it plays no part.
+    expect(named(beside([{ name: 'size', type: 'uint8' }]), 'Mail').rule).toBeUndefined();
+  });
+
+  test("a named type that isn't the root: its own tree, over its own message, under its own hash", () => {
+    const person = { domain: MAIL.domain, types: MAIL.types, message: MAIL.message.from };
+    const hash = TypedDataEncoder.hash(
+      MAIL.domain,
+      { Person: MAIL.types.Person },
+      MAIL.message.from
+    );
+    const binding = named(person, 'Person', hash);
+    expect(defined(binding)).toStrictEqual(['EIP712Domain', 'Person']);
+    expect(binding.apdus.map((a) => a.toString('hex'))).toContain('e01c000006506572736f6e');
+    // Mail's hash, or the whole's (ethers' root, which the message isn't), is another.
+    expect(named(person, 'Person', hashOf(MAIL)).reason).toBe('hash-mismatch');
+    expect(named(person, undefined, hash).rule).toBe('payload');
+  });
+
+  test("a Safe's message digest of a page's typed data is of its named primaryType, as the core's Approved::message", () => {
+    const SAFE = '0x' + 'aa'.repeat(20);
+    const request = (typedData) => ({ method: 'eth_signTypedData_v4', params: [SAFE, typedData] });
+    expect(safeMessageDigest(request(testDappV4Text(1)))).toBe(ETH_SIG_UTIL_V4[1]);
+    expect(safeMessageDigest(request(JSON.parse(testDappV4Text(1))))).toBe(ETH_SIG_UTIL_V4[1]);
+    const { primaryType: _named, ...unnamed } = JSON.parse(testDappV4Text(1));
+    expect(() => safeMessageDigest(request(unnamed))).toThrow();
+    for (const primaryType of ['Order', null, 7]) {
+      expect(() => safeMessageDigest(request({ ...unnamed, primaryType }))).toThrow();
+    }
+    // A request whose named type is the single root: the digest as before.
+    expect(safeMessageDigest(request({ ...MAIL, primaryType: 'Mail' }))).toBe(hashOf(MAIL));
   });
 });
 

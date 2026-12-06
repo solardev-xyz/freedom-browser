@@ -1712,13 +1712,15 @@ const vaultBackend = {
    *
    * @param {{domain, types, message}} typedData
    * @param {{primaryType?: *, chainId?: number}} [options] - `primaryType`
-   *   as the dApp sent it, whatever its JSON type, only when it sent one;
-   *   `chainId`, the dApp's active chain. Neither changes what is signed.
+   *   as the dApp sent it, whatever its JSON type, only when it sent one:
+   *   the type hashed and shown, its tree alone (cored 0.40.0; a value
+   *   that isn't a string naming a type of the data is refused); `chainId`,
+   *   the dApp's active chain, which changes nothing hashed.
    * @returns {Promise<{hash: string, view: object}>}
    */
   typedDataView(typedData, options = {}) {
     const params = { typed_data: typedData };
-    // `null` is a value (it reads `mismatch`); only an absent one is unknown.
+    // `null` is a value (the core refuses it); only an absent one names none.
     if (options.primaryType !== undefined) {
       params.primary_type = options.primaryType;
     }
