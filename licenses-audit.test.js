@@ -708,6 +708,7 @@ describe('copyleft', () => {
       'ipfsd-v0.5.0': [['attohttpc', '0.30.1']],
       'ipfsd-v0.6.0': [['attohttpc', '0.30.1']],
       'ipfsd-v0.6.1': [['attohttpc', '0.30.1']],
+      'ipfsd-v0.6.2': [['attohttpc', '0.30.1']],
     },
     'freedom-radicled-bin/${os}-${arch}/': {
       'radicled-v0.1.0': [['colored', '2.2.0']],
@@ -834,18 +835,18 @@ describe('audit files agree with each other', () => {
   //
   // freedom-core's license is MPL-2.0 (the maintainer's decision, 2026-12-06;
   // freedom-core #620), and only its releases cut since carry it: from
-  // radicled-v0.4.3 every freedom-radicled archive, and from cored-v0.40.0
-  // every freedom-cored archive, holds freedom-core's LICENSE, byte-identical
-  // to Freedom's own. A service whose pin carries it records MPL-2.0 and
-  // leaves the blocker; the blocker stays, and the verdict BLOCKED, while any
-  // other pin carries none.
+  // radicled-v0.4.3 every freedom-radicled archive, from cored-v0.40.0 every
+  // freedom-cored archive, and from ipfsd-v0.6.2 every freedom-ipfsd archive,
+  // holds freedom-core's LICENSE, byte-identical to Freedom's own. A service
+  // whose pin carries it records MPL-2.0 and leaves the blocker; the blocker
+  // stays, and the verdict BLOCKED, while any other pin carries none.
   const VERDICT_LINE = /^\*\*VERDICT: ([A-Z][A-Z ]+?)\b[^*]*\*\*/m;
   const redEntries = () =>
     [...audit.dependencies, ...(audit.assets ?? [])].filter((entry) => entry.risk === 'red');
   const MSVC_STATIC = staticMsvcEntry['licenses-audit.json'];
   const blockersOf = (name) => audit.blockers.filter((b) => b.components.includes(name));
   const CORE_SERVICES = ['freedom-cored', 'freedom-ipfsd', 'freedom-radicled', 'freedom-colibrid'];
-  const LICENSED_CORE_SERVICES = new Set(['freedom-cored', 'freedom-radicled']);
+  const LICENSED_CORE_SERVICES = new Set(['freedom-cored', 'freedom-ipfsd', 'freedom-radicled']);
   /** A freedom-core service's pinned tag and its NOTICES entry. */
   const coreService = (name) => {
     const meta = Object.values(EXTRA_RESOURCES).find((m) => m.auditName === name);

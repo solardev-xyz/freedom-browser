@@ -8,17 +8,17 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_IPFSD_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'ipfsd-v0.6.1';
+const PINNED_RELEASE_TAG = 'ipfsd-v0.6.2';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// ipfsd-v0.6.1: published as an immutable release (run 47543051455, from
-// freedom-core 73260896, its tag's commit); this digest matches the one its
-// publish job printed and the release API's asset digest, and was re-checked
-// against the downloaded assets (every archive verified against it). On
-// Windows, NAT64 discovery asks a placeholder DNS address (fec0:0:0:ffff::1-3)
-// only when the adapter listing it is the one Windows routes it through.
-const PINNED_SHA256SUMS_DIGEST = '86865ef3f0d3c83ee80c42934b85edbc7e2868da6eebf9a1e9d249969c245e3f';
+// ipfsd-v0.6.2: published as an immutable release (run 47710616400, from
+// freedom-core 48d9dd42, its tag's commit); this digest matches the one its
+// publish job printed, the release API's asset digest and its provenance
+// attestation, and was re-checked against the downloaded assets (every
+// archive verified against it). Its DNS configuration follows the system's
+// when it changes, and its archives carry freedom-core's LICENSE (MPL-2.0).
+const PINNED_SHA256SUMS_DIGEST = 'ac02bd7296c335b3632b5f0945df00d844167d838c7a8e6f322306a014c66f69';
 
 // freedom-core tags the service's releases `ipfsd-vX.Y.Z`. Any other family
 // is refused, including a core or Radicle service release that `latest` might
