@@ -19,7 +19,7 @@
  * binary's hello reports another Colibri.
  */
 
-const PINNED_COLIBRID_VERSION = '0.2.0';
+const PINNED_COLIBRID_VERSION = '0.2.1';
 const COLIBRI_VERSION = '3.0.3';
 const CLIENT_VERSION = 196611;
 

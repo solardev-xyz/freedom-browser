@@ -144,11 +144,11 @@ const CONFINEMENT = Object.freeze({
   resolution: null,
 });
 
-/** freedom-colibrid's hello (`service.rs`), as colibrid-v0.2.0 answers it:
+/** freedom-colibrid's hello (`service.rs`), as colibrid-v0.2.1 answers it:
  * its own release first (`service_version`), then the C core's. */
 const HELLO = Object.freeze({
   protocol: 1,
-  service_version: '0.2.0',
+  service_version: '0.2.1',
   colibri_version: '3.0.3',
   client_version: 196611,
   chain_id: 1,

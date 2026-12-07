@@ -613,7 +613,7 @@ describe('over the service itself', () => {
       spawn: fake.spawn,
       command: '/bin/freedom-colibrid',
       lockDir: path.join(tmp, 'locks'),
-      serviceVersion: '0.2.0',
+      serviceVersion: '0.2.1',
       parentPid: 4242,
       shellVersion: '9.9.9',
       checkGrant: () => null,
