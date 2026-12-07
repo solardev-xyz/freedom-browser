@@ -26,6 +26,7 @@ const http = require('http');
 const { spawn } = require('child_process');
 const { Wallet, TypedDataEncoder } = require('ethers');
 const { writeAccountRecords } = require('../../../../test/helpers/core-account-records');
+const { testDappV4Text, ETH_SIG_UTIL_V4 } = require('../../../../test/helpers/metamask-test-dapp');
 
 const required = process.env.FREEDOM_CORED_APPROVALS_TEST === '1';
 const binary =
@@ -319,6 +320,41 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
       await expect(
         backend.signTypedData(TYPED, { digest: hashOf(1), job: { payload: { typed_data: coreTyped } } })
       ).rejects.toMatchObject({ code: 'invalid_argument' });
+    });
+
+    // cored 0.40.0 (freedom-core #622): a request naming its primaryType
+    // signs that type's tree. signers.js hashes the phone's typed data with
+    // the bound primary_type (`typedDataView`), and the job carries it.
+    test("MetaMask's test dApp's v4 request: the core's hash of Mail's tree is eth-sig-util's, the phone sees Mail and Person alone, and signs it; without primary_type, refused before the phone", async () => {
+      const { normalizeTypedData, toCoreTypedData } = require('../signing-utils');
+      const coreTyped = toCoreTypedData(normalizeTypedData(testDappV4Text(1)));
+      const { hash, view } = await vaultBackend.typedDataView(coreTyped, { primaryType: 'Mail' });
+      expect(hash).toBe(ETH_SIG_UTIL_V4[1]);
+      expect(Object.keys(view.types)).toEqual(['Mail', 'Person', 'EIP712Domain']);
+      expect(view).toMatchObject({ primary_type: 'Mail', named_type: 'match' });
+      await expect(vaultBackend.typedDataView(coreTyped)).rejects.toMatchObject({
+        code: 'invalid_argument',
+        message: expect.stringContaining('ambiguous primary types or unused types'),
+      });
+
+      const signing = backend.signTypedData(null, {
+        digest: hash,
+        job: { payload: { typed_data: coreTyped, primary_type: 'Mail' } },
+      });
+      const job = await relayedJob();
+      expect(job.method).toBe('eth_signTypedData_v4');
+      const relayedView = JSON.parse(job.params[1]);
+      expect(Object.keys(relayedView.types).sort()).toEqual(['EIP712Domain', 'Mail', 'Person']);
+      const { EIP712Domain: _domain, ...tree } = relayedView.types;
+      expect(TypedDataEncoder.hash(relayedView.domain, tree, relayedView.message)).toBe(hash);
+      respond(job.jobId, { result: PHONE.signingKey.sign(hash).serialized });
+      expect(await signing).toBe(PHONE.signingKey.sign(hash).serialized);
+
+      relayed.length = 0;
+      await expect(
+        backend.signTypedData(null, { digest: hash, job: { payload: { typed_data: coreTyped } } })
+      ).rejects.toMatchObject({ code: 'invalid_argument' });
+      expect(relayed.filter((r) => r.channel === 'phone:job')).toEqual([]);
     });
 
     test("the phone's refusals map as before: 4001 rejected, 4100 another account; a renderer's own code passes", async () => {

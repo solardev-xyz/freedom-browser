@@ -33,7 +33,12 @@
  *   (`tx-type0-chain-100-parity-0`) and type 2 (`tx-type2-chain-1-parity-0`),
  *   `sign.message` in three pieces (`msg-live-276`) and `sign.typed_data`
  *   field by field (`typed-mail`): main's params are the vector's request,
- *   and the result is the reference's, byte for byte.
+ *   and the result is the reference's, byte for byte. And MetaMask's test
+ *   dApp's "Sign Typed Data V4" (the user's field report; cored 0.40.0's
+ *   named primary type): `Mail` named beside an unused `Group`, which main's
+ *   binding and the core's stream both leave out, signed over
+ *   `@metamask/eth-sig-util`'s digest (the device answering `typed-mail`'s
+ *   recording, and signing that digest with the phrase's key).
  * - **Hash-only with its warning** (`typed-hash-only-mail`, a Nano S's
  *   `6D00`), main's own warning (hash-only-warning.js) as the chrome's
  *   notice over the tab: until the notice reports it is on screen, no
@@ -120,12 +125,16 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const { getAddress } = require('ethers');
+const { getAddress, recoverAddress } = require('ethers');
 const log = require('../../logger');
 const { CoreClient, PROTOCOL_VERSION_STREAMS } = require('../../core/core-client');
 const { registerLedgerRelay } = require('../../core/ledger-relay');
 const { HidDevice, HidHost } = require('./hid-device');
 const { getSigner } = require('../signers');
+const { vaultBackend } = require('../../core/vault-backend');
+const { bindTypedData } = require('./apdu-binding');
+const { normalizeTypedData, toCoreTypedData } = require('../signing-utils');
+const { testDappV4Text, ETH_SIG_UTIL_V4 } = require('../../../../test/helpers/metamask-test-dapp');
 const { discoverAccounts, addAccount } = require('./core-accounts');
 const { createHashOnlyWarnings } = require('./hash-only-warning');
 const { until } = require('../../../../test/helpers/fake-ledger-core');
@@ -405,6 +414,33 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
       expect(world.device.asked).toEqual(c.exchanges.map((e) => e.apdu));
       expect(world.device.translated).toEqual([]);
     });
+  });
+
+  test("MetaMask's test dApp's Sign Typed Data V4 (Mail named, Group unused): main's binding is the core's stream, Group never sent, the device signing eth-sig-util's digest", async () => {
+    const digest = ETH_SIG_UTIL_V4[1];
+    const c = world.device.play('typed-mail', { sign: () => digest });
+    const { path: keyPath, address } = c.record;
+    const key = { kind: 'ledger', index: LEDGER_INDEX, path: keyPath, address };
+    const data = toCoreTypedData(normalizeTypedData(testDappV4Text(1)));
+    // As a page's confirmation sends it: the dApp's primaryType beside it.
+    const signature = await vaultBackend.sign.typedData(key, data, digest, { primaryType: 'Mail' });
+
+    expect(lastCall(world, 'sign.typed_data').params).toEqual({
+      key,
+      typed_data: data,
+      expected_hash: digest,
+      primary_type: 'Mail',
+    });
+    expect(recoverAddress(digest, signature)).toBe(getAddress(c.record.address));
+    const typed = world.device.asked.filter((a) => a.startsWith('e01a') || a.startsWith('e01c'));
+    const ours = bindTypedData({ typedData: data, expectedHash: digest, primaryType: 'Mail' });
+    expect(typed).toEqual(ours.apdus.map((apdu) => apdu.toString('hex')));
+    const defined = typed
+      .filter((apdu) => apdu.startsWith('e01a0000'))
+      .map((apdu) => Buffer.from(apdu.slice(10), 'hex').toString('latin1'));
+    expect(defined).toEqual(['EIP712Domain', 'Mail', 'Person']);
+    expect(world.device.asked.join('')).not.toContain(Buffer.from('Group').toString('hex'));
+    expect(world.device.translated).toEqual([]);
   });
 
   describe('hash-only (a Nano S answers 6D00 to the first E0 1A), with its warning', () => {

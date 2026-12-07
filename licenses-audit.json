@@ -21,7 +21,7 @@
   "dependencies": [
     {
       "name": "freedom-cored",
-      "version": "cored-v0.39.0",
+      "version": "cored-v0.40.0",
       "type": "binary",
       "scope": "runtime",
       "source": {
@@ -29,20 +29,20 @@
         "url": "https://github.com/solardev-xyz/freedom-core"
       },
       "license": {
-        "spdx": [],
-        "raw": "None in the pinned release: cored-v0.39.0 predates freedom-core's license, MPL-2.0 (the maintainer's decision, 2026-12-06, freedom-core #620), and neither its archives nor its tag's tree carry a LICENSE.",
-        "license_files": [],
+        "spdx": ["MPL-2.0"],
+        "raw": "MPL-2.0: freedom-core's license, the maintainer's decision (2026-12-06, freedom-core #620). cored-v0.40.0 is the first freedom-cored release that carries it: every archive holds freedom-core's LICENSE, byte-identical to the repository's at the tag and to Freedom's own LICENSE, which every artifact ships as resources/LICENSE. Up to cored-v0.39.0 the releases carried no license.",
+        "license_files": ["LICENSE"],
         "notice_required": true
       },
       "version_pin": "scripts/fetch-freedom-cored.js PINNED_RELEASE_TAG",
       "bundled_with_app": true,
       "linking_or_integration": "separate-process",
-      "risk": "red",
+      "risk": "yellow",
       "issues": [
         {
-          "kind": "missing-license",
-          "details": "freedom-core is MPL-2.0 (the maintainer's decision, 2026-12-06, freedom-core #620), but the pinned release, cored-v0.39.0, predates it: neither its archives nor its tag's tree carry a LICENSE, so nothing in what Freedom ships grants a license to it. The notices of the third-party code it statically links ship beside the binary (THIRD-PARTY-NOTICES, THIRD-PARTY-NOTICES-rust-std.html).",
-          "recommended_fix": "Move the pin to a freedom-cored release that carries freedom-core's LICENSE (MPL-2.0), as freedom-radicled's did with radicled-v0.4.3."
+          "kind": "notice",
+          "details": "freedom-cored is MPL-2.0 and Freedom distributes it in executable form: every build ships it and runs it as its identity core. MPL-2.0 section 3.2(a) asks that its source be available and recipients told how to obtain it. NOTICES names the license, its text in resources/LICENSE (the fetch installs only the binary and the two notice files, not the archive's LICENSE, which is the same file as Freedom's), and its source, https://github.com/solardev-xyz/freedom-core at the tag cored-v0.40.0. The notices of the third-party code it statically links ship beside the binary (THIRD-PARTY-NOTICES, THIRD-PARTY-NOTICES-rust-std.html); none of that code is copyleft.",
+          "recommended_fix": "Keep NOTICES' license line and its source pointer on the release that ships. On every cored pin bump, check that the archives' LICENSE is still byte-identical to Freedom's resources/LICENSE, or ship the archive's own beside the binary."
         }
       ]
     },
@@ -338,7 +338,7 @@
       "issues": [
         {
           "kind": "notice",
-          "details": "Windows builds only (#1316). freedom-core's Windows release builds (x86_64-pc-windows-msvc, RUSTFLAGS -C target-feature=+crt-static, at cored-v0.39.0, ipfsd-v0.6.1, radicled-v0.4.1 and colibrid-v0.2.0) link Microsoft's C runtime (libcmt.lib, libvcruntime.lib) and Universal C Runtime (libucrt.lib) into freedom-cored.exe, freedom-ipfsd.exe, freedom-radicled.exe and freedom-colibrid.exe, and freedom-colibrid.exe also carries the static C++ standard library (libcpmt.lib): its C/C++ core is built /MT since the Colibri fork's 6feb0287, which the pinned fork commit 24d09519 contains. None of the four imports a Visual C++ or UCRT DLL (vcruntime140*, msvcp140*, api-ms-win-crt-*, ucrtbase.dll), read on 2026-12-06 from each pinned release's windows-amd64 archive with scripts/win-vcruntime.js's import reader, so scripts/after-pack.js places no runtime DLL beside them. Neither set of terms asks for a notice or attribution of Microsoft or its code: the NOTICES entry is a record. The services' own THIRD-PARTY-NOTICES stay as they are (decided): freedom-core's scripts/third-party-notices.py lists what Cargo links, and this audit records what Freedom ships.",
+          "details": "Windows builds only (#1316). freedom-core's Windows release builds (x86_64-pc-windows-msvc, RUSTFLAGS -C target-feature=+crt-static, at cored-v0.40.0, ipfsd-v0.6.1, radicled-v0.4.1 and colibrid-v0.2.0) link Microsoft's C runtime (libcmt.lib, libvcruntime.lib) and Universal C Runtime (libucrt.lib) into freedom-cored.exe, freedom-ipfsd.exe, freedom-radicled.exe and freedom-colibrid.exe, and freedom-colibrid.exe also carries the static C++ standard library (libcpmt.lib): its C/C++ core is built /MT since the Colibri fork's 6feb0287, which the pinned fork commit 24d09519 contains. None of the four imports a Visual C++ or UCRT DLL (vcruntime140*, msvcp140*, api-ms-win-crt-*, ucrtbase.dll), read on 2026-12-06 from each pinned release's windows-amd64 archive with scripts/win-vcruntime.js's import reader, so scripts/after-pack.js places no runtime DLL beside them. Neither set of terms asks for a notice or attribution of Microsoft or its code: the NOTICES entry is a record. The services' own THIRD-PARTY-NOTICES stay as they are (decided): freedom-core's scripts/third-party-notices.py lists what Cargo links, and this audit records what Freedom ships.",
           "recommended_fix": "Keep the entry true: scripts/check-static-msvc-runtime.test.js fails, naming the entries to change, if a pinned service executable imports or delay-loads a Visual C++ or UCRT DLL (release or debug), or if its import tables can't be read or are empty; and if NOTICES', LICENSE_AUDIT.md's or this entry stops naming the four executables, the static C runtime, the UCRT, freedom-colibrid's C++ standard library, the Windows-only scope, Visual Studio and the Windows SDK, or the no-notice finding (license.notice_required false here). CI's e2e-desktop job runs it on Linux against all four pinned releases."
         },
         {
@@ -1077,18 +1077,18 @@
   ],
   "summary": {
     "green": 281,
-    "yellow": 3,
+    "yellow": 4,
     "orange": 6,
-    "red": 3,
+    "red": 2,
     "unknown": 0
   },
   "blockers": [
     {
       "id": "freedom-core-license",
       "kind": "missing-license",
-      "components": ["freedom-cored", "freedom-ipfsd", "freedom-colibrid"],
-      "details": "freedom-core's license is MPL-2.0, the maintainer's decision (2026-12-06, freedom-core #620), but only its releases cut since carry it. freedom-radicled's pin does (radicled-v0.4.3, whose MPL-2.0 also permits what LGPL-2.1 section 6 asks for LibXDiff), so it is no longer in this blocker. The pinned releases of the other three, cored-v0.39.0, ipfsd-v0.6.1 and colibrid-v0.2.0, carry no license, and every build ships them; nothing in them grants recipients the right to use or redistribute them.",
-      "resolution": "The pins of freedom-cored, freedom-ipfsd and freedom-colibrid move to releases that carry freedom-core's LICENSE (MPL-2.0), as freedom-radicled's did with radicled-v0.4.3."
+      "components": ["freedom-ipfsd", "freedom-colibrid"],
+      "details": "freedom-core's license is MPL-2.0, the maintainer's decision (2026-12-06, freedom-core #620), but only its releases cut since carry it. freedom-radicled's pin does (radicled-v0.4.3, whose MPL-2.0 also permits what LGPL-2.1 section 6 asks for LibXDiff), and so does freedom-cored's (cored-v0.40.0), so neither is in this blocker any more. The pinned releases of the other two, ipfsd-v0.6.1 and colibrid-v0.2.0, carry no license, and every build ships them; nothing in them grants recipients the right to use or redistribute them.",
+      "resolution": "The pins of freedom-ipfsd and freedom-colibrid move to releases that carry freedom-core's LICENSE (MPL-2.0), as freedom-radicled's did with radicled-v0.4.3 and freedom-cored's with cored-v0.40.0."
     }
   ],
   "resolved_since_last_audit": [
@@ -1107,7 +1107,7 @@
   ],
   "verdict": {
     "status": "BLOCKED",
-    "message": "Not shippable until the release blocker in blockers is resolved: freedom-core's license (MPL-2.0, chosen on 2026-12-06), which the pinned releases of freedom-cored, freedom-ipfsd and freedom-colibrid don't carry yet; freedom-radicled's, radicled-v0.4.3, does. Otherwise compatible with distributing Freedom under MPL-2.0, provided NOTICES stays as written. No GPL/AGPL code ships: the unreferenced qrious bundle was removed in 0.8.5, and pdfjs-dist's GPL-2.0 Liberation Sans 1.x fonts are left out of the package in favour of OFL-licensed Liberation Sans 2.1.5 (#962). The weak copyleft that does ship is handled: MPL-2.0 packages are consumed unmodified and MPL-2.0 is Freedom's own license; the one MPL-2.0 crate the freedom-ipfsd binary links (attohttpc) ships in executable form, so NOTICES names its exact source (section 3.2(a)), as it does for the freedom-radicled binary's (colored); freedom-radicled links libgit2 (GPL-2.0 under libgit2's linking exception, so no GPL obligation reaches the binary) and the LGPL-2.1 LibXDiff it bundles, whose source and relinking pointers NOTICES carries (section 6's terms are met by the binary's own license, MPL-2.0 since radicled-v0.4.3); the LGPL-3.0 OpenLV stack ships as one standalone, regenerable vendor bundle containing no Freedom code, which is what makes LGPL section 4 relinking possible."
+    "message": "Not shippable until the release blocker in blockers is resolved: freedom-core's license (MPL-2.0, chosen on 2026-12-06), which the pinned releases of freedom-ipfsd and freedom-colibrid don't carry yet; freedom-radicled's, radicled-v0.4.3, and freedom-cored's, cored-v0.40.0, do. Otherwise compatible with distributing Freedom under MPL-2.0, provided NOTICES stays as written. No GPL/AGPL code ships: the unreferenced qrious bundle was removed in 0.8.5, and pdfjs-dist's GPL-2.0 Liberation Sans 1.x fonts are left out of the package in favour of OFL-licensed Liberation Sans 2.1.5 (#962). The weak copyleft that does ship is handled: MPL-2.0 packages are consumed unmodified and MPL-2.0 is Freedom's own license; the one MPL-2.0 crate the freedom-ipfsd binary links (attohttpc) ships in executable form, so NOTICES names its exact source (section 3.2(a)), as it does for the freedom-radicled binary's (colored); freedom-radicled links libgit2 (GPL-2.0 under libgit2's linking exception, so no GPL obligation reaches the binary) and the LGPL-2.1 LibXDiff it bundles, whose source and relinking pointers NOTICES carries (section 6's terms are met by the binary's own license, MPL-2.0 since radicled-v0.4.3); the LGPL-3.0 OpenLV stack ships as one standalone, regenerable vendor bundle containing no Freedom code, which is what makes LGPL section 4 relinking possible."
   },
   "required_actions": [
     {

@@ -24,8 +24,16 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
-const { HDNodeWallet, Wallet, getBytes, verifyMessage, verifyTypedData } = require('ethers');
+const {
+  HDNodeWallet,
+  Wallet,
+  getBytes,
+  recoverAddress,
+  verifyMessage,
+  verifyTypedData,
+} = require('ethers');
 const { seedAccountRecords } = require('../../../test/helpers/core-account-records');
+const { testDappV4Text, ETH_SIG_UTIL_V4 } = require('../../../test/helpers/metamask-test-dapp');
 
 const required = process.env.FREEDOM_CORED_APPROVALS_TEST === '1';
 const binary =
@@ -374,6 +382,55 @@ describeIfBinary('page signatures through the real freedom-cored\'s eip1193.requ
     expect(verifyMessage('Hello, Freedom', (await page.ask('personal_sign', [MESSAGE, VAULT_ACCOUNT])).result)).toBe(VAULT_ACCOUNT);
     expect(env.prompts()).toHaveLength(prompted);
     expect(devices.spends).toEqual([]);
+  });
+
+  // cored 0.40.0 (freedom-core #622): typed data naming its primaryType
+  // signs that type's tree, unused types allowed; and a SafeTx or
+  // SafeMessage declared anywhere keeps it a Safe's, which no rule covers.
+  test("typed data naming its primaryType: MetaMask's test dApp's request shows Mail's tree and signs eth-sig-util's hash; under the site's rule, an unused type is the rule's, an unused SafeMessage or SafeTx still prompts", async () => {
+    const site = key('7');
+    const page = await env.connected(`${site}/app`, 0);
+    const dapp = env.asking(page, 'eth_signTypedData_v4', [VAULT_ACCOUNT, testDappV4Text(1)]);
+    const dappShown = await dapp.prompt();
+    expect(dappShown.view.typedData.hash).toBe(ETH_SIG_UTIL_V4[1]);
+    const shownTypes = Object.keys(dappShown.view.typedData.view.types);
+    expect(shownTypes).toEqual(['Mail', 'Person', 'EIP712Domain']);
+    expect(dappShown.view.typedData.view.primary_type).toBe('Mail');
+    expect(await env.decide(dappShown.handle, true, { alwaysAllow: false })).toEqual({ ok: true });
+    expect(recoverAddress(ETH_SIG_UTIL_V4[1], (await dapp.answer).result)).toBe(VAULT_ACCOUNT);
+
+    // The site's signing rule.
+    const ruled = env.asking(page, 'eth_signTypedData_v4', [VAULT_ACCOUNT, JSON.stringify(TYPED)]);
+    const ruledShown = await ruled.prompt();
+    expect(await env.decide(ruledShown.handle, true, { alwaysAllow: true })).toEqual({ ok: true });
+    const { result: ruledSignature } = await ruled.answer;
+    const ruledSigner = verifyTypedData(TYPED.domain, MAIL_TYPES, TYPED.message, ruledSignature);
+    expect(ruledSigner).toBe(VAULT_ACCOUNT);
+    expect(grants()[site].autoApprove.limited.signing.grantedAt).toBeGreaterThan(0);
+
+    // An unused, well-formed type beside Mail: the rule answers, no prompt.
+    const beside = (types) => JSON.stringify({ ...TYPED, types: { ...TYPED.types, ...types } });
+    const prompted = env.prompts().length;
+    const unused = await page.ask('eth_signTypedData_v4', [
+      VAULT_ACCOUNT,
+      beside({ Unused: [{ name: 'note', type: 'string' }] }),
+    ]);
+    const unusedSigner = verifyTypedData(TYPED.domain, MAIL_TYPES, TYPED.message, unused.result);
+    expect(unusedSigner).toBe(VAULT_ACCOUNT);
+    expect(env.prompts()).toHaveLength(prompted);
+
+    // A Safe's type declared anywhere: a Safe's request, which the rule
+    // never covers, so it prompts.
+    for (const safeType of [
+      { SafeMessage: [{ name: 'message', type: 'bytes' }] },
+      { SafeTx: [{ name: 'to', type: 'address' }] },
+    ]) {
+      const safes = env.asking(page, 'eth_signTypedData_v4', [VAULT_ACCOUNT, beside(safeType)]);
+      const shown = await safes.prompt();
+      expect(Object.keys(shown.view.typedData.view.types)).toEqual(['Mail', 'EIP712Domain']);
+      expect(await env.decide(shown.handle, false)).toEqual({ ok: true });
+      expect(await safes.answer).toEqual({ error: REJECTED });
+    }
   });
 
   test('a rule\'s signature with the vault locked: main\'s unlock prompt, whose rejection, close and busy sign nothing; an approve with the vault still locked gets the core\'s "Vault is locked"', async () => {

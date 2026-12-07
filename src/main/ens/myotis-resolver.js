@@ -87,7 +87,14 @@ async function resolveRecord({ method, name, addressHex, coinType = 60n }) {
       ...(method === 'contenthash' ? { dataHex: value } : { addressHex: value }),
     };
   } catch (err) {
-    if (isResolverNotFoundError(err)) return { ...metadata, status: 'noRecord' };
+    // A name with no resolver: an address record says so (`noResolver`), so
+    // the core's lookup off chain 1 stops there rather than reading the
+    // default and Ethereum records too (cored 0.40.0; freedom-core design
+    // 0004, "Address on any EVM chain"). The core takes `noResolver` for an
+    // address record only; any other record of such a name is `noRecord`.
+    if (isResolverNotFoundError(err)) {
+      return { ...metadata, status: method === 'addr' ? 'noResolver' : 'noRecord' };
+    }
     throw err;
   } finally {
     provider.destroy();

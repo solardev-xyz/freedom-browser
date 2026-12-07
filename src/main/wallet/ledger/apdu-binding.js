@@ -16,18 +16,26 @@
  * (`core/ledger-grammar.js`) takes as its `typedData`, so PR 6's relay joins
  * the two as they are:
  *
- *     bindTypedData({ typedData, expectedHash })
+ *     bindTypedData({ typedData, expectedHash, primaryType? })
  *       → { apdus: Buffer[], domainSeparator: Buffer, structHash: Buffer }
  *       | { rule: 'payload', reason, check?, bound? }
  *
- *     const binding = bindTypedData({ typedData, expectedHash });
+ *     const binding = bindTypedData({ typedData, expectedHash, primaryType });
  *     if (binding.rule) → every APDU of the parent refused binding.rule
  *     else new Admission({ operation, params, path, typedData: binding })
  *
  * - `typedData`: the request's `typed_data` in the core's form, as main
  *   sent it (`{ domain, types, message }`, `types` without `EIP712Domain`;
- *   anything else on it, a `primaryType` among them, is not read: the
- *   primary type is ethers' inference, as the core's is fc-evm's).
+ *   anything else on it, a `primaryType` among them, is not read).
+ * - `primaryType`: the request's `primary_type` beside it, any JSON value,
+ *   `undefined` when it names none (`sign.typed_data`'s; main's own typed
+ *   data, x402's and a Safe's, names none). A named one is the primary type
+ *   (cored 0.40.0; design 0002, "The named primary type", deviation
+ *   `named-primary`, MetaMask's rule): it must be a string naming one of
+ *   `types`, and only it and the types it reaches are hashed and sent to
+ *   the device, a type it doesn't reach never (signing-utils `namedTypes`),
+ *   though every type is checked (typed-data-subset.js). Without one, the
+ *   primary type is ethers' inference, the single root, as fc-evm's is.
  * - `expectedHash`: the request's `expected_hash`, the EIP-712 hash the user
  *   confirmed, `0x` and 64 hex digits (either case).
  * - `apdus`: the definitions, then the values, each a whole APDU
@@ -115,7 +123,13 @@ const {
   keccak256,
   toUtf8Bytes,
 } = require('ethers');
-const { assertBoundedTypeGraph, normalizeMessage, normalizeTypedData } = require('../signing-utils');
+const {
+  assertBoundedTypeGraph,
+  namedTypes,
+  normalizeMessage,
+  normalizeTypedData,
+  withoutDomainType,
+} = require('../signing-utils');
 const { checkTypedDataSubset } = require('./typed-data-subset');
 const { SAFE_CHAIN_ID, SAFE_TX_TYPES } = require('../safe/approval-records');
 
@@ -409,15 +423,19 @@ function checkNameBounds(types) {
   }
 }
 
-function bind({ typedData, expectedHash }) {
+function bind({ typedData, expectedHash, primaryType }) {
   if (typeof expectedHash !== 'string' || !HASH_HEX.test(expectedHash)) refuse('hash-mismatch');
   // The core's order: fc-evm's parse of the typed data as main sent it, then
   // the hash (TypedStream's checks follow, below). ethers' getPayload would
   // erase what fc-evm refuses ("+1" is 1, a null struct {}), so it comes
   // after.
-  const subset = checkTypedDataSubset(typedData);
+  const subset = checkTypedDataSubset(typedData, primaryType);
   if (subset) refuse(subset.reason, undefined, subset.check);
-  const { domain, types, message } = typedData;
+  const { domain, message } = typedData;
+  // What is hashed and sent: the named type's tree, or without a name every
+  // type (the subset check refused a name that isn't a type's, and without
+  // one unused types), whose single root ethers infers.
+  const types = namedTypes(typedData.types, primaryType);
   try {
     // ethers' walk is exponential on diamond-shaped types fc-evm takes
     // (empty arrays of them): refused before ethers walks them.
@@ -470,14 +488,14 @@ function bind({ typedData, expectedHash }) {
  * sent for the typed data main holds, with ethers' two hashes of it, or the
  * refusal of it before the first APDU (the interface is this file's header).
  *
- * @param {{ typedData: object, expectedHash: string }} request
+ * @param {{ typedData: object, expectedHash: string, primaryType?: unknown }} request
  * @returns {{ apdus: Buffer[], domainSeparator: Buffer, structHash: Buffer }
  *   | { rule: 'payload', reason: string, check?: string,
  *       bound?: { name: string, size: number } }}
  */
-function bindTypedData({ typedData, expectedHash } = {}) {
+function bindTypedData({ typedData, expectedHash, primaryType } = {}) {
   try {
-    return bind({ typedData, expectedHash });
+    return bind({ typedData, expectedHash, primaryType });
   } catch (err) {
     if (err instanceof Refusal) return { ...err };
     // ethers' own refusal of typed data fc-evm accepts, or a value it lets
@@ -570,7 +588,10 @@ function safeTxTypedData({ safeAddress, safeTx } = {}) {
  * params }`, as main holds it): `personal_sign`'s EIP-191 hash of its
  * message's bytes (`0x` hex read as bytes, as the signers read it), or
  * `eth_signTypedData_v4`'s EIP-712 hash of its typed data (an object or
- * its JSON text), each by ethers. Throws for any other request.
+ * its JSON text) of its named `primaryType` when it names one (the core's
+ * `Approved::message` since cored 0.40.0; deviation `named-primary`), else
+ * of the single root, each by ethers. Throws for any other request, and
+ * for a `primaryType` that isn't a string naming one of its types.
  */
 function safeMessageDigest(request) {
   const params = Array.isArray(request?.params) ? request.params : null;
@@ -584,8 +605,7 @@ function safeMessageDigest(request) {
   if (request?.method === 'eth_signTypedData_v4' && params) {
     const typed = normalizeTypedData(params[1]);
     if (!isRecord(typed) || !isRecord(typed.types)) throw new Error('Invalid typed data');
-    const types = { ...typed.types };
-    delete types[DOMAIN_TYPE];
+    const types = namedTypes(withoutDomainType(typed.types), typed.primaryType);
     return TypedDataEncoder.hash(typed.domain || {}, types, typed.message);
   }
   throw new Error('Unsupported signing method for Safe accounts');

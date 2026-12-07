@@ -27,11 +27,17 @@
  *   first APDU in both branches;
  * - `BOUNDS` and the rows' headers, the file's;
  * - fc-evm's own typed-data vectors (`vectors/signing.json`'s `typedData`,
- *   `typedDataText` and `typedDataReports`, 660 cases): each the core
- *   refuses (an error, or a deviation ethers signs) refused `payload` by one
- *   of typed-data-subset.js's rules, before any APDU, under ethers' own hash
- *   where ethers has one; each it accepts bound under its recorded hash, or
- *   refused only for what a Ledger can't carry.
+ *   `typedDataText` and `typedDataReports`, 711 cases), each report case
+ *   with its `primary_type` as the request names it, and answered as the
+ *   core answers it (`core` where it is marked `named-primary`, cored
+ *   0.40.0's named primary type, else ethers' `result`): each the core
+ *   refuses (an error, or another deviation ethers signs) refused `payload`
+ *   by one of typed-data-subset.js's rules, before any APDU, under ethers'
+ *   own hash where ethers has one; each it accepts bound under its recorded
+ *   hash, or refused only for what a Ledger can't carry; MetaMask's test
+ *   dApp's request (`named-metamask-test-dapp-v4`) among them, under
+ *   `@metamask/eth-sig-util`'s hash, with no definition of the `Group` its
+ *   `Mail` doesn't reach.
  *
  * What the relay's Admission does with each APDU (PR 1's), main's own here:
  * the APDU at the stream's position equal byte for byte, else `header` for
@@ -58,6 +64,7 @@ const {
   safeMessageTypedData,
   safeTxTypedData,
 } = require('./apdu-binding');
+const { namedTypes } = require('../signing-utils');
 
 function ledgerVectorsDir() {
   if (process.env.FREEDOM_CORE_LEDGER_VECTORS) return process.env.FREEDOM_CORE_LEDGER_VECTORS;
@@ -157,10 +164,21 @@ function mainStream(c, { hashOnly = takesHashOnly(c), typedData, expectedHash } 
   return { apdus: operationStream(binding, encodePath(c.record.path), hashOnly) };
 }
 
-/** A typed data's own ethers hash, for main holding that typed data. */
-function ownHash(typedData) {
-  return TypedDataEncoder.hash(typedData.domain, typedData.types, typedData.message);
+/**
+ * A typed data's own ethers hash, for main holding that typed data: of the
+ * named type's tree when a primary type is named.
+ */
+function ownHash(typedData, primaryType) {
+  const types = namedTypes(typedData.types, primaryType);
+  return TypedDataEncoder.hash(typedData.domain, types, typedData.message);
 }
+
+/**
+ * `@metamask/eth-sig-util` 10.0.1's `eip712Hash(…, "V4")` of MetaMask's test
+ * dApp's "Sign Typed Data V4" request on chain 1 (freedom-core #622).
+ */
+const ETH_SIG_UTIL_V4_CHAIN_1 =
+  '0x37524b6d85cc097f8918e1782290ed31bf1939302ec96e054bdfba7abefb1427';
 
 function marksOf(c) {
   return new Set([...(c.also ?? []), ...(c.deviation ? [c.deviation] : [])]);
@@ -441,19 +459,28 @@ describeIfSigning(
   "fc-evm's own typed-data vectors (vectors/signing.json) through the binding",
   () => {
     // The core refuses a case that errs, and one with a deviation (ethers
-    // signs it, fc-evm doesn't; vectors.rs's expects_error).
+    // signs it, fc-evm doesn't; vectors.rs's expects_error), except
+    // `named-primary`, where the core's own answer is `core` (a refusal, or
+    // ethers' over the named type's tree).
+    const NAMED_PRIMARY = 'named-primary';
     const cases = signing
       ? [
           ...signing.typedData.map((c) => [c, c.typed_data]),
           ...signing.typedDataText.map((c) => [c, JSON.parse(c.typed_data_json)]),
           ...signing.typedDataReports.map((c) => [c, c.typed_data]),
-        ].map(([c, typedData]) => ({
-          id: c.id,
-          typedData,
-          refused: c.result.status === 'error' || Boolean(c.deviation),
-          hash: c.result.hash,
-        }))
+        ].map(([c, typedData]) => {
+          const answer = c.deviation === NAMED_PRIMARY ? c.core : c.result;
+          return {
+            id: c.id,
+            typedData,
+            primaryType: c.primary_type,
+            refused:
+              answer.status === 'error' || (Boolean(c.deviation) && c.deviation !== NAMED_PRIMARY),
+            hash: answer.hash,
+          };
+        })
       : [];
+    const named = (c) => ({ typedData: c.typedData, primaryType: c.primaryType });
 
     test("each one fc-evm refuses: refused payload by one of its rules, before any APDU, under ethers' own hash", () => {
       const wrong = [];
@@ -462,12 +489,12 @@ describeIfSigning(
         let expectedHash = c.hash;
         if (!expectedHash) {
           try {
-            expectedHash = ownHash(c.typedData);
+            expectedHash = ownHash(c.typedData, c.primaryType);
           } catch {
             expectedHash = '0x' + '00'.repeat(32);
           }
         }
-        const ours = bindTypedData({ typedData: c.typedData, expectedHash });
+        const ours = bindTypedData({ ...named(c), expectedHash });
         if (
           ours.rule !== 'payload' ||
           ours.apdus ||
@@ -478,16 +505,25 @@ describeIfSigning(
           wrong.push({ id: c.id, ours });
         }
         checks[ours.check] = (checks[ours.check] ?? 0) + 1;
+        // An ill-formed type the named one doesn't reach: refused by the
+        // rule that checks every type, not for the name.
+        if (/^named-unused-/.test(c.id) && ['named-primary', 'primary-type'].includes(ours.check)) {
+          wrong.push({ id: c.id, ours });
+        }
       }
       expect(wrong).toStrictEqual([]);
-      expect(Object.values(checks).reduce((a, b) => a + b, 0)).toBe(366);
+      // 0.39.0's 366, and cored 0.40.0's named primary type's 72: the 33
+      // report cases naming a type other than the root (now refused, 30 of
+      // them for the name), and 39 new.
+      expect(Object.values(checks).reduce((a, b) => a + b, 0)).toBe(438);
+      expect(checks['named-primary']).toBe(33);
     });
 
     test('each one it accepts: bound under its recorded hash, or refused only for a Ledger bound', () => {
       const wrong = [];
       const tally = { bound: 0, 'device-bounds': 0, 'not-canonical': 0 };
       for (const c of cases.filter((x) => !x.refused)) {
-        const ours = bindTypedData({ typedData: c.typedData, expectedHash: c.hash });
+        const ours = bindTypedData({ ...named(c), expectedHash: c.hash });
         if (ours.rule === undefined) {
           const digest = keccak256(concat(['0x1901', ours.domainSeparator, ours.structHash]));
           if (digest !== c.hash) wrong.push({ id: c.id, digest });
@@ -499,7 +535,34 @@ describeIfSigning(
         }
       }
       expect(wrong).toStrictEqual([]);
-      expect(tally).toStrictEqual({ bound: 291, 'device-bounds': 0, 'not-canonical': 3 });
+      // 0.39.0's 291, less the 33 named cases now refused, and the 12 a
+      // named primary type makes bindable (MetaMask's test dApp's request, an
+      // unused type, a named non-root type, a cycle it doesn't reach).
+      expect(tally).toStrictEqual({ bound: 270, 'device-bounds': 0, 'not-canonical': 3 });
+    });
+
+    test("MetaMask's test dApp's v4 request names Mail: bound under eth-sig-util's hash, Group never defined; without the name, refused", () => {
+      const dapp = cases.filter((c) => c.id.startsWith('named-metamask-test-dapp-v4/'));
+      expect(dapp).toHaveLength(3);
+      for (const c of dapp) {
+        expect([c.id, c.primaryType, c.hash]).toStrictEqual([
+          c.id,
+          'Mail',
+          ETH_SIG_UTIL_V4_CHAIN_1,
+        ]);
+        const ours = bindTypedData({ ...named(c), expectedHash: c.hash });
+        const defined = ours.apdus
+          .filter((a) => a.subarray(0, 4).toString('hex') === HEADER.TYPE_NAME)
+          .map((a) => a.subarray(5).toString('latin1'));
+        expect([c.id, defined]).toStrictEqual([c.id, ['EIP712Domain', 'Mail', 'Person']]);
+      }
+      for (const c of cases.filter((x) => x.id.startsWith('unnamed-metamask-test-dapp-v4/'))) {
+        const ours = bindTypedData({ ...named(c), expectedHash: ETH_SIG_UTIL_V4_CHAIN_1 });
+        expect([c.id, ours]).toStrictEqual([
+          c.id,
+          { rule: 'payload', reason: 'typed-data', check: 'primary-type' },
+        ]);
+      }
     });
   }
 );

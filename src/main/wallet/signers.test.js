@@ -34,6 +34,7 @@ const mockCreateRemoteBackend = jest.fn(() => mockRemoteBackend);
 // the key; mockCore records every call.
 const mockCore = { calls: [] };
 const { mintPageToken } = require('../../../test/helpers/page-tokens');
+const { testDappV4Text, ETH_SIG_UTIL_V4 } = require('../../../test/helpers/metamask-test-dapp');
 
 jest.mock('../core/vault-backend', () => ({
   vaultBackend: require('../../../test/helpers/simulated-vault-core').simulatedVaultBackend(
@@ -929,6 +930,48 @@ describe('getSigner (remote-backed dispatch)', () => {
       expect(confirmation.payload.typed_data).toEqual(expect.any(Object));
     });
 
+    // cored 0.40.0 (freedom-core #622): the phone's job signs the bound
+    // primary_type's tree, so main checks the confirmed hash against the
+    // core's hash of that tree, not of every type.
+    test("MetaMask's test dApp's v4 request: the core hashes the bound primary_type's tree, eth-sig-util's hash, which the job and the digest carry", async () => {
+      const dapp = testDappV4Text(1);
+      const handle = 'e'.repeat(64);
+      const confirmation = await mintPageToken(
+        'sign-typed-data',
+        4,
+        dapp,
+        { handle, context: PAGE },
+        { chainId: 1 }
+      );
+      expect(confirmation.payload).toMatchObject({ primary_type: 'Mail', chain_id: '1' });
+      expect(confirmation.hash).toBe(ETH_SIG_UTIL_V4[1]);
+      await getSigner(4, { confirmation }).signTypedData(dapp, {
+        expectedHash: ETH_SIG_UTIL_V4[1],
+      });
+      const [hashed] = coreCalls('typed_data.hash');
+      expect(hashed[2]).toEqual({ primaryType: 'Mail' });
+      expect(mockRemoteBackend.signTypedData.mock.calls[0][1]).toEqual({
+        expectedHash: ETH_SIG_UTIL_V4[1],
+        digest: ETH_SIG_UTIL_V4[1],
+        job: {
+          authorization: { token: confirmation.token, handle },
+          page: PAGE,
+          payload: {
+            typed_data: confirmation.payload.typed_data,
+            primary_type: 'Mail',
+            chain_id: '1',
+          },
+        },
+      });
+    });
+
+    test('without a bound primary_type the core refuses the unused Group, and the phone is never asked', async () => {
+      await expect(getSigner(4).signTypedData(testDappV4Text(1))).rejects.toThrow(
+        /ambiguous primary types/
+      );
+      expect(mockRemoteBackend.signTypedData).not.toHaveBeenCalled();
+    });
+
     test("a standing rule: `{ standing }` under the page, typed data viewed on the page's chain", async () => {
       await getSigner(4, { page: PAGE, standing: {}, chainId: 100 }).signTypedData(TYPED, {
         expectedHash: HASH,
@@ -1110,7 +1153,7 @@ describe("getSigner: main's own typed data on a device", () => {
       '%s: data the core refuses never reaches the device',
       async (primaryType) => {
         jest
-          .spyOn(vaultBackend, 'typedDataHash')
+          .spyOn(vaultBackend, 'typedDataView')
           .mockRejectedValueOnce(
             Object.assign(new Error('invalid typed data'), { code: 'invalid_argument' })
           );
@@ -1229,11 +1272,11 @@ describe("getSigner: the caller's last check, right before the signature", () =>
 
     test("typed data: the check waits for the core's hash and is the last step before the device", async () => {
       const hashed = deferred();
-      const real = vaultBackend.typedDataHash.bind(vaultBackend);
-      jest.spyOn(vaultBackend, 'typedDataHash').mockImplementationOnce(async (data) => {
+      const real = vaultBackend.typedDataView.bind(vaultBackend);
+      jest.spyOn(vaultBackend, 'typedDataView').mockImplementationOnce(async (data, options) => {
         order.push('hash');
         await hashed.promise;
-        return real(data);
+        return real(data, options);
       });
       const signing = getSigner(record.index, authorized()).signTypedData(TYPED, {
         expectedHash: HASH,

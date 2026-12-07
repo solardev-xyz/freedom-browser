@@ -577,19 +577,24 @@ function getSigner(walletIndex, authorized = {}) {
       if (coreSigned) {
         return backend.signTypedData(normalized, { expectedHash });
       }
-      const hash = await vaultBackend.typedDataHash(toCoreTypedData(normalized));
+      // A phone's job carries the data as the core takes it, with the view a
+      // token was minted with (or a standing rule's, the page's).
+      const bound = authorized?.confirmation?.payload ?? {
+        typed_data: toCoreTypedData(normalized),
+        ...standingView(normalized, authorized),
+      };
+      // The core's hash of the type the job signs: the bound primary type's
+      // tree when the request named one (cored 0.40.0), else the single
+      // root's, as the core's phone job hashes it.
+      const { hash } = await vaultBackend.typedDataView(toCoreTypedData(normalized), {
+        primaryType: bound.primary_type,
+      });
       if (expectedHash !== undefined && hash !== expectedHash) {
         throw new Error('The typed data changed after it was confirmed');
       }
       // `digest`: the hash a device's signature must recover over (#1063):
       // the one the user confirmed, or the core's own for main's typed
-      // data, never one rebuilt from what the device was sent. A phone's
-      // job carries the data as the core takes it, with the view a token
-      // was minted with (or a standing rule's, the page's).
-      const bound = authorized?.confirmation?.payload ?? {
-        typed_data: toCoreTypedData(normalized),
-        ...standingView(normalized, authorized),
-      };
+      // data, never one rebuilt from what the device was sent.
       return backend.signTypedData(normalized, {
         expectedHash,
         digest: hash,
