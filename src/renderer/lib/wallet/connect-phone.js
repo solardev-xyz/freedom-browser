@@ -9,8 +9,10 @@
  * The session and its code run in the window's phone panel, a view main
  * owns beside this screen (freedom-core design 0012, "The phone panel
  * (PHN-3)"): the chrome never sees the session's URI. It gets the phone's
- * accounts, which main checks, and main has the phone sign a check as the
- * picked account before it is added (#1078).
+ * accounts, which main checks and keeps, and main adds only an address
+ * from that answer (design 0012, "One scan"): one scan, then the account
+ * is added, with no second code. Its check on the phone waits until it is
+ * needed (a Safe owner, or Check on Phone in Wallet Settings).
  */
 
 import { walletState, registerScreenHider } from './wallet-state.js';

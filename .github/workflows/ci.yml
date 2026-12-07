@@ -2318,13 +2318,15 @@ jobs:
       # wallet bridge page (solardev-xyz/freedom-bridge, its own repo) in
       # Playwright's headless Chromium, signing with a test key, over an
       # in-test MQTT relay and real WebRTC to the app. `remote-signing.spec.js`
-      # connects a phone account (main's check that the phone signs as the
-      # account); `safe-phone.spec.js` has the phone co-sign a 2-of-3 Safe send
-      # on the anvil fork through the real freedom-cored, picked in the
-      # approvals panel's board; `phone-panel.spec.js` runs a compromised
-      # chrome (a forged preload with a raw ipcRenderer) through a connect and
-      # main's account check, and finds it hears no job and no session URI and
-      # can't answer one (0012's "The phone panel (PHN-3)"). Every session
+      # connects a phone account in one scan (0012's "One scan": the account
+      # the phone answered, added unchecked); `safe-phone.spec.js` has the
+      # phone co-sign a 2-of-3 Safe send on the anvil fork through the real
+      # freedom-cored, picked in the approvals panel's board;
+      # `phone-panel.spec.js` runs a compromised chrome (a forged preload with
+      # a raw ipcRenderer) through a connect, an add of an account the phone
+      # didn't answer, and main's account check (Check on Phone), and finds it
+      # hears no job and no session URI, can't answer one and can't plant an
+      # account (0012's "The phone panel (PHN-3)"). Every session
       # and its code run in the window's phone panel, a view main owns, and
       # the specs read the code there. The page is checked out at a pinned commit:
       # freedom-bridge#2's merge, the first that speaks openlv 0.2.0 as the app

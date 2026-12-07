@@ -952,8 +952,8 @@ contextBridge.exposeInMainWorld('remoteSigner', {
   connect: () => ipcRenderer.invoke('remote-signer:connect'),
   // Ends this window's connect job, if one is open.
   cancelConnect: () => ipcRenderer.send('remote-signer:connect-cancel'),
-  // Persist a phone account discovered via eth_requestAccounts. Main has
-  // the phone sign a check as the account first (#1078).
+  // Persist a phone account: one the phone answered to this window's latest
+  // connect job, which main kept (no second code).
   addAccount: (name, address) => ipcRenderer.invoke('wallet:add-remote-wallet', name, address),
   // Check an existing phone account on the phone (#1078).
   checkAccount: (index) => ipcRenderer.invoke('wallet:check-remote-wallet', index),

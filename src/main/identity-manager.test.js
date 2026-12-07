@@ -198,9 +198,10 @@ const PHONE_KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b7
 const STRANGER_KEY = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a';
 
 /**
- * A fake phone: adding a phone account has the phone sign a check as the
- * account (#1078). `phone.wallet` is the key it signs with; a test swaps
- * `phone.answer` to answer otherwise.
+ * A fake phone for main's account check (#1078, Check on Phone):
+ * `phone.wallet` is the key it signs with; a test swaps `phone.answer` to
+ * answer otherwise. Adding a phone account asks it nothing (freedom-core
+ * design 0012, "One scan").
  */
 function makePhone() {
   const { Wallet, getBytes } = require('ethers');
@@ -829,29 +830,80 @@ describe('identity-manager ledger accounts', () => {
   const LEDGER_PATH = "44'/60'/0'/0/0";
   const HARDWARE_INDEX_BASE = 1000000;
 
+  // Main's bridge is the real one, over fake phone panels, for the connect
+  // answer it keeps (design 0012, "One scan"); only main's account check
+  // goes to the fake phone.
+  let bridge;
+  let panels;
+  let ipc;
+  const chromes = new Map();
   const loadIdentityManager = () => {
     // Vault locked — ledger ops must not need it.
     backend = makeVaultBackendMock({ unlocked: false });
-    return loadMainModule(require.resolve('./identity-manager'), {
+    const loaded = loadMainModule(require.resolve('./identity-manager'), {
       userDataDir: tmpDir,
+      BrowserWindow: {
+        getAllWindows: jest.fn(() => [...chromes.values()]),
+        fromWebContents: (contents) => [...chromes.values()].find((win) => win.webContents === contents) ?? null,
+      },
       extraMocks: {
         ...vaultBackendMocks(backend),
         [require.resolve('./wallet/remote/bridge')]: () => ({
+          ...jest.requireActual('./wallet/remote/bridge'),
           requestAccountCheck: phone.requestAccountCheck,
         }),
       },
     });
+    panels = require('../../test/helpers/fake-phone-panels').installFakePhonePanels();
+    bridge = require('./wallet/remote/bridge');
+    bridge.registerRemoteSignerIpc();
+    ipc = loaded.ipcMain;
+    return loaded;
   };
+
+  /** Chrome window `id`: its BrowserWindow, its chrome's webContents. */
+  function chrome(id) {
+    if (!chromes.has(id)) {
+      chromes.set(id, { id, isDestroyed: () => false, webContents: { id: 500 + id, isDestroyed: () => false } });
+    }
+    return chromes.get(id);
+  }
+
+  /**
+   * The phone answers window `id`'s connect job with `accounts`, in the
+   * window's phone panel: the chrome's `remote-signer:connect` and the
+   * panel's `phone:response`, through main's bridge.
+   */
+  async function connectPhone(id, accounts = [phone.wallet.address]) {
+    const win = chrome(id);
+    const answer = ipc.handlers.get('remote-signer:connect')({ sender: win.webContents });
+    const record = panels.recordOf(win);
+    const [job] = panels.of(record, 'phone:job').slice(-1);
+    ipc.listeners.get('phone:response')({ sender: { id: record.contentsId } }, { jobId: job.jobId, result: accounts });
+    return answer;
+  }
+
+  /** The add as the chrome of window `id` asks for it (`wallet:add-remote-wallet`). */
+  const addFrom = (id, name, address) =>
+    ipc.handlers.get('wallet:add-remote-wallet')({ sender: chrome(id).webContents }, name, address);
+
+  // The phone jobs that went to window `id`'s panel, by kind.
+  const jobsSentTo = (id) => panels.of(panels.recordOf(chrome(id)), 'phone:job').map((job) => job.kind);
+
+  const WINDOW = 1;
+  const OTHER_WINDOW = 2;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-manager-ledger-'));
     envSnapshot = snapshotEnv();
     process.env.FREEDOM_IDENTITY_DATA = tmpDir;
     phone = makePhone();
+    chromes.clear();
     identityManager = loadIdentityManager().mod;
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     restoreEnv(envSnapshot);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -1103,151 +1155,203 @@ describe('identity-manager ledger accounts', () => {
     await expect(identityManager.getActiveWalletAddress()).resolves.toBe(LEDGER_ADDRESS);
   });
 
-  test('addRemoteWallet appends a pathless typed record and auto-names', async () => {
-    seedMainWallet();
+  describe('adding a phone account: one scan (freedom-core design 0012, "One scan")', () => {
+    test("an address of the window's connect answer is added unchecked, with no phone job", async () => {
+      seedMainWallet();
+      await expect(connectPhone(WINDOW)).resolves.toEqual({ accounts: [phone.wallet.address] });
 
-    const wallet = await identityManager.addRemoteWallet('', phone.wallet.address);
+      const wallet = await identityManager.addRemoteWallet('', phone.wallet.address, WINDOW);
 
-    expect(wallet).toEqual({
-      index: HARDWARE_INDEX_BASE,
-      name: 'Phone 1',
-      address: phone.wallet.address,
-      type: 'remote',
-      addressCheck: 'matched',
-    });
-    expect(readVaultMeta().derivedWallets[1]).toEqual(wallet);
-  });
-
-  test('addRemoteWallet has the phone sign a fresh check as the account first (#1078)', async () => {
-    seedMainWallet();
-
-    await identityManager.addRemoteWallet('My Phone', phone.wallet.address);
-
-    expect(phone.requestAccountCheck).toHaveBeenCalledTimes(1);
-    const [job] = phone.requestAccountCheck.mock.calls[0];
-    expect(job).toMatchObject({
-      method: 'personal_sign',
-      address: phone.wallet.address,
-      purpose: 'account-check',
-    });
-    expect(job.params[1]).toBe(phone.wallet.address);
-    const challenge = Buffer.from(job.params[0].slice(2), 'hex').toString('utf8');
-    expect(challenge).toContain(phone.wallet.address);
-    expect(challenge).toMatch(/Nonce: [0-9a-f]{64}$/);
-  });
-
-  test('addRemoteWallet refuses an address the phone does not sign as (#1078)', async () => {
-    seedMainWallet();
-    const before = readVaultMeta();
-    // The chrome names an address; the phone behind the session holds another.
-    const { Wallet } = require('ethers');
-    phone.wallet = new Wallet(STRANGER_KEY);
-
-    await expect(
-      identityManager.addRemoteWallet('Planted', new Wallet(PHONE_KEY).address)
-    ).rejects.toMatchObject({
-      code: 'REMOTE_ADDRESS_MISMATCH',
-      message:
-        "Your phone answered from a different account than the one you picked. The account wasn't added.",
-    });
-    expect(readVaultMeta()).toEqual(before);
-  });
-
-  test('addRemoteWallet refuses a phone that says the account is not its own (EIP-1193 4100)', async () => {
-    seedMainWallet();
-    const before = readVaultMeta();
-    phone.answer = async () => {
-      throw Object.assign(new Error('Unauthorized'), { code: 'REMOTE_WRONG_ACCOUNT' });
-    };
-
-    await expect(
-      identityManager.addRemoteWallet('Planted', phone.wallet.address)
-    ).rejects.toMatchObject({ code: 'REMOTE_ADDRESS_MISMATCH' });
-    expect(readVaultMeta()).toEqual(before);
-  });
-
-  test.each([
-    ['no answer in time', () => Object.assign(new Error('timeout'), { code: 'REMOTE_TIMEOUT' })],
-    [
-      'the user cancels',
-      () => Object.assign(new Error('cancelled'), { code: 'REMOTE_USER_CANCELLED' }),
-    ],
-    [
-      'a rejection on the phone',
-      () => Object.assign(new Error('rejected'), { code: 'REMOTE_USER_REJECTED' }),
-    ],
-  ])('addRemoteWallet adds nothing on %s (#1078)', async (_label, makeError) => {
-    seedMainWallet();
-    const before = readVaultMeta();
-    phone.answer = async () => {
-      throw makeError();
-    };
-
-    const refusal = identityManager.addRemoteWallet('My Phone', phone.wallet.address);
-    await expect(refusal).rejects.toMatchObject({
-      code: 'REMOTE_ADDRESS_UNPROVEN',
-      message: expect.stringMatching(
-        /didn't confirm that it holds this account, so it wasn't added/
-      ),
-    });
-    await expect(refusal).rejects.toHaveProperty('cause.code', makeError().code);
-    expect(readVaultMeta()).toEqual(before);
-  });
-
-  test('addRemoteWallet adds nothing for a malformed answer', async () => {
-    seedMainWallet();
-    const before = readVaultMeta();
-    phone.answer = async () => 'not-a-signature';
-
-    await expect(
-      identityManager.addRemoteWallet('My Phone', phone.wallet.address)
-    ).rejects.toMatchObject({ code: 'REMOTE_ADDRESS_UNPROVEN' });
-    expect(readVaultMeta()).toEqual(before);
-  });
-
-  test('the add IPC answers a refusal with its code', async () => {
-    seedMainWallet();
-    const { mod, ipcMain } = loadIdentityManager();
-    mod.registerIdentityIpc();
-    const { Wallet } = require('ethers');
-    phone.wallet = new Wallet(STRANGER_KEY);
-
-    await expect(
-      ipcMain.invoke('wallet:add-remote-wallet', 'Planted', new Wallet(PHONE_KEY).address)
-    ).resolves.toMatchObject({ success: false, code: 'REMOTE_ADDRESS_MISMATCH' });
-  });
-
-  test('addRemoteWallet rejects bad addresses and duplicates across account types', async () => {
-    seedMainWallet();
-    await addLedgerRecord(backend, 'My Stax', LEDGER_ADDRESS, LEDGER_PATH);
-
-    await expect(identityManager.addRemoteWallet('Bad', '0x123')).rejects.toThrow(
-      'Invalid Phone account address'
-    );
-    // The same address already added as a Ledger account is still a duplicate.
-    await expect(
-      identityManager.addRemoteWallet('Again', LEDGER_ADDRESS.toLowerCase())
-    ).rejects.toThrow(/already in your wallet list/);
-    // Neither asks the phone.
-    expect(phone.requestAccountCheck).not.toHaveBeenCalled();
-  });
-
-  test('remote accounts behave like device accounts across the record seams', async () => {
-    seedMainWallet();
-    const address = phone.wallet.address;
-    const wallet = await identityManager.addRemoteWallet('My Phone', address);
-
-    expect(identityManager.getWalletRecord(wallet.index)).toMatchObject({
-      type: 'remote',
-      address,
-      addressCheck: 'matched',
+      // The record as the core writes it: no addressCheck, which reads unchecked.
+      expect(wallet).toEqual({
+        index: HARDWARE_INDEX_BASE,
+        name: 'Phone 1',
+        address: phone.wallet.address,
+        type: 'remote',
+      });
+      expect(readVaultMeta().derivedWallets[1]).toEqual(wallet);
+      expect(identityManager.getWalletRecord(wallet.index)).toMatchObject({ addressCheck: 'unchecked' });
+      // The connect job was the only phone job: no account check, no second code.
+      expect(jobsSentTo(WINDOW)).toEqual(['connect']);
+      expect(phone.requestAccountCheck).not.toHaveBeenCalled();
     });
 
-    await identityManager.setActiveWalletIndex(wallet.index);
-    await expect(identityManager.getActiveWalletAddress()).resolves.toBe(address);
+    test("the address goes to the core as the phone answered it, whatever the chrome's case", async () => {
+      seedMainWallet();
+      await connectPhone(WINDOW);
 
-    const wallets = await identityManager.getDerivedWallets();
-    expect(wallets[1]).toMatchObject({ type: 'remote', address, addressCheck: 'matched' });
+      await identityManager.addRemoteWallet('Mine', phone.wallet.address.toLowerCase(), WINDOW);
+
+      expect(backend.sim.calls.filter(([method]) => method === 'accounts.add_remote')).toHaveLength(1);
+      expect(readVaultMeta().derivedWallets[1]).toMatchObject({ name: 'Mine', address: phone.wallet.address });
+    });
+
+    test("an address that isn't in the window's connect answer is refused, and nothing is written", async () => {
+      seedMainWallet();
+      const before = readVaultMeta();
+      const { Wallet } = require('ethers');
+      const stranger = new Wallet(STRANGER_KEY).address;
+      await connectPhone(WINDOW);
+
+      await expect(identityManager.addRemoteWallet('Planted', stranger, WINDOW)).rejects.toMatchObject({
+        code: 'REMOTE_ADDRESS_UNPROVEN',
+        message:
+          "This account wasn't added: your phone hasn't shared it in this window in the last 10 minutes. Connect your phone again, then pick the account.",
+      });
+      expect(readVaultMeta()).toEqual(before);
+      expect(backend.sim.calls.some(([method]) => method === 'accounts.add_remote')).toBe(false);
+      // The phone's own account still adds.
+      await expect(identityManager.addRemoteWallet('', phone.wallet.address, WINDOW)).resolves.toMatchObject({
+        address: phone.wallet.address,
+      });
+    });
+
+    test('with no connect answer, nothing is added', async () => {
+      seedMainWallet();
+      const before = readVaultMeta();
+
+      for (const windowId of [WINDOW, null, undefined]) {
+        await expect(
+          identityManager.addRemoteWallet('Planted', phone.wallet.address, windowId)
+        ).rejects.toMatchObject({ code: 'REMOTE_ADDRESS_UNPROVEN' });
+      }
+      expect(readVaultMeta()).toEqual(before);
+    });
+
+    test("another window's connect answer doesn't count", async () => {
+      seedMainWallet();
+      const before = readVaultMeta();
+      await connectPhone(OTHER_WINDOW);
+
+      await expect(
+        identityManager.addRemoteWallet('Planted', phone.wallet.address, WINDOW)
+      ).rejects.toMatchObject({ code: 'REMOTE_ADDRESS_UNPROVEN' });
+      expect(readVaultMeta()).toEqual(before);
+      // In its own window it adds.
+      await expect(
+        identityManager.addRemoteWallet('', phone.wallet.address, OTHER_WINDOW)
+      ).resolves.toMatchObject({ address: phone.wallet.address });
+    });
+
+    test('a connect answer adds for 10 minutes, and no longer', async () => {
+      jest.useFakeTimers({ now: Date.UTC(2026, 11, 7, 12), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+      seedMainWallet();
+      const { Wallet } = require('ethers');
+      const second = new Wallet(STRANGER_KEY).address;
+      await connectPhone(WINDOW);
+      jest.advanceTimersByTime(10 * 60 * 1000 - 1);
+      await expect(identityManager.addRemoteWallet('', phone.wallet.address, WINDOW)).resolves.toMatchObject({
+        address: phone.wallet.address,
+      });
+
+      await connectPhone(WINDOW, [second]);
+      jest.advanceTimersByTime(10 * 60 * 1000);
+      const before = readVaultMeta();
+      await expect(identityManager.addRemoteWallet('', second, WINDOW)).rejects.toMatchObject({
+        code: 'REMOTE_ADDRESS_UNPROVEN',
+      });
+      expect(readVaultMeta()).toEqual(before);
+    });
+
+    test('an answer adds one account, and goes with a new connect job and with its window', async () => {
+      seedMainWallet();
+      const { Wallet } = require('ethers');
+      const second = new Wallet(STRANGER_KEY).address;
+      // Used up once it has added an account.
+      await connectPhone(WINDOW, [phone.wallet.address, second]);
+      await identityManager.addRemoteWallet('', phone.wallet.address, WINDOW);
+      await expect(identityManager.addRemoteWallet('', second, WINDOW)).rejects.toMatchObject({
+        code: 'REMOTE_ADDRESS_UNPROVEN',
+      });
+
+      // A new connect job drops it as it starts, before the phone answers.
+      await connectPhone(WINDOW, [second]);
+      const pending = ipc.handlers.get('remote-signer:connect')({ sender: chrome(WINDOW).webContents });
+      await expect(identityManager.addRemoteWallet('', second, WINDOW)).rejects.toMatchObject({
+        code: 'REMOTE_ADDRESS_UNPROVEN',
+      });
+      ipc.listeners.get('remote-signer:connect-cancel')({ sender: chrome(WINDOW).webContents });
+      await expect(pending).resolves.toMatchObject({ error: { code: 'REMOTE_USER_CANCELLED' } });
+
+      // The window closing (its panel goes) drops it.
+      await connectPhone(WINDOW, [second]);
+      await panels.gone(panels.recordOf(chrome(WINDOW)));
+      await expect(identityManager.addRemoteWallet('', second, WINDOW)).rejects.toMatchObject({
+        code: 'REMOTE_ADDRESS_UNPROVEN',
+      });
+      expect(readVaultMeta().derivedWallets).toHaveLength(2);
+    });
+
+    test('the add IPC takes the window from its sender, and answers a refusal with its code', async () => {
+      seedMainWallet();
+      identityManager.registerIdentityIpc();
+      await connectPhone(WINDOW);
+
+      await expect(addFrom(OTHER_WINDOW, 'Planted', phone.wallet.address)).resolves.toMatchObject({
+        success: false,
+        code: 'REMOTE_ADDRESS_UNPROVEN',
+      });
+      // A sender that is no window's chrome names no window.
+      await expect(
+        ipc.handlers.get('wallet:add-remote-wallet')({ sender: { id: 31 } }, 'Planted', phone.wallet.address)
+      ).resolves.toMatchObject({ success: false, code: 'REMOTE_ADDRESS_UNPROVEN' });
+      await expect(addFrom(WINDOW, 'My Phone', phone.wallet.address)).resolves.toEqual({
+        success: true,
+        wallet: { index: HARDWARE_INDEX_BASE, name: 'My Phone', address: phone.wallet.address, type: 'remote' },
+      });
+    });
+
+    test('bad addresses and duplicates across account types are refused first, the answer kept', async () => {
+      seedMainWallet();
+      await addLedgerRecord(backend, 'My Stax', LEDGER_ADDRESS, LEDGER_PATH);
+      await connectPhone(WINDOW, [LEDGER_ADDRESS, phone.wallet.address]);
+
+      await expect(identityManager.addRemoteWallet('Bad', '0x123', WINDOW)).rejects.toThrow(
+        'Invalid Phone account address'
+      );
+      // The same address already added as a Ledger account is still a duplicate.
+      await expect(
+        identityManager.addRemoteWallet('Again', LEDGER_ADDRESS.toLowerCase(), WINDOW)
+      ).rejects.toThrow(/already in your wallet list/);
+      // Neither used the answer up.
+      await expect(identityManager.addRemoteWallet('', phone.wallet.address, WINDOW)).resolves.toMatchObject({
+        address: phone.wallet.address,
+      });
+      expect(phone.requestAccountCheck).not.toHaveBeenCalled();
+    });
+
+    test('remote accounts behave like device accounts across the record seams', async () => {
+      seedMainWallet();
+      const address = phone.wallet.address;
+      await connectPhone(WINDOW);
+      const wallet = await identityManager.addRemoteWallet('My Phone', address, WINDOW);
+
+      expect(identityManager.getWalletRecord(wallet.index)).toMatchObject({
+        type: 'remote',
+        address,
+        addressCheck: 'unchecked',
+      });
+
+      await identityManager.setActiveWalletIndex(wallet.index);
+      await expect(identityManager.getActiveWalletAddress()).resolves.toBe(address);
+
+      const wallets = await identityManager.getDerivedWallets();
+      expect(wallets[1]).toMatchObject({ type: 'remote', address, addressCheck: 'unchecked' });
+    });
+
+    test('Check on Phone then matches the new account', async () => {
+      seedMainWallet();
+      await connectPhone(WINDOW);
+      const wallet = await identityManager.addRemoteWallet('My Phone', phone.wallet.address, WINDOW);
+
+      await expect(identityManager.checkRemoteWallet(wallet.index)).resolves.toMatchObject({
+        addressCheck: 'matched',
+      });
+      expect(phone.requestAccountCheck).toHaveBeenCalledWith(
+        expect.objectContaining({ walletIndex: wallet.index, address: phone.wallet.address, purpose: 'account-check' })
+      );
+      expect(readVaultMeta().derivedWallets[1]).toMatchObject({ addressCheck: 'matched' });
+    });
   });
 
   describe('a phone record added before the check (#1078)', () => {
@@ -1388,6 +1492,7 @@ describe('identity-manager safe accounts', () => {
   const SAFE_ADDRESS = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
   const LEDGER_ADDRESS = '0x209693Bc6afc0C5328bA36FaF03C514EF312287C';
   const SALT = '20260710';
+  const PHONE_WINDOW = 1;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-manager-safe-'));
@@ -1402,6 +1507,10 @@ describe('identity-manager safe accounts', () => {
         ...vaultBackendMocks(backend),
         [require.resolve('./wallet/remote/bridge')]: () => ({
           requestAccountCheck: phone.requestAccountCheck,
+          // The phone answered every address to window 1's connect job (the
+          // ledger accounts' suite runs the bridge's own connect answer).
+          takeConnectedAddress: (windowId, address) =>
+            windowId === PHONE_WINDOW ? require('ethers').getAddress(address) : null,
         }),
       },
     }).mod;
@@ -1451,6 +1560,38 @@ describe('identity-manager safe accounts', () => {
     fs.writeFileSync(path.join(tmpDir, 'safe-pending.json'), JSON.stringify({ [index]: entry }, null, 2), 'utf-8');
     await require('./wallet/safe/pending-store').ready;
   }
+
+  test('a new phone owner is refused until its phone answers for it: Check on Phone, or a verified signature', async () => {
+    await seedOwners();
+    const { Wallet } = require('ethers');
+    // Both added in one scan (design 0012, "One scan"): unchecked.
+    const checked = await identityManager.addRemoteWallet('Checked Phone', phone.wallet.address, PHONE_WINDOW);
+    const signed = await identityManager.addRemoteWallet('Signing Phone', new Wallet(STRANGER_KEY).address, PHONE_WINDOW);
+    for (const owner of [checked, signed]) {
+      expect(identityManager.getWalletRecord(owner.index)).toMatchObject({ addressCheck: 'unchecked' });
+      await expect(addSafe('Joint', { owners: [0, owner.index] })).rejects.toMatchObject({
+        code: 'REMOTE_ACCOUNT_UNCHECKED',
+        message: `"${owner.name}" can't own a Safe until it has been checked on your phone. Select it, open Wallet Settings and choose Check on Phone, then try again.`,
+      });
+    }
+    expect(readVaultMeta().derivedWallets.some((wallet) => wallet.type === 'safe')).toBe(false);
+
+    // Check on Phone: the phone signs main's challenge as the account.
+    await expect(identityManager.checkRemoteWallet(checked.index)).resolves.toMatchObject({
+      addressCheck: 'matched',
+    });
+    await expect(addSafe('Joint', { owners: [0, checked.index] })).resolves.toMatchObject({
+      type: 'safe',
+      owners: [0, checked.index],
+    });
+
+    // A phone signature main verified for the account: wallet/signers.js
+    // keeps its outcome (recordRemoteAddressCheck; signers.test.js).
+    await identityManager.recordRemoteAddressCheck(signed.index, true);
+    await expect(
+      addSafe('Second', { address: '0x90F79bf6EB2c4f870365E785982E1f101E93b906', owners: [0, signed.index] })
+    ).resolves.toMatchObject({ type: 'safe', owners: [0, signed.index] });
+  });
 
   test('record seams expose the safe fields', async () => {
     await seedOwners();
@@ -1700,7 +1841,8 @@ describe('identity-manager safe accounts', () => {
     // highest-index Safe is deleted.
     const successor = await identityManager.addRemoteWallet(
       'New Phone',
-      '0x70997970C51812dc3A010C7d01b50e0d17dc79C8'
+      '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
+      PHONE_WINDOW
     );
     expect(successor.index).toBe(safe.index + 1);
     expect(getPending(successor.index)).toBeNull();

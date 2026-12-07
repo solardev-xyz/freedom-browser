@@ -29,7 +29,7 @@ const {
 const { getActiveProfile } = require('./profile-resolver');
 const { VAULT_LOCKED_MESSAGE, isVaultLockedError } = require('./wallet/vault-errors');
 const { REMOTE_ERROR_CODES, createRemoteError } = require('./wallet/remote/errors');
-const { forSenderWindow } = require('./windows/request-window');
+const { forSenderWindow, chromeWindowIdOf } = require('./windows/request-window');
 const { vaultBackend } = require('./core/vault-backend');
 const {
   blockNode,
@@ -1073,12 +1073,13 @@ const DEVICE_LABELS = {
  *   `matched`. Records added before that took the chrome's word for the
  *   address and start `unchecked`: the first Ledger connected with them
  *   (discovery, or the check before every signature) checks them.
- * - Phone records (#1078): main has the phone sign a fresh challenge as
- *   the account before adding it, so a new record starts `matched`.
- *   Records added before that start `unchecked`. The next time the phone
- *   answers for one (a check from Wallet Settings, or any phone signature
- *   main verifies) it becomes `matched`, or `mismatched` when the phone
- *   answers from another account.
+ * - Phone records (#1078): main adds an address the phone answered to the
+ *   window's connect job, heard in main's own phone panel, and the record
+ *   starts `unchecked` (freedom-core design 0012, "One scan"), as records
+ *   added before #1078 do. The next time the phone answers for one (Check
+ *   on Phone, from Wallet Settings, or any phone signature main verifies)
+ *   it becomes `matched`, or `mismatched` when the phone answers from
+ *   another account.
  */
 const ADDRESS_CHECK = {
   UNCHECKED: 'unchecked',
@@ -1282,36 +1283,33 @@ function getLedgerRecordsToCheck() {
 /**
  * Add a remote (phone / other device) account, signing over openlv.
  *
- * The address comes from the chrome, which relays the phone's answer to
- * eth_requestAccounts. Main doesn't take its word for it (#1078): it has
- * the phone sign a fresh challenge as the account and refuses the account
- * unless the signature recovers to it, so a compromised chrome can't list
- * an address no key behind the phone session answers for. No answer
- * (timeout, cancel, rejection) adds nothing either.
+ * The address must come from the phone, not the chrome (freedom-core
+ * design 0012, "One scan"). Main runs the connect job in the window's own
+ * phone panel and keeps the phone's answer (wallet/remote/bridge.js
+ * `takeConnectedAddress`). It adds only an address the phone answered to
+ * the latest connect job of `windowId`, the window whose chrome asked,
+ * less than 10 minutes ago, and one account per answer. So a compromised
+ * chrome can't plant an address the phone didn't answer, and adding runs
+ * no phone job: one scan. The record starts `unchecked` (the core writes no
+ * `addressCheck`). The phone shows it holds the account when the account
+ * is made a Safe owner (a new Safe refuses an unchecked phone owner, and
+ * Check on Phone, `checkRemoteWallet`, matches it) or with the first phone
+ * signature main verifies for it (wallet/signers.js).
  *
  * @param {string} name - Display name ('' → auto "Phone N")
- * @param {string} address - Address the phone reported via eth_requestAccounts
- * @returns {Promise<{index: number, name: string, address: string, type: string, addressCheck: string}>}
+ * @param {string} address - The phone's account the chrome picked
+ * @param {number|null} windowId - The window of the chrome that asked
+ * @returns {Promise<{index: number, name: string, address: string, type: string}>}
  */
-async function addRemoteWallet(name, address) {
-  // Malformed and duplicate addresses are refused before the phone is asked.
+async function addRemoteWallet(name, address, windowId) {
+  // Malformed and duplicate addresses are refused first.
   assertDeviceWalletAddable(WALLET_TYPES.REMOTE, address);
-  const { proveRemoteAccount } = require('./wallet/remote/account-proof');
-  let matched;
-  try {
-    matched = await proveRemoteAccount(address);
-  } catch (err) {
-    // Another check open for the window: refused at once, nothing asked
-    // (freedom-core design 0012, "One check per window").
-    if (err?.code === REMOTE_ERROR_CODES.BUSY) throw err;
-    const unproven = createRemoteError(REMOTE_ERROR_CODES.ADDRESS_UNPROVEN);
-    unproven.cause = err;
-    throw unproven;
+  const { takeConnectedAddress } = require('./wallet/remote/bridge');
+  const answered = takeConnectedAddress(windowId, address);
+  if (!answered) {
+    throw createRemoteError(REMOTE_ERROR_CODES.ADDRESS_UNPROVEN);
   }
-  if (!matched) {
-    throw createRemoteError(REMOTE_ERROR_CODES.ADDRESS_MISMATCH);
-  }
-  return vaultBackend.accounts.addRemote({ name, address });
+  return vaultBackend.accounts.addRemote({ name, address: answered });
 }
 
 /**
@@ -1787,22 +1785,19 @@ function registerIdentityIpc() {
     }
   });
 
-  // Add a remote (phone) account (address reported over openlv)
-  // Both run for the window that asked (APS-4): the phone's QR shows in
-  // its sidebar.
-  ipcMain.handle(
-    'wallet:add-remote-wallet',
-    forSenderWindow(async (_event, name, address) => {
-      try {
-        const wallet = await addRemoteWallet(name, address);
-        return { success: true, wallet };
-      } catch (err) {
-        return { success: false, error: err.message, code: err.code };
-      }
-    })
-  );
+  // Add a remote (phone) account: one the phone answered to the sender
+  // window's latest connect job.
+  ipcMain.handle('wallet:add-remote-wallet', async (event, name, address) => {
+    try {
+      const wallet = await addRemoteWallet(name, address, chromeWindowIdOf(event?.sender));
+      return { success: true, wallet };
+    } catch (err) {
+      return { success: false, error: err.message, code: err.code };
+    }
+  });
 
-  // Check an existing phone account on the phone (#1078)
+  // Check an existing phone account on the phone (#1078), for the window
+  // that asked (APS-4): the check's code shows in its phone panel.
   ipcMain.handle(
     'wallet:check-remote-wallet',
     forSenderWindow(async (_event, index) => {

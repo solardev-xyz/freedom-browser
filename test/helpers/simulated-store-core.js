@@ -19,7 +19,10 @@
  *   - `addMnemonic`, `addLedger`, `addRemote`, `recordAddressCheck`,
  *     `addSafe`, `markSafeDeployed`, `setActive`, `rename` are the
  *     reference's own changes, a device or phone record being the one main
- *     checked;
+ *     checked. A phone record is written as the core writes it, with no
+ *     `addressCheck`, so it reads `unchecked` (freedom-core design 0013,
+ *     `phone-add-unchecked`): the reference's add, its record's
+ *     `addressCheck` left out of the file and the answer;
  *   - `remove(index, swarmReferences)` is `deleteDerivedWallet` with main's
  *     references: its refusals, then a Safe's approvals ended
  *     (`endedSafes`), its pending SafeTx cleared by `options.pending` (a
@@ -46,6 +49,23 @@ function coded(code, message) {
 /** The identity directory's vault-meta.json. */
 function metaFile() {
   return path.join(require('../../src/main/profile-paths').getIdentityDataDir(), 'vault-meta.json');
+}
+
+/**
+ * `phone-add-unchecked` (freedom-core design 0013): the reference wrote the
+ * phone record `wallet` with `addressCheck: "matched"`, after its add-time
+ * check; the core writes it without, as a record added before that check.
+ * Takes the field out of the file (the reference's own format otherwise)
+ * and out of the answer.
+ */
+function asCoreAddsPhone(wallet) {
+  const file = metaFile();
+  const meta = JSON.parse(fs.readFileSync(file, 'utf-8'));
+  delete meta.derivedWallets.find((record) => record.index === wallet.index).addressCheck;
+  fs.writeFileSync(file, JSON.stringify(meta, null, 2), 'utf-8');
+  const answer = { ...wallet };
+  delete answer.addressCheck;
+  return answer;
 }
 
 /**
@@ -91,7 +111,9 @@ function simulatedAccounts({ moved = true, forget = null, pending = null } = {})
         return ref.addLedgerWallet(name, address, path);
       }),
     addRemote: ({ name, address }) =>
-      run('accounts.add_remote', null, (ref) => ref.addRemoteWallet(name, address)),
+      run('accounts.add_remote', null, async (ref) =>
+        asCoreAddsPhone(await ref.addRemoteWallet(name, address))
+      ),
     recordAddressCheck: (type, index, matched) =>
       run('accounts.record_address_check', null, (ref) => {
         if (typeof matched !== 'boolean') throw new Error('Invalid parameters');

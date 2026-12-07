@@ -101,7 +101,7 @@ describe('buildAccountChallenge', () => {
         'Freedom: confirm that this phone holds the account',
         phoneWallet.address,
         '',
-        'Signing this only adds or checks the account in your Freedom wallet. It sends nothing and costs nothing.',
+        'Signing this only checks the account in your Freedom wallet. It sends nothing and costs nothing.',
         '',
         `Nonce: ${'cd'.repeat(32)}`,
       ].join('\n')

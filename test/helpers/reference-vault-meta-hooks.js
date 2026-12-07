@@ -5,7 +5,9 @@
  * of the unit suites (simulated-store-core.js), which sets `state` before
  * each call:
  *   - a device read answers the address main already checked
- *     (`accounts.add_ledger` and `accounts.add_remote` take main's record);
+ *     (`accounts.add_ledger` and `accounts.add_remote` take main's record;
+ *     simulated-store-core.js leaves the phone record's `addressCheck` out,
+ *     as the core does);
  *   - the Swarm references are those main passed (`swarm_references`);
  *   - a deleted Safe's approvals are ended, its pending entry cleared once
  *     `safe_pending` is moved, and the account's dApp grants forgotten, by

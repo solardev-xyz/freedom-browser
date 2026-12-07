@@ -35,6 +35,15 @@
  * job's request or answer, nor any session's URI; it gets a connect job's
  * answer, the phone's accounts, by design.
  *
+ * **The connect answer main keeps** (design 0012, "One scan"): the accounts
+ * the phone answered to a window's latest connect job, for 10 minutes, are
+ * the only addresses `wallet:add-remote-wallet` adds for that window
+ * (`takeConnectedAddress`, identity-manager.js `addRemoteWallet`). Main
+ * heard them in its own panel, so the chrome can't plant an address the
+ * phone didn't answer, and adding opens no phone job. The answer goes once
+ * it has added an account, when a new connect job starts in the window, and
+ * when the window's panel goes (its window closed, or its renderer went).
+ *
  * **Which job the panel shows** (design 0012, "Which job shows"): three
  * tiers, first in, first out within each: (1) the core's jobs, (2) main's
  * account checks, (3) connect jobs. A job shows only while no job of a
@@ -105,6 +114,10 @@ const SESSION_URI = /^openlv:\/\/[\x21-\x7e]+$/;
 const MAX_CONNECT_ACCOUNTS = 20;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 
+// How long a window's connect answer may add an account: enough to name it
+// (design 0012, "One scan").
+const CONNECT_ANSWER_MS = 10 * 60 * 1000;
+
 // The panel's tiers (design 0012, "Which job shows").
 const TIER = Object.freeze({ CORE: 1, CHECK: 2, CONNECT: 3 });
 
@@ -118,6 +131,15 @@ let lastSeq = 0;
 
 // Window ids with a Safe owner's phone step the chrome started.
 const chromeSafeSteps = new Set();
+
+/**
+ * windowId -> { accounts, at }: the phone's answer to the window's latest
+ * connect job, `accounts` mapping each address in lower case to its
+ * checksummed form, `at` the wall clock when main took it.
+ */
+const connectAnswers = new Map();
+// windowId -> the id of its latest connect job, whose answer alone is kept.
+const latestConnects = new Map();
 
 // The phone signs and broadcasts this method's payment itself.
 const PAYMENT_METHOD = 'eth_sendTransaction';
@@ -347,14 +369,52 @@ function connectAccounts(answer) {
 /**
  * The chrome's connect call: the phone's `eth_requestAccounts` in the panel
  * of window `win`, the third tier. A second call from the window ends the
- * first (REMOTE_USER_CANCELLED). Resolves the checked accounts.
+ * first (REMOTE_USER_CANCELLED). Resolves the checked accounts, which main
+ * keeps as the window's connect answer (`takeConnectedAddress`); the
+ * window's earlier answer goes as the job starts.
  */
 async function requestConnect(win, timeoutMs = DEFAULT_TIMEOUT_MS) {
   const panel = panelOf(win);
   const open = connectJobOf(win.id);
   if (open) endMainJob(open, REMOTE_ERROR_CODES.USER_CANCELLED);
-  const { promise } = mainJob(panel, win.id, 'connect', { method: 'eth_requestAccounts', params: [] }, timeoutMs);
-  return connectAccounts(await promise);
+  connectAnswers.delete(win.id);
+  const { jobId, promise } = mainJob(panel, win.id, 'connect', { method: 'eth_requestAccounts', params: [] }, timeoutMs);
+  latestConnects.set(win.id, jobId);
+  const accounts = connectAccounts(await promise);
+  if (latestConnects.get(win.id) === jobId) {
+    latestConnects.delete(win.id);
+    connectAnswers.set(win.id, {
+      accounts: new Map(accounts.map((address) => [address.toLowerCase(), address])),
+      at: Date.now(),
+    });
+  }
+  return accounts;
+}
+
+/**
+ * The address `address` names (compared in lower case), as the phone
+ * answered it, when the phone answered it to window `windowId`'s latest
+ * connect job less than 10 minutes ago; else null. The answer is used up
+ * once it names one: it adds one account. An expired answer goes too (as
+ * does one whose time is ahead of the clock), and one that names nothing
+ * else stays.
+ *
+ * @param {number|null} windowId - The window whose chrome asked
+ * @param {unknown} address
+ * @returns {string|null} the phone's checksummed address
+ */
+function takeConnectedAddress(windowId, address) {
+  const answer = Number.isInteger(windowId) ? connectAnswers.get(windowId) : undefined;
+  if (!answer) return null;
+  const age = Date.now() - answer.at;
+  if (age < 0 || age >= CONNECT_ANSWER_MS) {
+    connectAnswers.delete(windowId);
+    return null;
+  }
+  const answered = typeof address === 'string' ? answer.accounts.get(address.toLowerCase()) : undefined;
+  if (!answered) return null;
+  connectAnswers.delete(windowId);
+  return answered;
 }
 
 /** The chrome's cancel: ends window `windowId`'s connect job, if any. */
@@ -788,9 +848,12 @@ async function endPhoneRelay(jobId, code = REMOTE_ERROR_CODES.USER_CANCELLED) {
  * its renderer went (phone-panel.js `onGone`). A core job through
  * `endCoreJob` with REMOTE_NO_UI (the core decides; a payment that may have
  * left is unknown); main's account check and a connect call with
- * REMOTE_NO_UI. Resolves once the core was told of each.
+ * REMOTE_NO_UI. The window's connect answer goes with them. Resolves once
+ * the core was told of each.
  */
 function endPanelJobs(panel) {
+  connectAnswers.delete(panel.windowId);
+  latestConnects.delete(panel.windowId);
   const told = [];
   for (const [jobId, job] of [...pendingJobs]) {
     if (job.panel !== panel) continue;
@@ -824,5 +887,6 @@ module.exports = {
   requestAccountCheck,
   requestConnect,
   requestPhoneJob,
+  takeConnectedAddress,
   withChromeSafeStep,
 };

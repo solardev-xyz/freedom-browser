@@ -418,6 +418,72 @@ describe('connecting: the chrome\'s call, its answer and its cancel', () => {
   });
 });
 
+describe('the connect answer main keeps for the add (design 0012, "One scan")', () => {
+  const PHONE = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+  const SECOND = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC';
+  const connected = async (win, result = [PHONE.toLowerCase(), SECOND]) => {
+    const answer = mockIpc.handle['remote-signer:connect']({ sender: win.webContents });
+    respond(win, { jobId: lastJobId(win), result });
+    return answer;
+  };
+
+  test("an address of the window's answer, in any case, is taken once, as the phone answered it", async () => {
+    await connected(win1);
+    expect(bridge.takeConnectedAddress(win1.id, SECOND.toLowerCase())).toBe(SECOND);
+    // Used up: it added one account.
+    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
+  });
+
+  test("an address not in the answer, another window's answer, and no window take nothing", async () => {
+    await connected(win1);
+    const { Wallet } = require('ethers');
+    expect(bridge.takeConnectedAddress(win1.id, Wallet.createRandom().address)).toBeNull();
+    expect(bridge.takeConnectedAddress(win1.id, 42)).toBeNull();
+    expect(bridge.takeConnectedAddress(win2.id, PHONE)).toBeNull();
+    expect(bridge.takeConnectedAddress(null, PHONE)).toBeNull();
+    // None of those used it.
+    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBe(PHONE);
+  });
+
+  test('it lasts 10 minutes, and a clock set back before it ends it', async () => {
+    jest.useFakeTimers({ now: Date.UTC(2026, 11, 7, 12), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    await connected(win1);
+    jest.advanceTimersByTime(10 * 60 * 1000 - 1);
+    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBe(PHONE);
+
+    await connected(win1);
+    jest.advanceTimersByTime(10 * 60 * 1000);
+    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
+
+    await connected(win1);
+    jest.setSystemTime(Date.now() - 1);
+    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
+  });
+
+  test('a new connect job drops it as it starts, and a failed one keeps none', async () => {
+    await connected(win1);
+    const next = mockIpc.handle['remote-signer:connect']({ sender: win1.webContents });
+    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
+    respond(win1, { jobId: lastJobId(win1), result: ['0xabc'] });
+    await expect(next).resolves.toEqual({ error: expect.objectContaining({ code: REMOTE_ERROR_CODES.BAD_RESPONSE }) });
+    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
+    // A connect job cancelled keeps none either.
+    await connected(win1);
+    const cancelled = mockIpc.handle['remote-signer:connect']({ sender: win1.webContents });
+    mockIpc.on['remote-signer:connect-cancel']({ sender: win1.webContents });
+    await cancelled;
+    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
+  });
+
+  test("its window's panel going (the window closed, or its renderer gone) drops it; another window's stays", async () => {
+    await connected(win1);
+    await connected(win2);
+    await panels.gone(panelOf(win1));
+    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
+    expect(bridge.takeConnectedAddress(win2.id, PHONE)).toBe(PHONE);
+  });
+});
+
 describe('the sender checks', () => {
   test("a job's answer from the chrome, a page or another window's panel is ignored; its own panel's settles it", async () => {
     const job = await coreJob(win1);

@@ -107,19 +107,20 @@ test('connect a phone account and sign a message through the bridge page', async
   await win.fill('#connect-phone-name-input', 'E2E Phone');
   await win.click('#connect-phone-submit');
 
-  // Main has the phone sign a check as the account before adding it
-  // (#1078): a fresh session, in the phone panel.
-  const checkUrl = await shownBridgeUrl(electronApp, { previous: connectUrl });
-  await expect(panel.locator('#phone-request-label')).toHaveText(/show this account is yours/);
-  expect(checkUrl).not.toBe(connectUrl);
-  await scanQr(phonePage, services.bridgeOrigin, checkUrl);
-
-  await expect(win.locator('#connect-phone-success')).toBeVisible({ timeout: 45_000 });
+  // One scan (freedom-core design 0012, "One scan"): main adds the account
+  // the phone answered to its connect job, with no second code.
+  await expect(win.locator('#connect-phone-success')).toBeVisible({ timeout: 15_000 });
   await expect(win.locator('#connect-phone-result-address')).toHaveText(phoneWallet.address);
   await win.click('#connect-phone-done');
 
   const active = await win.evaluate(() => window.wallet.getActiveIndex());
   expect(active.success).toBe(true);
+  // Unchecked until the phone signs as it (Check on Phone, or its first signature).
+  const listed = await win.evaluate(() => window.wallet.getDerivedWallets());
+  expect(listed.wallets.find((wallet) => wallet.address === phoneWallet.address)).toMatchObject({
+    type: 'remote',
+    addressCheck: 'unchecked',
+  });
 
   // The panel hides once no job of its own is open, and the chrome never held a code.
   await expect.poll(() => panelShows(electronApp), { timeout: 10_000 }).toBe(false);
