@@ -127,7 +127,7 @@
     },
     {
       "name": "freedom-colibrid",
-      "version": "colibrid-v0.2.0",
+      "version": "colibrid-v0.2.1",
       "type": "binary",
       "scope": "runtime",
       "source": {
@@ -135,24 +135,24 @@
         "url": "https://github.com/solardev-xyz/freedom-core"
       },
       "license": {
-        "spdx": [],
-        "raw": "None in the pinned release: colibrid-v0.2.0 predates freedom-core's license, MPL-2.0 (the maintainer's decision, 2026-12-06, freedom-core #620), and neither its archives nor its tag's tree carry a LICENSE.",
-        "license_files": [],
+        "spdx": ["MPL-2.0"],
+        "raw": "MPL-2.0: freedom-core's license, the maintainer's decision (2026-12-06, freedom-core #620). colibrid-v0.2.1 is the first freedom-colibrid release that carries it: every archive holds freedom-core's LICENSE, byte-identical to the repository's at the tag and to Freedom's own LICENSE, which every artifact ships as resources/LICENSE. Up to colibrid-v0.2.0 the releases carried no license.",
+        "license_files": ["LICENSE"],
         "notice_required": true
       },
       "version_pin": "scripts/fetch-freedom-colibrid.js PINNED_RELEASE_TAG",
       "bundled_with_app": true,
       "linking_or_integration": "separate-process",
-      "risk": "red",
+      "risk": "yellow",
       "issues": [
         {
-          "kind": "missing-license",
-          "details": "freedom-colibrid is released from freedom-core. freedom-core is MPL-2.0 (the maintainer's decision, 2026-12-06, freedom-core #620), but the pinned release, colibrid-v0.2.0, predates it: neither its archives nor its tag's tree carry a LICENSE, so nothing in what Freedom ships grants a license to it. Every build ships it, and it is Colibri's verifier: since COL-6 (freedom-core design 0014) the app runs no other, and the npm package whose WASM build it replaced is no longer a dependency. The notices of the third-party code it statically links ship beside the binary (THIRD-PARTY-NOTICES, THIRD-PARTY-NOTICES-rust-std.html).",
-          "recommended_fix": "Move the pin to a freedom-colibrid release that carries freedom-core's LICENSE (MPL-2.0), as freedom-radicled's did with radicled-v0.4.3."
+          "kind": "notice",
+          "details": "freedom-colibrid is MPL-2.0 and Freedom distributes it in executable form: every build ships it, and it is Colibri's verifier: since COL-6 (freedom-core design 0014) the app runs no other. MPL-2.0 section 3.2(a) asks that its source be available and recipients told how to obtain it. NOTICES names the license, its text in resources/LICENSE (the fetch installs only the binary and the two notice files, not the archive's LICENSE, which is the same file as Freedom's), and its source, https://github.com/solardev-xyz/freedom-core at the tag colibrid-v0.2.1. The notices of the third-party code it statically links ship beside the binary (THIRD-PARTY-NOTICES, THIRD-PARTY-NOTICES-rust-std.html).",
+          "recommended_fix": "Keep NOTICES' license line and its source pointer on the release that ships. On every colibrid pin bump, check that the archives' LICENSE is still byte-identical to Freedom's resources/LICENSE, or ship the archive's own beside the binary."
         },
         {
           "kind": "notice",
-          "details": "Statically links the C and C++ libraries colibri-stateless 3.0.3 builds, from solardev-xyz/colibri-stateless at 24d095198005e74bf3ed0a97d12d8fc7645aa93a (Colibri 3.0.3 with backported fixes; the commit colibrid-v0.2.0's Cargo.toml pins, as colibrid-v0.1.1's did), verifier-only: Colibri's C core and its evmone and intx wrappers (MIT, Copyright (c) 2025,2026 corpus.core GmbH and Contributors), trezor-crypto in its libs/crypto (MIT), Mbed TLS's ripemd160.c there (Apache-2.0, ARM Limited), and, as its CMake fetches them, blst 0.3.13, evmone 0.23.0 with the EVMC it carries, and intx 0.15.0 (Apache-2.0). colibrid-v0.2.0's THIRD-PARTY-NOTICES, byte-identical to colibrid-v0.1.1's, lists each with its license text and ripemd160.c's header. None of the Apache-2.0 libraries ships a NOTICE file at those versions (supranational/blst v0.3.13, ipsilon/evmone v0.23.0 with its evmc/, chfast/intx v0.15.0), so section 4(d) asks for nothing beyond the license text. No prover or server source is compiled or included (freedom-core's license gate, design 0014 Licenses), so none of the sources Colibri's tree labels PolyForm-Noncommercial-1.0.0 (src/server/, and 12 files of src/chains/eth/server/) is in the binary. Every crate it links, the Rust standard library's included, is under permissive terms; none is MPL, GPL or LGPL.",
+          "details": "Statically links the C and C++ libraries colibri-stateless 3.0.3 builds, from solardev-xyz/colibri-stateless at 24d095198005e74bf3ed0a97d12d8fc7645aa93a (Colibri 3.0.3 with backported fixes; the commit colibrid-v0.2.1's Cargo.toml pins, as colibrid-v0.2.0's and colibrid-v0.1.1's did), verifier-only: Colibri's C core and its evmone and intx wrappers (MIT, Copyright (c) 2025,2026 corpus.core GmbH and Contributors), trezor-crypto in its libs/crypto (MIT), Mbed TLS's ripemd160.c there (Apache-2.0, ARM Limited), and, as its CMake fetches them, blst 0.3.13, evmone 0.23.0 with the EVMC it carries, and intx 0.15.0 (Apache-2.0). colibrid-v0.2.1's THIRD-PARTY-NOTICES, byte-identical to colibrid-v0.2.0's and colibrid-v0.1.1's, lists each with its license text and ripemd160.c's header. None of the Apache-2.0 libraries ships a NOTICE file at those versions (supranational/blst v0.3.13, ipsilon/evmone v0.23.0 with its evmc/, chfast/intx v0.15.0), so section 4(d) asks for nothing beyond the license text. No prover or server source is compiled or included (freedom-core's license gate, design 0014 Licenses), so none of the sources Colibri's tree labels PolyForm-Noncommercial-1.0.0 (src/server/, and 12 files of src/chains/eth/server/) is in the binary. Every crate it links, the Rust standard library's included, is under permissive terms; none is MPL, GPL or LGPL.",
           "recommended_fix": "Attribution only: keep the release's THIRD-PARTY-NOTICES beside the binary and NOTICES' summary current. On every colibrid pin bump, re-read the release's crate and C-library lists for copyleft and for new Apache-2.0 NOTICE files."
         },
         {
@@ -338,7 +338,7 @@
       "issues": [
         {
           "kind": "notice",
-          "details": "Windows builds only (#1316). freedom-core's Windows release builds (x86_64-pc-windows-msvc, RUSTFLAGS -C target-feature=+crt-static, at cored-v0.40.0, ipfsd-v0.6.2, radicled-v0.4.1 and colibrid-v0.2.0) link Microsoft's C runtime (libcmt.lib, libvcruntime.lib) and Universal C Runtime (libucrt.lib) into freedom-cored.exe, freedom-ipfsd.exe, freedom-radicled.exe and freedom-colibrid.exe, and freedom-colibrid.exe also carries the static C++ standard library (libcpmt.lib): its C/C++ core is built /MT since the Colibri fork's 6feb0287, which the pinned fork commit 24d09519 contains. None of the four imports a Visual C++ or UCRT DLL (vcruntime140*, msvcp140*, api-ms-win-crt-*, ucrtbase.dll), read on 2026-12-06 from each pinned release's windows-amd64 archive with scripts/win-vcruntime.js's import reader, so scripts/after-pack.js places no runtime DLL beside them. Neither set of terms asks for a notice or attribution of Microsoft or its code: the NOTICES entry is a record. The services' own THIRD-PARTY-NOTICES stay as they are (decided): freedom-core's scripts/third-party-notices.py lists what Cargo links, and this audit records what Freedom ships.",
+          "details": "Windows builds only (#1316). freedom-core's Windows release builds (x86_64-pc-windows-msvc, RUSTFLAGS -C target-feature=+crt-static, at cored-v0.40.0, ipfsd-v0.6.2, radicled-v0.4.1 and colibrid-v0.2.1) link Microsoft's C runtime (libcmt.lib, libvcruntime.lib) and Universal C Runtime (libucrt.lib) into freedom-cored.exe, freedom-ipfsd.exe, freedom-radicled.exe and freedom-colibrid.exe, and freedom-colibrid.exe also carries the static C++ standard library (libcpmt.lib): its C/C++ core is built /MT since the Colibri fork's 6feb0287, which the pinned fork commit 24d09519 contains. None of the four imports a Visual C++ or UCRT DLL (vcruntime140*, msvcp140*, api-ms-win-crt-*, ucrtbase.dll), read on 2026-12-06 from each pinned release's windows-amd64 archive with scripts/win-vcruntime.js's import reader, so scripts/after-pack.js places no runtime DLL beside them. Neither set of terms asks for a notice or attribution of Microsoft or its code: the NOTICES entry is a record. The services' own THIRD-PARTY-NOTICES stay as they are (decided): freedom-core's scripts/third-party-notices.py lists what Cargo links, and this audit records what Freedom ships.",
           "recommended_fix": "Keep the entry true: scripts/check-static-msvc-runtime.test.js fails, naming the entries to change, if a pinned service executable imports or delay-loads a Visual C++ or UCRT DLL (release or debug), or if its import tables can't be read or are empty; and if NOTICES', LICENSE_AUDIT.md's or this entry stops naming the four executables, the static C runtime, the UCRT, freedom-colibrid's C++ standard library, the Windows-only scope, Visual Studio and the Windows SDK, or the no-notice finding (license.notice_required false here). CI's e2e-desktop job runs it on Linux against all four pinned releases."
         },
         {
@@ -349,7 +349,7 @@
         {
           "kind": "distribution-terms",
           "details": "The terms' distribution requirements ask whoever distributes the code to add significant primary functionality, to require distributors and end users to agree to terms that protect it at least as much as the license, to indemnify Microsoft, to leave Microsoft's notices unaltered and, in the Windows SDK's terms, to display a valid copyright notice on the programs.",
-          "recommended_fix": "Settle the distribution requirements under freedom-core's license, MPL-2.0 (chosen 2026-12-06), which governs the four executables once their pins carry it: the terms end users agree to, and the programs' copyright notice."
+          "recommended_fix": "Settle the distribution requirements under freedom-core's license, MPL-2.0 (chosen 2026-12-06), which governs the four executables, since every pinned release carries it: the terms end users agree to, and the programs' copyright notice."
         }
       ]
     },
@@ -1077,20 +1077,12 @@
   ],
   "summary": {
     "green": 281,
-    "yellow": 5,
+    "yellow": 6,
     "orange": 6,
-    "red": 1,
+    "red": 0,
     "unknown": 0
   },
-  "blockers": [
-    {
-      "id": "freedom-core-license",
-      "kind": "missing-license",
-      "components": ["freedom-colibrid"],
-      "details": "freedom-core's license is MPL-2.0, the maintainer's decision (2026-12-06, freedom-core #620), but only its releases cut since carry it. freedom-radicled's pin does (radicled-v0.4.3, whose MPL-2.0 also permits what LGPL-2.1 section 6 asks for LibXDiff), and so do freedom-cored's (cored-v0.40.0) and freedom-ipfsd's (ipfsd-v0.6.2), so none of them is in this blocker any more. The pinned release of the fourth, colibrid-v0.2.0, carries no license, and every build ships it; nothing in it grants recipients the right to use or redistribute it.",
-      "resolution": "The pin of freedom-colibrid moves to a release that carries freedom-core's LICENSE (MPL-2.0), as freedom-radicled's did with radicled-v0.4.3, freedom-cored's with cored-v0.40.0 and freedom-ipfsd's with ipfsd-v0.6.2."
-    }
-  ],
+  "blockers": [],
   "resolved_since_last_audit": [
     {
       "kind": "copyleft",
@@ -1103,11 +1095,17 @@
       "component": "Liberation Sans 1.x (pdfjs-dist 6.3.289, standard_fonts/LiberationSans-*.ttf)",
       "details": "GPL-2.0 font files with Red Hat's font exception, which does not cover redistributing the fonts, came into app.asar with the agent's PDF processor, and the processor loaded them. pdfjs-dist's optional @napi-rs/canvas also packaged an unused Skia addon of about 37 MB per platform with unattributed native libraries.",
       "resolution": "Maintainer decision in #962: build.files leaves out pdfjs-dist's standard_fonts/ and node_modules/@napi-rs/, scripts/check-asar-contents.js fails a build that packs either, and the processor's standardFontDataUrl points at src/renderer/assets/pdf-fonts/, which carries unmodified Liberation Sans 2.1.5 (OFL-1.1) plus the two Foxit fonts it fetches."
+    },
+    {
+      "kind": "missing-license",
+      "component": "freedom-cored, freedom-ipfsd, freedom-radicled and freedom-colibrid (freedom-core's license)",
+      "details": "The release blocker freedom-core-license: the four freedom-core services every build ships carried no license while freedom-core had none. freedom-core chose MPL-2.0 (the maintainer's decision, 2026-12-06, freedom-core #620), and only its releases cut since carry it.",
+      "resolution": "Every pin moved to a release whose archives carry freedom-core's LICENSE, byte-identical to Freedom's own resources/LICENSE: radicled-v0.4.3, cored-v0.40.0, ipfsd-v0.6.2 and colibrid-v0.2.1. Each entry records MPL-2.0, and NOTICES names the license, its text in resources/LICENSE and each service's source at its pinned tag, as MPL-2.0 section 3.2(a) asks of an executable."
     }
   ],
   "verdict": {
-    "status": "BLOCKED",
-    "message": "Not shippable until the release blocker in blockers is resolved: freedom-core's license (MPL-2.0, chosen on 2026-12-06), which the pinned release of freedom-colibrid doesn't carry yet; freedom-radicled's, radicled-v0.4.3, freedom-cored's, cored-v0.40.0, and freedom-ipfsd's, ipfsd-v0.6.2, do. Otherwise compatible with distributing Freedom under MPL-2.0, provided NOTICES stays as written. No GPL/AGPL code ships: the unreferenced qrious bundle was removed in 0.8.5, and pdfjs-dist's GPL-2.0 Liberation Sans 1.x fonts are left out of the package in favour of OFL-licensed Liberation Sans 2.1.5 (#962). The weak copyleft that does ship is handled: MPL-2.0 packages are consumed unmodified and MPL-2.0 is Freedom's own license; the one MPL-2.0 crate the freedom-ipfsd binary links (attohttpc) ships in executable form, so NOTICES names its exact source (section 3.2(a)), as it does for the freedom-radicled binary's (colored); freedom-radicled links libgit2 (GPL-2.0 under libgit2's linking exception, so no GPL obligation reaches the binary) and the LGPL-2.1 LibXDiff it bundles, whose source and relinking pointers NOTICES carries (section 6's terms are met by the binary's own license, MPL-2.0 since radicled-v0.4.3); the LGPL-3.0 OpenLV stack ships as one standalone, regenerable vendor bundle containing no Freedom code, which is what makes LGPL section 4 relinking possible."
+    "status": "OK_TO_SHIP",
+    "message": "Compatible with distributing Freedom under MPL-2.0, provided NOTICES stays as written. The release blocker this audit recorded, freedom-core's license (MPL-2.0, chosen on 2026-12-06), is resolved: every pinned freedom-core service carries it, freedom-radicled's release since radicled-v0.4.3, freedom-cored's since cored-v0.40.0, freedom-ipfsd's since ipfsd-v0.6.2 and freedom-colibrid's since colibrid-v0.2.1, and NOTICES names it, its text and each service's source at its tag (see resolved_since_last_audit). MSVC's static runtime in their Windows builds is accepted as standard practice (the maintainer, 2026-12-06); Microsoft's distribution requirements for it stay open in LICENSE_AUDIT.md's checklist. No GPL/AGPL code ships: the unreferenced qrious bundle was removed in 0.8.5, and pdfjs-dist's GPL-2.0 Liberation Sans 1.x fonts are left out of the package in favour of OFL-licensed Liberation Sans 2.1.5 (#962). The weak copyleft that does ship is handled: MPL-2.0 packages are consumed unmodified and MPL-2.0 is Freedom's own license; the one MPL-2.0 crate the freedom-ipfsd binary links (attohttpc) ships in executable form, so NOTICES names its exact source (section 3.2(a)), as it does for the freedom-radicled binary's (colored); freedom-radicled links libgit2 (GPL-2.0 under libgit2's linking exception, so no GPL obligation reaches the binary) and the LGPL-2.1 LibXDiff it bundles, whose source and relinking pointers NOTICES carries (section 6's terms are met by the binary's own license, MPL-2.0 since radicled-v0.4.3); the LGPL-3.0 OpenLV stack ships as one standalone, regenerable vendor bundle containing no Freedom code, which is what makes LGPL section 4 relinking possible."
   },
   "required_actions": [
     {

@@ -165,7 +165,7 @@ function colibrid({ script = {}, kind = 'private', chain = 100, ...extra } = {})
     chain,
     parentPid: 4242,
     command: '/bin/freedom-colibrid',
-    serviceVersion: '0.2.0',
+    serviceVersion: '0.2.1',
     spawn: fake.spawn,
     log,
     shellVersion: '9.9.9',
@@ -304,7 +304,7 @@ describe('the process', () => {
     const { client, children } = colibrid();
     await expect(client.start()).resolves.toEqual({
       protocol: 1,
-      service_version: '0.2.0',
+      service_version: '0.2.1',
       colibri_version: '3.0.3',
       client_version: 196611,
       chain_id: 100,
@@ -321,14 +321,14 @@ describe('the process', () => {
 
   test('hello refusals, field by field', () => {
     const good = helloFor(['--chain', '100']);
-    const expected = { chain: 100, serviceVersion: '0.2.0' };
+    const expected = { chain: 100, serviceVersion: '0.2.1' };
     expect(validHello(good, expected)).not.toBeNull();
     const broken = [
       ['no protocol', { protocol: undefined }],
       ['another protocol', { protocol: 2 }],
       ['no service_version (colibrid 0.1.0)', { service_version: undefined }],
-      ['another release', { service_version: '0.1.1' }],
-      ['a release that is no version', { service_version: '0.2.0 beta' }],
+      ['another release', { service_version: '0.2.0' }],
+      ['a release that is no version', { service_version: '0.2.1 beta' }],
       ['a release as a number', { service_version: 11 }],
       ['another Colibri', { colibri_version: '3.0.4' }],
       ['no Colibri version', { colibri_version: undefined }],

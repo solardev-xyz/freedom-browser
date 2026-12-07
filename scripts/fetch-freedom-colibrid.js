@@ -10,17 +10,18 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_COLIBRID_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'colibrid-v0.2.0';
+const PINNED_RELEASE_TAG = 'colibrid-v0.2.1';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// colibrid-v0.2.0: published as an immutable release (run 47319833380, from
-// freedom-core b468fec5, its tag's commit); this digest matches the one its
-// publish job printed and the release API's asset digest, and was re-checked
-// against the downloaded assets (every archive verified against it). On
-// Windows each of its processes relaunches itself under the restricted token
-// (design 0010 D4), and --data-dir and --lock-dir must be absolute.
-const PINNED_SHA256SUMS_DIGEST = 'ae8df2bd7b71d22f50884f73cc7db2c481bf194682f2f465571453abadf4619f';
+// colibrid-v0.2.1: published as an immutable release (run 47720891213, from
+// freedom-core 7f1f33f5, its tag's commit); this digest matches the one its
+// publish job printed, the release API's asset digest and its provenance
+// attestation, and was re-checked against the downloaded assets (every
+// archive verified against it). On Windows its processes reach the
+// restricted token in an administrator's filtered token too, and its
+// archives carry freedom-core's LICENSE (MPL-2.0).
+const PINNED_SHA256SUMS_DIGEST = 'e29637f3ef132a05c1fa338bd2733306c8cec7fd62968b7195976d89156bfe5f';
 
 // freedom-core tags the service's releases `colibrid-vX.Y.Z`. Any other
 // family is refused, including a core, IPFS or Radicle service release that
