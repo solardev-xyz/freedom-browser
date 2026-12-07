@@ -864,7 +864,7 @@ class FakeCore extends EventEmitter {
         id: message.id,
         result: {
           protocol: 2,
-          core_version: '0.40.0',
+          core_version: '0.41.0',
           capabilities: ['fragments', 'streams'],
           safe3: true,
         },

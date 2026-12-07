@@ -9,21 +9,20 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_CORE_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'cored-v0.40.0';
+const PINNED_RELEASE_TAG = 'cored-v0.41.0';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// cored-v0.40.0: published as an immutable release (run 47703834674, from
-// freedom-core 1a83e3e5, its tag's commit); this digest matches the one its
+// cored-v0.41.0: published as an immutable release (run 47928803426, from
+// freedom-core 844d8edb, its tag's commit); this digest matches the one its
 // publish job printed, the release API's asset digest and the subject of its
-// provenance attestation (release.yml at refs/tags/cored-v0.40.0, read via
+// provenance attestation (release.yml at refs/tags/cored-v0.41.0, read via
 // the API), and was re-checked against the downloaded assets (every archive
-// verified against it). Typed data that names its primaryType hashes that
-// type's tree (unused types allowed, still checked), and an ENS name's
-// address off chain 1 falls back to its default EVM and Ethereum records,
-// naming the one used (`record`). Its archives also hold `LICENSE`
+// verified against it). A new phone account's record starts unchecked, with
+// no `addressCheck` (freedom-core design 0012, "One scan"; #633), and
+// serde_json is 1.0.157 (#634). Its archives also hold `LICENSE`
 // (MPL-2.0), which this fetcher doesn't extract.
-const PINNED_SHA256SUMS_DIGEST = '9e65c50511ea877dac1a0a92bbdf6d57118c34f41b419fa7552be8798882c75d';
+const PINNED_SHA256SUMS_DIGEST = '2a44d251109112474953930df1a6aeb49ec872d42b3c66c3abc58e722108f995';
 
 // freedom-core tags the core's releases `cored-vX.Y.Z` from 0.6.0 on (its
 // service binaries get tags of their own, `ipfsd-v*`, `radicled-v*` and
