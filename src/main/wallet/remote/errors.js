@@ -24,8 +24,10 @@ const REMOTE_ERROR_CODES = {
   BAD_RESPONSE: 'REMOTE_BAD_RESPONSE',
   NO_UI: 'REMOTE_NO_UI',
   UNSUPPORTED: 'REMOTE_UNSUPPORTED',
-  // Adding an account (#1078): the phone answered main's check from
-  // another account, or gave no answer that proves it holds the account.
+  // Adding an account: ADDRESS_UNPROVEN, an address the phone didn't
+  // answer to the window's latest connect job (freedom-core design 0012,
+  // "One scan"). ADDRESS_MISMATCH was #1078's add-time check, which the
+  // pinned reference identity-manager.js still raises.
   ADDRESS_MISMATCH: 'REMOTE_ADDRESS_MISMATCH',
   ADDRESS_UNPROVEN: 'REMOTE_ADDRESS_UNPROVEN',
   // An account no phone has yet shown to hold.
@@ -52,7 +54,7 @@ const MESSAGES = {
   [REMOTE_ERROR_CODES.ADDRESS_MISMATCH]:
     "Your phone answered from a different account than the one you picked. The account wasn't added.",
   [REMOTE_ERROR_CODES.ADDRESS_UNPROVEN]:
-    "Your phone didn't confirm that it holds this account, so it wasn't added. Try again, and sign the check on your phone.",
+    "This account wasn't added: your phone hasn't shared it in this window in the last 10 minutes. Connect your phone again, then pick the account.",
   [REMOTE_ERROR_CODES.ACCOUNT_UNCHECKED]:
     "This phone account hasn't been checked on your phone yet. Open its Wallet Settings and choose Check on Phone, then try again.",
   [REMOTE_ERROR_CODES.BUSY]: 'Too many phone requests are waiting. Finish one on your phone, then try again.',

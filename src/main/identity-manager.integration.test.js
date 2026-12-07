@@ -76,6 +76,8 @@ const PHONE = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
 const SAFE = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
 const SITE = 'https://app.example';
 const HW = 1000000;
+// The chrome window whose connect answer adds a phone account.
+const WINDOW = 1;
 const shell = { caller: 'shell' };
 
 const errorOf = (promise) =>
@@ -110,8 +112,10 @@ function profile(prefix) {
 
 /**
  * Main's modules on `core`: identity-manager.js (`mod`) and `ipcMain`, with
- * the phone proof answering as the phone holds the address, and main's feed
- * store answering `swarm.references`.
+ * the phone proof answering as the phone holds the address, the phone's
+ * connect answer in window `WINDOW` naming any address (the bridge's own
+ * answer is identity-manager.test.js's and phone-panel-jobs.test.js's), and
+ * main's feed store answering `swarm.references`.
  */
 function loadMain(core, root, swarm) {
   const loaded = loadMainModule(require.resolve('./identity-manager'), {
@@ -120,6 +124,10 @@ function loadMain(core, root, swarm) {
       [require.resolve('./core/core-process')]: () => ({ getCoreClient: () => core }),
       [require.resolve('./wallet/remote/account-proof')]: () => ({
         proveRemoteAccount: async () => true,
+      }),
+      [require.resolve('./wallet/remote/bridge')]: () => ({
+        takeConnectedAddress: (windowId, address) =>
+          windowId === WINDOW ? require('ethers').getAddress(address) : null,
       }),
       // The feed store is the core's (every hello names swarm_stores): its
       // shell op answers.
@@ -371,7 +379,7 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
     });
   }, 60_000);
 
-  test('a Ledger the core wrote and a phone checked by main are matched; a matched record stays matched', async () => {
+  test('a Ledger the core wrote is matched; a phone from its connect answer is unchecked, and no Safe owner, until checked; a matched record stays matched', async () => {
     // Main adds no Ledger record itself (LDG-3's PR 14): the core writes it
     // in `ledger.add`, through `accounts.add_ledger`'s store write.
     expect(mod.addLedgerWallet).toBeUndefined();
@@ -383,17 +391,31 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
       path: LEDGER_PATH,
       addressCheck: 'matched',
     });
-    await expect(mod.addRemoteWallet('', PHONE)).resolves.toMatchObject({
+    // One scan (freedom-core design 0012): the core writes the phone record
+    // with no addressCheck, which reads unchecked.
+    await expect(mod.addRemoteWallet('', PHONE, WINDOW)).resolves.toEqual({
       index: HW + 1,
       name: 'Phone 1',
+      address: PHONE,
       type: 'remote',
-      addressCheck: 'matched',
     });
+    expect(p.readMeta().derivedWallets.find((w) => w.index === HW + 1)).not.toHaveProperty('addressCheck');
+    expect(mod.getWalletRecord(HW + 1)).toMatchObject({ addressCheck: 'unchecked' });
     expect(p.readMeta().nextHardwareWalletIndex).toBe(HW + 2);
+    // Not yet a Safe owner: the core refuses it, and writes nothing.
+    const before = p.text();
+    const owner = await errorOf(
+      coreAddsSafe(client, { address: SAFE, owners: [0, HW + 1], threshold: 1, saltNonce: '20260710' })
+    );
+    expect(owner.code).toBe('REMOTE_ACCOUNT_UNCHECKED');
+    expect(owner.message).toMatch(/^"Phone 1" can't own a Safe until it has been checked on your phone/);
+    expect(p.text()).toBe(before);
     await expect(mod.recordLedgerAddressCheck(HW, false)).resolves.toBe('matched');
+    // Check on Phone matches it, and a matched record stays matched (the
+    // next test's Safe takes it as an owner).
+    await expect(mod.checkRemoteWallet(HW + 1)).resolves.toMatchObject({ addressCheck: 'matched' });
     await expect(mod.recordRemoteAddressCheck(HW + 1, false)).resolves.toBe('matched');
     await expect(mod.recordLedgerAddressCheck(HW + 1, true)).resolves.toBeNull();
-    await expect(mod.checkRemoteWallet(HW + 1)).resolves.toMatchObject({ addressCheck: 'matched' });
     // A duplicate is refused by the core.
     await expect(coreAddsLedger(client, undefined, LEDGER, LEDGER_PATH)).rejects.toThrow(
       'This account is already in your wallet list as "Ledger 1"'
@@ -430,14 +452,15 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
       /^"Old" can't own a Safe until it has been checked on its Ledger/
     );
 
-    const added = (await safe([0, HW])).result;
+    // The phone the previous test checked is an owner now.
+    const added = (await safe([0, HW, HW + 1], 2)).result;
     expect(added).toEqual({
       index: HW + 3,
       name: 'Safe 1',
       address: SAFE,
       type: 'safe',
-      owners: [0, HW],
-      threshold: 1,
+      owners: [0, HW, HW + 1],
+      threshold: 2,
       saltNonce: '20260710',
       deployed: {},
     });
@@ -837,7 +860,7 @@ describeIfPrevious(
           mod.setActiveWalletIndex(0),
           mod.renameDerivedWallet(0, 'Main'),
           mod.deleteDerivedWallet(1),
-          mod.addRemoteWallet('', PHONE),
+          mod.addRemoteWallet('', PHONE, WINDOW),
           mod.recordLedgerAddressCheck(HW, true),
           mod.recordRemoteAddressCheck(HW, true),
         ];

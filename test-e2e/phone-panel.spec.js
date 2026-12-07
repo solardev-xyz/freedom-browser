@@ -6,8 +6,9 @@
 // answers the job, marks it sent and asks for its code, through the panel's
 // channels and the chrome's old ones. None of it counts: the chrome hears no
 // job and no session URI, its answers are refused, and the phone signs
-// exactly main's request. Its page script can't reach a relay either (the
-// chrome's CSP).
+// exactly main's request. It can add only an account the phone answered to
+// the connect job (design 0012, "One scan"), which takes no second code.
+// Its page script can't reach a relay either (the chrome's CSP).
 
 const path = require('path');
 const { Wallet, getBytes, verifyMessage } = require('ethers');
@@ -134,9 +135,28 @@ test("a compromised chrome hears no job and no code, and can't answer one", asyn
   await expect(win.locator('#connect-phone-account-list')).toContainText(short(phoneWallet.address));
   await expect(win.locator('#connect-phone-account-list')).not.toContainText(short(strangerWallet.address));
 
-  // --- Main's account check (a signing job) ---------------------------------
+  // --- Adding: one scan ----------------------------------------------------
+  // The forged chrome names an account the phone didn't answer: refused,
+  // with no job opened.
+  const planted = await win.evaluate((address) => window.remoteSigner.addAccount('Planted', address), strangerWallet.address);
+  expect(planted).toMatchObject({ success: false, code: 'REMOTE_ADDRESS_UNPROVEN' });
+  expect(await openPhoneJobs(electronApp)).toEqual([]);
+
+  // The phone's own account adds at once: no second code, no job.
   await win.fill('#connect-phone-name-input', 'E2E Phone');
   await win.click('#connect-phone-submit');
+  await expect(win.locator('#connect-phone-success')).toBeVisible({ timeout: 15_000 });
+  await expect(win.locator('#connect-phone-result-address')).toHaveText(phoneWallet.address);
+  expect(await openPhoneJobs(electronApp)).toEqual([]);
+  expect(asked.map((one) => one.method)).not.toContain('personal_sign');
+  const listed = await win.evaluate(() => window.wallet.getDerivedWallets());
+  const added = listed.wallets.find((wallet) => wallet.address === phoneWallet.address);
+  expect(added).toMatchObject({ type: 'remote', addressCheck: 'unchecked' });
+
+  // --- Main's account check: Check on Phone (a signing job) ----------------
+  await win.evaluate((index) => {
+    window.__phoneCheck = window.remoteSigner.checkAccount(index);
+  }, added.index);
   const checkUrl = await shownBridgeUrl(electronApp, { previous: connectUrl });
   const [checkJob] = await openPhoneJobs(electronApp);
   expect(checkJob).toMatchObject({ kind: 'check', tier: 2 });
@@ -150,8 +170,8 @@ test("a compromised chrome hears no job and no code, and can't answer one", asyn
   expect(await openPhoneJobs(electronApp)).toEqual([checkJob]);
 
   await scan(phonePage, services.bridgeOrigin, checkUrl);
-  await expect(win.locator('#connect-phone-success')).toBeVisible({ timeout: 45_000 });
-  await expect(win.locator('#connect-phone-result-address')).toHaveText(phoneWallet.address);
+  const checked = await win.evaluate(() => window.__phoneCheck);
+  expect(checked).toMatchObject({ success: true, wallet: { index: added.index, addressCheck: 'matched' } });
 
   // The phone signed exactly main's request: its challenge for this account.
   const signed = asked.find((one) => one.method === 'personal_sign');

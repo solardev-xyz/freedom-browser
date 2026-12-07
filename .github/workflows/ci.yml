@@ -217,13 +217,13 @@ jobs:
       # reviewed commit: moved on purpose when the protocol's vectors, method
       # table, Radicle vectors, key-store vectors, layout vectors, Swarm
       # vectors or Ledger vectors change, never with freedom-core's main. It
-      # is the commit `cored-v0.40.0` was built from (1a83e3e5). Each suite
+      # is the commit `cored-v0.41.0` was built from (844d8edb). Each suite
       # fails if a file it is pointed at is missing.
       - name: Check out freedom-core's vectors and method table
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 1a83e3e52215750e15a368cdb7e18ef6957bbbc8
+          ref: 844d8edb62698feec40f64fc459a87cf941c444d
           path: .freedom-core
           persist-credentials: false
           # signing.json: fc-evm's typed-data vectors, which
@@ -258,7 +258,7 @@ jobs:
       # freedom-colibrid. A pin of its own, separate
       # from the one above and moved on purpose when the Colibri vectors
       # change: freedom-core's main where the file landed (00141d3b). The
-      # file and its fixtures are unchanged from there to 1a83e3e5.
+      # file and its fixtures are unchanged from there to 844d8edb.
       # The suites fail if the file FREEDOM_CORE_COLIBRI_VECTORS names, or
       # the fixtures beside it, are missing.
       - name: Check out freedom-core's Colibri vectors
@@ -602,7 +602,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 1a83e3e52215750e15a368cdb7e18ef6957bbbc8
+          ref: 844d8edb62698feec40f64fc459a87cf941c444d
           path: .freedom-core
           persist-credentials: false
           sparse-checkout: |
@@ -869,7 +869,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 1a83e3e52215750e15a368cdb7e18ef6957bbbc8
+          ref: 844d8edb62698feec40f64fc459a87cf941c444d
           path: .freedom-core-publish
           persist-credentials: false
           sparse-checkout: |
@@ -1147,14 +1147,14 @@ jobs:
       # doesn't take, so every case checks it is the core it started.
       # Nothing waits on the clock: main's deadlines are fired by the test
       # while the device waits, and the core's own timers (1 s later) are
-      # never reached. The vectors are those of the commit cored-v0.40.0 was
+      # never reached. The vectors are those of the commit cored-v0.41.0 was
       # built from, the `test` job's pin.
       - name: Check out freedom-core's Ledger vectors (LDG-3's gates)
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 1a83e3e52215750e15a368cdb7e18ef6957bbbc8
+          ref: 844d8edb62698feec40f64fc459a87cf941c444d
           path: .freedom-core-ledger
           persist-credentials: false
           sparse-checkout: |
@@ -1449,7 +1449,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 1a83e3e52215750e15a368cdb7e18ef6957bbbc8
+          ref: 844d8edb62698feec40f64fc459a87cf941c444d
           path: .freedom-core
           persist-credentials: false
           sparse-checkout: |
@@ -1661,7 +1661,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 1a83e3e52215750e15a368cdb7e18ef6957bbbc8
+          ref: 844d8edb62698feec40f64fc459a87cf941c444d
           path: .freedom-core
           persist-credentials: false
 
@@ -2148,7 +2148,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 1a83e3e52215750e15a368cdb7e18ef6957bbbc8
+          ref: 844d8edb62698feec40f64fc459a87cf941c444d
           path: .freedom-core
           persist-credentials: false
           sparse-checkout: |
@@ -2318,13 +2318,15 @@ jobs:
       # wallet bridge page (solardev-xyz/freedom-bridge, its own repo) in
       # Playwright's headless Chromium, signing with a test key, over an
       # in-test MQTT relay and real WebRTC to the app. `remote-signing.spec.js`
-      # connects a phone account (main's check that the phone signs as the
-      # account); `safe-phone.spec.js` has the phone co-sign a 2-of-3 Safe send
-      # on the anvil fork through the real freedom-cored, picked in the
-      # approvals panel's board; `phone-panel.spec.js` runs a compromised
-      # chrome (a forged preload with a raw ipcRenderer) through a connect and
-      # main's account check, and finds it hears no job and no session URI and
-      # can't answer one (0012's "The phone panel (PHN-3)"). Every session
+      # connects a phone account in one scan (0012's "One scan": the account
+      # the phone answered, added unchecked); `safe-phone.spec.js` has the
+      # phone co-sign a 2-of-3 Safe send on the anvil fork through the real
+      # freedom-cored, picked in the approvals panel's board;
+      # `phone-panel.spec.js` runs a compromised chrome (a forged preload with
+      # a raw ipcRenderer) through a connect, an add of an account the phone
+      # didn't answer, and main's account check (Check on Phone), and finds it
+      # hears no job and no session URI, can't answer one and can't plant an
+      # account (0012's "The phone panel (PHN-3)"). Every session
       # and its code run in the window's phone panel, a view main owns, and
       # the specs read the code there. The page is checked out at a pinned commit:
       # freedom-bridge#2's merge, the first that speaks openlv 0.2.0 as the app

@@ -1,19 +1,20 @@
 /**
- * Phone account check (#1078).
+ * Phone account check (#1078): Check on Phone.
  *
- * A phone account's address reaches main from the chrome: the connect
- * screen relays what the phone answered to eth_requestAccounts. Main
- * doesn't take its word for it. It has the phone sign a challenge that
+ * A phone record is added `unchecked`, from the phone's answer to the
+ * window's connect job (freedom-core design 0012, "One scan"; ./bridge.js
+ * `takeConnectedAddress`): that shows the phone shared the address, not
+ * that it holds its key. This check does: the phone signs a challenge that
  * names the account and carries a fresh nonce, over a session of its own
  * in the window's phone panel (./phone-panel.js; one check per window, below
- * every core job: ./bridge.js `requestAccountCheck`), and recovers the signer
- * with the check every phone signature gets (./signer.js). The challenge
- * is built and checked within one call, so no earlier signature can
- * answer it.
+ * every core job: ./bridge.js `requestAccountCheck`), and main recovers the
+ * signer with the check every phone signature gets (./signer.js). The
+ * challenge is built and checked within one call, so no earlier signature
+ * can answer it.
  *
- * Adding an account needs the phone to sign as it; a record added before
- * this check is checked the same way when the user asks (Wallet
- * Settings), and by any signature main verifies for it (../signers.js).
+ * It runs when the user asks (Wallet Settings), and a phone owner of a new
+ * Safe must have passed it, or have had any signature main verifies for
+ * it (../signers.js).
  */
 
 const { randomBytes } = require('crypto');
@@ -41,7 +42,7 @@ function buildAccountChallenge(address, nonce) {
     'Freedom: confirm that this phone holds the account',
     getAddress(address),
     '',
-    'Signing this only adds or checks the account in your Freedom wallet. It sends nothing and costs nothing.',
+    'Signing this only checks the account in your Freedom wallet. It sends nothing and costs nothing.',
     '',
     `Nonce: ${nonce}`,
   ].join('\n');

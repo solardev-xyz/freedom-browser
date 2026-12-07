@@ -186,8 +186,9 @@ const test = base.extend({
         activeWalletIndex: 0,
         derivedWallets: [
           { index: 0, name: 'Main Wallet', address: keys.userWallet.address },
-          // Both stand for phone accounts added through the phone check
-          // (#1078): only a checked phone account can own a Safe.
+          // Both stand for phone accounts their phone has answered for
+          // (Check on Phone, or a verified signature): only such a phone
+          // account can own a Safe (#1078).
           { index: 1, name: 'E2E Phone', address: phoneWallet.address, type: 'remote', addressCheck: 'matched' },
           { index: 2, name: 'Dead Phone', address: DEAD_PHONE_ADDRESS, type: 'remote', addressCheck: 'matched' },
         ],
