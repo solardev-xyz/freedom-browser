@@ -36,7 +36,7 @@ freedom-ipfsd (IPFS service)
   https://github.com/solardev-xyz/freedom-core
   License: Mozilla Public License 2.0, since ipfsd-v0.6.2 (its text is
   resources/LICENSE, the same as Freedom's). Its source is
-  https://github.com/solardev-xyz/freedom-core at the tag ipfsd-v0.6.2.
+  https://github.com/solardev-xyz/freedom-core at the tag ipfsd-v0.6.3.
   Statically links third-party Rust crates, among them freedom-ipfs's
   (MIT OR Apache-2.0), the C library SQLite 3.54.1 (public domain), and
   the Rust toolchain's runtime. On Linux it is dynamically linked against

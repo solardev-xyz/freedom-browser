@@ -8,17 +8,18 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_IPFSD_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'ipfsd-v0.6.2';
+const PINNED_RELEASE_TAG = 'ipfsd-v0.6.3';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// ipfsd-v0.6.2: published as an immutable release (run 47710616400, from
-// freedom-core 48d9dd42, its tag's commit); this digest matches the one its
+// ipfsd-v0.6.3: published as an immutable release (run 47734243954, from
+// freedom-core 36f3b663, its tag's commit); this digest matches the one its
 // publish job printed, the release API's asset digest and its provenance
 // attestation, and was re-checked against the downloaded assets (every
-// archive verified against it). Its DNS configuration follows the system's
-// when it changes, and its archives carry freedom-core's LICENSE (MPL-2.0).
-const PINNED_SHA256SUMS_DIGEST = 'ac02bd7296c335b3632b5f0945df00d844167d838c7a8e6f322306a014c66f69';
+// archive verified against it). A lookup whose servers stay silent reads the
+// DNS configuration again even when its caller drops it (freedom-core #629),
+// and its archives carry freedom-core's LICENSE (MPL-2.0).
+const PINNED_SHA256SUMS_DIGEST = '9b9996ef4992b449249024699edd246b5114378a5f938d31ae5244ebd960b58d';
 
 // freedom-core tags the service's releases `ipfsd-vX.Y.Z`. Any other family
 // is refused, including a core or Radicle service release that `latest` might
