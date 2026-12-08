@@ -15,10 +15,18 @@ const MNEMONIC = 'test test test test test test test test test test test junk';
 const HARDWARE_INDEX_BASE = 1000000;
 const LEDGER_ADDRESS = '0x209693Bc6afc0C5328bA36FaF03C514EF312287C';
 const PHONE_ADDRESS = '0xBcd4042DE499D14e55001CcbB24a551F3b954096';
+// Only renamed or refused below, so not a real prediction.
 const SAFE_ADDRESS = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
 const TEAM_SAFE_ADDRESS = '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359';
 const STRANGER = '0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f';
 const METAMASK_2_PATH = "m/44'/60'/0'/0/2";
+// The real address of a 1-of-2 Safe owned by accounts 0 and 4 with salt 9,
+// as predictSafeAddress gives it on Gnosis (pinned 1.4.1 deployment). The
+// import has to reproduce it, from the file's owners and salt, to add it.
+const PAIR_SAFE_ADDRESS = '0x700605e1cDA3B8faB02a545be0AA09260b8BdD31';
+// A real Safe address too (the same owners the other way round), claimed by
+// a file for accounts 0 and 1: it doesn't follow from them.
+const OTHER_SAFE_ADDRESS = '0x1Ff461610f2f4c9a3BB97d1Bb05F84cfE69c1766';
 
 const at = (index) => identity.deriveUserWallet(MNEMONIC, index).address;
 const defaultPath = (index) => `m/44'/60'/${index}'/0/0`;
@@ -274,6 +282,22 @@ test('imports a list from another computer: renames, adds what the seed proves, 
           threshold: 1,
           saltNonce: '7',
         },
+        {
+          type: 'safe',
+          name: 'Pair Safe',
+          address: PAIR_SAFE_ADDRESS,
+          owners: [at(0), at(4)],
+          threshold: 1,
+          saltNonce: '9',
+        },
+        {
+          type: 'safe',
+          name: 'Wrong Safe',
+          address: OTHER_SAFE_ADDRESS,
+          owners: [at(0), at(1)],
+          threshold: 1,
+          saltNonce: '9',
+        },
       ],
     }),
     'utf-8'
@@ -296,7 +320,7 @@ test('imports a list from another computer: renames, adds what the seed proves, 
   await stubOpenDialog(electronApp, file);
   await win.click('#import-accounts-choose');
   await expect(win.locator('#import-accounts-file')).toHaveText(
-    'freedom-accounts-2026-11-02.json · 9 accounts'
+    'freedom-accounts-2026-11-02.json · 11 accounts'
   );
   await expect(win.locator('#import-accounts-unlock-text')).toContainText(
     'Unlock to check 3 software-wallet accounts'
@@ -307,10 +331,12 @@ test('imports a list from another computer: renames, adds what the seed proves, 
     'Joint → Family Safe',
   ]);
   await expect(group(win, 'add')).toHaveCount(0);
-  await expect(rowNames(win, 'skip')).toHaveText(['Pixel', 'Team Safe']);
+  await expect(rowNames(win, 'skip')).toHaveText(['Pixel', 'Team Safe', 'Pair Safe', 'Wrong Safe']);
   await expect(group(win, 'skip').locator('.account-list-row-note')).toHaveText([
     'Pair this phone and add its account, then import again to restore the name.',
     'Needs owner Pixel. Add it, then import again.',
+    'Needs owner Trading, which can be added once you unlock.',
+    "This Safe's address doesn't match its owners, so it can't be added.",
   ]);
   await expect(rowNames(win, 'same')).toHaveText(['Main Wallet']);
   await expect(win.locator('#import-accounts-summary')).toHaveText(
@@ -326,21 +352,33 @@ test('imports a list from another computer: renames, adds what the seed proves, 
   await win.fill('#import-accounts-password', VAULT_PASSWORD);
   await win.press('#import-accounts-password', 'Enter');
   await expect(win.locator('#import-accounts-unlock')).toBeHidden();
-  await expect(rowNames(win, 'add')).toHaveText(['Trading', 'From MetaMask']);
-  await expect(rowNames(win, 'skip')).toHaveText(['Old account', 'Pixel', 'Team Safe']);
+  // The vault is open, so the typed password doesn't stay in the page.
+  await expect(win.locator('#import-accounts-password')).toHaveValue('');
+  // Pair Safe's address follows from the file's owners and salt, computed
+  // by the real predictor; Wrong Safe's doesn't.
+  await expect(rowNames(win, 'add')).toHaveText(['Trading', 'From MetaMask', 'Pair Safe']);
+  await expect(group(win, 'add').locator('.account-list-row-note').last()).toHaveText(
+    'Owners Main Wallet and Trading are here, and the Safe address checks out.'
+  );
+  await expect(rowNames(win, 'skip')).toHaveText([
+    'Old account',
+    'Pixel',
+    'Team Safe',
+    'Wrong Safe',
+  ]);
   await expectListsUnclipped(win, '#sidebar-import-accounts');
   await expect(win.locator('#import-accounts-summary')).toHaveText(
-    '3 renamed, 2 added. Nothing is deleted.'
+    '3 renamed, 3 added. Nothing is deleted.'
   );
 
   // --- Import -------------------------------------------------------------
 
   await win.click('#import-accounts-submit');
   await expect(win.locator('#import-accounts-done-text')).toHaveText(
-    'Renamed 3 and added 2 accounts.'
+    'Renamed 3 and added 3 accounts.'
   );
   await expect(win.locator('#import-accounts-done-left')).toHaveText(
-    "3 weren't added. Add the missing Ledger, phone or owners, then import the same file again to restore their names."
+    "4 weren't added. Add the missing Ledger, phone or owners, then import the same file again to restore their names."
   );
 
   const { wallets } = await win.evaluate(() => window.wallet.getDerivedWallets());
@@ -357,6 +395,12 @@ test('imports a list from another computer: renames, adds what the seed proves, 
         address: identity.deriveWalletAtPath(MNEMONIC, METAMASK_2_PATH).address,
         type: 'mnemonic',
       },
+      {
+        index: HARDWARE_INDEX_BASE + 3,
+        name: 'Pair Safe',
+        address: PAIR_SAFE_ADDRESS,
+        type: 'safe',
+      },
     ]
   );
 
@@ -366,7 +410,14 @@ test('imports a list from another computer: renames, adds what the seed proves, 
   // The selector shows the new names straight away.
   await win.click('.sidebar-tab[data-tab="wallet"]');
   await win.click('#wallet-selector-btn');
-  for (const name of ['Savings', 'Cold storage', 'Family Safe', 'Trading', 'From MetaMask']) {
+  for (const name of [
+    'Savings',
+    'Cold storage',
+    'Family Safe',
+    'Trading',
+    'From MetaMask',
+    'Pair Safe',
+  ]) {
     await expect(win.locator('.wallet-selector-item', { hasText: name })).toBeVisible();
   }
 });

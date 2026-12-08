@@ -230,14 +230,10 @@ describe('checkSafeAddresses', () => {
     expect(checks.get(SAFE.toLowerCase())).toBe(false);
   });
 
-  test('a failed or slow check leaves the Safe unchecked', async () => {
-    mockPredictSafeAddress.mockRejectedValueOnce(new Error('no RPC'));
+  test('a refused prediction leaves the Safe unchecked', async () => {
+    mockPredictSafeAddress.mockRejectedValueOnce(new Error('Invalid Safe salt nonce'));
     const checks = new Map();
     await checkSafeAddresses([safeAccount], checks);
-    expect(checks.has(SAFE.toLowerCase())).toBe(false);
-
-    mockPredictSafeAddress.mockReturnValueOnce(new Promise(() => {}));
-    await checkSafeAddresses([safeAccount], checks, { timeoutMs: 5 });
     expect(checks.has(SAFE.toLowerCase())).toBe(false);
   });
 });
@@ -327,7 +323,7 @@ describe('the dialogs and the import session', () => {
     expect(accounts).toEqual(parseAccountList(JSON.stringify(list)));
     expect(safeChecks.get(SAFE.toLowerCase())).toBe(true);
 
-    // After an unlock the preview runs again without asking the chain.
+    // After an unlock the preview runs again without checking the Safe again.
     await previewImport(opened.token);
     expect(mockPredictSafeAddress).toHaveBeenCalledTimes(1);
 

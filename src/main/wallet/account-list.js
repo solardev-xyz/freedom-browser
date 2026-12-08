@@ -51,8 +51,6 @@ const MAX_ACCOUNTS = 1000;
 const MAX_NAME_LENGTH = 32;
 // The largest uint256 has 78 digits.
 const SALT_NONCE = /^\d{1,78}$/;
-// Predicting a Safe's address asks the chain for the factory's code.
-const SAFE_CHECK_TIMEOUT_MS = 20_000;
 const MAX_SESSIONS = 4;
 
 const FILE_FILTERS = [{ name: 'Account list', extensions: ['json'] }];
@@ -237,24 +235,18 @@ function parseAccountList(text) {
   return accounts;
 }
 
-function withTimeout(promise, ms) {
-  let timer;
-  const timeout = new Promise((_resolve, reject) => {
-    timer = setTimeout(() => reject(new Error('Timed out')), ms);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-}
-
 /**
  * Work out whether each Safe's address follows from its owners, threshold
- * and salt, the way Freedom made it. The prediction asks the user's own
- * Gnosis RPC for the factory's code, as creating a Safe does. A Safe that
- * can't be checked (no connection, a timeout) is left out of `checks`.
+ * and salt, the way Freedom made it. The address is computed locally from
+ * the pinned Safe deployment, as creating a Safe does, so no network is
+ * asked. A Safe whose prediction is refused (an owner list or salt the
+ * predictor rejects) is left out of `checks`, and shows as one that
+ * couldn't be checked.
  *
  * @param {Array<Object>} safes - Safe accounts from parseAccountList
  * @param {Map<string, boolean>} checks - Filled in, by lowercased address
  */
-async function checkSafeAddresses(safes, checks, { timeoutMs = SAFE_CHECK_TIMEOUT_MS } = {}) {
+async function checkSafeAddresses(safes, checks) {
   if (safes.length === 0) return;
   // Lazy: the Safe stack loads protocol-kit.
   const { predictSafeAddress } = require('./safe/safe-executor');
@@ -262,15 +254,12 @@ async function checkSafeAddresses(safes, checks, { timeoutMs = SAFE_CHECK_TIMEOU
   await Promise.all(
     safes.map(async (safe) => {
       try {
-        const predicted = await withTimeout(
-          predictSafeAddress({
-            owners: safe.owners,
-            threshold: safe.threshold,
-            saltNonce: safe.saltNonce,
-            chainId: DEPLOY_CHAIN_ID,
-          }),
-          timeoutMs
-        );
+        const predicted = await predictSafeAddress({
+          owners: safe.owners,
+          threshold: safe.threshold,
+          saltNonce: safe.saltNonce,
+          chainId: DEPLOY_CHAIN_ID,
+        });
         checks.set(
           safe.address.toLowerCase(),
           predicted.toLowerCase() === safe.address.toLowerCase()
@@ -333,8 +322,9 @@ async function openAccountList(win) {
 
 /**
  * What importing the opened file would do now. Safes that could be added
- * are checked against the chain first; a check that worked is kept for the
- * rest of the session, one that couldn't run is tried again next time.
+ * are checked first (their address computed from their owners); a check
+ * that worked is kept for the rest of the session, one that was refused is
+ * tried again next time.
  *
  * @param {string} token - From openAccountList
  * @returns {Promise<{fileName: string, count: number, rows: Array<Object>}>}

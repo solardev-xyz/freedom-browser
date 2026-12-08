@@ -100,7 +100,7 @@ export function rowNote(row) {
     case 'safe-mismatch':
       return "This Safe's address doesn't match its owners, so it can't be added.";
     case 'safe-unchecked':
-      return "Couldn't check this Safe's address. Check your connection, then import again.";
+      return "Couldn't check this Safe's address, so it can't be added.";
     default:
       break;
   }
@@ -408,6 +408,10 @@ async function unlockWith(unlock) {
     }
     return;
   }
+  // The vault is open: the password has done its job, so it doesn't stay in
+  // the page while the preview is left open (the unlock card hides with it).
+  const password = $('import-accounts-password');
+  if (password) password.value = '';
   if (request !== importRequest) return;
   await refreshImportPreview();
 }

@@ -2296,7 +2296,7 @@ const DEFAULT_SCHEME_PATH = /^m\/44'\/60'\/(\d+)'\/0\/0$/;
  *    at the file's path;
  *  - a Safe when every owner is listed (or added by this same import) and its
  *    address follows from them, which the caller works out (`safeChecks`)
- *    because that needs the chain.
+ *    because that needs the Safe stack (protocol-kit), loaded lazily there.
  * Ledger and phone accounts are never added from a file: only the device can
  * show the address is its own. Nothing is ever removed.
  *

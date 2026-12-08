@@ -55,7 +55,9 @@ describe('rowNote', () => {
       rowNote({ kind: 'add', type: 'safe', ownerNames: ['Main Wallet', 'Cold storage'] })
     ).toBe('Owners Main Wallet and Cold storage are here, and the Safe address checks out.');
     expect(rowNote({ kind: 'skip', reason: 'safe-mismatch' })).toMatch("doesn't match its owners");
-    expect(rowNote({ kind: 'skip', reason: 'safe-unchecked' })).toMatch('Check your connection');
+    expect(rowNote({ kind: 'skip', reason: 'safe-unchecked' })).toMatch(
+      "Couldn't check this Safe's address"
+    );
   });
 
   test('nothing to say about a plain rename or addition', () => {
@@ -244,6 +246,35 @@ describe('the account list screens', () => {
     expect(hidden('sidebar-import-accounts')).toBe(true);
     expect(elements['import-accounts-password'].value).toBe('');
     expect(elements['import-accounts-groups'].children).toHaveLength(0);
+  });
+
+  test('a successful unlock clears the typed password, a wrong one keeps it', async () => {
+    const unlock = jest
+      .fn()
+      .mockResolvedValueOnce({ success: false, error: 'Incorrect password' })
+      .mockResolvedValueOnce({ success: true });
+    const { elements, hidden } = await openPreview({ unlock });
+    expect(hidden('import-accounts-unlock')).toBe(false);
+
+    elements['import-accounts-password'].value = 'wrong password';
+    elements['import-accounts-password-submit'].dispatch('click');
+    await flush();
+    expect(elements['import-accounts-password'].value).toBe('wrong password');
+
+    // After the unlock nothing waits for the vault, so the card hides and
+    // configureUnlock never runs again to clear the field.
+    global.window.wallet.previewAccountListImport.mockResolvedValue({
+      success: true,
+      rows: [ROWS[0], { ...ROWS[1], kind: 'add', reason: undefined }],
+    });
+    elements['import-accounts-password'].value = 'vault password';
+    elements['import-accounts-password-submit'].dispatch('click');
+    await flush();
+
+    expect(unlock).toHaveBeenCalledTimes(2);
+    expect(hidden('import-accounts-unlock')).toBe(true);
+    expect(hidden('import-accounts-preview')).toBe(false);
+    expect(elements['import-accounts-password'].value).toBe('');
   });
 
   test('an unlock that finishes after Import does not replace the result', async () => {
