@@ -35,6 +35,12 @@ jest.mock('./ant-storage-api', () => ({
   getStamps: (...args) => mockRawStamps(...args),
 }));
 
+// The origins that added batches with swarm_addBatch (#1406).
+const mockFunders = new Map();
+jest.mock('./swarm-permissions', () => ({
+  findStorageBatchOrigin: (batchId) => mockFunders.get(batchId) ?? null,
+}));
+
 const { getStamps, normalizeBatch, registerSwarmIpc } = require('./stamp-service');
 
 // Register handlers once
@@ -256,7 +262,25 @@ describe('stamp-service', () => {
         relay: null,
         fullness: 0.255,
         stampedChunks: null,
+        fundedBy: null,
       });
+    });
+
+    test('a batch a site added names that site as its funder (#1406)', async () => {
+      mockGetPostageBatches.mockResolvedValue([
+        makeBatch({ batchID: makeBatchId('AA11') }),
+        makeBatch({ batchID: makeBatchId('bb22') }),
+      ]);
+      mockFunders.set('aa11', 'https://storage.example');
+      try {
+        const result = await invokeIpc('swarm:get-stamps');
+        expect(result.stamps.map((b) => [b.batchId, b.fundedBy])).toEqual([
+          ['AA11', 'https://storage.example'],
+          ['bb22', null],
+        ]);
+      } finally {
+        mockFunders.clear();
+      }
     });
 
     test('swarm:get-stamps reads pending from the raw /stamps entry with the same ID', async () => {

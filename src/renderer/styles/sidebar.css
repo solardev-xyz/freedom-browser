@@ -1891,18 +1891,24 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   padding: 3px 0;
 }
 
 .stamp-batch-label {
+  flex-shrink: 0;
   font-size: 12px;
   color: var(--muted);
 }
 
+/* A long value (a site's origin) wraps inside the card, right-aligned. */
 .stamp-batch-value {
+  min-width: 0;
   font-size: 12px;
   font-weight: 500;
   color: var(--text);
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 
 .stamp-batch-id {
@@ -1940,6 +1946,16 @@
   font-weight: 600;
 }
 
+/* A card's expiry and fullness warnings (#1406): ui-callout blocks. A long
+   site name in one wraps (inherited) instead of running past the card. */
+.stamp-batch-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
 /* Batch card actions */
 .stamp-batch-actions {
   display: flex;
@@ -1949,6 +1965,8 @@
 
 .stamp-batch-action-btn {
   flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
   padding: 5px 8px;
   font-size: 11px;
   font-weight: 500;
