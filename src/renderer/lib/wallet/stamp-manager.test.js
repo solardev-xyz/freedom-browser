@@ -1100,19 +1100,82 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
   });
 
   test('a nearly full batch warns, pointing a site batch at its site', async () => {
-    const { elements } = await load({
-      state: withWallet(ready()),
+    const sized = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
+    const { elements, emit } = await load({
+      state: sized(),
       stamps: [
         { ...BATCH, fundedBy: null, fullness: 0.8 },
         { ...SITE_BATCH, fullness: 0.75 },
       ],
     });
+    // Drawn with the sizes, so the node's card offers Make Bigger.
+    await emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
     const [own, site] = cards(elements);
     expect(warnings(own)).toEqual([
       'Nearly full: once it is, nothing more can be stored with it. Make it bigger, or buy more storage.',
     ]);
     expect(warnings(site)).toEqual([
       'Nearly full: once it is, nothing more can be stored with it. storage.example may offer more space.',
+    ]);
+  });
+
+  test('a content-hash origin is named by the ends of its hash, and links to the whole', async () => {
+    const hash = 'a1'.repeat(16) + 'c3'.repeat(16);
+    const origin = `bzz://${hash}`;
+    const { elements, createTab } = await load({
+      state: withWallet(ready()),
+      stamps: [{ ...SITE_BATCH, fundedBy: origin, fullness: 0.8 }],
+    });
+    const [card] = cards(elements);
+    const short = `bzz://${hash.slice(0, 8)}…${hash.slice(-8)}`;
+    expect(rowValue(card, 'Paid by')).toBe(short);
+    const [manage] = buttons(card, '.stamp-batch-action-btn');
+    expect(manage.textContent).toBe(`Manage at ${short}`);
+    expect(manage.title).toBe(origin);
+    expect(warnings(card)).toEqual([
+      `Nearly full: once it is, nothing more can be stored with it. ${short} may offer more space.`,
+    ]);
+    manage.listeners.click[0]();
+    expect(createTab).toHaveBeenCalledWith(origin);
+  });
+
+  test('a dweb origin with a name keeps it whole', async () => {
+    const { elements } = await load({
+      state: withWallet(ready()),
+      stamps: [{ ...SITE_BATCH, fundedBy: 'bzz://my-long-application-name.eth' }],
+    });
+    expect(rowValue(cards(elements)[0], 'Paid by')).toBe('bzz://my-long-application-name.eth');
+  });
+
+  test("the node's warnings name only the actions its card offers", async () => {
+    // At the largest size: Keep Longer is there, Make Bigger is not.
+    const top = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
+    const nearlyDue = {
+      ...BATCH,
+      fundedBy: null,
+      depth: 23,
+      fullness: 0.8,
+      ttlSeconds: 3 * 86400 + 3600,
+    };
+    const loaded = await load({ state: top(), stamps: [nearlyDue] });
+    await loaded.emit({ ...top(), operation: { id: 'op-0', phase: 'done' } });
+    let [card] = cards(loaded.elements);
+    expect(buttons(card, '.stamp-batch-action-btn').map((btn) => btn.textContent)).toEqual([
+      'Keep Longer',
+    ]);
+    expect(warnings(card)).toEqual([
+      'Expires in 3 days. Keep it longer, or what you stored with it stops being kept on Swarm.',
+      'Nearly full: once it is, nothing more can be stored with it. Buy more storage to store more.',
+    ]);
+
+    // Nothing can be bought: no actions, and no warning asks for one.
+    const noBuy = () => ({ ...top(), canBuy: false });
+    await loaded.emit({ ...noBuy(), operation: { id: 'op-1', phase: 'done' } });
+    [card] = cards(loaded.elements);
+    expect(buttons(card, '.stamp-batch-action-btn')).toHaveLength(0);
+    expect(warnings(card)).toEqual([
+      'Expires in 3 days. After that, what you stored with it stops being kept on Swarm.',
+      'Nearly full: once it is, nothing more can be stored with it.',
     ]);
   });
 

@@ -468,7 +468,12 @@ function createCard(batch) {
   card.appendChild(ttlRow);
   if (batch.relay) card.appendChild(createRow('Relay', relayLabel(batch.relay)));
 
-  const warnings = batchWarnings(batch, site);
+  const canExtend = batch.usable && batch.batchId && setupState?.canBuy !== false;
+  const warnings = batchWarnings(batch, site, {
+    canKeepLonger: Boolean(canExtend),
+    canMakeBigger: Boolean(canExtend) && largerSizes(batch).length > 0,
+    canBuy: setupState?.canBuy !== false,
+  });
   if (warnings.length > 0) {
     const wrap = document.createElement('div');
     wrap.className = 'stamp-batch-warnings';
@@ -484,7 +489,6 @@ function createCard(batch) {
   idRow.title = batch.batchId || '';
   card.appendChild(idRow);
 
-  const canExtend = batch.usable && batch.batchId && setupState?.canBuy !== false;
   if (site) {
     // The site sells and renews this storage, so its card leads there. A
     // user who wants to add time themselves still can, from their node
@@ -539,13 +543,21 @@ function createCard(batch) {
 }
 
 // The origin a site-funded batch came from, as the card names it: the host
-// of a web origin, any other origin (an ENS name, bzz://…) as it is. Null
-// for a batch the node bought itself.
+// of a web origin, any other origin (an ENS name, bzz://myapp.eth) as it is,
+// and a content-hash origin (bzz://<64 hex>, ipfs://bafy…) by the ends of its
+// hash, the way the card shows its batch ID: whole, it would run past the
+// card in the Paid by row, the Manage button and the warnings. The button's
+// tooltip keeps the full origin. Null for a batch the node bought itself.
+const HASH_HOST_MIN = 24;
 function siteLabel(origin) {
   if (!origin) return null;
   try {
     const url = new URL(origin);
     if (url.protocol === 'https:' || url.protocol === 'http:') return url.host;
+    const host = url.host;
+    if (host.length >= HASH_HOST_MIN && !host.includes('.')) {
+      return `${url.protocol}//${host.slice(0, 8)}…${host.slice(-8)}`;
+    }
   } catch {
     // A bare name (myapp.eth) is no URL.
   }
@@ -576,8 +588,11 @@ function formatStoredSize(bytes) {
 
 // What a card warns about: an expiry within TTL_WARN_SECONDS (#1406), an
 // expired batch, and one nearly full. A site-funded batch's warnings point
-// at the site, which renews and resizes it.
-function batchWarnings(batch, site) {
+// at the site, which renews and resizes it; the node's own name only the
+// actions its card (and the screen) actually offers: no Keep Longer or Make
+// Bigger without a way to buy, no Make Bigger at the largest size, no "buy
+// more storage" when the screen hides Buy more.
+function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
   if (batch.expired === true) {
     return [
       site
@@ -593,15 +608,18 @@ function batchWarnings(batch, site) {
     warnings.push(
       site
         ? `Expires in ${left} unless ${site} renews it. Check your subscription there.`
-        : `Expires in ${left}. Keep it longer, or what you stored with it stops being kept on Swarm.`
+        : canKeepLonger
+          ? `Expires in ${left}. Keep it longer, or what you stored with it stops being kept on Swarm.`
+          : `Expires in ${left}. After that, what you stored with it stops being kept on Swarm.`
     );
   }
   if (batch.fullness >= NEARLY_FULL) {
-    warnings.push(
-      site
-        ? `Nearly full: once it is, nothing more can be stored with it. ${site} may offer more space.`
-        : 'Nearly full: once it is, nothing more can be stored with it. Make it bigger, or buy more storage.'
-    );
+    const full = 'Nearly full: once it is, nothing more can be stored with it.';
+    let next = '';
+    if (site) next = ` ${site} may offer more space.`;
+    else if (canMakeBigger) next = ' Make it bigger, or buy more storage.';
+    else if (canBuy) next = ' Buy more storage to store more.';
+    warnings.push(full + next);
   }
   return warnings;
 }
