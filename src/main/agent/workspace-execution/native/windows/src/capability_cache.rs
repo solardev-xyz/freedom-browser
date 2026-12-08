@@ -10,7 +10,7 @@ use super::startup_lock::StartupLock;
 
 const PREFIX: &str = "freedom-win-workspace-";
 const CLEANUP_TRIGGER: usize = 32;
-const MAX_MISSING_ROOT_CHECKS: usize = 1024;
+const MAX_REMOVALS_PER_PASS: usize = 1024;
 
 fn temporary_name(name: &str) -> bool {
     name.strip_prefix(PREFIX).is_some_and(|suffix|
@@ -81,13 +81,15 @@ fn prune_locked(home: &Path, current_temp: &Path, minimum_entries: usize,
     // not hold the trigger permanently armed, or every later start would
     // enumerate TEMP under the startup lock and publish nothing. A direct
     // lookup per entry is bounded by the cache itself, not by TEMP's size.
-    // Only a definite absence is a candidate. Access/IO errors retain it. A
-    // large pre-upgrade backlog must not monopolise the startup lock, so at
-    // most MAX_MISSING_ROOT_CHECKS candidates are handled per pass; the rest
-    // are handled by later starts.
+    // Only a definite absence is a candidate. Access/IO errors retain it.
+    // MAX_REMOVALS_PER_PASS caps removal candidates (the entries one rewrite
+    // drops), not lookups: the walk stops once that many missing roots are
+    // found, but until then every eligible entry, retained ones included, is
+    // looked up, so a pass may stat the whole eligible part of the cache. A
+    // large pre-upgrade backlog drains across later starts.
     let mut candidates = HashSet::new();
     for key in entries.keys().filter(|key| eligible(key)) {
-        if candidates.len() == MAX_MISSING_ROOT_CHECKS { break; }
+        if candidates.len() == MAX_REMOVALS_PER_PASS { break; }
         if matches!(fs::symlink_metadata(key), Err(error) if error.kind() == ErrorKind::NotFound) {
             candidates.insert(key.clone());
         }
@@ -253,8 +255,8 @@ mod tests {
         let entries: serde_json::Map<String, Value> = (0..1500).map(|i|
             (fixture.key(&format!("freedom-win-workspace-z{i:05}")), json!(format!("expired-{i}")))).collect();
         let before = fixture.save(Value::Object(entries))?;
-        assert_eq!(super::prune(&fixture.home, &fixture.temp, fixture.guard.as_ref().unwrap())?, MAX_MISSING_ROOT_CHECKS);
-        assert_eq!(super::prune(&fixture.home, &fixture.temp, fixture.guard.as_ref().unwrap())?, 1500 - MAX_MISSING_ROOT_CHECKS);
+        assert_eq!(super::prune(&fixture.home, &fixture.temp, fixture.guard.as_ref().unwrap())?, MAX_REMOVALS_PER_PASS);
+        assert_eq!(super::prune(&fixture.home, &fixture.temp, fixture.guard.as_ref().unwrap())?, 1500 - MAX_REMOVALS_PER_PASS);
         let after: Value = serde_json::from_slice(&fs::read(fixture.home.join("cap_sid"))?)?;
         assert_eq!(after["workspace_by_cwd"], before["workspace_by_cwd"]);
         assert_eq!(after["future_field"], before["future_field"]);
