@@ -2314,6 +2314,9 @@ function planAccountListImport(identity, meta, accounts, safeChecks) {
   const takenIndexes = new Set(wallets.map((wallet) => wallet.index));
   let nextIndex = nextHardwareWalletIndex(meta, wallets);
   const inFile = new Map(accounts.map((account) => [account.address.toLowerCase(), account]));
+  const filePosition = new Map(
+    accounts.map((account, position) => [account.address.toLowerCase(), position])
+  );
   const rows = new Array(accounts.length);
 
   const row = (kind, account, extra = {}) => ({
@@ -2380,10 +2383,12 @@ function planAccountListImport(identity, meta, accounts, safeChecks) {
         name: inFile.get(owner.toLowerCase())?.name ?? null,
         address: owner,
       }));
-      // Owners that only wait for the vault are added once it is unlocked.
-      const waitsForUnlock =
-        !secret &&
-        missing.every((owner) => inFile.get(owner.toLowerCase())?.type === WALLET_TYPES.MNEMONIC);
+      // Owners that only wait for the vault are added once it is unlocked:
+      // each one's own row (planned before any Safe) was skipped as locked,
+      // not for a reason unlocking doesn't change, such as a reserved path.
+      const waitsForUnlock = missing.every(
+        (owner) => rows[filePosition.get(owner.toLowerCase())]?.reason === 'locked'
+      );
       return skip(account, waitsForUnlock ? 'owners-locked' : 'owners', { missingOwners });
     }
     const check = safeChecks.get(account.address.toLowerCase());

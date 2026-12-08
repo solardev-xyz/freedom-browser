@@ -2674,6 +2674,31 @@ describe('identity-manager account list import (#1037)', () => {
       expect(rows[0]).toMatchObject({ kind: 'skip', reason: 'owners-locked' });
     });
 
+    test("doesn't wait for the vault when a missing owner is on a reserved path", async () => {
+      seedLocalWallets();
+      secret = null;
+      const nodeWallet = "m/44'/60'/0'/0/1";
+      const nodeAddress = derivation.deriveEthereumKey(MNEMONIC, nodeWallet).address;
+      const accounts = [
+        safe('Family Safe', SAFE_ADDRESS, [at(0), nodeAddress]),
+        mnemonic('Node', nodeAddress, nodeWallet),
+      ];
+
+      const rows = await identityManager.previewAccountListImport(accounts);
+      expect(rows[1]).toMatchObject({ kind: 'skip', reason: 'reserved-path' });
+      expect(rows[0]).toMatchObject({
+        kind: 'skip',
+        reason: 'owners',
+        missingOwners: [{ name: 'Node', address: nodeAddress }],
+      });
+
+      // With a locked owner beside it, it still can't be added after unlocking.
+      const mixed = [...accounts, mnemonic('Trading', at(4), defaultPath(4))];
+      mixed[0] = safe('Family Safe', SAFE_ADDRESS, [at(4), nodeAddress]);
+      const mixedRows = await identityManager.previewAccountListImport(mixed);
+      expect(mixedRows[0]).toMatchObject({ kind: 'skip', reason: 'owners' });
+    });
+
     test("isn't added with another Safe as an owner", async () => {
       seedLocalWallets([
         {
