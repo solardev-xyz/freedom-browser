@@ -89,8 +89,7 @@ describe('tor-window (renderer)', () => {
 
   test("the badge follows Tor's status updates", () => {
     let onStatus;
-    const badge = { dataset: {} };
-    const badgeState = { textContent: '', closest: () => badge };
+    const badgeState = { textContent: '', dataset: {} };
     mod.initTorWindowBadge({
       badgeState,
       tor: {
@@ -102,10 +101,10 @@ describe('tor-window (renderer)', () => {
 
     onStatus({ status: 'starting' });
     expect(badgeState.textContent).toBe('connecting…');
-    expect(badge.dataset.tone).toBe('pending');
+    expect(badgeState.dataset.tone).toBe('pending');
 
     onStatus({ status: 'running' });
     expect(badgeState.textContent).toBe('connected');
-    expect(badge.dataset.tone).toBe('on');
+    expect(badgeState.dataset.tone).toBe('on');
   });
 });

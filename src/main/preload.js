@@ -38,12 +38,31 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('window:fullscreen-changed', handler);
     return () => ipcRenderer.removeListener('window:fullscreen-changed', handler);
   },
+  toggleToolbarsHidden: () => ipcRenderer.send('window:toggle-toolbars-hidden'),
+  onToolbarsHiddenChanged: (callback) => {
+    const handler = (_event, isToolbarsHidden, nativeDrag) =>
+      callback(isToolbarsHidden === true, nativeDrag === true);
+    ipcRenderer.on('window:toolbars-hidden-changed', handler);
+    return () => ipcRenderer.removeListener('window:toolbars-hidden-changed', handler);
+  },
+  revealEdgeBar: () => ipcRenderer.send('window:reveal-edge-bar'),
+  foldEdgeBar: () => ipcRenderer.send('window:reveal-edge-bar', false),
+  dragEdgeBar: (phase) => ipcRenderer.send('window:edge-bar-drag', phase),
+  onEdgeBarChanged: (callback) => {
+    const handler = (_event, revealed) => callback(revealed === true);
+    ipcRenderer.on('window:edge-bar-changed', handler);
+    return () => ipcRenderer.removeListener('window:edge-bar-changed', handler);
+  },
   newWindow: () => ipcRenderer.send('window:new'),
   newPrivateWindow: () => ipcRenderer.send('window:new-private'),
   newTorWindow: () => ipcRenderer.send('window:new-tor'),
   openUrlInNewWindow: (url) => ipcRenderer.send('window:new-with-url', url),
   showAbout: () => ipcRenderer.send('app:show-about'),
   getPlatform: () => ipcRenderer.invoke('window:get-platform'),
+  // { twoFinger } — whether a two-finger swipe past a page's edge navigates (#980).
+  getSwipeNavigation: () => ipcRenderer.invoke('window:get-swipe-navigation'),
+  awaitSwipeScrollEnd: (webContentsId) =>
+    ipcRenderer.invoke('window:await-swipe-scroll-end', webContentsId),
   // Synchronous copy of process.platform for renderer/platform-init.js, which
   // must tag <html> before first paint (getPlatform() resolves too late for
   // layout that differs per OS, e.g. the macOS traffic-light spacer).
@@ -131,6 +150,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   x402RevokePermission: (args) => ipcRenderer.invoke('x402:revoke-permission', args),
   x402RevokeAllForOrigin: (args) => ipcRenderer.invoke('x402:revoke-all-for-origin', args),
   x402UpdatePermission: (args) => ipcRenderer.invoke('x402:update-permission', args),
+  // Sign-In with Ethereum over HTTP auth (#1152): the sidebar's sign-in card.
+  siweGetChallenge: (args) => ipcRenderer.invoke('siwe:get-challenge', args),
+  siwePrepare: (args) => ipcRenderer.invoke('siwe:prepare', args),
+  siweComplete: (args) => ipcRenderer.invoke('siwe:complete', args),
+  siweCancel: (args) => ipcRenderer.invoke('siwe:cancel', args),
+  onSiweChallenge: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('siwe:challenge', handler);
+    return () => ipcRenderer.removeListener('siwe:challenge', handler);
+  },
+  onSiweChallengeClosed: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('siwe:challenge-closed', handler);
+    return () => ipcRenderer.removeListener('siwe:challenge-closed', handler);
+  },
   // Main fires this when an unsupervised 402 needs approval (no active
   // cap covers the charge). Returns a disposer.
   onX402ApprovalNeeded: (callback) => {
@@ -736,15 +770,15 @@ contextBridge.exposeInMainWorld('serviceRegistry', {
 });
 
 contextBridge.exposeInMainWorld('identity', {
-  hasVault: () => ipcRenderer.invoke('identity:has-vault'),
-  isUnlocked: () => ipcRenderer.invoke('identity:is-unlocked'),
   getStatus: () => ipcRenderer.invoke('identity:get-status'),
   getVaultMeta: () => ipcRenderer.invoke('identity:get-vault-meta'),
   generateMnemonic: (strength = 256) => ipcRenderer.invoke('identity:generate-mnemonic', strength),
   createVault: (password, strength = 256, userKnowsPassword = true) =>
     ipcRenderer.invoke('identity:create-vault', password, strength, userKnowsPassword),
-  importMnemonic: (password, mnemonic, userKnowsPassword = true) =>
-    ipcRenderer.invoke('identity:import-mnemonic', password, mnemonic, userKnowsPassword),
+  importMnemonic: (password, mnemonic, userKnowsPassword = true, options) =>
+    ipcRenderer.invoke('identity:import-mnemonic', password, mnemonic, userKnowsPassword, options),
+  previewImport: (mnemonic, options) =>
+    ipcRenderer.invoke('identity:preview-import', mnemonic, options),
   unlock: (password) => ipcRenderer.invoke('identity:unlock', password),
   lock: () => ipcRenderer.invoke('identity:lock'),
   injectAll: (radicleAlias = 'FreedomBrowser', force = false) =>
@@ -787,6 +821,8 @@ contextBridge.exposeInMainWorld('wallet', {
   getActiveIndex: () => ipcRenderer.invoke('wallet:get-active-index'),
   setActiveWallet: (index) => ipcRenderer.invoke('wallet:set-active-wallet', index),
   createDerivedWallet: (name) => ipcRenderer.invoke('wallet:create-derived-wallet', name),
+  previewWalletAtPath: (path) => ipcRenderer.invoke('wallet:preview-wallet-at-path', path),
+  addWalletAtPath: (name, path) => ipcRenderer.invoke('wallet:add-wallet-at-path', name, path),
   renameWallet: (index, newName) => ipcRenderer.invoke('wallet:rename-wallet', index, newName),
   deleteWallet: (index) => ipcRenderer.invoke('wallet:delete-wallet', index),
   getActiveAddress: () => ipcRenderer.invoke('wallet:get-active-address'),
@@ -910,6 +946,8 @@ contextBridge.exposeInMainWorld('publishSetup', {
   getPlans: () => ipcRenderer.invoke('swarm:setup-get-plans'),
   getExtendOptions: (batchId, depth) =>
     ipcRenderer.invoke('swarm:setup-get-extend-options', batchId, depth),
+  // Price a custom buy or extend request without arming it (#1257).
+  quote: (request) => ipcRenderer.invoke('swarm:setup-quote', request),
   arm: (request) => ipcRenderer.invoke('swarm:setup-arm', request),
   cancel: (opId) => ipcRenderer.invoke('swarm:setup-cancel', opId),
   // Leave a finished result this window showed; another window's screen may
@@ -1013,6 +1051,46 @@ contextBridge.exposeInMainWorld('sitePermissions', {
   allowPopups: (origin) => ipcRenderer.invoke('popups:allow-site', origin),
 });
 
+// Screen sharing (#951): the picker a site's getDisplayMedia() opens in this
+// window. Main sends {id, guestId, origin, audio: {tab, screen}, platform};
+// the picker lists one pane at a time ('tab' | 'window' | 'screen') and
+// answers with a listed source id, or null to cancel.
+contextBridge.exposeInMainWorld('screenShare', {
+  onPickerOpen: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:picker-open', handler);
+    return () => ipcRenderer.removeListener('screen-share:picker-open', handler);
+  },
+  // Main ended the request without a pick ({id}): the tab navigated or closed.
+  onPickerClose: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:picker-close', handler);
+    return () => ipcRenderer.removeListener('screen-share:picker-close', handler);
+  },
+  // A page asked through getUserMedia's chromeMediaSource and was stopped
+  // ({origin, guestId}).
+  onBlocked: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:blocked', handler);
+    return () => ipcRenderer.removeListener('screen-share:blocked', handler);
+  },
+  // A tab in this window is being shared ({guestId}), or no longer is.
+  onTabShared: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:tab-shared', handler);
+    return () => ipcRenderer.removeListener('screen-share:tab-shared', handler);
+  },
+  onTabUnshared: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:tab-unshared', handler);
+    return () => ipcRenderer.removeListener('screen-share:tab-unshared', handler);
+  },
+  listSources: (id, kind) => ipcRenderer.invoke('screen-share:list-sources', { id, kind }),
+  respond: (id, sourceId, audio) =>
+    ipcRenderer.invoke('screen-share:respond', { id, sourceId, audio }),
+  openSystemSettings: (id) => ipcRenderer.invoke('screen-share:open-system-settings', { id }),
+});
+
 // External-protocol URLs typed into the address bar (magnet:, mailto:, …).
 // Resolves {opened, reason?}; `opened: false` means "not ours — search it"
 // (no OS handler for the scheme) or a blocked scheme. See #406.
@@ -1049,11 +1127,25 @@ contextBridge.exposeInMainWorld('swarmPermissions', {
   grantMessaging: (origin) => ipcRenderer.invoke('swarm:grant-messaging', origin),
   revokeMessaging: (origin) => ipcRenderer.invoke('swarm:revoke-messaging', origin),
   hasMessagingGrant: (origin) => ipcRenderer.invoke('swarm:has-messaging-grant', origin),
+  // Storage extension (#1405): site-funded batches.
+  grantStorage: (origin) => ipcRenderer.invoke('swarm:grant-storage', origin),
+  revokeStorage: (origin) => ipcRenderer.invoke('swarm:revoke-storage', origin),
+  hasStorageGrant: (origin) => ipcRenderer.invoke('swarm:has-storage-grant', origin),
+  describeStorageBatch: (origin, params) =>
+    ipcRenderer.invoke('swarm:describe-storage-batch', origin, params),
   grantAct: (origin, publisher) => ipcRenderer.invoke('swarm:grant-act', origin, publisher),
   revokeAct: (origin, publisher) => ipcRenderer.invoke('swarm:revoke-act', origin, publisher),
   getActGrants: (origin) => ipcRenderer.invoke('swarm:get-act-grants', origin),
   describeActRequest: (origin, params) =>
     ipcRenderer.invoke('swarm:describe-act-request', origin, params),
+  // A site lost its connection, by any route; the provider tells its pages.
+  onOriginDisconnected: (callback) => {
+    const handler = (_event, payload) => callback(payload?.origin);
+    ipcRenderer.on('swarm:origin-disconnected', handler);
+    return () => ipcRenderer.removeListener('swarm:origin-disconnected', handler);
+  },
+  describeSharedSecretsRequest: (params) =>
+    ipcRenderer.invoke('swarm:describe-shared-secrets-request', params),
 });
 
 contextBridge.exposeInMainWorld('swarmManifest', {

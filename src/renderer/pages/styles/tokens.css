@@ -91,6 +91,15 @@
   --shadow-overlay: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
+/* `:root[data-theme='light']` (0,2,0) is there for internal pages that still
+   link pages/styles/theme.css: its `html[data-theme='light']` (0,1,1) would
+   otherwise beat a bare `[data-theme='light']` (0,1,0) for every name both
+   files define (--text, --accent, --border…), and a migrated page would mix
+   the two palettes in light only, since `:root` already beats theme.css's
+   `html` in dark. The bare attribute selector keeps a nested `data-theme`
+   subtree (the catalog's light column) working. In the chrome the names this
+   file shares with styles/variables.css carry the same values in both. */
+:root[data-theme='light'],
 [data-theme='light'] {
   color-scheme: light;
 
@@ -128,7 +137,8 @@
 /* A private window keeps its dark plum chrome in both profile themes
    (styles/private.css sets the older names on this same selector, and says
    why). It redefines every colour token, so nothing of the light theme leaks
-   into it when the profile is light. */
+   into it when the profile is light; the one exception, `--danger` (with its
+   `--danger-soft` fill), follows below. */
 body.private-window {
   color-scheme: dark;
 
@@ -163,10 +173,24 @@ body.private-window {
   --shadow-overlay: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
+/* private.css never redefined `--danger`, so a private window has always
+   painted the profile theme's red: #f28b82 in a dark profile, #d93025 in a
+   light one. Keep that until a migration decides otherwise in its own
+   screenshots; the block above would otherwise change it in a light profile.
+   `--danger-soft` moves with it, so a danger block (ui.css's callout, badge,
+   button, field error) pairs the light red with the light theme's own fill
+   instead of the dark tint. (0,2,1) beats the block above (0,1,1). */
+[data-theme='light'] body.private-window {
+  --danger: #d93025;
+  --danger-soft: rgba(217, 48, 37, 0.08);
+}
+
 /* A Tor window (#473) is a private window in a dark teal-green, so it can't
    be mistaken for a private one (styles/tor.css sets the older names on this
    same selector). Like the private window it redefines every colour token,
-   and it outweighs `body.private-window` (0,2,1 over 0,1,1). */
+   and it outweighs `body.private-window` (0,2,1 over 0,1,1). It comes after
+   the light-profile override above, which has the same weight, so a Tor
+   window keeps its own red on its dark surface in a light profile too. */
 body.private-window.tor-window {
   color-scheme: dark;
 

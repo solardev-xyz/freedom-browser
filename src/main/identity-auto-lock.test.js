@@ -130,7 +130,7 @@ describe('vault auto-lock stops every signer (K-1)', () => {
     await expect(identityManager.injectAllIdentities('Alias', true)).rejects.toThrow(/locked/i);
     await expect(identityManager.injectBeeIdentity()).rejects.toThrow(/locked/i);
     await expect(identityManager.injectRadicleIdentity()).rejects.toThrow(/locked/i);
-    await expect(identityManager.exportMnemonic()).rejects.toThrow(/locked/i);
+    await expect(identityManager.exportRecoveryPhrase()).rejects.toThrow(/locked/i);
   }
 
   test('the inactivity auto-lock', async () => {

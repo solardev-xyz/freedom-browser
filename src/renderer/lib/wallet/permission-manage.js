@@ -38,6 +38,7 @@ let swarmPermsPublishToggle;
 let swarmPermsFeedsToggle;
 let swarmPermsSigningToggle;
 let swarmPermsMessagingToggle;
+let swarmPermsStorageToggle;
 let swarmPermsActList;
 let swarmPermsManifestSection;
 let swarmPermsManifestList;
@@ -87,6 +88,7 @@ export function initPermissionManage() {
   swarmPermsFeedsToggle = document.getElementById('swarm-perms-feeds-toggle');
   swarmPermsSigningToggle = document.getElementById('swarm-perms-signing-toggle');
   swarmPermsMessagingToggle = document.getElementById('swarm-perms-messaging-toggle');
+  swarmPermsStorageToggle = document.getElementById('swarm-perms-storage-toggle');
   swarmPermsActList = document.getElementById('swarm-perms-act-list');
   swarmPermsManifestSection = document.getElementById('swarm-perms-manifest-section');
   swarmPermsManifestList = document.getElementById('swarm-perms-manifest-list');
@@ -119,6 +121,14 @@ export function initPermissionManage() {
     if (!swarmPermsKey) return;
     if (swarmPermsMessagingToggle.checked) await window.swarmPermissions.grantMessaging(swarmPermsKey);
     else await window.swarmPermissions.revokeMessaging(swarmPermsKey);
+    updateSwarmConnectionBanner(swarmPermsKey);
+  });
+  // Storage access (#1405). Off: the site stops seeing the batches it
+  // added; they stay with the node.
+  swarmPermsStorageToggle?.addEventListener('change', async () => {
+    if (!swarmPermsKey) return;
+    if (swarmPermsStorageToggle.checked) await window.swarmPermissions.grantStorage(swarmPermsKey);
+    else await window.swarmPermissions.revokeStorage(swarmPermsKey);
     updateSwarmConnectionBanner(swarmPermsKey);
   });
 
@@ -261,6 +271,9 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
   if (swarmPermsMessagingToggle) {
     swarmPermsMessagingToggle.checked = await window.swarmPermissions.hasMessagingGrant(permissionKey);
   }
+  if (swarmPermsStorageToggle) {
+    swarmPermsStorageToggle.checked = (await window.swarmPermissions.hasStorageGrant?.(permissionKey)) === true;
+  }
   await renderActGrants(permissionKey);
   await renderManifestGrant(permissionKey);
   await refreshSwarmIdentitySection();
@@ -374,6 +387,9 @@ async function refreshSwarmPermissionControls(origin) {
   if (swarmPermsSigningToggle) swarmPermsSigningToggle.checked = permission?.autoApprove?.signing === true;
   if (swarmPermsMessagingToggle) {
     swarmPermsMessagingToggle.checked = await window.swarmPermissions.hasMessagingGrant(origin);
+  }
+  if (swarmPermsStorageToggle) {
+    swarmPermsStorageToggle.checked = (await window.swarmPermissions.hasStorageGrant?.(origin)) === true;
   }
   await renderActGrants(origin);
   updateSwarmConnectionBanner(origin);

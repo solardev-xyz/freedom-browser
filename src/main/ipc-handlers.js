@@ -38,6 +38,7 @@ const { success, failure, validateWebContentsId } = require('./ipc-contract');
 const IPC = require('../shared/ipc-channels');
 const { normalizeSocksEndpoint } = require('../shared/socks-endpoint');
 const { normalizeHttpEndpoint } = require('../shared/http-endpoint');
+const { isOnionGatewayUrl } = require('./ipfs/gateway-transport');
 const {
   startProbe: startSwarmProbe,
   cancelProbe: cancelSwarmProbe,
@@ -62,6 +63,13 @@ const {
 const { readProfileFocusAck, requestProfileQuitAsync } = require('./profile-focus-handoff');
 const { isProfileLocked } = require('./profile-lock');
 const { relaunchArgs } = require('./launch-urls');
+const {
+  toggleToolbarsHidden,
+  revealEdgeBar,
+  foldEdgeBarFromChrome,
+  dragEdgeBar,
+} = require('./browser-fullscreen');
+const { awaitScrollEnd, getSwipeNavigationState } = require('./swipe-navigation');
 
 // Bzz content probes, keyed by probe id. Each entry exposes a promise that
 // resolves to the probe outcome. Entries survive until BZZ_AWAIT_PROBE
@@ -278,6 +286,20 @@ function validateProfileNodeConfigUpdate(protocol, patch = {}) {
         response: failure('INVALID_PROFILE_NODE_ENDPOINT', 'Invalid profile node endpoint', {
           field,
         }),
+      };
+    }
+    // The main process dials the Swarm API with Node's own HTTP stack, which
+    // ignores the session's Tor routing, so an onion host would go to the
+    // system resolver: a lookup that leaks the name and cannot succeed (#360).
+    // An IPFS gateway is dialled over the session and may be an onion host.
+    if (field === 'externalApi' && isOnionGatewayUrl(normalized)) {
+      return {
+        ok: false,
+        response: failure(
+          'UNSUPPORTED_PROFILE_NODE_ENDPOINT',
+          "Freedom can't reach a Swarm node at a .onion address yet",
+          { field }
+        ),
       };
     }
     sanitized[field] = normalized;
@@ -808,6 +830,28 @@ function registerBaseIpcHandlers(callbacks = {}) {
     return process.platform;
   });
 
+  // Asked at the start of each two-finger swipe past a page's edge (#980),
+  // so a change to "Swipe between pages" applies without a restart.
+  ipcMain.handle(IPC.WINDOW_GET_SWIPE_NAVIGATION, () => getSwipeNavigationState());
+
+  // After a two-finger swipe navigates, the chrome waits for that tab's scroll
+  // to be over before it takes another swipe from it. Only for a tab of the
+  // asking window: a page could otherwise keep listeners on other tabs.
+  ipcMain.handle(IPC.WINDOW_AWAIT_SWIPE_SCROLL_END, (event, webContentsId) => {
+    if (!validateWebContentsId(webContentsId)) return null;
+    let contents;
+    try {
+      contents = webContents.fromId(webContentsId);
+    } catch {
+      return null;
+    }
+    if (!contents || contents.isDestroyed?.()) return null;
+    if (!Number.isInteger(event?.sender?.id) || contents.hostWebContents?.id !== event.sender.id) {
+      return null;
+    }
+    return awaitScrollEnd(contents);
+  });
+
   // Which window-manager buttons the desktop expects (GNOME defaults to
   // close-only). Returns null off-GNOME/non-Linux so the caller shows all three.
   ipcMain.handle(IPC.WINDOW_GET_BUTTON_LAYOUT, async () => {
@@ -844,6 +888,26 @@ function registerBaseIpcHandlers(callbacks = {}) {
     if (win) {
       win.setFullScreen(!win.isFullScreen());
     }
+  });
+
+  ipcMain.on(IPC.WINDOW_TOGGLE_TOOLBARS_HIDDEN, (event) => {
+    const win = event.sender.getOwnerBrowserWindow();
+    if (win) toggleToolbarsHidden(win);
+  });
+
+  // `false` folds it (honoured on a Wayland session only, see
+  // browser-fullscreen.js); anything else reveals it.
+  ipcMain.on(IPC.WINDOW_REVEAL_EDGE_BAR, (event, reveal) => {
+    const win = event.sender.getOwnerBrowserWindow();
+    if (!win) return;
+    if (reveal === false) foldEdgeBarFromChrome(win);
+    else revealEdgeBar(win);
+  });
+
+  ipcMain.on(IPC.WINDOW_EDGE_BAR_DRAG, (event, phase) => {
+    if (!['start', 'move', 'end'].includes(phase)) return;
+    const win = event.sender.getOwnerBrowserWindow();
+    if (win) dragEdgeBar(win, phase);
   });
 
   ipcMain.on(IPC.WINDOW_NEW, () => {

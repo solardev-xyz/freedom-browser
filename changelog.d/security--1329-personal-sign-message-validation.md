@@ -1,0 +1,1 @@
+- Refuse malformed or empty dApp personal_sign messages before signing ([#1329](https://github.com/solardev-xyz/freedom-browser/issues/1329))

@@ -1,10 +1,10 @@
 {
   "issue": "https://github.com/solardev-xyz/freedom-browser/issues/1198",
   "totals": {
-    "legacyClasses": 186,
-    "oldTokens": 235,
-    "literalSizes": 237,
-    "bareOutlines": 16
+    "legacyClasses": 193,
+    "oldTokens": 262,
+    "literalSizes": 251,
+    "bareOutlines": 22
   },
   "legacyClasses": {
     "index.html": [
@@ -31,6 +31,7 @@
       "setup-banner",
       "setup-banner-action",
       "setup-banner-dismiss",
+      "setup-banner-icon",
       "setup-banner-tag"
     ],
     "pages/links.html": [
@@ -114,6 +115,10 @@
       "ghb-import-btn",
       "github-bridge-panel"
     ],
+    "styles/markdown-toggle.css": [
+      "gateway-offer-pill",
+      "markdown-toggle-btn"
+    ],
     "styles/menus.css": [
       "fullscreen-btn",
       "menu-button",
@@ -126,14 +131,17 @@
       "secondary-btn"
     ],
     "styles/onboarding.css": [
-      "form-input",
-      "identity-wallet-card",
-      "input",
-      "input[type=\"checkbox\"]",
-      "mnemonic-action-btn",
+      "button",
+      "button.onboarding-row",
+      "input([type='checkbox']",
       "onboarding-btn",
+      "onboarding-callout",
+      "onboarding-icon-btn",
+      "onboarding-nav-btn",
       "onboarding-panel",
-      "warning-banner"
+      "passphrase-card",
+      "passphrase-card-value",
+      "textarea"
     ],
     "styles/permissions.css": [
       "permission-btn"
@@ -211,6 +219,7 @@
       "stamp-batch-card",
       "stamp-buy-another-btn",
       "stamp-extend-cancel-btn",
+      "stamp-extend-days-input",
       "stamp-extend-preset-btn",
       "stamp-preset-btn",
       "stamp-purchase-btn",
@@ -284,13 +293,20 @@
     ],
     "pages/home.html": [
       "--bg",
-      "--bg-elev",
       "--dark-only-display",
+      "--home-card",
+      "--home-card-border",
+      "--home-card-border-hover",
+      "--home-card-hover",
       "--home-card-shadow",
+      "--home-card-sheen",
       "--home-control-hover",
+      "--home-teal",
+      "--home-teal-soft",
       "--light-only-display",
       "--shell-bg",
       "--shell-code",
+      "--shell-heading",
       "--shell-link-home",
       "--shell-link-home-bg-hover",
       "--shell-link-home-hover",
@@ -504,8 +520,26 @@
     ],
     "styles/onboarding.css": [
       "--bg",
-      "--modal-bg",
-      "--muted"
+      "--muted",
+      "--onboarding-dim",
+      "--onboarding-fill",
+      "--onboarding-good",
+      "--onboarding-mark-a",
+      "--onboarding-mark-b",
+      "--onboarding-on-accent",
+      "--onboarding-row",
+      "--onboarding-row-hover",
+      "--onboarding-secondary",
+      "--onboarding-separator",
+      "--onboarding-shadow",
+      "--onboarding-sheet",
+      "--onboarding-sheet-scrim",
+      "--onboarding-switch-knob",
+      "--onboarding-switch-on",
+      "--onboarding-text",
+      "--onboarding-title",
+      "--onboarding-warn-bg",
+      "--onboarding-warn-fg"
     ],
     "styles/permissions.css": [
       "--bg",
@@ -533,6 +567,10 @@
       "--toolbar",
       "--toolbar-hover",
       "--warning-fg"
+    ],
+    "styles/swipe-navigation.css": [
+      "--menu-bg",
+      "--modal-bg"
     ],
     "styles/tabs.css": [
       "--bg",
@@ -587,9 +625,10 @@
     ],
     "pages/home.html": [
       "border-radius: 10px",
+      "border-radius: 14px",
       "border-radius: 4px",
-      "border-radius: 6px",
       "border-radius: 999px",
+      "border-radius: 9px",
       "font-size: 11px",
       "font-size: 12.5px",
       "font-size: 12px",
@@ -752,7 +791,14 @@
       "font-size: 12px",
       "font-size: 13px"
     ],
+    "styles/inputs.css": [
+      "border-radius: 12px"
+    ],
     "styles/link-status.css": [
+      "font-size: 12px"
+    ],
+    "styles/markdown-toggle.css": [
+      "border-radius: 12px",
       "font-size: 12px"
     ],
     "styles/menus.css": [
@@ -779,17 +825,27 @@
     ],
     "styles/onboarding.css": [
       "border-radius: 12px",
-      "border-radius: 16px",
+      "border-radius: 13px",
+      "border-radius: 14px",
+      "border-radius: 20px",
       "border-radius: 2px",
       "border-radius: 4px",
-      "border-radius: 6px",
       "border-radius: 8px",
+      "font-size: 10.5px",
       "font-size: 10px",
-      "font-size: 11px",
+      "font-size: 11.5px",
+      "font-size: 12.5px",
       "font-size: 12px",
+      "font-size: 13.5px",
       "font-size: 13px",
+      "font-size: 14.5px",
       "font-size: 14px",
-      "font-size: 24px"
+      "font-size: 15px",
+      "font-size: 16px",
+      "font-size: 18px",
+      "font-size: 24px",
+      "font-size: 28px",
+      "font-size: 42px"
     ],
     "styles/permissions.css": [
       "border-radius: 6px",
@@ -883,8 +939,18 @@
     "pages/styles/publish.css": [
       ".publish-textarea:focus"
     ],
+    "styles/inputs.css": [
+      ".onboarding-row input:focus-visible",
+      ".onboarding-row textarea:focus-visible"
+    ],
     "styles/menus.css": [
       ".context-menu:focus"
+    ],
+    "styles/onboarding.css": [
+      ".onboarding-modal:focus",
+      ".onboarding-row input:not([type='checkbox']",
+      ".onboarding-row textarea",
+      "[type='radio'])"
     ],
     "styles/sidebar.css": [
       ".connect-ledger-scheme-select",

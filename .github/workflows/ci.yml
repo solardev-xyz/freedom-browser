@@ -17,9 +17,9 @@ on:
     # each `npm version <x>-rc.N` bump straight onto the release branch and §8
     # expects same-cycle `fix(build): …` commits there, and even the fixes that
     # do arrive as pull requests (§0) land as a merge commit whose tree no
-    # `pull_request` run ever saw. §4 then gates the pre-tag "CI is green"
-    # check on exactly these runs — "every push to the release branch runs the
-    # full CI matrix", read off the Actions tab, since §8 makes the pull
+    # `pull_request` run ever saw. §5 then gates every pre-tag "CI is green"
+    # check on exactly these runs (§4: "every push to the release branch runs
+    # the full CI matrix"), read off the Actions tab, since §8 makes the pull
     # request into `main` optional and there is often no `gh pr checks` to ask.
     # Counted 2026-09-22 over the runs still in Actions retention,
     # release/0.8.5 took 13 of these runs and release/0.8.0 took 8. Dropping
@@ -72,6 +72,50 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Where the Linux jobs run. On `merge_group`, `push` and `workflow_dispatch`
+  # most Linux jobs run on the project's own self-hosted runners (label
+  # `freedom-linux`: ephemeral, one job per container, then destroyed); on
+  # every other event they stay on GitHub's `ubuntu-latest`:
+  #
+  #   runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
+  #
+  # The expression is an allowlist, so any event not named here (a future
+  # `pull_request_target`, `schedule`, …) falls back to `ubuntu-latest`.
+  #
+  # What this does and does not protect. This is a public repository, so a
+  # `pull_request` run can carry a fork's code. The allowlist only binds runs
+  # of *this* file: a pull request's run uses the workflow file from the pull
+  # request itself, so a fork that edits `runs-on` here (and this guard's
+  # test) is not held by it. The runners are registered to this repository,
+  # so nothing in this file can keep such a run off them; as of 2026-11 the
+  # gate is the repository's "Approve and run" requirement for every outside
+  # contributor's run. Read a fork pull request's `.github/` diff for
+  # `runs-on` and `self-hosted`/`freedom-linux` changes before approving its
+  # run (`docs/agent-playbooks/merge-process.md`). Enforcement on the runner
+  # side is tracked in https://github.com/solardev-xyz/freedom-browser/issues/1332.
+  #
+  # The three events still run code nobody has necessarily reviewed: a push
+  # needs write access to `main`/`release/**`/`hotfix/**`/a tag and a
+  # dispatch needs write access, but a merge-queue candidate is any pull
+  # request, a fork's included, that someone with write access queued, and
+  # the `main` ruleset requires no approving review. So a queued pull
+  # request's code runs on these runners whether or not anyone reviewed it.
+  #
+  # The `native-addons` matrix switches only its `ubuntu-latest` entry the
+  # same way; every other entry keeps `matrix.os`. These Linux jobs stay on
+  # GitHub-hosted runners on every event: `e2e-agent-linux` (its
+  # linux-agent-sandbox action loads an AppArmor profile into the host
+  # kernel), `e2e-desktop` (the preview-network-isolation qualification needs
+  # user namespaces) and `zizmor` (zizmor-action pip-installs zizmor, and the
+  # image has no pip), none of which the container can host; `e2e-live`
+  # (its Bee and IPFS nodes need the real network; see the note on the job);
+  # and `myotis-native-e2e`, which has not yet been qualified there (it is
+  # dispatch-only, its p2p sync has never run in the container, and its
+  # snapshot cache path is under `runner.temp`, which differs there, so the
+  # hosted snapshots would not restore). Move it once a `myotis_live`
+  # dispatch passes on the self-hosted runners.
+  # `scripts/ci/ci-gate.test.js` pins all of this.
+  #
   # Is there anything in this pull request that the *gated* suites below could
   # possibly be testing? A changelog fragment, a playbook or a doc cannot
   # change what the app does, and re-running 40 Playwright, native-addon and
@@ -81,7 +125,8 @@ jobs:
   #
   # What that does and does not buy: the filter reads the pull request's whole
   # diff against its base, so it fires only on a pull request that is prose all
-  # the way down. A code pull request still runs everything on every push, an
+  # the way down. A code pull request still runs every Linux suite on every
+  # push (the macOS/Windows ones are `full_matrix`'s call, below), an
   # update-branch commit included — so this job does nothing for a four-PR
   # merge train of code changes; what shortened that is `changelog.d/`
   # fragments no longer manufacturing a conflict per merge. What this job buys
@@ -115,11 +160,46 @@ jobs:
   # green and leave `main` red for the next PR. It is the cheap job anyway
   # (~100s against 10-14 minutes), and `scripts/ci/ci-gate.test.js` pins that
   # it stays ungated for as long as the jest suite reads prose.
+  #
+  # The same job also decides how wide a code pull request's run is, as the
+  # `full_matrix` output. macOS runners are this workflow's bottleneck: the
+  # org gets about five concurrent macOS jobs, a macOS job here takes ~12
+  # minutes, and every run used to queue three of them (`e2e-desktop`'s macOS
+  # leg, `e2e-agent`, `e2e-automation`) on every pull request push *and* again
+  # in the merge queue — measured 20-26 minutes average queue wait, enough
+  # for pull requests and queue entries to time out waiting. So on a
+  # `pull_request` event the macOS and Windows legs of `e2e-desktop`, and the
+  # macOS-only `e2e-agent` and `e2e-automation`, do not run; every Linux job
+  # and the cheap `native-addons` build matrix still do. The merge queue
+  # (`merge_group`), pushes to `main`/release branches and manual dispatches
+  # still run the full matrix, so the queue — which requires `ci-ok` — stays
+  # the gate that catches a macOS- or Windows-only failure before it lands.
+  # That only holds for `main`: `release/**` and `hotfix/**` have no queue, so
+  # a pull request into any base other than `main` keeps the full matrix on
+  # its own run.
+  #
+  # Opt in on a pull request with the `full-ci` label. The label is read live
+  # from the API rather than from the event payload, because a re-run replays
+  # the original payload: add the label, then either push a commit or use
+  # "Re-run all jobs" on the latest CI run (not "Re-run failed jobs", which
+  # reuses this job's earlier answer). `labeled` is deliberately *not* a
+  # `pull_request` trigger type: it fires for every label, shares this
+  # workflow's concurrency group with the push run (same `refs/pull/N/merge`),
+  # so adding any label would cancel the run in flight and start a duplicate.
+  #
+  # Fails open like `code`: only a positive `full_matrix=false` narrows
+  # anything, a gate that never wrote it runs the full matrix, and a label
+  # lookup that errors counts as "labelled".
   code-changed:
-    runs-on: ubuntu-latest
+    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # Read the pull request's current labels for the `full-ci` opt-in.
+      pull-requests: read
     outputs:
       code: ${{ steps.filter.outputs.code }}
+      full_matrix: ${{ steps.filter.outputs.full_matrix }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,12 +212,34 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           if [ "$EVENT" != "pull_request" ]; then
             echo "not a pull request — running everything"
             echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "full_matrix=true" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          # Only `main` has a merge queue to run the macOS/Windows jobs before
+          # a change lands. A pull request into `release/**` or `hotfix/**`
+          # merges straight onto the branch an rc tag is cut from, and
+          # `release.yml` does not gate on CI, so it gets the full matrix on
+          # its own run, label or not.
+          # Otherwise, the `full-ci` opt-in, read from the pull request as it
+          # is now. An API error fails open to the full matrix rather than
+          # failing this job (which would turn `ci-ok` red for a lookup).
+          if [ "$BASE" != "main" ]; then
+            echo "pull request into $BASE, which has no merge queue — running the full matrix"
+            labelled=true
+          elif labelled=$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER" \
+            --jq 'any(.labels[]; .name == "full-ci")'); then
+            :
+          else
+            echo "::warning::could not read the pull request's labels — running the full matrix"
+            labelled=true
           fi
           git fetch --no-tags origin "$BASE"
           changed=$(git diff --no-renames --name-only "origin/$BASE...HEAD")
@@ -156,12 +258,21 @@ jobs:
             echo "code=true" >> "$GITHUB_OUTPUT"
           else
             echo "code=false" >> "$GITHUB_OUTPUT"
+            # Prose only skips the macOS/Windows jobs too, label or not.
+            labelled=false
+          fi
+          if [ "$labelled" = "true" ]; then
+            echo "full-ci label, a base other than main, or lookup failed — running the macOS/Windows jobs too"
+            echo "full_matrix=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no full-ci label, or prose only — macOS/Windows jobs run in the merge queue"
+            echo "full_matrix=false" >> "$GITHUB_OUTPUT"
           fi
 
   # Lint plus the whole jest suite, doc<->code guards included — which is why
   # this is the one suite `code-changed` does not gate. See the note there.
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 20
 
     steps:
@@ -268,7 +379,7 @@ jobs:
             myotis: win32-x64
             myotis_addon: myotis-bin/win-x64/myotis-node.node
     name: native-addons (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || matrix.os }}
     timeout-minutes: 45
 
     steps:
@@ -405,13 +516,18 @@ jobs:
   # The suites that must hold on all three desktop operating systems. The
   # onboarding section downloads Ant and freedom-ipfs and the preview-network
   # qualification makes Linux's chrome-sandbox setuid, so those two go last.
+  #
+  # On a pull request without the `full-ci` label only the Linux leg runs; the
+  # Windows and macOS legs run in the merge queue, on `main`/release pushes
+  # and on dispatch (see `full_matrix` at `code-changed`). Narrowed only on a
+  # positive `'false'`, so a gate that never answered keeps all three.
   e2e-desktop:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.code != 'false' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.code-changed.outputs.full_matrix == 'false' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
 
@@ -496,6 +612,13 @@ jobs:
           else
             npm run test:e2e -- --output=test-results/e2e-profiles test-e2e/profiles.spec.js
           fi
+
+      # Two-finger swipe between pages (#980) is a macOS feature, so its spec
+      # only means something on the macOS leg (it skips itself elsewhere).
+      - name: Run swipe-between-pages E2E
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' && runner.os == 'macOS' }}
+        shell: bash
+        run: npm run test:e2e -- --output=test-results/e2e-swipe-navigation test-e2e/swipe-navigation.spec.js
 
       # ── was the `e2e-onboarding-identity` job ──
       # Onboarding wizard must create node identities while a real Swarm node (now
@@ -582,7 +705,7 @@ jobs:
   packed-asar-contents:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 15
 
     steps:
@@ -648,6 +771,8 @@ jobs:
           - os: windows-latest
             target: win32-x64
             addon: myotis-bin/win-x64/myotis-node.node
+    # Stays GitHub-hosted on every event until qualified on the self-hosted
+    # runners; see the top of `jobs:`.
     runs-on: ${{ matrix.os }}
     # Spec budget is READY_TIMEOUT * 2 + 10 min = 60 min; the rest covers
     # npm ci, Playwright deps, and the two addon downloads.
@@ -813,7 +938,7 @@ jobs:
   e2e-settings-wallet:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
 
     steps:
@@ -888,14 +1013,22 @@ jobs:
       # `publish-text-shortcut.spec.js` (#720) pins the page's Cmd/Ctrl+Enter
       # text publish. `dapp-background-tab.spec.js` (#764) keeps a background
       # tab's wallet requests attributed to its own site, with a real vault and
-      # the real main-side signing check. The anvil-backed Safe specs run in
-      # `e2e-safe` below.
+      # the real main-side signing check. `siwe-http-auth.spec.js` (#1152) signs
+      # in to the SIWE reference server on localhost through the sign-in card,
+      # with a real vault and the real webRequest hooks.
+      # `wallet-derivation-path.spec.js` (#1039) adds accounts at preset and
+      # custom derivation paths with a real vault, and keeps reserved paths
+      # refused. `wallet-passphrase.spec.js` (#1038) creates and imports seeds
+      # with a BIP-39 passphrase through the real onboarding screens and checks
+      # the keys against ethers. The anvil-backed Safe specs run in `e2e-safe`
+      # below.
       - name: Run wallet approval E2E
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
           xvfb-run -a npm run test:e2e -- --output=test-results/e2e-wallet \
             test-e2e/dapp-tx-ledger-confirm.spec.js \
             test-e2e/dapp-background-tab.spec.js \
+            test-e2e/siwe-http-auth.spec.js \
             test-e2e/send-ledger-confirm.spec.js \
             test-e2e/x402-payment-in-flight.spec.js \
             test-e2e/sidebar-in-flight-chrome.spec.js \
@@ -904,7 +1037,9 @@ jobs:
             test-e2e/browsing-credit.spec.js \
             test-e2e/publish-setup-rediscovery.spec.js \
             test-e2e/publish-page-setup.spec.js \
-            test-e2e/publish-text-shortcut.spec.js
+            test-e2e/publish-text-shortcut.spec.js \
+            test-e2e/wallet-derivation-path.spec.js \
+            test-e2e/wallet-passphrase.spec.js
 
       # ── was the `e2e-safe` job ──
       # Safe (multi-owner account) lifecycle through the real UI against an anvil
@@ -917,10 +1052,11 @@ jobs:
       # anvil comes from foundry's own release tarball, checked against a sha256
       # recorded here (re-derived from upstream's `foundry_v1.8.3_linux_amd64.sha256`
       # asset, not trusted from it at run time). The fork itself still reads
-      # https://rpc.gnosischain.com, a public endpoint this job cannot pin; the
-      # harness project's CI retries absorb a blip, and
-      # FREEDOM_SAFE_E2E_REQUIRED=1 turns an outage into a failure rather than a
-      # green skip. `safe-phone.spec.js` stays on the not-in-CI list for #452.
+      # public Gnosis RPCs this job cannot pin; it reads them through a local
+      # proxy that moves a stalled or failed read on to another provider
+      # (test-e2e/gnosis-fork.js, #536), and attaches anvil-fork.log to a failed
+      # test. FREEDOM_SAFE_E2E_REQUIRED=1 turns an outage of every provider into
+      # a failure rather than a green skip. `safe-phone.spec.js` stays on the not-in-CI list for #452.
       #
       # The fixtures read Gnosis from the fork only (a proof source verifies the
       # live chain), so the specs no longer pass through Colibri on chain 100; the
@@ -999,6 +1135,11 @@ jobs:
       # `swarm-cache.spec.js` (#579) covers Settings → Nodes → Swarm cache: its
       # usage line, Clear cache and the live size change against a fake antd's
       # `/debugstore` and `/v0/cache` routes, and its size picker.
+      # `secure-dns.spec.js` (#472) follows Settings → Privacy and security →
+      # Secure DNS to Chromium's resolver, and reads Chromium's net log to show
+      # Strict sends lookups over DoH only (no internet: a dead loopback server).
+      # `third-party-cookies.spec.js` (#474) checks an embedded tracker can't
+      # see or set its cookies with blocking on, and can with it off.
       - name: Download adblock filter lists
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: npm run adblock:download
@@ -1022,6 +1163,8 @@ jobs:
           test-e2e/page-dark-background.spec.js
           test-e2e/updates.spec.js
           test-e2e/swarm-cache.spec.js
+          test-e2e/secure-dns.spec.js
+          test-e2e/third-party-cookies.spec.js
 
       - name: Upload Playwright traces and screenshots
         if: failure()
@@ -1040,7 +1183,7 @@ jobs:
   e2e-browser:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.code != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 40
 
     steps:
@@ -1145,10 +1288,13 @@ jobs:
       # rest of the transfer (`downloads`, #309), the application menu's
       # History menu, which reads private-window state (`history-menu`, #584),
       # and the Swarm ACT prompt a page's `window.swarm.openAct` raises
-      # (`swarm-open-act`, #648).
+      # (`swarm-open-act`, #648). `screen-share.spec.js` (#951) drives the
+      # screen-share picker from a real click on a guest, shares a real tab and
+      # checks a page that skips the picker is stopped: the gesture gate, the
+      # display-media handover and tab capture only exist in a running app.
       # `tor-window` (#473) checks a Tor window's session sends everything to
       # Arti's SOCKS port, even with Tor stopped, and keeps names and dweb out.
-      - name: Run find + tab-mute + private-window + focus + sidebar-header + downloads + history-menu E2E
+      - name: Run find + tab-mute + private-window + focus + sidebar-header + downloads + history-menu + screen-share E2E
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
           xvfb-run -a npm run test:e2e -- --output=test-results/e2e-chrome \
@@ -1163,7 +1309,8 @@ jobs:
             test-e2e/sidebar-subscreen-headers.spec.js \
             test-e2e/downloads.spec.js \
             test-e2e/agent-review-layout.spec.js \
-            test-e2e/history-menu.spec.js
+            test-e2e/history-menu.spec.js \
+            test-e2e/screen-share.spec.js
 
       - name: Upload software rendering profile
         if: always()
@@ -1218,6 +1365,9 @@ jobs:
       # eth.limo/eth.link/bzz.link pages: the URL is never rewritten, the popover
       # opens the native address with path/query/fragment, and the opt-in
       # "always" redirect leaves a gateway page reached by Back alone.
+      # `markdown-view.spec.js` (#1035) opens Markdown files in a real tab: the
+      # page rendered in place with nothing able to run, and the address bar's
+      # Markdown button switching to the source and back.
       - name: Run address-bar + ENSv2 + name-interstitial E2E
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
@@ -1229,7 +1379,8 @@ jobs:
             test-e2e/tez-unverified.spec.js \
             test-e2e/tez-head-conflict.spec.js \
             test-e2e/ens-trust-popover.spec.js \
-            test-e2e/gateway-offer.spec.js
+            test-e2e/gateway-offer.spec.js \
+            test-e2e/markdown-view.spec.js
 
       - name: Upload Playwright traces and screenshots
         if: failure()
@@ -1241,10 +1392,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Native Agent qualification uses macOS's real workspace sandbox.
+  # Native Agent qualification uses macOS's real workspace sandbox. Not on a
+  # pull request without the `full-ci` label: the merge queue runs it (see
+  # `full_matrix` at `code-changed`). `e2e-agent-linux` covers the same area
+  # on every pull request. `full_matrix` is `false` whenever `code` is, so
+  # this one output covers the prose-only skip too.
   e2e-agent:
     needs: code-changed
-    if: ${{ !cancelled() && needs.code-changed.outputs.code != 'false' }}
+    if: ${{ !cancelled() && needs.code-changed.outputs.full_matrix != 'false' }}
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -1302,9 +1457,11 @@ jobs:
   # macOS-only security suites (formerly the `agent-macos-jest` job) share this
   # runner: they need the same built supervisor, and a macOS runner of their
   # own cost one of the org's five concurrent macOS slots for a minute of jest.
+  # Like `e2e-agent`, it runs in the merge queue rather than on a pull request
+  # without the `full-ci` label — the macOS security suites included.
   e2e-automation:
     needs: code-changed
-    if: ${{ !cancelled() && needs.code-changed.outputs.code != 'false' }}
+    if: ${{ !cancelled() && needs.code-changed.outputs.full_matrix != 'false' }}
     runs-on: macos-latest
     timeout-minutes: 40
     permissions:
@@ -1347,6 +1504,7 @@ jobs:
             test-e2e/automation-kernel.spec.js \
             test-e2e/automation-native-dialog.spec.js \
             test-e2e/automation-observation.spec.js \
+            test-e2e/automation-markdown.spec.js \
             test-e2e/automation-page-tools.spec.js \
             test-e2e/automation-recovery.spec.js \
             test-e2e/automation-runtime.spec.js \
@@ -1435,6 +1593,7 @@ jobs:
             test-e2e/automation-kernel.spec.js \
             test-e2e/automation-native-dialog.spec.js \
             test-e2e/automation-observation.spec.js \
+            test-e2e/automation-markdown.spec.js \
             test-e2e/automation-page-tools.spec.js \
             test-e2e/automation-recovery.spec.js \
             test-e2e/automation-runtime.spec.js \
@@ -1458,6 +1617,16 @@ jobs:
   # The live-network suites, together so a network flake costs Auto-retry this
   # one job. The ones that download a node binary run after the ones that
   # don't, so no suite launches the app with a node it did not ask for.
+  #
+  # GitHub-hosted on every event, unlike the other Linux jobs. After #1330
+  # routed it to the self-hosted runners, `test-e2e/live/eth-sites.spec.js`'s
+  # cold-start test ("Bee reaches peers, native IPFS starts, ENS, WNS, and GNS
+  # sites render") failed there 5 times within a few hours on 2026-12-01
+  # (merge groups for #1143 twice, #1164, #1219 twice), each a ~1.6 min
+  # timeout with the Bee node finding no peers. The runner containers sit on
+  # an isolated network that accepts no inbound connections, which a Bee or
+  # IPFS node needs to peer quickly; on GitHub-hosted runners the same test
+  # had failed only occasionally. The suite needs the real network.
   e2e-live:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.code != 'false' }}
@@ -1593,7 +1762,7 @@ jobs:
   # — see the note on that job: a gate that fails must run the suites, not
   # skip them into a reported Success.
   renderer-changed:
-    runs-on: ubuntu-latest
+    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       renderer: ${{ steps.filter.outputs.renderer }}
@@ -1644,7 +1813,7 @@ jobs:
   e2e-renderer:
     needs: renderer-changed
     if: ${{ !cancelled() && needs.renderer-changed.outputs.renderer != 'false' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 25
 
     steps:
@@ -1684,6 +1853,9 @@ jobs:
       # fix the regression or adopt the new pixels with
       # `node scripts/apply-screenshot-baselines.js <unzipped-artifact>`.
       # Locally: `xvfb-run -a npm run test:e2e:screenshots:update`.
+      # A pull request compares on GitHub's ubuntu-latest, the queue and `main`
+      # on the project's own Linux runners (see the top of `jobs:`), so the
+      # baselines must hold on both; a dispatch capture runs on the latter.
       - name: Compare renderer screenshots
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         env:
@@ -1756,9 +1928,11 @@ jobs:
       # the action's own SHA pin plus that hash lock. It needs `python3` on
       # the runner (ubuntu-latest has it). A version the pinned action has no
       # lock for fails the step, so bump both together (Dependabot bumps the
-      # action).
+      # action). It also needs `pip`, which the project's own Linux runners do
+      # not ship, so this job stays on ubuntu-latest on every event (see the
+      # top of `jobs:`).
       - name: Run zizmor
-        uses: zizmorcore/zizmor-action@85b2b9fb8e3325e7a23d7d0a9d7ba5ae0f999e3e # v0.7.1
+        uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
         with:
           version: 1.30.1
           # Findings as inline annotations on the pull request instead of a
@@ -1794,7 +1968,7 @@ jobs:
         test,
         zizmor,
       ]
-    runs-on: ubuntu-latest
+    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Report whether every job that ran succeeded

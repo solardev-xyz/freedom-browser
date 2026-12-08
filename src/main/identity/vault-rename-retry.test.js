@@ -48,7 +48,7 @@ function failRenames(codes) {
 async function opensWith(vault, dir, password) {
   vault.lockVault();
   await vault.unlockVault(dir, password, 0);
-  const mnemonic = vault.getMnemonic();
+  const mnemonic = vault.getSeedSecret()?.mnemonic;
   vault.lockVault();
   return mnemonic;
 }

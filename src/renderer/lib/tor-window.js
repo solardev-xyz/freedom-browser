@@ -50,10 +50,10 @@ export const torBadgeView = ({ status } = {}) => {
 /** Keep a Tor window's badge on Tor's status. */
 export const initTorWindowBadge = ({ badgeState, tor }) => {
   if (!badgeState || !tor) return;
-  const badge = badgeState.closest('[data-test="tor-badge"]');
   tor.onStatusUpdate?.((status) => {
     const view = torBadgeView(status || {});
     badgeState.textContent = view.label;
-    if (badge) badge.dataset.tone = view.tone;
+    // styles/tor.css colours the state's dot from it.
+    badgeState.dataset.tone = view.tone;
   });
 };
