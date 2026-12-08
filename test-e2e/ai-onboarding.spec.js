@@ -347,8 +347,12 @@ test('the start-page banner follows setup and fits both themes at narrow widths'
   test.setTimeout(60_000);
   const home = await guest(electronApp, 'home');
   const open = home.locator('#ai-invitation-open');
-  await expect(home.getByRole('heading', { name: 'What’s new', exact: true })).toBeVisible();
-  await expect(home.locator('.whats-new-list > li')).toHaveCount(1);
+  // #1441: the 0.8.8 solid card, standing on its own: no "What's new"
+  // section heading or list around it, and no icon.
+  await expect(home.locator('aside#ai-invitation.setup-banner')).toBeVisible();
+  await expect(home.getByRole('complementary', { name: 'Meet Freedom Agent Beta' })).toBeVisible();
+  await expect(home.locator('.whats-new, .setup-banner-icon')).toHaveCount(0);
+  await expect(home.getByRole('heading', { name: 'What’s new' })).toHaveCount(0);
   const guide = home.locator('#ai-privacy-guide-home');
   await expect(guide).toHaveAttribute('href', AI_PRIVACY_GUIDE_URL);
   await expect(guide).toBeVisible();
@@ -390,7 +394,6 @@ test('the start-page banner follows setup and fits both themes at narrow widths'
   const configured = await window.evaluate(baseUrl => window.electronAPI.configureOllamaAgentProvider(undefined, baseUrl), baseUrl);
   expect(configured?.ok).toBe(true);
   await expect(home.locator('#ai-invitation')).toBeHidden();
-  await expect(home.locator('.whats-new')).toBeHidden();
   // A model still connected with AI turned off: say it is off, not "Meet".
   await window.evaluate(() => window.electronAPI.saveSettings({ enableAi: false }));
   await expect(home.locator('#ai-invitation-heading')).toHaveText('Freedom Agent is off');
