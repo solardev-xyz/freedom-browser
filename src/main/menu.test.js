@@ -146,6 +146,8 @@ function loadMenuModule(platform, options = {}) {
     getMenuItemById: jest.fn(),
   };
   const openOrFocusProfile = options.openOrFocusProfile || jest.fn();
+  const checkForUpdates = jest.fn();
+  const createMainWindow = jest.fn();
   // History rows newest first, as history.getRecentHistory returns them.
   const historyRows = options.historyRows || [];
   const historyMock = {
@@ -168,7 +170,12 @@ function loadMenuModule(platform, options = {}) {
   // Main windows in focus order (last = most recently focused), as
   // mainWindow.js keeps them; focusedWindow overrides what has OS focus.
   const mainWindows = options.mainWindows || (targetWindow ? [targetWindow] : []);
-  const focusedWindow = 'focusedWindow' in options ? options.focusedWindow : targetWindow;
+  // Mutable so a test can move OS focus between windows.
+  let focusedWindow = 'focusedWindow' in options ? options.focusedWindow : targetWindow;
+  // Windows with hidden toolbars, and the menu's subscription to changes, as
+  // browser-fullscreen.js keeps them.
+  const toolbarsHiddenWindows = new Set();
+  const toolbarsHiddenListeners = [];
 
   const setApplicationMenu = jest.fn();
   // Every window the test knows of, for BrowserWindow.fromId/fromWebContents.
@@ -208,10 +215,18 @@ function loadMenuModule(platform, options = {}) {
         isMainBrowserWindow: (win) => mainWindows.includes(win),
         getMainWindows: () => [...mainWindows],
         getLastFocusedMainWindow: () => mainWindows[mainWindows.length - 1] || null,
-        createMainWindow: jest.fn(),
+        createMainWindow,
+      }),
+      [require.resolve('./browser-fullscreen')]: () => ({
+        isToolbarsHidden: (win) => toolbarsHiddenWindows.has(win),
+        toggleToolbarsHidden: jest.fn(),
+        onToolbarsHiddenChanged: (listener) => {
+          toolbarsHiddenListeners.push(listener);
+          return () => {};
+        },
       }),
       [require.resolve('./updater')]: () => ({
-        checkForUpdates: jest.fn(),
+        checkForUpdates,
         getInstallRelaunchMode: () => ({ menuLabel: 'Install Update and Restart…' }),
         isUpdateReady: () => false,
         installUpdate: jest.fn(),
@@ -278,10 +293,21 @@ function loadMenuModule(platform, options = {}) {
     mod,
     dialog,
     openOrFocusProfile,
+    checkForUpdates,
+    createMainWindow,
     emitSettingsChanged,
     restorePlatform,
     historyMock,
     emitHistoryChanged: () => historyListeners.forEach((listener) => listener()),
+    // Hide or show a window's toolbars and report it, as browser-fullscreen.js does.
+    setToolbarsHidden: (win, on) => {
+      if (on) toolbarsHiddenWindows.add(win);
+      else toolbarsHiddenWindows.delete(win);
+      toolbarsHiddenListeners.forEach((listener) => listener(win));
+    },
+    setFocusedWindow: (win) => {
+      focusedWindow = win;
+    },
     ipcMain,
     app,
     menuInstance,
@@ -616,6 +642,37 @@ describe('menu', () => {
     expect(labels.filter((label) => label.includes('...'))).toEqual([]);
   });
 
+  // #918: like the hamburger row, the native item starts the check and shows
+  // it on Settings → About Freedom → Updates, through the internal-page
+  // singleton so an open Settings tab is reused.
+  test('macOS "Check for Updates…" checks, then opens Settings → About Freedom → Updates', () => {
+    const send = jest.fn();
+    const { capturedTemplate, checkForUpdates, createMainWindow } = loadMenuModule('darwin', {
+      targetWindow: { webContents: { send } },
+    });
+    const appMenu = capturedTemplate.find((item) => item.role === 'appMenu');
+    appMenu.submenu.find((item) => item.id === 'check-for-updates').click();
+
+    expect(checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith('tab:new-with-url', 'freedom://settings/about/updates');
+    expect(checkForUpdates.mock.invocationCallOrder[0]).toBeLessThan(
+      send.mock.invocationCallOrder[0]
+    );
+    expect(createMainWindow).not.toHaveBeenCalled();
+  });
+
+  test('macOS "Check for Updates…" with every window closed opens one on the Updates panel', () => {
+    const { capturedTemplate, checkForUpdates, createMainWindow } = loadMenuModule('darwin', {
+      mainWindows: [],
+      focusedWindow: null,
+    });
+    const appMenu = capturedTemplate.find((item) => item.role === 'appMenu');
+    appMenu.submenu.find((item) => item.id === 'check-for-updates').click();
+
+    expect(checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(createMainWindow).toHaveBeenCalledWith('freedom://settings/about/updates');
+  });
+
   test('Edit menu carries Find in Page with CmdOrCtrl+F on every platform', () => {
     for (const platform of ['darwin', 'win32', 'linux']) {
       const { capturedTemplate } = loadMenuModule(platform);
@@ -658,6 +715,19 @@ describe('menu', () => {
       expect(ids.indexOf('zoom-reset')).toBeLessThan(ids.indexOf('fullscreen'));
       expect(ids.indexOf('zoom-in')).toBeLessThan(ids.indexOf('zoom-out'));
     }
+  });
+
+  test('View menu names the toolbars action as Hide or Show, not a checkbox', () => {
+    const { mod } = loadMenuModule('linux');
+    const toolbarsItem = (toolbarsHidden) =>
+      findTopLabel(
+        mod.buildApplicationMenuTemplate({ platform: 'linux', toolbarsHidden }),
+        'View'
+      ).submenu.find((entry) => entry.id === 'hide-toolbars');
+
+    expect(toolbarsItem(false).label).toBe('Hide Toolbars');
+    expect(toolbarsItem(true).label).toBe('Show Toolbars');
+    expect(toolbarsItem(true).type).toBeUndefined();
   });
 
   test('zoom aliases get hidden rows, so no action is duplicated in the View menu', () => {
@@ -1049,6 +1119,38 @@ describe('History menu', () => {
     ctx.app.emit('browser-window-focus', {}, left);
     expect(items['history-back'].enabled).toBe(false);
     expect(items['history-forward'].enabled).toBe(true);
+  });
+
+  test('View → Show/Hide Toolbars follows the focused window and its toolbars changing', () => {
+    const left = makeWindow(1);
+    const right = makeWindow(2);
+    const ctx = loadMenuModule('linux', { mainWindows: [left, right], focusedWindow: right });
+    const label = () =>
+      findTopLabel(ctx.capturedTemplate, 'View').submenu.find((item) => item.id === 'hide-toolbars')
+        .label;
+
+    expect(label()).toBe('Hide Toolbars');
+
+    // Hiding the focused window's toolbars relabels it.
+    ctx.setToolbarsHidden(right, true);
+    expect(label()).toBe('Show Toolbars');
+
+    // Focusing a window with its toolbars showing relabels it back, and
+    // focusing the hidden one again flips it once more.
+    ctx.setFocusedWindow(left);
+    ctx.app.emit('browser-window-focus', {}, left);
+    expect(label()).toBe('Hide Toolbars');
+    ctx.setFocusedWindow(right);
+    ctx.app.emit('browser-window-focus', {}, right);
+    expect(label()).toBe('Show Toolbars');
+
+    // A background window's change leaves the focused window's label alone.
+    ctx.setToolbarsHidden(left, true);
+    ctx.setToolbarsHidden(left, false);
+    expect(label()).toBe('Show Toolbars');
+
+    ctx.setToolbarsHidden(right, false);
+    expect(label()).toBe('Hide Toolbars');
   });
 
   describe('Recently Closed', () => {

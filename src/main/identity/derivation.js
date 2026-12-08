@@ -6,6 +6,7 @@
  * - Ed25519 keys via SLIP-0010
  */
 
+const { createHash } = require('crypto');
 const { mnemonicToSeedSync, validateMnemonic, generateMnemonic } = require('@scure/bip39');
 const { wordlist } = require('@scure/bip39/wordlists/english.js');
 const { HDNodeWallet, Mnemonic } = require('ethers');
@@ -27,14 +28,43 @@ const PATHS = {
   RADICLE: "m/44'/73404'/0'/0'/0'",     // Radicle DID
   IPFS: "m/44'/73405'/0'/0'/0'",        // IPFS PeerID
 
-  // Swarm publisher keys (secp256k1) - dedicated namespace for feed signing
-  // One key per origin index: m/44'/73406'/{originIndex}'/0/0
+  // Swarm publisher keys (secp256k1) - dedicated namespace for feed signing.
+  // Counter-numbered (before #1155): m/44'/73406'/{originIndex}'/0/0
+  // Per site: m/44'/73406'/{a}'/{b}'/{c}'/{n}', see sitePublisherKeyPath
   SWARM_PUBLISHER: "m/44'/73406'",       // base path (without trailing segments)
+
+  // Page encryption keys (secp256k1) - one per site, for key agreement only.
+  // m/44'/73407'/{a}'/{b}'/{c}', where a, b, c come from the site's
+  // permission key (see siteEncryptionKeyPath)
+  SWARM_ENCRYPTION: "m/44'/73407'",      // base path (without trailing segments)
 };
 
+// Domain separation for the hash that turns a site into its key path. The
+// path, and so the key, must never change for a site: anything encrypted to
+// the key would become unreadable. Changing this string, the hash, or the
+// way the permission key is formed is therefore a breaking change. The label
+// is vendor-neutral on purpose: the Swarm provider API's encryption
+// extension (SWIP) specifies this recipe, so every browser that follows it
+// derives the same key for a site from the same recovery phrase.
+const SITE_ENCRYPTION_KEY_DOMAIN = 'swarm-provider/encryption-key/v1\n';
+
+// The same for a site's publisher keys (#1155): the recipe the Swarm
+// provider SWIP specifies, so a restored recovery phrase gives a site the
+// same signing keys, and so the same feeds, in any browser that follows it.
+// Changing it changes the owner of every feed those keys signed.
+const SITE_PUBLISHER_KEY_DOMAIN = 'swarm-provider/publisher-key/v1\n';
+
 // A wallet account at an explicit path may not sit on a key Freedom already
-// uses for something else: a dApp could then ask that key to sign.
-const RESERVED_WALLET_PATH_PREFIXES = ["m/44'/73404'", "m/44'/73405'", PATHS.SWARM_PUBLISHER];
+// uses for something else: a dApp could then ask that key to sign, and
+// Settings could export it. Every namespace in PATHS other than the user's
+// own m/44'/60' wallets belongs here, including the per-site encryption keys,
+// which must only ever be used for key agreement.
+const RESERVED_WALLET_PATH_PREFIXES = [
+  "m/44'/73404'",
+  "m/44'/73405'",
+  PATHS.SWARM_PUBLISHER,
+  PATHS.SWARM_ENCRYPTION,
+];
 const MAX_WALLET_PATH_DEPTH = 10;
 const MAX_WALLET_PATH_INDEX = 0x7fffffff;
 const INVALID_WALLET_PATH = "Enter a path like m/44'/60'/0'/0/0";
@@ -59,6 +89,12 @@ function readSeedSecret(secret) {
   }
   if (typeof passphrase !== 'string') {
     throw new Error('Passphrase must be text');
+  }
+  // A lone UTF-16 surrogate can't be encoded as UTF-8. ethers replaces it and
+  // derives an address, @scure/bip39 throws, so a preview could show a wallet
+  // that the vault then can't open. Refuse it here, before either runs.
+  if (!passphrase.isWellFormed()) {
+    throw new Error('Passphrase contains a character that cannot be used');
   }
   return { mnemonic, passphrase };
 }
@@ -97,6 +133,8 @@ function deriveAllKeys(secret) {
   // Derive Ed25519 keys via SLIP-0010
   const radicleKey = deriveEd25519Key(seed, PATHS.RADICLE);
   const ipfsKey = deriveEd25519Key(seed, PATHS.IPFS);
+  // The BIP-39 seed opens every key above; nothing needs it past here (K-1).
+  seed.fill(0);
 
   return {
     userWallet,
@@ -193,7 +231,7 @@ function deriveWalletAtPath(secret, path) {
     (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)
   );
   if (reserved) {
-    throw new Error("This path is reserved for Freedom's node and publishing keys");
+    throw new Error("This path is reserved for Freedom's node, publishing and encryption keys");
   }
   return deriveEthereumKey(secret, normalized);
 }
@@ -240,6 +278,75 @@ function derivePublisherKey(secret, originIndex) {
 }
 
 /**
+ * The derivation path of a site's encryption key. Three hardened indexes
+ * (93 bits) taken from a SHA-256 of the site's permission key, so that two
+ * sites practically never share a key, and the same recovery phrase gives
+ * the same key for a site on any device, with no stored index.
+ * @param {string} site - The site's permission key (e.g. 'myapp.eth')
+ * @returns {string} m/44'/73407'/{a}'/{b}'/{c}'
+ */
+function siteEncryptionKeyPath(site) {
+  return `${PATHS.SWARM_ENCRYPTION}/${siteHardenedIndexes(SITE_ENCRYPTION_KEY_DOMAIN, site)}`;
+}
+
+/**
+ * Three hardened path indexes for a site: the first three big-endian 32-bit
+ * words of SHA-256(domain + site), each with its top bit cleared.
+ * @returns {string} "{a}'/{b}'/{c}'"
+ */
+function siteHardenedIndexes(domain, site) {
+  if (typeof site !== 'string' || site.length === 0) {
+    throw new Error('Site must be a non-empty string');
+  }
+  const digest = createHash('sha256').update(domain + site, 'utf8').digest();
+  return [0, 4, 8].map((offset) => `${digest.readUInt32BE(offset) & 0x7fffffff}'`).join('/');
+}
+
+/**
+ * The derivation path of a site's publisher key number `index` (0 for the
+ * site's first app-scoped identity, 1 for its second, ...). Restoring the
+ * recovery phrase restores each one, found by trying index 0, 1, 2, ...
+ * @param {string} site - The site's permission key (e.g. 'myapp.eth')
+ * @param {number} index - The site's identity number
+ * @returns {string} m/44'/73406'/{a}'/{b}'/{c}'/{index}'
+ */
+function sitePublisherKeyPath(site, index) {
+  if (!Number.isInteger(index) || index < 0 || index > 0x7fffffff) {
+    throw new Error('Site key index must be an integer from 0 to 2^31 - 1');
+  }
+  return `${PATHS.SWARM_PUBLISHER}/${siteHardenedIndexes(SITE_PUBLISHER_KEY_DOMAIN, site)}/${index}'`;
+}
+
+/**
+ * Derive a site's publisher key number `index`: a secp256k1 key that signs
+ * the site's feeds and single-owner chunks (an app-scoped identity).
+ * Like every other key, it comes from the whole seed, passphrase included:
+ * a wallet with a BIP-39 passphrase gets its own site keys, so the keys
+ * follow the active wallet, and the words alone can't produce them. With no
+ * passphrase the seed is the words' own, so these keys are the SWIP's.
+ * @param {SeedSecret} secret
+ * @param {string} site - The site's permission key
+ * @param {number} index - The site's identity number
+ * @returns {Object} { privateKey, publicKey, address, path }
+ */
+function deriveSitePublisherKey(secret, site, index) {
+  return deriveEthereumKey(secret, sitePublisherKeyPath(site, index));
+}
+
+/**
+ * Derive a site's encryption key: a secp256k1 key used only for key
+ * agreement (ECDH) on behalf of that site, never for signing.
+ * Like every other key, it comes from the whole seed, passphrase included.
+ * @param {SeedSecret} secret
+ * @param {string} site - The site's permission key
+ * @returns {Object} { privateKey, publicKey, path }
+ */
+function deriveSiteEncryptionKey(secret, site) {
+  const { privateKey, publicKey, path } = deriveEthereumKey(secret, siteEncryptionKeyPath(site));
+  return { privateKey, publicKey, path };
+}
+
+/**
  * Get the BIP-39 seed (for direct use with SLIP-0010)
  * @param {SeedSecret} secret
  * @returns {Uint8Array} 64-byte seed
@@ -250,6 +357,7 @@ function getSeed(secret) {
 }
 
 module.exports = {
+  readSeedSecret,
   createMnemonic,
   isValidMnemonic,
   deriveAllKeys,
@@ -259,6 +367,10 @@ module.exports = {
   normalizeWalletPath,
   deriveWalletAtPath,
   derivePublisherKey,
+  siteEncryptionKeyPath,
+  deriveSiteEncryptionKey,
+  sitePublisherKeyPath,
+  deriveSitePublisherKey,
   getSeed,
   PATHS,
 };

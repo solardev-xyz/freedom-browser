@@ -12,6 +12,10 @@ const {
   deriveUserWallet,
   deriveWalletAtPath,
   normalizeWalletPath,
+  siteEncryptionKeyPath,
+  deriveSiteEncryptionKey,
+  sitePublisherKeyPath,
+  deriveSitePublisherKey,
   getSeed,
   PATHS,
 } = require('./derivation');
@@ -252,6 +256,94 @@ describe('derivation', () => {
 
     test('PATHS.SWARM_PUBLISHER is the expected base path', () => {
       expect(PATHS.SWARM_PUBLISHER).toBe("m/44'/73406'");
+      expect(PATHS.SWARM_ENCRYPTION).toBe("m/44'/73407'");
+    });
+  });
+
+  describe('deriveSitePublisherKey (#1155)', () => {
+    // Pinned, and the Swarm provider SWIP's test vectors: a site's publisher
+    // key owns its feeds, so it must never change. If this fails, the
+    // derivation changed.
+    test('derives the pinned keys for a site', () => {
+      const first = deriveSitePublisherKey(TEST_MNEMONIC, 'myapp.eth', 0);
+      expect(first.path).toBe("m/44'/73406'/407696474'/1227618452'/2121415264'/0'");
+      expect(first.address).toBe('0x503f3954CD2F37dc3d30C870BB0bfCAcEbe280e1');
+      const second = deriveSitePublisherKey(TEST_MNEMONIC, 'myapp.eth', 1);
+      expect(second.path).toBe("m/44'/73406'/407696474'/1227618452'/2121415264'/1'");
+      expect(second.address).toBe('0x2aF0A2C773114575eDd623248B01dc3392faB4F1');
+    });
+
+    test('differs by site and number, and from the counter-numbered and encryption keys', () => {
+      const key = deriveSitePublisherKey(TEST_MNEMONIC, 'myapp.eth', 0);
+      const others = [
+        deriveSitePublisherKey(TEST_MNEMONIC, 'other.eth', 0),
+        deriveSitePublisherKey(TEST_MNEMONIC, 'myapp.eth', 1),
+        derivePublisherKey(TEST_MNEMONIC, 0),
+        deriveSiteEncryptionKey(TEST_MNEMONIC, 'myapp.eth'),
+      ];
+      for (const other of others) {
+        expect(key.privateKey).not.toBe(other.privateKey);
+      }
+    });
+
+    test('a site\'s path is under the publisher namespace, six levels, all hardened', () => {
+      expect(sitePublisherKeyPath('https://app.example.com', 7)).toMatch(
+        /^m\/44'\/73406'\/\d+'\/\d+'\/\d+'\/7'$/
+      );
+    });
+
+    test('throws on an invalid mnemonic, site or number', () => {
+      expect(() => deriveSitePublisherKey('invalid', 'myapp.eth', 0)).toThrow('Invalid mnemonic');
+      expect(() => sitePublisherKeyPath('', 0)).toThrow('non-empty string');
+      for (const index of [-1, 1.5, 2 ** 31, '0', null]) {
+        expect(() => sitePublisherKeyPath('myapp.eth', index)).toThrow('Site key index');
+      }
+    });
+  });
+
+  describe('deriveSiteEncryptionKey (#991)', () => {
+    // Pinned: a site's key must never change, or everything encrypted to it
+    // becomes unreadable. If this fails, the derivation changed.
+    test('derives the pinned key for a site', () => {
+      const key = deriveSiteEncryptionKey(TEST_MNEMONIC, 'myapp.eth');
+      expect(key.path).toBe("m/44'/73407'/1359753964'/1747624480'/1277407076'");
+      expect(key.publicKey).toBe(
+        '0x035d600fe9b13fb91f71e00fb423c133ab67e809999712b67149bc86287d271d7e'
+      );
+      expect(key.privateKey).toMatch(/^0x[0-9a-f]{64}$/);
+    });
+
+    test('the path is three hardened indexes under the encryption namespace', () => {
+      const path = siteEncryptionKeyPath('https://app.example.com');
+      const match = path.match(/^m\/44'\/73407'\/(\d+)'\/(\d+)'\/(\d+)'$/);
+      expect(match).not.toBeNull();
+      for (const index of match.slice(1).map(Number)) {
+        expect(index).toBeLessThan(2 ** 31);
+      }
+    });
+
+    test('is the same for a site every time, and differs between sites', () => {
+      const a = deriveSiteEncryptionKey(TEST_MNEMONIC, 'myapp.eth');
+      expect(deriveSiteEncryptionKey(TEST_MNEMONIC, 'myapp.eth').privateKey).toBe(a.privateKey);
+      for (const site of ['myapp.eth.', 'other.eth', 'https://myapp.eth', 'bzz://' + 'a'.repeat(64)]) {
+        expect(deriveSiteEncryptionKey(TEST_MNEMONIC, site).privateKey).not.toBe(a.privateKey);
+      }
+      expect(deriveSiteEncryptionKey(TEST_MNEMONIC_24, 'myapp.eth').privateKey).not.toBe(a.privateKey);
+    });
+
+    test('is separate from the wallets and the publisher keys', () => {
+      const keys = deriveAllKeys(TEST_MNEMONIC);
+      const key = deriveSiteEncryptionKey(TEST_MNEMONIC, 'myapp.eth');
+      const others = [keys.userWallet, keys.beeWallet, derivePublisherKey(TEST_MNEMONIC, 0)];
+      for (const other of others) {
+        expect(key.privateKey).not.toBe(other.privateKey);
+      }
+    });
+
+    test('throws on an invalid mnemonic or an empty site', () => {
+      expect(() => deriveSiteEncryptionKey('invalid', 'myapp.eth')).toThrow('Invalid mnemonic');
+      expect(() => deriveSiteEncryptionKey(TEST_MNEMONIC, '')).toThrow('non-empty string');
+      expect(() => siteEncryptionKeyPath(null)).toThrow('non-empty string');
     });
   });
 
@@ -348,7 +440,25 @@ describe('derivation', () => {
       [derivePublisherKey(TEST_MNEMONIC, 0).path],
       ["m/44'/73406'/7'/0/0"],
       ["m/044'/073406'/7'/0/0"],
+      [PATHS.SWARM_ENCRYPTION],
+      [siteEncryptionKeyPath('myapp.eth')],
+      ["m/44'/73407'/0'/0'/0'"],
     ])('refuses the reserved path %s', (path) => {
+      expect(() => deriveWalletAtPath(HARDHAT_MNEMONIC, path)).toThrow('reserved');
+    });
+
+    test('refuses every Freedom key namespace in PATHS outside the wallet coin type', () => {
+      const namespaces = Object.values(PATHS).filter((p) => !p.startsWith("m/44'/60'/"));
+      expect(namespaces.length).toBeGreaterThan(0);
+      for (const namespace of namespaces) {
+        expect(() => deriveWalletAtPath(HARDHAT_MNEMONIC, namespace)).toThrow('reserved');
+        expect(() => deriveWalletAtPath(HARDHAT_MNEMONIC, `${namespace}/0'`)).toThrow('reserved');
+      }
+    });
+
+    test("refuses the site encryption key's own path, so it can never sign", () => {
+      const path = siteEncryptionKeyPath('myapp.eth');
+      expect(deriveSiteEncryptionKey(HARDHAT_MNEMONIC, 'myapp.eth').path).toBe(path);
       expect(() => deriveWalletAtPath(HARDHAT_MNEMONIC, path)).toThrow('reserved');
     });
 
@@ -430,6 +540,46 @@ describe('derivation', () => {
 
       expect(composed.userWallet.address).toBe(decomposed.userWallet.address);
       expect(hex(composed.radicleKey.publicKey)).toBe(hex(decomposed.radicleKey.publicKey));
+    });
+
+    test('changes each site encryption key too', () => {
+      const withIt = deriveSiteEncryptionKey(SECRET, 'myapp.eth');
+      expect(withIt.privateKey).not.toBe(
+        deriveSiteEncryptionKey(TEST_MNEMONIC, 'myapp.eth').privateKey
+      );
+      expect(withIt.privateKey).toBe(
+        deriveEthereumKey(SECRET, siteEncryptionKeyPath('myapp.eth')).privateKey
+      );
+    });
+
+    test('changes each site publisher key too, and no passphrase keeps the pinned one', () => {
+      const withIt = deriveSitePublisherKey(SECRET, 'myapp.eth', 0);
+      expect(withIt.address).not.toBe('0x503f3954CD2F37dc3d30C870BB0bfCAcEbe280e1');
+      expect(withIt.privateKey).toBe(
+        deriveEthereumKey(SECRET, sitePublisherKeyPath('myapp.eth', 0)).privateKey
+      );
+      expect(
+        deriveSitePublisherKey({ mnemonic: TEST_MNEMONIC, passphrase: '' }, 'myapp.eth', 0).address
+      ).toBe('0x503f3954CD2F37dc3d30C870BB0bfCAcEbe280e1');
+    });
+
+    test.each([
+      ['a lone low surrogate', '\udc00x'],
+      ['a lone high surrogate', 'x\ud800'],
+      ['a reversed pair', '\udc00\ud800'],
+    ])('refuses %s everywhere, so a preview never shows an unusable wallet', (_l, p) => {
+      const secret = { mnemonic: TEST_MNEMONIC, passphrase: p };
+      const message = 'Passphrase contains a character that cannot be used';
+      // ethers alone would answer an address here; @scure/bip39 would throw.
+      expect(() => deriveUserWallet(secret, 0)).toThrow(message);
+      expect(() => deriveWalletAtPath(secret, "m/44'/60'/0'/0/2")).toThrow(message);
+      expect(() => deriveAllKeys(secret)).toThrow(message);
+      expect(() => getSeed(secret)).toThrow(message);
+    });
+
+    test('accepts a well-formed surrogate pair (an emoji)', () => {
+      const secret = { mnemonic: TEST_MNEMONIC, passphrase: '\ud83d\udd11' };
+      expect(deriveAllKeys(secret).userWallet.address).toBe(deriveUserWallet(secret, 0).address);
     });
 
     test('still refuses reserved paths', () => {

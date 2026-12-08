@@ -25,11 +25,14 @@ export function hasEdgeSpace(passphrase) {
  * @param {boolean} enabled - The screen's switch
  * @param {string} passphrase
  * @param {string} confirm
- * @returns {'off'|'on'|'mismatch'} Switched on with nothing typed counts as off.
+ * @returns {'off'|'on'|'mismatch'|'invalid'} Switched on with nothing typed counts as off.
  */
 export function passphraseStatus(enabled, passphrase, confirm) {
   if (!enabled || (!passphrase && !confirm)) return 'off';
-  return passphrase === confirm ? 'on' : 'mismatch';
+  if (passphrase !== confirm) return 'mismatch';
+  // A lone UTF-16 surrogate (only reachable by pasting broken text) has no
+  // UTF-8 form; the vault refuses it, so say so here rather than at save.
+  return passphrase.isWellFormed() ? 'on' : 'invalid';
 }
 
 /**
@@ -41,6 +44,9 @@ export function passphraseStatus(enabled, passphrase, confirm) {
 export function passphraseNote(passphrase, confirm) {
   if (confirm && passphrase !== confirm) {
     return { text: "Passphrases don't match.", bad: true };
+  }
+  if (!passphrase.isWellFormed()) {
+    return { text: "This passphrase has a character that can't be used.", bad: true };
   }
   if (hasEdgeSpace(passphrase)) {
     return { text: 'Spaces at the start or end count as part of the passphrase.', bad: false };
@@ -62,7 +68,7 @@ export function passphraseBackupNote(passphrase) {
 /**
  * Wire up the passphrase screen, and every row elsewhere that shows its state.
  * @returns {{
- *   status: () => ('off'|'on'|'mismatch'),
+ *   status: () => ('off'|'on'|'mismatch'|'invalid'),
  *   isValid: () => boolean,
  *   value: () => string,
  *   reset: () => void,
@@ -98,8 +104,13 @@ export function setupPassphraseFields() {
 
     const current = status();
     statusRows.forEach((row) => {
-      row.textContent = { off: 'Off', on: 'On', mismatch: "Doesn't match" }[current];
-      row.classList.toggle('bad', current === 'mismatch');
+      row.textContent = {
+        off: 'Off',
+        on: 'On',
+        mismatch: "Doesn't match",
+        invalid: "Can't be used",
+      }[current];
+      row.classList.toggle('bad', current === 'mismatch' || current === 'invalid');
       row.classList.toggle('on', current === 'on');
     });
   };
@@ -126,7 +137,7 @@ export function setupPassphraseFields() {
 
   return {
     status,
-    isValid: () => status() !== 'mismatch',
+    isValid: () => status() === 'off' || status() === 'on',
     value: () => (status() === 'on' ? input.value : ''),
     reset() {
       enabled.checked = false;

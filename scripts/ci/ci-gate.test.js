@@ -2,9 +2,9 @@
  * Guard for the aggregate mechanisms in `.github/workflows/ci.yml`: the
  * `code-changed` and `renderer-changed` gates that decide which suites a
  * prose-only pull request skips, and the `ci-ok` job that is meant to
- * replace those individual job contexts in branch protection. That switch is
- * a settings change an admin still has to make: as of 2026-09-22 protection
- * names the ten job contexts, and not `ci-ok`.
+ * replace those individual job contexts in branch protection. As of
+ * 2026-11-24 it has: the `main` ruleset requires `ci-ok` alone and puts pull
+ * requests through a merge queue.
  *
  * Both are "never under-test" claims, and both fail silently when they are
  * wrong — a skipped job and a job nobody waits on are indistinguishable from a
@@ -303,9 +303,9 @@ describe('the triggers', () => {
     // only trigger that can produce a run there. Without it a queue run
     // reports no `ci-ok` and no `test` on the queue head at all, and every
     // queued pull request waits on checks that cannot arrive until the
-    // queue's own timeout evicts it. `release-process.md`'s "Next step: a
-    // merge queue" says enabling one is a settings change; this is the half
-    // that is not.
+    // queue's own timeout evicts it. `release-process.md`'s "The merge
+    // queue" says enabling one was a settings change; this is the half that
+    // is not.
     expect(covers('gh-readonly-queue/main/pr-400-0123456789ab')).toBe(false);
     expect(triggers()).toContain('merge_group');
   });
@@ -328,7 +328,7 @@ describe('the triggers', () => {
     // puts every `-rc.N` version bump straight onto it, §8 expects same-cycle
     // `fix(build): …` commits there, and a fix that does arrive as a pull
     // request still lands as a merge commit whose tree no `pull_request` run
-    // saw. §4 gates the pre-tag "CI is green" check on these runs off the
+    // saw. §5 gates every pre-tag "CI is green" check on these runs off the
     // Actions tab precisely because §8 makes the pull request into `main`
     // optional, so there is often no `gh pr checks` to ask instead.
     // Counted 2026-09-22 over the runs still in Actions retention,
@@ -451,14 +451,20 @@ describe('the gate jobs', () => {
     // result of a batch is the last tree that should be waved through as
     // prose — so every gate must answer "changed" on any event that is not a
     // `pull_request`, before it reaches the diff at all.
+    // Every output, not just the first: `code-changed` publishes both
+    // `code` and `full_matrix`, and a queue run that skipped the macOS jobs
+    // would be exactly as wrong as one that skipped everything.
     const defaultsToChanged = (gate) => {
       const block = jobs().get(gate);
-      const output = (block.match(/^ {6}([a-z]+): \$\{\{ steps\.filter\.outputs\./m) || [])[1];
-      if (!output) return false;
-      return new RegExp(
-        `if \\[ "\\$EVENT" != "pull_request" \\]; then[\\s\\S]*?` +
-          `echo "${output}=true" >> "\\$GITHUB_OUTPUT"[\\s\\S]*?exit 0`
-      ).test(block);
+      const outputs = [...block.matchAll(/^ {6}([a-z_]+): \$\{\{ steps\.filter\.outputs\./gm)].map(
+        (m) => m[1]
+      );
+      if (outputs.length === 0) return false;
+      const early = block.match(/if \[ "\$EVENT" != "pull_request" \]; then([\s\S]*?)exit 0/);
+      if (!early) return false;
+      return outputs.every((output) =>
+        early[1].includes(`echo "${output}=true" >> "$GITHUB_OUTPUT"`)
+      );
     };
     expect(GATES.map((gate) => [gate, defaultsToChanged(gate)])).toEqual(
       GATES.map((gate) => [gate, true])
@@ -489,5 +495,320 @@ describe('ci-ok', () => {
   it('goes red on a job that failed or was cancelled', () => {
     expect(jobs().get('ci-ok')).toContain('join(needs.*.result');
     expect(jobs().get('ci-ok')).toMatch(/"failure"[\s\S]*"cancelled"/);
+  });
+});
+
+describe('the macOS/Windows jobs on a pull request', () => {
+  // macOS runners are the workflow's bottleneck, so a pull request into `main`
+  // without the `full-ci` label runs only the Linux leg of `e2e-desktop` and skips the
+  // macOS-only jobs; the merge queue runs all of it. These pin that the
+  // narrowing is opt-out-able, fails open, and never reaches a queue run.
+  const block = (name) => {
+    const found = jobs().get(name);
+    expect(found).toBeTruthy();
+    return found;
+  };
+  const gateScript = () => block('code-changed');
+
+  it('skip the macOS-only jobs on the full_matrix output', () => {
+    for (const name of ['e2e-agent', 'e2e-automation']) {
+      expect(block(name)).toMatch(
+        /^ {4}if: \$\{\{ !cancelled\(\) && needs\.code-changed\.outputs\.full_matrix != 'false' \}\}$/m
+      );
+    }
+  });
+
+  it("narrow e2e-desktop to Linux only on a positive full_matrix == 'false'", () => {
+    const os = block('e2e-desktop').match(/^ {8}os: (.*)$/m);
+    expect(os).toBeTruthy();
+    expect(os[1]).toBe(
+      `\${{ fromJSON(needs.code-changed.outputs.full_matrix == 'false' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}`
+    );
+  });
+
+  it('read the full-ci label live, so a re-run after labelling picks it up', () => {
+    // A re-run replays the original event payload; only an API read sees a
+    // label added since.
+    expect(gateScript()).toMatch(/gh api "repos\/\$GH_REPO\/pulls\/\$PR_NUMBER"/);
+    expect(gateScript()).toContain(`any(.labels[]; .name == "full-ci")`);
+    expect(gateScript()).toMatch(/^ {6}pull-requests: read$/m);
+  });
+
+  it('fail open when the label lookup errors', () => {
+    expect(gateScript()).toMatch(/else\n\s+echo "::warning::[^\n]*"\n\s+labelled=true\n/);
+  });
+
+  it('keep labelled prose-only pull requests skipping the macOS jobs', () => {
+    expect(gateScript()).toMatch(
+      /echo "code=false" >> "\$GITHUB_OUTPUT"\n(?:\s+#.*\n)*\s+labelled=false\n/
+    );
+  });
+
+  // Run the gate's real script under bash with `gh` and `git` stubbed, so the
+  // decision table is pinned by what the script does, not by its text.
+  const runGate = ({
+    event = 'pull_request',
+    base,
+    label = false,
+    labelError = false,
+    changed,
+  }) => {
+    const { spawnSync } = require('child_process');
+    const os = require('os');
+    const script = workflow.match(
+      /^ {6}- name: Decide whether anything outside the docs changed\n[\s\S]*?^ {8}run: \|\n((?: {10}.*\n|\n)+)/m
+    );
+    expect(script).toBeTruthy();
+    const body = script[1].replace(/^ {10}/gm, '');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-gate-'));
+    try {
+      const bin = path.join(dir, 'bin');
+      fs.mkdirSync(bin);
+      fs.writeFileSync(
+        path.join(bin, 'gh'),
+        labelError ? '#!/bin/sh\nexit 1\n' : `#!/bin/sh\necho ${label}\n`,
+        { mode: 0o755 }
+      );
+      fs.writeFileSync(
+        path.join(bin, 'git'),
+        `#!/bin/sh\n[ "$1" = diff ] && printf '%s\\n' ${changed.map((f) => `'${f}'`).join(' ')}\nexit 0\n`,
+        { mode: 0o755 }
+      );
+      const output = path.join(dir, 'output');
+      fs.writeFileSync(output, '');
+      const result = spawnSync('bash', ['-c', body], {
+        env: {
+          PATH: `${bin}:${process.env.PATH}`,
+          EVENT: event,
+          BASE: base,
+          PR_NUMBER: '1',
+          GH_REPO: 'o/r',
+          GITHUB_OUTPUT: output,
+        },
+        encoding: 'utf8',
+      });
+      expect(result.status).toBe(0);
+      return Object.fromEntries(
+        fs
+          .readFileSync(output, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => line.split('='))
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  (process.platform === 'win32' ? it.skip : it)(
+    'narrow only a pull request into main, the one base with a merge queue',
+    () => {
+      const code = ['src/main/index.js'];
+      expect(runGate({ base: 'main', changed: code }).full_matrix).toBe('false');
+      expect(runGate({ base: 'main', label: true, changed: code }).full_matrix).toBe('true');
+      expect(runGate({ base: 'main', labelError: true, changed: code }).full_matrix).toBe('true');
+      // `release/**` and `hotfix/**` have no queue and `release.yml` does not
+      // gate on CI, so their pull requests keep macOS/Windows on their own run.
+      for (const base of ['release/0.9.0', 'hotfix/0.8.5.1']) {
+        expect(runGate({ base, changed: code })).toEqual({ code: 'true', full_matrix: 'true' });
+      }
+      // Prose only still skips everything, whatever the base.
+      expect(runGate({ base: 'release/0.9.0', changed: ['docs/x.md'] })).toEqual({
+        code: 'false',
+        full_matrix: 'false',
+      });
+      expect(runGate({ event: 'merge_group', base: '', changed: [] })).toEqual({
+        code: 'true',
+        full_matrix: 'true',
+      });
+    }
+  );
+
+  it('do not trigger on labeled, which would cancel the run in flight', () => {
+    // `labeled` fires for any label and shares the concurrency group with the
+    // run for the head commit, so adding one would cancel and duplicate it.
+    const on = withoutComments.match(/^on:\n([\s\S]*?)^[a-z]/m);
+    const pr = on[1].match(/^ {2}pull_request:[ \t]*\n((?: {4,}\S.*\n)*)/m);
+    expect(pr ? pr[1] : '').not.toMatch(/labeled/);
+  });
+});
+
+describe('the self-hosted Linux runners', () => {
+  // The project's own runners (`freedom-linux`) take the Linux jobs only on
+  // `merge_group`, `push` and `workflow_dispatch`. This pins what *this*
+  // repository's ci.yml does. It is not a defence against a fork: a
+  // `pull_request` run uses the pull request's own copy of the workflow (and
+  // of this test), so a fork can route itself to the runners whatever this
+  // file says. What stops that is the "Approve and run" step for outside
+  // contributors; see the top of `jobs:` in ci.yml and
+  // https://github.com/solardev-xyz/freedom-browser/issues/1332.
+  const SELF_HOSTED_JOBS = [
+    'code-changed',
+    'ci-ok',
+    'e2e-browser',
+    'e2e-live',
+    'e2e-renderer',
+    'e2e-settings-wallet',
+    'packed-asar-contents',
+    'renderer-changed',
+    'test',
+  ];
+  const SELF_HOSTED_MATRIX_JOBS = ['native-addons'];
+  // The container cannot host the first three: an AppArmor profile load on
+  // the host, user namespaces for the preview-network-isolation
+  // qualification, and `pip` for zizmor-action's install. `myotis-native-e2e`
+  // has not been qualified on the self-hosted runners yet.
+  const HOSTED_ONLY_JOBS = ['e2e-agent-linux', 'e2e-desktop', 'myotis-native-e2e', 'zizmor'];
+  // The events routed to the self-hosted runners. Not "reviewed": a queued
+  // pull request runs there whether or not anyone approved it.
+  const ROUTED = ['merge_group', 'push', 'workflow_dispatch'];
+
+  // GitHub-hosted runner labels are single strings of this shape. Anything
+  // else (a custom label such as `freedom-linux` on its own, an array, an
+  // unknown string) counts as self-hosted, so a new spelling can't slip past
+  // a check that only looked for the word `self-hosted`.
+  const isGitHubHosted = (label) =>
+    typeof label === 'string' && /^(ubuntu|macos|windows)-[a-z0-9.-]+$/.test(label);
+
+  const runsOn = (name) => {
+    const block = jobs().get(name);
+    expect(block).toBeTruthy();
+    const found = block.match(/^ {4}runs-on: (.*)$/m);
+    expect(found).toBeTruthy();
+    return found[1];
+  };
+
+  // The `os` values a job's matrix can take: literal entries, plus every
+  // quoted label inside an expression-valued `os:` (e2e-desktop's).
+  const matrixOses = (name) =>
+    [
+      ...jobs()
+        .get(name)
+        .matchAll(/^ {8,12}(?:- )?os: (.*)$/gm),
+    ].flatMap((m) =>
+      m[1].startsWith('${{') ? [...m[1].matchAll(/"([^"]+)"/g)].map((q) => q[1]) : [m[1]]
+    );
+
+  // Evaluates the small subset of the Actions expression language the
+  // runs-on lines use (`contains`, `fromJSON`, `&&`, `||`, `==`, string
+  // literals, `github.event_name`, `matrix.os`), so the test checks what each
+  // line resolves to rather than only its text. Anything outside the subset
+  // throws instead of evaluating to something plausible.
+  const resolve = (value, { event, os }) => {
+    const expr = value.match(/^\$\{\{ (.*) \}\}$/);
+    if (!expr) return value;
+    const js = expr[1]
+      .replace(/\bfromJSON\(('[^']*')\)/g, 'JSON.parse($1)')
+      .replace(/\bcontains\(/g, 'contains(')
+      .replace(/\bgithub\.event_name\b/g, 'event')
+      .replace(/\bmatrix\.os\b/g, 'os');
+    const leftover = js
+      .replace(/'[^']*'/g, '')
+      .replace(/\b(JSON\.parse|contains|event|os)\b/g, '')
+      .replace(/&&|\|\||==|[(),\s]/g, '');
+    if (leftover) throw new Error(`unsupported expression: ${expr[1]}`);
+    const contains = (list, item) => Array.isArray(list) && list.includes(item);
+    return new Function('contains', 'event', 'os', `return (${js});`)(contains, event, os);
+  };
+
+  const EVENTS = [...ROUTED, 'pull_request', 'pull_request_target', 'schedule', 'workflow_run'];
+
+  // Every label a job can resolve to on `event`, one per matrix os.
+  const labelsOn = (name, event) => {
+    const oses = matrixOses(name);
+    return (oses.length ? oses : [undefined]).map((os) => resolve(runsOn(name), { event, os }));
+  };
+
+  it('are reached by exactly the jobs the containers were qualified for', () => {
+    const reaching = [...jobs().keys()].filter((name) =>
+      EVENTS.some((event) => labelsOn(name, event).some((label) => !isGitHubHosted(label)))
+    );
+    expect(reaching.sort()).toEqual([...SELF_HOSTED_JOBS, ...SELF_HOSTED_MATRIX_JOBS].sort());
+    const named = [...jobs().keys()].filter((name) =>
+      /self-hosted|freedom-linux/.test(runsOn(name))
+    );
+    expect(named.sort()).toEqual(reaching.sort());
+  });
+
+  it.each(SELF_HOSTED_JOBS)('%s runs on freedom-linux only for the routed events', (name) => {
+    for (const event of EVENTS) {
+      const label = resolve(runsOn(name), { event });
+      if (ROUTED.includes(event)) expect(label).toEqual(['self-hosted', 'freedom-linux']);
+      else expect(label).toBe('ubuntu-latest');
+    }
+  });
+
+  it.each(SELF_HOSTED_MATRIX_JOBS)(
+    '%s switches only its ubuntu-latest entry, and only for the routed events',
+    (name) => {
+      const oses = matrixOses(name);
+      expect(oses).toContain('ubuntu-latest');
+      for (const os of oses) {
+        for (const event of EVENTS) {
+          const label = resolve(runsOn(name), { event, os });
+          if (os === 'ubuntu-latest' && ROUTED.includes(event)) {
+            expect(label).toEqual(['self-hosted', 'freedom-linux']);
+          } else {
+            expect(label).toBe(os);
+          }
+        }
+      }
+    }
+  );
+
+  it.each(HOSTED_ONLY_JOBS)('%s stays on GitHub-hosted runners', (name) => {
+    expect(runsOn(name)).not.toMatch(/self-hosted|freedom-linux/);
+    for (const event of EVENTS) {
+      for (const label of labelsOn(name, event)) {
+        expect([event, label, isGitHubHosted(label)]).toEqual([event, label, true]);
+      }
+    }
+  });
+
+  it('resolve to a GitHub-hosted label on every event outside the routed three', () => {
+    for (const name of jobs().keys()) {
+      for (const event of EVENTS.filter((e) => !ROUTED.includes(e))) {
+        for (const label of labelsOn(name, event)) {
+          expect([name, event, isGitHubHosted(label)]).toEqual([name, event, true]);
+        }
+      }
+    }
+  });
+
+  it('are used by no other workflow', () => {
+    const dir = path.join(repoRoot, '.github/workflows');
+    for (const file of fs.readdirSync(dir)) {
+      if (file === 'ci.yml') continue;
+      const lines = fs.readFileSync(path.join(dir, file), 'utf8').split('\n');
+      // Every literal runs-on, and every matrix `os`/`runner` a runs-on
+      // expression can pick, must be a GitHub-hosted label. Only those lines:
+      // an artifact may well be named `freedom-linux-…`.
+      for (const line of lines) {
+        const runs = line.match(/^\s*runs-on: (.*)$/);
+        if (runs) {
+          const value = runs[1].trim();
+          if (value.startsWith('${{')) {
+            expect([file, value]).toEqual([
+              file,
+              expect.stringMatching(/^\$\{\{ matrix\.(os|runner) \}\}$/),
+            ]);
+          } else {
+            expect([file, value, isGitHubHosted(value)]).toEqual([file, value, true]);
+          }
+        }
+        const entry = line.match(/^\s*(?:- )?(?:os|runner): (.*)$/);
+        if (entry) {
+          const values = entry[1].trim().startsWith('[')
+            ? entry[1]
+                .replace(/[[\]]/g, '')
+                .split(',')
+                .map((v) => v.trim())
+            : [entry[1].trim()];
+          for (const value of values) {
+            expect([file, value, isGitHubHosted(value)]).toEqual([file, value, true]);
+          }
+        }
+      }
+    }
   });
 });

@@ -17,15 +17,37 @@ const MAX_RESPONSE = 16 * 1024 * 1024;
 const MAX_ACTIVE = 8;
 const MAX_LOG_LINE = 64 * 1024;
 const MAX_ERROR_MESSAGE = 500;
-// A wide log scan gets a longer quorum budget than an interactive read would:
-// a full-history answer can take seconds. It fits the bridge's 120 s deadline
-// with room for the router's own handling.
+// A wide log scan gets a longer quorum and Direct budget than an interactive
+// read would: a full-history answer can take seconds. Known limit, not a safe
+// margin: Ant hangs up on any chain request after 30 s since v0.5.80
+// (`RPC_REQUEST_TIMEOUT`, freedom-hq/ant#343) and halves its log window on
+// that as on a range limit. This budget equals that 30 s, and the router may
+// spend up to two of it (chain-data-router.js LOG_SCAN_QUORUM_BUDGETS) on
+// quorum rounds before Direct is asked, so when a hung member makes the
+// quorum time out, Direct's answer arrives after Ant has gone and only the
+// bridge's 120 s deadline bounds it.
+// Lowering this alone does not fix that (two rounds plus Direct must fit in
+// 30 s); see docs/ant-chain-bridge.md, "Log scans: the quorum where it can
+// verify, direct RPC beyond it".
 const LOG_SCAN_QUORUM_TIMEOUT_MS = 30000;
 
-// Ant v0.5.77 `is_range_limit_error` (crates/ant-chain/src/discover.rs,
-// unchanged since v0.5.45): its eth_getLogs scan shrinks the window only when
-// the error message contains one of these needles, and aborts
-// owned-batch/chequebook recovery otherwise.
+// Ant v0.5.80 `is_range_limit_error` (crates/ant-chain/src/discover.rs): its
+// eth_getLogs scan shrinks the window only when the error message contains one
+// of these needles and none of the rate-limit ones below, and aborts
+// owned-batch/chequebook recovery otherwise. The needles are unchanged since
+// v0.5.45; the rate-limit exclusion is new in v0.5.80 (a narrower window does
+// not help against a throttle).
+const ANT_LOG_SCAN_RATE_LIMIT_NEEDLES = Object.freeze([
+  'rate limit',
+  'rate-limit',
+  'ratelimit',
+  'rate limited',
+  'too many requests',
+  'request rate',
+  'requests per',
+  'per second',
+  'request limit',
+]);
 const ANT_LOG_SCAN_SHRINK_NEEDLES = Object.freeze([
   'block range',
   'range',
@@ -44,6 +66,7 @@ const ANT_LOG_SCAN_SHRINK_NEEDLES = Object.freeze([
 function antShrinksLogScanOn(message) {
   if (typeof message !== 'string') return false;
   const lower = message.toLowerCase();
+  if (ANT_LOG_SCAN_RATE_LIMIT_NEEDLES.some((needle) => lower.includes(needle))) return false;
   return ANT_LOG_SCAN_SHRINK_NEEDLES.some((needle) => lower.includes(needle));
 }
 
@@ -146,13 +169,19 @@ function sanitizeErrorMessage(message) {
 // request", Colibri's RPC and publicnode below 50k), publicnode's gateway
 // ("exceed maximum block range: 50000"), dRPC's free plan ("ranges over 10000
 // blocks are not supported"), Alchemy-style ("up to a 10000 block range",
-// "up to a 2K block range"). A cap on the number of results or logs is not a
-// block range and is not read as one.
+// "up to a 2K block range"). Measured 2026-11-09 (#596): Nethermind now says
+// "Logs request reads 50001 blocks without the log index, over the maximum
+// of 10000 per request" (publicnode below 50k; RangeLimitedLogFinder's
+// Receipt.MaxBlockDepth check). It names no unit after the cap, so only that
+// exact sentence is read, not any "maximum of N per request" near "blocks".
+// A cap on the number of results or logs is not a block range and is not
+// read as one.
 const BLOCK_RANGE_CAP_TEXT = [
   /maximum of ([\d,]+)(k?) blocks?\b/i,
   /max(?:imum)? (?:allowed )?block range(?: is)?:? ?([\d,]+)(k?)\b/i,
   /(?:up to|limited to) an? ([\d,]+)(k?)[ -]?(?:blocks? )?range/i,
   /ranges? (?:over|above|greater than|larger than|wider than) ([\d,]+)(k?) blocks?\b/i,
+  /\breads [\d,]+ blocks without the log index, over the maximum of ([\d,]+)(k?) per request\b/i,
 ];
 
 // Wordings about the size of the answer rather than of the block range.
@@ -184,31 +213,47 @@ function logScanRangeCap(error, span = null) {
   return null;
 }
 
-// Router options for Ant's eth_getLogs (window-halving) scans. Only two
-// independent providers that agree answer them: the RPC quorum, or, for a
-// span wider than the quorum can verify, Blockscout's log index paired with
-// one RPC endpoint (#529, the router's blockscout source). A log Ant does not
-// receive is the one failure Ant cannot detect (it re-reads every batch and
-// chequebook it finds), so a scan takes no single endpoint's word for a
-// range, and there is no Direct tier. Myotis serves no logs. Colibri proves
-// only the logs it returns, not that none are missing, and answers a range
-// its RPC refuses ("Block range 32059916 exceeds the maximum of 10000
-// blocks") with only the most recent blocks' logs, so Ant would read a
-// whole-history scan as empty (#496).
+// Router options for Ant's eth_getLogs (window-halving) scans. They follow
+// the Gnosis read order like every other read, without Myotis and Colibri:
+// Myotis serves no logs, and Colibri proves only the logs it returns, not
+// that none are missing, and answers a range its RPC refuses ("Block range
+// 32059916 exceeds the maximum of 10000 blocks") with only the most recent
+// blocks' logs, so Ant would read a whole-history scan as empty (#496).
+//
+// The RPC quorum verifies every span it can (each endpoint within its learned
+// cap). A span m endpoints have answered stays the quorum's even when it
+// fails (members disagreeing, down or hanging): Ant is refused and retries,
+// as without Direct. A span no quorum is known to serve, a wallet's first scan
+// or a catch-up after more than about 14 hours offline, goes to Direct (#596):
+// one endpoint, in practice rpc.gnosischain.com, the only keyless Gnosis RPC
+// that serves the full history in one query, so Ant reads it in seconds rather
+// than window by window for most of an hour. That answer is unverified: a log
+// the endpoint leaves out is the one failure Ant cannot detect (it re-reads
+// every batch and chequebook it finds through verified reads, so an added one
+// is caught). Blockscout's log index was the second full-history source that
+// let two providers agree on such a span (#529) until it began refusing
+// scripted clients (2026-11-06). A read order without Direct keeps these scans
+// verified, window by window.
 const LOG_SCAN_ROUTER_OPTIONS = Object.freeze({
-  excludeSources: Object.freeze(['myotis', 'colibri', 'direct']),
-  includeSources: Object.freeze(['blockscout']),
+  excludeSources: Object.freeze(['myotis', 'colibri']),
   quorumTimeoutMs: LOG_SCAN_QUORUM_TIMEOUT_MS,
+  directTimeoutMs: LOG_SCAN_QUORUM_TIMEOUT_MS,
   rankError: rankLogScanError,
   rangeCapOf: logScanRangeCap,
 });
 
-// Whether a failed log scan failed because the configuration leaves no RPC
-// quorum at all (fewer endpoints than the quorum size, or no quorum in the
-// read order), rather than because endpoints are down for now.
+// Whether a failed log scan failed because the configuration leaves it no
+// source at all (neither "quorum" nor "direct" in the read order, or a quorum
+// short of distinct providers with no Direct after it), rather than because
+// endpoints are down for now. The router's quorum-short text goes on after
+// "endpoints" (chain-data-router.js quorumShortError); only its opening words
+// are matched.
 function logScanQuorumMissing(error) {
   const message = typeof error?.message === 'string' ? error.message : '';
-  return /RPC quorum needs \d+ endpoints|No chain source left for eth_getLogs/.test(message);
+  return (
+    /No chain source left for eth_getLogs/.test(message) ||
+    (/RPC quorum needs \d+ endpoints/.test(message) && !/\bdirect: /.test(message))
+  );
 }
 
 // The JSON-RPC error Ant receives for a failed routed request. This is the
@@ -231,6 +276,8 @@ function antErrorReply(method, error) {
     !antShrinksLogScanOn(detail)
   ) {
     detail = `query timeout (${detail})`;
+    // Since v0.5.80 a rate-limit wording anywhere in it stops Ant halving.
+    if (!antShrinksLogScanOn(detail)) detail = 'query timeout';
   } else if (
     method === 'eth_getLogs' &&
     rankLogScanError(error) === RANK.ENDPOINT &&
@@ -258,8 +305,9 @@ function antErrorReply(method, error) {
 }
 
 // How long a transaction's receipt lookups may fail and still reach Ant as
-// "not mined yet". Ant v0.5.77's `wait_for_receipt` polls for 60 s with a
-// backoff capped at 8 s, so past 40 s at least one more poll lands before its
+// "not mined yet". Ant v0.5.80's `wait_for_receipt` polls for 60 s with a
+// backoff capped at 8 s (plus up to 10 s for a poll still open at its
+// deadline), so past 40 s at least one more poll lands before its
 // deadline and gets the real chain error, instead of Ant reporting a mined
 // transaction as "never mined" after a lasting read outage. Measured from the
 // first lookup of the hash, which is when Ant's own deadline starts.
@@ -325,9 +373,20 @@ async function startAntChainBridge({
     wait.inFlight += 1;
     return wait;
   }
+  // Every answer closes its connection, so Ant never reuses one. Ant's HTTP
+  // client keeps idle connections for 90 s and sends on them again; a request
+  // it sends just as the server drops the idle connection is reset, and Ant
+  // fails the whole funding step it was waiting on, after the step's
+  // transaction was sent (#992). Its receipt poll after a 2 s sleep met the
+  // 1 s keep-alive timeout plus Node's 1 s buffer on about one poll in six.
+  // A new loopback connection per request costs next to nothing.
   function send(res, status, body) {
     if (res.destroyed || res.writableEnded) return;
-    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.writeHead(status, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+      Connection: 'close',
+    });
     res.end(JSON.stringify(body));
   }
   const server = http.createServer(async (req, res) => {
@@ -461,7 +520,7 @@ async function startAntChainBridge({
         return;
       }
       // No addresses, calldata, signed transactions, URLs or upstream messages.
-      const source = ['myotis', 'colibri', 'quorum', 'blockscout', 'direct'].includes(answer.source)
+      const source = ['myotis', 'colibri', 'quorum', 'direct'].includes(answer.source)
         ? answer.source
         : 'unknown';
       // One line per Ant chain read (hundreds during a startup scan): verbose
@@ -475,8 +534,9 @@ async function startAntChainBridge({
         now() - receiptWait.first < receiptGraceMs &&
         !receiptFailureIsPermanent(error)
       ) {
-        // Ant v0.5.77 `wait_for_receipt` (crates/ant-chain/src/tx.rs) gives up
-        // on the first JSON-RPC error, even a passing one, and reports a
+        // Ant v0.5.80 `wait_for_receipt` (crates/ant-chain/src/tx.rs) polls on
+        // through transport errors (freedom-hq/ant#342) but still gives up on
+        // the first JSON-RPC error, even a passing one, and reports a
         // transaction it already sent as failed (#614: Colibri cannot prove a
         // receipt until the block after it exists). Null is "no receipt yet":
         // Ant polls again with its own backoff, and its one-shot receipt reads
@@ -498,20 +558,30 @@ async function startAntChainBridge({
           receiptWaits.delete(receiptHash);
         const { code, message, data } = antErrorReply(method, error);
         fail(code, message, data);
-        log.warn(
-          `[Ant chain] ${
-            READ_METHODS.has(method) || method === 'eth_sendRawTransaction' ? method : 'request'
-          } failed (${code})`
-        );
+        if (method === 'eth_getLogs' && rankLogScanError(error) === RANK.REQUEST) {
+          // A window wider than an endpoint (or, once its cap is learned,
+          // the router) serves. Ant halves it and doubles the next one after
+          // an answer, so a scan meets one of these per window: verbose, like
+          // the reads they pace (#511, #596). A scan that fails anyway is
+          // still logged by Ant itself ("rediscovery scan failed").
+          log.verbose(`[Ant chain] eth_getLogs window too wide (${code}), Ant narrows it`);
+        } else {
+          log.warn(
+            `[Ant chain] ${
+              READ_METHODS.has(method) || method === 'eth_sendRawTransaction' ? method : 'request'
+            } failed (${code})`
+          );
+        }
         if (method === 'eth_getLogs' && !warnedNoLogQuorum && logScanQuorumMissing(error)) {
           // Ant only sees an error it does not halve on, ends the scan and
           // retries later, forever: say once why its batches and chequebook
           // are not being found.
           warnedNoLogQuorum = true;
           log.warn(
-            '[Ant chain] eth_getLogs is answered by the RPC quorum only, and none is configured ' +
-              'for Gnosis: add RPC endpoints (at least the quorum size, m) and keep "quorum" in ' +
-              "the read order, or Ant cannot find its postage batches or chequebook"
+            '[Ant chain] eth_getLogs has no source for Gnosis: keep "direct", or "quorum" with ' +
+              'RPC endpoints at at least the quorum size (m) of distinct providers (URLs at one ' +
+              'provider count once), in the read order, or Ant cannot find its postage batches ' +
+              'or chequebook'
           );
         }
       }
@@ -528,7 +598,6 @@ async function startAntChainBridge({
   });
   server.requestTimeout = timeoutMs;
   server.headersTimeout = Math.min(10000, timeoutMs);
-  server.keepAliveTimeout = 1000;
   server.maxConnections = 16;
   await new Promise((resolve, reject) => {
     server.once('error', reject);
@@ -605,6 +674,7 @@ module.exports = {
   rankLogScanError,
   logScanRangeCap,
   antErrorReply,
+  logScanQuorumMissing,
   LOG_SCAN_ROUTER_OPTIONS,
   LOG_SCAN_ERROR_RANK: RANK,
   ANT_LOG_SCAN_SHRINK_NEEDLES,

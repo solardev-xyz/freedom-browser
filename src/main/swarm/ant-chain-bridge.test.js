@@ -149,14 +149,14 @@ test('range-limit and timeout failures keep wording Ant shrinks its log scan on'
   expect(antShrinks(timedOut.body.error.message)).toBe(true);
 });
 
-test('Ant reads are background work, and only the RPC quorum answers its log scans', async () => {
+test('Ant reads are background work, and its log scans skip Myotis and Colibri', async () => {
   await post(bridge.url, rpc('eth_getLogs', [{}]));
   expect(router.request).toHaveBeenLastCalledWith(100, 'eth_getLogs', [{}], {
     signal: expect.any(AbortSignal),
     background: true,
-    excludeSources: ['myotis', 'colibri', 'direct'],
-    includeSources: ['blockscout'],
+    excludeSources: ['myotis', 'colibri'],
     quorumTimeoutMs: 30000,
+    directTimeoutMs: 30000,
     rankError: rankLogScanError,
     rangeCapOf: logScanRangeCap,
   });
@@ -334,6 +334,27 @@ test.each([
     'Block range 50000 exceeds the maximum of 10000 blocks per logs request. Use a narrower fromBlock/toBlock range or increase Receipt.MaxBlockDepth.',
     10000,
   ],
+  [
+    'Nethermind without the log index (publicnode, 2026-11-09)',
+    -32602,
+    'Logs request reads 50001 blocks without the log index, over the maximum of 10000 per request. Use a narrower fromBlock/toBlock range or increase Receipt.MaxBlockDepth.',
+    10000,
+  ],
+  // Only Nethermind's own sentence is read: a "maximum of N per request"
+  // elsewhere may cap results, not blocks.
+  ['a bare per-request maximum', -32005, 'over the maximum of 10000 per request', null],
+  [
+    'a result cap after a block count',
+    -32005,
+    'Scanned 20000 blocks; results are capped at the maximum of 10000 per request',
+    null,
+  ],
+  [
+    'a log cap in a block-read sentence',
+    -32005,
+    'Logs request scanned 50001 blocks and returned more logs than the maximum of 10000 per request',
+    null,
+  ],
   ['dRPC free plan', 35, 'ranges over 10000 blocks are not supported on free plan', 10000],
   [
     'Colibri gnosis1 (Alchemy-style)',
@@ -383,26 +404,74 @@ test.each([
   expect(logScanRangeCap(Object.assign(new Error(message), { code }), span)).toBe(cap);
 });
 
-test('says once why log scans fail when no RPC quorum is configured (R1-M3)', async () => {
+test('a window too wide is logged quietly; other log scan failures still warn (#596)', async () => {
+  const filter = [{ fromBlock: '0x1', toBlock: '0x2' }];
+  const fails = (message, code) =>
+    router.request.mockRejectedValueOnce(Object.assign(new Error(message), { code }));
+  // The router's own refusal once it knows the caps, and an endpoint's
+  // range limit that names the query's size: Ant narrows its window.
+  fails('query exceeds max block range 10000', -32005);
+  fails('exceed maximum block range: 50000', -32701);
+  for (let i = 0; i < 2; i += 1) {
+    const response = await post(bridge.url, rpc('eth_getLogs', filter));
+    expect(antShrinksLogScanOn(response.body.error.message)).toBe(true);
+  }
+  expect(log.verbose.mock.calls).toEqual([
+    ['[Ant chain] eth_getLogs window too wide (-32005), Ant narrows it'],
+    ['[Ant chain] eth_getLogs window too wide (-32701), Ant narrows it'],
+  ]);
+  expect(log.warn).not.toHaveBeenCalled();
+
+  // A reply that may be a range cap or a throttle, a timeout, an endpoint
+  // failure, and a range limit on another method all still warn.
+  fails(
+    'Logs request reads 50001 blocks without the log index, over the maximum of 10000 per request.',
+    -32602
+  );
+  fails('query timeout exceeded', -32000);
+  fails('the method eth_getLogs does not exist/is not available', -32601);
+  for (let i = 0; i < 3; i += 1) await post(bridge.url, rpc('eth_getLogs', filter));
+  fails('query exceeds max block range 10000', -32005);
+  await post(bridge.url, rpc('eth_call', [{}, 'latest']));
+  expect(log.warn.mock.calls).toEqual([
+    ['[Ant chain] eth_getLogs failed (-32602)'],
+    ['[Ant chain] eth_getLogs failed (-32000)'],
+    ['[Ant chain] eth_getLogs failed (-32601)'],
+    ['[Ant chain] eth_call failed (-32005)'],
+  ]);
+  expect(log.verbose).toHaveBeenCalledTimes(2);
+});
+
+test('says once why log scans fail when no source is configured (R1-M3)', async () => {
   const filter = [{ fromBlock: '0x1', toBlock: '0x2' }];
   router.request.mockRejectedValue(new Error('No RPC quorum available for eth_getLogs'));
   await post(bridge.url, rpc('eth_getLogs', filter));
   // Endpoints down for now: no configuration warning.
-  expect(log.warn.mock.calls.flat().join('\n')).not.toContain('none is configured');
+  expect(log.warn.mock.calls.flat().join('\n')).not.toContain('has no source');
+  // A quorum short of endpoints is no configuration problem while Direct
+  // follows it: Direct failing is endpoints being down.
   router.request.mockRejectedValue(
     new Error(
       'All chain sources failed for eth_getLogs (quorum: RPC quorum needs 2 endpoints; ' +
-        'excluded for this request: myotis, colibri, direct)'
+        'direct: fetch failed; excluded for this request: myotis, colibri)'
+    )
+  );
+  await post(bridge.url, rpc('eth_getLogs', filter));
+  expect(log.warn.mock.calls.flat().join('\n')).not.toContain('has no source');
+  router.request.mockRejectedValue(
+    new Error(
+      'All chain sources failed for eth_getLogs (quorum: RPC quorum needs 2 endpoints; ' +
+        'excluded for this request: myotis, colibri)'
     )
   );
   const response = await post(bridge.url, rpc('eth_getLogs', filter));
   expect(antShrinksLogScanOn(response.body.error.message)).toBe(false);
   await post(bridge.url, rpc('eth_getLogs', filter));
   router.request.mockRejectedValue(
-    new Error('No chain source left for eth_getLogs on chain 100: read order [direct]')
+    new Error('No chain source left for eth_getLogs on chain 100: read order [myotis, colibri]')
   );
   await post(bridge.url, rpc('eth_getLogs', filter));
-  const warned = log.warn.mock.calls.filter(([line]) => line.includes('none is configured'));
+  const warned = log.warn.mock.calls.filter(([line]) => line.includes('has no source'));
   expect(warned).toHaveLength(1);
   expect(warned[0][0]).toContain('postage batches or chequebook');
   // Other methods failing the same way do not warn about log scans.
@@ -411,14 +480,37 @@ test('says once why log scans fail when no RPC quorum is configured (R1-M3)', as
   bridge = await startAntChainBridge({ router, log });
   router.request.mockRejectedValue(new Error('RPC quorum needs 2 endpoints'));
   await post(bridge.url, rpc());
-  expect(log.warn.mock.calls.flat().join('\n')).not.toContain('none is configured');
+  expect(log.warn.mock.calls.flat().join('\n')).not.toContain('has no source');
 });
 
-test("Ant's shrink needles match v0.5.77 is_range_limit_error", () => {
+test("Ant's shrink needles match v0.5.80 is_range_limit_error", () => {
   expect(antShrinksLogScanOn('Query Timeout')).toBe(true);
   expect(antShrinksLogScanOn('Log response size exceeded')).toBe(true);
   expect(antShrinksLogScanOn('the method eth_getLogs does not exist/is not available')).toBe(false);
   expect(antShrinksLogScanOn(undefined)).toBe(false);
+  // v0.5.80 does not halve on a rate limit, even one naming a range or limit.
+  for (const throttle of [
+    'rate limit exceeded',
+    'Rate-Limit: 10 block range requests',
+    'ratelimit hit',
+    'you are rate limited',
+    'Too Many Requests',
+    'project ID request rate exceeded',
+    'max 10 requests per second',
+    'limit of 25 per second exceeded',
+    'daily request limit exceeded',
+  ]) {
+    expect(antShrinksLogScanOn(throttle)).toBe(false);
+  }
+});
+
+test('a log scan timeout that mentions a throttle still makes Ant halve', async () => {
+  router.request.mockRejectedValue(
+    Object.assign(new Error('upstream timed out: rate limited'), { failureKind: 'timeout' })
+  );
+  const response = await post(bridge.url, rpc('eth_getLogs', [{}]));
+  expect(response.body.error.message).toBe('Chain request failed: query timeout');
+  expect(antShrinksLogScanOn(response.body.error.message)).toBe(true);
 });
 
 test('preserves revert code and hex data', async () => {
@@ -538,6 +630,36 @@ test('bounds simultaneous requests including work still settling', async () => {
   expect(router.request).toHaveBeenCalledTimes(8);
   await bridge.close();
   await Promise.all(pending);
+});
+
+// A connection Ant reused just as the bridge dropped it was reset, failing
+// the funding step Ant was waiting on (#992). A client that keeps
+// connections alive, as Ant's does, must never get one back to reuse.
+test('every answer closes its connection, so Ant never reuses one (#992)', async () => {
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  const ask = (url) =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        url,
+        { method: 'POST', agent, headers: { 'content-type': 'application/json' } },
+        (res) => {
+          res.resume();
+          res.on('end', () =>
+            resolve({ connection: res.headers.connection, reused: req.reusedSocket })
+          );
+        }
+      );
+      req.on('error', reject);
+      req.end(JSON.stringify(rpc()));
+    });
+  try {
+    expect(await ask(bridge.url)).toEqual({ connection: 'close', reused: false });
+    expect(await ask(bridge.url)).toEqual({ connection: 'close', reused: false });
+    // A refusal too.
+    expect(await ask(`${bridge.url}0`)).toEqual({ connection: 'close', reused: false });
+  } finally {
+    agent.destroy();
+  }
 });
 
 test('restart uses a fresh capability and rejects the previous one', async () => {

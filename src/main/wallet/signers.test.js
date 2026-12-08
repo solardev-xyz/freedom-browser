@@ -11,6 +11,7 @@ const mockIdentity = {
 const mockResetVaultAutoLockTimer = jest.fn();
 
 const mockGetWalletRecord = jest.fn();
+const mockRecordRemoteAddressCheck = jest.fn();
 const mockLedgerBackend = {
   getAddress: jest.fn(),
   signTransaction: jest.fn(),
@@ -27,9 +28,22 @@ const mockRemoteBackend = {
 };
 const mockCreateRemoteBackend = jest.fn(() => mockRemoteBackend);
 
+const mockRecordLedgerAddressCheck = jest.fn();
+const mockWindowSend = jest.fn();
+const mockGuestSend = jest.fn();
+jest.mock('electron', () => ({
+  BrowserWindow: {
+    getAllWindows: () => [
+      { isDestroyed: () => false, webContents: { send: (...args) => mockWindowSend(...args) } },
+      { isDestroyed: () => true, webContents: { send: (...args) => mockGuestSend(...args) } },
+    ],
+  },
+}));
 jest.mock('../identity-manager', () => ({
   loadIdentityModule: jest.fn(async () => mockIdentity),
   getWalletRecord: (...args) => mockGetWalletRecord(...args),
+  recordLedgerAddressCheck: (...args) => mockRecordLedgerAddressCheck(...args),
+  recordRemoteAddressCheck: (...args) => mockRecordRemoteAddressCheck(...args),
   // Mirrors identity-manager's HARDWARE_INDEX_BASE (inlined: jest.mock
   // factories may not close over out-of-scope constants).
   isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
@@ -210,9 +224,54 @@ describe('getSigner (ledger-backed dispatch)', () => {
     const signer = getSigner(2);
     await expect(signer.getAddress()).resolves.toBe(LEDGER_RECORD.address);
     await expect(signer.signTransaction({ chainId: 1 })).resolves.toBe('0xsignedtx');
-    expect(mockCreateLedgerBackend).toHaveBeenCalledWith(LEDGER_RECORD);
+    expect(mockCreateLedgerBackend).toHaveBeenCalledWith(LEDGER_RECORD, {
+      onAddressCheck: expect.any(Function),
+    });
     expect(mockIdentity.isUnlocked).not.toHaveBeenCalled();
     expect(mockIdentity.exportPrivateKey).not.toHaveBeenCalled();
+  });
+
+  test('what the device says about the record is kept on the record (#1065)', () => {
+    getSigner(2);
+    const [, { onAddressCheck }] = mockCreateLedgerBackend.mock.calls[0];
+    onAddressCheck(false);
+    expect(mockRecordLedgerAddressCheck).toHaveBeenCalledWith(2, false);
+    onAddressCheck(true);
+    expect(mockRecordLedgerAddressCheck).toHaveBeenLastCalledWith(2, true);
+  });
+
+  test('a sign that turns an old unchecked record matched tells the chrome, once (#1065)', () => {
+    mockGetWalletRecord.mockReturnValue({ ...LEDGER_RECORD, addressCheck: 'unchecked' });
+    mockWindowSend.mockClear();
+    mockGuestSend.mockClear();
+    mockRecordLedgerAddressCheck.mockReset().mockReturnValue('matched');
+    getSigner(2);
+    const [, { onAddressCheck }] = mockCreateLedgerBackend.mock.calls[0];
+
+    onAddressCheck(true);
+    expect(mockWindowSend).toHaveBeenCalledTimes(1);
+    expect(mockWindowSend).toHaveBeenCalledWith('wallet:records-changed');
+    // A destroyed window is skipped.
+    expect(mockGuestSend).not.toHaveBeenCalled();
+
+    // The same signer signing again changes nothing stored: no repeat.
+    onAddressCheck(true);
+    expect(mockWindowSend).toHaveBeenCalledTimes(1);
+  });
+
+  test('a sign that leaves the stored state as it was says nothing (#1065)', () => {
+    mockGetWalletRecord.mockReturnValue({ ...LEDGER_RECORD, addressCheck: 'matched' });
+    mockWindowSend.mockClear();
+    mockRecordLedgerAddressCheck.mockReset().mockReturnValue('matched');
+    getSigner(2);
+    const [, { onAddressCheck }] = mockCreateLedgerBackend.mock.calls[0];
+    onAddressCheck(false);
+    onAddressCheck(true);
+
+    // Not a Ledger record any more (deleted mid-sign): null, nothing said.
+    mockRecordLedgerAddressCheck.mockReturnValue(null);
+    onAddressCheck(true);
+    expect(mockWindowSend).not.toHaveBeenCalled();
   });
 
   test('factory-level normalization applies to ledger backends too', async () => {
@@ -277,9 +336,21 @@ describe('getSigner (remote-backed dispatch)', () => {
   test('routes to the remote backend built from the wallet record, never the vault', async () => {
     const signer = getSigner(4);
     await expect(signer.getAddress()).resolves.toBe(REMOTE_RECORD.address);
-    expect(mockCreateRemoteBackend).toHaveBeenCalledWith(REMOTE_RECORD);
+    expect(mockCreateRemoteBackend).toHaveBeenCalledWith(REMOTE_RECORD, {
+      onAddressCheck: expect.any(Function),
+    });
     expect(mockIdentity.isUnlocked).not.toHaveBeenCalled();
     expect(mockIdentity.exportPrivateKey).not.toHaveBeenCalled();
+  });
+
+  test("keeps what the phone's answer showed on the record (#1078)", () => {
+    getSigner(4);
+    const [, { onAddressCheck }] = mockCreateRemoteBackend.mock.calls[0];
+
+    onAddressCheck(true);
+    expect(mockRecordRemoteAddressCheck).toHaveBeenLastCalledWith(4, true);
+    onAddressCheck(false);
+    expect(mockRecordRemoteAddressCheck).toHaveBeenLastCalledWith(4, false);
   });
 
   test('advertises the backend sendTransaction capability', async () => {
@@ -292,5 +363,60 @@ describe('getSigner (remote-backed dispatch)', () => {
     const signer = getSigner(4);
     await signer.signMessage('0x48656c6c6f');
     expect(mockRemoteBackend.signMessage).toHaveBeenCalledWith(Buffer.from('Hello', 'utf8'));
+  });
+});
+
+describe('personal_sign input validation (every backend)', () => {
+  const INVALID = [
+    ['empty text', ''],
+    ['empty hex', '0x'],
+    ['odd-length hex', '0xabc'],
+    ['non-hex characters', '0xdeadZZbeef'],
+    ['no hex digits', '0xhello'],
+  ];
+
+  beforeEach(() => {
+    mockLedgerBackend.signMessage.mockReset().mockResolvedValue('0xsig');
+    mockRemoteBackend.signMessage.mockReset().mockResolvedValue('0xsig');
+  });
+
+  test.each(INVALID)(
+    'the vault backend refuses %s before borrowing a key',
+    async (_label, message) => {
+      mockGetWalletRecord.mockReturnValue({ index: 0, type: 'mnemonic' });
+      mockIdentity.exportPrivateKey.mockClear();
+      await expect(getSigner(0).signMessage(message)).rejects.toThrow(
+        /Empty messages cannot be signed|Invalid hex message/
+      );
+      expect(mockIdentity.exportPrivateKey).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(INVALID)(
+    'the ledger backend refuses %s before the device call',
+    async (_label, message) => {
+      mockGetWalletRecord.mockReturnValue({ index: 2, type: 'ledger' });
+      await expect(getSigner(2).signMessage(message)).rejects.toThrow(
+        /Empty messages cannot be signed|Invalid hex message/
+      );
+      expect(mockLedgerBackend.signMessage).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(INVALID)(
+    'the remote backend refuses %s before the phone call',
+    async (_label, message) => {
+      mockGetWalletRecord.mockReturnValue({ index: 4, type: 'remote' });
+      await expect(getSigner(4).signMessage(message)).rejects.toThrow(
+        /Empty messages cannot be signed|Invalid hex message/
+      );
+      expect(mockRemoteBackend.signMessage).not.toHaveBeenCalled();
+    }
+  );
+
+  test('valid hex and plain text still reach every backend unchanged', async () => {
+    mockGetWalletRecord.mockReturnValue({ index: 0, type: 'mnemonic' });
+    await expect(getSigner(0).signMessage('0xdeadbeef')).resolves.toMatch(/^0x/);
+    await expect(getSigner(0).signMessage('hello freedom')).resolves.toMatch(/^0x/);
   });
 });

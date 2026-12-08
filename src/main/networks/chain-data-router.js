@@ -1,7 +1,7 @@
 const log = require('../logger');
 const registry = require('./network-registry');
 const myotis = require('../myotis/myotis-manager');
-const blockscoutLogs = require('./blockscout-logs');
+const { distinctEndpoints } = require('./endpoint-identity');
 
 const READ_METHODS = new Set([
   'eth_blockNumber',
@@ -44,18 +44,20 @@ READ_METHODS.add('web3_sha3');
 //   router leaves the source out of such a request up front, alongside the
 //   caller's own excludeSources (both are named in the error as "excluded for
 //   this request"). excludeSources stays the caller's policy (Ant's log scans
-//   ask the quorum only); this is the source's capability. A source not
+//   leave out Myotis and Colibri); this is the source's capability. A source not
 //   listed here serves the method as far as the router knows, and its adapter
 //   still refuses what depends on the request (Myotis: which methods its addon
 //   version serves, block tags other than `latest`, state overrides, blob
-//   transactions; see requestMyotis), which is reported as that source's
-//   failure. A Myotis refusal of the request itself is not a source failure:
-//   it is the answer (see nativeResult).
+//   transactions; see requestMyotis. Colibri: a block it can't prove at; see
+//   requestColibri), which is reported as that source's failure. A Myotis
+//   refusal of the request itself is not a source failure: it is the answer
+//   (see nativeResult).
 // - logSpan: the widest eth_getLogs block span the source serves.
 //   'learned-per-endpoint' means each RPC endpoint's cap is learned from its
 //   range-limit replies and the source asks only endpoints whose cap covers
-//   the span (logRangeState; applied to range-capped log scans, i.e. callers
-//   that pass rangeCapOf). null means no limit is tracked.
+//   the span (logRangeState, shared by the quorum and Direct; applied to
+//   range-capped log scans, i.e. callers that pass rangeCapOf). null means no
+//   limit is tracked.
 // - logResults: 'may-truncate' when the source's answer can come back
 //   incomplete without an error once the result set is large. Public Gnosis
 //   RPCs (rpc.gnosischain.com and gateway.fm alike, measured 2026-10-04 for
@@ -68,31 +70,19 @@ READ_METHODS.add('web3_sha3');
 //   (Ant's polling) take it only when idle and never queue (Myotis).
 //   'proof': a proof fetched from the prover and verified in a worker thread,
 //   with a bounded number in flight (Colibri). 'fanout': k RPC requests per
-//   read (quorum). 'single': one RPC request at a time (direct). 'paired':
-//   one log-index read (a page per 50 transfers) plus one RPC request, and a
-//   quorum read for the newest blocks (blockscout).
-// - optIn: the source is in no read order. Only a caller that names it in
-//   includeSources is routed to it, right before the quorum, and only while
-//   the configured read order keeps the quorum.
+//   read (quorum). 'single': one RPC request at a time (direct).
 //
-// blockscout (#529) is Blockscout's Gnosis log index, paired with one RPC
-// endpoint. It serves only range-capped log scans (callers passing
-// rangeCapOf, i.e. Ant's eth_getLogs through its bridge) whose filter is an
-// xBZZ Transfer scan by sender or recipient (blockscout-logs.js
-// logIndexFilter), and only a span wider than the RPC quorum can verify now:
-// the scan Ant would otherwise read window by window. Blockscout's answer
-// alone settles nothing. It is accepted only when an RPC endpoint able to
-// serve the span (in practice a full-history one, all of which share one
-// backend) returns the identical logs: two independent providers agreeing,
-// as the quorum asks of two RPCs. The newest blocks of the span go to the
-// quorum itself, so a Blockscout a few blocks behind the head does not
-// disagree with the RPC (requestLogIndex).
-//   logSpan 'full-history': it serves any span in one answer.
-//   logResults 'paged': Blockscout lists a wallet's transfers 50 to a page,
-//   read on until the span is covered or the list ends. The RPC half of the
-//   pair may cut a large answer short (#496); disagreeing with Blockscout's
-//   complete one then fails the pair, so neither half is checked by
-//   checkLogTruncation.
+// A range-capped log scan wider than any quorum can verify (#596): only one
+// keyless Gnosis RPC serves the full history in one query (rpc.gnosischain.com,
+// Tenderly), and the independent ones stop at 10,000 blocks or fewer, so no
+// two can agree on a wallet's first scan. When Direct follows the quorum in
+// the read order, such a span goes to Direct, which asks only endpoints whose
+// cap covers it and reuses a quorum member's answer when there is one; the
+// answer is labelled unverified like any Direct read. Narrower spans (every
+// later scan) are verified by the quorum as before. A read order without
+// Direct keeps such scans to verified windows, which the caller reads one by
+// one. (Blockscout's log index used to be the second full-history source,
+// #529; it has refused scripted clients since 2026-11-06.)
 //
 // Colibri never serves eth_getLogs, whoever asks: its inclusion proofs show
 // that each returned log is real, not that none is missing, so a log answer
@@ -101,17 +91,53 @@ READ_METHODS.add('web3_sha3');
 // alike. (Verification itself no longer blocks the browser: it runs in a
 // worker thread since #495, where a wide range used to freeze the main
 // process for 20-30 s.)
+//
+// Colibri doesn't prove every answer either (#1046). Colibri 3.0.3 classes
+// some requests as unproofable (src/chains/eth/verifier/eth_verify.c), sends
+// those to one of its `eth_rpc` servers and returns that server's `result`
+// as a success, even under Strategy.VerifiedOnly (rpc_handle_unproofable,
+// src/api/colibri_common.c). The servers are the package's default public
+// RPC hosts, which the user never configured. Such an answer is one public
+// RPC's word, and would be labelled verified. So Colibri serves neither kind:
+// - eth_gasPrice and eth_feeHistory, which it never proves
+//   (`not_verifieable_yet_methods`): `unsupported` below;
+// - a read at a `pending` or `earliest` block (`eth_has_unproofable_block_tag`:
+//   a pending block has no beacon block, and the earliest predates the beacon
+//   chain): requestColibri refuses it before Colibri is asked
+//   (colibriRequestParams), and the next source answers.
+// Nor does it serve eth_call or eth_estimateGas. In privacy mode
+// (`privacy_mode: 'basic'`, which the worker always sets) Colibri runs both
+// locally (METHOD_LOCAL in eth_verify.c) on contract code it fetches from an
+// `eth_rpc` server, and never checks that code against the proven code hash
+// (call_ctx.c's call_account_get_code, eth_account.c). A call that reads no
+// storage and no block context fetches no proof at all, and its result is
+// accepted (verify_call.c's verify_call_result_and_finish). So a call's
+// answer can be one public RPC's code, run locally with no proof behind it:
+// both are `unsupported` below.
+// Nor does it serve eth_maxPriorityFeePerGas: Colibri 3.0.3 answers it with a
+// hard-coded 1 gwei (verify_block.c's eth_set_block_data), attached to a
+// proven header but not derived from it, so the "verified" tip says nothing
+// about the market. `unsupported` below.
+// Nor does it answer a read whose proof isn't tied to the requested block
+// (#1060). Colibri proves such an answer from *some* authenticated block, so
+// a lying prover could answer from another one, and it would be labelled
+// verified. requestColibri refuses those too, and asks Colibri only for:
+// - an account read (eth_getBalance, eth_getCode, eth_getTransactionCount,
+//   eth_getStorageAt) at `latest`, given or appended, whose proof must be at
+//   most a minute old;
+// - eth_getBlockByNumber at `latest`, a number or a hash, which Colibri
+//   compares with the proven block, or without a block (`latest`);
+// - eth_getBlockByHash at a 32-byte hash, compared the same way.
+// A block that isn't a string (an EIP-1898 object), `safe`, `finalized` and
+// `justified` go elsewhere for every method: Colibri ties none of them to its
+// proof.
 const COST = Object.freeze({
   SERIALIZED: 'serialized',
   PROOF: 'proof',
   FANOUT: 'fanout',
   SINGLE: 'single',
-  PAIRED: 'paired',
 });
 const NO_METHODS = new Set();
-const LOG_SCAN_ONLY = new Set(
-  [...READ_METHODS, ...SINGLE_NODE_METHODS].filter((method) => method !== 'eth_getLogs')
-);
 const SOURCE_CAPABILITIES = Object.freeze({
   myotis: Object.freeze({
     unsupported: SINGLE_NODE_METHODS,
@@ -120,7 +146,15 @@ const SOURCE_CAPABILITIES = Object.freeze({
     cost: COST.SERIALIZED,
   }),
   colibri: Object.freeze({
-    unsupported: new Set([...SINGLE_NODE_METHODS, 'eth_getLogs']),
+    unsupported: new Set([
+      ...SINGLE_NODE_METHODS,
+      'eth_getLogs',
+      'eth_gasPrice',
+      'eth_feeHistory',
+      'eth_call',
+      'eth_estimateGas',
+      'eth_maxPriorityFeePerGas',
+    ]),
     // Its upstream refuses more than 10,000 blocks per log query, then retries
     // another node (#496). Not consulted while eth_getLogs is unsupported.
     logSpan: 10_000,
@@ -135,16 +169,9 @@ const SOURCE_CAPABILITIES = Object.freeze({
   }),
   direct: Object.freeze({
     unsupported: NO_METHODS,
-    logSpan: null,
+    logSpan: 'learned-per-endpoint',
     logResults: 'may-truncate',
     cost: COST.SINGLE,
-  }),
-  blockscout: Object.freeze({
-    unsupported: LOG_SCAN_ONLY,
-    logSpan: 'full-history',
-    logResults: 'paged',
-    cost: COST.PAIRED,
-    optIn: true,
   }),
 });
 
@@ -152,6 +179,107 @@ const SOURCE_CAPABILITIES = Object.freeze({
 // requestSource, which refuses it as before.
 function sourceServesMethod(source, method) {
   return !SOURCE_CAPABILITIES[source]?.unsupported.has(method);
+}
+
+// Where each read method Colibri serves takes its block parameter, as
+// Colibri 3.0.3 reads it (`eth_block_tag_index` in eth_verify.c, which
+// mirrors its prover modules). Methods not listed take none.
+const COLIBRI_BLOCK_PARAM = new Map([
+  ['eth_getBalance', 1],
+  ['eth_getCode', 1],
+  ['eth_getTransactionCount', 1],
+  ['eth_getStorageAt', 2],
+  ['eth_getBlockByNumber', 0],
+]);
+// The account reads, which Colibri 3.0.3 ties to the requested block only at
+// `latest` (#1060). verify_account_proof.c proves the account against the
+// header in the proof and compares no requested number or hash with that
+// header. No tag but `latest` is gated (eth_verify.h), so `safe`,
+// `finalized` or `justified` would pass unchecked. At `latest` each proof
+// must be at most a minute old: Colibri's freshness gate
+// (eth_check_latest_freshness, with the worker's max_latest_age_seconds).
+// The verifier reads the block as the account read's last param
+// (account_block_tag) and gates it only when that is the string `latest`,
+// so the block must be last.
+const COLIBRI_LATEST_ONLY = new Set([
+  'eth_getBalance',
+  'eth_getCode',
+  'eth_getTransactionCount',
+  'eth_getStorageAt',
+]);
+// The blocks eth_getBlockByNumber is Colibri's at: `latest`, which its
+// freshness gate holds to a minute; a block number, compared with the proven
+// block's; a 32-byte hash, compared with its hash (verify_block.c's
+// c4_eth_matches_blocknumber). Every other string goes elsewhere:
+// - `pending` and `earliest`, which Colibri answers from a public RPC
+//   (`eth_json_is_unproofable_tag`);
+// - `safe`, `finalized`, and any other string its validator lets through,
+//   which it matches with any proven block: it compares only a string that
+//   starts with `0x`, and its validator (json_validate.c's check_hex) also
+//   passes `0X10` or `1x10`;
+// - `justified`, a tag Colibri names but doesn't gate (eth_verify.h).
+// A number is `0x` and at most 16 hex digits without a leading zero,
+// which Colibri compares as a 64-bit number (json_as_uint64); a hash is `0x`
+// and 64 hex digits, which it compares as 32 bytes.
+const COLIBRI_BLOCK_NUMBER = /^0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,15})$/;
+const COLIBRI_BLOCK_HASH = /^0x[0-9a-fA-F]{64}$/;
+const COLIBRI_NOT_A_STRING = 'at a block that isn\'t a string';
+
+// The params Colibri is asked this read with (`{ params }`), or why it
+// can't prove it (`{ refusal }`, completing "Colibri cannot prove <method>").
+// Only a read whose answer Colibri ties to the requested block goes to it:
+// - an account read at `latest`. Without its block parameter it is read at
+//   `latest` by every source, and Colibri is asked with `latest` appended:
+//   left out, Colibri would apply no freshness gate (the verifier would read
+//   the address or storage slot as the block). Any other block, params too
+//   short to append it in its place, and params after the block, go
+//   elsewhere.
+// - eth_getBlockByNumber at `latest`, a number, a hash or no block at all
+//   (null params included), which verify_block.c compares with the proven
+//   block or holds to the freshness gate;
+// - eth_getBlockByHash at a 32-byte hash;
+// - eth_blockNumber with no params, which the freshness gate holds to a
+//   minute.
+// A block that isn't a string (an EIP-1898 object, null, a number) is never
+// Colibri's: no verifier compares one.
+function colibriRequestParams(method, params) {
+  if (method === 'eth_blockNumber') {
+    // eth_blockNumber takes no params, and every RPC answers the head.
+    // Colibri 3.0.3 holds its proven header to the freshness gate only when
+    // args are empty or args[0] is `latest`, and matches any other args[0]
+    // (`finalized`, say) with any proven block (verify_block.c:260-261), so
+    // a lying prover's stale number would be labelled verified. Colibri is
+    // asked only with no params (null, which it reads as `[]`, included).
+    if (params == null || (Array.isArray(params) && params.length === 0)) return { params };
+    return { refusal: 'with params' };
+  }
+  if (method === 'eth_getBlockByHash') {
+    if (!Array.isArray(params) || params.length === 0) return { refusal: 'without a block hash' };
+    if (typeof params[0] !== 'string') return { refusal: COLIBRI_NOT_A_STRING };
+    return COLIBRI_BLOCK_HASH.test(params[0]) ? { params } : { refusal: `at block "${params[0]}"` };
+  }
+  const index = COLIBRI_BLOCK_PARAM.get(method);
+  if (index === undefined) return { params };
+  if (!COLIBRI_LATEST_ONLY.has(method)) {
+    // Colibri reads params that aren't an array as `[params]`, null as `[]`.
+    if (!Array.isArray(params)) {
+      return params == null ? { params } : { refusal: 'with params that aren\'t an array' };
+    }
+    if (index >= params.length) return { params };
+    const block = params[index];
+    if (typeof block !== 'string') return { refusal: COLIBRI_NOT_A_STRING };
+    return block === 'latest' || COLIBRI_BLOCK_NUMBER.test(block) || COLIBRI_BLOCK_HASH.test(block)
+      ? { params }
+      : { refusal: `at block "${block}"` };
+  }
+  if (!Array.isArray(params)) return { refusal: 'with params that aren\'t an array' };
+  if (params.length === index) return { params: [...params, 'latest'] };
+  if (params.length < index || params.length > index + 1) {
+    return { refusal: `with params of length ${params.length}` };
+  }
+  const block = params[index];
+  if (typeof block !== 'string') return { refusal: COLIBRI_NOT_A_STRING };
+  return block === 'latest' ? { params } : { refusal: `at block "${block}"` };
 }
 
 const DEFAULT_READ_ORDER = ['myotis', 'colibri', 'quorum', 'direct'];
@@ -180,6 +308,21 @@ const MAX_COLIBRI_IN_FLIGHT_PER_ROUTE = 2;
 // transaction they report as mined goes on to Colibri for its proof (see
 // txLookupNeedsProof and request()).
 const TX_LOOKUP_METHODS = new Set(['eth_getTransactionReceipt', 'eth_getTransactionByHash']);
+// The field of a transaction lookup's answer that names its transaction.
+// Colibri 3.0.3's privacy-mode receipt lookup (verify_pap_tx.c,
+// pap_tx_receipt) takes the block and index from the prover's tx_cache, which
+// nothing authenticates, and proves the receipt at that index without
+// comparing its transaction hash with the requested one (#1060). A lying
+// prover can so hand back another transaction's genuinely proven receipt: a
+// reverted send would read as confirmed. The receipt's transactionHash is the
+// keccak of the proven transaction's bytes (eth_tx.c,
+// c4_write_receipt_data_from_raw), so comparing it with the requested hash
+// binds the answer to the request. pap_tx_by_hash already compares; the
+// router checks both lookups the same way.
+const TX_LOOKUP_HASH_FIELD = {
+  eth_getTransactionReceipt: 'transactionHash',
+  eth_getTransactionByHash: 'hash',
+};
 // Per (chain, method) backoff from the verifier itself faulting (a WASM trap,
 // or its worker replaced under the request), whoever asked: wallet-internal
 // reads carry no routing context, so the per-app adaptive state above never
@@ -203,13 +346,18 @@ const colibriInFlightByRoute = new Map();
 // `${chainId} ${method}` -> { faults: [timestamps], strikes, coolUntil }
 const colibriFaults = new Map();
 // What each RPC endpoint can serve for a range-capped log scan (callers that
-// pass rangeCapOf, i.e. the bundled Ant node's eth_getLogs through its bridge):
+// pass rangeCapOf, i.e. the bundled Ant node's eth_getLogs through its bridge),
+// learned from the quorum's and Direct's requests alike:
 // `${chainId} ${url}` -> { refusedFrom, capUntil, slowFrom, slowUntil,
-// coolUntil }. refusedFrom is the smallest block span the endpoint refused as
-// a range limit, null while none was, and counts until capUntil. slowFrom is
-// the smallest span its own upstream timed out on, and counts only until
-// slowUntil (a short while: a busy moment is no range cap). coolUntil keeps an
-// endpoint that failed for its own reasons out of these scans for a while.
+// coolUntil, servedSpan }. refusedFrom is the smallest block span the endpoint
+// refused as a range limit, null while none was, and counts until capUntil.
+// slowFrom is the smallest span its own upstream timed out on, and counts only
+// until slowUntil (a short while: a busy moment is no range cap). coolUntil
+// keeps an endpoint that failed for its own reasons out of these scans for a
+// while. servedSpan is the widest span it has answered (0 while none), lowered
+// when it names a smaller cap: what tells a span a quorum can verify from one
+// it cannot (quorumServesLogSpan), so a quorum that fails on the first is
+// never settled by one endpoint's word.
 // Process-local like the adaptive state: nothing is saved, and a cap is
 // relearned with one refusal.
 const logRangeState = new Map();
@@ -220,30 +368,12 @@ const LOG_RANGE_CAP_TTL_MS = 30 * 60_000;
 // connection, throttled or failed some other way that does not depend on the
 // requested range, and how long a span its upstream timed out on bounds it.
 const LOG_SCAN_COOLDOWN_MS = 30_000;
-// Quorum rounds per log scan: the first, and one with the endpoints left
-// after the first round's failures were taken out.
-const LOG_SCAN_QUORUM_ROUNDS = 2;
-// The newest blocks of a scan the blockscout source leaves to the RPC quorum
-// (at most what the quorum can verify), so a log index a little behind the
-// chain head (about 83 minutes of Gnosis blocks) still agrees with the RPC.
-const LOG_INDEX_TAIL_BLOCKS = 1000;
-// How long the blockscout source is left alone after its answer disagreed
-// with the RPC's. Its other failures name their own cooldown (a rate limit's
-// reset, at least a minute).
-const LOG_INDEX_DISAGREEMENT_COOLDOWN_MS = 5 * 60_000;
-// How long it is left alone after the caller gave up while it was still
-// reading (as long as a failure that names no cooldown of its own).
-const LOG_INDEX_ABORT_COOLDOWN_MS = 60_000;
-// chainId -> time until which the blockscout source is not asked.
-const logIndexCoolUntil = new Map();
-// How long an RPC endpoint is not asked to be Blockscout's pair after it
-// answered a span with an entry not in the exact shape Ant reads: every wide
-// window would otherwise re-spend a full-span eth_getLogs on it only to fall
-// through to the quorum again.
-const LOG_INDEX_PAIR_MALFORMED_COOLDOWN_MS = 30 * 60_000;
-// `${chainId}|${url}` -> time until which that endpoint is not a pair.
-const logIndexPairCoolUntil = new Map();
-const logIndexPairKey = (chainId, url) => `${chainId}|${url}`;
+// A log scan's quorum takes as many rounds as it needs, each asking at least
+// one endpoint no earlier round asked, until a quorum agrees or no endpoint
+// is left to ask (#596: before Direct may answer, every quorum that could
+// verify the span is tried). Together the rounds get this many times the
+// scan's quorum budget: one round with an endpoint hanging uses one budget.
+const LOG_SCAN_QUORUM_BUDGETS = 2;
 
 class SourceUnavailableError extends Error {
   constructor(message, failureKind = null) {
@@ -345,11 +475,17 @@ const ERROR_RANK = Object.freeze({
 // quorum's 5 s cut), so its budget is what the caller and logs should see.
 // Only a REQUEST-ranked failure is final. Without rankError nothing is kept and the
 // router reports failures exactly as before (wallet reads, broadcasts).
+//
+// `endpointCap`: the refusal taught the router this endpoint's block-range cap
+// (noteLogRangeFailure). That is the endpoint's limit, not the request's:
+// another endpoint may serve the span, so it ranks at most HINT and does not
+// end the request. When no endpoint can, the router's own range refusal
+// (logRangeRefusal), which ranks REQUEST, ends it.
 function createErrorKeeper(rankError) {
   let kept = null;
   let keptRank = -1;
   return {
-    note(error) {
+    note(error, { endpointCap = false } = {}) {
       if (typeof rankError !== 'function' || !error) return;
       let rank;
       try {
@@ -358,6 +494,7 @@ function createErrorKeeper(rankError) {
         rank = ERROR_RANK.ENDPOINT;
       }
       if (!Number.isFinite(rank)) rank = ERROR_RANK.ENDPOINT;
+      if (endpointCap) rank = Math.min(rank, ERROR_RANK.HINT);
       if (rank > keptRank || (rank === keptRank && rank === ERROR_RANK.TIMEOUT)) {
         kept = error;
         keptRank = rank;
@@ -433,6 +570,68 @@ function configuredSourceTimeoutMs(chainId) {
   return Math.max(500, Number(network.quorum?.timeoutMs) || 5000);
 }
 
+// The quorum asks `k` endpoints and settles on `m` that agree.
+function quorumSize(chainId) {
+  const network = registry.getNetwork(chainId) || {};
+  const k = Math.max(1, Number(network.quorum?.k) || 3);
+  const m = Math.max(1, Math.min(k, Number(network.quorum?.m) || 2));
+  return { k, m };
+}
+
+// A quorum's answer is verified only when it takes at least two endpoints
+// that agree (#1092, as freedom-core's router: deviation `singleton-quorum`).
+// With m = 1, however the configuration comes to it, it is one endpoint's
+// answer: not `verified`, and its trust level is the one Direct gives that
+// endpoint.
+function quorumVerifies(chainId) {
+  return quorumSize(chainId).m > 1;
+}
+
+// Whether an answer from `source` on `chainId` is labelled verified.
+function sourceVerifies(source, chainId) {
+  if (source === 'quorum') return quorumVerifies(chainId);
+  return source === 'myotis' || source === 'colibri';
+}
+
+// The chain's RPC endpoints, each URL once, in its first place in registry
+// order (#1092, as freedom-core's router: deviation `endpoint-dedup`). Direct
+// and its fee quote take this list: they make no verification claim, so they
+// keep every distinct URL and fail over to a same-provider alias (a second
+// local node, a second key, DRPC's public host behind an expired key).
+function rpcEndpoints(chainId) {
+  return [...new Set(registry.getEndpoints(chainId, 'rpc'))];
+}
+
+// The chain's RPC endpoints as quorum members: each provider once, at its
+// first place in registry order (#1094; endpoint-identity.js says when two
+// URLs are one provider). Every member is counted on its own, so one
+// provider listed twice (with a trailing slash, on two paths, with two API
+// keys, or as `localhost` and `127.0.0.1`) agreed with itself and reached
+// m = 2 alone. The quorum takes this list, a range-capped log scan's rounds
+// and the votes they carry included. A user
+// source sorts ahead of every builtin, so a provider the user added keeps
+// the user's URL and its `user-configured` trust.
+function quorumEndpoints(chainId) {
+  return distinctEndpoints(registry.getEndpoints(chainId, 'rpc'));
+}
+
+// The error a quorum read gets when the chain lists fewer providers than
+// the quorum needs. Ant's logScanQuorumMissing matches its opening words
+// ("RPC quorum needs <m> endpoints"); the rest says that listed URLs at one
+// provider count once, so a user who sees two URLs in Settings knows why
+// two aren't enough. Counts only, never URLs: this reaches Ant and dApps,
+// and a URL can carry an API key.
+function quorumShortError(chainId, m, distinct) {
+  const listed = registry.getEndpoints(chainId, 'rpc').length;
+  const detail =
+    listed === distinct
+      ? `${listed} listed`
+      : `${listed} listed, from ${distinct} distinct provider${distinct === 1 ? '' : 's'}`;
+  return new SourceUnavailableError(
+    `RPC quorum needs ${m} endpoints at distinct providers (${detail})`
+  );
+}
+
 // The two-second budget is a *fall-through* allowance, not a global ceiling.
 // Spending it only pays off when a later source can still answer and a page
 // the user is watching is waiting on the result. Applied unconditionally it
@@ -471,8 +670,6 @@ function clearAdaptiveRoutingForTest() {
   colibriInFlightByRoute.clear();
   colibriFaults.clear();
   logRangeState.clear();
-  logIndexCoolUntil.clear();
-  logIndexPairCoolUntil.clear();
 }
 
 function blockNumberOf(value) {
@@ -568,16 +765,40 @@ function quorumLogSpan(chainId, urls, m, now) {
   return spans.length >= m ? spans[m - 1] : 0;
 }
 
+// Whether `m` of `urls` have answered a span at least `span` wide (and named
+// no smaller cap since): a span a quorum is known to verify. When its quorum
+// fails anyway (members disagreeing, or down or hanging), the span is refused
+// as in a read order without Direct, never handed to Direct (#596): one
+// endpoint's word settles only a span no quorum is known to serve. Every
+// member that answered in the failed request counts, so two that disagree
+// always make the span one a quorum serves.
+function quorumServesLogSpan(chainId, urls, m, span) {
+  const served = urls.filter(
+    (url) => (logRangeState.get(logRangeKey(chainId, url))?.servedSpan || 0) >= span
+  );
+  return served.length >= m;
+}
+
+const newLogRangeEntry = () => ({
+  refusedFrom: null,
+  capUntil: 0,
+  slowFrom: null,
+  slowUntil: 0,
+  coolUntil: 0,
+  servedSpan: 0,
+});
+
 // An answer ends a cooldown, and an answer at or above a cap clears it: the
-// provider raised its limit, or its upstream is no longer slow.
+// provider raised its limit, or its upstream is no longer slow. It also
+// records the widest span the endpoint has served.
 function noteLogRangeAnswer(chainId, url, span) {
   const key = logRangeKey(chainId, url);
-  const entry = logRangeState.get(key);
-  if (!entry) return;
+  const entry = logRangeState.get(key) || newLogRangeEntry();
   entry.coolUntil = 0;
   if (entry.refusedFrom !== null && span >= entry.refusedFrom) entry.refusedFrom = null;
   if (entry.slowFrom !== null && span >= entry.slowFrom) entry.slowFrom = null;
-  if (entry.refusedFrom === null && entry.slowFrom === null) logRangeState.delete(key);
+  entry.servedSpan = Math.max(entry.servedSpan || 0, span);
+  logRangeState.set(key, entry);
 }
 
 // Learn from one endpoint's failed log query. A block-range cap the caller's
@@ -590,20 +811,15 @@ function noteLogRangeAnswer(chainId, url, span) {
 // depend on the range (a hang, refused connection, throttle, missing method,
 // lagging node) cools it down instead. Anything else (a reply that may be a
 // throttle, or a result-count cap, which depends on the filter rather than
-// the endpoint's range) is not learned from.
+// the endpoint's range) is not learned from. Returns true when the reply
+// taught the endpoint's block-range cap (see createErrorKeeper's endpointCap).
 function noteLogRangeFailure(chainId, url, span, error, { capOf, rank, learn = true }, now) {
   // A truncation check (checkLogTruncation) is the router's own query, not
   // the caller's: its failure is swallowed, and must not cool endpoints down
   // or bound them for the caller's next window either.
-  if (!learn) return;
+  if (!learn) return false;
   const key = logRangeKey(chainId, url);
-  const entry = logRangeState.get(key) || {
-    refusedFrom: null,
-    capUntil: 0,
-    slowFrom: null,
-    slowUntil: 0,
-    coolUntil: 0,
-  };
+  const entry = logRangeState.get(key) || newLogRangeEntry();
   let cap;
   try {
     cap = capOf(error, span);
@@ -623,6 +839,10 @@ function noteLogRangeFailure(chainId, url, span, error, { capOf, rank, learn = t
         ? cap + 1
         : Math.min(entry.refusedFrom, cap + 1);
     entry.capUntil = now + LOG_RANGE_CAP_TTL_MS;
+    // A provider that lowered its limit no longer serves what it once did.
+    entry.servedSpan = Math.min(entry.servedSpan || 0, cap);
+    logRangeState.set(key, entry);
+    return true;
   } else if (!clientTimeout && errorRank === ERROR_RANK.TIMEOUT) {
     entry.slowFrom =
       entry.slowFrom === null || entry.slowUntil <= now ? span : Math.min(entry.slowFrom, span);
@@ -630,14 +850,22 @@ function noteLogRangeFailure(chainId, url, span, error, { capOf, rank, learn = t
   } else if (clientTimeout || !(errorRank > ERROR_RANK.ENDPOINT)) {
     entry.coolUntil = now + LOG_SCAN_COOLDOWN_MS;
   } else {
-    return;
+    return false;
   }
   logRangeState.set(key, entry);
+  return false;
 }
 
-// What a range-capped log scan gets when no quorum can serve its span: a
-// range limit naming the widest span one can, so the caller (Ant) narrows
-// its window to it. Ranked REQUEST by the bridge, so it ends the request.
+// The widest span any one of `urls` can serve now: what Direct can still
+// answer. 0 when every one cools down.
+function widestLogSpan(chainId, urls, now) {
+  return Math.max(0, ...urls.map((url) => servableLogSpan(chainId, url, now)));
+}
+
+// What a range-capped log scan gets when no source can serve its span: a
+// range limit naming the widest span one can (a quorum, or with Direct in the
+// order a single endpoint), so the caller (Ant) narrows its window to it.
+// Ranked REQUEST by the bridge, so it ends the request.
 function logRangeRefusal(span) {
   const error = new Error(`query exceeds max block range ${span}`);
   error.code = -32005;
@@ -865,23 +1093,27 @@ function legacyQuote(gasPrice, metadata) {
 // the quote legacy. A legacy quote always carries headroom; signing the raw
 // eth_gasPrice put the fee cap on the base fee, and the transaction was
 // dropped the moment the base fee rose (#749).
-async function feeQuote(source, gasPriceValue, priorityValue = null, getBlock = null) {
+async function feeQuote(chainId, source, gasPriceValue, priorityValue = null, getBlock = null) {
   const gasPrice = BigInt(gasPriceValue);
   if (gasPrice <= 0n) throw new Error(`${source} returned a non-positive gas price`);
 
+  // Not Colibri: it can't prove eth_gasPrice, so any quote it made would
+  // rest on one public RPC's word (#1046), and it doesn't serve the method.
+  // A quorum with m = 1 quotes from one endpoint's answers, its last resort
+  // included (#1092).
   const metadata = {
     source,
-    verified: source === 'myotis' || source === 'colibri' || source === 'quorum',
+    verified: source === 'myotis' || (source === 'quorum' && quorumVerifies(chainId)),
   };
 
   const priority = priorityValue == null ? null : BigInt(priorityValue);
   // A provider can implement both methods yet return fee hints that cannot
-  // form a valid type-2 transaction (Colibri's verified priority fee is
-  // 1 gwei while mainnet's gas price is a fraction of that). Never combine
-  // the hint with another provider's gas price. The block that prices an
-  // unusable hint comes from `getBlock`: the same source for Colibri and
-  // Direct, but the router's other sources for Myotis, which serves no
-  // blocks (see getFeeQuote).
+  // form a valid type-2 transaction (Colibri's verified priority fee was
+  // 1 gwei while mainnet's gas price was a fraction of that, when it still
+  // quoted). Never combine the hint with another provider's gas price. The
+  // block that prices an unusable hint comes from `getBlock`: the same
+  // source for the quorum and Direct, but the router's other sources for
+  // Myotis, which serves no blocks (see getFeeQuote).
   if (priority != null && priority >= 0n && priority <= gasPrice) {
     return eip1559Quote(gasPrice - priority, priority, metadata);
   }
@@ -1194,6 +1426,10 @@ async function requestColibri(chainId, method, params, routeKey = null, deadline
   if (!sourceServesMethod('colibri', method)) {
     throw new SourceUnavailableError(`Colibri does not support ${method}`);
   }
+  const asked = colibriRequestParams(method, params);
+  if (asked.refusal) {
+    throw new SourceUnavailableError(`Colibri cannot prove ${method} ${asked.refusal}`);
+  }
   if (colibriBackedOff(chainId, method)) {
     throw new SourceUnavailableError(
       `Colibri backed off for ${method} after repeated verifier faults`
@@ -1219,7 +1455,7 @@ async function requestColibri(chainId, method, params, routeKey = null, deadline
   // still has to settle inside the chain's configured timeout.
   const budgetMs = deadlineMs || configuredSourceTimeoutMs(chainId);
   const requestPromise = Promise.resolve()
-    .then(() => requestViaColibri(chainId, method, params, { deadlineMs: budgetMs }))
+    .then(() => requestViaColibri(chainId, method, asked.params, { deadlineMs: budgetMs }))
     .then(
       (result) => {
         noteColibriAnswer(chainId, method);
@@ -1246,7 +1482,27 @@ async function requestColibri(chainId, method, params, routeKey = null, deadline
   // still waiting on the prover), so the request settles; keep it tracked
   // until then so repeated page calls cannot accumulate background work.
   requestPromise.then(release, release);
-  return withSourceDeadline(requestPromise, 'Colibri', budgetMs);
+  const result = await withSourceDeadline(requestPromise, 'Colibri', budgetMs);
+  const unbound = colibriTxLookupUnbound(method, params, result);
+  if (unbound) throw new Error(unbound);
+  return result;
+}
+
+// Why a transaction lookup's answer from Colibri isn't the requested
+// transaction's (see TX_LOOKUP_HASH_FIELD), or null when it is, or when it is
+// no transaction lookup or no transaction (null).
+function colibriTxLookupUnbound(method, params, result) {
+  const field = TX_LOOKUP_HASH_FIELD[method];
+  if (!field || result === null || result === undefined) return null;
+  const requested = Array.isArray(params) ? params[0] : undefined;
+  const answered = typeof result === 'object' ? result[field] : undefined;
+  if (
+    typeof requested === 'string' && typeof answered === 'string' &&
+    requested.toLowerCase() === answered.toLowerCase()
+  ) {
+    return null;
+  }
+  return `Colibri's proven ${method} answer is not for the requested transaction`;
 }
 
 async function requestRpcUrl(url, method, params, timeoutMs, { signal } = {}) {
@@ -1367,13 +1623,19 @@ function requestQuorumRound(
     keeper = createErrorKeeper(null),
     quorumTimeoutMs = null,
     logRange = null,
+    // Answers earlier rounds of the same range-capped log scan got
+    // ({ url, result }): they count as votes, so an endpoint asked now can
+    // agree with one asked before without asking that one again. The
+    // endpoints those rounds asked (priorQueried) join the trust evidence.
+    priorAnswers = [],
+    priorQueried = [],
   }
 ) {
-  const network = registry.getNetwork(chainId) || {};
-  const quorum = network.quorum || {};
-  const k = Math.max(1, Number(quorum.k) || 3);
-  const m = Math.max(1, Math.min(k, Number(quorum.m) || 2));
-  const configuredTimeoutMs = Math.max(500, Number(quorum.timeoutMs) || 5000);
+  // What this round's evidence names: every endpoint asked in the scan so far.
+  const queriedUrls = [...new Set([...priorQueried, ...urls])];
+  const priorAnsweredUrls = priorAnswers.map(({ url }) => url);
+  const { m } = quorumSize(chainId);
+  const configuredTimeoutMs = configuredSourceTimeoutMs(chainId);
   // A background caller (Ant's log scans) may widen the budget; it is never
   // narrowed below the configured timeout, and an interactive deadline below
   // that still applies.
@@ -1381,7 +1643,11 @@ function requestQuorumRound(
     ? Math.max(configuredTimeoutMs, quorumTimeoutMs)
     : configuredTimeoutMs;
   const timeoutMs = deadlineMs && deadlineMs < configuredTimeoutMs ? deadlineMs : budgetMs;
-  const endpointTimeoutMs = allowDirectFallback ? configuredTimeoutMs : timeoutMs;
+  // Members are cut at the configured timeout when Direct follows, so a
+  // widened Direct can retry the ones that did not answer. A range-capped log
+  // scan keeps the whole budget: Direct reuses a lone answer rather than
+  // asking again, and its filter leaves out an endpoint the quorum timed out.
+  const endpointTimeoutMs = allowDirectFallback && !logRange ? configuredTimeoutMs : timeoutMs;
 
   return new Promise((resolve, reject) => {
     const controllers = urls.map(() => new AbortController());
@@ -1389,6 +1655,14 @@ function requestQuorumRound(
     const fulfilledUrls = [];
     const directCandidates = [];
     const errors = [];
+    priorAnswers.forEach(({ url, result }, index) => {
+      directCandidates.push({ index: index - priorAnswers.length, url, result });
+      const key = stableValue(result);
+      const group = groups.get(key) || { count: 0, value: result, urls: [] };
+      group.count += 1;
+      group.urls.push(url);
+      groups.set(key, group);
+    });
     // Per member: whether it answered at all (a result or an RPC-level error,
     // as opposed to timing out or still being in flight when quorum gave up).
     const answered = new Array(urls.length).fill(false);
@@ -1414,19 +1688,25 @@ function requestQuorumRound(
         return;
       }
       const agreedUrls = new Set(group.urls);
+      // m = 1 is one endpoint's answer: Direct's level for it (#1092).
+      const level = quorumVerifies(chainId)
+        ? 'verified'
+        : group.urls.some((url) => isUserConfiguredRpc(chainId, url))
+          ? 'user-configured'
+          : 'unverified';
       resolve({
         result: group.value,
         trust: {
-          level: 'verified',
+          level,
           method: 'quorum',
           block: null,
           agreed: group.urls.map(endpointHost).filter(Boolean),
-          dissented: fulfilledUrls
+          dissented: [...priorAnsweredUrls, ...fulfilledUrls]
             .filter((url) => !agreedUrls.has(url))
             .map(endpointHost)
             .filter(Boolean),
-          queried: urls.map(endpointHost).filter(Boolean),
-          quorum: { k: urls.length, m, achieved: true },
+          queried: queriedUrls.map(endpointHost).filter(Boolean),
+          quorum: { k: queriedUrls.length, m, achieved: true },
         },
       });
     };
@@ -1474,11 +1754,15 @@ function requestQuorumRound(
           dissentedUrls: directCandidates
             .filter((candidate) => stableValue(candidate.result) !== fallbackKey)
             .map((candidate) => candidate.url),
-          queriedUrls: urls,
-          quorum: { k: urls.length, m, achieved: false },
+          queriedUrls,
+          quorum: { k: queriedUrls.length, m, achieved: false },
         };
       }
       error.directAttemptedUrls = urls;
+      // Every answer so far, earlier rounds' first, for the next round.
+      error.answers = directCandidates
+        .sort((a, b) => a.index - b.index)
+        .map(({ url, result }) => ({ url, result }));
       reject(error);
     };
     const rejectIfImpossible = () => {
@@ -1527,10 +1811,10 @@ function requestQuorumRound(
           if (finished) return;
           pending -= 1;
           errors.push(error);
-          keeper.note(error);
-          if (logRange) {
-            noteLogRangeFailure(chainId, url, logRange.span, error, logRange, Date.now());
-          }
+          const endpointCap = logRange
+            ? noteLogRangeFailure(chainId, url, logRange.span, error, logRange, Date.now())
+            : false;
+          keeper.note(error, { endpointCap });
           if (failureKind(error) !== 'timeout') answered[index] = true;
           rejectIfImpossible();
         }
@@ -1540,253 +1824,118 @@ function requestQuorumRound(
 }
 
 async function requestQuorum(chainId, method, params, options = {}) {
-  const network = registry.getNetwork(chainId) || {};
-  const k = Math.max(1, Number(network.quorum?.k) || 3);
-  const m = Math.max(1, Math.min(k, Number(network.quorum?.m) || 2));
-  const endpoints = registry.getEndpoints(chainId, 'rpc');
+  const { k, m } = quorumSize(chainId);
+  const endpoints = quorumEndpoints(chainId);
   const { logRange = null, keeper = createErrorKeeper(null) } = options;
   const askQuorum = (urls) =>
     requestQuorumRound(chainId, method, params, { ...options, keeper, urls });
 
-  if (endpoints.length < m) throw new SourceUnavailableError(`RPC quorum needs ${m} endpoints`);
+  if (endpoints.length < m) throw quorumShortError(chainId, m, endpoints.length);
   if (!logRange) return askQuorum(endpoints.slice(0, k));
 
   // A range-capped log scan asks the first k endpoints able to serve its span.
-  // A round whose members failed has just taken them out (capped or cooling);
-  // if another quorum can serve the same span, it is asked straight away.
-  // When none can, the caller is told the widest span a quorum can still
-  // verify, so it narrows to it instead of giving up (one full-range endpoint
-  // down shrinks the scan to windows the capped ones serve). Only when no
-  // quorum can serve any span does the caller get no quorum.
+  // A round whose members failed has just taken them out (capped, cooling, or
+  // failed in this scan); while another quorum with an endpoint not asked yet
+  // can serve the same span, it is asked straight away, within the scan's
+  // quorum budget (LOG_SCAN_QUORUM_BUDGETS). When none can, a span no quorum
+  // is known to serve (fewer than m endpoints have answered one this wide:
+  // quorumServesLogSpan) goes on to Direct (#596) if it follows in the read
+  // order, with the first answer a member gave, so Direct need not ask that
+  // endpoint again. A span a quorum serves, and every span without Direct,
+  // stays the quorum's: when members disagree, or are down or hanging, one
+  // endpoint's word does not settle it. The caller is then told the widest
+  // span a quorum can still verify, so it narrows to it instead of giving up
+  // (one full-range endpoint down shrinks the scan to windows the capped ones
+  // serve). Only when no quorum can serve any span does the caller get no
+  // quorum.
+  const { allowDirectFallback = false } = options;
+  let directFallback = null;
+  const directAttempted = new Set();
+  const directUnanswered = new Set();
+  const handOff = (error) => {
+    if (directFallback && !error.directFallback) error.directFallback = directFallback;
+    error.directAttemptedUrls = [...directAttempted];
+    error.directUnansweredUrls = [...directUnanswered];
+    return error;
+  };
+  // Marks the quorum's failure as final for the span: request() asks no
+  // Direct after it, and it carries no member answer for Direct to reuse.
+  const keepVerified = (error) => {
+    delete error.directFallback;
+    error.quorumServesSpan = true;
+    return error;
+  };
   const noQuorum = (lastError) => {
     const servable = quorumLogSpan(chainId, endpoints, m, Date.now());
+    const toDirect =
+      allowDirectFallback && !quorumServesLogSpan(chainId, endpoints, m, logRange.span);
     if (servable > 0 && servable < logRange.span) {
+      if (toDirect) {
+        return handOff(
+          new SourceUnavailableError(`No RPC quorum can verify ${logRange.span} blocks`)
+        );
+      }
       const refusal = logRangeRefusal(servable);
       keeper.note(refusal);
-      return refusal;
+      return allowDirectFallback ? keepVerified(refusal) : refusal;
     }
-    return lastError || new SourceUnavailableError(`No RPC quorum available for ${method}`);
+    const error = lastError || new SourceUnavailableError(`No RPC quorum available for ${method}`);
+    if (toDirect) return handOff(error);
+    return allowDirectFallback ? keepVerified(error) : error;
   };
-  // `endsAt` (a Date.now() instant) caps the rounds together rather than
-  // each: a later round runs only on what is left of it, and not at all once
-  // less than the configured quorum timeout is left (requestQuorumRound never
-  // runs a round shorter than that).
-  const { endsAt = null } = options;
-  let asked = null;
+  // The rounds share one deadline: a later round runs only on what is left of
+  // it, and not at all once less than the configured quorum timeout is left
+  // (requestQuorumRound never runs a round shorter than that).
+  const configuredMs = configuredSourceTimeoutMs(chainId);
+  const roundBudgetMs = Math.max(configuredMs, Number(options.quorumTimeoutMs) || 0);
+  const endsAt = Date.now() + LOG_SCAN_QUORUM_BUDGETS * roundBudgetMs;
+  // Endpoints that answered an earlier round, with a result or an error: not
+  // asked again in this scan. Their results stay votes (priorAnswers). One
+  // still in flight when its round gave up, or cut at its deadline, may be.
+  const asked = new Set();
+  const queried = [];
+  let answers = [];
   let lastError = null;
-  for (let round = 1; round <= LOG_SCAN_QUORUM_ROUNDS; round += 1) {
+  for (let round = 1; round <= endpoints.length; round += 1) {
     const now = Date.now();
     const urls = endpoints
-      .filter((url) => servableLogSpan(chainId, url, now) >= logRange.span)
+      .filter((url) => !asked.has(url) && servableLogSpan(chainId, url, now) >= logRange.span)
       .slice(0, k);
-    if (urls.length < m || (asked && urls.every((url) => asked.includes(url)))) break;
+    const votes = new Map();
+    for (const { result } of answers) {
+      const key = stableValue(result);
+      votes.set(key, (votes.get(key) || 0) + 1);
+    }
+    const leading = Math.max(0, ...votes.values());
+    if (urls.length === 0 || leading + urls.length < m) break;
     let roundOptions = options;
-    if (endsAt !== null && round > 1) {
+    if (round > 1) {
       const leftMs = endsAt - now;
-      if (leftMs < configuredSourceTimeoutMs(chainId)) break;
+      if (leftMs < configuredMs) break;
       roundOptions = { ...options, quorumTimeoutMs: leftMs };
     }
     try {
-      return await requestQuorumRound(chainId, method, params, { ...roundOptions, keeper, urls });
+      return await requestQuorumRound(chainId, method, params, {
+        ...roundOptions,
+        keeper,
+        urls,
+        priorAnswers: answers,
+        priorQueried: queried,
+      });
     } catch (err) {
-      asked = urls;
+      for (const url of urls) if (!queried.includes(url)) queried.push(url);
+      const unanswered = new Set(err.directUnansweredUrls || []);
+      for (const url of urls) if (!unanswered.has(url)) asked.add(url);
+      if (Array.isArray(err.answers)) answers = err.answers;
       lastError = err;
+      // Each round's fallback carries every answer and endpoint so far: keep
+      // the latest, whose evidence names them all.
+      if (err.directFallback) directFallback = err.directFallback;
+      for (const url of err.directAttemptedUrls || []) directAttempted.add(url);
+      for (const url of err.directUnansweredUrls || []) directUnanswered.add(url);
     }
   }
   throw noQuorum(lastError);
-}
-
-const blockHex = (block) => `0x${block.toString(16)}`;
-
-// The blockscout source (#529; see SOURCE_CAPABILITIES): answers a
-// range-capped xBZZ Transfer scan wider than the RPC quorum can verify with
-// two independent providers that agree, instead of the quorum's range refusal
-// that has Ant read the span window by window.
-//
-// The span [from, to] is split. [from, to - tail] is read from one RPC
-// endpoint whose cap covers it (in registry order; a failure is learned from
-// as a quorum member's is, and the next one is asked) and then, once one has
-// answered, from Blockscout. The two must list the same logs, identical in every field
-// Blockscout reports (blockscout-logs.js logsAgree); the RPC's entries, cut
-// to exactly those fields (agreedRpcLogs: no transaction index, which
-// Blockscout does not report), are what the caller gets. The newest `tail`
-// blocks (at most LOG_INDEX_TAIL_BLOCKS, and never more than the quorum can
-// verify) are read from the RPC quorum as an ordinary range-capped scan. Any failure is a
-// SourceUnavailableError and the request goes on to the quorum exactly as
-// without this source: Blockscout down, rate limited or disagreeing (then it
-// is left alone for a while: logIndexCoolUntil), no endpoint to pair it with,
-// or the quorum failing the newest blocks. Its failures are not ranked for
-// the caller (request() leaves them out of the error keeper): they say
-// nothing about the caller's query, and the quorum that follows explains
-// itself.
-async function requestLogIndex(chainId, method, params, options = {}) {
-  const { includeTrust = false, logRange = null, signal, quorumTimeoutMs = null } = options;
-  const filter = method === 'eth_getLogs' ? blockscoutLogs.logIndexFilter(chainId, params) : null;
-  if (!logRange || !filter) {
-    throw new SourceUnavailableError(
-      'Blockscout serves only range-capped xBZZ Transfer scans by sender or recipient'
-    );
-  }
-  const now = Date.now();
-  if ((logIndexCoolUntil.get(chainId) || 0) > now) {
-    throw new SourceUnavailableError('Blockscout is left alone for a while after its last failure');
-  }
-  const network = registry.getNetwork(chainId) || {};
-  const k = Math.max(1, Number(network.quorum?.k) || 3);
-  const m = Math.max(1, Math.min(k, Number(network.quorum?.m) || 2));
-  const endpoints = registry.getEndpoints(chainId, 'rpc');
-  if (endpoints.length < m) throw new SourceUnavailableError(`RPC quorum needs ${m} endpoints`);
-  const quorumSpan = quorumLogSpan(chainId, endpoints, m, now);
-  if (quorumSpan >= logRange.span) {
-    throw new SourceUnavailableError('the RPC quorum can verify this span itself');
-  }
-  if (quorumSpan < 1) {
-    throw new SourceUnavailableError('no RPC quorum can verify the newest blocks');
-  }
-  const tail = Math.min(quorumSpan, LOG_INDEX_TAIL_BLOCKS);
-  const pairTo = filter.toBlock - tail;
-  const pairSpan = pairTo - filter.fromBlock + 1;
-  const pairUrls = endpoints.filter(
-    (url) =>
-      servableLogSpan(chainId, url, now) >= pairSpan &&
-      (logIndexPairCoolUntil.get(logIndexPairKey(chainId, url)) || 0) <= now
-  );
-  if (!pairUrls.length) {
-    throw new SourceUnavailableError('no RPC endpoint serves this span to compare Blockscout with');
-  }
-  const pairParams = [{ ...params[0], toBlock: blockHex(pairTo) }];
-  // One budget (the caller's widened quorum budget) covers the whole source:
-  // the pair (the RPC, then every Blockscout page) runs inside it less the
-  // configured quorum timeout, which is held back for the newest blocks'
-  // quorum (requestQuorum never runs one shorter than that), and that quorum's
-  // rounds share what is left (endsAt). So the source costs at most one
-  // quorum budget before the quorum after it is asked, inside the bridge's own
-  // deadline.
-  const configuredMs = configuredSourceTimeoutMs(chainId);
-  const budgetMs = Math.max(configuredMs, Number(quorumTimeoutMs) || 0);
-  const startedAt = Date.now();
-  const leftMs = () => budgetMs - (Date.now() - startedAt);
-  const remainingMs = () => {
-    const left = leftMs() - configuredMs;
-    if (left < 1000) throw new SourceUnavailableError('Blockscout pairing ran out of time');
-    return left;
-  };
-  // The RPC's entries (cut by agreedRpcLogs) are what Ant gets: an answer
-  // with one not in the exact shape Ant reads is not taken (nor credited as
-  // covering the span); that endpoint is not asked to pair again for a while
-  // (LOG_INDEX_PAIR_MALFORMED_COOLDOWN_MS) and the next one is tried. No
-  // Blockscout request is spent on it, and Blockscout, not at fault, is not
-  // left alone for it.
-  const askPairRpc = async () => {
-    let lastError;
-    for (const url of pairUrls) {
-      signal?.throwIfAborted();
-      let result;
-      try {
-        result = await requestRpcUrl(url, method, pairParams, remainingMs(), { signal });
-      } catch (err) {
-        signal?.throwIfAborted();
-        if (err instanceof SourceUnavailableError) throw err;
-        lastError = err;
-        noteLogRangeFailure(chainId, url, pairSpan, err, logRange, Date.now());
-        continue;
-      }
-      if (!blockscoutLogs.rpcTransferLogsWellFormed(result)) {
-        logIndexPairCoolUntil.set(
-          logIndexPairKey(chainId, url),
-          Date.now() + LOG_INDEX_PAIR_MALFORMED_COOLDOWN_MS
-        );
-        lastError = new Error(`${endpointHost(url)} answered the span with a malformed log entry`);
-        continue;
-      }
-      noteLogRangeAnswer(chainId, url, pairSpan);
-      return { url, result };
-    }
-    throw lastError;
-  };
-  // The RPC first: Blockscout's keyless rate limit is shared by every page of
-  // its answer, so it is spent only on a span an RPC has already answered.
-  let rpc;
-  try {
-    rpc = await askPairRpc();
-  } catch (err) {
-    signal?.throwIfAborted();
-    throw new SourceUnavailableError(
-      `no RPC endpoint answered the span to compare Blockscout with: ${safeErrorMessage(err)}`
-    );
-  }
-  let indexed;
-  try {
-    indexed = await blockscoutLogs.fetchBlockscoutTransferLogs(filter, pairTo, {
-      signal,
-      timeoutMs: remainingMs(),
-    });
-  } catch (err) {
-    // The caller gave up while Blockscout was still reading: it was too slow
-    // for this scan, so the next window does not wait on it again.
-    if (signal?.aborted) {
-      logIndexCoolUntil.set(chainId, Date.now() + LOG_INDEX_ABORT_COOLDOWN_MS);
-    }
-    signal?.throwIfAborted();
-    if (err instanceof SourceUnavailableError) throw err;
-    const coolMs = Number(err?.coolMs);
-    if (Number.isFinite(coolMs) && coolMs > 0) logIndexCoolUntil.set(chainId, Date.now() + coolMs);
-    throw new SourceUnavailableError(`Blockscout: ${safeErrorMessage(err)}`);
-  }
-  if (!blockscoutLogs.logsAgree(indexed, rpc.result)) {
-    logIndexCoolUntil.set(chainId, Date.now() + LOG_INDEX_DISAGREEMENT_COOLDOWN_MS);
-    const count = Array.isArray(rpc.result) ? rpc.result.length : 'no';
-    throw new SourceUnavailableError(
-      `Blockscout (${indexed.length} logs) and ${endpointHost(rpc.url)} (${count} logs) disagree`
-    );
-  }
-  let newest;
-  try {
-    newest = await requestQuorum(
-      chainId,
-      method,
-      [{ ...params[0], fromBlock: blockHex(pairTo + 1) }],
-      {
-        quorumTimeoutMs: Math.max(configuredMs, leftMs()),
-        endsAt: startedAt + budgetMs,
-        keeper: createErrorKeeper(logRange.rank),
-        logRange: { ...logRange, span: tail },
-      }
-    );
-  } catch (err) {
-    signal?.throwIfAborted();
-    throw new SourceUnavailableError(
-      `RPC quorum did not verify the newest ${tail} blocks: ${safeErrorMessage(err)}`
-    );
-  }
-  signal?.throwIfAborted();
-  if (!Array.isArray(newest)) {
-    throw new SourceUnavailableError('RPC quorum answered the newest blocks without a log list');
-  }
-  // The quorum's entries reach Ant too, and agreement alone does not make
-  // them well formed: they meet the same shape as the pair's.
-  if (!blockscoutLogs.rpcTransferLogsWellFormed(newest)) {
-    throw new SourceUnavailableError(
-      `RPC quorum answered the newest ${tail} blocks with a malformed log entry`
-    );
-  }
-  // Only what the pair compared is delivered as verified; the quorum's
-  // entries were compared whole by its members.
-  const result = [...blockscoutLogs.agreedRpcLogs(rpc.result), ...newest];
-  if (!includeTrust) return result;
-  const agreed = [blockscoutLogs.logIndexHost(chainId), endpointHost(rpc.url)].filter(Boolean);
-  return {
-    result,
-    trust: {
-      level: 'verified',
-      method: 'blockscout',
-      block: null,
-      agreed,
-      dissented: [],
-      queried: agreed,
-      quorum: { k: 2, m: 2, achieved: true },
-    },
-  };
 }
 
 function directResponse(chainId, url, result, includeTrust, evidence = null) {
@@ -1839,11 +1988,15 @@ async function requestDirect(
     // Optional sink: set to { url } of the endpoint whose answer is returned,
     // so a follow-up query (checkLogTruncation) can go back to that endpoint.
     answeredBy = null,
+    // A range-capped log scan (request()'s rangeCapOf): ask only endpoints
+    // whose learned cap covers the span, and learn from each reply as the
+    // quorum does (logRangeState).
+    logRange = null,
   } = {}
 ) {
   const configuredTimeoutMs = configuredDirectTimeoutMs(chainId);
   const timeoutMs = directUrlTimeoutMs(chainId, requestedTimeoutMs);
-  const urls = registry.getEndpoints(chainId, 'rpc');
+  const urls = rpcEndpoints(chainId);
   if (!urls.length) throw new SourceUnavailableError('No RPC endpoint configured');
   if (directFallback && urls.includes(directFallback.url) &&
       Object.prototype.hasOwnProperty.call(directFallback, 'result')) {
@@ -1868,18 +2021,33 @@ async function requestDirect(
   const retried = timeoutMs > configuredTimeoutMs ? new Set(unansweredUrls) : new Set();
   const untried = urls.filter((url) => !attempted.has(url));
   const retries = urls.filter((url) => attempted.has(url) && retried.has(url));
+  const serves = (url) => !logRange || servableLogSpan(chainId, url, Date.now()) >= logRange.span;
   let lastError;
-  for (const url of [...untried, ...retries]) {
+  for (const url of [...untried, ...retries].filter(serves)) {
     signal?.throwIfAborted();
     try {
       const result = await requestRpcUrl(url, method, params, timeoutMs, { signal });
+      if (logRange) noteLogRangeAnswer(chainId, url, logRange.span);
       if (answeredBy) answeredBy.url = url;
       return directResponse(chainId, url, result, includeTrust);
     } catch (err) {
       signal?.throwIfAborted();
       lastError = err;
-      keeper.note(err);
+      const endpointCap = logRange
+        ? noteLogRangeFailure(chainId, url, logRange.span, err, logRange, Date.now())
+        : false;
+      keeper.note(err, { endpointCap });
       if (keeper.final) throw keeper.error;
+    }
+  }
+  if (logRange) {
+    // No endpoint serves the span: tell the caller the widest one does, as
+    // the quorum does for its own spans, so it narrows instead of giving up.
+    const widest = widestLogSpan(chainId, urls, Date.now());
+    if (widest > 0 && widest < logRange.span) {
+      const refusal = logRangeRefusal(widest);
+      keeper.note(refusal);
+      throw refusal;
     }
   }
   throw lastError || new SourceUnavailableError('All RPC endpoints failed');
@@ -1888,7 +2056,7 @@ async function requestDirect(
 async function requestDirectFeeQuote(chainId) {
   const network = registry.getNetwork(chainId) || {};
   const timeoutMs = Math.max(500, Number(network.quorum?.timeoutMs) || 5000);
-  const urls = registry.getEndpoints(chainId, 'rpc');
+  const urls = rpcEndpoints(chainId);
   if (!urls.length) throw new SourceUnavailableError('No RPC endpoint configured');
   let lastError;
   let legacyFallback = null;
@@ -1904,7 +2072,7 @@ async function requestDirectFeeQuote(chainId) {
         // Legacy transactions remain valid when this endpoint does not expose
         // an EIP-1559 priority-fee hint.
       }
-      return await feeQuote('direct', gasPrice, priority, () =>
+      return await feeQuote(chainId, 'direct', gasPrice, priority, () =>
         requestRpcUrl(url, 'eth_getBlockByNumber', ['latest', false], timeoutMs)
       );
     } catch (err) {
@@ -1959,14 +2127,6 @@ async function requestSource(
       logRange,
     });
   }
-  if (source === 'blockscout') {
-    return requestLogIndex(chainId, method, params, {
-      includeTrust,
-      logRange,
-      signal,
-      quorumTimeoutMs,
-    });
-  }
   if (source === 'direct') {
     return requestDirect(chainId, method, params, {
       includeTrust,
@@ -1977,6 +2137,7 @@ async function requestSource(
       signal,
       timeoutMs: directTimeoutMs,
       answeredBy: directAnsweredBy,
+      logRange,
     });
   }
   throw new SourceUnavailableError(`Unknown chain source: ${source}`);
@@ -2058,7 +2219,9 @@ async function checkLogTruncation(source, chainId, method, params, result, optio
 // with the source that gave it. A mined transaction is then asked of Colibri,
 // whose proof replaces that answer; if Colibri fails, the answer already in
 // hand is returned instead of asking the later sources a second time. When
-// every later source failed, Colibri is simply the last source left.
+// every later source failed, Colibri is simply the last source left; its null
+// or pending answer then is served `verified: false`, as is one in a
+// Colibri-only order: it proves nothing either.
 //
 // Trust model (#750): before, Colibri answered first and a null it could not
 // prove fell through to the RPCs anyway (after a 4-10 s trap). A null or
@@ -2093,18 +2256,17 @@ async function request(
     // failure across every tier and retry is kept and reported, and a
     // REQUEST-ranked one ends the request (see createErrorKeeper).
     rankError = null,
-    // Sources this caller must never be routed to, e.g. everything but the
-    // RPC quorum for Ant's log scans.
+    // Sources this caller must never be routed to, e.g. Myotis and Colibri
+    // for Ant's log scans.
     excludeSources = [],
-    // Opt-in sources (SOURCE_CAPABILITIES optIn) this caller may be routed
-    // to, right before the quorum: Ant's log scans name 'blockscout'.
-    includeSources = [],
     // Optional (error, span) -> the widest block span the refusing endpoint
     // serves (a cap it named, or span - 1 for a range limit without one), or
     // null when the reply is no block-range limit (a result-count cap, a
     // throttle). With rankError, it makes an eth_getLogs over a numeric block
-    // range a range-capped log scan: the quorum learns each endpoint's cap
-    // and asks only endpoints that can serve the span (see logRangeState).
+    // range a range-capped log scan: the quorum and Direct learn each
+    // endpoint's cap and ask only endpoints that can serve the span (see
+    // logRangeState), and a span no quorum can verify goes on to Direct when
+    // it follows the quorum in the read order.
     rangeCapOf = null,
   } = {}
 ) {
@@ -2120,18 +2282,7 @@ async function request(
       ? logQuerySpan(method, params)
       : null;
   const logRange = span === null ? null : { span, capOf: rangeCapOf, rank: rankError };
-  // An opt-in source joins only a request it can serve at all, so one it
-  // never could does not show up among the failures.
-  const optIn = [...new Set(includeSources)].filter(
-    (source) =>
-      SOURCE_CAPABILITIES[source]?.optIn &&
-      !readOrder.includes(source) &&
-      (source !== 'blockscout' ||
-        (logRange !== null && blockscoutLogs.logIndexFilter(chainId, params) !== null))
-  );
-  const configuredOrder = readOrder.flatMap((source) =>
-    source === 'quorum' ? [...optIn, source] : [source]
-  );
+  const configuredOrder = readOrder;
   // The caller's policy and each source's capability (SOURCE_CAPABILITIES)
   // both take a source out before it is tried.
   const excluded = new Set(excludeSources);
@@ -2156,6 +2307,9 @@ async function request(
   let directFallback = null;
   let directAttemptedUrls = [];
   let directUnansweredUrls = [];
+  // Set when the quorum failed a log span it is known to serve
+  // (requestQuorum's quorumServesSpan): Direct is not asked to settle it.
+  let quorumKeepsSpan = false;
   const keeper = createErrorKeeper(rankError);
   // A transaction lookup's deferred Colibri, and the unproven answer of a
   // later source waiting for its proof (see txLookupNeedsProof).
@@ -2166,6 +2320,10 @@ async function request(
     const routeKey = source === 'myotis' || source === 'colibri' || source === 'quorum'
       ? adaptiveRouteKey(source, chainId, method, params, routingContext)
       : null;
+    if (source === 'direct' && quorumKeepsSpan) {
+      failures.push('direct: not asked, a quorum verifies this log span');
+      continue;
+    }
     if (adaptiveSourceUnavailable(routeKey)) {
       failures.push(`${source}: temporarily bypassed for this app workload`);
       continue;
@@ -2191,11 +2349,7 @@ async function request(
         background,
         directTimeoutMs,
         quorumTimeoutMs,
-        logRange: ['learned-per-endpoint', 'full-history'].includes(
-          SOURCE_CAPABILITIES[source]?.logSpan
-        )
-          ? logRange
-          : null,
+        logRange: SOURCE_CAPABILITIES[source]?.logSpan === 'learned-per-endpoint' ? logRange : null,
         includeTrust,
         routeKey,
         directFallback: source === 'direct' ? directFallback : null,
@@ -2217,6 +2371,22 @@ async function request(
       signal?.throwIfAborted();
       const result = includeTrust ? sourceResult.result : sourceResult;
       if (
+        source === 'colibri' && TX_LOOKUP_METHODS.has(method) &&
+        !txLookupNeedsProof(method, result)
+      ) {
+        // Colibri reports the transaction unknown or pending. Nothing proves
+        // an absence (Colibri 3.0.3's verify_pap_tx.c answers success with
+        // no data for a hash its prover holds as pending): asked to prove a
+        // transaction a source reported as mined, the mined answer in hand
+        // stands, labelled as its source's. With none in hand (every later
+        // source failed, or a Colibri-only order), Colibri's answer is
+        // served as the unproven word it is: `verified: false`, without its
+        // proof's trust. Either way this is an answer, not a Colibri failure,
+        // so no adaptive failure is recorded for it.
+        if (txLookup.unverified) return txLookup.unverified;
+        return { result, source, verified: false };
+      }
+      if (
         txLookup.colibriDeferred && source !== 'colibri' &&
         txLookupNeedsProof(method, result)
       ) {
@@ -2225,7 +2395,7 @@ async function request(
         txLookup.unverified = {
           result,
           source,
-          verified: ['myotis', 'colibri', 'quorum', 'blockscout'].includes(source),
+          verified: sourceVerifies(source, Number(chainId)),
           ...(includeTrust && sourceResult.trust ? { trust: sourceResult.trust } : {}),
         };
         sourceIndex = order.length - 2;
@@ -2250,7 +2420,7 @@ async function request(
       return {
         result,
         source,
-        verified: ['myotis', 'colibri', 'quorum', 'blockscout'].includes(source),
+        verified: sourceVerifies(source, Number(chainId)),
         ...(includeTrust && sourceResult.trust ? { trust: sourceResult.trust } : {}),
       };
     } catch (err) {
@@ -2259,7 +2429,9 @@ async function request(
       // Myotis's answer from verified state: serve it, never retry it at a
       // source that would have to ignore part of the request to differ.
       if (source === 'myotis' && (err.code === 3 || err.myotisRefusal)) throw err;
-      if (source === 'quorum') {
+      if (source === 'quorum' && err.quorumServesSpan) {
+        quorumKeepsSpan = true;
+      } else if (source === 'quorum') {
         if (err.directFallback) directFallback = err.directFallback;
         if (Array.isArray(err.directAttemptedUrls)) {
           directAttemptedUrls = err.directAttemptedUrls;
@@ -2280,10 +2452,9 @@ async function request(
         lastRpcError = err;
       }
       // Quorum already reported each member's failure; its own aggregate is
-      // not an upstream error. The blockscout source's failures say nothing
-      // about the caller's query (requestLogIndex): the quorum after it
-      // answers or explains.
-      if (source !== 'quorum' && source !== 'blockscout') keeper.note(err);
+      // not an upstream error. Direct reports its endpoints' failures itself
+      // too, and its own range refusal is already noted.
+      if (source !== 'quorum' && source !== 'direct') keeper.note(err);
       log.verbose(`[chain-data] ${chainId} ${method} via ${source} failed: ${message}`);
       // A truncated answer depends on how many logs the query matches, not on
       // the source: the RPCs behind every later source cut it the same way.
@@ -2337,7 +2508,7 @@ async function getFeeQuote(chainId) {
         // When one is used, the quote names the source that read it and is
         // only as verified as that read.
         let blockRead = null;
-        const quote = await feeQuote(source, gasPrice, priority, async () => {
+        const quote = await feeQuote(chainId, source, gasPrice, priority, async () => {
           blockRead = await request(chainId, 'eth_getBlockByNumber', ['latest', false]);
           return blockRead.result;
         });
@@ -2359,7 +2530,7 @@ async function getFeeQuote(chainId) {
         // Preserve source coherence: this source's own latest block prices
         // the quote rather than the next source's half of one.
       }
-      return await feeQuote(source, gasPrice, priority, () =>
+      return await feeQuote(chainId, source, gasPrice, priority, () =>
         requestSource(source, chainId, 'eth_getBlockByNumber', ['latest', false])
       );
     } catch (err) {
@@ -2439,8 +2610,5 @@ module.exports = {
   LOG_TRUNCATION_MIN_SPAN,
   LOG_RANGE_CAP_TTL_MS,
   LOG_SCAN_COOLDOWN_MS,
-  LOG_INDEX_TAIL_BLOCKS,
-  LOG_INDEX_DISAGREEMENT_COOLDOWN_MS,
-  LOG_INDEX_PAIR_MALFORMED_COOLDOWN_MS,
   clearAdaptiveRoutingForTest,
 };
