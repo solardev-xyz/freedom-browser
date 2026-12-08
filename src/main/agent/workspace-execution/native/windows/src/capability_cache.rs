@@ -76,6 +76,23 @@ fn prune_locked(home: &Path, current_temp: &Path, minimum_entries: usize,
     // Batch normal cleanup so a small cache does not enumerate a busy system
     // TEMP directory or replace the cache on every command.
     if entries.keys().filter(|key| eligible(key)).count() < minimum_entries { return Ok(0); }
+    // Count only entries that could actually be removed. Retained entries
+    // (leaked folders after a failed removeTree, or many concurrent tasks) must
+    // not hold the trigger permanently armed, or every later start would
+    // enumerate TEMP under the startup lock and publish nothing. A direct
+    // lookup per entry is bounded by the cache itself, not by TEMP's size.
+    // Only a definite absence is a candidate. Access/IO errors retain it. A
+    // large pre-upgrade backlog must not monopolise the startup lock, so at
+    // most MAX_MISSING_ROOT_CHECKS candidates are handled per pass; the rest
+    // are handled by later starts.
+    let mut candidates = HashSet::new();
+    for key in entries.keys().filter(|key| eligible(key)) {
+        if candidates.len() == MAX_MISSING_ROOT_CHECKS { break; }
+        if matches!(fs::symlink_metadata(key), Err(error) if error.kind() == ErrorKind::NotFound) {
+            candidates.insert(key.clone());
+        }
+    }
+    if candidates.len() < minimum_entries { return Ok(0); }
     // Match directory names case-insensitively even on a case-sensitive NTFS
     // directory: the pinned library lowercases every cache key. Keep links and
     // files too, including dangling links, and never traverse their contents.
@@ -84,18 +101,7 @@ fn prune_locked(home: &Path, current_temp: &Path, minimum_entries: usize,
         entry.map(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase())).collect();
     let children = match children { Ok(value) => value, Err(_) => return Ok(0) };
     let before = entries.len();
-    let mut missing_checks = 0;
-    entries.retain(|key, _| {
-        if !eligible(key) { return true; }
-        let name = &key[prefix.len()..];
-        if children.contains(name) { return true; }
-        // A large pre-upgrade backlog must not monopolise the startup lock.
-        // Remaining candidates are handled by later starts.
-        if missing_checks == MAX_MISSING_ROOT_CHECKS { return true; }
-        missing_checks += 1;
-        // Only a definite absence is disposable. Access/IO errors retain it.
-        !matches!(fs::symlink_metadata(key), Err(error) if error.kind() == ErrorKind::NotFound)
-    });
+    entries.retain(|key, _| !candidates.contains(key) || children.contains(&key[prefix.len()..]));
     let removed = before - entries.len();
     if removed != 0 {
         // The pinned writer stages a fresh file and atomically renames it using
@@ -263,6 +269,35 @@ mod tests {
         let before = fs::read(fixture.home.join("cap_sid"))?;
         assert_eq!(super::prune(&fixture.home, &fixture.temp, fixture.guard.as_ref().unwrap())?, 0);
         assert_eq!(fs::read(fixture.home.join("cap_sid"))?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn retained_entries_alone_do_not_keep_the_batch_trigger_armed() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let mut entries = serde_json::Map::new();
+        for index in 0..CLEANUP_TRIGGER + 4 {
+            let name = format!("freedom-win-workspace-keep{index:02}");
+            fs::create_dir(fixture.home.join(&name))?;
+            entries.insert(fixture.key(&name), json!(format!("kept-{index}")));
+        }
+        // Fewer missing entries than the trigger: no enumeration, no publication.
+        for index in 0..CLEANUP_TRIGGER - 1 {
+            entries.insert(fixture.key(&format!("freedom-win-workspace-gone{index:02}")), json!("expired-id"));
+        }
+        fixture.save(Value::Object(entries.clone()))?;
+        let before = fs::read(fixture.home.join("cap_sid"))?;
+        assert_eq!(prune_with_writer(&fixture.home, &fixture.temp, fixture.guard.as_ref().unwrap(), CLEANUP_TRIGGER,
+            |_, _| bail!("Retained entries must not trigger publication"))?, 0);
+        assert_eq!(fs::read(fixture.home.join("cap_sid"))?, before);
+        // One more ended run reaches the trigger; every retained root survives.
+        entries.insert(fixture.key("freedom-win-workspace-gonezz"), json!("expired-id"));
+        fixture.save(Value::Object(entries))?;
+        assert_eq!(super::prune(&fixture.home, &fixture.temp, fixture.guard.as_ref().unwrap())?, CLEANUP_TRIGGER);
+        let after = serde_json::from_slice::<Value>(&fs::read(fixture.home.join("cap_sid"))?)?;
+        let kept = after["writable_root_by_path"].as_object().unwrap();
+        assert_eq!(kept.len(), CLEANUP_TRIGGER + 4);
+        assert!(kept.keys().all(|key| key.contains("freedom-win-workspace-keep")));
         Ok(())
     }
 
