@@ -1,4 +1,4 @@
 - Malicious peers and crafted content can no longer crash the Swarm node or get one payment cashed twice ([#1426](https://github.com/solardev-xyz/freedom-browser/issues/1426))
 - Buying or extending Swarm storage, and topping up browsing credit, never swaps more xDAI than the price quote ([#1426](https://github.com/solardev-xyz/freedom-browser/issues/1426))
 - Updated bundled nodes:
-  - [Ant](https://github.com/freedom-hq/ant) 0.5.77 to 0.5.80, with a relay mode for uploads
+  - [Ant](https://github.com/freedom-hq/ant) 0.5.77 to 0.5.81, with a relay mode for uploads that also holds on a just-bought batch, and a verify that no longer counts unchecked content as retrievable

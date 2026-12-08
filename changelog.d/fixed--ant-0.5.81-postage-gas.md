@@ -1,0 +1,1 @@
+- Extending or enlarging Swarm storage no longer runs out of gas: postage writes get a 1,000,000 gas floor, and one that still runs out says so
