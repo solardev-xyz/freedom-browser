@@ -96,6 +96,51 @@
           </div>
         </div>
       </section>
+      <section class="tor-targeted" id="disabled" data-test="tor-disabled-notice">
+        <div class="ui-callout ui-callout--warning">
+          <svg
+            class="ui-callout__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3l9 16H3z" />
+            <path d="M12 10v4" />
+            <path d="M12 17h.01" />
+          </svg>
+          <div class="ui-callout__body">
+            <p class="ui-callout__title">Tor is disabled for this profile</p>
+            Pages in this window only load through Tor, and this profile&rsquo;s Tor is set to
+            Disabled. Choose another Tor mode in Settings &gt; Nodes, then enter the address again.
+          </div>
+        </div>
+      </section>
+      <section class="tor-targeted" id="missing" data-test="tor-missing-notice">
+        <div class="ui-callout ui-callout--warning">
+          <svg
+            class="ui-callout__icon"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <path d="M12 3l9 16H3z" />
+            <path d="M12 10v4" />
+            <path d="M12 17h.01" />
+          </svg>
+          <div class="ui-callout__body">
+            <p class="ui-callout__title">This build of Freedom has no Tor</p>
+            Pages in this window only load through Tor, and this build bundles no Tor client (Arti).
+            Use a release build, run <code>npm run tor:download</code> for a source build, or point
+            this profile at an external Tor in Settings &gt; Nodes.
+          </div>
+        </div>
+      </section>
       <section class="tor-targeted" id="blocked" data-test="tor-blocked-notice">
         <div class="ui-callout ui-callout--warning">
           <svg
@@ -147,6 +192,10 @@
               across visits
             </li>
             <li>Sites you sign in to still know it&rsquo;s you</li>
+            <li>
+              Tor windows don&rsquo;t keep sites apart: sites open at the same time, even in
+              different Tor windows, can see the same Tor address and tie the visits together
+            </li>
             <li>
               Swarm, IPFS, Radicle and ENS names don&rsquo;t open here: they&rsquo;d go outside Tor
             </li>

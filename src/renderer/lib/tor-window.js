@@ -32,7 +32,26 @@ export const torBlockedPageUrl = () => `${buildInternalPageUrl('tor.html')}#bloc
  * It only reports: main starts Tor for a Tor window by itself
  * (tor-manager.js#ensureTorForTorWindow).
  */
-export const torBadgeView = ({ status } = {}) => {
+export const torBadgeView = ({ status, torWindowUnavailable } = {}) => {
+  // Tor can't run for this window at all (tor-manager.js
+  // #torWindowUnavailableReason): say which, rather than a bare "not running".
+  if (status !== 'running' && status !== 'starting') {
+    if (torWindowUnavailable === 'disabled') {
+      return {
+        label: 'off for this profile',
+        tone: 'off',
+        title:
+          'Tor is set to Disabled for this profile in Settings > Nodes, so pages here can’t load.',
+      };
+    }
+    if (torWindowUnavailable === 'missing') {
+      return {
+        label: 'not installed',
+        tone: 'off',
+        title: 'This build of Freedom bundles no Tor client (Arti), so pages here can’t load.',
+      };
+    }
+  }
   switch (status) {
     case 'running':
       return { label: 'connected', tone: 'on' };
@@ -53,6 +72,8 @@ export const initTorWindowBadge = ({ badgeState, tor }) => {
   tor.onStatusUpdate?.((status) => {
     const view = torBadgeView(status || {});
     badgeState.textContent = view.label;
+    if (view.title) badgeState.title = view.title;
+    else badgeState.removeAttribute?.('title');
     // styles/tor.css colours the state's dot from it.
     badgeState.dataset.tone = view.tone;
   });

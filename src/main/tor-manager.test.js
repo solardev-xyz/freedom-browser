@@ -859,6 +859,45 @@ describe('tor-manager Tor window sessions (#473)', () => {
     await on.mod.stopTor();
   });
 
+  test('a Tor window on a profile with Tor disabled neither turns Tor on nor starts it (R1-M1)', () => {
+    const { mod, saveSettings } = loadTorManager({
+      enableTorIntegration: false,
+      activeProfile: { metadata: { nodes: { tor: { mode: 'disabled' } } } },
+    });
+    expect(mod.ensureTorForTorWindow()).toBe('disabled');
+    expect(mod.torWindowUnavailableReason()).toBe('disabled');
+    expect(saveSettings).not.toHaveBeenCalled();
+    expect(mod.getStatus().status).toBe('stopped');
+  });
+
+  test('a Tor window on a build with no Arti bundled neither turns Tor on nor starts it (R1-M1)', () => {
+    const realExistsSync = fs.existsSync;
+    jest.spyOn(fs, 'existsSync').mockImplementation((target) => {
+      if (String(target).includes(`${path.sep}arti-bin${path.sep}`)) return false;
+      return realExistsSync(target);
+    });
+    const managed = loadTorManager({ enableTorIntegration: false });
+    expect(managed.mod.ensureTorForTorWindow()).toBe('missing');
+    expect(managed.saveSettings).not.toHaveBeenCalled();
+    expect(managed.mod.getStatus().status).toBe('stopped');
+
+    // An external Tor needs no bundled binary.
+    const external = loadExternalTorManager();
+    expect(external.mod.torWindowUnavailableReason()).toBeNull();
+  });
+
+  test("the Tor status names why a Tor window can't run Tor here", async () => {
+    const ipcMain = createIpcMainMock();
+    const { mod } = loadTorManager({
+      ipcMain,
+      enableTorIntegration: false,
+      activeProfile: { metadata: { nodes: { tor: { mode: 'disabled' } } } },
+    });
+    mod.registerTorIpc();
+    const res = await ipcMain.invoke(IPC.TOR_GET_STATUS);
+    expect(res.torWindowUnavailable).toBe('disabled');
+  });
+
   test('a Tor window is told once its route is live, and not while it is held off', async () => {
     const torSession = createSessionMock();
     const { mod } = loadExternalTorManager();

@@ -48,9 +48,16 @@ const { pathToFileURL } = require('url');
 const TOR_BLOCKED_SCHEMES = ['bzz', 'ipfs', 'ipns', 'rad', 'radapi', 'web3'];
 
 // The Tor page with its "waiting for Tor" notice (renderer/pages/tor.html).
-const TOR_WAITING_PAGE_URL = `${
-  pathToFileURL(path.join(__dirname, '..', 'renderer', 'pages', 'tor.html')).href
-}#offline`;
+const TOR_PAGE_URL = pathToFileURL(
+  path.join(__dirname, '..', 'renderer', 'pages', 'tor.html')
+).href;
+const TOR_WAITING_PAGE_URL = `${TOR_PAGE_URL}#offline`;
+// Its notices for a Tor that can't run here at all, by
+// tor-manager.js#torWindowUnavailableReason.
+const TOR_UNAVAILABLE_PAGE_URLS = Object.freeze({
+  disabled: `${TOR_PAGE_URL}#disabled`,
+  missing: `${TOR_PAGE_URL}#missing`,
+});
 const isWaitingNotice = (url) =>
   typeof url === 'string' && url.startsWith('file:') && url.endsWith('/pages/tor.html#offline');
 
@@ -146,8 +153,17 @@ function makeTorWindowGate({ isTorSession, isRouteLive, onHeldBack = () => {} })
 }
 
 // The main-frame navigation each Tor window tab started last, by webContents
-// id: a held-back load is only shown or opened while it's still the tab's.
+// id, as `{ url, seq }`: a held-back load is only shown or opened while it's
+// still the tab's. `seq` counts the tab's navigation starts, so a hold is
+// matched to the navigation it was part of, not only by its URL: a gated
+// redirect hop (or an internal rewrite, an HSTS upgrade) cancels a request
+// whose URL isn't the one the navigation started with.
 const lastNavigationStart = new Map();
+let navigationSeq = 0;
+
+/** The tab's latest navigation is still the one the hold came from. */
+const isHeldNavigation = (nav, hold) =>
+  Boolean(nav) && (nav.url === hold.url || (hold.seq != null && nav.seq === hold.seq));
 
 // The page load each tab had held back while Tor wasn't connected, by
 // webContents id. Only the tab's latest counts: a newer one replaces it.
@@ -159,7 +175,7 @@ function trackTorWindowNavigation(contents) {
   if (!id || typeof contents.on !== 'function') return;
   contents.on('did-start-navigation', (details, url, _isInPlace, isMainFrame) => {
     const mainFrame = details?.isMainFrame ?? isMainFrame;
-    if (mainFrame) lastNavigationStart.set(id, details?.url ?? url);
+    if (mainFrame) lastNavigationStart.set(id, { url: details?.url ?? url, seq: ++navigationSeq });
   });
   contents.once?.('destroyed', () => {
     lastNavigationStart.delete(id);
@@ -179,7 +195,14 @@ function notifyHeldBack(details) {
   if (!id || !details.url) return;
   // Only a GET opens again by itself: a form sent again unasked could act
   // twice, or act at all when the user has given up on it.
-  const hold = { url: details.url, reopen: (details.method || 'GET') === 'GET', waiting: false };
+  // The gate runs after the navigation's did-start-navigation, so this is the
+  // navigation the request belongs to, whether it's its first URL or a hop.
+  const hold = {
+    url: details.url,
+    seq: lastNavigationStart.get(id)?.seq ?? null,
+    reopen: (details.method || 'GET') === 'GET',
+    waiting: false,
+  };
   heldBack.set(id, hold);
   setImmediate(() => showHeldBack(id, hold));
 }
@@ -193,12 +216,20 @@ function showHeldBack(id, hold) {
     return;
   }
   const host = guest.hostWebContents;
-  ensureTorForTorWindow({
+  const unavailable = ensureTorForTorWindow({
     promptWindow: host && !host.isDestroyed() ? BrowserWindow.fromWebContents(host) : null,
   });
   if (heldBack.get(id) !== hold) return;
-  if (lastNavigationStart.get(id) !== hold.url) {
+  if (!isHeldNavigation(lastNavigationStart.get(id), hold)) {
     heldBack.delete(id);
+    return;
+  }
+  // Tor can't run here (Disabled for this profile, or no Arti bundled): say
+  // so rather than wait for a Tor that won't come.
+  const unavailablePage = unavailable && TOR_UNAVAILABLE_PAGE_URLS[unavailable];
+  if (unavailablePage) {
+    heldBack.delete(id);
+    guest.loadURL(unavailablePage).catch(() => {});
     return;
   }
   if (hold.reopen && isTorWindowRouteLive(guest.session)) {
@@ -222,7 +253,8 @@ function resumeHeldBack() {
   for (const [id, hold] of heldBack) {
     const guest = webContents.fromId(id);
     const latest = lastNavigationStart.get(id);
-    const pending = latest === hold.url || (hold.waiting && isWaitingNotice(latest));
+    const pending =
+      isHeldNavigation(latest, hold) || (hold.waiting && isWaitingNotice(latest?.url));
     if (!guest || guest.isDestroyed() || !pending) {
       heldBack.delete(id);
       continue;
@@ -282,6 +314,7 @@ module.exports = {
   notifyHeldBack,
   resumeHeldBack,
   TOR_WAITING_PAGE_URL,
+  TOR_UNAVAILABLE_PAGE_URLS,
   makeTorWindowGate,
   installTorWindowGate,
   TOR_BLOCKED_SCHEMES,

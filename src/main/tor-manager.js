@@ -261,10 +261,24 @@ function updateState(newState, error = null) {
   lastError = error;
   // Tor windows follow the state: held off unless Tor is up (rerouteTorWindows).
   if (torWindowSessions.size > 0) rerouteTorWindows();
+  broadcastStatus();
+}
+
+// What a window's Tor status reads: the state, its error, and for a Tor
+// window's badge, why Tor can't run here (torWindowUnavailableReason).
+function statusPayload() {
+  return {
+    status: currentState,
+    error: lastError,
+    torWindowUnavailable: torWindowUnavailableReason(),
+  };
+}
+
+function broadcastStatus() {
   const windows = require('electron').BrowserWindow.getAllWindows();
   for (const win of windows) {
     try {
-      win.webContents.send(IPC.TOR_STATUS_UPDATE, { status: currentState, error: lastError });
+      win.webContents.send(IPC.TOR_STATUS_UPDATE, statusPayload());
     } catch {
       // Window might be closing
     }
@@ -459,6 +473,15 @@ function unregisterTorWindowSession(key) {
  * Enable Tor would.
  */
 function ensureTorForTorWindow({ promptWindow } = {}) {
+  // A start that can't succeed isn't attempted: it would leave the window on
+  // "Waiting for Tor" for good, and turn Enable Tor on for nothing. The
+  // window says why instead (tor-window.js#showHeldBack, the Tor badge).
+  const unavailable = torWindowUnavailableReason();
+  if (unavailable) {
+    log.info(`[Tor] Not starting for a Tor window: ${unavailable}`);
+    broadcastStatus();
+    return unavailable;
+  }
   if (loadSettings().enableTorIntegration !== true) {
     log.info('[Tor] Turning Tor on for a Tor window');
     saveSettings({ enableTorIntegration: true });
@@ -471,6 +494,33 @@ function ensureTorForTorWindow({ promptWindow } = {}) {
     const start = globalThis.__FREEDOM_TEST_TOR_WINDOW_START__ || startTor;
     start({ checkDefaultExternalCandidate: true, promptWindow });
   }
+  return null;
+}
+
+/**
+ * Why Tor can't run for a Tor window here, or null if it can: `disabled` (the
+ * profile's Tor mode is Disabled, Settings > Nodes) or `missing` (the profile
+ * runs the bundled Arti and the build bundles none, a source build that
+ * skipped `npm run tor:download`). An external Tor needs no binary. A Tor
+ * that's already up, or on its way, is never unavailable: the profile may
+ * have changed under it, but it's the node the windows are routed through.
+ */
+function torWindowUnavailableReason() {
+  if (currentState === STATUS.RUNNING || currentState === STATUS.STARTING) return null;
+  const config = getProfileTorConfig();
+  if (isDisabledTorConfig(config)) return 'disabled';
+  // The harness's stand-in for startTor (test-harness.js#recordTorWindowStarts)
+  // needs no binary: specs check Tor windows on CI runners that bundle none.
+  const startStandIn = Boolean(globalThis.__FREEDOM_TEST_TOR_WINDOW_START__);
+  if (
+    !startStandIn &&
+    !isExternalTorConfig(config) &&
+    !hasUnknownTorMode(config) &&
+    !checkBinary()
+  ) {
+    return 'missing';
+  }
+  return null;
 }
 
 /**
@@ -621,6 +671,8 @@ function startDisabledTor() {
 function syncProfileMode() {
   if (currentState !== STATUS.STOPPED) return;
   clearTorServiceEntry();
+  // A Tor window's badge says whether this profile can run Tor at all.
+  broadcastStatus();
 }
 
 // Clear the Tor registry entry, but keep publishing `disabled` for a stopped
@@ -1003,8 +1055,10 @@ function registerTorIpc() {
   });
 
   ipcMain.handle(IPC.TOR_GET_STATUS, () => {
-    if (!isTorEnabled()) return torDisabledResponse;
-    return { status: currentState, error: lastError };
+    if (!isTorEnabled()) {
+      return { ...torDisabledResponse, torWindowUnavailable: torWindowUnavailableReason() };
+    }
+    return statusPayload();
   });
 
   ipcMain.handle(IPC.TOR_CHECK_BINARY, () => {
@@ -1045,6 +1099,7 @@ module.exports = {
   // Tests: settle once the queued Tor-window routing has run.
   whenTorWindowsRouted: () => torWindowRouting,
   ensureTorForTorWindow,
+  torWindowUnavailableReason,
   getActivePort,
   getArtiVersion,
   getArtiBinaryPath,

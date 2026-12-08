@@ -221,6 +221,51 @@ describe('a held-back page load (#473)', () => {
     expect(loads()).toEqual([NOTICE, NOTICE]);
   });
 
+  test('a gated redirect hop is held as its navigation, not dropped (R1-M3)', async () => {
+    const { mod, tor, navigate, loads, NOTICE } = setup();
+    // http://a started while Tor was live; Tor stopped, and the gate cancels
+    // the redirect to https://b, a URL no did-start-navigation named.
+    navigate('http://a.example/');
+    mod.notifyHeldBack({ webContentsId: 41, url: 'https://b.example/', method: 'GET' });
+    await tick();
+    expect(loads()).toEqual([NOTICE]);
+
+    navigate(NOTICE);
+    tor.live = true;
+    mod.resumeHeldBack();
+    expect(loads()).toEqual([NOTICE, 'https://b.example/']);
+  });
+
+  test('a redirect hop of a navigation the user has left is dropped', async () => {
+    const { mod, navigate, loads } = setup();
+    navigate('http://a.example/');
+    mod.notifyHeldBack({ webContentsId: 41, url: 'https://b.example/', method: 'GET' });
+    navigate('https://c.example/');
+    await tick();
+    expect(loads()).toEqual([]);
+  });
+
+  test.each([
+    ['disabled', /tor\.html#disabled$/],
+    ['missing', /tor\.html#missing$/],
+  ])(
+    'Tor that cannot run here (%s): the tab says why, and nothing waits (R1-M1)',
+    async (reason, page) => {
+      const { mod, tor, heldBack, loads } = setup();
+      tor.ensureTorForTorWindow.mockReturnValue(reason);
+      heldBack('https://a.example/');
+      await tick();
+      expect(loads()).toHaveLength(1);
+      expect(loads()[0]).toMatch(page);
+      expect(loads()[0]).toBe(mod.TOR_UNAVAILABLE_PAGE_URLS[reason]);
+
+      // Nothing is held, so a later live route opens nothing by itself.
+      tor.live = true;
+      mod.resumeHeldBack();
+      expect(loads()).toHaveLength(1);
+    }
+  );
+
   test('a tab sent elsewhere since keeps its page', async () => {
     const { mod, tor, navigate, heldBack, loads, NOTICE } = setup();
     heldBack('https://a.example/');
