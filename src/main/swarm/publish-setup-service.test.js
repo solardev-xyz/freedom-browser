@@ -1280,6 +1280,23 @@ describe('the armed purchase', () => {
     });
   });
 
+  test('an out-of-gas postage write fails with the node’s reason (Ant v0.5.81)', async () => {
+    const { service, api } = setup();
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    const reason =
+      'buy storage: transaction ran out of gas: used all of its 1000000 gas limit (receipt status 0x0)';
+    api.buyStorage.mockResolvedValue(fail(502, reason));
+
+    service.arm({ kind: 'buy', planId: 'starter' });
+    await settle();
+    expect(service.getState().operation).toMatchObject({
+      phase: 'failed',
+      uncertain: false,
+      error: `Buying storage failed on Gnosis Chain: ${reason}`,
+    });
+    expect(api.buyStorage).toHaveBeenCalledTimes(1);
+  });
+
   test('keeps quoting through chain init and says so', async () => {
     const { service, api } = setup();
     api.getStorageQuote
@@ -1670,6 +1687,45 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
     ['deposit', 'check the capped swap: http: connection closed', 'retry'],
     ['buy', 'check the capped swap: rpc: empty answer', 'failed'],
     ['buy', 'buy storage: transaction reverted: 0x0', 'failed'],
+    // Ant v0.5.81 (freedom-hq/ant#364): a mined postage write that used its
+    // whole 1,000,000 gas limit, or all but the 1/64 EIP-150 keeps back, says
+    // so. Mined and failed: nothing went through.
+    [
+      'buy',
+      'buy storage: transaction ran out of gas: used all of its 1000000 gas limit (receipt status 0x0)',
+      'failed',
+    ],
+    [
+      'extend',
+      'extend storage: transaction ran out of gas: used all of its 1000000 gas limit (receipt status 0x0)',
+      'failed',
+    ],
+    [
+      'extend',
+      'resize storage: transaction ran out of gas: used all of its 1000000 gas limit (receipt status 0x0)',
+      'failed',
+    ],
+    [
+      'buy',
+      'buy storage: transaction reverted after using 990000 of its 1000000 gas limit, most likely out of gas in a contract call it made (receipt status 0x0)',
+      'failed',
+    ],
+    [
+      'extend',
+      'resize storage: transaction reverted after using 990000 of its 1000000 gas limit, most likely out of gas in a contract call it made (receipt status 0x0)',
+      'failed',
+    ],
+    [
+      'deposit',
+      'deposit into chequebook: deposit transfer: transaction ran out of gas: used all of its 200000 gas limit (receipt status 0x0)',
+      'failed',
+    ],
+    // An out-of-gas step before payment is still a failure, not a retry.
+    [
+      'buy',
+      'authorise payment: transaction ran out of gas: used all of its 100000 gas limit (receipt status 0x0)',
+      'failed',
+    ],
     ['buy', 'batch registration failed: http: error sending request for url (x)', 'uncertain'],
     // A send the RPC refused, or a failure that is not a lost connection,
     // shows its own reason: nothing says it may still go through.

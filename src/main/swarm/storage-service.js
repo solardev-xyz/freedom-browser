@@ -160,9 +160,15 @@ const REDISCOVERY_MESSAGE =
  * `/stamps`, as publish setup does, so a finished scan means the listing has
  * every batch it found.
  *
- * A batch the node already lists before any site adds it (bought for the
- * node wallet, then found by a rediscovery after a node restart) can't be
- * added by any site: it is the node's, as the user's own batches are.
+ * A batch the node already lists before any site adds it can't be added by
+ * any site: it is the node's, as the user's own batches are. Since Ant
+ * v0.5.81 (freedom-hq/ant#368) that includes a batch another address bought
+ * for the node wallet: a background scan of the PostageStamp contract's
+ * `BatchCreated` logs finds and registers it, after `walletScan` reports
+ * `done` (the scan isn't part of it). A provider's batch the node picks up
+ * that way before its site's first add (a restart in between, or a purchase
+ * the start-up scan reads) is refused here, and the node pushes its chunks
+ * itself instead of through the provider's relay.
  * @param {string} batchId - normalised (normalizeBatchId)
  * @param {string} origin
  * @param {(batchId: string) => string|null} claimedBy - the origin that added it

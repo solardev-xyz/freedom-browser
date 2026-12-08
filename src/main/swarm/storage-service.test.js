@@ -262,6 +262,26 @@ describe('swarm_addBatch checks', () => {
     });
   });
 
+  // Ant v0.5.81 (freedom-hq/ant#368) registers a batch another address
+  // bought for the node wallet once its background scan finds it, after
+  // walletScan is done. Listed before any site added it, it is the node's.
+  test('refuses a provider batch the node found on its own before the first add', async () => {
+    chainWith();
+    mockHealth.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { version: 'antd/0.5.81', walletScan: { state: 'done' } },
+    });
+    mockStamps.mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { stamps: [{ batchID: BATCH, usable: true, stampedChunks: 0 }] },
+    });
+    expect(
+      await describeAdd({ batchId: BATCH, relay: 'wss://relay.example/chunks/stream' })
+    ).toMatchObject({ ok: false, code: -32602, reason: 'batch_in_use' });
+  });
+
   test("fails closed when the node's batches can't be read", async () => {
     chainWith();
     mockStamps.mockResolvedValue({ ok: false, status: 500, message: 'boom' });
