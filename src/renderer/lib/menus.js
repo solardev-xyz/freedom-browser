@@ -12,6 +12,7 @@ import { formatAccelerator, matchesShortcut } from './shortcuts.js';
 import { SUBMENU_CLOSE_DELAY_MS } from './submenu-hover.js';
 import { boundPopoverToViewport, POPOVER_VIEWPORT_MARGIN } from './popover-bounds.js';
 import { onWindowDeactivated } from './window-deactivation.js';
+import { isToolbarsHidden } from './browser-fullscreen.js';
 
 const electronAPI = window.electronAPI;
 
@@ -27,6 +28,7 @@ let zoomOutBtn = null;
 let zoomInBtn = null;
 let zoomLevelDisplay = null;
 let fullscreenBtn = null;
+let hideToolbarsMenuBtn = null;
 let printBtn = null;
 let devtoolsBtn = null;
 let aboutBtn = null;
@@ -152,6 +154,14 @@ const handleProfileFlyoutSibling = (target, { delay }) => {
   }, SUBMENU_CLOSE_DELAY_MS);
 };
 
+// The Hide Toolbars row names the action for this window. The menu is
+// usually gone with the toolbars, but Ctrl+L (or a new tab's address bar)
+// brings the toolbar back while they stay hidden, and the row then shows them.
+const syncHideToolbarsLabel = () => {
+  const label = hideToolbarsMenuBtn?.querySelector?.('.menu-item-label');
+  if (label) label.textContent = isToolbarsHidden() ? 'Show Toolbars' : 'Hide Toolbars';
+};
+
 export const setMenuOpen = (open) => {
   state.menuOpen = open;
   if (menuDropdown) {
@@ -166,6 +176,7 @@ export const setMenuOpen = (open) => {
     hideBookmarkContextMenu();
     hideOverflowMenu();
     onMenuOpening?.();
+    syncHideToolbarsLabel();
     showMenuBackdrop();
     // Chrome's model: the menu never grows past the window — it scrolls inside
     // itself and the chrome stays put (#324).
@@ -302,6 +313,7 @@ export const initMenus = () => {
   zoomInBtn = document.getElementById('zoom-in-btn');
   zoomLevelDisplay = document.getElementById('zoom-level');
   fullscreenBtn = document.getElementById('fullscreen-btn');
+  hideToolbarsMenuBtn = document.getElementById('hide-toolbars-menu-btn');
   printBtn = document.getElementById('print-btn');
   devtoolsBtn = document.getElementById('devtools-btn');
   aboutBtn = document.getElementById('about-btn');
@@ -458,6 +470,13 @@ export const initMenus = () => {
   fullscreenBtn?.addEventListener('click', () => {
     setMenuOpen(false);
     electronAPI?.toggleFullscreen?.();
+  });
+
+  // Hide toolbars, or show them again when the row is reached while they are
+  // hidden (see `syncHideToolbarsLabel`).
+  hideToolbarsMenuBtn?.addEventListener('click', () => {
+    setMenuOpen(false);
+    electronAPI?.toggleToolbarsHidden?.();
   });
 
   // Print

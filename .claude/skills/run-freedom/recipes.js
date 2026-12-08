@@ -365,7 +365,9 @@ async function dappPermissions({ win }, origin = 'https://swap.example') {
   await win.waitForTimeout(400);
 }
 
-// Swarm approval screens: 'connect' | 'publish' | 'messaging' | 'feed'
+// Swarm approval screens: 'connect' | 'publish' | 'messaging' | 'feed' | 'act'
+// | 'storage' (the storage grant) | 'storage-add' | 'storage-add-unverified'
+// | 'storage-sign-in' (#1405)
 async function swarmApproval({ win }, kind = 'connect') {
   await win.evaluate(async (k) => {
     const sc = await import('./lib/wallet/swarm-connect.js');
@@ -402,6 +404,58 @@ async function swarmApproval({ win }, kind = 'connect') {
         sc.showSwarmFeedApproval(origin, { name: 'blog-updates' }, res, rej, {
           method: 'swarm_createFeed',
           autoApproveType: 'feeds',
+        }),
+      // ACT open (#648): the publisher is main's description of the key.
+      act: (res, rej) =>
+        sc.showSwarmActApproval(
+          origin,
+          { reference: 'a3'.repeat(32), historyAddress: 'b4'.repeat(32), path: 'letters/2026-11.txt' },
+          {
+            valid: true,
+            publicKey: '034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa',
+            address: '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A',
+            granted: false,
+          },
+          res,
+          rej
+        ),
+      // Storage extension (#1405): `details` is main's chain reading of the batch.
+      storage: (res, rej) =>
+        sc.showSwarmStorageApproval('https://storage.example', null, res, rej, {
+          method: 'swarm_getStorageOwner',
+          grantMode: true,
+        }),
+      'storage-add': (res, rej) =>
+        sc.showSwarmStorageApproval(
+          'https://storage.example',
+          {
+            capacityBytes: 7_700_000_000,
+            expiresAt: '2026-12-31T00:00:00.000Z',
+            relayHost: 'relay.storage.example',
+            verified: true,
+          },
+          res,
+          rej,
+          { method: 'swarm_addBatch', grantMode: false }
+        ),
+      // Main read the batch from a single RPC (no quorum): the prompt says so.
+      'storage-add-unverified': (res, rej) =>
+        sc.showSwarmStorageApproval(
+          'https://storage.example',
+          {
+            capacityBytes: 7_700_000_000,
+            expiresAt: '2026-12-31T00:00:00.000Z',
+            relayHost: 'relay.storage.example',
+            verified: false,
+          },
+          res,
+          rej,
+          { method: 'swarm_addBatch', grantMode: false }
+        ),
+      'storage-sign-in': (res, rej) =>
+        sc.showSwarmStorageApproval('https://storage.example', null, res, rej, {
+          method: 'swarm_signIn',
+          grantMode: false,
         }),
     }[k];
     new Promise(show);

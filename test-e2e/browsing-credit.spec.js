@@ -131,6 +131,18 @@ async function openNodesTab(window) {
       })
     )
     .toBe(true);
+  // sidebar.isVisible() is true from the moment the sidebar starts its 0.2 s
+  // width transition (sidebar.css), and the tab buttons are flex children that
+  // move and grow with it: a click sent mid-transition can land on the tab bar
+  // beside the Nodes tab and switch nothing (#1346). Let it finish opening.
+  await window.evaluate(() =>
+    Promise.allSettled(
+      document
+        .getElementById('sidebar')
+        .getAnimations()
+        .map((a) => a.finished)
+    )
+  );
   await window.evaluate(async () => {
     const { walletState } = await import('./lib/wallet/wallet-state.js');
     walletState.viewMode = 'identity';
@@ -383,12 +395,16 @@ async function startFakeAnt(electronApp) {
     const CB = '0x' + 'ab'.repeat(20);
     const WALLET = '0x' + 'cd'.repeat(20);
     const PRICE_WEI = 60_000_000_000_000_000n;
+    // What `GET /v0/settlement/deposit?amount=` quotes as the swap's input for
+    // an amount (Ant v0.5.80, freedom-hq/ant#332); the write must carry it.
+    const AMOUNT_SWAP_INPUT_WEI = '55000000000000000';
     const state = {
       swapEnabled: true,
       walletXdaiWei: 0n,
       depositPlur: 10_000_000_000_000n,
       puts: [],
       deposits: [],
+      caps: [],
     };
     const settlement = () => ({
       supported: true,
@@ -450,7 +466,10 @@ async function startFakeAnt(electronApp) {
           case 'GET /settlements':
             return send(200, { totalSent: '0', totalReceived: '0', settlements: [] });
           case 'GET /v0/settlement/deposit':
-            return send(200, depositBody());
+            return send(200, {
+              ...depositBody(),
+              ...(url.searchParams.has('amount') ? { swapInputWei: AMOUNT_SWAP_INPUT_WEI } : {}),
+            });
           case 'PUT /v0/settlement/swap': {
             state.puts.push({
               origin: req.headers.origin ?? null,
@@ -461,6 +480,11 @@ async function startFakeAnt(electronApp) {
             return send(200, { ...settlement(), persisted: false });
           }
           case 'POST /v0/settlement/deposit': {
+            // Ant v0.5.80 refuses a funded write without its cap.
+            if (!url.searchParams.has('maxXdaiWei')) {
+              return send(400, { code: 400, message: 'missing required ?maxXdaiWei= query param' });
+            }
+            state.caps.push(url.searchParams.get('maxXdaiWei'));
             const amount = url.searchParams.get('amount');
             state.deposits.push(amount);
             if (state.walletXdaiWei < PRICE_WEI) {
@@ -548,20 +572,30 @@ const fakeAnt = (electronApp) =>
       swapEnabled: state.swapEnabled,
       puts: state.puts,
       deposits: state.deposits,
+      caps: state.caps,
       depositPlur: state.depositPlur.toString(),
       setting: globalThis.__swapSetting(),
     };
   });
 
-test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', () => {
-  test.beforeEach(async ({ electronApp, window }) => {
-    await startFakeAnt(electronApp);
-    await wireRealServices(electronApp);
-    await openNodesTab(window);
-    await window.click('.sidebar-tab[data-tab="wallet"]');
-    await window.click('.sidebar-tab[data-tab="nodes"]');
-  });
+// The fake node with the real services behind the Nodes tab. Showing the
+// card starts the node's account read (wallet balances, deposit); opening the
+// deposit screen reuses that read and the next one is up to 15 s away. So the
+// node wallet is seeded before anything reads it, and the tab counts as loaded
+// once the card shows what the read found (#1346).
+async function openOnFakeAnt(electronApp, window, { walletXdaiWei = '0', xdai = '0' } = {}) {
+  await startFakeAnt(electronApp);
+  await electronApp.evaluate((_electron, wei) => {
+    globalThis.__fakeAnt.state.walletXdaiWei = BigInt(wei);
+  }, walletXdaiWei);
+  await wireRealServices(electronApp);
+  await openNodesTab(window);
+  await window.click('.sidebar-tab[data-tab="wallet"]');
+  await window.click('.sidebar-tab[data-tab="nodes"]');
+  await expect(window.locator('#swarm-balance-xdai')).toHaveText(xdai);
+}
 
+test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', () => {
   test.afterEach(async ({ electronApp }) => {
     await electronApp.evaluate(() => {
       globalThis.__realServices?.setup.dispose?.();
@@ -574,6 +608,7 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     electronApp,
     window,
   }) => {
+    await openOnFakeAnt(electronApp, window);
     await expect(window.locator('#swarm-credit-tier')).toHaveText('Paying peers');
     await expect(window.locator('#swarm-credit-switch')).toBeEnabled();
     await expect(window.locator('#swarm-credit-switch')).toBeChecked();
@@ -603,6 +638,7 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     electronApp,
     window,
   }) => {
+    await openOnFakeAnt(electronApp, window);
     await expect(window.locator('#swarm-credit-topup-cta')).toBeVisible();
     await window.click('#swarm-credit-topup');
     await expect(window.locator('#chequebook-amount')).toBeVisible();
@@ -644,6 +680,8 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     );
     expect(await fakeAnt(electronApp)).toMatchObject({
       deposits: ['2500000000000000', '2500000000000000'],
+      // Each write capped at the swap input the node quoted for the amount.
+      caps: ['55000000000000000', '55000000000000000'],
       depositPlur: '2510000000000000',
     });
     await shoot(window, 'deposit-amount-done');
@@ -653,8 +691,9 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     electronApp,
     window,
   }) => {
-    await electronApp.evaluate(() => {
-      globalThis.__fakeAnt.state.walletXdaiWei = 90_000_000_000_000_000n;
+    await openOnFakeAnt(electronApp, window, {
+      walletXdaiWei: '90000000000000000',
+      xdai: '0.09',
     });
     await window.click('#swarm-credit-topup');
     await expect(window.locator('#chequebook-wallet-xdai')).toHaveText('0.09 xDAI');

@@ -28,12 +28,13 @@ const { getAddress, hashMessage, TypedDataEncoder } = require('ethers');
 const { getEip712MessageTypes, buildSignatureBytes } = require('@safe-global/protocol-kit');
 
 const { SAFE_VERSION } = require('./safe-executor');
-const { getSafeRecord, DEPLOY_CHAIN_ID } = require('./safe-service');
+const { getSafeRecord, isMarkedDeployed, DEPLOY_CHAIN_ID } = require('./safe-service');
 const {
   normalizeMessage,
   normalizeTypedData,
   withoutDomainType,
 } = require('../signing-utils');
+const { assertSignableMessage } = require('../../../shared/personal-message');
 const {
   release,
   acquire,
@@ -57,6 +58,10 @@ const store = { get: getSession, set: setSession, idOf: (entry) => entry.hash };
  */
 function requestDigest(method, params) {
   if (method === 'personal_sign') {
+    // Same gate as the EOA signer wrapper: an empty message would yield a
+    // site-independent EIP-1271 signature, and auto-approved requests never
+    // pass the renderer's check.
+    assertSignableMessage(params?.[0]);
     return hashMessage(normalizeMessage(params[0]));
   }
   if (method === 'eth_signTypedData_v4') {
@@ -207,8 +212,9 @@ function getSafeMessageState(safeIndex, token) {
 async function startSafeMessage({ safeIndex, request, display, requester }) {
   const record = getSafeRecord(safeIndex);
   // isValidSignature lives on the deployed contract — nothing to verify
-  // against before activation.
-  if (!record.deployed?.[DEPLOY_CHAIN_ID]) {
+  // against before activation. Only a verified check's mark counts
+  // (#1066): a Safe still pending verification is refused too.
+  if (!isMarkedDeployed(record, DEPLOY_CHAIN_ID)) {
     throw new Error('Activate this account on Gnosis before signing for apps');
   }
   const digest = requestDigest(request.method, request.params);

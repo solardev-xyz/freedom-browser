@@ -84,9 +84,12 @@ preload guards already kept web pages away from these channels.
 - **Custom protocols:** no `bypassCSP` anywhere, and no `file:` interception.
   `web3:` is registered without service workers. Upstream URLs are built from
   a fixed base plus a validated host (hex ref / CID / RID / name regex), so
-  userinfo, ports and `..` in a page URL can't redirect the fetch. Redirects
-  are manual. `rad:` is GET/HEAD-only with a segment decoder that rejects `.`,
-  `..` and encoded separators. `radapi:` and `web3:` are gated by frame
+  userinfo, ports and `..` in a page URL can't redirect the fetch. `bzz:`,
+  `ipfs:` and `ipns:` also refuse a path that climbs out of its content root
+  once `%2E`/`%2F`/`%5C` are decoded, or that holds a `\` (#814,
+  `src/main/lib/gateway-path.js`). Redirects are manual. `rad:` is
+  GET/HEAD-only with a segment decoder that rejects `.`, `..` and encoded
+  separators. `radapi:` and `web3:` are gated by frame
   attribution in `onBeforeRequest`, not by `Origin`/CORS.
 - **`shell.openExternal`** has one call site (`external-protocol.js:273`),
   behind a scheme denylist, a user-gesture check and a per-site prompt.
@@ -376,6 +379,51 @@ of `/bzz/` with them is unconfirmed.
   through `bzz:` is intended.
 - Allowlist forwarded headers (`Range`, `If-*`, `Accept*`).
 - Reject encoded separators in the path.
+
+**ACT since then.** Ant does implement ACT (freedom-hq/ant#30), and `bzz:`
+still forwards no `Swarm-Act*` header. Pages open ACT shares only through
+`window.swarm.openAct`
+([#648](https://github.com/solardev-xyz/freedom-browser/issues/648)): main
+sends the ACT headers itself (`src/main/swarm/act-service.js`), and only
+after the user approved that call, in a prompt naming the publisher, or an
+"always allow" rule stored for that one site and publisher. Main normalises
+the publisher key and re-checks the rule; a private window's request is
+refused and it can store no rule. The node decrypts with its own key, which
+Freedom never reads.
+
+**Node-wallet sign-in (storage extension, #1405).** `window.swarm.signIn`
+signs with the node wallet, the key that owns the node's batches and every
+postage stamp. That makes it worth guarding like a stamp signer:
+- main builds the whole ERC-4361 message (`src/main/swarm/storage-service.js`)
+  from the requesting origin: a fixed statement, chain 100 and the
+  `urn:swarm-provider:storage-owner` resource;
+- the page supplies only a nonce, at least 8 alphanumeric characters, and an
+  optional RFC 3339 expiry;
+- no other field reaches the signer, so the result can't be a stamp digest
+  or another site's sign-in;
+- only web origins (`https`, or `http` on loopback) can sign in, and each
+  call prompts unless the site holds the storage grant's auto-approve. The
+  other storage methods (owner, add batch, status) take any connected
+  origin, `bzz:` and ENS sites included;
+- it signs only while Ant's own address (`/addresses`) is that key, so a
+  sign-in always proves the address that owns the node's batches. The same
+  check guards `swarm_getStorageOwner`, so a site can't be told to buy for a
+  key the node doesn't stamp with.
+- it re-reads the key after asking Ant, and signs only if the vault session
+  (epoch) is unchanged and the key is still the address in the message, so a
+  lock or a re-unlock into another identity mid-call can't sign for it.
+
+`swarm_addBatch` is checked by main on chain, through the chain-data router,
+before its prompt. The prompt shows main's reading of the batch, not the
+page's text. Ant's connect re-binds an already registered batch to the relay
+it is given, so main refuses (`batch_in_use`) a batch the node already holds
+unless the asking origin added it: the user's own batches and another site's
+can't be routed through a new relay. The origin claims the batch before the
+node is asked, so two origins adding it at once can't both pass. While Ant
+is still rediscovering its wallet's batches the check fails closed, since
+`/stamps` can then leave out the user's own batch. Main only
+describes a batch for an origin that already holds the storage grant: whether
+a batch is the node's says which address the node wallet is.
 
 ### O-3 Gateway-form `ipfs:` URLs share one origin
 

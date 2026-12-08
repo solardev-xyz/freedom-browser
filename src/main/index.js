@@ -310,6 +310,11 @@ const { installAdblockUpdater } = require('./adblock/update-scheduler');
 const { attachWebRequestDispatcher } = require('./webrequest-dispatcher');
 const { installAntApiGuard } = require('./swarm/ant-api-guard');
 const { installX402Interception } = require('./x402/intercept');
+const {
+  installSiweInterception,
+  registerSiweIpc,
+  forgetAllAccounts: forgetSiweAccounts,
+} = require('./siwe-auth/intercept');
 const { registerX402Ipc } = require('./x402/ipc');
 const { registerBzzProtocol } = require('./swarm/bzz-protocol');
 const { registerIpfsProtocol, registerIpnsProtocol } = require('./ipfs/ipfs-protocol');
@@ -378,10 +383,11 @@ protocol.registerSchemesAsPrivileged([
     },
   },
 ]);
-const { registerSettingsIpc, loadSettings } = require('./settings-store');
+const { registerSettingsIpc, loadSettings, onSettingsChanged } = require('./settings-store');
+const { initSecureDns } = require('./secure-dns');
 const { registerShortcutsIpc } = require('./shortcuts-ipc');
 const { registerBookmarksIpc } = require('./bookmarks-store');
-const { registerHistoryIpc, closeDb: closeHistoryDb } = require('./history');
+const { registerHistoryIpc, onHistoryCleared, closeDb: closeHistoryDb } = require('./history');
 const {
   registerDownloadsIpc,
   attachDownloadsManager,
@@ -400,6 +406,7 @@ const { dropPartition: dropPrivateDownloads } = require('./downloads/private-dow
 const { registerFaviconsIpc } = require('./favicons');
 const { registerEnsIpc } = require('./ens-resolver');
 const { registerGatewayOfferIpc } = require('./gateway-offer');
+const { registerMarkdownViewIpc, installMarkdownDocumentHeaders } = require('./markdown-view');
 const myotisManager = require('./myotis/myotis-manager');
 const { registerTezosDomainsIpc } = require('./tezos-domains-resolver');
 const {
@@ -425,6 +432,7 @@ const {
   getCurrentStatus: getRadicleStatus,
   syncProfileMode: syncRadicleProfileMode,
   setUseInjectedIdentity: setRadicleInjectedIdentity,
+  createRadicleLifecycle,
 } = require('./radicle-manager');
 const {
   registerTorIpc,
@@ -434,13 +442,20 @@ const {
   registerOnionRoutingSession,
   unregisterOnionRoutingSession,
 } = require('./tor-manager');
-const { registerIdentityIpc, hasVault, setBeeLifecycle } = require('./identity-manager');
+const {
+  registerIdentityIpc,
+  hasVault,
+  setBeeLifecycle,
+  setRadicleLifecycle,
+  closeVaultAuthority,
+} = require('./identity-manager');
 const { registerQuickUnlockIpc } = require('./quick-unlock');
 const { registerWalletIpc } = require('./wallet/wallet-ipc');
 const { registerLedgerIpc } = require('./wallet/ledger/ipc');
 const { registerRemoteSignerIpc } = require('./wallet/remote/bridge');
 const { registerTokenRegistryIpc } = require('./token-registry');
 const { registerRpcManagerIpc } = require('./wallet/rpc-manager');
+const { repairRpcApiKeys } = require('./wallet/rpc-api-key-store');
 const { registerNetworkConfigIpc } = require('./networks/network-ipc');
 const { registerDappPermissionsIpc } = require('./wallet/dapp-permissions');
 const {
@@ -448,6 +463,7 @@ const {
   registerPermissionsIpc,
   clearPrivateDecisions: clearPrivatePermissionDecisions,
 } = require('./permissions/permissions-manager');
+const { registerScreenShareIpc } = require('./permissions/screen-share');
 const { registerExternalProtocolIpc } = require('./external-protocol');
 const { registerPopupBlockerIpc } = require('./popup-blocker');
 const { registerSwarmIpc } = require('./swarm/stamp-service');
@@ -481,6 +497,7 @@ const {
   isPrivateWebContents,
   setPrivateSessionConfigurator,
   registerPrivateCleanup,
+  getPrivateWindowCount,
 } = require('./private/private-windows');
 const { initUpdater } = require('./updater');
 const { setupApplicationMenu, stopHistoryMenuRefresh, updateTabMenuItems } = require('./menu');
@@ -512,6 +529,10 @@ const {
   recordWebMcpLaunch,
   registerWebMcpLaunchIpc,
 } = require('./agent/webmcp-launch');
+const {
+  applyThirdPartyCookieBlocking,
+  registerThirdPartyCookiesIpc,
+} = require('./third-party-cookies');
 let agentPreviewNetwork;
 const { getAgentDataDir } = require('./profile-paths');
 const { createHiddenPageManager } = require('./automation/hidden-page-manager');
@@ -542,6 +563,9 @@ function hasRuntimeNodeTransition() {
 const webMcpFeatures = webMcpBlinkFeatures(loadSettings());
 if (webMcpFeatures) app.commandLine.appendSwitch('enable-blink-features', webMcpFeatures);
 recordWebMcpLaunch(webMcpFeatures);
+// Third-party cookies (#474): a launch-wide switch, so the stored choice at
+// launch decides; see third-party-cookies.js.
+applyThirdPartyCookieBlocking(app, loadSettings(), { logger: log });
 // <link rel=dns-prefetch> asks the system resolver directly: no proxy, no Tor, no CSP,
 // and Chromium ignores X-DNS-Prefetch-Control for it. A workspace preview could
 // otherwise exfiltrate data in a hostname. Disabled for every renderer, because a
@@ -584,6 +608,13 @@ async function bootstrap() {
   // ipfs-data/freedom-ipfs/), before IPFS starts below. Like the Bee-only
   // state, it is only renamed aside here and deleted after first paint (#101).
   setAsideLegacyKuboRepo();
+  // Before the network registry or rpc-manager first reads it: an older
+  // 0644 RPC API key file becomes owner-only (K-5). Both readers repair it
+  // too, through the same key store.
+  repairRpcApiKeys();
+  // Secure DNS (#472) before anything goes out over Chromium's network stack,
+  // so not even the first window's lookups leave as plaintext DNS.
+  initSecureDns({ loadSettings, onSettingsChanged });
 
   const defaultSession = session.defaultSession;
   await defaultSession.clearCache();
@@ -594,6 +625,7 @@ async function bootstrap() {
   });
   registerSettingsIpc();
   registerWebMcpLaunchIpc(ipcMain);
+  registerThirdPartyCookiesIpc(ipcMain);
   registerAdblockIpc();
   registerShortcutsIpc();
   registerBookmarksIpc();
@@ -623,6 +655,7 @@ async function bootstrap() {
   registerFaviconsIpc();
   registerEnsIpc();
   registerGatewayOfferIpc();
+  registerMarkdownViewIpc();
   registerTezosDomainsIpc();
   registerAntIpc();
   registerIpfsIpc();
@@ -641,17 +674,24 @@ async function bootstrap() {
   // (which it holds a LevelDB lock on) and restart it with the new key. Without
   // this, the wipe fails with EPERM on Windows during onboarding (issue #90).
   setBeeLifecycle(createAntLifecycle());
+  // Same for Radicle: a re-key stops the embedded node, and waits for it,
+  // before wiping node/, cobs/ and storage/ (R-8).
+  setRadicleLifecycle(createRadicleLifecycle());
   registerTokenRegistryIpc();
   registerRpcManagerIpc();
   registerNetworkConfigIpc();
   registerDappPermissionsIpc();
   registerPermissionsIpc();
+  registerScreenShareIpc();
   registerExternalProtocolIpc();
   registerPopupBlockerIpc({
     // A dweb-link popup from a page in Agent custody stays in Agent custody.
     openAgentPopup: (contents, url) => agentRuntime?.service?.openCustodyPopup(contents, url) ?? false,
   });
   registerX402Ipc();
+  registerSiweIpc();
+  // Which account signed in to which site goes with the browsing history.
+  onHistoryCleared(forgetSiweAccounts);
   registerOnchainProvenanceIpc();
   paymentHistory.registerPaymentHistoryIpc();
   registerSwarmIpc();
@@ -741,7 +781,11 @@ async function bootstrap() {
   // harness owns the `web3:` bytes in test mode, but the guard is browser
   // policy either way.
   installOnchainProvenanceCapture();
+  // A Markdown document's charset and sandbox, before Chromium reads it (#1035).
+  installMarkdownDocumentHeaders();
   installX402Interception();
+  // Sign-In with Ethereum over HTTP auth (#1152): asks, never signs alone.
+  installSiweInterception();
   attachWebRequestDispatcher(defaultSession);
   // Per-site permission prompts (camera, mic, notifications, …) with
   // deny-by-default for everything unhandled. Webviews don't set a
@@ -761,7 +805,9 @@ async function bootstrap() {
   // PRIVATE MODE GUARD (x402): payment interception is NOT attached to
   // private sessions. The wallet providers are unavailable in private
   // windows, so no payment could ever be signed; excluding the x402
-  // handlers keeps 402 responses flowing to the page untouched.
+  // handlers keeps 402 responses flowing to the page untouched. The same
+  // holds for SIWE sign-in (#1152): a private window never offers to sign
+  // a site in, so its 401s reach the page untouched too.
   setPrivateSessionConfigurator((privateSession, { partition }) => {
     // The dweb protocol handlers log request URLs (and, underneath, the
     // names they resolve) to the persistent main.log. Passing the partition
@@ -778,7 +824,7 @@ async function bootstrap() {
       registerOnchainAppProtocol(privateSession, { privatePartition: partition });
     }
     attachWebRequestDispatcher(privateSession, {
-      exclude: (name) => name.startsWith('x402-'),
+      exclude: (name) => name.startsWith('x402-') || name.startsWith('siwe-'),
     });
     attachDownloadsManager(privateSession, { privatePartition: partition });
     installPermissionHandlers(privateSession, { privatePartition: partition });
@@ -798,6 +844,12 @@ async function bootstrap() {
   registerPrivateCleanup((partition) => dropPrivateDownloads(partition));
   registerPrivateCleanup((partition) => clearPrivatePermissionDecisions(partition));
   registerPrivateCleanup((partition) => unregisterOnionRoutingSession(partition));
+  // Colibri's private store (#1058): the private windows share one in-memory
+  // verifier store per chain, dropped once the last of them has closed.
+  require('./ens/colibri-resolver').registerColibriPrivateCleanup({
+    registerPrivateCleanup,
+    getPrivateWindowCount,
+  });
 
   registerWebContentsHandlers({
     isManagedPage: contents => hiddenPageManager?.ownsWebContents(contents) === true,
@@ -1017,6 +1069,10 @@ const SHUTDOWN_WATCHDOG_MS = 20_000;
 // the before-quit handler so the handler can bound it and still be the only
 // place that decides when quitting is allowed.
 async function windDown() {
+  // First, before any await: the vault locks and main signs and injects
+  // nothing more for the rest of the process (K-1). Running nodes keep the
+  // identities they already have while they stop.
+  closeVaultAuthority();
   const myotisStopped = myotisManager.stopAllMyotis({ shutdown: true });
   // Before any window closes: a window's 'closed' event arms a History-menu
   // refresh that would otherwise fire after closeHistoryDb() and reopen it.
@@ -1102,7 +1158,7 @@ async function windDown() {
   const LEGS = [
     ['Myotis', () => myotisStopped],
     ['Ant', stopAnt],
-    ['IPFS', stopIpfs],
+    ['IPFS', () => stopIpfs({ final: true })],
     ['Radicle', stopRadicle],
     ['Tor', stopTor],
   ];
@@ -1145,6 +1201,8 @@ app.on('before-quit', async (event) => {
 
   event.preventDefault();
   isQuitting = true;
+  // windDown() does this first too; here it cannot wait on anything.
+  closeVaultAuthority();
 
   const watchdog = setTimeout(() => {
     log.warn('[App] Shutdown watchdog fired; quitting with the wind-down unfinished');

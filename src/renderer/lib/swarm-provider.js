@@ -11,9 +11,9 @@
  */
 
 import { getPermissionKey } from './dapp-provider.js';
-import { getDisplayUrlForWebview, getNavigationKeyForWebview, isTabAgentOwned } from './tabs.js';
+import { getDisplayUrlForWebview, getNavigationKeyForWebview, getTabs, isTabAgentOwned } from './tabs.js';
 import { trackGuestMainFrame, isFromGuestMainFrame } from './guest-main-frame.js';
-import { showSwarmConnect, updateSwarmConnectionBanner, showSwarmPublishApproval, showSwarmFeedApproval, showSwarmMessagingApproval, showVaultUnlock, showPermissionManifest, routeToPublishSetup } from './wallet-ui.js';
+import { showSwarmConnect, updateSwarmConnectionBanner, showSwarmPublishApproval, showSwarmFeedApproval, showSwarmMessagingApproval, showSwarmStorageApproval, showSwarmActApproval, showVaultUnlock, showPermissionManifest, routeToPublishSetup } from './wallet-ui.js';
 
 const ERRORS = {
   USER_REJECTED: { code: 4001, message: 'User rejected the request' },
@@ -60,6 +60,7 @@ const SETUP_ROUTED_METHODS = new Set([
   'swarm_publishData',
   'swarm_publishFiles',
   'swarm_publishChunk',
+  'swarm_publishSingleOwnerChunk',
   'swarm_createFeed',
   'swarm_updateFeed',
   'swarm_writeFeedEntry',
@@ -73,6 +74,20 @@ const SETUP_REASONS = new Set([
   'ultra-light-mode',
   'no-usable-stamps',
 ]);
+
+// Same answer main gives (#1157); refused here first so a malformed request
+// never reaches a sheet or prompt.
+const SUBSCRIBE_HISTORY_NOT_BOOLEAN = {
+  code: -32602,
+  message: 'history must be a boolean',
+  data: { reason: 'invalid_params' },
+};
+
+const PSS_HISTORY_UNAVAILABLE = {
+  code: -32602,
+  message: 'history is not available on this node',
+  data: { reason: 'unsupported_option', option: 'history' },
+};
 
 const PUBLIC_METHODS = new Set([
   'swarm_getCapabilities',
@@ -90,6 +105,46 @@ window.electronAPI?.getSettings?.().then((settings) => {
 window.addEventListener('settings:updated', (event) => {
   identityWalletEnabled = event.detail?.enableIdentityWallet === true;
 });
+
+// Main tells every window when a site loses its connection, whichever route
+// revoked it (the banner, Settings, a manifest that withdraws it).
+window.swarmPermissions?.onOriginDisconnected?.((origin) => notifySiteDisconnected(origin));
+
+/**
+ * Send `disconnect` to every page of `origin` in this window's tabs, not only
+ * the one in front (#1158), and refresh the connection banner.
+ */
+export function notifySiteDisconnected(origin) {
+  if (!origin) return;
+  for (const tab of getTabs?.() || []) {
+    const webview = tab?.webview;
+    if (webview && getPermissionKey(getDisplayUrlForWebview(webview)) === origin) {
+      // A later reconnect in the same document is announced again.
+      connectAnnounced.get(webview)?.origins.delete(origin);
+      sendSwarmEvent(webview, 'disconnect', { origin });
+    }
+  }
+  updateSwarmConnectionBanner(origin);
+}
+
+// Which sites each page has been told `connect` for, in its current
+// document. An operation's manifest check and a later requestAccess can each
+// open a refresh that sees the site unconnected and then shares one sheet's
+// decision; the page hears `connect` once.
+const connectAnnounced = new WeakMap();
+
+function announceConnect(webview, navigationKey, origin) {
+  // Not to a document the tab has navigated to since the check began.
+  if (getNavigationKeyForWebview(webview) !== navigationKey) return;
+  let seen = connectAnnounced.get(webview);
+  if (!seen || seen.navigationKey !== navigationKey) {
+    seen = { navigationKey, origins: new Set() };
+    connectAnnounced.set(webview, seen);
+  }
+  if (seen.origins.has(origin)) return;
+  seen.origins.add(origin);
+  sendSwarmEvent(webview, 'connect', { origin });
+}
 
 /**
  * Setup Swarm provider request listener for a webview.
@@ -122,6 +177,8 @@ async function handleSwarmRequest(webview, request) {
   const { id, method, params } = request;
   // Captured at arrival; see navigationGenerations above.
   const generation = getNavigationGeneration(webview);
+  // The document that asked, for events that must not reach a later one.
+  const navigationKey = getNavigationKeyForWebview(webview);
 
   // Gate: reject if feature disabled
   if (!identityWalletEnabled) {
@@ -135,16 +192,43 @@ async function handleSwarmRequest(webview, request) {
   try {
     let result;
 
+    // A malformed `history`, or a PSS mailbox request on a node without the
+    // mailbox, is refused before any sheet or prompt, so it can't leave a
+    // grant behind; main refuses both too (#1157). If the capabilities can't
+    // be read, main decides. Main checks `kind` first, so only a valid kind
+    // is refused for `history` here.
+    if (
+      method === 'swarm_subscribe' &&
+      (params?.kind === 'pss' || params?.kind === 'gsoc') &&
+      params.history !== undefined &&
+      typeof params.history !== 'boolean'
+    ) {
+      throw SUBSCRIBE_HISTORY_NOT_BOOLEAN;
+    }
+    if (method === 'swarm_subscribe' && params?.kind === 'pss' && params?.history === true) {
+      const capabilities = await forwardToMain('swarm_getCapabilities', {}, permissionKey).catch(() => null);
+      // The asking document is gone: nothing more may run on its behalf (a
+      // manifest check would read the new document's navigation key).
+      if (getNavigationGeneration(webview) !== generation) return;
+      if (capabilities?.extensions?.pssHistory === false) throw PSS_HISTORY_UNAVAILABLE;
+    }
+
     if (!PUBLIC_METHODS.has(method)) {
       await ensureManifestFresh(webview, displayUrl, permissionKey, method === 'swarm_requestAccess');
     }
 
     if (method === 'swarm_requestAccess') {
-      result = await handleRequestAccess(webview, displayUrl, permissionKey);
+      result = await handleRequestAccess(webview, displayUrl, permissionKey, navigationKey);
     } else if (method === 'swarm_getCapabilities') {
       // No prompt needed — coarse capability info, safe for any origin
       result = await forwardToMain(method, params, permissionKey);
-    } else if (method === 'swarm_publishData' || method === 'swarm_publishFiles' || method === 'swarm_publishChunk') {
+    } else if (
+      method === 'swarm_publishData' ||
+      method === 'swarm_publishFiles' ||
+      method === 'swarm_publishChunk' ||
+      // Signed by the page itself: the publish tier, no feed/signing grant.
+      method === 'swarm_publishSingleOwnerChunk'
+    ) {
       const permission = await requirePermissionAndReturn(permissionKey);
       const autoApproved = Boolean(permission?.autoApprove?.publish) && !isAgentHeld(webview);
 
@@ -174,7 +258,9 @@ async function handleSwarmRequest(webview, request) {
       result = await handleFeedSigningRequest(method, params, permissionKey, 'feeds', webview);
     } else if (
       method === 'swarm_writeSingleOwnerChunk' ||
-      method === 'swarm_getSigningIdentity'
+      method === 'swarm_getSigningIdentity' ||
+      method === 'swarm_getEncryptionKey' ||
+      method === 'swarm_deriveSharedSecrets'
     ) {
       result = await handleFeedSigningRequest(method, params, permissionKey, 'signing', webview);
     } else if (
@@ -185,6 +271,15 @@ async function handleSwarmRequest(webview, request) {
       method === 'swarm_sendGsoc'
     ) {
       result = await handleMessagingRequest(method, params, permissionKey, webview);
+    } else if (method === 'swarm_openAct') {
+      result = await handleActRequest(params, permissionKey, webview);
+    } else if (
+      method === 'swarm_getStorageOwner' ||
+      method === 'swarm_addBatch' ||
+      method === 'swarm_getStorageStatus' ||
+      method === 'swarm_signIn'
+    ) {
+      result = await handleStorageRequest(method, params, permissionKey, webview);
     } else {
       // All other methods: check permission, forward to main
       result = await executeWithPermission(method, params, permissionKey);
@@ -224,7 +319,7 @@ async function ensureManifestFresh(webview, committedUrl, permissionKey, eager) 
   if (!cached || (eager && !cached.eager)) {
     cached = {
       eager,
-      promise: performManifestRefresh({ permissionKey, committedUrl, navigationKey, eager }),
+      promise: performManifestRefresh({ webview, permissionKey, committedUrl, navigationKey, eager }),
     };
     navigationCache.origins.set(permissionKey, cached);
   }
@@ -239,7 +334,7 @@ async function ensureManifestFresh(webview, committedUrl, permissionKey, eager) 
   }
 }
 
-async function performManifestRefresh({ permissionKey, committedUrl, navigationKey, eager }) {
+async function performManifestRefresh({ webview, permissionKey, committedUrl, navigationKey, eager }) {
   const result = await window.swarmManifest.check({
     origin: permissionKey,
     committedUrl,
@@ -251,9 +346,16 @@ async function performManifestRefresh({ permissionKey, committedUrl, navigationK
   }
   if (result.kind !== 'consent') return;
 
+  const wasConnected = Boolean(await window.swarmPermissions.getPermission(permissionKey));
   const outcome = await showPermissionManifest(result.model, result.token);
   const decision = await window.swarmManifest.decide(result.token, outcome);
   if (!decision.allowed) throw ERRORS.USER_REJECTED;
+
+  // The sheet connected the site ("Allow all" or "ask each time"): tell the
+  // page, as the plain connect prompt does (#1158).
+  if (!wasConnected && (await window.swarmPermissions.getPermission(permissionKey))) {
+    announceConnect(webview, navigationKey, permissionKey);
+  }
 }
 
 /**
@@ -292,8 +394,141 @@ async function handleMessagingRequest(method, params, permissionKey, webview) {
   return executeWithPermission(method, params, permissionKey, approvalMeta(webview, autoApproved));
 }
 
+/**
+ * Storage extension (#1405). The first storage call asks for the storage
+ * grant; swarm_addBatch and swarm_signIn then ask per call (the first one
+ * too, right after the grant) unless the storage auto-approve is on. The
+ * auto-approve answers a swarm_addBatch only for a batch this origin added
+ * before (main's description says so, and main refuses an automatic first
+ * add): batch owners are public, so a site could otherwise claim a batch
+ * another site's provider bought for the node wallet.
+ * swarm_addBatch is described by main first (its own chain reading of the
+ * batch), and that is what the prompt shows; a request main would refuse
+ * gets main's error and no per-call prompt. The description comes only after
+ * the grant: whether a batch is the node's says which address the node
+ * wallet is, which is what the grant gates (main refuses it without one).
+ */
+async function handleStorageRequest(method, params, permissionKey, webview) {
+  await requirePermission(permissionKey);
+
+  const perCall = method === 'swarm_addBatch' || method === 'swarm_signIn';
+  const [hasGrant, autoApprove] = await Promise.all([
+    window.swarmPermissions.hasStorageGrant(permissionKey),
+    perCall ? window.swarmPermissions.getAutoApprove(permissionKey, 'storage') : false,
+  ]);
+  let autoApproved = hasGrant && Boolean(autoApprove) && !isAgentHeld(webview);
+
+  if (!hasGrant) {
+    await new Promise((resolve, reject) => {
+      showSwarmStorageApproval(permissionKey, null, resolve, reject, { method, grantMode: true });
+    });
+    await window.swarmPermissions.grantStorage(permissionKey);
+  }
+
+  let details = null;
+  if (method === 'swarm_addBatch') {
+    const described = await window.swarmPermissions.describeStorageBatch(permissionKey, params);
+    if (!described?.ok) {
+      throw {
+        code: described?.code ?? -32602,
+        message: described?.message || 'Invalid parameters',
+        data: {
+          reason: described?.reason || 'invalid_params',
+          ...(described?.option && { option: described.option }),
+        },
+      };
+    }
+    details = described.value;
+    if (details?.addedBefore !== true) autoApproved = false;
+  }
+
+  // The grant prompt only grants access: a first-call add or sign-in still
+  // gets its own prompt, with main's reading of the batch or the sign-in
+  // warning (a fresh grant has no auto-approve yet).
+  if (perCall && !autoApproved) {
+    await new Promise((resolve, reject) => {
+      showSwarmStorageApproval(permissionKey, details, resolve, reject, { method, grantMode: false });
+    });
+  }
+
+  return executeWithPermission(method, params, permissionKey, approvalMeta(webview, autoApproved));
+}
+
+// Per-site queue for the consent half of swarm_openAct: a page that opens
+// several shares at once has them asked about one after another, so the
+// "always allow" ticked on the first answers the rest from the same
+// publisher instead of leaving their prompts queued behind it.
+const actConsentTails = new Map();
+
+/**
+ * swarm_openAct (#648): open content a publisher shared with the user's
+ * node through ACT. Consent is per (site, publisher): the prompt names the
+ * publisher, and its "always allow" covers that publisher only. What the
+ * prompt shows is main's own validation of the request
+ * (describeActRequest): a request main would refuse gets main's -32602 and
+ * no prompt, and a valid one is shown in main's canonical form, never the
+ * page's text.
+ */
+async function handleActRequest(params, permissionKey, webview) {
+  await requirePermission(permissionKey);
+
+  const previous = actConsentTails.get(permissionKey) || Promise.resolve();
+  let release;
+  const tail = new Promise((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(() => tail);
+  actConsentTails.set(permissionKey, chained);
+
+  let autoApproved;
+  try {
+    await previous;
+    const described = await window.swarmPermissions.describeActRequest(permissionKey, params);
+    if (!described?.valid) {
+      throw {
+        code: -32602,
+        message: described?.message || 'Invalid parameters',
+        data: {
+          reason: described?.reason || 'invalid_params',
+          ...(described?.option && { option: described.option }),
+        },
+      };
+    }
+
+    autoApproved = described.granted === true && !isAgentHeld(webview);
+    if (!autoApproved) {
+      await new Promise((resolve, reject) => {
+        showSwarmActApproval(permissionKey, described.request, described, resolve, reject);
+      });
+    }
+  } finally {
+    release();
+    if (actConsentTails.get(permissionKey) === chained) actConsentTails.delete(permissionKey);
+  }
+
+  return executeWithPermission('swarm_openAct', params, permissionKey, approvalMeta(webview, autoApproved));
+}
+
 async function handleFeedSigningRequest(method, params, permissionKey, autoApproveType, webview) {
   await requirePermission(permissionKey);
+
+  // What the prompt shows for swarm_deriveSharedSecrets comes from main's
+  // own check of the request (describeSharedSecretsRequest): one main would
+  // refuse (no keys, too many, a malformed or off-curve key) gets main's
+  // -32602 and no prompt, so the user is never asked to approve a request
+  // that cannot succeed.
+  let promptParams = params;
+  if (method === 'swarm_deriveSharedSecrets') {
+    const described = await window.swarmPermissions.describeSharedSecretsRequest(params);
+    if (!described?.valid) {
+      throw {
+        code: -32602,
+        message: described?.message || 'Invalid parameters',
+        data: { reason: described?.reason || 'invalid_params', ...described?.data },
+      };
+    }
+    promptParams = { publicKeys: described.publicKeys };
+  }
 
   const [hasFeedAccess, vaultStatus] = await Promise.all([
     window.swarmFeedStore?.hasFeedGrant?.(permissionKey),
@@ -304,7 +539,7 @@ async function handleFeedSigningRequest(method, params, permissionKey, autoAppro
 
   if (!hasFeedAccess) {
     await new Promise((resolve, reject) => {
-      showSwarmFeedApproval(permissionKey, params, resolve, reject, { method, autoApproveType });
+      showSwarmFeedApproval(permissionKey, promptParams, resolve, reject, { method, autoApproveType });
     });
   } else {
     // A locked vault does not stand in for the per-operation approval: only
@@ -317,7 +552,7 @@ async function handleFeedSigningRequest(method, params, permissionKey, autoAppro
       !isAgentHeld(webview);
     if (!autoApproved) {
       await new Promise((resolve, reject) => {
-        showSwarmFeedApproval(permissionKey, params, resolve, reject, { method, autoApproveType });
+        showSwarmFeedApproval(permissionKey, promptParams, resolve, reject, { method, autoApproveType });
       });
     } else if (vaultLocked) {
       await showVaultUnlock(permissionKey);
@@ -376,7 +611,7 @@ async function forwardToMain(method, params, permissionKey) {
 /**
  * Handle swarm_requestAccess: check existing permission or show prompt.
  */
-async function handleRequestAccess(webview, displayUrl, permissionKey) {
+async function handleRequestAccess(webview, displayUrl, permissionKey, navigationKey) {
   // Check if already connected
   const existing = await window.swarmPermissions.getPermission(permissionKey);
   if (existing) {
@@ -392,6 +627,9 @@ async function handleRequestAccess(webview, displayUrl, permissionKey) {
   const connectResult = await new Promise((resolve, reject) => {
     showSwarmConnect(displayUrl, permissionKey, resolve, reject, webview);
   });
+  // Through the same guard as the manifest sheet: the asking document only,
+  // and once even when two queued prompts are both approved.
+  announceConnect(webview, navigationKey, permissionKey);
 
   return connectResult;
 }

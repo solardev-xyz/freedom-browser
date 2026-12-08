@@ -43,7 +43,7 @@ let tempDir;
 
 function responseForManifest() {
   return new Response(JSON.stringify({
-    schema: 'freedom-manifest/1',
+    schema: 'swarm-manifest/1',
     name: 'Recovery app',
     capabilities: { swarm: ALL_CAPABILITIES },
   }));
@@ -77,6 +77,8 @@ function expectFullyRecovered() {
     feeds: true,
     signing: true,
     messaging: true,
+    // Not in this manifest.
+    storage: false,
   });
   expect(permissions.hasMessagingGrant(ORIGIN)).toBe(true);
   expect(feeds.hasIdentityMode(ORIGIN)).toBe(true);

@@ -1,5 +1,10 @@
+/* The design system (#1198, docs/design-system.md): the shared tokens first,
+   so the older names in variables.css still win while screens migrate, and
+   the shared blocks before the component sheets. */
+@import './pages/styles/tokens.css';
 @import './styles/variables.css';
 @import './styles/base.css';
+@import './pages/styles/ui.css';
 @import './styles/tabs.css';
 @import './styles/toolbar.css';
 @import './styles/menus.css';
@@ -18,8 +23,11 @@
 @import './styles/agent-privacy.css';
 @import './styles/agent-dictation.css';
 @import './styles/link-status.css';
+@import './styles/swipe-navigation.css';
 @import './styles/permissions.css';
+@import './styles/screen-share.css';
 @import './styles/gateway-offer.css';
+@import './styles/markdown-toggle.css';
 @import './styles/find-bar.css';
 @import './styles/onboarding.css';
 @import './styles/fullscreen.css';
