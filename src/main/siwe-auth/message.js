@@ -14,6 +14,8 @@
  *   Nonce: ${nonce}
  *   Issued At: ${issuedAt}
  *   [Expiration Time / Not Before / Request ID]
+ *   [Resources:
+ *   - ${resource} …]
  *
  * Without a statement the address is followed by two blank lines, as the
  * ABNF has it. The scheme prefix is left out for https, the ERC's default.
@@ -40,6 +42,7 @@ function buildSiweMessage(fields) {
     expirationTime,
     notBefore,
     requestId,
+    resources,
   } = fields;
   const prefix = scheme && scheme !== 'https' ? `${scheme}://` : '';
   let message = `${prefix}${domain} wants you to sign in with your Ethereum account:\n`;
@@ -53,6 +56,10 @@ function buildSiweMessage(fields) {
   if (expirationTime) message += `\nExpiration Time: ${expirationTime}`;
   if (notBefore) message += `\nNot Before: ${notBefore}`;
   if (requestId) message += `\nRequest ID: ${requestId}`;
+  if (Array.isArray(resources) && resources.length > 0) {
+    message += '\nResources:';
+    for (const resource of resources) message += `\n- ${resource}`;
+  }
   return message;
 }
 

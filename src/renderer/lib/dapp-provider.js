@@ -15,6 +15,7 @@ import { buildDappTxContext, extractSelector } from './wallet/dapp-tx.js';
 import { isSafeAccount, GNOSIS_CHAIN_ID } from './wallet/wallet-utils.js';
 import { openSafeMessageBoard, abandonSafeMessageBoard } from './wallet/safe-signing.js';
 import { confirmSigning } from './wallet/signing-confirmation.js';
+import { assertSignableMessage } from './wallet/personal-message.js';
 import { getPermissionKey } from './origin-utils.js';
 import { parseOnchainAppUrl, applyDnsNameIdentity } from './url-utils.js';
 import { state } from './state.js';
@@ -427,6 +428,12 @@ async function handleProviderRequest(webview, request) {
       // when that is Gnosis.
       const chainId = pageChainId(webview, told);
       assertSafeOnGnosis(permission, chainId, 'sign');
+
+      // Refuse an empty or malformed message before either path: the
+      // auto-approve branch never reaches the approval dialog's own check.
+      if (method === 'personal_sign') {
+        assertSignableMessage(params?.[0]);
+      }
 
       if (!isTabAgentOwned?.(Number(webview.dataset?.tabId)) && permission.autoApprove?.signing) {
         const vaultStatus = await window.identity?.getStatus?.();

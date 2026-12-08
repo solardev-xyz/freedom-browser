@@ -1646,8 +1646,17 @@ describe('identity-manager seeds with a passphrase', () => {
     expect(await identityManager.exportPrivateKeyForAccount(0)).toBe(
       expected.userWallet.privateKey
     );
-    expect((await identityManager.getPublisherKey(0)).address).toBe(
-      identity.derivePublisherKey(SECRET, 0).address
+    const publisherKey = await identityManager.getPublisherKey(0);
+    expect(publisherKey.address).toBe(identity.derivePublisherKey(SECRET, 0).address);
+    expect(publisherKey.address).not.toBe(identity.derivePublisherKey(MNEMONIC, 0).address);
+    // Site publisher keys follow the active wallet: the whole seed, passphrase
+    // included, never the words alone (#1155).
+    const sitePublisherKey = await identityManager.getSitePublisherKey('myapp.eth', 1);
+    expect(sitePublisherKey.address).toBe(
+      identity.deriveSitePublisherKey(SECRET, 'myapp.eth', 1).address
+    );
+    expect(sitePublisherKey.address).not.toBe(
+      identity.deriveSitePublisherKey(MNEMONIC, 'myapp.eth', 1).address
     );
     // Page encryption keys come from the whole seed too, never the words alone.
     const siteKey = await identityManager.getSiteEncryptionKey('myapp.eth');

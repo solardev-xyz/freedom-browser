@@ -118,6 +118,28 @@ describe('storage routes', () => {
     ]);
   });
 
+  // freedom-hq/ant#332 (v0.5.80): each xDAI-funded write carries the quote's
+  // `swapInputWei` as its cap, or antd refuses it with a 400.
+  test('caps each funded write at the quote’s swap input', async () => {
+    const fetchImpl = respond({ batchID: 'ab' }, 201);
+    await api.buyStorage(
+      { depth: 20, amountPerChunk: '65676', maxXdaiWei: '4870462562463782' },
+      { fetchImpl }
+    );
+    await api.extendStorage(
+      { batchId: 'ab', amountPerChunk: '9', depth: 22, maxXdaiWei: '0' },
+      { fetchImpl }
+    );
+    await api.topUpSettlementDeposit({ maxXdaiWei: '700' }, { fetchImpl });
+    await api.topUpSettlementDeposit({ amountPlur: '1000', maxXdaiWei: '5' }, { fetchImpl });
+    expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual([
+      'http://127.0.0.1:11633/v0/storage/buy?depth=20&amountPerChunk=65676&maxXdaiWei=4870462562463782&immutable=true',
+      'http://127.0.0.1:11633/v0/storage/extend?batchId=ab&amountPerChunk=9&depth=22&maxXdaiWei=0',
+      'http://127.0.0.1:11633/v0/settlement/deposit?maxXdaiWei=700',
+      'http://127.0.0.1:11633/v0/settlement/deposit?amount=1000&maxXdaiWei=5',
+    ]);
+  });
+
   test('extends by time, or resizes when given a depth', async () => {
     const fetchImpl = respond({ batchID: 'ab' });
     await api.extendStorage({ batchId: 'ab', amountPerChunk: '9' }, { fetchImpl });
@@ -139,10 +161,13 @@ describe('storage routes', () => {
   test('reads and tops up the settlement deposit', async () => {
     const fetchImpl = respond({ needsTopUp: false });
     await api.getSettlementDeposit({ fetchImpl });
+    await api.getSettlementDeposit({ amountPlur: '1000000000000000', fetchImpl });
     await api.topUpSettlementDeposit({}, { fetchImpl });
     await api.topUpSettlementDeposit({ amountPlur: '1000000000000000' }, { fetchImpl });
     expect(fetchImpl.mock.calls.map(([url, init]) => [init.method, url])).toEqual([
       ['GET', 'http://127.0.0.1:11633/v0/settlement/deposit'],
+      // freedom-hq/ant#332: the price of depositing that much more.
+      ['GET', 'http://127.0.0.1:11633/v0/settlement/deposit?amount=1000000000000000'],
       ['POST', 'http://127.0.0.1:11633/v0/settlement/deposit'],
       // freedom-hq/ant#126: deposit that much more, whatever the target.
       ['POST', 'http://127.0.0.1:11633/v0/settlement/deposit?amount=1000000000000000'],
@@ -164,6 +189,31 @@ describe('storage routes', () => {
     // No `Origin` from the main process: antd's web-page guard lets it through.
     expect(init.headers).not.toHaveProperty('Origin');
     expect(second.body).toBe('{"swapEnabled":false}');
+  });
+
+  test('adopts a batch with a JSON body, bounded well short of the funded writes', async () => {
+    const timeout = jest.spyOn(AbortSignal, 'timeout');
+    const fetchImpl = respond({ batchID: 'ab', relay: 'wss://relay.example/chunks/stream' }, 201);
+    await expect(
+      api.connectBatch({ batchId: 'ab', relay: 'wss://relay.example/chunks/stream' }, { fetchImpl })
+    ).resolves.toMatchObject({ ok: true, status: 201 });
+    await api.connectBatch({ batchId: 'ab', relay: null }, { fetchImpl });
+    const [[url, init], [, second]] = fetchImpl.mock.calls;
+    expect(url).toBe('http://127.0.0.1:11633/v0/storage/connect');
+    expect(init).toMatchObject({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{"batchId":"ab","relay":"wss://relay.example/chunks/stream"}',
+    });
+    // No `Origin`: v0.5.80's cross-site write guard lets main through.
+    expect(init.headers).not.toHaveProperty('Origin');
+    expect(second.body).toBe('{"batchId":"ab"}');
+    // Ant answers a connect within about a minute; it must not inherit the
+    // funded writes' 17.5-minute bound.
+    expect(timeout).toHaveBeenCalledWith(api.CONNECT_TIMEOUT_MS);
+    expect(api.CONNECT_TIMEOUT_MS).toBeGreaterThan(60_000);
+    expect(api.CONNECT_TIMEOUT_MS).toBeLessThan(api.WRITE_TIMEOUT_MS);
+    timeout.mockRestore();
   });
 
   test('a read sends no body and no content type', async () => {
@@ -254,5 +304,107 @@ describe('classifying failures', () => {
     [res(0, null, { unreachable: true }), 'Cannot reach the Swarm node.'],
   ])('describes %j for the user', (response, message) => {
     expect(api.describeAntError(response, 'Buying storage')).toBe(message);
+  });
+});
+
+// antd answers a funded write only once its last transaction is mined, up to
+// 17 minutes later since v0.5.80 (freedom-hq/ant#343). Node's fetch gives up on
+// response headers after 300 s whatever the AbortSignal says, so the writes go
+// over node:http with only the signal as their bound.
+describe('the funded writes’ transport', () => {
+  const http = require('http');
+  let server;
+  let seen;
+  let answer;
+
+  beforeEach(async () => {
+    seen = [];
+    answer = (req, res) => {
+      res.writeHead(201, { 'Content-Type': 'application/json' });
+      res.end('{"batchID":"ab"}');
+    };
+    server = http.createServer((req, res) => {
+      seen.push({ method: req.method, url: req.url, headers: req.headers });
+      answer(req, res);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    mockGetAntApiUrl.mockReturnValue(`http://127.0.0.1:${server.address().port}`);
+  });
+
+  afterEach(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  });
+
+  test('allows longer than antd’s 17-minute write cap', () => {
+    expect(api.WRITE_TIMEOUT_MS).toBeGreaterThan(17 * 60_000);
+  });
+
+  test('buy, extend and deposit go over it by default, as plain main-process requests', async () => {
+    const globalFetch = jest.spyOn(global, 'fetch');
+    await expect(
+      api.buyStorage({ depth: 20, amountPerChunk: '1', maxXdaiWei: '2' })
+    ).resolves.toEqual({ ok: true, status: 201, data: { batchID: 'ab' }, message: null });
+    await api.extendStorage({ batchId: 'ab', amountPerChunk: '1', maxXdaiWei: '2' });
+    await api.topUpSettlementDeposit({ maxXdaiWei: '2' });
+    expect(seen.map(({ method, url }) => `${method} ${url}`)).toEqual([
+      'POST /v0/storage/buy?depth=20&amountPerChunk=1&maxXdaiWei=2&immutable=true',
+      'POST /v0/storage/extend?batchId=ab&amountPerChunk=1&maxXdaiWei=2',
+      'POST /v0/settlement/deposit?maxXdaiWei=2',
+    ]);
+    expect(globalFetch).not.toHaveBeenCalled();
+    globalFetch.mockRestore();
+    // Ant v0.5.80 refuses a write a web page makes (freedom-hq/ant#319): no
+    // Origin, no Sec-Fetch-Site; and its Host allowlist accepts this Host.
+    for (const { headers } of seen) {
+      expect(headers).not.toHaveProperty('origin');
+      expect(headers).not.toHaveProperty('sec-fetch-site');
+      expect(headers.host).toBe(`127.0.0.1:${server.address().port}`);
+    }
+  });
+
+  test('reads an error answer like fetch does', async () => {
+    answer = (req, res) => {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end('{"code":400,"message":"missing required ?maxXdaiWei= query param"}');
+    };
+    await expect(api.buyStorage({ depth: 20, amountPerChunk: '1' })).resolves.toMatchObject({
+      ok: false,
+      status: 400,
+      message: 'missing required ?maxXdaiWei= query param',
+    });
+  });
+
+  test('a write still waiting at its deadline times out (outcome unknown)', async () => {
+    answer = () => {};
+    const res = await api.buyStorage(
+      { depth: 20, amountPerChunk: '1', maxXdaiWei: '2' },
+      { timeoutMs: 50 }
+    );
+    expect(res).toMatchObject({ ok: false, status: 0, timedOut: true });
+    expect(api.isUncertainWrite(res)).toBe(true);
+  });
+
+  test('a refused connection is a write that never left', async () => {
+    const { port } = server.address();
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+    server = http.createServer();
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    mockGetAntApiUrl.mockReturnValue(`http://127.0.0.1:${port}`);
+    const res = await api.topUpSettlementDeposit({ maxXdaiWei: '2' });
+    expect(res).toMatchObject({ ok: false, status: 0, unreachable: true, refused: true });
+    expect(api.isUncertainWrite(res)).toBe(false);
+  });
+
+  test('a connection dropped mid-answer is an uncertain write', async () => {
+    answer = (req, res) => {
+      res.writeHead(201, { 'Content-Length': '100' });
+      res.write('{"batch');
+      setTimeout(() => req.socket.destroy(), 10);
+    };
+    const res = await api.buyStorage({ depth: 20, amountPerChunk: '1', maxXdaiWei: '2' });
+    expect(res).toMatchObject({ ok: false, status: 0, unreachable: true, refused: false });
+    expect(api.isUncertainWrite(res)).toBe(true);
   });
 });

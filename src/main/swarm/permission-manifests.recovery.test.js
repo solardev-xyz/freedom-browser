@@ -77,6 +77,8 @@ function expectFullyRecovered() {
     feeds: true,
     signing: true,
     messaging: true,
+    // Not in this manifest.
+    storage: false,
   });
   expect(permissions.hasMessagingGrant(ORIGIN)).toBe(true);
   expect(feeds.hasIdentityMode(ORIGIN)).toBe(true);

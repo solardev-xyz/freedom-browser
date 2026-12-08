@@ -117,6 +117,16 @@ module.exports = {
   // main → chrome: the window entered (true) or left (false) full screen;
   // the chrome hides itself while it is (browser-fullscreen.js, #78).
   WINDOW_FULLSCREEN_CHANGED: 'window:fullscreen-changed',
+  WINDOW_TOGGLE_TOOLBARS_HIDDEN: 'window:toggle-toolbars-hidden',
+  // main → chrome: the window became toolbarsHidden (true) or got its chrome back
+  // (false); the chrome hides itself as in full screen (browser-fullscreen.js).
+  WINDOW_TOOLBARS_HIDDEN_CHANGED: 'window:toolbars-hidden-changed',
+  // chrome → main: the pointer reached the top edge of a window with its toolbars hidden.
+  WINDOW_REVEAL_EDGE_BAR: 'window:reveal-edge-bar',
+  // main → chrome: show (true) or fold (false) the edge bar.
+  WINDOW_EDGE_BAR_CHANGED: 'window:edge-bar-changed',
+  // chrome → main: a drag on the edge bar, 'start' | 'move' | 'end'.
+  WINDOW_EDGE_BAR_DRAG: 'window:edge-bar-drag',
   WINDOW_NEW: 'window:new',
   // Private windows (ephemeral, non-persisted partition per window)
   WINDOW_NEW_PRIVATE: 'window:new-private',
@@ -260,6 +270,9 @@ module.exports = {
   // Under an AGENT_ key the second registration threw during bootstrap and the
   // browser never opened (#803).
   WEBMCP_LAUNCH_STATE: 'agent:webmcp:launch-state',
+  // Whether this launch blocks third-party cookies (third-party-cookies.js):
+  // Settings offers a restart when the stored choice differs (#474).
+  THIRD_PARTY_COOKIES_LAUNCH_STATE: 'cookies:third-party:launch-state',
   AGENT_PROVIDER_GET_STATUS: 'agent:provider:get-status',
   AGENT_PROVIDER_GET_CATALOG: 'agent:provider:get-catalog',
   AGENT_PROVIDER_REFRESH_MODELS: 'agent:provider:refresh-models',
@@ -422,6 +435,21 @@ module.exports = {
   // Main→renderer broadcast after any decision is recorded or revoked, so
   // the address-bar indicator and the settings page can re-query.
   PERMISSIONS_CHANGED: 'permissions:changed',
+  // Screen sharing (#951), src/main/permissions/screen-share.js. Main opens
+  // the picker in the requesting tab's window (main→renderer) and closes it
+  // when the request ends without a pick; the chrome lists one pane's
+  // sources and answers with the pick or null (renderer→main). BLOCKED tells
+  // the window a page that asked through getUserMedia's chromeMediaSource was
+  // stopped; TAB_SHARED and TAB_UNSHARED tell a shared tab's window when its
+  // share starts and ends (main→renderer).
+  SCREEN_SHARE_PICKER_OPEN: 'screen-share:picker-open',
+  SCREEN_SHARE_PICKER_CLOSE: 'screen-share:picker-close',
+  SCREEN_SHARE_LIST_SOURCES: 'screen-share:list-sources',
+  SCREEN_SHARE_RESPOND: 'screen-share:respond',
+  SCREEN_SHARE_OPEN_SYSTEM_SETTINGS: 'screen-share:open-system-settings',
+  SCREEN_SHARE_BLOCKED: 'screen-share:blocked',
+  SCREEN_SHARE_TAB_SHARED: 'screen-share:tab-shared',
+  SCREEN_SHARE_TAB_UNSHARED: 'screen-share:tab-unshared',
   // Popup blocker for tab webviews (#442), src/main/popup-blocker.js.
   // Webview preload → main: may this guest open a new tab for the dweb link
   // it intercepted (gesture consumed if so)? Answers a boolean.
@@ -462,6 +490,10 @@ module.exports = {
   SWARM_GET_AUTO_APPROVE: 'swarm:get-auto-approve',
   SWARM_SET_AUTO_APPROVE: 'swarm:set-auto-approve',
   SWARM_GRANT_MESSAGING: 'swarm:grant-messaging',
+  SWARM_GRANT_STORAGE: 'swarm:grant-storage',
+  SWARM_HAS_STORAGE_GRANT: 'swarm:has-storage-grant',
+  SWARM_REVOKE_STORAGE: 'swarm:revoke-storage',
+  SWARM_DESCRIBE_STORAGE_BATCH: 'swarm:describe-storage-batch',
   SWARM_REVOKE_MESSAGING: 'swarm:revoke-messaging',
   SWARM_HAS_MESSAGING_GRANT: 'swarm:has-messaging-grant',
   SWARM_GRANT_ACT: 'swarm:grant-act',

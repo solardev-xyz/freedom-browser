@@ -25,15 +25,80 @@
  * main-process Swarm call sites it does not honour `session.setProxy` (#360).
  */
 
+const http = require('http');
+const https = require('https');
 const { getAntApiUrl } = require('../service-registry');
 
 const READ_TIMEOUT_MS = 10_000;
 // A quote reads the price oracle, both wallet balances and the chequebook
-// over RPC; the node's RPC client has no timeout of its own.
+// over RPC, each read bounded at 30 s by antd's RPC client since v0.5.80
+// (freedom-hq/ant#343).
 const QUOTE_TIMEOUT_MS = 30_000;
-// antd caps its storage handlers at 5 minutes; wait a little longer so its
-// own 504 reaches us instead of a client-side abort.
-const WRITE_TIMEOUT_MS = 330_000;
+// antd caps its xDAI-funded writes at 17 minutes since v0.5.80
+// (`FUNDING_TX_TIMEOUT`, crates/ant-gateway/src/chain.rs, freedom-hq/ant#343:
+// a slow-but-answering RPC is no longer cut mid-flow); wait a little longer
+// so its own 504 reaches us instead of a client-side abort.
+const WRITE_TIMEOUT_MS = 17 * 60_000 + 30_000;
+// `POST /v0/storage/connect` sends no transaction: it reads the batch, with
+// each attempt bounded at 10 s (`CHAIN_RPC_TIMEOUT`) and up to three more
+// 5 s-spaced attempts while the owner still reads as zero, about a minute
+// at worst (crates/ant-gateway/src/chain.rs, v0.5.80). Two minutes leaves
+// room without the funded writes' 17.5.
+const CONNECT_TIMEOUT_MS = 2 * 60_000;
+// The most of a write's answer kept: antd's are small JSON bodies.
+const MAX_WRITE_ANSWER_BYTES = 1024 * 1024;
+
+/**
+ * A minimal `fetch` for the writes, over `node:http(s)`. Node's own `fetch`
+ * (undici) gives up on a response whose headers take more than 300 s
+ * (`UND_ERR_HEADERS_TIMEOUT`, whatever the AbortSignal allows: measured under
+ * Electron's Node 24.22), and antd answers a write only once its last
+ * transaction is mined, up to 17 minutes later. Here only `signal` bounds the
+ * wait. Resolves `{ ok, status, text() }` with the body already read; rejects
+ * like `fetch` (an `AbortError` on abort, the socket's error otherwise).
+ */
+function untimedFetch(url, { method = 'GET', headers, body, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    let target;
+    try {
+      target = new URL(url);
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    const transport = target.protocol === 'https:' ? https : http;
+    const requestHeaders = { ...headers };
+    if (body !== undefined) requestHeaders['Content-Length'] = Buffer.byteLength(body);
+    const req = transport.request(
+      target,
+      { method, headers: requestHeaders, signal, agent: false },
+      (res) => {
+        const chunks = [];
+        let size = 0;
+        res.on('data', (chunk) => {
+          size += chunk.length;
+          if (size > MAX_WRITE_ANSWER_BYTES) {
+            req.destroy(new Error('Ant answer too large'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('error', reject);
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          resolve({
+            ok: res.statusCode >= 200 && res.statusCode < 300,
+            status: res.statusCode,
+            text: async () => text,
+          });
+        });
+      }
+    );
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
 
 function apiBase() {
   const base = getAntApiUrl();
@@ -150,24 +215,59 @@ function getStorageQuote({ depth, days, batchId } = {}, opts = {}) {
   });
 }
 
-function buyStorage({ depth, amountPerChunk, immutable }, opts = {}) {
+// `maxXdaiWei` on the three xDAI-funded writes is the matching quote's
+// `swapInputWei`: the most xDAI the node may swap. Ant v0.5.80+
+// (freedom-hq/ant#332) refuses the write with a 400 without it, and with a
+// 400 "get a new quote" when the pool price moved past it; older releases
+// ignore it.
+function buyStorage({ depth, amountPerChunk, immutable, maxXdaiWei }, opts = {}) {
   return antRequest('POST', '/v0/storage/buy', {
     timeoutMs: WRITE_TIMEOUT_MS,
+    fetchImpl: untimedFetch,
     ...opts,
-    query: { depth, amountPerChunk, immutable: immutable === false ? 'false' : 'true' },
+    query: {
+      depth,
+      amountPerChunk,
+      maxXdaiWei,
+      immutable: immutable === false ? 'false' : 'true',
+    },
   });
 }
 
-function extendStorage({ batchId, amountPerChunk, depth }, opts = {}) {
+function extendStorage({ batchId, amountPerChunk, depth, maxXdaiWei }, opts = {}) {
   return antRequest('POST', '/v0/storage/extend', {
     timeoutMs: WRITE_TIMEOUT_MS,
+    fetchImpl: untimedFetch,
     ...opts,
-    query: { batchId, amountPerChunk, depth },
+    query: { batchId, amountPerChunk, depth, maxXdaiWei },
   });
 }
 
-function getSettlementDeposit(opts = {}) {
-  return antRequest('GET', '/v0/settlement/deposit', { timeoutMs: QUOTE_TIMEOUT_MS, ...opts });
+/**
+ * Adopt a batch someone else paid for this node, optionally bound to a relay
+ * (Ant's `POST /v0/storage/connect`, freedom-hq/ant#354): the node checks
+ * on chain that it owns the batch and it is funded.
+ */
+function connectBatch({ batchId, relay }, opts = {}) {
+  return antRequest('POST', '/v0/storage/connect', {
+    timeoutMs: CONNECT_TIMEOUT_MS,
+    ...opts,
+    body: relay ? { batchId, relay } : { batchId },
+  });
+}
+
+/**
+ * The deposit's state and the price of topping it up to the node's target,
+ * or, with `amountPlur`, of depositing that much more (Ant v0.5.80+,
+ * freedom-hq/ant#332; an older release ignores `amount` and prices the
+ * target top-up).
+ */
+function getSettlementDeposit({ amountPlur, ...opts } = {}) {
+  return antRequest('GET', '/v0/settlement/deposit', {
+    timeoutMs: QUOTE_TIMEOUT_MS,
+    ...opts,
+    query: { amount: amountPlur },
+  });
 }
 
 /**
@@ -176,11 +276,12 @@ function getSettlementDeposit(opts = {}) {
  * Ant releases with freedom-hq/ant#126 read `amount`; an older one ignores it
  * and tops up to its target, so callers check `/node`'s `settlement` first.
  */
-function topUpSettlementDeposit({ amountPlur } = {}, opts = {}) {
+function topUpSettlementDeposit({ amountPlur, maxXdaiWei } = {}, opts = {}) {
   return antRequest('POST', '/v0/settlement/deposit', {
     timeoutMs: WRITE_TIMEOUT_MS,
+    fetchImpl: untimedFetch,
     ...opts,
-    query: { amount: amountPlur },
+    query: { amount: amountPlur, maxXdaiWei },
   });
 }
 
@@ -289,6 +390,7 @@ module.exports = {
   getStorageQuote,
   buyStorage,
   extendStorage,
+  connectBatch,
   getSettlementDeposit,
   topUpSettlementDeposit,
   setSwapEnabled,
@@ -300,4 +402,6 @@ module.exports = {
   READ_TIMEOUT_MS,
   QUOTE_TIMEOUT_MS,
   WRITE_TIMEOUT_MS,
+  CONNECT_TIMEOUT_MS,
+  untimedFetch,
 };

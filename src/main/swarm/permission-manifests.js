@@ -44,7 +44,7 @@ const MANIFEST_FILES = [
 // switches to the other while it is open. (Whether to ask at all depends on
 // the capabilities, so a rename never prompts either way.)
 const FINGERPRINT_SCHEMA_ALIASES = { 'swarm-manifest/1': 'freedom-manifest/1' };
-const CAPABILITY_KEYS = ['publish', 'feeds', 'signing', 'messaging'];
+const CAPABILITY_KEYS = ['publish', 'feeds', 'signing', 'messaging', 'storage'];
 const CAPABILITY_META = {
   publish: { label: 'Publish content', detail: 'Use your postage stamps and bandwidth.' },
   feeds: { label: 'Manage feeds', detail: 'Create and update app feeds without repeated approval.' },
@@ -53,12 +53,17 @@ const CAPABILITY_META = {
     detail: 'Use an app-scoped publisher identity and this site’s encryption key.',
   },
   messaging: { label: 'Send and receive messages', detail: 'Use PSS and GSOC messaging.' },
+  storage: {
+    label: 'Provide storage',
+    detail: 'Learn your node’s wallet address, add storage it paid for, and sign you in with that address.',
+  },
 };
 const PROJECTIONS = {
   publish: ['connection', 'autoApprove.publish'],
   feeds: ['connection', 'identity', 'feedGrant', 'autoApprove.feeds'],
   signing: ['connection', 'identity', 'feedGrant', 'autoApprove.signing'],
   messaging: ['connection', 'messagingGrant', 'autoApprove.messaging'],
+  storage: ['connection', 'storageGrant', 'autoApprove.storage'],
 };
 
 let storeCache = null;
@@ -294,6 +299,7 @@ function currentProjectionValue(origin, key) {
   if (key === 'feedGrant') return feeds.hasFeedGrant(origin);
   if (key === 'identity') return feeds.hasIdentityMode(origin);
   if (key === 'messagingGrant') return permissions.hasMessagingGrant(origin);
+  if (key === 'storageGrant') return permissions.hasStorageGrant(origin);
   if (key.startsWith('autoApprove.')) return permissions.getAutoApprove(origin, key.slice(12));
   return false;
 }
@@ -315,6 +321,9 @@ function applyProjectionValue(origin, key, enabled) {
   } else if (key === 'messagingGrant') {
     if (enabled) permissions.grantMessaging(origin, { source: 'manifest' });
     else permissions.revokeMessaging(origin, { source: 'manifest' });
+  } else if (key === 'storageGrant') {
+    if (enabled) permissions.grantStorage(origin, { source: 'manifest' });
+    else permissions.revokeStorage(origin, { source: 'manifest' });
   } else if (key.startsWith('autoApprove.')) {
     permissions.setAutoApprove(origin, key.slice(12), enabled, { source: 'manifest' });
   }

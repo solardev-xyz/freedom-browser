@@ -1,0 +1,3 @@
+- Hide toolbars: hide the browser controls while the page stays in a normal window, for screen recordings and live streams
+  - Hide them with Hide Toolbars in the browser menu or the View menu, or Cmd/Ctrl+Shift+D
+  - Point at the top edge for a thin bar to move the window, with the page's title, a button to show the toolbars again and the traffic lights on macOS
