@@ -750,8 +750,8 @@ describe('legacy-config migration on load', () => {
   });
 });
 
-// Builtins leave endpoint-sources.json (on 2026-12-08 six mainnet servers
-// that could not answer a name lookup, and PublicNode moved to a new URL).
+// Builtins leave endpoint-sources.json (on 2026-12-08 seven mainnet servers
+// that stalled or failed name lookups, and PublicNode moved to a new URL).
 // A network-config.json saved before can still name them by id: in
 // removedSources (the user turned one off), or as a source of the user
 // layer that repeats the builtin's former URL.
@@ -772,12 +772,14 @@ describe('a saved config naming a builtin that has left the catalog', () => {
     'eth-cloudflare',
     'eth-flashbots',
     'eth-llamarpc',
+    'eth-blastapi',
   ];
   const STALE_COPIES = {
     'eth-1rpc': rpc('https://1rpc.io/eth'),
     'eth-cloudflare': rpc('https://cloudflare-eth.com'),
     'eth-llamarpc': rpc('https://eth.llamarpc.com'),
     'eth-publicnode': rpc('https://ethereum.publicnode.com'),
+    'eth-blastapi': rpc('https://eth-mainnet.public.blastapi.io'),
   };
 
   test('the shipped mainnet pool is unchanged by it: nothing comes back, nothing is lost', () => {
@@ -786,7 +788,7 @@ describe('a saved config naming a builtin that has left the catalog', () => {
       userConfig: { removedSources: DROPPED_IDS, endpointSources: STALE_COPIES },
     });
     expect(registry.getEndpoints(1, 'rpc')).toEqual(shippedMainnetKeyless);
-    expect(shippedMainnetKeyless).toHaveLength(8);
+    expect(shippedMainnetKeyless).toHaveLength(6);
     const listed = registry.getEndpointSourceList();
     for (const id of DROPPED_IDS) expect(listed.map((src) => src.id)).not.toContain(id);
     // PublicNode stays a builtin (its toggle, its tier), at its current URL.

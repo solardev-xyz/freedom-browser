@@ -72,12 +72,13 @@ const LEGACY_DEFAULT_PUBLIC_RPC_URLS = [
 // config can still name them. eth-publicnode is still a builtin, at
 // PublicNode's current URL. The others left the builtins: Ankr now asks for
 // an API key (2026-10). On 2026-12-08 1RPC was shutting down, the keyless
-// dRPC and Merkle turned away parallel calls (429), Cloudflare and Flashbots
-// refused the Universal Resolver's eth_call, and LlamaRPC answered with a
-// Cloudflare challenge.
+// dRPC, Merkle and Blast API turned away calls (429), Cloudflare and
+// Flashbots refused the Universal Resolver's eth_call, and LlamaRPC answered
+// with a Cloudflare challenge.
 const FORMER_BUILTIN_RPC_URLS = {
   'eth-publicnode': { '1': 'https://ethereum.publicnode.com' },
   'eth-ankr': { '1': 'https://rpc.ankr.com/eth' },
+  'eth-blastapi': { '1': 'https://eth-mainnet.public.blastapi.io' },
   'eth-1rpc': { '1': 'https://1rpc.io/eth' },
   'eth-drpc-public': { '1': 'https://eth.drpc.org' },
   'eth-merkle': { '1': 'https://eth.merkle.io' },

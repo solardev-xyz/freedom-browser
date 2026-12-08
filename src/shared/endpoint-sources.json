@@ -33,29 +33,17 @@
     "name": "Blockmachine",
     "coverage": { "1": "https://rpc-eth.blockmachine.io" }
   },
-  "eth-stakely": {
-    "role": "rpc",
-    "keyed": false,
-    "name": "Stakely",
-    "coverage": { "1": "https://ethereum-json-rpc.stakely.io" }
-  },
-  "eth-xrpc": {
-    "role": "rpc",
-    "keyed": false,
-    "name": "XRPC",
-    "coverage": { "1": "https://xrpc.cl/eth" }
-  },
   "eth-blockpi": {
     "role": "rpc",
     "keyed": false,
     "name": "BlockPI",
     "coverage": { "1": "https://ethereum.public.blockpi.network/v1/rpc/public" }
   },
-  "eth-blastapi": {
+  "eth-sentio": {
     "role": "rpc",
     "keyed": false,
-    "name": "Blast API",
-    "coverage": { "1": "https://eth-mainnet.public.blastapi.io" }
+    "name": "Sentio",
+    "coverage": { "1": "https://mainnet.rpc.sentio.xyz" }
   },
 
   "gno-gnosischain": {
