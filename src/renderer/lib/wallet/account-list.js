@@ -87,6 +87,8 @@ export function rowNote(row) {
   switch (row.reason) {
     case 'not-from-seed':
       return "Not from this wallet's recovery phrase. If it used a passphrase, check it was entered when the wallet was set up.";
+    case 'reserved-path':
+      return "This path holds one of Freedom's own keys (Swarm node, publishing or encryption), so it can't be an account.";
     case 'ledger':
       return 'Connect this Ledger and add its account, then import again to restore the name.';
     case 'remote':

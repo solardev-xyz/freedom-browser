@@ -2335,6 +2335,9 @@ function planAccountListImport(identity, meta, accounts, safeChecks) {
   };
 
   const addRecoveryPhraseAccount = (account) => {
+    // A key Freedom uses for something else is never an account, whatever the
+    // vault derives there; checked first so it reads the same while locked.
+    if (identity.isReservedWalletPath(account.path)) return skip(account, 'reserved-path');
     if (!secret) return skip(account, 'locked');
     let derived;
     try {

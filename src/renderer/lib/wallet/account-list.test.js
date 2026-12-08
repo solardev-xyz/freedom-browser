@@ -54,6 +54,8 @@ describe('rowNote', () => {
     expect(
       rowNote({ kind: 'add', type: 'safe', ownerNames: ['Main Wallet', 'Cold storage'] })
     ).toBe('Owners Main Wallet and Cold storage are here, and the Safe address checks out.');
+    expect(rowNote({ kind: 'skip', reason: 'reserved-path' })).toMatch("one of Freedom's own keys");
+    expect(rowNote({ kind: 'skip', reason: 'reserved-path' })).not.toMatch('passphrase');
     expect(rowNote({ kind: 'skip', reason: 'safe-mismatch' })).toMatch("doesn't match its owners");
     expect(rowNote({ kind: 'skip', reason: 'safe-unchecked' })).toMatch(
       "Couldn't check this Safe's address"

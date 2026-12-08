@@ -227,13 +227,33 @@ function deriveWalletAtPath(secret, path) {
   if (normalized === PATHS.BEE_WALLET) {
     throw new Error("This path is your Swarm node's wallet, so it can't be added as an account");
   }
-  const reserved = RESERVED_WALLET_PATH_PREFIXES.some(
-    (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)
-  );
-  if (reserved) {
+  if (isReservedPrefix(normalized)) {
     throw new Error("This path is reserved for Freedom's node, publishing and encryption keys");
   }
   return deriveEthereumKey(secret, normalized);
+}
+
+function isReservedPrefix(normalized) {
+  return RESERVED_WALLET_PATH_PREFIXES.some(
+    (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`)
+  );
+}
+
+/**
+ * Whether deriveWalletAtPath refuses `path` because Freedom uses the key there
+ * for something else (the Swarm node's wallet, publishing or encryption), as
+ * opposed to the path being malformed, which this reports as false.
+ * @param {string} path
+ * @returns {boolean}
+ */
+function isReservedWalletPath(path) {
+  let normalized;
+  try {
+    normalized = normalizeWalletPath(path);
+  } catch {
+    return false;
+  }
+  return normalized === PATHS.BEE_WALLET || isReservedPrefix(normalized);
 }
 
 /**
@@ -365,6 +385,7 @@ module.exports = {
   deriveEd25519Key,
   deriveUserWallet,
   normalizeWalletPath,
+  isReservedWalletPath,
   deriveWalletAtPath,
   derivePublisherKey,
   siteEncryptionKeyPath,

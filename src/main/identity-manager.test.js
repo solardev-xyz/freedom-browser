@@ -2544,13 +2544,26 @@ describe('identity-manager account list import (#1037)', () => {
     });
   });
 
-  test("a reserved path isn't added, even when the file names its address", async () => {
+  test("a reserved path isn't added, and says so rather than blaming the seed", async () => {
     seedLocalWallets();
     const nodeWallet = "m/44'/60'/0'/0/1";
-    const rows = await identityManager.applyAccountListImport([
+    const publisher = "m/44'/73404'/0'";
+    const accounts = [
       mnemonic('Node', derivation.deriveEthereumKey(MNEMONIC, nodeWallet).address, nodeWallet),
+      mnemonic('Publisher', derivation.deriveEthereumKey(MNEMONIC, publisher).address, publisher),
+    ];
+    const before = readVaultMeta();
+    const rows = await identityManager.applyAccountListImport(accounts);
+    expect(rows.map((row) => [row.kind, row.reason])).toEqual([
+      ['skip', 'reserved-path'],
+      ['skip', 'reserved-path'],
     ]);
-    expect(rows[0]).toMatchObject({ kind: 'skip', reason: 'not-from-seed' });
+    expect(readVaultMeta()).toEqual(before);
+
+    // The same answer while locked: it doesn't depend on the vault.
+    secret = null;
+    const locked = await identityManager.previewAccountListImport(accounts);
+    expect(locked.map((row) => row.reason)).toEqual(['reserved-path', 'reserved-path']);
   });
 
   test('an account brought back just below the hardware range leaves the next wallet usable', async () => {

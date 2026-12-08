@@ -12,6 +12,7 @@ const {
   deriveUserWallet,
   deriveWalletAtPath,
   normalizeWalletPath,
+  isReservedWalletPath,
   siteEncryptionKeyPath,
   deriveSiteEncryptionKey,
   sitePublisherKeyPath,
@@ -460,6 +461,33 @@ describe('derivation', () => {
       const path = siteEncryptionKeyPath('myapp.eth');
       expect(deriveSiteEncryptionKey(HARDHAT_MNEMONIC, 'myapp.eth').path).toBe(path);
       expect(() => deriveWalletAtPath(HARDHAT_MNEMONIC, path)).toThrow('reserved');
+    });
+
+    test('isReservedWalletPath is true exactly where a well-formed path is refused', () => {
+      const paths = [
+        PATHS.BEE_WALLET,
+        "m/044'/060'/00'/00/01",
+        ...Object.values(PATHS).filter((p) => !p.startsWith("m/44'/60'/")),
+        derivePublisherKey(TEST_MNEMONIC, 0).path,
+        siteEncryptionKeyPath('myapp.eth'),
+        "m/44'/73406'/7'/0/0",
+        "m/44'/60'/0'/0/0",
+        "m/44'/60'/0'/0/2",
+        "44'/60'/3'/0/0",
+        "m/44'/734060'/0'",
+      ];
+      for (const path of paths) {
+        let refused = false;
+        try {
+          deriveWalletAtPath(HARDHAT_MNEMONIC, path);
+        } catch {
+          refused = true;
+        }
+        expect([path, isReservedWalletPath(path)]).toEqual([path, refused]);
+      }
+      // A malformed path isn't reserved: it is refused for its shape.
+      expect(isReservedWalletPath('m/44/x')).toBe(false);
+      expect(isReservedWalletPath(null)).toBe(false);
     });
 
     test('does not refuse a coin type that only starts with a reserved number', () => {
