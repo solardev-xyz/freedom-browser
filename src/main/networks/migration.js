@@ -53,52 +53,119 @@ function resolveQuorum(settings) {
   return { ...LEGACY_QUORUM_DEFAULTS, ...dropUndefined(tuned) };
 }
 
-// Former builtin public RPCs that no longer answer without an API key. The
-// legacy default list carried them, so a saved copy of that list must not
-// read as the user adding them (a user source is queried first).
-const RETIRED_PUBLIC_RPC_URLS = new Set(['https://rpc.ankr.com/eth']);
+// The public-RPC list the legacy settings store shipped as its default
+// (DEFAULT_ENS_PUBLIC_RPC_PROVIDERS, gone since the registry), so the list a
+// legacy settings.json holds unless the user edited it.
+const LEGACY_DEFAULT_PUBLIC_RPC_URLS = [
+  'https://ethereum.publicnode.com',
+  'https://1rpc.io/eth',
+  'https://eth.drpc.org',
+  'https://eth-mainnet.public.blastapi.io',
+  'https://eth.merkle.io',
+  'https://cloudflare-eth.com',
+  'https://rpc.ankr.com/eth',
+  'https://rpc.flashbots.net',
+  'https://eth.llamarpc.com',
+];
 
-// Diff an edited public-RPC list against the builtin mainnet keyless rpc
-// sources. Returns { removed: [builtinId], added: {id: source} }, or null
-// when the list is absent or unchanged from the builtin set.
+// URLs builtin public rpc sources carried before, by source id. A saved
+// config can still name them. eth-publicnode is still a builtin, at
+// PublicNode's current URL. The others left the builtins: Ankr now asks for
+// an API key (2026-10). On 2026-12-08 1RPC was shutting down, the keyless
+// dRPC and Merkle turned away parallel calls (429), Cloudflare and Flashbots
+// refused the Universal Resolver's eth_call, and LlamaRPC answered with a
+// Cloudflare challenge.
+const FORMER_BUILTIN_RPC_URLS = {
+  'eth-publicnode': { '1': 'https://ethereum.publicnode.com' },
+  'eth-ankr': { '1': 'https://rpc.ankr.com/eth' },
+  'eth-1rpc': { '1': 'https://1rpc.io/eth' },
+  'eth-drpc-public': { '1': 'https://eth.drpc.org' },
+  'eth-merkle': { '1': 'https://eth.merkle.io' },
+  'eth-cloudflare': { '1': 'https://cloudflare-eth.com' },
+  'eth-flashbots': { '1': 'https://rpc.flashbots.net' },
+  'eth-llamarpc': { '1': 'https://eth.llamarpc.com' },
+};
+
+// The source id that carried `url` on chain 1 before, or null.
+function formerBuiltinId(url) {
+  const entry = Object.entries(FORMER_BUILTIN_RPC_URLS).find(([, coverage]) => coverage['1'] === url);
+  return entry ? entry[0] : null;
+}
+
+// Whether a user-layer source saved under `id` only repeats the URLs that
+// builtin carried before: a copy of a former builtin, not an endpoint the
+// user chose. Treated as one, it would bring back a dropped server, or keep
+// a renamed builtin on its old URL, and in both cases ahead of every
+// builtin (a user source is queried first).
+function isFormerBuiltinCopy(id, source) {
+  const former = Object.prototype.hasOwnProperty.call(FORMER_BUILTIN_RPC_URLS, id)
+    ? FORMER_BUILTIN_RPC_URLS[id]
+    : null;
+  if (!former || source?.role !== 'rpc' || source.keyed) return false;
+  const coverage = Object.entries(source.coverage || {});
+  return (
+    coverage.length > 0 &&
+    coverage.every(([cid, url]) => typeof url === 'string' && former[cid] === url.trim())
+  );
+}
+
+// Diff an edited legacy public-RPC list against the default it was edited
+// from. Returns { removed: [builtinId], added: {id: source} }, or null when
+// the list is absent or makes no change to the builtin sources.
+//   - A URL a builtin carries, now or before, keeps that builtin.
+//   - A URL of a builtin that has left the builtins is not one the user
+//     added: the legacy default named it.
+//   - Only a builtin the legacy default named can have been taken off it.
+//     One added to the builtins since was never on the list.
 function diffPublicRpcList(userList, builtinSources) {
   if (!Array.isArray(userList)) return null;
 
-  const builtinUrlById = {};
+  const builtinIdByUrl = new Map();
   for (const [id, src] of Object.entries(builtinSources)) {
     if (src.role === 'rpc' && !src.keyed && src.coverage && src.coverage['1']) {
-      builtinUrlById[id] = src.coverage['1'];
+      builtinIdByUrl.set(src.coverage['1'], id);
     }
   }
-  const builtinUrls = new Set(Object.values(builtinUrlById));
-  const userUrls = new Set(
-    userList.map((u) => (u || '').trim()).filter((u) => u && !RETIRED_PUBLIC_RPC_URLS.has(u))
-  );
+  const builtinIds = new Set(builtinIdByUrl.values());
+  const builtinIdOf = (url) => {
+    if (builtinIdByUrl.has(url)) return builtinIdByUrl.get(url);
+    const formerId = formerBuiltinId(url);
+    return builtinIds.has(formerId) ? formerId : null;
+  };
+
+  const userUrls = new Set(userList.map((u) => (u || '').trim()).filter(Boolean));
 
   // An empty list is not "the user removed every RPC" — the legacy resolver
   // fell back to the default set when ensPublicRpcProviders was empty, so an
   // empty list means no customization. Keep the builtin sources.
   if (userUrls.size === 0) return null;
 
-  const unchanged =
-    userUrls.size === builtinUrls.size && [...userUrls].every((u) => builtinUrls.has(u));
-  if (unchanged) return null;
+  const kept = new Set();
+  const own = [];
+  for (const url of userUrls) {
+    const id = builtinIdOf(url);
+    if (id) kept.add(id);
+    else if (!formerBuiltinId(url)) own.push(url);
+  }
+  // A list that names only servers which have left the builtins holds no
+  // endpoint to keep: like an empty one, it leaves the builtins as they are
+  // rather than taking them all off.
+  if (kept.size === 0 && own.length === 0) return null;
 
-  const removed = Object.entries(builtinUrlById)
-    .filter(([, url]) => !userUrls.has(url))
-    .map(([id]) => id);
+  const onLegacyDefault = new Set(
+    LEGACY_DEFAULT_PUBLIC_RPC_URLS.map(builtinIdOf).filter(Boolean)
+  );
+  const removed = [...onLegacyDefault].filter((id) => !kept.has(id));
 
   const added = {};
-  let i = 0;
-  for (const url of userUrls) {
-    if (!builtinUrls.has(url)) {
-      added[`migrated-eth-rpc-${i++}`] = {
-        role: 'rpc',
-        keyed: false,
-        coverage: { '1': url },
-      };
-    }
-  }
+  own.forEach((url, i) => {
+    added[`migrated-eth-rpc-${i}`] = {
+      role: 'rpc',
+      keyed: false,
+      coverage: { '1': url },
+    };
+  });
+  if (removed.length === 0 && own.length === 0) return null;
   return { removed, added };
 }
 
@@ -166,4 +233,4 @@ function migrateLegacyConfig({ settings = {}, builtinSources = {} } = {}) {
   return { networks, endpointSources, removedSources };
 }
 
-module.exports = { migrateLegacyConfig };
+module.exports = { migrateLegacyConfig, isFormerBuiltinCopy };

@@ -271,7 +271,7 @@ function loadAntManagerModule(options = {}) {
     return proc;
   });
   const gnosisRpcUrls = options.rpcUrls || ['https://rpc.gnosischain.com'];
-  const ethereumRpcUrls = options.ethereumRpcUrls || ['https://ethereum.publicnode.com'];
+  const ethereumRpcUrls = options.ethereumRpcUrls || ['https://ethereum-rpc.publicnode.com'];
   const registry = options.registry || {
     getEndpointSources: jest.fn((chainId) => {
       const urls = Number(chainId) === 1 ? ethereumRpcUrls : gnosisRpcUrls;
@@ -1668,7 +1668,7 @@ describe('ant-manager', () => {
     // never as a URL on disk.
     expect(configContent).toMatch(/^swap-enable: true$/m);
     expect(configContent).not.toContain('blockchain-rpc-endpoint');
-    expect(configContent).toContain('resolver-options: "https://ethereum.publicnode.com"');
+    expect(configContent).toContain('resolver-options: "https://ethereum-rpc.publicnode.com"');
     expect(configContent).toContain(`data-dir: ${ctx.dataDir}`);
     expect(configContent).toContain(`password: ${'ab'.repeat(32)}`);
 
@@ -1688,7 +1688,7 @@ describe('ant-manager', () => {
 
     const ctx = loadAntManagerModule({
       rpcUrls: ['https://rpc.gnosischain.com', 'https://backup.gnosis.example'],
-      ethereumRpcUrls: ['https://eth.user.example', 'https://ethereum.publicnode.com'],
+      ethereumRpcUrls: ['https://eth.user.example', 'https://ethereum-rpc.publicnode.com'],
       portSequence: [false],
       httpResponse: (url) => {
         if (url === 'http://127.0.0.1:1633/health') {
@@ -1735,17 +1735,17 @@ describe('ant-manager', () => {
             id: 'eth-publicnode',
             role: 'rpc',
             keyed: false,
-            coverage: { 1: 'https://ethereum.publicnode.com' },
+            coverage: { 1: 'https://ethereum-rpc.publicnode.com' },
           },
         ]),
         getEndpoints: jest.fn(() => [
           'https://eth-mainnet.g.alchemy.com/v2/redacted',
-          'https://ethereum.publicnode.com',
+          'https://ethereum-rpc.publicnode.com',
         ]),
       },
     });
 
-    expect(ctx.mod.getPrimaryEthereumRpcUrl()).toBe('https://ethereum.publicnode.com');
+    expect(ctx.mod.getPrimaryEthereumRpcUrl()).toBe('https://ethereum-rpc.publicnode.com');
     expect(ctx.registry.getEndpointSources).toHaveBeenCalledWith(1, 'rpc');
     expect(ctx.registry.getEndpoints).not.toHaveBeenCalled();
   });
