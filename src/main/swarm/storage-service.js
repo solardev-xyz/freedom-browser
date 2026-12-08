@@ -341,7 +341,8 @@ const CHUNK_BYTES = 4096;
 
 /**
  * What the node stored with a batch, as the SWIP has it: the chunks it
- * stamped × 4096, each chunk once (freedom-hq/pinnow#17). A node that
+ * stamped × 4096, each chunk once (freedom-hq/pinnow#17); a mutable
+ * batch reads low once a bucket wraps, as its count starts over. A node that
  * doesn't count them (an Ant before `stampedChunks`, or bee) leaves the
  * older figure from the fullest bucket, which overstates a small upload
  * many times over: 40 kB read as 43 MB of a depth-20 batch.
