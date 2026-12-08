@@ -336,6 +336,22 @@ async function connectBatch({ batchId, relay }) {
   return fail(-32603, 'internal_error', res.message || 'The node could not adopt the batch');
 }
 
+/** Bytes per chunk: what a stamp covers. */
+const CHUNK_BYTES = 4096;
+
+/**
+ * What the node stored with a batch, as the SWIP has it: the chunks it
+ * stamped × 4096, each chunk once (freedom-hq/pinnow#17); a mutable
+ * batch reads low once a bucket wraps, as its count starts over. A node that
+ * doesn't count them (an Ant before `stampedChunks`, or bee) leaves the
+ * older figure from the fullest bucket, which overstates a small upload
+ * many times over: 40 kB read as 43 MB of a depth-20 batch.
+ */
+function usedBytes(s) {
+  if (Number.isSafeInteger(s.stampedChunks)) return s.stampedChunks * CHUNK_BYTES;
+  return Math.max(0, s.sizeBytes - s.remainingBytes);
+}
+
 /**
  * The batches an origin added, as the node reports them now.
  * @param {Array<{ batchId: string, relay: string|null }>} added
@@ -364,7 +380,8 @@ function storageStatus(added, stamps, owner) {
       owner,
       depth: s?.depth ?? null,
       capacityBytes: s?.sizeBytes ?? 0,
-      usedBytes: s ? Math.max(0, s.sizeBytes - s.remainingBytes) : 0,
+      usedBytes: s ? usedBytes(s) : 0,
+      fullness: s?.fullness ?? 0,
       expiresAt: expired ? null : (s?.expiresApprox ?? null),
       relay: s?.relay ?? relay ?? null,
       usable,

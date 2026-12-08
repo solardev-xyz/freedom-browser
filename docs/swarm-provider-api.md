@@ -1044,8 +1044,16 @@ node can't adopt batches (an older Ant).
 #### `swarm_getStorageStatus` → `{ batches: StorageBatch[] }` (storage tier)
 
 The batches this origin added, as the node reports them now:
-`{ batchId, owner, depth, capacityBytes, usedBytes, expiresAt, relay, usable,
-reason }`. `reason` is `expired`, `full`, `propagating`, `not-usable` or
+`{ batchId, owner, depth, capacityBytes, usedBytes, fullness, expiresAt, relay,
+usable, reason }`. `usedBytes` is the chunks the node stamped with the batch
+× 4096, each chunk once (Ant's `stampedChunks`); with a node that doesn't
+count them, it is read from the fullest bucket instead, as before. `fullness`
+(0 to 1) is how full the batch's fullest collision bucket is. An immutable
+batch takes no new chunks at 1, which can come before `usedBytes` reaches
+`capacityBytes` or after it. A mutable batch keeps taking chunks at 1: a full
+bucket starts over and overwrites its oldest stamps, so the chunks they
+covered can drop from the network, and `usedBytes` then reads lower than what
+was uploaded, since the count starts over with the bucket. `reason` is `expired`, `full`, `propagating`, `not-usable` or
 `not-on-node` when `usable` is false. `propagating` is a batch bought or
 connected moments ago, as the node reports it (Ant's `propagating` flag):
 the network learns of it within about 70 seconds, and uploads already work.
