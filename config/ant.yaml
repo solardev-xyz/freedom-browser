@@ -10,7 +10,7 @@ full-node: false
 # writes at runtime — keep the dev sample as tight as production.
 cors-allowed-origins: 'null'
 skip-postage-snapshot: true
-resolver-options: https://ethereum.publicnode.com
+resolver-options: https://ethereum-rpc.publicnode.com
 data-dir: DATA_DIR
 password: PASSWORD
 storage-incentives-enable: false

@@ -12,42 +12,38 @@
   "eth-publicnode": {
     "role": "rpc",
     "keyed": false,
-    "coverage": { "1": "https://ethereum.publicnode.com" }
+    "name": "PublicNode",
+    "coverage": { "1": "https://ethereum-rpc.publicnode.com" }
   },
-  "eth-1rpc": {
+  "eth-pocket": {
     "role": "rpc",
     "keyed": false,
-    "coverage": { "1": "https://1rpc.io/eth" }
+    "name": "Pocket Network",
+    "coverage": { "1": "https://eth.api.pocket.network" }
   },
-  "eth-drpc-public": {
+  "eth-blocktailor": {
     "role": "rpc",
     "keyed": false,
-    "coverage": { "1": "https://eth.drpc.org" }
+    "name": "BlockTailor",
+    "coverage": { "1": "https://eth.blocktailor.com" }
   },
-  "eth-blastapi": {
+  "eth-blockmachine": {
     "role": "rpc",
     "keyed": false,
-    "coverage": { "1": "https://eth-mainnet.public.blastapi.io" }
+    "name": "Blockmachine",
+    "coverage": { "1": "https://rpc-eth.blockmachine.io" }
   },
-  "eth-merkle": {
+  "eth-blockpi": {
     "role": "rpc",
     "keyed": false,
-    "coverage": { "1": "https://eth.merkle.io" }
+    "name": "BlockPI",
+    "coverage": { "1": "https://ethereum.public.blockpi.network/v1/rpc/public" }
   },
-  "eth-cloudflare": {
+  "eth-sentio": {
     "role": "rpc",
     "keyed": false,
-    "coverage": { "1": "https://cloudflare-eth.com" }
-  },
-  "eth-flashbots": {
-    "role": "rpc",
-    "keyed": false,
-    "coverage": { "1": "https://rpc.flashbots.net" }
-  },
-  "eth-llamarpc": {
-    "role": "rpc",
-    "keyed": false,
-    "coverage": { "1": "https://eth.llamarpc.com" }
+    "name": "Sentio",
+    "coverage": { "1": "https://mainnet.rpc.sentio.xyz" }
   },
 
   "gno-gnosischain": {

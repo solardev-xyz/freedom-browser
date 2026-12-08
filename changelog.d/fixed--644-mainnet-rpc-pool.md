@@ -1,0 +1,3 @@
+- ENS lookups no longer stall on Ethereum servers that can't answer them: the built-in Ethereum RPC list is refreshed from chainlist's endpoints with no or limited tracking ([#644](https://github.com/solardev-xyz/freedom-browser/issues/644))
+  - Pocket Network, BlockTailor, Blockmachine, BlockPI and Sentio join PublicNode
+  - Cloudflare, LlamaRPC, Merkle, Flashbots, 1RPC, Blast API and dRPC's keyless endpoint are gone

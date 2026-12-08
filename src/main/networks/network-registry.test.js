@@ -749,3 +749,95 @@ describe('legacy-config migration on load', () => {
     expect(registry.getEndpoints(1, 'rpc')).toContain('http://localhost:8545');
   });
 });
+
+// Builtins leave endpoint-sources.json (on 2026-12-08 seven mainnet servers
+// that stalled or failed name lookups, and PublicNode moved to a new URL).
+// A network-config.json saved before can still name them by id: in
+// removedSources (the user turned one off), or as a source of the user
+// layer that repeats the builtin's former URL.
+describe('a saved config naming a builtin that has left the catalog', () => {
+  const rpc = (url) => ({ role: 'rpc', keyed: false, coverage: { '1': url } });
+  const SHIPPED_SOURCES = JSON.parse(
+    jest
+      .requireActual('node:fs')
+      .readFileSync(require('node:path').join(__dirname, '..', '..', 'shared', 'endpoint-sources.json'), 'utf-8')
+  );
+  const shippedMainnetKeyless = Object.values(SHIPPED_SOURCES)
+    .filter((src) => src.role === 'rpc' && !src.keyed && src.coverage['1'])
+    .map((src) => src.coverage['1']);
+  const DROPPED_IDS = [
+    'eth-1rpc',
+    'eth-drpc-public',
+    'eth-merkle',
+    'eth-cloudflare',
+    'eth-flashbots',
+    'eth-llamarpc',
+    'eth-blastapi',
+  ];
+  const STALE_COPIES = {
+    'eth-1rpc': rpc('https://1rpc.io/eth'),
+    'eth-cloudflare': rpc('https://cloudflare-eth.com'),
+    'eth-llamarpc': rpc('https://eth.llamarpc.com'),
+    'eth-publicnode': rpc('https://ethereum.publicnode.com'),
+    'eth-blastapi': rpc('https://eth-mainnet.public.blastapi.io'),
+  };
+
+  test('the shipped mainnet pool is unchanged by it: nothing comes back, nothing is lost', () => {
+    setFiles({
+      sources: SHIPPED_SOURCES,
+      userConfig: { removedSources: DROPPED_IDS, endpointSources: STALE_COPIES },
+    });
+    expect(registry.getEndpoints(1, 'rpc')).toEqual(shippedMainnetKeyless);
+    expect(shippedMainnetKeyless).toHaveLength(6);
+    const listed = registry.getEndpointSourceList();
+    for (const id of DROPPED_IDS) expect(listed.map((src) => src.id)).not.toContain(id);
+    // PublicNode stays a builtin (its toggle, its tier), at its current URL.
+    expect(listed.find((src) => src.id === 'eth-publicnode')).toMatchObject({
+      builtin: true,
+      removed: false,
+      coverage: { '1': 'https://ethereum-rpc.publicnode.com' },
+    });
+  });
+
+  test("a user's own endpoint still sorts first, whatever id it is saved under", () => {
+    setFiles({
+      sources: SHIPPED_SOURCES,
+      userConfig: {
+        removedSources: ['eth-merkle'],
+        endpointSources: {
+          ...STALE_COPIES,
+          'user-1': rpc('https://node.mine.example'),
+          'eth-flashbots': rpc('https://node2.mine.example'),
+        },
+      },
+    });
+    const urls = registry.getEndpoints(1, 'rpc');
+    expect(urls.slice(0, 2).sort()).toEqual([
+      'https://node.mine.example',
+      'https://node2.mine.example',
+    ]);
+    expect(urls.slice(2)).toEqual(shippedMainnetKeyless);
+    expect(registry.getEndpointSourceList().find((src) => src.id === 'eth-flashbots')).toMatchObject(
+      { builtin: false, removed: false }
+    );
+  });
+
+  test('a turned-off builtin that kept its id stays off', () => {
+    setFiles({
+      sources: SHIPPED_SOURCES,
+      userConfig: { removedSources: ['eth-publicnode', ...DROPPED_IDS] },
+    });
+    const urls = registry.getEndpoints(1, 'rpc');
+    expect(urls).not.toContain('https://ethereum-rpc.publicnode.com');
+    expect(urls).toEqual(shippedMainnetKeyless.slice(1));
+  });
+
+  test('turning off a builtin a stale copy shadowed turns it off, and drops the copy', () => {
+    setFiles({ sources: SHIPPED_SOURCES, userConfig: { endpointSources: STALE_COPIES } });
+    registry.removeEndpointSource('eth-publicnode');
+    expect(registry.getEndpoints(1, 'rpc')).toEqual(shippedMainnetKeyless.slice(1));
+    const written = JSON.parse(mockFiles['network-config.json']);
+    expect(written.removedSources).toEqual(['eth-publicnode']);
+    expect(written.endpointSources).toEqual({});
+  });
+});

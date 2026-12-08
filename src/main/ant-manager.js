@@ -88,7 +88,7 @@ function closeChainBridge(bridge = chainBridge) {
 
 const CONFIG_FILE = 'config.yaml';
 const ETHEREUM_CHAIN_ID = 1;
-const DEFAULT_ANT_RESOLVER_RPC_URL = 'https://ethereum.publicnode.com';
+const DEFAULT_ANT_RESOLVER_RPC_URL = 'https://ethereum-rpc.publicnode.com';
 
 // Identity injection flag - when true, require pre-injected keys before start.
 let useInjectedIdentity = false;

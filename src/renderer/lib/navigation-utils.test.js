@@ -427,8 +427,8 @@ describe('navigation-utils', () => {
       const result = buildTrustRows({
         level: 'verified',
         trust: {
-          agreed: ['ethereum.publicnode.com', 'eth.drpc.org', 'cloudflare-eth.com'],
-          queried: ['ethereum.publicnode.com', 'eth.drpc.org', 'cloudflare-eth.com'],
+          agreed: ['ethereum-rpc.publicnode.com', 'eth.blocktailor.com', 'eth.api.pocket.network'],
+          queried: ['ethereum-rpc.publicnode.com', 'eth.blocktailor.com', 'eth.api.pocket.network'],
           block: { number: 25030249 },
         },
         uri: 'ipfs://QmPSYsfe8CVrBMrbh3q8qjzQYnAmDX8H4xkERzvFBaYkMS',
@@ -441,21 +441,21 @@ describe('navigation-utils', () => {
         { label: 'Block', display: '25030249', copy: '25030249' },
         {
           label: 'RPC 1',
-          display: 'ethereum.publicnode.com',
-          copy: 'ethereum.publicnode.com',
-          autoFit: 'ethereum.publicnode.com',
+          display: 'ethereum-rpc.publicnode.com',
+          copy: 'ethereum-rpc.publicnode.com',
+          autoFit: 'ethereum-rpc.publicnode.com',
         },
         {
           label: 'RPC 2',
-          display: 'eth.drpc.org',
-          copy: 'eth.drpc.org',
-          autoFit: 'eth.drpc.org',
+          display: 'eth.blocktailor.com',
+          copy: 'eth.blocktailor.com',
+          autoFit: 'eth.blocktailor.com',
         },
         {
           label: 'RPC 3',
-          display: 'cloudflare-eth.com',
-          copy: 'cloudflare-eth.com',
-          autoFit: 'cloudflare-eth.com',
+          display: 'eth.api.pocket.network',
+          copy: 'eth.api.pocket.network',
+          autoFit: 'eth.api.pocket.network',
         },
       ]);
       expect(result.contentRows).toEqual([
@@ -512,8 +512,8 @@ describe('navigation-utils', () => {
       const result = buildTrustRows({
         level: 'verified',
         trust: {
-          agreed: ['ethereum.publicnode.com', 'eth.drpc.org'],
-          queried: ['ethereum.publicnode.com', 'eth.drpc.org', 'down.example'],
+          agreed: ['ethereum-rpc.publicnode.com', 'eth.blocktailor.com'],
+          queried: ['ethereum-rpc.publicnode.com', 'eth.blocktailor.com', 'down.example'],
           block: { number: 25038025 },
         },
         uri: 'ipfs://QmHash',
@@ -541,8 +541,8 @@ describe('navigation-utils', () => {
         level: 'verified',
         trust: {
           system: 'wns',
-          agreed: ['ethereum.publicnode.com', 'eth.drpc.org'],
-          queried: ['ethereum.publicnode.com', 'eth.drpc.org'],
+          agreed: ['ethereum-rpc.publicnode.com', 'eth.blocktailor.com'],
+          queried: ['ethereum-rpc.publicnode.com', 'eth.blocktailor.com'],
           block: { number: 25038025 },
         },
         uri: 'ipfs://QmHash',
@@ -558,8 +558,8 @@ describe('navigation-utils', () => {
         level: 'verified',
         trust: {
           system: 'gns',
-          agreed: ['ethereum.publicnode.com', 'eth.drpc.org'],
-          queried: ['ethereum.publicnode.com', 'eth.drpc.org'],
+          agreed: ['ethereum-rpc.publicnode.com', 'eth.blocktailor.com'],
+          queried: ['ethereum-rpc.publicnode.com', 'eth.blocktailor.com'],
           block: { number: 25038025 },
         },
         uri: 'ipfs://QmHash',
@@ -607,8 +607,8 @@ describe('navigation-utils', () => {
       const result = buildTrustRows({
         level: 'unverified',
         trust: {
-          agreed: ['ethereum.publicnode.com'],
-          queried: ['ethereum.publicnode.com'],
+          agreed: ['ethereum-rpc.publicnode.com'],
+          queried: ['ethereum-rpc.publicnode.com'],
           block: { number: 25030249 },
         },
         uri: 'ipfs://QmHash',
@@ -629,9 +629,9 @@ describe('navigation-utils', () => {
       const result = buildTrustRows({
         level: 'conflict',
         trust: {
-          agreed: ['ethereum.publicnode.com'],
-          queried: ['ethereum.publicnode.com', 'eth.drpc.org'],
-          dissented: ['eth.drpc.org'],
+          agreed: ['ethereum-rpc.publicnode.com'],
+          queried: ['ethereum-rpc.publicnode.com', 'eth.blocktailor.com'],
+          dissented: ['eth.blocktailor.com'],
           block: { number: 25030249 },
         },
         uri: 'ipfs://QmHash',

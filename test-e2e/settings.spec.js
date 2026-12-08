@@ -1252,7 +1252,7 @@ test.describe('Search settings (#281)', () => {
     // endpoint rows, and "chains" still reaches the Chains section.
     expect(await search('direct rpc')).toEqual(control.direct);
     expect(await search('chains')).toEqual(control.chains);
-    expect(await search('ethereum.publicnode.com')).toEqual([]);
+    expect(await search('ethereum-rpc.publicnode.com')).toEqual([]);
 
     // And the list is not a one-way door: the detail still opens.
     await page.evaluate(() => {

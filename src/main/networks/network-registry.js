@@ -6,7 +6,7 @@ const net = require('node:net');
 const log = require('../logger');
 const { writeFileAtomicSync } = require('../lib/atomic-file');
 const { parseJsonText } = require('../lib/json-text');
-const { migrateLegacyConfig } = require('./migration');
+const { migrateLegacyConfig, isFormerBuiltinCopy } = require('./migration');
 
 // The unified source of chain + endpoint configuration. Three layers:
 //   - builtin    — ships in src/shared/ (chains.json, endpoint-sources.json)
@@ -283,6 +283,20 @@ function validateEndpointSourceForPersist(source) {
 
 let cache = null;
 
+// The user layer's endpoint sources less any copy of a former builtin
+// (migration.js isFormerBuiltinCopy): a saved source under a builtin id that
+// only repeats a URL the builtin carried before. It would read as one the
+// user added, queried ahead of every builtin, so a dropped server would come
+// back and a renamed one keep its old URL. A source the user pointed
+// somewhere of their own stays, whatever its id.
+function withoutFormerBuiltinCopies(endpointSources) {
+  const out = {};
+  for (const [id, src] of Object.entries(endpointSources || {})) {
+    if (!isFormerBuiltinCopy(id, src)) out[id] = src;
+  }
+  return out;
+}
+
 function legacyMainnetResolutionOrder(primary) {
   if (primary === 'direct') return ['myotis', 'direct', 'quorum'];
   if (primary === 'quorum') return ['myotis', 'quorum'];
@@ -389,10 +403,13 @@ function load() {
   // Endpoint sources: builtin, then user-added (which may override a
   // builtin by id). allSources keeps removed entries — the config view
   // lists them as disabled; endpointSources is the active set queries
-  // resolve against (removed entries filtered out).
+  // resolve against (removed entries filtered out). A removed id that
+  // names no source any more (a builtin that has left endpoint-sources.json)
+  // hides nothing.
   const removedSourceIds = new Set(userConfig.removedSources || []);
-  const userSourceIds = new Set(Object.keys(userConfig.endpointSources || {}));
-  const allSources = { ...builtinSources, ...(userConfig.endpointSources || {}) };
+  const userSources = withoutFormerBuiltinCopies(userConfig.endpointSources);
+  const userSourceIds = new Set(Object.keys(userSources));
+  const allSources = { ...builtinSources, ...userSources };
   // A custom chain's catalogue RPCs are stored on its definition. Surface
   // each as a keyless rpc source under a reserved `catalog:` id — not a
   // user-layer id, so it counts as one of the chain's public endpoints
@@ -569,12 +586,18 @@ function getKeyedSources(role) {
 // mutation that follows writes a fresh file. Unlike the load path (which
 // preserves a corrupt file for recovery), a deliberate write may replace
 // it — a corrupt config was already not in effect.
+// A copy of a former builtin is dropped here too: load() ignores it, so a
+// mutation must not act on it (removing a builtin it shadows would delete
+// the copy and leave the builtin on).
 function readUserConfig() {
+  let config;
   try {
-    return parseJsonText(fs.readFileSync(userDataPath('network-config.json'), 'utf-8'));
+    config = parseJsonText(fs.readFileSync(userDataPath('network-config.json'), 'utf-8'));
   } catch {
     return { networks: {}, endpointSources: {}, removedSources: [] };
   }
+  if (!config || typeof config !== 'object' || !config.endpointSources) return config;
+  return { ...config, endpointSources: withoutFormerBuiltinCopies(config.endpointSources) };
 }
 
 function writeUserConfig(config) {
