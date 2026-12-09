@@ -7,13 +7,17 @@ document.getElementById('uri-el').textContent = uri;
 
 // The markup says one RPC answered. The shell adds `agreed` when two or more
 // agreed, still fewer than the quorum's M, and `required` when the answer's
-// trust names that M (navigation.js, `buildNameUnverifiedPageUrl`).
+// trust names that M (navigation.js, `buildNameUnverifiedPageUrl`). A count
+// is a whole number of 2 or more, written in digits; anything else (a
+// fraction, a sign, digits too many to be a safe integer) is no count, and
+// the markup's words stay.
 const countParam = (key) => {
-  const value = params.get(key);
-  return value && /^\d+$/.test(value) ? Number(value) : null;
+  const value = params.get(key) || '';
+  const count = /^\d+$/.test(value) ? Number(value) : NaN;
+  return Number.isSafeInteger(count) && count >= 2 ? count : null;
 };
 const agreed = countParam('agreed');
-if (agreed !== null && agreed >= 2) {
+if (agreed !== null) {
   const required = countParam('required');
   const fewer =
     required !== null && required > agreed

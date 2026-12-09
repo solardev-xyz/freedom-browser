@@ -3116,6 +3116,42 @@ describe('navigation', () => {
       });
     });
 
+    // A Tezos name's website record (`isExternalTezosWebsite`) reaches the
+    // interstitial from its own call site. The core verifies a Tezos answer
+    // once two endpoints agree, so this trust is synthetic: it holds that
+    // call site to passing the answer's trust on, as the other two do.
+    test('an unverified external Tezos website two RPCs agreed on: the interstitial gets the counts', async () => {
+      const ctx = await setupEnsDispatch({ blockUnverifiedEns: true });
+      ctx.electronAPI.resolveTezosDomain.mockResolvedValue({
+        type: 'ok',
+        system: 'tezos',
+        protocol: 'https',
+        uri: 'https://example.com/published',
+        redirect: false,
+        trust: {
+          level: 'unverified',
+          system: 'tezos',
+          agreed: ['rpc-one.test', 'rpc-two.test'],
+          quorum: { k: 3, m: 3, achieved: false },
+        },
+      });
+
+      ctx.mod.loadTarget('few.tez/guide');
+      await flushMicrotasks();
+
+      expect(ctx.electronAPI.resolveTezosDomain).toHaveBeenCalledWith('few.tez');
+      const loadCalls = ctx.activeRef.tab.webview.loadURL.mock.calls;
+      expect(loadCalls).toHaveLength(1);
+      const url = new URL(loadCalls[0][0]);
+      expect(url.pathname).toBe('/app/pages/ens-unverified.html');
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        name: 'few.tez',
+        uri: 'https://example.com/published/guide',
+        agreed: '2',
+        required: '3',
+      });
+    });
+
     test('committing an interstitial keeps the blocked name in the address bar', async () => {
       // #235: the interstitials are chrome, not content. Their own
       // `file:///…/pages/ens-*.html` URL must never reach the address bar —

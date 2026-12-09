@@ -277,14 +277,18 @@ async function flush() {
 
 /**
  * Run `scripts/<page>.js` against a fake document holding `ids`
- * (`{ id: tagName }`) and the given `freedomAPI`. Returns the document, the
- * elements by id, the queued timers and the context.
+ * (`{ id: tagName }`) and the given `freedomAPI`. `text` (`{ id: string }`)
+ * and `title` seed the words the page's markup gives those elements and the
+ * document before its script runs, for a script that keeps or replaces them.
+ * Returns the document, the elements by id, the queued timers and the context.
  */
 async function runPageScript(
   page,
-  { ids, freedomAPI, confirm = () => true, storage = {}, windowExtras = {} }
+  { ids, text = {}, title, freedomAPI, confirm = () => true, storage = {}, windowExtras = {} }
 ) {
   const document = new FakeDocument(ids);
+  for (const [id, words] of Object.entries(text)) document.getElementById(id).textContent = words;
+  if (title !== undefined) document.title = title;
   const timers = [];
   const context = {
     document,
