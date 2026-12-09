@@ -94,7 +94,7 @@ const ONION_HOLD = Object.freeze({
   prepare: ({ promptWindow }) => {
     const result = require('./tor-manager').ensureTorForOnion({ promptWindow });
     if (!result) return 'waiting';
-    return result === 'off' ? 'ask' : result;
+    return result === 'off' ? 'ask' : result; // `failed`, `disabled`, `missing`
   },
   waits: (notice) => ONION_WAITING_NOTICES.has(notice),
   isLive: (targetSession) => require('./tor-manager').isOnionRouteLive(targetSession),

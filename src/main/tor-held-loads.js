@@ -154,8 +154,9 @@ function noticeHeldLoads(kind, notice) {
       heldLoads.delete(id);
       continue;
     }
-    const url = hold.kind.noticeUrl(hold, notice);
-    if (url !== latest.url) guest.loadURL(url).catch(() => {});
+    // Loaded again even when it's already the URL: a retry from it shows
+    // "Waiting for Tor" in the page without navigating.
+    guest.loadURL(hold.kind.noticeUrl(hold, notice)).catch(() => {});
   }
 }
 

@@ -1043,6 +1043,22 @@ describe('tor-manager .onion addresses outside Tor windows (#1248)', () => {
     expect(told).toHaveBeenCalledTimes(1);
   });
 
+  test('a start that fails at once is reported to its caller (R1-F2)', async () => {
+    const ipcMain = createIpcMainMock();
+    const { mod } = loadTorManager({
+      ipcMain,
+      enableTorIntegration: true,
+      activeProfile: { metadata: { nodes: { tor: { mode: 'bogus' } } } },
+    });
+    mod.registerTorIpc();
+    const told = jest.fn();
+    mod.onTorStartFailed(told);
+    expect(mod.ensureTorForOnion()).toBe('failed');
+    expect(told).toHaveBeenCalledTimes(1);
+    const res = await ipcMain.invoke(IPC.TOR_START_FOR_ONION);
+    expect(res).toMatchObject({ failed: true, unavailable: null });
+  });
+
   test('TOR_START_FOR_ONION turns Tor on and starts it; TOR_START still does not', async () => {
     const ipcMain = createIpcMainMock();
     const { mod, saveSettings } = loadExternalTorManager({ ipcMain, enableTorIntegration: false });

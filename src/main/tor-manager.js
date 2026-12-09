@@ -583,6 +583,10 @@ function startTorOnDemand({ promptWindow, turnOn, reason }) {
     // on-demand starts with Tor not running (test-harness.js#recordTorWindowStarts).
     const start = globalThis.__FREEDOM_TEST_TOR_WINDOW_START__ || startTor;
     start({ checkDefaultExternalCandidate: true, promptWindow });
+    // A start that failed before its first await (an unknown Tor mode, no
+    // binary) has already told onTorStartFailed's listeners, before the
+    // caller held anything: say so here.
+    if (currentState === STATUS.ERROR) return 'failed';
   }
   return null;
 }
@@ -601,8 +605,9 @@ function ensureTorForTorWindow({ promptWindow } = {}) {
  * Start Tor for an `.onion` address in a normal or private window (#1248).
  * Turns Tor on in Settings only when the user asked (`turnOn`): an address
  * they typed, or the notice's Start Tor button. Returns null when Tor is
- * running or on its way, `off` when it's off in Settings and stays off, or
- * why it can't run here (`disabled`, `missing`: torWindowUnavailableReason).
+ * running or on its way, `off` when it's off in Settings and stays off,
+ * `failed` when the start failed at once, or why it can't run here
+ * (`disabled`, `missing`: torWindowUnavailableReason).
  */
 function ensureTorForOnion({ promptWindow, turnOn = false } = {}) {
   return startTorOnDemand({ promptWindow, turnOn, reason: 'an .onion address' });
@@ -1179,8 +1184,14 @@ function registerTorIpc() {
       turnOn: true,
     });
     // `unavailable`: Tor can't run here (`disabled`, `missing`), nothing was
-    // started or turned on, and the notice says why.
-    return { status: currentState, error: lastError, unavailable: result };
+    // started or turned on, and the notice says why. `failed`: the start
+    // failed at once.
+    return {
+      status: currentState,
+      error: lastError,
+      unavailable: result === 'disabled' || result === 'missing' ? result : null,
+      failed: result === 'failed',
+    };
   });
 
   ipcMain.handle(IPC.TOR_STOP, () => {

@@ -256,10 +256,28 @@ describe('a held-back .onion page load (#1248)', () => {
     expect(loads()).toEqual([WAITING, FAILED]);
     navigate(FAILED);
 
-    // Start Tor on the notice tries again; Tor connects.
+    // Start Tor on the notice tries again (the page reads "Waiting for Tor"
+    // without navigating), and fails again: the notice is shown again.
+    held.noticeHeldLoads(gate.ONION_HOLD, 'failed');
+    expect(loads()).toEqual([WAITING, FAILED, FAILED]);
+
+    // Tried once more; Tor connects.
     tor.live = true;
     resume();
-    expect(loads()).toEqual([WAITING, FAILED, ONION]);
+    expect(loads()).toEqual([WAITING, FAILED, FAILED, ONION]);
+  });
+
+  test('a start that fails at once shows the failed notice, and still waits', async () => {
+    const { gate, resume, tor, navigate, heldBack, loads } = setup({ torOn: true });
+    tor.unavailable = 'failed';
+    const FAILED = gate.onionNoticeUrl(ONION, 'failed');
+    heldBack(ONION);
+    await tick();
+    expect(loads()).toEqual([FAILED]);
+    navigate(FAILED);
+    tor.live = true;
+    resume();
+    expect(loads()).toEqual([FAILED, ONION]);
   });
 
   test('a failed start leaves a tab the user has left alone', async () => {

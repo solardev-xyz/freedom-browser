@@ -344,6 +344,16 @@ const ONION_UNAVAILABLE = {
   },
 };
 
+// Tor's start failed; the load stays held, so Start Tor tries again and the
+// page opens once Tor connects.
+function showOnionFailed() {
+  setErrorTitle("Tor didn't connect");
+  descriptionEl.innerHTML =
+    'This is an onion site, which only opens through Tor, and Tor stopped before it was ' +
+    `connected. Tor's status is in the Nodes menu ${NODES_ICON}. Start Tor tries again.`;
+  document.getElementById('start-tor-btn').hidden = false;
+}
+
 function showOnionUnavailable(code) {
   const { title, text } = ONION_UNAVAILABLE[code];
   setErrorTitle(title);
@@ -372,10 +382,7 @@ function displayOnionNotice() {
     return;
   }
   if (error === 'tor_failed') {
-    setErrorTitle("Tor didn't connect");
-    descriptionEl.innerHTML =
-      'This is an onion site, which only opens through Tor, and Tor stopped before it was ' +
-      `connected. Tor's status is in the Nodes menu ${NODES_ICON}. Start Tor tries again.`;
+    showOnionFailed();
   } else {
     setErrorTitle('This site needs Tor');
     descriptionEl.textContent =
@@ -391,7 +398,9 @@ function displayOnionNotice() {
       const result = await window.freedomAPI.startTorForOnion();
       const unavailable = result?.unavailable && `tor_${result.unavailable}`;
       if (ONION_UNAVAILABLE[unavailable]) showOnionUnavailable(unavailable);
+      else if (result?.failed) showOnionFailed();
       else showOnionStarting();
+      button.disabled = false;
     } catch {
       descriptionEl.textContent =
         "Freedom couldn't start Tor. Try again, or turn it on in Settings > Advanced.";
