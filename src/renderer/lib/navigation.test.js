@@ -2972,6 +2972,80 @@ describe('navigation', () => {
       expect(ctx.state.ensTrustByName.get('bad.eth')).toEqual(conflictResult.trust);
     });
 
+    // cored 0.42.0 (freedom-core #636; design 0004, "Agreement across
+    // waves"): a lone first-wave answer gets a second wave, judged with it,
+    // so a name that was unverified on 0.41.0 comes back verified, or as a
+    // conflict of both waves' answers: every endpoint of both waves queried
+    // and dissenting, as naming.integration.test.js reads from the real core.
+    describe("a lone first-wave answer's second wave", () => {
+      const queried = ['a.rpc.example', 'b.rpc.example', 'c.rpc.example', 'd.rpc.example'];
+      const block = {
+        number: 19999992,
+        hash: '0x4be63f085f8ba370ebbda152ea166c706c7456e0a760e43dd99fa20a90bbb878',
+      };
+
+      test('a conflict across both waves blocks with the conflict interstitial, which offers no way on', async () => {
+        const ctx = await setupEnsDispatch({ blockUnverifiedEns: true });
+        const trust = {
+          level: 'conflict',
+          system: 'ens',
+          block,
+          agreed: [],
+          dissented: queried,
+          queried,
+          quorum: { k: 4, m: 2, achieved: false },
+        };
+        const groups = [
+          { resolvedData: '0x111', urls: ['a.rpc.example'] },
+          { resolvedData: '0x222', urls: ['d.rpc.example'] },
+        ];
+
+        const loadCalls = await dispatchEns(ctx, 'ens://waves.eth', {
+          type: 'conflict',
+          name: 'waves.eth',
+          system: 'ens',
+          trust,
+          groups,
+        });
+
+        // The interstitial, and nothing else: neither page the waves named.
+        expect(loadCalls).toHaveLength(1);
+        const url = new URL(loadCalls[0][0]);
+        expect(url.pathname.endsWith('/ens-conflict.html')).toBe(true);
+        expect(url.searchParams.get('name')).toBe('waves.eth');
+        expect(JSON.parse(url.searchParams.get('groups'))).toEqual(groups);
+        expect(JSON.parse(url.searchParams.get('block'))).toEqual(block);
+        expect(ctx.state.ensTrustByName.get('waves.eth')).toEqual(trust);
+        expect(ctx.state.ensUriByName.has('waves.eth')).toBe(false);
+      });
+
+      test('verified by one more endpoint, it loads with no unverified interstitial', async () => {
+        const ctx = await setupEnsDispatch({ blockUnverifiedEns: true });
+        const trust = {
+          level: 'verified',
+          system: 'ens',
+          block,
+          agreed: ['a.rpc.example', 'd.rpc.example'],
+          dissented: [],
+          queried,
+          quorum: { k: 4, m: 2, achieved: true },
+        };
+
+        const loadCalls = await dispatchEns(ctx, 'ens://waves.eth', {
+          type: 'ok',
+          name: 'waves.eth',
+          system: 'ens',
+          protocol: 'ipfs',
+          uri: 'ipfs://QmWaves',
+          trust,
+        });
+
+        expect(ctx.state.ensTrustByName.get('waves.eth')).toEqual(trust);
+        // The page itself, under its name: no interstitial first.
+        expect(loadCalls).toEqual([['ipfs://waves.eth']]);
+      });
+    });
+
     test('unverified result routes to ens-unverified interstitial when setting is on', async () => {
       const ctx = await setupEnsDispatch({ blockUnverifiedEns: true });
       const loadCalls = await dispatchEns(ctx, 'ens://lonely.eth', {

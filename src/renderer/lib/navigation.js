@@ -252,7 +252,9 @@ const storeNameResolutionTrust = (name, result) => {
 // reached from. Builders (not navigations) so the caller decides which
 // webview to load them into.
 const buildNameConflictPageUrl = (name, result) => {
-  // Defensive cap: the resolver already bounds groups by K (≤9), but a
+  // Defensive cap: the core already bounds groups by the answers it judged,
+  // at most 10 (a wave of K ≤ 9, or since cored 0.42.0 a lone first-wave
+  // answer joined by a second wave of up to K; freedom-core #636), but a
   // malformed payload shouldn't be able to explode the URL.
   const groups = (result?.groups || []).slice(0, 10);
   return {
