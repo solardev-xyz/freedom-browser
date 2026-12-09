@@ -29,9 +29,15 @@
  * tab navigates or closes, and answerable only by that window. Electron's
  * callback is called exactly once on every path.
  *
- * Private windows get no chooser: their session cancels every account
- * request, and the webview preload keeps their pages from creating Touch ID
- * passkeys at all (see the PRIVATE MODE GUARD in webview-preload.js).
+ * Private windows sign in the same way: an assertion writes nothing to the
+ * keychain, and a private session never sees the default session's Touch ID
+ * passkeys (Electron keys them to a per-session secret), so what a private
+ * window is offered comes from a security key, e.g. several discoverable
+ * accounts on one key. What a private window may not do is create a Touch ID
+ * passkey: the webview preload refuses that (see the PRIVATE MODE GUARD in
+ * webview-preload.js). Each session's listener only answers tabs of its own
+ * kind: the default session refuses a private or Tor window's tab, a private
+ * session refuses anything it cannot place in a private window.
  */
 
 const crypto = require('crypto');
@@ -269,9 +275,11 @@ function askInChrome({ guest, host, frame, relyingPartyId, accounts, callback })
 }
 
 /**
- * The `select-webauthn-account` listener for a session. Private sessions
- * cancel every request; the default session answers one account directly and
- * asks the user to choose among several.
+ * The `select-webauthn-account` listener for a session. One account is
+ * answered directly; several are offered in the chooser of the window hosting
+ * the tab. `privatePartition` marks a private (or Tor) window's session, whose
+ * listener answers only tabs in a private window; the default session's
+ * listener answers only tabs in a public one.
  */
 function handleSelectWebauthnAccount(details, callback, { privatePartition = null } = {}) {
   let answered = false;
@@ -287,20 +295,23 @@ function handleSelectWebauthnAccount(details, callback, { privatePartition = nul
   };
 
   try {
-    // PRIVATE MODE GUARD (passkeys): see webview-preload.js.
-    if (privatePartition) return cancel('private window');
-
     const frame = details?.frame;
     if (frameIsGone(frame)) return cancel('frame gone');
-    // PRIVATE MODE GUARD (passkeys), second line: a private or Tor window's
-    // tabs run on their own partition, whose listener cancels above. Should
-    // one of their tabs ever reach this session's listener, it is still
-    // refused here, by the window it sits in. Fails closed like
-    // isPrivateSender: a frame main cannot place in a known public window
-    // (no webContents for it, a destroyed host, no window found) is refused
-    // too.
+    // PRIVATE MODE GUARD (passkeys): each session answers only tabs of its
+    // own kind. A private or Tor window's tabs run on their own partition;
+    // should one ever reach the default session's listener, it is refused
+    // here, by the window it sits in, and a private session's listener
+    // refuses a tab it cannot place in a private window. Fails closed like
+    // isPrivateSender: a frame main cannot place in a known window (no
+    // webContents for it, a destroyed host, no window found) is refused.
+    // Signing in is allowed in a private window (it writes nothing to the
+    // keychain); creating a Touch ID passkey there is refused by the
+    // webview preload.
     const guest = guestForFrame(frame);
-    if (classifyWebContents(guest) !== 'public') return cancel('private or unknown window');
+    const expected = privatePartition ? 'private' : 'public';
+    if (classifyWebContents(guest) !== expected) {
+      return cancel(privatePartition ? 'not a private window' : 'private or unknown window');
+    }
     const accounts = sanitizeAccounts(details?.accounts);
     if (accounts.length === 0) return cancel('no accounts');
 

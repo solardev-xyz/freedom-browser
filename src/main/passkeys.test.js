@@ -202,14 +202,53 @@ describe('passkeys', () => {
       expect(callback).toHaveBeenCalledWith();
     });
 
-    test('a private window cancels every request, even with one account', () => {
+    // A private window signs in like any other: an assertion writes nothing
+    // to the keychain (only create() would orphan a Touch ID passkey, and the
+    // webview preload refuses that). A security key holding several accounts
+    // for the site gets the chooser there too.
+    test('a private window answers one account directly', () => {
+      classify = jest.fn(() => 'private');
       const callback = ask({ accounts: [ACCOUNTS[0]] }, { privatePartition: 'private-1' });
-      expect(callback).toHaveBeenCalledWith();
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(callback).toHaveBeenCalledWith('cred-alice');
+      expect(lastRequest()).toBeNull();
+    });
+
+    test('a private window offers several accounts in its own chooser', () => {
+      classify = jest.fn(() => 'private');
       const session = new EventEmitter();
       ctx.mod.installPasskeyAccountChooser(session, { privatePartition: 'private-1' });
       const viaSession = jest.fn();
-      session.emit('select-webauthn-account', {}, { accounts: ACCOUNTS, frame }, viaSession);
-      expect(viaSession).toHaveBeenCalledWith();
+      session.emit(
+        'select-webauthn-account',
+        {},
+        { relyingPartyId: 'key.example.test', accounts: ACCOUNTS, frame },
+        viaSession
+      );
+      expect(viaSession).not.toHaveBeenCalled();
+      const request = lastRequest();
+      expect(request).toMatchObject({ relyingPartyId: 'key.example.test', guestId: guest.id });
+      expect(request.accounts.map((a) => a.credentialId)).toEqual(['cred-alice', 'cred-bob']);
+      expect(respond({ id: request.id, credentialId: 'cred-bob' })).toBe(true);
+      expect(viaSession).toHaveBeenCalledTimes(1);
+      expect(viaSession).toHaveBeenCalledWith('cred-bob');
+    });
+
+    // A private session's listener answers only tabs it can place in a
+    // private window; a public or unplaceable tab is refused (fails closed).
+    test.each([
+      ['public', 1],
+      ['public', 2],
+      ['unknown', 1],
+      ['unknown', 2],
+    ])('a private session refuses a %s tab with %i account(s)', (kind, count) => {
+      classify = jest.fn(() => kind);
+      const callback = ask(
+        { accounts: ACCOUNTS.slice(0, count) },
+        { privatePartition: 'private-1' }
+      );
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(callback).toHaveBeenCalledWith();
       expect(lastRequest()).toBeNull();
     });
 

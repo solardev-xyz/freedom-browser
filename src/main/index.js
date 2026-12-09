@@ -863,8 +863,9 @@ async function bootstrap() {
       alwaysDenied: tor ? TOR_DENIED_PERMISSIONS : [],
       isolated: tor,
     });
-    // PRIVATE MODE GUARD (passkeys): cancels every account request, in a Tor
-    // window as in any other private window.
+    // PRIVATE MODE GUARD (passkeys): answers sign-in (a security key's
+    // accounts) only for this private or Tor window's own tabs; creating a
+    // Touch ID passkey here is refused by the webview preload.
     installPasskeyAccountChooser(privateSession, { privatePartition: partition });
     // `.onion` routing is per-session: the PAC on the default session does
     // not cover this partition, so without this registration a private window
