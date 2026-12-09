@@ -33,6 +33,13 @@ describe('buildOnionPacScript', () => {
     expect(find('https://example.com./', 'example.com.')).toBe('DIRECT');
   });
 
+  test('strips every trailing dot, so `abc.onion..` cannot go DIRECT (#1248)', () => {
+    const find = compilePac(pac);
+    expect(find('http://abc.onion../', 'abc.onion..')).toContain('SOCKS5 127.0.0.1:9150');
+    expect(find('http://abc.onion.../', 'abc.onion...')).toContain('SOCKS5 127.0.0.1:9150');
+    expect(find('https://example.com../', 'example.com..')).toBe('DIRECT');
+  });
+
   test('returns DIRECT for clearnet hosts', () => {
     const find = compilePac(pac);
     expect(find('https://example.com/', 'example.com')).toBe('DIRECT');

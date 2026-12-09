@@ -1527,6 +1527,9 @@ describe('isOnionAddress (#1248)', () => {
       ' example.onion/path?q=1 ',
       'example.onion:8080',
       'example.onion.',
+      'example.onion..',
+      'http://example.onion../',
+      'http://example.onion.%2e/',
     ]) {
       expect({ input, onion: isOnionAddress(input) }).toEqual({ input, onion: true });
     }
@@ -1535,6 +1538,7 @@ describe('isOnionAddress (#1248)', () => {
       'https://example.com/x.onion',
       'onion',
       '.onion',
+      'onion..',
       'bzz://example.onion/',
       'what is an onion site',
       'example.onion is down',

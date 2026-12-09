@@ -140,6 +140,8 @@ describe('an .onion gateway is only dialled when the session proxies it', () => 
     // trailing root dot is the same name to Chromium and to the resolver.
     ['onion', true],
     ['abc.onion.', true],
+    ['abc.onion..', true],
+    ['abc.onion...', true],
     ['abc.onion.example', false],
     ['onionsite.example', false],
     ['gateway.example', false],

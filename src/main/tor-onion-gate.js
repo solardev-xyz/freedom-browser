@@ -46,11 +46,15 @@ const ONION_WAITING_NOTICES = new Set(['waiting', 'ask', 'failed']);
 // What can carry an `.onion` host out of the machine.
 const ONION_GATED_URL = /^(https?|wss?):/i;
 
-/** Whether `hostname` is an onion service's, as the PAC matches it. */
+/**
+ * Whether `hostname` is an onion service's, as the PAC matches it. Every
+ * trailing dot goes, not just one: `abc.onion..` parses as that host and would
+ * otherwise slip past both this gate and the PAC (#1248).
+ */
 function isOnionHost(hostname) {
   const host = String(hostname || '')
     .toLowerCase()
-    .replace(/\.$/, '');
+    .replace(/\.+$/, '');
   return host === 'onion' || host.endsWith('.onion');
 }
 

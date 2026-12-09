@@ -9,6 +9,9 @@ describe('.onion addresses outside Tor windows (#1248)', () => {
       'https://sub.example.onion:8443/path?q=1',
       'ws://chat.example.onion/socket',
       'wss://example.onion./',
+      'http://example.onion../',
+      'http://example.onion.%2e/',
+      'https://example.onion.../x',
       'HTTP://EXAMPLE.ONION/',
     ]) {
       expect({ url, onion: isOnionUrl(url) }).toEqual({ url, onion: true });
@@ -16,6 +19,7 @@ describe('.onion addresses outside Tor windows (#1248)', () => {
     for (const url of [
       'https://example.com/',
       'https://onion.example.com/',
+      'https://example.com../',
       'https://example.com/x.onion',
       'file:///app/pages/x.onion',
       'bzz://example.onion/',

@@ -261,13 +261,13 @@ export const isOnionAddress = (input) => {
   const raw = String(input ?? '').trim();
   if (/^(?:https?|wss?):\/\//i.test(raw)) {
     try {
-      return new URL(raw).hostname.toLowerCase().replace(/\.$/, '').endsWith('.onion');
+      return new URL(raw).hostname.toLowerCase().replace(/\.+$/, '').endsWith('.onion');
     } catch {
       return false;
     }
   }
   if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return false;
-  const host = raw.split(/[/?#]/)[0].toLowerCase().replace(/:\d+$/, '').replace(/\.$/, '');
+  const host = raw.split(/[/?#]/)[0].toLowerCase().replace(/:\d+$/, '').replace(/\.+$/, '');
   return /^[a-z0-9.-]+\.onion$/.test(host);
 };
 
