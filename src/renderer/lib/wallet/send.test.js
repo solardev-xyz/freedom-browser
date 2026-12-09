@@ -697,7 +697,7 @@ describe('send screen sidebar ownership', () => {
     expect(elements['send-confirm-btn'].disabled).toBe(false);
   });
 
-  test('a conflict across both waves: no review, the recipient field says so, and nothing is estimated or signed', async () => {
+  test('a conflict across both waves: no review, the recipient field says the RPCs disagreed, and nothing is estimated or signed', async () => {
     const { mod, elements } = await loadSendScreen();
     window.electronAPI.resolveEnsAddress = jest.fn().mockResolvedValue({
       success: false,
@@ -724,11 +724,50 @@ describe('send screen sidebar ownership', () => {
 
     expect(window.electronAPI.resolveEnsAddress).toHaveBeenCalledWith('pay.eth', 100);
     expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
-    expect(elements['send-recipient-error'].textContent).toBe('Name resolution failed');
+    expect(elements['send-recipient-error'].textContent).toBe(
+      "The public RPCs gave different answers for pay.eth, so Freedom won't send to it."
+    );
     expect(window.wallet.estimateGas).not.toHaveBeenCalled();
     expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
     expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
     expect(elements['send-continue-btn'].disabled).toBe(false);
+  });
+
+  // What the recipient field says for each way a name's address lookup
+  // fails. A conflict carries no `error` from the core; one given anyway
+  // doesn't replace the conflict's words. Every case stops before gas,
+  // review and signing.
+  test.each([
+    [
+      'a conflict',
+      { success: false, reason: 'CONFLICT', trust: { level: 'conflict' }, groups: [] },
+      "The public RPCs gave different answers for pay.eth, so Freedom won't send to it.",
+    ],
+    [
+      'a conflict with an error text',
+      { success: false, reason: 'CONFLICT', error: 'Providers disagreed', groups: [] },
+      "The public RPCs gave different answers for pay.eth, so Freedom won't send to it.",
+    ],
+    ['no address record', { success: false, reason: 'NO_ADDRESS' }, 'No address set for pay.eth'],
+    [
+      'an error the core names',
+      { success: false, reason: 'NO_RESOLVER', error: 'No resolver for pay.eth' },
+      'No resolver for pay.eth',
+    ],
+    ['a failure with no text', { success: false }, 'Name resolution failed'],
+    ['success with no address', { success: true, name: 'pay.eth' }, 'Name resolution failed'],
+  ])('a name lookup that ends in %s: the recipient field says so', async (_label, result, message) => {
+    const { mod, elements } = await loadSendScreen();
+    window.electronAPI.resolveEnsAddress = jest.fn().mockResolvedValue(result);
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: 'pay.eth', amount: '1' });
+    elements['send-continue-btn'].dispatch('click');
+    for (let i = 0; i < 4; i += 1) await flush();
+
+    expect(elements['send-recipient-error'].textContent).toBe(message);
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
+    expect(window.wallet.estimateGas).not.toHaveBeenCalled();
+    expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
+    expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
   });
 
   test('a reverse-lookup name that settles on the same chain still shows', async () => {

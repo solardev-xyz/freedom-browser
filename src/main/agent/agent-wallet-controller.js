@@ -357,6 +357,15 @@ class AgentWalletController {
         { retryable: true }
       );
     }
+    // The send screen's words for a conflict (send.js `resolveRecipientEns`):
+    // the core's answer for one carries no `error`.
+    if (result?.reason === 'CONFLICT') {
+      throw new AutomationError(
+        ERROR_CODES.INVALID_ARGUMENT,
+        `The public RPCs gave different answers for ${value}, so Freedom won't send to it`,
+        { suggestedAction: 'Tell the user, and do not guess an address for the name' }
+      );
+    }
     const resolved = result?.success ? normalizedAddress(result.address) : null;
     if (!resolved) {
       throw new AutomationError(

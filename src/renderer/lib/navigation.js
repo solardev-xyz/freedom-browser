@@ -16,6 +16,7 @@ import {
   getRadicleDisplayUrl,
   resolveProtocolIconType,
   resolveTrustBadge,
+  unverifiedAgreement,
 } from './navigation-utils.js';
 import {
   formatBzzUrl,
@@ -267,8 +268,18 @@ const buildNameConflictPageUrl = (name, result) => {
   };
 };
 
-const buildNameUnverifiedPageUrl = (name, uri) =>
-  buildInternalPageUrl('ens-unverified.html', { name, uri });
+// The page says one RPC answered unless it is told how many agreed: two or
+// more, below the quorum's M, give `agreed` and, when the trust names it,
+// `required` (`unverifiedAgreement`).
+const buildNameUnverifiedPageUrl = (name, uri, trust) => {
+  const params = { name, uri };
+  const { agreed, required } = unverifiedAgreement(trust);
+  if (agreed >= 2) {
+    params.agreed = agreed;
+    if (required !== null) params.required = required;
+  }
+  return buildInternalPageUrl('ens-unverified.html', params);
+};
 
 // Favicon fetching (#75). A favicon fetch needs two things that arrive on
 // separate webview events, in either order:
@@ -1966,7 +1977,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
             state.blockUnverifiedEns &&
             !options.allowUnverifiedOnce
           ) {
-            capturedWebview.loadURL(buildNameUnverifiedPageUrl(ens.name, targetUri));
+            capturedWebview.loadURL(buildNameUnverifiedPageUrl(ens.name, targetUri, result.trust));
             return;
           }
           pushDebug(`${systemLabel} resolved: ${ens.name} -> ${targetUri}`);
@@ -2013,7 +2024,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
           !options.allowUnverifiedOnce
         ) {
           pushDebug(`${systemLabel} unverified for ${ens.name} → interstitial`);
-          capturedWebview.loadURL(buildNameUnverifiedPageUrl(ens.name, targetUri));
+          capturedWebview.loadURL(buildNameUnverifiedPageUrl(ens.name, targetUri, result.trust));
           return;
         }
 
@@ -2725,7 +2736,7 @@ const refreshNameTrustAfterTraversal = (tabId, previousUrl = '') => {
             : appendPublishedWebsiteSuffix(result.uri, ens.suffix)
           : applyEnsSuffix(result.uri, ens.suffix);
         blockWithInterstitial(
-          buildNameUnverifiedPageUrl(ens.name, targetUri),
+          buildNameUnverifiedPageUrl(ens.name, targetUri, result.trust),
           `${systemLabel} unverified for ${ens.name} on history traversal → interstitial`
         );
       }

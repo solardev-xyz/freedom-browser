@@ -143,6 +143,41 @@ describe('AgentWalletController', () => {
       });
     });
 
+    // The send screen's words (send.js `resolveRecipientEns`): a conflict
+    // says the RPCs disagreed, not that the name has no address. Either way
+    // nothing is approved or signed.
+    test.each([
+      [
+        'a conflict',
+        { success: false, name: 'split.eth', reason: 'CONFLICT', trust: { level: 'conflict' }, groups: [] },
+        "The public RPCs gave different answers for split.eth, so Freedom won't send to it",
+        'Tell the user, and do not guess an address for the name',
+      ],
+      [
+        'no address record',
+        { success: false, name: 'split.eth', reason: 'NO_ADDRESS' },
+        'split.eth does not resolve to an Ethereum address',
+        undefined,
+      ],
+    ])('refuses a name whose lookup ends in %s before approval', async (_label, answer, message, suggestedAction) => {
+      const harness = createHarness();
+      harness.dependencies.resolveEnsAddress.mockResolvedValue(answer);
+      const approval = jest.fn();
+
+      const refusal = await harness.controller
+        .transfer(
+          { recipient: 'split.eth', amount: '0.01', asset: 'gno', chainId: 100 },
+          { requestApproval: approval }
+        )
+        .catch((error) => error);
+
+      expect(refusal).toMatchObject({ code: ERROR_CODES.INVALID_ARGUMENT, retryable: false, message });
+      expect(refusal.suggestedAction).toBe(suggestedAction);
+      expect(approval).not.toHaveBeenCalled();
+      expect(harness.dependencies.estimateGas).not.toHaveBeenCalled();
+      expect(harness.dependencies.signAndRecord).not.toHaveBeenCalled();
+    });
+
     test('fails closed before approval when an asset is ambiguous without a chain', async () => {
       const harness = createHarness();
       harness.dependencies.getTokens.mockReturnValue({

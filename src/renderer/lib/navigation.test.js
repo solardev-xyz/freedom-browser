@@ -236,6 +236,12 @@ const loadNavigationModule = async (options = {}) => {
       if (!trust?.level) return null;
       return { level: trust.level, name, trust };
     }),
+    // Mirrors the production helper (navigation-utils.test.js pins it).
+    unverifiedAgreement: jest.fn((trust) => {
+      const agreed = Array.isArray(trust?.agreed) ? trust.agreed.length : 0;
+      const m = Number(trust?.quorum?.m);
+      return { agreed, required: Number.isInteger(m) && m > agreed ? m : null };
+    }),
   };
   const urlUtilsMocks = {
     formatBzzUrl: jest.fn((input, prefix) => {
@@ -3061,6 +3067,89 @@ describe('navigation', () => {
       const url = new URL(interstitialCall[0]);
       expect(url.searchParams.get('name')).toBe('lonely.eth');
       expect(url.searchParams.get('uri')).toContain('ipfs://QmFake');
+      // One RPC: the page's own words, with no count to replace them.
+      expect([...url.searchParams.keys()]).toEqual(['name', 'uri']);
+    });
+
+    // Two or more RPCs that agreed below the quorum's M (freedom-core
+    // vectors: `deviation-cross-wave-agreement-below-m` and
+    // `deviation-reduced-quorum-wave-second-wave`) still route to the
+    // unverified interstitial, which is told how many agreed, and how many
+    // were required when the trust names it.
+    test.each([
+      [
+        'below M across both waves',
+        {
+          agreed: ['c.rpc.example', 'a.rpc.example'],
+          queried: ['c.rpc.example', 'b.rpc.example', 'd.rpc.example', 'a.rpc.example'],
+          quorum: { k: 4, m: 3, achieved: false },
+        },
+        { agreed: '2', required: '3' },
+      ],
+      [
+        'a reduced wave, all of whose endpoints agreed',
+        {
+          agreed: ['e.rpc.example', 'a.rpc.example'],
+          queried: ['e.rpc.example', 'a.rpc.example'],
+          quorum: { k: 2, m: 2, achieved: false },
+        },
+        { agreed: '2' },
+      ],
+    ])('unverified %s: the interstitial gets the counts', async (_label, counts, params) => {
+      const ctx = await setupEnsDispatch({ blockUnverifiedEns: true });
+      const loadCalls = await dispatchEns(ctx, 'ens://few.eth', {
+        type: 'ok',
+        name: 'few.eth',
+        system: 'ens',
+        protocol: 'ipfs',
+        uri: 'ipfs://QmFew',
+        trust: { level: 'unverified', system: 'ens', dissented: [], ...counts },
+      });
+
+      expect(loadCalls).toHaveLength(1);
+      const url = new URL(loadCalls[0][0]);
+      expect(url.pathname).toBe('/app/pages/ens-unverified.html');
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        name: 'few.eth',
+        uri: 'ipfs://QmFew',
+        ...params,
+      });
+    });
+
+    // A Tezos name's website record (`isExternalTezosWebsite`) reaches the
+    // interstitial from its own call site. The core verifies a Tezos answer
+    // once two endpoints agree, so this trust is synthetic: it holds that
+    // call site to passing the answer's trust on, as the other two do.
+    test('an unverified external Tezos website two RPCs agreed on: the interstitial gets the counts', async () => {
+      const ctx = await setupEnsDispatch({ blockUnverifiedEns: true });
+      ctx.electronAPI.resolveTezosDomain.mockResolvedValue({
+        type: 'ok',
+        system: 'tezos',
+        protocol: 'https',
+        uri: 'https://example.com/published',
+        redirect: false,
+        trust: {
+          level: 'unverified',
+          system: 'tezos',
+          agreed: ['rpc-one.test', 'rpc-two.test'],
+          quorum: { k: 3, m: 3, achieved: false },
+        },
+      });
+
+      ctx.mod.loadTarget('few.tez/guide');
+      await flushMicrotasks();
+
+      expect(ctx.electronAPI.resolveTezosDomain).toHaveBeenCalledWith('few.tez');
+      const loadCalls = ctx.activeRef.tab.webview.loadURL.mock.calls;
+      expect(loadCalls).toHaveLength(1);
+      const url = new URL(loadCalls[0][0]);
+      expect(url.pathname).toBe('/app/pages/ens-unverified.html');
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        name: 'few.tez',
+        uri: 'https://example.com/published/guide',
+        agreed: '2',
+        required: '3',
+      });
     });
 
     test('committing an interstitial keeps the blocked name in the address bar', async () => {
@@ -5784,6 +5873,35 @@ describe('navigation', () => {
       // Same target-URI derivation loadTarget uses, so the interstitial's
       // "continue" button lands on the identical URL from either path.
       expect(loadedUrl).toContain(encodeURIComponent(`bzz://${'a'.repeat(64)}/about`));
+      expect(new URL(loadedUrl).searchParams.has('agreed')).toBe(false);
+    });
+
+    test('an unverified verdict two RPCs agreed on gives the traversal interstitial the counts', async () => {
+      const ctx = await loadNavigationModule();
+      installEnsParser(ctx);
+      await ctx.mod.initNavigation();
+
+      ctx.electronAPI.resolveEns.mockResolvedValue({
+        type: 'ok',
+        name: 'vitalik.eth',
+        protocol: 'bzz',
+        uri: `bzz://${'a'.repeat(64)}`,
+        trust: {
+          level: 'unverified',
+          agreed: ['c.rpc.example', 'a.rpc.example'],
+          queried: ['c.rpc.example', 'b.rpc.example', 'd.rpc.example', 'a.rpc.example'],
+          quorum: { k: 4, m: 3, achieved: false },
+        },
+      });
+      ctx.activeRef.tab.webview.loadURL.mockClear();
+
+      commitTraversalTo(ctx, 'bzz://vitalik.eth/about');
+      await flushMicrotasks();
+
+      const loaded = new URL(ctx.activeRef.tab.webview.loadURL.mock.calls.at(-1)[0]);
+      expect(loaded.pathname).toBe('/app/pages/ens-unverified.html');
+      expect(loaded.searchParams.get('agreed')).toBe('2');
+      expect(loaded.searchParams.get('required')).toBe('3');
     });
 
     test('an unverified verdict with blocking switched off only updates the badge', async () => {

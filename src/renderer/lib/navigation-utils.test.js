@@ -621,6 +621,124 @@ describe('navigation-utils', () => {
         'Block',
         'RPC 1',
       ]);
+      expect(result.trustRows.slice(0, 2).map((r) => r.display)).toEqual([
+        'A single public RPC',
+        'Single response (not independently verified)',
+      ]);
+    });
+
+    // An `unverified` answer is one RPC's only when one agreed. A wave with
+    // fewer endpoints than the configured M (deviation `reduced-quorum-wave`)
+    // and, since cored 0.42.0, two waves judged together below M
+    // (`cross-wave-agreement-below-m`) agree on two or more. These are the
+    // core's trust objects for those scenarios in freedom-core's
+    // vectors/naming-replay.json, at the pinned f7f51317.
+    describe('unverified: counts the RPCs that agreed', () => {
+      const block = { number: 19999992 };
+      const rows = async (trust) => {
+        const { buildTrustRows } = await loadNavigationUtils();
+        const result = buildTrustRows({
+          level: 'unverified',
+          trust: { level: 'unverified', system: 'ens', dissented: [], block, ...trust },
+          uri: 'ipfs://QmHash',
+        });
+        expect(result.status).toBe('ENS resolution not verified');
+        return result.trustRows.map((r) => [r.label, r.display]);
+      };
+
+      test.each([
+        [
+          'cross-wave-agreement-below-m: 2 of 4 agreed, M 3',
+          {
+            agreed: ['c.rpc.example', 'a.rpc.example'],
+            queried: ['c.rpc.example', 'b.rpc.example', 'd.rpc.example', 'a.rpc.example'],
+            quorum: { k: 4, m: 3, achieved: false },
+          },
+          '2 of 4 public RPCs agreed',
+          'Matching responses, fewer than the 3 required',
+        ],
+        [
+          'reduced-quorum-wave-second-wave: 2 of 2 agreed, the wave judged at M 2',
+          {
+            agreed: ['e.rpc.example', 'a.rpc.example'],
+            queried: ['e.rpc.example', 'a.rpc.example'],
+            quorum: { k: 2, m: 2, achieved: false },
+          },
+          '2 of 2 public RPCs agreed',
+          'Matching responses, fewer than required',
+        ],
+        [
+          'reduced-quorum-wave-first-wave: 3 of 3 agreed, the wave judged at M 3',
+          {
+            agreed: ['b.rpc.example', 'c.rpc.example', 'a.rpc.example'],
+            queried: ['b.rpc.example', 'c.rpc.example', 'a.rpc.example'],
+            quorum: { k: 3, m: 3, achieved: false },
+          },
+          '3 of 3 public RPCs agreed',
+          'Matching responses, fewer than required',
+        ],
+        [
+          'two agreed, with no quorum and no queried list',
+          { agreed: ['a.rpc.example', 'b.rpc.example'] },
+          '2 public RPCs agreed',
+          'Matching responses, fewer than required',
+        ],
+      ])('%s', async (_label, trust, resolvedBy, evidence) => {
+        expect(await rows(trust)).toEqual([
+          ['Resolved by', resolvedBy],
+          ['Evidence', evidence],
+          ['Block', '19999992'],
+          ...trust.agreed.map((host, idx) => [`RPC ${idx + 1}`, host]),
+        ]);
+      });
+
+      test.each([
+        [
+          'cross-wave-agreement-second-wave-errors: 1 of 3 answered, M 2',
+          {
+            agreed: ['a.rpc.example'],
+            queried: ['a.rpc.example', 'b.rpc.example', 'c.rpc.example'],
+            quorum: { k: 3, m: 2, achieved: false },
+          },
+        ],
+        [
+          'reduced-quorum-wave: 1 of 1, M 1',
+          {
+            agreed: ['a.rpc.example'],
+            queried: ['a.rpc.example'],
+            quorum: { k: 1, m: 1, achieved: false },
+          },
+        ],
+      ])('%s: still a single public RPC', async (_label, trust) => {
+        expect(await rows(trust)).toEqual([
+          ['Resolved by', 'A single public RPC'],
+          ['Evidence', 'Single response (not independently verified)'],
+          ['Block', '19999992'],
+          ['RPC 1', 'a.rpc.example'],
+        ]);
+      });
+    });
+
+    test('unverifiedAgreement: the agreeing count, and M only when it is above it', async () => {
+      const { unverifiedAgreement } = await loadNavigationUtils();
+      expect(unverifiedAgreement(undefined)).toEqual({ agreed: 0, required: null });
+      expect(unverifiedAgreement({ agreed: ['a'] })).toEqual({ agreed: 1, required: null });
+      expect(unverifiedAgreement({ agreed: ['a', 'b'], quorum: { m: 3 } })).toEqual({
+        agreed: 2,
+        required: 3,
+      });
+      expect(unverifiedAgreement({ agreed: ['a', 'b'], quorum: { m: 2 } })).toEqual({
+        agreed: 2,
+        required: null,
+      });
+      expect(unverifiedAgreement({ agreed: ['a', 'b'], quorum: { m: '3' } })).toEqual({
+        agreed: 2,
+        required: 3,
+      });
+      expect(unverifiedAgreement({ agreed: ['a', 'b'], quorum: { m: 2.5 } })).toEqual({
+        agreed: 2,
+        required: null,
+      });
     });
 
     test('conflict with one dissenter: uses singular "Dissenting RPC" label', async () => {

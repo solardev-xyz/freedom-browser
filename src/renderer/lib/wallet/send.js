@@ -1300,11 +1300,16 @@ async function resolveRecipientEns(name) {
     return null;
   }
 
+  // A conflict (the public RPCs answered differently) carries no `error` of
+  // its own, so it says what happened here. Like every failure, it stops
+  // before gas, review and signing.
   if (!result?.success || !result.address) {
     const message =
-      result?.reason === 'NO_ADDRESS'
-        ? `No address set for ${name}`
-        : result?.error || 'Name resolution failed';
+      result?.reason === 'CONFLICT'
+        ? `The public RPCs gave different answers for ${name}, so Freedom won't send to it.`
+        : result?.reason === 'NO_ADDRESS'
+          ? `No address set for ${name}`
+          : result?.error || 'Name resolution failed';
     showSendError('recipient', message);
     return null;
   }
