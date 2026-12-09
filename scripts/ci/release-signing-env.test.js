@@ -14,7 +14,8 @@
  * which CI does not use, so it is pinned here instead:
  *
  * 1. across every workflow and local action, `release.yml`'s `mac-arm64` job
- *    is the only place that names a `CSC_*` or `APPLE_*` secret, and every
+ *    is the only place that names a `CSC_*` or `APPLE_*` secret (or the
+ *    optional `MAC_PROVISIONING_PROFILE`), and every
  *    `secrets` reference anywhere is a plain `secrets.NAME` this check can see
  *    (no `secrets[...]`, `toJSON(secrets)` or `secrets: inherit`, which would
  *    hand the whole context over without naming it);
@@ -38,8 +39,12 @@ const SIGNING_SECRETS = [
   'APPLE_TEAM_ID',
   'CSC_KEY_PASSWORD',
   'CSC_LINK',
+  'MAC_PROVISIONING_PROFILE',
 ];
-const isSigningSecret = (name) => /^(CSC|APPLE)_/i.test(name);
+// The provisioning profile (Touch ID passkeys, #5) is not a credential, but it
+// is held in the same environment and read by the same signed step.
+const isSigningSecret = (name) =>
+  /^(CSC|APPLE)_/i.test(name) || name === 'MAC_PROVISIONING_PROFILE';
 const SIGNED_CONDITION = "github.event_name != 'workflow_dispatch' || inputs.signed";
 
 // Whole-line comments blanked (not dropped) so line numbers and offsets match.

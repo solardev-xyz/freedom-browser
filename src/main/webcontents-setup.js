@@ -19,6 +19,7 @@ const { isExternalProtocolUrl, trackUserGestures } = require('./external-protoco
 const { requestOpenExternal } = require('./permissions/permissions-manager');
 const { claimPopup, reportBlockedPopup } = require('./popup-blocker');
 const { attachTabSwitchKeys } = require('./tab-switch-keys');
+const { isTouchIdPasskeysEnabled } = require('./passkeys');
 const { isAgentPage } = require('./wallet/agent-tab-custody');
 
 const sanitizeUrlForLog = (rawUrl) => {
@@ -184,7 +185,7 @@ function attachWebviewBoot(embedder, webPreferences, params) {
     : [];
   webPreferences.additionalArguments = [
     ...existing.filter((arg) => !String(arg).startsWith(WEBVIEW_BOOT_SWITCH)),
-    buildWebviewBootSwitch({ isPrivate, isTor }),
+    buildWebviewBootSwitch({ isPrivate, isTor, touchIdPasskeys: isTouchIdPasskeysEnabled() }),
   ];
 }
 

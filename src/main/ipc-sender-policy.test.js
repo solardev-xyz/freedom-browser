@@ -3,6 +3,7 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const { pathToFileURL } = require('url');
 const policy = require('./ipc-sender-policy');
+const IPC = require('../shared/ipc-channels');
 
 const {
   isSenderAllowed,
@@ -91,6 +92,20 @@ describe('isSenderAllowed', () => {
       // Not even an internal page: only the chrome renders these flows.
       expect(isSenderAllowed(channel, page('settings.html'))).toBe(false);
     }
+  });
+
+  // #5: answering the passkey chooser picks which credential signs the user
+  // in, so no tab may do it for itself, sub-frames and internal pages included.
+  test('the passkey chooser answer is chrome-only', () => {
+    const channel = IPC.PASSKEYS_CHOOSER_RESPONSE;
+    expect(isSenderAllowed(channel, chrome())).toBe(true);
+    expect(isSenderAllowed(channel, chrome({ subFrame: true }))).toBe(false);
+    expect(isSenderAllowed(channel, web('https://webauthn.example.test/'))).toBe(false);
+    expect(isSenderAllowed(channel, web('https://a.example/', { subFrame: true }))).toBe(false);
+    for (const file of ['settings.html', 'home.html', 'private.html']) {
+      expect(isSenderAllowed(channel, page(file))).toBe(false);
+    }
+    expect(WEBVIEW_CHANNEL_TIERS.has(channel)).toBe(false);
   });
 
   test('public bootstrap channels answer any sender and frame', () => {

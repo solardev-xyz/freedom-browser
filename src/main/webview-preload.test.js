@@ -2859,6 +2859,106 @@ describe('webview-preload adblock scriptlets: child-realm hook vs. a hostile pag
       // Private, per main: the provider source is not even fetched.
       expect(ipcRenderer.sendSync).not.toHaveBeenCalledWith(IPC.GET_ETHEREUM_INJECT_SOURCE);
     });
+
+    // #5: Touch ID passkeys made in a private window would be orphaned in the
+    // keychain (electron/electron#52302), so its pages may not create them.
+    describe('private-window passkey guard', () => {
+      const guardCalls = (contextBridge) =>
+        contextBridge.executeInMainWorld.mock.calls.filter(([{ func }]) =>
+          String(func).includes("Passkeys can't be saved in private windows.")
+        );
+      const privateBoot = { isPrivate: true, internalPages, privatePasskeyGuard: true };
+
+      test.each([
+        ['a normal window', normalBoot, false],
+        ['a private window with Touch ID off', { isPrivate: true, internalPages }, false],
+        ['a private window with Touch ID on', privateBoot, false],
+        ['an iframe in a private window with Touch ID on', privateBoot, true],
+      ])('%s', (label, boot, subframe) => {
+        const { contextBridge } = loadWebviewPreloadModule({
+          location: dapp,
+          subframe,
+          argv: ['electron', bootArg(boot)],
+        });
+        expect(guardCalls(contextBridge)).toHaveLength(boot.privatePasskeyGuard ? 1 : 0);
+      });
+
+      describe('in the page', () => {
+        const saved = {};
+        let nativeCreate;
+        let nativeCapabilities;
+
+        beforeEach(() => {
+          for (const name of ['CredentialsContainer', 'PublicKeyCredential']) {
+            saved[name] = globalThis[name];
+          }
+          nativeCreate = jest.fn(async () => 'created');
+          nativeCapabilities = jest.fn(async () => ({
+            conditionalCreate: true,
+            passkeyPlatformAuthenticator: true,
+            userVerifyingPlatformAuthenticator: true,
+          }));
+          globalThis.CredentialsContainer = class CredentialsContainer {};
+          globalThis.CredentialsContainer.prototype.create = nativeCreate;
+          globalThis.PublicKeyCredential = function PublicKeyCredential() {};
+          globalThis.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = async () =>
+            true;
+          globalThis.PublicKeyCredential.getClientCapabilities = nativeCapabilities;
+
+          const { contextBridge } = loadWebviewPreloadModule({
+            location: dapp,
+            argv: ['electron', bootArg(privateBoot)],
+          });
+          guardCalls(contextBridge)[0][0].func();
+        });
+
+        afterEach(() => {
+          for (const [name, value] of Object.entries(saved)) globalThis[name] = value;
+        });
+
+        const create = (options) =>
+          globalThis.CredentialsContainer.prototype.create.call(
+            new globalThis.CredentialsContainer(),
+            options
+          );
+
+        test.each([
+          ['no attachment', { publicKey: {} }],
+          [
+            'platform',
+            { publicKey: { authenticatorSelection: { authenticatorAttachment: 'platform' } } },
+          ],
+        ])('refuses a passkey that could be stored on Touch ID (%s)', async (_label, options) => {
+          await expect(create(options)).rejects.toMatchObject({
+            name: 'NotAllowedError',
+            message: "Passkeys can't be saved in private windows.",
+          });
+          expect(nativeCreate).not.toHaveBeenCalled();
+        });
+
+        test('a security key and non-passkey credentials still go through', async () => {
+          const securityKey = {
+            publicKey: { authenticatorSelection: { authenticatorAttachment: 'cross-platform' } },
+          };
+          await expect(create(securityKey)).resolves.toBe('created');
+          await expect(create({ password: {} })).resolves.toBe('created');
+          expect(nativeCreate).toHaveBeenCalledTimes(2);
+          expect(nativeCreate.mock.calls[0][0]).toBe(securityKey);
+        });
+
+        test('reports no platform authenticator', async () => {
+          const credential = globalThis.PublicKeyCredential;
+          await expect(credential.isUserVerifyingPlatformAuthenticatorAvailable()).resolves.toBe(
+            false
+          );
+          await expect(credential.getClientCapabilities()).resolves.toEqual({
+            conditionalCreate: true,
+            passkeyPlatformAuthenticator: false,
+            userVerifyingPlatformAuthenticator: false,
+          });
+        });
+      });
+    });
   });
 });
 

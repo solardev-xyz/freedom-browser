@@ -107,7 +107,7 @@ describe('preload', () => {
       beeApiEnv: 'http://127.0.0.1:1700',
     });
 
-    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledTimes(32);
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledTimes(33);
     expect(Object.keys(exposures)).toEqual([
       'nodeConfig',
       'internalPages',
@@ -131,6 +131,7 @@ describe('preload', () => {
       'payments',
       'tokens',
       'rpcManager',
+      'passkeys',
       'sitePermissions',
       'screenShare',
       'externalProtocol',
@@ -503,6 +504,7 @@ describe('preload', () => {
       [exposures.swarmManifest, 'disconnect', ['origin.eth'], IPC.SWARM_MANIFEST_DISCONNECT, ['origin.eth']],
       [exposures.swarmFeedStore, 'previewAppScopedIdentity', ['origin.eth', { label: 'Draft' }], IPC.SWARM_PREVIEW_APP_SCOPED_IDENTITY, ['origin.eth', { label: 'Draft' }]],
       [exposures.swarmFeedStore, 'ensureEthereumWalletIdentity', ['origin.eth', 2, { activate: true }], IPC.SWARM_ENSURE_ETHEREUM_WALLET_IDENTITY, ['origin.eth', 2, { activate: true }]],
+      [exposures.passkeys, 'respondToChooser', [{ id: 3, credentialId: 'cred' }], IPC.PASSKEYS_CHOOSER_RESPONSE, [{ id: 3, credentialId: 'cred' }]],
       [exposures.sitePermissions, 'respondToPrompt', [{ id: 1, decision: 'allow', remember: true }], IPC.PERMISSIONS_PROMPT_RESPONSE, [{ id: 1, decision: 'allow', remember: true }]],
       [exposures.sitePermissions, 'getForOrigin', ['https://example.com'], IPC.PERMISSIONS_GET_FOR_ORIGIN, ['https://example.com']],
       // #366: the chrome popover's Remove is window-scoped — main reads the
@@ -695,6 +697,14 @@ describe('preload', () => {
         [{ id: 1, origin: 'https://example.com', keys: ['camera'], guestId: 7 }],
         [{ id: 1, origin: 'https://example.com', keys: ['camera'], guestId: 7 }],
       ],
+      [
+        exposures.passkeys,
+        'onChooserRequest',
+        IPC.PASSKEYS_CHOOSER_REQUEST,
+        [{ id: 3, relyingPartyId: 'a.test', accounts: [{ credentialId: 'c' }], guestId: 7 }],
+        [{ id: 3, relyingPartyId: 'a.test', accounts: [{ credentialId: 'c' }], guestId: 7 }],
+      ],
+      [exposures.passkeys, 'onChooserCancel', IPC.PASSKEYS_CHOOSER_CANCEL, [{ id: 3 }], [{ id: 3 }]],
       [
         exposures.sitePermissions,
         'onPromptCancel',
