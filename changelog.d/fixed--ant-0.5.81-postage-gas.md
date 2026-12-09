@@ -1,0 +1,1 @@
+- Keep Longer (extending a Swarm storage batch) no longer runs out of gas: Ant's top-up needed about 634,000 gas against a 600,000 limit. Postage writes now get a 1,000,000 gas floor, and one that still runs out of gas says so

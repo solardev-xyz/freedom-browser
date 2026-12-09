@@ -47,9 +47,16 @@ const { holdLoad, resumeHeldLoads } = require('./tor-held-loads');
 const TOR_BLOCKED_SCHEMES = ['bzz', 'ipfs', 'ipns', 'rad', 'radapi', 'web3'];
 
 // The Tor page with its "waiting for Tor" notice (renderer/pages/tor.html).
-const TOR_WAITING_PAGE_URL = `${
-  pathToFileURL(path.join(__dirname, '..', 'renderer', 'pages', 'tor.html')).href
-}#offline`;
+const TOR_PAGE_URL = pathToFileURL(
+  path.join(__dirname, '..', 'renderer', 'pages', 'tor.html')
+).href;
+const TOR_WAITING_PAGE_URL = `${TOR_PAGE_URL}#offline`;
+// Its notices for a Tor that can't run here at all, by
+// tor-manager.js#torWindowUnavailableReason.
+const TOR_UNAVAILABLE_PAGE_URLS = Object.freeze({
+  disabled: `${TOR_PAGE_URL}#disabled`,
+  missing: `${TOR_PAGE_URL}#missing`,
+});
 const isWaitingNotice = (url) =>
   typeof url === 'string' && url.startsWith('file:') && url.endsWith('/pages/tor.html#offline');
 
@@ -145,13 +152,15 @@ function makeTorWindowGate({ isTorSession, isRouteLive, onHeldBack = () => {} })
 }
 
 // A held-back page load in a Tor window (tor-held-loads.js): it starts Tor,
-// turning it on if it's off, and waits on the Tor page's notice.
+// turning it on if it's off, and waits on the Tor page's notice. Where Tor
+// can't run (Disabled for this profile, or no Arti bundled), the tab says so
+// instead of waiting for a Tor that won't come (torWindowUnavailableReason).
 const TOR_WINDOW_HOLD = Object.freeze({
-  prepare: ({ promptWindow }) => {
-    require('./tor-manager').ensureTorForTorWindow({ promptWindow });
-  },
+  prepare: ({ promptWindow }) =>
+    require('./tor-manager').ensureTorForTorWindow({ promptWindow }) || null,
+  waits: (notice) => !TOR_UNAVAILABLE_PAGE_URLS[notice],
   isLive: (targetSession) => require('./tor-manager').isTorWindowRouteLive(targetSession),
-  noticeUrl: () => TOR_WAITING_PAGE_URL,
+  noticeUrl: (_hold, notice) => TOR_UNAVAILABLE_PAGE_URLS[notice] || TOR_WAITING_PAGE_URL,
   isNotice: (url) => isWaitingNotice(url),
 });
 
@@ -204,6 +213,7 @@ module.exports = {
   openTorWindow,
   notifyHeldBack,
   TOR_WAITING_PAGE_URL,
+  TOR_UNAVAILABLE_PAGE_URLS,
   makeTorWindowGate,
   installTorWindowGate,
   TOR_BLOCKED_SCHEMES,

@@ -12,14 +12,25 @@
 //
 // Each gate brings its own policy, a `kind`:
 //   prepare({ promptWindow }) start Tor if it may; returns which notice to show
+//   waits(notice)             whether the load waits on that notice for Tor;
+//                             not for a Tor that can't run here at all
 //   isLive(session)           whether the page can go out through Tor now
 //   noticeUrl(hold, notice)   the notice page
 //   isNotice(url, hold)       whether `url` is the notice shown for `hold`
 
 // Where the main-frame navigation each tab started last is going, by
-// webContents id: its URL, or the URL a server redirected it to. A held-back
-// load is only shown or opened while it's still the tab's.
+// webContents id, as `{ url, seq }`: its URL, or the URL a server redirected
+// it to. A held-back load is only shown or opened while it's still the tab's.
+// `seq` counts the tab's navigation starts, so a hold is matched to the
+// navigation it was part of, not only by its URL: a gated redirect hop Chromium
+// reports no did-redirect-navigation for (or an internal rewrite, an HSTS
+// upgrade) cancels a request whose URL isn't one the tab was seen going to.
 const currentNavigation = new Map();
+let navigationSeq = 0;
+
+/** The tab's latest navigation is still the one the hold came from. */
+const isHeldNavigation = (nav, hold) =>
+  Boolean(nav) && (nav.url === hold.url || (hold.seq != null && nav.seq === hold.seq));
 
 // The page load each tab had held back, by webContents id. Only the tab's
 // latest counts: a newer one replaces it.
@@ -32,14 +43,19 @@ function trackTabNavigation(contents) {
   const id = contents?.id;
   if (!id || typeof contents.on !== 'function' || tracked.has(contents)) return;
   tracked.add(contents);
-  const follow = (details, url, _isInPlace, isMainFrame) => {
+  contents.on('did-start-navigation', (details, url, _isInPlace, isMainFrame) => {
     const mainFrame = details?.isMainFrame ?? isMainFrame;
-    if (mainFrame) currentNavigation.set(id, details?.url ?? url);
-  };
-  contents.on('did-start-navigation', follow);
+    if (mainFrame) currentNavigation.set(id, { url: details?.url ?? url, seq: ++navigationSeq });
+  });
   // A page that redirects to an `.onion` address: the gate holds back the
-  // redirect's target, which is then where the navigation is going (#1248).
-  contents.on('did-redirect-navigation', follow);
+  // redirect's target, which is then where the same navigation is going
+  // (#1248).
+  contents.on('did-redirect-navigation', (details, url, _isInPlace, isMainFrame) => {
+    const mainFrame = details?.isMainFrame ?? isMainFrame;
+    if (!mainFrame) return;
+    const seq = currentNavigation.get(id)?.seq ?? ++navigationSeq;
+    currentNavigation.set(id, { url: details?.url ?? url, seq });
+  });
   contents.once?.('destroyed', () => {
     currentNavigation.delete(id);
     heldLoads.delete(id);
@@ -58,9 +74,12 @@ function holdLoad(details, kind) {
   if (!id || !details.url) return;
   // Only a GET opens again by itself: a form sent again unasked could act
   // twice, or act at all when the user has given up on it.
+  // The gate runs after the navigation's did-start-navigation, so this is the
+  // navigation the request belongs to, whether it's its first URL or a hop.
   const hold = {
     kind,
     url: details.url,
+    seq: currentNavigation.get(id)?.seq ?? null,
     reopen: (details.method || 'GET') === 'GET',
     waiting: false,
   };
@@ -80,16 +99,18 @@ function showHeldLoad(id, hold) {
     promptWindow: host && !host.isDestroyed() ? BrowserWindow.fromWebContents(host) : null,
   });
   if (heldLoads.get(id) !== hold) return;
-  if (currentNavigation.get(id) !== hold.url) {
+  if (!isHeldNavigation(currentNavigation.get(id), hold)) {
     heldLoads.delete(id);
     return;
   }
-  if (hold.reopen && hold.kind.isLive(guest.session)) {
+  const waits = hold.kind.waits ? hold.kind.waits(notice) : true;
+  if (waits && hold.reopen && hold.kind.isLive(guest.session)) {
     heldLoads.delete(id);
     guest.loadURL(hold.url).catch(() => {});
     return;
   }
-  if (hold.reopen) hold.waiting = true;
+  // Tor can't run here: the notice says why, and nothing waits for it.
+  if (waits && hold.reopen) hold.waiting = true;
   else heldLoads.delete(id);
   guest.loadURL(hold.kind.noticeUrl(hold, notice)).catch(() => {});
 }
@@ -104,7 +125,8 @@ function resumeHeldLoads() {
   for (const [id, hold] of heldLoads) {
     const guest = webContents.fromId(id);
     const latest = currentNavigation.get(id);
-    const pending = latest === hold.url || (hold.waiting && hold.kind.isNotice(latest, hold));
+    const pending =
+      isHeldNavigation(latest, hold) || (hold.waiting && hold.kind.isNotice(latest?.url, hold));
     if (!guest || guest.isDestroyed() || !pending) {
       heldLoads.delete(id);
       continue;
@@ -116,8 +138,30 @@ function resumeHeldLoads() {
   }
 }
 
+/**
+ * Tor won't come for now (its start failed): swap the notice each tab of
+ * `kind` waits on, while it's still on it, for `notice`. The load stays held,
+ * so it still opens should Tor connect after all (a retry).
+ */
+function noticeHeldLoads(kind, notice) {
+  const { webContents } = require('electron');
+  for (const [id, hold] of heldLoads) {
+    if (hold.kind !== kind || !hold.waiting) continue;
+    const guest = webContents.fromId(id);
+    const latest = currentNavigation.get(id);
+    const pending = isHeldNavigation(latest, hold) || hold.kind.isNotice(latest?.url, hold);
+    if (!guest || guest.isDestroyed() || !pending) {
+      heldLoads.delete(id);
+      continue;
+    }
+    const url = hold.kind.noticeUrl(hold, notice);
+    if (url !== latest.url) guest.loadURL(url).catch(() => {});
+  }
+}
+
 module.exports = {
   trackTabNavigation,
   holdLoad,
   resumeHeldLoads,
+  noticeHeldLoads,
 };

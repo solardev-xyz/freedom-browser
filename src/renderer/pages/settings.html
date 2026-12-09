@@ -964,8 +964,23 @@
         display: none;
       }
 
-      .profile-node-field .rpc-input[aria-invalid='true'] {
+      .profile-node-field .rpc-input[aria-invalid='true'],
+      #secure-dns-custom[aria-invalid='true'] {
         border-color: var(--danger);
+      }
+
+      /* Secure DNS (#472): the address row shows only for a custom provider;
+         `.row`'s display would otherwise beat the attribute. */
+      #secure-dns-custom-row[hidden] {
+        display: none;
+      }
+
+      #secure-dns-status:empty {
+        display: none;
+      }
+
+      .secure-dns-custom-field {
+        margin-top: 8px;
       }
 
       .btn.danger {
@@ -1602,6 +1617,43 @@
           </p>
         </section>
 
+        <!-- Cookies (#474): third-party cookies, blocked through a launch-wide
+             Chromium switch (third-party-cookies.js), so a change takes effect
+             after a restart. Wired by scripts/settings-cookies.js; only this
+             page may write it. -->
+        <section class="section panel" id="cookies" data-nav="privacy">
+          <h3 class="panel-title">Cookies</h3>
+          <div class="card">
+            <div class="row" id="third-party-cookies-row">
+              <div class="row-body">
+                <p class="row-label">
+                  <label for="block-third-party-cookies">Block third-party cookies</label>
+                </p>
+                <p class="row-help" id="third-party-cookies-help">
+                  Content embedded from other sites, such as ads and social buttons, can't use
+                  cookies to follow you from site to site.
+                </p>
+                <p class="row-help" id="third-party-cookies-restart-help">
+                  Some embedded sign-ins may stop working. Takes effect after restart.
+                </p>
+              </div>
+              <div class="row-control">
+                <button type="button" id="third-party-cookies-restart" class="btn" hidden>
+                  Restart now
+                </button>
+                <label class="toggle">
+                  <input
+                    type="checkbox"
+                    id="block-third-party-cookies"
+                    aria-describedby="third-party-cookies-help third-party-cookies-restart-help"
+                  />
+                  <span class="slider"></span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- Site Permissions -->
         <section class="section panel" id="permissions" data-nav="privacy">
           <div class="section-header">
@@ -1611,6 +1663,88 @@
             </button>
           </div>
           <div id="permissions-view"></div>
+        </section>
+
+        <!-- Secure DNS (#472): DNS over HTTPS for what Chromium looks up, applied
+             by the main process (secure-dns.js) as soon as it is saved. Wired
+             by scripts/settings-secure-dns.js; only this page may write it. -->
+        <section class="section panel" id="dns" data-nav="privacy">
+          <h3 class="panel-title">Secure DNS</h3>
+          <div class="card">
+            <div class="row" id="secure-dns-mode-row">
+              <div class="row-body">
+                <p class="row-label"><label for="secure-dns-mode">Use secure DNS</label></p>
+                <p class="row-help" id="secure-dns-help">
+                  Looks up the sites you visit over an encrypted connection, so your network
+                  provider can't see them.
+                </p>
+                <p class="row-help" id="secure-dns-mode-help" aria-live="polite">
+                  If the provider can't be reached, Freedom uses your network's DNS, so Wi-Fi
+                  sign-in pages keep working.
+                </p>
+                <!-- A failed save, whichever control made it. Here and not in the
+                     custom row, which is hidden unless the provider is Custom. -->
+                <p class="rpc-status" id="secure-dns-status" role="status" aria-live="polite"></p>
+              </div>
+              <div class="row-control">
+                <select
+                  id="secure-dns-mode"
+                  aria-describedby="secure-dns-help secure-dns-mode-help"
+                >
+                  <option value="automatic">Automatic</option>
+                  <option value="secure">Strict</option>
+                  <option value="off">Off</option>
+                </select>
+              </div>
+            </div>
+            <div class="row sub" id="secure-dns-provider-row">
+              <div class="row-body">
+                <p class="row-label"><label for="secure-dns-provider">Provider</label></p>
+                <p class="row-help" id="secure-dns-provider-help">
+                  Answers the lookups, so it sees the sites you visit instead.
+                </p>
+              </div>
+              <div class="row-control">
+                <select id="secure-dns-provider" aria-describedby="secure-dns-provider-help">
+                  <option value="quad9">Quad9</option>
+                  <option value="cloudflare">Cloudflare</option>
+                  <option value="mullvad">Mullvad</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </div>
+            </div>
+            <div class="row sub" id="secure-dns-custom-row" hidden>
+              <div class="row-body">
+                <p class="row-label"><label for="secure-dns-custom">Custom provider</label></p>
+                <p class="row-help" id="secure-dns-custom-help">
+                  Its DNS-over-HTTPS address, starting with https://.
+                </p>
+                <!-- Full width, as the RPC provider URLs are: an address is
+                     longer than the row-control column holds. -->
+                <div class="rpc-row secure-dns-custom-field">
+                  <input
+                    type="url"
+                    id="secure-dns-custom"
+                    class="rpc-input"
+                    spellcheck="false"
+                    autocomplete="off"
+                    placeholder="https://dns.example/dns-query"
+                    aria-describedby="secure-dns-custom-help secure-dns-custom-status"
+                  />
+                </div>
+                <p
+                  class="rpc-status"
+                  id="secure-dns-custom-status"
+                  role="status"
+                  aria-live="polite"
+                ></p>
+              </div>
+            </div>
+          </div>
+          <p class="row-help" style="margin-top: 12px">
+            Covers pages, downloads and updates. Freedom's own requests to blockchain RPC providers
+            and AI providers, and the bundled nodes, still use your network's DNS.
+          </p>
         </section>
 
         <!-- Networks (#268): Chains + RPC Providers + Name Resolution, which all
@@ -1791,7 +1925,7 @@
             <div class="row">
               <div class="row-body">
                 <label class="row-label" for="enable-ai">Enable AI features</label>
-                <p class="row-help" id="enable-ai-help">Off by default. Your provider receives the prompts and content shared with Agent.</p>
+                <p class="row-help" id="enable-ai-help">Off by default. Your provider receives the prompts and content shared with Agent. <a id="ai-privacy-guide-settings" target="_blank" rel="noreferrer" hidden>What can AI see?</a></p>
                 <p class="row-help" id="enable-ai-restart-help" hidden>Page tools that websites offer Agent take effect after restart.</p>
               </div>
               <div class="row-control">
@@ -1922,6 +2056,10 @@
               </div>
             </section>
             <p id="agent-provider-message" class="agent-message" aria-live="polite"></p>
+            <details id="agent-provider-login-details" hidden>
+              <summary>Details for support</summary>
+              <pre id="agent-provider-login-report"></pre>
+            </details>
 
           </div>
         </section>
@@ -2112,6 +2250,8 @@
 
     <script src="scripts/settings.js"></script>
     <script src="scripts/settings-updates.js"></script>
+    <script src="scripts/settings-secure-dns.js"></script>
+    <script src="scripts/settings-cookies.js"></script>
     <script src="scripts/ai-invitation-step.js"></script>
     <script type="module" src="../lib/agent-settings.js"></script>
   </body>

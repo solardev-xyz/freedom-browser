@@ -126,7 +126,18 @@ async function checkIpfsStatus() {
   // gateway (or bundled node) that stops answering raises `errorState`.
   return {
     running: (ipfs.mode === 'bundled' || Boolean(ipfs.gateway)) && !ipfs.errorState,
+    // The bundled node can't load on this Linux system (#350): starting it
+    // from the Nodes menu won't help, an external node will. Not shown while
+    // the profile uses an external node or has IPFS disabled.
+    glibcTooOld:
+      ipfs.mode !== 'external' && ipfs.mode !== 'disabled' && ipfs.unavailableReason === 'glibc',
+    hostGlibc: ipfs.hostGlibc || null,
   };
+}
+
+function glibcTooOldDescription(hostGlibc) {
+  const library = hostGlibc ? `C library (glibc ${hostGlibc})` : 'C library (glibc)';
+  return `Freedom's built-in IPFS node can't run on this Linux system because its ${library} is too old. To open IPFS pages, use your own IPFS node: in Settings > Nodes, choose "Use external node" for IPFS.`;
 }
 
 // Format a host for display in the generic title (truncate very long
@@ -315,6 +326,38 @@ function showOnionStarting() {
   document.getElementById('start-tor-btn').hidden = true;
 }
 
+// Tor can't run here at all (tor-manager.js#torWindowUnavailableReason):
+// nothing starts, so the notice says why instead of waiting.
+const ONION_UNAVAILABLE = {
+  tor_disabled: {
+    title: 'Tor is disabled for this profile',
+    text:
+      "This is an onion site, which only opens through Tor, and this profile's Tor is set to " +
+      'Disabled. Choose another Tor mode in Settings > Nodes, then enter the address again.',
+  },
+  tor_missing: {
+    title: 'This build of Freedom has no Tor',
+    text:
+      'This is an onion site, which only opens through Tor, and this build bundles no Tor ' +
+      'client (Arti). Use a release build, run npm run tor:download for a source build, or ' +
+      'point this profile at an external Tor in Settings > Nodes.',
+  },
+};
+
+function showOnionUnavailable(code) {
+  const { title, text } = ONION_UNAVAILABLE[code];
+  setErrorTitle(title);
+  descriptionEl.textContent = text;
+  document.getElementById('start-tor-btn').hidden = true;
+}
+
+const ONION_NOTICE_CODES = new Set([
+  'tor_starting',
+  'tor_off',
+  'tor_failed',
+  ...Object.keys(ONION_UNAVAILABLE),
+]);
+
 function displayOnionNotice() {
   // Not a failure, so not in the error page's red (error.html, body.onion).
   document.body.classList.replace('error', 'onion');
@@ -324,18 +367,31 @@ function displayOnionNotice() {
     showOnionStarting();
     return;
   }
-  setErrorTitle('This site needs Tor');
-  descriptionEl.textContent =
-    'This is an onion site, which only opens through Tor, and Tor is turned off. Starting it ' +
-    'turns it on in Settings: your network provider then sees that you use Tor, but not which ' +
-    'sites you visit.';
+  if (ONION_UNAVAILABLE[error]) {
+    showOnionUnavailable(error);
+    return;
+  }
+  if (error === 'tor_failed') {
+    setErrorTitle("Tor didn't connect");
+    descriptionEl.innerHTML =
+      'This is an onion site, which only opens through Tor, and Tor stopped before it was ' +
+      `connected. Tor's status is in the Nodes menu ${NODES_ICON}. Start Tor tries again.`;
+  } else {
+    setErrorTitle('This site needs Tor');
+    descriptionEl.textContent =
+      'This is an onion site, which only opens through Tor, and Tor is turned off. Starting it ' +
+      'turns it on in Settings: your network provider then sees that you use Tor, but not ' +
+      'which sites you visit.';
+  }
   const button = document.getElementById('start-tor-btn');
   button.hidden = false;
   button.onclick = async () => {
     button.disabled = true;
     try {
-      await window.freedomAPI.startTorForOnion();
-      showOnionStarting();
+      const result = await window.freedomAPI.startTorForOnion();
+      const unavailable = result?.unavailable && `tor_${result.unavailable}`;
+      if (ONION_UNAVAILABLE[unavailable]) showOnionUnavailable(unavailable);
+      else showOnionStarting();
     } catch {
       descriptionEl.textContent =
         "Freedom couldn't start Tor. Try again, or turn it on in Settings > Advanced.";
@@ -345,7 +401,7 @@ function displayOnionNotice() {
 }
 
 async function displayError() {
-  if (error === 'tor_starting' || error === 'tor_off') {
+  if (ONION_NOTICE_CODES.has(error)) {
     displayOnionNotice();
     return;
   }
@@ -392,7 +448,9 @@ async function displayError() {
       }
     } else if (protocol === 'ipfs' || protocol === 'ipns') {
       const status = await checkIpfsStatus();
-      if (!status.running) {
+      if (status.glibcTooOld) {
+        descriptionEl.textContent = glibcTooOldDescription(status.hostGlibc);
+      } else if (!status.running) {
         descriptionEl.innerHTML = `The IPFS node is not running. Open the Nodes menu ${NODES_ICON} in the toolbar to start it.`;
       }
     }

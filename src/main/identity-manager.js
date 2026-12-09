@@ -56,10 +56,15 @@ let beeLifecycle = { stop: null, start: null };
  * holds another identity. `onKeyReinjectionNeeded(listener)` subscribes to
  * a start that stops for re-injection, so an already unlocked vault
  * recovers at once rather than on its next unlock.
+ * `restartingUntil(promise)` tells the node manager that a recovery will
+ * start the node once `promise` settles, so page calls wait for it (#988);
+ * `abandonRestart()` that a node `stop` stopped will not be started again.
  * @param {{stop?: () => Promise<boolean>, start?: () => Promise<void>,
  *   needsKeyReinjection?: () => boolean,
  *   refuseKeyReinjection?: (message: string) => void,
- *   onKeyReinjectionNeeded?: (listener: () => void) => void}} hooks
+ *   onKeyReinjectionNeeded?: (listener: () => void) => void,
+ *   restartingUntil?: (promise: Promise<unknown>) => void,
+ *   abandonRestart?: () => void}} hooks
  */
 function setBeeLifecycle(hooks = {}) {
   if (typeof hooks.onKeyReinjectionNeeded === 'function') {
@@ -72,6 +77,9 @@ function setBeeLifecycle(hooks = {}) {
       typeof hooks.needsKeyReinjection === 'function' ? hooks.needsKeyReinjection : null,
     refuseKeyReinjection:
       typeof hooks.refuseKeyReinjection === 'function' ? hooks.refuseKeyReinjection : null,
+    restartingUntil:
+      typeof hooks.restartingUntil === 'function' ? hooks.restartingUntil : null,
+    abandonRestart: typeof hooks.abandonRestart === 'function' ? hooks.abandonRestart : null,
   };
 }
 
@@ -149,9 +157,9 @@ function keysForEpoch(epoch) {
 
 // Publish keys derived for an unlock/create/import only if no lock, delete
 // or quit happened while it ran.
-function publishDerivedKeys(identity, mnemonic, epoch) {
+function publishDerivedKeys(identity, secret, epoch) {
   if (vaultAuthorityClosed || epoch !== currentVaultEpoch()) {
-    // The vault module may have published the mnemonic just before: take
+    // The vault module may have published the seed just before: take
     // it back, or the vault would read as unlocked without keys.
     identity.lockVault();
     throw new Error('The vault was locked while it was being opened');
@@ -159,7 +167,7 @@ function publishDerivedKeys(identity, mnemonic, epoch) {
   // Derive first, so a failed derivation leaves the current set in place;
   // then zero the set being replaced (a re-unlock while unlocked, by
   // password or Touch ID), so its byte arrays don't outlive it.
-  const next = identity.deriveAllKeys(mnemonic);
+  const next = identity.deriveAllKeys(secret);
   const previous = derivedKeys;
   derivedKeys = next;
   if (previous && previous !== next) wipeDerivedKeys(previous);
@@ -312,25 +320,37 @@ async function createNewVault(password, strength = 256, userKnowsPassword = true
  * @param {string} password - User's password
  * @param {string} mnemonic - The mnemonic to import
  * @param {boolean} userKnowsPassword - Whether the user knows the password (false for Quick Setup)
- * @returns {Promise<void>}
+ * @param {Object} [options]
+ * @param {string} [options.passphrase] - BIP-39 passphrase, as typed ('' for none)
+ * @param {string|null} [options.path] - Also add the account at this path and make it active
+ * @returns {Promise<{wallet: Object|null, pathAccountError?: {path: string, added: boolean, message: string}}>}
+ *   `wallet` is the account added at `path` (null if none was needed or it
+ *   failed); `pathAccountError` says why, when the vault was saved but adding
+ *   or activating that account failed. Only failures before the vault is
+ *   written reject.
  */
-async function importExistingMnemonic(password, mnemonic, userKnowsPassword = true) {
+async function importExistingMnemonic(password, mnemonic, userKnowsPassword = true, options = {}) {
   if (vaultAuthorityClosed) throw new Error(VAULT_LOCKED_MESSAGE);
   const epoch = currentVaultEpoch();
+  const { passphrase = '', path: walletPath = null } = options ?? {};
   const identity = await loadIdentityModule();
   const dataDir = getIdentityDataDir();
+
+  // Checked before anything is written: an import can't be repeated once the vault exists.
+  const pathWallet =
+    walletPath === null ? null : identity.deriveWalletAtPath({ mnemonic, passphrase }, walletPath);
 
   // Ensure directory exists
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
 
-  await identity.importVault(dataDir, password, mnemonic, false);
+  await identity.importVault(dataDir, password, mnemonic, false, passphrase);
   console.log('[IdentityManager] Mnemonic imported to vault');
 
   // Auto-unlock after import
   await identity.unlockVault(dataDir, password);
-  publishDerivedKeys(identity, mnemonic, epoch);
+  publishDerivedKeys(identity, identity.getSeedSecret(), epoch);
 
   // Save vault metadata including public addresses (so we can display without unlock)
   saveVaultMeta({
@@ -341,6 +361,52 @@ async function importExistingMnemonic(password, mnemonic, userKnowsPassword = tr
       beeWallet: derivedKeys.beeWallet.address,
     },
   });
+
+  // The first account of most schemes is the main wallet, which already exists.
+  if (!pathWallet || pathWallet.address === derivedKeys.userWallet.address) {
+    return { wallet: null };
+  }
+  // The vault is saved and unlocked by now, and an import can't be repeated
+  // once it exists. So a failure from here on is not an import failure: the
+  // import is reported as done, with what went wrong for the extra account,
+  // which can still be added from the wallet's account list.
+  let wallet = null;
+  try {
+    wallet = await addWalletAtPath('', pathWallet.path);
+    await setActiveWalletIndex(wallet.index);
+    return { wallet };
+  } catch (err) {
+    console.error('[IdentityManager] Imported, but the path account failed:', err.message);
+    return {
+      wallet,
+      pathAccountError: { path: pathWallet.path, added: wallet !== null, message: err.message },
+    };
+  }
+}
+
+/**
+ * The address an import would give, shown before anything is saved. It's the
+ * only check on a passphrase, because every string gives a valid wallet.
+ * Public data only; the key stays in the main process.
+ *
+ * @param {string} mnemonic
+ * @param {Object} [options]
+ * @param {string} [options.passphrase] - BIP-39 passphrase, as typed ('' for none)
+ * @param {string|null} [options.path] - Invalid or reserved paths throw
+ * @returns {Promise<{address: string, path: string, isMainWallet: boolean}>}
+ */
+async function previewImport(mnemonic, options = {}) {
+  const { passphrase = '', path: walletPath = null } = options ?? {};
+  const identity = await loadIdentityModule();
+  const secret = { mnemonic, passphrase };
+
+  const main = identity.deriveUserWallet(secret, 0);
+  const derived = walletPath === null ? main : identity.deriveWalletAtPath(secret, walletPath);
+  return {
+    address: derived.address,
+    path: derived.path,
+    isMainWallet: derived.address === main.address,
+  };
 }
 
 /**
@@ -356,12 +422,12 @@ async function unlockVault(password) {
 
   await identity.unlockVault(dataDir, password);
 
-  const mnemonic = identity.getMnemonic();
-  if (!mnemonic) {
+  const secret = identity.getSeedSecret();
+  if (!secret) {
     throw new Error('Failed to retrieve mnemonic after unlock');
   }
 
-  publishDerivedKeys(identity, mnemonic, epoch);
+  publishDerivedKeys(identity, secret, epoch);
   console.log('[IdentityManager] Vault unlocked, keys derived');
 
   // The Swarm node could not open its keystore at its last start: write it
@@ -433,13 +499,53 @@ function requireDerivedKeys() {
  */
 async function getPublisherKey(originIndex) {
   const identity = await loadIdentityModule();
-  const mnemonic = identity.getMnemonic();
+  const secret = identity.getSeedSecret();
 
-  if (!mnemonic) {
+  if (!secret) {
     throw new Error('Vault must be unlocked to derive publisher keys');
   }
 
-  return identity.derivePublisherKey(mnemonic, originIndex);
+  return identity.derivePublisherKey(secret, originIndex);
+}
+
+/**
+ * Derive a site's publisher key number `index` (identity/derivation.js
+ * deriveSitePublisherKey, #1155). Vault must be unlocked; derived on demand.
+ * @param {string} site - The site's permission key
+ * @param {number} index - The site's identity number
+ * @returns {Promise<Object>} { privateKey, publicKey, address, path }
+ */
+async function getSitePublisherKey(site, index) {
+  const identity = await loadIdentityModule();
+  // The whole seed, passphrase included, like the wallet: the keys follow the
+  // active wallet, and with no passphrase they are the words' own (#1155).
+  const secret = identity.getSeedSecret();
+
+  if (!secret) {
+    throw new Error('Vault must be unlocked to derive publisher keys');
+  }
+
+  return identity.deriveSitePublisherKey(secret, site, index);
+}
+
+/**
+ * Derive a site's encryption key (key agreement only, see
+ * identity/derivation.js deriveSiteEncryptionKey). Vault must be unlocked.
+ * Derived on demand, like publisher keys, so nothing outlives a lock.
+ * @param {string} site - The site's permission key
+ * @returns {Promise<Object>} { privateKey, publicKey, path }
+ */
+async function getSiteEncryptionKey(site) {
+  const identity = await loadIdentityModule();
+  // The whole seed, passphrase included: a key from the words alone would be
+  // open to anyone holding only the words.
+  const secret = identity.getSeedSecret();
+
+  if (!secret) {
+    throw new Error('Vault must be unlocked to derive encryption keys');
+  }
+
+  return identity.deriveSiteEncryptionKey(secret, site);
 }
 
 /**
@@ -458,17 +564,17 @@ async function getUserWalletKey(walletIndex) {
   if (!record) {
     throw new Error(`Wallet with index ${walletIndex} does not exist`);
   }
-  if (record.type !== WALLET_TYPES.MNEMONIC) {
+  if (!hasVaultKey(walletIndex, record)) {
     throw new Error('This account has no derivable private key — the key never leaves its device');
   }
 
   const identity = await loadIdentityModule();
-  const mnemonic = identity.getMnemonic();
-  if (!mnemonic) {
+  const secret = identity.getSeedSecret();
+  if (!secret) {
     throw new Error('Vault must be unlocked to derive wallet keys');
   }
 
-  return identity.deriveUserWallet(mnemonic, walletIndex);
+  return deriveWalletForRecord(identity, secret, record);
 }
 
 /**
@@ -629,6 +735,7 @@ function reencryptBeeKeystore() {
     }
   });
   keystoreRecoveries.set(dataDir, { epoch, promise });
+  beeLifecycle.restartingUntil?.(promise);
   return promise;
 }
 
@@ -881,7 +988,12 @@ async function injectBeeIdentity(epoch = currentVaultEpoch()) {
   assertNodeKeysDirUsable(dataDir);
 
   // Stop Bee (if running) and wipe its stale state before writing fresh keys.
-  const beeWasRunning = await wipeStaleBeeState(dataDir);
+  // A wipe that fails leaves the node stopped, with no start to follow, so
+  // page calls stop waiting for it (#988).
+  const beeWasRunning = await wipeStaleBeeState(dataDir).catch((err) => {
+    beeLifecycle.abandonRestart?.();
+    throw err;
+  });
 
   let address;
   try {
@@ -1246,23 +1358,21 @@ async function nodeHomeReadable(label, read, fallback) {
 }
 
 /**
- * Export mnemonic for backup (vault must be unlocked)
- * @returns {Promise<string>}
+ * Export what's needed to restore this wallet, for backup (vault must be unlocked)
+ * @returns {Promise<{mnemonic: string, passphrase: string}>}
  */
-async function exportMnemonic() {
+async function exportRecoveryPhrase() {
   const identity = await loadIdentityModule();
-  return identity.exportMnemonic();
+  return identity.exportRecoveryPhrase();
 }
 
 /**
  * Throw unless `accountIndex` holds a vault-derived key that can be
- * exported. Same two-part guard as withVaultPrivateKey: the index range
- * alone is decisive, so a deleted device account (no record) cannot
- * export a phantom mnemonic key derived at its index.
+ * exported. Same guard as withVaultPrivateKey, so a deleted device account
+ * (no record) cannot export a phantom mnemonic key derived at its index.
  */
 function assertPrivateKeyExportable(accountIndex) {
-  const record = getWalletRecord(accountIndex);
-  if (isHardwareWalletIndex(accountIndex) || (record && record.type !== WALLET_TYPES.MNEMONIC)) {
+  if (!hasVaultKey(accountIndex, getWalletRecord(accountIndex))) {
     throw new Error('This account has no exportable private key — the key never leaves its device');
   }
 }
@@ -1274,7 +1384,7 @@ function assertPrivateKeyExportable(accountIndex) {
 async function exportPrivateKeyForAccount(accountIndex) {
   assertPrivateKeyExportable(accountIndex);
   const identity = await loadIdentityModule();
-  return identity.exportPrivateKey(accountIndex);
+  return identity.exportPrivateKey(accountIndex, getWalletRecord(accountIndex)?.path);
 }
 
 // ============================================
@@ -1291,6 +1401,21 @@ const WALLET_TYPES = {
   REMOTE: 'remote', // phone / other device signing over openlv
   SAFE: 'safe', // Safe smart account owned by other wallet records
 };
+
+/**
+ * The key behind a mnemonic wallet record: at its stored path when it has
+ * one, otherwise at the path its index implies.
+ *
+ * @param {Object} identity - The identity module
+ * @param {{mnemonic: string, passphrase: string}} secret - From identity.getSeedSecret()
+ * @param {{index: number, path?: string}} record
+ * @returns {{privateKey: string, publicKey: string, address: string, path: string}}
+ */
+function deriveWalletForRecord(identity, secret, record) {
+  return record.path
+    ? identity.deriveWalletAtPath(secret, record.path)
+    : identity.deriveUserWallet(secret, record.index);
+}
 
 /** User-facing labels for non-mnemonic account types (auto-names, error text). */
 const DEVICE_LABELS = {
@@ -1367,12 +1492,36 @@ function extraRecordFields(record) {
  * and every persisted reference to that index silently rebinds to a
  * different address and signing backend.
  *
+ * Mnemonic accounts at an explicit path share this slice for the same
+ * reason: their index is only an account id, so it must not take a slot
+ * from the default scheme or ever be reused.
+ *
  * @see nextHardwareWalletIndex
  */
 const HARDWARE_INDEX_BASE = 1000000;
 
 function isHardwareWalletIndex(index) {
   return Number.isInteger(index) && index >= HARDWARE_INDEX_BASE;
+}
+
+/**
+ * Whether the vault holds the key for this index, the check every key
+ * derivation for signing or export goes through.
+ *
+ * The high range is refused unless a mnemonic record there names its path:
+ * a deleted device account has no record, and a stale reference to it (dApp
+ * permission, publisher identity, an index from untrusted renderer code)
+ * would otherwise derive a phantom key at m/44'/60'/<index>'/0/0.
+ *
+ * @param {number} walletIndex
+ * @param {Object|null} record - The index's record from getWalletRecord
+ * @returns {boolean}
+ */
+function hasVaultKey(walletIndex, record) {
+  if (record && record.type !== WALLET_TYPES.MNEMONIC) {
+    return false;
+  }
+  return !isHardwareWalletIndex(walletIndex) || Boolean(record?.path);
 }
 
 /**
@@ -1482,7 +1631,7 @@ async function getDerivedWallets() {
   }
 
   // If vault is unlocked, derive addresses; otherwise use stored addresses
-  const mnemonic = identity.getMnemonic();
+  const secret = identity.getSeedSecret();
   const wallets = [];
 
   for (const wallet of meta.derivedWallets) {
@@ -1493,9 +1642,18 @@ async function getDerivedWallets() {
       // Device accounts (Ledger, phone): the address was read from the
       // device when the account was added; nothing to derive locally.
       address = wallet.address || null;
-    } else if (mnemonic) {
-      // Derive address from mnemonic
-      const derived = identity.deriveUserWallet(mnemonic, wallet.index);
+    } else if (secret && wallet.path) {
+      // A path this build refuses (a hand-edited vault-meta) can't sign, but
+      // must not take the rest of the wallet list down with it.
+      try {
+        address = identity.deriveWalletAtPath(secret, wallet.path).address;
+      } catch (err) {
+        console.warn(`[IdentityManager] Wallet ${wallet.index}: ${err.message}`);
+        address = wallet.address || null;
+      }
+    } else if (secret) {
+      // Derive address from the seed
+      const derived = identity.deriveUserWallet(secret, wallet.index);
       address = derived.address;
     } else {
       // Use stored address from wallet object, or fallback to meta.addresses for index 0
@@ -1936,9 +2094,9 @@ async function setActiveWalletIndex(index) {
  */
 async function createDerivedWallet(name) {
   const identity = await loadIdentityModule();
-  const mnemonic = identity.getMnemonic();
+  const secret = identity.getSeedSecret();
 
-  if (!mnemonic) {
+  if (!secret) {
     throw new Error('Vault must be unlocked to create a new wallet');
   }
 
@@ -1961,13 +2119,21 @@ async function createDerivedWallet(name) {
     (max, w) => (isHardwareWalletIndex(w.index) ? max : Math.max(max, w.index)),
     -1
   );
-  let newIndex = maxIndex + 1;
-  while (taken.has(newIndex)) {
+  // The address check covers an account already added at this same key by
+  // its explicit path.
+  const takenAddresses = listedWalletAddresses(identity, secret, wallets, meta);
+  // An imported account list can bring back an account just below the
+  // hardware range; the next one must not cross into it, where an index with
+  // no path has no vault key. Start again from the lowest free index instead.
+  let newIndex = isHardwareWalletIndex(maxIndex + 1) ? 0 : maxIndex + 1;
+  let derived = identity.deriveUserWallet(secret, newIndex);
+  while (taken.has(newIndex) || takenAddresses.has(derived.address.toLowerCase())) {
     newIndex += 1;
+    if (isHardwareWalletIndex(newIndex)) {
+      throw new Error('No free account index is left for a new wallet');
+    }
+    derived = identity.deriveUserWallet(secret, newIndex);
   }
-
-  // Derive the new wallet
-  const derived = identity.deriveUserWallet(mnemonic, newIndex);
 
   // Add to list (include address so it persists when vault is locked)
   const newWallet = {
@@ -1988,6 +2154,106 @@ async function createDerivedWallet(name) {
     name: newWallet.name,
     address: derived.address,
   };
+}
+
+/**
+ * Lowercased address -> wallet record for everything in the wallet list.
+ * Records written before addresses were stored fall back to derivation, and
+ * index 0 to the main wallet address in vault-meta.
+ *
+ * @param {Object} identity - The identity module
+ * @param {{mnemonic: string, passphrase: string}|null} secret - From identity.getSeedSecret();
+ *   null while the vault is locked, when a record with no stored address is left out
+ * @param {Array<Object>} wallets - Raw derivedWallets entries
+ * @param {Object} meta - Parsed vault-meta
+ * @returns {Map<string, Object>}
+ */
+function listedWalletAddresses(identity, secret, wallets, meta) {
+  const listed = new Map();
+  for (const wallet of wallets) {
+    let address = wallet.address || (wallet.index === 0 ? meta.addresses?.userWallet : null);
+    if (!address && secret && (wallet.type || WALLET_TYPES.MNEMONIC) === WALLET_TYPES.MNEMONIC) {
+      address = deriveWalletForRecord(identity, secret, wallet).address;
+    }
+    if (address) {
+      listed.set(address.toLowerCase(), wallet);
+    }
+  }
+  return listed;
+}
+
+/**
+ * Add a mnemonic account at an explicit derivation path, for wallets that
+ * came from elsewhere (MetaMask, MEW, Ledger Live, or the user's own scheme).
+ *
+ * @param {string} name - Display name ('' → auto "Wallet N")
+ * @param {string} path - Derivation path; invalid or reserved paths throw
+ * @returns {Promise<{index: number, name: string, address: string, type: string, path: string}>}
+ */
+async function addWalletAtPath(name, path) {
+  const identity = await loadIdentityModule();
+  const secret = identity.getSeedSecret();
+  if (!secret) {
+    throw new Error('Vault must be unlocked to create a new wallet');
+  }
+
+  const meta = getVaultMeta();
+  if (!meta) {
+    throw new Error('No vault found');
+  }
+
+  const derived = identity.deriveWalletAtPath(secret, path);
+  const wallets = getWalletList(meta);
+  const duplicate = listedWalletAddresses(identity, secret, wallets, meta).get(
+    derived.address.toLowerCase()
+  );
+  if (duplicate) {
+    throw new Error(`This account is already in your wallet list as "${duplicate.name}"`);
+  }
+
+  const newIndex = nextHardwareWalletIndex(meta, wallets);
+  const newWallet = {
+    index: newIndex,
+    name: (name || '').trim() || `Wallet ${wallets.length + 1}`,
+    address: derived.address,
+    type: WALLET_TYPES.MNEMONIC,
+    path: derived.path,
+  };
+  wallets.push(newWallet);
+
+  saveVaultMeta({
+    ...meta,
+    derivedWallets: wallets,
+    nextHardwareWalletIndex: newIndex + 1,
+  });
+
+  return { ...newWallet };
+}
+
+/**
+ * The address a derivation path gives, shown before the user adds the
+ * account. Public data only; the key stays in the main process.
+ *
+ * @param {string} path - Derivation path; invalid or reserved paths throw
+ * @returns {Promise<{path: string, address: string, existingName: string|null}>}
+ */
+async function previewWalletAtPath(path) {
+  const identity = await loadIdentityModule();
+  const secret = identity.getSeedSecret();
+  if (!secret) {
+    throw new Error('Vault must be unlocked to preview a wallet');
+  }
+
+  const meta = getVaultMeta();
+  if (!meta) {
+    throw new Error('No vault found');
+  }
+
+  const derived = identity.deriveWalletAtPath(secret, path);
+  const existing = listedWalletAddresses(identity, secret, getWalletList(meta), meta).get(
+    derived.address.toLowerCase()
+  );
+  return { path: derived.path, address: derived.address, existingName: existing?.name ?? null };
 }
 
 /**
@@ -2014,6 +2280,226 @@ async function renameDerivedWallet(index, newName) {
     ...meta,
     derivedWallets: wallets,
   });
+}
+
+/** Freedom's own scheme, where a recovery-phrase account's index is its BIP-44 account. */
+const DEFAULT_SCHEME_PATH = /^m\/44'\/60'\/(\d+)'\/0\/0$/;
+
+/**
+ * Merge an account list (wallet/account-list.js) into the wallet list, on
+ * copies: nothing is saved here.
+ *
+ * Accounts are matched by address. One already listed takes the file's name.
+ * One that isn't is added only when this computer can show the address is
+ * really that account, because the list is shown and used as the user's own:
+ *  - a recovery-phrase account when the unlocked vault derives that address
+ *    at the file's path;
+ *  - a Safe when every owner is listed (or added by this same import) and its
+ *    address follows from them, which the caller works out (`safeChecks`)
+ *    because that needs the Safe stack (protocol-kit), loaded lazily there.
+ * Ledger and phone accounts are never added from a file: only the device can
+ * show the address is its own. Nothing is ever removed.
+ *
+ * @param {Object} identity - The identity module
+ * @param {Object} meta - Parsed vault-meta
+ * @param {Array<Object>} accounts - Entries from parseAccountList
+ * @param {Map<string, boolean>} safeChecks - Lowercased Safe address → whether it
+ *   follows from its owners; a Safe missing here couldn't be checked
+ * @returns {{rows: Array<Object>, wallets: Array<Object>, nextIndex: number, changed: boolean}}
+ */
+function planAccountListImport(identity, meta, accounts, safeChecks) {
+  const secret = identity.getSeedSecret();
+  const wallets = getWalletList(meta).map((wallet) => ({ ...wallet }));
+  const listed = listedWalletAddresses(identity, secret, wallets, meta);
+  const takenIndexes = new Set(wallets.map((wallet) => wallet.index));
+  let nextIndex = nextHardwareWalletIndex(meta, wallets);
+  const inFile = new Map(accounts.map((account) => [account.address.toLowerCase(), account]));
+  const filePosition = new Map(
+    accounts.map((account, position) => [account.address.toLowerCase(), position])
+  );
+  const rows = new Array(accounts.length);
+
+  const row = (kind, account, extra = {}) => ({
+    kind,
+    name: account.name,
+    address: account.address,
+    type: account.type,
+    ...(account.type === WALLET_TYPES.SAFE
+      ? { threshold: account.threshold, ownerCount: account.owners.length }
+      : {}),
+    ...extra,
+  });
+  const skip = (account, reason, extra) => row('skip', account, { reason, ...extra });
+  const add = (account, record, extra) => {
+    wallets.push(record);
+    listed.set(account.address.toLowerCase(), record);
+    takenIndexes.add(record.index);
+    return row('add', account, extra);
+  };
+
+  const addRecoveryPhraseAccount = (account) => {
+    // A key Freedom uses for something else is never an account, whatever the
+    // vault derives there; checked first so it reads the same while locked.
+    if (identity.isReservedWalletPath(account.path)) return skip(account, 'reserved-path');
+    if (!secret) return skip(account, 'locked');
+    let derived;
+    try {
+      derived = identity.deriveWalletAtPath(secret, account.path);
+    } catch {
+      derived = null;
+    }
+    if (derived?.address.toLowerCase() !== account.address.toLowerCase()) {
+      return skip(account, 'not-from-seed');
+    }
+    // On Freedom's own scheme the record goes back to its own index, as
+    // createDerivedWallet would have made it; anything else, or an index
+    // already in use here, is an account at a path in the high range.
+    const scheme = DEFAULT_SCHEME_PATH.exec(derived.path);
+    const accountIndex = scheme ? Number(scheme[1]) : null;
+    if (
+      accountIndex !== null &&
+      !isHardwareWalletIndex(accountIndex) &&
+      !takenIndexes.has(accountIndex)
+    ) {
+      return add(account, { index: accountIndex, name: account.name, address: derived.address });
+    }
+    return add(account, {
+      index: nextIndex++,
+      name: account.name,
+      address: derived.address,
+      type: WALLET_TYPES.MNEMONIC,
+      path: derived.path,
+    });
+  };
+
+  const addSafe = (account) => {
+    const owners = account.owners.map((owner) => listed.get(owner.toLowerCase()) || null);
+    if (owners.some((owner) => owner && owner.type === WALLET_TYPES.SAFE)) {
+      return skip(account, 'owner-is-safe');
+    }
+    const missing = account.owners.filter((_owner, i) => !owners[i]);
+    if (missing.length > 0) {
+      const missingOwners = missing.map((owner) => ({
+        name: inFile.get(owner.toLowerCase())?.name ?? null,
+        address: owner,
+      }));
+      // Owners that only wait for the vault are added once it is unlocked:
+      // each one's own row (planned before any Safe) was skipped as locked,
+      // not for a reason unlocking doesn't change, such as a reserved path.
+      const waitsForUnlock = missing.every(
+        (owner) => rows[filePosition.get(owner.toLowerCase())]?.reason === 'locked'
+      );
+      return skip(account, waitsForUnlock ? 'owners-locked' : 'owners', { missingOwners });
+    }
+    const check = safeChecks.get(account.address.toLowerCase());
+    if (check === false) return skip(account, 'safe-mismatch');
+    if (check !== true) return skip(account, 'safe-unchecked');
+    // A record from before addresses were stored was matched by deriving its
+    // address; the Safe looks its owners' addresses up in the record, so
+    // that address is saved with it.
+    owners.forEach((owner, i) => {
+      if (!owner.address) owner.address = account.owners[i];
+    });
+    return add(
+      account,
+      {
+        index: nextIndex++,
+        name: account.name,
+        address: account.address,
+        type: WALLET_TYPES.SAFE,
+        owners: owners.map((owner) => owner.index),
+        threshold: account.threshold,
+        saltNonce: account.saltNonce,
+        deployed: {},
+      },
+      { ownerNames: owners.map((owner) => owner.name) }
+    );
+  };
+
+  // Safes last, so an owner added by this same import counts.
+  const order = accounts
+    .map((_account, position) => position)
+    .sort(
+      (a, b) => (accounts[a].type === WALLET_TYPES.SAFE) - (accounts[b].type === WALLET_TYPES.SAFE)
+    );
+
+  for (const position of order) {
+    const account = accounts[position];
+    const record = listed.get(account.address.toLowerCase());
+    if (record) {
+      const local = {
+        ...account,
+        type: record.type || WALLET_TYPES.MNEMONIC,
+        threshold: record.threshold,
+        owners: record.owners,
+      };
+      if (record.name === account.name) {
+        rows[position] = row('same', local);
+      } else {
+        rows[position] = row('rename', local, { from: record.name });
+        record.name = account.name;
+      }
+      continue;
+    }
+    switch (account.type) {
+      case WALLET_TYPES.MNEMONIC:
+        rows[position] = addRecoveryPhraseAccount(account);
+        break;
+      case WALLET_TYPES.SAFE:
+        rows[position] = addSafe(account);
+        break;
+      default:
+        // Ledger and phone: only the device can add its account.
+        rows[position] = skip(account, account.type);
+    }
+  }
+
+  const changed = rows.some((entry) => entry.kind === 'rename' || entry.kind === 'add');
+  return { rows, wallets, nextIndex, changed };
+}
+
+/**
+ * What importing an account list would do, one row per account in the file:
+ * `same`, `rename` (with `from`), `add`, or `skip` with a `reason`.
+ *
+ * @param {Array<Object>} accounts - Entries from parseAccountList
+ * @param {{safeChecks?: Map<string, boolean>}} [options]
+ * @returns {Promise<Array<Object>>}
+ */
+async function previewAccountListImport(accounts, { safeChecks = new Map() } = {}) {
+  const identity = await loadIdentityModule();
+  const meta = getVaultMeta();
+  if (!meta) {
+    throw new Error('No vault found');
+  }
+  return planAccountListImport(identity, meta, accounts, safeChecks).rows;
+}
+
+/**
+ * Import an account list: plan it against the wallet list as it is now and
+ * save the renames and additions in one write.
+ *
+ * @param {Array<Object>} accounts - Entries from parseAccountList
+ * @param {{safeChecks?: Map<string, boolean>}} [options]
+ * @returns {Promise<Array<Object>>} The rows of what was done
+ */
+async function applyAccountListImport(accounts, { safeChecks = new Map() } = {}) {
+  const identity = await loadIdentityModule();
+  // Read and write with nothing awaited in between, so no other change to
+  // the wallet list can land in the middle.
+  const meta = getVaultMeta();
+  if (!meta) {
+    throw new Error('No vault found');
+  }
+  const plan = planAccountListImport(identity, meta, accounts, safeChecks);
+  if (plan.changed) {
+    saveVaultMeta({
+      ...meta,
+      derivedWallets: plan.wallets,
+      nextHardwareWalletIndex: plan.nextIndex,
+    });
+  }
+  return plan.rows;
 }
 
 function getSwarmPublisherIdentityReferences(walletIndex) {
@@ -2074,11 +2560,15 @@ async function deleteDerivedWallet(index) {
   // a later account that reuses the index must neither inherit nor be
   // blocked by the deleted Safe's leftovers. Cleanup precedes the meta
   // write so a failure never leaves a deleted record with live state.
+  // The pending store goes first: clearPending can refuse (an unreadable
+  // store throws SAFE_PENDING_UNREADABLE), and a refused delete must keep
+  // the Safe whole, including a live session's collected signatures.
+  // discardSession cannot fail, so it runs only once the store is clear.
   // (Lazy requires — both modules are dependency-light — keep the Safe
   // stack out of ordinary wallet operations.)
   if (wallets[walletIndex].type === WALLET_TYPES.SAFE) {
-    require('./wallet/safe/message-sessions').discardSession(index);
     require('./wallet/safe/pending-store').clearPending(index);
+    require('./wallet/safe/message-sessions').discardSession(index);
   }
 
   // Remove from list
@@ -2127,10 +2617,10 @@ async function getActiveWalletAddress() {
     return record.address;
   }
 
-  const mnemonic = identity.getMnemonic();
+  const secret = identity.getSeedSecret();
 
-  if (mnemonic) {
-    const derived = identity.deriveUserWallet(mnemonic, activeIndex);
+  if (secret) {
+    const derived = deriveWalletForRecord(identity, secret, record || { index: activeIndex });
     return derived.address;
   }
 
@@ -2195,23 +2685,6 @@ function repairIdentityFiles() {
  */
 function registerIdentityIpc() {
   repairIdentityFiles();
-  // Check if vault exists
-  ipcMain.handle(IPC.IDENTITY_HAS_VAULT, async () => {
-    try {
-      return { hasVault: await hasVault() };
-    } catch (err) {
-      return { hasVault: false, error: err.message };
-    }
-  });
-
-  // Check if vault is unlocked
-  ipcMain.handle(IPC.IDENTITY_IS_UNLOCKED, async () => {
-    try {
-      return { isUnlocked: await isVaultUnlocked() };
-    } catch (err) {
-      return { isUnlocked: false, error: err.message };
-    }
-  });
 
   // Generate mnemonic (without saving vault)
   ipcMain.handle(IPC.IDENTITY_GENERATE_MNEMONIC, async (_event, strength) => {
@@ -2240,15 +2713,24 @@ function registerIdentityIpc() {
   // Import mnemonic
   ipcMain.handle(
     IPC.IDENTITY_IMPORT_MNEMONIC,
-    async (_event, password, mnemonic, userKnowsPassword) => {
+    async (_event, password, mnemonic, userKnowsPassword, options) => {
       try {
-        await importExistingMnemonic(password, mnemonic, userKnowsPassword);
-        return { success: true };
+        const result = await importExistingMnemonic(password, mnemonic, userKnowsPassword, options);
+        return { success: true, ...result };
       } catch (err) {
         return { success: false, error: err.message };
       }
     }
   );
+
+  // The address an import would give, before anything is saved
+  ipcMain.handle(IPC.IDENTITY_PREVIEW_IMPORT, async (_event, mnemonic, options) => {
+    try {
+      return { success: true, ...(await previewImport(mnemonic, options)) };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
 
   // Get vault metadata (setup type, etc.)
   ipcMain.handle('identity:get-vault-meta', () => {
@@ -2312,8 +2794,7 @@ function registerIdentityIpc() {
       const identity = await loadIdentityModule();
       const dataDir = getIdentityDataDir();
       await withPasswordAttempt(() => identity.verifyPassword(dataDir, password));
-      const mnemonic = await exportMnemonic();
-      return { success: true, mnemonic };
+      return { success: true, ...(await exportRecoveryPhrase()) };
     } catch (err) {
       return { success: false, error: err.message };
     }
@@ -2410,6 +2891,26 @@ function registerIdentityIpc() {
     }
   });
 
+  // Preview the address of a derivation path before adding it
+  ipcMain.handle('wallet:preview-wallet-at-path', async (_event, path) => {
+    try {
+      const preview = await previewWalletAtPath(path);
+      return { success: true, ...preview };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  // Add a mnemonic account at an explicit derivation path
+  ipcMain.handle('wallet:add-wallet-at-path', async (_event, name, path) => {
+    try {
+      const wallet = await addWalletAtPath(name, path);
+      return { success: true, wallet };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
   // Add a Ledger hardware-wallet account (address read from the device)
   ipcMain.handle('wallet:add-ledger-wallet', async (_event, name, address, path) => {
     try {
@@ -2483,9 +2984,10 @@ module.exports = {
   isVaultUnlocked,
   createNewVault,
   importExistingMnemonic,
+  previewImport,
   unlockVault,
   lockVault,
-  exportMnemonic,
+  exportRecoveryPhrase,
   assertPrivateKeyExportable,
   exportPrivateKeyForAccount,
   changeVaultPassword,
@@ -2494,18 +2996,23 @@ module.exports = {
   // Key operations
   getDerivedKeys,
   getPublisherKey,
+  getSitePublisherKey,
+  getSiteEncryptionKey,
   getUserWalletKey,
 
   // Multi-wallet operations
   WALLET_TYPES,
   HARDWARE_INDEX_BASE,
   isHardwareWalletIndex,
+  hasVaultKey,
   getWalletRecord,
   getDerivedWallets,
   getFreedomSigningAddresses,
   getActiveWalletIndex,
   setActiveWalletIndex,
   createDerivedWallet,
+  addWalletAtPath,
+  previewWalletAtPath,
   addLedgerWallet,
   getLedgerRecordsToCheck,
   recordLedgerAddressCheck,
@@ -2518,6 +3025,8 @@ module.exports = {
   renameDerivedWallet,
   deleteDerivedWallet,
   getActiveWalletAddress,
+  previewAccountListImport,
+  applyAccountListImport,
 
   // Identity injection
   setBeeLifecycle,

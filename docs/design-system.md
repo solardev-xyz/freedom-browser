@@ -5,7 +5,7 @@ The chrome and the internal pages paint from one set of tokens and draw their co
 | File                                        | What it holds                                                                                                                        |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
 | `src/renderer/pages/styles/tokens.css`      | Colours for both themes, the private window and the Tor window, plus the spacing, radius, type and control-height scales             |
-| `src/renderer/pages/styles/ui.css`          | The twelve `ui-` blocks                                                                                                              |
+| `src/renderer/pages/styles/ui.css`          | The thirteen `ui-` blocks                                                                                                            |
 | `src/renderer/pages/ui-catalog.html`        | Every block and variant in both themes, side by side. `npm run ui:catalog`, or open the file in any browser. Not in packaged builds. |
 | `src/renderer/design-system-inventory.json` | What the renderer still does outside the system, per file; it may only shrink                                                        |
 
@@ -37,7 +37,7 @@ Scales: `--space-1` to `--space-6` (4 to 24px), `--radius-sm|md|lg|xl|pill` (4, 
 Three things to know:
 
 - **A token that refers to another resolves where it is declared.** `--a: var(--b)` on `:root` keeps the root's `--b` even inside a nested `data-theme` or the private window, so such tokens are declared on every theme scope (the alias block at the end of `tokens.css`).
-- **On an internal page, `tokens.css` wins over `theme.css`.** Its `:root` selector is more specific than `theme.css`'s `html`, so where both define a name (`--text`, `--accent`, `--border`…) the chrome's value applies. That is why a page links `tokens.css` only when it migrates, and why the six pages on GitHub's palette change colour then.
+- **On an internal page, `tokens.css` wins over `theme.css`.** In both themes its selectors are more specific than `theme.css`'s (`:root` over `html`, `:root[data-theme='light']` over `html[data-theme='light']`), so where both define a name (`--text`, `--accent`, `--border`…) the chrome's value applies. That is why a page links `tokens.css` only when it migrates, and why the six pages on GitHub's palette change colour then.
 - **Old names stay valid until their screens move.** `variables.css` keeps the chrome's names (`--toolbar`, `--muted`, `--menu-bg`…), `theme.css` keeps the pages' (`--shell-*`, `--bg-card`…), and seven names `sidebar.css` used without any definition (`--foreground`, `--hover`…) are aliases in `tokens.css`. A migrated screen uses none of them.
 
 ## Blocks
@@ -49,7 +49,7 @@ Every class starts with `ui-`; variants are `--modifier`, parts are `__part`. Th
 | `ui-button`      | `--primary` (filled accent, one per screen), `--danger` (outlined), `--ghost`; `--sm`, `--lg`, `--block`. The bare class is the secondary button.                              |
 | `ui-button-row`  | `--end`. Secondary first, primary last; equal widths unless `--end`.                                                                                                           |
 | `ui-icon-button` | `--sm` (24px), default (28px), `--lg` (36px); `--round`, `--danger`. Always with an `aria-label`.                                                                              |
-| `ui-card`        | `--inset`, `--interactive`; `__title`                                                                                                                                          |
+| `ui-card`        | `--inset`, `--interactive`, `--selected` (the chosen one of a set of interactive cards); `__title`                                                                             |
 | `ui-detail-list` | a `<dl>` of label and value rows; `--mono`, or `<code>` in a value                                                                                                             |
 | `ui-callout`     | `--info`, `--warning`, `--danger`, `--success`; `__icon`, `__body`, `__title`, `__action`                                                                                      |
 | `ui-badge`       | `--accent`, `--success`, `--warning`, `--danger`                                                                                                                               |
@@ -58,6 +58,7 @@ Every class starts with `ui-`; variants are `--modifier`, parts are `__part`. Th
 | `ui-sheet`       | a sidebar sub-screen's content under `.subscreen-header`: `__body`, `__footer`; `--approval` (44px buttons, `__origin` with `__origin-icon`, `__origin-name`, `__origin-note`) |
 | `ui-page-header` | `__title` (the shared 28px accent title with its icon), `__count`, `__actions`, `__subtitle`. A Clear action is disabled while there is nothing to clear.                      |
 | `ui-empty-state` | `__icon`, `__title`, `__text`, and an optional button                                                                                                                          |
+| `ui-tabs`        | `__tab` buttons in a `role="tablist"` row; the one with `aria-selected="true"` is underlined in the accent                                                                     |
 
 ## Rules
 

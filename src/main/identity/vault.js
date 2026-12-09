@@ -1,8 +1,8 @@
 /**
  * Identity Vault
  *
- * Securely stores and manages the user's mnemonic.
- * - Encrypts mnemonic with user password (AES-GCM via PBKDF2)
+ * Securely stores and manages the user's mnemonic and optional BIP-39 passphrase.
+ * - Encrypts them with user password (AES-GCM via PBKDF2)
  * - Stores encrypted vault in app data directory
  * - Provides lock/unlock interface
  */
@@ -11,12 +11,24 @@ const { encrypt, decrypt } = require('@metamask/browser-passworder');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { isValidMnemonic, createMnemonic, deriveUserWallet } = require('./derivation');
+const {
+  isValidMnemonic,
+  createMnemonic,
+  deriveUserWallet,
+  deriveWalletAtPath,
+  readSeedSecret,
+} = require('./derivation');
 const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
 
-// Vault state
-let unlockedMnemonic = null;
+// Vault state: { mnemonic, passphrase } while unlocked
+let unlockedSecret = null;
 let autoLockTimer = null;
+
+// A vault holding a passphrase gets its own version, so a build that doesn't
+// understand passphrases refuses it instead of opening a different, empty wallet
+// from the words alone. Every other vault stays readable by those builds.
+const VAULT_VERSION = 1;
+const VAULT_VERSION_WITH_PASSPHRASE = 2;
 
 // Called on every lock (explicit or the inactivity auto-lock), so whatever
 // holds keys derived from the mnemonic drops them at the same moment.
@@ -181,21 +193,32 @@ function withVaultMutation(dataDir, fn) {
 
 /**
  * Decrypt the vault with `password`, without touching the lock state.
- * @returns {Promise<string>} the mnemonic
+ * Every caller gets the whole seed, so nothing that re-saves or checks a
+ * vault can drop the passphrase by reading the words alone.
+ * @returns {Promise<{mnemonic: string, passphrase: string}>}
  */
-async function decryptVaultMnemonic(vaultData, password) {
-  if (vaultData.version !== 1) {
-    throw new Error(`Unsupported vault version: ${vaultData.version}`);
+async function decryptVaultSecret(vaultData, password) {
+  const { version } = vaultData;
+  if (version !== VAULT_VERSION && version !== VAULT_VERSION_WITH_PASSPHRASE) {
+    throw new Error(`Unsupported vault version: ${version}`);
   }
+  let decrypted;
   try {
-    const decrypted = await decrypt(password, vaultData.encrypted);
-    return decrypted.mnemonic;
+    decrypted = await decrypt(password, vaultData.encrypted);
   } catch (err) {
     if (err.message.includes('Incorrect password')) {
       throw new Error('Incorrect password', { cause: err });
     }
     throw err;
   }
+  const passphrase = decrypted?.passphrase ?? '';
+  // The version says whether a passphrase is there. A vault whose contents
+  // disagree with it is refused rather than opened as a different wallet.
+  const hasPassphrase = typeof passphrase === 'string' && passphrase !== '';
+  if (hasPassphrase !== (version === VAULT_VERSION_WITH_PASSPHRASE)) {
+    throw new Error(`Vault version ${version} does not match its contents`);
+  }
+  return { mnemonic: decrypted?.mnemonic, passphrase };
 }
 
 // On Windows, renaming over a file another process holds open (antivirus,
@@ -243,14 +266,15 @@ function fsyncDirectory(dir) {
 
 /**
  * Replace the vault file atomically: write a private temp file next to it,
- * fsync it, check that it decrypts back to `mnemonic` with `password`, and
+ * fsync it, check that it decrypts back to `secret` (words and passphrase)
+ * with `password`, and
  * only then rename it over the vault. A crash, a full disk or a bad write
  * leaves the previous vault (and its password) in place.
  *
  * `expectedDigest` is the live vault the operation started from (null: no
  * vault). If the file there is no longer that one, nothing is replaced.
  */
-async function writeVaultFile(vaultPath, vaultData, password, mnemonic, expectedDigest) {
+async function writeVaultFile(vaultPath, vaultData, password, secret, expectedDigest) {
   const tempPath = `${vaultPath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
   try {
     const fd = fs.openSync(tempPath, 'wx', VAULT_FILE_MODE);
@@ -263,7 +287,8 @@ async function writeVaultFile(vaultPath, vaultData, password, mnemonic, expected
     writeObserver?.('file-synced', tempPath);
 
     const written = JSON.parse(fs.readFileSync(tempPath, 'utf-8'));
-    if ((await decryptVaultMnemonic(written, password)) !== mnemonic) {
+    const readBack = await decryptVaultSecret(written, password);
+    if (readBack.mnemonic !== secret.mnemonic || readBack.passphrase !== secret.passphrase) {
       throw new Error('The new vault did not decrypt to the same recovery phrase');
     }
 
@@ -300,7 +325,7 @@ function createVault(dataDir, password, strength = 256) {
     }
 
     const mnemonic = createMnemonic(strength);
-    await saveVault(dataDir, password, mnemonic, null);
+    await saveVault(dataDir, password, { mnemonic }, null);
 
     return mnemonic;
   });
@@ -312,26 +337,38 @@ function createVault(dataDir, password, strength = 256) {
  * @param {string} password - User's password
  * @param {string} mnemonic - The mnemonic to import
  * @param {boolean} overwrite - Whether to overwrite existing vault
+ * @param {string} passphrase - BIP-39 passphrase, as typed ('' for none)
  */
-function importVault(dataDir, password, mnemonic, overwrite = false) {
+function importVault(dataDir, password, mnemonic, overwrite = false, passphrase = '') {
   return withVaultMutation(dataDir, async () => {
-    if (!isValidMnemonic(mnemonic)) {
-      throw new Error('Invalid mnemonic');
-    }
+    // Refuses invalid words and a passphrase no derivation can use (not text,
+    // or not well-formed Unicode), before anything is written.
+    readSeedSecret({ mnemonic, passphrase });
 
     if (vaultExists(dataDir) && !overwrite) {
       throw new Error('Vault already exists. Set overwrite=true to replace.');
     }
 
-    await saveVault(dataDir, password, mnemonic, liveVaultDigest(getVaultPath(dataDir)));
+    await saveVault(
+      dataDir,
+      password,
+      { mnemonic, passphrase },
+      liveVaultDigest(getVaultPath(dataDir))
+    );
   });
 }
 
 /**
- * Save mnemonic to vault file
+ * Save the seed to the vault file. A vault with no passphrase is written
+ * exactly as it was before passphrases existed.
  * @private
+ * @param {string} dataDir
+ * @param {string} password
+ * @param {{mnemonic: string, passphrase?: string}} seed
+ * @param {string|null} expectedDigest
  */
-async function saveVault(dataDir, password, mnemonic, expectedDigest) {
+async function saveVault(dataDir, password, seed, expectedDigest) {
+  const secret = readSeedSecret(seed);
   if (!password || password.length < 8) {
     throw new Error('Password must be at least 8 characters');
   }
@@ -341,22 +378,23 @@ async function saveVault(dataDir, password, mnemonic, expectedDigest) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
 
-  // Encrypt mnemonic
-  const encrypted = await encrypt(password, { mnemonic });
+  // Encrypt the seed
+  const { mnemonic, passphrase } = secret;
+  const encrypted = await encrypt(password, passphrase ? { mnemonic, passphrase } : { mnemonic });
 
   // Save to file
   const vaultPath = getVaultPath(dataDir);
   const vaultData = {
-    version: 1,
+    version: passphrase ? VAULT_VERSION_WITH_PASSPHRASE : VAULT_VERSION,
     encrypted,
     createdAt: new Date().toISOString(),
   };
 
-  await writeVaultFile(vaultPath, vaultData, password, mnemonic, expectedDigest);
+  await writeVaultFile(vaultPath, vaultData, password, secret, expectedDigest);
 }
 
 /**
- * Unlock the vault and load mnemonic into memory
+ * Unlock the vault and load the seed into memory
  * @param {string} dataDir - App data directory
  * @param {string} password - User's password
  * @param {number} autoLockMs - Auto-lock timeout (0 to disable)
@@ -368,9 +406,9 @@ async function unlockVault(dataDir, password, autoLockMs = DEFAULT_AUTO_LOCK_MS)
   }
   const generation = lockGeneration;
 
-  const mnemonic = await decryptVaultMnemonic(readVaultData(dataDir), password);
+  const { mnemonic, passphrase } = await decryptVaultSecret(readVaultData(dataDir), password);
   // The vault was locked (or deleted, which locks it) while the decryption
-  // ran: that lock wins, so the mnemonic is never published after it (K-1).
+  // ran: that lock wins, so the seed is never published after it (K-1).
   if (generation !== lockGeneration) {
     throw new Error('The vault was locked while it was being unlocked');
   }
@@ -379,7 +417,7 @@ async function unlockVault(dataDir, password, autoLockMs = DEFAULT_AUTO_LOCK_MS)
   if (!isValidMnemonic(mnemonic)) {
     throw new Error('Decrypted data is not a valid mnemonic');
   }
-  unlockedMnemonic = mnemonic;
+  unlockedSecret = Object.freeze({ mnemonic, passphrase });
 
   // Set up auto-lock timer
   if (autoLockMs > 0) {
@@ -388,11 +426,11 @@ async function unlockVault(dataDir, password, autoLockMs = DEFAULT_AUTO_LOCK_MS)
 }
 
 /**
- * Lock the vault (clear mnemonic from memory) and tell every lock listener.
+ * Lock the vault (clear the seed from memory) and tell every lock listener.
  */
 function lockVault() {
   lockGeneration += 1;
-  unlockedMnemonic = null;
+  unlockedSecret = null;
   if (autoLockTimer) {
     clearTimeout(autoLockTimer);
     autoLockTimer = null;
@@ -421,15 +459,17 @@ function onLock(listener) {
  * @returns {boolean}
  */
 function isUnlocked() {
-  return unlockedMnemonic !== null;
+  return unlockedSecret !== null;
 }
 
 /**
- * Get the unlocked mnemonic
- * @returns {string|null} Mnemonic or null if locked
+ * The unlocked seed, for deriving keys. There's deliberately no getter for the
+ * words alone: deriving from them would silently give a different wallet when
+ * the seed has a passphrase.
+ * @returns {{mnemonic: string, passphrase: string}|null} Null if locked
  */
-function getMnemonic() {
-  return unlockedMnemonic;
+function getSeedSecret() {
+  return unlockedSecret;
 }
 
 /**
@@ -441,7 +481,7 @@ function resetAutoLockTimer(autoLockMs = DEFAULT_AUTO_LOCK_MS) {
     clearTimeout(autoLockTimer);
   }
 
-  if (autoLockMs > 0 && unlockedMnemonic) {
+  if (autoLockMs > 0 && unlockedSecret) {
     autoLockTimer = setTimeout(() => {
       console.log('[Vault] Auto-locking due to inactivity');
       lockVault();
@@ -468,15 +508,16 @@ function changePassword(dataDir, currentPassword, newPassword) {
     // Verify the current password by decrypting, without unlocking: a locked
     // vault stays locked, and an unlocked one keeps its auto-lock timer.
     const { vaultData, digest } = readVaultFile(dataDir);
-    const mnemonic = await decryptVaultMnemonic(vaultData, currentPassword);
-    if (!isValidMnemonic(mnemonic)) {
+    const secret = await decryptVaultSecret(vaultData, currentPassword);
+    if (!isValidMnemonic(secret.mnemonic)) {
       throw new Error('Decrypted data is not a valid mnemonic');
     }
 
-    // Re-encrypt with the new password. saveVault replaces the file only
-    // once the new copy decrypts with it, and only if the vault is still the
-    // one read above, so a failure keeps the old vault and the old password.
-    await saveVault(dataDir, newPassword, mnemonic, digest);
+    // Re-encrypt the whole seed (words and passphrase) with the new password.
+    // saveVault replaces the file only once the new copy decrypts to the same
+    // seed with it, and only if the vault is still the one read above, so a
+    // failure keeps the old vault and the old password.
+    await saveVault(dataDir, newPassword, secret, digest);
   });
 }
 
@@ -493,7 +534,7 @@ function deleteVault(dataDir, password) {
     // Verify the password against the vault as read here, and remember which
     // file that was: the check takes hundreds of milliseconds of PBKDF2.
     const { vaultData, digest } = readVaultFile(dataDir);
-    const mnemonic = await decryptVaultMnemonic(vaultData, password);
+    const { mnemonic } = await decryptVaultSecret(vaultData, password);
     if (!isValidMnemonic(mnemonic)) {
       throw new Error('Decrypted data is not a valid mnemonic');
     }
@@ -528,32 +569,36 @@ async function verifyPassword(dataDir, password) {
   if (!vaultExists(dataDir)) {
     throw new Error('No vault found');
   }
-  await decryptVaultMnemonic(readVaultData(dataDir), password);
+  await decryptVaultSecret(readVaultData(dataDir), password);
 }
 
 /**
- * Export mnemonic (for backup)
+ * Export what's needed to restore this wallet (for backup). The words alone
+ * would restore a different wallet when the seed has a passphrase.
  * Vault must be unlocked
- * @returns {string} The mnemonic
+ * @returns {{mnemonic: string, passphrase: string}}
  */
-function exportMnemonic() {
-  if (!unlockedMnemonic) {
+function exportRecoveryPhrase() {
+  if (!unlockedSecret) {
     throw new Error(VAULT_LOCKED_MESSAGE);
   }
-  return unlockedMnemonic;
+  return { ...unlockedSecret };
 }
 
 /**
  * Export private key for a specific wallet account
  * Vault must be unlocked
  * @param {number} accountIndex - Account index (0, 1, 2, ...)
+ * @param {string} [path] - The account's stored derivation path, when it has one
  * @returns {string} The private key (0x-prefixed hex)
  */
-function exportPrivateKey(accountIndex = 0) {
-  if (!unlockedMnemonic) {
+function exportPrivateKey(accountIndex = 0, path) {
+  if (!unlockedSecret) {
     throw new Error(VAULT_LOCKED_MESSAGE);
   }
-  const wallet = deriveUserWallet(unlockedMnemonic, accountIndex);
+  const wallet = path
+    ? deriveWalletAtPath(unlockedSecret, path)
+    : deriveUserWallet(unlockedSecret, accountIndex);
   return wallet.privateKey;
 }
 
@@ -569,11 +614,11 @@ module.exports = {
   lockVault,
   onLock,
   isUnlocked,
-  getMnemonic,
+  getSeedSecret,
   resetAutoLockTimer,
   changePassword,
   deleteVault,
-  exportMnemonic,
+  exportRecoveryPhrase,
   exportPrivateKey,
   verifyPassword,
 };

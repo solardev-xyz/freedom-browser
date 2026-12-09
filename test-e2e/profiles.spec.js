@@ -142,6 +142,115 @@ test('node config: a Tor-disabled profile says why the Tor toggle will not start
   expect((await torSection()).statusShown).toBe(false);
 });
 
+// A Tor window (#473) on a profile whose Tor is Disabled: Tor can't start, so
+// opening one must neither turn Enable Tor on nor leave pages on "Waiting for
+// Tor" with nothing saying why. Here for the same reason as the test above.
+test('node config: a Tor window on a Tor-disabled profile says why pages do not load', async ({
+  window,
+  electronApp,
+}) => {
+  await window.evaluate(() => document.getElementById('settings-btn')?.click());
+  await expect
+    .poll(() => settingsEval(window, `typeof window.freedomAPI?.updateProfileNodeConfig`))
+    .toBe('function');
+  const result = await settingsEval(
+    window,
+    `window.freedomAPI.updateProfileNodeConfig('tor', { mode: 'disabled' })`
+  );
+  expect(result?.success).toBe(true);
+  const torEnabled = () =>
+    window.evaluate(() => window.electronAPI.getSettings().then((s) => s.enableTorIntegration));
+  expect(await torEnabled()).not.toBe(true);
+
+  const known = new Set(electronApp.windows().map((page) => page.url()));
+  await expect
+    .poll(() =>
+      electronApp.evaluate(({ Menu }) =>
+        Boolean(Menu.getApplicationMenu()?.getMenuItemById('new-tor-window'))
+      )
+    )
+    .toBe(true);
+  await electronApp.evaluate(({ Menu }) =>
+    Menu.getApplicationMenu().getMenuItemById('new-tor-window').click()
+  );
+  let tor;
+  await expect
+    .poll(() => {
+      tor = electronApp
+        .windows()
+        .find((page) => page.url().includes('torWindow=1') && !known.has(page.url()));
+      return Boolean(tor);
+    })
+    .toBe(true);
+  await tor.waitForSelector('[data-test="address-input"]', { state: 'visible' });
+
+  await expect(tor.locator('#tor-badge-state')).toHaveText('off for this profile');
+  expect(await torEnabled()).not.toBe(true);
+
+  const input = tor.locator('[data-test="address-input"]');
+  await input.click();
+  await input.fill('https://example.com/');
+  await input.press('Enter');
+  const guestUrl = () =>
+    electronApp.evaluate(({ webContents }) => {
+      const guest = webContents
+        .getAllWebContents()
+        .find(
+          (wc) => wc.getType() === 'webview' && wc.hostWebContents?.getURL().includes('torWindow=1')
+        );
+      return guest ? guest.getURL() : null;
+    });
+  await expect.poll(guestUrl).toMatch(/\/pages\/tor\.html#disabled$/);
+  await tor.screenshot({ path: test.info().outputPath('tor-window-disabled-profile.png') });
+  expect(await torEnabled()).not.toBe(true);
+});
+
+// An `.onion` address (#1248) typed on a profile whose Tor is Disabled: Tor
+// can't start, so the address must neither turn Enable Tor on nor leave the
+// tab on "Waiting for Tor" for good; the notice says why (R1-F2).
+test('node config: an .onion address on a Tor-disabled profile says why it does not load', async ({
+  window,
+  electronApp,
+}) => {
+  await window.evaluate(() => document.getElementById('settings-btn')?.click());
+  await expect
+    .poll(() => settingsEval(window, `typeof window.freedomAPI?.updateProfileNodeConfig`))
+    .toBe('function');
+  const result = await settingsEval(
+    window,
+    `window.freedomAPI.updateProfileNodeConfig('tor', { mode: 'disabled' })`
+  );
+  expect(result?.success).toBe(true);
+  const torEnabled = () =>
+    window.evaluate(() => window.electronAPI.getSettings().then((s) => s.enableTorIntegration));
+  expect(await torEnabled()).not.toBe(true);
+
+  const onion = `http://freedomonionprobe${'d'.repeat(39)}.onion/`;
+  const input = window.locator('[data-test="address-input"]');
+  await input.click();
+  await input.fill(onion);
+  await input.press('Enter');
+  const guest = (code) =>
+    electronApp.evaluate(({ webContents }, script) => {
+      const wc = webContents
+        .getAllWebContents()
+        .find(
+          (c) =>
+            c.getType() === 'webview' &&
+            !c.isDestroyed() &&
+            /error\.html\?error=tor_/.test(c.getURL())
+        );
+      return wc ? new Function('wc', `return ${script};`)(wc) : null;
+    }, code);
+  await expect
+    .poll(() => guest('wc.getURL()'))
+    .toMatch(/\/pages\/error\.html\?error=tor_disabled&url=http%3A%2F%2Ffreedomonionprobed/);
+  await expect.poll(() => guest('wc.getTitle()')).toBe('Tor is disabled for this profile');
+  await expect(input).toHaveValue(onion);
+  await window.screenshot({ path: test.info().outputPath('onion-disabled-profile.png') });
+  expect(await torEnabled()).not.toBe(true);
+});
+
 // Settings → Nodes commits on change like every other section (#271). Lives
 // here rather than in settings.spec.js because node config is only editable on
 // a catalog profile, which is what these fixtures launch. No

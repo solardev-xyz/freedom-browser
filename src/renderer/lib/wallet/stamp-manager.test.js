@@ -45,6 +45,12 @@ class FakeElement {
   appendChild(node) {
     this.children.push(node);
   }
+  append(...nodes) {
+    this.children.push(...nodes);
+  }
+  setAttribute(name, value) {
+    (this.attributes ||= {})[name] = String(value);
+  }
   querySelector() {
     return null;
   }
@@ -127,6 +133,7 @@ async function load({ state, stamps = [] }) {
   global.document = {
     getElementById: (id) => (elements[id] ||= new FakeElement(['hidden'])),
     createElement: () => new FakeElement(),
+    createElementNS: () => new FakeElement(),
   };
   let push = null;
   global.window = {
@@ -147,6 +154,8 @@ async function load({ state, stamps = [] }) {
   }));
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false }));
   jest.doMock('./publish-setup.js', () => ({ openPublishSetup: jest.fn() }));
+  const createTab = jest.fn();
+  jest.doMock('../tabs.js', () => ({ createTab }));
 
   const mod = await import('./stamp-manager.js');
   mod.initStampManager();
@@ -160,11 +169,16 @@ async function load({ state, stamps = [] }) {
     push(next);
     await flush();
   };
-  return { elements, visible, emit, setStamps, mod };
+  return { elements, visible, emit, setStamps, mod, createTab };
 }
 
 afterEach(() => {
-  for (const name of ['./wallet-state.js', './signature-flight.js', './publish-setup.js']) {
+  for (const name of [
+    './wallet-state.js',
+    './signature-flight.js',
+    './publish-setup.js',
+    '../tabs.js',
+  ]) {
     jest.dontMock(name);
   }
   delete global.document;
@@ -273,6 +287,14 @@ describe('the storage screen during the wallet-history search', () => {
     land({ success: true, stamps: [] });
     await flush();
     expect(visible('stamp-list-empty')).toBe(true);
+  });
+
+  test('Buy More Storage opens the publish setup on its plan list', async () => {
+    const { elements } = await load({ state: ready(), stamps: [BATCH] });
+    const { openPublishSetup } = await import('./publish-setup.js');
+    elements['stamp-buy-another-btn'].listeners.click[0]();
+    // Not on "Ready to publish", whose Manage Storage only leads back here.
+    expect(openPublishSetup).toHaveBeenCalledWith({ plans: true });
   });
 
   test("opening clears a previous visit's cards even if close never ran", async () => {
@@ -594,9 +616,13 @@ describe('the storage screen while /stamps loads (#595)', () => {
     const keepLonger = actionButtons(elements).find((btn) => btn.textContent === 'Keep Longer');
     keepLonger.listeners.click[0]();
     await flush();
-    const presets = () => elements['stamp-batch-list'].querySelectorAll('.stamp-extend-preset-btn');
+    const presets = () =>
+      elements['stamp-batch-list'].querySelectorAll('.stamp-extend-presets')[0].children;
+    const custom = () =>
+      elements['stamp-batch-list'].querySelectorAll('.stamp-extend-custom-btn')[0];
     expect(presets()).toHaveLength(2);
     expect(presets().map((btn) => btn.disabled)).toEqual([false, true]);
+    expect(custom().disabled).toBe(true);
 
     // A purchase elsewhere reloads the list, and the reload fails.
     let pending = slowStamps();
@@ -605,6 +631,7 @@ describe('the storage screen while /stamps loads (#595)', () => {
     await flush();
     expect(keepLonger.disabled).toBe(true);
     expect(presets().map((btn) => btn.disabled)).toEqual([true, true]);
+    expect(custom().disabled).toBe(true);
 
     // The next reload lands: the quoted preset is back, the unquoted one stays off.
     pending = slowStamps();
@@ -632,9 +659,95 @@ describe('the storage screen while /stamps loads (#595)', () => {
     await flush();
     prices({ durations: [{ days: 30, quote: { price: { display: '1.0' } } }] });
     await flush();
-    const presets = elements['stamp-batch-list'].querySelectorAll('.stamp-extend-preset-btn');
+    const presets =
+      elements['stamp-batch-list'].querySelectorAll('.stamp-extend-presets')[0].children;
     expect(presets).toHaveLength(1);
     expect(presets[0].disabled).toBe(true);
+  });
+
+  test('Keep Longer prices and starts any number of days (#1257)', async () => {
+    jest.useFakeTimers();
+    try {
+      const { elements, emit } = await load({ state: withWallet(ready()), stamps: [BATCH] });
+      await emit({ ...withWallet(ready()), operation: { id: 'op-0', phase: 'done' } });
+      global.window.publishSetup.getExtendOptions = jest.fn().mockResolvedValue({ durations: [] });
+      global.window.publishSetup.quote = jest
+        .fn()
+        .mockResolvedValue({ quote: { price: { display: '2.5' } }, error: null });
+      global.window.publishSetup.arm = jest.fn().mockResolvedValue({ ok: true });
+      const keepLonger = actionButtons(elements).find((btn) => btn.textContent === 'Keep Longer');
+      keepLonger.listeners.click[0]();
+      await flush();
+
+      const list = elements['stamp-batch-list'];
+      const input = list.querySelectorAll('.stamp-extend-days-input')[0];
+      const button = list.querySelectorAll('.stamp-extend-custom-btn')[0];
+      const error = list.querySelectorAll('.stamp-extend-custom-error')[0];
+      const type = async (value) => {
+        input.value = value;
+        input.listeners.input[0]();
+        jest.advanceTimersByTime(400);
+        await flush();
+      };
+
+      await type('0');
+      expect(error.textContent).toBe('Enter a whole number of days from 1 to 3650.');
+      expect(error.classList.contains('hidden')).toBe(false);
+      expect(global.window.publishSetup.quote).not.toHaveBeenCalled();
+      expect(button.disabled).toBe(true);
+
+      await type('400');
+      expect(global.window.publishSetup.quote).toHaveBeenCalledWith({
+        kind: 'extend',
+        batchId: BATCH.batchId,
+        days: 400,
+      });
+      expect(error.classList.contains('hidden')).toBe(true);
+      expect(button.textContent).toBe('+400 days · 2.5 xDAI');
+      expect(button.disabled).toBe(false);
+
+      button.listeners.click[0]();
+      await flush();
+      expect(global.window.publishSetup.arm).toHaveBeenCalledWith({
+        kind: 'extend',
+        batchId: BATCH.batchId,
+        days: 400,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('Make Bigger offers every larger size, past the plans (#1257)', async () => {
+    const sized = () => ({
+      ...withWallet(ready()),
+      sizes: [
+        { depth: 22, usableBytes: 7_730_000_000 },
+        { depth: 23, usableBytes: 19_940_000_000 },
+        { depth: 28, usableBytes: 993_650_000_000 },
+      ],
+    });
+    const { elements, emit } = await load({ state: sized(), stamps: [BATCH] });
+    await emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
+    global.window.publishSetup.getExtendOptions = jest.fn().mockResolvedValue({
+      sizes: [
+        { depth: 23, usableBytes: 19_940_000_000, quote: { price: { display: '1.0' } } },
+        { depth: 28, usableBytes: 993_650_000_000, quote: { price: { display: '32.0' } } },
+      ],
+    });
+    const grow = actionButtons(elements).find((btn) => btn.textContent === 'Make Bigger');
+    expect(grow).toBeDefined();
+    grow.listeners.click[0]();
+    await flush();
+    const presets =
+      elements['stamp-batch-list'].querySelectorAll('.stamp-extend-presets')[0].children;
+    expect(presets.map((btn) => btn.textContent)).toEqual([
+      'Up to 19.9 GB · 1.0 xDAI',
+      'Up to 994 GB · 32.0 xDAI',
+    ]);
+    expect(elements['stamp-batch-list'].querySelectorAll('.stamp-extend-days-input')).toHaveLength(
+      0
+    );
   });
 
   test('cached cards wait for getState to confirm the wallet', async () => {
@@ -854,5 +967,226 @@ describe('the storage screen while /stamps loads (#595)', () => {
     expect(visible('stamp-scan-status')).toBe(true);
     expect(visible('stamp-list-empty')).toBe(false);
     expect(elements['stamp-batch-list'].children).toHaveLength(1);
+  });
+});
+
+describe('who pays for a batch, and its warnings (#1406)', () => {
+  const WALLET = '0x' + '1'.repeat(40);
+  const withWallet = (state) => ({
+    ...state,
+    account: { walletAddress: WALLET, chequebook: null },
+  });
+  const SITE = 'https://storage.example';
+  const SITE_BATCH = {
+    ...BATCH,
+    batchId: 'b'.repeat(64),
+    fundedBy: SITE,
+    relay: 'wss://relay.storage.example/chunks/stream',
+    stampedChunks: 28,
+    fullness: 0.0625,
+  };
+  const cards = (elements) => elements['stamp-batch-list'].children;
+  const rowValue = (card, label) =>
+    card.children.find((row) => row.children[0]?.textContent === label)?.children[1].textContent;
+  const buttons = (card, cls) => card.querySelectorAll(cls);
+  const warnings = (card) =>
+    card.querySelectorAll('.ui-callout__body').map((body) => body.textContent);
+
+  test("a site's batch names the site, links back to it, and offers no Make Bigger", async () => {
+    const sized = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
+    const { elements, emit, createTab } = await load({ state: sized(), stamps: [SITE_BATCH] });
+    // Drawn with the sizes, so a Make Bigger would have somewhere to go.
+    await emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
+    const [card] = cards(elements);
+    expect(rowValue(card, 'Paid by')).toBe('storage.example');
+    expect(rowValue(card, 'Stored')).toBe('115 kB');
+    expect(rowValue(card, 'Used')).toBeUndefined();
+    expect(rowValue(card, 'Relay')).toBe('relay.storage.example');
+    const actions = buttons(card, '.stamp-batch-action-btn');
+    expect(actions.map((btn) => btn.textContent)).toEqual(['Manage at storage.example']);
+    actions[0].listeners.click[0]();
+    expect(createTab).toHaveBeenCalledWith(SITE);
+    // Keeping it longer is there for a user who asks, not as an action.
+    expect(buttons(card, '.stamp-batch-self-extend').map((btn) => btn.textContent)).toEqual([
+      'Pay to Keep Longer',
+    ]);
+    expect(warnings(card)).toEqual([]);
+  });
+
+  test("the node's own batch says so and keeps its actions", async () => {
+    const sized = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
+    const { elements, emit } = await load({
+      state: sized(),
+      stamps: [{ ...BATCH, fundedBy: null, stampedChunks: 0, fullness: 0 }],
+    });
+    // The first list landed before getState; a reload draws it with the sizes.
+    await emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
+    const [card] = cards(elements);
+    expect(rowValue(card, 'Paid by')).toBe('Your node wallet');
+    expect(rowValue(card, 'Stored')).toBe('Nothing yet');
+    expect(rowValue(card, 'Relay')).toBeUndefined();
+    expect(buttons(card, '.stamp-batch-action-btn').map((btn) => btn.textContent)).toEqual([
+      'Keep Longer',
+      'Make Bigger',
+    ]);
+    expect(buttons(card, '.stamp-batch-self-extend')).toHaveLength(0);
+  });
+
+  test('a node that does not count stamps still shows the fullest bucket as Used', async () => {
+    const { elements } = await load({ state: withWallet(ready()), stamps: [BATCH] });
+    const [card] = cards(elements);
+    expect(rowValue(card, 'Used')).toBe('3%');
+    expect(rowValue(card, 'Stored')).toBeUndefined();
+  });
+
+  test('Pay to Keep Longer says it comes on top of what the site pays', async () => {
+    const { elements } = await load({ state: withWallet(ready()), stamps: [SITE_BATCH] });
+    global.window.publishSetup.getExtendOptions = jest.fn().mockResolvedValue({
+      durations: [{ days: 30, quote: { price: { display: '0.5' } } }],
+    });
+    const [card] = cards(elements);
+    buttons(card, '.stamp-batch-self-extend')[0].listeners.click[0]();
+    await flush();
+    expect(card.querySelectorAll('.stamp-extend-cost')[0].textContent).toBe(
+      'You pay in xDAI from your node wallet. This adds time on top of what storage.example pays for.'
+    );
+  });
+
+  test('a stale list leaves the link to the site on, and paying off', async () => {
+    const { elements, mod } = await load({ state: withWallet(ready()), stamps: [SITE_BATCH] });
+    global.window.swarmNode.getStamps.mockResolvedValue({ success: false, error: 'down' });
+    mod.closeStampManager();
+    await mod.openStampManager();
+    await flush();
+    const [card] = cards(elements);
+    expect(buttons(card, '.stamp-batch-action-btn')[0].disabled).not.toBe(true);
+    expect(buttons(card, '.stamp-batch-self-extend')[0].disabled).toBe(true);
+  });
+
+  test.each([
+    [
+      "the node's batch",
+      null,
+      'Expires in 3 days. Keep it longer, or what you stored with it stops being kept on Swarm.',
+    ],
+    [
+      "a site's batch",
+      SITE,
+      'Expires in 3 days unless storage.example renews it. Check your subscription there.',
+    ],
+  ])('%s warns within a week of expiring', async (_label, fundedBy, text) => {
+    const { elements } = await load({
+      state: withWallet(ready()),
+      stamps: [{ ...BATCH, fundedBy, ttlSeconds: 3 * 86400 + 3600 }],
+    });
+    expect(warnings(cards(elements)[0])).toEqual([text]);
+  });
+
+  test('an expired batch says so, and that its content is no longer kept', async () => {
+    const { elements } = await load({
+      state: withWallet(ready()),
+      stamps: [{ ...SITE_BATCH, usable: false, expired: true, ttlSeconds: 0 }],
+    });
+    const [card] = cards(elements);
+    expect(card.children[0].textContent).toBe('Expired');
+    expect(warnings(card)).toEqual([
+      'Expired: storage.example no longer pays for it, so what you stored with it is no longer kept on Swarm.',
+    ]);
+    // The way back to the site stays; paying for it here doesn't.
+    expect(buttons(card, '.stamp-batch-action-btn').map((btn) => btn.textContent)).toEqual([
+      'Manage at storage.example',
+    ]);
+    expect(buttons(card, '.stamp-batch-self-extend')).toHaveLength(0);
+  });
+
+  test('a nearly full batch warns, pointing a site batch at its site', async () => {
+    const sized = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
+    const { elements, emit } = await load({
+      state: sized(),
+      stamps: [
+        { ...BATCH, fundedBy: null, fullness: 0.8 },
+        { ...SITE_BATCH, fullness: 0.75 },
+      ],
+    });
+    // Drawn with the sizes, so the node's card offers Make Bigger.
+    await emit({ ...sized(), operation: { id: 'op-0', phase: 'done' } });
+    const [own, site] = cards(elements);
+    expect(warnings(own)).toEqual([
+      'Nearly full: once it is, nothing more can be stored with it. Make it bigger, or buy more storage.',
+    ]);
+    expect(warnings(site)).toEqual([
+      'Nearly full: once it is, nothing more can be stored with it. storage.example may offer more space.',
+    ]);
+  });
+
+  test('a content-hash origin is named by the ends of its hash, and links to the whole', async () => {
+    const hash = 'a1'.repeat(16) + 'c3'.repeat(16);
+    const origin = `bzz://${hash}`;
+    const { elements, createTab } = await load({
+      state: withWallet(ready()),
+      stamps: [{ ...SITE_BATCH, fundedBy: origin, fullness: 0.8 }],
+    });
+    const [card] = cards(elements);
+    const short = `bzz://${hash.slice(0, 8)}…${hash.slice(-8)}`;
+    expect(rowValue(card, 'Paid by')).toBe(short);
+    const [manage] = buttons(card, '.stamp-batch-action-btn');
+    expect(manage.textContent).toBe(`Manage at ${short}`);
+    expect(manage.title).toBe(origin);
+    expect(warnings(card)).toEqual([
+      `Nearly full: once it is, nothing more can be stored with it. ${short} may offer more space.`,
+    ]);
+    manage.listeners.click[0]();
+    expect(createTab).toHaveBeenCalledWith(origin);
+  });
+
+  test('a dweb origin with a name keeps it whole', async () => {
+    const { elements } = await load({
+      state: withWallet(ready()),
+      stamps: [{ ...SITE_BATCH, fundedBy: 'bzz://my-long-application-name.eth' }],
+    });
+    expect(rowValue(cards(elements)[0], 'Paid by')).toBe('bzz://my-long-application-name.eth');
+  });
+
+  test("the node's warnings name only the actions its card offers", async () => {
+    // At the largest size: Keep Longer is there, Make Bigger is not.
+    const top = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
+    const nearlyDue = {
+      ...BATCH,
+      fundedBy: null,
+      depth: 23,
+      fullness: 0.8,
+      ttlSeconds: 3 * 86400 + 3600,
+    };
+    const loaded = await load({ state: top(), stamps: [nearlyDue] });
+    await loaded.emit({ ...top(), operation: { id: 'op-0', phase: 'done' } });
+    let [card] = cards(loaded.elements);
+    expect(buttons(card, '.stamp-batch-action-btn').map((btn) => btn.textContent)).toEqual([
+      'Keep Longer',
+    ]);
+    expect(warnings(card)).toEqual([
+      'Expires in 3 days. Keep it longer, or what you stored with it stops being kept on Swarm.',
+      'Nearly full: once it is, nothing more can be stored with it. Buy more storage to store more.',
+    ]);
+
+    // Nothing can be bought: no actions, and no warning asks for one.
+    const noBuy = () => ({ ...top(), canBuy: false });
+    await loaded.emit({ ...noBuy(), operation: { id: 'op-1', phase: 'done' } });
+    [card] = cards(loaded.elements);
+    expect(buttons(card, '.stamp-batch-action-btn')).toHaveLength(0);
+    expect(warnings(card)).toEqual([
+      'Expires in 3 days. After that, what you stored with it stops being kept on Swarm.',
+      'Nearly full: once it is, nothing more can be stored with it.',
+    ]);
+  });
+
+  test('an origin that is no web URL is named as it is', async () => {
+    const { elements, createTab } = await load({
+      state: withWallet(ready()),
+      stamps: [{ ...SITE_BATCH, fundedBy: 'myapp.eth' }],
+    });
+    const [card] = cards(elements);
+    expect(rowValue(card, 'Paid by')).toBe('myapp.eth');
+    buttons(card, '.stamp-batch-action-btn')[0].listeners.click[0]();
+    expect(createTab).toHaveBeenCalledWith('myapp.eth');
   });
 });

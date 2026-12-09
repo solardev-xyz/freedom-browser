@@ -100,7 +100,11 @@ function buildEthereumInjectSource(uuid) {
  */
 function buildWebviewBootSwitch({ isPrivate, isTor = false }) {
   // A Tor window (#473) is a private window too; `isTor` only ever adds.
-  const boot = { isPrivate: isPrivate === true || isTor === true, isTor: isTor === true, internalPages };
+  const boot = {
+    isPrivate: isPrivate === true || isTor === true,
+    isTor: isTor === true,
+    internalPages,
+  };
   if (!boot.isPrivate) {
     boot.ethereum = {
       info: getEthereumProviderInfoStatic(),

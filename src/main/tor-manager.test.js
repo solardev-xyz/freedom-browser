@@ -71,7 +71,8 @@ function loadTorManager(options = {}) {
         getReservedProfilePorts: jest.fn(() => options.reservedPorts || new Set()),
         updateActiveProfileNodeConfig,
         updateActiveProfileNodeConfigWhenIdle: jest.fn(async (...args) =>
-          updateActiveProfileNodeConfig(...args)),
+          updateActiveProfileNodeConfig(...args)
+        ),
       }),
       [require.resolve('./socks-probe')]: () => ({
         probeSocks5Endpoint: jest.fn().mockResolvedValue(options.socksProbeResult === true),
@@ -314,9 +315,10 @@ describe('tor-manager IPC', () => {
     const spawn = jest.fn();
     let releasePrompt;
     const promptForDefaultExternalCandidateProtocol = jest.fn(
-      () => new Promise((resolve) => {
-        releasePrompt = () => resolve([]);
-      })
+      () =>
+        new Promise((resolve) => {
+          releasePrompt = () => resolve([]);
+        })
     );
     const updateActiveProfileNodeConfig = jest.fn();
 
@@ -458,13 +460,15 @@ describe('tor-manager IPC', () => {
     // the runtime and optional-feature lines. Only the version belongs in the UI.
     const execFile = jest.fn((file, args, options, callback) => {
       callback(null, {
-        stdout: 'Arti 2.6.0\nusing runtime: TokioNativeTlsRuntime { .. }\noptional features: <none>\n',
+        stdout:
+          'Arti 2.6.0\nusing runtime: TokioNativeTlsRuntime { .. }\noptional features: <none>\n',
         stderr: '',
       });
     });
     execFile[require('util').promisify.custom] = () =>
       Promise.resolve({
-        stdout: 'Arti 2.6.0\nusing runtime: TokioNativeTlsRuntime { .. }\noptional features: <none>\n',
+        stdout:
+          'Arti 2.6.0\nusing runtime: TokioNativeTlsRuntime { .. }\noptional features: <none>\n',
         stderr: '',
       });
 
@@ -607,23 +611,24 @@ describe('tor-manager profile mode sync (#377)', () => {
 describe('tor-manager .onion routing across sessions', () => {
   const createSessionMock = () => ({ setProxy: jest.fn().mockResolvedValue(undefined) });
 
-  const loadExternalTorManager = () => loadTorManager({
-    enableTorIntegration: true,
-    socksProbeResult: true,
-    activeProfile: {
-      metadata: {
-        nodes: {
-          tor: { mode: 'external', externalSocks: 'socks5://127.0.0.1:9150/' },
+  const loadExternalTorManager = () =>
+    loadTorManager({
+      enableTorIntegration: true,
+      socksProbeResult: true,
+      activeProfile: {
+        metadata: {
+          nodes: {
+            tor: { mode: 'external', externalSocks: 'socks5://127.0.0.1:9150/' },
+          },
         },
       },
-    },
-  });
+    });
 
-  const pacCalls = (targetSession) => targetSession.setProxy.mock.calls
-    .filter(([arg]) => arg?.mode === 'pac_script');
+  const pacCalls = (targetSession) =>
+    targetSession.setProxy.mock.calls.filter(([arg]) => arg?.mode === 'pac_script');
 
-  const directCalls = (targetSession) => targetSession.setProxy.mock.calls
-    .filter(([arg]) => arg?.mode === 'direct');
+  const directCalls = (targetSession) =>
+    targetSession.setProxy.mock.calls.filter(([arg]) => arg?.mode === 'direct');
 
   afterEach(() => {
     jest.restoreAllMocks();
@@ -859,6 +864,45 @@ describe('tor-manager Tor window sessions (#473)', () => {
     await on.mod.stopTor();
   });
 
+  test('a Tor window on a profile with Tor disabled neither turns Tor on nor starts it (R1-M1)', () => {
+    const { mod, saveSettings } = loadTorManager({
+      enableTorIntegration: false,
+      activeProfile: { metadata: { nodes: { tor: { mode: 'disabled' } } } },
+    });
+    expect(mod.ensureTorForTorWindow()).toBe('disabled');
+    expect(mod.torWindowUnavailableReason()).toBe('disabled');
+    expect(saveSettings).not.toHaveBeenCalled();
+    expect(mod.getStatus().status).toBe('stopped');
+  });
+
+  test('a Tor window on a build with no Arti bundled neither turns Tor on nor starts it (R1-M1)', () => {
+    const realExistsSync = fs.existsSync;
+    jest.spyOn(fs, 'existsSync').mockImplementation((target) => {
+      if (String(target).includes(`${path.sep}arti-bin${path.sep}`)) return false;
+      return realExistsSync(target);
+    });
+    const managed = loadTorManager({ enableTorIntegration: false });
+    expect(managed.mod.ensureTorForTorWindow()).toBe('missing');
+    expect(managed.saveSettings).not.toHaveBeenCalled();
+    expect(managed.mod.getStatus().status).toBe('stopped');
+
+    // An external Tor needs no bundled binary.
+    const external = loadExternalTorManager();
+    expect(external.mod.torWindowUnavailableReason()).toBeNull();
+  });
+
+  test("the Tor status names why a Tor window can't run Tor here", async () => {
+    const ipcMain = createIpcMainMock();
+    const { mod } = loadTorManager({
+      ipcMain,
+      enableTorIntegration: false,
+      activeProfile: { metadata: { nodes: { tor: { mode: 'disabled' } } } },
+    });
+    mod.registerTorIpc();
+    const res = await ipcMain.invoke(IPC.TOR_GET_STATUS);
+    expect(res.torWindowUnavailable).toBe('disabled');
+  });
+
   test('a Tor window is told once its route is live, and not while it is held off', async () => {
     const torSession = createSessionMock();
     const { mod } = loadExternalTorManager();
@@ -937,22 +981,66 @@ describe('tor-manager .onion addresses outside Tor windows (#1248)', () => {
 
   test('an .onion load starts Tor only if it is on, unless the user asked', async () => {
     const off = loadExternalTorManager({ enableTorIntegration: false });
-    expect(off.mod.ensureTorForOnion()).toBe(false);
+    expect(off.mod.ensureTorForOnion()).toBe('off');
     expect(off.saveSettings).not.toHaveBeenCalled();
     expect(off.mod.getStatus().status).toBe('stopped');
 
-    expect(off.mod.ensureTorForOnion({ turnOn: true })).toBe(true);
+    expect(off.mod.ensureTorForOnion({ turnOn: true })).toBeNull();
     expect(off.saveSettings).toHaveBeenCalledWith({ enableTorIntegration: true });
     expect(['starting', 'running']).toContain(off.mod.getStatus().status);
     await flushMicrotasks();
     await off.mod.stopTor();
 
     const on = loadExternalTorManager();
-    expect(on.mod.ensureTorForOnion()).toBe(true);
+    expect(on.mod.ensureTorForOnion()).toBeNull();
     expect(on.saveSettings).not.toHaveBeenCalled();
     expect(['starting', 'running']).toContain(on.mod.getStatus().status);
     await flushMicrotasks();
     await on.mod.stopTor();
+  });
+
+  test.each([
+    ['disabled', { activeProfile: { metadata: { nodes: { tor: { mode: 'disabled' } } } } }],
+    ['missing', { missingArti: true }],
+  ])(
+    'an .onion address where Tor cannot run (%s) neither turns Tor on nor starts it (R1-F2)',
+    async (reason, { activeProfile, missingArti }) => {
+      if (missingArti) {
+        const realExistsSync = fs.existsSync;
+        jest.spyOn(fs, 'existsSync').mockImplementation((target) => {
+          if (String(target).includes(`${path.sep}arti-bin${path.sep}`)) return false;
+          return realExistsSync(target);
+        });
+      }
+      const ipcMain = createIpcMainMock();
+      const { mod, saveSettings } = loadTorManager({
+        ipcMain,
+        enableTorIntegration: false,
+        activeProfile,
+      });
+      mod.registerTorIpc();
+      expect(mod.ensureTorForOnion()).toBe(reason);
+      expect(mod.ensureTorForOnion({ turnOn: true })).toBe(reason);
+      const res = await ipcMain.invoke(IPC.TOR_START_FOR_ONION);
+      expect(res.unavailable).toBe(reason);
+      expect(saveSettings).not.toHaveBeenCalled();
+      expect(mod.getStatus().status).toBe('stopped');
+    }
+  );
+
+  test('a start that ends in an error tells the .onion loads waiting for it (R1-F2)', async () => {
+    const realExistsSync = fs.existsSync;
+    jest.spyOn(fs, 'existsSync').mockImplementation((target) => {
+      if (String(target).includes(`${path.sep}arti-bin${path.sep}`)) return false;
+      return realExistsSync(target);
+    });
+    const { mod } = loadTorManager();
+    const told = jest.fn();
+    mod.onTorStartFailed(told);
+    // startTor itself, past the on-demand check: STARTING, then ERROR.
+    await mod.startTor();
+    expect(mod.getStatus().status).toBe('error');
+    expect(told).toHaveBeenCalledTimes(1);
   });
 
   test('TOR_START_FOR_ONION turns Tor on and starts it; TOR_START still does not', async () => {

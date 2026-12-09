@@ -755,6 +755,39 @@ describe('dapp-provider signing authorization', () => {
     });
   });
 
+  // The approval dialog's own check never runs on the auto-approve path, so
+  // the provider refuses an unsignable message before either path (#1329).
+  test.each([
+    ['empty hex', '0x', 0],
+    ['empty text', '', 0],
+    ['odd-length hex', '0xabc', 0],
+    ['empty hex on a Safe', '0x', 'safe'],
+  ])('an auto-approved personal_sign refuses %s as invalid params', async (_l, message, acct) => {
+    const { webview, sendRequest, walletMocks, walletUi } = await loadProvider({
+      permission: acct === 'safe' ? safePermission() : eoaPermission({ signing: true }),
+    });
+
+    sendRequest({ id: 9, method: 'personal_sign', params: [message, '0xeoa'] });
+    await flushMicrotasks();
+
+    expect(walletUi.showDappSignApproval).not.toHaveBeenCalled();
+    expect(walletMocks.signMessage).not.toHaveBeenCalled();
+    expect(walletMocks.safeMessageStart).not.toHaveBeenCalled();
+    expect(responsesSentTo(webview)).toEqual([
+      [
+        'dapp:provider-response',
+        {
+          id: 9,
+          result: null,
+          error: expect.objectContaining({
+            code: -32602,
+            message: expect.stringMatching(/Empty messages|Invalid hex message/),
+          }),
+        },
+      ],
+    ]);
+  });
+
   test('an auto-approved Safe signature asks main to check the site policy', async () => {
     const { sendRequest, walletMocks } = await loadProvider({ permission: safePermission() });
 

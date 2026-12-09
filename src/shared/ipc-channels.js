@@ -119,6 +119,16 @@ module.exports = {
   // main → chrome: the window entered (true) or left (false) full screen;
   // the chrome hides itself while it is (browser-fullscreen.js, #78).
   WINDOW_FULLSCREEN_CHANGED: 'window:fullscreen-changed',
+  WINDOW_TOGGLE_TOOLBARS_HIDDEN: 'window:toggle-toolbars-hidden',
+  // main → chrome: the window became toolbarsHidden (true) or got its chrome back
+  // (false); the chrome hides itself as in full screen (browser-fullscreen.js).
+  WINDOW_TOOLBARS_HIDDEN_CHANGED: 'window:toolbars-hidden-changed',
+  // chrome → main: the pointer reached the top edge of a window with its toolbars hidden.
+  WINDOW_REVEAL_EDGE_BAR: 'window:reveal-edge-bar',
+  // main → chrome: show (true) or fold (false) the edge bar.
+  WINDOW_EDGE_BAR_CHANGED: 'window:edge-bar-changed',
+  // chrome → main: a drag on the edge bar, 'start' | 'move' | 'end'.
+  WINDOW_EDGE_BAR_DRAG: 'window:edge-bar-drag',
   WINDOW_NEW: 'window:new',
   // Private windows (ephemeral, non-persisted partition per window)
   WINDOW_NEW_PRIVATE: 'window:new-private',
@@ -131,6 +141,9 @@ module.exports = {
   // private window before injecting the wallet providers.
   PRIVATE_IS_PRIVATE: 'private:is-private',
   WINDOW_GET_PLATFORM: 'window:get-platform',
+  // chrome → main: whether two-finger swipes go back/forward (#980).
+  WINDOW_GET_SWIPE_NAVIGATION: 'window:get-swipe-navigation',
+  WINDOW_AWAIT_SWIPE_SCROLL_END: 'window:await-swipe-scroll-end',
   WINDOW_GET_BUTTON_LAYOUT: 'window:get-button-layout',
 
   // App
@@ -193,6 +206,9 @@ module.exports = {
   // <html> before their first paint (see src/main/webview-preload.js).
   GET_THEME: 'internal:get-theme',
   GET_ETHEREUM_INJECT_SOURCE: 'internal:get-ethereum-inject-source',
+  // The scripts and theme a tab needs to render a Markdown document, asked
+  // for by the webview preload only on one (src/main/markdown-view.js).
+  MARKDOWN_GET_VIEW: 'markdown:get-view',
   OPEN_URL_IN_NEW_TAB: 'internal:open-url-in-new-tab',
   SIDEBAR_OPEN_PUBLISH_SETUP: 'sidebar:open-publish-setup',
 
@@ -261,6 +277,9 @@ module.exports = {
   // Under an AGENT_ key the second registration threw during bootstrap and the
   // browser never opened (#803).
   WEBMCP_LAUNCH_STATE: 'agent:webmcp:launch-state',
+  // Whether this launch blocks third-party cookies (third-party-cookies.js):
+  // Settings offers a restart when the stored choice differs (#474).
+  THIRD_PARTY_COOKIES_LAUNCH_STATE: 'cookies:third-party:launch-state',
   AGENT_PROVIDER_GET_STATUS: 'agent:provider:get-status',
   AGENT_PROVIDER_GET_CATALOG: 'agent:provider:get-catalog',
   AGENT_PROVIDER_REFRESH_MODELS: 'agent:provider:refresh-models',
@@ -317,8 +336,6 @@ module.exports = {
   GITHUB_BRIDGE_CHECK_EXISTING: 'github-bridge:check-existing',
 
   // Identity Management
-  IDENTITY_HAS_VAULT: 'identity:has-vault',
-  IDENTITY_IS_UNLOCKED: 'identity:is-unlocked',
   IDENTITY_GENERATE_MNEMONIC: 'identity:generate-mnemonic',
   IDENTITY_CREATE_VAULT: 'identity:create-vault',
   IDENTITY_IMPORT_MNEMONIC: 'identity:import-mnemonic',
@@ -331,6 +348,7 @@ module.exports = {
   IDENTITY_CHANGE_PASSWORD: 'identity:change-password',
   IDENTITY_DELETE_VAULT: 'identity:delete-vault',
   IDENTITY_VALIDATE_MNEMONIC: 'identity:validate-mnemonic',
+  IDENTITY_PREVIEW_IMPORT: 'identity:preview-import',
 
   // Chains — served by the network registry
   NETWORKS_GET_CHAINS: 'networks:get-chains',
@@ -384,6 +402,14 @@ module.exports = {
   X402_UPDATE_PERMISSION: 'x402:update-permission',
   X402_GET_RECEIPTS: 'x402:get-receipts',
 
+  // Sign-In with Ethereum over HTTP auth (#1152) — sign-in card (renderer ↔ main)
+  SIWE_CHALLENGE: 'siwe:challenge',
+  SIWE_CHALLENGE_CLOSED: 'siwe:challenge-closed',
+  SIWE_GET_CHALLENGE: 'siwe:get-challenge',
+  SIWE_PREPARE: 'siwe:prepare',
+  SIWE_COMPLETE: 'siwe:complete',
+  SIWE_CANCEL: 'siwe:cancel',
+
   // Unified payment history (x402 + wallet sends + dapp sends)
   PAYMENTS_GET_RECENT: 'payments:get-recent',
   PAYMENTS_GET_BY_ID: 'payments:get-by-id',
@@ -416,6 +442,21 @@ module.exports = {
   // Main→renderer broadcast after any decision is recorded or revoked, so
   // the address-bar indicator and the settings page can re-query.
   PERMISSIONS_CHANGED: 'permissions:changed',
+  // Screen sharing (#951), src/main/permissions/screen-share.js. Main opens
+  // the picker in the requesting tab's window (main→renderer) and closes it
+  // when the request ends without a pick; the chrome lists one pane's
+  // sources and answers with the pick or null (renderer→main). BLOCKED tells
+  // the window a page that asked through getUserMedia's chromeMediaSource was
+  // stopped; TAB_SHARED and TAB_UNSHARED tell a shared tab's window when its
+  // share starts and ends (main→renderer).
+  SCREEN_SHARE_PICKER_OPEN: 'screen-share:picker-open',
+  SCREEN_SHARE_PICKER_CLOSE: 'screen-share:picker-close',
+  SCREEN_SHARE_LIST_SOURCES: 'screen-share:list-sources',
+  SCREEN_SHARE_RESPOND: 'screen-share:respond',
+  SCREEN_SHARE_OPEN_SYSTEM_SETTINGS: 'screen-share:open-system-settings',
+  SCREEN_SHARE_BLOCKED: 'screen-share:blocked',
+  SCREEN_SHARE_TAB_SHARED: 'screen-share:tab-shared',
+  SCREEN_SHARE_TAB_UNSHARED: 'screen-share:tab-unshared',
   // Popup blocker for tab webviews (#442), src/main/popup-blocker.js.
   // Webview preload → main: may this guest open a new tab for the dweb link
   // it intercepted (gesture consumed if so)? Answers a boolean.
@@ -456,12 +497,17 @@ module.exports = {
   SWARM_GET_AUTO_APPROVE: 'swarm:get-auto-approve',
   SWARM_SET_AUTO_APPROVE: 'swarm:set-auto-approve',
   SWARM_GRANT_MESSAGING: 'swarm:grant-messaging',
+  SWARM_GRANT_STORAGE: 'swarm:grant-storage',
+  SWARM_HAS_STORAGE_GRANT: 'swarm:has-storage-grant',
+  SWARM_REVOKE_STORAGE: 'swarm:revoke-storage',
+  SWARM_DESCRIBE_STORAGE_BATCH: 'swarm:describe-storage-batch',
   SWARM_REVOKE_MESSAGING: 'swarm:revoke-messaging',
   SWARM_HAS_MESSAGING_GRANT: 'swarm:has-messaging-grant',
   SWARM_GRANT_ACT: 'swarm:grant-act',
   SWARM_REVOKE_ACT: 'swarm:revoke-act',
   SWARM_GET_ACT_GRANTS: 'swarm:get-act-grants',
   SWARM_DESCRIBE_ACT_REQUEST: 'swarm:describe-act-request',
+  SWARM_DESCRIBE_SHARED_SECRETS_REQUEST: 'swarm:describe-shared-secrets-request',
 
   // Swarm permission manifests
   SWARM_MANIFEST_CHECK: 'swarm:manifest-check',
@@ -473,6 +519,7 @@ module.exports = {
   // Swarm Provider (main-process authority)
   SWARM_PROVIDER_EXECUTE: 'swarm:provider-execute',
   SWARM_PROVIDER_EVENT: 'swarm:provider-event',
+  SWARM_ORIGIN_DISCONNECTED: 'swarm:origin-disconnected',
 
   // Swarm publish setup (src/main/swarm/publish-setup-service.js). Chrome
   // only, except the state read and push, which the internal pages also use.
@@ -481,6 +528,7 @@ module.exports = {
   SWARM_SETUP_WATCH: 'swarm:setup-watch',
   SWARM_SETUP_GET_PLANS: 'swarm:setup-get-plans',
   SWARM_SETUP_GET_EXTEND_OPTIONS: 'swarm:setup-get-extend-options',
+  SWARM_SETUP_QUOTE: 'swarm:setup-quote',
   SWARM_SETUP_ARM: 'swarm:setup-arm',
   SWARM_SETUP_CANCEL: 'swarm:setup-cancel',
   SWARM_SETUP_TRACK_FUNDING_TX: 'swarm:setup-track-funding-tx',

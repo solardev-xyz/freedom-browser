@@ -117,7 +117,11 @@ describe('a held-back .onion page load (#1248)', () => {
     const tor = {
       on: torOn,
       live: false,
-      ensureTorForOnion: jest.fn(() => tor.on),
+      // Why Tor can't run here (`disabled`, `missing`), or null when it can.
+      unavailable: null,
+      // tor-manager.js#ensureTorForOnion: null when Tor is on its way, `off`
+      // when it's off in Settings and stays off, or why it can't run here.
+      ensureTorForOnion: jest.fn(() => tor.unavailable || (tor.on ? null : 'off')),
       isOnionRouteLive: jest.fn(() => tor.live),
     };
     jest.doMock('electron', () => ({
@@ -134,7 +138,17 @@ describe('a held-back .onion page load (#1248)', () => {
       gate.notifyOnionHeldBack({ webContentsId: 51, url, method });
     };
     const loads = () => guest.loadURL.mock.calls.map(([url]) => url);
-    return { gate, resume: held.resumeHeldLoads, window, guest, tor, navigate, heldBack, loads };
+    return {
+      gate,
+      held,
+      resume: held.resumeHeldLoads,
+      window,
+      guest,
+      tor,
+      navigate,
+      heldBack,
+      loads,
+    };
   };
 
   test('Tor on in Settings: starts it, waits, and opens the page once it is connected', async () => {
@@ -210,5 +224,63 @@ describe('a held-back .onion page load (#1248)', () => {
     tor.live = true;
     resume();
     expect(loads()).toEqual([gate.onionNoticeUrl(ONION, 'waiting')]);
+  });
+  test.each([['disabled'], ['missing']])(
+    'Tor that cannot run here (%s): the notice says why, and nothing waits (R1-F2)',
+    async (reason) => {
+      const { gate, resume, tor, navigate, heldBack, loads } = setup({ torOn: true });
+      tor.unavailable = reason;
+      heldBack(ONION);
+      await tick();
+      const notice = gate.onionNoticeUrl(ONION, reason);
+      expect(notice).toContain(`error=tor_${reason}`);
+      expect(loads()).toEqual([notice]);
+
+      // Nothing is held, so a later live route opens nothing by itself.
+      navigate(notice);
+      tor.live = true;
+      resume();
+      expect(loads()).toEqual([notice]);
+    }
+  );
+
+  test('Tor start fails: the waiting notice says so, and a retry still opens the page (R1-F2)', async () => {
+    const { gate, held, resume, tor, navigate, heldBack, loads } = setup({ torOn: true });
+    const WAITING = gate.onionNoticeUrl(ONION, 'waiting');
+    const FAILED = gate.onionNoticeUrl(ONION, 'failed');
+    heldBack(ONION);
+    await tick();
+    navigate(WAITING);
+
+    held.noticeHeldLoads(gate.ONION_HOLD, 'failed');
+    expect(loads()).toEqual([WAITING, FAILED]);
+    navigate(FAILED);
+
+    // Start Tor on the notice tries again; Tor connects.
+    tor.live = true;
+    resume();
+    expect(loads()).toEqual([WAITING, FAILED, ONION]);
+  });
+
+  test('a failed start leaves a tab the user has left alone', async () => {
+    const { gate, held, navigate, heldBack, loads } = setup({ torOn: true });
+    heldBack(ONION);
+    await tick();
+    navigate('https://example.com/');
+    held.noticeHeldLoads(gate.ONION_HOLD, 'failed');
+    expect(loads()).toEqual([gate.onionNoticeUrl(ONION, 'waiting')]);
+  });
+
+  test('a gated redirect hop no did-redirect-navigation named is held as its navigation', async () => {
+    const { gate, resume, tor, navigate, loads } = setup({ torOn: true });
+    const WAITING = gate.onionNoticeUrl(ONION, 'waiting');
+    navigate('https://redirect.example/');
+    gate.notifyOnionHeldBack({ webContentsId: 51, url: ONION, method: 'GET' });
+    await tick();
+    expect(loads()).toEqual([WAITING]);
+    navigate(WAITING);
+    tor.live = true;
+    resume();
+    expect(loads()).toEqual([WAITING, ONION]);
   });
 });

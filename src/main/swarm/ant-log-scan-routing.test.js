@@ -4,10 +4,12 @@
 // is_range_limit_error needles match it (it halves its window), when it
 // arrives and which RPCs were asked.
 //
-// Only the RPC quorum answers Ant's log scans (#484): a log Ant never receives
-// is the one failure it cannot detect, so no single endpoint's answer settles
-// a range. Myotis serves no logs and Colibri proves only the logs it returns,
-// so neither is asked, and there is no single-endpoint Direct fallback.
+// The RPC quorum answers every span of Ant's log scans it serves (#484): a log
+// Ant never receives is the one failure it cannot detect, so no single
+// endpoint's answer settles a span a quorum serves. Myotis serves no logs and
+// Colibri proves only the logs it returns, so neither is asked. Sections 1 and
+// 2 run a read order without Direct; section 3 the default order, where a
+// span no quorum is known to serve goes on to Direct (#596).
 //
 // 1. Error ranking (chain-data-router createErrorKeeper + the bridge's
 //    rankLogScanError): range limit > timeout > possible range cap >
@@ -56,6 +58,7 @@ const {
   ANT_LOG_SCAN_SHRINK_NEEDLES,
   antErrorReply,
   antShrinksLogScanOn,
+  logScanQuorumMissing,
 } = require('./ant-chain-bridge');
 
 // Gnosis defaults: quorum k=3/m=2 at 5 s, which Ant's log scans widen, and the
@@ -96,8 +99,25 @@ const NETHERMIND_CAP = {
     'Block range 50000 exceeds the maximum of 10000 blocks per logs request. Use a narrower fromBlock/toBlock range or increase Receipt.MaxBlockDepth.',
 };
 const PUBLICNODE_CAP = { code: -32701, message: 'exceed maximum block range: 50000' };
+// Measured for #596 (2026-11-09): publicnode's backend below 50k blocks, and
+// dRPC's free plan, which answers HTTP 400 over about 100 blocks.
+const NETHERMIND_NO_INDEX = {
+  code: -32602,
+  message:
+    'Logs request reads 50001 blocks without the log index, over the maximum of 10000 per request. Use a narrower fromBlock/toBlock range or increase Receipt.MaxBlockDepth.',
+};
+const DRPC_FREE_PLAN = {
+  code: 35,
+  message: 'ranges over 10000 blocks are not supported on free plan',
+};
 
 const originalFetch = global.fetch;
+
+// The quorum tier on its own: a Gnosis read order without Direct, which keeps
+// Ant's log scans verified (sections 1 and 2). DEFAULT_ORDER is Freedom's
+// default, where a span no quorum can verify goes on to Direct (section 3).
+const QUORUM_ONLY = ['myotis', 'colibri', 'quorum'];
+const DEFAULT_ORDER = ['myotis', 'colibri', 'quorum', 'direct'];
 
 function rpcReply(body) {
   return Promise.resolve({ ok: true, status: 200, json: async () => body });
@@ -131,6 +151,14 @@ function behave(step, signal) {
         return rpcReply({ error: NETHERMIND_CAP });
       case 'publicnodeCap':
         return rpcReply({ error: PUBLICNODE_CAP });
+      case 'nethermindNoIndex':
+        return rpcReply({ error: NETHERMIND_NO_INDEX });
+      case 'drpcFreePlan':
+        return Promise.resolve({
+          ok: false,
+          status: 400,
+          json: async () => ({ error: DRPC_FREE_PLAN }),
+        });
       case '429':
         return Promise.resolve({ ok: false, status: 429, json: async () => ({}) });
       case 'down':
@@ -173,10 +201,10 @@ let start = 0;
 // per-call behaviours (the last repeats), each a behaviour or a function of
 // the requested span. Myotis is ready and Colibri answers, so a case shows
 // that neither is asked.
-function useEndpoints(rpcs) {
+function useEndpoints(rpcs, readOrder = QUORUM_ONLY) {
   const urls = Object.keys(rpcs).map((name) => `https://${name}.example`);
   mockRegistry.getNetwork.mockReturnValue({
-    access: { readOrder: ['myotis', 'colibri', 'quorum', 'direct'] },
+    access: { readOrder },
     quorum: { k: 3, m: 2, timeoutMs: QUORUM_MS },
   });
   mockRegistry.getEndpoints.mockImplementation((_chainId, role) =>
@@ -238,15 +266,15 @@ async function scanOnce(params = [{}]) {
   return { ...outcome, fetches: [...fetches] };
 }
 
-async function scan(rpcs, params) {
-  useEndpoints(rpcs);
+async function scan(rpcs, params, readOrder) {
+  useEndpoints(rpcs, readOrder);
   return scanOnce(params);
 }
 
 // Ant's scan_logs: start at its 50M-block window (here the full history),
 // halve on a range limit or timeout, until an answer or another failure.
-async function antScan(rpcs) {
-  useEndpoints(rpcs);
+async function antScan(rpcs, readOrder) {
+  useEndpoints(rpcs, readOrder);
   const steps = [];
   for (let span = FULL_HISTORY; span >= 1; span = Math.floor(span / 2)) {
     const got = await scanOnce(logsOver(span));
@@ -546,12 +574,26 @@ describe('range caps (#484)', () => {
 
   test('a fourth endpoint joins the quorum in place of capped ones', async () => {
     useEndpoints({ a: FULL, b: PUBLICNODE, c: DRPC, d: FULL });
-    // b and c refuse the span, so a second round asks a and d straight away.
+    // b and c refuse the span, so a second round asks d straight away, and
+    // d agrees with the answer a gave the first round (#596: a is not asked
+    // again).
     const first = await scanOnce(logsOver(FULL_HISTORY));
     expect(first).toMatchObject({ ...gotLogs, at: 0 });
-    expect(first.fetches.map((entry) => entry.split('@')[0])).toEqual(['a', 'b', 'c', 'a', 'd']);
+    expect(first.fetches.map((entry) => entry.split('@')[0])).toEqual(['a', 'b', 'c', 'd']);
     const second = await scanOnce(logsOver(FULL_HISTORY));
     expect(second.fetches.map((entry) => entry.split('@')[0])).toEqual(['a', 'd']);
+  });
+
+  test('an endpoint that answered is not asked again in the same scan', async () => {
+    // b's possible cap is neither learned nor cooled down, yet asking it
+    // again in the next round would only repeat it; a's answer is kept as
+    // a vote that d's agrees with.
+    const got = await scan(
+      { a: 'success', b: 'limitExceeded', c: 'down', d: 'success' },
+      logsOver(5000)
+    );
+    expect(got).toMatchObject({ ...gotLogs, at: 0 });
+    expect(got.fetches.map((entry) => entry.split('@')[0])).toEqual(['a', 'b', 'c', 'd']);
   });
 
   test('two members down: a second round asks the endpoints left', async () => {
@@ -608,10 +650,11 @@ describe('range caps (#484)', () => {
     useEndpoints({ a: FULL, b: 'hang', c: PUBLICNODE });
     const first = await scanOnce(logsOver(FULL_HISTORY));
     // c refuses, b hangs: the quorum waits out its budget, then Ant narrows
-    // until a and c verify the span together.
+    // until a and c verify the span together. c's refusal taught its cap, so
+    // the router itself names the widest span a quorum can verify (#596).
     expect(first).toMatchObject({
-      code: PUBLICNODE_CAP.code,
-      message: `Chain request failed: ${PUBLICNODE_CAP.message}`,
+      code: -32005,
+      message: 'Chain request failed: query exceeds max block range 50000',
       shrinks: true,
       at: SCAN_QUORUM_MS,
     });
@@ -705,6 +748,64 @@ describe('range caps (#484)', () => {
   });
 });
 
+// The same endpoints as measured on 2026-11-09 (#596): publicnode's Nethermind
+// backend words its 10k cap differently, and dRPC's free plan refuses
+// anything over about 100 blocks with HTTP 400 (its body still says "ranges
+// over 10000 blocks").
+const PUBLICNODE_NOW = (span) =>
+  span > 50_000 ? 'publicnodeCap' : span > 10_000 ? 'nethermindNoIndex' : 'success';
+const DRPC_NOW = (span) => (span > 100 ? 'drpcFreePlan' : 'success');
+
+describe('range caps as measured on 2026-11-09 (#596)', () => {
+  // Ant's scan_logs_with from the token's deploy block: halve on a range
+  // limit, double the next window after an answer.
+  async function antScanWindows(rpcs, answers) {
+    useEndpoints(rpcs);
+    const steps = [];
+    let start = HEAD - FULL_HISTORY + 1;
+    let chunk = FULL_HISTORY;
+    while (steps.filter((step) => step.result).length < answers) {
+      const end = Math.min(start + chunk - 1, HEAD);
+      const got = await scanOnce([
+        { fromBlock: `0x${start.toString(16)}`, toBlock: `0x${end.toString(16)}` },
+      ]);
+      steps.push({ span: end - start + 1, ...got });
+      if (got.result) {
+        start = end + 1;
+        chunk = Math.min(chunk * 2, 50_000_000);
+      } else if (got.shrinks) {
+        chunk = Math.floor(chunk / 2);
+      } else {
+        throw new Error(`scan stopped: ${got.message}`);
+      }
+    }
+    return steps;
+  }
+
+  test("publicnode's new refusal teaches its cap: Ant's wider windows cost no request", async () => {
+    const steps = await antScanWindows({ a: FULL, b: PUBLICNODE_NOW, c: DRPC_NOW }, 6);
+    const first = steps.findIndex((step) => step.result);
+    expect(steps[first].span).toBeLessThanOrEqual(10_000);
+    for (const step of steps.slice(first + 1)) {
+      if (step.result) {
+        // dRPC cools down after its HTTP 400, so the two that can verify answer.
+        expect(step).toMatchObject({ ...gotLogs, at: 0 });
+        expect(step.fetches.map((entry) => entry.split('@')[0])).toEqual(['a', 'b']);
+      } else {
+        // Each doubled window is refused by the router itself, at once.
+        expect(step).toMatchObject({
+          code: -32005,
+          message: 'Chain request failed: query exceeds max block range 10000',
+          shrinks: true,
+          at: 0,
+        });
+        expect(step.fetches).toEqual([]);
+      }
+    }
+    expect(steps.slice(first + 1).filter((step) => !step.result)).toHaveLength(5);
+  });
+});
+
 // Measured for #496 (2026-10-04): rpc.gnosischain.com and gateway.fm answer a
 // filter matching more than ~50k logs (BZZ Transfer over 500k+ blocks) with
 // only the logs of its latest ~474 blocks, and no error.
@@ -776,5 +877,249 @@ describe('silent truncation (#496)', () => {
     const got = await scan({ a: recent, b: recent, c: recent }, logsOver(FULL_HISTORY));
     expect(got).toMatchObject({ result: [log(HEAD - 120)], source: 'quorum' });
     expect(got.fetches).toHaveLength(6);
+  });
+});
+
+// 3. Freedom's default read order, where Direct follows the quorum: a span no
+// quorum can verify (a wallet's first scan, a catch-up after a long time
+// offline) goes on to Direct, which asks only an endpoint whose cap covers it
+// and reuses a quorum member's answer (#596). Endpoints as measured on
+// 2026-11-09.
+describe('the default read order: a span no quorum can verify goes to Direct (#596)', () => {
+  const MEASURED = { a: FULL, b: PUBLICNODE_NOW, c: DRPC_NOW };
+  const asked = (step) => step.fetches.map((entry) => entry.split('@')[0]);
+
+  test("a wallet's first scan is one unverified answer from the endpoint that serves it", async () => {
+    const steps = await antScan(MEASURED, DEFAULT_ORDER);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toMatchObject({ span: FULL_HISTORY, result: LOGS, source: 'direct', at: 0 });
+    // One quorum round, and Direct reuses a's answer rather than asking again.
+    expect(asked(steps[0])).toEqual(['a', 'b', 'c']);
+  });
+
+  test('once the caps are known, a wide span goes straight to Direct', async () => {
+    useEndpoints(MEASURED, DEFAULT_ORDER);
+    await scanOnce(logsOver(FULL_HISTORY));
+    const again = await scanOnce(logsOver(FULL_HISTORY));
+    expect(again).toMatchObject({ result: LOGS, source: 'direct', at: 0 });
+    expect(asked(again)).toEqual(['a']);
+  });
+
+  // Six endpoints, two of them full-history behind four capped ones: rounds
+  // go on with endpoints not asked yet until f agrees with a's answer from
+  // the first, rather than handing a span two endpoints can verify to Direct.
+  test.each([
+    ['the default order', DEFAULT_ORDER],
+    ['a quorum-only order', QUORUM_ONLY],
+  ])('every quorum that could verify a span is tried first (%s)', async (_name, order) => {
+    const capped = { b: PUBLICNODE_NOW, c: PUBLICNODE_NOW, d: PUBLICNODE_NOW, e: PUBLICNODE_NOW };
+    const got = await scan({ a: FULL, ...capped, f: FULL }, logsOver(FULL_HISTORY), order);
+    expect(got).toMatchObject({ ...gotLogs, at: 0 });
+    expect(asked(got)).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+  });
+
+  // The first three disagree; d agrees with b. A later round asks only d,
+  // and b's answer from the first round counts as d's second vote.
+  test.each([
+    ['the default order', DEFAULT_ORDER],
+    ['a quorum-only order', QUORUM_ONLY],
+  ])('an endpoint asked later can agree with an earlier answer (%s)', async (_name, order) => {
+    const answer = (logs) => ({ kind: 'logs', logs });
+    const got = await scan(
+      {
+        a: answer(['A']),
+        b: answer(['B']),
+        c: answer(['C']),
+        d: answer(['B']),
+      },
+      logsOver(5000),
+      order
+    );
+    expect(got).toMatchObject({ result: ['B'], source: 'quorum', at: 0 });
+    expect(asked(got)).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  test('the evidence of a quorum reached across rounds names every endpoint asked', async () => {
+    const answer = (logs) => ({ kind: 'logs', logs });
+    useEndpoints(
+      { a: answer(['A']), b: answer(['B']), c: answer(['C']), d: answer(['B']) },
+      DEFAULT_ORDER
+    );
+    const got = await router.request(100, 'eth_getLogs', logsOver(5000), {
+      background: true,
+      includeTrust: true,
+      ...LOG_SCAN_ROUTER_OPTIONS,
+    });
+    expect(got).toMatchObject({ result: ['B'], source: 'quorum', verified: true });
+    expect(got.trust).toMatchObject({
+      level: 'verified',
+      method: 'quorum',
+      agreed: ['b.example', 'd.example'],
+      dissented: ['a.example', 'c.example'],
+      queried: ['a.example', 'b.example', 'c.example', 'd.example'],
+      quorum: { k: 4, m: 2, achieved: true },
+    });
+  });
+
+  test('a hand-off to Direct after several rounds names every endpoint asked', async () => {
+    useEndpoints(
+      { a: FULL, b: PUBLICNODE_NOW, c: PUBLICNODE_NOW, d: PUBLICNODE_NOW },
+      DEFAULT_ORDER
+    );
+    const got = await router.request(100, 'eth_getLogs', logsOver(FULL_HISTORY), {
+      background: true,
+      includeTrust: true,
+      ...LOG_SCAN_ROUTER_OPTIONS,
+    });
+    expect(got).toMatchObject({ result: LOGS, source: 'direct', verified: false });
+    expect(got.trust).toMatchObject({
+      level: 'unverified',
+      method: 'direct',
+      agreed: ['a.example'],
+      queried: ['a.example', 'b.example', 'c.example', 'd.example'],
+      quorum: { k: 4, m: 2, achieved: false },
+    });
+  });
+
+  test('a span the quorum can verify is still verified', async () => {
+    const got = await scan(MEASURED, logsOver(5000), DEFAULT_ORDER);
+    expect(got).toMatchObject({ ...gotLogs, at: 0 });
+    expect(asked(got)).toEqual(['a', 'b', 'c']);
+  });
+
+  // R1-F1: a span the quorum serves is never settled by one endpoint's word.
+  // When its members disagree, or two are down or hanging, the default order
+  // refuses it exactly as a quorum-only order does, and Direct is not asked.
+  test.each([
+    ['the default order', DEFAULT_ORDER],
+    ['a quorum-only order', QUORUM_ONLY],
+  ])('members that disagree on a span leave it unsettled (%s)', async (_name, order) => {
+    const answer = (logs) => ({ kind: 'logs', logs });
+    const got = await scan({ a: answer([]), b: answer(['X']), c: 'down' }, logsOver(5000), order);
+    expect(got.source).toBeUndefined();
+    expect(got.result).toBeUndefined();
+    expect(got).toMatchObject({ shrinks: false, at: 0 });
+    expect(asked(got)).toEqual(['a', 'b', 'c']);
+  });
+
+  test.each([
+    ['down', 'down', 0],
+    ['hanging', 'hang', SCAN_QUORUM_MS],
+  ])(
+    'two endpoints %s on a span a quorum served: refused, not answered by Direct',
+    async (_name, failure, at) => {
+      useEndpoints(
+        { a: 'success', b: ['success', failure], c: ['success', failure] },
+        DEFAULT_ORDER
+      );
+      expect(await scanOnce(logsOver(5000))).toMatchObject({ ...gotLogs, at: 0 });
+      const got = await scanOnce(logsOver(5000));
+      expect(got.source).toBeUndefined();
+      expect(got.at).toBeGreaterThanOrEqual(at);
+      // Direct would have reused a's answer: it never got the span.
+      expect(got.result).toBeUndefined();
+    }
+  );
+
+  // Nothing has shown that two endpoints serve the span: it is one no quorum
+  // is known to verify, and goes to Direct like a first scan.
+  test('two endpoints down on a span none of them has served: Direct answers', async () => {
+    const got = await scan({ a: 'success', b: 'down', c: 'down' }, logsOver(5000), DEFAULT_ORDER);
+    expect(got).toMatchObject({ result: LOGS, source: 'direct', at: 0 });
+    expect(asked(got)).toEqual(['a', 'b', 'c']);
+  });
+
+  // An endpoint that names a cap below the span no longer counts as serving
+  // it, whatever it answered before.
+  test('a provider that lowered its limit no longer counts toward the span', async () => {
+    useEndpoints({ a: 'success', b: ['success', 'rangesOver'], c: 'down' }, DEFAULT_ORDER);
+    expect(await scanOnce(logsOver(20_000))).toMatchObject({ ...gotLogs, at: 0 });
+    const got = await scanOnce(logsOver(20_000));
+    expect(got).toMatchObject({ result: LOGS, source: 'direct', at: 0 });
+  });
+
+  test('the full-history endpoint down: Ant narrows to what one endpoint serves', async () => {
+    const steps = await antScan({ a: 'down', b: PUBLICNODE_NOW, c: DRPC_NOW }, DEFAULT_ORDER);
+    const last = steps[steps.length - 1];
+    expect(last).toMatchObject({ result: LOGS, source: 'direct' });
+    expect(last.span).toBeLessThanOrEqual(10_000);
+    expect(steps.slice(0, -1).every((step) => step.shrinks)).toBe(true);
+    expect(steps.reduce((sum, step) => sum + step.at, 0)).toBe(0);
+  });
+
+  test('every endpoint down: Ant gets no range wording and stops the scan', async () => {
+    const steps = await antScan({ a: 'down', b: 'down', c: 'down' }, DEFAULT_ORDER);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toMatchObject({ shrinks: false, at: 0 });
+  });
+
+  test('a cut answer from Direct is caught, and Ant narrows until it is complete (#496)', async () => {
+    const hex = (n) => `0x${n.toString(16)}`;
+    const log = (block) => ({ blockNumber: hex(block) });
+    // Over 400k blocks the endpoint returns only its last ~474 blocks' logs.
+    const dense = (span, { toBlock }) => {
+      const to = Number(toBlock);
+      return span > 400_000
+        ? { kind: 'logs', logs: [log(to - 473), log(to - 2)] }
+        : { kind: 'logs', logs: [log(to - span + 1), log(to)] };
+    };
+    const steps = await antScan({ a: dense, b: PUBLICNODE_NOW, c: DRPC_NOW }, DEFAULT_ORDER);
+    const last = steps.pop();
+    expect(last).toMatchObject({ source: 'direct' });
+    expect(last.span).toBeLessThanOrEqual(400_000);
+    expect(last.result).toEqual([log(HEAD - last.span + 1), log(HEAD)]);
+    expect(steps.length).toBeGreaterThan(0);
+    for (const step of steps) {
+      expect(step).toMatchObject({ code: -32005, shrinks: true });
+      expect(step.message).toMatch(/^Chain request failed: query matched too many logs/);
+    }
+  });
+});
+
+// #1094 with the rounds of #596: the quorum counts each provider once, in every
+// round and in the votes carried between rounds. Two URLs at one provider (one
+// host, two keys) never agree with each other into a verified span.
+describe('one provider under two URLs (#1094)', () => {
+  const asked = (step) => step.fetches.map((entry) => entry.split('@')[0]);
+  const withAlias = (rpcs, readOrder, urls) => {
+    useEndpoints(rpcs, readOrder);
+    mockRegistry.getEndpoints.mockImplementation((_chainId, role) =>
+      role === 'prover' ? ['https://prover.example'] : urls
+    );
+  };
+
+  test.each([
+    ['the default order', DEFAULT_ORDER],
+    ['a quorum-only order', QUORUM_ONLY],
+  ])('an alias is never asked as a second quorum member (%s)', async (_name, order) => {
+    withAlias({ a: 'success', b: 'down' }, order, [
+      'https://a.example',
+      'https://a.example/second-key',
+      'https://b.example',
+    ]);
+    const got = await scanOnce(logsOver(5000));
+    expect(got.source).not.toBe('quorum');
+    // The quorum asks a and b once each; Direct reuses a's answer.
+    expect(asked(got)).toEqual(['a', 'b']);
+    if (order === DEFAULT_ORDER) expect(got).toMatchObject({ result: LOGS, source: 'direct' });
+  });
+
+  test('two URLs at one provider are no quorum: Ant is told why', async () => {
+    withAlias({ a: 'success' }, QUORUM_ONLY, [
+      'https://a.example',
+      'https://a.example/second-key',
+    ]);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const got = await scanOnce(logsOver(5000));
+      expect(got.message).toContain(
+        'RPC quorum needs 2 endpoints at distinct providers (2 listed, from 1 distinct provider)'
+      );
+      expect(got.shrinks).toBe(false);
+      expect(got.fetches).toEqual([]);
+    }
+    const error = new Error(
+      'RPC quorum needs 2 endpoints at distinct providers (2 listed, from 1 distinct provider)'
+    );
+    expect(logScanQuorumMissing(error)).toBe(true);
   });
 });

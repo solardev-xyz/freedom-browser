@@ -22,15 +22,26 @@
 
 const path = require('path');
 const { pathToFileURL } = require('url');
-const { holdLoad, resumeHeldLoads } = require('./tor-held-loads');
+const { holdLoad, resumeHeldLoads, noticeHeldLoads } = require('./tor-held-loads');
 
 const ERROR_PAGE_URL = pathToFileURL(
   path.join(__dirname, '..', 'renderer', 'pages', 'error.html')
 ).href;
 
-// The error page's codes for the two notices (renderer/pages/scripts/error.js).
-const ONION_NOTICE = Object.freeze({ waiting: 'tor_starting', ask: 'tor_off' });
+// The error page's codes for its Tor notices (renderer/pages/scripts/error.js):
+// Tor on its way, Tor off (the user may start it), Tor's start failed (they
+// may try again), and Tor that can't run here at all, by
+// tor-manager.js#torWindowUnavailableReason.
+const ONION_NOTICE = Object.freeze({
+  waiting: 'tor_starting',
+  ask: 'tor_off',
+  failed: 'tor_failed',
+  disabled: 'tor_disabled',
+  missing: 'tor_missing',
+});
 const ONION_NOTICE_CODES = new Set(Object.values(ONION_NOTICE));
+// The notices a held load waits on: Tor may yet come.
+const ONION_WAITING_NOTICES = new Set(['waiting', 'ask', 'failed']);
 
 // What can carry an `.onion` host out of the machine.
 const ONION_GATED_URL = /^(https?|wss?):/i;
@@ -60,7 +71,7 @@ function onionNoticeUrl(url, notice) {
   return page.toString();
 }
 
-/** Whether `candidate` is the notice shown for `url`, in either state. */
+/** Whether `candidate` is a notice shown for `url`, in any state. */
 function isOnionNotice(candidate, url) {
   if (typeof candidate !== 'string' || !candidate.startsWith('file:')) return false;
   try {
@@ -76,10 +87,16 @@ function isOnionNotice(candidate, url) {
 }
 
 // A held-back `.onion` page load (tor-held-loads.js): it starts Tor if Tor is
-// on in Settings, and waits; otherwise the notice asks.
+// on in Settings, and waits; otherwise the notice asks. Where Tor can't run
+// (Disabled for this profile, no Arti bundled) nothing starts or turns on,
+// and the notice says why instead of waiting for a Tor that won't come.
 const ONION_HOLD = Object.freeze({
-  prepare: ({ promptWindow }) =>
-    require('./tor-manager').ensureTorForOnion({ promptWindow }) ? 'waiting' : 'ask',
+  prepare: ({ promptWindow }) => {
+    const result = require('./tor-manager').ensureTorForOnion({ promptWindow });
+    if (!result) return 'waiting';
+    return result === 'off' ? 'ask' : result;
+  },
+  waits: (notice) => ONION_WAITING_NOTICES.has(notice),
   isLive: (targetSession) => require('./tor-manager').isOnionRouteLive(targetSession),
   noticeUrl: (hold, notice) => onionNoticeUrl(hold.url, notice),
   isNotice: (url, hold) => isOnionNotice(url, hold.url),
@@ -114,8 +131,10 @@ const notifyOnionHeldBack = (details) => holdLoad(details, ONION_HOLD);
 function installOnionGate() {
   const { registerWebRequestHandler } = require('./webrequest-dispatcher');
   const { isTorSession } = require('./private/private-windows');
-  const { isOnionRouteLive, onOnionRoutingLive } = require('./tor-manager');
+  const { isOnionRouteLive, onOnionRoutingLive, onTorStartFailed } = require('./tor-manager');
   onOnionRoutingLive(resumeHeldLoads);
+  // Tor's start failed: a tab waiting for it says so, and offers a retry.
+  onTorStartFailed(() => noticeHeldLoads(ONION_HOLD, 'failed'));
   registerWebRequestHandler(
     'onBeforeRequest',
     'tor-onion-gate',
@@ -129,6 +148,7 @@ function installOnionGate() {
 }
 
 module.exports = {
+  ONION_HOLD,
   isOnionUrl,
   onionNoticeUrl,
   isOnionNotice,

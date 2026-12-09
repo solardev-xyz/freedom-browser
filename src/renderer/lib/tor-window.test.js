@@ -87,10 +87,24 @@ describe('tor-window (renderer)', () => {
     expect(mod.torBadgeView()).toEqual({ label: 'not running', tone: 'off' });
   });
 
+  test("the badge says why Tor can't run for the window (R1-M1)", () => {
+    expect(mod.torBadgeView({ status: 'stopped', torWindowUnavailable: 'disabled' })).toMatchObject(
+      { label: 'off for this profile', tone: 'off' }
+    );
+    expect(mod.torBadgeView({ status: 'error', torWindowUnavailable: 'missing' })).toMatchObject({
+      label: 'not installed',
+      tone: 'off',
+    });
+    // A Tor already up is what the window runs on, whatever the profile says now.
+    expect(mod.torBadgeView({ status: 'running', torWindowUnavailable: 'disabled' })).toEqual({
+      label: 'connected',
+      tone: 'on',
+    });
+  });
+
   test("the badge follows Tor's status updates", () => {
     let onStatus;
-    const badge = { dataset: {} };
-    const badgeState = { textContent: '', closest: () => badge };
+    const badgeState = { textContent: '', dataset: {} };
     mod.initTorWindowBadge({
       badgeState,
       tor: {
@@ -102,10 +116,10 @@ describe('tor-window (renderer)', () => {
 
     onStatus({ status: 'starting' });
     expect(badgeState.textContent).toBe('connecting…');
-    expect(badge.dataset.tone).toBe('pending');
+    expect(badgeState.dataset.tone).toBe('pending');
 
     onStatus({ status: 'running' });
     expect(badgeState.textContent).toBe('connected');
-    expect(badge.dataset.tone).toBe('on');
+    expect(badgeState.dataset.tone).toBe('on');
   });
 });
