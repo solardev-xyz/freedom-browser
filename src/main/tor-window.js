@@ -38,12 +38,11 @@
 // Starting Tor: opening a Tor window starts it (openTorWindow), and so does a
 // page load the gate holds back, should Tor have stopped since. The tab shows
 // the Tor page's "waiting for Tor" notice meanwhile, and the page it asked
-// for opens once Tor is connected (notifyHeldBack, resumeHeldBack). All of
-// that runs here in main, in one order, so a notice can't land on a page that
-// already opened.
+// for opens once Tor is connected (tor-held-loads.js, with TOR_WINDOW_HOLD).
 
 const path = require('path');
 const { pathToFileURL } = require('url');
+const { holdLoad, resumeHeldLoads } = require('./tor-held-loads');
 
 const TOR_BLOCKED_SCHEMES = ['bzz', 'ipfs', 'ipns', 'rad', 'radapi', 'web3'];
 
@@ -152,126 +151,28 @@ function makeTorWindowGate({ isTorSession, isRouteLive, onHeldBack = () => {} })
   };
 }
 
-// The main-frame navigation each Tor window tab started last, by webContents
-// id, as `{ url, seq }`: a held-back load is only shown or opened while it's
-// still the tab's. `seq` counts the tab's navigation starts, so a hold is
-// matched to the navigation it was part of, not only by its URL: a gated
-// redirect hop (or an internal rewrite, an HSTS upgrade) cancels a request
-// whose URL isn't the one the navigation started with.
-const lastNavigationStart = new Map();
-let navigationSeq = 0;
+// A held-back page load in a Tor window (tor-held-loads.js): it starts Tor,
+// turning it on if it's off, and waits on the Tor page's notice. Where Tor
+// can't run (Disabled for this profile, or no Arti bundled), the tab says so
+// instead of waiting for a Tor that won't come (torWindowUnavailableReason).
+const TOR_WINDOW_HOLD = Object.freeze({
+  prepare: ({ promptWindow }) =>
+    require('./tor-manager').ensureTorForTorWindow({ promptWindow }) || null,
+  waits: (notice) => !TOR_UNAVAILABLE_PAGE_URLS[notice],
+  isLive: (targetSession) => require('./tor-manager').isTorWindowRouteLive(targetSession),
+  noticeUrl: (_hold, notice) => TOR_UNAVAILABLE_PAGE_URLS[notice] || TOR_WAITING_PAGE_URL,
+  isNotice: (url) => isWaitingNotice(url),
+});
 
-/** The tab's latest navigation is still the one the hold came from. */
-const isHeldNavigation = (nav, hold) =>
-  Boolean(nav) && (nav.url === hold.url || (hold.seq != null && nav.seq === hold.seq));
-
-// The page load each tab had held back while Tor wasn't connected, by
-// webContents id. Only the tab's latest counts: a newer one replaces it.
-const heldBack = new Map();
-
-/** Follow a Tor window tab's main-frame navigations (webcontents-setup.js). */
-function trackTorWindowNavigation(contents) {
-  const id = contents?.id;
-  if (!id || typeof contents.on !== 'function') return;
-  contents.on('did-start-navigation', (details, url, _isInPlace, isMainFrame) => {
-    const mainFrame = details?.isMainFrame ?? isMainFrame;
-    if (mainFrame) lastNavigationStart.set(id, { url: details?.url ?? url, seq: ++navigationSeq });
-  });
-  contents.once?.('destroyed', () => {
-    lastNavigationStart.delete(id);
-    heldBack.delete(id);
-  });
-}
-
-/**
- * The gate held back a tab's page load. It is noted at once, so Tor coming up
- * right after can't miss it (resumeHeldBack); a turn later, Tor is started
- * should it have stopped, and the tab shows the waiting notice, unless the
- * load isn't pending any more: the user moved on, a newer load replaced it,
- * or Tor came up in between and it opened.
- */
-function notifyHeldBack(details) {
-  const id = details?.webContentsId;
-  if (!id || !details.url) return;
-  // Only a GET opens again by itself: a form sent again unasked could act
-  // twice, or act at all when the user has given up on it.
-  // The gate runs after the navigation's did-start-navigation, so this is the
-  // navigation the request belongs to, whether it's its first URL or a hop.
-  const hold = {
-    url: details.url,
-    seq: lastNavigationStart.get(id)?.seq ?? null,
-    reopen: (details.method || 'GET') === 'GET',
-    waiting: false,
-  };
-  heldBack.set(id, hold);
-  setImmediate(() => showHeldBack(id, hold));
-}
-
-function showHeldBack(id, hold) {
-  const { BrowserWindow, webContents } = require('electron');
-  const { ensureTorForTorWindow, isTorWindowRouteLive } = require('./tor-manager');
-  const guest = webContents.fromId(id);
-  if (!guest || guest.isDestroyed()) {
-    heldBack.delete(id);
-    return;
-  }
-  const host = guest.hostWebContents;
-  const unavailable = ensureTorForTorWindow({
-    promptWindow: host && !host.isDestroyed() ? BrowserWindow.fromWebContents(host) : null,
-  });
-  if (heldBack.get(id) !== hold) return;
-  if (!isHeldNavigation(lastNavigationStart.get(id), hold)) {
-    heldBack.delete(id);
-    return;
-  }
-  // Tor can't run here (Disabled for this profile, or no Arti bundled): say
-  // so rather than wait for a Tor that won't come.
-  const unavailablePage = unavailable && TOR_UNAVAILABLE_PAGE_URLS[unavailable];
-  if (unavailablePage) {
-    heldBack.delete(id);
-    guest.loadURL(unavailablePage).catch(() => {});
-    return;
-  }
-  if (hold.reopen && isTorWindowRouteLive(guest.session)) {
-    heldBack.delete(id);
-    guest.loadURL(hold.url).catch(() => {});
-    return;
-  }
-  if (hold.reopen) hold.waiting = true;
-  else heldBack.delete(id);
-  guest.loadURL(TOR_WAITING_PAGE_URL).catch(() => {});
-}
-
-/**
- * Tor windows are routed through a running Tor again: open what each tab held
- * back, if the tab is still on that load or on the notice shown for it. A tab
- * the user has sent somewhere else since keeps its page.
- */
-function resumeHeldBack() {
-  const { webContents } = require('electron');
-  const { isTorWindowRouteLive } = require('./tor-manager');
-  for (const [id, hold] of heldBack) {
-    const guest = webContents.fromId(id);
-    const latest = lastNavigationStart.get(id);
-    const pending =
-      isHeldNavigation(latest, hold) || (hold.waiting && isWaitingNotice(latest?.url));
-    if (!guest || guest.isDestroyed() || !pending) {
-      heldBack.delete(id);
-      continue;
-    }
-    // A form waits for showHeldBack's notice, and isn't sent again.
-    if (!hold.reopen || !isTorWindowRouteLive(guest.session)) continue;
-    heldBack.delete(id);
-    guest.loadURL(hold.url).catch(() => {});
-  }
-}
+/** The gate held back a Tor window tab's page load. */
+const notifyHeldBack = (details) => holdLoad(details, TOR_WINDOW_HOLD);
 
 /** Register the gate; before attachWebRequestDispatcher, first in the chain. */
 function installTorWindowGate() {
   const { registerWebRequestHandler } = require('./webrequest-dispatcher');
   const { isTorSession } = require('./private/private-windows');
   const { isTorWindowRouteLive, onTorWindowsLive } = require('./tor-manager');
-  onTorWindowsLive(resumeHeldBack);
+  onTorWindowsLive(resumeHeldLoads);
   registerWebRequestHandler(
     'onBeforeRequest',
     'tor-window-gate',
@@ -310,9 +211,7 @@ async function openTorWindow(initialUrl = null) {
 
 module.exports = {
   openTorWindow,
-  trackTorWindowNavigation,
   notifyHeldBack,
-  resumeHeldBack,
   TOR_WAITING_PAGE_URL,
   TOR_UNAVAILABLE_PAGE_URLS,
   makeTorWindowGate,
