@@ -41,7 +41,7 @@ function crashDuringChange(dir, step) {
 async function opensWith(dir, password) {
   vault.lockVault();
   await vault.unlockVault(dir, password, 0);
-  const mnemonic = vault.getMnemonic();
+  const mnemonic = vault.getSeedSecret()?.mnemonic;
   vault.lockVault();
   return mnemonic;
 }

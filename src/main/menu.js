@@ -8,6 +8,7 @@ const {
   createMainWindow,
 } = require('./windows/mainWindow');
 const { createPrivateWindow, isPrivateWebContents } = require('./private/private-windows');
+const { openTorWindow } = require('./tor-window');
 const {
   checkForUpdates,
   getInstallRelaunchMode,
@@ -21,6 +22,11 @@ const { getEffectiveAccelerator, getAliasAccelerators } = require('../shared/sho
 const { loadSettings, onSettingsChanged } = require('./settings-store');
 const { getRecentHistory, onHistoryChanged } = require('./history');
 const { getCachedFavicon } = require('./favicons');
+const {
+  isToolbarsHidden,
+  toggleToolbarsHidden,
+  onToolbarsHiddenChanged,
+} = require('./browser-fullscreen');
 
 // Every menu accelerator comes from the shared shortcut registry
 // (src/shared/shortcuts.js) — menu.test.js rejects accelerator literals in
@@ -260,6 +266,9 @@ let newTabMenuItem = null;
 let closeTabMenuItem = null;
 let toggleBookmarkBarMenuItem = null;
 let isFullScreen = false;
+// Whether the window the user is in has its toolbars hidden; picks the
+// View → Show/Hide Toolbars label, so a change rebuilds the menu.
+let toolbarsHidden = false;
 
 function updateTabMenuItems() {
   const hasWindows = BrowserWindow.getAllWindows().length > 0;
@@ -394,6 +403,15 @@ function buildFileSubmenu(isMac) {
         createPrivateWindow();
       },
     },
+    {
+      id: 'new-tor-window',
+      label: 'New Tor Window',
+      accelerator: acc('window.newTor'),
+      click: () => {
+        log.info('[menu] New Tor Window clicked');
+        openTorWindow();
+      },
+    },
     { type: 'separator' },
     buildCloseWindowMenuItem()
   );
@@ -405,7 +423,11 @@ function buildFileSubmenu(isMac) {
   return submenu;
 }
 
-function buildViewSubmenu({ isFullScreen: fullScreen, showAppDevtools }) {
+function buildViewSubmenu({
+  isFullScreen: fullScreen,
+  toolbarsHidden: hidden = false,
+  showAppDevtools,
+}) {
   const submenu = [
     {
       id: 'reload',
@@ -495,6 +517,15 @@ function buildViewSubmenu({ isFullScreen: fullScreen, showAppDevtools }) {
         if (win) {
           win.setFullScreen(!win.isFullScreen());
         }
+      },
+    },
+    {
+      id: 'hide-toolbars',
+      label: hidden ? 'Show Toolbars' : 'Hide Toolbars',
+      accelerator: acc('view.hideToolbars'),
+      click: () => {
+        const win = getTargetWindow();
+        if (win) toggleToolbarsHidden(win);
       },
     },
     { type: 'separator' },
@@ -958,7 +989,7 @@ function buildEditMenuEntry(isMac) {
 }
 
 function buildSharedMenuEntries(ctx) {
-  const { isMac, isFullScreen: fullScreen, isPackaged, historyData } = ctx;
+  const { isMac, isFullScreen: fullScreen, toolbarsHidden: hidden, isPackaged, historyData } = ctx;
 
   return [
     { label: 'File', submenu: buildFileSubmenu(isMac) },
@@ -967,6 +998,7 @@ function buildSharedMenuEntries(ctx) {
       label: 'View',
       submenu: buildViewSubmenu({
         isFullScreen: fullScreen,
+        toolbarsHidden: hidden,
         showAppDevtools: !isPackaged,
       }),
     },
@@ -991,6 +1023,7 @@ function buildApplicationMenuTemplate({
   platform = process.platform,
   updateMenuItems,
   isFullScreen: fullScreen = false,
+  toolbarsHidden: hidden = false,
   isPackaged = app.isPackaged,
   historyData = collectHistoryMenuData(),
 } = {}) {
@@ -999,6 +1032,7 @@ function buildApplicationMenuTemplate({
     updateMenuItems,
     isMac: platform === 'darwin',
     isFullScreen: fullScreen,
+    toolbarsHidden: hidden,
     isPackaged,
     historyData,
   };
@@ -1034,6 +1068,7 @@ function setupApplicationMenu() {
   const template = buildApplicationMenuTemplate({
     updateMenuItems,
     isFullScreen,
+    toolbarsHidden,
     isPackaged: app.isPackaged,
     historyData,
   });
@@ -1068,7 +1103,7 @@ function setupApplicationMenu() {
 }
 
 // Last renderer-pushed dynamic state, re-applied after any menu rebuild
-// (shortcut remap, fullscreen label flip) — rebuilt items otherwise reset
+// (shortcut remap, fullscreen or toolbars label flip) — rebuilt items otherwise reset
 // to template defaults until the renderer's next push.
 let lastTabState = null;
 let lastBookmarkBarEnabled = null;
@@ -1255,8 +1290,23 @@ app.on('browser-window-created', (_event, win) => {
   });
 });
 
+// View → Show/Hide Toolbars names the action for the window the user is in.
+// macOS does not repaint a changed label, so a flip rebuilds the menu, as
+// the Full Screen label does.
+function updateToolbarsMenuItem() {
+  const win = getTargetWindow();
+  const hidden = Boolean(win && isToolbarsHidden(win));
+  if (toolbarsHidden !== hidden) {
+    toolbarsHidden = hidden;
+    setupApplicationMenu();
+  }
+}
+
+onToolbarsHiddenChanged(updateToolbarsMenuItem);
+
 // Back/Forward and the tab rows follow the window the user is in.
 app.on('browser-window-focus', (_event, win) => {
+  updateToolbarsMenuItem();
   const state = win ? tabStateByWindow.get(win.id) : null;
   if (state) applyTabState(state);
 });

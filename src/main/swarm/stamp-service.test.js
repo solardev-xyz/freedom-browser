@@ -35,7 +35,13 @@ jest.mock('./ant-storage-api', () => ({
   getStamps: (...args) => mockRawStamps(...args),
 }));
 
-const { normalizeBatch, registerSwarmIpc } = require('./stamp-service');
+// The origins that added batches with swarm_addBatch (#1406).
+const mockFunders = new Map();
+jest.mock('./swarm-permissions', () => ({
+  findStorageBatchOrigin: (batchId) => mockFunders.get(batchId) ?? null,
+}));
+
+const { getStamps, normalizeBatch, registerSwarmIpc } = require('./stamp-service');
 
 // Register handlers once
 registerSwarmIpc();
@@ -75,12 +81,17 @@ describe('stamp-service', () => {
         depth: 22,
         usable: true,
         pending: false,
+        propagating: false,
+        expired: false,
         isMutable: true,
         sizeBytes: 7_730_000_000,
         remainingBytes: 5_758_850_000,
         usagePercent: 26,
         ttlSeconds: 2592000,
         expiresApprox: '2026-04-14T00:00:00.000Z',
+        relay: null,
+        fullness: 0.255,
+        stampedChunks: null,
       });
     });
 
@@ -113,40 +124,92 @@ describe('stamp-service', () => {
         depth: null,
         usable: false,
         pending: false,
+        propagating: false,
+        expired: false,
         isMutable: false,
         sizeBytes: 1000,
         remainingBytes: 500,
         usagePercent: 50,
         ttlSeconds: 86400,
         expiresApprox: null,
+        relay: null,
+        fullness: 0.5,
+        stampedChunks: null,
       });
     });
 
     // bee-js drops `exists` and `propagating` and clamps an expired batchTTL
     // to 1, so these batches look alike to it; the node's raw entry decides.
+    // `propagating` is the strict read (the node says so); `expired` comes
+    // from the raw TTL / exists, never from bee-js's clamped duration.
     test.each([
       [
         'propagating (Ant v0.5.52+)',
         { usable: false, propagating: true, exists: true, batchTTL: 2592000 },
-        true,
+        { pending: true, propagating: true, expired: false },
+      ],
+      [
+        'propagating, not yet on chain',
+        { usable: false, propagating: true, exists: false, batchTTL: 0 },
+        { pending: true, propagating: true, expired: false },
       ],
       [
         'rejected by peers',
         { usable: false, propagating: false, exists: true, batchTTL: 2592000 },
-        false,
+        { pending: false, propagating: false, expired: false },
       ],
-      ['expired', { usable: false, propagating: false, exists: true, batchTTL: 0 }, false],
-      ['not on chain', { usable: false, propagating: false, exists: false, batchTTL: -1 }, false],
+      [
+        'expired',
+        { usable: false, propagating: false, exists: true, batchTTL: 0 },
+        { pending: false, propagating: false, expired: true },
+      ],
+      [
+        'not on chain',
+        { usable: false, propagating: false, exists: false, batchTTL: -1 },
+        { pending: false, propagating: false, expired: true },
+      ],
       [
         'awaiting confirmations (no flag)',
         { usable: false, exists: true, batchTTL: 2592000 },
-        true,
+        { pending: true, propagating: false, expired: false },
       ],
-      ['expired (no flag)', { usable: false, exists: true, batchTTL: 0 }, false],
-      ['not on chain (no flag)', { usable: false, exists: false, batchTTL: -1 }, false],
-    ])('a not-usable batch the node reports as %s: pending is %s', (_, raw, pending) => {
+      [
+        'expired (no flag)',
+        { usable: false, exists: true, batchTTL: 0 },
+        { pending: false, propagating: false, expired: true },
+      ],
+      [
+        'not on chain (no flag)',
+        { usable: false, exists: false, batchTTL: -1 },
+        { pending: false, propagating: false, expired: true },
+      ],
+    ])('a not-usable batch the node reports as %s', (_, raw, expected) => {
       const beeJs = makeBatch({ usable: false, duration: { toSeconds: () => 1 } });
-      expect(normalizeBatch(beeJs, raw).pending).toBe(pending);
+      const batch = normalizeBatch(beeJs, raw);
+      expect(batch).toMatchObject(expected);
+      // bee-js's clamp: the TTL alone can't tell an expired batch.
+      expect(batch.ttlSeconds).toBe(1);
+    });
+
+    // freedom-hq/pinnow#17: what was stored (Ant's count) apart from how
+    // full the fullest bucket is (bee-js's usage).
+    test("reads the node's stamped-chunk count, and how full the fullest bucket is", () => {
+      const batch = makeBatch({ depth: 20, usage: 1 / 16 });
+      expect(normalizeBatch(batch, { usable: true, stampedChunks: 10 })).toMatchObject({
+        stampedChunks: 10,
+        fullness: 1 / 16,
+      });
+      for (const stampedChunks of [undefined, null, -1, 1.5, '10']) {
+        expect(normalizeBatch(batch, { usable: true, stampedChunks }).stampedChunks).toBeNull();
+      }
+      expect(normalizeBatch(batch).stampedChunks).toBeNull();
+    });
+
+    test('without a raw entry a batch is neither propagating nor expired', () => {
+      expect(normalizeBatch(makeBatch({ usable: false }))).toMatchObject({
+        propagating: false,
+        expired: false,
+      });
     });
 
     test('a not-usable batch without a raw entry is not pending', () => {
@@ -188,13 +251,36 @@ describe('stamp-service', () => {
         depth: 22,
         usable: true,
         pending: false,
+        propagating: false,
+        expired: false,
         isMutable: false,
         sizeBytes: 7_730_000_000,
         remainingBytes: 5_758_850_000,
         usagePercent: 26,
         ttlSeconds: 2592000,
         expiresApprox: '2026-04-14T00:00:00.000Z',
+        relay: null,
+        fullness: 0.255,
+        stampedChunks: null,
+        fundedBy: null,
       });
+    });
+
+    test('a batch a site added names that site as its funder (#1406)', async () => {
+      mockGetPostageBatches.mockResolvedValue([
+        makeBatch({ batchID: makeBatchId('AA11') }),
+        makeBatch({ batchID: makeBatchId('bb22') }),
+      ]);
+      mockFunders.set('aa11', 'https://storage.example');
+      try {
+        const result = await invokeIpc('swarm:get-stamps');
+        expect(result.stamps.map((b) => [b.batchId, b.fundedBy])).toEqual([
+          ['AA11', 'https://storage.example'],
+          ['bb22', null],
+        ]);
+      } finally {
+        mockFunders.clear();
+      }
     });
 
     test('swarm:get-stamps reads pending from the raw /stamps entry with the same ID', async () => {
@@ -217,6 +303,20 @@ describe('stamp-service', () => {
         ['aa11', true],
         ['bb22', false],
       ]);
+    });
+
+    // The Swarm provider's storage status reads the same list in main
+    // (swarm-provider-ipc.js), with each batch's relay from Ant's /stamps.
+    test('getStamps is the same list for main, with the relay a batch uploads through', async () => {
+      mockGetPostageBatches.mockResolvedValue([makeBatch()]);
+      mockRawStamps.mockResolvedValue({
+        ok: true,
+        data: { stamps: [{ batchID: 'abc123', usable: true, relay: 'wss://relay.example/chunks/stream' }] },
+      });
+
+      const stamps = await getStamps();
+      expect(stamps).toEqual((await invokeIpc('swarm:get-stamps')).stamps);
+      expect(stamps[0]).toMatchObject({ batchId: 'abc123', relay: 'wss://relay.example/chunks/stream' });
     });
 
     test('swarm:get-stamps still lists batches when the raw /stamps read fails', async () => {

@@ -25,6 +25,7 @@
 @import './styles/link-status.css';
 @import './styles/swipe-navigation.css';
 @import './styles/permissions.css';
+@import './styles/screen-share.css';
 @import './styles/gateway-offer.css';
 @import './styles/markdown-toggle.css';
 @import './styles/find-bar.css';
@@ -39,3 +40,4 @@
 @import './styles/light-theme.css';
 /* Last: private-window tokens must out-cascade the theme files. */
 @import './styles/private.css';
+@import './styles/tor.css';

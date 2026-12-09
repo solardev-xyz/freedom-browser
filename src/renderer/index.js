@@ -80,6 +80,7 @@ import { initMenuBackdrop } from './lib/menu-backdrop.js';
 import { initLinkStatus } from './lib/link-status.js';
 import { initSitePermissionsUi, closePermissionPopover } from './lib/site-permissions-ui.js';
 import { initPasskeyChooserUi } from './lib/passkey-chooser-ui.js';
+import { initScreenSharePicker } from './lib/screen-share-picker.js';
 import { initPopupBlockerUi, closePopupBlockedPopover } from './lib/popup-blocker-ui.js';
 import { initGatewayOfferUi, closeGatewayOfferPopover } from './lib/gateway-offer-ui.js';
 import { initMarkdownViewUi } from './lib/markdown-view-ui.js';
@@ -100,7 +101,8 @@ import { initRadicleConsent } from './lib/radicle-consent.js';
 import { initRadicleAlias } from './lib/radicle-alias.js';
 import { initWalletUi, openPublishSetupFromPage } from './lib/wallet-ui.js';
 import { attachSubmenuHover } from './lib/submenu-hover.js';
-import { isPrivateWindow } from './lib/private-mode.js';
+import { isPrivateWindow, isTorWindow } from './lib/private-mode.js';
+import { initTorWindowBadge } from './lib/tor-window.js';
 import { bindHoverTooltip } from './lib/hover-tooltip.js';
 import { initShortcuts } from './lib/shortcuts.js';
 import { initPopoverBounds } from './lib/popover-bounds.js';
@@ -118,7 +120,17 @@ initTheme();
 if (isPrivateWindow()) {
   document.body.classList.add('private-window');
   const privateBadge = document.getElementById('private-badge');
-  if (privateBadge) privateBadge.hidden = false;
+  // A Tor window (#473) shows its own badge, with Tor's state, instead.
+  if (privateBadge) privateBadge.hidden = isTorWindow();
+}
+if (isTorWindow()) {
+  document.body.classList.add('tor-window');
+  const torBadge = document.getElementById('tor-badge');
+  if (torBadge) torBadge.hidden = false;
+  initTorWindowBadge({
+    badgeState: document.getElementById('tor-badge-state'),
+    tor: window.tor,
+  });
 }
 
 let closeProfileMenu = () => {};
@@ -909,10 +921,12 @@ window.addEventListener('DOMContentLoaded', async () => {
   initBrowserFullscreen({
     setSidebarConcealed: setFullscreenConcealed,
     closeMenus: closeAllOverlays,
+    subscribeTabs: subscribeTabPresentation,
   }); // Full screen hides the chrome (#78)
   initNavigation(); // Sets up event handler with tabs module
   initSitePermissionsUi(); // Permission prompt + address-bar indicator
   initPasskeyChooserUi(); // Passkey chooser (#5)
+  initScreenSharePicker(); // Screen sharing picker (#951)
   initPopupBlockerUi(); // Pop-up-blocked address-bar icon (#442)
   // "Open without gateway" pill (#70). Before initTabs, so the first tab's
   // webview is watched too. The pill's open is a chrome action on the active

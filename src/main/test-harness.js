@@ -433,6 +433,10 @@ const profileLaunches = [];
 // installUpdaterRecorder / updater.js).
 const updaterRequests = [];
 
+// Tor starts a Tor window asked for, recorded instead of run once a spec calls
+// recordTorWindowStarts (tor-manager.js#ensureTorForTorWindow).
+let torWindowStarts = 0;
+
 function resetProfileLaunches() {
   profileLaunches.length = 0;
 }
@@ -469,6 +473,49 @@ function installExternalProtocolRecorder() {
       log.info(`[test-harness] recorded external open (${String(url).split(':')[0]}:)`);
     },
     appNameFor: (scheme) => externalHandlers.get(scheme) || '',
+  };
+}
+
+// Screen sharing (#951): the picker's windows and screens, and macOS's Screen
+// Recording state, answered from here, so a test run never lists or records a
+// real desktop. A thumbnail is a data URL, as the picker receives it.
+const screenShareThumbnail = (label, fill) =>
+  'data:image/svg+xml,' +
+  encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180">` +
+      `<rect width="320" height="180" fill="${fill}"/>` +
+      `<text x="160" y="96" font-family="sans-serif" font-size="20" fill="#fff" ` +
+      `text-anchor="middle">${label}</text></svg>`
+  );
+const DEFAULT_SCREEN_SHARE_SOURCES = {
+  window: [
+    { id: 'window:101:0', name: 'Notes', thumbnail: screenShareThumbnail('Notes', '#3b6ea5') },
+    {
+      id: 'window:102:0',
+      name: 'Terminal',
+      thumbnail: screenShareThumbnail('Terminal', '#2f4f4f'),
+    },
+  ],
+  screen: [
+    { id: 'screen:1:0', name: 'Screen 1', thumbnail: screenShareThumbnail('Screen 1', '#5b4a8b') },
+  ],
+};
+const screenShareSources = new Map();
+let screenShareAccess = 'granted';
+
+function resetScreenShareStub() {
+  screenShareSources.clear();
+  for (const [kind, sources] of Object.entries(DEFAULT_SCREEN_SHARE_SOURCES)) {
+    screenShareSources.set(kind, sources);
+  }
+  screenShareAccess = 'granted';
+}
+
+function installScreenShareStub() {
+  resetScreenShareStub();
+  globalThis.__FREEDOM_TEST_SCREEN_SHARE__ = {
+    sources: (kind) => (screenShareSources.get(kind) || []).map((source) => ({ ...source })),
+    screenRecordingAccess: () => screenShareAccess,
   };
 }
 
@@ -776,9 +823,16 @@ const answerEnsFixture = async (fixture) => {
   return result;
 };
 
+// The real handlers refuse a Tor window (#473, tor-window.js); the harness's
+// stand-ins do too, so a spec sees what a user gets.
+const fromTorWindow = (event) =>
+  require('./private/private-windows').isTorWebContents(event?.sender);
+
 function overrideEnsIpc() {
-  replaceHandler(IPC.ENS_RESOLVE, async (_event, payload = {}) => {
+  const { TOR_NAME_LOOKUP_REFUSAL } = require('./tor-window');
+  replaceHandler(IPC.ENS_RESOLVE, async (event, payload = {}) => {
     const name = (payload?.name || '').trim().toLowerCase();
+    if (fromTorWindow(event)) return { ...TOR_NAME_LOOKUP_REFUSAL, name };
     if (!name) {
       return { type: 'not_found', name: '', reason: 'EMPTY' };
     }
@@ -812,6 +866,7 @@ function overrideEnsIpc() {
         if (ensFixtures.has(key)) return answerEnsFixture(ensFixtures.get(key));
         return { type: 'not_found', name: key, reason: 'NO_FIXTURE' };
       },
+      isTorSender: (sender) => fromTorWindow({ sender }),
     })
   );
 
@@ -819,8 +874,9 @@ function overrideEnsIpc() {
   // never collide — so a spec drives both name systems through
   // `setEnsFixture`. Without this override a harness spec that navigates to
   // a `.tez` name would reach out to the real public Tezos RPCs.
-  replaceHandler(IPC.TEZOS_DOMAINS_RESOLVE, async (_event, payload = {}) => {
+  replaceHandler(IPC.TEZOS_DOMAINS_RESOLVE, async (event, payload = {}) => {
     const name = (payload?.name || '').trim().toLowerCase();
+    if (fromTorWindow(event)) return { ...TOR_NAME_LOOKUP_REFUSAL, system: 'tezos' };
     if (!name) {
       return { type: 'not_found', reason: 'EMPTY', system: 'tezos' };
     }
@@ -837,8 +893,11 @@ function overrideProbeIpc() {
   const stubProbes = new Map();
   let nextId = 1;
 
-  replaceHandler(IPC.BZZ_START_PROBE, (_event, payload = {}) => {
+  replaceHandler(IPC.BZZ_START_PROBE, (event, payload = {}) => {
     const { hash } = payload;
+    if (fromTorWindow(event)) {
+      return failure('TOR_WINDOW', "Swarm content doesn't open in Tor windows");
+    }
     if (typeof hash !== 'string' || !hash) {
       return failure('INVALID_HASH', 'Missing hash');
     }
@@ -1216,6 +1275,16 @@ function exposeGlobalShim(agentRuntime) {
       if (appName) externalHandlers.set(scheme, appName);
       else externalHandlers.delete(scheme);
     },
+    // Screen sharing (#951, see installScreenShareStub): the windows or
+    // screens the picker lists, and macOS's Screen Recording state
+    // ('granted', 'denied', …), which every platform then reports.
+    setScreenShareSources: (kind, sources) => {
+      screenShareSources.set(kind, Array.isArray(sources) ? sources : []);
+    },
+    setScreenRecordingAccess: (access) => {
+      screenShareAccess = access || 'granted';
+    },
+    resetScreenShare: resetScreenShareStub,
     // Update state (#87). `dispatchUpdate` drives the real state machine in
     // updater.js through the same entry point electron-updater's events use
     // (e.g. { type: 'supported' }, { type: 'progress', percent: 42 }), so the
@@ -1239,6 +1308,15 @@ function exposeGlobalShim(agentRuntime) {
       release?.();
       return Boolean(release);
     },
+    // Tor windows (#473) start Tor by themselves. A spec that checks one with
+    // Tor not running records those starts instead of spawning Arti.
+    recordTorWindowStarts: () => {
+      torWindowStarts = 0;
+      globalThis.__FREEDOM_TEST_TOR_WINDOW_START__ = () => {
+        torWindowStarts += 1;
+      };
+    },
+    torWindowStarts: () => torWindowStarts,
     updaterRequests: () => [...updaterRequests],
     clearUpdaterRequests: () => {
       updaterRequests.length = 0;
@@ -1272,6 +1350,7 @@ function installTestHarness({ defaultSession, agentRuntime }) {
   installProfileFocusSimulator();
   installProfileDeleteSimulator();
   installExternalProtocolRecorder();
+  installScreenShareStub();
   installUpdaterRecorder();
   exposeGlobalShim(agentRuntime);
   return true;

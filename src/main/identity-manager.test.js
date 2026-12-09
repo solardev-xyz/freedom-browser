@@ -326,7 +326,7 @@ describe('identity-manager ledger accounts', () => {
       userDataDir: tmpDir,
       extraMocks: {
         [require.resolve('./identity')]: () => ({
-          getMnemonic: jest.fn(() => null), // vault locked — ledger ops must not need it
+          getSeedSecret: jest.fn(() => null), // vault locked — ledger ops must not need it
           isUnlocked: jest.fn(() => false),
           vaultExists: jest.fn(async () => vaultPresent),
         }),
@@ -424,7 +424,7 @@ describe('identity-manager ledger accounts', () => {
       userDataDir: tmpDir,
       extraMocks: {
         [require.resolve('./identity')]: () => ({
-          getMnemonic: jest.fn(() => null),
+          getSeedSecret: jest.fn(() => null),
           isUnlocked: jest.fn(() => false),
         }),
         [require.resolve('./wallet/ledger/transport')]: () => ({ readAddresses: device.readAddresses }),
@@ -850,7 +850,7 @@ describe('identity-manager safe accounts', () => {
       userDataDir: tmpDir,
       extraMocks: {
         [require.resolve('./identity')]: () => ({
-          getMnemonic: jest.fn(() => null), // vault locked — safe ops must not need it
+          getSeedSecret: jest.fn(() => null), // vault locked — safe ops must not need it
           isUnlocked: jest.fn(() => false),
         }),
         [require.resolve('./wallet/ledger/transport')]: () => ({ readAddresses: device.readAddresses }),
@@ -1215,7 +1215,7 @@ describe('identity-manager wallet index allocation', () => {
       extraMocks: {
         [require.resolve('./wallet/ledger/transport')]: () => ({ readAddresses: device.readAddresses }),
         [require.resolve('./identity')]: () => ({
-          getMnemonic: jest.fn(() => 'test mnemonic'),
+          getSeedSecret: jest.fn(() => 'test mnemonic'),
           isUnlocked: jest.fn(() => true),
           deriveUserWallet: jest.fn((_mnemonic, index) => ({
             address: `0xderived${index}`,
@@ -1367,7 +1367,7 @@ describe('identity-manager wallets at an explicit path', () => {
       extraMocks: {
         [require.resolve('./identity')]: () => ({
           ...derivation,
-          getMnemonic: jest.fn(() => mnemonic),
+          getSeedSecret: jest.fn(() => mnemonic),
           isUnlocked: jest.fn(() => mnemonic !== null),
           exportPrivateKey: jest.fn((index, walletPath) =>
             walletPath
@@ -1574,6 +1574,293 @@ describe('identity-manager wallets at an explicit path', () => {
  * The lazily-loaded `./identity` module is mocked so the test exercises the
  * orchestration/branch logic without real key derivation or node binaries.
  */
+describe('identity-manager seeds with a passphrase', () => {
+  // The real vault and derivation, so this fails if any key misses the passphrase.
+  const MNEMONIC =
+    'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
+  const PASSPHRASE = 'TREZOR';
+  const SECRET = { mnemonic: MNEMONIC, passphrase: PASSPHRASE };
+  const PASSWORD = 'password-for-tests';
+  const MAIN_ADDRESS = '0x9c32F71D4DB8Fb9e1A58B0a80dF79935e7256FA6';
+  const METAMASK_2_PATH = "m/44'/60'/0'/0/2";
+
+  let tmpDir;
+  let envSnapshot;
+  let identityManager;
+  let identity;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-manager-passphrase-'));
+    envSnapshot = snapshotEnv();
+    process.env.FREEDOM_IDENTITY_DATA = tmpDir;
+    identity = jest.requireActual('./identity');
+    identity.lockVault();
+    identityManager = loadMainModule(require.resolve('./identity-manager'), {
+      userDataDir: tmpDir,
+      extraMocks: {
+        [require.resolve('./identity')]: () => identity,
+        [require.resolve('./swarm/feed-store')]: () => ({
+          getEthereumWalletIdentityReferences: jest.fn(() => []),
+        }),
+      },
+    }).mod;
+  });
+
+  afterEach(() => {
+    identity.lockVault();
+    restoreEnv(envSnapshot);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function readVaultMeta() {
+    return JSON.parse(fs.readFileSync(path.join(tmpDir, 'vault-meta.json'), 'utf-8'));
+  }
+
+  function vaultFileExists() {
+    return fs.existsSync(path.join(tmpDir, 'identity-vault.json'));
+  }
+
+  function importWithPassphrase(options = {}) {
+    return identityManager.importExistingMnemonic(PASSWORD, MNEMONIC, true, {
+      passphrase: PASSPHRASE,
+      ...options,
+    });
+  }
+
+  async function expectEveryKeyFromThePassphrase() {
+    const expected = identity.deriveAllKeys(SECRET);
+    const words = identity.deriveAllKeys(MNEMONIC);
+
+    expect(expected.userWallet.address).toBe(MAIN_ADDRESS);
+    expect(words.userWallet.address).not.toBe(MAIN_ADDRESS);
+
+    // What the nodes are given: the Swarm wallet, Radicle and IPFS keys.
+    const hex = (bytes) => Buffer.from(bytes).toString('hex');
+    const nodeKeys = identityManager.getDerivedKeys();
+    expect(nodeKeys.userWallet.address).toBe(MAIN_ADDRESS);
+    expect(nodeKeys.beeWallet.privateKey).toBe(expected.beeWallet.privateKey);
+    expect(hex(nodeKeys.radicleKey.privateKey)).toBe(hex(expected.radicleKey.privateKey));
+    expect(hex(nodeKeys.ipfsKey.privateKey)).toBe(hex(expected.ipfsKey.privateKey));
+
+    expect((await identityManager.getUserWalletKey(0)).address).toBe(MAIN_ADDRESS);
+    expect(await identityManager.exportPrivateKeyForAccount(0)).toBe(
+      expected.userWallet.privateKey
+    );
+    const publisherKey = await identityManager.getPublisherKey(0);
+    expect(publisherKey.address).toBe(identity.derivePublisherKey(SECRET, 0).address);
+    expect(publisherKey.address).not.toBe(identity.derivePublisherKey(MNEMONIC, 0).address);
+    // Site publisher keys follow the active wallet: the whole seed, passphrase
+    // included, never the words alone (#1155).
+    const sitePublisherKey = await identityManager.getSitePublisherKey('myapp.eth', 1);
+    expect(sitePublisherKey.address).toBe(
+      identity.deriveSitePublisherKey(SECRET, 'myapp.eth', 1).address
+    );
+    expect(sitePublisherKey.address).not.toBe(
+      identity.deriveSitePublisherKey(MNEMONIC, 'myapp.eth', 1).address
+    );
+    // Page encryption keys come from the whole seed too, never the words alone.
+    const siteKey = await identityManager.getSiteEncryptionKey('myapp.eth');
+    expect(siteKey.privateKey).toBe(
+      identity.deriveSiteEncryptionKey(SECRET, 'myapp.eth').privateKey
+    );
+    expect(siteKey.privateKey).not.toBe(
+      identity.deriveSiteEncryptionKey(MNEMONIC, 'myapp.eth').privateKey
+    );
+    expect(await identityManager.exportRecoveryPhrase()).toEqual(SECRET);
+    expect(readVaultMeta().addresses).toEqual({
+      userWallet: MAIN_ADDRESS,
+      beeWallet: expected.beeWallet.address,
+    });
+  }
+
+  test('import derives every key from the words and the passphrase', async () => {
+    await expect(importWithPassphrase()).resolves.toEqual({ wallet: null });
+
+    await expectEveryKeyFromThePassphrase();
+  });
+
+  test('the same keys come back after a lock and unlock', async () => {
+    await importWithPassphrase();
+    await identityManager.lockVault();
+
+    await identityManager.unlockVault(PASSWORD);
+
+    await expectEveryKeyFromThePassphrase();
+  });
+
+  test('the same keys come back after changing the vault password', async () => {
+    await importWithPassphrase();
+    await identityManager.changeVaultPassword(PASSWORD, 'another-password');
+    await identityManager.lockVault();
+
+    await identityManager.unlockVault('another-password');
+
+    await expectEveryKeyFromThePassphrase();
+  });
+
+  test('accounts added later use the passphrase too', async () => {
+    await importWithPassphrase();
+
+    const next = await identityManager.createDerivedWallet('Next');
+    expect(next.address).toBe(identity.deriveUserWallet(SECRET, next.index).address);
+
+    const byPath = await identityManager.addWalletAtPath('By path', METAMASK_2_PATH);
+    const expected = identity.deriveWalletAtPath(SECRET, METAMASK_2_PATH);
+    expect(byPath.address).toBe(expected.address);
+    expect((await identityManager.getUserWalletKey(byPath.index)).privateKey).toBe(
+      expected.privateKey
+    );
+
+    const wallets = await identityManager.getDerivedWallets();
+    expect(wallets.map((wallet) => wallet.address)).toEqual([
+      MAIN_ADDRESS,
+      next.address,
+      byPath.address,
+    ]);
+  });
+
+  test('an import with no passphrase opens the words-only wallet at vault version 1', async () => {
+    await identityManager.importExistingMnemonic(PASSWORD, MNEMONIC);
+
+    const words = identity.deriveAllKeys(MNEMONIC);
+    expect((await identityManager.getUserWalletKey(0)).address).toBe(words.userWallet.address);
+    expect(await identityManager.exportRecoveryPhrase()).toEqual({
+      mnemonic: MNEMONIC,
+      passphrase: '',
+    });
+    const file = JSON.parse(fs.readFileSync(path.join(tmpDir, 'identity-vault.json'), 'utf-8'));
+    expect(file.version).toBe(1);
+  });
+
+  describe('importing at a chosen path', () => {
+    test('adds the account next to the main wallet and makes it active', async () => {
+      const { wallet, pathAccountError } = await importWithPassphrase({ path: METAMASK_2_PATH });
+      expect(pathAccountError).toBeUndefined();
+      const expected = identity.deriveWalletAtPath(SECRET, METAMASK_2_PATH);
+
+      expect(wallet).toMatchObject({
+        type: 'mnemonic',
+        path: METAMASK_2_PATH,
+        address: expected.address,
+      });
+      expect(readVaultMeta().activeWalletIndex).toBe(wallet.index);
+      expect(await identityManager.getActiveWalletAddress()).toBe(expected.address);
+
+      const wallets = await identityManager.getDerivedWallets();
+      expect(wallets.map((entry) => entry.address)).toEqual([MAIN_ADDRESS, expected.address]);
+    });
+
+    test('adds nothing when the path is the main wallet', async () => {
+      await expect(importWithPassphrase({ path: "m/44'/60'/0'/0/0" })).resolves.toEqual({
+        wallet: null,
+      });
+
+      expect(readVaultMeta().activeWalletIndex ?? 0).toBe(0);
+      expect(await identityManager.getDerivedWallets()).toHaveLength(1);
+    });
+
+    // The vault exists by the time the path account is added, and an import
+    // can't be repeated then: a failure there must not read as a failed import.
+    test.each([
+      ['adding the account', 2, false],
+      ['making it active', 3, true],
+    ])(
+      'a failure %s after the vault is saved still reports the import as done',
+      async (_label, failingWrite, added) => {
+        const realWrite = fs.writeFileSync;
+        let metaWrites = 0;
+        const write = jest.spyOn(fs, 'writeFileSync').mockImplementation((file, ...rest) => {
+          if (String(file).endsWith('vault-meta.json')) {
+            metaWrites += 1;
+            if (metaWrites === failingWrite) throw new Error('disk full');
+          }
+          return realWrite(file, ...rest);
+        });
+        let result;
+        try {
+          result = await importWithPassphrase({ path: METAMASK_2_PATH });
+        } finally {
+          write.mockRestore();
+        }
+
+        expect(result.pathAccountError).toEqual({
+          path: METAMASK_2_PATH,
+          added,
+          message: 'disk full',
+        });
+        expect(result.wallet === null).toBe(!added);
+        expect(vaultFileExists()).toBe(true);
+        expect(identity.isUnlocked()).toBe(true);
+        expect((await identityManager.getUserWalletKey(0)).address).toBe(MAIN_ADDRESS);
+      }
+    );
+
+    test.each([
+      ['the Swarm node wallet', "m/44'/60'/0'/0/1", 'Swarm node'],
+      ['a publishing key', "m/44'/73406'/0'/0/0", 'reserved'],
+      ['an unfinished path', '', 'Enter a path like'],
+    ])('refuses %s before anything is written', async (_label, walletPath, message) => {
+      await expect(importWithPassphrase({ path: walletPath })).rejects.toThrow(message);
+
+      expect(vaultFileExists()).toBe(false);
+      expect(fs.existsSync(path.join(tmpDir, 'vault-meta.json'))).toBe(false);
+    });
+  });
+
+  describe('previewImport', () => {
+    test('refuses a passphrase the vault could not open (a lone surrogate)', async () => {
+      await expect(
+        identityManager.previewImport(MNEMONIC, { passphrase: '\udc00x' })
+      ).rejects.toThrow('Passphrase contains a character that cannot be used');
+      await expect(
+        identityManager.importExistingMnemonic(PASSWORD, MNEMONIC, true, { passphrase: '\udc00x' })
+      ).rejects.toThrow('Passphrase contains a character that cannot be used');
+      expect(vaultFileExists()).toBe(false);
+    });
+
+    test('shows the main wallet with no path, and writes nothing', async () => {
+      await expect(
+        identityManager.previewImport(MNEMONIC, { passphrase: PASSPHRASE })
+      ).resolves.toEqual({
+        address: MAIN_ADDRESS,
+        path: "m/44'/60'/0'/0/0",
+        isMainWallet: true,
+      });
+      expect(vaultFileExists()).toBe(false);
+    });
+
+    test('shows the address at a path, in canonical form', async () => {
+      await expect(
+        identityManager.previewImport(MNEMONIC, {
+          passphrase: PASSPHRASE,
+          path: "44'/60'/0'/0/02",
+        })
+      ).resolves.toEqual({
+        address: identity.deriveWalletAtPath(SECRET, METAMASK_2_PATH).address,
+        path: METAMASK_2_PATH,
+        isMainWallet: false,
+      });
+    });
+
+    test('recognises the main wallet at an explicit path', async () => {
+      const preview = await identityManager.previewImport(MNEMONIC, {
+        passphrase: PASSPHRASE,
+        path: "m/44'/60'/0'/0/0",
+      });
+      expect(preview.isMainWallet).toBe(true);
+    });
+
+    test('refuses a reserved path or invalid words', async () => {
+      await expect(
+        identityManager.previewImport(MNEMONIC, { path: "m/44'/60'/0'/0/1" })
+      ).rejects.toThrow('Swarm node');
+      await expect(identityManager.previewImport('not valid words')).rejects.toThrow(
+        'Invalid mnemonic'
+      );
+    });
+  });
+});
+
 describe('injectAllIdentities restart reporting (issue #90)', () => {
   let root;
   let dataDirs;
@@ -2056,6 +2343,412 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
   });
 });
 
+describe('identity-manager account list import (#1037)', () => {
+  // Hardhat's default seed; the real derivation, so a wrong path or seed shows.
+  const MNEMONIC = 'test test test test test test test test test test test junk';
+  const LEDGER_ADDRESS = '0x209693Bc6afc0C5328bA36FaF03C514EF312287C';
+  const PHONE_ADDRESS = '0xBcd4042DE499D14e55001CcbB24a551F3b954096';
+  const SAFE_ADDRESS = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
+  const OTHER_SAFE_ADDRESS = '0xfB6916095ca1df60bB79Ce92cE3Ea74c37c5d359';
+  const STRANGER = '0x23618e81E3f5cdF7f54C3d65f7FBc0aBf5B21E8f';
+  const HARDWARE_INDEX_BASE = 1000000;
+
+  let tmpDir;
+  let envSnapshot;
+  let identityManager;
+  let derivation;
+  let secret;
+
+  const at = (index) => derivation.deriveUserWallet(MNEMONIC, index).address;
+  const atPath = (walletPath) => derivation.deriveWalletAtPath(MNEMONIC, walletPath).address;
+  const defaultPath = (index) => `m/44'/60'/${index}'/0/0`;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-manager-account-list-'));
+    envSnapshot = snapshotEnv();
+    process.env.FREEDOM_IDENTITY_DATA = tmpDir;
+    secret = MNEMONIC;
+    derivation = jest.requireActual('./identity/derivation');
+    identityManager = loadMainModule(require.resolve('./identity-manager'), {
+      userDataDir: tmpDir,
+      extraMocks: {
+        [require.resolve('./identity')]: () => ({
+          ...derivation,
+          getSeedSecret: jest.fn(() => secret),
+          isUnlocked: jest.fn(() => secret !== null),
+        }),
+      },
+    }).mod;
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    restoreEnv(envSnapshot);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    jest.restoreAllMocks();
+  });
+
+  function writeVaultMeta(meta) {
+    fs.writeFileSync(path.join(tmpDir, 'vault-meta.json'), JSON.stringify(meta, null, 2), 'utf-8');
+  }
+
+  function readVaultMeta() {
+    return JSON.parse(fs.readFileSync(path.join(tmpDir, 'vault-meta.json'), 'utf-8'));
+  }
+
+  // After a reinstall: the seed is back, and one Ledger was added again.
+  function seedLocalWallets(extra = []) {
+    writeVaultMeta({
+      activeWalletIndex: 1,
+      addresses: { userWallet: at(0) },
+      derivedWallets: [
+        { index: 0, name: 'Main Wallet', address: at(0) },
+        { index: 1, name: 'Wallet 2', address: at(1) },
+        {
+          index: HARDWARE_INDEX_BASE,
+          name: 'Ledger 1',
+          address: LEDGER_ADDRESS,
+          type: 'ledger',
+          path: "44'/60'/0'/0/0",
+        },
+        ...extra,
+      ],
+      nextHardwareWalletIndex: HARDWARE_INDEX_BASE + 1,
+    });
+  }
+
+  const mnemonic = (name, address, walletPath) => ({
+    type: 'mnemonic',
+    name,
+    address,
+    path: walletPath,
+  });
+  const safe = (name, address, owners, threshold = 1) => ({
+    type: 'safe',
+    name,
+    address,
+    owners,
+    threshold,
+    saltNonce: '42',
+  });
+  const byName = (rows) => Object.fromEntries(rows.map((row) => [row.name, row]));
+
+  test('renames listed accounts, adds ones the seed proves and leaves the rest', async () => {
+    seedLocalWallets();
+    const accounts = [
+      mnemonic('Main Wallet', at(0), defaultPath(0)),
+      mnemonic('Savings', at(1), defaultPath(1)),
+      { type: 'ledger', name: 'Cold storage', address: LEDGER_ADDRESS },
+      mnemonic('Trading', at(4), defaultPath(4)),
+      mnemonic('From MetaMask', atPath("m/44'/60'/0'/0/2"), "m/44'/60'/0'/0/2"),
+      mnemonic('Old account', STRANGER, defaultPath(7)),
+      { type: 'ledger', name: 'Nano X', address: '0xa0Ee7A142d267C1f36714E4a8F75612F20a79720' },
+      { type: 'remote', name: 'Pixel', address: PHONE_ADDRESS },
+    ];
+
+    const before = fs.readFileSync(path.join(tmpDir, 'vault-meta.json'), 'utf-8');
+    const preview = await identityManager.previewAccountListImport(accounts);
+    expect(fs.readFileSync(path.join(tmpDir, 'vault-meta.json'), 'utf-8')).toBe(before);
+
+    const rows = byName(preview);
+    expect(rows['Main Wallet']).toMatchObject({ kind: 'same', type: 'mnemonic' });
+    expect(rows.Savings).toMatchObject({ kind: 'rename', from: 'Wallet 2' });
+    expect(rows['Cold storage']).toMatchObject({
+      kind: 'rename',
+      from: 'Ledger 1',
+      type: 'ledger',
+    });
+    expect(rows.Trading).toMatchObject({ kind: 'add', type: 'mnemonic' });
+    expect(rows['From MetaMask']).toMatchObject({ kind: 'add' });
+    expect(rows['Old account']).toMatchObject({ kind: 'skip', reason: 'not-from-seed' });
+    expect(rows['Nano X']).toMatchObject({ kind: 'skip', reason: 'ledger' });
+    expect(rows.Pixel).toMatchObject({ kind: 'skip', reason: 'remote' });
+    // One row per account, in the file's order.
+    expect(preview.map((row) => row.name)).toEqual(accounts.map((account) => account.name));
+
+    const applied = await identityManager.applyAccountListImport(accounts);
+    expect(applied).toEqual(preview);
+
+    const meta = readVaultMeta();
+    expect(meta.activeWalletIndex).toBe(1);
+    expect(meta.derivedWallets).toEqual([
+      { index: 0, name: 'Main Wallet', address: at(0) },
+      { index: 1, name: 'Savings', address: at(1) },
+      {
+        index: HARDWARE_INDEX_BASE,
+        name: 'Cold storage',
+        address: LEDGER_ADDRESS,
+        type: 'ledger',
+        path: "44'/60'/0'/0/0",
+      },
+      // Back on its own BIP-44 index, as Create New Wallet would have made it.
+      { index: 4, name: 'Trading', address: at(4) },
+      // Off Freedom's scheme: an account at a path, in the never-reused range.
+      {
+        index: HARDWARE_INDEX_BASE + 1,
+        name: 'From MetaMask',
+        address: atPath("m/44'/60'/0'/0/2"),
+        type: 'mnemonic',
+        path: "m/44'/60'/0'/0/2",
+      },
+    ]);
+    expect(meta.nextHardwareWalletIndex).toBe(HARDWARE_INDEX_BASE + 2);
+  });
+
+  test('importing the same file again changes nothing', async () => {
+    seedLocalWallets();
+    const accounts = [
+      mnemonic('Savings', at(1), defaultPath(1)),
+      mnemonic('Trading', at(4), defaultPath(4)),
+    ];
+    await identityManager.applyAccountListImport(accounts);
+    const after = fs.readFileSync(path.join(tmpDir, 'vault-meta.json'), 'utf-8');
+
+    const again = await identityManager.applyAccountListImport(accounts);
+    expect(again.map((row) => row.kind)).toEqual(['same', 'same']);
+    expect(fs.readFileSync(path.join(tmpDir, 'vault-meta.json'), 'utf-8')).toBe(after);
+  });
+
+  test('locked: renames still apply, recovery-phrase accounts wait for the vault', async () => {
+    seedLocalWallets();
+    secret = null;
+    const accounts = [
+      { type: 'ledger', name: 'Cold storage', address: LEDGER_ADDRESS },
+      mnemonic('Trading', at(4), defaultPath(4)),
+      mnemonic('Old account', STRANGER, defaultPath(7)),
+    ];
+
+    const rows = await identityManager.applyAccountListImport(accounts);
+    expect(rows.map((row) => [row.kind, row.reason])).toEqual([
+      ['rename', undefined],
+      ['skip', 'locked'],
+      ['skip', 'locked'],
+    ]);
+    const names = readVaultMeta().derivedWallets.map((wallet) => wallet.name);
+    expect(names).toEqual(['Main Wallet', 'Wallet 2', 'Cold storage']);
+  });
+
+  test("an index that's taken here puts the account at its path instead", async () => {
+    // vault-meta from before the hardware range: a Ledger sitting on index 3.
+    seedLocalWallets([{ index: 3, name: 'Old Ledger', address: PHONE_ADDRESS, type: 'ledger' }]);
+
+    await identityManager.applyAccountListImport([mnemonic('Third', at(3), defaultPath(3))]);
+
+    const added = readVaultMeta().derivedWallets.find((wallet) => wallet.name === 'Third');
+    expect(added).toEqual({
+      index: HARDWARE_INDEX_BASE + 1,
+      name: 'Third',
+      address: at(3),
+      type: 'mnemonic',
+      path: defaultPath(3),
+    });
+  });
+
+  test("a reserved path isn't added, and says so rather than blaming the seed", async () => {
+    seedLocalWallets();
+    const nodeWallet = "m/44'/60'/0'/0/1";
+    const publisher = "m/44'/73404'/0'";
+    const accounts = [
+      mnemonic('Node', derivation.deriveEthereumKey(MNEMONIC, nodeWallet).address, nodeWallet),
+      mnemonic('Publisher', derivation.deriveEthereumKey(MNEMONIC, publisher).address, publisher),
+    ];
+    const before = readVaultMeta();
+    const rows = await identityManager.applyAccountListImport(accounts);
+    expect(rows.map((row) => [row.kind, row.reason])).toEqual([
+      ['skip', 'reserved-path'],
+      ['skip', 'reserved-path'],
+    ]);
+    expect(readVaultMeta()).toEqual(before);
+
+    // The same answer while locked: it doesn't depend on the vault.
+    secret = null;
+    const locked = await identityManager.previewAccountListImport(accounts);
+    expect(locked.map((row) => row.reason)).toEqual(['reserved-path', 'reserved-path']);
+  });
+
+  test('an account brought back just below the hardware range leaves the next wallet usable', async () => {
+    seedLocalWallets();
+    const top = HARDWARE_INDEX_BASE - 1;
+    await identityManager.applyAccountListImport([mnemonic('Top', at(top), defaultPath(top))]);
+    expect(readVaultMeta().derivedWallets.find((wallet) => wallet.name === 'Top').index).toBe(top);
+
+    // Before, this became index 1,000,000 with no path: listed, but with no
+    // vault key to sign or export with.
+    const next = await identityManager.createDerivedWallet('Next');
+    expect(next).toEqual({ index: 2, name: 'Next', address: at(2) });
+    expect(
+      identityManager.hasVaultKey(next.index, identityManager.getWalletRecord(next.index))
+    ).toBe(true);
+  });
+
+  describe('Safes', () => {
+    test('added when its owners are here, or added by the same import, and its address checks out', async () => {
+      seedLocalWallets();
+      const accounts = [
+        // The Safe comes first in the file; its second owner only after it.
+        safe('Family Safe', SAFE_ADDRESS, [at(0), at(4)]),
+        mnemonic('Trading', at(4), defaultPath(4)),
+      ];
+      const safeChecks = new Map([[SAFE_ADDRESS.toLowerCase(), true]]);
+
+      const rows = await identityManager.applyAccountListImport(accounts, { safeChecks });
+      expect(rows[0]).toMatchObject({
+        kind: 'add',
+        type: 'safe',
+        threshold: 1,
+        ownerCount: 2,
+        ownerNames: ['Main Wallet', 'Trading'],
+      });
+
+      const record = readVaultMeta().derivedWallets.find((wallet) => wallet.name === 'Family Safe');
+      expect(record).toEqual({
+        index: HARDWARE_INDEX_BASE + 1,
+        name: 'Family Safe',
+        address: SAFE_ADDRESS,
+        type: 'safe',
+        // Owners in the file's order, as this computer's indexes.
+        owners: [0, 4],
+        threshold: 1,
+        saltNonce: '42',
+        deployed: {},
+      });
+    });
+
+    test('not added when its address does not follow from its owners, or could not be checked', async () => {
+      seedLocalWallets();
+      const accounts = [
+        safe('Mismatch', SAFE_ADDRESS, [at(0), at(1)]),
+        safe('Unchecked', OTHER_SAFE_ADDRESS, [at(0), at(1)]),
+      ];
+      const safeChecks = new Map([[SAFE_ADDRESS.toLowerCase(), false]]);
+
+      const rows = await identityManager.applyAccountListImport(accounts, { safeChecks });
+      expect(rows.map((row) => row.reason)).toEqual(['safe-mismatch', 'safe-unchecked']);
+      expect(readVaultMeta().derivedWallets).toHaveLength(3);
+    });
+
+    test("saves an owner's address when only the vault knew it", async () => {
+      // A record from before addresses were stored.
+      seedLocalWallets([{ index: 3, name: 'Legacy owner' }]);
+      const safeChecks = new Map([[SAFE_ADDRESS.toLowerCase(), true]]);
+
+      const rows = await identityManager.applyAccountListImport(
+        [safe('Family Safe', SAFE_ADDRESS, [at(0), at(3)])],
+        { safeChecks }
+      );
+      expect(rows[0]).toMatchObject({ kind: 'add', ownerNames: ['Main Wallet', 'Legacy owner'] });
+
+      // What Safe operations read the owners' addresses from.
+      secret = null;
+      expect(identityManager.getWalletRecord(3).address).toBe(at(3));
+    });
+
+    test('names the owners it still needs', async () => {
+      seedLocalWallets();
+      const accounts = [
+        safe('Team Safe', SAFE_ADDRESS, [at(0), PHONE_ADDRESS, STRANGER], 2),
+        { type: 'remote', name: 'Pixel', address: PHONE_ADDRESS },
+      ];
+      const safeChecks = new Map([[SAFE_ADDRESS.toLowerCase(), true]]);
+
+      const rows = await identityManager.previewAccountListImport(accounts, { safeChecks });
+      expect(rows[0]).toMatchObject({
+        kind: 'skip',
+        reason: 'owners',
+        missingOwners: [
+          { name: 'Pixel', address: PHONE_ADDRESS },
+          { name: null, address: STRANGER },
+        ],
+      });
+    });
+
+    test('waits for the vault when its missing owners are recovery-phrase accounts in the file', async () => {
+      seedLocalWallets();
+      secret = null;
+      const accounts = [
+        safe('Family Safe', SAFE_ADDRESS, [at(0), at(4)]),
+        mnemonic('Trading', at(4), defaultPath(4)),
+      ];
+
+      const rows = await identityManager.previewAccountListImport(accounts);
+      expect(rows[0]).toMatchObject({ kind: 'skip', reason: 'owners-locked' });
+    });
+
+    test("doesn't wait for the vault when a missing owner is on a reserved path", async () => {
+      seedLocalWallets();
+      secret = null;
+      const nodeWallet = "m/44'/60'/0'/0/1";
+      const nodeAddress = derivation.deriveEthereumKey(MNEMONIC, nodeWallet).address;
+      const accounts = [
+        safe('Family Safe', SAFE_ADDRESS, [at(0), nodeAddress]),
+        mnemonic('Node', nodeAddress, nodeWallet),
+      ];
+
+      const rows = await identityManager.previewAccountListImport(accounts);
+      expect(rows[1]).toMatchObject({ kind: 'skip', reason: 'reserved-path' });
+      expect(rows[0]).toMatchObject({
+        kind: 'skip',
+        reason: 'owners',
+        missingOwners: [{ name: 'Node', address: nodeAddress }],
+      });
+
+      // With a locked owner beside it, it still can't be added after unlocking.
+      const mixed = [...accounts, mnemonic('Trading', at(4), defaultPath(4))];
+      mixed[0] = safe('Family Safe', SAFE_ADDRESS, [at(4), nodeAddress]);
+      const mixedRows = await identityManager.previewAccountListImport(mixed);
+      expect(mixedRows[0]).toMatchObject({ kind: 'skip', reason: 'owners' });
+    });
+
+    test("isn't added with another Safe as an owner", async () => {
+      seedLocalWallets([
+        {
+          index: HARDWARE_INDEX_BASE + 1,
+          name: 'Joint',
+          address: OTHER_SAFE_ADDRESS,
+          type: 'safe',
+          owners: [0, 1],
+          threshold: 1,
+          saltNonce: '7',
+          deployed: {},
+        },
+      ]);
+      const safeChecks = new Map([[SAFE_ADDRESS.toLowerCase(), true]]);
+      const rows = await identityManager.previewAccountListImport(
+        [safe('Nested', SAFE_ADDRESS, [at(0), OTHER_SAFE_ADDRESS])],
+        { safeChecks }
+      );
+      expect(rows[0]).toMatchObject({ kind: 'skip', reason: 'owner-is-safe' });
+    });
+
+    test('a listed Safe is only renamed, with its own threshold and owners', async () => {
+      seedLocalWallets([
+        {
+          index: HARDWARE_INDEX_BASE + 1,
+          name: 'Joint',
+          address: SAFE_ADDRESS,
+          type: 'safe',
+          owners: [0, 1, HARDWARE_INDEX_BASE],
+          threshold: 2,
+          saltNonce: '7',
+          deployed: { 100: true },
+        },
+      ]);
+      const rows = await identityManager.applyAccountListImport([
+        safe('Family Safe', SAFE_ADDRESS, [at(0), at(1)]),
+      ]);
+      expect(rows[0]).toMatchObject({ kind: 'rename', from: 'Joint', threshold: 2, ownerCount: 3 });
+      const record = readVaultMeta().derivedWallets.find(
+        (wallet) => wallet.address === SAFE_ADDRESS
+      );
+      expect(record).toMatchObject({
+        name: 'Family Safe',
+        owners: [0, 1, HARDWARE_INDEX_BASE],
+        saltNonce: '7',
+      });
+    });
+  });
+});
+
 describe('Swarm keystore password (K-3)', () => {
   let root;
   let envSnapshot;
@@ -2097,7 +2790,10 @@ describe('Swarm keystore password (K-3)', () => {
   function load(safeStorage) {
     const identityMock = {
       ...makeRestartIdentityMock(),
-      getMnemonic: jest.fn(() => 'test test test test test test test test test test test about'),
+      getSeedSecret: jest.fn(() => ({
+        mnemonic: 'test test test test test test test test test test test about',
+        passphrase: '',
+      })),
     };
     identityMock.deriveAllKeys = jest.fn(() => ({
       userWallet: { address: '0xuser', privateKey: '0x01' },

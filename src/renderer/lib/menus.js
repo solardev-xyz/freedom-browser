@@ -12,6 +12,7 @@ import { formatAccelerator, matchesShortcut } from './shortcuts.js';
 import { SUBMENU_CLOSE_DELAY_MS } from './submenu-hover.js';
 import { boundPopoverToViewport, POPOVER_VIEWPORT_MARGIN } from './popover-bounds.js';
 import { onWindowDeactivated } from './window-deactivation.js';
+import { isToolbarsHidden } from './browser-fullscreen.js';
 
 const electronAPI = window.electronAPI;
 
@@ -23,10 +24,12 @@ let downloadsBtn = null;
 let newTabMenuBtn = null;
 let newWindowMenuBtn = null;
 let newPrivateWindowMenuBtn = null;
+let newTorWindowMenuBtn = null;
 let zoomOutBtn = null;
 let zoomInBtn = null;
 let zoomLevelDisplay = null;
 let fullscreenBtn = null;
+let hideToolbarsMenuBtn = null;
 let printBtn = null;
 let devtoolsBtn = null;
 let aboutBtn = null;
@@ -152,6 +155,14 @@ const handleProfileFlyoutSibling = (target, { delay }) => {
   }, SUBMENU_CLOSE_DELAY_MS);
 };
 
+// The Hide Toolbars row names the action for this window. The menu is
+// usually gone with the toolbars, but Ctrl+L (or a new tab's address bar)
+// brings the toolbar back while they stay hidden, and the row then shows them.
+const syncHideToolbarsLabel = () => {
+  const label = hideToolbarsMenuBtn?.querySelector?.('.menu-item-label');
+  if (label) label.textContent = isToolbarsHidden() ? 'Show Toolbars' : 'Hide Toolbars';
+};
+
 export const setMenuOpen = (open) => {
   state.menuOpen = open;
   if (menuDropdown) {
@@ -166,6 +177,7 @@ export const setMenuOpen = (open) => {
     hideBookmarkContextMenu();
     hideOverflowMenu();
     onMenuOpening?.();
+    syncHideToolbarsLabel();
     showMenuBackdrop();
     // Chrome's model: the menu never grows past the window — it scrolls inside
     // itself and the chrome stays put (#324).
@@ -298,10 +310,12 @@ export const initMenus = () => {
   newTabMenuBtn = document.getElementById('new-tab-menu-btn');
   newWindowMenuBtn = document.getElementById('new-window-menu-btn');
   newPrivateWindowMenuBtn = document.getElementById('new-private-window-menu-btn');
+  newTorWindowMenuBtn = document.getElementById('new-tor-window-menu-btn');
   zoomOutBtn = document.getElementById('zoom-out-btn');
   zoomInBtn = document.getElementById('zoom-in-btn');
   zoomLevelDisplay = document.getElementById('zoom-level');
   fullscreenBtn = document.getElementById('fullscreen-btn');
+  hideToolbarsMenuBtn = document.getElementById('hide-toolbars-menu-btn');
   printBtn = document.getElementById('print-btn');
   devtoolsBtn = document.getElementById('devtools-btn');
   aboutBtn = document.getElementById('about-btn');
@@ -351,6 +365,12 @@ export const initMenus = () => {
   newPrivateWindowMenuBtn?.addEventListener('click', () => {
     setMenuOpen(false);
     electronAPI?.newPrivateWindow?.();
+  });
+
+  // New Tor Window (#473), for the same reason.
+  newTorWindowMenuBtn?.addEventListener('click', () => {
+    setMenuOpen(false);
+    electronAPI?.newTorWindow?.();
   });
 
   // History button
@@ -458,6 +478,13 @@ export const initMenus = () => {
   fullscreenBtn?.addEventListener('click', () => {
     setMenuOpen(false);
     electronAPI?.toggleFullscreen?.();
+  });
+
+  // Hide toolbars, or show them again when the row is reached while they are
+  // hidden (see `syncHideToolbarsLabel`).
+  hideToolbarsMenuBtn?.addEventListener('click', () => {
+    setMenuOpen(false);
+    electronAPI?.toggleToolbarsHidden?.();
   });
 
   // Print

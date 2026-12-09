@@ -24,6 +24,11 @@ import { initSiweSignin } from './wallet/siwe-signin.js';
 import { initRecentPayments, refreshRecentPayments } from './wallet/recent-payments.js';
 import { initSend, openSend, closeSend } from './wallet/send.js';
 import { initExportMnemonic, closeExportMnemonic } from './wallet/export-mnemonic.js';
+import {
+  initAccountList,
+  closeExportAccounts,
+  closeImportAccounts,
+} from './wallet/account-list.js';
 import { initWalletSelector, loadDerivedWallets } from './wallet/wallet-selector.js';
 import { initChainSwitcher, updateChainSwitcherDisplay, getSelectedChainId, setSelectedChainId } from './wallet/chain-switcher.js';
 import { initReceive, closeReceive } from './wallet/receive.js';
@@ -40,7 +45,7 @@ import { initPublishSetup, openPublishSetup, closePublishSetup } from './wallet/
 import { initStampManager, openStampManager, closeStampManager } from './wallet/stamp-manager.js';
 import { initChequebookDeposit, closeChequebookDeposit } from './wallet/chequebook-deposit.js';
 import { initRadicleConnection, updateRadicleConnectionBanner } from './wallet/radicle-connection.js';
-import { initSwarmConnect, showSwarmConnect, updateSwarmConnectionBanner, showSwarmPublishApproval, showSwarmFeedApproval, showSwarmMessagingApproval, showSwarmActApproval } from './wallet/swarm-connect.js';
+import { initSwarmConnect, showSwarmConnect, updateSwarmConnectionBanner, showSwarmPublishApproval, showSwarmFeedApproval, showSwarmMessagingApproval, showSwarmStorageApproval, showSwarmActApproval } from './wallet/swarm-connect.js';
 import { initVaultUnlock, showVaultUnlock } from './wallet/vault-unlock.js';
 import { initPermissionManage, showDappPermissions, showSwarmPermissions, showX402Permissions, closeDappPerms, closeSwarmPerms, closeX402Perms } from './wallet/permission-manage.js';
 import { initPublisherIdentities, closePublisherIdentities } from './wallet/publisher-identities.js';
@@ -49,7 +54,7 @@ import { initPermissionManifest, showPermissionManifest } from './wallet/permiss
 
 // Re-export public API consumed by dapp-provider.js, swarm-provider.js, and index.js
 export { showDappConnect, updateConnectionBanner, showDappTxApproval, showDappSignApproval };
-export { showSwarmConnect, updateSwarmConnectionBanner, showSwarmPublishApproval, showSwarmFeedApproval, showSwarmMessagingApproval, showSwarmActApproval, showVaultUnlock };
+export { showSwarmConnect, updateSwarmConnectionBanner, showSwarmPublishApproval, showSwarmFeedApproval, showSwarmMessagingApproval, showSwarmStorageApproval, showSwarmActApproval, showVaultUnlock };
 export { showPermissionManifest };
 export { updateX402ConnectionBanner };
 export { updateRadicleConnectionBanner };
@@ -108,6 +113,7 @@ export function initWalletUi() {
   initSiweSignin();
   initSend();
   initExportMnemonic(switchTab);
+  initAccountList(switchTab);
   initWalletSelector(openCreateWallet, openConnectLedger, openConnectPhone, openCreateSafe);
   initChainSwitcher();
   initReceive();
@@ -556,6 +562,8 @@ function closeAllSubscreens() {
   }
 
   closeExportMnemonic();
+  closeExportAccounts();
+  closeImportAccounts();
   closeCreateWallet();
   closeConnectLedger();
   closeConnectPhone();

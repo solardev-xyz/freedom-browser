@@ -53,6 +53,10 @@ test('only a private webview gets the passkey guard, and only with Touch ID on',
   expect(
     decode(buildWebviewBootSwitch({ isPrivate: false, touchIdPasskeys: true }))
   ).not.toHaveProperty('privatePasskeyGuard');
+  // A Tor window is a private window, so its tabs get the guard too.
+  expect(
+    decode(buildWebviewBootSwitch({ isPrivate: false, isTor: true, touchIdPasskeys: true }))
+  ).toMatchObject({ isPrivate: true, isTor: true, privatePasskeyGuard: true });
 });
 
 test('only an explicit true is private', () => {
@@ -63,4 +67,12 @@ test('only an explicit true is private', () => {
 // renderer switches take a few thousand of them.
 test('the switch stays well inside a Windows command line', () => {
   expect(buildWebviewBootSwitch({ isPrivate: false }).length).toBeLessThan(20_000);
+});
+
+// #473: a Tor window's tab is private too, and knows it is a Tor window.
+test('a Tor boot is private and Tor, and carries no provider', () => {
+  const boot = decode(buildWebviewBootSwitch({ isPrivate: false, isTor: true }));
+  expect(boot).toMatchObject({ isPrivate: true, isTor: true });
+  expect(boot).not.toHaveProperty('ethereum');
+  expect(decode(buildWebviewBootSwitch({ isPrivate: true })).isTor).toBe(false);
 });

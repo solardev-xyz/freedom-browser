@@ -96,6 +96,20 @@ describe('design tokens (#1198)', () => {
     expect(declaration(block.body, 'color-scheme')).toBe('dark');
   });
 
+  test('so does the Tor window, a private window in its own palette (#473)', () => {
+    const selector = 'body.private-window.tor-window';
+    expect([...tokensOf(selector)].sort()).toEqual([...dark].sort());
+    const block = rulesOf(tokensCss).find((rule) => rule.selector === selector);
+    expect(declaration(block.body, 'color-scheme')).toBe('dark');
+    // tokens.css's light-profile private override has the same weight; the
+    // Tor block must come after it, or a light profile paints the light red
+    // on the Tor window's dark surface.
+    const blocks = rulesOf(tokensCss).map((rule) => rule.selector);
+    expect(blocks.indexOf(selector)).toBeGreaterThan(
+      blocks.indexOf("[data-theme='light'] body.private-window")
+    );
+  });
+
   test('a light-profile private window keeps the light red, as before tokens.css', () => {
     // private.css never set --danger, so the private window painted the
     // profile theme's value; the private block's dark red must not replace
@@ -248,6 +262,7 @@ describe('shared blocks (#1198)', () => {
       'ui-sheet',
       'ui-page-header',
       'ui-empty-state',
+      'ui-tabs',
     ]) {
       expect(catalog).toMatch(new RegExp(`class="${block}[ "]`));
     }

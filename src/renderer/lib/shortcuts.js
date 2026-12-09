@@ -281,10 +281,35 @@ export const SHORTCUTS = [
     editable: true,
   },
   {
+    id: 'window.newTor',
+    description: 'New Tor Window',
+    settingsLabel: 'New Tor window',
+    // Brave's keys for its own Tor window. Mirror of src/shared/shortcuts.js.
+    defaultAccelerator: { darwin: 'Cmd+Alt+N', other: 'Alt+Shift+N' },
+    context: 'both',
+    category: 'Window',
+    editable: true,
+  },
+  {
     id: 'view.fullscreen',
     description: 'Toggle Full Screen',
     settingsLabel: 'Toggle full screen',
     defaultAccelerator: 'F11',
+    context: 'both',
+    category: 'Window',
+    editable: true,
+  },
+  {
+    id: 'view.hideToolbars',
+    description: 'Hide Toolbars',
+    settingsLabel: 'Hide toolbars',
+    // A menu accelerator takes its chord before the page sees it, and every
+    // short chord is some web app's: this one is VS Code's Run and Debug in
+    // vscode.dev/github.dev (and bookmark-all-tabs in Chrome and Firefox,
+    // which Freedom does not have). Picked over Cmd/Ctrl+Shift+F (search in
+    // files in web IDEs) and the four-key Cmd/Ctrl+Alt+Shift+F as the
+    // trade-off; anyone it gets in the way of can remap it in Settings.
+    defaultAccelerator: 'CmdOrCtrl+Shift+D',
     context: 'both',
     category: 'Window',
     editable: true,
