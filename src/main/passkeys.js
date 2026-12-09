@@ -295,9 +295,12 @@ function handleSelectWebauthnAccount(details, callback, { privatePartition = nul
     // PRIVATE MODE GUARD (passkeys), second line: a private or Tor window's
     // tabs run on their own partition, whose listener cancels above. Should
     // one of their tabs ever reach this session's listener, it is still
-    // refused here, by the window it sits in.
+    // refused here, by the window it sits in. Fails closed like
+    // isPrivateSender: a frame main cannot place in a known public window
+    // (no webContents for it, a destroyed host, no window found) is refused
+    // too.
     const guest = guestForFrame(frame);
-    if (guest && classifyWebContents(guest) === 'private') return cancel('private window');
+    if (classifyWebContents(guest) !== 'public') return cancel('private or unknown window');
     const accounts = sanitizeAccounts(details?.accounts);
     if (accounts.length === 0) return cancel('no accounts');
 

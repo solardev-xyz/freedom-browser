@@ -226,6 +226,29 @@ describe('passkeys', () => {
       }
     );
 
+    // Fails closed like isPrivateSender: a tab main cannot place in a known
+    // public window (destroyed host, no window found, lookup throws) is
+    // refused, and so is a frame with no webContents at all.
+    test.each([[1], [2]])(
+      'a tab whose window cannot be classified cancels with %i account(s)',
+      (count) => {
+        classify = jest.fn((contents) => (contents === guest ? 'unknown' : 'public'));
+        const callback = ask({ accounts: ACCOUNTS.slice(0, count) });
+        expect(callback).toHaveBeenCalledTimes(1);
+        expect(callback).toHaveBeenCalledWith();
+        expect(lastRequest()).toBeNull();
+      }
+    );
+
+    test('a frame with no webContents cancels, even with one account', () => {
+      classify = jest.fn((contents) => (contents ? 'public' : 'unknown'));
+      guest = null;
+      const callback = ask({ accounts: [ACCOUNTS[0]] });
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(callback).toHaveBeenCalledWith();
+      expect(classify).toHaveBeenCalledWith(null);
+    });
+
     test('a frame outside a tab has no chrome to ask in, so it cancels', () => {
       guest = makeContents();
       const callback = ask();

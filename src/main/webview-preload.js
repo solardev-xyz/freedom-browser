@@ -624,8 +624,10 @@ const WEBVIEW_BOOT = readWebviewBoot();
 // per-session secret that makes it usable lives in the window's in-memory
 // session and dies with it (electron/electron#52302), so the site can never
 // sign in with it again and nothing in Freedom can remove it. A private window
-// therefore does not offer Touch ID: creating a passkey that could be stored
-// on it is refused (a security key, `cross-platform`, still works) and
+// therefore does not offer Touch ID: creating a passkey is refused unless the
+// site asks for a `cross-platform` authenticator (a security key), so a site
+// that leaves the attachment open is refused even when the user means to use
+// a security key. Sign-in (get()) is untouched, and
 // isUserVerifyingPlatformAuthenticatorAvailable() answers false, so sites
 // offer their other sign-in options.
 //

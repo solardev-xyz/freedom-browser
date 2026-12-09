@@ -1,8 +1,10 @@
 /**
  * Passkey chooser (#5)
  *
- * A site's sign-in found several passkeys for it on this Mac, and the user
- * picks one (Touch ID then confirms) or cancels. Main
+ * A site's sign-in found several passkeys for it, and the user picks one or
+ * cancels. Installed on every platform: on macOS they can be Touch ID
+ * passkeys (Touch ID then confirms), and on Linux and Windows it serves a
+ * roaming security key that holds several accounts for the site. Main
  * (src/main/passkeys.js) sends the request over `passkeys:chooser-request`
  * to the window hosting the requesting tab; like the permission prompt
  * (site-permissions-ui.js), whose panel and anchor it shares, it is shown only
