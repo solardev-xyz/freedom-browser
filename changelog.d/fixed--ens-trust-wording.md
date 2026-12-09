@@ -1,0 +1,3 @@
+- ENS warnings now say when the Ethereum servers disagree on a name, or too few agree ([#1464](https://github.com/solardev-xyz/freedom-browser/pull/1464))
+  - Sending to a disputed name says so, instead of "Name resolution failed"
+  - Address bar details and the warning page count the servers that agreed, not always one
