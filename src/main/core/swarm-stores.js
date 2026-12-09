@@ -43,7 +43,7 @@
  *   and `getEthereumWalletIdentityReferences` for `accounts.remove` (D8).
  * - `swarm.history` (`ops/history.rs`): `list`, `clear` and `remove`, the
  *   chrome's and main's; `add` and `update`, main's own (core PR K1, from
- *   cored 0.33.0, so the pinned 0.41.0 too: a core before it answers
+ *   cored 0.33.0, so the pinned 0.42.0 too: a core before it answers
  *   `invalid_argument`).
  * - `swarm.manifest` (`ops/manifest.rs`): main's only (the schema's
  *   callers), the page path's `check`, `decide` and `release`, and the

@@ -668,6 +668,58 @@ describe('navigation-utils', () => {
       ]);
     });
 
+    // cored 0.42.0 (freedom-core #636; design 0004, "Agreement across
+    // waves"): a lone first-wave answer gets a second wave, judged with it.
+    // The core's trust then counts both waves' endpoints (`queried`), and a
+    // conflict has every one of them dissenting, as naming.integration.test.js
+    // reads from the real core. The popover counts them as it gets them.
+    test("both waves' endpoints: verified by 2 of 4, or a conflict checked by all 4", async () => {
+      const { buildTrustRows } = await loadNavigationUtils();
+      const queried = ['a.rpc.example', 'b.rpc.example', 'c.rpc.example', 'd.rpc.example'];
+      const block = { number: 19999992 };
+
+      const verified = buildTrustRows({
+        level: 'verified',
+        trust: {
+          level: 'verified',
+          agreed: ['a.rpc.example', 'd.rpc.example'],
+          dissented: [],
+          queried,
+          block,
+          quorum: { k: 4, m: 2, achieved: true },
+        },
+        uri: 'ipfs://QmHash',
+      });
+      expect(verified.status).toBe('ENS resolution verified');
+      expect(verified.trustRows.map((r) => [r.label, r.display])).toEqual([
+        ['Verified by', '2 of 4 public RPCs'],
+        ['Evidence', 'Matching RPC responses'],
+        ['Block', '19999992'],
+        ['RPC 1', 'a.rpc.example'],
+        ['RPC 2', 'd.rpc.example'],
+      ]);
+
+      const conflict = buildTrustRows({
+        level: 'conflict',
+        trust: {
+          level: 'conflict',
+          agreed: [],
+          dissented: queried,
+          queried,
+          block,
+          quorum: { k: 4, m: 2, achieved: false },
+        },
+        uri: '',
+      });
+      expect(conflict.status).toBe('Verification failed: RPCs disagree');
+      expect(conflict.trustRows.map((r) => [r.label, r.display])).toEqual([
+        ['Checked by', '4 public RPCs'],
+        ['Evidence', 'Conflicting RPC responses'],
+        ['Block', '19999992'],
+        ...queried.map((host, idx) => [`Dissenting RPC ${idx + 1}`, host]),
+      ]);
+    });
+
     test('myotis-verified: uses the shared verification summary without a server row', async () => {
       const { buildTrustRows } = await loadNavigationUtils();
 

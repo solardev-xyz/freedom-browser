@@ -9,20 +9,21 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_CORE_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'cored-v0.41.0';
+const PINNED_RELEASE_TAG = 'cored-v0.42.0';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// cored-v0.41.0: published as an immutable release (run 47928803426, from
-// freedom-core 844d8edb, its tag's commit); this digest matches the one its
+// cored-v0.42.0: published as an immutable release (run 48232013015, from
+// freedom-core f7f51317, its tag's commit); this digest matches the one its
 // publish job printed, the release API's asset digest and the subject of its
-// provenance attestation (release.yml at refs/tags/cored-v0.41.0, read via
+// provenance attestation (release.yml at refs/tags/cored-v0.42.0, read via
 // the API), and was re-checked against the downloaded assets (every archive
-// verified against it). A new phone account's record starts unchecked, with
-// no `addressCheck` (freedom-core design 0012, "One scan"; #633), and
-// serde_json is 1.0.157 (#634). Its archives also hold `LICENSE`
-// (MPL-2.0), which this fetcher doesn't extract.
-const PINNED_SHA256SUMS_DIGEST = '2a44d251109112474953930df1a6aeb49ec872d42b3c66c3abc58e722108f995';
+// verified against it). An ENS lookup whose first wave settles with one
+// answer gets a second wave from any endpoint left, judged with the first
+// (freedom-core design 0004, "Agreement across waves"; #636), and serde is
+// 1.0.230 (#637). Its archives also hold `LICENSE` (MPL-2.0), which this
+// fetcher doesn't extract.
+const PINNED_SHA256SUMS_DIGEST = '3d555dbf31a4222ebdde8858fbc3c73b2dbda3607203fca536e23a77e266c1d9';
 
 // freedom-core tags the core's releases `cored-vX.Y.Z` from 0.6.0 on (its
 // service binaries get tags of their own, `ipfsd-v*`, `radicled-v*` and

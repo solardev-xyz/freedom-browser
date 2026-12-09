@@ -652,6 +652,85 @@ describe('send screen sidebar ownership', () => {
     expect(elements['send-confirm-btn'].disabled).toBe(false);
   });
 
+  // cored 0.42.0 (freedom-core #636; design 0004, "Agreement across waves"):
+  // a first wave that settles with one answer gets a second wave from any
+  // endpoint left, judged with it. These are the core's answers for its two
+  // outcomes, as naming.integration.test.js reads them from the real core:
+  // the trust counts both waves' endpoints, and a conflict's dissenters are
+  // all of them. The send screen takes the core's verdict as it comes.
+  const BOTH_WAVES = ['a.rpc.example', 'b.rpc.example', 'c.rpc.example', 'd.rpc.example'];
+  const WAVES_BLOCK = {
+    number: 19999992,
+    hash: '0x4be63f085f8ba370ebbda152ea166c706c7456e0a760e43dd99fa20a90bbb878',
+  };
+
+  test("a lone first-wave answer one more endpoint agrees with: the review shows the name verified, with no warning", async () => {
+    const { mod, elements } = await loadSendScreen();
+    window.electronAPI.resolveEnsAddress = jest.fn().mockResolvedValue({
+      success: true,
+      name: 'pay.eth',
+      system: 'ens',
+      address: ADDRESS,
+      trust: {
+        level: 'verified',
+        system: 'ens',
+        block: WAVES_BLOCK,
+        agreed: ['a.rpc.example', 'd.rpc.example'],
+        dissented: [],
+        queried: BOTH_WAVES,
+        quorum: { k: 4, m: 2, achieved: true },
+      },
+    });
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: 'pay.eth', amount: '1' });
+    elements['send-continue-btn'].dispatch('click');
+    for (let i = 0; i < 4; i += 1) await flush();
+
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(false);
+    const shown = elements['send-review-to'].children;
+    expect(shown.map((child) => child.className)).toEqual([
+      'send-review-name',
+      'send-review-verified',
+      'send-review-recipient-address',
+    ]);
+    expect(shown[1].title).toBe('ENS resolution verified');
+    expect(reviewRecipientText(elements)).not.toContain('⚠');
+    expect(elements['send-confirm-btn'].disabled).toBe(false);
+  });
+
+  test('a conflict across both waves: no review, the recipient field says so, and nothing is estimated or signed', async () => {
+    const { mod, elements } = await loadSendScreen();
+    window.electronAPI.resolveEnsAddress = jest.fn().mockResolvedValue({
+      success: false,
+      name: 'pay.eth',
+      system: 'ens',
+      reason: 'CONFLICT',
+      trust: {
+        level: 'conflict',
+        system: 'ens',
+        block: WAVES_BLOCK,
+        agreed: [],
+        dissented: BOTH_WAVES,
+        queried: BOTH_WAVES,
+        quorum: { k: 4, m: 2, achieved: false },
+      },
+      groups: [
+        { resolvedData: `0x${ADDRESS.slice(2).padStart(64, '0')}`, urls: ['a.rpc.example'] },
+        { resolvedData: `0x${'cd'.repeat(20).padStart(64, '0')}`, urls: ['d.rpc.example'] },
+      ],
+    });
+    await mod.openSend({ chainId: 100, tokenKey: 'gnosis-native', recipient: 'pay.eth', amount: '1' });
+    elements['send-continue-btn'].dispatch('click');
+    for (let i = 0; i < 4; i += 1) await flush();
+
+    expect(window.electronAPI.resolveEnsAddress).toHaveBeenCalledWith('pay.eth', 100);
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(true);
+    expect(elements['send-recipient-error'].textContent).toBe('Name resolution failed');
+    expect(window.wallet.estimateGas).not.toHaveBeenCalled();
+    expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
+    expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
+    expect(elements['send-continue-btn'].disabled).toBe(false);
+  });
+
   test('a reverse-lookup name that settles on the same chain still shows', async () => {
     const { mod, elements } = await loadSendScreen({
       reverseLookup: jest.fn().mockResolvedValue({ success: true, name: 'stable.eth' }),

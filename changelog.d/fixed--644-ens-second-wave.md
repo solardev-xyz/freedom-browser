@@ -1,0 +1,2 @@
+- An ENS name only one Ethereum server answered can now show as verified: the servers left are asked too ([#644](https://github.com/solardev-xyz/freedom-browser/issues/644))
+  - A name they disagree on is blocked as a conflict, on the send screen and in the address bar

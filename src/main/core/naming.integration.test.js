@@ -8,6 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const { getAddress } = require('ethers');
 const { CoreClient } = require('./core-client');
 const { NamingConfig } = require('./naming-config');
 const { registerNamingShell } = require('./naming-shell');
@@ -188,6 +189,166 @@ describeIfBinary('naming with the real freedom-cored', () => {
     const lookups = sent.mock.calls.filter(([, method]) => method === 'naming.resolve_content');
     expect(lookups.map(([, , params]) => params.attempts_used)).toEqual([undefined, 1]);
     expect(lookups[1][2].deadline_ms).toBeGreaterThan(100_000);
+  });
+
+  // cored 0.42.0 (freedom-core #636; design 0004, "Agreement across waves",
+  // deviation `cross-wave-agreement`): a first wave that settles with one
+  // answer gets a second wave from any endpoint left, and unless that wave
+  // verifies alone, both waves' answers are judged together. The user's case
+  // (2026-12-08): of the first wave's three endpoints one answered, one
+  // refused (HTTP 403) and one failed, so the fourth was never asked and the
+  // send screen called the address unverified. These read the core's answer
+  // through main's driver, the shape the send screen and navigation get.
+  describe('a lone first-wave answer gets its second wave (cross-wave-agreement)', () => {
+    const POOL = [...RPC, 'https://d.rpc.example'];
+    const ANSWER = `0x${'ab'.repeat(20)}`;
+    const OTHER = `0x${'cd'.repeat(20)}`;
+    // Content as the vectors' scenarios have it: an IPFS contenthash, and a
+    // Swarm one the second wave may answer instead.
+    const IPFS = 'e3010170122073a0d88f400948a45b350423e94a7834ce96ef990fdb5da450d49f8bfed52c1f';
+    const SWARM = `e40101fa011b20${'ee'.repeat(32)}`;
+    // The anchor reads, as freedom-core's naming replay recorded them
+    // (vectors/naming-replay.json, `quorum-agree`).
+    const RECORDED = {
+      eth_blockNumber: '0x1312d00',
+      eth_getBlockByNumber: {
+        number: '0x1312cf8',
+        hash: '0x4be63f085f8ba370ebbda152ea166c706c7456e0a760e43dd99fa20a90bbb878',
+        parentHash: '0x8e2113c39b77e776d49c4bec6c88d9e7a7ae874f1ef9ba7126759e97182ad8ed',
+        timestamp: '0x1',
+        nonce: '0x0000000000000000',
+        difficulty: '0x0',
+        gasLimit: '0x1',
+        gasUsed: '0x0',
+        miner: '0x0000000000000000000000000000000000000000',
+        extraData: '0x',
+        baseFeePerGas: '0x1',
+        transactions: [],
+      },
+    };
+    const BLOCK = { number: 0x1312cf8, hash: RECORDED.eth_getBlockByNumber.hash };
+    const word = (hex) => hex.replace(/^0x/, '').padStart(64, '0');
+    // What `resolve(name, data)` returns for `data`: an address (`addr`'s
+    // word) or a contenthash (`contenthash`'s `bytes`, ABI-encoded).
+    const addrData = (address) => `0x${word(address)}`;
+    const contentData = (hash) => {
+      const size = hash.length / 2;
+      return `0x${word('20')}${word(size.toString(16))}${hash.padEnd(Math.ceil(size / 32) * 64, '0')}`;
+    };
+    // `resolve`'s answer, ABI-encoded `(bytes result, address resolver)`.
+    const resolved = (data) => {
+      const bytes = data.slice(2);
+      return `0x${word('40')}${word('2'.repeat(40))}${word((bytes.length / 2).toString(16))}${bytes}`;
+    };
+
+    /**
+     * The world: the anchor as recorded, and `resolve` by the order in which
+     * each endpoint first asked it. The first answers `first`, the second
+     * refuses (HTTP 403), the third fails, and the fourth, which only a second
+     * wave asks, answers `last`. `asked` lists the endpoints in that order.
+     */
+    function world(first, last) {
+      const asked = [];
+      const hop = jest.fn(async (url, init) => {
+        const request = JSON.parse(String(init.body));
+        const json = (reply) => ({
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...reply })),
+        });
+        if (request.method !== 'eth_call') {
+          return json(
+            RECORDED[request.method] !== undefined
+              ? { result: RECORDED[request.method] }
+              : { error: { code: -32601, message: 'the method does not exist' } }
+          );
+        }
+        const base = POOL.find((endpoint) => url.startsWith(endpoint));
+        if (!asked.includes(base)) asked.push(base);
+        switch (asked.indexOf(base)) {
+          case 0:
+            return json({ result: resolved(first) });
+          case 1:
+            return { status: 403, headers: {}, body: Buffer.from('{"error":"forbidden"}') };
+          case 2:
+            return json({ error: { code: -32603, message: 'internal error' } });
+          default:
+            return json({ result: resolved(last) });
+        }
+      });
+      return { hop, asked };
+    }
+    const host = (url) => new URL(url).host;
+    const sorted = (list) => [...list].sort();
+
+    beforeEach(() => {
+      endpoints = POOL;
+    });
+
+    test("one more endpoint agrees: the address is verified, the waves' endpoints counted together", async () => {
+      const { hop, asked } = world(addrData(ANSWER), addrData(ANSWER));
+      const { driver } = await start(hop);
+      const result = await driver.resolveAddress('pay.eth', 1);
+      // Every endpoint was asked: the second wave reached the one left.
+      expect(sorted(asked)).toEqual(sorted(POOL));
+      const { trust, ...rest } = result;
+      expect(rest).toEqual({ success: true, name: 'pay.eth', system: 'ens', address: getAddress(ANSWER) });
+      expect({ ...trust, agreed: sorted(trust.agreed), queried: sorted(trust.queried) }).toEqual({
+        level: 'verified',
+        system: 'ens',
+        block: BLOCK,
+        agreed: sorted([asked[0], asked[3]].map(host)),
+        dissented: [],
+        queried: sorted(POOL.map(host)),
+        quorum: { k: 4, m: 2, achieved: true },
+      });
+    });
+
+    // An address's conflict carries no address and no error, content's no URI.
+    test.each([
+      [
+        'an address',
+        (driver) => driver.resolveAddress('pay.eth', 1),
+        [addrData(ANSWER), addrData(OTHER)],
+        { success: false, name: 'pay.eth', system: 'ens', reason: 'CONFLICT' },
+      ],
+      [
+        'content',
+        (driver) => driver.resolveContent('pay.eth'),
+        [contentData(IPFS), contentData(SWARM)],
+        { type: 'conflict', name: 'pay.eth', system: 'ens' },
+      ],
+    ])(
+      "one more endpoint disagrees on %s: a conflict of both waves' answers, every endpoint dissenting",
+      async (_kind, lookup, [first, last], shape) => {
+        const { hop, asked } = world(first, last);
+        const { driver } = await start(hop);
+        const result = await lookup(driver);
+        expect(sorted(asked)).toEqual(sorted(POOL));
+        const { trust, groups, ...rest } = result;
+        expect(rest).toEqual(shape);
+        expect({
+          ...trust,
+          dissented: sorted(trust.dissented),
+          queried: sorted(trust.queried),
+        }).toEqual({
+          level: 'conflict',
+          system: 'ens',
+          block: BLOCK,
+          agreed: [],
+          dissented: sorted(POOL.map(host)),
+          queried: sorted(POOL.map(host)),
+          quorum: { k: 4, m: 2, achieved: false },
+        });
+        // One group per answer: the first wave's and the second's.
+        expect(sorted(groups.map((group) => JSON.stringify(group)))).toEqual(
+          sorted([
+            { resolvedData: first, urls: [host(asked[0])] },
+            { resolvedData: last, urls: [host(asked[3])] },
+          ].map((group) => JSON.stringify(group)))
+        );
+      }
+    );
   });
 
   test('an invalidation reaches the core and answers whether it evicted', async () => {
