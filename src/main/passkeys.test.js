@@ -36,12 +36,18 @@ describe('passkeys', () => {
   let host;
   let guest;
   let frame;
+  let classify;
 
   const load = ({ app = {} } = {}) => {
     fromFrame = jest.fn(() => guest);
     ctx = loadMainModule(require.resolve('./passkeys'), {
       app: { isPackaged: true, configureWebAuthn: jest.fn(), ...app },
       webContents: { fromFrame, getAllWebContents: jest.fn(() => []) },
+      extraMocks: {
+        [require.resolve('./private/private-windows')]: () => ({
+          classifyWebContents: (contents) => classify(contents),
+        }),
+      },
     });
     ctx.mod.registerPasskeysIpc();
     return ctx;
@@ -77,6 +83,7 @@ describe('passkeys', () => {
     host = makeContents();
     guest = makeContents({ hostWebContents: host });
     frame = { detached: false, isDestroyed: () => false, processId: 4, routingId: 9 };
+    classify = jest.fn(() => 'public');
     load();
   });
 
@@ -205,6 +212,19 @@ describe('passkeys', () => {
       expect(viaSession).toHaveBeenCalledWith();
       expect(lastRequest()).toBeNull();
     });
+
+    // A private or Tor window's tab that reached the default session's
+    // listener is still refused, by the window it sits in.
+    test.each([[1], [2]])(
+      'a tab in a private or Tor window cancels with %i account(s), no chooser',
+      (count) => {
+        classify = jest.fn((contents) => (contents === guest ? 'private' : 'public'));
+        const callback = ask({ accounts: ACCOUNTS.slice(0, count) });
+        expect(callback).toHaveBeenCalledTimes(1);
+        expect(callback).toHaveBeenCalledWith();
+        expect(lastRequest()).toBeNull();
+      }
+    );
 
     test('a frame outside a tab has no chrome to ask in, so it cancels', () => {
       guest = makeContents();

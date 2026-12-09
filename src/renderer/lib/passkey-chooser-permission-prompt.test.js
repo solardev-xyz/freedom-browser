@@ -21,6 +21,7 @@ jest.mock('./history-traversal.js', () => ({ historyTraversalRequestCount: jest.
 
 import {
   initSitePermissionsUi,
+  showPermissionNotice,
   _resetForTests as resetPermissions,
 } from './site-permissions-ui.js';
 import { initPasskeyChooserUi, _resetForTests as resetChooser } from './passkey-chooser-ui.js';
@@ -206,6 +207,24 @@ describe('passkey chooser and permission prompt on the same tab', () => {
     // Back on the next task, after the click has finished dispatching.
     jest.runOnlyPendingTimers();
     expect(promptVisible()).toBe(true);
+    expect(permissions.respondToPrompt).not.toHaveBeenCalled();
+  });
+
+  // The screen-share picker's notice (#951) takes the prompt's place too: held
+  // under the chooser, back once it is answered, still ahead of a notice or a
+  // request that arrived meanwhile.
+  test('a screen-share notice on screen is held and comes back first', () => {
+    showPermissionNotice({ origin: 'https://share.example.test', text: 'was stopped' });
+    expect(promptVisible()).toBe(true);
+    requestPasskey();
+    expect(promptVisible()).toBe(false);
+    requestPermission({ guestId: 1 });
+    showPermissionNotice({ origin: 'https://later.example.test', text: 'was stopped' });
+    expect(promptVisible()).toBe(false);
+    click(els['passkey-chooser-cancel']);
+    jest.runOnlyPendingTimers();
+    expect(promptVisible()).toBe(true);
+    expect(els['permission-prompt-origin'].textContent).toBe('https://share.example.test');
     expect(permissions.respondToPrompt).not.toHaveBeenCalled();
   });
 

@@ -40,6 +40,7 @@ const path = require('path');
 const { app, ipcMain, webContents: webContentsApi } = require('electron');
 const log = require('./logger');
 const IPC = require('../shared/ipc-channels');
+const { classifyWebContents } = require('./private/private-windows');
 
 // `<team id>.<bundle id>.webauthn`, as Electron documents it. Must match the
 // `keychain-access-groups` entry in config/entitlements.mac.passkeys.plist;
@@ -291,6 +292,12 @@ function handleSelectWebauthnAccount(details, callback, { privatePartition = nul
 
     const frame = details?.frame;
     if (frameIsGone(frame)) return cancel('frame gone');
+    // PRIVATE MODE GUARD (passkeys), second line: a private or Tor window's
+    // tabs run on their own partition, whose listener cancels above. Should
+    // one of their tabs ever reach this session's listener, it is still
+    // refused here, by the window it sits in.
+    const guest = guestForFrame(frame);
+    if (guest && classifyWebContents(guest) === 'private') return cancel('private window');
     const accounts = sanitizeAccounts(details?.accounts);
     if (accounts.length === 0) return cancel('no accounts');
 
@@ -300,7 +307,6 @@ function handleSelectWebauthnAccount(details, callback, { privatePartition = nul
       return;
     }
 
-    const guest = guestForFrame(frame);
     const host = guest?.hostWebContents || null;
     // Only tabs: a frame outside a webview has no chrome to ask in.
     if (isGone(guest) || isGone(host)) return cancel('not a tab');
