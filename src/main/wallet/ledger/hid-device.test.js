@@ -167,14 +167,19 @@ describe('opened per operation, closed at its end', () => {
     await expect(op.exchange(B001, DEADLINE_MS.DEVICE)).rejects.toThrow('has ended');
   });
 
-  test('the next operation opens a new handle on a new channel, in the same host', async () => {
+  test('the next operation opens a new handle on a newly drawn channel, in the same host', async () => {
     const channels = [];
     fake.ledger.respond = (_apdu, { channel }) => {
       channels.push(channel);
       return { answer: '9000' };
     };
+    // Each operation draws its own channel. Fixed draws keep this exact: with
+    // crypto.randomInt, two of three 16-bit draws can collide (a channel that
+    // finished cleanly may be drawn again), which failed this test once in CI.
+    const draws = [0x1234, 0x5678, 0x9abc];
+    const randomInt = () => draws.shift();
     for (let i = 0; i < 3; i++) {
-      const op = device();
+      const op = device({ randomInt });
       const answer = op.exchange(B001, DEADLINE_MS.DEVICE);
       await jest.advanceTimersByTimeAsync(5);
       await expect(answer).resolves.toEqual(OK);
@@ -182,7 +187,8 @@ describe('opened per operation, closed at its end', () => {
     }
     await jest.advanceTimersByTimeAsync(1);
     expect(fake.handles.map((h) => h.closed)).toEqual([true, true, true]);
-    expect(new Set(channels).size).toBe(3);
+    expect(channels).toEqual([0x1234, 0x5678, 0x9abc]);
+    expect(draws).toEqual([]);
     expect(launch.hosts).toHaveLength(1);
   });
 
