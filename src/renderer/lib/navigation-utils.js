@@ -178,6 +178,21 @@ const getOnchainTrustStatusSentence = (level) => {
   return null;
 };
 
+// How far an `unverified` answer got toward the quorum: how many public RPCs
+// agreed on it, and how many were required when the trust says. It is not
+// always one RPC: a wave with fewer endpoints than the configured M
+// (deviation `reduced-quorum-wave`) and, since cored 0.42.0, two waves
+// judged together below M (`cross-wave-agreement`) give two or more agreeing
+// endpoints and still `unverified` (freedom-core design 0004). The trust's
+// `quorum.m` is the M the core judged that wave by, the configured M capped
+// at the wave's endpoints. When as many agreed as that, the configured M
+// was higher and the trust doesn't carry it, so `required` is null.
+export const unverifiedAgreement = (trust) => {
+  const agreed = Array.isArray(trust?.agreed) ? trust.agreed.length : 0;
+  const m = Number(trust?.quorum?.m);
+  return { agreed, required: Number.isInteger(m) && m > agreed ? m : null };
+};
+
 // Long-form warning for a recipient name whose forward lookup completed
 // without cryptographic proof or public-RPC quorum. The send flow still
 // shows the resolved address, but the name should not look verified.
@@ -387,9 +402,10 @@ export const buildTrustRows = ({
   }
 
   // RPC-backed methods use the same summary fields while keeping the status
-  // honest: configured and single-source answers were resolved, not
-  // independently verified. Individual endpoints remain visible below the
-  // summary for auditability and copy-to-clipboard.
+  // honest: configured answers, and answers too few RPCs agreed on (one, or
+  // fewer than the quorum's M), were resolved, not independently verified.
+  // Individual endpoints remain visible below the summary for auditability
+  // and copy-to-clipboard.
   if (level === 'verified') {
     const rpcNoun = queried.length === 1 ? 'public RPC' : 'public RPCs';
     trustRows.push({
@@ -404,12 +420,31 @@ export const buildTrustRows = ({
     trustRows.push({ label: 'Resolved by', display: 'Your configured RPC', copy: '' });
     trustRows.push({ label: 'Evidence', display: 'Trusted endpoint response', copy: '' });
   } else if (level === 'unverified') {
-    trustRows.push({ label: 'Resolved by', display: 'A single public RPC', copy: '' });
-    trustRows.push({
-      label: 'Evidence',
-      display: 'Single response (not independently verified)',
-      copy: '',
-    });
+    const agreement = unverifiedAgreement(trust);
+    if (agreement.agreed >= 2) {
+      trustRows.push({
+        label: 'Resolved by',
+        display:
+          queried.length >= agreement.agreed
+            ? `${agreement.agreed} of ${queried.length} public RPCs agreed`
+            : `${agreement.agreed} public RPCs agreed`,
+        copy: '',
+      });
+      trustRows.push({
+        label: 'Evidence',
+        display: agreement.required
+          ? `Matching responses, fewer than the ${agreement.required} required`
+          : 'Matching responses, fewer than required',
+        copy: '',
+      });
+    } else {
+      trustRows.push({ label: 'Resolved by', display: 'A single public RPC', copy: '' });
+      trustRows.push({
+        label: 'Evidence',
+        display: 'Single response (not independently verified)',
+        copy: '',
+      });
+    }
   } else if (level === 'conflict') {
     const rpcNoun = queried.length === 1 ? 'public RPC' : 'public RPCs';
     trustRows.push({

@@ -307,6 +307,7 @@ async function runPageScript(
     },
     clearTimeout: () => {},
     URL,
+    URLSearchParams,
   };
   const source = fs.readFileSync(path.join(SCRIPTS_DIR, `${page}.js`), 'utf8');
   vm.runInNewContext(source, context, { filename: `scripts/${page}.js` });
