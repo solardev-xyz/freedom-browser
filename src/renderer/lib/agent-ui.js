@@ -141,6 +141,7 @@ let workspaceProcesses = [];
 let workspaceProjectionGeneration = 0;
 let workspaceInspector = null;
 let composerResizeObserver = null;
+let modelMenuAnchorObserver = null;
 let workspaceInspectionConversationId = null;
 let agentFirstMode = false;
 let focusBeforeOpen = null;
@@ -626,7 +627,8 @@ function closeComposerPopovers() {
 // The model menu opens above its button, right edges aligned, and never grows
 // past the panel header: otherwise a long model list covers the header's
 // expand and close buttons (#869). Offsets, unlike client rects, ignore the
-// transforms the launcher animates with, so the anchor holds mid-animation.
+// transforms the launcher animates with; the composer's width, which its
+// flight to the column animates too, is followed by observeModelMenuAnchor.
 function offsetWithin(node, ancestor) {
   let x = 0;
   let y = 0;
@@ -676,6 +678,19 @@ function positionModelMenu() {
   // is better than one that covers the header's expand and close buttons.
   const room = Math.max(0, buttonTop - gap - ceiling - 4);
   menu.style.setProperty('--agent-model-menu-room', `${room}px`);
+}
+
+// The launcher-to-column flight animates the composer's width as well as its
+// transform (animateFloatingPresentation), and the button's offset follows
+// that width. A menu opened in flight was anchored to the launcher's wider
+// composer and kept that anchor after landing: pinned to the column's edge,
+// up to ~120px right of its button. Re-anchor on every composer resize while
+// the menu is open, so it lands with the button.
+function observeModelMenuAnchor() {
+  modelMenuAnchorObserver?.disconnect();
+  if (typeof ResizeObserver !== 'function' || !elements.composer) return;
+  modelMenuAnchorObserver = new ResizeObserver(() => positionModelMenu());
+  modelMenuAnchorObserver.observe(elements.composer);
 }
 
 function setApprovalMode(nextMode, options = {}) {
@@ -5533,6 +5548,7 @@ export function initAgentUi(options = {}) {
         })
       : null;
   observeComposerHeight();
+  observeModelMenuAnchor();
   setPanelOpen(false);
   setSessionSidebarOpen(true);
   setWorkspaceSidebarOpen(true);
