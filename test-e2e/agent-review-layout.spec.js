@@ -155,6 +155,35 @@ test('a short narrow window keeps the bottom sheet inside the page area, below F
   }
 });
 
+test('page hints keep their 14px above a sheet that resized while it was transformed (#874)', async ({ electronApp, window }) => {
+  await openConversation(electronApp, window);
+  await window.evaluate(() => {
+    const status = document.getElementById('link-status');
+    document.getElementById('link-status-url').textContent = 'https://example.com/a-hovered-link';
+    status.hidden = false;
+    status.classList.add('visible', 'link-status--right');
+  });
+  const panel = window.locator('#agent-sidebar .agent-sidebar-inner');
+  // Short enough that the sheet's height follows the window's.
+  await resize(electronApp, 600, 450);
+  // The sheet opens from the launcher's scale(0.985): a resize during that
+  // transition is measured while the sheet is scaled, and nothing measures
+  // it again when the transition ends. Hold a scale, without transition, for
+  // the resize, then let it go.
+  await panel.evaluate(el => { el.style.transition = 'none'; el.style.transform = 'scale(0.9)'; });
+  const before = await panel.evaluate(el => el.offsetHeight);
+  await resize(electronApp, 600, 430);
+  await expect.poll(() => panel.evaluate(el => el.offsetHeight)).toBeLessThan(before);
+  await window.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await panel.evaluate(el => { el.style.transform = ''; });
+  const gap = () => window.evaluate(() => {
+    const panel = document.querySelector('#agent-sidebar .agent-sidebar-inner').getBoundingClientRect();
+    return panel.top - document.getElementById('link-status').getBoundingClientRect().bottom;
+  });
+  await window.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(Math.abs(await gap() - 14)).toBeLessThan(1);
+});
+
 test('Agent-first compact overlays, address menus and fullscreen restore work in both themes', async ({ electronApp, window }, testInfo) => {
   await openConversation(electronApp, window);
   await resize(electronApp, 600);

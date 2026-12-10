@@ -1469,17 +1469,28 @@ function setWorkspaceSidebarOpen(nextOpen) {
   syncWorkspaceSidebar();
 }
 
+// An element's laid-out border-box height, before transforms (every box is
+// border-box, base.css). getBoundingClientRect() would include a running
+// transform: the panel opens from the launcher's scale(0.985), and the
+// observer below doesn't fire again when that transition ends, so a height
+// read part-way stayed short until the next resize (the page hints then sat
+// ~2px closer to the sheet than its 14px).
+function layoutHeight(element) {
+  const height = parseFloat(element ? globalThis.getComputedStyle?.(element)?.height : '');
+  return Number.isFinite(height) ? height : element?.offsetHeight || 0;
+}
+
 function observeComposerHeight() {
   composerResizeObserver?.disconnect();
   const update = () => {
-    const height = elements.composerWrap.getBoundingClientRect().height;
+    const height = layoutHeight(elements.composerWrap);
     if (height > 0) {
       elements.workspaceView.style.setProperty('--agent-composer-height', `${height}px`);
       setBodyStyleProperty('--agent-floating-composer-height', `${height}px`);
     }
     // A narrow window shows the conversation as a bottom sheet: page hints
     // sit above the whole sheet, not just its composer (#874).
-    const panelHeight = panelInner?.getBoundingClientRect?.().height || 0;
+    const panelHeight = layoutHeight(panelInner);
     if (panelHeight > 0) setBodyStyleProperty('--agent-floating-panel-height', `${panelHeight}px`);
     // A short window with Find and downloads open can leave the sheet less
     // room than its header and composer need: the composer then scrolls
