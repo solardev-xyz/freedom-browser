@@ -384,11 +384,16 @@ class AgentWalletController {
         { suggestedAction: 'Tell the user, and do not guess an address for the name' }
       );
     }
+    // No address for the name on the transfer's chain: the send screen's
+    // words, on every chain. Any other failure names no chain either.
+    if (result?.reason === 'NO_ADDRESS') {
+      throw new AutomationError(ERROR_CODES.INVALID_ARGUMENT, `No address set for ${value}`);
+    }
     const resolved = result?.success ? normalizedAddress(result.address) : null;
     if (!resolved) {
       throw new AutomationError(
         ERROR_CODES.INVALID_ARGUMENT,
-        `${value} does not resolve to an Ethereum address`
+        `${value} does not resolve to an address`
       );
     }
     const name = bounded(result.name || value, 255);

@@ -202,32 +202,62 @@ describe('AgentWalletController', () => {
     });
 
     // The send screen's words (send.js `resolveRecipientEns`): a conflict
-    // says the RPCs disagreed, not that the name has no address. Either way
+    // says the RPCs disagreed, and a name with no address on the transfer's
+    // chain says so, on every chain. No refusal names Ethereum. Either way
     // nothing is approved or signed.
     test.each([
       [
         'a conflict',
+        100,
         { success: false, name: 'split.eth', reason: 'CONFLICT', trust: { level: 'conflict' }, groups: [] },
         "The public RPCs gave different answers for split.eth, so Freedom won't send to it",
         'Tell the user, and do not guess an address for the name',
       ],
       [
-        'no address record',
+        'no address record on Gnosis',
+        100,
         { success: false, name: 'split.eth', reason: 'NO_ADDRESS' },
-        'split.eth does not resolve to an Ethereum address',
+        'No address set for split.eth',
         undefined,
       ],
-    ])('refuses a name whose lookup ends in %s before approval', async (_label, answer, message, suggestedAction) => {
+      [
+        'no address record on Ethereum',
+        1,
+        { success: false, name: 'split.eth', reason: 'NO_ADDRESS' },
+        'No address set for split.eth',
+        undefined,
+      ],
+      [
+        'another failure',
+        100,
+        { success: false, name: 'split.eth', reason: 'RESOLUTION_ERROR', error: 'All RPC endpoints failed' },
+        'split.eth does not resolve to an address',
+        undefined,
+      ],
+      [
+        'an answer with no usable address',
+        100,
+        { success: true, name: 'split.eth', address: '0xnot-an-address', trust: { level: 'verified' } },
+        'split.eth does not resolve to an address',
+        undefined,
+      ],
+    ])('refuses a name whose lookup ends in %s before approval', async (_label, chainId, answer, message, suggestedAction) => {
       const harness = createHarness();
+      harness.dependencies.getTokens.mockReturnValue({
+        '1:native': { chainId: 1, address: null, symbol: 'ETH', name: 'Ether', decimals: 18 },
+        '100:native': { chainId: 100, address: null, symbol: 'xDAI', name: 'xDAI', decimals: 18 },
+      });
       harness.dependencies.resolveEnsAddress.mockResolvedValue(answer);
       const approval = jest.fn();
 
       const refusal = await harness.controller
         .transfer(
-          { recipient: 'split.eth', amount: '0.01', asset: 'gno', chainId: 100 },
+          { recipient: 'split.eth', amount: '0.01', asset: chainId === 1 ? 'ETH' : 'xDAI', chainId },
           { requestApproval: approval }
         )
         .catch((error) => error);
+
+      expect(harness.dependencies.resolveEnsAddress).toHaveBeenCalledWith('split.eth', chainId);
 
       expect(refusal).toMatchObject({ code: ERROR_CODES.INVALID_ARGUMENT, retryable: false, message });
       expect(refusal.suggestedAction).toBe(suggestedAction);
