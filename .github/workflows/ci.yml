@@ -2319,7 +2319,9 @@ jobs:
       # Playwright's headless Chromium, signing with a test key, over an
       # in-test MQTT relay and real WebRTC to the app. `remote-signing.spec.js`
       # connects a phone account in one scan (0012's "One scan": the account
-      # the phone answered, added unchecked); `safe-phone.spec.js` has the
+      # the phone answered, added unchecked), then makes it a Safe owner, which
+      # the core refuses until the Safe screen's Check on Phone has matched it;
+      # `safe-phone.spec.js` has the
       # phone co-sign a 2-of-3 Safe send on the anvil fork through the real
       # freedom-cored, picked in the approvals panel's board;
       # `phone-panel.spec.js` runs a compromised chrome (a forged preload with
