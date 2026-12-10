@@ -169,4 +169,22 @@ describe('wallet:create-safe and wallet:get-safe-status', () => {
     });
     expect(service.getSafeStatus).toHaveBeenCalledWith(7);
   });
+
+  test("a refusal keeps the core's code, for the Safe screen's Check on Phone", async () => {
+    const message =
+      '"Phone 1" can\'t own a Safe until it has been checked on your phone. ' +
+      'Select it, open Wallet Settings and choose Check on Phone, then try again.';
+    service.createSafeAccount.mockRejectedValueOnce(Object.assign(new Error(message), { code: 'REMOTE_ACCOUNT_UNCHECKED' }));
+    await expect(handlers['wallet:create-safe']({ sender: CHROME }, 'Team', [0, 1000000], 1)).resolves.toEqual({
+      success: false,
+      error: message,
+      code: 'REMOTE_ACCOUNT_UNCHECKED',
+    });
+    // An error with no code answers none.
+    service.createSafeAccount.mockRejectedValueOnce(new Error('Duplicate owner accounts'));
+    await expect(handlers['wallet:create-safe']({ sender: CHROME }, 'Team', [0, 0], 1)).resolves.toEqual({
+      success: false,
+      error: 'Duplicate owner accounts',
+    });
+  });
 });

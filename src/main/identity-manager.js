@@ -28,7 +28,6 @@ const {
 } = require('./profile-paths');
 const { getActiveProfile } = require('./profile-resolver');
 const { VAULT_LOCKED_MESSAGE, isVaultLockedError } = require('./wallet/vault-errors');
-const { REMOTE_ERROR_CODES, createRemoteError } = require('./wallet/remote/errors');
 const { forSenderWindow, chromeWindowIdOf } = require('./windows/request-window');
 const { vaultBackend } = require('./core/vault-backend');
 const {
@@ -1286,11 +1285,14 @@ function getLedgerRecordsToCheck() {
  * The address must come from the phone, not the chrome (freedom-core
  * design 0012, "One scan"). Main runs the connect job in the window's own
  * phone panel and keeps the phone's answer (wallet/remote/bridge.js
- * `takeConnectedAddress`). It adds only an address the phone answered to
+ * `addFromConnectAnswer`). It adds only an address the phone answered to
  * the latest connect job of `windowId`, the window whose chrome asked,
- * less than 10 minutes ago, and one account per answer. So a compromised
+ * less than 10 minutes ago, and one account per answer; the core gets the
+ * answer's copy of the address, never the chrome's. So a compromised
  * chrome can't plant an address the phone didn't answer, and adding runs
- * no phone job: one scan. The record starts `unchecked` (the core writes no
+ * no phone job: one scan. The answer is used up only once the core has
+ * written the record: a refused or lost write leaves it, so the chrome can
+ * try the add again without a new scan, within those 10 minutes. The record starts `unchecked` (the core writes no
  * `addressCheck`). The phone shows it holds the account when the account
  * is made a Safe owner (a new Safe refuses an unchecked phone owner, and
  * Check on Phone, `checkRemoteWallet`, matches it) or with the first phone
@@ -1304,12 +1306,10 @@ function getLedgerRecordsToCheck() {
 async function addRemoteWallet(name, address, windowId) {
   // Malformed and duplicate addresses are refused first.
   assertDeviceWalletAddable(WALLET_TYPES.REMOTE, address);
-  const { takeConnectedAddress } = require('./wallet/remote/bridge');
-  const answered = takeConnectedAddress(windowId, address);
-  if (!answered) {
-    throw createRemoteError(REMOTE_ERROR_CODES.ADDRESS_UNPROVEN);
-  }
-  return vaultBackend.accounts.addRemote({ name, address: answered });
+  const { addFromConnectAnswer } = require('./wallet/remote/bridge');
+  return addFromConnectAnswer(windowId, address, (answered) =>
+    vaultBackend.accounts.addRemote({ name, address: answered })
+  );
 }
 
 /**

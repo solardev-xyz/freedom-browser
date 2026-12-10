@@ -7,8 +7,9 @@
 // context with a faked window.ethereum that signs with an ethers test
 // key. Signaling runs over an in-test local MQTT broker; transport is
 // real WebRTC between the two browser stacks. Covers, through the real
-// UI: connecting a phone account (vault locked), with main's check that the
-// phone signs as the account. A page's personal_sign with a phone account is
+// UI: connecting a phone account in one scan (vault locked), then a Safe
+// with it as an owner, which the core refuses until the Safe screen's Check
+// on Phone has the phone sign as the account. A page's personal_sign with a phone account is
 // main's (freedom-core design 0011): the chrome has no signing call of its
 // own since PRQ-9, so the round-trip it once drove from the chrome is gone.
 
@@ -124,5 +125,51 @@ test('connect a phone account and sign a message through the bridge page', async
 
   // The panel hides once no job of its own is open, and the chrome never held a code.
   await expect.poll(() => panelShows(electronApp), { timeout: 10_000 }).toBe(false);
+  expect(await win.evaluate(() => document.documentElement.outerHTML.includes('openlv://'))).toBe(false);
+
+  // --- A Safe with the unchecked phone owner: Check on Phone right there ---
+  // The core refuses it (REMOTE_ACCOUNT_UNCHECKED); the Safe screen offers
+  // main's account check for that owner and keeps what was picked, and the
+  // same Safe is created once the phone matched (#1078; design 0012, "One scan").
+
+  await win.click('#wallet-selector-btn');
+  await win.click('#wallet-create-safe-btn');
+  const ownerRows = win.locator('#create-safe-owner-list .connect-ledger-account');
+  await expect(ownerRows).toHaveCount(2);
+  await expect(ownerRows.nth(1)).toContainText('not checked on your phone yet');
+  await ownerRows.nth(0).click();
+  await ownerRows.nth(1).click();
+  await win.fill('#create-safe-name-input', 'Phone Safe');
+  await win.click('#create-safe-submit');
+
+  const phoneCheck = win.locator('#create-safe-phone-check-text');
+  await expect(phoneCheck).toHaveText(
+    'Your phone hasn\'t yet shown that it holds "E2E Phone", so it can\'t own a Safe. ' +
+      'Check it once on your phone, then create the account.',
+    { timeout: 15_000 }
+  );
+  await expect(win.locator('#create-safe-error')).toBeHidden();
+  expect((await win.evaluate(() => window.wallet.getDerivedWallets())).wallets.some((w) => w.type === 'safe')).toBe(false);
+
+  await win.click('#create-safe-phone-check-btn');
+  const checkUrl = await shownBridgeUrl(electronApp, { previous: connectUrl });
+  await expect(panel.locator('#phone-request-label')).toHaveText(/show this account is yours/);
+  await scanQr(phonePage, services.bridgeOrigin, checkUrl);
+  await expect(phoneCheck).toHaveText('Checked: your phone holds "E2E Phone". You can create the account now.', {
+    timeout: 45_000,
+  });
+  await expect(ownerRows.nth(1)).not.toContainText('not checked');
+
+  await win.click('#create-safe-submit');
+  await expect(win.locator('#create-safe-success')).toBeVisible({ timeout: 30_000 });
+  const wallets = (await win.evaluate(() => window.wallet.getDerivedWallets())).wallets;
+  const phoneRecord = wallets.find((wallet) => wallet.address === phoneWallet.address);
+  expect(phoneRecord).toMatchObject({ type: 'remote', addressCheck: 'matched' });
+  expect(wallets.find((wallet) => wallet.type === 'safe')).toMatchObject({
+    name: 'Phone Safe',
+    owners: [0, phoneRecord.index],
+    threshold: 1,
+  });
+  await win.click('#create-safe-done');
   expect(await win.evaluate(() => document.documentElement.outerHTML.includes('openlv://'))).toBe(false);
 });

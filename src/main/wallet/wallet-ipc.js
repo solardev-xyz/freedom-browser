@@ -686,14 +686,16 @@ function registerWalletIpc() {
     }
   });
 
-  // Safe account lifecycle: the core's (safe/core-accounts.js).
+  // Safe account lifecycle: the core's (safe/core-accounts.js). A refusal
+  // keeps the core's code, so the Safe screen can offer Check on Phone for
+  // a phone owner that isn't checked (REMOTE_ACCOUNT_UNCHECKED).
   handle('wallet:create-safe', async (_event, name, ownerIndexes, threshold) => {
     try {
       const { createSafeAccount } = require('./safe/core-accounts');
       const wallet = await createSafeAccount({ name, ownerIndexes, threshold });
       return { success: true, wallet };
     } catch (err) {
-      return { success: false, error: err.message };
+      return { success: false, error: err.message, ...(typeof err?.code === 'string' ? { code: err.code } : {}) };
     }
   });
 
