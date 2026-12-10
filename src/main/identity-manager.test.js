@@ -1282,6 +1282,52 @@ describe('identity-manager ledger accounts', () => {
       expect(readVaultMeta().derivedWallets).toHaveLength(2);
     });
 
+    test("a failed core write keeps the answer: the retry adds with it, with no new scan, and not once it's 10 minutes old", async () => {
+      jest.useFakeTimers({ now: Date.UTC(2026, 11, 10, 12), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+      seedMainWallet();
+      identityManager.registerIdentityIpc();
+      const unavailable = () => Object.assign(new Error('The identity core is restarting'), { code: 'core_unavailable' });
+      const addRemote = jest.spyOn(backend.accounts, 'addRemote');
+      await connectPhone(WINDOW);
+      const before = readVaultMeta();
+
+      // The core's write fails: the chrome hears it, nothing is written.
+      addRemote.mockRejectedValueOnce(unavailable());
+      await expect(addFrom(WINDOW, 'My Phone', phone.wallet.address.toLowerCase())).resolves.toEqual({
+        success: false,
+        error: 'The identity core is restarting',
+        code: 'core_unavailable',
+      });
+      expect(readVaultMeta()).toEqual(before);
+      // The chrome's retry adds it from the same answer, as the phone answered it.
+      jest.advanceTimersByTime(60 * 1000);
+      await expect(addFrom(WINDOW, 'My Phone', phone.wallet.address.toLowerCase())).resolves.toEqual({
+        success: true,
+        wallet: { index: HARDWARE_INDEX_BASE, name: 'My Phone', address: phone.wallet.address, type: 'remote' },
+      });
+      expect(addRemote.mock.calls.map(([params]) => params)).toEqual([
+        { name: 'My Phone', address: phone.wallet.address },
+        { name: 'My Phone', address: phone.wallet.address },
+      ]);
+      expect(jobsSentTo(WINDOW)).toEqual(['connect']);
+      // Used up by the write that succeeded.
+      const { Wallet } = require('ethers');
+      const second = new Wallet(STRANGER_KEY).address;
+      await connectPhone(WINDOW, [second, phone.wallet.address]);
+      addRemote.mockRejectedValueOnce(unavailable());
+      await expect(addFrom(WINDOW, '', second)).resolves.toMatchObject({ success: false, code: 'core_unavailable' });
+      // A failed write doesn't extend the answer's 10 minutes.
+      jest.advanceTimersByTime(10 * 60 * 1000);
+      const unchanged = readVaultMeta();
+      await expect(addFrom(WINDOW, '', second)).resolves.toMatchObject({
+        success: false,
+        code: 'REMOTE_ADDRESS_UNPROVEN',
+      });
+      expect(readVaultMeta()).toEqual(unchanged);
+      expect(addRemote).toHaveBeenCalledTimes(3);
+      expect(jobsSentTo(WINDOW)).toEqual(['connect', 'connect']);
+    });
+
     test('the add IPC takes the window from its sender, and answers a refusal with its code', async () => {
       seedMainWallet();
       identityManager.registerIdentityIpc();
@@ -1509,8 +1555,10 @@ describe('identity-manager safe accounts', () => {
           requestAccountCheck: phone.requestAccountCheck,
           // The phone answered every address to window 1's connect job (the
           // ledger accounts' suite runs the bridge's own connect answer).
-          takeConnectedAddress: (windowId, address) =>
-            windowId === PHONE_WINDOW ? require('ethers').getAddress(address) : null,
+          addFromConnectAnswer: async (windowId, address, add) => {
+            if (windowId !== PHONE_WINDOW) throw Object.assign(new Error('unproven'), { code: 'REMOTE_ADDRESS_UNPROVEN' });
+            return add(require('ethers').getAddress(address));
+          },
         }),
       },
     }).mod;

@@ -3,7 +3,7 @@
  *
  * A phone record is added `unchecked`, from the phone's answer to the
  * window's connect job (freedom-core design 0012, "One scan"; ./bridge.js
- * `takeConnectedAddress`): that shows the phone shared the address, not
+ * `addFromConnectAnswer`): that shows the phone shared the address, not
  * that it holds its key. This check does: the phone signs a challenge that
  * names the account and carries a fresh nonce, over a session of its own
  * in the window's phone panel (./phone-panel.js; one check per window, below

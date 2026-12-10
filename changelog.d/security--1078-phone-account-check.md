@@ -1,2 +1,2 @@
 - Only phone accounts your phone has signed for can own a new Safe ([#1078](https://github.com/solardev-xyz/freedom-browser/issues/1078))
-  - Checked with Check on Phone in Wallet Settings, or the first time your phone signs; one answered from another account is kept and marked
+  - Checked with Check on Phone, in Wallet Settings or on the Safe screen, or the first time your phone signs; one answered from another account is kept and marked

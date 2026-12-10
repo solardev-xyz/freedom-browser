@@ -1,10 +1,11 @@
 /**
- * The chrome's side of the phone account check (#1078): main has the
- * phone sign a check before a phone account is added, and a phone
- * account added before that is unchecked until its phone shows it holds
- * it. Only a matched one can own a Safe. Wallet Settings runs the check;
- * the wallet list and the Safe screen say which accounts aren't checked,
- * for Ledger accounts (#1065) as well as phone ones.
+ * The chrome's side of the phone account check (#1078): a phone account is
+ * unchecked until its phone shows it holds it (freedom-core design 0012,
+ * "One scan"), and only a matched one can own a Safe. Wallet Settings runs
+ * the check, and so does the Safe screen once the core refuses an
+ * unchecked phone owner; the wallet list and the Safe screen say which
+ * accounts aren't checked, for Ledger accounts (#1065) as well as phone
+ * ones.
  */
 
 const { createDocument, createElement } = require('../../../../test/helpers/fake-dom.js');
@@ -239,5 +240,240 @@ describe('the wallet list and the Safe screen', () => {
     expect(ownerSubLabel({ index: 2, address: PHONE.address, type: 'mnemonic', addressCheck: 'unchecked' }))
       .toBe('0x7099…79C8');
     expect(ownerSubLabel({ index: 2, address: PHONE.address, addressCheck: 'mismatched' })).toBe('0x7099…79C8');
+  });
+});
+
+describe("the Safe screen's Check on Phone (an unchecked phone owner, refused by the core)", () => {
+  const MAIN = { index: 0, name: 'Main Wallet', address: '0x0000000000000000000000000000000000000001', type: 'mnemonic' };
+  const SECOND_PHONE = {
+    index: 1000002,
+    name: 'Old Phone',
+    address: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+    type: 'remote',
+  };
+  const UNCHECKED = (name) =>
+    `"${name}" can't own a Safe until it has been checked on your phone. ` +
+    'Select it, open Wallet Settings and choose Check on Phone, then try again.';
+
+  /**
+   * The Safe screen over `wallets`, as the core's file has them (`core`):
+   * `loadDerivedWallets` reads them again, as the chrome's does.
+   */
+  const loadSafeScreen = async (wallets) => {
+    jest.resetModules();
+    const core = new Map(wallets.map((wallet) => [wallet.index, { ...wallet }]));
+    const backup = createElement('button', { classes: ['safe-preset'], dataset: { threshold: '1', owners: '2' } });
+    const resilient = createElement('button', { classes: ['safe-preset'], dataset: { threshold: '2', owners: '3' } });
+    const elements = {
+      'sidebar-create-safe': createElement('div', { classes: ['hidden'] }),
+      'create-safe-back': createElement('button'),
+      'create-safe-configure-step': createElement('div', { classes: ['hidden'] }),
+      'safe-preset-backup': backup,
+      'safe-preset-resilient': resilient,
+      'create-safe-owner-hint': createElement('p'),
+      'create-safe-owner-list': createElement('div'),
+      'create-safe-name-input': createElement('input'),
+      'create-safe-submit': createElement('button', { disabled: true }),
+      'create-safe-error': createElement('div', { classes: ['hidden'] }),
+      'create-safe-success': createElement('div', { classes: ['hidden'] }),
+      'create-safe-result-name': createElement('span'),
+      'create-safe-result-address': createElement('code'),
+      'create-safe-done': createElement('button'),
+      'create-safe-phone-check': createElement('div', { classes: ['hidden'] }),
+      'create-safe-phone-check-text': createElement('p'),
+      'create-safe-phone-check-btn': createElement('button'),
+      'create-safe-phone-check-error': createElement('div', { classes: ['hidden'] }),
+    };
+    const createSafe = jest.fn();
+    const checkAccount = jest.fn();
+    global.window = { wallet: { createSafe }, remoteSigner: { checkAccount } };
+    global.document = createDocument({ elementsById: elements });
+
+    const walletState = {
+      identityView: createElement('div'),
+      derivedWallets: [...core.values()].map((wallet) => ({ ...wallet })),
+      activeWalletIndex: 0,
+      fullAddresses: {},
+    };
+    const loadDerivedWallets = jest.fn(async () => {
+      walletState.derivedWallets = [...core.values()].map((wallet) => ({ ...wallet }));
+    });
+    const activateAddedWallet = jest.fn(async () => {});
+    const renderDeviceAccountList = jest.fn();
+    jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn() }));
+    jest.doMock('./wallet-selector.js', () => ({ loadDerivedWallets, activateAddedWallet }));
+    jest.doMock('./balance-display.js', () => ({ refreshBalances: jest.fn() }));
+    jest.doMock('./device-account-list.js', () => ({ renderDeviceAccountList }));
+    jest.doMock('./wallet-utils.js', () => ({
+      truncateAddress: (address) => `${address.slice(0, 6)}…${address.slice(-4)}`,
+      isSafeAccount: () => false,
+      showInlineError: (el, message) => {
+        el.textContent = message;
+        el.classList.remove('hidden');
+      },
+      hideInlineError: (el) => el.classList.add('hidden'),
+    }));
+    const { initCreateSafe, openCreateSafe } = await import('./create-safe.js');
+    initCreateSafe();
+    openCreateSafe();
+
+    const rows = () => renderDeviceAccountList.mock.calls.at(-1)[1];
+    const pick = (index) => renderDeviceAccountList.mock.calls.at(-1)[2].onSelect({ index });
+    const shown = (id) => !elements[id].classList.contains('hidden');
+    return { core, elements, createSafe, checkAccount, loadDerivedWallets, rows, pick, shown, openCreateSafe };
+  };
+
+  test('refused for an unchecked phone owner: Check on Phone there, then the same Safe is created', async () => {
+    const screen = await loadSafeScreen([MAIN, { ...PHONE, addressCheck: 'unchecked' }]);
+    const { core, elements, createSafe, checkAccount, loadDerivedWallets, pick, rows, shown } = screen;
+    pick(MAIN.index);
+    pick(PHONE.index);
+    elements['create-safe-name-input'].value = 'Joint';
+    expect(shown('create-safe-phone-check')).toBe(false);
+
+    createSafe.mockResolvedValueOnce({ success: false, error: UNCHECKED('My Phone'), code: 'REMOTE_ACCOUNT_UNCHECKED' });
+    elements['create-safe-submit'].dispatch('click');
+    await flushMicrotasks();
+
+    // The check is offered here, for that owner, instead of the core's
+    // pointer to Wallet Settings.
+    expect(shown('create-safe-phone-check')).toBe(true);
+    expect(elements['create-safe-phone-check-text'].textContent).toBe(
+      'Your phone hasn\'t yet shown that it holds "My Phone", so it can\'t own a Safe. ' +
+        'Check it once on your phone, then create the account.'
+    );
+    expect(shown('create-safe-phone-check-btn')).toBe(true);
+    expect(shown('create-safe-error')).toBe(false);
+    expect(elements['create-safe-submit'].disabled).toBe(false);
+
+    // Check on Phone: main's check, for that account; the submit waits for it.
+    let answer;
+    checkAccount.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    elements['create-safe-phone-check-btn'].dispatch('click');
+    await flushMicrotasks();
+    expect(checkAccount).toHaveBeenCalledWith(PHONE.index);
+    expect(elements['create-safe-phone-check-btn'].disabled).toBe(true);
+    expect(elements['create-safe-phone-check-btn'].textContent).toBe('Checking…');
+    expect(elements['create-safe-submit'].disabled).toBe(true);
+    elements['create-safe-submit'].dispatch('click');
+    await flushMicrotasks();
+    expect(createSafe).toHaveBeenCalledTimes(1);
+
+    core.get(PHONE.index).addressCheck = 'matched';
+    answer({ success: true, wallet: { ...PHONE, addressCheck: 'matched' } });
+    await flushMicrotasks();
+    expect(elements['create-safe-phone-check-text'].textContent).toBe(
+      'Checked: your phone holds "My Phone". You can create the account now.'
+    );
+    // The wallet list's badge and Wallet Settings read the state again too:
+    // once for the offer, once after the check.
+    expect(loadDerivedWallets).toHaveBeenCalledTimes(2);
+    expect(shown('create-safe-phone-check-btn')).toBe(false);
+    expect(rows()[1].subLabel).toBe('0x7099…79C8');
+    expect(elements['create-safe-submit'].disabled).toBe(false);
+
+    // The same Safe again, with nothing picked anew.
+    createSafe.mockResolvedValueOnce({
+      success: true,
+      wallet: { index: 2000000, name: 'Joint', address: '0x90F79bf6EB2c4f870365E785982E1f101E93b906', type: 'safe' },
+    });
+    elements['create-safe-submit'].dispatch('click');
+    await flushMicrotasks();
+    expect(createSafe.mock.calls).toEqual([
+      ['Joint', [MAIN.index, PHONE.index], 1],
+      ['Joint', [MAIN.index, PHONE.index], 1],
+    ]);
+    expect(shown('create-safe-success')).toBe(true);
+  });
+
+  test('a check that fails or answers from another account leaves the owner to check; the next owner follows', async () => {
+    const screen = await loadSafeScreen([
+      MAIN,
+      { ...PHONE, addressCheck: 'unchecked' },
+      { ...SECOND_PHONE, addressCheck: 'mismatched' },
+    ]);
+    const { core, elements, createSafe, checkAccount, loadDerivedWallets, pick, shown } = screen;
+    elements['safe-preset-resilient'].dispatch('click');
+    pick(MAIN.index);
+    pick(PHONE.index);
+    pick(SECOND_PHONE.index);
+    createSafe.mockResolvedValue({ success: false, error: UNCHECKED('My Phone'), code: 'REMOTE_ACCOUNT_UNCHECKED' });
+    elements['create-safe-submit'].dispatch('click');
+    await flushMicrotasks();
+    expect(elements['create-safe-phone-check-text'].textContent).toMatch(/holds "My Phone"/);
+
+    // No answer: its error shows, and nothing changed.
+    checkAccount.mockResolvedValueOnce({
+      success: false,
+      error: 'Your phone did not respond in time. Try again with a new QR code.',
+      code: 'REMOTE_TIMEOUT',
+    });
+    loadDerivedWallets.mockClear();
+    elements['create-safe-phone-check-btn'].dispatch('click');
+    await flushMicrotasks();
+    expect(elements['create-safe-phone-check-error'].textContent).toBe(
+      'Your phone did not respond in time. Try again with a new QR code.'
+    );
+    expect(shown('create-safe-phone-check-error')).toBe(true);
+    expect(loadDerivedWallets).not.toHaveBeenCalled();
+    expect(elements['create-safe-phone-check-btn'].disabled).toBe(false);
+    expect(elements['create-safe-phone-check-text'].textContent).toMatch(/holds "My Phone"/);
+
+    // The phone answers from another account: still to check, now mismatched.
+    core.get(PHONE.index).addressCheck = 'mismatched';
+    checkAccount.mockResolvedValueOnce({ success: true, wallet: { ...PHONE, addressCheck: 'mismatched' } });
+    elements['create-safe-phone-check-btn'].dispatch('click');
+    await flushMicrotasks();
+    expect(shown('create-safe-phone-check-error')).toBe(false);
+    expect(elements['create-safe-phone-check-text'].textContent).toBe(
+      'Your phone last answered from a different account than "My Phone". ' +
+        'Select that account on your phone and check it again, then create the account.'
+    );
+
+    // It matches: the other phone owner is next.
+    core.get(PHONE.index).addressCheck = 'matched';
+    checkAccount.mockResolvedValueOnce({ success: true, wallet: { ...PHONE, addressCheck: 'matched' } });
+    elements['create-safe-phone-check-btn'].dispatch('click');
+    await flushMicrotasks();
+    expect(elements['create-safe-phone-check-text'].textContent).toMatch(/different account than "Old Phone"/);
+    expect(shown('create-safe-phone-check-btn')).toBe(true);
+    expect(checkAccount.mock.calls).toEqual([[PHONE.index], [PHONE.index], [PHONE.index]]);
+
+    // Leaving that owner out leaves only the match to report; the screen
+    // opened again starts clean.
+    pick(SECOND_PHONE.index);
+    expect(elements['create-safe-phone-check-text'].textContent).toMatch(/^Checked: your phone holds "My Phone"/);
+    expect(shown('create-safe-phone-check-btn')).toBe(false);
+    screen.openCreateSafe();
+    expect(shown('create-safe-phone-check')).toBe(false);
+  });
+
+  test("another refusal shows the core's text; so does this one when no picked owner reads unchecked", async () => {
+    const screen = await loadSafeScreen([MAIN, { ...PHONE, addressCheck: 'matched' }]);
+    const { core, elements, createSafe, checkAccount, pick, shown } = screen;
+    pick(MAIN.index);
+    pick(PHONE.index);
+
+    createSafe.mockResolvedValueOnce({ success: false, error: 'Duplicate owner accounts' });
+    elements['create-safe-submit'].dispatch('click');
+    await flushMicrotasks();
+    expect(shown('create-safe-phone-check')).toBe(false);
+    expect(elements['create-safe-error'].textContent).toBe('Duplicate owner accounts');
+
+    // The chrome's copy and the core's file both read matched: nothing to check here.
+    createSafe.mockResolvedValueOnce({ success: false, error: UNCHECKED('My Phone'), code: 'REMOTE_ACCOUNT_UNCHECKED' });
+    elements['create-safe-submit'].dispatch('click');
+    await flushMicrotasks();
+    expect(shown('create-safe-phone-check')).toBe(false);
+    expect(elements['create-safe-error'].textContent).toBe(UNCHECKED('My Phone'));
+
+    // The chrome's copy is stale: the core's file, read again, says unchecked.
+    core.get(PHONE.index).addressCheck = 'unchecked';
+    createSafe.mockResolvedValueOnce({ success: false, error: UNCHECKED('My Phone'), code: 'REMOTE_ACCOUNT_UNCHECKED' });
+    elements['create-safe-submit'].dispatch('click');
+    await flushMicrotasks();
+    expect(shown('create-safe-phone-check')).toBe(true);
+    expect(shown('create-safe-error')).toBe(false);
+    expect(checkAccount).not.toHaveBeenCalled();
   });
 });

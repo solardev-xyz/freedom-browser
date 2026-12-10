@@ -38,11 +38,13 @@
  * **The connect answer main keeps** (design 0012, "One scan"): the accounts
  * the phone answered to a window's latest connect job, for 10 minutes, are
  * the only addresses `wallet:add-remote-wallet` adds for that window
- * (`takeConnectedAddress`, identity-manager.js `addRemoteWallet`). Main
+ * (`addFromConnectAnswer`, identity-manager.js `addRemoteWallet`). Main
  * heard them in its own panel, so the chrome can't plant an address the
  * phone didn't answer, and adding opens no phone job. The answer goes once
- * it has added an account, when a new connect job starts in the window, and
- * when the window's panel goes (its window closed, or its renderer went).
+ * it has added an account (the core's write succeeded: a failed write
+ * leaves it for a retry, within its 10 minutes), when a new connect job
+ * starts in the window, and when the window's panel goes (its window
+ * closed, or its renderer went).
  *
  * **Which job the panel shows** (design 0012, "Which job shows"): three
  * tiers, first in, first out within each: (1) the core's jobs, (2) main's
@@ -133,9 +135,10 @@ let lastSeq = 0;
 const chromeSafeSteps = new Set();
 
 /**
- * windowId -> { accounts, at }: the phone's answer to the window's latest
- * connect job, `accounts` mapping each address in lower case to its
- * checksummed form, `at` the wall clock when main took it.
+ * windowId -> { accounts, at, adding }: the phone's answer to the window's
+ * latest connect job, `accounts` mapping each address in lower case to its
+ * checksummed form, `at` the wall clock when main took it, `adding` while
+ * an add from it waits for the core's write.
  */
 const connectAnswers = new Map();
 // windowId -> the id of its latest connect job, whose answer alone is kept.
@@ -370,7 +373,7 @@ function connectAccounts(answer) {
  * The chrome's connect call: the phone's `eth_requestAccounts` in the panel
  * of window `win`, the third tier. A second call from the window ends the
  * first (REMOTE_USER_CANCELLED). Resolves the checked accounts, which main
- * keeps as the window's connect answer (`takeConnectedAddress`); the
+ * keeps as the window's connect answer (`addFromConnectAnswer`); the
  * window's earlier answer goes as the job starts.
  */
 async function requestConnect(win, timeoutMs = DEFAULT_TIMEOUT_MS) {
@@ -392,29 +395,52 @@ async function requestConnect(win, timeoutMs = DEFAULT_TIMEOUT_MS) {
 }
 
 /**
- * The address `address` names (compared in lower case), as the phone
- * answered it, when the phone answered it to window `windowId`'s latest
- * connect job less than 10 minutes ago; else null. The answer is used up
- * once it names one: it adds one account. An expired answer goes too (as
- * does one whose time is ahead of the clock), and one that names nothing
- * else stays.
+ * Adds an account from window `windowId`'s connect answer: runs `add` with
+ * the address `address` names (compared in lower case), as the phone
+ * answered it to the window's latest connect job less than 10 minutes ago.
+ * `address` only picks one of the answer's addresses; `add` gets the
+ * answer's own copy, never the caller's.
  *
+ * The answer is used up once `add` resolves: it adds one account. If `add`
+ * fails (the core's write refused or lost), the answer stays as it was, so
+ * the add can be tried again without a new connect job, until the answer's
+ * 10 minutes from the phone's answer are up; a newer connect job or the
+ * panel's going still drops it meanwhile, and nothing restores it. While
+ * `add` runs, the answer adds nothing else. An expired answer goes (as does
+ * one whose time is ahead of the clock), and one that names nothing else
+ * stays.
+ *
+ * @template T
  * @param {number|null} windowId - The window whose chrome asked
- * @param {unknown} address
- * @returns {string|null} the phone's checksummed address
+ * @param {unknown} address - The chrome's pick
+ * @param {(answered: string) => Promise<T>} add - The write, given the phone's checksummed address
+ * @returns {Promise<T>} what `add` resolved
+ * @throws REMOTE_ADDRESS_UNPROVEN, `add` not run, when the answer doesn't
+ *   name `address` (none, expired, another window's, or adding already);
+ *   else `add`'s own error
  */
-function takeConnectedAddress(windowId, address) {
+async function addFromConnectAnswer(windowId, address, add) {
   const answer = Number.isInteger(windowId) ? connectAnswers.get(windowId) : undefined;
-  if (!answer) return null;
-  const age = Date.now() - answer.at;
-  if (age < 0 || age >= CONNECT_ANSWER_MS) {
-    connectAnswers.delete(windowId);
-    return null;
+  const answered = answer && liveAnswer(windowId, answer) && !answer.adding && typeof address === 'string'
+    ? answer.accounts.get(address.toLowerCase())
+    : undefined;
+  if (!answered) throw createRemoteError(REMOTE_ERROR_CODES.ADDRESS_UNPROVEN);
+  answer.adding = true;
+  try {
+    const added = await add(answered);
+    if (connectAnswers.get(windowId) === answer) connectAnswers.delete(windowId);
+    return added;
+  } finally {
+    answer.adding = false;
   }
-  const answered = typeof address === 'string' ? answer.accounts.get(address.toLowerCase()) : undefined;
-  if (!answered) return null;
+}
+
+/** Whether window `windowId`'s connect answer `answer` is within its 10 minutes; it goes if not. */
+function liveAnswer(windowId, answer) {
+  const age = Date.now() - answer.at;
+  if (age >= 0 && age < CONNECT_ANSWER_MS) return true;
   connectAnswers.delete(windowId);
-  return answered;
+  return false;
 }
 
 /** The chrome's cancel: ends window `windowId`'s connect job, if any. */
@@ -874,6 +900,7 @@ function openJobsForTests() {
 
 module.exports = {
   BRIDGE_ORIGIN,
+  addFromConnectAnswer,
   DEFAULT_TIMEOUT_MS,
   TIER,
   cancelConnect,
@@ -887,6 +914,5 @@ module.exports = {
   requestAccountCheck,
   requestConnect,
   requestPhoneJob,
-  takeConnectedAddress,
   withChromeSafeStep,
 };
