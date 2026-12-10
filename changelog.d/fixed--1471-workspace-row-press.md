@@ -1,0 +1,2 @@
+- A click on a Workspace row in the Agent panel opens it even when the Workspace refreshes during the click ([#1471](https://github.com/solardev-xyz/freedom-browser/pull/1471))
+  - A press that a refresh landed in did nothing, and the project's access popover didn't open

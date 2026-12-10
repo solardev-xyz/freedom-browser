@@ -1014,6 +1014,18 @@ test('existing project picker and access controls work in both layouts and theme
     const row = window.locator('[data-workspace-focus="project"]:visible');
     await expect(row).toContainText('Existing project');
     await expect(row).toContainText('Read only');
+    // A refresh renders the rows twice, 250 ms after every workspace update:
+    // a press on the row that one lands in still opens its popover.
+    const box = await row.boundingBox();
+    await window.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await window.mouse.down();
+    await row.evaluate((element) => { window.pressedProjectRow = element; });
+    await window.evaluate(() => document.getElementById('agent-workspace-refresh').click());
+    await expect(window.locator('#agent-workspace-refresh')).toBeEnabled();
+    expect(await window.evaluate(() => window.pressedProjectRow.isConnected)).toBe(true);
+    await window.mouse.up();
+    await expect(window.locator('.agent-workspace-popover')).toBeVisible();
+    await window.locator('.agent-workspace-popover').getByRole('button', { name: 'Close', exact: true }).click();
     await row.click();
     await window.locator('.agent-workspace-popover').getByRole('button', { name: 'Allow editing', exact: true }).click();
     await expect(row).toContainText('Can edit');
