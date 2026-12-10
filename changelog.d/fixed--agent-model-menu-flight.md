@@ -1,0 +1,1 @@
+- The agent's model menu opens next to its button even when you open it while the composer is still moving into place; it used to open away from the button ([#1472](https://github.com/solardev-xyz/freedom-browser/pull/1472))
