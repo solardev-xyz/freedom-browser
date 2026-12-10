@@ -771,6 +771,7 @@ describeContract('Radicle backend contract (freedom-radicled)', () => {
     });
 
     test('a comment on an unknown patch revision is refused', async () => {
+      const since = new Date().toISOString();
       const refused = await backend.embedded
         .commentPatch(fx.rid, '0'.repeat(40), 'A comment.')
         .then(
@@ -788,6 +789,7 @@ describeContract('Radicle backend contract (freedom-radicled)', () => {
           'The Radicle node stopped before confirming this write; it may have been recorded.',
       });
       let issues = null;
+      const refusedAt = Date.now();
       for (let i = 0; i < 200 && issues === null; i += 1) {
         issues = await backend.readText('issues', { rid: fx.rid }).catch((err) => {
           expect(err.code).toBe('stopped');
@@ -795,6 +797,15 @@ describeContract('Radicle backend contract (freedom-radicled)', () => {
         });
         if (issues === null) await sleep(50);
       }
+      // The repair is over within a second on every runner (0.7 s on
+      // Windows), but twice on Windows it was still running past 11 s
+      // (2026-11-29 on radicled 0.2.0, 2026-12-07 on 0.4.3) while the rest
+      // of the suite kept its pace: the service's stall, not this wait's.
+      // Say so, with what main and the service logged since the write.
+      if (issues === null) {
+        printLog(backend, `the repair still running ${Date.now() - refusedAt} ms after the refusal`, since);
+      }
+      expect({ repairOver: issues !== null }).toEqual({ repairOver: true });
       expect(JSON.parse(issues).map((entry) => entry.id)).toEqual(
         expect.arrayContaining(Object.values(fx.issues))
       );
@@ -878,9 +889,10 @@ describeContract('Radicle backend contract (freedom-radicled)', () => {
 });
 
 /** Prints main's last log lines, the service's among them, where the
- * backend keeps them: what an import that doesn't end was waiting for. */
-function printLog(backend, when) {
-  const lines = backend?.recentLog?.();
+ * backend keeps them, or only those logged from `since` (an ISO time):
+ * what an import that doesn't end was waiting for, or a repair. */
+function printLog(backend, when, since = '') {
+  const lines = backend?.recentLog?.()?.filter((line) => line >= since);
   if (lines)
     console.error(`main's log at ${when}, last ${lines.length} lines:\n${lines.join('\n')}`);
 }
