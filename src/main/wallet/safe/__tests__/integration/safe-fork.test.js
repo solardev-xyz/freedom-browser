@@ -56,7 +56,7 @@ const mockWorld = {};
 require('../../../../../../test/helpers/safe-core-world').mockSafeCoreModules(mockWorld);
 
 const fs = require('fs');
-const { spawn, spawnSync } = require('child_process');
+const { spawnSync } = require('child_process');
 const { Interface, Wallet, getAddress, hashMessage, parseEther } = require('ethers');
 const {
   LEDGER_INDEX,
@@ -73,6 +73,7 @@ const { FALLBACK_HANDLER, PROXY_FACTORY, SINGLETON } = require('../../../../../.
 const { ledgerVectors } = require('../../../../../../test/helpers/ledger-vectors');
 const { deviceKey } = require('../../../../../../test/helpers/ledger-reference-device');
 const { startRpcForwarder } = require('../../../../../../test-e2e/rpc-forwarder');
+const { jsonRpc, startAnvilFork, teardown } = require('../../../../../../test-e2e/anvil-fork');
 
 const FORK_URL = 'https://rpc.gnosischain.com';
 // A phrase of this run's: the fork is live Gnosis, where the well-known
@@ -122,16 +123,10 @@ const describeFork = missing ? describe.skip : describe;
 
 jest.setTimeout(300_000);
 
-async function rpc(method, params = []) {
-  const res = await fetch(ANVIL_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-  });
-  const { result, error } = await res.json();
-  if (error) throw new Error(`${method}: ${error.message}`);
-  return result;
-}
+// The suite's own reads, straight to anvil, each bounded: a cold one waits
+// for anvil's fetch from the public RPC.
+const READ_TIMEOUT_MS = 30_000;
+const rpc = (method, params = []) => jsonRpc(ANVIL_URL, method, params, READ_TIMEOUT_MS);
 
 const balanceOf = async (address) => BigInt(await rpc('eth_getBalance', [address, 'latest']));
 const safeCall = async (address, name, args = []) =>
@@ -141,18 +136,45 @@ const safeCall = async (address, name, args = []) =>
   );
 const fund = (address, wei) => rpc('anvil_setBalance', [address, '0x' + BigInt(wei).toString(16)]);
 
-async function startAnvil() {
-  const proc = spawn('anvil', ['--fork-url', FORK_URL, '--port', String(ANVIL_PORT), '--silent']);
-  const deadline = Date.now() + 120_000;
-  for (;;) {
-    if (proc.exitCode !== null) throw new Error(`anvil exited with ${proc.exitCode}`);
-    try {
-      if (parseInt(await rpc('eth_chainId'), 16) === 100) return proc;
-    } catch (err) {
-      if (Date.now() > deadline) throw new Error(`the anvil fork is not ready: ${err.message}`, { cause: err });
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-  }
+// The warm-up's bound (warmFork): past it, the setup fails.
+const WARM_UP_MS = 60_000;
+// A call the warm-up's estimate executes on the proxy factory.
+const PROXY_CREATION_CODE = new Interface(['function proxyCreationCode() pure returns (bytes)']).encodeFunctionData(
+  'proxyCreationCode'
+);
+
+/**
+ * Loads into the fork, before the first case, the state the core's first
+ * Safe status would otherwise wait for anvil to fetch. A fresh fork holds
+ * none: anvil fetches each account, its code and each storage slot from the
+ * public RPC the first time something reads it, one round trip at a time,
+ * while the core gives each read its quorum's timeout (quorum.timeoutMs,
+ * 5 s, in safe-core-world's registry as in chains.json for Gnosis).
+ *
+ * - The Safe contracts' code, which the status's estimate executes.
+ * - The pending block's system contracts. Before anvil runs an
+ *   eth_estimateGas, it applies the pending block's system calls, and on a
+ *   cold fork that reads the EIP-2935 and EIP-4788 contracts, the EIP-7002
+ *   and EIP-7251 request contracts (each account, then 1, 2, 4 and 4 storage
+ *   slots) and, as the call runs, the coinbase: 16 round trips, one after
+ *   another, past the 5 s at ~300 ms each, and on CI the first status
+ *   failed "Gas estimation failed: Chain request failed". An estimate made
+ *   here, from the executor to the proxy factory as the status's is, pays
+ *   them. What
+ *   stays cold is what moves with the pending block (the EIP-4788 slots of
+ *   its timestamp, the EIP-2935 slot of its number), 2 or 3 round trips an
+ *   estimate, and the new Safe's own address.
+ *
+ * Bounded: a read still running after WARM_UP_MS fails the setup.
+ */
+async function warmFork(executor) {
+  const started = Date.now();
+  const read = (method, params) => jsonRpc(ANVIL_URL, method, params, WARM_UP_MS);
+  await Promise.all([
+    ...[SINGLETON, PROXY_FACTORY, FALLBACK_HANDLER].map((address) => read('eth_getCode', [address, 'latest'])),
+    read('eth_estimateGas', [{ from: executor, to: PROXY_FACTORY, value: '0x0', data: PROXY_CREATION_CODE }]),
+  ]);
+  console.log(`[safe-fork.test] warmed the fork in ${Date.now() - started} ms`);
 }
 
 describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
@@ -168,11 +190,10 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
   let vaultBackend;
 
   beforeAll(async () => {
-    anvil = await startAnvil();
+    // Stopped on every path (anvil-fork.js): a start that fails stops it
+    // itself, and afterAll stops it after a setup step that threw.
+    anvil = await startAnvilFork({ forkUrl: FORK_URL, port: ANVIL_PORT, args: ['--silent'] });
     forwarder = await startRpcForwarder(ANVIL_URL, FORWARDER_PORT, { log: (line) => forwarded.push(line) });
-    // A cold fork reads each account and contract from the public RPC the
-    // first time: the Safe contracts, loaded before the core's reads.
-    await Promise.all([SINGLETON, PROXY_FACTORY, FALLBACK_HANDLER].map((address) => rpc('eth_getCode', [address, 'latest'])));
     const c = ledgerVectors('ledger.json').cases.find((one) => one.id === LEDGER_CASE);
     ledger = { path: c.record.path, address: deviceKey(c.record.path).address };
     service = require('../../core-accounts');
@@ -192,6 +213,7 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
     // The executor (the vault's first account) pays for the activation and
     // the execution.
     await fund(world.accounts[0].address, parseEther('10'));
+    await warmFork(world.accounts[0].address);
   });
 
   afterAll(async () => {
@@ -204,9 +226,13 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
     while (Date.now() < until && (await pendingNow())) {
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
-    await world.stop?.();
-    await forwarder?.close();
-    anvil?.kill();
+    // Every step runs, each even if one before it failed; anvil's returns
+    // once it has exited and its port is free.
+    await teardown(
+      () => world.stop?.(),
+      () => forwarder?.close(),
+      () => anvil?.stop()
+    );
   }, 60000);
 
   afterEach(() => {

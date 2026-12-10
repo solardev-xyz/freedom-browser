@@ -1,5 +1,6 @@
 // The anvil Gnosis fork's lifecycle, shared by the Safe fixtures
-// (safe-fixtures.js, safe-phone-fixtures.js).
+// (safe-fixtures.js, safe-phone-fixtures.js) and the Safe fork suite
+// (src/main/wallet/safe/__tests__/integration/safe-fork.test.js).
 //
 // Two things the fixtures got wrong, each failing a Safe spec's status card
 // with "Freedom couldn't verify on Gnosis whether this account is activated":
