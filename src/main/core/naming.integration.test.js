@@ -8,7 +8,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
-const { getAddress } = require('ethers');
+const { getAddress, Interface } = require('ethers');
 const { CoreClient } = require('./core-client');
 const { NamingConfig } = require('./naming-config');
 const { registerNamingShell } = require('./naming-shell');
@@ -349,6 +349,146 @@ describeIfBinary('naming with the real freedom-cored', () => {
         );
       }
     );
+  });
+
+  // cored 0.43.0 (freedom-core #643; design 0004, "Reverse on any EVM chain",
+  // deviation `evm-reverse`): off chain 1 an address's primary name is the
+  // first of its chain's reverse, its default reverse (ENSIP-19) and its
+  // Ethereum one that names someone, every one read on Ethereum, and shown
+  // once the address lookup for the chain gives this address. The success
+  // names the reverse it used (`record`), which main's driver hands on as it
+  // is: the send screen's note reads it. Chain 1's answer has none.
+  describe('a primary name off chain 1 names the reverse it came from (evm-reverse)', () => {
+    const ADDRESS = `0x${'ab'.repeat(20)}`;
+    const RESOLVER = `0x${'22'.repeat(20)}`;
+    const REVERSE_RESOLVER = `0x${'33'.repeat(20)}`;
+    const GNOSIS = 100;
+    const DEFAULT_COIN = 0x80000000n;
+    const ETH_COIN = 60n;
+    const chainCoin = (chainId) => DEFAULT_COIN + BigInt(chainId);
+    // The anchor reads, as freedom-core's naming replay recorded them.
+    const RECORDED = {
+      eth_blockNumber: '0x1312d00',
+      eth_getBlockByNumber: {
+        number: '0x1312cf8',
+        hash: '0x4be63f085f8ba370ebbda152ea166c706c7456e0a760e43dd99fa20a90bbb878',
+        parentHash: '0x8e2113c39b77e776d49c4bec6c88d9e7a7ae874f1ef9ba7126759e97182ad8ed',
+        timestamp: '0x1',
+        nonce: '0x0000000000000000',
+        difficulty: '0x0',
+        gasLimit: '0x1',
+        gasUsed: '0x0',
+        miner: '0x0000000000000000000000000000000000000000',
+        extraData: '0x',
+        baseFeePerGas: '0x1',
+        transactions: [],
+      },
+    };
+    // The Universal Resolver's two calls, and the resolver's records inside
+    // `resolve`.
+    const UR = new Interface([
+      'function reverse(bytes lookupAddress, uint256 coinType) view returns (string, address, address)',
+      'function resolve(bytes name, bytes data) view returns (bytes, address)',
+    ]);
+    const RECORDS = new Interface([
+      'function addr(bytes32 node) view returns (address)',
+      'function addr(bytes32 node, uint256 coinType) view returns (bytes)',
+    ]);
+    // `ResolverNotFound(bytes)`: no reverse resolver for the reverse name,
+    // as the vectors script a chain without one (Gnosis among them).
+    const NO_RESOLVER = {
+      code: 3,
+      message: 'execution reverted',
+      data: '0x77209fe8000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000000000000000000000000',
+    };
+
+    /**
+     * Every endpoint answers alike: `reverses` maps a coin type to the name
+     * its reverse verifies (none: no resolver), and `addresses` a coin type
+     * to the name's address record (none: empty). `asked` lists each
+     * reverse's coin type in the order the core first read it.
+     */
+    function world({ reverses, addresses }) {
+      const asked = [];
+      const hop = jest.fn(async (_url, init) => {
+        const request = JSON.parse(String(init.body));
+        const json = (reply) => ({
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: request.id, ...reply })),
+        });
+        if (request.method !== 'eth_call') {
+          return json(
+            RECORDED[request.method] !== undefined
+              ? { result: RECORDED[request.method] }
+              : { error: { code: -32601, message: 'the method does not exist' } }
+          );
+        }
+        const call = UR.parseTransaction({ data: request.params[0].data });
+        if (call.name === 'reverse') {
+          const coin = call.args[1];
+          if (!asked.includes(coin)) asked.push(coin);
+          const name = reverses.get(coin);
+          if (!name) return json({ error: NO_RESOLVER });
+          return json({
+            result: UR.encodeFunctionResult('reverse', [name, RESOLVER, REVERSE_RESOLVER]),
+          });
+        }
+        const record = RECORDS.parseTransaction({ data: call.args[1] });
+        const coin = record.args.length > 1 ? record.args[1] : ETH_COIN;
+        const address = addresses.get(coin);
+        const data =
+          record.args.length > 1
+            ? RECORDS.encodeFunctionResult('addr(bytes32,uint256)', [address || '0x'])
+            : RECORDS.encodeFunctionResult('addr(bytes32)', [address || ZERO]);
+        return json({ result: UR.encodeFunctionResult('resolve', [data, RESOLVER]) });
+      });
+      return { hop, asked };
+    }
+    const ZERO = `0x${'00'.repeat(20)}`;
+
+    test.each([
+      [
+        'its chain',
+        'chain',
+        { reverses: new Map([[chainCoin(GNOSIS), 'pay.eth']]), addresses: new Map([[chainCoin(GNOSIS), ADDRESS]]) },
+        [chainCoin(GNOSIS)],
+      ],
+      [
+        'the default',
+        'default',
+        { reverses: new Map([[DEFAULT_COIN, 'pay.eth']]), addresses: new Map([[DEFAULT_COIN, ADDRESS]]) },
+        [chainCoin(GNOSIS), DEFAULT_COIN],
+      ],
+      [
+        'the Ethereum',
+        'ethereum',
+        { reverses: new Map([[ETH_COIN, 'pay.eth']]), addresses: new Map([[ETH_COIN, ADDRESS]]) },
+        [chainCoin(GNOSIS), DEFAULT_COIN, ETH_COIN],
+      ],
+    ])('a name set by %s reverse, on Gnosis: a success whose record is %s', async (_kind, record, records, reads) => {
+      const { hop, asked } = world(records);
+      const { driver } = await start(hop);
+      const result = await driver.resolveReverse(ADDRESS, GNOSIS);
+      expect(asked).toEqual(reads);
+      const { trust, ...rest } = result;
+      // `record` comes before `trust`, as the core sends it.
+      expect(Object.keys(result)).toEqual(['success', 'address', 'name', 'system', 'record', 'trust']);
+      expect(rest).toEqual({ success: true, address: ADDRESS, name: 'pay.eth', system: 'ens', record });
+      expect(trust).toMatchObject({ level: 'verified', system: 'ens', quorum: { achieved: true } });
+    });
+
+    test("chain 1's primary name carries no record", async () => {
+      const { hop, asked } = world({
+        reverses: new Map([[ETH_COIN, 'pay.eth']]),
+        addresses: new Map([[ETH_COIN, ADDRESS]]),
+      });
+      const { driver } = await start(hop);
+      const result = await driver.resolveReverse(ADDRESS, 1);
+      expect(asked).toEqual([ETH_COIN]);
+      expect(result).toMatchObject({ success: true, address: ADDRESS, name: 'pay.eth', system: 'ens' });
+      expect(Object.hasOwn(result, 'record')).toBe(false);
+    });
   });
 
   test('an invalidation reaches the core and answers whether it evicted', async () => {
