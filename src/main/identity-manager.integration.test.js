@@ -126,8 +126,13 @@ function loadMain(core, root, swarm) {
         proveRemoteAccount: async () => true,
       }),
       [require.resolve('./wallet/remote/bridge')]: () => ({
-        takeConnectedAddress: (windowId, address) =>
-          windowId === WINDOW ? require('ethers').getAddress(address) : null,
+        addFromConnectAnswer: async (windowId, address, add) => {
+          if (windowId !== WINDOW) {
+            const { REMOTE_ERROR_CODES, createRemoteError } = require('./wallet/remote/errors');
+            throw createRemoteError(REMOTE_ERROR_CODES.ADDRESS_UNPROVEN);
+          }
+          return add(require('ethers').getAddress(address));
+        },
       }),
       // The feed store is the core's (every hello names swarm_stores): its
       // shell op answers.

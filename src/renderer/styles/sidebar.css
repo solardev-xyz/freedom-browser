@@ -6414,6 +6414,22 @@
    Safe (multi-owner) accounts
    ============================================ */
 
+/* The Safe screen's Check on Phone, for a phone owner the core refused (#1078) */
+.create-safe-phone-check {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.create-safe-phone-check .export-pk-unlock-text {
+  margin: 0;
+}
+
+.create-safe-phone-check .wallet-settings-export-btn {
+  margin-top: 12px;
+}
+
 /* Preset choice: backup 1/2 · resilient 2/3 */
 .safe-preset-row {
   display: flex;

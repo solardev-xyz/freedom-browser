@@ -426,61 +426,180 @@ describe('the connect answer main keeps for the add (design 0012, "One scan")', 
     respond(win, { jobId: lastJobId(win), result });
     return answer;
   };
+  // An add whose write succeeds: the address the write was given, or null
+  // when the answer names none (REMOTE_ADDRESS_UNPROVEN, nothing written).
+  const take = (windowId, address) =>
+    bridge.addFromConnectAnswer(windowId, address, async (answered) => answered).catch((err) => {
+      if (err.code === REMOTE_ERROR_CODES.ADDRESS_UNPROVEN) return null;
+      throw err;
+    });
+  const writeFailed = () => Object.assign(new Error('The core is restarting'), { code: 'core_unavailable' });
 
   test("an address of the window's answer, in any case, is taken once, as the phone answered it", async () => {
     await connected(win1);
-    expect(bridge.takeConnectedAddress(win1.id, SECOND.toLowerCase())).toBe(SECOND);
+    await expect(take(win1.id, SECOND.toLowerCase())).resolves.toBe(SECOND);
     // Used up: it added one account.
-    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
+    await expect(take(win1.id, PHONE)).resolves.toBeNull();
   });
 
   test("an address not in the answer, another window's answer, and no window take nothing", async () => {
     await connected(win1);
     const { Wallet } = require('ethers');
-    expect(bridge.takeConnectedAddress(win1.id, Wallet.createRandom().address)).toBeNull();
-    expect(bridge.takeConnectedAddress(win1.id, 42)).toBeNull();
-    expect(bridge.takeConnectedAddress(win2.id, PHONE)).toBeNull();
-    expect(bridge.takeConnectedAddress(null, PHONE)).toBeNull();
-    // None of those used it.
-    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBe(PHONE);
+    const write = jest.fn(async (answered) => answered);
+    for (const [windowId, address] of [
+      [win1.id, Wallet.createRandom().address],
+      [win1.id, 42],
+      [win2.id, PHONE],
+      [null, PHONE],
+    ]) {
+      await expect(bridge.addFromConnectAnswer(windowId, address, write)).rejects.toMatchObject({
+        code: REMOTE_ERROR_CODES.ADDRESS_UNPROVEN,
+      });
+    }
+    // Nothing was written, and none of those used it.
+    expect(write).not.toHaveBeenCalled();
+    await expect(take(win1.id, PHONE)).resolves.toBe(PHONE);
   });
 
   test('it lasts 10 minutes, and a clock set back before it ends it', async () => {
     jest.useFakeTimers({ now: Date.UTC(2026, 11, 7, 12), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
     await connected(win1);
     jest.advanceTimersByTime(10 * 60 * 1000 - 1);
-    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBe(PHONE);
+    await expect(take(win1.id, PHONE)).resolves.toBe(PHONE);
 
     await connected(win1);
     jest.advanceTimersByTime(10 * 60 * 1000);
-    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
+    await expect(take(win1.id, PHONE)).resolves.toBeNull();
 
     await connected(win1);
     jest.setSystemTime(Date.now() - 1);
-    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
+    await expect(take(win1.id, PHONE)).resolves.toBeNull();
+  });
+
+  test('a failed write keeps it: the retry adds with the same answer, no new connect job', async () => {
+    await connected(win1);
+    const jobs = panels.of(panelOf(win1), 'phone:job').length;
+    const write = jest.fn().mockRejectedValueOnce(writeFailed()).mockImplementation(async (answered) => ({ address: answered }));
+
+    await expect(bridge.addFromConnectAnswer(win1.id, PHONE, write)).rejects.toMatchObject({ code: 'core_unavailable' });
+    // The retry, the chrome's pick in another case: the phone's own form again.
+    await expect(bridge.addFromConnectAnswer(win1.id, PHONE.toLowerCase(), write)).resolves.toEqual({ address: PHONE });
+    expect(write.mock.calls).toEqual([[PHONE], [PHONE]]);
+    expect(panels.of(panelOf(win1), 'phone:job')).toHaveLength(jobs);
+    // Used up by the write that succeeded.
+    await expect(take(win1.id, SECOND)).resolves.toBeNull();
+  });
+
+  test('after a failed write, its 10 minutes still count from the phone\'s answer', async () => {
+    jest.useFakeTimers({ now: Date.UTC(2026, 11, 7, 12), doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+    await connected(win1);
+    jest.advanceTimersByTime(10 * 60 * 1000 - 2);
+    await expect(
+      bridge.addFromConnectAnswer(win1.id, PHONE, async () => {
+        throw writeFailed();
+      })
+    ).rejects.toMatchObject({ code: 'core_unavailable' });
+    jest.advanceTimersByTime(1);
+    await expect(take(win1.id, PHONE)).resolves.toBe(PHONE);
+
+    await connected(win1);
+    jest.advanceTimersByTime(10 * 60 * 1000 - 1);
+    await expect(
+      bridge.addFromConnectAnswer(win1.id, PHONE, async () => {
+        throw writeFailed();
+      })
+    ).rejects.toMatchObject({ code: 'core_unavailable' });
+    jest.advanceTimersByTime(1);
+    // Expired: refused, nothing written.
+    const write = jest.fn(async (answered) => answered);
+    await expect(bridge.addFromConnectAnswer(win1.id, PHONE, write)).rejects.toMatchObject({
+      code: REMOTE_ERROR_CODES.ADDRESS_UNPROVEN,
+    });
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  test('while a write waits, the answer adds nothing else; a new connect job or the panel going meanwhile drops it for good', async () => {
+    await connected(win1);
+    let fail;
+    const first = bridge.addFromConnectAnswer(
+      win1.id,
+      PHONE,
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = () => reject(writeFailed());
+        })
+    );
+    const second = jest.fn(async (answered) => answered);
+    await expect(bridge.addFromConnectAnswer(win1.id, SECOND, second)).rejects.toMatchObject({
+      code: REMOTE_ERROR_CODES.ADDRESS_UNPROVEN,
+    });
+    await expect(bridge.addFromConnectAnswer(win1.id, PHONE, second)).rejects.toMatchObject({
+      code: REMOTE_ERROR_CODES.ADDRESS_UNPROVEN,
+    });
+    expect(second).not.toHaveBeenCalled();
+    // A new connect job starts while the write waits: the write then fails,
+    // and the old answer stays gone.
+    const next = mockIpc.handle['remote-signer:connect']({ sender: win1.webContents });
+    fail();
+    await expect(first).rejects.toMatchObject({ code: 'core_unavailable' });
+    await expect(take(win1.id, PHONE)).resolves.toBeNull();
+    mockIpc.on['remote-signer:connect-cancel']({ sender: win1.webContents });
+    await next;
+
+    // The panel goes while a write waits.
+    await connected(win1);
+    const pending = bridge.addFromConnectAnswer(
+      win1.id,
+      PHONE,
+      () =>
+        new Promise((_resolve, reject) => {
+          fail = () => reject(writeFailed());
+        })
+    );
+    await panels.gone(panelOf(win1));
+    fail();
+    await expect(pending).rejects.toMatchObject({ code: 'core_unavailable' });
+    await expect(take(win1.id, PHONE)).resolves.toBeNull();
+  });
+
+  test("a write that succeeds after a new connect answer came keeps the new one", async () => {
+    await connected(win1);
+    let finish;
+    const first = bridge.addFromConnectAnswer(
+      win1.id,
+      PHONE,
+      (answered) =>
+        new Promise((resolve) => {
+          finish = () => resolve(answered);
+        })
+    );
+    await connected(win1, [SECOND]);
+    finish();
+    await expect(first).resolves.toBe(PHONE);
+    await expect(take(win1.id, SECOND)).resolves.toBe(SECOND);
   });
 
   test('a new connect job drops it as it starts, and a failed one keeps none', async () => {
     await connected(win1);
     const next = mockIpc.handle['remote-signer:connect']({ sender: win1.webContents });
-    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
+    await expect(take(win1.id, PHONE)).resolves.toBeNull();
     respond(win1, { jobId: lastJobId(win1), result: ['0xabc'] });
     await expect(next).resolves.toEqual({ error: expect.objectContaining({ code: REMOTE_ERROR_CODES.BAD_RESPONSE }) });
-    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
+    await expect(take(win1.id, PHONE)).resolves.toBeNull();
     // A connect job cancelled keeps none either.
     await connected(win1);
     const cancelled = mockIpc.handle['remote-signer:connect']({ sender: win1.webContents });
     mockIpc.on['remote-signer:connect-cancel']({ sender: win1.webContents });
     await cancelled;
-    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
+    await expect(take(win1.id, PHONE)).resolves.toBeNull();
   });
 
   test("its window's panel going (the window closed, or its renderer gone) drops it; another window's stays", async () => {
     await connected(win1);
     await connected(win2);
     await panels.gone(panelOf(win1));
-    expect(bridge.takeConnectedAddress(win1.id, PHONE)).toBeNull();
-    expect(bridge.takeConnectedAddress(win2.id, PHONE)).toBe(PHONE);
+    await expect(take(win1.id, PHONE)).resolves.toBeNull();
+    await expect(take(win2.id, PHONE)).resolves.toBe(PHONE);
   });
 });
 

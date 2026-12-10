@@ -7,6 +7,12 @@
  * main predicts the counterfactual address and stores the record; the
  * account can receive immediately and shows an activation card
  * (safe-status.js) until its contract is deployed.
+ *
+ * A phone owner must be checked on its phone first (#1078; freedom-core
+ * design 0012, "One scan"): the core refuses an owner that isn't `matched`
+ * (REMOTE_ACCOUNT_UNCHECKED). The screen then offers Check on Phone for
+ * it, the same check Wallet Settings runs, and keeps the preset, the owners
+ * and the name, so the user creates the account again once it matches.
  */
 
 import { walletState, registerScreenHider } from './wallet-state.js';
@@ -29,12 +35,21 @@ let successView;
 let resultName;
 let resultAddress;
 let doneBtn;
+let phoneCheckSection;
+let phoneCheckText;
+let phoneCheckBtn;
+let phoneCheckError;
 
 // Flow state
 let threshold = 1;
 let ownersNeeded = 2;
 let selectedOwners = [];
 let accountAdded = false;
+// Check on Phone, offered once the core refused an unchecked phone owner.
+let phoneCheckOffered = false;
+let phoneChecking = false;
+let phoneCheckAttempt = 0;
+let lastCheckedName = null;
 
 export function initCreateSafe() {
   screen = document.getElementById('sidebar-create-safe');
@@ -50,12 +65,17 @@ export function initCreateSafe() {
   resultName = document.getElementById('create-safe-result-name');
   resultAddress = document.getElementById('create-safe-result-address');
   doneBtn = document.getElementById('create-safe-done');
+  phoneCheckSection = document.getElementById('create-safe-phone-check');
+  phoneCheckText = document.getElementById('create-safe-phone-check-text');
+  phoneCheckBtn = document.getElementById('create-safe-phone-check-btn');
+  phoneCheckError = document.getElementById('create-safe-phone-check-error');
 
   registerScreenHider(() => screen?.classList.add('hidden'));
 
   backBtn?.addEventListener('click', closeCreateSafe);
   doneBtn?.addEventListener('click', closeCreateSafe);
   submitBtn?.addEventListener('click', handleCreate);
+  phoneCheckBtn?.addEventListener('click', handlePhoneCheck);
   presetButtons.forEach((btn) => btn.addEventListener('click', () => selectPreset(btn)));
 }
 
@@ -84,6 +104,10 @@ export async function closeCreateSafe() {
 function resetFlowState() {
   selectedOwners = [];
   accountAdded = false;
+  phoneCheckOffered = false;
+  phoneChecking = false;
+  phoneCheckAttempt += 1; // a check still out answers into nothing
+  lastCheckedName = null;
   if (nameInput) nameInput.value = '';
   hideInlineError(errorEl);
   selectPreset(presetButtons[0]);
@@ -132,6 +156,94 @@ export function ownerSubLabel(wallet) {
     : `${address} · ${notes.unchecked}`;
 }
 
+/**
+ * The selected owners that are phone accounts their phone hasn't shown it
+ * holds, in the order they were picked: the core refuses each as an owner.
+ */
+function uncheckedPhoneOwners() {
+  return selectedOwners
+    .map((index) => walletState.derivedWallets.find((wallet) => wallet.index === index))
+    .filter((wallet) => wallet?.type === 'remote' && wallet.addressCheck !== 'matched');
+}
+
+/** What the Safe screen's phone check says about phone owner `wallet`. */
+export function phoneOwnerCheckText(wallet) {
+  return wallet.addressCheck === 'mismatched'
+    ? `Your phone last answered from a different account than "${wallet.name}". ` +
+        'Select that account on your phone and check it again, then create the account.'
+    : `Your phone hasn't yet shown that it holds "${wallet.name}", so it can't own a Safe. ` +
+        'Check it once on your phone, then create the account.';
+}
+
+/**
+ * The phone check, once offered: the first selected owner still to check,
+ * with Check on Phone, or, when none is left, that the last check matched.
+ */
+function renderPhoneCheck() {
+  const owner = phoneCheckOffered ? uncheckedPhoneOwners()[0] : undefined;
+  const checked = phoneCheckOffered && !owner && lastCheckedName !== null;
+  phoneCheckSection?.classList.toggle('hidden', !owner && !checked);
+  if (phoneCheckText) {
+    phoneCheckText.textContent = owner
+      ? phoneOwnerCheckText(owner)
+      : checked
+        ? `Checked: your phone holds "${lastCheckedName}". You can create the account now.`
+        : '';
+  }
+  if (phoneCheckBtn) {
+    phoneCheckBtn.classList.toggle('hidden', !owner);
+    phoneCheckBtn.disabled = phoneChecking;
+    phoneCheckBtn.textContent = phoneChecking ? 'Checking…' : 'Check on Phone';
+  }
+}
+
+function showPhoneCheckError(message) {
+  if (phoneCheckError) phoneCheckError.textContent = message || '';
+  phoneCheckError?.classList.toggle('hidden', !message);
+}
+
+/**
+ * Check on Phone for the first selected owner still to check: main has the
+ * phone sign a challenge as the account, in this window's phone panel, and
+ * keeps the outcome on the record (`wallet:check-remote-wallet`, as Wallet
+ * Settings asks it). The owners, preset and name stay as they are.
+ */
+async function handlePhoneCheck() {
+  const owner = uncheckedPhoneOwners()[0];
+  if (!owner || phoneChecking) return;
+
+  const mine = ++phoneCheckAttempt;
+  phoneChecking = true;
+  showPhoneCheckError('');
+  hideInlineError(errorEl);
+  renderPhoneCheck();
+  updateSubmitState();
+
+  try {
+    const result = await window.remoteSigner.checkAccount(owner.index);
+    if (mine !== phoneCheckAttempt) return;
+    if (!result.success) {
+      throw new Error(result.error);
+    }
+    owner.addressCheck = result.wallet.addressCheck;
+    // The owner rows, the wallet list's badge and Wallet Settings read the state.
+    await loadDerivedWallets();
+    if (mine !== phoneCheckAttempt) return;
+    if (result.wallet.addressCheck === 'matched') {
+      lastCheckedName = owner.name;
+    }
+  } catch (err) {
+    if (mine !== phoneCheckAttempt) return;
+    console.error('[CreateSafe] Phone check failed:', err);
+    showPhoneCheckError(err.message || 'The phone check failed. Try again.');
+  } finally {
+    if (mine === phoneCheckAttempt) {
+      phoneChecking = false;
+      renderOwnerList();
+    }
+  }
+}
+
 function renderOwnerList() {
   const owners = eligibleOwners();
   const selectedAddresses = new Set(
@@ -156,7 +268,23 @@ function renderOwnerList() {
     }
   );
 
+  renderPhoneCheck();
   updateSubmitState();
+}
+
+/**
+ * The core refused a phone owner that isn't checked: offer Check on Phone
+ * here, for the owners as the core's file has them now. False (the core's
+ * own message shows) if none of the selected owners reads unchecked.
+ */
+async function offerPhoneCheck() {
+  await loadDerivedWallets();
+  if (uncheckedPhoneOwners().length === 0) return false;
+  phoneCheckOffered = true;
+  lastCheckedName = null;
+  showPhoneCheckError('');
+  renderOwnerList();
+  return true;
 }
 
 function toggleOwner(index) {
@@ -169,11 +297,11 @@ function toggleOwner(index) {
 }
 
 function updateSubmitState() {
-  if (submitBtn) submitBtn.disabled = selectedOwners.length !== ownersNeeded;
+  if (submitBtn) submitBtn.disabled = selectedOwners.length !== ownersNeeded || phoneChecking;
 }
 
 async function handleCreate() {
-  if (selectedOwners.length !== ownersNeeded) return;
+  if (selectedOwners.length !== ownersNeeded || phoneChecking) return;
 
   if (submitBtn) {
     submitBtn.disabled = true;
@@ -188,6 +316,7 @@ async function handleCreate() {
       threshold
     );
     if (!result.success) {
+      if (result.code === 'REMOTE_ACCOUNT_UNCHECKED' && (await offerPhoneCheck())) return;
       throw new Error(result.error);
     }
 
