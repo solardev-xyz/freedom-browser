@@ -1,0 +1,360 @@
+/**
+ * Pinned uploads and moving them onto another batch (#1406,
+ * freedom-hq/ant#348): the list joins Ant's pins, its per-batch stamp counts
+ * and the publish history; a move checks its batch and uploads, then
+ * re-uploads one upload after another, and stops on an answer that would
+ * fail the rest too.
+ */
+
+const ipcHandlers = {};
+jest.mock('electron', () => ({
+  ipcMain: {
+    handle: (channel, handler) => {
+      ipcHandlers[channel] = handler;
+    },
+  },
+}));
+
+jest.mock('electron-log', () => ({
+  info: jest.fn(),
+  warn: jest.fn(),
+  error: jest.fn(),
+}));
+
+jest.mock('./swarm-service', () => ({
+  batchIdKey: (value) =>
+    String(value || '')
+      .trim()
+      .replace(/^0x/i, '')
+      .toLowerCase(),
+}));
+
+const mockEntries = jest.fn(() => []);
+jest.mock('./publish-history', () => ({
+  getEntries: () => mockEntries(),
+}));
+
+const mockApi = {
+  getPins: jest.fn(),
+  getStampCoverage: jest.fn(),
+  getStamps: jest.fn(),
+  createTag: jest.fn(),
+  getTag: jest.fn(),
+  reuploadPinned: jest.fn(),
+};
+jest.mock('./ant-storage-api', () => {
+  const actual = jest.requireActual('./ant-storage-api');
+  return {
+    getPins: (...args) => mockApi.getPins(...args),
+    getStampCoverage: (...args) => mockApi.getStampCoverage(...args),
+    getStamps: (...args) => mockApi.getStamps(...args),
+    createTag: (...args) => mockApi.createTag(...args),
+    getTag: (...args) => mockApi.getTag(...args),
+    reuploadPinned: (...args) => mockApi.reuploadPinned(...args),
+    isStorageRouteMissing: actual.isStorageRouteMissing,
+    describeAntError: actual.describeAntError,
+  };
+});
+
+jest.mock('../service-registry', () => ({
+  getAntApiUrl: () => 'http://127.0.0.1:1633',
+}));
+
+const service = require('./restamp-service');
+
+const REF_A = 'a'.repeat(64);
+const REF_B = 'b'.repeat(64);
+const REF_C = 'c'.repeat(64);
+const BATCH_OLD = '1'.repeat(64);
+const BATCH_NEW = '2'.repeat(64);
+
+const ok = (data, status = 200) => ({ ok: true, status, data, message: null });
+const fail = (status, message = null) => ({
+  ok: false,
+  status,
+  data: message ? { message } : null,
+  message,
+});
+
+const flush = async () => {
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+};
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  Object.values(mockApi).forEach((mock) => mock.mockReset());
+  service._resetForTest();
+  mockEntries.mockReturnValue([]);
+  mockApi.getPins.mockResolvedValue(ok({ references: [REF_A, REF_B] }));
+  mockApi.getStamps.mockResolvedValue(
+    ok({
+      stamps: [
+        { batchID: BATCH_NEW, usable: true },
+        { batchID: BATCH_OLD, usable: true },
+      ],
+    })
+  );
+  mockApi.createTag.mockResolvedValue(ok({ uid: 7 }, 201));
+  mockApi.getTag.mockResolvedValue(ok({ uid: 7, split: 538, sent: 120, synced: 120 }));
+});
+
+describe('listPinnedUploads', () => {
+  test('joins the pins, their stamp counts and the publish history', async () => {
+    mockApi.getPins.mockResolvedValue(
+      ok({ references: [REF_A.toUpperCase(), REF_B, REF_A, 'not-a-ref'] })
+    );
+    mockApi.getStampCoverage.mockImplementation(async (ref) =>
+      ref === REF_A
+        ? ok({
+            chunks: 9,
+            batches: [
+              { batchID: BATCH_OLD, chunks: 9 },
+              { batchID: BATCH_NEW, chunks: 0 },
+            ],
+            unstamped: 0,
+          })
+        : ok({ chunks: 538, batches: [], unstamped: 538 })
+    );
+    mockEntries.mockReturnValue([
+      {
+        reference: REF_B,
+        name: 'site-old',
+        status: 'completed',
+        batchIdUsed: '0x' + BATCH_OLD,
+        completedAt: '2026-11-01T00:00:00.000Z',
+      },
+      {
+        reference: REF_B,
+        name: 'site',
+        status: 'completed',
+        batchIdUsed: BATCH_OLD.toUpperCase(),
+        completedAt: '2026-12-01T00:00:00.000Z',
+      },
+      { reference: REF_A, name: 'failed try', status: 'failed', batchIdUsed: BATCH_NEW },
+    ]);
+
+    const result = await service.listPinnedUploads();
+    expect(result.supported).toBe(true);
+    expect(result.uploads).toEqual([
+      {
+        reference: REF_A,
+        name: null,
+        publishedWith: null,
+        publishedAt: null,
+        chunks: 9,
+        unstamped: 0,
+        // A batch that stamps none of it is left out.
+        batches: [{ batchId: BATCH_OLD, chunks: 9 }],
+      },
+      {
+        reference: REF_B,
+        name: 'site',
+        publishedWith: BATCH_OLD,
+        publishedAt: '2026-12-01T00:00:00.000Z',
+        chunks: 538,
+        unstamped: 538,
+        batches: [],
+      },
+    ]);
+    expect(mockApi.getStampCoverage).toHaveBeenCalledTimes(2);
+  });
+
+  test('an upload whose count failed is listed without one', async () => {
+    mockApi.getStampCoverage.mockImplementation(async (ref) =>
+      ref === REF_A
+        ? fail(500, 'stamps check failed: walk')
+        : ok({ chunks: 1, batches: [], unstamped: 1 })
+    );
+    const { uploads } = await service.listPinnedUploads();
+    expect(uploads[0]).toMatchObject({ reference: REF_A, chunks: null, unstamped: null });
+    expect(uploads[1]).toMatchObject({ reference: REF_B, chunks: 1, unstamped: 1 });
+  });
+
+  test('a node without the stamp counts lists nothing', async () => {
+    // Bee answers an unknown route with a bare 404.
+    mockApi.getStampCoverage.mockResolvedValue(fail(404, 'Not Found'));
+    await expect(service.listPinnedUploads()).resolves.toEqual({ supported: false, uploads: [] });
+  });
+
+  test('a failed pin list is an error', async () => {
+    mockApi.getPins.mockResolvedValue({ ok: false, status: 0, notSent: true });
+    await expect(service.listPinnedUploads()).rejects.toThrow('The Swarm node is not running.');
+  });
+
+  test('a history that cannot be read leaves the uploads unnamed', async () => {
+    mockEntries.mockImplementation(() => {
+      throw new Error('database locked');
+    });
+    mockApi.getStampCoverage.mockResolvedValue(ok({ chunks: 1, batches: [], unstamped: 1 }));
+    const { uploads } = await service.listPinnedUploads();
+    expect(uploads.map((u) => u.name)).toEqual([null, null]);
+  });
+});
+
+describe('startMove', () => {
+  test.each([
+    ['no batch', { references: [REF_A] }, 'Pick a batch to move them to.'],
+    ['no uploads', { references: [], batchId: BATCH_NEW }, 'Nothing to move.'],
+    [
+      'a malformed reference',
+      { references: [REF_A, 'xyz'], batchId: BATCH_NEW },
+      'Nothing to move.',
+    ],
+  ])('refuses %s', async (_label, request, error) => {
+    await expect(service.startMove(request)).resolves.toEqual({ ok: false, error });
+    expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+  });
+
+  test('refuses a batch that is not usable, or not the node’s', async () => {
+    mockApi.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_NEW, usable: false }] }));
+    await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
+      ok: false,
+      error: 'That batch is not usable. Pick another one.',
+    });
+    await expect(
+      service.startMove({ references: [REF_A], batchId: '3'.repeat(64) })
+    ).resolves.toEqual({
+      ok: false,
+      error: 'That batch is not usable. Pick another one.',
+    });
+  });
+
+  test('refuses an upload that is no longer pinned', async () => {
+    await expect(
+      service.startMove({ references: [REF_A, REF_C], batchId: BATCH_NEW })
+    ).resolves.toEqual({
+      ok: false,
+      error: 'Some of these uploads are no longer on this device.',
+    });
+  });
+
+  test('moves each upload in turn, with a tag that reports its progress', async () => {
+    let finishFirst;
+    mockApi.reuploadPinned
+      .mockImplementationOnce(() => new Promise((resolve) => (finishFirst = resolve)))
+      .mockResolvedValueOnce(ok({ code: 200, message: 'OK' }));
+    mockEntries.mockReturnValue([
+      { reference: REF_A, name: 'site', status: 'completed', batchIdUsed: BATCH_OLD },
+    ]);
+
+    const started = await service.startMove({
+      references: [REF_A, REF_B, REF_A],
+      batchId: '0x' + BATCH_NEW.toUpperCase(),
+    });
+    expect(started.ok).toBe(true);
+    expect(started.status).toMatchObject({
+      batchId: BATCH_NEW,
+      finishedAt: null,
+      items: [
+        { reference: REF_A, name: 'site', state: 'moving', error: null },
+        { reference: REF_B, name: null, state: 'waiting', error: null },
+      ],
+    });
+    await flush();
+    // The tag counts the first upload's chunks while it moves.
+    expect((await service.getMoveStatus()).progress).toEqual({ split: 538, sent: 120 });
+    expect(mockApi.reuploadPinned).toHaveBeenCalledWith({
+      reference: REF_A,
+      batchId: BATCH_NEW,
+      tagUid: 7,
+    });
+    await expect(service.startMove({ references: [REF_B], batchId: BATCH_NEW })).resolves.toEqual({
+      ok: false,
+      error: 'Another move is still running.',
+    });
+
+    finishFirst(ok({ code: 200, message: 'OK' }));
+    await flush();
+    const status = await service.getMoveStatus();
+    expect(status.items.map((i) => i.state)).toEqual(['done', 'done']);
+    expect(status.finishedAt).toEqual(expect.any(Number));
+    expect(status.progress).toBeNull();
+    expect(mockApi.reuploadPinned).toHaveBeenCalledTimes(2);
+  });
+
+  test('an upload that failed on its own does not stop the others', async () => {
+    mockApi.reuploadPinned
+      .mockResolvedValueOnce(fail(500, 're-upload failed: 3 of 9 chunks not pushed'))
+      .mockResolvedValueOnce(ok({ code: 200, message: 'OK' }));
+    await service.startMove({ references: [REF_A, REF_B], batchId: BATCH_NEW });
+    await flush();
+    const status = await service.getMoveStatus();
+    expect(status.items).toEqual([
+      {
+        reference: REF_A,
+        name: null,
+        state: 'failed',
+        error:
+          'Some of it was not stored again: re-upload failed: 3 of 9 chunks not pushed. Try again.',
+      },
+      { reference: REF_B, name: null, state: 'done', error: null },
+    ]);
+  });
+
+  test('a full batch stops the move: the rest would fail the same way', async () => {
+    mockApi.reuploadPinned.mockResolvedValue(fail(402, 'batch is full'));
+    await service.startMove({ references: [REF_A, REF_B], batchId: BATCH_NEW });
+    await flush();
+    const status = await service.getMoveStatus();
+    expect(status.items.map((i) => [i.state, i.error])).toEqual([
+      ['failed', 'The batch is full, or its relay takes no more uploads.'],
+      ['failed', 'The batch is full, or its relay takes no more uploads.'],
+    ]);
+    expect(mockApi.reuploadPinned).toHaveBeenCalledTimes(1);
+    // A finished move leaves room for the next.
+    mockApi.reuploadPinned.mockResolvedValue(ok({ code: 200, message: 'OK' }));
+    await expect(
+      service.startMove({ references: [REF_B], batchId: BATCH_NEW })
+    ).resolves.toMatchObject({
+      ok: true,
+    });
+  });
+
+  test('moves without a tag when none can be made', async () => {
+    mockApi.createTag.mockResolvedValue(fail(500));
+    mockApi.reuploadPinned.mockResolvedValue(ok({ code: 200, message: 'OK' }));
+    await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+    expect(mockApi.reuploadPinned).toHaveBeenCalledWith({
+      reference: REF_A,
+      batchId: BATCH_NEW,
+      tagUid: null,
+    });
+  });
+});
+
+describe('describeMoveError', () => {
+  test.each([
+    [{ ok: false, status: 0, notSent: true }, 'The Swarm node is not running.'],
+    [{ ok: false, status: 0, unreachable: true }, 'Cannot reach the Swarm node.'],
+    [
+      { ok: false, status: 0, timedOut: true },
+      'It took more than an hour. Move it again to finish; what was done is kept.',
+    ],
+    [fail(504), 'It took more than an hour. Move it again to finish; what was done is kept.'],
+    [fail(400, 'batch not allowed'), "The batch's relay refused it: batch not allowed"],
+    [fail(422), 'The Swarm node cannot stamp with this batch.'],
+    [fail(503), 'The Swarm node cannot stamp yet. Try again in a few minutes.'],
+    [fail(502), 'Some of it was not stored again (HTTP 502). Try again.'],
+  ])('%j', (res, text) => {
+    expect(service.describeMoveError(res)).toBe(text);
+  });
+});
+
+describe('IPC', () => {
+  test('the three channels answer from the service', async () => {
+    service.registerRestampIpc();
+    mockApi.getStampCoverage.mockResolvedValue(ok({ chunks: 1, batches: [], unstamped: 1 }));
+    await expect(ipcHandlers['swarm:get-pinned-uploads']()).resolves.toMatchObject({
+      success: true,
+      supported: true,
+    });
+    await expect(ipcHandlers['swarm:get-move-status']()).resolves.toEqual({
+      success: true,
+      status: null,
+    });
+    await expect(ipcHandlers['swarm:move-uploads']({}, null)).resolves.toEqual({
+      ok: false,
+      error: 'Pick a batch to move them to.',
+    });
+  });
+});

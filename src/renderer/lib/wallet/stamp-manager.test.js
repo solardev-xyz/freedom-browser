@@ -127,7 +127,7 @@ const BATCH = {
   depth: 22,
 };
 
-async function load({ state, stamps = [] }) {
+async function load({ state, stamps = [], node = {} }) {
   jest.resetModules();
   const elements = {};
   global.document = {
@@ -146,6 +146,7 @@ async function load({ state, stamps = [] }) {
     },
     swarmNode: {
       getStamps: jest.fn().mockImplementation(async () => ({ success: true, stamps })),
+      ...node,
     },
   };
   jest.doMock('./wallet-state.js', () => ({
@@ -1188,5 +1189,286 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     expect(rowValue(card, 'Paid by')).toBe('myapp.eth');
     buttons(card, '.stamp-batch-action-btn')[0].listeners.click[0]();
     expect(createTab).toHaveBeenCalledWith('myapp.eth');
+  });
+});
+
+describe('moving uploads to another batch (#1406)', () => {
+  const WALLET = '0x' + '1'.repeat(40);
+  const state = () => ({ ...ready(), account: { walletAddress: WALLET, chequebook: null } });
+  const DAY = 86400;
+  const EXPIRING = {
+    ...BATCH,
+    batchId: 'e'.repeat(64),
+    ttlSeconds: 3 * DAY + 3600,
+    fundedBy: null,
+  };
+  const LONGER = { ...BATCH, batchId: 'f'.repeat(64), ttlSeconds: 90 * DAY + 3600, fundedBy: null };
+  const SITE_LONGER = {
+    ...BATCH,
+    batchId: 'c'.repeat(64),
+    ttlSeconds: 30 * DAY + 3600,
+    fundedBy: 'https://storage.example',
+  };
+  const upload = (ref, batches, extra = {}) => ({
+    reference: ref.repeat(64),
+    name: null,
+    publishedWith: null,
+    publishedAt: null,
+    chunks: 9,
+    unstamped: batches.length > 0 ? 0 : 9,
+    batches: batches.map((b) => ({ batchId: b.batchId, chunks: 9 })),
+    ...extra,
+  });
+  const node = (uploads, extra = {}) => ({
+    getPinnedUploads: jest.fn().mockResolvedValue({ success: true, supported: true, uploads }),
+    getMoveStatus: jest.fn().mockResolvedValue({ success: true, status: null }),
+    moveUploads: jest.fn(),
+    ...extra,
+  });
+  const cards = (elements) => elements['stamp-batch-list'].children;
+  const texts = (root, cls) => root.querySelectorAll(cls).map((el) => el.textContent);
+  // The progress line's text is its second child, after the spinner.
+  const progress = (elements) =>
+    elements['stamp-move-status'].children[0]?.children[1]?.textContent;
+  let screen = null;
+  const open = async (options) => {
+    screen = await load(options);
+    return screen;
+  };
+  // A move leaves a poll behind while the screen is open.
+  afterEach(() => {
+    screen?.mod.closeStampManager();
+    screen = null;
+  });
+  const button = (root, text) =>
+    root.querySelectorAll('.stamp-batch-action-btn').find((btn) => btn.textContent === text);
+
+  test('an expiring batch offers to move what only it keeps to a batch that lasts longer', async () => {
+    const uploads = [
+      upload('1', [EXPIRING], { name: 'my-site' }),
+      // Already kept in full by a batch that outlives it.
+      upload('2', [EXPIRING, LONGER]),
+      upload('3', [LONGER]),
+    ];
+    const swarmNode = node(uploads, {
+      moveUploads: jest.fn().mockResolvedValue({
+        ok: true,
+        status: {
+          id: 1,
+          batchId: LONGER.batchId,
+          finishedAt: null,
+          items: [{ reference: '1'.repeat(64), name: 'my-site', state: 'moving', error: null }],
+          progress: { split: 9, sent: 4 },
+        },
+      }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, SITE_LONGER, LONGER],
+      node: swarmNode,
+    });
+    const [card, siteCard, longCard] = cards(elements);
+    expect(texts(card, '.stamp-extend-cost')).toEqual([
+      'One upload is stored only with this batch. You can move it to one that lasts longer.',
+    ]);
+    // Neither batch that lasts longer offers a move.
+    expect(button(siteCard, 'Move Uploads')).toBeUndefined();
+    expect(button(longCard, 'Move Uploads')).toBeUndefined();
+
+    button(card, 'Move Uploads').listeners.click[0]();
+    expect(texts(card, '.stamp-extend-heading')).toEqual(['Move 1 upload to another batch']);
+    expect(texts(card, '.stamp-move-upload')).toEqual(['my-site']);
+    const [select] = card.querySelectorAll('ui-field__control');
+    // The longest-lasting first, a site's batch named by its site.
+    expect(select.children.map((o) => o.textContent)).toEqual([
+      'ffffffff…ffffffff · 90 days left',
+      'cccccccc…cccccccc · 30 days left · storage.example',
+    ]);
+    expect(select.value).toBe(LONGER.batchId);
+
+    await button(card, 'Move').listeners.click[0]();
+    await flush();
+    expect(swarmNode.moveUploads).toHaveBeenCalledWith(['1'.repeat(64)], LONGER.batchId);
+    expect(elements['stamp-move-status'].classList.contains('hidden')).toBe(false);
+    expect(progress(elements)).toBe(
+      'Moving 1 upload to ffffffff…ffffffff: 4 of 9 chunks stored again…'
+    );
+    // The form closed, and the offer waits for the move to finish.
+    expect(texts(card, '.stamp-extend-heading')).toEqual([]);
+    expect(button(card, 'Move Uploads').disabled).toBe(true);
+  });
+
+  test('a refused move says why in the form', async () => {
+    const swarmNode = node([upload('1', [EXPIRING])], {
+      moveUploads: jest
+        .fn()
+        .mockResolvedValue({ ok: false, error: 'Another move is still running.' }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const [card] = cards(elements);
+    button(card, 'Move Uploads').listeners.click[0]();
+    await button(card, 'Move').listeners.click[0]();
+    expect(texts(card, '.stamp-extend-custom-error')).toEqual(['Another move is still running.']);
+    expect(button(card, 'Move').disabled).toBe(false);
+  });
+
+  test('no offer without a batch that outlives it', async () => {
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING],
+      node: node([upload('1', [EXPIRING])]),
+    });
+    expect(button(cards(elements)[0], 'Move Uploads')).toBeUndefined();
+  });
+
+  test('uploads no batch pays for get their own card, with a way to move them', async () => {
+    const uploads = [
+      upload('1', [], { name: 'old-site', publishedWith: 'd'.repeat(64) }),
+      upload('2', []),
+      // Published with a batch still listed: its stamps are most likely
+      // paid, the node just has no record of them.
+      upload('3', [], { publishedWith: LONGER.batchId }),
+      upload('4', [LONGER]),
+      // No count for this one.
+      upload('5', [], { chunks: null, unstamped: null }),
+    ];
+    const swarmNode = node(uploads, {
+      moveUploads: jest.fn().mockResolvedValue({ ok: true, status: null }),
+    });
+    const { elements, visible } = await open({ state: state(), stamps: [LONGER], node: swarmNode });
+    expect(visible('stamp-unpaid-uploads')).toBe(true);
+    const [card] = elements['stamp-unpaid-uploads'].children;
+    expect(card.children[0].textContent).toBe('Not paid for');
+    expect(texts(card, '.stamp-move-upload')).toEqual(['old-site', '22222222…22222222']);
+    expect(texts(card, '.ui-callout__body')).toEqual([
+      'No storage pays for these any more, so Swarm may drop them. Move them to a batch to keep them on Swarm.',
+    ]);
+    button(card, 'Move to a Batch').listeners.click[0]();
+    await button(card, 'Move').listeners.click[0]();
+    expect(swarmNode.moveUploads).toHaveBeenCalledWith(
+      ['1'.repeat(64), '2'.repeat(64)],
+      LONGER.batchId
+    );
+  });
+
+  test('with no batch to move them to, the card says to buy storage first', async () => {
+    const { elements, visible } = await open({
+      state: needsStorage(),
+      stamps: [],
+      node: node([upload('1', [])]),
+    });
+    expect(visible('stamp-unpaid-uploads')).toBe(true);
+    const [card] = elements['stamp-unpaid-uploads'].children;
+    expect(texts(card, '.ui-callout__body')).toEqual([
+      'No storage pays for these any more, so Swarm may drop them. Buy storage, then move them to it to keep them on Swarm.',
+    ]);
+    expect(button(card, 'Move to a Batch')).toBeUndefined();
+  });
+
+  test('a node that cannot count stamps shows no offers', async () => {
+    const { elements, visible } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: node([], {
+        getPinnedUploads: jest
+          .fn()
+          .mockResolvedValue({ success: true, supported: false, uploads: [] }),
+      }),
+    });
+    expect(visible('stamp-unpaid-uploads')).toBe(false);
+    expect(button(cards(elements)[0], 'Move Uploads')).toBeUndefined();
+  });
+
+  test('a move that finished shows its result, and one that failed says what', async () => {
+    const finished = (items) => ({
+      success: true,
+      status: { id: 3, batchId: LONGER.batchId, finishedAt: Date.now(), items, progress: null },
+    });
+    const ok = await open({
+      state: state(),
+      stamps: [LONGER],
+      node: node([], {
+        getMoveStatus: jest.fn().mockResolvedValue(
+          finished([
+            { reference: '1'.repeat(64), name: 'a', state: 'done', error: null },
+            { reference: '2'.repeat(64), name: 'b', state: 'done', error: null },
+          ])
+        ),
+      }),
+    });
+    expect(texts(ok.elements['stamp-move-status'], '.ui-callout__body')).toEqual([
+      'Moved 2 uploads to ffffffff…ffffffff. Swarm keeps them as long as that batch lasts.',
+    ]);
+
+    const failed = await open({
+      state: state(),
+      stamps: [LONGER],
+      node: node([], {
+        getMoveStatus: jest.fn().mockResolvedValue(
+          finished([
+            { reference: '1'.repeat(64), name: 'a', state: 'done', error: null },
+            {
+              reference: '2'.repeat(64),
+              name: null,
+              state: 'failed',
+              error: 'The batch is full, or its relay takes no more uploads.',
+            },
+          ])
+        ),
+      }),
+    });
+    expect(texts(failed.elements['stamp-move-status'], '.ui-callout__body')).toEqual([
+      'Moved 1 of 2 uploads to ffffffff…ffffffff. Not moved: 22222222…22222222. The batch is full, or its relay takes no more uploads.',
+    ]);
+  });
+
+  test('when a running move finishes, the list and the uploads are read again', async () => {
+    jest.useFakeTimers();
+    try {
+      const running = {
+        id: 4,
+        batchId: LONGER.batchId,
+        finishedAt: null,
+        items: [{ reference: '1'.repeat(64), name: null, state: 'moving', error: null }],
+        progress: null,
+      };
+      const swarmNode = node([upload('1', [EXPIRING])], {
+        getMoveStatus: jest
+          .fn()
+          .mockResolvedValueOnce({ success: true, status: running })
+          .mockResolvedValue({
+            success: true,
+            status: {
+              ...running,
+              finishedAt: Date.now(),
+              items: [{ ...running.items[0], state: 'done' }],
+            },
+          }),
+      });
+      const { elements } = await open({
+        state: state(),
+        stamps: [EXPIRING, LONGER],
+        node: swarmNode,
+      });
+      expect(progress(elements)).toBe('Moving 1 upload to ffffffff…ffffffff…');
+      expect(button(cards(elements)[0], 'Move Uploads').disabled).toBe(true);
+      const reads = global.window.swarmNode.getStamps.mock.calls.length;
+      const uploadReads = swarmNode.getPinnedUploads.mock.calls.length;
+
+      jest.advanceTimersByTime(1500);
+      await flush();
+      await flush();
+      expect(texts(elements['stamp-move-status'], '.ui-callout__body')).toEqual([
+        'Moved 1 upload to ffffffff…ffffffff. Swarm keeps it as long as that batch lasts.',
+      ]);
+      expect(global.window.swarmNode.getStamps.mock.calls.length).toBe(reads + 1);
+      expect(swarmNode.getPinnedUploads.mock.calls.length).toBe(uploadReads + 1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

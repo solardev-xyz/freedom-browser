@@ -1956,6 +1956,37 @@
   overflow-wrap: anywhere;
 }
 
+/* Moving uploads to another batch (#1406): the uploads a card or form
+   names, and the move's progress or result above the list. */
+.stamp-move-uploads {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: var(--space-2) 0;
+}
+
+.stamp-move-upload {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stamp-move-status {
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.stamp-move-status .connect-ledger-status {
+  margin: 0;
+}
+
+/* Spacing only: the field inside is the ui-field block. */
+.stamp-move-target {
+  margin-bottom: var(--space-2);
+}
+
 /* Batch card actions */
 .stamp-batch-actions {
   display: flex;

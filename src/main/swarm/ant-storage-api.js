@@ -146,7 +146,7 @@ function redactChainBridgeCapability(text) {
 async function antRequest(
   method,
   endpoint,
-  { query, body, timeoutMs = READ_TIMEOUT_MS, fetchImpl } = {}
+  { query, body, headers, timeoutMs = READ_TIMEOUT_MS, fetchImpl } = {}
 ) {
   const base = apiBase();
   if (!base) {
@@ -160,8 +160,13 @@ async function antRequest(
       method,
       signal: AbortSignal.timeout(timeoutMs),
       ...(body === undefined
-        ? {}
-        : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+        ? headers
+          ? { headers }
+          : {}
+        : {
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }),
     });
     text = await response.text();
   } catch (err) {
@@ -303,6 +308,56 @@ function setSwapEnabled(enabled, opts = {}) {
   });
 }
 
+// `GET /stewardship/{ref}/stamps` walks the upload's tree, reading its
+// interior and manifest chunks; for a pin they are on this device.
+const STAMP_COVERAGE_TIMEOUT_MS = 60_000;
+// antd bounds a whole `PUT /stewardship` at an hour (`REUPLOAD_TIMEOUT`,
+// crates/ant-gateway/src/stewardship.rs, v0.5.81); wait a little longer so
+// its own 504 reaches us instead of a client-side abort.
+const REUPLOAD_TIMEOUT_MS = 60 * 60_000 + 30_000;
+
+/** The root references pinned on this node: `{ references: [hex] }`. */
+const getPins = (opts) => antRequest('GET', '/pins', opts);
+
+/**
+ * How many of a pinned upload's chunks each of the node's batches stamped,
+ * and how many none of them did (Ant v0.5.81+, freedom-hq/ant#348):
+ * `{ chunks, batches: [{ batchID, chunks }], unstamped }`. The counts come
+ * from the node's own stamp records, and Ant stops loading an expired
+ * batch's, so its chunks count as unstamped once it expires.
+ */
+function getStampCoverage(reference, opts = {}) {
+  return antRequest('GET', `/stewardship/${reference}/stamps`, {
+    timeoutMs: STAMP_COVERAGE_TIMEOUT_MS,
+    ...opts,
+  });
+}
+
+/** A new upload tag, to follow a re-upload: `{ uid, … }`. */
+const createTag = (opts) => antRequest('POST', '/tags', opts);
+
+/** An upload tag's counters: `{ uid, split, sent, synced, … }`. */
+const getTag = (uid, opts) => antRequest('GET', `/tags/${uid}`, opts);
+
+/**
+ * Stamp a pinned upload's chunks with `batchId` and push them to Swarm again
+ * (`PUT /stewardship/{reference}`, Ant v0.5.81+, freedom-hq/ant#348). The
+ * upload keeps its reference. Answers once every chunk was pushed; a
+ * `tagUid` counts them meanwhile (`split` once the walk is done, then
+ * `sent`).
+ */
+function reuploadPinned({ reference, batchId, tagUid }, opts = {}) {
+  return antRequest('PUT', `/stewardship/${reference}`, {
+    timeoutMs: REUPLOAD_TIMEOUT_MS,
+    fetchImpl: untimedFetch,
+    ...opts,
+    headers: {
+      'swarm-postage-batch-id': batchId,
+      ...(tagUid ? { 'swarm-tag': String(tagUid) } : {}),
+    },
+  });
+}
+
 /**
  * Whether a response says the node has no xDAI storage routes at all: Bee
  * answers an unknown route with a bare 404 "Not Found", an Ant release that
@@ -394,6 +449,11 @@ module.exports = {
   getSettlementDeposit,
   topUpSettlementDeposit,
   setSwapEnabled,
+  getPins,
+  getStampCoverage,
+  createTag,
+  getTag,
+  reuploadPinned,
   isStorageRouteMissing,
   isUncertainWrite,
   isBatchNotYetKnownError,

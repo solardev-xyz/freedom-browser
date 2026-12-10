@@ -11,6 +11,12 @@
  * Longer stays, as a quiet "Pay to Keep Longer", for a user who wants to pay
  * on top. Every card warns when its batch is about to expire, has expired, or
  * is nearly full.
+ *
+ * Uploads move between batches (#1406, restamp-service.js): a card whose batch
+ * expires within a week offers to move what only it keeps on Swarm onto a
+ * batch that lasts longer, and a card above the list gathers the uploads on
+ * this device that no batch pays for any more, which Ant reports once their
+ * batch has expired. Main runs the move; this screen shows its progress.
  */
 
 import { walletState, registerScreenHider } from './wallet-state.js';
@@ -30,6 +36,12 @@ const CHUNK_BYTES = 4096;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // A typed number of days for "Keep Longer" is priced once typing pauses.
 const CUSTOM_DAYS_QUOTE_DELAY_MS = 400;
+// How often a running move's progress is read.
+const MOVE_POLL_MS = 1500;
+// How long a finished move's result stays on the screen.
+const MOVE_RESULT_MS = 10 * 60_000;
+// Uploads a move form names before "and N more".
+const LISTED_UPLOADS = 5;
 
 // DOM references
 let stampManagerScreen;
@@ -45,6 +57,8 @@ let scanWarningText;
 let buyMoreBtn;
 let depositWarning;
 let depositTopUpBtn;
+let moveStatusEl;
+let unpaidContainer;
 
 let isOpen = false;
 let setupState = null;
@@ -88,6 +102,20 @@ let openVisit = 0;
 let cachedBatches = null;
 // The node wallet the last state with an account named.
 let knownWallet = null;
+// The node's pinned uploads, each with the batches that stamped its chunks
+// (restamp-service.js): null until this visit has read them, or when the node
+// can't say (Bee, Ant before v0.5.81).
+let pinnedUploads = null;
+let uploadsRequestId = 0;
+// The batches the cards on screen show, which the move offers read.
+let shownBatches = [];
+// Each card's place for its move offer, by batch ID.
+const moveSlots = new Map();
+// The move main runs, or ran last, as last read; and the poll that reads it.
+let moveStatus = null;
+let movePollTimer = null;
+// The unpaid-uploads card has its move form open, so a reload leaves it.
+let unpaidFormOpen = false;
 
 export function initStampManager() {
   stampManagerScreen = document.getElementById('sidebar-stamp-manager');
@@ -103,6 +131,8 @@ export function initStampManager() {
   buyMoreBtn = document.getElementById('stamp-buy-another-btn');
   depositWarning = document.getElementById('stamp-deposit-warning');
   depositTopUpBtn = document.getElementById('stamp-deposit-topup');
+  moveStatusEl = document.getElementById('stamp-move-status');
+  unpaidContainer = document.getElementById('stamp-unpaid-uploads');
 
   registerScreenHider(() => closeStampManager());
 
@@ -137,7 +167,11 @@ export async function openStampManager() {
   stateUnanswered = false;
   const visit = ++openVisit;
   clearBatchList();
+  pinnedUploads = null;
+  moveStatus = null;
+  renderMoveStatus();
   void window.publishSetup?.watch('storage', true);
+  void readMoveStatus();
 
   renderDepositWarning();
   renderScanStatus();
@@ -173,6 +207,9 @@ export async function openStampManager() {
 export function closeStampManager() {
   if (isOpen) void window.publishSetup?.watch('storage', false);
   isOpen = false;
+  clearTimeout(movePollTimer);
+  movePollTimer = null;
+  uploadsRequestId++;
   clearBatchList();
   stampManagerScreen?.classList.add('hidden');
   walletState.identityView?.classList.remove('hidden');
@@ -283,6 +320,13 @@ function renderEmptyText() {
 // to buy.
 function clearBatchList() {
   if (batchListContainer) batchListContainer.innerHTML = '';
+  moveSlots.clear();
+  shownBatches = [];
+  unpaidFormOpen = false;
+  if (unpaidContainer) {
+    unpaidContainer.innerHTML = '';
+    unpaidContainer.classList.add('hidden');
+  }
   batchCount = null;
   renderedSignature = null;
   refreshing = false;
@@ -339,7 +383,12 @@ async function loadBatchList() {
   // A failed refresh keeps this wallet's cached list rather than claiming
   // it has no storage; its cards stay without actions, as they may be stale.
   refreshing = false;
-  if (stamps) return renderBatchList(stamps);
+  if (stamps) {
+    renderBatchList(stamps);
+    // What each batch keeps is read against this list, never a cached one.
+    void loadUploads();
+    return;
+  }
   const cached = cachedStampsForWallet();
   if (cached) return renderBatchList(cached, { stale: true });
   // A cached list nobody has matched to a wallet yet: drawing it could show
@@ -413,17 +462,21 @@ function renderBatchList(stamps, { stale = false } = {}) {
   listFresh = !stale;
   renderLoadingStatus();
   renderEmptyText();
+  shownBatches = stamps;
   if (signature === renderedSignature) {
+    renderUploads();
     setActionsLive(!stale);
     return;
   }
   renderedSignature = signature;
 
   batchListContainer.innerHTML = '';
+  moveSlots.clear();
   if (buyMoreBtn) buyMoreBtn.textContent = stamps.length > 0 ? 'Buy More Storage' : 'Buy Storage';
   buyMoreBtn?.classList.toggle('hidden', setupState?.canBuy === false);
 
   stamps.forEach((batch) => batchListContainer.appendChild(createCard(batch)));
+  renderUploads();
   setActionsLive(!stale);
 }
 
@@ -479,6 +532,13 @@ function createCard(batch) {
     wrap.className = 'stamp-batch-warnings';
     warnings.forEach((text) => wrap.appendChild(warningCallout(text)));
     card.appendChild(wrap);
+  }
+  if (expiresSoon(batch)) {
+    // Filled once the uploads are read (renderUploads).
+    const slot = document.createElement('div');
+    slot.className = 'stamp-batch-move';
+    card.appendChild(slot);
+    moveSlots.set(batchKey(batch.batchId), { slot, batch });
   }
 
   const idRow = document.createElement('div');
@@ -624,9 +684,9 @@ function batchWarnings(batch, site, { canKeepLonger, canMakeBigger, canBuy }) {
   return warnings;
 }
 
-function warningCallout(text) {
+function warningCallout(text, kind = 'warning') {
   const callout = document.createElement('div');
-  callout.className = 'ui-callout ui-callout--warning';
+  callout.className = `ui-callout ui-callout--${kind}`;
   const icon = document.createElementNS(SVG_NS, 'svg');
   icon.setAttribute('class', 'ui-callout__icon');
   icon.setAttribute('viewBox', '0 0 24 24');
@@ -635,7 +695,9 @@ function warningCallout(text) {
   icon.setAttribute('stroke-width', '2');
   icon.setAttribute('stroke-linecap', 'round');
   icon.setAttribute('aria-hidden', 'true');
-  for (const d of ['M12 3l9 16H3z', 'M12 10v4', 'M12 17h.01']) {
+  const paths =
+    kind === 'success' ? ['M20 6 9 17l-5-5'] : ['M12 3l9 16H3z', 'M12 10v4', 'M12 17h.01'];
+  for (const d of paths) {
     const path = document.createElementNS(SVG_NS, 'path');
     path.setAttribute('d', d);
     icon.appendChild(path);
@@ -654,10 +716,17 @@ function setActionsLive(live) {
   const operations = [
     ...(batchListContainer?.querySelectorAll('.stamp-batch-action-btn') || []),
     ...(batchListContainer?.querySelectorAll('.stamp-batch-self-extend') || []),
+    ...(unpaidContainer?.querySelectorAll('.stamp-batch-action-btn') || []),
   ].filter((btn) => btn.dataset.link !== 'true');
   operations.forEach((btn) => {
-    btn.disabled = !live;
-    btn.title = live ? '' : 'Available once your storage list is up to date.';
+    // A move offer's buttons also wait for a running move to finish.
+    const moving = btn.dataset.move === 'true' && moveRunning();
+    btn.disabled = !live || moving;
+    btn.title = !live
+      ? 'Available once your storage list is up to date.'
+      : moving
+        ? 'Available once the current move is done.'
+        : '';
   });
   batchListContainer?.querySelectorAll('.stamp-extend-preset-btn').forEach((btn) => {
     btn.disabled = !live || btn.dataset.quoted !== 'true';
@@ -682,6 +751,416 @@ function createRow(label, value) {
   row.appendChild(labelEl);
   row.appendChild(valueEl);
   return row;
+}
+
+// ============================================
+// Moving uploads to another batch (#1406)
+// ============================================
+
+function batchKey(id) {
+  return String(id || '')
+    .trim()
+    .replace(/^0x/i, '')
+    .toLowerCase();
+}
+
+// A usable batch with under a week left: what only it keeps may need moving.
+function expiresSoon(batch) {
+  return batch.usable === true && batch.ttlSeconds > 0 && batch.ttlSeconds < TTL_WARN_SECONDS;
+}
+
+function moveRunning() {
+  return Boolean(moveStatus && !moveStatus.finishedAt);
+}
+
+function countUploads(n) {
+  return `${n} upload${n === 1 ? '' : 's'}`;
+}
+
+function shortBatchId(id) {
+  return id ? `${id.slice(0, 8)}…${id.slice(-8)}` : '--';
+}
+
+function uploadLabel(upload) {
+  return upload.name || `${upload.reference.slice(0, 8)}…${upload.reference.slice(-8)}`;
+}
+
+async function loadUploads() {
+  const requestId = ++uploadsRequestId;
+  let result = null;
+  try {
+    result = await window.swarmNode?.getPinnedUploads?.();
+  } catch {
+    // No offers then; the cards show as they did.
+  }
+  if (!isOpen || requestId !== uploadsRequestId) return;
+  pinnedUploads =
+    result?.success && result.supported !== false && Array.isArray(result.uploads)
+      ? result.uploads
+      : null;
+  renderUploads();
+}
+
+function renderUploads() {
+  renderUnpaidUploads();
+  for (const entry of moveSlots.values()) fillMoveOffer(entry);
+  setActionsLive(actionsLive);
+}
+
+// The uploads only this batch keeps on Swarm past its expiry: it stamped
+// them, and no batch that outlives it stamped every one of their chunks.
+function keptOnlyBy(batch) {
+  if (!pinnedUploads) return [];
+  const id = batchKey(batch.batchId);
+  const lasts = new Map(
+    shownBatches.map((b) => [batchKey(b.batchId), b.usable === true ? b.ttlSeconds || 0 : 0])
+  );
+  return pinnedUploads.filter(
+    (upload) =>
+      upload.batches.some((b) => b.batchId === id) &&
+      !upload.batches.some(
+        (b) =>
+          b.batchId !== id &&
+          b.chunks >= upload.chunks &&
+          (lasts.get(b.batchId) || 0) > batch.ttlSeconds
+      )
+  );
+}
+
+// Uploads on this device that none of the node's batches pays for in full.
+// Ant forgets an expired batch's stamps (and drops the batch from the list),
+// so this is what expired batches kept. One published with a batch that is
+// still listed is left out: the node has no record of those stamps (an older
+// Ant issued them, say), and they are most likely still paid for.
+function unpaidUploads() {
+  if (!pinnedUploads || !listFresh) return [];
+  const listed = new Set(
+    shownBatches.filter((b) => b.expired !== true).map((b) => batchKey(b.batchId))
+  );
+  return pinnedUploads.filter(
+    (upload) =>
+      Number.isSafeInteger(upload.chunks) &&
+      upload.unstamped > 0 &&
+      !(upload.publishedWith && listed.has(upload.publishedWith))
+  );
+}
+
+// Where uploads can move, longest-lasting first: a usable batch with room
+// that outlives the one they leave (`from`, if any). A full batch is left
+// out: an immutable one takes no more, and a mutable one would overwrite
+// the oldest of what it keeps.
+function moveTargets(from = null) {
+  const fromId = from ? batchKey(from.batchId) : null;
+  return shownBatches
+    .filter(
+      (b) =>
+        b.usable === true &&
+        b.batchId &&
+        batchKey(b.batchId) !== fromId &&
+        b.ttlSeconds > (from ? from.ttlSeconds : 0) &&
+        !(b.fullness >= 1)
+    )
+    .sort((a, b) => b.ttlSeconds - a.ttlSeconds);
+}
+
+function moveButton(text, onClick) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'stamp-batch-action-btn';
+  btn.dataset.move = 'true';
+  btn.textContent = text;
+  btn.addEventListener('click', onClick);
+  return btn;
+}
+
+function uploadList(uploads) {
+  const list = document.createElement('div');
+  list.className = 'stamp-move-uploads';
+  uploads.slice(0, LISTED_UPLOADS).forEach((upload) => {
+    const item = document.createElement('div');
+    item.className = 'stamp-move-upload';
+    item.textContent = uploadLabel(upload);
+    item.title = upload.reference;
+    list.appendChild(item);
+  });
+  if (uploads.length > LISTED_UPLOADS) {
+    const more = document.createElement('div');
+    more.className = 'stamp-move-upload';
+    more.textContent = `and ${uploads.length - LISTED_UPLOADS} more`;
+    list.appendChild(more);
+  }
+  return list;
+}
+
+// An expiring card's offer: the uploads only its batch keeps, and a way to
+// move them to one that lasts longer. Nothing when there is no such batch:
+// the card's warning already says to keep it longer or buy more.
+function fillMoveOffer({ slot, batch }) {
+  if (slot.dataset.formOpen === 'true') return;
+  slot.innerHTML = '';
+  const uploads = keptOnlyBy(batch);
+  const targets = moveTargets(batch);
+  if (uploads.length === 0 || targets.length === 0) return;
+  const text = document.createElement('div');
+  text.className = 'stamp-extend-cost';
+  text.textContent =
+    uploads.length === 1
+      ? 'One upload is stored only with this batch. You can move it to one that lasts longer.'
+      : `${countUploads(uploads.length)} are stored only with this batch. You can move them to one that lasts longer.`;
+  const actions = document.createElement('div');
+  actions.className = 'stamp-batch-actions';
+  actions.appendChild(
+    moveButton('Move Uploads', () =>
+      showMoveForm(slot, uploads, targets, {
+        listUploads: true,
+        done: () => fillMoveOffer({ slot, batch }),
+      })
+    )
+  );
+  slot.append(text, actions);
+}
+
+// The card above the list for uploads no batch pays for any more.
+function renderUnpaidUploads() {
+  if (!unpaidContainer || unpaidFormOpen) return;
+  unpaidContainer.innerHTML = '';
+  const uploads = unpaidUploads();
+  unpaidContainer.classList.toggle('hidden', uploads.length === 0);
+  if (uploads.length === 0) return;
+
+  const card = document.createElement('div');
+  card.className = 'stamp-batch-card stamp-unpaid-card';
+  const badge = document.createElement('div');
+  badge.className = 'stamp-batch-status';
+  badge.dataset.status = 'unusable';
+  badge.textContent = 'Not paid for';
+  card.appendChild(badge);
+  card.appendChild(createRow('Uploads on this device', String(uploads.length)));
+  card.appendChild(uploadList(uploads));
+
+  const targets = moveTargets();
+  const wrap = document.createElement('div');
+  wrap.className = 'stamp-batch-warnings';
+  wrap.appendChild(
+    warningCallout(
+      targets.length > 0
+        ? 'No storage pays for these any more, so Swarm may drop them. Move them to a batch to keep them on Swarm.'
+        : 'No storage pays for these any more, so Swarm may drop them. Buy storage, then move them to it to keep them on Swarm.'
+    )
+  );
+  card.appendChild(wrap);
+
+  if (targets.length > 0) {
+    const slot = document.createElement('div');
+    slot.className = 'stamp-batch-move';
+    const actions = document.createElement('div');
+    actions.className = 'stamp-batch-actions';
+    actions.appendChild(
+      moveButton('Move to a Batch', () => {
+        unpaidFormOpen = true;
+        showMoveForm(slot, uploads, targets, {
+          listUploads: false,
+          done: () => {
+            unpaidFormOpen = false;
+            renderUnpaidUploads();
+          },
+        });
+      })
+    );
+    slot.appendChild(actions);
+    card.appendChild(slot);
+  }
+  unpaidContainer.appendChild(card);
+}
+
+function targetLabel(batch) {
+  const site = siteLabel(batch.fundedBy);
+  const left = `${formatDuration(batch.ttlSeconds)} left`;
+  return [shortBatchId(batch.batchId), left, site].filter(Boolean).join(' · ');
+}
+
+// Pick the batch and start the move. `done` puts the slot back as it was.
+function showMoveForm(slot, uploads, targets, { listUploads, done }) {
+  slot.dataset.formOpen = 'true';
+  slot.innerHTML = '';
+  const form = document.createElement('div');
+  form.className = 'stamp-extend-form';
+
+  const heading = document.createElement('div');
+  heading.className = 'stamp-extend-heading';
+  heading.textContent = `Move ${countUploads(uploads.length)} to another batch`;
+  form.appendChild(heading);
+  if (listUploads) form.appendChild(uploadList(uploads));
+
+  const field = document.createElement('label');
+  field.className = 'ui-field ui-field--sm';
+  const label = document.createElement('span');
+  label.className = 'ui-field__label';
+  label.textContent = 'Move to';
+  const select = document.createElement('select');
+  select.className = 'ui-field__control';
+  targets.forEach((batch) => {
+    const option = document.createElement('option');
+    option.value = batch.batchId;
+    option.textContent = targetLabel(batch);
+    select.appendChild(option);
+  });
+  select.value = targets[0].batchId;
+  field.append(label, select);
+  const target = document.createElement('div');
+  target.className = 'stamp-move-target';
+  target.appendChild(field);
+  form.appendChild(target);
+
+  const note = document.createElement('div');
+  note.className = 'stamp-extend-cost';
+  note.textContent =
+    'Each is stamped with that batch and stored on Swarm again, at the same address. It takes space on that batch; there is nothing to pay.';
+  form.appendChild(note);
+
+  const errorEl = document.createElement('div');
+  errorEl.className = 'stamp-extend-custom-error hidden';
+  errorEl.setAttribute('role', 'alert');
+  form.appendChild(errorEl);
+
+  const actions = document.createElement('div');
+  actions.className = 'stamp-batch-actions';
+  const close = () => {
+    slot.dataset.formOpen = '';
+    done();
+    setActionsLive(actionsLive);
+  };
+  const moveBtn = moveButton('Move', async () => {
+    moveBtn.disabled = true;
+    const error = await requestMove(
+      uploads.map((upload) => upload.reference),
+      select.value
+    );
+    if (!form.isConnected) return;
+    if (error) {
+      errorEl.textContent = error;
+      errorEl.classList.remove('hidden');
+      moveBtn.disabled = !actionsLive || moveRunning();
+      return;
+    }
+    close();
+  });
+  actions.appendChild(moveBtn);
+  form.appendChild(actions);
+
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'stamp-extend-cancel-btn';
+  cancelBtn.textContent = 'Cancel';
+  cancelBtn.addEventListener('click', close);
+  form.appendChild(cancelBtn);
+
+  slot.appendChild(form);
+  setActionsLive(actionsLive);
+}
+
+// Asks main to start the move; an error to show, or null once it runs.
+async function requestMove(references, batchId) {
+  let result;
+  try {
+    result = await window.swarmNode?.moveUploads(references, batchId);
+  } catch (err) {
+    result = { ok: false, error: err.message };
+  }
+  if (!result?.ok) return result?.error || 'Could not start the move.';
+  moveStatus = result.status || null;
+  if (isOpen) {
+    renderMoveStatus();
+    scheduleMovePoll();
+  }
+  return null;
+}
+
+async function readMoveStatus() {
+  let result = null;
+  try {
+    result = await window.swarmNode?.getMoveStatus?.();
+  } catch {
+    // Read again on the next poll, or the next visit.
+  }
+  if (!isOpen) return;
+  const wasRunning = moveRunning();
+  const runningId = moveStatus?.id;
+  if (result?.success) moveStatus = result.status || null;
+  renderMoveStatus();
+  // The move offers wait while one runs.
+  setActionsLive(actionsLive);
+  if (moveRunning()) {
+    scheduleMovePoll();
+  } else if (wasRunning && moveStatus?.id === runningId) {
+    // Just finished: the batches' stamp counts and what each keeps changed.
+    renderUploads();
+    loadBatchList();
+  }
+}
+
+function scheduleMovePoll() {
+  clearTimeout(movePollTimer);
+  movePollTimer = setTimeout(() => {
+    movePollTimer = null;
+    void readMoveStatus();
+  }, MOVE_POLL_MS);
+}
+
+// Above the list: a running move's progress, then for a while its result.
+function renderMoveStatus() {
+  if (!moveStatusEl) return;
+  moveStatusEl.innerHTML = '';
+  const status = moveStatus;
+  const shown =
+    isOpen && status && (!status.finishedAt || Date.now() - status.finishedAt < MOVE_RESULT_MS);
+  moveStatusEl.classList.toggle('hidden', !shown);
+  if (!shown) return;
+  const total = status.items.length;
+  const to = shortBatchId(status.batchId);
+
+  if (!status.finishedAt) {
+    const line = document.createElement('div');
+    line.className = 'connect-ledger-status';
+    const spinner = document.createElement('span');
+    spinner.className = 'connect-ledger-status-spinner';
+    const text = document.createElement('span');
+    const finished = status.items.filter((i) => i.state === 'done' || i.state === 'failed').length;
+    const p = status.progress;
+    const chunks =
+      p && p.split > 0 ? `${Math.min(p.sent, p.split)} of ${p.split} chunks stored again` : null;
+    const which = total > 1 ? `${Math.min(finished + 1, total)} of ${total}` : null;
+    text.textContent = `Moving ${countUploads(total)} to ${to}${
+      which || chunks ? `: ${[which, chunks].filter(Boolean).join(', ')}` : ''
+    }…`;
+    line.append(spinner, text);
+    moveStatusEl.appendChild(line);
+    return;
+  }
+
+  const failed = status.items.filter((i) => i.state === 'failed');
+  if (failed.length === 0) {
+    moveStatusEl.appendChild(
+      warningCallout(
+        `Moved ${countUploads(total)} to ${to}. Swarm keeps ${
+          total === 1 ? 'it' : 'them'
+        } as long as that batch lasts.`,
+        'success'
+      )
+    );
+    return;
+  }
+  const names = failed
+    .slice(0, LISTED_UPLOADS)
+    .map((i) => uploadLabel(i))
+    .join(', ');
+  const more = failed.length > LISTED_UPLOADS ? ` and ${failed.length - LISTED_UPLOADS} more` : '';
+  const moved = total - failed.length;
+  moveStatusEl.appendChild(
+    warningCallout(
+      `${moved > 0 ? `Moved ${moved} of ${countUploads(total)} to ${to}. ` : ''}Not moved: ${names}${more}. ${failed[0].error}`
+    )
+  );
 }
 
 // ============================================

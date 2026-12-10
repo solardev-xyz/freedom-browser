@@ -1,0 +1,1 @@
+- The storage screen moves uploads to another batch: a batch that expires within a week offers to move what only it keeps, and uploads no batch pays for any more, once theirs expired, can be moved to one so Swarm keeps them ([#1406](https://github.com/solardev-xyz/freedom-browser/issues/1406))
