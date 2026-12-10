@@ -1,0 +1,2 @@
+- Sending to an address on Gnosis or another EVM chain now shows its primary name when it's set for all EVM chains or on Ethereum, not only when it's set for that chain ([#644](https://github.com/solardev-xyz/freedom-browser/issues/644))
+  - A note under the name says where it was set

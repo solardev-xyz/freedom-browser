@@ -1241,7 +1241,9 @@ async function handleSendContinue() {
 }
 
 // Ask main for the primary Ethereum name set for an address. Returns one of:
-//   { name, trust }                          forward-verified primary name
+//   { name, trust, note }                    forward-verified primary name;
+//                                            `note` says which reverse record
+//                                            it came from off chain 1, or null
 //   { warning: 'unverified', claimedName, cause }
 //                                            primary claim isn't verified; `cause`
 //                                            is 'unnormalized' or null
@@ -1253,7 +1255,11 @@ async function lookupPrimaryNameForAddress(address, chainId = sendTxState.chainI
   try {
     const result = await api.resolveEnsReverse(address, chainId);
     if (result?.success && result.name) {
-      return { name: result.name, trust: result.trust || null };
+      return {
+        name: result.name,
+        trust: result.trust || null,
+        note: reverseRecordNote(result.record, chainId),
+      };
     }
     if (result?.reason === 'UNVERIFIED') {
       return {
@@ -1282,6 +1288,23 @@ const RECORD_NOTES = Object.freeze({
 function recordNote(name, record, chainId) {
   if (chainId === 1 || !Object.hasOwn(RECORD_NOTES, record)) return null;
   return RECORD_NOTES[record](name);
+}
+
+// Which reverse record an address's primary name came from off chain 1, as
+// the identity core names it (cored 0.43.0, freedom-core design 0004,
+// "Reverse on any EVM chain"): the chain's own, else the default for EVM
+// chains, else the Ethereum one. Every one is read on Ethereum, and the
+// name is shown only once it resolves back to the address on this chain. A
+// quiet note says so for the last two; it blocks nothing.
+const REVERSE_RECORD_NOTES = Object.freeze({
+  default: 'Primary name set for all EVM chains',
+  ethereum: 'Primary name set on Ethereum',
+});
+
+/** The review's note for the reverse record a primary name came from, or null. */
+function reverseRecordNote(record, chainId) {
+  if (chainId === 1 || !Object.hasOwn(REVERSE_RECORD_NOTES, record)) return null;
+  return REVERSE_RECORD_NOTES[record];
 }
 
 async function resolveRecipientEns(name) {
@@ -1529,7 +1552,8 @@ function renderRecipientReview(container, address, resolution) {
   addressSpan.textContent = ` (${address})`;
   children.push(addressSpan);
 
-  // Which record the address came from, when it isn't the chain's own.
+  // Which record the address (a typed name) or the primary name (a typed
+  // address) came from, when it isn't the chain's own.
   if (resolution.note) {
     const note = document.createElement('span');
     note.className = 'send-review-note';
@@ -1862,6 +1886,7 @@ async function handleSendConfirm() {
 export const __test__ = {
   confirmSafeSend,
   recordNote,
+  reverseRecordNote,
   lookupPrimaryNameForAddress,
   showSendSuccessView,
   renderRecipientReview,
