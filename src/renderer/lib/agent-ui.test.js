@@ -4978,6 +4978,48 @@ describe('Agent UI', () => {
       ])
     );
     expect(summary).not.toContain('Site');
+    // No note: the To row is the recipient alone.
+    expect(summary[summary.indexOf('To') + 1]).toBe(
+      'meinhard.eth · 0x3333333333333333333333333333333333333333'
+    );
+  });
+
+  // The send review's note under a name's address (send.js `recordNote`):
+  // the record it came from off chain 1, on the To row's second line.
+  test("a direct transfer's To row carries the note for the name's record", async () => {
+    const ctx = await loadAgentUi();
+    ctx.elements['agent-prompt'].value = 'Send 0.5 xDAI';
+    ctx.elements['agent-run'].dispatch('click');
+    await flush();
+    ctx.emit({ type: 'run_started', runId: 'run_test' });
+    ctx.emit({
+      type: 'approval_requested',
+      runId: 'run_test',
+      approvalId: 'approval_transfer',
+      action: 'wallet_transfer',
+      operation: 'wallet_transfer',
+      origin: '',
+      wallet: {
+        kind: 'transfer',
+        chainId: 100,
+        chainName: 'Gnosis',
+        requiresUnlock: false,
+        account: { index: 0, name: 'Main', address: '0x1111111111111111111111111111111111111111', type: 'mnemonic' },
+        to: 'meinhard.eth · 0x3333333333333333333333333333333333333333',
+        recipientVerification: 'Verified name resolution',
+        recipientNote: "Using meinhard.eth's Ethereum address",
+        value: '0.5 xDAI',
+        maxFee: '0.000024 xDAI',
+      },
+    });
+
+    const summary = ctx.elements['agent-wallet-approval-summary'].children.map((child) => child.textContent);
+    expect(summary.slice(summary.indexOf('To'), summary.indexOf('To') + 4)).toEqual([
+      'To',
+      "meinhard.eth · 0x3333333333333333333333333333333333333333\nUsing meinhard.eth's Ethereum address",
+      'Recipient verification',
+      'Verified name resolution',
+    ]);
   });
 
   test('renders a Freedom-prepared domain transaction as a named, row-by-row decision', async () => {

@@ -1,0 +1,3 @@
+- The Agent's transfers to an ENS name use the name's address for the transfer's network, as the wallet's send screen does ([#1469](https://github.com/solardev-xyz/freedom-browser/pull/1469))
+  - The approval card says when it uses the name's default or Ethereum address
+- The warning before an unverified onchain app counts the servers that agreed, not always one ([#1469](https://github.com/solardev-xyz/freedom-browser/pull/1469))

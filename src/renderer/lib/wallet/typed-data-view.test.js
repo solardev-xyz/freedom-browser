@@ -74,4 +74,17 @@ describe('typed-data-view', () => {
     expect(mod.ignoredText({ ignored: ['x'] })).toBe("The site also sent this field, which isn't signed: x");
     expect(mod.ignoredText({ ignored: [] })).toBeNull();
   });
+
+  // The core's view never says `named_type: mismatch` (cored 0.40.0,
+  // deviation `named-primary`), so no warning stands for one: a
+  // 'named-type' is shown no more than a warning main doesn't know.
+  test('the warnings are the chain\'s alone', () => {
+    const view = simulatedView({ domain: { chainId: 1 }, types: { M: [] }, message: {} });
+    const absent = 'This data names no chain. The signature is valid on every chain where the contract it is for exists.';
+    expect(mod.typedDataWarningTexts(['named-type'], { view, siteChainId: 100 })).toEqual([]);
+    expect(mod.typedDataWarningTexts(['named-type', 'chain-absent', 'unknown'], { view })).toEqual([absent]);
+    expect(mod.typedDataWarningTexts(['chain-mismatch'], { view, siteChainId: 100 })).toEqual([
+      'This data is for chain 1, but the site is on chain 100.',
+    ]);
+  });
 });

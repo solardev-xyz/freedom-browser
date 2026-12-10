@@ -193,11 +193,6 @@
   function typedDataWarnings(typedData, chain, chains) {
     const label = (id) => (chains?.[id]?.name ? `${chains[id].name} (chain ${id})` : `chain ${id}`);
     const out = [];
-    if (typedData.warnings.includes('named-type')) {
-      out.push(
-        'The site named a different type of data than the one shown here. This screen shows what you sign, but another wallet could sign something different for this request.'
-      );
-    }
     if (typedData.warnings.includes('chain-mismatch')) {
       out.push(`This data is for ${label(chainIdText(typedData.view.domain?.chainId))}, but the site is on ${label(String(chain.id))}.`);
     }
@@ -268,7 +263,9 @@
     primary_type: text(256),
     message: json({ depth: 64 }),
     ignored: list(256, text(256)),
-    named_type: oneOf('match', 'mismatch', 'unknown'),
+    // A named primary type is the type signed, or refused (cored 0.40.0,
+    // deviation `named-primary`): never `mismatch`.
+    named_type: oneOf('match', 'unknown'),
     chain: oneOf('match', 'mismatch', 'absent', 'unknown'),
   });
 
@@ -289,7 +286,7 @@
           typedData: record({
             hash: text(66, { pattern: HASH }),
             view: TYPED_DATA_VIEW,
-            warnings: list(3, oneOf('named-type', 'chain-mismatch', 'chain-absent')),
+            warnings: list(2, oneOf('chain-mismatch', 'chain-absent')),
           }),
           chains: json({ depth: 2 }),
           alwaysAllow: boolean(),

@@ -2910,7 +2910,10 @@ function renderWalletApproval(request, domain = null) {
     );
   }
   if (wallet.kind === 'transaction' || wallet.kind === 'transfer') {
-    appendWalletSummary('To', domain?.contractName ? `${domain.contractName}\n${wallet.to}` : wallet.to);
+    const to = domain?.contractName ? `${domain.contractName}\n${wallet.to}` : wallet.to;
+    // The send review's quiet note under a name's address: the record it
+    // came from, when it isn't the chain's own.
+    appendWalletSummary('To', wallet.recipientNote ? `${to}\n${wallet.recipientNote}` : to);
     if (wallet.recipientVerification) {
       appendWalletSummary('Recipient verification', wallet.recipientVerification);
     }

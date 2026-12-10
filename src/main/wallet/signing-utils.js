@@ -208,18 +208,19 @@ function namedTypes(types, primaryType) {
 }
 
 /**
- * The view's reports the approval screen warns about (#88): a primaryType
- * other than the inferred root, and a domain chainId that differs from the
- * dApp's chain or is absent. A warned request always shows its prompt,
- * even under signing auto-approve. `unknown` is never a match, and never
- * warned about.
+ * The view's reports the approval screen warns about (#88): a domain
+ * chainId that differs from the dApp's chain or is absent. A warned request
+ * always shows its prompt, even under signing auto-approve. `unknown` is
+ * never a match, and never warned about. `named_type` warns about nothing:
+ * a named primaryType is the type signed, or refused, so the core's view
+ * says `match` or `unknown`, never `mismatch` (cored 0.40.0, deviation
+ * `named-primary`; fc-evm eip712.rs `write_reports`).
  *
- * @param {{named_type?: string, chain?: string}} view
- * @returns {string[]} of 'named-type', 'chain-mismatch', 'chain-absent'
+ * @param {{chain?: string}} view
+ * @returns {string[]} of 'chain-mismatch', 'chain-absent'
  */
 function typedDataWarnings(view) {
   const warnings = [];
-  if (view?.named_type === 'mismatch') warnings.push('named-type');
   if (view?.chain === 'mismatch') warnings.push('chain-mismatch');
   if (view?.chain === 'absent') warnings.push('chain-absent');
   return warnings;

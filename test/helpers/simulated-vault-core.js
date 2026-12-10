@@ -109,22 +109,20 @@ function simulatedVaultBackend(identity, core) {
 
 /**
  * The core's view of typed data (freedom-core design 0002, #88): ethers'
- * getPayload with primaryType as primary_type, and the three reports. The
- * simulated core passes the types it hashed (`hashedTypes`), so its view
- * names a primary type `match` or none `unknown`, as cored 0.40.0 does;
- * given other types, as the renderer's tests give it, the report reads
- * `mismatch` for a named type that isn't the root, as an older core's did.
+ * getPayload with primaryType as primary_type, and the three reports. A
+ * named primary type is the type viewed, over the types it reaches
+ * (`hashedTypes`), and one that isn't a string naming a type is refused, so
+ * the view names a primary type `match` or none `unknown`, never
+ * `mismatch`, as cored 0.40.0 does (deviation `named-primary`).
  */
 function simulatedView(data, { primaryType, chainId } = {}) {
-  const payload = TypedDataEncoder.getPayload(data.domain, data.types, data.message);
+  const types = hashedTypes(data.types, primaryType);
+  const payload = TypedDataEncoder.getPayload(data.domain, types, data.message);
   const declared = new Set((payload.types[payload.primaryType] || []).map((field) => field.name));
   const ignored = Object.keys(data.message || {})
     .filter((key) => !declared.has(key))
     .sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
-  let namedType = 'unknown';
-  if (primaryType !== undefined) {
-    namedType = typeof primaryType === 'string' && primaryType === payload.primaryType ? 'match' : 'mismatch';
-  }
+  const namedType = primaryType === undefined ? 'unknown' : 'match';
   const domainChain = data.domain?.chainId;
   let chain = 'unknown';
   if (domainChain === undefined || domainChain === null) chain = 'absent';

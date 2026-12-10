@@ -315,6 +315,28 @@ describe('independent command access review', () => {
     available: true, backend: 'macos-seatbelt', network: 'disabled', filesystem: 'managed_workspace_only',
   } });
 
+  test("a transfer approval keeps the note for a name's record, bounded, and drops one that isn't text", async () => {
+    const ctx = await setup('every_interaction');
+    const scope = ctx.dependencies.createControllerScope.mock.calls[0][0];
+    const request = (recipientNote) => ({ action: 'wallet_transfer', operation: 'wallet_transfer', label: 'Send 1 xDAI',
+      wallet: { kind: 'transfer', chainId: 100, chainName: 'Gnosis', to: 'alice.eth · 0x3333333333333333333333333333333333333333',
+        value: '1 xDAI', maxFee: '0.0001 xDAI', recipientNote } });
+    const note = "Using alice.eth's Ethereum address";
+    // The longest a note can be: a 255-character name's default record.
+    const longest = `Using ${'a'.repeat(251)}.eth's default address for EVM chains`;
+    const over = 'x'.repeat(400);
+    for (const [given, kept] of [[note, note], [longest, longest], [over, over.slice(0, 300)], [7, undefined]]) {
+      const pending = scope.requestApproval(request(given));
+      const event = ctx.events.at(-1);
+      expect(event).toMatchObject({ type: 'approval_requested', wallet: { kind: 'transfer', chainId: 100 } });
+      expect(event.wallet.recipientNote).toBe(kept);
+      await ctx.service.decideApproval('run_test', event.approvalId, false);
+      await pending;
+    }
+    expect(longest.length).toBe(294);
+    await stop(ctx);
+  });
+
   test('a domain transaction approval keeps its typed card description and drops a malformed one', async () => {
     const ctx = await setup('every_interaction');
     const domain = { format: 'freedom-domain-approval/1', action: 'set_text', name: 'freedom-audit.eth',

@@ -86,11 +86,17 @@ describeIfHtml('the web3: handler through the real core (design 0006, chain.html
   /**
    * A ready core configured with chain 1, read through Direct at
    * `world.url` (switched by a test), a source the user added when
-   * `world.userConfigured`. The RPC answers `html()` with `world.html`
-   * unless `world.answer` says otherwise. `wire` records the requests main
-   * writes to the core; `exchanges` the RPC requests the executors make.
+   * `world.userConfigured`. A test may give the chain `endpoints`, a
+   * `readOrder` and a `quorum` instead. The RPC answers `html()` with
+   * `world.html` unless `world.answer` says otherwise. `wire` records the
+   * requests main writes to the core; `exchanges` the RPC requests the
+   * executors make.
    */
-  async function start() {
+  async function start({
+    endpoints = null,
+    readOrder = ['direct'],
+    quorum = { k: 1, m: 1, timeoutMs: 5000 },
+  } = {}) {
     const world = {
       url: 'https://a.example',
       userConfigured: true,
@@ -101,11 +107,11 @@ describeIfHtml('the web3: handler through the real core (design 0006, chain.html
       getAllNetworks: () => ({
         1: {
           name: 'Ethereum',
-          access: { readOrder: ['direct'], broadcastOrder: ['direct'] },
-          quorum: { k: 1, m: 1, timeoutMs: 5000 },
+          access: { readOrder, broadcastOrder: ['direct'] },
+          quorum,
         },
       }),
-      getEndpoints: (_chainId, role) => (role === 'rpc' ? [world.url] : []),
+      getEndpoints: (_chainId, role) => (role === 'rpc' ? endpoints || [world.url] : []),
       getEndpointSources: () =>
         world.userConfigured ? [{ id: 'mine', coverage: { 1: world.url } }] : [],
       getEndpointSourceList: () => [{ id: 'mine', builtin: false }],
@@ -228,6 +234,35 @@ describeIfHtml('the web3: handler through the real core (design 0006, chain.html
     expect(approved.status).toBe(200);
     await expect(approved.text()).resolves.toBe(x.world.html);
     expect(x.wire.filter((method) => method === 'chain.html')).toHaveLength(1);
+  });
+
+  // A quorum round that misses hands Direct its lowest-index member's
+  // answer with the round's evidence (design 0005, "Quorum" and "Direct"):
+  // two public endpoints agreed, below M 3, and the document is
+  // `untrusted`, not one endpoint's word. The interstitial is told so.
+  test('two endpoints agreeing below the quorum: the interstitial gets the counts', async () => {
+    const x = await start({
+      endpoints: ['https://a.example', 'https://b.example', 'https://c.example'],
+      readOrder: ['quorum', 'direct'],
+      quorum: { k: 3, m: 3, timeoutMs: 5000 },
+    });
+    x.world.userConfigured = false;
+    x.world.answer = (_body, url) =>
+      url.startsWith('https://c.example') ? { error: { code: -32603, message: 'internal error' } } : null;
+    await x.config.configure();
+    const blocked = await handleOnchainAppRequest(get(), { trustState: createOnchainAppTrustState() });
+    expect(blocked.status).toBe(451);
+    const gate = new URL(
+      Buffer.from(blocked.headers.get(GATE_HEADER), 'base64url').toString('utf8')
+    );
+    expect(gate.searchParams.get('agreed')).toBe('2');
+    expect(gate.searchParams.get('required')).toBe('3');
+    expect(gate.searchParams.get('source')).toBe('a.example');
+    expect(gate.searchParams.has('conflict')).toBe(false);
+    expect(gate.searchParams.get('token')).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(new Set(x.exchanges.map((exchange) => new URL(exchange.url).host))).toEqual(
+      new Set(['a.example', 'b.example', 'c.example'])
+    );
   });
 
   // Deviation `web3-cancel`: the abort reaches the core, and the core's
