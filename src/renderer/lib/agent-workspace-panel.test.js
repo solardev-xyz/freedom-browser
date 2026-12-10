@@ -83,6 +83,42 @@ describe('workspace summary and popovers', () => {
     expect(refreshControl.hidden).toBe(true);
   });
 
+  test('a refresh changes the summary rows in place, so a press on one still ends in a click', async () => {
+    const summaries = (host) => host.querySelectorAll('.agent-workspace-summary');
+    const labels = (host) => summaries(host).map((row) => `${row.children[0].textContent}: ${row.children[1].textContent}`);
+    inspector.setWorkspace('one', { name: 'My project', mode: 'read', connected: true });
+    jest.advanceTimersByTime(250); await flush();
+    const shown = [panel, compact].map(summaries);
+    const refreshButton = panel.querySelector('.agent-workspace-refresh');
+    expect(shown.map((rows) => rows.length)).toEqual([4, 4]);
+    api.mockImplementation(async (conversationId) => ({ ok: true, conversationId, result: { available: true, changes: [{ path: 'README.md' }] } }));
+    refreshControl.dispatch('click');
+    expect(refreshControl.disabled).toBe(true);
+    await flush();
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(panel.querySelector('.agent-workspace-refresh')).toBe(refreshButton);
+    [panel, compact].forEach((host, i) => {
+      summaries(host).forEach((row, n) => expect(row).toBe(shown[i][n]));
+      expect(labels(host)).toEqual(['My project: Read only', 'Files: Browse project', 'Changes: 1 file', 'Commits: 1']);
+      expect(host.querySelector('[data-workspace-focus="changes"]').attributes['aria-label']).toBe('Changes · 1 file');
+    });
+    // The project's access changing keeps its row; disconnected, only that
+    // row stays, and reconnected, the others come back after it.
+    inspector.setWorkspace('one', { name: 'My project', mode: 'write', connected: true });
+    expect(summaries(panel)[0]).toBe(shown[0][0]);
+    expect(labels(panel)[0]).toBe('My project: Can edit');
+    inspector.setWorkspace('one', { name: 'My project', mode: 'write', connected: false });
+    expect(summaries(panel)).toEqual([shown[0][0]]);
+    expect(labels(panel)).toEqual(['My project: Reconnect']);
+    inspector.setWorkspace('one', { name: 'My project', mode: 'read', connected: true });
+    expect(summaries(panel)[0]).toBe(shown[0][0]);
+    expect(labels(panel).map((label) => label.split(':')[0])).toEqual(['My project', 'Files', 'Changes', 'Commits']);
+    // A project dropped from the workspace takes its row with it.
+    inspector.setWorkspace('one');
+    expect(labels(panel).map((label) => label.split(':')[0])).toEqual(['Files', 'Changes', 'Commits']);
+    expect(summaries(panel)[0].dataset.workspaceFocus).toBe('files');
+  });
+
   test('opens changes as a viewer and commits as a non-modal anchored list', async () => {
     await start();
     panel.querySelector('[data-workspace-focus="changes"]').dispatch('click');

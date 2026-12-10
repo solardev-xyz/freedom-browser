@@ -189,46 +189,90 @@ export function createWorkspaceInspector(hosts, viewerOptions = {}, { compactHos
     ui.finish();
   }
 
+  // What each summary row opens, by its key.
+  const summaryActions = {
+    project: (row) => showProject(row),
+    files: () => openViewer(null, 'files'),
+    changes: () => openViewer(),
+    commits: (row) => showCommits(row),
+  };
+  // Each host's heading, overview and rows, kept from render to render and
+  // changed in place. A refresh renders twice, 250 ms after every workspace
+  // update; had it replaced the rows, a press on one that a render landed in
+  // would never become a click (Chromium fires none once the pressed node
+  // has left the document), and its popover would not open.
+  const built = new Map();
+  function hostParts(host) {
+    const kept = built.get(host);
+    if (kept && kept.body.parentNode === host) return kept;
+    host.replaceChildren();
+    const parts = { refreshButton: null, body: element('div', 'agent-workspace-overview'), rows: new Map(), note: null };
+    if (host !== compactHost) {
+      const heading = element('div', 'agent-workspace-inspector-heading');
+      heading.appendChild(element('strong', '', 'Workspace'));
+      parts.refreshButton = element('button', 'agent-workspace-refresh');
+      parts.refreshButton.type = 'button';
+      parts.refreshButton.dataset.workspaceFocus = 'refresh';
+      configureRefresh(parts.refreshButton);
+      heading.appendChild(parts.refreshButton); host.appendChild(heading);
+    }
+    host.appendChild(parts.body);
+    built.set(host, parts);
+    return parts;
+  }
+  function summaryRow(key) {
+    const row = button('', () => summaryActions[key](row), 'agent-workspace-item agent-workspace-summary');
+    row.dataset.workspaceFocus = key;
+    row.appendChild(element('span', 'agent-workspace-file-name'));
+    row.appendChild(element('span', 'agent-workspace-time'));
+    const chevron = element('span', 'agent-workspace-chevron', '›'); chevron.setAttribute('aria-hidden', 'true'); row.appendChild(chevron);
+    return row;
+  }
+
   function render() {
     if (refreshControl) {
       refreshControl.hidden = !conversationId;
       refreshControl.disabled = loading || !conversationId;
     }
+    const count = changes?.changes?.length || 0;
+    const summaries = [];
+    if (project) summaries.push(['project', project.name, project.connected ? project.mode === 'write' ? 'Can edit' : 'Read only' : 'Reconnect']);
+    const detailed = !project || project.connected;
+    if (detailed) {
+      summaries.push(['files', 'Files', 'Browse project']);
+      summaries.push(['changes', changes?.recordedEditsOnly ? 'Recorded edits' : 'Changes', changes?.available ? `${count}${changes.limitReached ? '+' : ''} ${count === 1 ? 'file' : 'files'}` : loading ? 'Loading…' : 'Unavailable']);
+      summaries.push(['commits', 'Commits', history ? `${history.versions.length}${history.limitReached ? '+' : ''}` : loading ? 'Loading…' : 'Unavailable']);
+    }
     for (const host of hosts) {
       if (!host) continue;
       const activeKey = host.contains(document.activeElement) ? document.activeElement?.dataset?.workspaceFocus : null;
       host.hidden = !conversationId;
-      host.replaceChildren();
-      if (!conversationId) continue;
-      if (host !== compactHost) {
-        const heading = element('div', 'agent-workspace-inspector-heading');
-        heading.appendChild(element('strong', '', 'Workspace'));
-        const refreshButton = element('button', 'agent-workspace-refresh');
-        refreshButton.type = 'button';
-        refreshButton.dataset.workspaceFocus = 'refresh';
-        refreshButton.disabled = loading;
-        configureRefresh(refreshButton);
-        heading.appendChild(refreshButton); host.appendChild(heading);
+      if (!conversationId) { host.replaceChildren(); built.delete(host); continue; }
+      const parts = hostParts(host);
+      if (parts.refreshButton) parts.refreshButton.disabled = loading;
+      for (const [key, row] of parts.rows) {
+        if (!summaries.some(([wanted]) => wanted === key)) { row.remove(); parts.rows.delete(key); }
       }
-      const body = element('div', 'agent-workspace-overview');
-      const summary = (label, count, key, onClick) => {
-        const row = button('', () => onClick(row), 'agent-workspace-item agent-workspace-summary');
-        row.dataset.workspaceFocus = key;
-        row.setAttribute('aria-label', `${label} · ${count}`);
-        row.appendChild(element('span', 'agent-workspace-file-name', label));
-        row.appendChild(element('span', 'agent-workspace-time', count));
-        const chevron = element('span', 'agent-workspace-chevron', '›'); chevron.setAttribute('aria-hidden', 'true'); row.appendChild(chevron);
-        body.appendChild(row);
-      };
-      const count = changes?.changes?.length || 0;
-      if (project) summary(project.name, project.connected ? project.mode === 'write' ? 'Can edit' : 'Read only' : 'Reconnect', 'project', showProject);
-      if (project && !project.connected) { host.appendChild(body); continue; }
-      summary('Files', 'Browse project', 'files', () => openViewer(null, 'files'));
-      summary(changes?.recordedEditsOnly ? 'Recorded edits' : 'Changes', changes?.available ? `${count}${changes.limitReached ? '+' : ''} ${count === 1 ? 'file' : 'files'}` : loading ? 'Loading…' : 'Unavailable', 'changes', () => openViewer());
-      summary('Commits', history ? `${history.versions.length}${history.limitReached ? '+' : ''}` : loading ? 'Loading…' : 'Unavailable', 'commits', showCommits);
-      if (error) body.appendChild(element('p', 'agent-workspace-note', error));
-      host.appendChild(body);
-      if (activeKey) [...host.querySelectorAll('[data-workspace-focus]')].find((node) => node.dataset.workspaceFocus === activeKey)?.focus();
+      // Rows keep one order, so a new one goes in after the row before it,
+      // and no row already shown is moved.
+      let previous = null;
+      for (const [key, label, value] of summaries) {
+        let row = parts.rows.get(key);
+        if (!row) {
+          row = summaryRow(key);
+          parts.body.insertBefore(row, previous ? previous.nextSibling : parts.body.firstChild);
+          parts.rows.set(key, row);
+        }
+        row.setAttribute('aria-label', `${label} · ${value}`);
+        row.children[0].textContent = label;
+        row.children[1].textContent = value;
+        previous = row;
+      }
+      const note = detailed ? error : '';
+      if (note && !parts.note) parts.note = parts.body.appendChild(element('p', 'agent-workspace-note'));
+      if (!note && parts.note) { parts.note.remove(); parts.note = null; }
+      if (parts.note) parts.note.textContent = note;
+      if (activeKey && !host.contains(document.activeElement)) [...host.querySelectorAll('[data-workspace-focus]')].find((node) => node.dataset.workspaceFocus === activeKey)?.focus();
     }
     positionPopup();
   }
