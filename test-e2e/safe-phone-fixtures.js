@@ -9,7 +9,7 @@
 // needs the phone signature after the vault's free one.
 
 const { test: base, expect, _electron: electron, chromium } = require('@playwright/test');
-const { spawn, spawnSync } = require('child_process');
+const { spawnSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { freedomPath } = require('../test/helpers/freedom-path');
@@ -23,7 +23,7 @@ const { WEBRTC_LOCAL_SWITCH } = require('../test/helpers/webrtc');
 const { closeApp } = require('./close-app');
 const { chromeWindow } = require('./chrome-window');
 const { startRpcForwarder } = require('./rpc-forwarder');
-const { waitForPortFree, stopAnvil, waitForFirstBlock } = require('./anvil-fork');
+const { startAnvilFork, waitForFirstBlock, teardown } = require('./anvil-fork');
 
 const VAULT_PASSWORD = 'Freedom-E2E-Safe-Phone-2026!';
 const GNOSIS_FORK_URL = 'https://rpc.gnosischain.com';
@@ -76,45 +76,27 @@ async function rpc(method, params = []) {
   return result;
 }
 
-async function startAnvilFork() {
-  // The previous test's anvil may still be exiting (anvil-fork.js): wait,
-  // or its answers would pass for this one's.
-  if (!(await waitForPortFree(ANVIL_PORT))) throw new Error(`port ${ANVIL_PORT} is still in use: anvil can't start`);
-  const proc = spawn('anvil', [
-    '--fork-url', GNOSIS_FORK_URL,
-    '--port', String(ANVIL_PORT),
-    '--block-time', '2',
-    '--silent',
-  ]);
-  const deadline = Date.now() + 120_000;
-  for (;;) {
-    if (proc.exitCode !== null) throw new Error(`anvil exited with ${proc.exitCode}`);
-    try {
-      const chainId = await rpc('eth_chainId');
-      if (parseInt(chainId, 16) === 100) {
-        return { proc, forkBlock: parseInt(await rpc('eth_blockNumber'), 16) };
-      }
-      throw new Error(`unexpected chain id ${chainId}`);
-    } catch (err) {
-      if (Date.now() > deadline) {
-        throw new Error(`anvil fork not ready: ${err.message}`, { cause: err });
-      }
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-  }
-}
-
 const test = base.extend({
   // eslint-disable-next-line no-empty-pattern
   anvil: async ({}, use) => {
-    const { proc, forkBlock } = await startAnvilFork();
-    const forwarder = await startRpcForwarder(ANVIL_URL, FORWARDER_PORT);
-    // The app starts once the fork has mined its first block, which holds
-    // every read up while it is mined (anvil-fork.js).
-    await waitForFirstBlock(rpc, forkBlock, 15_000);
-    await use({ url: ANVIL_URL, forwarderUrl: forwarder.url, rpc });
-    await forwarder.close();
-    await stopAnvil(proc);
+    // Stopped on every path from here (anvil-fork.js): a start that fails
+    // stops it itself, and the teardown below runs whatever setup threw.
+    const fork = await startAnvilFork({
+      forkUrl: GNOSIS_FORK_URL,
+      port: ANVIL_PORT,
+      args: ['--block-time', '2', '--silent'],
+    });
+    let forwarder = null;
+    try {
+      forwarder = await startRpcForwarder(ANVIL_URL, FORWARDER_PORT);
+      // The app starts once the fork has mined its first block, which holds
+      // every read up while it is mined (anvil-fork.js); a fork that mines
+      // none in 15 s fails the fixture.
+      await waitForFirstBlock(ANVIL_URL, fork.forkBlock, 15_000);
+      await use({ url: ANVIL_URL, forwarderUrl: forwarder.url, rpc });
+    } finally {
+      await teardown(() => forwarder?.close(), () => fork.stop());
+    }
   },
 
   // Local openlv services: signaling relay + bridge page.

@@ -15,7 +15,7 @@
 // RPC; the spec skips cleanly otherwise (CI has neither).
 
 const { test: base, expect, _electron: electron } = require('@playwright/test');
-const { spawn, spawnSync } = require('child_process');
+const { spawnSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { freedomPath } = require('../test/helpers/freedom-path');
@@ -26,7 +26,7 @@ const BUILTIN_TOKENS = require(path.join(repoRoot, 'src', 'shared', 'tokens.json
 const { closeApp } = require('./close-app');
 const { chromeWindow } = require('./chrome-window');
 const { startRpcForwarder } = require('./rpc-forwarder');
-const { portAccepting, waitForPortFree, stopAnvil, waitForFirstBlock } = require('./anvil-fork');
+const { startAnvilFork, waitForFirstBlock, teardown } = require('./anvil-fork');
 
 const VAULT_PASSWORD = 'Freedom-E2E-Safe-2026!';
 const GNOSIS_FORK_URL = 'https://rpc.gnosischain.com';
@@ -194,46 +194,24 @@ async function warmFork(holders, diagnostics) {
   );
 }
 
-async function startAnvilFork(diagnostics) {
-  // The previous test's anvil may still be exiting (anvil-fork.js): wait,
-  // or its answers would pass for this one's.
-  if (await portAccepting(ANVIL_PORT)) {
-    diagnostics.add('fixture', `port ${ANVIL_PORT} accepts connections before anvil starts: waiting for it to be free`);
-    if (!(await waitForPortFree(ANVIL_PORT))) throw new Error(`port ${ANVIL_PORT} is still in use: anvil can't start`);
-  }
+function startGnosisFork(diagnostics) {
   // --block-time (not automine): ethers' waitForTransaction — which the
   // app relies on for confirmations — only re-checks receipts when new
   // blocks arrive, exactly like on the real chain. Not --silent: its
   // output goes to the diagnostics.
-  const proc = spawn('anvil', [
-    '--fork-url', GNOSIS_FORK_URL,
-    '--port', String(ANVIL_PORT),
-    '--block-time', '2',
-  ]);
-  diagnostics.add('fixture', `anvil spawned, pid ${proc.pid}`);
-  diagnostics.pipe('anvil', proc.stdout);
-  diagnostics.pipe('anvil:err', proc.stderr);
-  proc.once('exit', (code, signal) =>
-    diagnostics.add('fixture', `anvil pid ${proc.pid} exited: code ${code}, signal ${signal}`)
-  );
-  const deadline = Date.now() + 120_000;
-  for (;;) {
-    if (proc.exitCode !== null) throw new Error(`anvil exited with ${proc.exitCode}`);
-    try {
-      const chainId = await rpc('eth_chainId');
-      if (parseInt(chainId, 16) === 100) {
-        const forkBlock = parseInt(await rpc('eth_blockNumber'), 16);
-        diagnostics.add('fixture', `anvil answered eth_chainId 100, at block ${forkBlock}`);
-        return { proc, forkBlock };
-      }
-      throw new Error(`unexpected chain id ${chainId}`);
-    } catch (err) {
-      if (Date.now() > deadline) {
-        throw new Error(`anvil fork not ready: ${err.message}`, { cause: err });
-      }
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-  }
+  return startAnvilFork({
+    forkUrl: GNOSIS_FORK_URL,
+    port: ANVIL_PORT,
+    args: ['--block-time', '2'],
+    log: (line) => diagnostics.add('fixture', line),
+    onSpawn: (proc) => {
+      diagnostics.pipe('anvil', proc.stdout);
+      diagnostics.pipe('anvil:err', proc.stderr);
+      proc.once('exit', (code, signal) =>
+        diagnostics.add('fixture', `anvil pid ${proc.pid} exited: code ${code}, signal ${signal}`)
+      );
+    },
+  });
 }
 
 const test = base.extend({
@@ -253,22 +231,40 @@ const test = base.extend({
   // the endpoints named ('first', 'second') refuse FEE_READS from then on,
   // and the others forward them again (`[]`: both forward).
   anvil: async ({ diagnostics }, use) => {
-    const { proc, forkBlock } = await startAnvilFork(diagnostics);
-    const front = await startRpcForwarder(ANVIL_URL, FRONT_PORT, {
-      log: (line) => diagnostics.add('front', line),
-    });
-    const forwarder = await startRpcForwarder(ANVIL_URL, FORWARDER_PORT, {
-      log: (line) => diagnostics.add('forwarder', line),
-    });
-    const refuseFeeReads = (endpoints) => {
-      front.refuse(endpoints.includes('first') ? FEE_READS : []);
-      forwarder.refuse(endpoints.includes('second') ? FEE_READS : []);
-    };
-    await use({ url: ANVIL_URL, frontUrl: front.url, forwarderUrl: forwarder.url, rpc, refuseFeeReads, forkBlock });
-    await forwarder.close();
-    await front.close();
-    diagnostics.add('fixture', `stopping anvil pid ${proc.pid}`);
-    await stopAnvil(proc);
+    // Stopped on every path from here (anvil-fork.js): a start that fails
+    // stops it itself, and the teardown below runs whatever setup threw.
+    const fork = await startGnosisFork(diagnostics);
+    let front = null;
+    let forwarder = null;
+    try {
+      front = await startRpcForwarder(ANVIL_URL, FRONT_PORT, {
+        log: (line) => diagnostics.add('front', line),
+      });
+      forwarder = await startRpcForwarder(ANVIL_URL, FORWARDER_PORT, {
+        log: (line) => diagnostics.add('forwarder', line),
+      });
+      const refuseFeeReads = (endpoints) => {
+        front.refuse(endpoints.includes('first') ? FEE_READS : []);
+        forwarder.refuse(endpoints.includes('second') ? FEE_READS : []);
+      };
+      await use({
+        url: ANVIL_URL,
+        frontUrl: front.url,
+        forwarderUrl: forwarder.url,
+        rpc,
+        refuseFeeReads,
+        forkBlock: fork.forkBlock,
+      });
+    } finally {
+      await teardown(
+        () => forwarder?.close(),
+        () => front?.close(),
+        () => {
+          diagnostics.add('fixture', `stopping anvil pid ${fork.proc.pid}`);
+          return fork.stop();
+        }
+      );
+    }
   },
 
   // The approvals document (freedom-core design 0011): on by default, so
@@ -339,14 +335,12 @@ const test = base.extend({
     // The app starts once the fork has mined its first block, which holds
     // every read up while it is mined (anvil-fork.js), and the warm-up is
     // done or out of time.
+    // A fork that mines none in that time fails the fixture.
     const [, firstBlock] = await Promise.all([
       warmFork([keys.userWallet.address, second.address], diagnostics),
-      waitForFirstBlock(rpc, anvil.forkBlock, WARM_UP_MS),
+      waitForFirstBlock(ANVIL_URL, anvil.forkBlock, WARM_UP_MS),
     ]);
-    diagnostics.add(
-      'fixture',
-      firstBlock ? `the fork mined block ${firstBlock}` : `the fork mined no block in ${WARM_UP_MS} ms: starting the app`
-    );
+    diagnostics.add('fixture', `the fork mined block ${firstBlock}`);
     fs.writeFileSync(
       path.join(identityDir, 'vault-meta.json'),
       JSON.stringify({
