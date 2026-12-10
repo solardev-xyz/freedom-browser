@@ -266,27 +266,21 @@ describe('dapp-sign: the typed-data view', () => {
     expect(warning(elements)).toBeNull();
   });
 
-  test('the primaryType warning: on a mismatch, a non-string included; not on a match or without one', async () => {
-    for (const primaryType of ['Person', 'Order', 'EIP712Domain', true, null, 7]) {
-      const elements = await openTyped({ ...MAIL, primaryType });
-      expect(warning(elements)).toContain('The site named a different type of data than the one shown here');
-    }
+  // A named primaryType is the type signed, over the types it reaches, or
+  // the core refuses it (cored 0.40.0, deviation `named-primary`): the view
+  // shows that type, and no primaryType warns.
+  test('a named primaryType is the type shown, and warns about nothing', async () => {
+    const person = {
+      ...MAIL,
+      primaryType: 'Person',
+      message: { name: 'Cow', wallet: '0xCD2a3d9F938E13CD947Ec05AbC7FE734Df8DD826' },
+    };
+    const elements = await openTyped(person);
+    expect(text(elements)).toContain('Person:\n  name: Cow\n  wallet: 0xcd2a3d9f938e13cd947ec05abc7fe734df8dd826');
+    expect(text(elements)).not.toContain('Mail:');
+    expect(warning(elements)).toBeNull();
     for (const data of [MAIL, (({ primaryType: _p, ...rest }) => rest)(MAIL)]) {
       expect(warning(await openTyped(data))).toBeNull();
-    }
-  });
-
-  test('true, false and null with a struct of that name as the root still warn', async () => {
-    for (const name of ['true', 'false', 'null']) {
-      const data = {
-        domain: { chainId: 1 },
-        types: { [name]: [{ name: 'v', type: 'uint8' }] },
-        primaryType: JSON.parse(name),
-        message: { v: 1 },
-      };
-      const elements = await openTyped(data);
-      expect(text(elements)).toContain(`${name}:`);
-      expect(warning(elements)).toContain('different type of data');
     }
   });
 
@@ -306,16 +300,13 @@ describe('dapp-sign: the typed-data view', () => {
     expect(warning(await openTyped(MAIL, undefined))).toBeNull();
   });
 
-  test('both warnings together; and the next prompt starts without them', async () => {
+  test('a warning; and the next prompt starts without it', async () => {
     const { elements, openApproval } = await loadDappSign();
-    const data = { ...MAIL, primaryType: 'Person' };
-    await openApproval(JSON.stringify(data), {
+    await openApproval(JSON.stringify(MAIL), {
       method: 'eth_signTypedData_v4',
-      prepared: typedPrepared(data, 100),
+      prepared: typedPrepared(MAIL, 100),
     });
-    const both = warning(elements);
-    expect(both).toContain('different type of data');
-    expect(both).toContain('but the site is on chain 100');
+    expect(warning(elements)).toBe('This data is for chain 1, but the site is on chain 100.');
 
     // The user answers it first.
     elements['dapp-sign-reject'].dispatch('click');

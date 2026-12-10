@@ -1042,6 +1042,11 @@ function normalizeWalletApproval(value) {
     ...(typeof value.recipientVerification === 'string' && {
       recipientVerification: value.recipientVerification.slice(0, 160),
     }),
+    // Which of a name's records the address came from (a name is at most
+    // 255 characters, the note's words 39 more).
+    ...(typeof value.recipientNote === 'string' && {
+      recipientNote: value.recipientNote.slice(0, 300),
+    }),
     ...(typeof value.signatureType === 'string' && {
       signatureType: value.signatureType.slice(0, 80),
     }),

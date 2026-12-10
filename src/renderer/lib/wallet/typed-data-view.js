@@ -109,9 +109,9 @@ export function chainLabel(id, chains = {}) {
 }
 
 /**
- * The warnings for a view's reports (`warnings` from main: 'named-type',
- * 'chain-mismatch', 'chain-absent'). Each one keeps auto-approve from
- * signing the request; approving still signs it.
+ * The warnings for a view's reports (`warnings` from main: 'chain-mismatch',
+ * 'chain-absent'). Each one keeps auto-approve from signing the request;
+ * approving still signs it.
  *
  * @param {string[]} warnings
  * @param {{view: object, siteChainId?: number, chains?: object}} context
@@ -119,11 +119,6 @@ export function chainLabel(id, chains = {}) {
  */
 export function typedDataWarningTexts(warnings, { view, siteChainId, chains } = {}) {
   const texts = [];
-  if (warnings.includes('named-type')) {
-    texts.push(
-      'The site named a different type of data than the one shown here. This screen shows what you sign, but another wallet could sign something different for this request.'
-    );
-  }
   if (warnings.includes('chain-mismatch')) {
     const signedFor = chainLabel(chainIdText(view?.domain?.chainId), chains);
     const siteOn = chainLabel(String(siteChainId), chains);

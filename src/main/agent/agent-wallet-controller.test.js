@@ -96,7 +96,7 @@ describe('AgentWalletController', () => {
         { requestApproval: approval }
       );
 
-      expect(harness.dependencies.resolveEnsAddress).toHaveBeenCalledWith('meinhard.eth');
+      expect(harness.dependencies.resolveEnsAddress).toHaveBeenCalledWith('meinhard.eth', 100);
       expect(approval).toHaveBeenCalledWith(
         expect.objectContaining({
           action: 'wallet_transfer',
@@ -141,6 +141,64 @@ describe('AgentWalletController', () => {
           asset: 'GNO',
         },
       });
+    });
+
+    // A name resolves on the transfer's chain, as the send screen's does
+    // (send.js `resolveRecipientEns`): off chain 1 the core reads the
+    // chain's own record, else the default for EVM chains, else the
+    // Ethereum address, and names the one it used (cored 0.40.0). The sheet
+    // shows the send review's note for the last two; none on chain 1.
+    test.each([
+      [100, 'ethereum', "Using meinhard.eth's Ethereum address"],
+      [100, 'default', "Using meinhard.eth's default address for EVM chains"],
+      [100, 'chain', undefined],
+      [100, undefined, undefined],
+      [100, 'toString', undefined],
+      [1, 'ethereum', undefined],
+      [1, undefined, undefined],
+    ])('a transfer on chain %s resolves the name there; record %s gives the note %s', async (chainId, record, note) => {
+      const harness = createHarness();
+      harness.dependencies.getTokens.mockReturnValue({
+        '1:native': { chainId: 1, address: null, symbol: 'ETH', name: 'Ether', decimals: 18 },
+        '100:native': { chainId: 100, address: null, symbol: 'xDAI', name: 'xDAI', decimals: 18 },
+      });
+      harness.dependencies.getAllBalances.mockResolvedValue({
+        '1:native': { raw: '1000000000000000000', formatted: '1.0', decimals: 18 },
+        '100:native': { raw: '1000000000000000000', formatted: '1.0', decimals: 18 },
+      });
+      harness.dependencies.resolveEnsAddress.mockImplementation(async (name) => ({
+        success: true,
+        name,
+        address: '0x3333333333333333333333333333333333333333',
+        trust: { level: 'verified' },
+        ...(record !== undefined && { record }),
+      }));
+      const approval = jest.fn(async () => 'approved');
+
+      await harness.controller.transfer(
+        { recipient: 'meinhard.eth', amount: '0.01', asset: chainId === 1 ? 'ETH' : 'xDAI', chainId },
+        { requestApproval: approval }
+      );
+
+      expect(harness.dependencies.resolveEnsAddress).toHaveBeenCalledTimes(1);
+      expect(harness.dependencies.resolveEnsAddress).toHaveBeenCalledWith('meinhard.eth', chainId);
+      const { wallet } = approval.mock.calls[0][0];
+      expect(wallet.chainId).toBe(chainId);
+      expect(wallet.to).toBe('meinhard.eth · 0x3333333333333333333333333333333333333333');
+      expect(wallet.recipientNote).toBe(note);
+      expect(Object.hasOwn(wallet, 'recipientNote')).toBe(note !== undefined);
+    });
+
+    test('a transfer whose chain the asset decides resolves the name on that chain', async () => {
+      const harness = createHarness();
+      const approval = jest.fn(async () => 'approved');
+
+      await harness.controller.transfer(
+        { recipient: 'meinhard.eth', amount: '0.01', asset: 'GNO' },
+        { requestApproval: approval }
+      );
+
+      expect(harness.dependencies.resolveEnsAddress).toHaveBeenCalledWith('meinhard.eth', 100);
     });
 
     // The send screen's words (send.js `resolveRecipientEns`): a conflict
@@ -506,6 +564,9 @@ describe('answerPrompt: the Agent\'s sheet on the identity core\'s prompt', () =
       expect(approval.mock.calls[0][0].wallet.summary).toBe('core');
     });
 
+    // The core's warnings it knows: a 'named-type' (a core's view never says
+    // `named_type: mismatch` since cored 0.40.0) is no more one than a word
+    // main has never heard.
     test('eth_signTypedData_v4: the sheet shows the core\'s domain, message and hash, the fields not signed and the core\'s warnings', async () => {
       const harness = createHarness();
       const approval = jest.fn(async () => 'approved');
@@ -530,7 +591,6 @@ describe('answerPrompt: the Agent\'s sheet on the identity core\'s prompt', () =
           `Order: ${JSON.stringify({ amount: '1' }, null, 2)}`,
           `Hash: ${TYPED_HASH}`,
           'Not signed, though the site sent it: extra',
-          'Warning: The site named a different type of data than the one shown here. This shows what is signed, but another wallet could sign something different for this request.',
           'Warning: This data names no chain. The signature is valid on every chain where the contract it is for exists.',
         ].join('\n')
       );

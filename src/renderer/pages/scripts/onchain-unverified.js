@@ -39,6 +39,30 @@ if (isConflict) {
     window.freedomAPI?.onchainRetry?.(target);
   };
 } else {
+  // The markup says one public RPC endpoint answered. Main adds `agreed`
+  // when two or more agreed, still too few to verify the code, and
+  // `required` when the trust names the M they fell short of
+  // (onchain-app-protocol.js, `buildOnchainInterstitialUrl`). A count is a
+  // whole number of 2 or more, written in digits; anything else (a
+  // fraction, a sign, digits too many to be a safe integer) is no count, and
+  // the markup's words stay.
+  const countParam = (key) => {
+    const value = params.get(key) || '';
+    const count = /^\d+$/.test(value) ? Number(value) : NaN;
+    return Number.isSafeInteger(count) && count >= 2 ? count : null;
+  };
+  const agreed = countParam('agreed');
+  if (agreed !== null) {
+    const required = countParam('required');
+    const fewer =
+      required !== null && required > agreed
+        ? `fewer than the ${required} required`
+        : 'fewer than required';
+    document.getElementById('summary-el').textContent =
+      `${agreed} public RPC endpoints agreed on this app's code, ${fewer} to verify it. ` +
+      `The code may be correct, but ${agreed} endpoints acting together could have chosen it. ` +
+      'The app has not run yet.';
+  }
   retryBtn.remove();
   continueBtn.onclick = () => {
     continueBtn.disabled = true;

@@ -1,7 +1,7 @@
 // signsRawHash (#89): what a personal_sign signs, as main normalizes it, is
 // compared with 32 bytes, the length whose EIP-191 signature is exactly a
 // Swarm feed update's.
-const { signsRawHash, RAW_HASH_LENGTH } = require('./signing-utils');
+const { signsRawHash, RAW_HASH_LENGTH, typedDataWarnings } = require('./signing-utils');
 
 describe('signsRawHash', () => {
   test('exactly 32 bytes as signed, given as hex or as text', () => {
@@ -37,5 +37,24 @@ describe('signsRawHash', () => {
     expect(signsRawHash(Array(32).fill(0))).toBe(true);
     expect(signsRawHash(new Uint8Array(32))).toBe(true);
     expect(signsRawHash(undefined)).toBe(true);
+  });
+});
+
+// The view's reports a prompt warns about (#88): a domain chain other than
+// the page's, or none. A named primaryType is the type signed, or refused,
+// so the core's view says `match` or `unknown` and never warns (cored 0.40.0,
+// deviation `named-primary`; fc-evm eip712.rs `write_reports`).
+describe('typedDataWarnings', () => {
+  test.each([
+    [{ named_type: 'match', chain: 'match' }, []],
+    [{ named_type: 'unknown', chain: 'unknown' }, []],
+    [{ named_type: 'match', chain: 'mismatch' }, ['chain-mismatch']],
+    [{ named_type: 'unknown', chain: 'absent' }, ['chain-absent']],
+    // What a core before 0.40.0 wrote for a named type that wasn't the root.
+    [{ named_type: 'mismatch', chain: 'match' }, []],
+    [{ named_type: 'mismatch', chain: 'absent' }, ['chain-absent']],
+    [undefined, []],
+  ])('%j warns %j', (view, warnings) => {
+    expect(typedDataWarnings(view)).toEqual(warnings);
   });
 });

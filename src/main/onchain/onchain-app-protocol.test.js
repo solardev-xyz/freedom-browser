@@ -249,6 +249,70 @@ describe('handleOnchainAppRequest', () => {
     expect(gateUrl(changed).searchParams.get('hash')).toBe(hashOf(changedHtml));
   });
 
+  // The page says one public RPC endpoint answered unless main tells it how
+  // many agreed. A quorum round that missed hands Direct its lowest-index
+  // member's answer with the round's evidence (freedom-core design 0005,
+  // fc-chain `direct_trust`): two or more agreeing, still `untrusted`.
+  describe('the interstitial counts the endpoints that agreed', () => {
+    const gateFor = async (trust, kind = 'untrusted') =>
+      gateUrl(
+        await handleOnchainAppRequest(request(appUrl()), {
+          chainHtml: jest.fn(async () => document('<h1>app</h1>', { trust, class: kind })),
+          trustState: createOnchainAppTrustState({ createToken: () => 'a'.repeat(43) }),
+        })
+      );
+    const missed = (agreed, queried, m) => ({
+      level: 'unverified',
+      method: 'direct',
+      block: null,
+      agreed,
+      dissented: [],
+      queried,
+      quorum: { k: queried.length, m, achieved: false },
+    });
+
+    test('two of three agreed below an M of 3: agreed and required', async () => {
+      const gate = await gateFor(
+        missed(['a.example', 'b.example'], ['a.example', 'b.example', 'c.example'], 3)
+      );
+      expect(gate.searchParams.get('agreed')).toBe('2');
+      expect(gate.searchParams.get('required')).toBe('3');
+      expect(gate.searchParams.get('source')).toBe('a.example');
+      expect(gate.searchParams.get('token')).toBe('a'.repeat(43));
+    });
+
+    test('an M no higher than the agreement: agreed alone', async () => {
+      const gate = await gateFor(missed(['a.example', 'b.example'], ['a.example', 'b.example'], 2));
+      expect(gate.searchParams.get('agreed')).toBe('2');
+      expect(gate.searchParams.has('required')).toBe(false);
+    });
+
+    test.each([
+      ['one endpoint', { level: 'unverified', method: 'direct', agreed: ['a.example'], dissented: [], queried: ['a.example'], quorum: { k: 1, m: 1, achieved: false } }],
+      ['one of three agreed below an M of 3', missed(['a.example'], ['a.example', 'b.example', 'c.example'], 3)],
+      ['a trust with no agreed list', { level: 'unverified', method: 'direct' }],
+      ['no trust', undefined],
+    ])('%s: the URL is as before, with no count', async (_label, trust) => {
+      const gate = await gateFor(trust);
+      expect([...gate.searchParams.keys()].sort()).toEqual(
+        ['chain', 'contract', 'hash', 'network', 'source', 'target', 'token'].sort()
+      );
+    });
+
+    test('a conflict carries no count, whatever agreed', async () => {
+      const gate = await gateFor(
+        {
+          ...missed(['a.example', 'b.example'], ['a.example', 'b.example', 'c.example'], 3),
+          dissented: ['c.example'],
+        },
+        'conflict'
+      );
+      expect(gate.searchParams.get('conflict')).toBe('1');
+      expect(gate.searchParams.has('agreed')).toBe(false);
+      expect(gate.searchParams.has('required')).toBe(false);
+    });
+  });
+
   test('blocks conflicting RPC answers without issuing a continue token', async () => {
     const response = await handleOnchainAppRequest(request(appUrl()), {
       chainHtml: jest.fn(async () =>

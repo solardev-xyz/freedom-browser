@@ -226,6 +226,8 @@ class FakeDocument {
   constructor(ids) {
     this.htmlWrites = [];
     this.byId = new Map();
+    // A page that marks its state on <body> (onchain-unverified.js).
+    this.body = this.createElement('body');
     for (const [id, tag] of Object.entries(ids)) {
       const el = this.createElement(tag);
       el.id = id;
