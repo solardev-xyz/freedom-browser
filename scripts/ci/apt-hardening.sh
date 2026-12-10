@@ -30,6 +30,14 @@
 #     /var/cache/apt/archives/partial, so retries resume rather than restart.
 #   * Falls back from the Azure regional mirror to archive.ubuntu.com on the
 #     final attempt — the only lever that changes the network path itself.
+#   * Restores the Ubuntu archive source when the runner booted without one.
+#     Some AWS-hosted runners on ubuntu26/20261207.23.1 come up with an empty
+#     /etc/apt/sources.list.d/ubuntu.sources (actions/runner-images#15501):
+#     `apt-get update` then reads only packages.microsoft.com, and every
+#     install fails at once with "Unable to locate package" — no retry or
+#     mirror switch can help, since no source names the mirror list (#1471's
+#     first CI attempt, run 48537060900, job 149119310091). Writing the
+#     source again, as cloud-init would have, fixes such a machine.
 #
 # Usage:
 #   apt-hardening.sh configure                 # write the apt drop-in only
@@ -46,6 +54,7 @@ set -euo pipefail
 
 APT_CONF_PATH=/etc/apt/apt.conf.d/99-freedom-ci
 MIRROR_LIST=/etc/apt/apt-mirrors.txt
+UBUNTU_SOURCES=/etc/apt/sources.list.d/ubuntu.sources
 FALLBACK_MIRROR=http://archive.ubuntu.com/ubuntu/
 
 ATTEMPTS="${FREEDOM_CI_APT_ATTEMPTS:-3}"
@@ -82,6 +91,55 @@ APT_CONF
   # DEBIAN_FRONTEND. Set it in the database because `sudo` resets the
   # environment for the apt-get calls Playwright makes on our behalf.
   echo 'debconf debconf/frontend select Noninteractive' | sudo debconf-set-selections 2>/dev/null || true
+
+  restore_ubuntu_sources
+}
+
+# Whether any apt source names an Ubuntu archive, directly or through the
+# runner's mirror list, in one-line or deb822 form.
+has_ubuntu_archive_source() {
+  local file
+  for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+    [ -f "$file" ] || continue
+    if grep -Eqs '^[[:space:]]*(deb|URIs:)[[:space:]][^#]*(apt-mirrors\.txt|archive\.ubuntu\.com|ports\.ubuntu\.com|security\.ubuntu\.com)' "$file"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# See the header: write the Ubuntu archive source a runner booted without.
+# Only on Ubuntu, only when ubuntu.sources is empty or missing, and only when
+# no other source names an Ubuntu archive either.
+restore_ubuntu_sources() {
+  local id='' codename='' uri
+  if [ -r /etc/os-release ]; then
+    id="$(. /etc/os-release && printf '%s' "${ID:-}")"
+    codename="$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-}")"
+  fi
+  if [ "$id" != ubuntu ] || [ -z "$codename" ] || [ -s "$UBUNTU_SOURCES" ] ||
+    has_ubuntu_archive_source; then
+    return 0
+  fi
+
+  if [ -s "$MIRROR_LIST" ]; then
+    uri="mirror+file:${MIRROR_LIST}"
+  else
+    case "$(dpkg --print-architecture)" in
+      amd64 | i386) uri=http://archive.ubuntu.com/ubuntu/ ;;
+      *) uri=http://ports.ubuntu.com/ubuntu-ports/ ;;
+    esac
+  fi
+  warn "no apt source names the Ubuntu archive (actions/runner-images#15501); writing ${UBUNTU_SOURCES} for ${codename} from ${uri}"
+  sudo tee "$UBUNTU_SOURCES" >/dev/null <<SOURCES
+# Written by scripts/ci/apt-hardening.sh: this runner booted without an
+# Ubuntu archive source (actions/runner-images#15501).
+Types: deb
+URIs: ${uri}
+Suites: ${codename} ${codename}-updates ${codename}-backports ${codename}-security
+Components: main universe restricted multiverse
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+SOURCES
 }
 
 locks_busy() {
