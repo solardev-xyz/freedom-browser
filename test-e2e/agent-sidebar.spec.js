@@ -201,10 +201,8 @@ test('model picker collapses providers while keeping favorites and searchable mo
   }
 });
 
-// #869: the model menu sits above its button and below whatever header bounds
-// it, in the docked column and in Agent-first too, not just the launcher, and
-// a short window shrinks it rather than letting it climb over that header.
-test('model menu stays between its button and the header in every layout', async ({ electronApp, window }, testInfo) => {
+// One hosted provider with thirty models, enough to fill the model menu.
+async function stubThirtyModels(electronApp) {
   await electronApp.evaluate((_electron, root) => {
     const require = process.getBuiltinModule('module').createRequire(`${root}/package.json`);
     const { AgentProviderResolver } = require(root + '/src/main/agent/provider-resolver');
@@ -217,11 +215,10 @@ test('model menu stays between its button and the header in every layout', async
       models: Array.from({ length: 30 }, (_, index) => ({ id: index ? `model-${index}` : 'favorite', name: `Model ${index}` })),
     }];
   }, repositoryRoot);
-  await window.reload();
-  await window.locator('[data-test="agent-toggle-btn"]').click();
-  const menu = window.locator('#agent-model-menu');
-  const button = window.locator('#agent-model-menu-button');
-  const measure = (headerSelector) => window.evaluate((selector) => {
+}
+
+function measureModelMenu(window, headerSelector) {
+  return window.evaluate((selector) => {
     const rect = (node) => node.getBoundingClientRect();
     const menu = rect(document.querySelector('#agent-model-menu'));
     const button = rect(document.querySelector('#agent-model-menu-button'));
@@ -229,6 +226,61 @@ test('model menu stays between its button and the header in every layout', async
     return { menuTop: menu.top, menuBottom: menu.bottom, menuRight: menu.right, menuHeight: menu.height,
       buttonTop: button.top, buttonRight: button.right, headerBottom: header.bottom, headerHeight: header.height };
   }, headerSelector);
+}
+
+function expectModelMenuBetween(layout) {
+  expect(layout.headerHeight).toBeGreaterThan(0);
+  expect(Math.abs(layout.menuRight - layout.buttonRight)).toBeLessThan(1);
+  expect(layout.menuBottom).toBeLessThanOrEqual(layout.buttonTop);
+  expect(layout.menuTop).toBeGreaterThanOrEqual(layout.headerBottom);
+}
+
+// A finished run with no saved conversation: the launcher turns into the
+// docked column, and the composer flies there (agent-ui's
+// animateFloatingPresentation, 480 ms), its width animated with it.
+async function finishRunIntoColumn(electronApp, window, runId) {
+  await electronApp.evaluate(({ BrowserWindow }, runId) => {
+    const target = BrowserWindow.getAllWindows().find(item => !item.isDestroyed());
+    const emit = event => target.webContents.send('agent:event', { runId, ...event });
+    emit({ type: 'run_started', userText: 'Review this page' });
+    emit({ type: 'assistant_delta', text: 'A short answer.' });
+    emit({ type: 'run_finished', status: 'completed', durationMs: 1000, actionCount: 0 });
+  }, runId);
+  await expect(window.locator('body')).toHaveClass(/agent-floating-column/);
+  await expect(window.locator('#agent-model-menu-button')).toBeEnabled();
+}
+
+// The composer's flight: its animations that move it (width and transform),
+// not a colour transition. `hold` pauses them at their first frame; otherwise
+// this resumes them and waits for the composer to land.
+function landComposer(window, { hold = false } = {}) {
+  return window.locator('#agent-composer').evaluate((composer, hold) => {
+    const flights = composer.getAnimations().filter((animation) =>
+      animation.effect?.getKeyframes?.().some((frame) => 'width' in frame));
+    if (hold) {
+      for (const flight of flights) {
+        flight.pause();
+        flight.currentTime = 0;
+      }
+      return { flights: flights.length, width: composer.offsetWidth, room: composer.parentElement.clientWidth };
+    }
+    return Promise.all(flights.map((flight) => {
+      if (flight.playState === 'paused') flight.play();
+      return flight.finished.catch(() => {});
+    })).then(() => ({ flights: flights.length }));
+  }, hold);
+}
+
+// #869: the model menu sits above its button and below whatever header bounds
+// it, in the docked column and in Agent-first too, not just the launcher, and
+// a short window shrinks it rather than letting it climb over that header.
+test('model menu stays between its button and the header in every layout', async ({ electronApp, window }, testInfo) => {
+  await stubThirtyModels(electronApp);
+  await window.reload();
+  await window.locator('[data-test="agent-toggle-btn"]').click();
+  const menu = window.locator('#agent-model-menu');
+  const button = window.locator('#agent-model-menu-button');
+  const measure = (headerSelector) => measureModelMenu(window, headerSelector);
   const openExpanded = async () => {
     if (await menu.isHidden()) await button.click();
     await expect(menu).toBeVisible();
@@ -236,24 +288,17 @@ test('model menu stays between its button and the header in every layout', async
     if (await openai.getAttribute('aria-expanded') === 'false') await openai.click();
     await expect(menu.getByRole('menuitemradio', { name: 'Model 29' })).toBeAttached();
   };
-  const expectBetween = (layout) => {
-    expect(layout.headerHeight).toBeGreaterThan(0);
-    expect(Math.abs(layout.menuRight - layout.buttonRight)).toBeLessThan(1);
-    expect(layout.menuBottom).toBeLessThanOrEqual(layout.buttonTop);
-    expect(layout.menuTop).toBeGreaterThanOrEqual(layout.headerBottom);
-  };
+  const expectBetween = expectModelMenuBetween;
 
   // Docked column: a finished run with no saved conversation keeps the model
   // button usable while the transcript turns the launcher into the column.
-  await electronApp.evaluate(({ BrowserWindow }) => {
-    const target = BrowserWindow.getAllWindows().find(item => !item.isDestroyed());
-    const emit = event => target.webContents.send('agent:event', { runId: 'run_model_menu_column', ...event });
-    emit({ type: 'run_started', userText: 'Review this page' });
-    emit({ type: 'assistant_delta', text: 'A short answer.' });
-    emit({ type: 'run_finished', status: 'completed', durationMs: 1000, actionCount: 0 });
-  });
-  await expect(window.locator('body')).toHaveClass(/agent-floating-column/);
-  await expect(button).toBeEnabled();
+  // Press the button once the composer has landed: a press as the flight
+  // starts (its animations can sit at their first frame long enough to pass
+  // the click's stability check) is released after the button has left, and
+  // the click lands on the composer instead. The next test opens the menu in
+  // flight on purpose.
+  await finishRunIntoColumn(electronApp, window, 'run_model_menu_column');
+  await landComposer(window);
   await openExpanded();
   expectBetween(await measure('.agent-sidebar-header'));
   await window.screenshot({ animations: 'disabled', path: testInfo.outputPath('model-menu-column.png') });
@@ -311,6 +356,30 @@ test('model menu stays between its button and the header in every layout', async
   await window.screenshot({ animations: 'disabled', path: testInfo.outputPath('model-menu-left-agent-first.png') });
   await expect(menu).toBeHidden();
   await expect(button).toHaveAttribute('aria-expanded', 'false');
+});
+
+// A menu opened while the composer flies to the column lands with its button.
+// Its anchor is read from layout offsets, which ignore the flight's transform
+// but follow the composer's animated width: opened at the flight's first
+// frame, it was anchored to the launcher's wider composer and stayed pinned
+// to the column's edge, ~119px right of its button (CI's e2e-agent-linux
+// failures of the test above). Holding the flight at that frame makes the
+// press deterministic.
+test('a model menu opened while the composer flies to the column lands with its button', async ({ electronApp, window }) => {
+  await stubThirtyModels(electronApp);
+  await window.reload();
+  await window.locator('[data-test="agent-toggle-btn"]').click();
+  const menu = window.locator('#agent-model-menu');
+  await finishRunIntoColumn(electronApp, window, 'run_model_menu_flight');
+  const held = await landComposer(window, { hold: true });
+  expect(held.flights).toBe(1);
+  // In flight the composer is still the launcher's width, wider than the
+  // column it lands in; were it not, this would prove nothing.
+  expect(held.width - held.room).toBeGreaterThan(100);
+  await window.locator('#agent-model-menu-button').click();
+  await expect(menu).toBeVisible();
+  expect((await landComposer(window)).flights).toBe(1);
+  expectModelMenuBetween(await measureModelMenu(window, '.agent-sidebar-header'));
 });
 
 test('ChatGPT browser sign-in supports cancellation and a private callback fallback in both themes', async ({ electronApp, window }, testInfo) => {

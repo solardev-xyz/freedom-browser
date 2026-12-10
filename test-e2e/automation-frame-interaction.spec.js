@@ -106,6 +106,45 @@ async function setup({ electronApp, window, harness }, zoom = 1, mode = 'hidden'
     },
     { main: MAIN, root: ROOT, child: CHILD, zoom }
   );
+  // setZoomFactor returns before the zoom reaches each cross-origin frame's
+  // process, and a frame passes through a size meant for neither zoom on the
+  // way: at 1.5 the 450x350 form frame reported a 300x233 viewport, sized for
+  // 1.5 twice, for some milliseconds. An action then is rightly refused (its
+  // frame geometry check, ELEMENT_NOT_INTERACTABLE, retryable), which is what
+  // CI's hidden zoom 1.5 failures were. Act once every frame has the zoom (its
+  // devicePixelRatio is its parent's) and fits its iframe.
+  await expect
+    .poll(() =>
+      electronApp.evaluate(
+        async (_electron, frames) => {
+          const { owner } = globalThis.__FRAME_ACTION_TEST__;
+          const all = owner.mainFrame.framesInSubtree;
+          const fits = async ([parentUrl, url]) => {
+            const parent = all.find((frame) => frame.url === parentUrl);
+            const frame = all.find((entry) => entry.url === url);
+            if (!parent || !frame) return false;
+            const [box, view] = await Promise.all([
+              parent.executeJavaScript(
+                `(() => { const node = [...document.querySelectorAll('iframe')].find((item) => item.src === ${JSON.stringify(url)}); return node ? [node.clientWidth, node.clientHeight, devicePixelRatio] : null; })()`
+              ),
+              frame.executeJavaScript('[innerWidth, innerHeight, devicePixelRatio]'),
+            ]);
+            return (
+              Boolean(box) &&
+              Math.abs(box[0] - view[0]) <= 1 &&
+              Math.abs(box[1] - view[1]) <= 1 &&
+              Math.abs(box[2] - view[2]) < 1e-6
+            );
+          };
+          return (await Promise.all(frames.map(fits))).every(Boolean);
+        },
+        [
+          [ROOT, CHILD],
+          [CHILD, NESTED],
+        ]
+      )
+    )
+    .toBe(true);
 }
 
 function execute(electronApp, operation, input = {}) {
