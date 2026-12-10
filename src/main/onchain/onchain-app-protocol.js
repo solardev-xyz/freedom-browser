@@ -252,6 +252,19 @@ function trustEndpoint(trust = {}) {
   return trust.agreed?.[0] || trust.prover || trust.queried?.[0] || trust.method || 'unknown';
 }
 
+// How far an `untrusted` document got toward the quorum, as the trust
+// popover counts it (navigation-utils.js `unverifiedAgreement`): how many
+// public RPCs agreed on it, and the M they fell short of when the trust says.
+// It is not always one: a quorum round that missed hands Direct its
+// lowest-index member's answer with the round's evidence, the members that
+// agreed with it and `{ k, m, achieved: false }` (freedom-core design 0005,
+// "Quorum" and "Direct"; fc-chain `direct_trust`).
+function unverifiedAgreement(trust = {}) {
+  const agreed = Array.isArray(trust.agreed) ? trust.agreed.length : 0;
+  const m = Number(trust.quorum?.m);
+  return { agreed, required: Number.isInteger(m) && m > agreed ? m : null };
+}
+
 function hasTrustConflict(trust = {}) {
   return Array.isArray(trust.dissented) && trust.dissented.length > 0;
 }
@@ -260,6 +273,10 @@ function hasTrustConflict(trust = {}) {
 // before, the trust's own dissenters decide. The core counts dissenters by
 // endpoint reference, so a conflict may name none that parse as hosts
 // (deviation `web3-dissent`): it is still a conflict, with no token.
+//
+// The page says one public RPC endpoint answered unless it is told how many
+// agreed: two or more, too few to verify the document, give `agreed` and,
+// when the trust names the M, `required` (`unverifiedAgreement`).
 function buildOnchainInterstitialUrl({
   app,
   provenance,
@@ -282,6 +299,12 @@ function buildOnchainInterstitialUrl({
       'dissented',
       Array.isArray(trust.dissented) ? trust.dissented.join(', ') : ''
     );
+  } else {
+    const { agreed, required } = unverifiedAgreement(trust);
+    if (agreed >= 2) {
+      url.searchParams.set('agreed', String(agreed));
+      if (required !== null) url.searchParams.set('required', String(required));
+    }
   }
   return url.toString();
 }

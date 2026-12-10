@@ -408,7 +408,7 @@ describe('what each template shows and sends', () => {
       typedData: {
         ...VIEWS['eth.sign:typed'].typedData,
         view: { ...TYPED_VIEW, ignored: ['extra'] },
-        warnings: ['named-type', 'chain-mismatch', 'chain-absent'],
+        warnings: ['chain-mismatch', 'chain-absent'],
       },
       chains: { 1: { name: 'Ethereum' } },
       chain: { id: 1, name: 'Ethereum' },
@@ -416,9 +416,22 @@ describe('what each template shows and sends', () => {
     const text = typed.body.textContent;
     expect(text).toContain('Domain:\n  name: Ether Mail\n  chainId: 100\n\nMail:\n  from: Alice\n  contents: Hello\n  tags (string[]):\n    [0]: a\n    [1]: b');
     expect(text).toContain("The site also sent this field, which isn't signed");
-    expect(text).toContain('The site named a different type of data');
     expect(text).toContain('This data is for chain 100, but the site is on Ethereum (chain 1).');
     expect(text).toContain('This data names no chain.');
+  });
+
+  // A named primaryType is the type signed, or refused (cored 0.40.0,
+  // deviation `named-primary`): the core's view never says `mismatch`, and
+  // its prompt never warns 'named-type'. A view that does is off its schema.
+  test("eth.sign: typed data whose view says named_type mismatch, or warns 'named-type', is off its schema", () => {
+    const typed = (view, warnings) => ({
+      ...VIEWS['eth.sign:typed'],
+      typedData: { ...VIEWS['eth.sign:typed'].typedData, view, warnings },
+    });
+    expect(checkMessage(message('eth.sign', typed({ ...TYPED_VIEW, named_type: 'unknown' }, []))).valid).toBe(true);
+    expect(checkMessage(message('eth.sign', typed({ ...TYPED_VIEW, named_type: 'mismatch' }, []))).valid).toBe(false);
+    expect(checkMessage(message('eth.sign', typed(TYPED_VIEW, ['named-type']))).valid).toBe(false);
+    expect(checkMessage(message('eth.sign', typed(TYPED_VIEW, ['chain-mismatch', 'chain-absent']))).valid).toBe(true);
   });
 
   test('eth.send: the fee, its check, and the second press a fee above the threshold needs', () => {

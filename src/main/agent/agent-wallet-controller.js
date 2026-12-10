@@ -100,8 +100,6 @@ function messageText(hex) {
 }
 
 const TYPED_WARNINGS = Object.freeze({
-  'named-type':
-    'The site named a different type of data than the one shown here. This shows what is signed, but another wallet could sign something different for this request.',
   'chain-mismatch': 'This data is for another chain than the site is on.',
   'chain-absent': 'This data names no chain. The signature is valid on every chain where the contract it is for exists.',
 });
@@ -152,6 +150,22 @@ function normalizedAddress(value) {
   }
 }
 
+// The send review's quiet note for the record a name's address came from
+// (send.js `RECORD_NOTES`, `recordNote`): off chain 1 the identity core reads
+// the chain's own record, else the default for EVM chains, else the
+// Ethereum address, and names the one it used (cored 0.40.0, freedom-core
+// design 0004, "Address on any EVM chain"). None for the chain's own, and
+// none on chain 1, where the core names no record.
+const RECORD_NOTES = Object.freeze({
+  ethereum: (name) => `Using ${name}'s Ethereum address`,
+  default: (name) => `Using ${name}'s default address for EVM chains`,
+});
+
+function recordNote(name, record, chainId) {
+  if (chainId === 1 || !Object.hasOwn(RECORD_NOTES, record)) return null;
+  return RECORD_NOTES[record](name);
+}
+
 function tokenKey(token) {
   return token.address ? `${token.chainId}:${token.address.toLowerCase()}` : `${token.chainId}:native`;
 }
@@ -198,7 +212,7 @@ class AgentWalletController {
       );
     }
     assertSupportedSigningWallet(wallet);
-    const recipient = await this.#resolveTransferRecipient(input.recipient);
+    const recipient = await this.#resolveTransferRecipient(input.recipient, token.chainId);
     let atomicAmount;
     try {
       atomicAmount = this.parseAmount(input.amount, token.decimals);
@@ -267,6 +281,7 @@ class AgentWalletController {
           account: wallet,
           to,
           ...(recipientVerification && { recipientVerification }),
+          ...(recipient.note && { recipientNote: recipient.note }),
           value: `${amount} ${token.symbol}`,
           maxFee: `${formatUnits(maxFee, chain.nativeCurrency.decimals)} ${chain.nativeCurrency.symbol}`,
           ...(token.address && { tokenContract: token.address }),
@@ -338,7 +353,10 @@ class AgentWalletController {
     return candidates[0];
   }
 
-  async #resolveTransferRecipient(value) {
+  // A name resolves on the transfer's chain, as the send screen's does
+  // (send.js `resolveRecipientEns`), so a Gnosis transfer gets the address
+  // the core reads for Gnosis, and the note for the record it came from.
+  async #resolveTransferRecipient(value, chainId) {
     const address = normalizedAddress(value);
     if (address) return { address };
     if (!isEnsHost(value)) {
@@ -349,7 +367,7 @@ class AgentWalletController {
     }
     let result;
     try {
-      result = await this.resolveEnsAddress(value);
+      result = await this.resolveEnsAddress(value, chainId);
     } catch {
       throw new AutomationError(
         ERROR_CODES.CAPABILITY_UNAVAILABLE,
@@ -366,17 +384,24 @@ class AgentWalletController {
         { suggestedAction: 'Tell the user, and do not guess an address for the name' }
       );
     }
+    // No address for the name on the transfer's chain: the send screen's
+    // words, on every chain. Any other failure names no chain either.
+    if (result?.reason === 'NO_ADDRESS') {
+      throw new AutomationError(ERROR_CODES.INVALID_ARGUMENT, `No address set for ${value}`);
+    }
     const resolved = result?.success ? normalizedAddress(result.address) : null;
     if (!resolved) {
       throw new AutomationError(
         ERROR_CODES.INVALID_ARGUMENT,
-        `${value} does not resolve to an Ethereum address`
+        `${value} does not resolve to an address`
       );
     }
+    const name = bounded(result.name || value, 255);
     return {
       address: resolved,
-      name: bounded(result.name || value, 255),
+      name,
       trustLevel: result.trust?.level === 'verified' ? 'verified' : 'unverified',
+      note: recordNote(name, result.record, chainId),
     };
   }
 
