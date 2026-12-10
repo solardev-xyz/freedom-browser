@@ -942,6 +942,12 @@ contextBridge.exposeInMainWorld('remoteSigner', {
 
 contextBridge.exposeInMainWorld('swarmNode', {
   getStamps: () => ipcRenderer.invoke('swarm:get-stamps'),
+  // The node's pinned uploads and the batches that pay for them, and moving
+  // them onto another batch (restamp-service.js, #1406).
+  getPinnedUploads: () => ipcRenderer.invoke('swarm:get-pinned-uploads'),
+  moveUploads: (references, batchId) =>
+    ipcRenderer.invoke('swarm:move-uploads', { references, batchId }),
+  getMoveStatus: () => ipcRenderer.invoke('swarm:get-move-status'),
   publishData: (data) => ipcRenderer.invoke('swarm:publish-data', data),
   getUploadStatus: (tagUid) => ipcRenderer.invoke('swarm:get-upload-status', tagUid),
 });

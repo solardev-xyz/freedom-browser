@@ -408,3 +408,53 @@ describe('the funded writes’ transport', () => {
     expect(api.isUncertainWrite(res)).toBe(true);
   });
 });
+
+describe('pinned uploads (#1406, freedom-hq/ant#348)', () => {
+  const REF = 'a'.repeat(64);
+  const BATCH = 'b'.repeat(64);
+
+  test('reads the pins, an upload’s stamp counts and a tag', async () => {
+    const fetchImpl = respond({});
+    await api.getPins({ fetchImpl });
+    await api.getStampCoverage(REF, { fetchImpl });
+    await api.createTag({ fetchImpl });
+    await api.getTag(7, { fetchImpl });
+    expect(fetchImpl.mock.calls.map(([url, init]) => [init.method, url])).toEqual([
+      ['GET', 'http://127.0.0.1:11633/pins'],
+      ['GET', `http://127.0.0.1:11633/stewardship/${REF}/stamps`],
+      ['POST', 'http://127.0.0.1:11633/tags'],
+      ['GET', 'http://127.0.0.1:11633/tags/7'],
+    ]);
+    expect(fetchImpl.mock.calls[0][1].headers).toBeUndefined();
+  });
+
+  test('re-uploads with the batch, and the tag when there is one', async () => {
+    const fetchImpl = respond({ code: 200, message: 'OK' });
+    await expect(
+      api.reuploadPinned({ reference: REF, batchId: BATCH, tagUid: 7 }, { fetchImpl })
+    ).resolves.toMatchObject({ ok: true, status: 200 });
+    await api.reuploadPinned({ reference: REF, batchId: BATCH, tagUid: null }, { fetchImpl });
+    expect(fetchImpl.mock.calls.map(([url, init]) => [init.method, url, init.headers])).toEqual([
+      [
+        'PUT',
+        `http://127.0.0.1:11633/stewardship/${REF}`,
+        { 'swarm-postage-batch-id': BATCH, 'swarm-tag': '7' },
+      ],
+      ['PUT', `http://127.0.0.1:11633/stewardship/${REF}`, { 'swarm-postage-batch-id': BATCH }],
+    ]);
+    expect(fetchImpl.mock.calls[0][1].body).toBeUndefined();
+  });
+
+  test('a JSON body still goes with the extra headers', async () => {
+    const fetchImpl = respond({});
+    await api.antRequest('POST', '/x', {
+      body: { a: 1 },
+      headers: { 'swarm-tag': '1' },
+      fetchImpl,
+    });
+    expect(fetchImpl.mock.calls[0][1].headers).toEqual({
+      'swarm-tag': '1',
+      'Content-Type': 'application/json',
+    });
+  });
+});
