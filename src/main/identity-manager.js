@@ -55,12 +55,18 @@ let beeLifecycle = { stop: null, start: null };
  * `needsKeyReinjection` answers whether the node's last start could not open
  * its keystore (K-3); the next unlock then re-injects the key.
  * `refuseKeyReinjection(message)` reports that it would not: the keystore
- * holds another identity.
+ * holds another identity. `onKeyReinjectionNeeded(listener)` subscribes to
+ * a start that stops for re-injection, so an already unlocked vault
+ * recovers at once rather than on its next unlock.
  * @param {{stop?: () => Promise<boolean>, start?: () => Promise<void>,
  *   needsKeyReinjection?: () => boolean,
- *   refuseKeyReinjection?: (message: string) => void}} hooks
+ *   refuseKeyReinjection?: (message: string) => void,
+ *   onKeyReinjectionNeeded?: (listener: () => void) => void}} hooks
  */
 function setBeeLifecycle(hooks = {}) {
+  if (typeof hooks.onKeyReinjectionNeeded === 'function') {
+    hooks.onKeyReinjectionNeeded(recoverBeeKeystoreIfUnlocked);
+  }
   beeLifecycle = {
     stop: typeof hooks.stop === 'function' ? hooks.stop : null,
     start: typeof hooks.start === 'function' ? hooks.start : null,
@@ -279,9 +285,7 @@ function afterUnlock() {
   // The Swarm node could not open its keystore at its last start: the core
   // writes it again, same key, with a new password (K-3).
   if (beeLifecycle.needsKeyReinjection?.() === true) {
-    void reencryptBeeKeystore().catch((err) => {
-      console.warn('[IdentityManager] Could not re-inject the Swarm key:', err.message);
-    });
+    recoverBeeKeystoreIfUnlocked();
   }
 }
 
@@ -680,6 +684,21 @@ function reencryptBeeKeystore() {
   });
   keystoreRecoveries.set(dataDir, recovery);
   return recovery;
+}
+
+/**
+ * Re-encrypt the Swarm keystore now if the vault is unlocked; a locked one
+ * does it at its next unlock (afterUnlock). Called at an unlock, and when a
+ * node start stops for re-injection while the vault is already unlocked.
+ * The start a recovery itself makes, if it stops again, joins that recovery
+ * (keystoreRecoveries) instead of starting another, so a keystore that keeps
+ * failing is tried once, not in a loop.
+ */
+function recoverBeeKeystoreIfUnlocked() {
+  reencryptBeeKeystore().catch((err) => {
+    if (isVaultLockedError(err)) return;
+    console.warn('[IdentityManager] Could not re-inject the Swarm key:', err.message);
+  });
 }
 
 async function recoverBeeKeystore(dataDir) {

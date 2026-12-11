@@ -3146,6 +3146,101 @@ describe('Swarm keystore password (K-3)', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
+  // The Ant side of the pairing (ant-manager createAntLifecycle): a start
+  // that stops for re-injection sets the flag and tells the subscriber.
+  function antSide({ startFails = () => false } = {}) {
+    const side = { needed: false, listener: null };
+    side.stopForReinjection = () => {
+      side.needed = true;
+      side.listener?.();
+    };
+    side.hooks = {
+      start: jest.fn(async () => {
+        if (startFails()) side.stopForReinjection();
+        else side.needed = false;
+      }),
+      needsKeyReinjection: () => side.needed,
+      refuseKeyReinjection: jest.fn(() => {
+        side.needed = false;
+      }),
+      onKeyReinjectionNeeded: (listener) => {
+        side.listener = listener;
+      },
+    };
+    return side;
+  }
+
+  test('a start that fails while the vault is unlocked recovers without a lock and unlock', async () => {
+    writeKeystore(VAULT_BEE);
+    const { mod, backend, written } = load(keychain());
+    const ant = antSide();
+    mod.setBeeLifecycle(ant.hooks);
+    await mod.unlockVault('password123');
+    await settle();
+    expect(backend.writeNodeIdentity).not.toHaveBeenCalled();
+
+    // The sealed password stops decrypting at a later start (a reset keychain).
+    ant.stopForReinjection();
+    await settle();
+
+    expect(backend.writeNodeIdentity).toHaveBeenCalledTimes(1);
+    expect(keystoreOnDisk().password).toBe(written[0]);
+    expect(ant.hooks.start).toHaveBeenCalledTimes(1);
+    expect(ant.needed).toBe(false);
+  });
+
+  test('a start that fails while the vault is locked waits for the unlock, and logs nothing', async () => {
+    writeKeystore(VAULT_BEE);
+    const { mod, backend } = load(keychain());
+    backend.state.unlocked = false;
+    const ant = antSide();
+    mod.setBeeLifecycle(ant.hooks);
+
+    ant.stopForReinjection();
+    await settle();
+    expect(backend.writeNodeIdentity).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+
+    await mod.unlockVault('password123');
+    await settle();
+    expect(backend.writeNodeIdentity).toHaveBeenCalledTimes(1);
+    expect(ant.hooks.start).toHaveBeenCalledTimes(1);
+  });
+
+  test("a recovery's own start that fails again is not recovered in a loop", async () => {
+    writeKeystore(VAULT_BEE);
+    const { mod, backend } = load(keychain());
+    const ant = antSide({ startFails: () => true });
+    mod.setBeeLifecycle(ant.hooks);
+
+    ant.stopForReinjection();
+    await settle();
+    await settle();
+
+    expect(backend.writeNodeIdentity).toHaveBeenCalledTimes(1);
+    expect(ant.hooks.start).toHaveBeenCalledTimes(1);
+    // Still asked for: the next unlock tries again.
+    expect(ant.needed).toBe(true);
+  });
+
+  (process.platform === 'win32' ? test.skip : test)(
+    'an Ant data directory Freedom refuses fails the recovery, not the unlock',
+    async () => {
+      const outside = path.join(root, 'outside');
+      fs.mkdirSync(outside);
+      fs.symlinkSync(outside, antDir());
+      const { mod, backend } = load(keychain());
+      const ant = antSide();
+      ant.needed = true;
+      mod.setBeeLifecycle(ant.hooks);
+
+      await mod.unlockVault('password123');
+      await settle();
+      expect(backend.writeNodeIdentity).not.toHaveBeenCalled();
+      await expect(mod.reencryptBeeKeystore()).rejects.toThrow(/symbolic link/);
+    }
+  );
+
   // The K-3 review's reproduction: a keystore for account A, its sealed
   // password lost, and a vault that derives account B. Recovery must keep
   // A's keystore, the only encrypted copy of A's key, not write B's over it.
