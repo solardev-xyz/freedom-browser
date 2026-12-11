@@ -686,9 +686,21 @@ async function proposeForSite({ safeIndex, payload, token, handle, page, display
   }
 }
 
+// The name of the damaged pending file the core set aside, the latest one
+// main has seen this run (`safe.pending`'s `set_aside`, in the board's own
+// answer, cored 0.44.0; main's #1086): kept here, since a replacement core
+// process doesn't know it.
+let setAsideName = null;
+
+/** The name `safe.pending` last gave a damaged pending file it set aside, or null. */
+function pendingSetAside() {
+  return setAsideName;
+}
+
 /** Every pending SafeTx's state, the core's board (`safe.pending`), oldest first, as main shows it. */
 async function readStates() {
   const reply = await vault().safe.pending();
+  if (typeof reply?.set_aside === 'string' && reply.set_aside) setAsideName = reply.set_aside;
   const states = Array.isArray(reply?.states) ? reply.states.filter(isState) : [];
   boards.clear();
   for (const state of states) boards.set(state.safeIndex, state);
@@ -1348,6 +1360,7 @@ module.exports = {
   propose,
   readState,
   readStates,
+  pendingSetAside,
   proposeForSite,
   signOwner,
   _reset,

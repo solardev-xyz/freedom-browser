@@ -1403,13 +1403,70 @@ describe('sends through the relay (0012 APB-4c)', () => {
     sending(env, sendAsk, (answer) => tokenSend(answer));
     const asked = page.ask('eth_sendTransaction', [CALL]);
     await flush();
-    env.state.selected.set(page.window, 1);
+    // The requester's window (1) switches while the send waits.
+    env.state.selected.set(1, 1);
     release();
     await flush();
     expect(env.core.sent[0].params.world).toMatchObject({ window_chain: 100 });
     const [shown] = env.prompts();
     await env.decide(shown.handle, false, {});
     await asked;
+  });
+
+  describe("a send's and a signature's chain is the one the document was told (main's #938)", () => {
+    const sendOf = (env) => env.core.sent.find((m) => m.params?.method === 'eth_sendTransaction');
+    const live = (env, page) => env.requests.liveDocuments().find((doc) => doc.guest === page.guest.id);
+    async function sendOn(env, page) {
+      sending(env, sendAsk, (answer) => tokenSend(answer));
+      const asked = page.ask('eth_sendTransaction', [CALL]);
+      await flush();
+      const world = sendOf(env).params.world;
+      const [shown] = env.prompts().slice(-1);
+      await env.decide(shown.handle, false, {});
+      await asked;
+      return world;
+    }
+
+    test("told by an eth_chainId answer: a selection it hasn't heard of yet doesn't move its send", async () => {
+      const { env } = sendSetup();
+      env.state.wallets = DEVICE_WALLETS.filter((wallet) => wallet.type !== 'safe');
+      const page = env.tab();
+      env.core.script = async () => ({ result: '0x64' });
+      expect(await page.ask('eth_chainId', [])).toEqual({ result: '0x64' });
+      // The chrome selects Ethereum; the page's chainChanged hasn't come.
+      env.state.selected.set(1, 1);
+      expect((await sendOn(env, page)).window_chain).toBe(100);
+    });
+
+    test('told by a net_version answer, or by a delivered chainChanged, the last told wins', async () => {
+      const { env } = sendSetup();
+      env.state.wallets = DEVICE_WALLETS.filter((wallet) => wallet.type !== 'safe');
+      const page = env.tab();
+      env.core.script = async () => ({ result: '100' });
+      expect(await page.ask('net_version', [])).toEqual({ result: '100' });
+      env.state.selected.set(1, 1);
+      expect((await sendOn(env, page)).window_chain).toBe(100);
+      expect(await env.requests.sendEvent(live(env, page), 'ethereum', 'chainChanged', '0x1')).toEqual({ ok: true });
+      env.core.sent.length = 0;
+      expect((await sendOn(env, page)).window_chain).toBe(1);
+    });
+
+    test('a document told nothing gets the selection; a new document has been told nothing', async () => {
+      const { env } = sendSetup();
+      env.state.wallets = DEVICE_WALLETS.filter((wallet) => wallet.type !== 'safe');
+      const page = env.tab();
+      env.state.selected.set(1, 1);
+      expect((await sendOn(env, page)).window_chain).toBe(1);
+      // Told 100 by an answer, then the guest navigates: its new document
+      // reads the selection again.
+      env.state.selected.set(1, 100);
+      env.core.script = async () => ({ result: '0x64' });
+      await page.ask('eth_chainId', []);
+      env.state.selected.set(1, 10);
+      const next = env.tab(`${KEY_A}/next`);
+      env.core.sent.length = 0;
+      expect((await sendOn(env, next)).window_chain).toBe(10);
+    });
   });
 
   test('a type-2 send: the core\'s two fees pass unchanged, with the nonce the only field added', async () => {

@@ -1141,14 +1141,6 @@ const vaultBackend = {
     async list(mark = null) {
       return (await safePendingCall('safe_pending.list', {}, mark)).indices;
     },
-    /**
-     * The name a damaged file was set aside to in this core process
-     * (cored 0.44.0, #1086), or null: for the wallet's notice.
-     */
-    async setAside(mark = null) {
-      const { set_aside: name } = await safePendingCall('safe_pending.list', {}, mark);
-      return typeof name === 'string' && name ? name : null;
-    },
   },
 
   /**

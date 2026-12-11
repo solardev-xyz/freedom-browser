@@ -230,6 +230,8 @@ const PROMPT_KEYS = new Set(['request', 'prompt', 'page', 'kind', 'view', 'choic
 // D12's pause is read only for a send's rule (APB-4c): the core reads it
 // nowhere else, and a missing one counts as paused.
 const PAUSE_METHODS = new Set(['eth_sendTransaction']);
+// The methods whose chain is the one the document was told (main's #938).
+const TOLD_METHODS = new Set([SEND_METHOD, ...Object.keys(SIGN_KINDS)]);
 // The methods the core answers from its own chain data (design 0012):
 // the 23 read-only methods, each one read through its chain machine
 // (APR-5b), and a send, which it prepares there (APR-5e-1: its estimate,
@@ -577,13 +579,31 @@ function createEip1193Relay(deps = {}) {
   }
 
   /** The chain selected in the requesting window, now. */
-  const askedChainOf = (context) => positive(read(() => selectedChainOf(context.requester.window), null));
+  const selectionOf = (context) => positive(read(() => selectedChainOf(context.requester.window), null));
+
+  /**
+   * The window's chain a request of the page goes on (main's #938): for a
+   * send, a signature and the Agent's handoff of them, the chain the
+   * document had been told when it asked (`context.told`, read as the
+   * request arrived), so a selection the page hasn't heard of yet, or one
+   * made while the request waits, never moves what the page built; a
+   * document told nothing gets the selection. Anything else reads the
+   * selection now (`eth_chainId` answers it, and tells the page). An
+   * onchain app's own chain wins over either (`world.chain`).
+   */
+  const askedChainOf = (context, method = context.method) => {
+    if (TOLD_METHODS.has(method)) {
+      const told = typeof context.told === 'string' ? Number.parseInt(context.told, 16) : null;
+      if (positive(told)) return told;
+    }
+    return selectionOf(context);
+  };
 
   /**
    * Main's wallet state for a request of `method`, read now; the window's
    * chain as `windowChain` gives it, when the request read it earlier.
    */
-  async function worldFor(context, method, windowChain = askedChainOf(context)) {
+  async function worldFor(context, method, windowChain = askedChainOf(context, method)) {
     const { requester } = context;
     const world = {
       enabled: read(() => identityWalletEnabled() === true, false),
@@ -888,7 +908,7 @@ function createEip1193Relay(deps = {}) {
     // chain: the one the page asked on, read as it asked, so a switch while
     // the request waits doesn't move its send or its signature to a chain
     // the page wasn't told (#938).
-    const askedOn = askedChainOf(context);
+    const askedOn = askedChainOf(context, method);
     let to = null;
     if (READS_CHAIN.has(method)) {
       try {

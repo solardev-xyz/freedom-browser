@@ -367,21 +367,28 @@ const SAFE_PENDING_UNREADABLE = 'SAFE_PENDING_UNREADABLE';
 /**
  * What the wallet says about the pending Safe transactions' file itself, or
  * null: a damaged copy the core set aside in this run (main's #1086), named
- * where it is. A failed read says nothing here.
+ * where it is, as the board's own answer said (`safe.pending`'s
+ * `set_aside`), so a core that ends after it can't lose it.
  */
-async function safePendingNotice() {
+function safePendingNotice() {
   let name;
   try {
-    name = await require('../core/vault-backend').vaultBackend.safePending.setAside();
+    name = require('./safe/safe-transactions').getPendingSetAside();
   } catch {
     return null;
   }
-  if (!name) return null;
-  const { getFreedomDataPath } = require('../profile-paths');
+  if (typeof name !== 'string' || !name) return null;
+  // Where it is, or its name alone: the notice never fails the list.
+  let where = name;
+  try {
+    where = require('../profile-paths').getFreedomDataPath(name);
+  } catch {
+    // keep the name
+  }
   return {
     message:
       'The unfinished Safe transactions file was damaged and has been set aside as ' +
-      `${getFreedomDataPath(name)}. It may still hold collected signatures; ` +
+      `${where}. It may still hold collected signatures; ` +
       'unfinished transactions start fresh from here.',
   };
 }
@@ -894,7 +901,7 @@ function registerWalletIpc() {
       // The core's board, read (`safe.pending`), and what the user must hear
       // about its file (main's #1086).
       const states = await getAllSafeSendStates();
-      return { success: true, states, storeNotice: await safePendingNotice() };
+      return { success: true, states, storeNotice: safePendingNotice() };
     } catch (err) {
       // The file can't be read now: nothing was changed (the core's own text).
       const unreadable = err?.code === 'storage' && err?.data?.store === 'safe_pending';

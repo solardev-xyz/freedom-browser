@@ -433,6 +433,20 @@ function createPageRequests({
 
   const documentKey = (requester) => `${requester.guest}:${requester.navigation}`;
 
+  // The chain (hex) each live document was last told, by document key: an
+  // `eth_chainId` or `net_version` answer delivered to it, or a delivered
+  // `chainChanged` (main's #938). A request reads it when it arrives
+  // (`context.told`), so a chain change the page hasn't heard yet, or one
+  // landing while the request waits, can't move a send or a signature the
+  // page built for the chain it was told. Gone with the document.
+  const toldChains = new Map();
+  const TOLD_ANSWERS = new Set(['eth_chainId', 'net_version']);
+  function tellChain(doc, chainHex) {
+    if (doc?.chain || typeof chainHex !== 'string' || !/^0x[0-9a-f]+$/.test(chainHex)) return;
+    if (!documents.isCurrent(doc)) return;
+    toldChains.set(documentKey(doc), chainHex);
+  }
+
   function dispatcherFor(provider, method) {
     if (typeof hooks.dispatch === 'function') return hooks.dispatch;
     const dispatcher = dispatchers[`${provider}:${method}`];
@@ -449,6 +463,8 @@ function createPageRequests({
     const record = {
       id: ++lastId,
       key: documentKey(requester),
+      // What the document had been told when it asked (`toldChains`).
+      told: toldChains.get(documentKey(requester)) ?? null,
       window: requester.window,
       requester,
       provider,
@@ -541,6 +557,10 @@ function createPageRequests({
       trace({ kind: 'name-lost', id: record.id });
       value = { ...record.keyless };
     }
+    if (current && record.provider === 'ethereum' && TOLD_ANSWERS.has(record.method) && value && !value.error) {
+      const told = record.method === 'net_version' ? Number(value.result) : value.result;
+      tellChain(record.requester, Number.isSafeInteger(told) && told > 0 ? `0x${told.toString(16)}` : told);
+    }
     record.resolve(current ? value : GONE);
     // `ok`: the document that asked got a result, not an error (its
     // deadline, a name lost) and not nothing (it had gone).
@@ -632,6 +652,7 @@ function createPageRequests({
   // A document ended: its handles close, nothing is answered to it, and its
   // reservation, waiting or granted, is released.
   documents.onEnded(({ guest, navigation, reason }) => {
+    toldChains.delete(`${guest}:${navigation}`);
     const ended = endListeners.get(`${guest}:${navigation}`);
     endListeners.delete(`${guest}:${navigation}`);
     for (const listener of ended || []) {
@@ -679,6 +700,9 @@ function createPageRequests({
       provider: record.provider,
       method: record.method,
       class: record.row.class,
+      // The chain (hex) the document had been told when the request arrived,
+      // or null: told nothing yet (`toldChains`).
+      told: record.told,
       params,
       isCurrent: () => documents.isCurrent(record.requester),
       nameHolds: (options) => nameHolds(record, options),
@@ -1587,6 +1611,7 @@ function createPageRequests({
       return { ok: false, reason: 'navigated' };
     }
     trace({ kind: 'event-sent', provider, event, guest: target.guest, navigation: target.navigation });
+    if (provider === 'ethereum' && event === 'chainChanged') tellChain(target, data);
     return { ok: true };
   }
 

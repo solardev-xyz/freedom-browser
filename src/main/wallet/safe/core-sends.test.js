@@ -590,6 +590,21 @@ describe("the board: the core's", () => {
     expect(transactions.pendingCall).toBeUndefined();
   });
 
+  test("a damaged file the core set aside is named in the board's own answer, and kept for the run (#1086)", async () => {
+    let aside = 'safe-pending.json.unreadable';
+    await setup({ 'safe.pending': () => ({ states: [BOARD], ...(aside ? { set_aside: aside } : {}) }) });
+    await transactions.getAllSafeSendStates();
+    expect(transactions.getPendingSetAside()).toBe('safe-pending.json.unreadable');
+    // A later answer that doesn't say (a replacement process) keeps it; a
+    // later set-aside's name replaces it.
+    aside = null;
+    await transactions.getAllSafeSendStates();
+    expect(transactions.getPendingSetAside()).toBe('safe-pending.json.unreadable');
+    aside = 'safe-pending.json.unreadable-2';
+    await transactions.getAllSafeSendStates();
+    expect(transactions.getPendingSetAside()).toBe('safe-pending.json.unreadable-2');
+  });
+
   test('a board read the core fails rejects, as its code says', async () => {
     await setup({ 'safe.pending': { error: { code: 'not_moved', message: 'not moved', data: { store: 'vault_meta' } } } });
     await expect(transactions.getAllSafeSendStates()).rejects.toMatchObject({ code: 'not_moved' });

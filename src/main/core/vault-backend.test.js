@@ -678,14 +678,13 @@ describe('vaultBackend', () => {
   // they come. Main writes it nowhere (the core's Safe steps do).
   test('safePending.*: wire shapes, shell and requires; no writes', async () => {
     const entry = { safeTxHash: '0x05', signatures: [] };
-    let aside = null;
     const core = new FakeCore((method, params) => {
       switch (method) {
         case 'safe_pending.get':
           return { entry: params.index === 5 ? entry : null };
         case 'safe_pending.list':
           if (params.fail) break;
-          return { indices: [5], ...(aside ? { set_aside: aside } : {}) };
+          return { indices: [5] };
         default:
           throw coreError('unknown_method', 'Unknown method');
       }
@@ -695,19 +694,11 @@ describe('vaultBackend', () => {
     await expect(safePending.get(5)).resolves.toEqual(entry);
     await expect(safePending.get(6)).resolves.toBeNull();
     await expect(safePending.list()).resolves.toEqual([5]);
-    // A damaged file the core set aside, by the name it has now (#1086).
-    await expect(safePending.setAside()).resolves.toBeNull();
-    aside = 'safe-pending.json.unreadable-2';
-    await expect(safePending.setAside()).resolves.toBe('safe-pending.json.unreadable-2');
-    await expect(safePending.list()).resolves.toEqual([5]);
     expect(safePending.set).toBeUndefined();
     expect(safePending.clear).toBeUndefined();
     expect(core.calls.map(({ method, params, context }) => [method, params, context.caller])).toEqual([
       ['safe_pending.get', { index: 5 }, 'shell'],
       ['safe_pending.get', { index: 6 }, 'shell'],
-      ['safe_pending.list', {}, 'shell'],
-      ['safe_pending.list', {}, 'shell'],
-      ['safe_pending.list', {}, 'shell'],
       ['safe_pending.list', {}, 'shell'],
     ]);
     for (const { options } of core.calls) {
