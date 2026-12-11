@@ -264,12 +264,12 @@ async function quickUnlockVault() {
 /**
  * The recovery phrase through quick unlock's credential, after main's Touch
  * ID prompt. The core unlocks the vault first, as the password flow does.
- * @returns {Promise<string>}
+ * @returns {Promise<{mnemonic: string, passphrase: string}>}
  */
-async function quickExportMnemonic() {
-  const mnemonic = await vaultBackend.quickExportMnemonic();
+async function quickExportRecoveryPhrase() {
+  const phrase = await vaultBackend.quickExportRecoveryPhrase();
   afterUnlock();
-  return mnemonic;
+  return phrase;
 }
 
 /**
@@ -1146,13 +1146,15 @@ function radicleServiceStatus(derived) {
 }
 
 /**
- * Export the mnemonic for backup. The core verifies `password`, then needs
- * the vault unlocked (the JS order: password first, then the lock state).
+ * Export the recovery phrase for backup, with its BIP-39 passphrase ('' for
+ * none): the words alone open another wallet. The core verifies `password`,
+ * then needs the vault unlocked (the JS order: password first, then the
+ * lock state).
  * @param {string} password
- * @returns {Promise<string>}
+ * @returns {Promise<{mnemonic: string, passphrase: string}>}
  */
-async function exportMnemonic(password) {
-  return vaultBackend.exportMnemonic(password);
+async function exportRecoveryPhrase(password) {
+  return vaultBackend.exportRecoveryPhrase(password);
 }
 
 /**
@@ -1876,8 +1878,7 @@ function registerIdentityIpc() {
         return { success: false, error: 'Password is required to export mnemonic' };
       }
       // The core verifies the password, then needs the vault unlocked.
-      const mnemonic = await exportMnemonic(password);
-      return { success: true, mnemonic };
+      return { success: true, ...(await exportRecoveryPhrase(password)) };
     } catch (err) {
       return { success: false, error: err.message };
     }
@@ -2071,8 +2072,8 @@ module.exports = {
   unlockVault,
   quickUnlockVault,
   lockVault,
-  exportMnemonic,
-  quickExportMnemonic,
+  exportRecoveryPhrase,
+  quickExportRecoveryPhrase,
   assertPrivateKeyExportable,
   exportPrivateKeyForAccount,
   quickExportPrivateKeyForAccount,

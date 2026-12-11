@@ -151,9 +151,9 @@ function makeVaultBackendMock({ exists = true, unlocked = true, accounts = {} } 
       state.unlocked = true;
       return { addresses };
     }),
-    quickExportMnemonic: jest.fn(async () => {
+    quickExportRecoveryPhrase: jest.fn(async () => {
       state.unlocked = true;
-      return 'test mnemonic';
+      return { mnemonic: 'test mnemonic', passphrase: 'TREZOR' };
     }),
     quickExportPrivateKey: jest.fn(async () => {
       state.unlocked = true;
@@ -547,7 +547,10 @@ describe('identity-manager and the core (freedom-browser#651 review)', () => {
   test("the quick exports: the core's, and a device account refused before it", async () => {
     const backend = makeVaultBackendMock({ exists: true, unlocked: false });
     const { mod } = setup(backend);
-    await expect(mod.quickExportMnemonic()).resolves.toBe('test mnemonic');
+    await expect(mod.quickExportRecoveryPhrase()).resolves.toEqual({
+      mnemonic: 'test mnemonic',
+      passphrase: 'TREZOR',
+    });
     await expect(mod.quickExportPrivateKeyForAccount(2)).resolves.toBe('0xkey');
     expect(backend.quickExportPrivateKey).toHaveBeenCalledWith(2);
     await expect(mod.quickExportPrivateKeyForAccount(1_000_000)).rejects.toThrow(

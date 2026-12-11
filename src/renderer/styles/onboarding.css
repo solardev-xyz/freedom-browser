@@ -672,3 +672,34 @@
 [data-theme="light"] .mnemonic-word {
   background: rgba(0, 0, 0, 0.03);
 }
+
+.passphrase-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 16px;
+  background: var(--bg);
+  border-radius: 8px;
+}
+
+.passphrase-card-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.passphrase-card-value {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text);
+  background: transparent;
+  padding: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.passphrase-card-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}

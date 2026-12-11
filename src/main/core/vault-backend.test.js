@@ -1228,7 +1228,8 @@ describe('vaultBackend', () => {
       if (method === 'quick_unlock.status')
         return { enabled: true, policy: 'unattended', available: true };
       if (method === 'quick_unlock.unlock') return { addresses: { user_wallet: '0x1' } };
-      if (method === 'quick_unlock.export_mnemonic') return { mnemonic_b64: b64('abandon about') };
+      if (method === 'quick_unlock.export_mnemonic')
+        return { mnemonic_b64: b64('abandon about'), passphrase_b64: b64(' Café ') };
       if (method === 'quick_unlock.export_private_key') return { private_key_hex: '0xabc' };
       return {};
     });
@@ -1242,7 +1243,12 @@ describe('vaultBackend', () => {
     await expect(vaultBackend.quickUnlock()).resolves.toEqual({
       addresses: { user_wallet: '0x1' },
     });
-    await expect(vaultBackend.quickExportMnemonic()).resolves.toBe('abandon about');
+    // A phrase comes with its passphrase, exactly as typed: the words alone
+    // open another wallet.
+    await expect(vaultBackend.quickExportRecoveryPhrase()).resolves.toEqual({
+      mnemonic: 'abandon about',
+      passphrase: ' Café ',
+    });
     await expect(vaultBackend.quickExportPrivateKey(3)).resolves.toBe('0xabc');
     await expect(vaultBackend.quickUnlockDisable()).resolves.toBeUndefined();
     expect(core.calls.map(({ method, params, context }) => [method, params, context])).toEqual([
@@ -1416,7 +1422,7 @@ describe('vaultBackend', () => {
     vaultBackend.touch();
     await vaultBackend.verifyPassword('password1');
     await vaultBackend.changePassword('password1', 'password2');
-    await vaultBackend.exportMnemonic('password2');
+    await vaultBackend.exportRecoveryPhrase('password2');
     await vaultBackend.exportPrivateKey('password2', 0);
     await vaultBackend.addresses({ accounts: [0] });
     await vaultBackend.sealRadicleKey(Buffer.alloc(32, 9).toString('base64'));
@@ -1458,7 +1464,7 @@ describe('vaultBackend', () => {
     await vaultBackend.quickUnlockStatus();
     await vaultBackend.quickUnlockEnroll('password2');
     await vaultBackend.quickUnlock();
-    await vaultBackend.quickExportMnemonic();
+    await vaultBackend.quickExportRecoveryPhrase();
     await vaultBackend.quickExportPrivateKey(0);
     await vaultBackend.quickUnlockDisable();
     await vaultBackend.deleteVault('password2');
