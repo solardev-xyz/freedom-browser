@@ -2236,6 +2236,89 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
     });
   });
 
+  // A node home Freedom refuses (its data folder is a symbolic link, K-3)
+  // costs only that node: the vault and the other node are still set up.
+  describe('a data folder that is a link (K-3)', () => {
+    const posixTest = process.platform === 'win32' ? test.skip : test;
+    const REFUSED = { refused: true, error: expect.stringContaining('because it is a symbolic link') };
+
+    beforeEach(() => {
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    // Nothing is followed: what the link points at stays empty.
+    function link(name) {
+      const moved = path.join(root, `moved-${name}`);
+      fs.mkdirSync(moved);
+      fs.rmSync(dataDirs[name], { recursive: true });
+      fs.symlinkSync(moved, dataDirs[name]);
+      return () => expect(fs.readdirSync(moved)).toEqual([]);
+    }
+    const written = (backend) => backend.writeNodeIdentity.mock.calls.map(([spec]) => spec.node);
+    // The #513 suite's profile-paths stub stays registered.
+    const load = (backend) =>
+      loadMainModule(require.resolve('./identity-manager'), {
+        extraMocks: {
+          ...vaultBackendMocks(backend),
+          [require.resolve('./profile-paths')]: () => jest.requireActual('./profile-paths'),
+        },
+        userDataDir: dataDirs.identity,
+      }).mod;
+
+    posixTest("Ant's: it is refused, Radicle isn't, and the status still has the vault", async () => {
+      const backend = makeVaultBackendMock();
+      const untouched = link('bee');
+      const mgr = load(backend);
+
+      const results = await mgr.injectAllIdentities('FreedomBrowser', false);
+      expect(results.bee).toEqual(REFUSED);
+      expect(results.radicle).toEqual({ did: 'did:key:zTest' });
+      expect(written(backend)).toEqual([]);
+
+      const status = await mgr.getIdentityStatus();
+      expect(status).toMatchObject({ hasVault: true, beeInjected: false });
+      expect(status.addresses.userWallet).toBe('0xderived0');
+      untouched();
+    });
+
+    posixTest("Radicle's: it is refused, and Ant is set up", async () => {
+      const backend = makeVaultBackendMock();
+      const untouched = link('radicle');
+
+      const results = await load(backend).injectAllIdentities('FreedomBrowser', true);
+      expect(results.radicle).toEqual(REFUSED);
+      expect(results.bee).toMatchObject({ address: '0xbee' });
+      expect(written(backend)).toEqual(['bee']);
+      untouched();
+    });
+
+    posixTest("Ant's keys/ alone: refused before Ant is stopped or wiped", async () => {
+      const backend = makeVaultBackendMock();
+      const outside = path.join(root, 'outside-keys');
+      fs.mkdirSync(outside);
+      fs.symlinkSync(outside, path.join(dataDirs.bee, 'keys'));
+      fs.mkdirSync(path.join(dataDirs.bee, 'statestore'));
+      const mgr = load(backend);
+      const stop = jest.fn(async () => true);
+      mgr.setBeeLifecycle({ stop, start: jest.fn(async () => {}) });
+
+      const results = await mgr.injectAllIdentities('FreedomBrowser', true);
+      expect(results.bee).toEqual({ refused: true, error: expect.stringContaining('symbolic link') });
+      expect(stop).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(dataDirs.bee, 'statestore'))).toBe(true);
+      expect(written(backend)).toEqual(['radicle']);
+      expect(fs.readdirSync(outside)).toEqual([]);
+    });
+
+    test('any other failure still fails the injection', async () => {
+      const backend = makeVaultBackendMock();
+      backend.writeNodeIdentity.mockRejectedValue(new Error('disk full'));
+      await expect(load(backend).injectAllIdentities('FreedomBrowser', false)).rejects.toThrow('disk full');
+    });
+  });
+
   // antd self-generates identity.json + signing.key when it starts on a data
   // dir without an injected keystore (e.g. auto-started at launch before the
   // vault was unlocked). If the wipe leaves those behind, antd keeps the

@@ -538,6 +538,22 @@ function beeIdentitySpec(dataDir, apiPort, p2pPort) {
 }
 
 /**
+ * Refuse a node home whose keys/ folder Freedom will not write through (a
+ * symbolic link, or not a folder: K-3) before anything in that home is
+ * stopped or wiped. The core's key write refuses it too, but only after Ant
+ * was stopped and its stale state wiped, so checking first leaves the home,
+ * and a running node, exactly as they were. A missing keys/ is fine: the
+ * write creates it. (Radicle's change wipes nothing before it checks.)
+ * @param {string} dataDir - the node's data directory
+ * @throws {UnsafePrivatePathError}
+ */
+function assertNodeKeysDirUsable(dataDir) {
+  withPrivateDir(dataDir, (home) => {
+    home.openDir('keys', { create: false });
+  });
+}
+
+/**
  * Inject Bee identity
  * The core generates its own random password for the keystore and keeps it
  * (beeIdentitySpec); the next node start hands it to antd (ant-manager
@@ -566,6 +582,9 @@ async function injectBeeIdentityNow() {
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
+
+  // A keys/ Freedom refuses ends here, before the node is stopped or wiped.
+  assertNodeKeysDirUsable(dataDir);
 
   // From here until the write is known to be installed, Bee must not start:
   // its files may be wiped or half written (node-identity-guard.js).
@@ -871,6 +890,21 @@ async function changeRadicleIdentityOnService(home, alias) {
 }
 
 /**
+ * Run one node's injection, answering `{ refused: true, error }` when that
+ * node's home is a symbolic link Freedom refuses (K-3) instead of failing
+ * every other node with it. Any other failure still throws.
+ */
+async function injectNodeUnlessRefused(label, inject) {
+  try {
+    return await inject();
+  } catch (err) {
+    if (err?.code !== 'UNSAFE_PRIVATE_PATH' || !err.link) throw err;
+    console.warn(`[IdentityManager] ${label} identity not injected:`, err.message);
+    return { refused: true, error: err.message };
+  }
+}
+
+/**
  * Inject all identities
  * @param {string} radicleAlias - Alias for Radicle node
  * @param {boolean} force - Force overwrite even if keys exist
@@ -889,21 +923,28 @@ async function injectAllIdentities(radicleAlias = 'FreedomBrowser', force = fals
     needsRestart: [],
   };
 
+  // Each node home is injected on its own: one Freedom refuses (the Ant or
+  // Radicle data folder is a symbolic link, K-3) costs only that node, which
+  // answers `{ refused: true, error }` and says why when it is started. The
+  // vault and the other node still get set up, so onboarding completes.
+
   // Inject Bee (only if not already injected OR force)
   // The core generates its own random keystore password
-  if (force || !isBeeIdentityInjected()) {
+  results.bee = await injectNodeUnlessRefused('Ant', async () => {
+    if (!force && isBeeIdentityInjected()) {
+      return { address: addresses.bee_wallet, alreadyInjected: true };
+    }
     const wasInjected = isBeeIdentityInjected();
-    results.bee = await injectBeeIdentity();
+    const bee = await injectBeeIdentity();
     if (wasInjected && force) {
       // Bee's restart is owned by injectBeeIdentity (via the lifecycle hook),
       // which stops the lock-holding node before the wipe and starts it again
       // with the new key. Deliberately NOT added to needsRestart so the
       // renderer doesn't restart Bee a second time (issue #90).
-      results.bee.reinjected = true;
+      bee.reinjected = true;
     }
-  } else {
-    results.bee = { address: addresses.bee_wallet, alreadyInjected: true };
-  }
+    return bee;
+  });
 
   // Native freedom-ipfs uses ephemeral libp2p identities for read-only
   // retrieval today. Keep this in the result so onboarding can show IPFS as an
@@ -913,7 +954,6 @@ async function injectAllIdentities(radicleAlias = 'FreedomBrowser', force = fals
   // Radicle. Finish any pending carry-over of an older profile's Radicle home
   // first, so a forced identity change below wipes the home that is in place,
   // not a short home whose node/cobs/storage are still on their way in.
-  await prepareRadicleDataDir();
   // Under the freedom-radicled service no key is injected: the derived
   // identity arrives sealed at each start. Only a forced re-injection is an
   // identity change, which wipes the node's state (freedom-core design
@@ -922,12 +962,11 @@ async function injectAllIdentities(radicleAlias = 'FreedomBrowser', force = fals
   // owned by injectRadicleIdentity (the lifecycle hook stops the node before
   // the change and restarts it after), so it is not in needsRestart: the
   // renderer would restart it a second time.
-  if (force) {
-    results.radicle = await injectRadicleIdentity(radicleAlias);
-    results.radicle.reinjected = true;
-  } else {
-    results.radicle = { did: addresses.radicle.did };
-  }
+  results.radicle = await injectNodeUnlessRefused('Radicle', async () => {
+    await prepareRadicleDataDir();
+    if (!force) return { did: addresses.radicle.did };
+    return { ...(await injectRadicleIdentity(radicleAlias)), reinjected: true };
+  });
 
   console.log('[IdentityManager] All identities injected/verified');
   return results;
@@ -974,7 +1013,7 @@ async function getIdentityStatus() {
   return {
     hasVault: hasVaultResult,
     isUnlocked,
-    beeInjected: isBeeIdentityInjected(),
+    beeInjected: await nodeHomeReadable('Ant', isBeeIdentityInjected, false),
     ipfsInjected: isIpfsIdentityInjected(),
     ipfsIdentityPrepared: isIpfsIdentityPrepared(),
     ipfsIdentityMode: 'ephemeral',
@@ -986,6 +1025,21 @@ async function getIdentityStatus() {
     addresses,
     radicle,
   };
+}
+
+/**
+ * Read one node's home for the identity status, answering `fallback` (and
+ * saying why in the log) when that home is refused (a symbolic link, K-3)
+ * rather than failing the whole status: the wallet stays reachable, and the
+ * node says why when it is started.
+ */
+async function nodeHomeReadable(label, read, fallback) {
+  try {
+    return await read();
+  } catch (err) {
+    console.warn(`[IdentityManager] ${label} data folder unavailable:`, err.message);
+    return fallback;
+  }
 }
 
 /**
