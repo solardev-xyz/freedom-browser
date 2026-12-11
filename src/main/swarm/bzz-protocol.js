@@ -22,6 +22,17 @@
  * "retry this request". Moving the transport here lets us retry transient
  * failures transparently, stream the response back, and preserve Range
  * semantics without injecting any script into the page.
+ *
+ * Single-range reads are a kept contract (#169): `Range: bytes=a-b`,
+ * `bytes=a-` and `bytes=-n` reach the node verbatim, and its 206
+ * (`Content-Range: bytes a-b/<total>`, exact `Content-Length`, the slice)
+ * reaches the page unmodified, cold or cached; a range running past the end
+ * comes back clamped, one starting at or past it as 416 with an
+ * unsatisfied-range `Content-Range` (`bytes` star slash total), never
+ * retried. A 200 HEAD always carries `Accept-Ranges: bytes` (see
+ * `withHeadAcceptRanges`). Multi-range is passed through as the node answers
+ * it and is not part of the contract. See docs/protocols/swarm.md, "Byte
+ * ranges on `bzz://`".
  */
 
 const log = require('../logger');
@@ -379,6 +390,23 @@ function antBackend({ session = null, fetchImpl = fetch } = {}) {
   };
 }
 
+// Ant answers a `bzz:` HEAD with the file's `Content-Length` but no
+// `Accept-Ranges` (observed on antd v0.5.77, 2026-11-11), although the GET it
+// describes honours a single `Range` and says so, and the core's verifier
+// answers as Ant does. A reader that sizes a file with HEAD and looks for
+// `Accept-Ranges: bytes` before reading it lazily would then fall back to
+// fetching the whole object, so a successful HEAD gets the header the GET
+// would have carried. Only a 200 HEAD: redirects, 304s and errors describe no
+// byte-addressable file. A node that already sends the header streams through
+// untouched.
+function withHeadAcceptRanges(response, method) {
+  if (method !== 'HEAD' || response.status !== 200) return response;
+  if (response.headers.has('accept-ranges')) return response;
+  const headers = new Headers(response.headers);
+  headers.set('accept-ranges', 'bytes');
+  return new Response(null, { status: response.status, statusText: response.statusText, headers });
+}
+
 /**
  * Serves one `bzz:` request. Exported for in-process callers
  * (`permission-manifests.js`), which pass the session and private context
@@ -404,13 +432,17 @@ function handleBzzRequest(
     onTrust,
   } = {}
 ) {
-  return runWithPrivateLogContext(isPrivate, () =>
-    handleDwebRequest(request, {
-      backend: antBackend({ session, fetchImpl }),
-      partition,
-      tag: '[bzz-protocol]',
-      onTrust,
-    })
+  return runWithPrivateLogContext(isPrivate, async () =>
+    withHeadAcceptRanges(
+      await handleDwebRequest(request, {
+        backend: antBackend({ session, fetchImpl }),
+        partition,
+        tag: '[bzz-protocol]',
+        onTrust,
+      }),
+      // As the core reads it (design 0006): `get` and none are GET.
+      (request.method || 'GET').toUpperCase()
+    )
   );
 }
 
