@@ -575,18 +575,37 @@ describe('configuration sources', () => {
           verification: { order: ['myotis', 'colibri', 'quorum'], preferVerified: true },
         })
       ).toEqual({ order: ['myotis', 'quorum'], preferVerified: true });
-      // An order of Colibri alone keeps Myotis and the quorum, as the old
-      // default did after Colibri.
-      for (const verification of [
-        { primary: 'colibri', order: ['colibri'], preferVerified: true },
-        { primary: 'colibri' },
-        { order: ['colibri'] },
-      ]) {
-        expect(resolutionPolicy({ verification })).toEqual({
-          order: ['myotis', 'quorum'],
-          preferVerified: false,
-        });
-      }
+      // A legacy configuration of Colibri with no order: the default one.
+      expect(resolutionPolicy({ verification: { primary: 'colibri' } })).toEqual({
+        order: ['myotis', 'quorum'],
+        preferVerified: false,
+      });
+    });
+
+    // #1082: the slot of a saved Colibri stays a verified one, so a kept
+    // Direct fallback doesn't turn every lookup unverified.
+    test.each([
+      // Without Myotis in the saved order (its toggle is off), Colibri's
+      // slot is the quorum alone: the substitution must not turn Myotis on.
+      [['colibri', 'direct'], ['quorum', 'direct']],
+      [['direct', 'colibri'], ['direct', 'quorum']],
+      [['quorum', 'colibri'], ['quorum']],
+      [['colibri'], ['quorum']],
+      // With Myotis on, the slot gets Myotis and then the quorum.
+      [
+        ['colibri', 'myotis', 'direct'],
+        ['myotis', 'quorum', 'direct'],
+      ],
+      [
+        ['direct', 'colibri', 'myotis'],
+        ['direct', 'myotis', 'quorum'],
+      ],
+      [['direct'], ['direct']],
+    ])('a saved order %j is sent as %j', (order, sent) => {
+      expect(resolutionPolicy({ verification: { order, preferVerified: true } })).toEqual({
+        order: sent,
+        preferVerified: true,
+      });
     });
 
     test("a legacy configuration's primary, with Myotis first and quorum as fallback", () => {
