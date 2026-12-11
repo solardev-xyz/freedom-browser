@@ -1869,7 +1869,8 @@ function getPublishSetupService() {
       getRegistryMode: () => getRegistry().ant?.mode,
       getNodeStartedAt: antManager.getSpawnedAt,
       // A restart, which the Swarm subscriptions on the bundled node wait
-      // through (ant-manager's restartingUrl).
+      // through (ant-manager's restartingUrl), and one planned
+      // restart, so page calls made meanwhile wait too (#988).
       restartNode: () => antManager.restartAnt(),
       getTransactionStatus,
       getWalletTxCount: async (address) => {

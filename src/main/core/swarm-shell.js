@@ -45,7 +45,9 @@
  *   is the ask's own failure form: `{ failed: "error" }` for a call, `{
  *   ok: false, reason: "node-stopped" }` for a ready check.
  * - **`shell.swarm_ready`** (point 11): once per parent, with its row's
- *   check. `reachable` is `GET /node` on the parent's transport, 5 s in
+ *   check. A page's waits first for a node Freedom is starting, stopping or
+ *   restarting (#988), up to 30 s, and then takes the node's transport
+ *   again; still not settled, it is `node-not-ready`. `reachable` is `GET /node` on the parent's transport, 5 s in
  *   all, its body read to at most 64 KiB and parsed as JSON, as
  *   `checkBeeReachable` reads it; `publish` is `getPublishReadiness()` as
  *   it stands, its `{ ok, reason }`; `subscribe` is the probe after
@@ -257,6 +259,13 @@ const CHECKS = new Set(['publish', 'reachable', 'subscribe']);
 const FORWARDED = new Set(REPLY_HEADERS.read);
 
 const NODE_STOPPED = Object.freeze({ ok: false, reason: 'node-stopped' });
+const NODE_NOT_READY = Object.freeze({ ok: false, reason: 'node-not-ready' });
+
+// How long a page's call waits for a node Freedom is starting, stopping or
+// restarting on purpose (#988). Under the 60 s the page's shim gives a short
+// call, and the core an ask with no progress, so the call itself still has
+// time once the node is up.
+const NODE_SETTLE_WAIT_MS = 30_000;
 
 /** `b64(m)`, design 0015's 4⌈m / 3⌉. */
 const b64 = (bytes) => 4 * Math.ceil(bytes / 3);
@@ -1105,6 +1114,9 @@ class SwarmShell {
    *   null while it has none
    * @param {() => Promise<object>} [deps.publishReadiness] -
    *   `getPublishReadiness()`
+   * @param {{isNodeSettled: () => boolean, waitForNodeSettled: (ms: number) => Promise<boolean>}} [deps.node] -
+   *   whether the node is past any start, stop or planned restart
+   *   (ant-manager.js), which a page's ready check waits for (#988)
    * @param {(parent: object) => (string|null|Promise<string|null>)} [deps.subscribeCheck] -
    *   question 4's route test for `subscribe`, given `{ backend, key }` (the
    *   parent's node and the page's key): a reason to answer `ok: false`
@@ -1130,6 +1142,10 @@ class SwarmShell {
     pool = swarmIoPool,
     nodeUrl = () => require('../service-registry').getAntApiUrl() || null,
     publishReadiness = () => require('../swarm/publish-setup-service').getPublishReadiness(),
+    node = {
+      isNodeSettled: () => require('../ant-manager').isNodeSettled(),
+      waitForNodeSettled: (ms) => require('../ant-manager').waitForNodeSettled(ms),
+    },
     subscriptions = () => require('../swarm/subscription-registry'),
     subscribeCheck = async ({ backend, key }) =>
       (await subscriptions().checkRoute(backend.url || null, key ?? null))?.reason ?? null,
@@ -1142,6 +1158,7 @@ class SwarmShell {
     this.pool = pool;
     this.nodeUrl = nodeUrl;
     this.publishReadiness = publishReadiness;
+    this.node = node;
     this.subscriptions = subscriptions;
     this.subscribeCheck = subscribeCheck;
     this.now = now;
@@ -1173,6 +1190,9 @@ class SwarmShell {
    *   read back (swarm-typed.js), or main's own JSON
    * @param {string|null} [capture.key] - the page's key (0011)
    * @param {object} capture.backend - the backend captured with it
+   * @param {(() => object)|null} [capture.recapture] - a page's call that
+   *   waits for a node Freedom is starting, stopping or restarting (#988):
+   *   the backend captured again, once the wait is over
    *   (`antBackend()`): `url` and `request()`
    * @param {AbortSignal} [capture.signal] - its page's, or main's own
    * @param {AbortSignal} [capture.stop] - aborts when its session closes
@@ -1197,6 +1217,7 @@ class SwarmShell {
       params,
       key = null,
       backend,
+      recapture = null,
       signal = null,
       stop = null,
       deadlineAt = null,
@@ -1210,6 +1231,7 @@ class SwarmShell {
     }
     if (typeof row !== 'string' || !Object.hasOwn(ROWS, row)) throw new TypeError('no grammar row');
     if (!backend || typeof backend.request !== 'function') throw new TypeError('no backend');
+    if (recapture !== null && typeof recapture !== 'function') throw new TypeError('no recapture');
     if (deadlineAt !== null && !Number.isFinite(deadlineAt)) {
       throw new TypeError('a deadline is a time');
     }
@@ -1230,6 +1252,7 @@ class SwarmShell {
       idle: row.startsWith('swarm.publish:'),
       admission: new Admission({ row, params, key, entries }),
       backend,
+      recapture,
       parts: partsOf(row, params, parts, entries),
       // A listed collection's list's part (design 0015, "A folder's
       // list"), which may come only as its first ask, else null.
@@ -1377,7 +1400,33 @@ class SwarmShell {
     return answer;
   }
 
+  /**
+   * A page's call waits for a node Freedom is starting, stopping or
+   * restarting on purpose, up to NODE_SETTLE_WAIT_MS (#988), and then goes to
+   * the node that came back: the backend captured as the request was sent is
+   * the one that was going down, or none. Nothing has been dialled for it
+   * yet: this is its first ask. A node still not settled after that is
+   * `node-not-ready`, which pages retry; `node-stopped` is for a node that is
+   * off, failed or does not answer.
+   */
+  async settled(entry, signal) {
+    if (entry.recapture === null) return true;
+    if (!this.node.isNodeSettled()) {
+      const life = AbortSignal.any([signal, entry.life.signal]);
+      const settled = await Promise.race([
+        this.node.waitForNodeSettled(NODE_SETTLE_WAIT_MS),
+        untilCancelled(life),
+      ]);
+      if (settled !== true) return false;
+    } else if (entry.backend.url) {
+      return true;
+    }
+    entry.backend = entry.recapture();
+    return true;
+  }
+
   async readiness(entry, check, signal) {
+    if (!(await this.settled(entry, signal))) return NODE_NOT_READY;
     if (check === 'publish') return readinessOf(await this.publishReadiness());
     if (check === 'subscribe') {
       const reason = await this.subscribeCheck({ backend: entry.backend, key: entry.admission.key });

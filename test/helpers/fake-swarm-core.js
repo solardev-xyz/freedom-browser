@@ -337,7 +337,12 @@ async function startSwarmCore({ log, deps = {}, clock = null } = {}) {
     // A clock of the test's own (`fakeClock`), or timers that never fire.
     ...(clock ?? { setTimer: (fn, ms) => ({ fn, ms }), clearTimer: () => {} }),
   });
-  const shell = registerSwarmShell(client, { log, ...deps });
+  const shell = registerSwarmShell(client, {
+    log,
+    // A node past any start, stop or restart (ant-manager.js).
+    node: { isNodeSettled: () => true, waitForNodeSettled: async () => true },
+    ...deps,
+  });
   await client.start();
   return { client, shell, core: () => children[children.length - 1] };
 }

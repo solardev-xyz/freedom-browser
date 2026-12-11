@@ -319,6 +319,9 @@ function createSwarmCoreExecute(deps = {}) {
                 params: capture.params,
                 key: page.origin,
                 backend: nodeBackend(context),
+                // A status read answers at once, `node-not-ready` while the
+                // node restarts; every other call waits for it (#988).
+                recapture: method === 'swarm_getCapabilities' ? null : () => nodeBackend(context),
                 signal,
                 deadlineAt: now() + (deadlineMs ?? SWARM_DEADLINE_MS),
                 parts: encoded.parts,

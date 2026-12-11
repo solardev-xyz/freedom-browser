@@ -58,10 +58,15 @@ let beeLifecycle = { stop: null, start: null };
  * holds another identity. `onKeyReinjectionNeeded(listener)` subscribes to
  * a start that stops for re-injection, so an already unlocked vault
  * recovers at once rather than on its next unlock.
+ * `restartingUntil(promise)` tells the node manager that a recovery will
+ * start the node once `promise` settles, so page calls wait for it (#988);
+ * `abandonRestart()` that a node `stop` stopped will not be started again.
  * @param {{stop?: () => Promise<boolean>, start?: () => Promise<void>,
  *   needsKeyReinjection?: () => boolean,
  *   refuseKeyReinjection?: (message: string) => void,
- *   onKeyReinjectionNeeded?: (listener: () => void) => void}} hooks
+ *   onKeyReinjectionNeeded?: (listener: () => void) => void,
+ *   restartingUntil?: (promise: Promise<unknown>) => void,
+ *   abandonRestart?: () => void}} hooks
  */
 function setBeeLifecycle(hooks = {}) {
   if (typeof hooks.onKeyReinjectionNeeded === 'function') {
@@ -74,6 +79,9 @@ function setBeeLifecycle(hooks = {}) {
       typeof hooks.needsKeyReinjection === 'function' ? hooks.needsKeyReinjection : null,
     refuseKeyReinjection:
       typeof hooks.refuseKeyReinjection === 'function' ? hooks.refuseKeyReinjection : null,
+    restartingUntil:
+      typeof hooks.restartingUntil === 'function' ? hooks.restartingUntil : null,
+    abandonRestart: typeof hooks.abandonRestart === 'function' ? hooks.abandonRestart : null,
   };
 }
 
@@ -618,11 +626,14 @@ async function injectBeeIdentityNow() {
     }));
   } catch (err) {
     blockNode('bee', 'pending_recovery');
+    // No start follows, so page calls stop waiting for one (#988).
+    beeLifecycle.abandonRestart?.();
     throw err;
   }
   if (result.status !== 'installed') {
     // Keep Bee stopped until a later write installs its identity.
     blockNode('bee', result.status);
+    beeLifecycle.abandonRestart?.();
     throw new Error(`The Bee identity write did not finish (${result.status})`);
   }
   unblockNode('bee');
@@ -683,6 +694,7 @@ function reencryptBeeKeystore() {
     keystoreRecoveries.delete(dataDir);
   });
   keystoreRecoveries.set(dataDir, recovery);
+  beeLifecycle.restartingUntil?.(recovery);
   return recovery;
 }
 

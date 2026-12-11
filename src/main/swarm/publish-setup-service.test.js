@@ -2535,7 +2535,8 @@ describe('registerPublishSetupIpc', () => {
       readiness: { key: 'stopped' },
     });
     // ant-manager's restart, which the bundled node's Swarm subscriptions
-    // wait through (restartingUrl).
+    // wait through (restartingUrl), and one planned
+    // restart, so page calls made meanwhile wait too (#988).
     await mockIpcHandlers.get('swarm:setup-restart-node')();
     expect(antManager.restartAnt).toHaveBeenCalledTimes(1);
   });

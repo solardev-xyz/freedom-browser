@@ -2468,6 +2468,121 @@ describe('shell.swarm_ready', () => {
     expect(q.node.dials.map((d) => d.path)).toEqual(['/node']);
   });
 
+  // #988: a page's call waits while Freedom starts, stops or restarts the node.
+  describe('a node Freedom is starting, stopping or restarting', () => {
+    /** A node whose settling the test decides. */
+    function settling() {
+      let settle;
+      const state = {
+        settled: false,
+        waits: [],
+        isNodeSettled: () => state.settled,
+        waitForNodeSettled: (ms) => {
+          state.waits.push(ms);
+          return new Promise((resolve) => {
+            settle = resolve;
+          });
+        },
+        settle: (value) => {
+          state.settled = value;
+          settle(value);
+        },
+      };
+      return state;
+    }
+
+    test("a page's call waits for it, then goes to the node that came back", async () => {
+      for (const [row, params, check] of [
+        ['readChunk', { reference: A }, 'reachable'],
+        ['publishData', PUBLISH_DATA, 'publish'],
+        ['subscribe', {}, 'subscribe'],
+      ]) {
+        const state = settling();
+        const publishReadiness = jest.fn(async () => ({ ok: true }));
+        const subscribeCheck = jest.fn(async () => null);
+        const shell = makeShell({ node: state, publishReadiness, subscribeCheck });
+        const before = scriptedNode();
+        const after = scriptedNode();
+        const recapture = jest.fn(() => after.backend);
+        const p = parent(shell, row, params, { node: before, recapture });
+        const answer = p.ready(check);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(state.waits).toEqual([30_000]);
+        expect(recapture).not.toHaveBeenCalled();
+        expect(publishReadiness).not.toHaveBeenCalled();
+        expect(subscribeCheck).not.toHaveBeenCalled();
+        state.settle(true);
+        expect(await answer).toEqual({ result: { ok: true } });
+        expect(recapture).toHaveBeenCalledTimes(1);
+        expect(before.dials).toHaveLength(0);
+        expect(after.dials.map((d) => d.path)).toEqual(check === 'publish' ? [] : ['/node']);
+        if (check === 'subscribe') {
+          expect(subscribeCheck).toHaveBeenCalledWith({ backend: after.backend, key: KEY });
+        }
+      }
+    });
+
+    test('still not settled after the wait: node-not-ready, nothing dialled', async () => {
+      const state = settling();
+      const recapture = jest.fn();
+      const shell = makeShell({ node: state });
+      const p = parent(shell, 'readChunk', { reference: A }, { recapture });
+      const answer = p.ready('reachable');
+      state.settle(false);
+      expect(await answer).toEqual({ result: { ok: false, reason: 'node-not-ready' } });
+      expect(recapture).not.toHaveBeenCalled();
+      expect(p.node.dials).toHaveLength(0);
+    });
+
+    test('a call sent while the node had no URL yet takes the one it has now', async () => {
+      const state = { isNodeSettled: () => true, waitForNodeSettled: jest.fn() };
+      const shell = makeShell({ node: state });
+      const before = scriptedNode();
+      before.backend.url = null;
+      const after = scriptedNode();
+      const p = parent(shell, 'readChunk', { reference: A }, {
+        node: before,
+        recapture: () => after.backend,
+      });
+      expect(await p.ready('reachable')).toEqual({ result: { ok: true } });
+      expect(state.waitForNodeSettled).not.toHaveBeenCalled();
+      expect(after.dials).toHaveLength(1);
+      // With one, it stays on the node it was sent to.
+      const q = parent(shell, 'readChunk', { reference: A }, {
+        recapture: () => {
+          throw new Error('recaptured');
+        },
+      });
+      expect(await q.ready('reachable')).toEqual({ result: { ok: true } });
+      expect(q.node.dials).toHaveLength(1);
+    });
+
+    test("a status read, and main's own calls, answer at once", async () => {
+      const state = settling();
+      const shell = makeShell({
+        node: state,
+        publishReadiness: async () => ({ ok: false, reason: 'node-not-ready' }),
+      });
+      const p = parent(shell, 'getCapabilities', {});
+      expect(await p.ready('publish')).toEqual({ result: { ok: false, reason: 'node-not-ready' } });
+      expect(state.waits).toEqual([]);
+    });
+
+    test('the request ending, or cancelled, ends the wait', async () => {
+      const state = settling();
+      const shell = makeShell({ node: state });
+      const recapture = jest.fn();
+      const p = parent(shell, 'readChunk', { reference: A }, { recapture });
+      const asked = context();
+      const answer = p.ready('reachable', asked);
+      p.handle.close();
+      asked.controller.abort();
+      await answer;
+      expect(recapture).not.toHaveBeenCalled();
+      expect(p.node.dials).toHaveLength(0);
+    });
+  });
+
   test('through the client: the answer is exactly { ok: true } or { ok: false, reason }', async () => {
     const harness = await startSwarmCore({
       log: quietLog(),

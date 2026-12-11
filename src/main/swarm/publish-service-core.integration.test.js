@@ -334,7 +334,11 @@ function mockBoundaries() {
   mock('swarm/publish-setup-service.js', () => ({
     getPublishReadiness: async () => ({ ok: true }),
   }));
-  mock('ant-manager.js', () => ({ restartingUrl: () => null }));
+  mock('ant-manager.js', () => ({
+    restartingUrl: () => null,
+    isNodeSettled: () => true,
+    waitForNodeSettled: async () => true,
+  }));
   mock('core/dweb-verify.js', () => ({ dwebVerifier: () => null }));
   mock('core/naming.js', () => ({ namingDriver: () => null }));
   mock('profile-resolver.js', () => ({ getActiveProfile: () => ({ id: 'default' }) }));

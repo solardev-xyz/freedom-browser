@@ -472,7 +472,11 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
       isMainBrowserWindow: () => false,
       getLastFocusedMainWindow: () => null,
     }));
-    mock('ant-manager.js', () => ({ restartingUrl: () => null }));
+    mock('ant-manager.js', () => ({
+      restartingUrl: () => null,
+      isNodeSettled: () => true,
+      waitForNodeSettled: async () => true,
+    }));
     mock('core/dweb-verify.js', () => ({ dwebVerifier: () => null }));
     mock('core/naming.js', () => ({ namingDriver: () => null }));
     mock('fs-offload.js', () => ({}));
