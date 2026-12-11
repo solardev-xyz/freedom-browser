@@ -68,6 +68,12 @@
  *     `x402:approve` builds the binding from main's record of the
  *     detection and takes only the entry's index and the grant from the
  *     caller.
+ *   - sign-in: signing in to a site over HTTP (#1152): the account and the
+ *     ERC-4361 message main built for the page a tab loaded
+ *     (siwe-auth/intercept.js), as the approvals document showed it. The
+ *     core mints one only for a message laid out as ERC-4361's, and it is
+ *     spent by that signature (`sign.message`, or a phone's job), under
+ *     `shell`.
  *
  * Auto-approved dApp requests carry no token: `wallet-ipc.js` evaluates the
  * stored auto-approve policy in main instead of trusting the renderer's
@@ -139,6 +145,9 @@ const KINDS = Object.freeze({
   INTENT_CLOSE: 'intent-close',
   EXECUTOR_SEND: 'executor-send',
   X402_PAYMENT: 'x402-payment',
+  // Signing in to a site over HTTP (#1152): main's ERC-4361 message for the
+  // page a tab loaded, as the approvals document showed it.
+  SIGN_IN: 'sign-in',
   // Refused by `wallet:confirm-signing` (X402-2): nothing mints it.
   X402_CAP_UPDATE: 'x402-cap-update',
 });
@@ -393,6 +402,13 @@ function builtSafeSend(accountIndex, payload) {
  * @param {number} accountIndex - wallet index (Safe index for safe-*)
  * @param {*} payload - tx object / message / typed data / {method, params}
  */
+/** A sign-in's message: the text itself, or a request that carries it. */
+function signInMessage(payload) {
+  const message = typeof payload === 'string' ? payload : payload?.message;
+  if (typeof message !== 'string' || message.length === 0) throw new Error('Message is required');
+  return message;
+}
+
 function bindingFor(kind, accountIndex, payload) {
   switch (kind) {
     case KINDS.WALLET_SEND:
@@ -404,6 +420,10 @@ function bindingFor(kind, accountIndex, payload) {
         ...txFields(payload),
         origin: site(payload.origin),
       };
+    case KINDS.SIGN_IN: {
+      const message = signInMessage(payload);
+      return { walletIndex: index(accountIndex, 'wallet index'), payloadHash: sha256(message) };
+    }
     case KINDS.SIGN_MESSAGE:
     case KINDS.SIGN_TYPED_DATA:
       if (payload === undefined || payload === null || payload === '') {
@@ -615,6 +635,12 @@ function corePayload(kind, accountIndex, payload, { chainId, remember } = {}) {
       const bytes = typeof payload === 'string' ? messageToBytes(normalizeMessage(payload)) : Buffer.from(payload);
       return { account: facts.walletIndex, payload: { message: '0x' + bytes.toString('hex') } };
     }
+    case KINDS.SIGN_IN:
+      // The text as UTF-8, as the signer signs it: never read as hex.
+      return {
+        account: facts.walletIndex,
+        payload: { message: '0x' + Buffer.from(signInMessage(payload), 'utf8').toString('hex') },
+      };
     case KINDS.SIGN_TYPED_DATA: {
       const { normalizeTypedData, toCoreTypedData, typedDataViewOptions } = require('./signing-utils');
       const typedData = normalizeTypedData(payload);

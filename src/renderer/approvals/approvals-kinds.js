@@ -1106,6 +1106,32 @@
   });
 
 
+  // --- Signing in to a site over HTTP (#1152): the message main built for the
+  // page the tab loaded. The site is main's (the page's host); the message
+  // carries the site's statement and nonce, so it is shown as the page's.
+
+  const walletSignIn = Object.freeze({
+    schema: record({
+      account: WALLET_ACCOUNT,
+      site: text(2048),
+      message: text(8192, { multiline: true }),
+    }),
+    heading: () => 'Sign In',
+    approve: () => 'Sign in',
+    render(view, ui, body) {
+      body.append(
+        ui.own('Site', view.site),
+        ui.own('Account', walletAccountText(view.account)),
+        ui.section('Message'),
+        ui.page('Text', view.message, { multiline: true }),
+        ui.note(`Signing in shows ${view.site} this account's address. It can't move funds or approve anything else.`)
+      );
+      if (DEVICE_NOTES[view.account.type]) body.append(ui.note(DEVICE_NOTES[view.account.type]));
+      return { choices: noChoices };
+    },
+  });
+
+
   // --- The Safe signing boards (APS-3b): main's view of a board -------------
 
   const BOARD_ACCOUNT = record({ index: integer({ min: 0 }), name: text(256), address: nullable(text(42, { pattern: ADDRESS })) });
@@ -1349,6 +1375,7 @@
     'wallet.intent_close': walletIntentClose,
     'wallet.executor_send': walletExecutorSend,
     'wallet.x402_payment': walletX402Payment,
+    'wallet.sign_in': walletSignIn,
     // The Safe signing boards (APS-3b), and the vault unlock a wallet board's
     // step asks for.
     'eth.safe_message': ethSafeMessage,

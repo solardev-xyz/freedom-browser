@@ -26,6 +26,10 @@
  * (`replaced`), so the user sees the payment changed, with a higher fee,
  * rather than a second prompt they didn't cause.
  *
+ * A sign-in to a site over HTTP (#1152) asks here too: the card picks the
+ * account and shows the message, and the document approves main's own
+ * message for it (`sign-in`).
+ *
  * x402's payment asks here too (APS-5), so that with the document on the
  * chrome mints no approval at all: a 402's payment (`x402-payment`), with
  * main's record of its detection (the paid URL, the seller's entry at the
@@ -51,6 +55,7 @@ const PROMPT_KINDS = Object.freeze({
   'intent-replace': 'wallet.intent_replace',
   'intent-close': 'wallet.intent_close',
   'x402-payment': 'wallet.x402_payment',
+  'sign-in': 'wallet.sign_in',
 });
 const CORE_FEE_PROMPT_KIND = 'wallet.executor_send';
 
@@ -73,7 +78,7 @@ const NO_ACCOUNT = Object.freeze({
 // panel must show that very account, from main's wallet list, or nothing
 // is asked. An intent's kinds bind its sender's address instead, which a
 // held payment may keep after its account has left the wallet.
-const INDEX_BOUND = new Set(['wallet-send', 'safe-send', 'x402-payment']);
+const INDEX_BOUND = new Set(['wallet-send', 'safe-send', 'x402-payment', 'sign-in']);
 
 // The core's refusal of a mint for its fee check (`signing-confirmation.js`),
 // as fee-check.js codes it: the fee is asked again.
@@ -374,6 +379,11 @@ function createWalletApprovals({
         };
       case 'x402-payment':
         return x402PaymentView(account, payload);
+      case 'sign-in':
+        // Main's own message (siwe-auth/intercept.js), for the site the tab
+        // loaded: the site's statement is in it, so the panel shows it as
+        // the page's.
+        return { account, site: textOr(payload.site), message: textOr(payload.message) };
       default:
         throw new Error(`wallet-approvals: no view for ${kind}`);
     }

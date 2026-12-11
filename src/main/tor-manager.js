@@ -725,6 +725,16 @@ function unregisterOnionRoutingSession(key) {
 }
 
 /**
+ * The SOCKS endpoint `.onion` is routed through (`host:port`), or null while
+ * it goes DIRECT. Sign-in on a plain-HTTP onion service checks a session
+ * routes the page through it (siwe-auth/intercept.js, #1152).
+ * @returns {string | null}
+ */
+function getOnionRoutingEndpoint() {
+  return appliedSocksEndpoint;
+}
+
+/**
  * Routes `.onion` through the current endpoint, then reports Tor RUNNING.
  * `superseded` says a stop or a restart came meanwhile: the routing in
  * force now (the stop's or the restart's) is re-applied over whatever this
@@ -1427,6 +1437,7 @@ module.exports = {
   onOnionRoutingLive,
   onTorStartFailed,
   torWindowUnavailableReason,
+  getOnionRoutingEndpoint,
   getActivePort,
   getIpfsSocksEndpoint,
   onIpfsSocksEndpointChange,
