@@ -1032,7 +1032,17 @@ async function finishExecuted(safeIndex, done) {
     if (err?.code === SAFE_DISCARDED) unfinished.delete(safeIndex);
     else unfinished.set(safeIndex, done);
     console.warn('[SafeCore] An executed Safe transaction was not cleared yet:', err?.message);
-    throw err;
+    if (err?.code === SAFE_DISCARDED) throw err;
+    // It landed (main's #1086): the user is told so, and that the next
+    // attempt finishes it without sending anything again.
+    throw Object.assign(
+      new Error(
+        `The transaction was sent (${done.executed.hash}), but the wallet couldn't finish recording it: ` +
+          `${err?.message || 'the identity core did not answer'}. Execute again to finish; nothing is sent twice.`,
+        { cause: err }
+      ),
+      { code: err?.code, data: err?.data }
+    );
   }
   unfinished.delete(safeIndex);
   boards.delete(safeIndex);

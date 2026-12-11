@@ -576,13 +576,19 @@ function createEip1193Relay(deps = {}) {
     return table;
   }
 
-  /** Main's wallet state for a request of `method`, read now. */
-  async function worldFor(context, method) {
+  /** The chain selected in the requesting window, now. */
+  const askedChainOf = (context) => positive(read(() => selectedChainOf(context.requester.window), null));
+
+  /**
+   * Main's wallet state for a request of `method`, read now; the window's
+   * chain as `windowChain` gives it, when the request read it earlier.
+   */
+  async function worldFor(context, method, windowChain = askedChainOf(context)) {
     const { requester } = context;
     const world = {
       enabled: read(() => identityWalletEnabled() === true, false),
       chain: positive(requester.chain),
-      window_chain: positive(read(() => selectedChainOf(requester.window), null)),
+      window_chain: windowChain,
       wallets: await walletList(),
       networks: networkTable(),
     };
@@ -878,7 +884,11 @@ function createEip1193Relay(deps = {}) {
     // alone (core/chain.js `chainServingGeneration`, at once once
     // configured; `to`), as main's own Safe requests do (vault-backend.js
     // `safeProcess`); that process gone meanwhile, the page gets -32603,
-    // nothing sent. The world is read after the wait.
+    // nothing sent. The world is read after the wait, but for the window's
+    // chain: the one the page asked on, read as it asked, so a switch while
+    // the request waits doesn't move its send or its signature to a chain
+    // the page wasn't told (#938).
+    const askedOn = askedChainOf(context);
     let to = null;
     if (READS_CHAIN.has(method)) {
       try {
@@ -887,7 +897,7 @@ function createEip1193Relay(deps = {}) {
         return failure(err);
       }
     }
-    const world = await worldFor(context, method);
+    const world = await worldFor(context, method, askedOn);
     // A bound document's name is the core's to check (APR-5f): only a core
     // that checks it gets the request, by the hello of the process it is
     // written to (`requires`, checked as the frame is written). Otherwise,

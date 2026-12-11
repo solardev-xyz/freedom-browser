@@ -256,7 +256,8 @@ describe('on the core', () => {
 
   test("the pending list and a Safe's state are the core's board, read", async () => {
     transactions.getAllSafeSendStates.mockResolvedValueOnce([BOARD]);
-    expect(await handlers['wallet:safe-pending-list']({})).toEqual({ success: true, states: [BOARD] });
+    // No damaged file set aside: nothing more to say (main's #1086).
+    expect(await handlers['wallet:safe-pending-list']({})).toEqual({ success: true, states: [BOARD], storeNotice: null });
     transactions.getSafeSendState.mockResolvedValueOnce(BOARD);
     expect(await handlers['wallet:safe-state']({}, 7)).toEqual({ success: true, state: BOARD });
   });

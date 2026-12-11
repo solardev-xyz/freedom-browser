@@ -1389,6 +1389,29 @@ describe('sends through the relay (0012 APB-4c)', () => {
     expect(paid.signed).toHaveLength(1);
   });
 
+  // #938: the send goes on the chain the page asked on, though the window
+  // switched while the request waited for the core's chain data.
+  test("a window's chain switched while a send waits doesn't move the send", async () => {
+    const { env } = sendSetup();
+    env.state.wallets = DEVICE_WALLETS.filter((wallet) => wallet.type !== 'safe');
+    let release;
+    env.state.chainHold = new Promise((resolve) => {
+      release = resolve;
+    });
+    env.state.chainGen = env.core.generation;
+    const page = env.tab();
+    sending(env, sendAsk, (answer) => tokenSend(answer));
+    const asked = page.ask('eth_sendTransaction', [CALL]);
+    await flush();
+    env.state.selected.set(page.window, 1);
+    release();
+    await flush();
+    expect(env.core.sent[0].params.world).toMatchObject({ window_chain: 100 });
+    const [shown] = env.prompts();
+    await env.decide(shown.handle, false, {});
+    await asked;
+  });
+
   test('a type-2 send: the core\'s two fees pass unchanged, with the nonce the only field added', async () => {
     const { env, paid } = sendSetup();
     const page = env.tab();

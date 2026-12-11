@@ -360,6 +360,32 @@ function cancelSend(event) {
   return { success: true };
 }
 
+// The pending Safe transactions' file can't be read: the notice's code
+// (main's #1086).
+const SAFE_PENDING_UNREADABLE = 'SAFE_PENDING_UNREADABLE';
+
+/**
+ * What the wallet says about the pending Safe transactions' file itself, or
+ * null: a damaged copy the core set aside in this run (main's #1086), named
+ * where it is. A failed read says nothing here.
+ */
+async function safePendingNotice() {
+  let name;
+  try {
+    name = await require('../core/vault-backend').vaultBackend.safePending.setAside();
+  } catch {
+    return null;
+  }
+  if (!name) return null;
+  const { getFreedomDataPath } = require('../profile-paths');
+  return {
+    message:
+      'The unfinished Safe transactions file was damaged and has been set aside as ' +
+      `${getFreedomDataPath(name)}. It may still hold collected signatures; ` +
+      'unfinished transactions start fresh from here.',
+  };
+}
+
 /**
  * A wallet handler, registered with its replies redacted (#1040): many
  * answer a failure with `err.message`, and an RPC error can quote a keyed
@@ -865,10 +891,14 @@ function registerWalletIpc() {
   handle('wallet:safe-pending-list', async () => {
     try {
       const { getAllSafeSendStates } = require('./safe/safe-transactions');
-      // The core's board, read (`safe.pending`).
-      return { success: true, states: await getAllSafeSendStates() };
+      // The core's board, read (`safe.pending`), and what the user must hear
+      // about its file (main's #1086).
+      const states = await getAllSafeSendStates();
+      return { success: true, states, storeNotice: await safePendingNotice() };
     } catch (err) {
-      return { success: false, error: err.message };
+      // The file can't be read now: nothing was changed (the core's own text).
+      const unreadable = err?.code === 'storage' && err?.data?.store === 'safe_pending';
+      return { success: false, error: err.message, ...(unreadable ? { code: SAFE_PENDING_UNREADABLE } : {}) };
     }
   });
 
