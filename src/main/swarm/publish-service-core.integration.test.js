@@ -57,6 +57,7 @@ const path = require('path');
 const { spawn } = require('child_process');
 const { startFakeHttpNode } = require('../../../test/helpers/fake-http-node');
 const { swarmVectors, swarmVectorsRequired } = require('../../../test/helpers/swarm-vectors');
+const { usableBytesForDepth } = require('./batch-sizes');
 
 jest.setTimeout(180_000);
 
@@ -334,7 +335,11 @@ function mockBoundaries() {
   mock('swarm/publish-setup-service.js', () => ({
     getPublishReadiness: async () => ({ ok: true }),
   }));
-  mock('ant-manager.js', () => ({ restartingUrl: () => null }));
+  mock('ant-manager.js', () => ({
+    restartingUrl: () => null,
+    isNodeSettled: () => true,
+    waitForNodeSettled: async () => true,
+  }));
   mock('core/dweb-verify.js', () => ({ dwebVerifier: () => null }));
   mock('core/naming.js', () => ({ namingDriver: () => null }));
   mock('profile-resolver.js', () => ({ getActiveProfile: () => ({ id: 'default' }) }));
@@ -521,9 +526,12 @@ function manyFilesFolder() {
  * vector alone: the reference's batch (the normalized batch fields)
  * and the node's raw `/stamps` entry, whose `propagating` (else `exists`
  * and `batchTTL`) says whether a batch that isn't usable is on its way.
- * `expiresApprox` is the read's own clock plus the batch's time left.
+ * `expiresApprox` is the read's own clock plus the batch's time left. The
+ * sizes are main's table's (batch-sizes.js, #1257), which quotes more than
+ * the vector's older one.
  */
 function batchModelOf(batch, raw) {
+  const size = usableBytesForDepth(batch.depth) ?? batch.size;
   const onItsWay =
     typeof raw.propagating === 'boolean'
       ? raw.propagating
@@ -534,8 +542,8 @@ function batchModelOf(batch, raw) {
     usable: batch.usable,
     pending: batch.usable !== true && onItsWay,
     isMutable: batch.immutableFlag === false,
-    sizeBytes: batch.size,
-    remainingBytes: batch.remainingSize,
+    sizeBytes: size,
+    remainingBytes: size === batch.size ? batch.remainingSize : Math.ceil(size * (1 - batch.usage)),
     usagePercent: Math.round(batch.usage * 100),
     ttlSeconds: batch.duration,
   };

@@ -142,7 +142,7 @@ and no `data`.
 
 | Reason                                | Raised when                                                                                                                                                                 |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `node-stopped`                        | The node is not running or does not answer (reads probe `/node` with a 5 s timeout)                                                                                         |
+| `node-stopped`                        | The node is off or failed, or does not answer (reads probe `/node` with a 5 s timeout)                                                                                      |
 | `node-not-ready`                      | The node is still connecting to Gnosis Chain or to peers, is still looking for the wallet's existing storage, or a batch bought moments ago is not yet known to the network |
 | `ultra-light-mode`                    | The node runs in ultra-light mode (no Gnosis Chain connection) and cannot publish                                                                                           |
 | `no-usable-stamps`                    | No postage batch with room for the write                                                                                                                                    |
@@ -152,9 +152,16 @@ and no `data`.
 
 The four setup reasons (`node-stopped`, `node-not-ready`, `ultra-light-mode`,
 `no-usable-stamps`) on a write method also open Freedom's publish setup screen
-for the user. Reads only ever report `node-stopped`. A `4900` without `data`
+for the user. Reads report only `node-stopped` and `node-not-ready`. A `4900` without `data`
 means the provider is disabled, or (message "Could not refresh this app’s
 permission manifest", with a typographic apostrophe U+2019) the app's permission manifest could not be fetched.
+
+A call made while Freedom starts, stops or restarts the node (at launch, when
+the identity is set up or its keystore is recovered after an unlock, or from
+the Restart button) waits for the node, for up to 30 s, instead of failing. A
+node still starting after that is `node-not-ready`, so `node-stopped` means a
+node that is off, failed or not answering. `swarm_getCapabilities` does not
+wait: it reports `node-not-ready` until the node is back.
 
 **`-32602`**
 
@@ -451,10 +458,9 @@ it serves a [permission manifest](#permission-manifests):
   or messaging grant, no auto-approvals, so each publish, feed write,
   signing or messaging action still prompts as if there were no manifest.
   _Don’t allow_ is `4001`. In both approving cases the call resolves with
-  the usual shape, but **no `connect` event fires**: treat the resolved
-  promise, not the event, as the signal that the origin is connected, and
-  read `swarm_getCapabilities` rather than assuming the manifest's
-  capabilities were granted.
+  the usual shape and the page gets a `connect` event. Read
+  `swarm_getCapabilities` rather than assuming the manifest's capabilities
+  were granted.
 
 #### `swarm_getCapabilities` → capability object (public)
 
@@ -701,11 +707,11 @@ is unknown or not the caller's.
 
 ## Events
 
-| Event        | Payload      | When                                                                                                             |
-| ------------ | ------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `connect`    | `{ origin }` | A `requestAccess` connected the origin (its connect prompt or its manifest sheet); every open page of the origin |
-| `disconnect` | `{ origin }` | The origin's connection was revoked; every open page of the origin                                               |
-| `message`    | see below    | A subscribed message arrived; only the page that subscribed                                                      |
+| Event        | Payload      | When                                                                                         |
+| ------------ | ------------ | -------------------------------------------------------------------------------------------- |
+| `connect`    | `{ origin }` | The origin was connected, by the connect prompt or the manifest sheet; every open page of it |
+| `disconnect` | `{ origin }` | The origin's connection was revoked; every open page of the origin                           |
+| `message`    | see below    | A subscribed message arrived; only the page that subscribed                                  |
 
 ```javascript
 {

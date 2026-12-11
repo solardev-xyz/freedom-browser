@@ -21,7 +21,7 @@ const MAX_ERROR_MESSAGE = 500;
 // transaction itself, and nothing is sent again here.
 const BROADCAST_UNCERTAIN = 'Broadcast outcome uncertain; reconcile the signed transaction';
 
-// Ant v0.5.77 `is_range_limit_error` (crates/ant-chain/src/discover.rs,
+// Ant v0.5.78 `is_range_limit_error` (crates/ant-chain/src/discover.rs,
 // unchanged since v0.5.45): its eth_getLogs scan shrinks the window only when
 // the error message contains one of these needles, and aborts
 // owned-batch/chequebook recovery otherwise.
@@ -202,7 +202,7 @@ function antErrorReply(method, error) {
 }
 
 // How long a transaction's receipt lookups may fail and still reach Ant as
-// "not mined yet". Ant v0.5.77's `wait_for_receipt` polls for 60 s with a
+// "not mined yet". Ant v0.5.78's `wait_for_receipt` polls for 60 s with a
 // backoff capped at 8 s, so past 40 s at least one more poll lands before its
 // deadline and gets the real chain error, instead of Ant reporting a mined
 // transaction as "never mined" after a lasting read outage. Measured from the
@@ -269,9 +269,20 @@ async function startAntChainBridge({
     wait.inFlight += 1;
     return wait;
   }
+  // Every answer closes its connection, so Ant never reuses one. Ant's HTTP
+  // client keeps idle connections for 90 s and sends on them again; a request
+  // it sends just as the server drops the idle connection is reset, and Ant
+  // fails the whole funding step it was waiting on, after the step's
+  // transaction was sent (#992). Its receipt poll after a 2 s sleep met the
+  // 1 s keep-alive timeout plus Node's 1 s buffer on about one poll in six.
+  // A new loopback connection per request costs next to nothing.
   function send(res, status, body) {
     if (res.destroyed || res.writableEnded) return;
-    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.writeHead(status, {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
+      Connection: 'close',
+    });
     res.end(JSON.stringify(body));
   }
   const server = http.createServer(async (req, res) => {
@@ -427,7 +438,7 @@ async function startAntChainBridge({
         now() - receiptWait.first < receiptGraceMs &&
         !receiptFailureIsPermanent(error)
       ) {
-        // Ant v0.5.77 `wait_for_receipt` (crates/ant-chain/src/tx.rs) gives up
+        // Ant v0.5.78 `wait_for_receipt` (crates/ant-chain/src/tx.rs) gives up
         // on the first JSON-RPC error, even a passing one, and reports a
         // transaction it already sent as failed (#614: Colibri cannot prove a
         // receipt until the block after it exists). Null is "no receipt yet":
@@ -450,11 +461,20 @@ async function startAntChainBridge({
           receiptWaits.delete(receiptHash);
         const { code, message, data } = antErrorReply(method, error);
         fail(code, message, data);
-        log.warn(
-          `[Ant chain] ${
-            READ_METHODS.has(method) || method === 'eth_sendRawTransaction' ? method : 'request'
-          } failed (${code})`
-        );
+        if (method === 'eth_getLogs' && rankLogScanError(error) === RANK.REQUEST) {
+          // A window wider than an endpoint (or, once its cap is learned,
+          // the router) serves. Ant halves it and doubles the next one after
+          // an answer, so a scan meets one of these per window: verbose, like
+          // the reads they pace (#511, #596). A scan that fails anyway is
+          // still logged by Ant itself ("rediscovery scan failed").
+          log.verbose(`[Ant chain] eth_getLogs window too wide (${code}), Ant narrows it`);
+        } else {
+          log.warn(
+            `[Ant chain] ${
+              READ_METHODS.has(method) || method === 'eth_sendRawTransaction' ? method : 'request'
+            } failed (${code})`
+          );
+        }
         if (method === 'eth_getLogs' && !warnedNoLogQuorum && logScanQuorumMissing(error)) {
           // Ant only sees an error it does not halve on, ends the scan and
           // retries later, forever: say once why its batches and chequebook
@@ -481,7 +501,6 @@ async function startAntChainBridge({
   });
   server.requestTimeout = timeoutMs;
   server.headersTimeout = Math.min(10000, timeoutMs);
-  server.keepAliveTimeout = 1000;
   server.maxConnections = 16;
   await new Promise((resolve, reject) => {
     server.once('error', reject);

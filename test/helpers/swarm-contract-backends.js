@@ -286,7 +286,11 @@ function mockBoundaries(world) {
     isMainBrowserWindow: () => false,
     getLastFocusedMainWindow: () => null,
   }));
-  mock('ant-manager.js', () => ({ restartingUrl: () => null }));
+  mock('ant-manager.js', () => ({
+    restartingUrl: () => null,
+    isNodeSettled: () => true,
+    waitForNodeSettled: async () => true,
+  }));
   // Main's dials of a remote node go on the session's stack: here, to the
   // node the case aliases.
   mock('ipfs/gateway-transport.js', () => ({

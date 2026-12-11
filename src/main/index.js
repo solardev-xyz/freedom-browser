@@ -493,7 +493,13 @@ protocol.registerSchemesAsPrivileged([
     },
   },
 ]);
-const { registerSettingsIpc, loadSettings, peekSettings } = require('./settings-store');
+const {
+  registerSettingsIpc,
+  loadSettings,
+  peekSettings,
+  onSettingsChanged,
+} = require('./settings-store');
+const { initSecureDns } = require('./secure-dns');
 const { registerShortcutsIpc } = require('./shortcuts-ipc');
 const { registerBookmarksIpc } = require('./bookmarks-store');
 const { registerHistoryIpc, closeDb: closeHistoryDb } = require('./history');
@@ -739,6 +745,9 @@ async function bootstrap() {
   // ipfs-data/freedom-ipfs/), before IPFS starts below. Like the Bee-only
   // state, it is only renamed aside here and deleted after first paint (#101).
   setAsideLegacyKuboRepo();
+  // Secure DNS (#472) before anything goes out over Chromium's network stack,
+  // so not even the first window's lookups leave as plaintext DNS.
+  initSecureDns({ loadSettings, onSettingsChanged });
 
   const defaultSession = session.defaultSession;
   await defaultSession.clearCache();

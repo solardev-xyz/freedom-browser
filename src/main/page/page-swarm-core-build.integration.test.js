@@ -395,7 +395,11 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
       isMainBrowserWindow: () => false,
       getLastFocusedMainWindow: () => null,
     }));
-    mock('ant-manager.js', () => ({ restartingUrl: () => null }));
+    mock('ant-manager.js', () => ({
+      restartingUrl: () => null,
+      isNodeSettled: () => true,
+      waitForNodeSettled: async () => true,
+    }));
     mock('core/dweb-verify.js', () => ({ dwebVerifier: () => null }));
     mock('core/naming.js', () => ({ namingDriver: () => null }));
     mock('fs-offload.js', () => ({}));

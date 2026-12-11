@@ -46,11 +46,19 @@ describe('stamp-service', () => {
         usable: true,
         pending: false,
         isMutable: true,
-        sizeBytes: 5368709120,
-        remainingBytes: 4000000000,
+        sizeBytes: 7_730_000_000,
+        remainingBytes: 5_758_850_000,
         usagePercent: 26,
         ttlSeconds: 2592000,
         expiresApprox: null,
+      });
+    });
+
+    test("sizes a batch by Swarm's table for its depth, not the batch's own older figure (#1257)", () => {
+      const batch = makeBatch({ depth: 20, usage: 0.5 });
+      expect(normalizeBatch(batch)).toMatchObject({
+        sizeBytes: 687_620_000,
+        remainingBytes: 343_810_000,
       });
     });
 
@@ -62,6 +70,8 @@ describe('stamp-service', () => {
     test('reads an ID that is not a string, or a size, usage or duration that is not a plain number, as none', () => {
       const batch = makeBatch({
         batchID: { toHex: () => 'def456' },
+        // Outside Swarm's table, so the size is the batch's own.
+        depth: 41,
         size: { toBytes: () => 1000 },
         remainingSize: '500',
         usage: '0.5',
@@ -70,7 +80,7 @@ describe('stamp-service', () => {
 
       expect(normalizeBatch(batch)).toEqual({
         batchId: '',
-        depth: 22,
+        depth: 41,
         usable: true,
         pending: false,
         isMutable: false,

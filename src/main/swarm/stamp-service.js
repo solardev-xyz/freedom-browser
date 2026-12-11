@@ -18,6 +18,7 @@
 
 const { ipcMain } = require('electron');
 const { isPendingStamp } = require('./swarm-service');
+const { usableBytesForDepth } = require('./batch-sizes');
 const log = require('electron-log');
 
 /**
@@ -31,10 +32,17 @@ const log = require('electron-log');
  */
 function normalizeBatch(batch, raw = null) {
   const plainNumber = (value) => (typeof value === 'number' ? value : 0);
-  const sizeBytes = plainNumber(batch.size);
-  const remainingBytes = plainNumber(batch.remainingSize);
-  const ttlSeconds = plainNumber(batch.duration);
   const usageRaw = plainNumber(batch.usage);
+  // The size the storage plans quote for this depth (batch-sizes.js, #1257).
+  // The core's own figures come from an older, smaller table, so a batch
+  // bought as "up to 688 MB" would list as less. They stay the fallback for
+  // a depth outside the table.
+  const usableBytes = usableBytesForDepth(batch.depth);
+  const sizeBytes = usableBytes ?? plainNumber(batch.size);
+  const remainingBytes = usableBytes
+    ? Math.ceil(usableBytes * (1 - usageRaw))
+    : plainNumber(batch.remainingSize);
+  const ttlSeconds = plainNumber(batch.duration);
   const batchId = typeof batch.batchID === 'string' ? batch.batchID : '';
 
   return {

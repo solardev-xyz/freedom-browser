@@ -576,6 +576,7 @@ function createSwarmDispatchers(deps = {}) {
     });
   }
 
+  /** `eager`: a requestAccess's check (connecting), else another call's. */
   async function refreshManifest(context, keyless, eager) {
     const { requester } = context;
     let result;
@@ -599,8 +600,16 @@ function createSwarmDispatchers(deps = {}) {
     };
     const signal = context.signal;
     signal?.addEventListener?.('abort', release, { once: true });
+    const connectedBefore = Boolean(getPermission(requester.key));
     try {
-      return await decideConsent(context, keyless, result);
+      const outcome = await decideConsent(context, keyless, result);
+      // The sheet connected the site ("Allow all" or "ask each time") on
+      // another call than a requestAccess, which tells its pages itself: told
+      // here, as the connect prompt's are (#1158).
+      if (outcome.ok && !eager && !connectedBefore && getPermission(requester.key)) {
+        context.afterAnswer(() => announce(context, 'connect'));
+      }
+      return outcome;
     } finally {
       signal?.removeEventListener?.('abort', release);
       release();
