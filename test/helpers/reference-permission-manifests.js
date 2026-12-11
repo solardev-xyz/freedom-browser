@@ -3,7 +3,9 @@
 // (acd434535f64a24a6932140279870bb76e068500, the SWM-6 to SWM-9 plan's
 // reference; the same text as at dea09d2f, the commit freedom-core's
 // vectors/swarm.json records as meta.freedomBrowserCommit), verbatim but for
-// its require paths. Its feed store is the reference's
+// its require paths and the signing capability's detail, which main's #1153
+// changed (the core's text from freedom-core #667, whose vectors patch the
+// same line). Its feed store is the reference's
 // (reference-feed-store.js). It is how a build on the JS Swarm backend, or
 // one from before SWM-7's flip, reads and writes swarm-manifest-grants.json
 // and its projections onto the Swarm grants: for the simulated core of the
@@ -48,7 +50,10 @@ const CAPABILITY_KEYS = ['publish', 'feeds', 'signing', 'messaging'];
 const CAPABILITY_META = {
   publish: { label: 'Publish content', detail: 'Use your postage stamps and bandwidth.' },
   feeds: { label: 'Manage feeds', detail: 'Create and update app feeds without repeated approval.' },
-  signing: { label: 'Sign Swarm content', detail: 'Use an app-scoped publisher identity.' },
+  signing: {
+    label: 'Sign Swarm content',
+    detail: 'Use an app-scoped publisher identity and this site’s encryption key.',
+  },
   messaging: { label: 'Send and receive messages', detail: 'Use PSS and GSOC messaging.' },
 };
 const PROJECTIONS = {

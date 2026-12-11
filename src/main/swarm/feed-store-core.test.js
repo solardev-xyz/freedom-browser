@@ -49,6 +49,11 @@ jest.mock('../identity-manager', () => ({
     if (!mockVault.unlocked) throw new Error('Vault must be unlocked to derive publisher keys');
     return `0xPublisher${index}`;
   },
+  // A site's own key number n (#1155).
+  getSitePublisherAddress: async (site, index) => {
+    if (!mockVault.unlocked) throw new Error('Vault must be unlocked to derive publisher keys');
+    return `0xSite${index}:${site}`;
+  },
   getDerivedWallets: async () => [],
 }));
 
@@ -364,8 +369,10 @@ describe("page-swarm.js's feed prompt on the core's feed store", () => {
     return { state, first, second };
   }
 
+  // A site's new key is its own next number (#1155): only an identity the
+  // site itself makes meanwhile, from its settings, takes it.
   const takeKey = () =>
-    mockHandlers[IPC.SWARM_CREATE_APP_SCOPED_IDENTITY]({}, 'other.eth', { activate: true });
+    mockHandlers[IPC.SWARM_CREATE_APP_SCOPED_IDENTITY]({}, KEY, { activate: true });
 
   test.each([
     [
@@ -386,7 +393,7 @@ describe("page-swarm.js's feed prompt on the core's feed store", () => {
         // The second request: the site's rule answers it.
         'shell hasFeedGrant',
       ],
-      { activeIdentityId: 'app-scoped:1', feedGranted: true },
+      { activeIdentityId: 'app-scoped:site:1', feedGranted: true },
     ],
     [
       "the Ant wallet's identity",

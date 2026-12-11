@@ -33,6 +33,9 @@ jest.mock('./core-process', () => ({ getCoreClient: jest.fn(() => null) }));
 jest.mock('../identity-manager', () => ({
   getBeeWalletAddress: async () => '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0',
   getPublisherAddress: async (index) => `0x${String(index + 1).padStart(40, '0')}`,
+  // A site's own key number n (#1155): its own address, one per site and n.
+  getSitePublisherAddress: async (site, index) =>
+    `0x${Buffer.from(`${site}#${index}`).toString('hex').slice(0, 40).padEnd(40, '0')}`,
   getDerivedWallets: () => [],
 }));
 
@@ -481,8 +484,9 @@ describe('the simulated core, on the reference modules', () => {
       index: 0,
       options: { activate: true },
     });
-    // createAppScopedIdentityAt's own answer: the site's entry.
-    expect(created).toMatchObject({ activeIdentityId: 'app-scoped:0', publisherKeyIndex: 0 });
+    // createAppScopedIdentityAt's own answer: the site's entry, its new
+    // identity the site's own key number 0 (#1155).
+    expect(created).toMatchObject({ activeIdentityId: 'app-scoped:site:0', publisherKeyIndex: null });
     expect(await sim.stores.identities('grantFeedAccess', { key })).toBeUndefined();
     expect(await sim.stores.identities('hasFeedGrant', { key })).toBe(true);
     const state = await sim.stores.identities(
@@ -492,15 +496,15 @@ describe('the simulated core, on the reference modules', () => {
     );
     expect(state).toMatchObject({
       origin: key,
-      activeIdentityId: 'app-scoped:0',
+      activeIdentityId: 'app-scoped:site:0',
       feedGranted: true,
     });
-    expect(state.identities.find((i) => i.id === 'app-scoped:0').owner).toBe(
-      `0x${'1'.padStart(40, '0')}`
+    expect(state.identities.find((i) => i.id === 'app-scoped:site:0').owner).toBe(
+      `0x${Buffer.from(`${key}#0`).toString('hex').slice(0, 40).padEnd(40, '0')}`
     );
     const file = JSON.parse(fs.readFileSync(path.join(root, 'swarm-feeds.json'), 'utf8'));
     expect(file.origins[key]).toMatchObject({
-      activeIdentityId: 'app-scoped:0',
+      activeIdentityId: 'app-scoped:site:0',
       feedGranted: true,
     });
     expect(sim.references().feeds.getOriginEntry(key).feedGranted).toBe(true);
