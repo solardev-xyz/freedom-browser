@@ -9,6 +9,8 @@ const fs = require('fs');
 
 const repoRoot = path.resolve(__dirname, '..');
 const { closeApp } = require('./close-app');
+const { chromeWindow } = require('./chrome-window');
+const { freedomPath } = require('../test/helpers/freedom-path');
 
 const VAULT_PASSWORD = 'Freedom-E2E-Passphrase-2026!';
 const NEW_VAULT_PASSWORD = 'Freedom-E2E-Changed-2026!';
@@ -39,7 +41,7 @@ const test = base.extend({
       fs.mkdirSync(dir, { recursive: true });
     }
     fs.writeFileSync(
-      path.join(dirs.userData, 'settings.json'),
+      freedomPath(dirs.userData, 'settings.json'),
       JSON.stringify({
         enableIdentityWallet: true,
         startAntAtLaunch: false,
@@ -77,7 +79,7 @@ const test = base.extend({
   },
 
   window: async ({ electronApp }, use) => {
-    const window = await electronApp.firstWindow();
+    const window = await chromeWindow(electronApp);
     await window.waitForLoadState('domcontentloaded');
     await use(window);
   },
