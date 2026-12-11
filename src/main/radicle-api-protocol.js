@@ -54,7 +54,8 @@
  *   for `busy`, `stopped` and `quarantined`, 504 for `deadline` (deviation
  *   `read-deadline`); any other failure is 404 or 500 by today's message
  *   test. The listing's and the node endpoints' failures keep today's 500
- *   and 503.
+ *   and 503. On `rad:`, a failure to read a repository's visibility is an
+ *   absent repository's 404 (`REPO_BLIND_CODES`).
  * - **Texts:** `rad:` answers main's fixed text for each failure, never the
  *   service's message (#1050); `radapi:` keeps the message for the
  *   internal viewer. Logs redact the RID, the path and the message.
@@ -484,6 +485,25 @@ function serviceStatus(err) {
   }
 }
 
+/**
+ * The failures of `repo_info` that say nothing about the repository: the
+ * request's, the read's or the service's own, which a RID this node doesn't
+ * hold meets too. Any other is an absent repository's 404 on `rad:`. A
+ * stored private repository that is quarantined, or whose identity document
+ * can't be read, would otherwise answer apart from an absent one (R-2). Only
+ * the answer is made equal, not its timing.
+ */
+const REPO_BLIND_CODES = new Set([
+  'invalid_argument',
+  'busy',
+  'stopped',
+  'cancelled',
+  'radicle_unavailable',
+  'stale_generation',
+  'deadline',
+  'timeout',
+]);
+
 /** What `rad:` answers for `err` with `status`: main's fixed text, never
  * the service's (see SERVICE_PUBLIC_ERRORS). */
 function servicePublicError(err, status, op) {
@@ -546,8 +566,18 @@ async function serveServiceRepoApi(
           read
         );
       } catch (err) {
-        if (serviceStatus(err) === 404) return reply(REPO_NOT_FOUND, 404);
-        throw err;
+        if (REPO_BLIND_CODES.has(err?.code)) throw err;
+        if (serviceStatus(err) !== 404) {
+          // PRIVATE MODE GUARD: as the shared log site below.
+          log.warn(
+            '[radapi]',
+            redactForLog(rid),
+            redactForLog(apiPath),
+            '→',
+            redactForLog(err?.message)
+          );
+        }
+        return reply(REPO_NOT_FOUND, 404);
       }
       if (!visible) return reply(REPO_NOT_FOUND, 404);
     }

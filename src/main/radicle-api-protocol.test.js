@@ -720,11 +720,57 @@ describe('radapi protocol', () => {
     }
   );
 
-  test('other repo_info failures are still 500s, and radapi: still serves private repos', async () => {
-    failures.repo_info = serviceError('failed', 'storage is locked');
-    expect((await serveRepoApi(RID, '')).status).toBe(500);
+  // #957, R1-M2: a stored private repo that is quarantined, or whose identity
+  // document can't be read, must not answer apart from an absent RID's 404.
+  test.each([
+    ['', 'failed', `identity document of ${RID} is corrupt: storage is locked`],
+    ['/issues', 'failed', `identity document of ${RID} is corrupt: storage is locked`],
+    ['/issues', 'quarantined', `${RID} is quarantined: Radicle couldn't repair it`],
+    ['/issues', 'too_large', 'the reply is too large'],
+    ['/issues', undefined, 'boom'],
+  ])("rad:%s answers a repo_info '%s' as an absent repository", async (apiPath, code, text) => {
+    const shape = async (response) => ({
+      status: response.status,
+      headers: [...response.headers.entries()].sort(),
+      body: await response.text(),
+    });
+    failures.repo_info = serviceError(code, text);
+    const failed = await shape(await serveRepoApi(RID, apiPath));
+    failures.repo_info = serviceError('not_found', `repository ${RID} not found`);
+    expect(failed).toEqual(await shape(await serveRepoApi(RID, apiPath)));
+    expect(failed.status).toBe(404);
     expect(embedded.callStream).not.toHaveBeenCalled();
+  });
 
+  // These say nothing of the repository: an absent RID meets them too.
+  test.each([
+    ['busy', 503],
+    ['stopped', 503],
+    ['radicle_unavailable', 503],
+    ['deadline', 504],
+  ])("a repo_info '%s' keeps its own status", async (code, status) => {
+    failures.repo_info = serviceError(code, 'x');
+    expect((await serveRepoApi(RID, '')).status).toBe(status);
+  });
+
+  test('logs a hidden repo_info failure, redacted in a private window', async () => {
+    const log = require('./logger');
+    const { runWithPrivateLogContext } = require('./private/private-log-context');
+    const failure = () => serviceError('failed', `identity of ${RID} unreadable`);
+    log.warn.mockClear();
+
+    failures.repo_info = failure();
+    await serveRepoApi(RID, '/issues');
+    failures.repo_info = failure();
+    await runWithPrivateLogContext(true, () => serveRepoApi(RID, '/issues'));
+
+    expect(log.warn.mock.calls.filter((call) => call[0] === '[radapi]')).toEqual([
+      ['[radapi]', RID, '/issues', '→', `identity of ${RID} unreadable`],
+      ['[radapi]', '<private>', '<private>', '→', '<private>'],
+    ]);
+  });
+
+  test('radapi: still serves private repos', async () => {
     collected.repo_info = { visibility: { type: 'private' } };
     embedded.callScoped.mockClear();
     const served = await serveRepoApi(RID, '', { allowPrivate: true });
