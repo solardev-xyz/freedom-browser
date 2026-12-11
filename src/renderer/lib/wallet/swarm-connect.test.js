@@ -69,6 +69,8 @@ const elementIds = [
   'swarm-publish-name',
   'swarm-publish-paths-row',
   'swarm-publish-paths',
+  'swarm-publish-owner-row',
+  'swarm-publish-owner',
   'swarm-publish-reject',
   'swarm-publish-confirm',
   'swarm-publish-auto-approve',
@@ -636,6 +638,52 @@ describe('main\'s Swarm prompts in the chrome', () => {
     renderer.close('p3');
     expect(ctx.elements['sidebar-swarm-publish-approve'].classList.contains('hidden')).toBe(true);
     expect(global.window.pagePrompts.decide).toHaveBeenCalledTimes(2);
+  });
+
+  test('swarm.publish: a page-signed SOC names its signer, and the next prompt hides it (#647)', async () => {
+    const ctx = await loadSwarmConnect();
+    const renderer = ctx.pagePromptRenderers.pagePromptRenderer('swarm.publish');
+    const owner = `0x${'ab'.repeat(20)}`;
+    renderer.show({
+      handle: 's1',
+      guest: 7,
+      kind: 'swarm.publish',
+      site: SITE,
+      view: { method: 'swarm_publishSingleOwnerChunk', kind: 'soc', size: 5, owner },
+    });
+    expect(ctx.elements['swarm-publish-type'].textContent).toBe('Single Owner Chunk');
+    expect(ctx.elements['swarm-publish-size'].textContent).toBe('5 B');
+    expect(ctx.elements['swarm-publish-owner'].textContent).toBe(owner);
+    expect(ctx.elements['swarm-publish-owner-row'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['swarm-publish-name-row'].classList.contains('hidden')).toBe(true);
+    await armPrompt();
+    await ctx.elements['swarm-publish-confirm'].fire('click');
+    expect(global.window.pagePrompts.decide).toHaveBeenLastCalledWith('s1', true, {
+      alwaysAllow: false,
+    });
+
+    // Main left the owner out (not one the method accepts): no row.
+    renderer.show({
+      handle: 's2',
+      guest: 7,
+      kind: 'swarm.publish',
+      site: SITE,
+      view: { method: 'swarm_publishSingleOwnerChunk', kind: 'soc', size: 5 },
+    });
+    expect(ctx.elements['swarm-publish-type'].textContent).toBe('Single Owner Chunk');
+    expect(ctx.elements['swarm-publish-owner-row'].classList.contains('hidden')).toBe(true);
+    renderer.close('s2');
+
+    renderer.show({
+      handle: 's3',
+      guest: 7,
+      kind: 'swarm.publish',
+      site: SITE,
+      view: { method: 'swarm_publishChunk', kind: 'chunk', size: 40 },
+    });
+    expect(ctx.elements['swarm-publish-type'].textContent).toBe('Swarm chunk');
+    expect(ctx.elements['swarm-publish-owner-row'].classList.contains('hidden')).toBe(true);
+    renderer.close('s3');
   });
 
   test('swarm.feed: main\'s identities and owners show, with no unlock asked; Allow answers the handle with the pick and "always allow", writing nothing itself', async () => {

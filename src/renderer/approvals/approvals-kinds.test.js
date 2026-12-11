@@ -122,6 +122,12 @@ const VIEWS = {
   'swarm.publish:files': { method: 'swarm_publishFiles', kind: 'files', count: 5, size: 2048, paths: ['index.html', 'a.css', 'b.js'] },
   'swarm.publish:data': { method: 'swarm_publishData', kind: 'data', size: 12, contentType: 'text/plain', name: 'note.txt' },
   'swarm.publish:chunk': { method: 'swarm_publishChunk', kind: 'chunk', size: 4096 },
+  'swarm.publish:soc': {
+    method: 'swarm_publishSingleOwnerChunk',
+    kind: 'soc',
+    size: 5,
+    owner: OTHER,
+  },
   'swarm.messaging': { method: 'swarm_sendPss', grantMode: false, topic: 'chat', size: 64 },
   'swarm.feed': {
     method: 'swarm_writeSingleOwnerChunk',
@@ -531,6 +537,19 @@ describe('what each template shows and sends', () => {
     expect(grant.heading).toBe('Messaging Access');
     expect(inputs(grant.body, 'checkbox')).toEqual([]);
     expect(grant.form.choices()).toEqual({});
+  });
+
+  test('swarm.publish: a page-signed SOC names its signer when main shows one (#647)', () => {
+    const texts = (body) => body.all().map((n) => n.text);
+    const signed = render('swarm.publish', VIEWS['swarm.publish:soc']);
+    expect(texts(signed.body)).toEqual(
+      expect.arrayContaining(['Single Owner Chunk', 'Owner', OTHER])
+    );
+    expect(signed.form.choices()).toEqual({ alwaysAllow: false });
+    const { owner: _owner, ...unnamed } = VIEWS['swarm.publish:soc'];
+    expect(texts(render('swarm.publish', unnamed).body)).not.toContain('Owner');
+    const off = { ...VIEWS['swarm.publish:soc'], owner: 'ab'.repeat(20) };
+    expect(checkMessage(message('swarm.publish', off)).valid).toBe(false);
   });
 
   test('swarm.feed: an identity main offers; a shared one never writes a raw chunk', () => {

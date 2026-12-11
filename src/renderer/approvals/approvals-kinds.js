@@ -500,6 +500,15 @@
       record({ method: oneOf('swarm_publishFiles'), kind: oneOf('files'), count: SIZE, size: SIZE, paths: list(3, text(100)) }),
       record({ method: oneOf('swarm_publishChunk'), kind: oneOf('chunk'), size: SIZE }),
       record(
+        {
+          method: oneOf('swarm_publishSingleOwnerChunk'),
+          kind: oneOf('soc'),
+          size: SIZE,
+          owner: text(42, { pattern: ADDRESS }),
+        },
+        { optional: ['owner'] }
+      ),
+      record(
         { method: oneOf('swarm_publishData'), kind: oneOf('data'), size: SIZE, contentType: text(256), name: text(256) },
         { optional: ['contentType', 'name'] }
       )
@@ -514,6 +523,10 @@
         body.append(ui.page('Files', `${view.paths.join(', ')}${more > 0 ? ` …and ${more} more` : ''}`));
       } else if (view.kind === 'chunk') {
         body.append(ui.own('Type', 'Swarm chunk'), ui.own('Size', formatBytes(view.size)));
+      } else if (view.kind === 'soc') {
+        body.append(ui.own('Type', 'Single Owner Chunk'), ui.own('Size', formatBytes(view.size)));
+        // The key the page signed it with; Freedom signs nothing.
+        if (view.owner !== undefined) body.append(ui.page('Owner', view.owner, { mono: true }));
       } else {
         body.append(
           view.contentType === undefined ? ui.own('Type', 'unknown') : ui.page('Type', view.contentType),

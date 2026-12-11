@@ -44,6 +44,8 @@ let swarmPublishNameRow;
 let swarmPublishName;
 let swarmPublishPathsRow;
 let swarmPublishPaths;
+let swarmPublishOwnerRow;
+let swarmPublishOwner;
 let swarmPublishRejectBtn;
 let swarmPublishConfirmBtn;
 let swarmPublishAutoApproveCheckbox;
@@ -196,6 +198,8 @@ export function initSwarmConnect() {
   swarmPublishName = document.getElementById('swarm-publish-name');
   swarmPublishPathsRow = document.getElementById('swarm-publish-paths-row');
   swarmPublishPaths = document.getElementById('swarm-publish-paths');
+  swarmPublishOwnerRow = document.getElementById('swarm-publish-owner-row');
+  swarmPublishOwner = document.getElementById('swarm-publish-owner');
   swarmPublishRejectBtn = document.getElementById('swarm-publish-reject');
   swarmPublishConfirmBtn = document.getElementById('swarm-publish-confirm');
   swarmPublishAutoApproveCheckbox = document.getElementById('swarm-publish-auto-approve');
@@ -526,6 +530,12 @@ function setupSwarmPublishScreen() {
 function presentPageUploadView(view) {
   const count = Number.isSafeInteger(view.count) ? view.count : 0;
   const size = Number.isSafeInteger(view.size) ? view.size : 0;
+  // A page-signed SOC names the key it was signed with; Freedom signs nothing.
+  if (swarmPublishOwnerRow && swarmPublishOwner) {
+    const owner = view.kind === 'soc' && typeof view.owner === 'string' ? view.owner : '';
+    swarmPublishOwner.textContent = owner;
+    swarmPublishOwnerRow.classList.toggle('hidden', !owner);
+  }
   if (view.kind === 'files') {
     if (swarmPublishType) swarmPublishType.textContent = `${count} file${count !== 1 ? 's' : ''}`;
     if (swarmPublishSize) swarmPublishSize.textContent = formatBytes(size);
@@ -540,7 +550,13 @@ function presentPageUploadView(view) {
   }
   if (swarmPublishType) {
     swarmPublishType.textContent =
-      view.kind === 'chunk' ? 'Swarm chunk' : (typeof view.contentType === 'string' ? view.contentType : 'unknown');
+      view.kind === 'soc'
+        ? 'Single Owner Chunk'
+        : view.kind === 'chunk'
+          ? 'Swarm chunk'
+          : typeof view.contentType === 'string'
+            ? view.contentType
+            : 'unknown';
   }
   if (swarmPublishSize) swarmPublishSize.textContent = formatBytes(size);
   if (swarmPublishNameRow && swarmPublishName) {
