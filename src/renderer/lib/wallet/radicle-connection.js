@@ -24,7 +24,7 @@ import { walletState, registerScreenHider, hideAllSubscreens } from './wallet-st
 import { isSignatureInFlight } from './signature-flight.js';
 import { open as openSidebarPanel, isVisible as isSidebarVisible } from '../sidebar.js';
 import { getPermissionKey } from '../origin-utils.js';
-import { getActivePageUrl } from '../dapp-provider.js';
+import { getActiveDisplayUrl } from '../dapp-provider.js';
 
 const WRITES_ON_NOTE =
   'On: this site publishes issues, comments and state changes as you without asking, ' +
@@ -100,7 +100,8 @@ async function readWritesRule(key) {
 }
 
 /**
- * Update the banner for the visible tab's committed page. A caller's
+ * Update the banner for the visible tab's committed page, by the identity
+ * main keys its grants under (a DNS-named site over IPNS by its name). A caller's
  * `permissionKey` names the site whose state changed and is only a refresh
  * hint, ignored unless it is the visible tab's own key (as in
  * updateSwarmConnectionBanner).
@@ -108,7 +109,7 @@ async function readWritesRule(key) {
 export async function updateRadicleConnectionBanner(permissionKey = null) {
   if (!banner) return;
 
-  const activeKey = getPermissionKey(getActivePageUrl());
+  const activeKey = getPermissionKey(getActiveDisplayUrl());
   if (permissionKey && permissionKey !== activeKey) return;
 
   const hide = () => {
@@ -127,7 +128,7 @@ export async function updateRadicleConnectionBanner(permissionKey = null) {
     console.error('[RadicleConnection] Failed to check connection:', err);
   }
   // The visible tab may have changed while main answered.
-  if (getPermissionKey(getActivePageUrl()) !== activeKey) return;
+  if (getPermissionKey(getActiveDisplayUrl()) !== activeKey) return;
 
   if (!permission) {
     hide();

@@ -78,7 +78,7 @@ async function load({ viewMode = 'identity', activeUrl = ORIGIN, rule = true } =
   }));
   jest.doMock('./signature-flight.js', () => ({ isSignatureInFlight: () => false }));
   jest.doMock('../sidebar.js', () => ({ open: openSidebarPanel, isVisible: () => true }));
-  jest.doMock('../dapp-provider.js', () => ({ getActivePageUrl: () => state.activeUrl }));
+  jest.doMock('../dapp-provider.js', () => ({ getActiveDisplayUrl: () => state.activeUrl }));
 
   const mod = await import('./radicle-connection.js');
   mod.initRadicleConnection();
