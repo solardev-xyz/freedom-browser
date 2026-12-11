@@ -226,7 +226,11 @@ const SENT_NOT_CONFIRMED = Object.freeze([
 function classifyChainFailure(res, kind) {
   if (res?.status !== 502 || typeof res.message !== 'string') return 'failed';
   const { message } = res;
-  if (/transaction reverted/i.test(message)) return 'failed';
+  // Mined and failed: nothing it would have done happened. Since Ant v0.5.81
+  // (freedom-hq/ant#364) a receipt that used its whole gas limit reads
+  // "transaction ran out of gas: …", and one within 1/64 of it "transaction
+  // reverted after using …".
+  if (/transaction (?:reverted|ran out of gas)\b/i.test(message)) return 'failed';
   const split = message.indexOf(': ');
   let step = split === -1 ? message : message.slice(0, split);
   let cause = split === -1 ? '' : message.slice(split + 2);
