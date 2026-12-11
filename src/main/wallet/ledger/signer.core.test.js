@@ -626,7 +626,7 @@ describe('on the core', () => {
   });
 
   test.each([
-    ['an empty message', 'LEDGER_EMPTY_MESSAGE', "A Ledger can't sign an empty message. Nothing was sent.", (signer) => signer.signMessage('0x')],
+    ['an empty message', -32602, 'Empty messages cannot be signed', (signer) => signer.signMessage('0x')],
     [
       'an array suffix written uint8[02]',
       'LEDGER_TYPE_NOT_CANONICAL',

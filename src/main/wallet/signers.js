@@ -48,6 +48,7 @@ const {
   signingAuthorization,
   confirmationError,
 } = require('./signing-confirmation');
+const { assertSignableMessage } = require('../../shared/personal-message');
 
 /**
  * @typedef {Object} Signer
@@ -568,6 +569,9 @@ function getSigner(walletIndex, authorized = {}) {
     signTransaction: async (tx) => backend.signTransaction(tx),
     // async: a malformed input rejects like any other signing failure.
     signMessage: async (message) => {
+      // One gate for every backend: malformed hex would sign a truncated
+      // prefix, and an empty message signs the same bytes for every site.
+      assertSignableMessage(message);
       const normalized = normalizeMessage(message);
       return backend.signMessage(normalized, jobOf(authorized?.confirmation?.payload));
     },

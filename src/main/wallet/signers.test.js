@@ -1574,3 +1574,39 @@ describe("getSigner: the caller's last check, right before the signature", () =>
     expect(coreCalls('sign.transaction')).toEqual([]);
   });
 });
+
+describe('personal_sign input validation (every backend)', () => {
+  const INVALID = [
+    ['empty text', ''],
+    ['empty hex', '0x'],
+    ['odd-length hex', '0xabc'],
+    ['non-hex characters', '0xdeadZZbeef'],
+    ['no hex digits', '0xhello'],
+  ];
+
+  test.each(INVALID)('the vault backend refuses %s before the core is asked', async (_label, message) => {
+    mockGetWalletRecord.mockReturnValue({ index: 0, type: 'mnemonic' });
+    await expect(getSigner(0).signMessage(message)).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringMatching(/Empty messages cannot be signed|Invalid hex message/),
+    });
+    expect(mockCore.calls).toEqual([]);
+  });
+
+  test.each(INVALID)(
+    'the remote backend refuses %s before the phone call',
+    async (_label, message) => {
+      mockRemoteBackend.signMessage.mockReset();
+      mockGetWalletRecord.mockReturnValue({ index: 4, type: 'remote' });
+      await expect(getSigner(4).signMessage(message)).rejects.toThrow(
+        /Empty messages cannot be signed|Invalid hex message/
+      );
+      expect(mockRemoteBackend.signMessage).not.toHaveBeenCalled();
+    }
+  );
+
+  test('valid hex and plain text still reach the backend unchanged', async () => {
+    await expect(getSigner(0).signMessage('0xdeadbeef')).resolves.toMatch(/^0x/);
+    await expect(getSigner(0).signMessage('hello freedom')).resolves.toMatch(/^0x/);
+  });
+});
