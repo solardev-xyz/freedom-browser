@@ -450,3 +450,92 @@ describe('Swarm reads through main (freedom-core design 0011, PRQ-7a)', () => {
     expect(await answer).toEqual({ gone: true });
   });
 });
+
+describe('connect after a permission manifest sheet (#1158)', () => {
+  const SITE = 'https://notes.example';
+  const doc = (navigation) =>
+    Object.freeze({
+      guest: navigation,
+      window: 1,
+      frame: 1,
+      navigation,
+      url: `${SITE}/`,
+      key: SITE,
+      transportKey: SITE,
+      topKey: SITE,
+    });
+
+  /** One call of `method` whose manifest check asks, the user picking `outcome`. */
+  async function call(method, { outcome = 'individual', connected = false } = {}) {
+    let grant = connected ? { origin: SITE } : null;
+    const sent = [];
+    const afterAnswer = [];
+    const dispatchers = createSwarmDispatchers({
+      identityWalletEnabled: () => true,
+      getPermission: () => grant,
+      checkManifest: async () => ({ kind: 'consent', token: 't', model: { origin: SITE } }),
+      decideManifest: async (_key, _token, picked) => {
+        if (picked !== 'deny') grant = { origin: SITE };
+        return { allowed: picked !== 'deny' };
+      },
+      releaseManifest: () => {},
+      updateLastUsed: async () => {},
+      hasFeedGrant: async () => true,
+      getAutoApprove: () => true,
+      isVaultUnlocked: async () => true,
+      execute: async () => ({ result: { connected: true } }),
+      guestContents: () => ({ isDestroyed: () => false }),
+      inCustody: () => false,
+    });
+    const requester = doc(1);
+    const context = {
+      id: 1,
+      requester,
+      provider: 'swarm',
+      method,
+      params: {},
+      isCurrent: () => true,
+      nameHolds: async () => true,
+      keylessOnceUnheld: () => {},
+      holdsKey: () => true,
+      prompt: async (spec) =>
+        spec.kind === 'swarm.manifest'
+          ? { approve: outcome !== 'deny', choices: { outcome } }
+          : { approve: false },
+      pageContext: () => ({ origin: SITE, top_origin: SITE, frame: 1, navigation: 1, agent: false }),
+      signal: new AbortController().signal,
+      afterAnswer: (fn) => afterAnswer.push(fn),
+      liveDocuments: () => [requester, doc(2), { ...doc(3), key: 'https://other.example' }],
+      sendEvent: async (target, event, data) => {
+        sent.push([target.navigation, event, data]);
+        return { ok: true };
+      },
+      onDocumentEnded: () => () => {},
+      copied: () => {},
+    };
+    await dispatchers[`swarm:${method}`](context);
+    for (const fn of afterAnswer) await fn();
+    return sent;
+  }
+
+  const CONNECTED = [
+    [1, 'connect', { origin: SITE }],
+    [2, 'connect', { origin: SITE }],
+  ];
+
+  test.each(['swarm_requestAccess', 'swarm_publishData', 'swarm_createFeed', 'swarm_subscribe'])(
+    'a sheet %s opened that connects the site tells its pages, once',
+    async (method) => {
+      expect(await call(method)).toEqual(CONNECTED);
+      expect(await call(method, { outcome: 'allow' })).toEqual(CONNECTED);
+    }
+  );
+
+  test.each(['swarm_requestAccess', 'swarm_publishData', 'swarm_createFeed', 'swarm_subscribe'])(
+    'a sheet %s opened that is refused, or for a site already connected, tells nothing',
+    async (method) => {
+      expect(await call(method, { outcome: 'deny' })).toEqual([]);
+      expect(await call(method, { connected: true })).toEqual([]);
+    }
+  );
+});

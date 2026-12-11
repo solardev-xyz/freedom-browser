@@ -458,10 +458,9 @@ it serves a [permission manifest](#permission-manifests):
   or messaging grant, no auto-approvals, so each publish, feed write,
   signing or messaging action still prompts as if there were no manifest.
   _Don’t allow_ is `4001`. In both approving cases the call resolves with
-  the usual shape, but **no `connect` event fires**: treat the resolved
-  promise, not the event, as the signal that the origin is connected, and
-  read `swarm_getCapabilities` rather than assuming the manifest's
-  capabilities were granted.
+  the usual shape and the page gets a `connect` event. Read
+  `swarm_getCapabilities` rather than assuming the manifest's capabilities
+  were granted.
 
 #### `swarm_getCapabilities` → capability object (public)
 
@@ -708,11 +707,11 @@ is unknown or not the caller's.
 
 ## Events
 
-| Event        | Payload      | When                                                                                                             |
-| ------------ | ------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `connect`    | `{ origin }` | A `requestAccess` connected the origin (its connect prompt or its manifest sheet); every open page of the origin |
-| `disconnect` | `{ origin }` | The origin's connection was revoked; every open page of the origin                                               |
-| `message`    | see below    | A subscribed message arrived; only the page that subscribed                                                      |
+| Event        | Payload      | When                                                                                         |
+| ------------ | ------------ | -------------------------------------------------------------------------------------------- |
+| `connect`    | `{ origin }` | The origin was connected, by the connect prompt or the manifest sheet; every open page of it |
+| `disconnect` | `{ origin }` | The origin's connection was revoked; every open page of the origin                           |
+| `message`    | see below    | A subscribed message arrived; only the page that subscribed                                  |
 
 ```javascript
 {
