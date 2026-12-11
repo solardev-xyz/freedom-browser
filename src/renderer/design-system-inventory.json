@@ -1,9 +1,9 @@
 {
   "issue": "https://github.com/solardev-xyz/freedom-browser/issues/1198",
   "totals": {
-    "legacyClasses": 212,
-    "oldTokens": 272,
-    "literalSizes": 265,
+    "legacyClasses": 211,
+    "oldTokens": 265,
+    "literalSizes": 264,
     "bareOutlines": 22
   },
   "legacyClasses": {
@@ -43,7 +43,6 @@
       "setup-banner",
       "setup-banner-action",
       "setup-banner-dismiss",
-      "setup-banner-icon",
       "setup-banner-tag"
     ],
     "pages/links.html": [
@@ -324,20 +323,13 @@
     ],
     "pages/home.html": [
       "--bg",
+      "--bg-elev",
       "--dark-only-display",
-      "--home-card",
-      "--home-card-border",
-      "--home-card-border-hover",
-      "--home-card-hover",
       "--home-card-shadow",
-      "--home-card-sheen",
       "--home-control-hover",
-      "--home-teal",
-      "--home-teal-soft",
       "--light-only-display",
       "--shell-bg",
       "--shell-code",
-      "--shell-heading",
       "--shell-link-home",
       "--shell-link-home-bg-hover",
       "--shell-link-home-hover",
@@ -674,10 +666,9 @@
     ],
     "pages/home.html": [
       "border-radius: 10px",
-      "border-radius: 14px",
       "border-radius: 4px",
+      "border-radius: 6px",
       "border-radius: 999px",
-      "border-radius: 9px",
       "font-size: 11px",
       "font-size: 12.5px",
       "font-size: 12px",
