@@ -147,6 +147,34 @@ function isCacheMiss(status, gatewayPath) {
   return status === 404 && gatewayPath.startsWith('/ipns/');
 }
 
+// The gateway answers 404 under /ipns/ both for a name it has no record of
+// and for a path the name's saved content doesn't have. Below the name's
+// root, its root tells them apart: served from the store, the name is saved
+// and the 404 is the content's own, which online IPFS would answer too
+// (#1476's review). Asked on the same cache-only node; any other answer, or
+// none, leaves it a miss.
+const IPNS_ROOT_PROBE_MS = 5_000;
+async function savedNameRoot(backend, gatewayPath) {
+  const [, , name, ...rest] = gatewayPath.split('/');
+  if (!name || rest.join('/').replace(/[?#].*$/, '') === '') return false;
+  const asked = backend.saved.path;
+  try {
+    const root = await backend.request({
+      path: `/ipns/${name}/`,
+      method: 'HEAD',
+      headers: {},
+      signal: AbortSignal.timeout(IPNS_ROOT_PROBE_MS),
+    });
+    root.body?.cancel?.().catch(() => {});
+    return root.status >= 200 && root.status < 400;
+  } catch {
+    return false;
+  } finally {
+    backend.saved.path = asked;
+    backend.saved.unavailable = false;
+  }
+}
+
 /**
  * One request on the cache-only node: the plan's answer, or for a page load
  * the store couldn't serve, the page that says so. That page is main's own
@@ -166,7 +194,8 @@ async function serveSaved(request, backend, { partition, tag, onTrust }) {
   if (
     gatewayPath === null ||
     !navigationLike(request) ||
-    !(unavailable || isCacheMiss(response.status, gatewayPath))
+    !(unavailable || isCacheMiss(response.status, gatewayPath)) ||
+    (!unavailable && response.status === 404 && (await savedNameRoot(backend, gatewayPath)))
   ) {
     if (trust) onTrust?.(trust);
     return response;

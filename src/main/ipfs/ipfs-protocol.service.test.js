@@ -443,6 +443,34 @@ describe('ipfs: IPFS off serves saved content (#30)', () => {
     expect(cacheChildren()[0].sent('ipfs.request')[0].params.path).toBe(`/ipns/${key}/`);
   });
 
+  test("a path a saved name's content does not have stays a 404; an unsaved name's path gets the page", async () => {
+    await stack.manager.stopIpfs();
+    const key = 'k51qzi5uqu5dlvj2baxnqndepeb86cbk3ng7n3i46uzyxzyqj2xjonzllnv0v8';
+    let rootSaved = true;
+    // The gateway's 404 for a missing path; the name's root served from the
+    // store, or not.
+    onRequest = (message, svc) =>
+      message.params?.path === `/ipns/${key}/`
+        ? serve(message, svc, rootSaved ? { status: 200, body: '' } : { status: 404, body: 'not found' })
+        : serve(message, svc, { status: 404, headers: { 'content-type': 'text/plain' }, body: 'no link' });
+    const load = () =>
+      stack.ipns(new Request(`ipns://${key}/missing.html`, { headers: { Accept: NAVIGATION_ACCEPT } }));
+
+    const saved = await load();
+    expect(saved.status).toBe(404);
+    expect(await saved.text()).toBe('no link');
+    const asked = cacheChildren()[0].sent('ipfs.request').map((m) => [m.params.path, m.params.method]);
+    expect(asked).toEqual([
+      [`/ipns/${key}/missing.html`, 'GET'],
+      [`/ipns/${key}/`, 'HEAD'],
+    ]);
+
+    rootSaved = false;
+    const unsaved = await load();
+    expect(unsaved.status).toBe(503);
+    expect(await unsaved.text()).toContain('<title>Not saved on this device</title>');
+  });
+
   test('a path the saved content does not have stays a 404', async () => {
     await stack.manager.stopIpfs();
     onRequest = (message, svc) =>
