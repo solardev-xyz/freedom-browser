@@ -39,6 +39,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('window:fullscreen-changed', handler);
     return () => ipcRenderer.removeListener('window:fullscreen-changed', handler);
   },
+  toggleToolbarsHidden: () => ipcRenderer.send('window:toggle-toolbars-hidden'),
+  onToolbarsHiddenChanged: (callback) => {
+    const handler = (_event, isToolbarsHidden, nativeDrag) =>
+      callback(isToolbarsHidden === true, nativeDrag === true);
+    ipcRenderer.on('window:toolbars-hidden-changed', handler);
+    return () => ipcRenderer.removeListener('window:toolbars-hidden-changed', handler);
+  },
+  revealEdgeBar: () => ipcRenderer.send('window:reveal-edge-bar'),
+  foldEdgeBar: () => ipcRenderer.send('window:reveal-edge-bar', false),
+  dragEdgeBar: (phase) => ipcRenderer.send('window:edge-bar-drag', phase),
+  onEdgeBarChanged: (callback) => {
+    const handler = (_event, revealed) => callback(revealed === true);
+    ipcRenderer.on('window:edge-bar-changed', handler);
+    return () => ipcRenderer.removeListener('window:edge-bar-changed', handler);
+  },
   newWindow: () => ipcRenderer.send('window:new'),
   newPrivateWindow: () => ipcRenderer.send('window:new-private'),
   openUrlInNewWindow: (url) => ipcRenderer.send('window:new-with-url', url),

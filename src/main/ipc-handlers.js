@@ -38,6 +38,12 @@ const { withCoreGate } = require('./core/core-gate');
 const { withIpfsGate } = require('./ipfs/ipfsd-gate');
 const { withRadicleGate } = require('./radicle/radicled-gate');
 const { relaunchArgs } = require('./launch-urls');
+const {
+  toggleToolbarsHidden,
+  revealEdgeBar,
+  foldEdgeBarFromChrome,
+  dragEdgeBar,
+} = require('./browser-fullscreen');
 const { awaitScrollEnd, getSwipeNavigationState } = require('./swipe-navigation');
 
 // Bzz content probes, keyed by probe id. Each entry exposes a promise that
@@ -894,6 +900,26 @@ function registerBaseIpcHandlers(callbacks = {}) {
     if (win) {
       win.setFullScreen(!win.isFullScreen());
     }
+  });
+
+  ipcMain.on(IPC.WINDOW_TOGGLE_TOOLBARS_HIDDEN, (event) => {
+    const win = event.sender.getOwnerBrowserWindow();
+    if (win) toggleToolbarsHidden(win);
+  });
+
+  // `false` folds it (honoured on a Wayland session only, see
+  // browser-fullscreen.js); anything else reveals it.
+  ipcMain.on(IPC.WINDOW_REVEAL_EDGE_BAR, (event, reveal) => {
+    const win = event.sender.getOwnerBrowserWindow();
+    if (!win) return;
+    if (reveal === false) foldEdgeBarFromChrome(win);
+    else revealEdgeBar(win);
+  });
+
+  ipcMain.on(IPC.WINDOW_EDGE_BAR_DRAG, (event, phase) => {
+    if (!['start', 'move', 'end'].includes(phase)) return;
+    const win = event.sender.getOwnerBrowserWindow();
+    if (win) dragEdgeBar(win, phase);
   });
 
   ipcMain.on(IPC.WINDOW_NEW, () => {

@@ -920,6 +920,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   initBrowserFullscreen({
     setSidebarConcealed: setFullscreenConcealed,
     closeMenus: closeAllOverlays,
+    subscribeTabs: subscribeTabPresentation,
   }); // Full screen hides the chrome (#78)
   initNavigation(); // Sets up event handler with tabs module
   initSitePermissionsUi(); // Permission prompt + address-bar indicator

@@ -1419,7 +1419,12 @@ function setAgentFirstMode(nextMode) {
 
 function syncCompactAgentLayout() {
   // Native fullscreen resizes are temporary; preserve the user's pane state.
-  if (document.body.classList.contains('browser-fullscreen')) return;
+  // Hidden toolbars share the `browser-fullscreen` class but leaves the window a
+  // window the user can resize, so the layout keeps following it there.
+  const bodyClasses = document.body.classList;
+  const realFullscreen =
+    bodyClasses.contains('browser-fullscreen') && !bodyClasses.contains('browser-toolbars-hidden');
+  if (realFullscreen) return;
   const compact = agentFirstMode && Number.isFinite(window.innerWidth) && window.innerWidth <= 1100;
   if (compact === compactAgentLayout) return;
   compactAgentLayout = compact;
