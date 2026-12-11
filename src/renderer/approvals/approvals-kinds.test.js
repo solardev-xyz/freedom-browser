@@ -567,6 +567,36 @@ describe('what each template shows and sends', () => {
     expect(feeds.heading).toBe('Feed Access');
   });
 
+  test("swarm.feed: the encryption key's own copy, and the keys main's check read (#991)", () => {
+    const texts = (body) => body.all().map((n) => n.text);
+    const KEY_A = `0x02${'ab'.repeat(32)}`;
+    const { identifier: _identifier, ...signing } = VIEWS['swarm.feed'];
+    const shared = { ...signing, method: 'swarm_deriveSharedSecrets', publicKeys: [KEY_A] };
+    expect(checkMessage(message('swarm.feed', shared)).valid).toBe(true);
+    const one = render('swarm.feed', shared);
+    expect(one.heading).toBe('Encryption Key');
+    expect(texts(one.body)).toEqual(
+      expect.arrayContaining([
+        'wants to use its encryption key',
+        'Shared key with 02abab…abab',
+        'This key belongs to this site only. Using it lets the site read what others encrypted to it.',
+        'Always allow this site to sign and use its encryption key without asking',
+      ])
+    );
+    // No raw chunk, so a shared identity may be picked.
+    expect(inputs(one.body, 'radio').map((r) => r.disabled)).toEqual([false, false]);
+    expect(texts(render('swarm.feed', { ...shared, publicKeys: [KEY_A, KEY_A] }).body)).toContain(
+      'Shared keys with 2 public keys'
+    );
+    const key = render('swarm.feed', { ...signing, method: 'swarm_getEncryptionKey' });
+    expect(key.heading).toBe('Encryption Key');
+    expect(texts(key.body)).toContain('Encryption public key');
+    // A key as main's check never writes one is off the schema.
+    expect(
+      checkMessage(message('swarm.feed', { ...shared, publicKeys: [KEY_A.slice(2)] })).valid
+    ).toBe(false);
+  });
+
   test('swarm.manifest: asking each time unless the user allows all', () => {
     const { body, form } = render('swarm.manifest', VIEWS['swarm.manifest']);
     expect(form.choices()).toEqual({ outcome: 'individual' });

@@ -584,29 +584,67 @@
     'app-scoped': 'App-scoped',
     'user-wallet': 'Ethereum wallet',
   });
+  // The site's own encryption key (#991) shares the signing grant and its
+  // rule, with wording of its own; a shared-secrets request's keys as main's
+  // check writes them.
+  const ENCRYPTION_METHODS = new Set(['swarm_getEncryptionKey', 'swarm_deriveSharedSecrets']);
+  const PUBLIC_KEY = text(132, { pattern: /^0x(?:0[23][0-9a-f]{64}|04[0-9a-f]{128})$/ });
+  const shortPublicKey = (key) => `${key.slice(2, 8)}…${key.slice(-4)}`;
   const swarmFeed = Object.freeze({
     schema: record(
       {
-        method: oneOf('swarm_createFeed', 'swarm_updateFeed', 'swarm_writeFeedEntry', 'swarm_writeSingleOwnerChunk', 'swarm_getSigningIdentity'),
+        method: oneOf(
+          'swarm_createFeed',
+          'swarm_updateFeed',
+          'swarm_writeFeedEntry',
+          'swarm_writeSingleOwnerChunk',
+          'swarm_getSigningIdentity',
+          'swarm_getEncryptionKey',
+          'swarm_deriveSharedSecrets'
+        ),
         mode: oneOf('feeds', 'signing'),
         name: text(64),
         identifier: text(64, { pattern: /^[0-9a-fA-F]{64}$/ }),
+        publicKeys: list(256, PUBLIC_KEY),
         identities: list(256, IDENTITY),
         newIdentity: IDENTITY,
         activeIdentityId: text(128),
       },
-      { optional: ['name', 'identifier'] }
+      { optional: ['name', 'identifier', 'publicKeys'] }
     ),
-    heading: (view) => (view.mode === 'feeds' ? 'Feed Access' : 'Publisher Signing'),
+    heading: (view) =>
+      view.mode === 'feeds'
+        ? 'Feed Access'
+        : ENCRYPTION_METHODS.has(view.method)
+          ? 'Encryption Key'
+          : 'Publisher Signing',
     approve: () => 'Allow',
     render(view, ui, body) {
       const feeds = view.mode === 'feeds';
       const soc = view.method === 'swarm_writeSingleOwnerChunk';
-      body.append(ui.note(feeds ? 'wants to create and manage feeds' : 'wants to use your publisher identity'));
+      const encryption = !feeds && ENCRYPTION_METHODS.has(view.method);
+      body.append(
+        ui.note(
+          feeds
+            ? 'wants to create and manage feeds'
+            : encryption
+              ? 'wants to use its encryption key'
+              : 'wants to use your publisher identity'
+        )
+      );
       if (feeds) {
         body.append(view.name === undefined ? ui.own('Feed name', 'Feed operation') : ui.page('Feed name', view.name));
       } else if (soc) {
         body.append(view.identifier === undefined ? ui.own('Request', 'Single Owner Chunk') : ui.page('Request', `Single Owner Chunk ${view.identifier}`));
+      } else if (view.method === 'swarm_getEncryptionKey') {
+        body.append(ui.own('Request', 'Encryption public key'));
+      } else if (view.method === 'swarm_deriveSharedSecrets') {
+        const keys = view.publicKeys || [];
+        body.append(
+          keys.length === 1
+            ? ui.page('Request', `Shared key with ${shortPublicKey(keys[0])}`)
+            : ui.own('Request', `Shared keys with ${keys.length} public keys`)
+        );
       } else {
         body.append(ui.own('Request', 'Signing identity'));
       }
@@ -614,7 +652,9 @@
         ui.warning(
           feeds
             ? 'Feeds provide stable URLs that this app can update over time. Uses your stamps and bandwidth.'
-            : 'Publisher signing can create Single Owner Chunks and reveal the active publisher owner for this site.'
+            : encryption
+              ? 'This key belongs to this site only. Using it lets the site read what others encrypted to it.'
+              : 'Publisher signing can create Single Owner Chunks and reveal the active publisher owner for this site.'
         )
       );
       const option = (identity, label) => ({
@@ -646,7 +686,7 @@
       const always = ui.checkbox(
         feeds
           ? 'Always allow this site to manage feeds without asking'
-          : 'Always allow this site to use this publisher identity without asking'
+          : 'Always allow this site to sign and use its encryption key without asking'
       );
       body.append(always.element);
       return {

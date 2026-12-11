@@ -454,6 +454,54 @@ describe('Single Owner Chunk prompt under a shared identity (SW-1)', () => {
     );
     expect(ctx.elements['swarm-feed-approve'].disabled).toBe(false);
   });
+
+  test("the encryption key's prompt keeps its own warning under a shared identity (#991)", async () => {
+    for (const method of ['swarm_getEncryptionKey', 'swarm_deriveSharedSecrets']) {
+      const ctx = await showSigning(method, [
+        { id: 'bee-wallet', mode: 'bee-wallet', label: 'Ant wallet identity', shared: true },
+      ]);
+      expect(ctx.elements['swarm-feed-warning'].textContent).toBe(
+        'This key belongs to this site only. Using it lets the site read what others encrypted to it.'
+      );
+      expect(ctx.elements['swarm-feed-approve'].disabled).toBe(false);
+    }
+  });
+
+  test("the encryption key's prompt names the key and the public keys main's view gives (#991)", async () => {
+    const ctx = await loadSwarmConnect();
+    const identities = [
+      {
+        id: 'app-scoped:site:0',
+        mode: 'app-scoped',
+        label: 'App-scoped identity 1',
+        shared: false,
+      },
+    ];
+    const view = {
+      method: 'swarm_deriveSharedSecrets',
+      mode: 'signing',
+      identities,
+      activeIdentityId: identities[0].id,
+    };
+    showPrompt(ctx, 'swarm.feed', 'e1', { ...view, publicKeys: [`0x02${'ab'.repeat(32)}`] });
+    expect(ctx.elements['swarm-feed-title'].textContent).toBe('Encryption Key');
+    expect(ctx.elements['swarm-feed-wants'].textContent).toBe('wants to use its encryption key');
+    expect(ctx.elements['swarm-feed-name'].textContent).toBe('Shared key with 02abab…abab');
+    expect(ctx.elements['swarm-feed-auto-approve-label'].textContent).toBe(
+      'Always allow this site to sign and use its encryption key without asking'
+    );
+    await armPrompt();
+    await ctx.elements['swarm-feed-reject'].fire('click');
+    showPrompt(ctx, 'swarm.feed', 'e2', {
+      ...view,
+      publicKeys: [`02${'ab'.repeat(32)}`, `03${'cd'.repeat(32)}`],
+    });
+    expect(ctx.elements['swarm-feed-name'].textContent).toBe('Shared keys with 2 public keys');
+    await armPrompt();
+    await ctx.elements['swarm-feed-reject'].fire('click');
+    showPrompt(ctx, 'swarm.feed', 'e3', { ...view, method: 'swarm_getEncryptionKey' });
+    expect(ctx.elements['swarm-feed-name'].textContent).toBe('Encryption public key');
+  });
 });
 
 describe('disconnectSwarmApp', () => {

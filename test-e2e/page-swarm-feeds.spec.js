@@ -251,19 +251,21 @@ test('feeds and signing through main: the vault unlocked on main\'s prompt, the 
   await expect(panel.locator('#site')).toHaveText(DAPP);
   await expect(panel.locator('#body input[type="password"]')).toHaveCount(0);
   const [feedPrompt] = await promptsOf(electronApp, 'swarm.feed');
-  const owner0 = await electronApp.evaluate(async (_electron, root) =>
-    process.mainModule.require(`${root}/src/main/identity-manager`).getPublisherAddress(0), repoRoot);
+  // The new identity is the site's own first key (#1155), its owner the
+  // core's.
+  const owner0 = feedPrompt.view.newIdentity.owner;
+  expect(owner0).toMatch(/^0x[0-9a-fA-F]{40}$/);
   expect(feedPrompt.view).toMatchObject({
     method: 'swarm_getSigningIdentity',
     mode: 'signing',
-    newIdentity: { id: 'app-scoped:0', mode: 'app-scoped', owner: owner0, stored: false },
-    activeIdentityId: 'app-scoped:0',
+    newIdentity: { id: 'app-scoped:site:0', mode: 'app-scoped', owner: owner0, stored: false },
+    activeIdentityId: 'app-scoped:site:0',
   });
   expect(feedPrompt.view.identities.map((i) => [i.id, typeof i.owner])).toEqual([['bee-wallet', 'string']]);
   expect(await siteState(electronApp, DAPP)).toMatchObject({ feedGranted: false, activeIdentityId: null });
   await panel.screenshot({ path: test.info().outputPath('page-swarm-feed-prompt.png') });
   await decideInPanel(electronApp, {
-    check: ['Always allow this site to use this publisher identity without asking'],
+    check: ['Always allow this site to sign and use its encryption key without asking'],
     panel,
     windowId,
   });
@@ -274,7 +276,7 @@ test('feeds and signing through main: the vault unlocked on main\'s prompt, the 
   await expect.poll(async () => (await approvalsState(electronApp))[windowId]?.shown ?? null).toBeNull();
   expect(await siteState(electronApp, DAPP)).toMatchObject({
     feedGranted: true,
-    activeIdentityId: 'app-scoped:0',
+    activeIdentityId: 'app-scoped:site:0',
     autoApprove: { signing: true, feeds: false },
   });
 
