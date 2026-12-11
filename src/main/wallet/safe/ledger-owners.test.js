@@ -80,11 +80,12 @@ const mockRecords = {
     deployed: { 100: { verified: true } },
   },
 };
+const mockLedgerChecks = [];
 jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords[index] ?? null,
   getDerivedWallets: async () => Object.values(mockRecords),
   isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
-  recordLedgerAddressCheck: () => {},
+  recordLedgerAddressCheck: (...args) => mockLedgerChecks.push(args),
   recordRemoteAddressCheck: () => {},
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
@@ -445,6 +446,8 @@ describe("main's Safe binding: a Ledger owner's SafeTx", () => {
     world.lane = lane(apdus, { done: () => (world.board = board(true)) });
     const state = await coreSends.signOwner(SAFE_INDEX, LEDGER_INDEX, { safeTxHash: SAFE_TX_HASH });
     expect(state).toMatchObject({ collected: 1, safeTxHash: SAFE_TX_HASH });
+    // The owner's Ledger signed: its record's check is kept (#1065).
+    expect(mockLedgerChecks.splice(0)).toEqual([[LEDGER_INDEX, true]]);
     expect(ledgerRequests('safe.sign_owner').map((m) => [m.context.caller, m.params])).toEqual([
       ['shell', { safe: SAFE_INDEX, owner: LEDGER_INDEX, safe_tx_hash: SAFE_TX_HASH }],
     ]);

@@ -18,6 +18,14 @@
 const { ipcMain } = require('electron');
 const { registerHashOnlyIpc } = require('./hash-only-warning');
 
+/** The Ledger records no device has matched, with their checks, to compare. */
+function uncheckedRecords() {
+  const { getLedgerRecordsToCheck } = require('../../identity-manager');
+  return JSON.stringify(
+    getLedgerRecordsToCheck().map(({ index, addressCheck }) => [index, addressCheck])
+  );
+}
+
 function registerLedgerIpc() {
   registerHashOnlyIpc(ipcMain);
 
@@ -28,14 +36,17 @@ function registerLedgerIpc() {
   //
   // The connected device also checks the Ledger records no device has
   // matched yet (#1065); the ones it doesn't hold come back as
-  // `mismatched`, for the chrome to tell the user. A failed check leaves
-  // them as they were and doesn't fail discovery. Each account comes with
-  // the scheme and index the chrome adds it by (`ledger.add`).
+  // `mismatched`, for the chrome to tell the user, and `updated` says
+  // whether any record's check changed (a match included), so the chrome
+  // reloads its wallet list. A failed check leaves them as they were and
+  // doesn't fail discovery. Each account comes with the scheme and index
+  // the chrome adds it by (`ledger.add`).
   ipcMain.handle('ledger:get-accounts', async (_event, options = {}) => {
     try {
       const { discoverAccounts } = require('./core-accounts');
+      const before = uncheckedRecords();
       const { accounts, mismatched } = await discoverAccounts(options);
-      return { success: true, accounts, mismatched };
+      return { success: true, accounts, mismatched, updated: uncheckedRecords() !== before };
     } catch (err) {
       console.error('[LedgerIPC] Account discovery failed:', err.message);
       return { success: false, error: err.message, code: err.code };

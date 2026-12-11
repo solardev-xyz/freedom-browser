@@ -156,7 +156,7 @@ describe('the wallet list and the Safe screen', () => {
 
   const stubWalletModules = (elementsById = {}) => {
     jest.resetModules();
-    global.window = {};
+    global.window = { addEventListener: () => {} };
     global.document = createDocument({ elementsById });
     const renderDeviceAccountList = jest.fn();
     jest.doMock('./wallet-state.js', () => ({

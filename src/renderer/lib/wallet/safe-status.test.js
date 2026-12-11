@@ -76,7 +76,7 @@ function deferred() {
  * `safe.status`). `marked`: the Safe's record already says deployed on
  * Gnosis.
  */
-async function loadCard({ status = READY, marked = false } = {}) {
+async function loadCard({ status = READY, marked = false, owners, wallets = [] } = {}) {
   jest.resetModules();
   const buttons = {
     'safe-status-activate': createElement('button'),
@@ -97,7 +97,7 @@ async function loadCard({ status = READY, marked = false } = {}) {
   };
   wallet.getSafeStatus.mockResolvedValueOnce(status);
   global.window = { wallet };
-  const safe = { ...SAFE, deployed: marked ? { 100: true } : {} };
+  const safe = { ...SAFE, deployed: marked ? { 100: true } : {}, ...(owners && { owners }) };
   let active = safe;
   // wallet-utils.js's unsettled setups, by wallet index; Send's button is
   // judged from them (send.js), so each re-evaluation records what it saw.
@@ -108,7 +108,7 @@ async function loadCard({ status = READY, marked = false } = {}) {
   });
 
   jest.doMock('./wallet-state.js', () => ({
-    walletState: { derivedWallets: [{ index: 0, name: 'Main Wallet' }] },
+    walletState: { derivedWallets: [{ index: 0, name: 'Main Wallet' }, ...wallets] },
   }));
   jest.doMock('./wallet-utils.js', () => ({
     escapeHtml: (text) => String(text ?? ''),
@@ -160,6 +160,51 @@ afterEach(() => {
   global.window = originalWindow;
   global.document = originalDocument;
   jest.restoreAllMocks();
+});
+
+// A Safe made before new Safes refused them can list a Ledger owner no
+// device has shown to hold its address (#1065).
+describe('a Ledger owner no device has matched', () => {
+  const owner = (addressCheck) => ({
+    owners: [0, 1000001],
+    wallets: [{ index: 1000001, type: 'ledger', name: 'Old <Ledger>', addressCheck }],
+  });
+
+  test.each([
+    ['unchecked', 'not checked on its Ledger yet'],
+    ['mismatched', 'not on the Ledger last connected'],
+  ])('%s: the card warns above the activation', async (check, text) => {
+    const { card } = await loadCard(owner(check));
+    expect(card.innerHTML).toContain('Check this owner before adding funds');
+    expect(card.innerHTML).toContain(text);
+    expect(card.innerHTML).toContain('Receive-only until activated');
+  });
+
+  test('a deployed Safe shows the warning alone', async () => {
+    for (const marked of [true, false]) {
+      const { card } = await loadCard({ ...owner('unchecked'), status: DEPLOYED, marked });
+      expect(card.classList.contains('hidden')).toBe(false);
+      expect(card.innerHTML).toContain('Check this owner before adding funds');
+      expect(card.innerHTML).not.toContain('safe-status-btn');
+    }
+  });
+
+  test('a matched one, or another kind of owner, warns of nothing', async () => {
+    for (const wallets of [
+      owner('matched').wallets,
+      [{ index: 1000001, type: 'remote', name: 'Phone', addressCheck: 'unchecked' }],
+    ]) {
+      const { card } = await loadCard({ owners: [0, 1000001], wallets, status: DEPLOYED, marked: true });
+      expect(card.classList.contains('hidden')).toBe(true);
+    }
+  });
+
+  test('switching to another account drops it', async () => {
+    const { card, refresh, setActive } = await loadCard({ ...owner('unchecked'), status: DEPLOYED, marked: true });
+    setActive({ ...SAFE, index: 8, deployed: { 100: true }, owners: [0] });
+    await refresh();
+    expect(card.innerHTML).not.toContain('Check this owner');
+  });
 });
 
 test('cancel goes back to the card, and Activate is judged again', async () => {

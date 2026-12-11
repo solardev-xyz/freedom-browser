@@ -6,6 +6,9 @@ const mockDiscoverAccounts = jest.fn();
 jest.mock('electron', () => ({ ipcMain: mockIpcMain }));
 jest.mock('./core-accounts', () => ({ discoverAccounts: (...args) => mockDiscoverAccounts(...args) }));
 
+const mockRecords = { list: [] };
+jest.mock('../../identity-manager', () => ({ getLedgerRecordsToCheck: () => mockRecords.list }));
+
 const { registerLedgerIpc } = require('./ipc');
 
 const ACCOUNTS = [{ path: "44'/60'/0'/0/0", address: '0x209693Bc6afc0C5328bA36FaF03C514EF312287C' }];
@@ -14,6 +17,7 @@ beforeAll(() => registerLedgerIpc());
 
 beforeEach(() => {
   mockDiscoverAccounts.mockReset();
+  mockRecords.list = [];
 });
 
 describe('ledger:get-accounts (design 0016: the core drives the Ledger)', () => {
@@ -26,14 +30,27 @@ describe('ledger:get-accounts (design 0016: the core drives the Ledger)', () => 
       success: true,
       accounts,
       mismatched,
+      updated: false,
     });
     expect(mockDiscoverAccounts).toHaveBeenCalledWith({ scheme: 'live', start: 0, count: 1 });
   });
 
   test('no options: discovery gets an empty range, which core-accounts.js reads with its defaults', async () => {
     mockDiscoverAccounts.mockResolvedValue({ accounts: [], mismatched: [] });
-    await expect(mockIpcMain.invoke('ledger:get-accounts')).resolves.toEqual({ success: true, accounts: [], mismatched: [] });
+    await expect(mockIpcMain.invoke('ledger:get-accounts')).resolves.toEqual({ success: true, accounts: [], mismatched: [], updated: false });
     expect(mockDiscoverAccounts).toHaveBeenCalledWith({});
+  });
+
+  test.each([
+    ['a match', []],
+    ['a mismatch', [{ index: 1000001, addressCheck: 'mismatched' }]],
+  ])('%s the check found says the records changed', async (_kind, after) => {
+    mockRecords.list = [{ index: 1000001, addressCheck: 'unchecked' }];
+    mockDiscoverAccounts.mockImplementation(async () => {
+      mockRecords.list = after;
+      return { accounts: [], mismatched: [] };
+    });
+    await expect(mockIpcMain.invoke('ledger:get-accounts')).resolves.toMatchObject({ updated: true });
   });
 
   test('a failure carries its LEDGER_* code and text', async () => {

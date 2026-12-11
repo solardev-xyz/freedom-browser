@@ -63,7 +63,7 @@ const {
   safeMessageTypedData,
   safeTxTypedData,
 } = require('../ledger/apdu-binding');
-const { fromCoreError } = require('../ledger/errors');
+const { LEDGER_ERROR_CODES, fromCoreError } = require('../ledger/errors');
 const { currentHashOnlySurface } = require('../ledger/hash-only-warning');
 
 const UNAVAILABLE = "A Ledger can't sign for a multi-owner account here yet";
@@ -152,6 +152,36 @@ function recordBinds(safeIndex, facts) {
   return Boolean(held) && held.hash === facts.safeTxHash && records.binds(safeIndex, facts);
 }
 
+/**
+ * What the Ledger's answer showed about owner `owner`'s record (#1065),
+ * kept as a courtesy: the owner signed, or another Ledger answered.
+ */
+function reportAddressCheck(owner, matched) {
+  const warn = (err) => {
+    console.warn(`[SafeLedgerOwners] Account ${owner}'s address check was not kept:`, err?.message);
+  };
+  try {
+    const { recordLedgerAddressCheck } = require('../../identity-manager');
+    Promise.resolve(recordLedgerAddressCheck(owner, matched)).catch(warn);
+  } catch (err) {
+    warn(err);
+  }
+}
+
+/** `sign()`, the Ledger owner's signature through the core, its record's check kept. */
+async function signedByOwner(owner, sign, errorOptions) {
+  let answer;
+  try {
+    answer = await sign();
+  } catch (err) {
+    const failure = deviceError(err, errorOptions);
+    if (failure?.code === LEDGER_ERROR_CODES.WRONG_DEVICE) reportAddressCheck(owner, false);
+    throw failure;
+  }
+  reportAddressCheck(owner, true);
+  return answer;
+}
+
 /** A device request's failure, in the wallet's words. */
 function deviceError(err, { pending = false } = {}) {
   // The core's SafeTx left main's stream: the entry changed under the
@@ -185,21 +215,22 @@ async function signPending(safeIndex, owner, safeTxHash) {
     throw pendingNotBound();
   }
   if (bound.hash !== facts.safeTxHash) throw pendingNotBound();
-  try {
-    return await vault().safe.signOwner(
-      { safe: safeIndex, owner, safe_tx_hash: safeTxHash },
-      {
-        device: {
-          path: ledger.path,
-          typedData: bound.typedData,
-          expectedHash: facts.safeTxHash,
-          hashOnlySurface: currentHashOnlySurface(),
-        },
-      }
-    );
-  } catch (err) {
-    throw deviceError(err, { pending: true });
-  }
+  return signedByOwner(
+    owner,
+    () =>
+      vault().safe.signOwner(
+        { safe: safeIndex, owner, safe_tx_hash: safeTxHash },
+        {
+          device: {
+            path: ledger.path,
+            typedData: bound.typedData,
+            expectedHash: facts.safeTxHash,
+            hashOnlySurface: currentHashOnlySurface(),
+          },
+        }
+      ),
+    { pending: true }
+  );
 }
 
 /**
@@ -221,8 +252,8 @@ async function signMessage(safeIndex, owner, entry) {
     throw messageNotBound();
   }
   if (!sameText(bound.hash, entry.hash)) throw messageNotBound();
-  try {
-    return await vault().safe.messageSign(
+  return signedByOwner(owner, () =>
+    vault().safe.messageSign(
       { safe: safeIndex, session: entry.session, owner },
       {
         device: {
@@ -232,10 +263,8 @@ async function signMessage(safeIndex, owner, entry) {
           hashOnlySurface: currentHashOnlySurface(),
         },
       }
-    );
-  } catch (err) {
-    throw deviceError(err);
-  }
+    )
+  );
 }
 
 /**

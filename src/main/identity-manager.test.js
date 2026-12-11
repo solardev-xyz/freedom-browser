@@ -1099,7 +1099,13 @@ describe('identity-manager ledger accounts', () => {
     expect(readVaultMeta().derivedWallets[1]).not.toHaveProperty('addressCheck');
     expect(readVaultMeta().derivedWallets[2]).not.toHaveProperty('addressCheck');
 
-    // Each kind's own check marks its own record, and only that one.
+    // Each kind's own check marks its own record, and only that one. The
+    // chrome's windows hear each change, so their wallet lists are read again.
+    const send = jest.fn();
+    require('electron').BrowserWindow.getAllWindows = jest.fn(() => [
+      { isDestroyed: () => false, webContents: { send } },
+      { isDestroyed: () => true },
+    ]);
     expect(await identityManager.recordLedgerAddressCheck(HARDWARE_INDEX_BASE, false)).toBe(
       'mismatched'
     );
@@ -1115,6 +1121,10 @@ describe('identity-manager ledger accounts', () => {
     expect(identityManager.getLedgerRecordsToCheck().map((record) => record.index)).toEqual([
       HARDWARE_INDEX_BASE,
     ]);
+    expect(send.mock.calls).toEqual([['wallet:records-changed'], ['wallet:records-changed']]);
+    // The same answer again changes nothing, and says nothing.
+    await identityManager.recordRemoteAddressCheck(HARDWARE_INDEX_BASE + 1, true);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   test('getDerivedWallets returns the stored device address without derivation', async () => {

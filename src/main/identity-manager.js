@@ -13,7 +13,7 @@
  * - IPC handlers for the renderer
  */
 
-const { ipcMain } = require('electron');
+const { BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -1470,8 +1470,28 @@ async function checkRemoteWallet(index) {
  * @param {boolean} matched
  * @returns {Promise<string|null>} The record's check state, or null if it isn't such a record
  */
-function recordAddressCheck(type, index, matched) {
-  return vaultBackend.accounts.recordAddressCheck(type, index, matched);
+async function recordAddressCheck(type, index, matched) {
+  const before = getWalletRecord(index)?.addressCheck;
+  const state = await vaultBackend.accounts.recordAddressCheck(type, index, matched);
+  if (state && state !== before) notifyWalletRecordsChanged();
+  return state;
+}
+
+/**
+ * Tell every chrome window its copy of the wallet list is stale: a device's
+ * answer changed a record's check, which the Safe owner warning, the new
+ * Safe's owner list and the "Doesn't match" badge show (#1065). Only the
+ * windows' own contents, not their guest pages: a page has no business
+ * hearing when the user signed with a device.
+ */
+function notifyWalletRecordsChanged() {
+  for (const win of BrowserWindow.getAllWindows()) {
+    try {
+      if (!win.isDestroyed()) win.webContents.send(IPC.WALLET_RECORDS_CHANGED);
+    } catch {
+      // The window may be closing.
+    }
+  }
 }
 
 /** What a device said about a Ledger record (see recordAddressCheck). */

@@ -242,11 +242,17 @@ async function loadAccountsPage(replace, onFailure = showError) {
     }
     discoveredAccounts = replace ? result.accounts : [...discoveredAccounts, ...result.accounts];
     renderAccountList();
-    if (result.mismatched?.length) {
-      // Main checked the wallet's unchecked Ledger accounts against this
+    if (replace && result.mismatched?.length) {
+      // The core checked the wallet's unchecked Ledger accounts against this
       // device (#1065); these it doesn't hold. Kept, but unusable until
-      // the Ledger that holds them is connected.
+      // the Ledger that holds them is connected. It checks with every
+      // page: the notice is the first one's.
       showError(mismatchNotice(result.mismatched));
+    }
+    if (result.updated) {
+      // A record's check state changed — a match too, which clears the
+      // Safe owner warning, the create-safe owner sub-label and the
+      // "Doesn't match" badge — so repaint from the stored records.
       loadDerivedWallets();
     }
     return true;
