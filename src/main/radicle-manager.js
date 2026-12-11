@@ -1179,7 +1179,14 @@ function withRadicleStopped(work) {
   void serviceNode?.stop();
   const restart = wasRunning ? startCancel() : null;
   const rekey = enqueueLifecycle(async () => {
-    await stopNode();
+    try {
+      await stopNode();
+    } catch (err) {
+      // Nothing of `work` ran: the caller says no identity changed.
+      throw Object.assign(new Error(err?.message || UNPROVED_STOP_MESSAGE, { cause: err }), {
+        code: 'RADICLE_NOT_STOPPED',
+      });
+    }
     try {
       return await work();
     } finally {

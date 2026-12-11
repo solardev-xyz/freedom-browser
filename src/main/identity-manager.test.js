@@ -2166,6 +2166,84 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
     });
   });
 
+  // Ant used to be re-keyed first, so a Radicle stop that failed left Ant on
+  // the new identity and Radicle on the old one.
+  describe('a forced re-key of both nodes (R-8)', () => {
+    const setup = async ({ withStopped, onWrite = () => {} }) => {
+      seedBeeInjected();
+      const steps = [];
+      const backend = makeVaultBackendMock();
+      const write = backend.writeNodeIdentity.getMockImplementation();
+      backend.writeNodeIdentity.mockImplementation(async (spec) => {
+        steps.push(`${spec.node} written`);
+        onWrite(spec);
+        return write(spec);
+      });
+      const mgr = loadIdentityManager(dataDirs, null, backend);
+      await mgr.createNewVault('password-123');
+      mgr.setBeeLifecycle({
+        stop: async () => {
+          steps.push('ant stopped');
+          return false;
+        },
+      });
+      mgr.setRadicleLifecycle({ withStopped: (work) => withStopped(work, steps) });
+      return { mgr, steps };
+    };
+    const stopped = (work, steps) => {
+      steps.push('radicle stopped');
+      return work();
+    };
+
+    test('changes Ant only once Radicle is proved stopped', async () => {
+      const { mgr, steps } = await setup({ withStopped: stopped });
+      const results = await mgr.injectAllIdentities('FreedomBrowser', true);
+      expect(steps).toEqual(['radicle stopped', 'ant stopped', 'bee written', 'radicle written']);
+      expect(results.bee.reinjected).toBe(true);
+      expect(results.radicle.reinjected).toBe(true);
+    });
+
+    test('a Radicle stop that fails re-keys no node, and says so', async () => {
+      const { mgr, steps } = await setup({
+        withStopped: async () => {
+          throw Object.assign(new Error('freedom-radicled did not exit'), {
+            code: 'RADICLE_NOT_STOPPED',
+          });
+        },
+      });
+      const err = await mgr.injectAllIdentities('FreedomBrowser', true).catch((e) => e);
+      expect(err.code).toBe('RADICLE_NOT_STOPPED');
+      expect(err.message).toMatch(/no node was given the new identity: freedom-radicled did not exit/);
+      expect(err.message).toMatch(/Ant and Radicle keep their current identities/);
+      expect(steps).toEqual([]);
+    });
+
+    test('a Radicle failure after Ant was re-keyed names which node has which identity', async () => {
+      const { mgr, steps } = await setup({
+        withStopped: stopped,
+        onWrite: ({ node }) => {
+          if (node === 'radicle') throw new Error('disk full');
+        },
+      });
+      await expect(mgr.injectAllIdentities('FreedomBrowser', true)).rejects.toThrow(
+        'Radicle was not given the new identity: disk full. Ant already uses the new identity.'
+      );
+      expect(steps).toContain('bee written');
+    });
+
+    test("an Ant failure inside Radicle's section is reported as it is, and Radicle is left alone", async () => {
+      const { mgr, steps } = await setup({
+        withStopped: stopped,
+        onWrite: ({ node }) => {
+          if (node === 'bee') throw new Error('permission denied');
+        },
+      });
+      const err = await mgr.injectAllIdentities('FreedomBrowser', true).catch((e) => e);
+      expect(err.message).toBe('permission denied');
+      expect(steps).not.toContain('radicle written');
+    });
+  });
+
   test('first-time injection reports nothing for restart', async () => {
     const mgr = loadIdentityManager(dataDirs);
     await mgr.createNewVault('password-123');

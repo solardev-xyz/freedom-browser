@@ -788,13 +788,16 @@ async function injectIpfsIdentity() {
  * Inject Radicle identity: on the freedom-radicled service, an identity
  * change, which writes no key (changeRadicleIdentityOnService).
  * @param {string} alias - Node alias
+ * @param {{beforeRekey?: (() => Promise<void>)|null}} [options] beforeRekey
+ *   runs once the node is proved stopped, before its identity changes: the
+ *   other node's re-key, so a Radicle stop that fails changes neither (R-8)
  * @returns {Promise<{did: string}>}
  */
-function injectRadicleIdentity(alias = 'FreedomBrowser') {
-  return serializedInjection('radicle', () => injectRadicleIdentityNow(alias));
+function injectRadicleIdentity(alias = 'FreedomBrowser', options = {}) {
+  return serializedInjection('radicle', () => injectRadicleIdentityNow(alias, options));
 }
 
-async function injectRadicleIdentityNow(alias) {
+async function injectRadicleIdentityNow(alias, { beforeRekey = null } = {}) {
   if (!(await isVaultUnlocked())) {
     throw new Error(VAULT_LOCKED_MESSAGE);
   }
@@ -809,7 +812,7 @@ async function injectRadicleIdentityNow(alias) {
   const expected = await deriveAddresses();
   if (!expected) throw new Error(VAULT_LOCKED_MESSAGE);
 
-  await changeRadicleIdentityOnService(dataDir, alias);
+  await changeRadicleIdentityOnService(dataDir, alias, beforeRekey);
   // The sealed form returns no DID: the node runs as the derived one,
   // released sealed at its next start.
   const did = expected.radicle.did;
@@ -829,7 +832,8 @@ const RADICLE_HOME_IN_USE =
  * A Radicle identity change on the freedom-radicled service (freedom-core
  * design 0008, "Identity changes"; 0001, "Multi-file writes"). One owner
  * holds the home's gate at each step:
- * 1. the lifecycle hook stops the service; its exit frees the gate;
+ * 1. the lifecycle hook stops the service; its exit frees the gate
+ *    (`beforeRekey`, the Swarm node's re-key, then runs);
  * 2. the core takes the gate for the whole change: `nodes.write_identity
  *    { node: 'radicle', home, alias, custody: 'sealed', wipe: true }`
  *    journals the wipe of node/, cobs/ and storage/ and the removal of
@@ -851,8 +855,9 @@ const RADICLE_HOME_IN_USE =
  * Other error replies wrote nothing either; a lost reply
  * (`core_unavailable`) may have, and keeps the block.
  */
-async function changeRadicleIdentityOnService(home, alias) {
+async function changeRadicleIdentityOnService(home, alias, beforeRekey = null) {
   const change = async () => {
+    if (beforeRekey) await beforeRekey();
     const before = nodeWriteStatus('radicle');
     blockNode('radicle', 'writing');
     // Whether an answer so far may have left the home part-written.
@@ -924,6 +929,31 @@ async function injectNodeUnlessRefused(label, inject) {
 }
 
 /**
+ * The error a failed Radicle identity change reaches onboarding with, saying
+ * which node has which identity and how to retry (R-8). `bee` is Ant's
+ * result when Ant was re-keyed in the same run, else null.
+ */
+function radicleInjectionError(err, bee) {
+  const reason = err?.message || String(err);
+  let message;
+  if (err?.code === 'RADICLE_NOT_STOPPED') {
+    message =
+      `Radicle node could not be stopped, so no node was given the new identity: ${reason}. ` +
+      'Ant and Radicle keep their current identities. Stop Radicle (or restart Freedom) ' +
+      'and run identity setup again.';
+  } else if (bee && !bee.refused && !bee.alreadyInjected) {
+    message =
+      `Radicle was not given the new identity: ${reason}. Ant already uses the new ` +
+      'identity. Run identity setup again to re-key Radicle.';
+  } else {
+    message =
+      `Radicle was not given the new identity: ${reason}. ` +
+      "Ant's identity was not changed either. Run identity setup again to retry.";
+  }
+  return Object.assign(new Error(message, { cause: err }), { code: err?.code });
+}
+
+/**
  * Inject all identities
  * @param {string} radicleAlias - Alias for Radicle node
  * @param {boolean} force - Force overwrite even if keys exist
@@ -949,21 +979,29 @@ async function injectAllIdentities(radicleAlias = 'FreedomBrowser', force = fals
 
   // Inject Bee (only if not already injected OR force)
   // The core generates its own random keystore password
-  results.bee = await injectNodeUnlessRefused('Ant', async () => {
-    if (!force && isBeeIdentityInjected()) {
-      return { address: addresses.bee_wallet, alreadyInjected: true };
-    }
-    const wasInjected = isBeeIdentityInjected();
-    const bee = await injectBeeIdentity();
-    if (wasInjected && force) {
-      // Bee's restart is owned by injectBeeIdentity (via the lifecycle hook),
-      // which stops the lock-holding node before the wipe and starts it again
-      // with the new key. Deliberately NOT added to needsRestart so the
-      // renderer doesn't restart Bee a second time (issue #90).
-      bee.reinjected = true;
-    }
-    return bee;
-  });
+  let beeDone = false;
+  let beeError = null;
+  const injectBee = async () => {
+    results.bee = await injectNodeUnlessRefused('Ant', async () => {
+      if (!force && isBeeIdentityInjected()) {
+        return { address: addresses.bee_wallet, alreadyInjected: true };
+      }
+      const wasInjected = isBeeIdentityInjected();
+      const bee = await injectBeeIdentity();
+      if (wasInjected && force) {
+        // Bee's restart is owned by injectBeeIdentity (via the lifecycle hook),
+        // which stops the lock-holding node before the wipe and starts it again
+        // with the new key. Deliberately NOT added to needsRestart so the
+        // renderer doesn't restart Bee a second time (issue #90).
+        bee.reinjected = true;
+      }
+      return bee;
+    }).catch((err) => {
+      beeError = err;
+      throw err;
+    });
+    beeDone = true;
+  };
 
   // Native freedom-ipfs uses ephemeral libp2p identities for read-only
   // retrieval today. Keep this in the result so onboarding can show IPFS as an
@@ -981,11 +1019,26 @@ async function injectAllIdentities(radicleAlias = 'FreedomBrowser', force = fals
   // owned by injectRadicleIdentity (the lifecycle hook stops the node before
   // the change and restarts it after), so it is not in needsRestart: the
   // renderer would restart it a second time.
-  results.radicle = await injectNodeUnlessRefused('Radicle', async () => {
-    await prepareRadicleDataDir();
-    if (!force) return { did: addresses.radicle.did };
-    return { ...(await injectRadicleIdentity(radicleAlias)), reinjected: true };
-  });
+  //
+  // Ant is re-keyed inside Radicle's stopped section (R-8): only once
+  // Radicle's node is proved stopped. A Radicle stop that fails then changes
+  // no node's keys; a later Radicle failure says that Ant already has the
+  // new identity and Radicle does not.
+  try {
+    results.radicle = await injectNodeUnlessRefused('Radicle', async () => {
+      await prepareRadicleDataDir();
+      if (!force) return { did: addresses.radicle.did };
+      const radicle = await injectRadicleIdentity(radicleAlias, { beforeRekey: injectBee });
+      return { ...radicle, reinjected: true };
+    });
+  } catch (err) {
+    // Ant's own failure, inside Radicle's section, is reported as it is.
+    if (err === beeError) throw err;
+    throw radicleInjectionError(err, beeDone ? results.bee : null);
+  }
+
+  // Radicle needed no re-key, or its home was refused before the section.
+  if (!beeDone) await injectBee();
 
   console.log('[IdentityManager] All identities injected/verified');
   return results;
