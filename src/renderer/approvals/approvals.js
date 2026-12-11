@@ -327,6 +327,9 @@
     if (approve && form && typeof form.choices === 'function') {
       choices = form.choices();
       if (choices === null) return;
+    } else if (!approve && form && typeof form.rejectChoices === 'function') {
+      // A choice a rejection carries too (a Radicle write's rule).
+      choices = form.rejectChoices();
     }
     const handle = current.handle;
     deciding = true;

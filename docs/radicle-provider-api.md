@@ -151,8 +151,12 @@ written, answers `4900` with `busy`, `stopped`, `deadline` or `quarantined`
    (`autoApprove.signing`), which only that choice turns on; the browser
    can only turn it off. Writes the rule answers are rate-limited per
    origin in main: a burst of 5, then 1 per 30 s, and at most 50 in any
-   24 hours. Past the limit a write falls back to the prompt, where the
-   user can also turn the rule off. The counts are held in memory.
+   24 hours. A rule-answered write refused for invalid params (checked
+   before anything is signed) is not counted; any other failure, including
+   `repo_not_found`, is. Past the limit a
+   write falls back to the prompt, which says why it appeared; the user
+   can turn the rule off there by unchecking it, whether they then approve
+   or reject that write. The counts are held in memory.
    On a tab Freedom Agent holds, the rule does not apply: each write
    prompts, and its prompt offers no rule.
    The prompt shows exactly what the write signs: params the write refuses
@@ -162,8 +166,14 @@ written, answers `4900` with `busy`, `stopped`, `deadline` or `quarantined`
    name moves while it is published.
 
 Auto-approve is stored per origin and per tier as `{ node, signing }`,
-mirroring the Swarm provider's `{ publish, feeds, signing }` model, and
-ends when the site disconnects.
+mirroring the Swarm provider's `{ publish, feeds, signing }` model, and is
+revocable at any time from the browser chrome, not only from a fallback
+prompt. While the visible tab's site is connected, the sidebar shows a
+Radicle banner (in the set-up view too, since Radicle needs no wallet).
+Clicking it opens **Radicle Permissions**, whose "Always allow writes as
+you" switch turns `autoApprove.signing` off; the site's next write prompts
+again. Disconnect there, or the banner's ×, revokes the site's grant, as
+`radicle_disconnect` does. Every rule also ends when the site disconnects.
 
 ## Methods
 
@@ -178,7 +188,10 @@ disabled for the profile (`4900`, reason `profile-disabled`).
 The inverse of `requestAccess`: the origin relinquishes its own grant
 (connection AND signing, plus auto-approvals). No consent prompt — an
 origin may always drop its own access. Works while the node is stopped.
-Emits the `disconnect` provider event, to every open page of the site.
+Emits the `disconnect` provider event, to every open page of the site, in
+every window. The chrome's Disconnect (the sidebar's Radicle banner and
+Radicle Permissions screen) revokes the same grant, and the site's pages
+hear it the same way.
 
 ### `radicle_getCapabilities` → capability object (no permission)
 

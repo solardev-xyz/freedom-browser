@@ -51,6 +51,7 @@ import {
   onPageConnectDisplaced,
   updateConnectionBanner,
 } from './wallet/dapp-connect.js';
+import { refreshRadicleConnection } from './wallet/radicle-connection.js';
 import { updateSwarmConnectionBanner } from './wallet/swarm-connect.js';
 import { setWalletPromptCounts, setChromePromptShown } from './tabs.js';
 import { pagePromptRenderer, onPagePromptDisplaced } from './page-prompt-renderers.js';
@@ -139,7 +140,9 @@ function takeDown(handle) {
 
 function refreshBanners() {
   Promise.resolve()
-    .then(() => Promise.all([updateConnectionBanner(), updateSwarmConnectionBanner()]))
+    .then(() =>
+      Promise.all([updateConnectionBanner(), updateSwarmConnectionBanner(), refreshRadicleConnection()])
+    )
     .catch(() => {});
 }
 

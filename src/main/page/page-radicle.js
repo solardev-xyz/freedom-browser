@@ -599,20 +599,36 @@ function createRadicleDispatchers(deps = {}) {
       if (out?.error?.data?.reason !== 'auto_write_limit') return out;
       if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
     }
+    // "Always allow", the write prompt's one choice outside custody.
+    const choices = (raw) => {
+      const names = Object.keys(raw);
+      if (agentHeld) return names.length === 0 ? {} : null;
+      if (!names.every((name) => name === 'alwaysAllow')) return null;
+      if (raw.alwaysAllow !== undefined && typeof raw.alwaysAllow !== 'boolean') return null;
+      return raw.alwaysAllow === undefined ? {} : { alwaysAllow: raw.alwaysAllow };
+    };
     const decision = await context.prompt({
       kind: 'radicle.sign',
       view: { mode: 'write', method, ...fields, agentHeld, alwaysAllow: ruleOn },
-      // "Always allow", the write prompt's one choice outside custody.
-      choices: (raw) => {
-        const names = Object.keys(raw);
-        if (agentHeld) return names.length === 0 ? {} : null;
-        if (!names.every((name) => name === 'alwaysAllow')) return null;
-        if (raw.alwaysAllow !== undefined && typeof raw.alwaysAllow !== 'boolean') return null;
-        return raw.alwaysAllow === undefined ? {} : { alwaysAllow: raw.alwaysAllow };
-      },
+      choices,
+      // A rejection carries it too: unchecking the box and rejecting stops
+      // the site's automatic writes without publishing this one (R-6).
+      rejectChoices: choices,
     });
     if (decision.error) return { error: decision.error };
-    if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
+    if (decision.closed) return error(USER_REJECTED);
+    if (decision.approve !== true) {
+      // A rejection only ever turns the rule off, and the page hears the
+      // rejection whether or not that could be saved.
+      if (ruleOn && decision.choices?.alwaysAllow === false) {
+        try {
+          await writeUnderKey(context, nameCheck, (page) => setAutoApprove(key, 'signing', false, page));
+        } catch (err) {
+          console.error('[PageRadicle] Could not turn off "always allow writes":', err?.message);
+        }
+      }
+      return error(USER_REJECTED);
+    }
     const alwaysAllow = decision.choices.alwaysAllow;
     if (typeof alwaysAllow === 'boolean' && alwaysAllow !== ruleOn) {
       let written;

@@ -550,7 +550,9 @@ async function executeRadicleMethod(
   if (!origin || typeof origin !== 'string') {
     throw providerError(ERRORS.UNAUTHORIZED, 'Missing origin');
   }
-  if (isDisabledForProfile()) {
+  // Disconnecting only forgets the site's grant, so it stays possible on a
+  // profile with Radicle disabled.
+  if (isDisabledForProfile() && method !== 'radicle_disconnect') {
     throw providerError(ERRORS.UNAVAILABLE, 'Radicle is disabled for this profile', {
       reason: 'profile-disabled',
     });
