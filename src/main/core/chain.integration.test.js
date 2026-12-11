@@ -46,9 +46,8 @@ const LOG_CAP = 10_000;
  * `/` (an absolute location, which naming's rule follows); `/away?to=…` a
  * 307 to `to`; `/limited` a 429; `/reset` drops the connection. An
  * `eth_getLogs` over more than 10,000 blocks is refused as a capped
- * endpoint refuses it, and one within them finds no log. A GET under
- * `/blockscout/` is a Blockscout page with no transfer, the last. Every
- * request is recorded.
+ * endpoint refuses it, and one within them finds no log. Every request is
+ * recorded.
  */
 async function node() {
   const seen = [];
@@ -74,12 +73,6 @@ async function node() {
       }
       if (req.url === '/reset') {
         req.socket.destroy();
-        return;
-      }
-      if (req.method === 'GET' && req.url.startsWith('/blockscout/')) {
-        res
-          .writeHead(200, { 'content-type': 'application/json' })
-          .end(JSON.stringify({ items: [], next_page_params: null }));
         return;
       }
       const { id, method, params } = JSON.parse(body);
@@ -116,7 +109,6 @@ function snapshot(extra = {}) {
     rpc: [],
     prover: null,
     myotis: false,
-    blockscout: null,
     ...extra,
   };
 }
@@ -785,82 +777,4 @@ describeIfChain("chain data's executors with the real freedom-cored", () => {
     expect(direct).toMatchObject({ source: 'direct', verified: false });
     expect(isVerifiedEvidence(direct)).toBe(false);
   });
-
-  // freedom-core #297 (main's #1097): Blockscout's newest blocks are the
-  // RPC quorum's, so from 0.12.1 its answer is verified only where that
-  // quorum's is, with m > 1. At m = 1 it is one endpoint's word: unverified,
-  // and so is its trust's level. The trust's quorum is the pair's own, two
-  // of two, either way. The scans are the Ant profile's, as the core's own
-  // test of this rule makes them.
-  test.each([
-    [1, false, 'unverified'],
-    [2, true, 'verified'],
-  ])(
-    "Blockscout's label follows its quorum's: at m = %i, verified is %s",
-    async (m, verified, level) => {
-      const { call, main } = await start();
-      main.refs.set('a', `${rpc.base}/`);
-      main.refs.set('b', `${rpc.base}/?second`);
-      main.refs.set('index', `${rpc.base}/blockscout`);
-      await main.configure(
-        snapshot({
-          chain_id: 100,
-          display_name: 'Gnosis',
-          read_order: ['quorum'],
-          quorum: { k: 2, m, timeout_ms: 5000 },
-          rpc: [
-            { endpoint: 'a', user_configured: false },
-            { endpoint: 'b', user_configured: false },
-          ],
-          blockscout: { endpoint: 'index' },
-        })
-      );
-      // An xBZZ Transfer scan by sender, 500 blocks wider than an endpoint
-      // serves.
-      const to = 30_000_000;
-      const hex = (n) => `0x${n.toString(16)}`;
-      const scan = () =>
-        call('chain.request', {
-          chain_id: 100,
-          method: 'eth_getLogs',
-          params: [
-            {
-              address: '0xdBF3Ea6F5beE45c02255B2c26a16F300502F68da',
-              fromBlock: hex(to - LOG_CAP - 499),
-              toBlock: hex(to),
-              topics: [
-                '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef',
-                `0x${'0'.repeat(24)}971f31aaeac713b47aa55e50c06409afc1de46b9`,
-              ],
-            },
-          ],
-          include_trust: true,
-          background: true,
-          profile: 'ant_scan',
-          deadline_ms: 60_000,
-        });
-      const pages = () => rpc.seen.filter(({ url }) => url.startsWith('/blockscout/'));
-      // The first teaches the core the endpoints' cap: both refuse it, and
-      // Blockscout isn't asked while a quorum may serve the span.
-      expect((await scan().catch((e) => e)).code).toBe('chain_error');
-      expect(pages()).toEqual([]);
-      // The second is Blockscout's: an endpoint pairs with it for the older
-      // blocks, the quorum reads the newest, and all agree on no log.
-      const reply = await scan();
-      expect(reply).toMatchObject({
-        result: [],
-        source: 'blockscout',
-        verified,
-        trust: {
-          level,
-          method: 'blockscout',
-          agreed: [{ ref: 'index' }, { ref: expect.stringMatching(/^[ab]$/) }],
-          dissented: [],
-          quorum: { k: 2, m: 2, achieved: true },
-        },
-      });
-      expect(pages()).toHaveLength(1);
-    },
-    120_000
-  );
 });

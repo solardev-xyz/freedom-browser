@@ -293,7 +293,7 @@ describeIfBinary("the Agent's sheet answers the real freedom-cored's prompts (00
     const base = `http://127.0.0.1:${node.address().port}`;
     const endpoints = { a100a: `${base}/a`, a100b: `${base}/b` };
     const state = { generation: 0 };
-    const ROUTES = ['shell.rpc', 'shell.blockscout'];
+    const ROUTES = ['shell.rpc'];
     const routes = ROUTES.map((name) => core.shapedHandlers.get(name)?.slice());
     require('../core/chain-shell').registerChainShell(
       core,
@@ -311,7 +311,6 @@ describeIfBinary("the Agent's sheet answers the real freedom-cored's prompts (00
         rpc: Object.keys(endpoints).map((endpoint) => ({ endpoint, user_configured: false })),
         prover: null,
         myotis: false,
-        blockscout: null,
       },
     ]);
     state.generation = generations['100'];

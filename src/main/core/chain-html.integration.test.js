@@ -134,7 +134,7 @@ describeIfHtml('the web3: handler through the real core (design 0006, chain.html
     });
     const config = new ChainConfig({
       client,
-      sources: { registry, myotis: { NETWORKS: new Map() }, logIndexUrls: {} },
+      sources: { registry, myotis: { NETWORKS: new Map() } },
       log: quietLog,
       // The endpoints are scripted: none is asked its chain.
       checks: null,

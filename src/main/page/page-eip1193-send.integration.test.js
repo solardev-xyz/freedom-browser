@@ -185,7 +185,6 @@ const gnosis = () => ({
   ],
   prover: null,
   myotis: false,
-  blockscout: null,
 });
 
 describeIfBinary('page sends through the real freedom-cored\'s eip1193.request (0012 APB-4c)', () => {

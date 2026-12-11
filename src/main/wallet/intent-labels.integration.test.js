@@ -123,7 +123,7 @@ describeIfChain('finality labels over a real core quorum (#712 review)', () => {
     });
     const config = new ChainConfig({
       client,
-      sources: { registry, myotis: { NETWORKS: new Map() }, logIndexUrls: {} },
+      sources: { registry, myotis: { NETWORKS: new Map() } },
       log: quietLog,
       // The endpoints are scripted: none is asked its chain.
       checks: null,

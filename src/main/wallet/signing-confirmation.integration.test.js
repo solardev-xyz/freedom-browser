@@ -166,7 +166,7 @@ function coreFixtures(core, scOf, modulesOf) {
   // shell; then no chain in the core, as the suite's cases have none of
   // their own, and the client's chain routes as they were: the first route
   // a chain request finds takes it, and a case's own (APB-1d's node) must.
-  const CHAIN_ROUTES = ['shell.rpc', 'shell.blockscout'];
+  const CHAIN_ROUTES = ['shell.rpc'];
   async function onChain(run) {
     const { client, chainShell } = modulesOf();
     const routes = CHAIN_ROUTES.map((name) => client.shapedHandlers.get(name)?.slice());
@@ -200,7 +200,6 @@ function coreFixtures(core, scOf, modulesOf) {
             rpc: Object.keys(endpoints).map((endpoint) => ({ endpoint, user_configured: false })),
             prover: null,
             myotis: false,
-            blockscout: null,
           },
         ],
       },
@@ -1328,7 +1327,6 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
               ],
               prover: null,
               myotis: false,
-              blockscout: null,
             },
           ],
         },

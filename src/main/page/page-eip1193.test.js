@@ -2853,7 +2853,6 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
           getEndpointSourceList: () => [],
         },
         myotis: { NETWORKS: new Map() },
-        logIndexUrls: {},
       },
       log: { info() {}, warn() {}, error() {}, debug() {} },
       checks: null,

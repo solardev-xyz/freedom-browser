@@ -10,8 +10,8 @@
  *   and Myotis' readiness, sent again on each world change or event.
  * - **The calls** start when the reference started them, through the
  *   drivers as chain-data.js makes them.
- * - **The I/O:** every exchange, verifier operation, Myotis status sample,
- *   Blockscout hop and DNS lookup the executors make is answered from the
+ * - **The I/O:** every exchange, verifier operation and Myotis status
+ *   sample the executors make is answered from the
  *   recording, after its recorded delay: the first unused record of its
  *   kind that matches (URL and body with its id normalized; verifier,
  *   operation, chain and params), up to the current step. Answers due in
@@ -54,7 +54,6 @@ const { registerChainShell } = require('./chain-shell');
 const { registerChainVerified } = require('./chain-verified');
 const { ChainDriver } = require('./chain-driver');
 const { isReadMethod } = require('../networks/chain-data');
-const { LOG_INDEX_URLS } = require('../networks/blockscout-logs');
 const { isCapacityFailure } = require('../networks/chain-errors');
 const { isHexData } = require('../ens/ccip-fetch');
 const { servesChain } = require('../../../test/helpers/core-chain-probe');
@@ -255,11 +254,7 @@ class Ledger {
     // refuses.
     this.extra = [];
     this.colibriShapes = [];
-    this.fetch = (url, init = {}) =>
-      (init.method ?? 'GET') === 'POST'
-        ? this.rpc(String(url), init)
-        : this.page(String(url), init);
-    this.lookup = (host) => this.dns(host);
+    this.fetch = (url, init = {}) => this.rpc(String(url), init);
   }
 
   /** The first unused record of `kind` that `match` takes, up to the
@@ -368,7 +363,7 @@ class Ledger {
    * didn't. */
   missing() {
     return this.records
-      .filter((r) => ['rpc', 'verified-op', 'blockscout', 'dns'].includes(r.kind))
+      .filter((r) => ['rpc', 'verified-op'].includes(r.kind))
       .filter((r) => !this.used.has(r))
       .map((r) => `${r.kind} ${r.url ?? r.host ?? ''} ${r.op ?? r.method ?? ''} (step ${r.step})`);
   }
@@ -498,30 +493,6 @@ class Ledger {
       const { status } = r.answer;
       const body = [204, 205, 304].includes(status) ? null : textField(r.answer, 'body');
       return new Response(body, { status, headers: { 'content-type': 'application/json' } });
-    });
-  }
-
-  page(url, init) {
-    const record = this.take('blockscout', (r) => r.url === url);
-    if (!record) return this.unscripted(`blockscout ${url}`, false);
-    return this.answer(record, init.signal, (r) => {
-      if (r.outcome === 'failed') throw new TypeError(r.answer.fail);
-      const { status, headers } = r.answer;
-      const body = [204, 205, 304].includes(status) ? null : textField(r.answer, 'body');
-      return new Response(body, { status, headers });
-    });
-  }
-
-  dns(host) {
-    const record = this.take('dns', (r) => r.host === host);
-    if (!record) return this.unscripted(`dns ${host}`, false);
-    return this.answer(record, null, (r) => {
-      if (r.outcome === 'failed') {
-        throw Object.assign(new Error(`getaddrinfo ${r.answer.fail} ${host}`), {
-          code: r.answer.fail,
-        });
-      }
-      return JSON.parse(r.answer.addresses_json);
     });
   }
 
@@ -960,7 +931,7 @@ async function replay(scenario, { tap } = {}) {
   });
   const config = new ChainConfig({
     client,
-    sources: { registry: registryOf(world), myotis: myotisOf(world), logIndexUrls: LOG_INDEX_URLS },
+    sources: { registry: registryOf(world), myotis: myotisOf(world) },
     log: quietLog,
     // The replayed endpoints are scripted: none is asked its chain.
     checks: null,
@@ -969,7 +940,6 @@ async function replay(scenario, { tap } = {}) {
   registerChainShell(client, config, {
     broadcasts,
     hop: makeHop({ fetch: ledger.fetch }),
-    lookup: ledger.lookup,
   });
   registerChainVerified(client, config, { broadcasts, adapters: ledger.adapters() });
   // Each of the core's requests is on its way to the ledger from when its

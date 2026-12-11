@@ -24,7 +24,7 @@
 
 const dns = require('node:dns');
 const { fetchLoop, makeHop, withDeadline, isOk, redirectAllowed } = require('./naming-shell');
-const { boundLookups } = require('../networks/blockscout-logs');
+const { boundLookups } = require('../networks/local-addresses');
 const { validateRpcUrl } = require('../networks/network-registry');
 
 /** How long one check may take. */

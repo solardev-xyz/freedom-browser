@@ -47,12 +47,6 @@ const direct = (result) => ({
   verified: false,
   trust: { level: 'unverified', method: 'direct', quorum: { k: 3, m: 2, achieved: false } },
 });
-const blockscout = (result) => ({
-  result,
-  source: 'blockscout',
-  verified: true,
-  trust: { level: 'verified', method: 'blockscout', quorum: { k: 2, m: 2, achieved: true } },
-});
 const singleton = (result) => quorum(result, { m: 1, k: 1 });
 
 // The sender's nonce is 7 before block 1; `txs` by height.
@@ -68,9 +62,8 @@ describe('what counts as evidence', () => {
     expect(isVerifiedEvidence(quorum('0x1', { m: 3 }))).toBe(true);
   });
 
-  test('not Direct, Blockscout, a quorum of one, an unachieved quorum, or a label that disagrees with its source', () => {
+  test('not Direct, a quorum of one, an unachieved quorum, or a label that disagrees with its source', () => {
     expect(isVerifiedEvidence(direct('0x1'))).toBe(false);
-    expect(isVerifiedEvidence(blockscout('0x1'))).toBe(false);
     expect(isVerifiedEvidence(singleton('0x1'))).toBe(false);
     expect(isVerifiedEvidence(quorum('0x1', { achieved: false }))).toBe(false);
     expect(isVerifiedEvidence({ ...quorum('0x1'), source: 'direct' })).toBe(false);
@@ -182,7 +175,7 @@ describe('labels on the finalized chain', () => {
     });
   });
 
-  test('Myotis and Colibri evidence labels; a quorum of one, Direct and Blockscout never do', async () => {
+  test('Myotis and Colibri evidence labels; a quorum of one and Direct never do', async () => {
     for (const wrap of [myotis, colibri]) {
       const chain = chainWith({ 90: [ours(1)] });
       for (const route of [
@@ -197,7 +190,7 @@ describe('labels on the finalized chain', () => {
         label: LABELS.PAID,
       });
     }
-    for (const wrap of [singleton, direct, blockscout]) {
+    for (const wrap of [singleton, direct]) {
       for (const route of [
         'eth_getBlockByNumber',
         'eth_getTransactionCount',
