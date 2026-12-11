@@ -218,6 +218,69 @@ describe('send wallet review', () => {
     expect(warning.title).toContain("doesn't forward-resolve back");
   });
 
+  // cored 0.43.0 (freedom-core #643; design 0004, "Reverse on any EVM
+  // chain"): off chain 1 an address's primary name is its chain's reverse,
+  // else its default reverse for EVM chains, else its Ethereum one, and the
+  // core names the one it used (`record`). Chain 1's answers carry none.
+  const REVERSE_TRUST = { level: 'verified', quorum: { k: 3, m: 2, achieved: true } };
+
+  test.each([
+    ['chain', 100, null],
+    ['default', 100, 'Primary name set for all EVM chains'],
+    ['ethereum', 8453, 'Primary name set on Ethereum'],
+    [undefined, 1, null],
+    ['ethereum', 1, null],
+  ])('a primary name from the %s reverse on chain %s: the note is %s', async (record, chainId, note) => {
+    installDocument();
+    const resolveEnsReverse = jest.fn().mockResolvedValue({
+      success: true,
+      address: ADDRESS,
+      name: 'pay.eth',
+      system: 'ens',
+      ...(record ? { record } : {}),
+      trust: REVERSE_TRUST,
+    });
+    global.window = {
+      location: { href: 'file:///app/index.html' },
+      internalPages: { routable: {} },
+      electronAPI: { resolveEnsReverse },
+    };
+    const { lookupPrimaryNameForAddress } = await loadSendTestApi();
+
+    await expect(lookupPrimaryNameForAddress(ADDRESS, chainId)).resolves.toEqual({
+      name: 'pay.eth',
+      trust: REVERSE_TRUST,
+      note,
+    });
+    expect(resolveEnsReverse).toHaveBeenCalledWith(ADDRESS, chainId);
+  });
+
+  test('an unverified primary claim off chain 1 keeps the warning and gets no note', async () => {
+    installDocument();
+    global.window = {
+      location: { href: 'file:///app/index.html' },
+      internalPages: { routable: {} },
+      electronAPI: {
+        resolveEnsReverse: jest.fn().mockResolvedValue({
+          success: false,
+          address: ADDRESS,
+          reason: 'UNVERIFIED',
+          claimedName: 'pay.eth',
+          trust: REVERSE_TRUST,
+        }),
+      },
+    };
+    const { lookupPrimaryNameForAddress, renderRecipientReview } = await loadSendTestApi();
+
+    const resolution = await lookupPrimaryNameForAddress(ADDRESS, 100);
+    expect(resolution).toEqual({ warning: 'unverified', claimedName: 'pay.eth', cause: null });
+
+    const container = new FakeElement('div');
+    renderRecipientReview(container, ADDRESS, resolution);
+    expect(container.textContent).not.toContain('pay.eth');
+    expect(container.children.some((child) => child.className === 'send-review-note')).toBe(false);
+  });
+
   // Colibri verifies no name (#1076): a public RPC could have chosen the
   // address it returned. Main no longer asks it; a name that still claims
   // its proof gets no checkmark and the unverified warning.
@@ -261,6 +324,26 @@ describe('send wallet review', () => {
       ['__proto__', 100],
     ]) {
       const note = recordNote('pay.eth', record, chainId);
+      expect([record, chainId, note]).toEqual([record, chainId, null]);
+    }
+  });
+
+  test("the reverse record note: the default and the Ethereum reverse's, none for the chain's own, chain 1 or anything else", async () => {
+    installDocument();
+    global.window = { location: { href: 'file:///app/index.html' }, internalPages: { routable: {} } };
+    const { reverseRecordNote } = await loadSendTestApi();
+    expect(reverseRecordNote('default', 100)).toBe('Primary name set for all EVM chains');
+    expect(reverseRecordNote('ethereum', 8453)).toBe('Primary name set on Ethereum');
+    for (const [record, chainId] of [
+      ['chain', 100],
+      [undefined, 100],
+      [null, 100],
+      ['ethereum', 1],
+      ['default', 1],
+      ['toString', 100],
+      ['__proto__', 100],
+    ]) {
+      const note = reverseRecordNote(record, chainId);
       expect([record, chainId, note]).toEqual([record, chainId, null]);
     }
   });
@@ -648,6 +731,53 @@ describe('send screen sidebar ownership', () => {
       ...(note ? ['send-review-note'] : []),
     ]);
     // A note, not a warning: Confirm stays as it is.
+    expect(elements['send-recipient-error'].textContent || '').toBe('');
+    expect(elements['send-confirm-btn'].disabled).toBe(false);
+  });
+
+  // cored 0.43.0 (freedom-core #643): a recipient typed as an address gets
+  // its primary name on the chain the send is on, which off chain 1 may come
+  // from the default or the Ethereum reverse. The name shows as before; a
+  // quiet note says where it was set.
+  test.each([
+    ['default', 100, 'Primary name set for all EVM chains'],
+    ['ethereum', 100, 'Primary name set on Ethereum'],
+    ['chain', 100, null],
+    [undefined, 1, null],
+  ])("an address recipient's primary name from the %s reverse on chain %s: the review's note is %s, and the send goes on", async (record, chainId, note) => {
+    const { mod, elements } = await loadSendScreen({
+      chains: [
+        { chainId: 100, name: 'Gnosis' },
+        { chainId: 1, name: 'Ethereum' },
+      ],
+      reverseLookup: jest.fn().mockResolvedValue({
+        success: true,
+        address: ADDRESS,
+        name: 'pay.eth',
+        system: 'ens',
+        ...(record ? { record } : {}),
+        trust: { level: 'verified', quorum: { k: 3, m: 2, achieved: true } },
+      }),
+    });
+    await mod.openSend({ chainId, tokenKey: 'gnosis-native', recipient: ADDRESS, amount: '1' });
+    elements['send-continue-btn'].dispatch('click');
+    for (let i = 0; i < 4; i += 1) await flush();
+
+    expect(window.electronAPI.resolveEnsReverse).toHaveBeenCalledWith(ADDRESS, chainId);
+    expect(elements['send-review-view'].classList.contains('hidden')).toBe(false);
+    const shown = elements['send-review-to'].children;
+    expect(shown.map((child) => child.className)).toEqual([
+      'send-review-name',
+      'send-review-verified',
+      'send-review-recipient-address',
+      ...(note ? ['send-review-note'] : []),
+    ]);
+    expect(shown[0].textContent).toBe('pay.eth');
+    expect(shown[2].textContent).toBe(` (${ADDRESS})`);
+    const notes = shown.filter((child) => child.className === 'send-review-note');
+    expect(notes.map((child) => child.textContent)).toEqual(note ? [note] : []);
+    // Information, not a warning: no glyph, and Confirm stays as it is.
+    expect(reviewRecipientText(elements)).not.toContain('⚠');
     expect(elements['send-recipient-error'].textContent || '').toBe('');
     expect(elements['send-confirm-btn'].disabled).toBe(false);
   });

@@ -25,7 +25,7 @@ freedom-cored (Rust identity core)
   https://github.com/solardev-xyz/freedom-core
   License: Mozilla Public License 2.0, since cored-v0.40.0 (its text is
   resources/LICENSE, the same as Freedom's). Its source is
-  https://github.com/solardev-xyz/freedom-core at the tag cored-v0.42.0.
+  https://github.com/solardev-xyz/freedom-core at the tag cored-v0.43.0.
   Statically links third-party Rust crates, the C library SQLite 3.54.1
   (public domain) and the Rust toolchain's runtime (on Linux also musl and
   LLVM's libunwind). Their notices ship beside the binary:
@@ -36,7 +36,7 @@ freedom-ipfsd (IPFS service)
   https://github.com/solardev-xyz/freedom-core
   License: Mozilla Public License 2.0, since ipfsd-v0.6.2 (its text is
   resources/LICENSE, the same as Freedom's). Its source is
-  https://github.com/solardev-xyz/freedom-core at the tag ipfsd-v0.6.3.
+  https://github.com/solardev-xyz/freedom-core at the tag ipfsd-v0.6.4.
   Statically links third-party Rust crates, among them freedom-ipfs's
   (MIT OR Apache-2.0), the C library SQLite 3.54.1 (public domain), and
   the Rust toolchain's runtime. On Linux it is dynamically linked against
@@ -58,7 +58,7 @@ freedom-radicled (Radicle service)
   https://github.com/solardev-xyz/freedom-core
   License: Mozilla Public License 2.0, since radicled-v0.4.3 (its text is
   resources/LICENSE, the same as Freedom's). Its source is
-  https://github.com/solardev-xyz/freedom-core at the tag radicled-v0.4.3.
+  https://github.com/solardev-xyz/freedom-core at the tag radicled-v0.4.4.
   Runs the profile's Radicle node in every build.
   Statically links third-party Rust crates, among them libradicle's and
   Radicle Heartwood's (MIT OR Apache-2.0), the C libraries libgit2 1.9.6,
@@ -87,7 +87,7 @@ freedom-radicled (Radicle service)
   (https://github.com/solardev-xyz/git2-rs at commit
   39fe2663a093959ad166f0325409d7d8f921cbfa). To relink freedom-radicled
   against a modified libgit2 or LibXDiff, its complete source is
-  https://github.com/solardev-xyz/freedom-core at the tag radicled-v0.4.3
+  https://github.com/solardev-xyz/freedom-core at the tag radicled-v0.4.4
   (services/freedom-radicled, with its Cargo.lock; RELEASING.md describes
   the build).
   It includes colored 2.2.0, unmodified, under the Mozilla Public License

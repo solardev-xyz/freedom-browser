@@ -4979,7 +4979,8 @@
 }
 
 /* A quiet line under an ENS recipient: which of the name's records its
-   address came from, when it isn't the chain's own. Informative only. */
+   address came from, or which reverse record an address's primary name
+   came from, when it isn't the chain's own. Informative only. */
 .send-review-note {
   display: block;
   margin-top: 4px;

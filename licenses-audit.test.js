@@ -710,6 +710,7 @@ describe('copyleft', () => {
       'ipfsd-v0.6.1': [['attohttpc', '0.30.1']],
       'ipfsd-v0.6.2': [['attohttpc', '0.30.1']],
       'ipfsd-v0.6.3': [['attohttpc', '0.30.1']],
+      'ipfsd-v0.6.4': [['attohttpc', '0.30.1']],
     },
     'freedom-radicled-bin/${os}-${arch}/': {
       'radicled-v0.1.0': [['colored', '2.2.0']],
@@ -723,6 +724,7 @@ describe('copyleft', () => {
       'radicled-v0.4.1': [['colored', '2.2.0']],
       'radicled-v0.4.2': [['colored', '2.2.0']],
       'radicled-v0.4.3': [['colored', '2.2.0']],
+      'radicled-v0.4.4': [['colored', '2.2.0']],
     },
     // None: every crate colibrid-v0.1.1's notices list is permissive, and
     // colibrid-v0.2.0's and colibrid-v0.2.1's notices are byte-identical.

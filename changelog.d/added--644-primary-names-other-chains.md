@@ -1,0 +1,1 @@
+- Primary names set for all EVM chains or Ethereum in send reviews on other EVM chains, with a note saying where each was set ([#644](https://github.com/solardev-xyz/freedom-browser/issues/644))
