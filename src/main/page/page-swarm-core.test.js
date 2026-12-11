@@ -26,6 +26,13 @@ jest.mock('../service-registry', () => ({
 }));
 jest.mock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock('../profile-resolver', () => ({ getActiveProfile: () => null }));
+// The node's kind, as ant-manager tells it (#1157's mailbox): Freedom's own.
+const mockAnt = { settled: true, bundled: true, managed: true };
+jest.mock('../ant-manager', () => ({
+  isNodeSettled: () => mockAnt.settled,
+  isBundledAntNode: () => mockAnt.bundled,
+  isManagedAntNode: () => mockAnt.managed,
+}));
 jest.mock('../core/dweb-verify', () => ({ dwebVerifier: () => null }));
 jest.mock('../core/naming', () => ({ namingDriver: () => null }));
 // The page's errors leave with no stored API key in them: none here.
@@ -35,7 +42,8 @@ const { EventEmitter } = require('events');
 const { KIND_ABORT } = require('../core/frame');
 const { SwarmIoPool } = require('../core/swarm-io-pool');
 const { readTyped, writePageParams, writeTyped } = require('../core/swarm-typed');
-const { rowFor } = require('../core/swarm-grammar');
+const { rowFor, feedUpdateAddress } = require('../core/swarm-grammar');
+const { spanBytes, wireAddress } = require('../core/swarm-tree');
 const { createPageDocuments } = require('./page-documents');
 const { createPageRequests } = require('./page-requests');
 const { methodRow } = require('./page-methods');
@@ -59,6 +67,7 @@ const OTHER_REF = 'b2'.repeat(32);
 const TOPIC = 'c3'.repeat(32);
 const OWNER = 'd4'.repeat(20);
 const ID = 'f6'.repeat(32);
+const SIG = '17'.repeat(65);
 const RULES = Object.freeze({ publish: true, feeds: true, signing: true, messaging: true });
 const PROMPT = 'c'.repeat(32);
 
@@ -356,6 +365,11 @@ const METHODS = [
   ['swarm_publishData', { data: 'hello', contentType: 'text/plain', name: 'h.txt' }, 'auto'],
   ['swarm_publishFiles', { files: [{ path: 'a.txt', bytes: new Uint8Array([7]) }], indexDocument: 'a.txt' }, 'auto'],
   ['swarm_publishChunk', { data: new Uint8Array([1, 2, 3]) }, 'auto'],
+  [
+    'swarm_publishSingleOwnerChunk',
+    { owner: OWNER, identifier: ID, signature: SIG, data: new Uint8Array([4]) },
+    'auto',
+  ],
   ['swarm_getUploadStatus', { tagUid: 5 }, null],
   ['swarm_createFeed', { name: 'blog' }, 'auto'],
   ['swarm_updateFeed', { feedId: 'blog', reference: REF }, 'auto'],
@@ -720,8 +734,17 @@ describe('cancel at each step (0015, Deadlines and cancel)', () => {
   test('while a body streams: the stream aborted, and the pool back at 0', async () => {
     const env = await setup();
     let controller;
+    // A feed entry over one chunk: its SOC wraps a root of 5,000 bytes, whose
+    // join streams (#1170: a feed read's only streamed call).
+    const root = Buffer.concat([spanBytes(5000), Buffer.alloc(64, 7)]);
+    const wrapped = wireAddress(root);
+    const soc = feedUpdateAddress(TOPIC, OWNER, 0n);
     env.node.routes.set(
-      `/feeds/${OWNER}/${TOPIC}`,
+      `/chunks/${soc}`,
+      () => new Response(Buffer.concat([Buffer.alloc(97), root]), { status: 200 })
+    );
+    env.node.routes.set(
+      `/bytes/${wrapped}`,
       () =>
         new Response(
           new ReadableStream({
@@ -734,18 +757,29 @@ describe('cancel at each step (0015, Deadlines and cancel)', () => {
         )
     );
     const page = env.tab();
-    const asked = page.ask('swarm_readFeedEntry', { topic: TOPIC, owner: OWNER });
+    const asked = page.ask('swarm_readFeedEntry', { topic: TOPIC, owner: OWNER, index: 0 });
     const request = await env.swarmRequest();
-    expect(env.opened[0].capture.row).toBe('readFeedEntry_latest');
+    expect(env.opened[0].capture.row).toBe('readFeedEntry_index');
     const ready = env.core().ready(request.id, 'reachable');
     expect((await env.answer(ready)).result).toEqual({ ok: true });
-    const call = env.core().api(request.id, {
-      form: 'feed_latest',
+    const entry = env.core().api(request.id, {
+      form: 'chunk',
       method: 'GET',
-      path: `/feeds/${OWNER}/${TOPIC}`,
+      path: `/chunks/${soc}`,
       query: [],
       headers: [],
-      max_bytes: 5 * KIB * KIB,
+      max_bytes: 4201,
+      stream: false,
+      feed: { owner: OWNER, index: 0 },
+    });
+    expect((await env.answer(entry)).result).toMatchObject({ status: 200 });
+    const call = env.core().api(request.id, {
+      form: 'bytes',
+      method: 'GET',
+      path: `/bytes/${wrapped}`,
+      query: [],
+      headers: [],
+      max_bytes: 5000,
       stream: true,
     });
     expect((await env.answer(call)).result).toMatchObject({ status: 200 });
@@ -774,6 +808,66 @@ describe('cancel at each step (0015, Deadlines and cancel)', () => {
     const late = env.core().api(request.id, chunkCall(REF));
     expect((await env.answer(late)).error).toMatchObject({ code: 'invalid_argument', data: { rule: 'ended' } });
     expect(env.node.dials).toHaveLength(0);
+  });
+});
+
+describe("main's own refusals and prompt views, before the core (#1157, #647)", () => {
+  test("a subscription's `history` that is no boolean, or a mailbox on a node known to be another's, is refused before any prompt", async () => {
+    const env = await setup();
+    env.state.messaging = false;
+    const page = env.tab();
+    expect(
+      await page.ask('swarm_subscribe', { kind: 'pss', topic: 'chat', history: 'yes' })
+    ).toEqual({
+      error: {
+        code: -32602,
+        message: 'history must be a boolean',
+        data: { reason: 'invalid_params' },
+      },
+    });
+    // A node that has settled as one Freedom didn't start.
+    mockAnt.bundled = false;
+    try {
+      expect(
+        await page.ask('swarm_subscribe', { kind: 'pss', topic: 'chat', history: true })
+      ).toEqual({
+        error: {
+          code: -32602,
+          message: 'history is not available on this node',
+          data: { reason: 'unsupported_option', option: 'history' },
+        },
+      });
+    } finally {
+      mockAnt.bundled = true;
+    }
+    expect(env.prompts()).toEqual([]);
+    expect(env.core().requests('swarm.request')).toHaveLength(0);
+  });
+
+  test("a page-signed SOC's publish prompt shows its size, and its owner only as the method accepts one", async () => {
+    const env = await setup({ rules: { ...RULES, publish: false } });
+    const page = env.tab();
+    const params = {
+      owner: `0x${OWNER}`,
+      identifier: ID,
+      signature: SIG,
+      data: new Uint8Array([1, 2, 3]),
+    };
+    const first = page.ask('swarm_publishSingleOwnerChunk', params);
+    await until(() => env.prompts().length === 1, 'the publish prompt');
+    expect(env.prompts()[0]).toMatchObject({
+      kind: 'swarm.publish',
+      view: { method: 'swarm_publishSingleOwnerChunk', kind: 'soc', size: 3, owner: `0x${OWNER}` },
+    });
+    env.decide(env.prompts()[0].handle, false);
+    expect((await first).error).toMatchObject({ code: 4001 });
+    page.ask('swarm_publishSingleOwnerChunk', { ...params, owner: 'not an owner' });
+    await until(() => env.prompts().length === 2, 'the second prompt');
+    expect(env.prompts()[1].view).toEqual({
+      method: 'swarm_publishSingleOwnerChunk',
+      kind: 'soc',
+      size: 3,
+    });
   });
 });
 
@@ -820,8 +914,9 @@ describe('swarm_unsubscribe never reaches the core (D5)', () => {
     env.registry.unsubscribeDocument.mockImplementationOnce(() => {
       throw Object.assign(new Error('Subscription not found'), { reason: 'subscription_not_found' });
     });
+    // Idempotent (#1157): an id that is already gone is unsubscribed.
     expect(await page.ask('swarm_unsubscribe', { subscriptionId: 's2' })).toEqual({
-      error: { code: -32602, message: 'Subscription not found', data: { reason: 'subscription_not_found' } },
+      result: { unsubscribed: true },
     });
     expect(await page.ask('swarm_unsubscribe', { subscriptionId: '' })).toEqual({
       error: { code: -32602, message: 'subscriptionId is required', data: { reason: 'invalid_params' } },

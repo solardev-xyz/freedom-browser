@@ -341,6 +341,7 @@ const DATA_METHODS = new Set([
   'swarm_publishData',
   'swarm_publishChunk',
   'swarm_writeSingleOwnerChunk',
+  'swarm_publishSingleOwnerChunk',
   'swarm_writeFeedEntry',
   'swarm_sendPss',
   'swarm_sendGsoc',

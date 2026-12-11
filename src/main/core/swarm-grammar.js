@@ -99,14 +99,6 @@ const FORMS = {
     body: null,
     reply: { whole: 4201, read: 'headers' },
   },
-  feed_latest: {
-    method: 'GET',
-    path: '/feeds/<o>/<t>',
-    query: [],
-    headers: [],
-    body: null,
-    reply: { stream: 'max_bytes' },
-  },
   tag: {
     method: 'GET',
     path: '/tags/<uid>',
@@ -281,10 +273,28 @@ const ROWS = {
     ready: 'reachable',
     calls: [
       {
-        forms: ['feed_latest'],
+        forms: ['feed_head'],
         count: [1, 1],
         binds:
-          '<t> = params.topic or keccak256(utf8(key + "/" + params.name)); <o> = params.owner when given; max_bytes at most B',
+          '<t> = params.topic or keccak256(utf8(key + "/" + params.name)); <o> = params.owner when given; one <o> throughout, fixed by feed_head',
+      },
+      {
+        forms: ['chunk'],
+        count: [0, 80],
+        when: "after feed_head's 404 or 500",
+        binds: "with feed: the probe's next index",
+      },
+      {
+        forms: ['chunk'],
+        count: [1, 1],
+        when: "once the latest index is known: a 2xx feed_head's swarm-feed-index, at most 2^53 − 1, or the probe's head",
+        binds: 'with feed: the SOC address of that index',
+      },
+      {
+        forms: ['bytes'],
+        count: [0, 1],
+        when: "the size in the SOC's wrapped span is over 4,096 bytes",
+        binds: 'as for readFeedEntry_index',
       },
     ],
   },
@@ -338,6 +348,18 @@ const ROWS = {
       },
     ],
   },
+  publishSingleOwnerChunk: {
+    ready: 'publish',
+    calls: [
+      { forms: ['stamps'], count: [1, 1], binds: '' },
+      {
+        forms: ['soc_up'],
+        count: [1, 1],
+        binds:
+          '<o> = params.owner, <id> = params.identifier, sig = params.signature, each lowercased and without 0x; the body = span ‖ the data',
+      },
+    ],
+  },
   createFeed: {
     ready: 'publish',
     calls: [
@@ -360,7 +382,7 @@ const ROWS = {
       },
       {
         forms: ['chunk'],
-        count: [0, 81],
+        count: [0, 80],
         when: "after feed_head's 404 or 500",
         binds: 'with feed: each at the SOC address of the index the head probe asks next',
       },
@@ -390,7 +412,7 @@ const ROWS = {
       },
       {
         forms: ['chunk'],
-        count: [0, 81],
+        count: [0, 80],
         when: "without index, after feed_head's 404 or 500",
         binds: "with feed: the probe's next index",
       },
@@ -432,7 +454,7 @@ const ROWS = {
     ],
   },
   subscribe: { ready: 'subscribe', calls: [] },
-  getCapabilities: { ready: 'publish', calls: [] },
+  getCapabilities: { ready: 'capabilities', calls: [] },
   requestAccess: { ready: null, calls: [] },
   getSigningIdentity: { ready: null, calls: [] },
   listFeeds: { ready: null, calls: [] },
@@ -474,7 +496,7 @@ const ROWS = {
       { forms: ['feed_head'], count: [1, 1], binds: '<t> = topic' },
       {
         forms: ['chunk'],
-        count: [0, 81],
+        count: [0, 80],
         when: "after feed_head's 404 or 500",
         binds: "the probe's next index",
       },
@@ -491,7 +513,7 @@ const ROWS = {
       { forms: ['feed_head'], count: [1, 1], binds: '<t> = topic' },
       {
         forms: ['chunk'],
-        count: [0, 81],
+        count: [0, 80],
         when: "after feed_head's 404",
         binds: "the probe's next index",
       },
@@ -557,7 +579,7 @@ const B = 5 * 1024 * 1024;
 /** `readData`'s walk: at most eight calls open at once. */
 const READ_DATA_OPEN = 8;
 /** The head probe's longest run (index 0, 41 growing reads, 39 halvings). */
-const MAX_PROBE_READS = 81;
+const MAX_PROBE_READS = 80;
 /** `MAX_PROBED_FEED_INDEX`: the highest index the head probe looks for. */
 const MAX_PROBED_INDEX = 2 ** 40;
 /** A SOC's header before the chunk it wraps: identifier and signature. */
@@ -738,24 +760,26 @@ class HeadProbe {
     if (this.phase === 'zero') {
       if (!found) return this.finish(null);
       this.phase = 'grow';
-      this.lo = 0;
-      this.hi = 1;
-      this.asking = 1;
-      return;
+      this.step = 1;
+      return this.grow(0);
     }
     if (this.phase === 'grow') {
       if (!found) return this.bisect(this.lo, this.hi);
-      this.lo = this.hi;
-      this.hi *= 2;
-      if (this.hi > MAX_PROBED_INDEX) {
-        this.failed = true;
-        return;
-      }
-      this.asking = this.hi;
-      return;
+      this.step *= 2;
+      return this.grow(this.hi);
     }
     if (found) this.bisect(this.asking, this.hi);
     else this.bisect(this.lo, this.asking);
+  }
+
+  grow(lo) {
+    this.lo = lo;
+    this.hi = lo + this.step;
+    if (this.hi > MAX_PROBED_INDEX) {
+      this.failed = true;
+      return;
+    }
+    this.asking = this.hi;
   }
 
   bisect(lo, hi) {
@@ -800,10 +824,20 @@ class IndexLookup {
       const index = feedIndexHex(headerText(reply.headers, 'swarm-feed-index'));
       const next = feedIndexHex(headerText(reply.headers, 'swarm-feed-index-next'));
       // feedIndexToNumber: a double.
-      if (index !== null && next !== null) this.networkNext = Number(next);
+      if (index !== null && next !== null) {
+        this.networkNext = Number(next);
+        if (index <= BigInt(Number.MAX_SAFE_INTEGER)) this.networkHead = Number(index);
+      }
       return;
     }
     if (reply && this.probeOn.includes(reply.status)) this.probe = new HeadProbe();
+  }
+
+  /** The latest entry's index, or undefined while (or where) there is none. */
+  get readIndex() {
+    if (this.probe)
+      return this.probe.done && this.probe.head !== null ? this.probe.head : undefined;
+    return this.networkHead;
   }
 
   /** Whether the head probe may read now. */
@@ -969,6 +1003,23 @@ const FEED_LOOKUP = {
   },
 };
 
+/** A feed entry's SOC at `index`; its reply gives the chunk it wraps. */
+function feedEntry(a, call, ctx, index) {
+  const refused = feedChunk(a, call, ctx, a.topic, index);
+  if (refused) return refused;
+  ctx.onReply = (reply) => {
+    if (!ok(reply) || !reply.body || reply.body.length < SOC_HEADER + 8) return;
+    const wire = reply.body.subarray(SOC_HEADER);
+    const address = wireAddress(wire);
+    if (address) a.wrapped = { address, size: decodeSpan(wire.subarray(0, 8)).size };
+  };
+  return null;
+}
+function feedJoin(a, call, ctx) {
+  if (plain(call) || chunkAt(ctx, a.wrapped.address)) return 'value';
+  return BigInt(call.max_bytes) === a.wrapped.size ? null : 'value';
+}
+
 const BINDINGS = {
   readChunk: {
     setup(a) {
@@ -1063,11 +1114,20 @@ const BINDINGS = {
     setup(a) {
       a.topic = feedTopic(a);
       a.bindOwner(feedOwner(a));
+      a.lookup = new IndexLookup({ probeOn: [404, 500] });
+      a.wrapped = null;
+    },
+    enabled(a, step) {
+      if (step === 1) return a.lookup.probing && !a.lookup.probe.done;
+      if (step === 2) return a.lookup.readIndex !== undefined;
+      if (step === 3) return a.wrapped !== null && walkable(a.wrapped.size);
+      return true;
     },
     bind(a, call, ctx) {
-      const refused = plain(call) || feedPath(a, ctx, a.topic);
-      if (refused) return refused;
-      return call.max_bytes <= B ? null : 'body';
+      if (call.form === 'feed_head') return FEED_LOOKUP.head(a, call, ctx);
+      if (ctx.step === 1) return FEED_LOOKUP.probe(a, call, ctx);
+      if (ctx.step === 2) return feedEntry(a, call, ctx, a.lookup.readIndex);
+      return feedJoin(a, call, ctx);
     },
   },
 
@@ -1141,6 +1201,28 @@ const BINDINGS = {
       if (call.form !== 'soc_up') return null;
       if (!a.fixOwner(ctx.path['<o>'])) return 'value';
       return a.identifier && ctx.path['<id>'] === a.identifier ? null : 'value';
+    },
+    body: (a, call, ctx) => (call.form === 'soc_up' ? spanBody(a.data, a.span, ctx.body) : null),
+  },
+
+  // A SOC the page signed itself (#1181): the owner, identifier and
+  // signature are the page's own, so the core can't upload another SOC here.
+  publishSingleOwnerChunk: {
+    setup(a) {
+      a.owner = ownerParam(param(a.params, 'owner'));
+      a.identifier = hexParam(param(a.params, 'identifier'), 32);
+      const signature = param(a.params, 'signature');
+      a.signature =
+        typeof signature === 'string' ? hexParam(signature.replace(/^0x/, ''), 65) : null;
+      a.data = param(a.params, 'data');
+      a.span = spanParam(param(a.params, 'span'));
+    },
+    bind(a, call, ctx) {
+      if (plain(call)) return 'value';
+      if (call.form !== 'soc_up') return null;
+      if (!a.owner || ctx.path['<o>'] !== a.owner) return 'value';
+      if (!a.identifier || ctx.path['<id>'] !== a.identifier) return 'value';
+      return a.signature && ctx.query.get('sig') === a.signature ? null : 'value';
     },
     body: (a, call, ctx) => (call.form === 'soc_up' ? spanBody(a.data, a.span, ctx.body) : null),
   },
@@ -1796,7 +1878,9 @@ class Admission {
       if (when === 'row') required = Object.hasOwn(rowHeaders, name);
       else if (when === 'publish')
         required = this.publish && param(this.params, 'encrypt') === true;
-      else if (when === 'soc-raw') required = this.row === 'writeSingleOwnerChunk';
+      else if (when === 'soc-raw') {
+        required = this.row === 'writeSingleOwnerChunk' || this.row === 'publishSingleOwnerChunk';
+      }
       if (required) allowed.set(name, { pattern, when });
     }
     const seen = new Map();

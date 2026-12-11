@@ -89,7 +89,17 @@ const GROUPS = [
   ['swarm', CLASS.PERMISSION_FREE, ['swarm_readChunk', 'swarm_readSingleOwnerChunk'], SHORT_MS],
   ['swarm', CLASS.PERMISSION_FREE, ['swarm_readData'], LONG_MS],
   ['swarm', CLASS.NAME_REVALIDATED, ['swarm_requestAccess', 'swarm_getCapabilities'], SHORT_MS],
-  ['swarm', CLASS.NAME_REVALIDATED, ['swarm_publishData', 'swarm_publishFiles', 'swarm_publishChunk'], LONG_MS],
+  [
+    'swarm',
+    CLASS.NAME_REVALIDATED,
+    [
+      'swarm_publishData',
+      'swarm_publishFiles',
+      'swarm_publishChunk',
+      'swarm_publishSingleOwnerChunk',
+    ],
+    LONG_MS,
+  ],
   ['swarm', CLASS.NAME_REVALIDATED, ['swarm_getUploadStatus'], SHORT_MS],
   [
     'swarm',

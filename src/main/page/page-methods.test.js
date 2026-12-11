@@ -82,6 +82,7 @@ const SWARM_KNOWN_METHODS = Object.freeze([
   'swarm_readChunk',
   'swarm_readData',
   'swarm_writeSingleOwnerChunk',
+  'swarm_publishSingleOwnerChunk',
   'swarm_readSingleOwnerChunk',
   'swarm_getSigningIdentity',
   'swarm_getMessagingIdentity',
@@ -136,7 +137,7 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
         'wallet_switchEthereumChain',
       ].sort()
     );
-    expect(SWARM_KNOWN_METHODS).toHaveLength(21);
+    expect(SWARM_KNOWN_METHODS).toHaveLength(22);
     expect(RADICLE_METHOD_TIERS).toHaveLength(14);
   });
 
@@ -155,13 +156,13 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
       }
       expect(namesOf(provider)).toEqual([...today[provider]].sort());
     }
-    expect(METHODS.size).toBe(25 + 7 + 21 + 14);
+    expect(METHODS.size).toBe(25 + 7 + 22 + 14);
   });
 
   test('every method a page-facing provider names has a row', () => {
     for (const method of pageMethods(SWARM_SOURCE, 'swarm')) expect(methodRow('swarm', method)).not.toBeNull();
     for (const method of pageMethods(RADICLE_SOURCE, 'radicle')) expect(methodRow('radicle', method)).not.toBeNull();
-    expect(pageMethods(SWARM_SOURCE, 'swarm')).toHaveLength(21);
+    expect(pageMethods(SWARM_SOURCE, 'swarm')).toHaveLength(22);
     expect(pageMethods(RADICLE_SOURCE, 'radicle')).toHaveLength(14);
   });
 
@@ -189,13 +190,14 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
       ['swarm_readChunk', 'swarm_readData', 'swarm_readSingleOwnerChunk'].sort()
     );
     expect(namesOf('swarm', CLASS.EXEMPT)).toEqual(['swarm_unsubscribe']);
-    expect(namesOf('swarm', CLASS.NAME_REVALIDATED)).toHaveLength(17);
+    expect(namesOf('swarm', CLASS.NAME_REVALIDATED)).toHaveLength(18);
     for (const method of [
       'swarm_requestAccess',
       'swarm_getCapabilities',
       'swarm_publishData',
       'swarm_publishFiles',
       'swarm_publishChunk',
+      'swarm_publishSingleOwnerChunk',
       'swarm_getUploadStatus',
       'swarm_createFeed',
       'swarm_updateFeed',
@@ -229,6 +231,7 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
       'swarm_publishData',
       'swarm_publishFiles',
       'swarm_publishChunk',
+      'swarm_publishSingleOwnerChunk',
       'swarm_sendPss',
       'swarm_sendGsoc',
       'swarm_createFeed',

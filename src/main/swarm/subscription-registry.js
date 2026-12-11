@@ -225,6 +225,11 @@ function countByOrigin(origin) {
   return count;
 }
 
+// A history subscription's socket can carry backlog as soon as it opens,
+// before the subscription is established; those messages are held and
+// delivered once it is, at most this many (#1157).
+const MAX_HELD_HISTORY_MESSAGES = 256;
+
 function fanOut(socketKey, payload) {
   const socket = sockets.get(socketKey);
   if (!socket) return;
@@ -233,7 +238,11 @@ function fanOut(socketKey, payload) {
     // `pending` subscriptions have not been acknowledged to the page yet:
     // the caller is still awaiting establishment, so the page has no id to
     // correlate the message with — and may not even be on screen any more.
-    if (sub && !sub.pending) deliver(sub, payload);
+    if (!sub) continue;
+    if (!sub.pending) deliver(sub, payload);
+    // A history subscription's backlog can come before it is established:
+    // held, not dropped, up to the node's own bound.
+    else if (sub.held && sub.held.length < MAX_HELD_HISTORY_MESSAGES) sub.held.push(payload);
   }
 }
 
@@ -324,7 +333,17 @@ function staleNode(url) {
  * @throws {Error} reason 'too_many_subscriptions' | 'proxy-or-tor' | 'node_subscription_limit'
  *   | 'establish_timeout' | 'subscription_cancelled' | socket errors
  */
-async function subscribe({ origin, document, deliverTo, kind, key, nodeUrl, signal = null, opener }) {
+async function subscribe({
+  origin,
+  document,
+  deliverTo,
+  kind,
+  key,
+  nodeUrl,
+  signal = null,
+  opener,
+  history = false,
+}) {
   if (countByOrigin(origin) >= maxSubscriptionsPerOrigin) {
     throw semanticError(
       'too_many_subscriptions',
@@ -335,8 +354,13 @@ async function subscribe({ origin, document, deliverTo, kind, key, nodeUrl, sign
 
   // The node it dials, which its socket is shared on.
   const url = (nodeUrl === undefined ? route?.nodeUrl?.() : nodeUrl) || null;
-  const socketKey = url ? `${kind}:${key}@${url}` : `${kind}:${key}`;
   const subscriptionId = crypto.randomBytes(16).toString('hex');
+  // A PSS subscription with `history` (#1157) gets a socket of its own: the
+  // node sweeps its mailbox once per socket, and the backlog is this
+  // subscription's alone.
+  const withHistory = history === true && kind === 'pss';
+  const shared = url ? `${kind}:${key}@${url}` : `${kind}:${key}`;
+  const socketKey = withHistory ? `${shared}:history:${subscriptionId}` : shared;
   const subscription = {
     id: subscriptionId,
     origin,
@@ -345,7 +369,10 @@ async function subscribe({ origin, document, deliverTo, kind, key, nodeUrl, sign
     kind,
     key,
     socketKey,
+    history: withHistory,
     pending: true,
+    // What its socket brings before it is established (the backlog), held.
+    ...(withHistory ? { held: [] } : {}),
     opener,
     attached: false,
     endedBy: null,
@@ -391,6 +418,10 @@ async function subscribe({ origin, document, deliverTo, kind, key, nodeUrl, sign
   if (!subscriptions.has(subscriptionId)) throw cancelledError();
 
   subscription.pending = false;
+  // Release what a history subscription held while it established.
+  const held = subscription.held || [];
+  delete subscription.held;
+  for (const payload of held) deliver(subscription, payload);
   return { subscriptionId };
 }
 
@@ -403,7 +434,9 @@ function attach(subscription, url) {
     const opened = socket;
     const handlers = { onMessage: (payload) => fanOut(socketKey, payload) };
     if (route) handlers.beforeReconnect = () => mayReconnect(socketKey, opened);
-    socket.handle = openSocket(url ? { kind, key, url } : { kind, key }, handlers);
+    const target = url ? { kind, key, url } : { kind, key };
+    if (subscription.history) target.history = true;
+    socket.handle = openSocket(target, handlers);
     sockets.set(socketKey, socket);
     watchRoutes();
   }

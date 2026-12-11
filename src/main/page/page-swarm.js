@@ -69,7 +69,8 @@
  *
  * PRQ-7c: publishing, with its prompt (`swarm.publish`):
  *
- *   - `swarm_publishData`, `swarm_publishFiles`, `swarm_publishChunk`: the
+ *   - `swarm_publishData`, `swarm_publishFiles`, `swarm_publishChunk`,
+ *     `swarm_publishSingleOwnerChunk` (a chunk the page signed itself): the
  *     manifest checked first, as for messaging; a site that isn't
  *     connected is refused; otherwise main prompts (`swarm.publish`, with
  *     main's view of what the page would publish), unless the site's
@@ -159,6 +160,7 @@ const SWARM_PUBLISH_METHODS = Object.freeze([
   'swarm_publishData',
   'swarm_publishFiles',
   'swarm_publishChunk',
+  'swarm_publishSingleOwnerChunk',
   'swarm_getUploadStatus',
 ]);
 
@@ -202,7 +204,12 @@ const NO_WAIT = new Set(['swarm_listFeeds']);
 const SEND_METHODS = new Set(['swarm_sendPss', 'swarm_sendGsoc']);
 
 // The uploads a site's publish rule may answer.
-const UPLOAD_METHODS = new Set(['swarm_publishData', 'swarm_publishFiles', 'swarm_publishChunk']);
+const UPLOAD_METHODS = new Set([
+  'swarm_publishData',
+  'swarm_publishFiles',
+  'swarm_publishChunk',
+  'swarm_publishSingleOwnerChunk',
+]);
 
 // The writes that need publishing set up, and the node's reasons that say
 // it isn't (`checkSwarmPreFlight`): a failure for one of them takes the
@@ -270,11 +277,32 @@ const RULE_OFF = Object.freeze({
   message: 'The origin is not authorized for this operation',
   data: Object.freeze({ reason: 'not_auto_approved' }),
 });
+// swarm_subscribe's `history` (#1157), refused before any prompt with the
+// answers main's service gives: one that isn't a boolean, and a PSS mailbox
+// on a node known to have none.
+const HISTORY_NOT_BOOLEAN = Object.freeze({
+  code: -32602,
+  message: 'history must be a boolean',
+  data: Object.freeze({ reason: 'invalid_params' }),
+});
+const HISTORY_UNAVAILABLE = Object.freeze({
+  code: -32602,
+  message: 'history is not available on this node',
+  data: Object.freeze({ reason: 'unsupported_option', option: 'history' }),
+});
 const INTERNAL_ERROR_CODE = -32603;
 // The key a keyless document's permission-free reads are rated on.
 const KEYLESS_BUCKET = '';
 
 const error = (base) => ({ error: { ...base, ...(base.data ? { data: { ...base.data } } : {}) } });
+
+// Whether the node may have Ant's PSS mailbox, as swarm_getCapabilities'
+// `pssHistory` says: Freedom's own antd, or, while the node is still
+// starting, one Ant may yet spawn.
+function pssHistoryPossible() {
+  const ant = require('../ant-manager');
+  return ant.isNodeSettled() ? ant.isBundledAntNode() === true : ant.isManagedAntNode() === true;
+}
 
 function failure(err, fallback) {
   const message = typeof err?.message === 'string' && err.message ? err.message : fallback;
@@ -314,8 +342,9 @@ const boundedText = (value, max) =>
  * The publish prompt's view (design 0011, "What a prompt shows"): the method
  * and the kind of upload, main's own; of the page's, the sizes main measured,
  * and its text only as far as each field's bound: a data upload's content
- * type and name, and the first paths of a files upload, each as the method
- * accepts a path.
+ * type and name, the first paths of a files upload, each as the method
+ * accepts a path, and a page-signed chunk's owner, as the method accepts an
+ * owner.
  */
 function publishView(method, params) {
   if (method === 'swarm_publishFiles') {
@@ -333,6 +362,14 @@ function publishView(method, params) {
   }
   const size = payloadBytes(params?.data) ?? 0;
   if (method === 'swarm_publishChunk') return { method, kind: 'chunk', size };
+  if (method === 'swarm_publishSingleOwnerChunk') {
+    // The key the page signed it with, as the method accepts an owner;
+    // Freedom signs nothing.
+    const owner = typeof params?.owner === 'string' ? params.owner.replace(/^0x/, '') : '';
+    const view = { method, kind: 'soc', size };
+    if (/^[0-9a-fA-F]{40}$/.test(owner)) view.owner = `0x${owner}`;
+    return view;
+  }
   const view = { method, kind: 'data', size };
   const contentType = boundedText(params?.contentType, MAX_VIEW_TEXT_BYTES);
   if (contentType !== undefined) view.contentType = contentType;
@@ -778,6 +815,24 @@ function createSwarmDispatchers(deps = {}) {
     const { requester, method, params } = context;
     const key = requester.key;
     if (!key) return error(NO_ADDRESS);
+    // A malformed `history`, or a PSS mailbox on a node without one, is
+    // refused before the manifest check and any prompt, so it can't leave a
+    // grant behind (#1157); the service refuses both too. Only a valid kind
+    // is refused for `history`, since the service checks `kind` first. A
+    // node still starting may turn out to have the mailbox: the request goes
+    // on, and the service decides once it has settled.
+    if (method === 'swarm_subscribe' && params && typeof params === 'object') {
+      const { kind, history } = params;
+      if (
+        (kind === 'pss' || kind === 'gsoc') &&
+        history !== undefined &&
+        typeof history !== 'boolean'
+      ) {
+        return error(HISTORY_NOT_BOOLEAN);
+      }
+      if (kind === 'pss' && history === true && !pssHistoryPossible())
+        return error(HISTORY_UNAVAILABLE);
+    }
     const keyless = { keyless: error(NO_ADDRESS) };
     // A send that went out after a passing check answers as sent, even if
     // the name moves afterwards: the message is on the network for the

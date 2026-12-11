@@ -1119,9 +1119,7 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
         expect(upgrades(from)).toHaveLength(1);
         expect(
           await page.ask('swarm_unsubscribe', { subscriptionId: opened.result.subscriptionId })
-        ).toMatchObject({
-          error: { data: { reason: 'subscription_not_found' } },
-        });
+        ).toEqual({ result: { unsubscribed: true } });
       });
 
       test('a loopback node still subscribes with a proxy on, its route never asked', async () => {

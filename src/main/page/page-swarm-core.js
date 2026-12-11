@@ -105,6 +105,7 @@ const VAULT_TIMER_METHODS = new Set([
   'swarm_updateFeed',
   'swarm_writeFeedEntry',
   'swarm_writeSingleOwnerChunk',
+  'swarm_publishSingleOwnerChunk',
   'swarm_getSigningIdentity',
 ]);
 
@@ -241,7 +242,9 @@ function createSwarmCoreExecute(deps = {}) {
       subscriptions().unsubscribeDocument(document, subscriptionId);
       return { result: { unsubscribed: true } };
     } catch (err) {
-      if (err?.reason === 'subscription_not_found') return invalidParams(err.message, 'subscription_not_found');
+      // Idempotent (#1157): an id that is closed, unknown or another
+      // document's is already not this document's subscription.
+      if (err?.reason === 'subscription_not_found') return { result: { unsubscribed: true } };
       return failure(err);
     }
   }

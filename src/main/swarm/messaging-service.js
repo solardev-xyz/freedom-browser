@@ -66,8 +66,18 @@ function toPayloadBuffer(wsData) {
  *   test refused, or the node is no longer the configured one)
  * @returns {{ established: Promise<void>, cancel: () => void }}
  */
-function openSubscriptionSocket({ kind, key, url: nodeUrl }, { onMessage, beforeReconnect = null }) {
-  const path = kind === 'gsoc' ? `/gsoc/subscribe/${key}` : `/pss/subscribe/${key}`;
+function openSubscriptionSocket(
+  { kind, key, url: nodeUrl, history = false },
+  { onMessage, beforeReconnect = null }
+) {
+  // `history` (pss only, #1157) asks the node to sweep its recent mailbox
+  // backlog when the socket opens, so messages sent while nobody listened
+  // arrive too. A reconnect sweeps again, which recovers what the outage
+  // missed and can deliver some messages twice.
+  const path =
+    kind === 'gsoc'
+      ? `/gsoc/subscribe/${key}`
+      : `/pss/subscribe/${key}${history ? '?history=true' : ''}`;
   const url = `${wsBaseUrl(nodeUrl || undefined)}${path}`;
 
   let cancelled = false;

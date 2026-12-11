@@ -82,7 +82,6 @@ const FORMS = [
   'chunk',
   'bytes',
   'feed_head',
-  'feed_latest',
   'tag',
   'addresses',
   'stamps',
