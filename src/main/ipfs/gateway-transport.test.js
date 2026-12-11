@@ -146,6 +146,7 @@ describe('an .onion gateway is only dialled when the session proxies it', () => 
     // More than one root dot: still onion, so the gate fails closed (and
     // agrees with the redirect checks, which ask this same test).
     ['abc.onion..', true],
+    ['abc.onion...', true],
     ['abc.onion.example', false],
     ['onionsite.example', false],
     ['gateway.example', false],

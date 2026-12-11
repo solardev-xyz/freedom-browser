@@ -205,6 +205,123 @@ test('node config: a Tor window on a Tor-disabled profile says why pages do not 
   expect(await torEnabled()).not.toBe(true);
 });
 
+// An `.onion` address (#1248) typed on a profile whose Tor is Disabled: Tor
+// can't start, so the address must neither turn Enable Tor on nor leave the
+// tab on "Waiting for Tor" for good; the notice says why (R1-F2).
+test('node config: an .onion address on a Tor-disabled profile says why it does not load', async ({
+  window,
+  electronApp,
+}) => {
+  await window.evaluate(() => document.getElementById('settings-btn')?.click());
+  await expect
+    .poll(() => settingsEval(window, `typeof window.freedomAPI?.updateProfileNodeConfig`))
+    .toBe('function');
+  const result = await settingsEval(
+    window,
+    `window.freedomAPI.updateProfileNodeConfig('tor', { mode: 'disabled' })`
+  );
+  expect(result?.success).toBe(true);
+  const torEnabled = () =>
+    window.evaluate(() => window.electronAPI.getSettings().then((s) => s.enableTorIntegration));
+  expect(await torEnabled()).not.toBe(true);
+
+  const onion = `http://freedomonionprobe${'d'.repeat(39)}.onion/`;
+  const input = window.locator('[data-test="address-input"]');
+  await input.click();
+  await input.fill(onion);
+  await input.press('Enter');
+  const guest = (code) =>
+    electronApp.evaluate(({ webContents }, script) => {
+      const wc = webContents
+        .getAllWebContents()
+        .find(
+          (c) =>
+            c.getType() === 'webview' &&
+            !c.isDestroyed() &&
+            /error\.html\?error=tor_/.test(c.getURL())
+        );
+      return wc ? new Function('wc', `return ${script};`)(wc) : null;
+    }, code);
+  await expect
+    .poll(() => guest('wc.getURL()'))
+    .toMatch(/\/pages\/error\.html\?error=tor_disabled&url=http%3A%2F%2Ffreedomonionprobed/);
+  await expect.poll(() => guest('wc.getTitle()')).toBe('Tor is disabled for this profile');
+  await expect(input).toHaveValue(onion);
+  await window.screenshot({ path: test.info().outputPath('onion-disabled-profile.png') });
+  expect(await torEnabled()).not.toBe(true);
+});
+
+// An `.onion` address while Tor's start fails (#1248): an external Tor whose
+// SOCKS port nothing listens on. The tab mustn't stay on "Waiting for Tor"
+// for good; the notice says Tor didn't connect, and Start Tor on it tries
+// again, landing on the same notice when that fails too (R1-F2).
+test('node config: an .onion address whose Tor start fails says so, and Start Tor retries', async ({
+  window,
+  electronApp,
+}) => {
+  const deadPort = await new Promise((resolve) => {
+    const server = require('net').createServer();
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+  await window.evaluate(() => document.getElementById('settings-btn')?.click());
+  await expect
+    .poll(() => settingsEval(window, `typeof window.freedomAPI?.updateProfileNodeConfig`))
+    .toBe('function');
+  const result = await settingsEval(
+    window,
+    `window.freedomAPI.updateProfileNodeConfig('tor', { mode: 'external', externalSocks: '127.0.0.1:${deadPort}' })`
+  );
+  expect(result?.success).toBe(true);
+  await window.evaluate(() => window.electronAPI.saveSettings({ enableTorIntegration: true }));
+
+  const onion = `http://freedomonionprobe${'e'.repeat(39)}.onion/`;
+  const input = window.locator('[data-test="address-input"]');
+  await input.click();
+  await input.fill(onion);
+  await input.press('Enter');
+  const guest = (code) =>
+    electronApp.evaluate(({ webContents }, script) => {
+      const wc = webContents
+        .getAllWebContents()
+        .find(
+          (c) =>
+            c.getType() === 'webview' &&
+            !c.isDestroyed() &&
+            /error\.html\?error=tor_/.test(c.getURL())
+        );
+      return wc ? new Function('wc', `return ${script};`)(wc) : null;
+    }, code);
+  await expect
+    .poll(() => guest('wc.getURL()'), { timeout: 20000 })
+    .toMatch(/\/pages\/error\.html\?error=tor_failed&url=http%3A%2F%2Ffreedomonionprobee/);
+  await expect.poll(() => guest('wc.getTitle()')).toBe("Tor didn't connect");
+  await expect(input).toHaveValue(onion);
+  await window.screenshot({ path: test.info().outputPath('onion-tor-failed.png') });
+
+  // Start Tor tries again; it fails again, and the notice is shown again
+  // rather than "Waiting for Tor" for good.
+  const loadsBefore = await electronApp.evaluate(({ webContents }) => {
+    const wc = webContents
+      .getAllWebContents()
+      .find((c) => c.getType() === 'webview' && /error=tor_failed/.test(c.getURL()));
+    globalThis.__onionNoticeLoads = 0;
+    wc.on('did-finish-load', () => {
+      globalThis.__onionNoticeLoads += 1;
+    });
+    return globalThis.__onionNoticeLoads;
+  });
+  expect(loadsBefore).toBe(0);
+  await guest(`wc.executeJavaScript("document.getElementById('start-tor-btn').click(); true")`);
+  await expect
+    .poll(() => electronApp.evaluate(() => globalThis.__onionNoticeLoads), { timeout: 20000 })
+    .toBeGreaterThan(0);
+  await expect.poll(() => guest('wc.getTitle()')).toBe("Tor didn't connect");
+  expect(await guest('wc.getURL()')).toMatch(/error=tor_failed/);
+});
+
 // Settings → Nodes commits on change like every other section (#271). Lives
 // here rather than in settings.spec.js because node config is only editable on
 // a catalog profile, which is what these fixtures launch. No
