@@ -292,9 +292,15 @@ test('"Always allow" survives a restart and is removed in Settings > Privacy and
   const app = await relaunchApp();
   const win = await chromeWindow(app);
   await win.waitForSelector('[data-test="address-input"]', { state: 'visible' });
+  // The address bar shows before initTabs has wired New Tab and created the
+  // first tab: a click then is lost and the strip still counts 0 (merge-queue
+  // run 46649539551). Wait for the first tab, then for the fresh one.
+  await expect(tabs(win).first()).toBeVisible();
+  const restored = await tabs(win).count();
   // Whatever tabs were restored, work from a fresh one.
   await win.locator('[data-test="new-tab-btn"]').click();
-  const before = await tabs(win).count();
+  await expect(tabs(win)).toHaveCount(restored + 1);
+  const before = restored + 1;
   await gotoFixture(win, app);
   await scriptOpen(win, POPUP_A);
   await expect(tabs(win)).toHaveCount(before + 1);
