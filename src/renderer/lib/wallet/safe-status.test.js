@@ -221,6 +221,92 @@ test('cancel goes back to the card, and Activate is judged again', async () => {
   expect(wallet.confirmSigning).not.toHaveBeenCalled();
 });
 
+// #1077: an activation that was sent, but that no verified source confirms.
+describe('an activation sent but unverified', () => {
+  const SENT = {
+    success: false,
+    code: 'SAFE_UNVERIFIED',
+    hash: '0xdead',
+    error: "Freedom sent the activation, but couldn't verify on Gnosis that it went through.",
+  };
+  const sendIt = async (options) => {
+    const loaded = await loadCard(options);
+    loaded.wallet.activateSafe.mockResolvedValueOnce(SENT);
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    await loaded.click('safe-status-activate');
+    return loaded;
+  };
+  const expectRecheckOnly = (card) => {
+    expect(card.innerHTML).toContain(SENT.error);
+    expect(card.innerHTML).toContain('Check again');
+    expect(card.innerHTML).not.toContain('id="safe-status-activate"');
+    expect(card.innerHTML).not.toContain('id="safe-status-refresh"');
+  };
+
+  test('shows its own message with a re-check, and no Activate', async () => {
+    const { wallet, card } = await sendIt();
+    expectRecheckOnly(card);
+    // No status read replaced the message.
+    expect(wallet.getSafeStatus).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['ready to activate', READY],
+    ['short of funds', { success: true, status: { ...STATUS, needsFunds: true } }],
+    ['with no executor', { success: true, status: { ...STATUS, executorIndex: null } }],
+    ['unverified', { ...UNVERIFIED, code: 'SAFE_UNVERIFIED' }],
+  ])('a lagging read says %s: still the re-check', async (_label, answer) => {
+    const { wallet, card, click } = await sendIt();
+    wallet.getSafeStatus.mockResolvedValueOnce(answer);
+    await click('safe-status-retry');
+    expectRecheckOnly(card);
+  });
+
+  test('a check that finds it deployed ends it', async () => {
+    const { wallet, card, click, refresh } = await sendIt();
+    wallet.getSafeStatus.mockResolvedValueOnce(DEPLOYED);
+    await click('safe-status-retry');
+    expect(card.classList.contains('hidden')).toBe(true);
+    wallet.getSafeStatus.mockResolvedValueOnce(READY);
+    await refresh();
+    expect(card.innerHTML).not.toContain(SENT.error);
+  });
+
+  test("isn't painted on another account's card", async () => {
+    const loaded = await loadCard();
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const answer = deferred();
+    loaded.wallet.activateSafe.mockReturnValueOnce(answer.promise);
+    await loaded.click('safe-status-activate');
+    loaded.setActive({ ...SAFE, index: 8 });
+    await loaded.refresh();
+    answer.resolve(SENT);
+    await flushMicrotasks();
+    expect(loaded.card.innerHTML).not.toContain(SENT.error);
+  });
+
+  test('an activation sent before the fee was confirmed is another error, and keeps Activate', async () => {
+    const { wallet, card, click, errorEl } = await loadCard();
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    wallet.activateSafe.mockResolvedValueOnce({ ...SENT, hash: undefined });
+    await click('safe-status-activate');
+    expect(card.innerHTML).toContain('id="safe-status-activate"');
+    expect(errorEl.textContent).toBe(SENT.error);
+  });
+});
+
+test.each([
+  ['short of funds', { success: true, status: { ...STATUS, needsFunds: true } }],
+  ['with no executor', { success: true, status: { ...STATUS, executorIndex: null } }],
+])('an activation error landing on the card %s has its slot there', async (_label, answer) => {
+  const { wallet, card, click } = await loadCard();
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  wallet.activateSafe.mockResolvedValueOnce({ success: false, error: 'reverted' });
+  wallet.getSafeStatus.mockResolvedValueOnce(answer);
+  await click('safe-status-activate');
+  expect(card.innerHTML).toContain('id="safe-status-error"');
+});
+
 test('a failed status check: its error, and Try again', async () => {
   const { card } = await loadCard({ status: UNVERIFIED });
   expect(card.classList.contains('hidden')).toBe(false);

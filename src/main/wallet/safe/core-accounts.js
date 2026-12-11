@@ -515,9 +515,18 @@ async function finishDeployment(record, hash) {
   if (receipt?.status !== 'confirmed') {
     throw new Error('Safe deployment transaction failed on chain');
   }
-  const outcome = await vault().safe.deployed({ safe: record.index, hash });
+  // The hash tells this SAFE_UNVERIFIED (sent) apart from one thrown before
+  // anything was sent: the status card must not offer Activate again while
+  // a sent deployment is unverified (#1077).
+  const sent = (err) => (err?.code === SAFE_UNVERIFIED ? Object.assign(err, { hash }) : err);
+  let outcome;
+  try {
+    outcome = await vault().safe.deployed({ safe: record.index, hash });
+  } catch (err) {
+    throw sent(err);
+  }
   if (outcome?.deployed !== true || outcome.verified === false) {
-    throw codedError(DEPLOYMENT_UNVERIFIED_TEXT, SAFE_UNVERIFIED);
+    throw sent(codedError(DEPLOYMENT_UNVERIFIED_TEXT, SAFE_UNVERIFIED));
   }
   return { safeAddress: record.address, hash };
 }
