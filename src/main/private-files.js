@@ -102,11 +102,29 @@ let fdBinding = LINUX;
 let dirOpsByPath = !LINUX;
 
 class UnsafePrivatePathError extends Error {
-  constructor(target, why) {
-    super(`Refusing ${target}: ${why}`);
+  constructor(target, why, { link = false, message } = {}) {
+    super(message || `Refusing ${target}: ${why}`);
     this.name = 'UnsafePrivatePathError';
     this.code = 'UNSAFE_PRIVATE_PATH';
+    this.target = target;
+    // The refusal is for a symbolic link (at the name, or on macOS anywhere
+    // in the path), not for the wrong kind of object or owner.
+    this.link = link;
   }
+}
+
+// A managed data directory (identity/, ant-data/, the Radicle home) that is
+// itself a link is refused, never followed (K-3). That stops the node or the
+// vault, so the message is the one the user sees: which folder, why, and
+// what to do about it.
+function linkedDirRefusal(dir) {
+  return new UnsafePrivatePathError(dir, 'it is a symbolic link', {
+    link: true,
+    message:
+      `Freedom will not use ${dir} because it is a symbolic link. ` +
+      'This folder holds your keys, so it must be a real folder, not a link to one. ' +
+      `Move the folder the link points to back to ${dir} in place of the link, then try again.`,
+  });
 }
 
 const sameObject = (a, b) => a.dev === b.dev && a.ino === b.ino;
@@ -118,7 +136,9 @@ const sameObject = (a, b) => a.dev === b.dev && a.ino === b.ino;
 // file, or null: a link (a Windows lstat's; a descriptor's fstat never is
 // one), the wrong kind, or, when `owned`, another account's (POSIX).
 function statRefusal(stat, target, { directory = false, owned = true } = {}) {
-  if (stat.isSymbolicLink()) return new UnsafePrivatePathError(target, 'it is a symbolic link');
+  if (stat.isSymbolicLink()) {
+    return new UnsafePrivatePathError(target, 'it is a symbolic link', { link: true });
+  }
   if (directory ? !stat.isDirectory() : !stat.isFile()) {
     return new UnsafePrivatePathError(target, directory ? 'not a directory' : 'not a regular file');
   }
@@ -160,7 +180,9 @@ function narrowRefusal(target, { error = null, stat = null }) {
 function openDirRefusal(err, dirPath, link) {
   if (err.code === 'ELOOP') return linkRefusal(dirPath);
   if (err.code === 'ENOTDIR') {
-    return new UnsafePrivatePathError(dirPath, link ? 'it is a symbolic link' : 'not a directory');
+    return new UnsafePrivatePathError(dirPath, link ? 'it is a symbolic link' : 'not a directory', {
+      link: Boolean(link),
+    });
   }
   return err;
 }
@@ -274,7 +296,7 @@ class PrivateDir {
     // below refuses one swapped in after it.
     const seen = fs.lstatSync(entry, { bigint: true, throwIfNoEntry: false });
     if (!seen) return null;
-    if (seen.isSymbolicLink()) throw new UnsafePrivatePathError(target, 'it is a symbolic link');
+    if (seen.isSymbolicLink()) throw new UnsafePrivatePathError(target, 'it is a symbolic link', { link: true });
     let fd;
     try {
       fd = fs.openSync(entry, O_RDONLY | NO_LINKS | NO_WAIT);
@@ -510,7 +532,8 @@ class PrivateDir {
 function linkRefusal(target) {
   return new UnsafePrivatePathError(
     target,
-    DARWIN ? 'a symbolic link is in its path' : 'it is a symbolic link'
+    DARWIN ? 'a symbolic link is in its path' : 'it is a symbolic link',
+    { link: true }
   );
 }
 
@@ -606,7 +629,16 @@ function openPrivateDir(dir, { create = true, trusted = false } = {}) {
       throw err;
     }
   }
-  return openDirectory(ioPath, dir, { ioPath, trusted, missingOk: !create });
+  try {
+    return openDirectory(ioPath, dir, { ioPath, trusted, missingOk: !create });
+  } catch (err) {
+    // Only a managed root's own link gets the move-it-back advice; a linked
+    // keys/ or key file inside it keeps the plain refusal.
+    if (!trusted && err instanceof UnsafePrivatePathError && err.link) {
+      throw linkedDirRefusal(dir);
+    }
+    throw err;
+  }
 }
 
 /**
@@ -706,6 +738,16 @@ function ensurePrivateDir(dir) {
  * @throws {UnsafePrivatePathError} as `ensurePrivateDir`
  */
 async function ensurePrivateDirAsync(dir) {
+  try {
+    return await openAndNarrowAsync(dir);
+  } catch (err) {
+    // As openPrivateDir words a managed root's own link.
+    if (err instanceof UnsafePrivatePathError && err.link) throw linkedDirRefusal(dir);
+    throw err;
+  }
+}
+
+async function openAndNarrowAsync(dir) {
   const lstatOrNull = (target) =>
     fs.promises.lstat(target).catch((err) => {
       if (err.code === 'ENOENT') return null;

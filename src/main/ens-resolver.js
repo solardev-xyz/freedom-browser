@@ -208,17 +208,31 @@ function getDirectRpcCandidate(chainId) {
 // one of its public `eth_rpc` servers without checking it against the
 // proven code hash, and a call that reads no storage gets no proof at all.
 // So one of those servers could answer any address, name or revert, and it
-// would pass as verified. An order that names Colibri skips it, and the
-// next method answers with its own label. Colibri can come back once a
-// release binds the code it runs, and the whole call, to proven state.
+// would pass as verified. An order that names Colibri gets the quorum, and
+// Myotis if the order enables it, in Colibri's place, each answering with
+// its own label. Colibri can come back once a release binds the code it
+// runs, and the whole call, to proven state.
 const RESOLUTION_METHOD_IDS = new Set(['myotis', 'quorum', 'direct']);
+
+// What a saved Colibri slot becomes: verified methods, in the same place in
+// the order. Without this a saved `colibri, direct` would drop to Direct
+// alone and answer unverified, while `colibri` alone answers from the
+// quorum. The quorum always takes the slot; Myotis comes in
+// only when the saved order enables it itself: an order without it is the
+// user's Myotis toggle switched off, and the slot must not switch it back on.
+function colibriNameSubstitute(order) {
+  return order.includes('myotis') ? ['myotis', 'quorum'] : ['quorum'];
+}
 
 function resolutionPolicy(network) {
   const verification = network?.verification || {};
-  const configured = Array.isArray(verification.order)
-    ? verification.order.filter(
-        (method, index, all) => RESOLUTION_METHOD_IDS.has(method) && all.indexOf(method) === index
-      )
+  const saved = Array.isArray(verification.order) ? verification.order : null;
+  const configured = saved
+    ? saved
+        .flatMap((method) => (method === 'colibri' ? colibriNameSubstitute(saved) : [method]))
+        .filter((method, index, all) =>
+          RESOLUTION_METHOD_IDS.has(method) && all.indexOf(method) === index
+        )
     : [];
   if (configured.length > 0) {
     return {
@@ -230,8 +244,7 @@ function resolutionPolicy(network) {
   // Legacy network-config.json files only have `primary`. Preserve their old
   // behavior until the user saves the new policy: Myotis first when enabled,
   // the selected remote strategy next, and quorum as the direct fallback.
-  // A Colibri primary, the old default, keeps Myotis and the quorum (#1076),
-  // and so does an order that named no method but Colibri.
+  // A Colibri primary, the old default, keeps Myotis and the quorum (#1076).
   const primary = verification.primary === 'direct' ? 'direct' : 'quorum';
   return {
     order: [...new Set(['myotis', primary, 'quorum'])],

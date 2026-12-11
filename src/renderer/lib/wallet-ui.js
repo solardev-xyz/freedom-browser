@@ -38,6 +38,7 @@ import { initHeldPayments, closeHeldPayments } from './wallet/held-payments.js';
 import { initPublishSetup, openPublishSetup, closePublishSetup } from './wallet/publish-setup.js';
 import { initStampManager, openStampManager, closeStampManager } from './wallet/stamp-manager.js';
 import { initChequebookDeposit, closeChequebookDeposit } from './wallet/chequebook-deposit.js';
+import { initRadicleConnection, updateRadicleConnectionBanner } from './wallet/radicle-connection.js';
 import { initSwarmConnect, updateSwarmConnectionBanner } from './wallet/swarm-connect.js';
 import { initVaultUnlock } from './wallet/vault-unlock.js';
 import { initPermissionManage, showDappPermissions, showSwarmPermissions, showX402Permissions, closeDappPerms, closeSwarmPerms, closeX402Perms } from './wallet/permission-manage.js';
@@ -47,7 +48,7 @@ import { initPermissionManifest } from './wallet/permission-manifest.js';
 
 // Re-export public API: the connection banners, repainted by dapp-provider.js
 // at each tab switch, and the permission screens.
-export { updateConnectionBanner, updateSwarmConnectionBanner, updateX402ConnectionBanner };
+export { updateConnectionBanner, updateSwarmConnectionBanner, updateX402ConnectionBanner, updateRadicleConnectionBanner };
 export { showDappPermissions, showSwarmPermissions, showX402Permissions };
 
 // DOM references owned by the coordinator
@@ -55,6 +56,8 @@ let setupCta;
 let privateNotice;
 let swarmIdEl;
 let ipfsIdEl;
+let setupErrorEl;
+let setupBtnEl;
 let ipfsCopyBtn;
 let radicleIdEl;
 let radicleNextGroup;
@@ -73,6 +76,8 @@ const IPFS_EPHEMERAL_TITLE =
 export function initWalletUi() {
   // Cache coordinator DOM references
   setupCta = document.getElementById('sidebar-setup-cta');
+  setupErrorEl = document.getElementById('sidebar-setup-error');
+  setupBtnEl = document.getElementById('sidebar-setup-btn');
   privateNotice = document.getElementById('sidebar-private-notice');
   walletState.identityView = document.getElementById('sidebar-identity');
   swarmIdEl = document.getElementById('sidebar-swarm-id');
@@ -94,6 +99,7 @@ export function initWalletUi() {
   initPermissionManifest();
   initVaultUnlock();
   initPermissionManage();
+  initRadicleConnection();
   initDappTx();
   initDappX402();
   initRecentPayments();
@@ -227,6 +233,10 @@ export async function updateIdentityState() {
 
   try {
     const status = await window.identity.getStatus();
+    // The identity folder couldn't be read (say, it is a symbolic link,
+    // which Freedom refuses, K-3): say why here rather than only offering
+    // a setup that would fail on the same folder.
+    showSetupError(status?.error);
 
     if (!status.hasVault) {
       showView('setup');
@@ -243,8 +253,21 @@ export async function updateIdentityState() {
 
   } catch (err) {
     console.error('[WalletUI] Failed to update identity state:', err);
+    showSetupError(null);
     showView('setup');
   }
+}
+
+/**
+ * Show why the identity folder can't be used, or clear it. While a reason is
+ * shown, Get Started is disabled: setup would only fail on the same folder.
+ */
+function showSetupError(message) {
+  if (setupErrorEl) {
+    setupErrorEl.textContent = message || '';
+    setupErrorEl.classList.toggle('hidden', !message);
+  }
+  if (setupBtnEl) setupBtnEl.disabled = Boolean(message);
 }
 
 /**

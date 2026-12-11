@@ -207,6 +207,8 @@ describe('radicle-consent renders main\'s radicle.connect prompt', () => {
     expect(warning).toContain('signed with your Radicle identity');
     expect(warning).toContain('public and permanent');
     expect(warning).not.toContain('Freedom Agent');
+    // The rule is on and the write still asks: the prompt says why.
+    expect(warning).toContain('reached its limit of automatic writes');
     expect(elementsById['radicle-consent-approve'].textContent).toBe('Open issue');
     expect(elementsById['radicle-consent-always-row'].classList.contains('hidden')).toBe(false);
     expect(elementsById['radicle-consent-always'].checked).toBe(true);
@@ -220,10 +222,24 @@ describe('radicle-consent renders main\'s radicle.connect prompt', () => {
     const next = { ...PROMPT, handle: 'w'.repeat(64), kind: 'radicle.sign' };
     renderer.show({ ...next, view: { mode: 'write', method: 'radicle_commentIssue', rid, issueId: 'cccc', body: 'Hi', agentHeld: false, alwaysAllow: false } });
     expect(elementsById['radicle-consent-always'].checked).toBe(false);
+    expect(elementsById['radicle-consent-warning'].textContent).not.toContain('automatic writes');
     elementsById['radicle-consent-always'].checked = true;
     jest.advanceTimersByTime(500);
     elementsById['radicle-consent-approve'].dispatch('click');
     expect(window.pagePrompts.decide).toHaveBeenLastCalledWith(next.handle, true, { alwaysAllow: true });
+  });
+
+  test('radicle.sign in write mode: a rejection carries the box too', async () => {
+    const { elementsById, renderers } = await loadConsent();
+    renderers.pagePromptRenderer('radicle.sign').show({
+      ...PROMPT,
+      kind: 'radicle.sign',
+      view: { mode: 'write', method: 'radicle_editIssueState', rid: 'rad:z1', issueId: 'cccc', state: 'closed', agentHeld: false, alwaysAllow: true },
+    });
+    elementsById['radicle-consent-always'].checked = false;
+    jest.advanceTimersByTime(500);
+    elementsById['radicle-consent-reject'].dispatch('click');
+    expect(window.pagePrompts.decide).toHaveBeenCalledWith(PROMPT.handle, false, { alwaysAllow: false });
   });
 
   test('radicle.sign in write mode names every parameter main signs with', async () => {

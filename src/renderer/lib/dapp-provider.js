@@ -8,7 +8,12 @@
  * tabs.js reports, and the site its banners describe.
  */
 
-import { updateConnectionBanner, updateSwarmConnectionBanner, updateX402ConnectionBanner } from './wallet-ui.js';
+import {
+  updateConnectionBanner,
+  updateSwarmConnectionBanner,
+  updateX402ConnectionBanner,
+  updateRadicleConnectionBanner,
+} from './wallet-ui.js';
 import { parseOnchainAppUrl, applyDnsNameIdentity } from './url-utils.js';
 import { state } from './state.js';
 import { getDisplayUrlForWebview } from './tabs.js';
@@ -66,5 +71,6 @@ export function setActiveWebview(webview) {
     updateConnectionBanner();
     updateSwarmConnectionBanner();
     updateX402ConnectionBanner();
+    updateRadicleConnectionBanner();
   }, 50);
 }

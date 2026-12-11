@@ -395,7 +395,7 @@ describe('connect ledger, through main and the core', () => {
       expect(ctx.world.readMeta().derivedWallets[1].addressCheck).toBe('mismatched');
     });
 
-    test('nothing is said when every account matches', async () => {
+    test('when every account matches nothing is said, and the wallet list is reloaded', async () => {
       const held = { ...OLD, name: 'Held', address: deviceAccount('device-a', live(1)).address };
       await open({ seed: (world) => world.writeMeta([{ ...held, type: 'ledger' }]) });
 
@@ -403,8 +403,9 @@ describe('connect ledger, through main and the core', () => {
       await driver.settled(ctx);
 
       expect(ctx.showInlineError).not.toHaveBeenCalled();
-      expect(ctx.loadDerivedWallets).not.toHaveBeenCalled();
       expect(ctx.world.readMeta().derivedWallets[1].addressCheck).toBe('matched');
+      // The record changed: the list's warnings about it go.
+      expect(ctx.loadDerivedWallets).toHaveBeenCalledTimes(1);
     });
   });
 

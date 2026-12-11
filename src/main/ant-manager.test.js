@@ -381,6 +381,9 @@ function loadAntManagerModule(options = {}) {
         }),
         // profile-paths creates the data directory through this.
         ensurePrivateDir: jest.fn((dir) => {
+          // A data directory that is a symbolic link: private-files' refusal
+          // (its real wording is pinned in profile-paths.test.js).
+          if (options.linkedDataDirError && dir === dataDir) throw options.linkedDataDirError;
           if (!fsMock.existsSync(dir)) fsMock.mkdirSync(dir, { recursive: true, mode: 0o700 });
           return dir;
         }),
@@ -882,6 +885,11 @@ describe('ant-manager', () => {
       portSequence: [false],
       httpResponse: () => ({ statusCode: 500, body: '' }),
     });
+    // identity-manager subscribes, so an unlocked vault recovers at once.
+    const reinjectionNeeded = jest.fn(() => {
+      expect(ctx.mod.getStatus()).toEqual({ status: 'error', error: real.REINJECT_MESSAGE });
+    });
+    ctx.mod.createAntLifecycle().onKeyReinjectionNeeded(reinjectionNeeded);
 
     await ctx.mod.startAnt();
     await flushMicrotasks();
@@ -892,6 +900,7 @@ describe('ant-manager', () => {
     expect(keystorePassword.forgetSealedPassword).not.toHaveBeenCalled();
     expect(ctx.mod.getStatus()).toEqual({ status: 'error', error: real.REINJECT_MESSAGE });
     expect(ctx.mod.createAntLifecycle().needsKeyReinjection()).toBe(true);
+    expect(reinjectionNeeded).toHaveBeenCalledTimes(1);
   });
 
   test('a keys/ that is a link stops the start before anything is written (K-3)', async () => {
@@ -900,6 +909,8 @@ describe('ant-manager', () => {
       unsafeKeysDir: true,
       portSequence: [false],
     });
+    const reinjectionNeeded = jest.fn();
+    ctx.mod.createAntLifecycle().onKeyReinjectionNeeded(reinjectionNeeded);
 
     await ctx.mod.startAnt();
 
@@ -912,6 +923,48 @@ describe('ant-manager', () => {
     expect(ctx.mod.getStatus()).toEqual({
       status: 'error',
       error: expect.stringContaining('symbolic link'),
+    });
+    // A refusal to show, never a reason to re-inject the key.
+    expect(ctx.mod.createAntLifecycle().needsKeyReinjection()).toBe(false);
+    expect(reinjectionNeeded).not.toHaveBeenCalled();
+  });
+
+  describe('an ant-data that is a symbolic link (K-3)', () => {
+    const linkedDataDirError = () => {
+      const dir = path.join(DEFAULT_USER_DATA_DIR, 'ant-data');
+      const err = new Error(`Freedom will not use ${dir} because it is a symbolic link.`);
+      err.name = 'UnsafePrivatePathError';
+      err.code = 'UNSAFE_PRIVATE_PATH';
+      return err;
+    };
+
+    test('ends the start in the error state with the refusal, not stuck starting', async () => {
+      const err = linkedDataDirError();
+      const ctx = loadAntManagerModule({ linkedDataDirError: err, portSequence: [false] });
+
+      await ctx.mod.startAnt();
+
+      expect(ctx.mod.getStatus()).toEqual({ status: 'error', error: err.message });
+      expect(ctx.spawn).not.toHaveBeenCalled();
+      expect(ctx.mod.hasInjectedKeys()).toBe(false);
+    });
+
+    test('Settings gets the cache view with the refusal as its reason, not a throw', async () => {
+      const err = linkedDataDirError();
+      const ctx = loadAntManagerModule({ linkedDataDirError: err });
+      ctx.mod.registerAntIpc();
+
+      await expect(ctx.ipcMain.invoke(IPC.ANT_CACHE_GET_SETTINGS)).resolves.toMatchObject({
+        managed: false,
+        reason: err.message,
+        clearReason: err.message,
+      });
+      // A size change is refused with the same message rather than saved.
+      await expect(ctx.ipcMain.invoke(IPC.ANT_CACHE_SET_SIZE, 2 * 1024 ** 3)).resolves.toEqual({
+        ok: false,
+        error: err.message,
+      });
+      expect(ctx.saveSettings).not.toHaveBeenCalled();
     });
   });
 

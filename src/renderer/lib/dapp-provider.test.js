@@ -10,6 +10,7 @@ const loadModule = async ({ committed = new Map(), knownEnsNames = new Map() } =
     updateConnectionBanner: jest.fn(),
     updateSwarmConnectionBanner: jest.fn(),
     updateX402ConnectionBanner: jest.fn(),
+    updateRadicleConnectionBanner: jest.fn(),
   };
   jest.doMock('./wallet-ui.js', () => walletUi);
   jest.doMock('./state.js', () => ({ state: { knownEnsNames } }));
@@ -72,7 +73,7 @@ describe('dapp-provider: the visible tab\'s site', () => {
     expect(mod.getActiveDisplayUrl()).toMatch(/^web3:\/\/0x00000095643cffa7d9fae407a84dfcb6406456c6/);
   });
 
-  test('a tab switch repaints the three connection banners', async () => {
+  test('a tab switch repaints every connection banner, the Radicle one included', async () => {
     jest.useFakeTimers();
     const committed = new Map();
     const { mod, walletUi } = await loadModule({ committed });
@@ -83,5 +84,6 @@ describe('dapp-provider: the visible tab\'s site', () => {
     expect(walletUi.updateConnectionBanner).toHaveBeenCalledTimes(1);
     expect(walletUi.updateSwarmConnectionBanner).toHaveBeenCalledTimes(1);
     expect(walletUi.updateX402ConnectionBanner).toHaveBeenCalledTimes(1);
+    expect(walletUi.updateRadicleConnectionBanner).toHaveBeenCalledTimes(1);
   });
 });

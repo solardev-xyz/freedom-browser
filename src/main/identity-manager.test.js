@@ -1099,7 +1099,13 @@ describe('identity-manager ledger accounts', () => {
     expect(readVaultMeta().derivedWallets[1]).not.toHaveProperty('addressCheck');
     expect(readVaultMeta().derivedWallets[2]).not.toHaveProperty('addressCheck');
 
-    // Each kind's own check marks its own record, and only that one.
+    // Each kind's own check marks its own record, and only that one. The
+    // chrome's windows hear each change, so their wallet lists are read again.
+    const send = jest.fn();
+    require('electron').BrowserWindow.getAllWindows = jest.fn(() => [
+      { isDestroyed: () => false, webContents: { send } },
+      { isDestroyed: () => true },
+    ]);
     expect(await identityManager.recordLedgerAddressCheck(HARDWARE_INDEX_BASE, false)).toBe(
       'mismatched'
     );
@@ -1115,6 +1121,10 @@ describe('identity-manager ledger accounts', () => {
     expect(identityManager.getLedgerRecordsToCheck().map((record) => record.index)).toEqual([
       HARDWARE_INDEX_BASE,
     ]);
+    expect(send.mock.calls).toEqual([['wallet:records-changed'], ['wallet:records-changed']]);
+    // The same answer again changes nothing, and says nothing.
+    await identityManager.recordRemoteAddressCheck(HARDWARE_INDEX_BASE + 1, true);
+    expect(send).toHaveBeenCalledTimes(2);
   });
 
   test('getDerivedWallets returns the stored device address without derivation', async () => {
@@ -2166,6 +2176,84 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
     });
   });
 
+  // Ant used to be re-keyed first, so a Radicle stop that failed left Ant on
+  // the new identity and Radicle on the old one.
+  describe('a forced re-key of both nodes (R-8)', () => {
+    const setup = async ({ withStopped, onWrite = () => {} }) => {
+      seedBeeInjected();
+      const steps = [];
+      const backend = makeVaultBackendMock();
+      const write = backend.writeNodeIdentity.getMockImplementation();
+      backend.writeNodeIdentity.mockImplementation(async (spec) => {
+        steps.push(`${spec.node} written`);
+        onWrite(spec);
+        return write(spec);
+      });
+      const mgr = loadIdentityManager(dataDirs, null, backend);
+      await mgr.createNewVault('password-123');
+      mgr.setBeeLifecycle({
+        stop: async () => {
+          steps.push('ant stopped');
+          return false;
+        },
+      });
+      mgr.setRadicleLifecycle({ withStopped: (work) => withStopped(work, steps) });
+      return { mgr, steps };
+    };
+    const stopped = (work, steps) => {
+      steps.push('radicle stopped');
+      return work();
+    };
+
+    test('changes Ant only once Radicle is proved stopped', async () => {
+      const { mgr, steps } = await setup({ withStopped: stopped });
+      const results = await mgr.injectAllIdentities('FreedomBrowser', true);
+      expect(steps).toEqual(['radicle stopped', 'ant stopped', 'bee written', 'radicle written']);
+      expect(results.bee.reinjected).toBe(true);
+      expect(results.radicle.reinjected).toBe(true);
+    });
+
+    test('a Radicle stop that fails re-keys no node, and says so', async () => {
+      const { mgr, steps } = await setup({
+        withStopped: async () => {
+          throw Object.assign(new Error('freedom-radicled did not exit'), {
+            code: 'RADICLE_NOT_STOPPED',
+          });
+        },
+      });
+      const err = await mgr.injectAllIdentities('FreedomBrowser', true).catch((e) => e);
+      expect(err.code).toBe('RADICLE_NOT_STOPPED');
+      expect(err.message).toMatch(/no node was given the new identity: freedom-radicled did not exit/);
+      expect(err.message).toMatch(/Ant and Radicle keep their current identities/);
+      expect(steps).toEqual([]);
+    });
+
+    test('a Radicle failure after Ant was re-keyed names which node has which identity', async () => {
+      const { mgr, steps } = await setup({
+        withStopped: stopped,
+        onWrite: ({ node }) => {
+          if (node === 'radicle') throw new Error('disk full');
+        },
+      });
+      await expect(mgr.injectAllIdentities('FreedomBrowser', true)).rejects.toThrow(
+        'Radicle was not given the new identity: disk full. Ant already uses the new identity.'
+      );
+      expect(steps).toContain('bee written');
+    });
+
+    test("an Ant failure inside Radicle's section is reported as it is, and Radicle is left alone", async () => {
+      const { mgr, steps } = await setup({
+        withStopped: stopped,
+        onWrite: ({ node }) => {
+          if (node === 'bee') throw new Error('permission denied');
+        },
+      });
+      const err = await mgr.injectAllIdentities('FreedomBrowser', true).catch((e) => e);
+      expect(err.message).toBe('permission denied');
+      expect(steps).not.toContain('radicle written');
+    });
+  });
+
   test('first-time injection reports nothing for restart', async () => {
     const mgr = loadIdentityManager(dataDirs);
     await mgr.createNewVault('password-123');
@@ -2233,6 +2321,89 @@ describe('injectAllIdentities restart reporting (issue #90)', () => {
       addresses: {
         ipfsPeerId: null,
       },
+    });
+  });
+
+  // A node home Freedom refuses (its data folder is a symbolic link, K-3)
+  // costs only that node: the vault and the other node are still set up.
+  describe('a data folder that is a link (K-3)', () => {
+    const posixTest = process.platform === 'win32' ? test.skip : test;
+    const REFUSED = { refused: true, error: expect.stringContaining('because it is a symbolic link') };
+
+    beforeEach(() => {
+      jest.spyOn(console, 'log').mockImplementation(() => {});
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    // Nothing is followed: what the link points at stays empty.
+    function link(name) {
+      const moved = path.join(root, `moved-${name}`);
+      fs.mkdirSync(moved);
+      fs.rmSync(dataDirs[name], { recursive: true });
+      fs.symlinkSync(moved, dataDirs[name]);
+      return () => expect(fs.readdirSync(moved)).toEqual([]);
+    }
+    const written = (backend) => backend.writeNodeIdentity.mock.calls.map(([spec]) => spec.node);
+    // The #513 suite's profile-paths stub stays registered.
+    const load = (backend) =>
+      loadMainModule(require.resolve('./identity-manager'), {
+        extraMocks: {
+          ...vaultBackendMocks(backend),
+          [require.resolve('./profile-paths')]: () => jest.requireActual('./profile-paths'),
+        },
+        userDataDir: dataDirs.identity,
+      }).mod;
+
+    posixTest("Ant's: it is refused, Radicle isn't, and the status still has the vault", async () => {
+      const backend = makeVaultBackendMock();
+      const untouched = link('bee');
+      const mgr = load(backend);
+
+      const results = await mgr.injectAllIdentities('FreedomBrowser', false);
+      expect(results.bee).toEqual(REFUSED);
+      expect(results.radicle).toEqual({ did: 'did:key:zTest' });
+      expect(written(backend)).toEqual([]);
+
+      const status = await mgr.getIdentityStatus();
+      expect(status).toMatchObject({ hasVault: true, beeInjected: false });
+      expect(status.addresses.userWallet).toBe('0xderived0');
+      untouched();
+    });
+
+    posixTest("Radicle's: it is refused, and Ant is set up", async () => {
+      const backend = makeVaultBackendMock();
+      const untouched = link('radicle');
+
+      const results = await load(backend).injectAllIdentities('FreedomBrowser', true);
+      expect(results.radicle).toEqual(REFUSED);
+      expect(results.bee).toMatchObject({ address: '0xbee' });
+      expect(written(backend)).toEqual(['bee']);
+      untouched();
+    });
+
+    posixTest("Ant's keys/ alone: refused before Ant is stopped or wiped", async () => {
+      const backend = makeVaultBackendMock();
+      const outside = path.join(root, 'outside-keys');
+      fs.mkdirSync(outside);
+      fs.symlinkSync(outside, path.join(dataDirs.bee, 'keys'));
+      fs.mkdirSync(path.join(dataDirs.bee, 'statestore'));
+      const mgr = load(backend);
+      const stop = jest.fn(async () => true);
+      mgr.setBeeLifecycle({ stop, start: jest.fn(async () => {}) });
+
+      const results = await mgr.injectAllIdentities('FreedomBrowser', true);
+      expect(results.bee).toEqual({ refused: true, error: expect.stringContaining('symbolic link') });
+      expect(stop).not.toHaveBeenCalled();
+      expect(fs.existsSync(path.join(dataDirs.bee, 'statestore'))).toBe(true);
+      expect(written(backend)).toEqual(['radicle']);
+      expect(fs.readdirSync(outside)).toEqual([]);
+    });
+
+    test('any other failure still fails the injection', async () => {
+      const backend = makeVaultBackendMock();
+      backend.writeNodeIdentity.mockRejectedValue(new Error('disk full'));
+      await expect(load(backend).injectAllIdentities('FreedomBrowser', false)).rejects.toThrow('disk full');
     });
   });
 
@@ -3062,6 +3233,101 @@ describe('Swarm keystore password (K-3)', () => {
     expect(guard.nodeBlockReason('bee')).not.toBeNull();
     expect(start).not.toHaveBeenCalled();
   });
+
+  // The Ant side of the pairing (ant-manager createAntLifecycle): a start
+  // that stops for re-injection sets the flag and tells the subscriber.
+  function antSide({ startFails = () => false } = {}) {
+    const side = { needed: false, listener: null };
+    side.stopForReinjection = () => {
+      side.needed = true;
+      side.listener?.();
+    };
+    side.hooks = {
+      start: jest.fn(async () => {
+        if (startFails()) side.stopForReinjection();
+        else side.needed = false;
+      }),
+      needsKeyReinjection: () => side.needed,
+      refuseKeyReinjection: jest.fn(() => {
+        side.needed = false;
+      }),
+      onKeyReinjectionNeeded: (listener) => {
+        side.listener = listener;
+      },
+    };
+    return side;
+  }
+
+  test('a start that fails while the vault is unlocked recovers without a lock and unlock', async () => {
+    writeKeystore(VAULT_BEE);
+    const { mod, backend, written } = load(keychain());
+    const ant = antSide();
+    mod.setBeeLifecycle(ant.hooks);
+    await mod.unlockVault('password123');
+    await settle();
+    expect(backend.writeNodeIdentity).not.toHaveBeenCalled();
+
+    // The sealed password stops decrypting at a later start (a reset keychain).
+    ant.stopForReinjection();
+    await settle();
+
+    expect(backend.writeNodeIdentity).toHaveBeenCalledTimes(1);
+    expect(keystoreOnDisk().password).toBe(written[0]);
+    expect(ant.hooks.start).toHaveBeenCalledTimes(1);
+    expect(ant.needed).toBe(false);
+  });
+
+  test('a start that fails while the vault is locked waits for the unlock, and logs nothing', async () => {
+    writeKeystore(VAULT_BEE);
+    const { mod, backend } = load(keychain());
+    backend.state.unlocked = false;
+    const ant = antSide();
+    mod.setBeeLifecycle(ant.hooks);
+
+    ant.stopForReinjection();
+    await settle();
+    expect(backend.writeNodeIdentity).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+
+    await mod.unlockVault('password123');
+    await settle();
+    expect(backend.writeNodeIdentity).toHaveBeenCalledTimes(1);
+    expect(ant.hooks.start).toHaveBeenCalledTimes(1);
+  });
+
+  test("a recovery's own start that fails again is not recovered in a loop", async () => {
+    writeKeystore(VAULT_BEE);
+    const { mod, backend } = load(keychain());
+    const ant = antSide({ startFails: () => true });
+    mod.setBeeLifecycle(ant.hooks);
+
+    ant.stopForReinjection();
+    await settle();
+    await settle();
+
+    expect(backend.writeNodeIdentity).toHaveBeenCalledTimes(1);
+    expect(ant.hooks.start).toHaveBeenCalledTimes(1);
+    // Still asked for: the next unlock tries again.
+    expect(ant.needed).toBe(true);
+  });
+
+  (process.platform === 'win32' ? test.skip : test)(
+    'an Ant data directory Freedom refuses fails the recovery, not the unlock',
+    async () => {
+      const outside = path.join(root, 'outside');
+      fs.mkdirSync(outside);
+      fs.symlinkSync(outside, antDir());
+      const { mod, backend } = load(keychain());
+      const ant = antSide();
+      ant.needed = true;
+      mod.setBeeLifecycle(ant.hooks);
+
+      await mod.unlockVault('password123');
+      await settle();
+      expect(backend.writeNodeIdentity).not.toHaveBeenCalled();
+      await expect(mod.reencryptBeeKeystore()).rejects.toThrow(/symbolic link/);
+    }
+  );
 
   // The K-3 review's reproduction: a keystore for account A, its sealed
   // password lost, and a vault that derives account B. Recovery must keep

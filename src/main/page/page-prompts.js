@@ -316,10 +316,28 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
    * (a vault unlock's attempt), and the decision's invocation is answered
    * then rather than when its whole request is (`page-requests.js`).
    *
+   * A rejection's `choices` are `{}`, unless the prompt gives
+   * `rejectChoices`, which checks them as `choices` does an approval's
+   * (a Radicle write's rule, turned off as its write is rejected). A
+   * rejection whose choices don't check is a rejection with none.
+   *
    * `charge` is the prompt's, from `admit`; without one it is admitted
    * here. Returns null, and opens nothing, when it doesn't fit.
    */
-  function add({ handle, record, window: windowId, guest, document, kind, site, view, choices, released, charge }) {
+  function add({
+    handle,
+    record,
+    window: windowId,
+    guest,
+    document,
+    kind,
+    site,
+    view,
+    choices,
+    rejectChoices,
+    released,
+    charge,
+  }) {
     const taken = charge || admit(windowId, { view });
     if (!taken) return null;
     let settle;
@@ -337,6 +355,7 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
       view: kept(view, taken.viewBytes),
       charge: taken,
       choices: typeof choices === 'function' ? choices : () => ({}),
+      rejectChoices: typeof rejectChoices === 'function' ? rejectChoices : null,
       order: ++lastOrder,
       shownOnce: false,
       decided: null,
@@ -438,6 +457,12 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
       }
       if (!checked) return { ok: false, reason: 'invalid' };
       choices = checked;
+    } else if (entry.rejectChoices && isPlainObject(payload.choices)) {
+      try {
+        choices = entry.rejectChoices(payload.choices) || {};
+      } catch {
+        choices = {};
+      }
     }
     entry.decided = Object.freeze({ approve, choices, from });
     trace({ kind: 'decided', handle, approve });

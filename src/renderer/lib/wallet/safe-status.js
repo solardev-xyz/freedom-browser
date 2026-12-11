@@ -7,8 +7,11 @@
  *   - no-executor:  none of the owners is a browser account that can pay
  *   - error:        the status check failed (no verified answer, RPC down…),
  *                   with a Try again button that runs it again
+ *   - owner check:  a Ledger owner no device has matched yet (#1065), shown
+ *                   above any of the above, deployed or not
  * (Pending SafeTxs live in the wallet-wide "unfinished transactions"
- * row — see safe-pending-list.js.) A deployed Safe shows no card. The Send button's
+ * row — see safe-pending-list.js.) A deployed Safe with checked owners
+ * shows no card. The Send button's
  * availability is owned by send.js; this module just triggers the
  * re-evaluation whenever the active account changes.
  *
@@ -78,6 +81,58 @@ function unsettledSetup(status, { marked = false } = {}) {
 
 let card;
 let refreshToken = 0;
+let ownerWarning = '';
+
+// Safes (by wallet index) whose activation was sent this session but that
+// no verified source has confirmed yet (activateSafe's SAFE_UNVERIFIED
+// carrying the deployment's hash). Until a status check reports the Safe
+// deployed, its card offers a re-check, never Activate or a request for
+// funds: an unverified "not deployed" read here is likely a lagging
+// endpoint. Renderer-session only.
+const sentUnverified = new Map(); // index -> message
+
+const SAFE_UNVERIFIED = 'SAFE_UNVERIFIED';
+
+/**
+ * The Safe's Ledger owners no device has shown to hold their address
+ * (#1065): records added before main read the address back from the
+ * device, or ones the Ledger last connected didn't hold. New Safes refuse
+ * them as owners; a Safe created before that still lists them.
+ *
+ * @returns {Array<Object>} the owner records, unchecked or mismatched
+ */
+export function uncheckedLedgerOwners(wallet, records = walletState.derivedWallets || []) {
+  if (wallet?.type !== 'safe' || !Array.isArray(wallet.owners)) return [];
+  return wallet.owners
+    .map((ownerIndex) => records.find((record) => record.index === ownerIndex))
+    .filter(
+      (owner) => owner?.type === 'ledger' && owner.addressCheck && owner.addressCheck !== 'matched'
+    );
+}
+
+/** The warning for those owners, or '' when there are none. */
+export function ownerWarningHtml(owners) {
+  if (!owners.length) return '';
+  const named = owners
+    .map(
+      (owner) =>
+        `"${escapeHtml(owner.name)}" (${
+          owner.addressCheck === 'mismatched'
+            ? 'not on the Ledger last connected'
+            : 'not checked on its Ledger yet'
+        })`
+    )
+    .join(', ');
+  const one = owners.length === 1;
+  return `
+    <div class="safe-status-text safe-status-owner-warning">
+      <strong>Check ${one ? 'this owner' : 'these owners'} before adding funds.</strong>
+      No Ledger has confirmed ${one ? 'the address of' : 'the addresses of'} ${named}, so this
+      account may not be under your control. Connect the Ledger that holds
+      ${one ? 'it' : 'them'} and open Connect Hardware Wallet.
+    </div>
+  `;
+}
 // The status check in flight, if any: Try again starts no second one.
 let statusCheck = null;
 
@@ -88,7 +143,7 @@ let statusCheck = null;
 export async function refreshSafeStatusCard() {
   await checkSafeStatus((marked) => {
     // A Safe marked deployed keeps no card while its setup is read again.
-    if (marked) card.classList.add('hidden');
+    if (marked) hideUnlessWarning();
     else render(`<div class="safe-status-text">Checking account status…</div>`);
   });
 }
@@ -113,6 +168,8 @@ async function checkSafeStatus(showChecking) {
     return;
   }
 
+  ownerWarning = ownerWarningHtml(uncheckedLedgerOwners(wallet));
+
   // A Safe marked deployed has its setup read again all the same: an owner
   // change made elsewhere, or a read unverified, keeps the core from signing.
   const marked = isSafeDeployed(wallet);
@@ -135,7 +192,11 @@ async function checkSafeStatus(showChecking) {
   };
   if (!statusResult.success) {
     unsettledMarked(statusResult.error);
-    renderStatusError(statusResult.error);
+    if (statusResult.code === SAFE_UNVERIFIED && sentUnverified.has(wallet.index)) {
+      renderSentUnverified(wallet.index);
+    } else {
+      renderStatusError(statusResult.error);
+    }
     return;
   }
   const unsettled = unsettledSetup(statusResult.status, { marked });
@@ -158,7 +219,7 @@ async function checkSafeStatus(showChecking) {
     updateSendAvailability();
   }
 
-  renderStatus(statusResult.status);
+  renderStatus(statusResult.status, wallet.index);
 }
 
 /**
@@ -169,6 +230,17 @@ function renderStatusError(message) {
   render(`
     <div class="safe-status-text">${escapeHtml(message)}</div>
     <button type="button" class="safe-status-btn" id="safe-status-retry">Try again</button>
+    <div class="unlock-error hidden" id="safe-status-error"></div>
+  `);
+  document.getElementById('safe-status-retry')?.addEventListener('click', retryStatusCheck);
+}
+
+/** Activation sent, not yet verified: a re-check, and no Activate. */
+function renderSentUnverified(index) {
+  render(`
+    <div class="safe-status-text">${escapeHtml(sentUnverified.get(index))}</div>
+    <button type="button" class="safe-status-btn" id="safe-status-retry">Check again</button>
+    <div class="unlock-error hidden" id="safe-status-error"></div>
   `);
   document.getElementById('safe-status-retry')?.addEventListener('click', retryStatusCheck);
 }
@@ -184,9 +256,18 @@ function retryStatusCheck() {
   });
 }
 
-function renderStatus(status) {
+function renderStatus(status, index) {
   if (status.deployed) {
-    card.classList.add('hidden');
+    sentUnverified.delete(index);
+    hideUnlessWarning();
+    return;
+  }
+
+  // An activation already sent outranks every "not deployed" state below:
+  // a lagging read can quote a redeploy the executor (having just paid
+  // gas) can no longer cover, and asking for funds then would be wrong.
+  if (sentUnverified.has(index)) {
+    renderSentUnverified(index);
     return;
   }
 
@@ -196,6 +277,7 @@ function renderStatus(status) {
         This account can receive funds, but none of its owners is a
         browser account that could pay the activation fee.
       </div>
+      <div class="unlock-error hidden" id="safe-status-error"></div>
     `);
     return;
   }
@@ -213,6 +295,7 @@ function renderStatus(status) {
         <strong>${formatRawTokenBalance(status.estimatedCost)} xDAI</strong>.
       </div>
       <button type="button" class="safe-status-btn" id="safe-status-refresh">I've added funds</button>
+      <div class="unlock-error hidden" id="safe-status-error"></div>
     `);
     document
       .getElementById('safe-status-refresh')
@@ -326,16 +409,45 @@ async function handleActivate(options) {
     }
   }
 
+  // Sent but unverified: remember it, so neither this card nor a later
+  // refresh offers Activate again, and show the activation's own message
+  // rather than whatever the next status read says.
+  if (!result.success && result.code === SAFE_UNVERIFIED && result.hash) {
+    console.error('[SafeStatus] Activation unverified:', result.error);
+    sentUnverified.set(wallet.index, result.error);
+    if (walletRecord()?.index === wallet.index) {
+      refreshToken++; // drop any in-flight status read for this card
+      card = document.getElementById('safe-status-card');
+      if (card) renderSentUnverified(wallet.index);
+    }
+    return;
+  }
+
   await refreshSafeStatusCard(); // re-render first, then surface errors on it
-  if (!result.success && result.code !== 'VAULT_LOCKED') {
-    // NEEDS_FUNDS re-renders as its own blocking state; anything else
-    // (RPC down …) must be said out loud, not just reset.
+  // Every card state of a not-deployed Safe has the error slot. An account
+  // switch meanwhile shows another account's card: this error isn't its.
+  if (!result.success && result.code !== 'VAULT_LOCKED' && walletRecord()?.index === wallet.index) {
     console.error('[SafeStatus] Activation failed:', result.error);
-    showInlineError(document.getElementById('safe-status-error'), result.error);
+    // NEEDS_FUNDS that re-rendered as the fund card already says it; any
+    // other error (RPC down, a reverted send …), or NEEDS_FUNDS landing on
+    // a card that doesn't ask for funds, must be said out loud.
+    const fundCardShown = Boolean(document.getElementById('safe-status-refresh'));
+    if (!(result.code === 'SAFE_NEEDS_FUNDS' && fundCardShown)) {
+      showInlineError(document.getElementById('safe-status-error'), result.error);
+    }
   }
 }
 
 function render(html) {
-  card.innerHTML = html;
+  card.innerHTML = ownerWarning + html;
   card.classList.remove('hidden');
+}
+
+/** A Safe with nothing to activate still shows the owner warning. */
+function hideUnlessWarning() {
+  if (ownerWarning) {
+    render('');
+  } else {
+    card.classList.add('hidden');
+  }
 }

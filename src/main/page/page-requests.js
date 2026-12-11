@@ -907,7 +907,7 @@ function createPageRequests({
     }
   }
 
-  async function promptOnce(record, { kind, view = {}, choices, released, corePrompt } = {}) {
+  async function promptOnce(record, { kind, view = {}, choices, rejectChoices, released, corePrompt } = {}) {
     const testKind = kind === TEST_KIND && hooks.testPrompts === true;
     if (!KIND_SET.has(kind) && !testKind) throw new Error(`page-requests: no prompt of kind ${kind}`);
     if (record.answered) return { closed: CLOSED.CANCELLED };
@@ -948,6 +948,7 @@ function createPageRequests({
         site: { key: requester.key, label: requester.key },
         view,
         choices,
+        rejectChoices,
         released,
         charge,
       });

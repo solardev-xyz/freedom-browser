@@ -504,6 +504,48 @@ describe('the COB writes through main (0011 PRQ-8c)', () => {
     expect(permissions.getAutoApprove(KEY_A, 'signing')).toBe(false);
   });
 
+  // R-6 review: unchecking the rule and rejecting stops a site's automatic
+  // writes without publishing the write in front of the user.
+  describe('rejecting the rule\'s fallback prompt', () => {
+    async function atLimit() {
+      const env = setup();
+      await connect(KEY_A, { signing: true, rule: true });
+      const page = env.tab();
+      for (let i = 0; i < 5; i += 1) await page.ask('radicle_createIssue', WRITES.radicle_createIssue);
+      const answer = page.ask('radicle_createIssue', WRITES.radicle_createIssue);
+      return { env, page, answer, prompt: await env.shown() };
+    }
+    const ruleOn = () => permissions.getAutoApprove(KEY_A, 'signing');
+
+    test('with the box unchecked turns the rule off, and writes nothing', async () => {
+      const { env, answer, prompt } = await atLimit();
+      expect(await env.decide(prompt.handle, false, { alwaysAllow: false })).toEqual({ ok: true });
+      expect((await answer).error.code).toBe(4001);
+      expect(mockAddon.writes).toHaveLength(5);
+      expect(ruleOn()).toBe(false);
+    });
+
+    test.each([[undefined], [{}], [{ alwaysAllow: true }], [{ alwaysAllow: 'no' }], [{ other: 1 }]])(
+      'with choices %j it is a rejection alone, and the rule stays',
+      async (choices) => {
+        const { env, answer, prompt } = await atLimit();
+        expect(await env.decide(prompt.handle, false, choices)).toEqual({ ok: true });
+        expect((await answer).error.code).toBe(4001);
+        expect(ruleOn()).toBe(true);
+      }
+    );
+
+    test('never turns a rule on', async () => {
+      const env = setup();
+      await connect(KEY_A, { signing: true });
+      const answer = env.tab().ask('radicle_createIssue', WRITES.radicle_createIssue);
+      const prompt = await env.shown();
+      expect(await env.decide(prompt.handle, false, { alwaysAllow: true })).toEqual({ ok: true });
+      expect((await answer).error.code).toBe(4001);
+      expect(ruleOn()).toBe(false);
+    });
+  });
+
   test('the rule is never chosen for a tab in Agent custody, whose prompt offers no rule; the user\'s approval still writes', async () => {
     const env = setup();
     await connect(KEY_A, { signing: true, rule: true });

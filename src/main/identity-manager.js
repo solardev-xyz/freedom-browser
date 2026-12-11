@@ -13,7 +13,7 @@
  * - IPC handlers for the renderer
  */
 
-const { ipcMain } = require('electron');
+const { BrowserWindow, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -55,12 +55,18 @@ let beeLifecycle = { stop: null, start: null };
  * `needsKeyReinjection` answers whether the node's last start could not open
  * its keystore (K-3); the next unlock then re-injects the key.
  * `refuseKeyReinjection(message)` reports that it would not: the keystore
- * holds another identity.
+ * holds another identity. `onKeyReinjectionNeeded(listener)` subscribes to
+ * a start that stops for re-injection, so an already unlocked vault
+ * recovers at once rather than on its next unlock.
  * @param {{stop?: () => Promise<boolean>, start?: () => Promise<void>,
  *   needsKeyReinjection?: () => boolean,
- *   refuseKeyReinjection?: (message: string) => void}} hooks
+ *   refuseKeyReinjection?: (message: string) => void,
+ *   onKeyReinjectionNeeded?: (listener: () => void) => void}} hooks
  */
 function setBeeLifecycle(hooks = {}) {
+  if (typeof hooks.onKeyReinjectionNeeded === 'function') {
+    hooks.onKeyReinjectionNeeded(recoverBeeKeystoreIfUnlocked);
+  }
   beeLifecycle = {
     stop: typeof hooks.stop === 'function' ? hooks.stop : null,
     start: typeof hooks.start === 'function' ? hooks.start : null,
@@ -279,9 +285,7 @@ function afterUnlock() {
   // The Swarm node could not open its keystore at its last start: the core
   // writes it again, same key, with a new password (K-3).
   if (beeLifecycle.needsKeyReinjection?.() === true) {
-    void reencryptBeeKeystore().catch((err) => {
-      console.warn('[IdentityManager] Could not re-inject the Swarm key:', err.message);
-    });
+    recoverBeeKeystoreIfUnlocked();
   }
 }
 
@@ -538,6 +542,22 @@ function beeIdentitySpec(dataDir, apiPort, p2pPort) {
 }
 
 /**
+ * Refuse a node home whose keys/ folder Freedom will not write through (a
+ * symbolic link, or not a folder: K-3) before anything in that home is
+ * stopped or wiped. The core's key write refuses it too, but only after Ant
+ * was stopped and its stale state wiped, so checking first leaves the home,
+ * and a running node, exactly as they were. A missing keys/ is fine: the
+ * write creates it. (Radicle's change wipes nothing before it checks.)
+ * @param {string} dataDir - the node's data directory
+ * @throws {UnsafePrivatePathError}
+ */
+function assertNodeKeysDirUsable(dataDir) {
+  withPrivateDir(dataDir, (home) => {
+    home.openDir('keys', { create: false });
+  });
+}
+
+/**
  * Inject Bee identity
  * The core generates its own random password for the keystore and keeps it
  * (beeIdentitySpec); the next node start hands it to antd (ant-manager
@@ -566,6 +586,9 @@ async function injectBeeIdentityNow() {
   if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
   }
+
+  // A keys/ Freedom refuses ends here, before the node is stopped or wiped.
+  assertNodeKeysDirUsable(dataDir);
 
   // From here until the write is known to be installed, Bee must not start:
   // its files may be wiped or half written (node-identity-guard.js).
@@ -663,6 +686,21 @@ function reencryptBeeKeystore() {
   return recovery;
 }
 
+/**
+ * Re-encrypt the Swarm keystore now if the vault is unlocked; a locked one
+ * does it at its next unlock (afterUnlock). Called at an unlock, and when a
+ * node start stops for re-injection while the vault is already unlocked.
+ * The start a recovery itself makes, if it stops again, joins that recovery
+ * (keystoreRecoveries) instead of starting another, so a keystore that keeps
+ * failing is tried once, not in a loop.
+ */
+function recoverBeeKeystoreIfUnlocked() {
+  reencryptBeeKeystore().catch((err) => {
+    if (isVaultLockedError(err)) return;
+    console.warn('[IdentityManager] Could not re-inject the Swarm key:', err.message);
+  });
+}
+
 async function recoverBeeKeystore(dataDir) {
   if (!(await isVaultUnlocked())) {
     throw new Error(VAULT_LOCKED_MESSAGE);
@@ -750,13 +788,16 @@ async function injectIpfsIdentity() {
  * Inject Radicle identity: on the freedom-radicled service, an identity
  * change, which writes no key (changeRadicleIdentityOnService).
  * @param {string} alias - Node alias
+ * @param {{beforeRekey?: (() => Promise<void>)|null}} [options] beforeRekey
+ *   runs once the node is proved stopped, before its identity changes: the
+ *   other node's re-key, so a Radicle stop that fails changes neither (R-8)
  * @returns {Promise<{did: string}>}
  */
-function injectRadicleIdentity(alias = 'FreedomBrowser') {
-  return serializedInjection('radicle', () => injectRadicleIdentityNow(alias));
+function injectRadicleIdentity(alias = 'FreedomBrowser', options = {}) {
+  return serializedInjection('radicle', () => injectRadicleIdentityNow(alias, options));
 }
 
-async function injectRadicleIdentityNow(alias) {
+async function injectRadicleIdentityNow(alias, { beforeRekey = null } = {}) {
   if (!(await isVaultUnlocked())) {
     throw new Error(VAULT_LOCKED_MESSAGE);
   }
@@ -771,7 +812,7 @@ async function injectRadicleIdentityNow(alias) {
   const expected = await deriveAddresses();
   if (!expected) throw new Error(VAULT_LOCKED_MESSAGE);
 
-  await changeRadicleIdentityOnService(dataDir, alias);
+  await changeRadicleIdentityOnService(dataDir, alias, beforeRekey);
   // The sealed form returns no DID: the node runs as the derived one,
   // released sealed at its next start.
   const did = expected.radicle.did;
@@ -791,7 +832,8 @@ const RADICLE_HOME_IN_USE =
  * A Radicle identity change on the freedom-radicled service (freedom-core
  * design 0008, "Identity changes"; 0001, "Multi-file writes"). One owner
  * holds the home's gate at each step:
- * 1. the lifecycle hook stops the service; its exit frees the gate;
+ * 1. the lifecycle hook stops the service; its exit frees the gate
+ *    (`beforeRekey`, the Swarm node's re-key, then runs);
  * 2. the core takes the gate for the whole change: `nodes.write_identity
  *    { node: 'radicle', home, alias, custody: 'sealed', wipe: true }`
  *    journals the wipe of node/, cobs/ and storage/ and the removal of
@@ -813,8 +855,9 @@ const RADICLE_HOME_IN_USE =
  * Other error replies wrote nothing either; a lost reply
  * (`core_unavailable`) may have, and keeps the block.
  */
-async function changeRadicleIdentityOnService(home, alias) {
+async function changeRadicleIdentityOnService(home, alias, beforeRekey = null) {
   const change = async () => {
+    if (beforeRekey) await beforeRekey();
     const before = nodeWriteStatus('radicle');
     blockNode('radicle', 'writing');
     // Whether an answer so far may have left the home part-written.
@@ -871,6 +914,46 @@ async function changeRadicleIdentityOnService(home, alias) {
 }
 
 /**
+ * Run one node's injection, answering `{ refused: true, error }` when that
+ * node's home is a symbolic link Freedom refuses (K-3) instead of failing
+ * every other node with it. Any other failure still throws.
+ */
+async function injectNodeUnlessRefused(label, inject) {
+  try {
+    return await inject();
+  } catch (err) {
+    if (err?.code !== 'UNSAFE_PRIVATE_PATH' || !err.link) throw err;
+    console.warn(`[IdentityManager] ${label} identity not injected:`, err.message);
+    return { refused: true, error: err.message };
+  }
+}
+
+/**
+ * The error a failed Radicle identity change reaches onboarding with, saying
+ * which node has which identity and how to retry (R-8). `bee` is Ant's
+ * result when Ant was re-keyed in the same run, else null.
+ */
+function radicleInjectionError(err, bee) {
+  const reason = err?.message || String(err);
+  let message;
+  if (err?.code === 'RADICLE_NOT_STOPPED') {
+    message =
+      `Radicle node could not be stopped, so no node was given the new identity: ${reason}. ` +
+      'Ant and Radicle keep their current identities. Stop Radicle (or restart Freedom) ' +
+      'and run identity setup again.';
+  } else if (bee && !bee.refused && !bee.alreadyInjected) {
+    message =
+      `Radicle was not given the new identity: ${reason}. Ant already uses the new ` +
+      'identity. Run identity setup again to re-key Radicle.';
+  } else {
+    message =
+      `Radicle was not given the new identity: ${reason}. ` +
+      "Ant's identity was not changed either. Run identity setup again to retry.";
+  }
+  return Object.assign(new Error(message, { cause: err }), { code: err?.code });
+}
+
+/**
  * Inject all identities
  * @param {string} radicleAlias - Alias for Radicle node
  * @param {boolean} force - Force overwrite even if keys exist
@@ -889,21 +972,36 @@ async function injectAllIdentities(radicleAlias = 'FreedomBrowser', force = fals
     needsRestart: [],
   };
 
+  // Each node home is injected on its own: one Freedom refuses (the Ant or
+  // Radicle data folder is a symbolic link, K-3) costs only that node, which
+  // answers `{ refused: true, error }` and says why when it is started. The
+  // vault and the other node still get set up, so onboarding completes.
+
   // Inject Bee (only if not already injected OR force)
   // The core generates its own random keystore password
-  if (force || !isBeeIdentityInjected()) {
-    const wasInjected = isBeeIdentityInjected();
-    results.bee = await injectBeeIdentity();
-    if (wasInjected && force) {
-      // Bee's restart is owned by injectBeeIdentity (via the lifecycle hook),
-      // which stops the lock-holding node before the wipe and starts it again
-      // with the new key. Deliberately NOT added to needsRestart so the
-      // renderer doesn't restart Bee a second time (issue #90).
-      results.bee.reinjected = true;
-    }
-  } else {
-    results.bee = { address: addresses.bee_wallet, alreadyInjected: true };
-  }
+  let beeDone = false;
+  let beeError = null;
+  const injectBee = async () => {
+    results.bee = await injectNodeUnlessRefused('Ant', async () => {
+      if (!force && isBeeIdentityInjected()) {
+        return { address: addresses.bee_wallet, alreadyInjected: true };
+      }
+      const wasInjected = isBeeIdentityInjected();
+      const bee = await injectBeeIdentity();
+      if (wasInjected && force) {
+        // Bee's restart is owned by injectBeeIdentity (via the lifecycle hook),
+        // which stops the lock-holding node before the wipe and starts it again
+        // with the new key. Deliberately NOT added to needsRestart so the
+        // renderer doesn't restart Bee a second time (issue #90).
+        bee.reinjected = true;
+      }
+      return bee;
+    }).catch((err) => {
+      beeError = err;
+      throw err;
+    });
+    beeDone = true;
+  };
 
   // Native freedom-ipfs uses ephemeral libp2p identities for read-only
   // retrieval today. Keep this in the result so onboarding can show IPFS as an
@@ -913,7 +1011,6 @@ async function injectAllIdentities(radicleAlias = 'FreedomBrowser', force = fals
   // Radicle. Finish any pending carry-over of an older profile's Radicle home
   // first, so a forced identity change below wipes the home that is in place,
   // not a short home whose node/cobs/storage are still on their way in.
-  await prepareRadicleDataDir();
   // Under the freedom-radicled service no key is injected: the derived
   // identity arrives sealed at each start. Only a forced re-injection is an
   // identity change, which wipes the node's state (freedom-core design
@@ -922,12 +1019,26 @@ async function injectAllIdentities(radicleAlias = 'FreedomBrowser', force = fals
   // owned by injectRadicleIdentity (the lifecycle hook stops the node before
   // the change and restarts it after), so it is not in needsRestart: the
   // renderer would restart it a second time.
-  if (force) {
-    results.radicle = await injectRadicleIdentity(radicleAlias);
-    results.radicle.reinjected = true;
-  } else {
-    results.radicle = { did: addresses.radicle.did };
+  //
+  // Ant is re-keyed inside Radicle's stopped section (R-8): only once
+  // Radicle's node is proved stopped. A Radicle stop that fails then changes
+  // no node's keys; a later Radicle failure says that Ant already has the
+  // new identity and Radicle does not.
+  try {
+    results.radicle = await injectNodeUnlessRefused('Radicle', async () => {
+      await prepareRadicleDataDir();
+      if (!force) return { did: addresses.radicle.did };
+      const radicle = await injectRadicleIdentity(radicleAlias, { beforeRekey: injectBee });
+      return { ...radicle, reinjected: true };
+    });
+  } catch (err) {
+    // Ant's own failure, inside Radicle's section, is reported as it is.
+    if (err === beeError) throw err;
+    throw radicleInjectionError(err, beeDone ? results.bee : null);
   }
+
+  // Radicle needed no re-key, or its home was refused before the section.
+  if (!beeDone) await injectBee();
 
   console.log('[IdentityManager] All identities injected/verified');
   return results;
@@ -974,7 +1085,7 @@ async function getIdentityStatus() {
   return {
     hasVault: hasVaultResult,
     isUnlocked,
-    beeInjected: isBeeIdentityInjected(),
+    beeInjected: await nodeHomeReadable('Ant', isBeeIdentityInjected, false),
     ipfsInjected: isIpfsIdentityInjected(),
     ipfsIdentityPrepared: isIpfsIdentityPrepared(),
     ipfsIdentityMode: 'ephemeral',
@@ -986,6 +1097,21 @@ async function getIdentityStatus() {
     addresses,
     radicle,
   };
+}
+
+/**
+ * Read one node's home for the identity status, answering `fallback` (and
+ * saying why in the log) when that home is refused (a symbolic link, K-3)
+ * rather than failing the whole status: the wallet stays reachable, and the
+ * node says why when it is started.
+ */
+async function nodeHomeReadable(label, read, fallback) {
+  try {
+    return await read();
+  } catch (err) {
+    console.warn(`[IdentityManager] ${label} data folder unavailable:`, err.message);
+    return fallback;
+  }
 }
 
 /**
@@ -1344,8 +1470,28 @@ async function checkRemoteWallet(index) {
  * @param {boolean} matched
  * @returns {Promise<string|null>} The record's check state, or null if it isn't such a record
  */
-function recordAddressCheck(type, index, matched) {
-  return vaultBackend.accounts.recordAddressCheck(type, index, matched);
+async function recordAddressCheck(type, index, matched) {
+  const before = getWalletRecord(index)?.addressCheck;
+  const state = await vaultBackend.accounts.recordAddressCheck(type, index, matched);
+  if (state && state !== before) notifyWalletRecordsChanged();
+  return state;
+}
+
+/**
+ * Tell every chrome window its copy of the wallet list is stale: a device's
+ * answer changed a record's check, which the Safe owner warning, the new
+ * Safe's owner list and the "Doesn't match" badge show (#1065). Only the
+ * windows' own contents, not their guest pages: a page has no business
+ * hearing when the user signed with a device.
+ */
+function notifyWalletRecordsChanged() {
+  for (const win of BrowserWindow.getAllWindows()) {
+    try {
+      if (!win.isDestroyed()) win.webContents.send(IPC.WALLET_RECORDS_CHANGED);
+    } catch {
+      // The window may be closing.
+    }
+  }
 }
 
 /** What a device said about a Ledger record (see recordAddressCheck). */

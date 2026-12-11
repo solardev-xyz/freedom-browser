@@ -746,6 +746,8 @@
     radicle_editIssueState: { heading: 'Change this issue as you?', wants: 'asks to change an issue', approve: 'Change state' },
     radicle_commentPatch: { heading: 'Post this comment as you?', wants: 'asks to comment on a patch', approve: 'Post comment' },
   });
+  const RADICLE_WRITE_LIMIT =
+    'This site has reached its limit of automatic writes (5 in a row, then one every 30 seconds, at most 50 a day), so this one needs your approval.';
   const radicleSign = Object.freeze({
     schema: anyOf(
       record({ mode: oneOf('grant'), method: text(64, { pattern: /^radicle_[A-Za-z]+$/ }) }),
@@ -797,9 +799,16 @@
       if (view.body !== undefined) body.append(ui.page('Comment', view.body, { multiline: true }));
       if (view.replyTo !== undefined) body.append(ui.page('In reply to comment', view.replyTo, { mono: true }));
       if (view.state !== undefined) body.append(ui.page('Set its state to', view.state));
+      // The rule is on and the write still asks: its rate limit stopped an
+      // automatic one, and the warning says so.
+      const why = view.agentHeld
+        ? 'Freedom Agent is using this tab. '
+        : view.alwaysAllow
+          ? `${RADICLE_WRITE_LIMIT} `
+          : '';
       body.append(
         ui.warning(
-          `${view.agentHeld ? 'Freedom Agent is using this tab. ' : ''}This is signed with your Radicle identity and published to the Radicle network. It is public and permanent: it cannot be edited away or unpublished.`
+          `${why}This is signed with your Radicle identity and published to the Radicle network. It is public and permanent: it cannot be edited away or unpublished.`
         )
       );
       const always = view.agentHeld
@@ -808,7 +817,10 @@
           checked: view.alwaysAllow,
         });
       if (always) body.append(always.element);
-      return { choices: () => (always ? { alwaysAllow: checked(always) } : {}) };
+      // Unchecking the box and rejecting turns the rule off too, so a site is
+      // stopped without publishing the write in front of the user.
+      const choices = () => (always ? { alwaysAllow: checked(always) } : {});
+      return { choices, rejectChoices: choices };
     },
   });
 

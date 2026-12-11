@@ -1769,6 +1769,29 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
       await settledAtZero();
     });
 
+    test('a message the node accepted is sent, though its reply then breaks off; a refused one is not', async () => {
+      let status = 201;
+      const brokenBody = () =>
+        new ReadableStream({
+          pull: (controller) => controller.error(new Error('socket hang up')),
+        });
+      const node = scriptedNode((init) => {
+        if (init.path === '/node') return undefined;
+        if (!init.path.startsWith('/pss/send/')) return new Response('', { status: 200 });
+        return new Response(brokenBody(), { status });
+      });
+      const send = async () => {
+        const p = parent(makeShell(), 'sendPss', PSS, { node });
+        await p.ready('publish');
+        await p.api(calls.stamps());
+        const { result } = await p.api(calls.pssSend(topicOf('chat'), 'ab12', { base64: b64('hi') }));
+        return result.parts ? JSON.parse(result.parts.join('')) : result;
+      };
+      expect(await send()).toMatchObject({ status: 201, body_base64: '' });
+      status = 500;
+      expect(await send()).toEqual({ failed: 'error' });
+    });
+
     test('a chunked body is read as one without a length, and held to max_bytes', async () => {
       let size = 3000;
       await httpNode((req, res) => {

@@ -193,7 +193,7 @@ describe('dispatch and gating', () => {
     await expectProviderError(executeRadicleMethod('radicle_getCapabilities', {}, null), 4100);
   });
 
-  test('profile disabled → 4900 for every method', async () => {
+  test('profile disabled → 4900 for every method but disconnect', async () => {
     manager.isDisabledForProfile.mockReturnValue(true);
     await expectProviderError(
       executeRadicleMethod('radicle_getCapabilities', {}, ORIGIN),
@@ -319,6 +319,14 @@ describe('node actions', () => {
       { onSeedStatus }
     );
     expect(manager.getSeedFetchStatus).toHaveBeenCalledWith(RID, onSeedStatus);
+  });
+
+  test('radicle_disconnect works on a profile with Radicle disabled', async () => {
+    manager.isDisabledForProfile.mockReturnValue(true);
+    await expect(executeRadicleMethod('radicle_disconnect', {}, ORIGIN)).resolves.toEqual({
+      connected: false,
+    });
+    expect(permissions.revokePermission).toHaveBeenCalledWith(ORIGIN, {});
   });
 
   test('radicle_disconnect revokes the origin grant, works while node stopped', async () => {

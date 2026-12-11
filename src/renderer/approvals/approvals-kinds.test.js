@@ -567,6 +567,11 @@ describe('what each template shows and sends', () => {
     expect(write.form.choices()).toEqual({ alwaysAllow: true });
     inputs(write.body, 'checkbox')[0].checked = false;
     expect(write.form.choices()).toEqual({ alwaysAllow: false });
+    // A rejection carries the box too, and the prompt says why it asks.
+    expect(write.form.rejectChoices()).toEqual({ alwaysAllow: false });
+    expect(write.body.textContent).toContain('reached its limit of automatic writes');
+    const ruleOff = render('radicle.sign', { ...VIEWS['radicle.sign:write'], alwaysAllow: false });
+    expect(ruleOff.body.textContent).not.toContain('automatic writes');
     const held = render('radicle.sign', { ...VIEWS['radicle.sign:write'], agentHeld: true });
     expect(held.body.textContent).toContain('Freedom Agent is using this tab.');
     expect(held.form.choices()).toEqual({});

@@ -79,6 +79,10 @@ let keystoreNeedsReinjection = false;
 // The hand-off of a start that has its config but no antd yet: antd's
 // --password-file, which a stop ends (stopAnt).
 let startHandoff = null;
+// Told when a start stops for re-injection, so a vault that is already
+// unlocked recovers at once instead of waiting for a lock and an unlock
+// (identity-manager subscribes through createAntLifecycle). K-3.
+let keyReinjectionListener = null;
 const statusListeners = new Set();
 
 function closeChainBridge(bridge = chainBridge) {
@@ -1405,6 +1409,12 @@ async function startAnt() {
       keystoreNeedsReinjection = true;
       updateState(STATUS.ERROR, keystorePassword.REINJECT_MESSAGE);
       setStatusMessage('ant', keystorePassword.REINJECT_MESSAGE);
+      // An unlocked vault re-injects now; a locked one on its next unlock.
+      try {
+        keyReinjectionListener?.();
+      } catch (listenerErr) {
+        log.warn('[Ant] Could not ask for re-injection:', listenerErr.message);
+      }
       return;
     }
     if (err instanceof KeyringUnansweredError) {
@@ -1738,7 +1748,13 @@ function setUseInjectedIdentity(enabled) {
  * Check if keys have been injected
  */
 function hasInjectedKeys() {
-  const dataDir = getAntDataPath();
+  let dataDir;
+  try {
+    dataDir = getAntDataPath();
+  } catch {
+    // A refused (linked) data directory has no keys Freedom will use.
+    return false;
+  }
   const swarmKeyPath = path.join(dataDir, 'keys', 'swarm.key');
   return fs.existsSync(swarmKeyPath);
 }
@@ -1803,7 +1819,14 @@ function registerAntIpc() {
     getNodeStatus: getStatus,
     getApiBase: () => require('./service-registry').getAntApiUrl(),
     getSpawnedAt,
-    getDataDir: () => (getSpawnedAt() ? getAntDataPath() : null),
+    getDataDir: () => {
+      if (!getSpawnedAt()) return null;
+      try {
+        return getAntDataPath();
+      } catch {
+        return null;
+      }
+    },
   });
   // The usage line, with whether Clear cache is on offer and why not.
   const getCacheStatus = async () => {
@@ -1903,9 +1926,19 @@ function isBundledNodeActive() {
 }
 
 function getCacheSettingsView() {
+  // A data directory that is a symbolic link is refused (K-3): the view
+  // carries why, which Settings shows on the cache row, instead of throwing.
+  let dataDir = null;
+  let dataDirError = '';
+  try {
+    dataDir = getAntDataPath();
+  } catch (err) {
+    dataDirError = err.message;
+  }
   return antCache.cacheSettingsView({
     stored: loadSettings().antCacheCapacityBytes,
-    hasExistingCache: hasExistingCacheFile(getAntDataPath()),
+    hasExistingCache: hasExistingCacheFile(dataDir),
+    dataDirError,
     profileMode: getProfileAntConfig()?.mode || null,
     registryMode: require('./service-registry').getRegistry().ant?.mode || null,
     nodeActive: isBundledNodeActive(),
@@ -1966,6 +1999,11 @@ function createAntLifecycle(deps = {}) {
         updateState(STATUS.ERROR, message);
         setStatusMessage('ant', message);
       }),
+    // `listener()` runs each time a start stops for re-injection, so the
+    // identity side can recover at once when the vault is already unlocked.
+    onKeyReinjectionNeeded: (listener) => {
+      keyReinjectionListener = typeof listener === 'function' ? listener : null;
+    },
   };
 }
 

@@ -1010,6 +1010,8 @@ describe('activate, on the core', () => {
       await expect(service.activateSafe(5)).rejects.toMatchObject({
         code: 'SAFE_UNVERIFIED',
         message: text,
+        // Sent: the card offers no second activation (#1077).
+        hash: expect.stringMatching(/^0x/),
       });
     }
     expect(core.sent('safe.deployed')).toHaveLength(3);

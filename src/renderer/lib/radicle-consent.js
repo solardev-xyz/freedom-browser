@@ -207,8 +207,10 @@ async function decidePage(approve, { keepSidebar = false, armedOrNot = false } =
   if (!current || current.deciding || (!current.armed && !armedOrNot)) return;
   current.deciding = true;
   const { handle, sidebarWasOpen, offersAlways } = current;
-  // The one choice a prompt may offer: "always allow writes", on approval.
-  const choices = approve && offersAlways ? { alwaysAllow: alwaysInput?.checked === true } : {};
+  // The one choice a prompt may offer: "always allow writes". It goes with a
+  // rejection too: unchecking the rule and rejecting stops a site without
+  // publishing the write in front of the user. Main only turns it off then.
+  const choices = offersAlways ? { alwaysAllow: alwaysInput?.checked === true } : {};
   clearPagePending();
   alwaysRow?.classList.add('hidden');
   takeDownPage();
@@ -337,16 +339,22 @@ function describeSignedWrite(method, params = {}) {
   }
 }
 
+const AUTO_WRITE_LIMIT_NOTICE =
+  'This site has reached its limit of automatic writes (5 in a row, then one every 30 seconds, at most 50 a day), so this one needs your approval.';
+
 const SIGNED_WRITE_WARNING =
   'This is signed with your Radicle identity and published to the Radicle network. It is public and permanent: it cannot be edited away or unpublished.';
 
 // A write prompt's warning, and its "always allow writes" choice, which a
 // tab Freedom Agent holds is never offered. The choice is checked when the
-// rule is already on: the prompt then shows because main's rate limit
-// stopped an automatic write.
+// rule is already on: the prompt then shows because the rule's rate limit
+// stopped an automatic write, and the warning says so.
 function signedWriteNotice({ agentHeld, alwaysAllow }) {
+  let warning = SIGNED_WRITE_WARNING;
+  if (agentHeld) warning = `Freedom Agent is using this tab. ${warning}`;
+  else if (alwaysAllow) warning = `${AUTO_WRITE_LIMIT_NOTICE} ${warning}`;
   return {
-    warning: agentHeld ? `Freedom Agent is using this tab. ${SIGNED_WRITE_WARNING}` : SIGNED_WRITE_WARNING,
+    warning,
     always: agentHeld
       ? null
       : {

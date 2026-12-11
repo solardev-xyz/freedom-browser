@@ -705,7 +705,7 @@ function registerWalletIpc() {
       const status = await getSafeStatus(index);
       return { success: true, status };
     } catch (err) {
-      return { success: false, error: err.message };
+      return { success: false, error: err.message, code: err.code };
     }
   });
 
@@ -732,7 +732,9 @@ function registerWalletIpc() {
       // The identity core's errors carry their own code (`vault_locked`);
       // the renderer's contract is VAULT_LOCKED.
       const code = isVaultLockedError(err) ? 'VAULT_LOCKED' : err.code;
-      return { success: false, error: err.message, code, ...feeAsk(err), ...coreFeeAsk(err) };
+      // `hash`: the deployment was sent, but isn't verified (SAFE_UNVERIFIED).
+      const sent = typeof err.hash === 'string' ? { hash: err.hash } : {};
+      return { success: false, error: err.message, code, ...sent, ...feeAsk(err), ...coreFeeAsk(err) };
     }
   });
 
