@@ -141,4 +141,30 @@ function distinctEndpoints(
   return out;
 }
 
-module.exports = { endpointIdentity, distinctEndpoints, catalogProviders };
+/**
+ * Each URL's provider as a number, the first provider listed 0, the next 1:
+ * what the core's quorums count (freedom-core design 0005 and 0004, #1097).
+ * The numbers name no host, so the core, which knows endpoints only by
+ * reference, learns nothing more from them than that two are one provider.
+ *
+ * @param {string[]} urls
+ * @param {Array<{id: string, domains: string[]}>} [providers]
+ * @param {Map<string, string> | null} [overrides]
+ * @returns {Map<string, number>} by URL
+ */
+function providerNumbers(
+  urls,
+  providers = PROVIDERS,
+  overrides = activeProviderIdentityOverrides()
+) {
+  const numbers = new Map();
+  const byIdentity = new Map();
+  for (const url of urls || []) {
+    const identity = endpointIdentity(url, providers, overrides);
+    if (!byIdentity.has(identity)) byIdentity.set(identity, byIdentity.size);
+    numbers.set(url, byIdentity.get(identity));
+  }
+  return numbers;
+}
+
+module.exports = { endpointIdentity, distinctEndpoints, providerNumbers, catalogProviders };

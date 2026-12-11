@@ -96,6 +96,17 @@ function wireQuorum(quorum) {
 }
 
 /**
+ * The ENS RPC endpoints, each with the provider it reaches: the core's ENS
+ * quorum counts each provider once, and its single-source path keeps every
+ * URL (#1097).
+ */
+function rpcEntries(urls, refs) {
+  const { providerNumbers } = require('../networks/endpoint-identity');
+  const numbers = providerNumbers(urls);
+  return urls.map((url) => ({ endpoint: refs.ref(url), provider: numbers.get(url) }));
+}
+
+/**
  * The configuration snapshot, read where today's resolvers read it:
  * `getEffectiveRpcEndpoints()` (with ETH_RPC), `getDirectRpcCandidate(1)`,
  * the prover endpoint, `resolutionPolicy()`, the raw quorum, whether Myotis
@@ -112,10 +123,7 @@ function buildSnapshot(refs, { ens, tezos, registry, myotis }) {
   const [prover] = registry.getEndpoints(1, 'prover');
   const policy = ens.resolutionPolicy(network);
   const snapshot = {
-    rpc: ens
-      .getEffectiveRpcEndpoints()
-      .slice(0, MAX_RPC_ENDPOINTS)
-      .map((url) => ({ endpoint: refs.ref(url) })),
+    rpc: rpcEntries(ens.getEffectiveRpcEndpoints().slice(0, MAX_RPC_ENDPOINTS), refs),
     direct: direct?.url
       ? { endpoint: refs.ref(direct.url), user_configured: direct.userConfigured === true }
       : null,

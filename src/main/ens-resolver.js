@@ -4,7 +4,6 @@ const { ethers } = require('ethers');
 const { ens_normalize } = require('@adraffy/ens-normalize');
 const IPC = require('../shared/ipc-channels');
 const registry = require('./networks/network-registry');
-const { distinctEndpoints } = require('./networks/endpoint-identity');
 const { UNAVAILABLE } = require('./core/naming-driver');
 const { runWithPrivateLogContext, redactForLog } = require('./private/private-log-context');
 const { isPrivateSender } = require('./private/private-sender');
@@ -53,12 +52,20 @@ function getEffectiveRpcEndpoints() {
   const envOverride = (process.env.ETH_RPC || '').trim();
   const list = envOverride ? [envOverride, ...saved] : [...saved];
 
-  // Drop empties, then keep each provider once (#1094,
-  // networks/endpoint-identity.js): the naming core's quorum counts
-  // providers, it gets one reference per URL (NamingConfig), and one
-  // provider listed twice, say with a trailing slash or as both `localhost`
-  // and `127.0.0.1`, would agree with itself.
-  return distinctEndpoints(list.filter((url) => typeof url === 'string' && url.trim()));
+  // De-dupe by case-insensitive URL; drop empties. Two URLs at one provider
+  // both stay here, so the core's single-source path can fail over from one
+  // to the other; its quorum counts each provider once, by the provider
+  // naming-config.js names for each URL (#1097).
+  const seen = new Set();
+  return list.filter((url) => {
+    if (typeof url !== 'string') return false;
+    const trimmed = url.trim();
+    if (!trimmed) return false;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 // A settings edit (network-ipc): the registry re-reads its configuration,
@@ -232,8 +239,8 @@ function resolutionPolicy(network) {
   const configured = saved
     ? saved
         .flatMap((method) => (method === 'colibri' ? colibriNameSubstitute(saved) : [method]))
-        .filter((method, index, all) =>
-          RESOLUTION_METHOD_IDS.has(method) && all.indexOf(method) === index
+        .filter(
+          (method, index, all) => RESOLUTION_METHOD_IDS.has(method) && all.indexOf(method) === index
         )
     : [];
   if (configured.length > 0) {
@@ -338,7 +345,9 @@ function registerEnsIpc() {
     if (isTorWebContents(event?.sender)) {
       return {
         ...TOR_NAME_LOOKUP_REFUSAL,
-        name: String(name || '').trim().toLowerCase(),
+        name: String(name || '')
+          .trim()
+          .toLowerCase(),
       };
     }
 

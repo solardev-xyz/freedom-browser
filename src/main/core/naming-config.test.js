@@ -82,8 +82,8 @@ describe('the snapshot', () => {
     const snapshot = buildSnapshot(refs, sources());
     expect(snapshot).toEqual({
       rpc: [
-        { endpoint: refs.ref('https://a.rpc.example') },
-        { endpoint: refs.ref('https://b.rpc.example') },
+        { endpoint: refs.ref('https://a.rpc.example'), provider: 0 },
+        { endpoint: refs.ref('https://b.rpc.example'), provider: 1 },
       ],
       direct: { endpoint: refs.ref('https://b.rpc.example'), user_configured: true },
       prover: { endpoint: refs.ref('https://prover.example'), zk: true },
@@ -113,6 +113,29 @@ describe('the snapshot', () => {
     expect(snapshot.prover).toBeNull();
     expect(snapshot.quorum).toBeNull();
     expect(snapshot.policy).toEqual({ order: ['quorum'], prefer_verified: false });
+  });
+
+  test('each URL goes with the provider it reaches, which the ENS quorum counts once (#1097)', () => {
+    const refs = new EndpointReferences();
+    const base = sources();
+    const urls = [
+      'https://eth-mainnet.g.alchemy.com/v2/one',
+      'https://a.example',
+      'https://eth-mainnet.g.alchemy.com/v2/two',
+      'http://127.0.0.1:8545',
+      'http://localhost:8545',
+    ];
+    const snapshot = buildSnapshot(refs, {
+      ...base,
+      ens: { ...base.ens, getEffectiveRpcEndpoints: () => urls },
+    });
+    expect(snapshot.rpc).toEqual([
+      { endpoint: refs.ref(urls[0]), provider: 0 },
+      { endpoint: refs.ref(urls[1]), provider: 1 },
+      { endpoint: refs.ref(urls[2]), provider: 0 },
+      { endpoint: refs.ref(urls[3]), provider: 2 },
+      { endpoint: refs.ref(urls[4]), provider: 2 },
+    ]);
   });
 
   test('only the quorum fields today reads go, renamed, their values raw', () => {

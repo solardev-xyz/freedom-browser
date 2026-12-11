@@ -1,0 +1,1 @@
+- When an RPC provider's first URL fails, a read or ENS lookup that asks one source tries the provider's other URLs; a quorum still counts the provider once ([#1097](https://github.com/solardev-xyz/freedom-browser/pull/1097))

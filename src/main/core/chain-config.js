@@ -20,7 +20,7 @@ const crypto = require('crypto');
 const { EndpointReferences } = require('./naming-config');
 const { IMMEDIATE_WATCHDOG_MS } = require('./core-deadlines');
 const { EndpointChecks } = require('./endpoint-checks');
-const { distinctEndpoints } = require('../networks/endpoint-identity');
+const { providerNumbers } = require('../networks/endpoint-identity');
 
 /** A control request's hang watchdog (design 0001): the core answers it at
  * once, so its deadline is just the watchdog's margin. */
@@ -120,16 +120,24 @@ function wireChains(registry) {
   return chains;
 }
 
-/** A chain's RPC endpoints the snapshot may list: each provider once, by
- * the first URL listed for it (networks/endpoint-identity.js says when two
- * URLs are one provider: a trailing slash, another path, port or key, a
- * keyed provider's other host, any loopback endpoint for another), then the
- * first ones in registry order. A user source sorts ahead of every builtin,
- * so a provider the user added keeps the user's URL and `user_configured`. Only
- * these are checked for their chain (`rpcPairs`): a provider whose first
- * URL doesn't answer it is left out, whatever its other URLs answer. */
+/** A chain's RPC endpoints the snapshot may list: each URL once, the first
+ * ones in registry order. Each goes with the provider it reaches
+ * (`provider`, networks/endpoint-identity.js says when two URLs are one
+ * provider: a trailing slash, another path, port or key, a keyed provider's
+ * other host, any loopback endpoint for another): the core's quorum counts
+ * each provider once, at its first endpoint, and Direct keeps every URL, so
+ * it fails over to a second URL at a provider whose first is down (#1097).
+ * A user source sorts ahead of every builtin, so a provider the user added
+ * is counted at the user's URL, with `user_configured`. Each is checked for
+ * its chain (`rpcPairs`). */
 const rpcUrls = (registry, chainId) =>
-  distinctEndpoints(strings(registry.getEndpoints(chainId, 'rpc'))).slice(0, MAX_RPC_ENDPOINTS);
+  [...new Set(strings(registry.getEndpoints(chainId, 'rpc')))].slice(0, MAX_RPC_ENDPOINTS);
+
+/** `urls`, each with the number of the provider it reaches. */
+function withProviders(urls) {
+  const numbers = providerNumbers(urls);
+  return urls.map((url) => ({ url, provider: numbers.get(url) }));
+}
 
 /** Every (chain, URL) whose chain the snapshot's endpoints are checked
  * for. */
@@ -179,11 +187,12 @@ function buildChainSnapshot(refs, { registry, myotis }, { allows } = {}) {
         served ? DEFAULT_BROADCAST_ORDER : DEFAULT_NON_MYOTIS_BROADCAST_ORDER
       ),
       ...(quorum ? { quorum } : {}),
-      rpc: rpcUrls(registry, chainId)
-        .filter((url) => !allows || allows(chainId, url))
-        .map((url) => ({
+      rpc: withProviders(rpcUrls(registry, chainId))
+        .filter(({ url }) => !allows || allows(chainId, url))
+        .map(({ url, provider }) => ({
           endpoint: ref(url),
           user_configured: isUserConfiguredRpc(registry, chainId, url),
+          provider,
         })),
       prover: prover ? { endpoint: ref(prover), zk: network?.zkProof !== false } : null,
       myotis: served,
