@@ -1,6 +1,6 @@
 # Ant chain transport through Freedom
 
-Freedom runs Ant v0.5.78 as a separate `antd` process. The host callback added
+Freedom runs Ant v0.5.80 as a separate `antd` process. The host callback added
 in ant#77 is for embedded FFI consumers; the daemon can already use an HTTP
 JSON-RPC endpoint. The main-process Swarm service therefore owns a private
 loopback bridge to Freedom's chain data. No native patch, dependency
@@ -126,7 +126,11 @@ Blockscout; see the next section): no single
 endpoint's answer settles a range. Myotis serves no logs, and Colibri proves
 the logs it returns but not that none are missing (its completeness proofs did
 not answer on the Gnosis prover, #484). The quorum budget is widened to 30 s
-for them, since a full-history answer can take seconds.
+for them, since a full-history answer can take seconds. Ant itself hangs up on any chain
+request after 30 s since v0.5.80 (`RPC_REQUEST_TIMEOUT`, freedom-hq/ant#343)
+and halves its log window on that as on a range limit, so an answer that takes
+the quorum's whole budget comes too late for Ant. It is a known limit of
+v0.5.80, left unretuned until measured.
 
 Public RPCs cap the block span of one `eth_getLogs` differently (measured for
 #484: `rpc.gnosischain.com`, Tenderly, serves the full history; the
@@ -296,7 +300,10 @@ one two independent providers agreed on.
 
 Ant's `scan_logs` halves its `eth_getLogs` window when the error text matches
 one of its `is_range_limit_error` needles (a range limit or `query timeout`)
-and abandons batch/chequebook recovery on anything else. Behind multi-source
+and abandons batch/chequebook recovery on anything else. Since v0.5.80 a text
+that also names a rate limit (`rate limit`, `too many requests`, `per second`,
+…) is not a range limit to Ant either, so the bridge's `query timeout` rewrite
+drops such a text rather than carrying it. Behind multi-source
 routing, several endpoints fail in different ways for one request, so the
 core applies a single rule to the Ant profile's log scans (ported from the
 bridge's `rankLogScanError`, which the bridge still uses to word the error

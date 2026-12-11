@@ -209,6 +209,7 @@ describe('pure helpers', () => {
       walletAddress: WALLET,
       walletXdai: '0',
       xdaiToSendWei: '447000000000000000',
+      swapInputWei: '432000000000000000',
       send: { wei: '450000000000000000', display: '0.45' },
       price: { wei: '450000000000000000', display: '0.45' },
       depositXbzz: '0.001',
@@ -217,8 +218,11 @@ describe('pure helpers', () => {
     expect(normalizeQuote(quoteBody({ settlementDepositPlur: '0' }), 'buy').depositXbzz).toBeNull();
     expect(normalizeQuote(depositBody(), 'deposit')).toMatchObject({
       amountPerChunk: null,
+      swapInputWei: '700000000000000',
       depositXbzz: '0.001',
     });
+    // An Ant release from before freedom-hq/ant#332 has no cap to pass on.
+    expect(normalizeQuote(quoteBody({ swapInputWei: undefined }), 'buy').swapInputWei).toBeNull();
   });
 
   test('refuses a quote it cannot pay from', () => {
@@ -226,6 +230,10 @@ describe('pure helpers', () => {
     expect(normalizeQuote(quoteBody({ walletAddress: 'nope' }), 'buy')).toBeNull();
     expect(normalizeQuote(quoteBody({ sufficientFunds: 'yes' }), 'buy')).toBeNull();
     expect(normalizeQuote(quoteBody({ xdaiToSendWei: '1.5' }), 'buy')).toBeNull();
+    // The write's cap must be one Ant reads as a wei integer.
+    expect(normalizeQuote(quoteBody({ swapInputWei: '1.5' }), 'buy')).toBeNull();
+    expect(normalizeQuote(quoteBody({ swapInputWei: 432 }), 'buy')).toBeNull();
+    expect(normalizeQuote(quoteBody({ swapInputWei: '' }), 'buy')).toBeNull();
     expect(normalizeQuote(null, 'buy')).toBeNull();
   });
 });
@@ -1073,6 +1081,8 @@ describe('the armed purchase', () => {
       depth: 20,
       amountPerChunk: '70000000',
       immutable: true,
+      // The quote's swap input caps the swap (freedom-hq/ant#332).
+      maxXdaiWei: '432000000000000000',
     });
     expect(service.getState().operation).toMatchObject({
       phase: 'done',
@@ -1172,6 +1182,25 @@ describe('the armed purchase', () => {
     expect(api.getStorageQuote).toHaveBeenCalledTimes(2);
     expect(api.buyStorage).toHaveBeenCalledTimes(2);
     expect(service.getState().operation.phase).toBe('done');
+  });
+
+  // freedom-hq/ant#332 (v0.5.80): a swap that would now cost more than the
+  // quote's cap is refused with nothing sent. Buying at the new price needs
+  // the user, so the operation fails with the node's reason, once.
+  test('a price that moved past the quoted cap fails once, with nothing bought', async () => {
+    const { service, api } = setup();
+    const moved =
+      'the cost of the xBZZ swap changed since your quote (the xBZZ price moved, or there is ' +
+      'more xBZZ to buy): the swap now needs 0.45360000 xDAI, more than the 0.43200000 xDAI ' +
+      'you approved; nothing was sent, get a new quote and try again';
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    api.buyStorage.mockResolvedValue(fail(400, moved));
+
+    service.arm({ kind: 'buy', planId: 'starter' });
+    await settle();
+    expect(service.getState().operation).toMatchObject({ phase: 'failed', error: moved });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 3);
+    expect(api.buyStorage).toHaveBeenCalledTimes(1);
   });
 
   test('a funds race sends it back to waiting for payment with the node’s message', async () => {
@@ -1469,6 +1498,7 @@ describe('the armed purchase', () => {
       depth: 24,
       amountPerChunk: '70000000',
       immutable: true,
+      maxXdaiWei: '432000000000000000',
     });
   });
 
@@ -1654,6 +1684,33 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
     ['buy', 'swap xDAI for xBZZ: transaction reverted: 0x0', 'failed'],
     ['buy', 'buy storage: rpc: http: error sending request for url (x)', 'uncertain'],
     ['buy', 'buy storage: transaction never mined: 0xab (timeout 60s)', 'unmined'],
+    // Ant v0.5.80's TxError::Timeout and HashMismatch (freedom-hq/ant#343,
+    // #317): sent, fate unknown.
+    [
+      'buy',
+      'buy storage: transaction 0xab12 was sent but no receipt arrived within 70s; it may still be mined',
+      'unmined',
+    ],
+    [
+      'buy',
+      'buy storage: transaction 0xab12 was sent but no receipt arrived within 80s; it may still be mined (last receipt poll: http: operation timed out)',
+      'unmined',
+    ],
+    [
+      'buy',
+      'swap xDAI for xBZZ: transaction 0xab12 was sent but no receipt arrived within 70s; it may still be mined',
+      'swap',
+    ],
+    [
+      'buy',
+      'buy storage: receipt transactionHash is 0xcd34, not the signed transaction 0xab12',
+      'unmined',
+    ],
+    // v0.5.80's dry run of a capped swap (freedom-hq/ant#332) comes before it.
+    ['buy', 'check the capped swap: http: error sending request for url (x)', 'retry'],
+    ['extend', 'check the capped swap: http: operation timed out', 'retry'],
+    ['deposit', 'check the capped swap: http: connection closed', 'retry'],
+    ['buy', 'check the capped swap: rpc: empty answer', 'failed'],
     ['buy', 'buy storage: transaction reverted: 0x0', 'failed'],
     ['buy', 'batch registration failed: http: error sending request for url (x)', 'uncertain'],
     // A send the RPC refused, or a failure that is not a lost connection,
@@ -1695,6 +1752,11 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
     [
       'deposit',
       'deposit into chequebook: deposit transfer: transaction never mined: 0xab (timeout 60s)',
+      'unmined',
+    ],
+    [
+      'deposit',
+      'deposit into chequebook: deposit transfer: transaction 0xab was sent but no receipt arrived within 70s; it may still be mined',
       'unmined',
     ],
     [
@@ -1743,6 +1805,7 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
       depth: 20,
       amountPerChunk: '65676000',
       immutable: true,
+      maxXdaiWei: '432000000000000000',
     });
     expect(service.getState().operation).toMatchObject({
       phase: 'done',
@@ -2081,7 +2144,7 @@ describe('extend and deposit', () => {
   test('extends by days, and resizes with a depth, passing the quoted amount', async () => {
     const { service, api } = setup();
     api.getStorageQuote.mockResolvedValue(
-      ok(funded({ amountPerChunk: '99', settlementDepositPlur: '0' }))
+      ok(funded({ amountPerChunk: '99', settlementDepositPlur: '0', swapInputWei: '0' }))
     );
 
     service.arm({ kind: 'extend', batchId: `0x${BATCH_A.toUpperCase()}`, days: 90 });
@@ -2095,6 +2158,8 @@ describe('extend and deposit', () => {
       batchId: BATCH_A,
       amountPerChunk: '99',
       depth: undefined,
+      // A wallet already holding the xBZZ: a cap of 0 forbids a swap.
+      maxXdaiWei: '0',
     });
     expect(service.getState().operation).toMatchObject({
       phase: 'done',
@@ -2108,6 +2173,28 @@ describe('extend and deposit', () => {
       batchId: BATCH_A,
       amountPerChunk: '99',
       depth: 22,
+      maxXdaiWei: '0',
+    });
+  });
+
+  test('caps a target top-up at its quote’s swap input (freedom-hq/ant#332)', async () => {
+    const { service, api } = setup();
+    api.getSettlementDeposit.mockResolvedValue(
+      ok(
+        depositBody({
+          walletXdaiWei: '15700000000000000',
+          xdaiToSendWei: '0',
+          sufficientFunds: true,
+        })
+      )
+    );
+    service.arm({ kind: 'deposit' });
+    await settle();
+    expect(api.getSettlementDeposit).toHaveBeenCalledWith({ amountPlur: undefined });
+    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+    expect(api.topUpSettlementDeposit).toHaveBeenLastCalledWith({
+      amountPlur: undefined,
+      maxXdaiWei: '700000000000000',
     });
   });
 
@@ -2177,8 +2264,13 @@ describe('a deposit of a chosen amount (freedom-hq/ant#126)', () => {
 
     service.arm({ kind: 'deposit', amountPlur: AMOUNT });
     await settle();
+    // Priced for the amount (freedom-hq/ant#332), and capped at that price.
+    expect(api.getSettlementDeposit).toHaveBeenLastCalledWith({ amountPlur: AMOUNT });
     expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-    expect(api.topUpSettlementDeposit).toHaveBeenLastCalledWith({ amountPlur: AMOUNT });
+    expect(api.topUpSettlementDeposit).toHaveBeenLastCalledWith({
+      amountPlur: AMOUNT,
+      maxXdaiWei: '700000000000000',
+    });
     expect(service.getState().operation).toMatchObject({
       phase: 'awaiting-funds',
       request: { kind: 'deposit', amountPlur: AMOUNT, walletXdaiWei: '0' },
@@ -2200,12 +2292,22 @@ describe('a deposit of a chosen amount (freedom-hq/ant#126)', () => {
     expect(service.getState().operation.quote.send.display).toBe('0.01');
 
     api.getSettlementDeposit.mockResolvedValue(
-      ok(depositBody({ needsTopUp: false, walletXdaiWei: '130000000000000000' }))
+      ok(
+        depositBody({
+          needsTopUp: false,
+          walletXdaiWei: '130000000000000000',
+          swapInputWei: '114000000000000000',
+        })
+      )
     );
     api.topUpSettlementDeposit.mockResolvedValue(ok(depositBody({ needsTopUp: false })));
     await jest.advanceTimersByTimeAsync(REQUOTE_MS);
     expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(2);
-    expect(api.topUpSettlementDeposit).toHaveBeenLastCalledWith({ amountPlur: AMOUNT });
+    // The cap of the read that let it go ahead, not the first one's.
+    expect(api.topUpSettlementDeposit).toHaveBeenLastCalledWith({
+      amountPlur: AMOUNT,
+      maxXdaiWei: '114000000000000000',
+    });
     expect(service.getState().operation).toMatchObject({
       phase: 'done',
       result: { deposit: true },

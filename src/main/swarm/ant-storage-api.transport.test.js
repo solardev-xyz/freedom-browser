@@ -809,7 +809,7 @@ describe('a deadline at each wait before the request exists', () => {
 });
 
 describe('timeouts and notSent as today', () => {
-  test('each call keeps its timeout: 10 s a read, 30 s a quote or the deposit, 15 s the swap switch, 330 s a write', async () => {
+  test('each call keeps its timeout: 10 s a read, 30 s a quote or the deposit, 15 s the swap switch, 17.5 min a write', async () => {
     const asked = [];
     const timeout = AbortSignal.timeout.bind(AbortSignal);
     jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
@@ -830,9 +830,9 @@ describe('timeouts and notSent as today', () => {
       getSettlements: 10_000,
       getStorageQuote: 30_000,
       getSettlementDeposit: 30_000,
-      buyStorage: 330_000,
-      extendStorage: 330_000,
-      topUpSettlementDeposit: 330_000,
+      buyStorage: 1_050_000,
+      extendStorage: 1_050_000,
+      topUpSettlementDeposit: 1_050_000,
       setSwapEnabled: 15_000,
     });
     // A caller's own timeout still wins.

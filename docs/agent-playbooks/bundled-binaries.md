@@ -103,7 +103,10 @@ v0.5.57) parse the key and ignore it. Releases with it say so themselves:
 `PUT /v0/settlement/swap` `{"swapEnabled": bool}` — no restart — and the setting
 is still written to `config.yaml`, because antd does not persist the runtime
 change. **Top Up Credit** passes the chosen amount as
-`POST /v0/settlement/deposit?amount=<PLUR>`; an older node would ignore
+`POST /v0/settlement/deposit?amount=<PLUR>` (priced first by
+`GET /v0/settlement/deposit?amount=<PLUR>`, whose `swapInputWei` the write
+sends as `maxXdaiWei`: Ant v0.5.80+, freedom-hq/ant#332, refuses a buy, extend
+or deposit without that cap); an older node would ignore
 `amount` and top up to its target, so the publish setup service checks `/node`'s
 `settlement` before sending one. On the pin bump to a release with #126, check
 that the Nodes tab's switch stops saying "Not supported by this node version",
