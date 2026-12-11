@@ -259,6 +259,8 @@ function attachSwarm(world, client) {
   const swarmShell = registerSwarmShell(client, {
     backendKind: () => 'core',
     publishReadiness: async () => ({ ok: true }),
+    // ant-manager.js isn't loadable in this world; the node here only runs.
+    node: { isNodeSettled: () => true, waitForNodeSettled: async () => true },
   });
   const coreRequests = createCoreRequests();
   client.handle('approval.recheck', (params, context) => coreRequests.recheck(params, context));
