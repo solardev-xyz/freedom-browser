@@ -673,3 +673,44 @@ describe("the backend's capture", () => {
     expect(() => handleRequest('ipfs', request(`ipfs://${CIDV1_BASE32}/`))).toThrow('unexpected');
   });
 });
+
+// A node that serves a `.md` file as octet-stream would have Chromium
+// download it; a navigation to one opens as Markdown instead (#1035).
+describe('Markdown file navigation', () => {
+  const NAVIGATION_ACCEPT = 'text/html,application/xhtml+xml,*/*;q=0.8';
+  const serve = (path, body, headers) =>
+    handleRequest(
+      'ipfs',
+      new Request(`ipfs://${CIDV1_BASE32}/${path}`, { headers: { accept: NAVIGATION_ACCEPT } }),
+      {
+        requestImpl: async () =>
+          new Response(new TextEncoder().encode(body), {
+            headers: { 'content-length': String(Buffer.byteLength(body)), ...headers },
+          }),
+      }
+    );
+
+  // The small one is `small_text`'s by the time the Markdown name is looked
+  // at: the tab renders text/plain at a .md path all the same.
+  test.each([
+    ['a small file', '# Notes\n', 'text/plain; charset=utf-8'],
+    ['one past the small-text limit', `# Notes\n${'a'.repeat(5000)}`, 'text/markdown; charset=utf-8'],
+  ])('%s served as octet-stream is text, not a download', async (_label, body, type) => {
+    const result = await serve('README.md', body, { 'content-type': 'application/octet-stream' });
+    expect(result.headers.get('content-type')).toBe(type);
+    expect(await result.text()).toBe(body);
+  });
+
+  test('a site root whose node names the file index.md is text/markdown, however small', async () => {
+    const result = await serve('', '# Notes\n', {
+      'content-type': 'application/octet-stream',
+      'content-disposition': 'inline; filename="index.md"',
+    });
+    expect(result.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+  });
+
+  test('a .md file the node typed as text keeps its type and gains UTF-8', async () => {
+    const result = await serve('notes.md', 'Hi', { 'content-type': 'text/plain' });
+    expect(result.headers.get('content-type')).toBe('text/plain; charset=utf-8');
+  });
+});

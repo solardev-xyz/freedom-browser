@@ -2808,6 +2808,9 @@ jobs:
       # panel's content row: a hash page's shield is its navigation's content
       # label, a subresource neither changes it nor reads it, and a name's
       # popover gains the row.
+      # `markdown-view.spec.js` (#1035) opens Markdown files in a real tab: the
+      # page rendered in place with nothing able to run, and the address bar's
+      # Markdown button switching to the source and back.
       - name: Run address-bar + ENSv2 + name-interstitial E2E
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         run: |
@@ -2820,7 +2823,8 @@ jobs:
             test-e2e/tez-head-conflict.spec.js \
             test-e2e/ens-trust-popover.spec.js \
             test-e2e/dweb-content-trust.spec.js \
-            test-e2e/gateway-offer.spec.js
+            test-e2e/gateway-offer.spec.js \
+            test-e2e/markdown-view.spec.js
 
       - name: Upload Playwright traces and screenshots
         if: failure()

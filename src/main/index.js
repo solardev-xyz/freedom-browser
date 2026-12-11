@@ -521,6 +521,7 @@ const { dropPartition: dropPrivateDownloads } = require('./downloads/private-dow
 const { registerFaviconsIpc } = require('./favicons');
 const { registerEnsIpc } = require('./ens-resolver');
 const { registerGatewayOfferIpc } = require('./gateway-offer');
+const { registerMarkdownViewIpc, installMarkdownDocumentHeaders } = require('./markdown-view');
 const myotisManager = require('./myotis/myotis-manager');
 const { registerTezosDomainsIpc } = require('./tezos-domains-resolver');
 const {
@@ -787,6 +788,7 @@ async function bootstrap() {
   registerFaviconsIpc();
   registerEnsIpc();
   registerGatewayOfferIpc();
+  registerMarkdownViewIpc();
   registerTezosDomainsIpc();
   registerAntIpc();
   registerIpfsIpc();
@@ -956,6 +958,8 @@ async function bootstrap() {
   // taken off every bzz:/ipfs:/ipns: response, kept for a main frame. Runs
   // in test mode too, where the harness's fixtures play main's label.
   installContentTrustCapture();
+  // A Markdown document's charset and sandbox, before Chromium reads it (#1035).
+  installMarkdownDocumentHeaders();
   installX402Interception();
   attachWebRequestDispatcher(defaultSession);
   // Per-site permission prompts (camera, mic, notifications, …) with
