@@ -1702,7 +1702,12 @@ class SwarmShell {
         cancelBody(body);
         return failed('too_large');
       }
-      const whole = await readWhole(body, ok ? max : ERROR_BODY, life, { cut: !ok, declared });
+      let whole = await readWhole(body, ok ? max : ERROR_BODY, life, { cut: !ok, declared });
+      // A message the node accepted is sent, whatever its empty reply's body
+      // then does: failing it here would have the page send it again.
+      if (whole.failed && ok && call.form === 'pss_send' && !life.aborted) {
+        whole = { chunks: [], length: 0, allocated: 0 };
+      }
       if (whole.failed) return failed(whole.failed);
       const { chunks, length, allocated } = whole;
       // The charge, over the body as read: its blocks, its base64 and the
