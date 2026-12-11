@@ -26,6 +26,15 @@
 const net = require('net');
 const { spawn } = require('child_process');
 
+// Every anvil this process started and hasn't seen exit. A fixture set-up that
+// times out (Playwright's 30 s) never reaches its teardown, and the worker
+// then exits: an anvil left behind would keep the port, with its upstream
+// proxy (gnosis-fork.js) gone with the worker.
+const liveForks = new Set();
+process.once('exit', () => {
+  for (const proc of liveForks) proc.kill('SIGKILL');
+});
+
 function portAccepting(port) {
   return new Promise((resolve) => {
     const socket = net.connect({ host: '127.0.0.1', port });
@@ -128,6 +137,8 @@ async function startAnvilFork({
     if (!(await waitForPortFree(port))) throw new Error(`port ${port} is still in use: anvil can't start`);
   }
   const proc = spawn(bin, ['--fork-url', forkUrl, '--port', String(port), ...args], { env });
+  liveForks.add(proc);
+  proc.once('exit', () => liveForks.delete(proc));
   let spawnError = null;
   proc.once('error', (err) => {
     spawnError = err;
