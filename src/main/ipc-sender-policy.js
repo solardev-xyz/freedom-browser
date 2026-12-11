@@ -411,11 +411,16 @@ function isSenderAllowed(channel, event) {
 // Radicle viewer in a private window among them, must not turn it on. So is
 // "Don't announce what I seed" (`announceRadicleSeeds`, 0008, question 12):
 // turned off, the node tells its peers again which repositories it seeds.
+// Secure DNS (#472) likewise: another page must not be able to switch it off
+// or send every lookup to a resolver of its choosing.
 const SETTINGS_KEY_WRITERS = new Map([
   ['enableAi', new Set([SETTINGS_FILE])],
   ['loadOnlyVerifiedContent', new Set([SETTINGS_FILE])],
   ['allowPrivateRadicleSeeding', new Set([SETTINGS_FILE])],
   ['announceRadicleSeeds', new Set([SETTINGS_FILE])],
+  ['secureDnsMode', new Set([SETTINGS_FILE])],
+  ['secureDnsProvider', new Set([SETTINGS_FILE])],
+  ['secureDnsCustomTemplate', new Set([SETTINGS_FILE])],
 ]);
 
 /**
