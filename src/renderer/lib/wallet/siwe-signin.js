@@ -452,7 +452,9 @@ async function approve() {
     assertStillShowing(card);
     // Main's own message for this challenge and account, approved in the
     // approvals document.
-    const { confirmation } = await confirmSigning('sign-in', walletIndex, { id: card.challenge.id });
+    const { confirmation } = await confirmSigning('sign-in', walletIndex, {
+      id: card.challenge.id,
+    });
     // The last moment to stop: past here a device may already be asking.
     assertStillShowing(card);
     const done = await window.electronAPI.siweComplete({
