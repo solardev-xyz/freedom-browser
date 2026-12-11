@@ -425,6 +425,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
           ? { index, type: 'safe', address: SAFE_ADDRESS, owners: [0], threshold: 1 }
           : DEVICE_RECORDS[index] ?? null,
       isHardwareWalletIndex: () => false,
+      hasVaultKey: (_index, record) => !record || record.type === 'mnemonic',
       recordLedgerAddressCheck: () => {},
       recordRemoteAddressCheck: () => {},
       WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
@@ -2088,6 +2089,7 @@ describeIfBinary('the dApp file, the core\'s from APB-2 (real freedom-cored)', (
     jest.doMock('../identity-manager', () => ({
       getWalletRecord: () => null,
       isHardwareWalletIndex: () => false,
+      hasVaultKey: (_index, record) => !record || record.type === 'mnemonic',
       recordLedgerAddressCheck: () => {},
       recordRemoteAddressCheck: () => {},
       WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },

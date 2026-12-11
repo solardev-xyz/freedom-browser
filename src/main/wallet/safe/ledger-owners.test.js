@@ -85,6 +85,8 @@ jest.mock('../../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords[index] ?? null,
   getDerivedWallets: async () => Object.values(mockRecords),
   isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
+  hasVaultKey: (index, record) =>
+    (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
   recordLedgerAddressCheck: (...args) => mockLedgerChecks.push(args),
   recordRemoteAddressCheck: () => {},
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },

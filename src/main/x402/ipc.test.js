@@ -40,6 +40,8 @@ jest.mock('../identity-manager', () => ({
   // Every account here is the vault's own (a device account's index is 100+).
   getWalletRecord: () => null,
   isHardwareWalletIndex: (index) => index >= 100,
+  hasVaultKey: (index, record) =>
+    (!record || record.type === 'mnemonic') && (!(index >= 100) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic' },
 }));
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: jest.fn() }));

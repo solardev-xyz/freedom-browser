@@ -1044,6 +1044,23 @@ const vaultBackend = {
     async addMnemonic(name, caller = null) {
       return (await accountsCall('accounts.add_mnemonic', named({}, name), caller)).wallet;
     },
+    /**
+     * A mnemonic account at a path the user chose, needing the vault
+     * unlocked: `{ index, name, address, type, path }`. An invalid or
+     * reserved path, and an address already in the list, are refused.
+     */
+    async addAtPath(name, path, caller = null) {
+      return (await accountsCall('accounts.add_at_path', named({ path }, name), caller)).wallet;
+    },
+    /** The address at `path`, and the name of the account that has it already, or null. */
+    async previewPath(path, caller = null) {
+      const { path: at, address, existing_name: existingName } = await accountsCall(
+        'accounts.preview_path',
+        { path },
+        caller
+      );
+      return { path: at, address, existingName: existingName ?? null };
+    },
     /** A phone record whose account the phone proved, `matched`. */
     async addRemote({ name, address }) {
       return (await accountsCall('accounts.add_remote', named({ address }, name))).wallet;

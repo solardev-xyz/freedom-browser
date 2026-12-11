@@ -795,6 +795,64 @@ describe('identity-manager wallet deletion', () => {
     await expect(invoke('identity:get-vault-meta')).resolves.toBeNull();
   });
 
+  // #1039: the path and the address are the core's to refuse.
+  test("a wallet at a path: previewed and added as the chrome's, the core's refusal answered", async () => {
+    const { ipcMain } = require('electron');
+    identityManager.registerIdentityIpc();
+    const invoke = (channel, ...args) => ipcMain.handlers.get(channel)({}, ...args);
+    const path = "m/44'/60'/0'/0/2";
+    const wallet = { index: 1000000, name: 'MetaMask 3', address: '0xpath', type: 'mnemonic', path };
+    backend.accounts.previewPath = jest.fn(async () => ({ path, address: '0xpath', existingName: null }));
+    backend.accounts.addAtPath = jest.fn(async () => wallet);
+    await expect(invoke('wallet:preview-wallet-at-path', path)).resolves.toEqual({
+      success: true,
+      path,
+      address: '0xpath',
+      existingName: null,
+    });
+    await expect(invoke('wallet:add-wallet-at-path', 'MetaMask 3', path)).resolves.toEqual({
+      success: true,
+      wallet,
+    });
+    expect(backend.accounts.previewPath).toHaveBeenCalledWith(path, 'chrome');
+    expect(backend.accounts.addAtPath).toHaveBeenCalledWith('MetaMask 3', path, 'chrome');
+
+    const refusal = new Error("This path is reserved for Freedom's node, publishing and encryption keys");
+    backend.accounts.previewPath.mockRejectedValue(refusal);
+    backend.accounts.addAtPath.mockRejectedValue(refusal);
+    const refused = { success: false, error: refusal.message };
+    await expect(invoke('wallet:preview-wallet-at-path', 'm/44')).resolves.toEqual(refused);
+    await expect(invoke('wallet:add-wallet-at-path', 'x', 'm/44')).resolves.toEqual(refused);
+  });
+
+  test('the vault holds the key of a high-range account only where its record names a path', async () => {
+    const path = "m/44'/60'/0'/0/2";
+    writeVaultMeta({
+      userKnowsPassword: false,
+      addresses: { userWallet: '0xuser' },
+      derivedWallets: [
+        { index: 0, name: 'Main Wallet' },
+        { index: 1000000, name: 'Stax', type: 'ledger', address: '0xledger' },
+        { index: 1000001, name: 'MetaMask 3', type: 'mnemonic', path, address: '0xstored' },
+        { index: 1000002, name: 'No path', type: 'mnemonic', address: '0xnone' },
+      ],
+      activeWalletIndex: 1000001,
+    });
+    const holds = (index) =>
+      identityManager.hasVaultKey(index, identityManager.getWalletRecord(index));
+    expect([0, 7, 1000000, 1000001, 1000002, 1000003].map(holds)).toEqual([
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+    ]);
+    // The active one's address is the core's list's, derived at its path.
+    backend.accounts.list = jest.fn(async () => [{ index: 1000001, address: '0xat-path' }]);
+    await expect(identityManager.getActiveWalletAddress()).resolves.toBe('0xat-path');
+  });
+
   test("the delete IPC goes as the chrome's, and answers the core's refusal", async () => {
     const { ipcMain } = require('electron');
     identityManager.registerIdentityIpc();

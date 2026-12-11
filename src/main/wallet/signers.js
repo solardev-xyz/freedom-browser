@@ -109,8 +109,18 @@ function createVaultBackend(walletIndex, authorized = {}) {
   let address = null;
   const ownAddress = async () => {
     if (address === null) {
-      const derived = await vaultBackend.addresses({ accounts: [walletIndex] });
-      address = derived.user_wallets[0].address;
+      if (getWalletRecord(walletIndex)?.path) {
+        // An account at a path of its own: the core's list derives it
+        // there, where `keys.addresses` knows the index's path alone.
+        const listed = (await vaultBackend.accounts.list()).find(
+          (wallet) => wallet.index === walletIndex
+        );
+        if (!listed?.address) throw new Error('This account has no address');
+        address = listed.address;
+      } else {
+        const derived = await vaultBackend.addresses({ accounts: [walletIndex] });
+        address = derived.user_wallets[0].address;
+      }
     }
     return address;
   };

@@ -591,8 +591,11 @@ describe('vaultBackend', () => {
         case 'accounts.record_address_check':
           return { address_check: 'matched' };
         case 'accounts.add_mnemonic':
+        case 'accounts.add_at_path':
         case 'accounts.add_remote':
           return { wallet: { index: 7 } };
+        case 'accounts.preview_path':
+          return { path: "m/44'/60'/0'/0/2", address: '0xP', existing_name: null };
         default:
           return { durable: false };
       }
@@ -605,6 +608,14 @@ describe('vaultBackend', () => {
     await expect(accounts.active()).resolves.toBe(2);
     await expect(accounts.addMnemonic('Spare', 'chrome')).resolves.toEqual({ index: 7 });
     await expect(accounts.addMnemonic(undefined)).resolves.toEqual({ index: 7 });
+    await expect(accounts.previewPath("m/44'/60'/0'/0/02", 'chrome')).resolves.toEqual({
+      path: "m/44'/60'/0'/0/2",
+      address: '0xP',
+      existingName: null,
+    });
+    await expect(accounts.addAtPath('MetaMask', "m/44'/60'/0'/0/2", 'chrome')).resolves.toEqual({
+      index: 7,
+    });
     // No Ledger record from main (design 0016: the core writes it in
     // `ledger.add`), so no `accounts.add_ledger`.
     expect(accounts.addLedger).toBeUndefined();
@@ -626,6 +637,8 @@ describe('vaultBackend', () => {
       ['accounts.active', {}, 'shell'],
       ['accounts.add_mnemonic', { name: 'Spare' }, 'chrome'],
       ['accounts.add_mnemonic', {}, 'shell'],
+      ['accounts.preview_path', { path: "m/44'/60'/0'/0/02" }, 'chrome'],
+      ['accounts.add_at_path', { path: "m/44'/60'/0'/0/2", name: 'MetaMask' }, 'chrome'],
       ['accounts.add_remote', { address: '0xB' }, 'shell'],
       [
         'accounts.record_address_check',
@@ -1346,6 +1359,8 @@ describe('vaultBackend', () => {
       'accounts.meta',
       'accounts.active',
       'accounts.add_mnemonic',
+      'accounts.preview_path',
+      'accounts.add_at_path',
       'accounts.add_remote',
       'accounts.record_address_check',
       'accounts.add_safe',
@@ -1452,6 +1467,8 @@ describe('vaultBackend', () => {
     await accounts.meta();
     await accounts.active();
     await accounts.addMnemonic('n');
+    await accounts.previewPath("m/44'/60'/0'/0/2");
+    await accounts.addAtPath('n', "m/44'/60'/0'/0/2");
     await accounts.addRemote({ address: '0xB' });
     await accounts.recordAddressCheck('ledger', 1, true);
     await accounts.setActive(0);

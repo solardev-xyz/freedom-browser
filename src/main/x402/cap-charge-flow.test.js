@@ -37,6 +37,8 @@ jest.mock('../identity-manager', () => ({
   getActiveWalletAddress: async () => '0x0000000000000000000000000000000000000001',
   getWalletRecord: () => null,
   isHardwareWalletIndex: (index) => index >= 100,
+  hasVaultKey: (index, record) =>
+    (!record || record.type === 'mnemonic') && (!(index >= 100) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic' },
 }));
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: jest.fn() }));

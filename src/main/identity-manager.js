@@ -1157,13 +1157,11 @@ async function exportMnemonic(password) {
 
 /**
  * Throw unless `accountIndex` holds a vault-derived key that can be
- * exported. Same two-part guard as withVaultPrivateKey: the index range
- * alone is decisive, so a deleted device account (no record) cannot
- * export a phantom mnemonic key derived at its index.
+ * exported. Same guard as withVaultPrivateKey, so a deleted device account
+ * (no record) cannot export a phantom mnemonic key derived at its index.
  */
 function assertPrivateKeyExportable(accountIndex) {
-  const record = getWalletRecord(accountIndex);
-  if (isHardwareWalletIndex(accountIndex) || (record && record.type !== WALLET_TYPES.MNEMONIC)) {
+  if (!hasVaultKey(accountIndex, getWalletRecord(accountIndex))) {
     throw new Error('This account has no exportable private key — the key never leaves its device');
   }
 }
@@ -1266,11 +1264,35 @@ function extraRecordFields(record) {
  * and every persisted reference to that index silently rebinds to a
  * different address and signing backend. The core allocates hardware
  * indices, monotonic and never reused (`accounts.add_ledger`, …).
+ *
+ * Mnemonic accounts at an explicit path share this slice for the same
+ * reason: their index is only an account id, so it must not take a slot
+ * from the default scheme or ever be reused.
  */
 const HARDWARE_INDEX_BASE = 1000000;
 
 function isHardwareWalletIndex(index) {
   return Number.isInteger(index) && index >= HARDWARE_INDEX_BASE;
+}
+
+/**
+ * Whether the vault holds the key for this index, the check every key
+ * derivation for signing or export goes through.
+ *
+ * The high range is refused unless a mnemonic record there names its path:
+ * a deleted device account has no record, and a stale reference to it (dApp
+ * permission, publisher identity, an index from untrusted renderer code)
+ * would otherwise derive a phantom key at m/44'/60'/<index>'/0/0.
+ *
+ * @param {number} walletIndex
+ * @param {Object|null} record - The index's record from getWalletRecord
+ * @returns {boolean}
+ */
+function hasVaultKey(walletIndex, record) {
+  if (record && record.type !== WALLET_TYPES.MNEMONIC) {
+    return false;
+  }
+  return !isHardwareWalletIndex(walletIndex) || Boolean(record?.path);
 }
 
 /**
@@ -1547,6 +1569,33 @@ async function createDerivedWallet(name, caller = null) {
 }
 
 /**
+ * Add a mnemonic account at an explicit derivation path, for wallets that
+ * came from elsewhere (MetaMask, MEW, Ledger Live, or the user's own scheme).
+ * The core derives it, refuses an invalid or reserved path and an address
+ * already in the list, and needs the vault unlocked.
+ *
+ * @param {string} name - Display name ('' → auto "Wallet N")
+ * @param {string} path - Derivation path
+ * @param {'chrome'|null} [caller] - the chrome's request, or main's own
+ * @returns {Promise<{index: number, name: string, address: string, type: string, path: string}>}
+ */
+async function addWalletAtPath(name, path, caller = null) {
+  return vaultBackend.accounts.addAtPath(name, path, caller);
+}
+
+/**
+ * The address a derivation path gives, shown before the user adds the
+ * account. Public data only; the key stays in the core.
+ *
+ * @param {string} path - Derivation path; invalid or reserved paths throw
+ * @param {'chrome'|null} [caller] - the chrome's request, or main's own
+ * @returns {Promise<{path: string, address: string, existingName: string|null}>}
+ */
+async function previewWalletAtPath(path, caller = null) {
+  return vaultBackend.accounts.previewPath(path, caller);
+}
+
+/**
  * Rename a derived wallet
  * @param {number} index - Wallet index
  * @param {string} newName - New wallet name
@@ -1654,6 +1703,12 @@ async function getActiveWalletAddress() {
   const record = getWalletRecord(activeIndex, meta);
   if (record && record.type !== WALLET_TYPES.MNEMONIC) {
     return record.address;
+  }
+
+  // An account at a path of its own: the core's list derives it there.
+  if (record?.path) {
+    const listed = await vaultBackend.accounts.list();
+    return listed.find((wallet) => wallet.index === activeIndex)?.address ?? null;
   }
 
   const derived = await deriveAddresses({ accounts: [activeIndex] });
@@ -1914,6 +1969,26 @@ function registerIdentityIpc() {
     }
   });
 
+  // Preview the address of a derivation path before adding it
+  ipcMain.handle('wallet:preview-wallet-at-path', async (_event, path) => {
+    try {
+      const preview = await previewWalletAtPath(path, 'chrome');
+      return { success: true, ...preview };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
+  // Add a mnemonic account at an explicit derivation path
+  ipcMain.handle('wallet:add-wallet-at-path', async (_event, name, path) => {
+    try {
+      const wallet = await addWalletAtPath(name, path, 'chrome');
+      return { success: true, wallet };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
+
   // Add a Ledger hardware-wallet account (design 0016, `ledger.add`): the
   // chrome sends (name, scheme, index), and the core reads the address from
   // the device, for the user to confirm there, and writes the record.
@@ -2013,12 +2088,15 @@ module.exports = {
   WALLET_TYPES,
   HARDWARE_INDEX_BASE,
   isHardwareWalletIndex,
+  hasVaultKey,
   getWalletRecord,
   findWalletRecordByAddress,
   getDerivedWallets,
   getActiveWalletIndex,
   setActiveWalletIndex,
   createDerivedWallet,
+  addWalletAtPath,
+  previewWalletAtPath,
   addLedgerWalletFromDevice,
   getLedgerRecordsToCheck,
   recordLedgerAddressCheck,

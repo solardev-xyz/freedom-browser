@@ -49,6 +49,8 @@ jest.mock('../../identity-manager', () => ({
   recordLedgerAddressCheck: (...args) => mockRecordLedgerAddressCheck(...args),
   recordRemoteAddressCheck: () => {},
   isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
+  hasVaultKey: (index, record) =>
+    (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 jest.mock('../../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));

@@ -45,6 +45,8 @@ jest.mock('../identity-manager', () => ({
       102: { index, type: 'safe', address: '0x' + '5a'.repeat(20) },
     })[index] ?? null,
   isHardwareWalletIndex: (index) => index >= 100,
+  hasVaultKey: (index, record) =>
+    (!record || record.type === 'mnemonic') && (!(index >= 100) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 // A phone's signature (wallet/signers.js: the phone's through its core
