@@ -11,6 +11,7 @@ const {
   isApprovalsDocumentEnabled,
   APPROVALS_RENDERER_ARG,
 } = require('../approvals/approvals-document');
+const { attachThreeFingerSwipe } = require('../swipe-navigation');
 
 let currentWindowTitle = 'Freedom';
 
@@ -177,6 +178,7 @@ function createMainWindow(initialUrl = null, options = {}) {
 
   // Hide the chrome while the window is full screen (#78).
   attachFullscreenChromeSync(window);
+  attachThreeFingerSwipe(window);
 
   window.on('page-title-updated', (event) => {
     event.preventDefault();
