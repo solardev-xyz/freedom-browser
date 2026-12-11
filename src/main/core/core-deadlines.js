@@ -116,6 +116,10 @@ const METHOD_CLASSES = Object.freeze({
   'accounts.meta': VAULT,
   'accounts.active': VAULT,
   'accounts.add_mnemonic': VAULT,
+  // cored-v0.44.0: an account at a path the user chose (freedom-browser
+  // #1095).
+  'accounts.preview_path': VAULT,
+  'accounts.add_at_path': VAULT,
   'accounts.add_ledger': VAULT,
   'accounts.add_remote': VAULT,
   'accounts.record_address_check': VAULT,
@@ -137,6 +141,8 @@ const METHOD_CLASSES = Object.freeze({
   'nodes.adopt_bee_password': KEY_STORE,
   'keys.generate_mnemonic': IMMEDIATE,
   'keys.validate_mnemonic': IMMEDIATE,
+  // cored-v0.44.0: the address an import would give (freedom-browser #1107).
+  'keys.preview_import': IMMEDIATE,
   'keys.addresses': IMMEDIATE,
   'keys.radicle_did': IMMEDIATE,
   // cored-v0.30.0 (design 0016, LDG-2, D7): a `sign.*` request may drive

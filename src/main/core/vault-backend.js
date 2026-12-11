@@ -103,6 +103,17 @@ function unb64(value) {
   return Buffer.from(value, 'base64').toString('utf8');
 }
 
+/**
+ * An exported recovery phrase, with its BIP-39 passphrase ('' for none): the
+ * words alone open another wallet, with no error to show it.
+ */
+function recoveryPhrase(result) {
+  return {
+    mnemonic: unb64(result.mnemonic_b64),
+    passphrase: typeof result.passphrase_b64 === 'string' ? unb64(result.passphrase_b64) : '',
+  };
+}
+
 function client() {
   const core = getCoreClient();
   if (!core) throw new VaultBackendError(CORE_UNAVAILABLE, 'The identity core is not running');
@@ -960,10 +971,14 @@ const vaultBackend = {
     );
   },
 
-  /** Verifies the password, then needs the vault unlocked. */
-  async exportMnemonic(password) {
-    const result = await call('vault.export_mnemonic', { password_b64: b64(password) });
-    return unb64(result.mnemonic_b64);
+  /**
+   * Verifies the password, then needs the vault unlocked.
+   * @returns {Promise<{mnemonic: string, passphrase: string}>}
+   */
+  async exportRecoveryPhrase(password) {
+    return recoveryPhrase(
+      await call('vault.export_mnemonic', { password_b64: b64(password) })
+    );
   },
 
   /** @returns {string} 0x private key */
@@ -999,11 +1014,13 @@ const vaultBackend = {
     return call('quick_unlock.unlock', {}, 'chrome');
   },
 
-  /** Unlocks with the credential, then exports, with no password. */
-  async quickExportMnemonic() {
+  /**
+   * Unlocks with the credential, then exports, with no password.
+   * @returns {Promise<{mnemonic: string, passphrase: string}>}
+   */
+  async quickExportRecoveryPhrase() {
     watchCore();
-    const result = await call('quick_unlock.export_mnemonic', {}, 'chrome');
-    return unb64(result.mnemonic_b64);
+    return recoveryPhrase(await call('quick_unlock.export_mnemonic', {}, 'chrome'));
   },
 
   /** @returns {string} 0x private key */

@@ -1,0 +1,1 @@
+- Wallets with a BIP-39 passphrase open, and the recovery phrase screen shows the passphrase with the words ([#1038](https://github.com/solardev-xyz/freedom-browser/issues/1038))

@@ -72,7 +72,10 @@ describeIfBinary('vault-backend with the real freedom-cored', () => {
     expect(derived.radicle.did).toMatch(/^did:key:z6Mk/);
 
     await expect(vaultBackend.exportPrivateKey('testpass1', 0)).resolves.toBe(ABANDON_KEY);
-    await expect(vaultBackend.exportMnemonic('testpass1')).resolves.toBe(ABANDON);
+    await expect(vaultBackend.exportRecoveryPhrase('testpass1')).resolves.toEqual({
+      mnemonic: ABANDON,
+      passphrase: '',
+    });
 
     await vaultBackend.lock();
     await expect(
