@@ -133,6 +133,7 @@ validation and node failures, `data`:
 | `messaging_not_granted`  | A messaging method without the messaging grant                                               |
 | `tag_ownership_mismatch` | `swarm_getUploadStatus` for a tag this origin did not create, or one already reported `done` |
 | `shared_identity`        | `swarm_writeSingleOwnerChunk` while the origin's active identity is shared with other sites  |
+| `freedom_identity`       | `swarm_publishSingleOwnerChunk` with an `owner` that is the Ant wallet or a wallet account   |
 
 A `4100` raised by the chrome before the request reaches the main process
 carries the message `Origin not authorized. Call swarm_requestAccess first.`
@@ -168,21 +169,24 @@ wait: it reports `node-not-ready` until the node is back.
 | Reason                                                                                                          | Methods                                                                                                                  |
 | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `invalid_params`                                                                                                | Any (generic shape error)                                                                                                |
-| `unsupported_option` (+ `data.option`)                                                                          | Methods that take `options`: it must be absent or `{}`                                                                   |
+| `unsupported_option` (+ `data.option`)                                                                          | Methods that take `options`: it must be absent or `{}`; `swarm_subscribe` `history` on a node without the mailbox        |
 | `payload_too_large` (+ `limit`, `actual`)                                                                       | Publish, chunk, feed-entry and message writes (an empty `swarm_writeFeedEntry` has neither `limit` nor `actual`)         |
 | `data_too_large` (+ `limit`, `actual`)                                                                          | `swarm_readData`, `swarm_readFeedEntry` (`actual` only when the node declared the size)                                  |
 | `missing_content_type`                                                                                          | `swarm_publishData`                                                                                                      |
 | `empty_files`, `too_many_files`, `invalid_path`, `duplicate_path`, `invalid_index_document`                     | `swarm_publishFiles`                                                                                                     |
 | `invalid_reference`, `invalid_span`, `invalid_identifier`, `invalid_owner`                                      | Chunk methods, `swarm_readData`, `swarm_updateFeed`, feed reads                                                          |
+| `invalid_signature`                                                                                             | `swarm_publishSingleOwnerChunk`: malformed, or does not recover to `owner` for this identifier and chunk                 |
 | `chunk_not_found`, `chunk_type_mismatch`                                                                        | Chunk reads, `swarm_readData`                                                                                            |
 | `invalid_feed_name`, `invalid_topic`, `feed_not_found`, `feed_empty`, `entry_not_found`, `index_already_exists` | Feed methods                                                                                                             |
 | `invalid_topic`, `invalid_recipient`, `invalid_target`, `invalid_payload`, `invalid_address`, `invalid_kind`    | Messaging methods                                                                                                        |
-| `subscription_not_found`                                                                                        | `swarm_unsubscribe`                                                                                                      |
 | `too_many_subscriptions` (+ `limit`)                                                                            | `swarm_subscribe`                                                                                                        |
 | `rate_limited`                                                                                                  | Permission-free reads (+ `windowMs`, `maxRequests`, `maxBytes`), new GSOC topics (+ `limit`, `windowMs`, `retryAfterMs`) |
 
 **`-32603`** carries a `data.reason` only for `gsoc_mining_timeout` and
-`gsoc_mining_failed` (deriving a GSOC topic's signer failed or ran past 15 s).
+`gsoc_mining_failed` (deriving a GSOC topic's signer failed or ran past 15 s),
+and for `vault_locked` from `swarm_publishSingleOwnerChunk` (a wallet
+account's address is not known until the vault is unlocked, so the owner
+cannot be checked against it).
 Bee 5xx responses and network errors are `-32603`, with two exceptions where
 the node reports a missing entry as a 500: feed reads (and the next-index
 lookup behind feed writes without an `index`) treat any Bee 500 like a 404, so a node-internal
@@ -214,7 +218,7 @@ an ENS name.
 | **Public**     | `swarm_getCapabilities`, `swarm_readChunk`, `swarm_readData`, `swarm_readSingleOwnerChunk`, `swarm_readFeedEntry`, `swarm_listFeeds` | none                         | never                                                                                                                              |
 | **Connection** | `swarm_requestAccess`                                                                                                                | —                            | once per origin                                                                                                                    |
 |                | `swarm_getUploadStatus`                                                                                                              | connection                   | never                                                                                                                              |
-| **Publish**    | `swarm_publishData`, `swarm_publishFiles`, `swarm_publishChunk`                                                                      | connection                   | every call, unless "always allow" (`autoApprove.publish`)                                                                          |
+| **Publish**    | `swarm_publishData`, `swarm_publishFiles`, `swarm_publishChunk`, `swarm_publishSingleOwnerChunk`                                     | connection                   | every call, unless "always allow" (`autoApprove.publish`)                                                                          |
 | **Feeds**      | `swarm_createFeed`, `swarm_updateFeed`, `swarm_writeFeedEntry`                                                                       | connection + feed grant      | the first call grants the tier and picks the identity; later calls prompt unless `autoApprove.feeds`                               |
 | **Signing**    | `swarm_getSigningIdentity`, `swarm_writeSingleOwnerChunk`                                                                            | connection + feed grant      | as Feeds, with `autoApprove.signing`                                                                                               |
 | **Messaging**  | `swarm_getMessagingIdentity`, `swarm_subscribe`, `swarm_sendPss`, `swarm_sendGsoc`                                                   | connection + messaging grant | the first call grants the tier; sends prompt every time unless `autoApprove.messaging`; identity and subscribe do not prompt again |
@@ -344,6 +348,15 @@ back to another key, which would be another owner and so another feed.
   site's feed entries (`keccak256(topic || index)`). Feeds and
   `swarm_getSigningIdentity` work under every available identity, since feed
   topics are namespaced by origin.
+- `swarm_publishSingleOwnerChunk` uses no identity: the page signs the chunk
+  with a key it holds, and Freedom only checks the signature and stamps it.
+  For the same reason as above it refuses an `owner` that is the Ant wallet
+  or any wallet account (device accounts included) with `4100`
+  `freedom_identity`: a wallet's `personal_sign` of 32 bytes is exactly a SOC
+  signature, so a page that got one could otherwise write raw SOCs as that
+  shared owner. An `app-scoped` key signs nothing but Freedom's own writes,
+  so under one a page can only publish a chunk already signed for the
+  network.
 
 Messaging is different: PSS decrypts with the **node's** key, so
 `swarm_getMessagingIdentity` always reports `identityMode: 'bee-wallet'`, and
@@ -380,16 +393,16 @@ tag_ownership_mismatch`, so a page cannot watch another site's uploads. The
 
 Reported by `swarm_getCapabilities` under `limits`:
 
-| Limit                  | Value           | Applies to                                          |
-| ---------------------- | --------------- | --------------------------------------------------- |
-| `maxDataBytes`         | 10 MiB          | `swarm_publishData`, `swarm_writeFeedEntry`         |
-| `maxFilesBytes`        | 50 MiB (total)  | `swarm_publishFiles`                                |
-| `maxFileCount`         | 100             | `swarm_publishFiles`                                |
-| `maxPathBytes`         | 100 UTF-8 bytes | each `swarm_publishFiles` path                      |
-| `maxChunkPayloadBytes` | 4096            | `swarm_publishChunk`, `swarm_writeSingleOwnerChunk` |
-| `maxMessageBytes`      | 4000            | `swarm_sendPss`, `swarm_sendGsoc`                   |
-| `maxTargetDepth`       | 3 bytes         | `swarm_sendPss` `targets`                           |
-| `maxSubscriptions`     | 32 per origin   | `swarm_subscribe`                                   |
+| Limit                  | Value           | Applies to                                                                           |
+| ---------------------- | --------------- | ------------------------------------------------------------------------------------ |
+| `maxDataBytes`         | 10 MiB          | `swarm_publishData`, `swarm_writeFeedEntry`                                          |
+| `maxFilesBytes`        | 50 MiB (total)  | `swarm_publishFiles`                                                                 |
+| `maxFileCount`         | 100             | `swarm_publishFiles`                                                                 |
+| `maxPathBytes`         | 100 UTF-8 bytes | each `swarm_publishFiles` path                                                       |
+| `maxChunkPayloadBytes` | 4096            | `swarm_publishChunk`, `swarm_writeSingleOwnerChunk`, `swarm_publishSingleOwnerChunk` |
+| `maxMessageBytes`      | 4000            | `swarm_sendPss`, `swarm_sendGsoc`                                                    |
+| `maxTargetDepth`       | 3 bytes         | `swarm_sendPss` `targets`                                                            |
+| `maxSubscriptions`     | 32 per origin   | `swarm_subscribe`                                                                    |
 
 Not reported there:
 
@@ -415,10 +428,10 @@ Not reported there:
   `swarm_readFeedEntry` is one request too, and its bytes are paid for
   before they are held, in the same way: the entry's single-owner chunk is
   charged once read, and a larger entry's size, from the span of the chunk
-  it wraps, is reserved before the node joins it; the latest entry is
-  reserved from the length the node declares, or piece by piece as it
-  streams. An entry that does not fit is refused there and the rest of it is
-  never downloaded.
+  it wraps, is reserved before the node joins it. The latest entry is read
+  the same way, at the index the node names; when the node can't name one,
+  the update chunks read to find it are charged too. An entry that does not
+  fit is refused there and the rest of it is never downloaded.
 - **New GSOC topics**: 16 per origin per 60 s (only topics that have to be
   mined count; cached topics are free). Exceeding it is `-32602 rate_limited`
   with `retryAfterMs`.
@@ -472,7 +485,8 @@ it serves a [permission manifest](#permission-manifests):
              | 'ultra-light-mode' | 'no-usable-stamps',
   publisherIdentityModes: ['app-scoped', 'bee-wallet'],
   features: ['messaging'],
-  extensions: { publisherSigning: true },
+  extensions: { publisherSigning: true, pageSignedSingleOwnerChunks: true,
+                pssHistory: boolean },  // the node has the PSS mailbox
   limits: { maxDataBytes, maxFilesBytes, maxFileCount, maxPathBytes,
             maxChunkPayloadBytes, maxMessageBytes, maxTargetDepth,
             maxSubscriptions }
@@ -563,6 +577,36 @@ is the checksummed `0x` signer address; `reference` is the SOC address. The
 active identity must be one no other origin uses (an `app-scoped` identity
 of its own); otherwise `4100` with `data.reason: 'shared_identity'`.
 
+#### `swarm_publishSingleOwnerChunk { owner, identifier, signature, data, span?, options? }` → `{ reference, owner, identifier }` (publish tier)
+
+Publishes a single-owner chunk the page signed itself, stamped with the
+node's batch. Freedom signs nothing, so no feed/signing grant is needed: the
+call takes the connection grant and the publish prompt (or the site's "always
+allow" publish rule), like `swarm_publishChunk`. This is how an app that keeps
+its own key (one it also uses in other browsers and clients) continues a feed
+it owns from a Freedom page.
+
+- `owner`: 40 hex, optional `0x`. `identifier`: 32 bytes of hex, no `0x`.
+  `signature`: 65 bytes of hex, optional `0x`, `r ‖ s ‖ v` with `v` 27 or 28.
+  `data`: 1–4096 bytes. `span` as for `swarm_publishChunk`.
+- The signature must recover to `owner` over the SOC digest: an EIP-191
+  (`personal_sign`) signature of the 32 bytes keccak256(`identifier` ‖ the
+  address of the content-addressed chunk built from `span` and `data`). That
+  is what bee-js's `makeSingleOwnerChunk` and Bee's `POST /soc` use. If it
+  does not, the call fails with `invalid_signature` before a batch is chosen
+  or anything is uploaded.
+- `reference` is the SOC address, keccak256(`identifier` ‖ `owner`); `owner`
+  comes back checksummed with `0x`.
+- `owner` must not be one of Freedom's own signing addresses (the Ant wallet,
+  any wallet account): `4100` `freedom_identity`. See
+  [Identity model](#identity-model).
+- Errors: `invalid_owner`, `invalid_identifier`, `invalid_signature`,
+  `invalid_span`, `payload_too_large`, `unsupported_option`, the publish
+  setup `4900` reasons, and `-32603` `vault_locked`.
+
+Feature-detect it with `extensions.pageSignedSingleOwnerChunks` from
+`swarm_getCapabilities`.
+
 #### `swarm_readSingleOwnerChunk { address } | { owner, identifier }, options?` → SOC (public)
 
 Pass either the SOC `address`, or `owner` (40 hex, optional `0x`) plus
@@ -592,8 +636,10 @@ written.
 
 #### `swarm_updateFeed { feedId, reference }` → `{ feedId, reference, bzzUrl, index }` (feeds tier)
 
-Points the feed at a Swarm `reference` by writing the next entry. Signed with
-the identity that created the feed. Errors: `invalid_reference`,
+Points the feed at a Swarm `reference` by writing the next entry: the Unix
+time in seconds (8 bytes, big-endian), then the reference, the layout Bee
+resolves for `bzz://` feed manifests. Signed with the identity that created
+the feed. Errors: `invalid_reference`,
 `feed_not_found`.
 
 #### `swarm_writeFeedEntry { name, data, index? }` → `{ index }` (feeds tier)
@@ -620,11 +666,18 @@ Pass exactly one of:
   if there is none).
 - `topic` (64 hex) and `owner` (required): any feed on Swarm.
 
+`data` is the bytes the entry holds, the same whether it is read as the
+latest entry or at its `index`. An entry that points the feed at a
+reference, as `swarm_updateFeed` and bee-js's `uploadReference` write them,
+is 40 bytes: the Unix time in seconds (8 bytes, big-endian), then the
+32-byte reference. Read the content it points to with `swarm_readData`.
+
 Without `index`, returns the latest entry, and `nextIndex` is the index the
-next write would use as reported by the node, or `null` if the node did not
-report one. With `index`, `nextIndex` is always `index + 1`, whether or not
+next write would use. A feed whose latest entry points at content that is no
+longer on Swarm still returns that entry. With `index`, `nextIndex` is always `index + 1`, whether or not
 that slot is taken; it is **not** the next free index (reading index 0 of a
-ten-entry feed returns `nextIndex: 1`). To append, use `swarm_writeFeedEntry`
+ten-entry feed returns `nextIndex: 1`). `nextIndex` is `null` where it would
+pass `Number.MAX_SAFE_INTEGER`. To append, use `swarm_writeFeedEntry`
 without `index`, or read without `index` first. The read is charged to the
 permission-free read budget before the entry is downloaded
 ([Limits](#limits)): an entry larger than the origin's byte budget is
@@ -680,16 +733,43 @@ the signing key is mined from the topic, so the topic is required. The first
 use of a topic mines its key (typically well under a second, up to 15 s);
 see the new-topic limit under [Limits](#limits).
 
-#### `swarm_subscribe { kind, topic | address, options? }` → `{ subscriptionId, kind, key }` (messaging tier)
+#### `swarm_subscribe { kind, topic | address, history?, options? }` → `{ subscriptionId, kind, key }` (messaging tier)
 
 Opens a long-lived subscription; messages arrive as `message` events.
 
 - `kind: 'gsoc'` with either `topic` or a 64-hex `address` (not both).
 - `kind: 'pss'` with `topic` (`address` is refused); receives PSS messages
   addressed to this node.
+- `history: true` (PSS only): the mailbox. When the subscription opens, the
+  node sweeps its neighborhood for PSS messages sent to it on the topic
+  earlier and delivers them along with live ones, so a page can catch up on
+  what arrived while it wasn't listening.
+  - It is a recent window, not the full backlog: it reaches back as far as
+    the node's sweep goes (minutes to hours on a busy neighborhood), and
+    messages whose postage expired are gone.
+  - Recovered messages look like live ones; `receivedAt` is when Freedom got
+    them. The sweep can overlap live delivery, and a reconnect after a
+    dropped node connection sweeps again (recovering what the outage
+    missed), so messages can arrive twice: give them ids of your own.
+  - The backlog can arrive before `swarm_subscribe` resolves. Attach your
+    `message` listener first, and match `subscription` once you have the id.
+  - Because PSS uses the node's key, the backlog also holds messages other
+    sites received on the same topic.
+  - Only Freedom's own node has the mailbox. With a reused or external node
+    (which may be Bee or an older Ant), `history: true` is refused with
+    `unsupported_option` (`data.option: 'history'`) before any prompt.
+    While Freedom's node is still starting it can't yet tell whether it will
+    run its own node or reuse one already on the port, so the request is
+    checked again once the node settles and refused then if it reused one.
+    `swarm_getCapabilities` reports which in `extensions.pssHistory` (`true`
+    while the node is starting, since it may yet be Freedom's own).
+  - `history` must be a boolean. GSOC ignores it, since a GSOC address has
+    no backlog.
 
 `key` is the GSOC address or the PSS topic hash. Several subscriptions to the
-same `kind`/`key`, from any origins, share one node connection. Resolves
+same `kind`/`key`, from any origins, share one node connection, except that a
+history subscription gets one of its own (the node sweeps the backlog once per
+connection). Resolves
 once the node accepts the subscription (bounded at 30 s). Errors:
 `invalid_kind`, `invalid_topic`, `invalid_address`, `too_many_subscriptions`
 (`-32602`, 32 per origin); `establish_timeout`, `node_subscription_limit`,
@@ -702,8 +782,11 @@ resume.
 
 #### `swarm_unsubscribe { subscriptionId }` → `{ unsubscribed: true }` (never prompts; needs no connection)
 
-Closes one of the calling page's own subscriptions. `subscription_not_found` if the id
-is unknown or not the caller's.
+Closes one of the calling page's own subscriptions. It is idempotent: an id
+that is already closed, never existed or belongs to another page or origin
+also resolves `{ unsubscribed: true }`, so a page can always unsubscribe while
+tearing down, and the answer tells it nothing about other pages' ids. A
+missing or empty id is `invalid_params`.
 
 ## Events
 
