@@ -457,6 +457,8 @@ const ROWS = {
   getCapabilities: { ready: 'capabilities', calls: [] },
   requestAccess: { ready: null, calls: [] },
   getSigningIdentity: { ready: null, calls: [] },
+  getEncryptionKey: { ready: null, calls: [] },
+  deriveSharedSecrets: { ready: null, calls: [] },
   listFeeds: { ready: null, calls: [] },
   'swarm.publish:data,file': {
     ready: null,
@@ -1351,6 +1353,8 @@ const BINDINGS = {
   getCapabilities: {},
   requestAccess: {},
   getSigningIdentity: {},
+  getEncryptionKey: {},
+  deriveSharedSecrets: {},
   listFeeds: {},
 
   'swarm.publish:data,file': {

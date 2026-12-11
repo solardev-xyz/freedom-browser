@@ -205,6 +205,8 @@ const SWARM_KNOWN_METHODS = Object.freeze([
   'swarm_publishSingleOwnerChunk',
   'swarm_readSingleOwnerChunk',
   'swarm_getSigningIdentity',
+  'swarm_getEncryptionKey',
+  'swarm_deriveSharedSecrets',
   'swarm_getMessagingIdentity',
   'swarm_subscribe',
   'swarm_unsubscribe',

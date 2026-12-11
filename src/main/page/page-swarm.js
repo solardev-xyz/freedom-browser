@@ -97,8 +97,11 @@
  *
  *   - `swarm_createFeed`, `swarm_updateFeed`, `swarm_writeFeedEntry` (the
  *     site's feeds rule) and `swarm_writeSingleOwnerChunk`,
- *     `swarm_getSigningIdentity` (its signing rule): the manifest checked
- *     first; a site that isn't connected is refused. The identity core
+ *     `swarm_getSigningIdentity`, `swarm_getEncryptionKey`,
+ *     `swarm_deriveSharedSecrets` (its signing rule): the manifest checked
+ *     first; a site that isn't connected is refused, and a shared-secrets
+ *     request main would refuse is refused then, before any prompt
+ *     (`shared-secrets-request.js`, main's own check). The identity core
  *     signs with the vault's keys and the prompt shows their owners, so a
  *     locked vault is unlocked first, on main's own prompt (`vault.unlock`).
  *     Then main prompts (`swarm.feed`), unless the site has feed access and
@@ -117,8 +120,12 @@
  *     checks, by the services themselves (`guard(send)`): the guard owns the
  *     write. What a write leaves under the key (a feed's record, its last
  *     reference) is recorded only while the name answers. The signing
- *     identity, which discloses the site's owner, answers keyless once the
+ *     identity, which discloses the site's owner, and the encryption key's
+ *     two, which answer with the site's own key, answer keyless once the
  *     name has moved.
+ *   - A new app-scoped identity is the site's own next key
+ *     (`app-scoped:site:<n>`, #1155): the prompt shows the one the core
+ *     previews, and the user's pick of it creates exactly that number.
  *
  * With PRQ-7d every window.swarm method is main's: the chrome's route
  * (`swarm:provider-execute`) and its manifest check and decide are gone,
@@ -171,14 +178,25 @@ const SWARM_FEED_METHODS = Object.freeze([
   'swarm_writeFeedEntry',
   'swarm_writeSingleOwnerChunk',
   'swarm_getSigningIdentity',
+  'swarm_getEncryptionKey',
+  'swarm_deriveSharedSecrets',
 ]);
+// The site's own encryption key shares the signing grant and its rule.
 const FEED_RULES = Object.freeze({
   swarm_createFeed: 'feeds',
   swarm_updateFeed: 'feeds',
   swarm_writeFeedEntry: 'feeds',
   swarm_writeSingleOwnerChunk: 'signing',
   swarm_getSigningIdentity: 'signing',
+  swarm_getEncryptionKey: 'signing',
+  swarm_deriveSharedSecrets: 'signing',
 });
+// What discloses the site's own keys' answers: keyless once the name moves.
+const DISCLOSING = new Set([
+  'swarm_getSigningIdentity',
+  'swarm_getEncryptionKey',
+  'swarm_deriveSharedSecrets',
+]);
 
 /** Every method main's Swarm dispatcher serves: all of window.swarm's. */
 const SWARM_PAGE_METHODS = Object.freeze([
@@ -425,8 +443,9 @@ function identityView(identity) {
  * The feed prompt's view (design 0011, "What a prompt shows"): the method
  * and the rule it offers, main's own; the site's publisher identities and
  * their owners, the active one, and a new app-scoped one the user may pick
- * instead, main's own too; and of the page's, the feed's name or the
- * chunk's identifier, only as the method accepts them.
+ * instead, main's own too; and of the page's, the feed's name, the chunk's
+ * identifier or the public keys of a shared-secrets request, only as the
+ * method accepts them.
  */
 function feedView(method, params, state, preview) {
   const view = { method, mode: FEED_RULES[method] };
@@ -435,6 +454,9 @@ function feedView(method, params, state, preview) {
     if (name !== undefined) view.name = name;
   } else if (method === 'swarm_writeSingleOwnerChunk' && typeof params?.identifier === 'string' && IDENTIFIER.test(params.identifier)) {
     view.identifier = params.identifier;
+  } else if (method === 'swarm_deriveSharedSecrets') {
+    // The keys as main's own check of the request reads them.
+    view.publicKeys = params.publicKeys;
   }
   view.identities = (Array.isArray(state?.identities) ? state.identities : []).map(identityView);
   view.newIdentity = identityView({ ...preview, stored: false });
@@ -500,7 +522,8 @@ function defaultDependencies() {
     hasFeedGrant: (key) => feeds().coreOps.hasFeedGrant(key),
     identityState: (key) => feeds().coreOps.getOriginIdentityStateWithOwners(key),
     previewIdentity: (key) => feeds().coreOps.previewAppScopedIdentity(key),
-    createIdentityAt: (key, publisherKeyIndex) => feeds().coreOps.createAppScopedIdentityAt(key, publisherKeyIndex, { activate: true }),
+    createIdentityAt: (key, index) =>
+      feeds().coreOps.createAppScopedIdentityAt(key, index, { activate: true }),
     ensureAntWalletIdentity: (key) => feeds().coreOps.ensureAntWalletIdentity(key, { activate: true }),
     activateIdentity: (key, id) => feeds().coreOps.activateIdentity(key, id),
     assertFeedGrantable: (key) => feeds().coreOps.assertFeedGrantable(key),
@@ -1022,7 +1045,7 @@ function createSwarmDispatchers(deps = {}) {
   function grantFeedIdentity(key, picked, view, preview) {
     let chosen;
     if (picked === 'bee-wallet') chosen = ensureAntWalletIdentity(key);
-    else if (picked === view.newIdentity.id) chosen = createIdentityAt(key, preview.publisherKeyIndex);
+    else if (picked === view.newIdentity.id) chosen = createIdentityAt(key, preview.siteKey.index);
     else chosen = activateIdentity(key, picked);
     return andThen(chosen, () =>
       andThen(assertFeedGrantable(key), () =>
@@ -1043,8 +1066,9 @@ function createSwarmDispatchers(deps = {}) {
     const rule = FEED_RULES[method];
     // A write that went out after a passing check answers as written, even
     // if the name moves afterwards, as an upload does. The signing identity
-    // discloses the site's owner, so it answers keyless then.
-    const discloses = method === 'swarm_getSigningIdentity';
+    // discloses the site's owner, and the encryption key's answers the
+    // site's own key, so they answer keyless then.
+    const discloses = DISCLOSING.has(method);
     const keyless = { keyless: error(NO_ADDRESS) };
     const nameCheck = discloses ? keyless : {};
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
@@ -1052,6 +1076,24 @@ function createSwarmDispatchers(deps = {}) {
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
     if (!getPermission(key)) return error(NOT_CONNECTED);
+    // A shared-secrets request main would refuse gets its -32602 and no
+    // prompt: the user is never asked to approve one that can't succeed.
+    let promptParams = params;
+    if (method === 'swarm_deriveSharedSecrets') {
+      const checked = require('../swarm/shared-secrets-request').validateSharedSecretsRequest(
+        params
+      );
+      if (!checked.ok) {
+        return {
+          error: {
+            code: -32602,
+            message: checked.message,
+            data: { reason: checked.reason, ...checked.data },
+          },
+        };
+      }
+      promptParams = { publicKeys: checked.value.publicKeys };
+    }
     // A standing rule is chosen only for a site with feed access and outside
     // Agent custody, read live now. A request that goes to its prompt keeps
     // it, whatever custody does next; one the rule answers reads custody
@@ -1080,7 +1122,7 @@ function createSwarmDispatchers(deps = {}) {
         let preview;
         try {
           preview = await previewIdentity(key);
-          view = feedView(method, params, await identityState(key), preview);
+          view = feedView(method, promptParams, await identityState(key), preview);
         } catch (err) {
           return { error: failure(err, 'Failed to load publisher identities') };
         }

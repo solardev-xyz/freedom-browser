@@ -85,6 +85,8 @@ const SWARM_KNOWN_METHODS = Object.freeze([
   'swarm_publishSingleOwnerChunk',
   'swarm_readSingleOwnerChunk',
   'swarm_getSigningIdentity',
+  'swarm_getEncryptionKey',
+  'swarm_deriveSharedSecrets',
   'swarm_getMessagingIdentity',
   'swarm_subscribe',
   'swarm_unsubscribe',
@@ -137,7 +139,7 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
         'wallet_switchEthereumChain',
       ].sort()
     );
-    expect(SWARM_KNOWN_METHODS).toHaveLength(22);
+    expect(SWARM_KNOWN_METHODS).toHaveLength(24);
     expect(RADICLE_METHOD_TIERS).toHaveLength(14);
   });
 
@@ -156,13 +158,13 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
       }
       expect(namesOf(provider)).toEqual([...today[provider]].sort());
     }
-    expect(METHODS.size).toBe(25 + 7 + 22 + 14);
+    expect(METHODS.size).toBe(25 + 7 + 24 + 14);
   });
 
   test('every method a page-facing provider names has a row', () => {
     for (const method of pageMethods(SWARM_SOURCE, 'swarm')) expect(methodRow('swarm', method)).not.toBeNull();
     for (const method of pageMethods(RADICLE_SOURCE, 'radicle')) expect(methodRow('radicle', method)).not.toBeNull();
-    expect(pageMethods(SWARM_SOURCE, 'swarm')).toHaveLength(22);
+    expect(pageMethods(SWARM_SOURCE, 'swarm')).toHaveLength(24);
     expect(pageMethods(RADICLE_SOURCE, 'radicle')).toHaveLength(14);
   });
 
@@ -190,7 +192,7 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
       ['swarm_readChunk', 'swarm_readData', 'swarm_readSingleOwnerChunk'].sort()
     );
     expect(namesOf('swarm', CLASS.EXEMPT)).toEqual(['swarm_unsubscribe']);
-    expect(namesOf('swarm', CLASS.NAME_REVALIDATED)).toHaveLength(18);
+    expect(namesOf('swarm', CLASS.NAME_REVALIDATED)).toHaveLength(20);
     for (const method of [
       'swarm_requestAccess',
       'swarm_getCapabilities',
@@ -204,6 +206,8 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
       'swarm_writeFeedEntry',
       'swarm_writeSingleOwnerChunk',
       'swarm_getSigningIdentity',
+      'swarm_getEncryptionKey',
+      'swarm_deriveSharedSecrets',
       // One class per method, whatever its params: by name or by topic.
       'swarm_readFeedEntry',
       'swarm_listFeeds',
@@ -239,6 +243,9 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
       'swarm_writeFeedEntry',
       'swarm_writeSingleOwnerChunk',
       'swarm_getSigningIdentity',
+      // They prompt like signing (#991).
+      'swarm_getEncryptionKey',
+      'swarm_deriveSharedSecrets',
       'swarm_getMessagingIdentity',
       'swarm_subscribe',
       'swarm_readData',

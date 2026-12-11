@@ -39,6 +39,7 @@ jest.mock('../core/naming', () => ({ namingDriver: () => null }));
 jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => String(text) }));
 
 const { EventEmitter } = require('events');
+const { SigningKey } = require('ethers');
 const { KIND_ABORT } = require('../core/frame');
 const { SwarmIoPool } = require('../core/swarm-io-pool');
 const { readTyped, writePageParams, writeTyped } = require('../core/swarm-typed');
@@ -68,6 +69,8 @@ const TOPIC = 'c3'.repeat(32);
 const OWNER = 'd4'.repeat(20);
 const ID = 'f6'.repeat(32);
 const SIG = '17'.repeat(65);
+// A public key on secp256k1, compressed, as main's check writes it.
+const PEER = SigningKey.computePublicKey(`0x${'22'.repeat(32)}`, true);
 const RULES = Object.freeze({ publish: true, feeds: true, signing: true, messaging: true });
 const PROMPT = 'c'.repeat(32);
 
@@ -215,6 +218,7 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
   };
   const vaultTimer = jest.fn();
   const routeToSetup = jest.fn();
+  const createIdentityAt = jest.fn();
   const coreDeps = {
     coreClient: () => client,
     swarmShell: () => shell,
@@ -247,8 +251,15 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     isVaultUnlocked: async () => true,
     hasFeedGrant: () => state.feedGrant,
     identityState: async () => ({ identities: [], activeIdentityId: null }),
-    previewIdentity: async () => ({ id: 'app-scoped:1', mode: 'app-scoped', label: '', owner: null, publisherKeyIndex: 1 }),
-    createIdentityAt: () => {},
+    // The site's own next key (#1155), as the core previews it.
+    previewIdentity: async () => ({
+      id: 'app-scoped:site:0',
+      mode: 'app-scoped',
+      label: '',
+      owner: null,
+      siteKey: { site: KEY, index: 0 },
+    }),
+    createIdentityAt,
     ensureAntWalletIdentity: () => {},
     activateIdentity: () => {},
     assertFeedGrantable: () => {},
@@ -326,6 +337,7 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     registry,
     vaultTimer,
     routeToSetup,
+    createIdentityAt,
     tab,
     named,
     swarmRequest,
@@ -376,6 +388,8 @@ const METHODS = [
   ['swarm_writeFeedEntry', { name: 'blog', data: 'entry' }, 'auto'],
   ['swarm_writeSingleOwnerChunk', { identifier: ID, data: new Uint8Array([4]) }, 'auto'],
   ['swarm_getSigningIdentity', {}, 'auto'],
+  ['swarm_getEncryptionKey', {}, 'auto'],
+  ['swarm_deriveSharedSecrets', { publicKeys: [PEER] }, 'auto'],
 ];
 
 describe("each window.swarm method goes to the core as swarm.request (0015's protocol, D5)", () => {
@@ -811,7 +825,7 @@ describe('cancel at each step (0015, Deadlines and cancel)', () => {
   });
 });
 
-describe("main's own refusals and prompt views, before the core (#1157, #647)", () => {
+describe("main's own refusals and prompt views, before the core (#1157, #647, #991, #1155)", () => {
   test("a subscription's `history` that is no boolean, or a mailbox on a node known to be another's, is refused before any prompt", async () => {
     const env = await setup();
     env.state.messaging = false;
@@ -868,6 +882,73 @@ describe("main's own refusals and prompt views, before the core (#1157, #647)", 
       kind: 'soc',
       size: 3,
     });
+  });
+
+  test('a shared-secrets request main would refuse gets its -32602 before any prompt, and nothing reaches the core', async () => {
+    const env = await setup({ rules: { ...RULES, signing: false } });
+    const page = env.tab();
+    const refused = (message, data) => ({ error: { code: -32602, message, data } });
+    for (const [params, answer] of [
+      [
+        { publicKeys: [] },
+        refused('publicKeys must be a non-empty array', { reason: 'invalid_public_key' }),
+      ],
+      [
+        { publicKeys: new Array(257).fill(PEER) },
+        refused('publicKeys may hold at most 256 keys', {
+          reason: 'payload_too_large',
+          limit: 256,
+          actual: 257,
+        }),
+      ],
+      [
+        { publicKeys: [PEER, `02${'ff'.repeat(32)}`] },
+        refused('public key is not a point on secp256k1', {
+          reason: 'invalid_public_key',
+          index: 1,
+        }),
+      ],
+      [
+        { publicKeys: [PEER], options: { x: 1 } },
+        refused('Unsupported option: x', { reason: 'unsupported_option', option: 'x' }),
+      ],
+    ]) {
+      expect(await page.ask('swarm_deriveSharedSecrets', params)).toEqual(answer);
+    }
+    expect(env.prompts()).toEqual([]);
+    expect(env.core().requests('swarm.request')).toHaveLength(0);
+  });
+
+  test("the encryption key's prompt names the keys as main's check reads them, and a new identity is the site's own next key", async () => {
+    const env = await setup({ rules: { ...RULES, signing: false } });
+    const page = env.tab();
+    const params = { publicKeys: [PEER.slice(2).toUpperCase()] };
+    const asked = page.ask('swarm_deriveSharedSecrets', params);
+    await until(() => env.prompts().length === 1, 'the prompt');
+    const [prompt] = env.prompts();
+    expect(prompt.kind).toBe('swarm.feed');
+    expect(prompt.view).toMatchObject({
+      method: 'swarm_deriveSharedSecrets',
+      mode: 'signing',
+      publicKeys: [PEER],
+      newIdentity: { id: 'app-scoped:site:0', stored: false },
+    });
+    env.decide(prompt.handle, true, { identity: 'app-scoped:site:0' });
+    const request = await env.swarmRequest();
+    // The number the prompt showed, and the page's own params to the core.
+    expect(env.createIdentityAt).toHaveBeenCalledWith(KEY, 0);
+    expect(request.params.approval).toBe('user');
+    expect(readTyped(request.params.params)).toEqual(params);
+    env.core().respond(request.id, typedResult({ sharedSecrets: ['ab'.repeat(32)] }));
+    expect(await asked).toEqual({ result: { sharedSecrets: ['ab'.repeat(32)] } });
+
+    page.ask('swarm_getEncryptionKey', {});
+    await until(() => env.prompts().length === 2, 'the second prompt');
+    expect(env.prompts()[1].view).toMatchObject({
+      method: 'swarm_getEncryptionKey',
+      mode: 'signing',
+    });
+    expect(env.prompts()[1].view.publicKeys).toBeUndefined();
   });
 });
 

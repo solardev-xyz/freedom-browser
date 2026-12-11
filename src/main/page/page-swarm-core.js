@@ -107,6 +107,8 @@ const VAULT_TIMER_METHODS = new Set([
   'swarm_writeSingleOwnerChunk',
   'swarm_publishSingleOwnerChunk',
   'swarm_getSigningIdentity',
+  'swarm_getEncryptionKey',
+  'swarm_deriveSharedSecrets',
 ]);
 
 const error = (base) => ({ error: { ...base, ...(base.data ? { data: { ...base.data } } : {}) } });

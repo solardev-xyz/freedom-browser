@@ -110,6 +110,8 @@ const GROUPS = [
       'swarm_writeFeedEntry',
       'swarm_writeSingleOwnerChunk',
       'swarm_getSigningIdentity',
+      'swarm_getEncryptionKey',
+      'swarm_deriveSharedSecrets',
     ],
     LONG_MS,
   ],

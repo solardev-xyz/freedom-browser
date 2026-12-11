@@ -2666,6 +2666,8 @@ const SWARM_INJECT_SOURCE = `
       writeSingleOwnerChunk(params) { return this.request({ method: 'swarm_writeSingleOwnerChunk', params: params }); },
       readSingleOwnerChunk(params) { return this.request({ method: 'swarm_readSingleOwnerChunk', params: params }); },
       getSigningIdentity() { return this.request({ method: 'swarm_getSigningIdentity' }); },
+      getEncryptionKey() { return this.request({ method: 'swarm_getEncryptionKey' }); },
+      deriveSharedSecrets(params) { return this.request({ method: 'swarm_deriveSharedSecrets', params: params }); },
       getMessagingIdentity() { return this.request({ method: 'swarm_getMessagingIdentity' }); },
       subscribe(params) { return this.request({ method: 'swarm_subscribe', params: params }); },
       unsubscribe(params) { return this.request({ method: 'swarm_unsubscribe', params: params }); },
