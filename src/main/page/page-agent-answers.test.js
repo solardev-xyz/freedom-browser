@@ -344,6 +344,7 @@ function setup() {
     wallets: WALLETS.map((wallet) => ({ ...wallet })),
     // The tabs the Agent holds: main's custody, read live.
     custody: new Set(),
+    undecided: new Set(),
     // Main's wallet list as the relay reads it for the core's world, when a
     // test holds it.
     derive: null,
@@ -380,6 +381,7 @@ function setup() {
     isVaultUnlocked: async () => true,
     discardToken: (token) => state.discarded.push(token),
     agentPrompt,
+    custodyUndecided: (guestId) => state.undecided.has(guestId),
   });
   const deps = {
     relay,
@@ -851,6 +853,21 @@ describe("a tab the Agent holds: its sheet answers the core's connect and signat
       expect(await env.decide(shown.handle, false)).toEqual({ ok: true });
       expect(await answer).toEqual(REJECTED);
       expect(env.core.asked[0].answer).toMatchObject({ prompt: env.core.asked[0].prompt, handle: shown.handle });
+    });
+
+    test.each(PROMPTED)("%s from a tab the Agent may be opening (agent: true, no run holds it): the user's prompt, never the sheet", async (method) => {
+      const env = setup();
+      ready(env, method);
+      const page = env.tab(DAPP, { custody: true });
+      env.state.undecided.add(page.guest.id);
+      const answer = ASKS[method](page);
+      await until(() => env.prompts().length === 1);
+      // To the core it is in custody, so no standing rule answers it.
+      expect(env.core.sent[0].page.agent).toBe(true);
+      expect(env.agentPrompt).not.toHaveBeenCalled();
+      const [shown] = env.prompts();
+      expect(await env.decide(shown.handle, false)).toEqual({ ok: true });
+      expect(await answer).toEqual(REJECTED);
     });
 
     test("a vault.unlock the core asks in custody is the user's prompt; the signature after it is the sheet's", async () => {

@@ -91,6 +91,7 @@ jest.mock('../payment-history', () => ({
 
 const { webContents } = require('electron');
 const log = require('../logger');
+const { userPageCustodyVersion } = require('../wallet/agent-tab-custody');
 const { VAULT_LOCKED_MESSAGE } = require('../wallet/vault-errors');
 const intercept = require('./intercept');
 const { outgoingHeaderForVersion } = require('./intercept');
@@ -156,6 +157,7 @@ beforeAll(() => {
 beforeEach(async () => {
   confirmations._reset();
   intercept.clearAllDetectedPayments();
+  intercept.clearAllRequestContext();
   intercept.clearAllPendingPayments();
   intercept.clearAllAwaitingResponse();
   intercept.clearAllPendingUnlockResume();
@@ -167,8 +169,13 @@ beforeEach(async () => {
   mockGetActiveWalletIndex.mockReturnValue(0);
   intercept.clearAllApprovalClaims();
   CHROME.send.mockReset();
-  // Every tab is one of CHROME's unless a test says otherwise.
-  webContents.fromId.mockReset().mockImplementation((id) => hostedTab({ id }));
+  // Every tab is one of CHROME's unless a test says otherwise, the same
+  // object at each look-up, as its custody is kept by it.
+  const tabsById = new Map();
+  webContents.fromId.mockReset().mockImplementation((id) => {
+    if (!tabsById.has(id)) tabsById.set(id, hostedTab({ id }));
+    return tabsById.get(id);
+  });
   mockGetBalancesWithCache.mockReset().mockResolvedValue({ balances: {}, fromCache: true });
   mockGetAllBalances.mockReset().mockResolvedValue({});
   mockClearBalanceCache.mockReset();
@@ -200,6 +207,14 @@ const v2Detected = (overrides = {}) => ({
   detectedAt: Date.now(),
   ...overrides,
 });
+
+// A tab's request as it starts, then its 402.
+let nextRequestId = 1000;
+function detectPagePayment(details) {
+  const request = { ...details, id: details.id ?? ++nextRequestId };
+  intercept.captureRequestContextHandler(request);
+  return intercept.detectPaymentRequiredHandler(request);
+}
 
 const senderEvent = (id) => ({ sender: { id } });
 
@@ -516,6 +531,7 @@ describe('x402:approve', () => {
     url: 'https://api.example/article',
     requirements: v2Detected().requirements,
     resourceType: 'mainFrame',
+    custodyVersion: userPageCustodyVersion(42),
   });
 
   test('has the core sign it with the card\'s token, stashes a V2 pending payment, and re-navigates the webview', async () => {
@@ -655,6 +671,7 @@ describe('x402:approve', () => {
 
   test('an auto-pay its cap no longer covers is not signed at all', async () => {
     await seedCap({ capAmount: '9999' });
+    webContents.fromId.mockReturnValue(hostedTab({ loadURL: jest.fn().mockResolvedValue() }));
 
     const { signAndQueueRetry } = require('./sign-flow');
     await expect(signAndQueueRetry(42, { detection: snapshot(), authorizedBy: 'cap' }))
@@ -671,9 +688,12 @@ describe('x402:approve', () => {
     // charges the cap as it signs, and the inject handler still withholds
     // if that cap has gone.
     seedDetection(42);
-    Object.assign(intercept.getDetectedPayment(42), { authorizedBy: 'cap' });
     await seedCap();
     webContents.fromId.mockReturnValue(hostedTab({ loadURL: jest.fn().mockResolvedValue() }));
+    Object.assign(intercept.getDetectedPayment(42), {
+      authorizedBy: 'cap',
+      custodyVersion: userPageCustodyVersion(42),
+    });
 
     const result = await approveAsCard(42);
     expect(result.success).toBe(true);
@@ -713,9 +733,11 @@ describe('x402:approve', () => {
     await seedCap();
     mockCore.setX402Locked(true);
     // A cap answers only for a live user tab main can attribute the 402 to.
-    webContents.fromId.mockReturnValue(hostedTab({ hostWebContents: { send: jest.fn() } }));
+    webContents.fromId.mockReturnValue(
+      hostedTab({ loadURL: jest.fn().mockResolvedValue(), hostWebContents: { send: jest.fn() } })
+    );
 
-    intercept.detectPaymentRequiredHandler({
+    detectPagePayment({
       webContentsId: 42,
       url: urlA,
       statusLine: 'HTTP/1.1 402 Payment Required',
@@ -727,7 +749,7 @@ describe('x402:approve', () => {
     expect(signed).toEqual([]);
 
     // (2) B — replaces detectedPayments[42].
-    intercept.detectPaymentRequiredHandler({
+    detectPagePayment({
       webContentsId: 42,
       url: urlB,
       statusLine: 'HTTP/1.1 402 Payment Required',
@@ -738,7 +760,6 @@ describe('x402:approve', () => {
 
     // (3) User unlocks. Renderer fires the dedicated resume IPC.
     mockCore.setX402Locked(false);
-    webContents.fromId.mockReturnValue(hostedTab({ loadURL: jest.fn().mockResolvedValue() }));
 
     const result = await ipcHandlers['x402:resume-unlock'](fromChrome, { webContentsId: 42 });
     expect(result.success).toBe(true);
@@ -778,7 +799,7 @@ describe('x402:approve', () => {
     mockCore.setX402Locked(true);
     // A cap answers only for a live user tab main can attribute the 402 to.
     webContents.fromId.mockReturnValue(hostedTab({ hostWebContents: { send: jest.fn() } }));
-    intercept.detectPaymentRequiredHandler({
+    detectPagePayment({
       webContentsId: 42, url: urlA,
       statusLine: 'HTTP/1.1 402 Payment Required',
       resourceType: 'mainFrame',
@@ -787,7 +808,7 @@ describe('x402:approve', () => {
     await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
 
     // (2) B → over the cap → approval card path → map has B.
-    intercept.detectPaymentRequiredHandler({
+    detectPagePayment({
       webContentsId: 42, url: urlB,
       statusLine: 'HTTP/1.1 402 Payment Required',
       resourceType: 'mainFrame',
@@ -1211,7 +1232,7 @@ describe('x402:approve with detectionId — strict identity (P1)', () => {
     // A's card was shown for detectionId-A. B's 402 already replaced
     // detectedPayments[id] with detectionId-B. A stale click now arrives.
     // The IPC must refuse — falling through would sign B as if A.
-    intercept.detectPaymentRequiredHandler({
+    detectPagePayment({
       id: 9200,
       webContentsId: 42,
       url: 'https://api.example/segment/B',
@@ -1236,7 +1257,7 @@ describe('x402:approve with detectionId — strict identity (P1)', () => {
     // Seed a mainFrame detection — detectedPayments[42].detectionId
     // will be 'req-9300'. The sidebar's Approve click for that same
     // detectionId should sign via the existing mainFrame flow.
-    intercept.detectPaymentRequiredHandler({
+    detectPagePayment({
       id: 9300,
       webContentsId: 42,
       url: 'https://api.example/article',
@@ -1309,7 +1330,7 @@ describe('x402:approve requires a confirmation token for exactly this payment', 
     };
   };
   const detect = (tabId, { id, resourceType = 'mainFrame', url = 'https://api.example/article', requirements } = {}) =>
-    intercept.detectPaymentRequiredHandler({
+    detectPagePayment({
       id,
       webContentsId: tabId,
       url,
@@ -1698,7 +1719,7 @@ describe('x402:approve requires a confirmation token for exactly this payment', 
 // === One approval per detection, from the hosting window ==================
 
 const detectOn = (tabId, { id, resourceType = 'mainFrame', url = 'https://api.example/article' } = {}) =>
-  intercept.detectPaymentRequiredHandler({
+  detectPagePayment({
     id,
     webContentsId: tabId,
     url,

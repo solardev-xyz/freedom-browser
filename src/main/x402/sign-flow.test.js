@@ -9,6 +9,7 @@ jest.mock('../logger', () => ({
 const mockLoadURL = jest.fn().mockResolvedValue();
 const mockHostSend = jest.fn();
 const mockTabs = new Map();
+const { userPageCustodyVersion, setAgentPageCustody } = require('../wallet/agent-tab-custody');
 jest.mock('electron', () => ({
   webContents: {
     fromId: jest.fn((id) => {
@@ -70,10 +71,9 @@ jest.mock('../webrequest-dispatcher', () => ({
 
 const intercept = require('./intercept');
 const grants = require('../core/grants');
-const { setAgentPageCustody } = require('../wallet/agent-tab-custody');
 const { KINDS, NOT_CONFIRMED, issueConfirmation, confirmationFor, _reset } = require('../wallet/signing-confirmation');
 const { isVaultLockedError } = require('../wallet/vault-errors');
-const { signAndQueueRetry, CAP_NOT_COVERED } = require('./sign-flow');
+const { signAndQueueRetry, CAP_NOT_COVERED, CUSTODY_CHANGED } = require('./sign-flow');
 
 // Lowercase canonical — matches what `tupleFromAccept` emits.
 const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
@@ -95,7 +95,14 @@ function requirementsWith(...accepts) {
 }
 
 function detectionFor(url = URL_, accepts = [baseAccept, gnosisAccept], extra = {}) {
-  return { url, requirements: requirementsWith(...accepts), detectionId: 'req-7001', resourceType: 'xhr', ...extra };
+  return {
+    url,
+    requirements: requirementsWith(...accepts),
+    detectionId: 'req-7001',
+    resourceType: 'xhr',
+    custodyVersion: userPageCustodyVersion(7),
+    ...extra,
+  };
 }
 
 // The confirmation the card's Pay mints (`wallet:confirm-signing`) and
@@ -318,7 +325,10 @@ describe('signAndQueueRetry — a slot in the payment history for each payment',
   }
 
   const autoPay = (tab = 7) =>
-    signAndQueueRetry(tab, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap' });
+    signAndQueueRetry(tab, {
+      detection: detectionFor(URL_, [baseAccept], { custodyVersion: userPageCustodyVersion(tab) }),
+      authorizedBy: 'cap',
+    });
 
   // Codex round 3 on #1299: payments signed at once can't all find room.
   test('with 99 records waiting, payments signed at once: one reaches the core, the rest are refused', async () => {
@@ -527,7 +537,27 @@ describe('signAndQueueRetry — custody', () => {
 
     const err = await signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap' }).catch((e) => e);
 
-    expect(err.code).toBe(CAP_NOT_COVERED);
+    expect(err.code).toBe(CUSTODY_CHANGED);
+    expect(corePayments()).toEqual([]);
+  });
+
+  test("nor is one that was the Agent's since the request, though the user has it back", async () => {
+    const detection = detectionFor(URL_, [baseAccept]);
+    setAgentPageCustody(require('electron').webContents.fromId(7), true);
+    setAgentPageCustody(require('electron').webContents.fromId(7), false);
+
+    const err = await signAndQueueRetry(7, { detection, authorizedBy: 'cap' }).catch((e) => e);
+
+    expect(err.code).toBe(CUSTODY_CHANGED);
+    expect(corePayments()).toEqual([]);
+  });
+
+  test('nor one whose custody at the start of the request is not known', async () => {
+    const detection = detectionFor(URL_, [baseAccept], { custodyVersion: undefined });
+
+    const err = await signAndQueueRetry(7, { detection, authorizedBy: 'cap' }).catch((e) => e);
+
+    expect(err.code).toBe(CUSTODY_CHANGED);
     expect(corePayments()).toEqual([]);
   });
 
@@ -539,7 +569,7 @@ describe('signAndQueueRetry — custody', () => {
 
     const err = await signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap' }).catch((e) => e);
 
-    expect(err.code).toBe(CAP_NOT_COVERED);
+    expect(err.code).toBe(CUSTODY_CHANGED);
     expect(await consumePending(7, URL_)).toBeNull();
     await new Promise(setImmediate);
     expect(settles()).toEqual([{ reservation: expect.any(String), outcome: 'withheld' }]);
@@ -551,7 +581,7 @@ describe('signAndQueueRetry — custody', () => {
     mockCore.x402.authorize = (params) => realAuthorize({ ...params, authorization: { cap: { agent: true, attributable: true } } });
     try {
       const err = await signAndQueueRetry(7, { detection: detectionFor(URL_, [baseAccept]), authorizedBy: 'cap' }).catch((e) => e);
-      expect(err.code).toBe(CAP_NOT_COVERED);
+      expect(err.code).toBe(CUSTODY_CHANGED);
     } finally {
       mockCore.x402.authorize = realAuthorize;
     }

@@ -40,6 +40,7 @@ const mockSignAndQueueRetry = jest.fn();
 jest.mock('./sign-flow', () => ({
   signAndQueueRetry: (...args) => mockSignAndQueueRetry(...args),
   isCapNotCoveredError: (err) => err?.code === 'X402_CAP_NOT_COVERED',
+  isCustodyChangedError: (err) => err?.code === 'X402_CUSTODY_CHANGED',
 }));
 
 
@@ -57,6 +58,7 @@ jest.mock('../core/vault-backend', () => ({ vaultBackend: { approval: mockCore.a
 const { webContents } = require('electron');
 const grants = require('../core/grants');
 const caps = require('./caps');
+const { userPageCustodyVersion } = require('../wallet/agent-tab-custody');
 const log = require('../logger');
 const { netGatewayFetch } = require('../ipfs/gateway-transport');
 const { FakeClientRequest } = require('../../../test/helpers/fake-electron-net');
@@ -145,9 +147,7 @@ beforeEach(async () => {
   clearAllPendingUnlockWaits();
   clearAllPendingApprovals();
   clearAllHostSenders();
-  webContents.fromId.mockReset().mockImplementation(() => ({
-    hostWebContents: { send: mockHostSend },
-  }));
+  webContents.fromId.mockReset().mockReturnValue({ hostWebContents: { send: mockHostSend } });
   mockRegister.mockClear();
   mockAppendReceipt.mockReset();
   mockHostSend.mockClear();
@@ -229,13 +229,18 @@ describe('parsePaymentRequiredHeader', () => {
 // === detectPaymentRequiredHandler ========================================
 
 describe('detectPaymentRequiredHandler', () => {
-  const detail = (overrides = {}) => ({
-    webContentsId: 7,
-    url: 'https://api.example/article',
-    statusLine: 'HTTP/1.1 402 Payment Required',
-    responseHeaders: { 'PAYMENT-REQUIRED': [sampleRequirementsB64] },
-    ...overrides,
-  });
+  const detail = (overrides = {}) => {
+    const details = {
+      id: 1,
+      webContentsId: 7,
+      url: 'https://api.example/article',
+      statusLine: 'HTTP/1.1 402 Payment Required',
+      responseHeaders: { 'PAYMENT-REQUIRED': [sampleRequirementsB64] },
+      ...overrides,
+    };
+    captureRequestContextHandler(details);
+    return details;
+  };
 
   test('on 402 with V2 header: stashes the payment and fires the approval event at the host', async () => {
     // Handler is async (returns a Promise — see the 307 path for why).
@@ -305,6 +310,7 @@ describe('detectPaymentRequiredHandler', () => {
         url: 'https://api.example/article',
         resourceType: 'xhr',
         detectionId: expect.any(String),
+        custodyVersion: userPageCustodyVersion(7),
       }),
       authorizedBy: 'cap',
     });
@@ -335,8 +341,10 @@ describe('detectPaymentRequiredHandler', () => {
       authorizedBy: 'cap',
       reservation,
       charged: true,
+      custodyVersion: userPageCustodyVersion(7),
     });
     expect((await injectPaymentSignatureHandler({
+      id: 1,
       webContentsId: 7,
       url: 'https://api.example/article',
       requestHeaders: {},
@@ -370,8 +378,10 @@ describe('detectPaymentRequiredHandler', () => {
       authorizedBy: 'cap',
       reservation,
       charged: true,
+      custodyVersion: userPageCustodyVersion(7),
     });
     expect((await injectPaymentSignatureHandler({
+      id: 1,
       webContentsId: 7,
       url: 'https://api.example/article',
       requestHeaders: {},
@@ -1213,6 +1223,7 @@ describe('injectPaymentSignatureHandler', () => {
     authorizedBy: 'cap',
     reservation,
     charged: true,
+    custodyVersion: userPageCustodyVersion(7),
     ...extra,
   });
 
@@ -1291,6 +1302,7 @@ describe('injectPaymentSignatureHandler', () => {
       header: X402_HEADERS.SIGNATURE_V2,
       value: 'sig',
       authorizedBy: 'cap',
+      custodyVersion: userPageCustodyVersion(7),
     });
 
     expect(await injectPaymentSignatureHandler(detail())).toBeNull();
@@ -1468,6 +1480,7 @@ describe("a cap's payment whose request ends while the core settles it sent", ()
       reservation,
       charged: true,
       historySlot: slot,
+      custodyVersion: userPageCustodyVersion(7),
     });
     holdSent();
     const injecting = injectPaymentSignatureHandler({
@@ -1560,6 +1573,7 @@ describe('unsent signatures settle without a further request', () => {
     authorizedBy: 'cap',
     reservation,
     charged: true,
+    custodyVersion: userPageCustodyVersion(7),
   });
 
   // A cap of 20000 the core has charged 10000 for this payment, with fake
@@ -1874,6 +1888,7 @@ describe('request-shape retry keying', () => {
       origin: 'https://api.example', chainId: 8453,
       asset: USDC, amount: '10000', authorizedBy: 'cap',
       reservation, charged: true,
+      custodyVersion: userPageCustodyVersion(7),
     });
     expect((await injectPaymentSignatureHandler({
       id: 701, webContentsId: 7, url: 'https://api.example/article',
@@ -1904,6 +1919,7 @@ describe('request-shape retry keying', () => {
       origin: 'https://api.example', chainId: 8453,
       asset: USDC, amount: '10000', authorizedBy: 'cap',
       reservation, charged: true,
+      custodyVersion: userPageCustodyVersion(7),
     });
     expect((await injectPaymentSignatureHandler({
       id: 801, webContentsId: 7, url: 'https://api.example/article',
@@ -1914,6 +1930,7 @@ describe('request-shape retry keying', () => {
     // shouldn't fire — this is a fresh request, not a rejected retry.
     // The cap has headroom for it.
     expect(spentOnCap()).toBe('10000');
+    captureRequestContextHandler({ id: 802, webContentsId: 7, method: 'GET', url: 'https://api.example/article' });
     const result = await detectPaymentRequiredHandler({
       id: 802,
       webContentsId: 7,
@@ -1975,34 +1992,33 @@ describe('captureRequestContextHandler', () => {
     });
   });
 
-  test('skips capture for non-x402 resource types (image, stylesheet, font, script) to bound the working set', async () => {
-    // These resource types will never receive an x402 paywall in
-    // practice — pages with image galleries / CSS sprites / web fonts
-    // would otherwise flood `requestContext`.
-    for (const resourceType of ['image', 'stylesheet', 'font', 'script']) {
-      captureRequestContextHandler({
-        id: 800 + resourceType.length, // distinct ids per type
+  test.each(['image', 'stylesheet', 'font', 'script'])(
+    'a paywalled %s retains request custody and Range for cap authorization',
+    async (resourceType) => {
+      const details = {
+        id: 801,
         webContentsId: 7,
         method: 'GET',
         url: `https://x.example/${resourceType}`,
         requestHeaders: { Range: 'bytes=0-99' },
         resourceType,
-      });
+      };
+      captureRequestContextHandler(details);
+      await coverWithCap({ origin: 'https://x.example' });
+      expect(
+        await detectPaymentRequiredHandler({
+          ...details,
+          statusLine: 'HTTP/1.1 402 Payment Required',
+          responseHeaders: { 'PAYMENT-REQUIRED': [sampleRequirementsB64] },
+        })
+      ).toMatchObject({ statusLine: 'HTTP/1.1 307 Temporary Redirect' });
+      expect(getDetectedPayment(7)?.requestShape).toEqual({ method: 'GET', range: 'bytes=0-99' });
+      expect(mockSignAndQueueRetry).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ authorizedBy: 'cap' })
+      );
     }
-    // None of these captures landed. A detection with the same id falls
-    // back to synthetic shape.
-    await detectPaymentRequiredHandler({
-      id: 800 + 'image'.length,
-      webContentsId: 7,
-      url: 'https://x.example/image',
-      statusLine: 'HTTP/1.1 402 Payment Required',
-      responseHeaders: { 'PAYMENT-REQUIRED': [sampleRequirementsB64] },
-    });
-    expect(getDetectedPayment(7)?.requestShape).toEqual({
-      method: 'GET',
-      range: null,
-    });
-  });
+  );
 
   test('Range header case-insensitive on capture (lowercase from Chromium / proxies)', () => {
     captureRequestContextHandler({
@@ -2276,13 +2292,13 @@ describe('cleanupWebContents', () => {
     const eight = await coreCharge({ tab: 8 });
     expect(spentOnCap()).toBe('20000');
     mockCore.calls.length = 0;
-    const signed = (value, reservation) => ({
+    const signed = (value, reservation, tab) => ({
       header: X402_HEADERS.SIGNATURE_V2, value, authorizedBy: 'cap',
       origin: ORIGIN, chainId: CHAIN, asset: USDC, amount: '10000',
-      reservation, charged: true,
+      reservation, charged: true, custodyVersion: userPageCustodyVersion(tab),
     });
-    setPendingPayment(7, `${ORIGIN}/a`, signed('sig-7', seven));
-    setPendingPayment(8, `${ORIGIN}/a`, signed('sig-8', eight));
+    setPendingPayment(7, `${ORIGIN}/a`, signed('sig-7', seven, 7));
+    setPendingPayment(8, `${ORIGIN}/a`, signed('sig-8', eight, 8));
 
     cleanupWebContents(7);
     await flushSettles();
@@ -2615,5 +2631,163 @@ describe('paymentResponseLoggingHandler', () => {
       txHash: '0xabc',
       status: 'settled',
     }));
+  });
+});
+
+test.each([false, true])(
+  'a missing request capture or a request started under Agent custody cannot use a cap (captured=%s)',
+  async (captured) => {
+    const { setAgentPageCustody } = require('../wallet/agent-tab-custody');
+    const guest = webContents.fromId(7);
+    const details = {
+      id: 7001,
+      webContentsId: 7,
+      url: 'https://api.example/article',
+      resourceType: 'mainFrame',
+      statusLine: 'HTTP/1.1 402 Payment Required',
+      responseHeaders: { 'PAYMENT-REQUIRED': [sampleRequirementsB64] },
+    };
+    if (captured) {
+      setAgentPageCustody(guest, true);
+      captureRequestContextHandler(details);
+      setAgentPageCustody(guest, false);
+    }
+    await coverWithCap();
+    await detectPaymentRequiredHandler(details);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(mockSignAndQueueRetry).not.toHaveBeenCalled();
+    expect(mockHostSend).toHaveBeenCalledWith(
+      'x402:approval-needed',
+      expect.objectContaining({ url: details.url })
+    );
+  }
+);
+
+test.each(['undecided', 'released'])(
+  'a request begun while its tab awaited a custody decision cannot pay from a cap (402 arrives %s)',
+  async (when) => {
+    // An Agent-created tab's guest attaches (the runtime marks it undecided)
+    // and its first request starts, then 402s, before creation resolves and
+    // the Agent claims the tab. 'released': the guest turned out not to be the
+    // created one, but its start stamp still fails closed.
+    const { setPageCustodyUndecided } = require('../wallet/agent-tab-custody');
+    const guest = webContents.fromId(7);
+    const details = {
+      id: 7002,
+      webContentsId: 7,
+      url: 'https://seller.example/paid',
+      resourceType: 'mainFrame',
+      method: 'GET',
+      requestHeaders: {},
+    };
+    setPageCustodyUndecided(guest, true);
+    try {
+      captureRequestContextHandler(details);
+      if (when === 'released') setPageCustodyUndecided(guest, false);
+      await coverWithCap({ origin: 'https://seller.example' });
+      await detectPaymentRequiredHandler({
+        ...details,
+        statusLine: 'HTTP/1.1 402 Payment Required',
+        responseHeaders: { 'PAYMENT-REQUIRED': [sampleRequirementsB64] },
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      setPageCustodyUndecided(guest, false);
+    }
+    expect(mockSignAndQueueRetry).not.toHaveBeenCalled();
+    expect(mockHostSend).toHaveBeenCalledWith(
+      'x402:approval-needed',
+      expect.objectContaining({ url: details.url })
+    );
+  }
+);
+
+describe('request-start custody survives redirect hops', () => {
+  const { setAgentPageCustody } = require('../wallet/agent-tab-custody');
+  const capCovers = () => coverWithCap({ origin: 'https://seller.example' });
+  const hop = (url, extra = {}) => ({
+    id: 7101,
+    webContentsId: 7,
+    method: 'GET',
+    url,
+    resourceType: 'mainFrame',
+    requestHeaders: {},
+    ...extra,
+  });
+  const final402 = {
+    ...hop('https://seller.example/paid'),
+    statusLine: 'HTTP/1.1 402 Payment Required',
+    responseHeaders: { 'PAYMENT-REQUIRED': [sampleRequirementsB64] },
+  };
+
+  test('a navigation begun under Agent custody cannot pay from a cap after the user takes control mid-redirect', async () => {
+    const guest = webContents.fromId(7);
+    setAgentPageCustody(guest, true);
+    captureRequestContextHandler(hop('https://seller.example/start'));
+    setAgentPageCustody(guest, false); // User takes control while the 302 is pending.
+    captureRequestContextHandler(hop('https://seller.example/paid')); // Redirect hop, same id.
+    await capCovers();
+    await detectPaymentRequiredHandler(final402);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(mockSignAndQueueRetry).not.toHaveBeenCalled();
+    expect(mockHostSend).toHaveBeenCalledWith(
+      'x402:approval-needed',
+      expect.objectContaining({ url: final402.url })
+    );
+  });
+
+  test('a redirect hop under unbroken user custody keeps the cap and refreshes method/range', async () => {
+    captureRequestContextHandler(hop('https://seller.example/start', { method: 'POST' }));
+    captureRequestContextHandler(
+      hop('https://seller.example/paid', { requestHeaders: { Range: 'bytes=0-9' } })
+    );
+    await capCovers();
+    await detectPaymentRequiredHandler(final402);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(mockSignAndQueueRetry).toHaveBeenCalled();
+    expect(getDetectedPayment(7)?.requestShape).toEqual({ method: 'GET', range: 'bytes=0-9' });
+  });
+
+  test('a 402 arriving past the TTL on an idle session finds no capture, even though no sweep ran', async () => {
+    captureRequestContextHandler(
+      hop('https://seller.example/paid', { requestHeaders: { Range: 'bytes=0-9' } })
+    );
+    await capCovers();
+    const realNow = Date.now;
+    Date.now = () => realNow() + 61_000; // No other capture runs, so the lazy sweep never fires.
+    try {
+      await detectPaymentRequiredHandler(final402);
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      Date.now = realNow;
+    }
+    expect(mockSignAndQueueRetry).not.toHaveBeenCalled();
+    expect(mockHostSend).toHaveBeenCalledWith(
+      'x402:approval-needed',
+      expect.objectContaining({ url: final402.url })
+    );
+    expect(getDetectedPayment(7)?.requestShape).toEqual({ method: 'GET', range: null });
+  });
+
+  test('a hop arriving after its start capture was swept re-captures with no custody (fails closed)', async () => {
+    const guest = webContents.fromId(7);
+    setAgentPageCustody(guest, true);
+    captureRequestContextHandler(hop('https://seller.example/start'));
+    setAgentPageCustody(guest, false);
+    const realNow = Date.now;
+    Date.now = () => realNow() + 61_000;
+    try {
+      captureRequestContextHandler(hop('https://seller.example/paid'));
+      await capCovers();
+      await detectPaymentRequiredHandler(final402);
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      Date.now = realNow;
+    }
+    expect(mockSignAndQueueRetry).not.toHaveBeenCalled();
+    expect(mockHostSend).toHaveBeenCalledWith(
+      'x402:approval-needed',
+      expect.objectContaining({ url: final402.url })
+    );
   });
 });

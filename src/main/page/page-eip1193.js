@@ -296,6 +296,8 @@ function defaultDependencies() {
     getActiveWalletIndex: () => require('../identity-manager').getActiveWalletIndex(),
     rulePaused: (key) => require('../wallet/auto-approve-pause').transactionAutoApprovePaused(key),
     isVaultUnlocked: () => require('../identity-manager').isVaultUnlocked(),
+    // Whether the Agent may be opening the tab (agent-tab-custody.js).
+    custodyUndecided: (guestId) => require('../wallet/agent-tab-custody').isUndecidedPageId(guestId),
     discardToken: (token) => require('../wallet/signing-confirmation').discardConfirmation(token),
     selectChainForPage: (windowId, chainId) =>
       require('../wallet/selected-chain').selectChainForPage(windowId, chainId),
@@ -533,6 +535,7 @@ function createEip1193Relay(deps = {}) {
     isVaultUnlocked,
     discardToken,
     agentPrompt,
+    custodyUndecided,
     chainServingGeneration,
     coreRequests,
   } = { ...defaultDependencies(), ...deps };
@@ -1119,10 +1122,13 @@ function createEip1193Relay(deps = {}) {
    * PageContext says the Agent held the tab when main sent the request
    * (`runningFor` has checked the echo against what main sent), and the tab
    * still in custody now, as the prompt arrives. Anything else, a
-   * `vault.unlock` included, is the user's prompt.
+   * `vault.unlock` included, is the user's prompt; so is a tab the Agent
+   * may be opening, whose custody isn't decided yet (no run holds it).
    */
   function sheetAnswers(entry, kind) {
     if (!SHEET_KINDS.has(kind) || entry.page.agent !== true) return false;
+    const { requester } = entry.context;
+    if (read(() => custodyUndecided(requester.guest) === true, true)) return false;
     return read(() => entry.context.pageContext().agent === true, false);
   }
 
