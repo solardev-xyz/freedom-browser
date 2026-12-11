@@ -331,9 +331,44 @@ test('an endpoint-dependent failure reaches Ant without wording it would halve o
   );
 });
 
-// The block-range cap the router learns per endpoint (#484). Measured
-// wordings first; a cap on results or logs, a throttle, a lagging endpoint or
-// a reply without a JSON-RPC code names no block range.
+test('a window too wide is logged quietly; other log scan failures still warn (#596)', async () => {
+  const filter = [{ fromBlock: '0x1', toBlock: '0x2' }];
+  const fails = (message, code) =>
+    router.request.mockRejectedValueOnce(Object.assign(new Error(message), { code }));
+  // The router's own refusal once it knows the caps, and an endpoint's
+  // range limit that names the query's size: Ant narrows its window.
+  fails('query exceeds max block range 10000', -32005);
+  fails('exceed maximum block range: 50000', -32701);
+  for (let i = 0; i < 2; i += 1) {
+    const response = await post(bridge.url, rpc('eth_getLogs', filter));
+    expect(antShrinksLogScanOn(response.body.error.message)).toBe(true);
+  }
+  expect(log.verbose.mock.calls).toEqual([
+    ['[Ant chain] eth_getLogs window too wide (-32005), Ant narrows it'],
+    ['[Ant chain] eth_getLogs window too wide (-32701), Ant narrows it'],
+  ]);
+  expect(log.warn).not.toHaveBeenCalled();
+
+  // A reply that may be a range cap or a throttle, a timeout, an endpoint
+  // failure, and a range limit on another method all still warn.
+  fails(
+    'Logs request reads 50001 blocks without the log index, over the maximum of 10000 per request.',
+    -32602
+  );
+  fails('query timeout exceeded', -32000);
+  fails('the method eth_getLogs does not exist/is not available', -32601);
+  for (let i = 0; i < 3; i += 1) await post(bridge.url, rpc('eth_getLogs', filter));
+  fails('query exceeds max block range 10000', -32005);
+  await post(bridge.url, rpc('eth_call', [{}, 'latest']));
+  expect(log.warn.mock.calls).toEqual([
+    ['[Ant chain] eth_getLogs failed (-32602)'],
+    ['[Ant chain] eth_getLogs failed (-32000)'],
+    ['[Ant chain] eth_getLogs failed (-32601)'],
+    ['[Ant chain] eth_call failed (-32005)'],
+  ]);
+  expect(log.verbose).toHaveBeenCalledTimes(2);
+});
+
 test('says once why log scans fail when no RPC quorum is configured (R1-M3)', async () => {
   const filter = [{ fromBlock: '0x1', toBlock: '0x2' }];
   router.request.mockRejectedValue(new Error('No RPC quorum available for eth_getLogs'));

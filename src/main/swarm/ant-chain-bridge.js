@@ -461,11 +461,20 @@ async function startAntChainBridge({
           receiptWaits.delete(receiptHash);
         const { code, message, data } = antErrorReply(method, error);
         fail(code, message, data);
-        log.warn(
-          `[Ant chain] ${
-            READ_METHODS.has(method) || method === 'eth_sendRawTransaction' ? method : 'request'
-          } failed (${code})`
-        );
+        if (method === 'eth_getLogs' && rankLogScanError(error) === RANK.REQUEST) {
+          // A window wider than an endpoint (or, once its cap is learned,
+          // the router) serves. Ant halves it and doubles the next one after
+          // an answer, so a scan meets one of these per window: verbose, like
+          // the reads they pace (#511, #596). A scan that fails anyway is
+          // still logged by Ant itself ("rediscovery scan failed").
+          log.verbose(`[Ant chain] eth_getLogs window too wide (${code}), Ant narrows it`);
+        } else {
+          log.warn(
+            `[Ant chain] ${
+              READ_METHODS.has(method) || method === 'eth_sendRawTransaction' ? method : 'request'
+            } failed (${code})`
+          );
+        }
         if (method === 'eth_getLogs' && !warnedNoLogQuorum && logScanQuorumMissing(error)) {
           // Ant only sees an error it does not halve on, ends the scan and
           // retries later, forever: say once why its batches and chequebook
