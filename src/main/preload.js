@@ -1075,6 +1075,26 @@ contextBridge.exposeInMainWorld('tokens', {
 // it (#1040). A page's chain reads are main's (freedom-core design 0011);
 // the settings page reads only whether a key is set.
 
+// Passkey chooser (#5): main asks this window to choose among a site's
+// passkeys; src/renderer/lib/passkey-chooser-ui.js shows it.
+contextBridge.exposeInMainWorld('passkeys', {
+  // ({id, relyingPartyId, accounts: [{credentialId, name, displayName}],
+  // guestId}); shown only while the requesting tab is active.
+  onChooserRequest: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('passkeys:chooser-request', handler);
+    return () => ipcRenderer.removeListener('passkeys:chooser-request', handler);
+  },
+  // Main withdrew a chooser ({id}): the tab navigated or closed.
+  onChooserCancel: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('passkeys:chooser-cancel', handler);
+    return () => ipcRenderer.removeListener('passkeys:chooser-cancel', handler);
+  },
+  // Answer: {id, credentialId} with one of the offered ids, or null to cancel.
+  respondToChooser: (response) => ipcRenderer.invoke('passkeys:chooser-response', response),
+});
+
 // Site permissions (web permission prompts). The chrome renderer shows
 // the anchored prompt + the address-bar indicator; both live here.
 contextBridge.exposeInMainWorld('sitePermissions', {

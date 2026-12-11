@@ -48,6 +48,26 @@ const path = require('path');
 
 const ENTITLEMENTS_PATH = path.join(__dirname, '..', 'config', 'entitlements.mac.plist');
 
+// The outer app's entitlements in a build made with the Developer ID
+// provisioning profile (#5): the base plist plus exactly these keys, which
+// Touch ID passkeys need (src/main/passkeys.js). `keychain-access-groups` is
+// restricted: macOS refuses to launch a Developer ID app that carries it
+// without an embedded profile that allows it, so the release workflow signs
+// with this plist only when it also embeds the profile, and the helper bundles
+// keep the base plist (`entitlementsInherit`) either way.
+const PASSKEYS_ENTITLEMENTS_PATH = path.join(
+  __dirname,
+  '..',
+  'config',
+  'entitlements.mac.passkeys.plist'
+);
+const PASSKEYS_ENTITLEMENTS = Object.freeze({
+  'keychain-access-groups': Object.freeze(['46XPHRBLH5.baby.freedom.browser.webauthn']),
+  'com.apple.application-identifier': '46XPHRBLH5.baby.freedom.browser',
+  'com.apple.developer.team-identifier': '46XPHRBLH5',
+});
+const RESTRICTED_KEYCHAIN_KEY = 'keychain-access-groups';
+
 // The two entitlements #362 is about. Every key the source plist grants is
 // required in the signed app, but these are named explicitly as well: without
 // them, dropping a key from the plist would shrink the expected set and pass.
@@ -87,6 +107,37 @@ function parseEntitlementsPlist(xml) {
   return entitlements;
 }
 
+// The passkeys plist has string and array values as well, so it gets a parser
+// of its own: still a flat <dict>, each value <true/>, <false/>, a <string> or
+// an <array> of <string>s, and anything else refused the same loud way.
+function parsePlistDict(xml) {
+  const dict = xml.match(/<dict>([\s\S]*)<\/dict>/);
+  if (!dict) throw new Error('entitlements plist: no top-level <dict>');
+
+  let rest = dict[1].replace(/<!--[\s\S]*?-->/g, '').trim();
+  const values = {};
+  while (rest.length > 0) {
+    const pair =
+      rest.match(/^<key>([^<]+)<\/key>\s*<(true|false)\s*\/>\s*/) ||
+      rest.match(/^<key>([^<]+)<\/key>\s*<string>([^<]*)<\/string>\s*/) ||
+      rest.match(/^<key>([^<]+)<\/key>\s*<array>((?:\s*<string>[^<]*<\/string>)*)\s*<\/array>\s*/);
+    if (!pair) {
+      throw new Error(`entitlements plist: unexpected entry, got ${rest.slice(0, 60)}`);
+    }
+    let value;
+    if (pair[0].includes('<array>')) {
+      value = [...pair[2].matchAll(/<string>([^<]*)<\/string>/g)].map((m) => m[1]);
+    } else if (/<string>/.test(pair[0])) {
+      value = pair[2];
+    } else {
+      value = pair[2] === 'true';
+    }
+    values[pair[1]] = value;
+    rest = rest.slice(pair[0].length);
+  }
+  return values;
+}
+
 // The keys a signed app must carry: everything config/entitlements.mac.plist
 // grants, so a key added there is asserted in the artifact without editing this
 // script.
@@ -119,6 +170,58 @@ function checkEntitlements(entitlementsXml, expectedKeys, subject = 'the signed 
   return expectedKeys
     .filter((key) => !grantsEntitlement(entitlementsXml, key))
     .map((key) => `entitlement ${key} is not granted in ${subject}`);
+}
+
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function hasKey(xml, key) {
+  return new RegExp(`<key>${escapeRegExp(key)}</key>`).test(xml);
+}
+
+// Whether the signature grants `key` exactly `value`: a string, or an array of
+// strings in that order.
+function grantsValue(xml, key, value) {
+  const body = Array.isArray(value)
+    ? `<array>${value.map((item) => `\\s*<string>${escapeRegExp(item)}</string>`).join('')}\\s*</array>`
+    : `<string>${escapeRegExp(value)}</string>`;
+  return new RegExp(`<key>${escapeRegExp(key)}</key>\\s*${body}`).test(xml);
+}
+
+/**
+ * The Touch ID passkey entitlements (#5) against the bundle's signatures.
+ * With an embedded provisioning profile the outer app must carry exactly what
+ * PASSKEYS_ENTITLEMENTS lists; without one it must not carry the restricted
+ * keychain key, or macOS refuses to launch it. Helpers never carry it.
+ *
+ * @param {{appXml: string, helpers: {subject: string, entitlementsXml: string}[],
+ *   hasProvisioningProfile: boolean}} bundle
+ * @returns {string[]} One line per problem; empty when the bundle is fine.
+ */
+function checkPasskeysEntitlements({ appXml, helpers = [], hasProvisioningProfile }) {
+  const problems = [];
+  if (hasProvisioningProfile) {
+    for (const [key, value] of Object.entries(PASSKEYS_ENTITLEMENTS)) {
+      if (!grantsValue(appXml, key, value)) {
+        problems.push(
+          `entitlement ${key} is not ${JSON.stringify(value)} in the signed app, ` +
+            'which embeds a provisioning profile (Touch ID passkeys)'
+        );
+      }
+    }
+  } else if (hasKey(appXml, RESTRICTED_KEYCHAIN_KEY)) {
+    problems.push(
+      `the signed app carries ${RESTRICTED_KEYCHAIN_KEY} but embeds no provisioning profile, ` +
+        'so macOS will refuse to launch it'
+    );
+  }
+  for (const helper of helpers) {
+    if (hasKey(helper.entitlementsXml, RESTRICTED_KEYCHAIN_KEY)) {
+      problems.push(
+        `${helper.subject} carries ${RESTRICTED_KEYCHAIN_KEY}, which is for the app only`
+      );
+    }
+  }
+  return problems;
 }
 
 // The helper bundles Electron runs its capture, GPU and renderer processes in.
@@ -192,6 +295,8 @@ function main(argv) {
   let bundles;
   let infoPlistXml;
   let subject;
+  // Set for a built app only: whether it embeds the provisioning profile.
+  let hasProvisioningProfile = null;
 
   const flag = (name) => {
     const at = argv.indexOf(name);
@@ -223,6 +328,9 @@ function main(argv) {
       entitlementsXml: extractEntitlements(bundlePath),
     }));
     infoPlistXml = readInfoPlist(appPath);
+    hasProvisioningProfile = fs.existsSync(
+      path.join(appPath, 'Contents', 'embedded.provisionprofile')
+    );
   }
 
   const expectedKeys = expectedEntitlementKeys();
@@ -236,6 +344,18 @@ function main(argv) {
     problems.push(...checkEntitlements(bundle.entitlementsXml, expectedKeys, bundle.subject));
   }
   problems.push(...checkUsageDescriptions(infoPlistXml));
+  if (hasProvisioningProfile !== null) {
+    console.log(
+      `Touch ID passkeys: ${hasProvisioningProfile ? 'on (provisioning profile embedded)' : 'off (no provisioning profile)'}`
+    );
+    problems.push(
+      ...checkPasskeysEntitlements({
+        appXml: bundles[0].entitlementsXml,
+        helpers: bundles.slice(1),
+        hasProvisioningProfile,
+      })
+    );
+  }
 
   if (problems.length > 0) {
     console.error(`\n${subject} is missing what config/entitlements.mac.plist promises:`);
@@ -266,6 +386,10 @@ if (require.main === module) {
 
 module.exports = {
   ENTITLEMENTS_PATH,
+  PASSKEYS_ENTITLEMENTS_PATH,
+  PASSKEYS_ENTITLEMENTS,
+  parsePlistDict,
+  checkPasskeysEntitlements,
   REQUIRED_ENTITLEMENTS,
   REQUIRED_USAGE_DESCRIPTIONS,
   parseEntitlementsPlist,

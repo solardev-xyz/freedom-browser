@@ -19,6 +19,11 @@
  * Environment (see scripts/publish-channel.js):
  *   FREEDOM_UPDATE_CHANNEL  Update channel for a dist build (default: latest)
  *   FREEDOM_UPDATE_URL      Update feed URL (default: package.json build.publish.url)
+ *   FREEDOM_MAC_PROVISIONING_PROFILE
+ *                           Developer ID provisioning profile for a signed macOS
+ *                           build: embedded in the app, which is then signed
+ *                           with config/entitlements.mac.passkeys.plist so Touch
+ *                           ID passkeys work (#5). Unset, the build is as before.
  *
  * Examples:
  *   npm run build -- --mac --arm64
@@ -146,6 +151,26 @@ if (!dist) {
 
 if (unsigned && platform === 'mac') {
   builderArgs.push('-c.mac.identity=null');
+}
+
+// Touch ID passkeys (#5): the keychain entitlement they need is restricted, so
+// it is only signed in together with the provisioning profile that allows it.
+// An app carrying it without the profile would not launch at all. Helpers keep
+// `entitlementsInherit`, the base plist.
+const provisioningProfile = process.env.FREEDOM_MAC_PROVISIONING_PROFILE;
+if (provisioningProfile && platform === 'mac') {
+  if (unsigned) {
+    console.error('Error: FREEDOM_MAC_PROVISIONING_PROFILE needs a signed build');
+    process.exit(1);
+  }
+  if (!/^[\w./-]+$/.test(provisioningProfile) || !fs.existsSync(provisioningProfile)) {
+    console.error(`Error: no provisioning profile at ${provisioningProfile}`);
+    process.exit(1);
+  }
+  builderArgs.push(
+    `-c.mac.provisioningProfile=${provisioningProfile}`,
+    '-c.mac.entitlements=config/entitlements.mac.passkeys.plist'
+  );
 }
 
 // Update feed overrides (dist only — an unpacked build publishes nothing).

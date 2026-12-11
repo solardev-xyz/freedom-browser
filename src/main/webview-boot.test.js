@@ -48,6 +48,25 @@ test('the switch carries no page routes', () => {
   );
 });
 
+// #5: with Touch ID passkeys on, a private webview's preload keeps its pages
+// from creating platform passkeys that would be orphaned in the keychain.
+test('only a private webview gets the passkey guard, and only with Touch ID on', () => {
+  expect(decode(buildWebviewBootSwitch({ isPrivate: true, touchIdPasskeys: true }))).toHaveProperty(
+    'privatePasskeyGuard',
+    true
+  );
+  expect(decode(buildWebviewBootSwitch({ isPrivate: true }))).not.toHaveProperty(
+    'privatePasskeyGuard'
+  );
+  expect(
+    decode(buildWebviewBootSwitch({ isPrivate: false, touchIdPasskeys: true }))
+  ).not.toHaveProperty('privatePasskeyGuard');
+  // A Tor window is a private window, so its tabs get the guard too.
+  expect(
+    decode(buildWebviewBootSwitch({ isPrivate: false, isTor: true, touchIdPasskeys: true }))
+  ).toMatchObject({ isPrivate: true, isTor: true, privatePasskeyGuard: true });
+});
+
 test('only an explicit true is private', () => {
   expect(decode(buildWebviewBootSwitch({})).isPrivate).toBe(false);
 });

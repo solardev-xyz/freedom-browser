@@ -1,0 +1,4 @@
+- Passkeys with Touch ID on macOS: sites can save a passkey on your Mac and sign you in with Touch ID ([#1417](https://github.com/solardev-xyz/freedom-browser/pull/1417))
+  - On Apple silicon and Intel Macs with a T2 chip; passkeys stay on that Mac and don't sync through iCloud
+  - Freedom asks which passkey to use when a site finds several
+  - Not offered in private windows, where a saved passkey could not be used again; signing in with a security key still works there, including choosing among several accounts on it, and registering one works on sites that ask for a security key specifically

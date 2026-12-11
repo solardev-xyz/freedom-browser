@@ -19,6 +19,8 @@ const path = require('path');
 
 const {
   ENTITLEMENTS_PATH,
+  PASSKEYS_ENTITLEMENTS_PATH,
+  checkPasskeysEntitlements,
   REQUIRED_ENTITLEMENTS,
   REQUIRED_USAGE_DESCRIPTIONS,
   expectedEntitlementKeys,
@@ -177,4 +179,72 @@ describe('the packaged macOS entitlements assertion', () => {
       );
     }
   );
+});
+
+// Touch ID passkeys (#5): a build given the provisioning profile signs the
+// outer app with config/entitlements.mac.passkeys.plist, whose bytes stand in
+// for its signature here the way the base plist does above.
+describe('the packaged macOS passkeys assertion', () => {
+  const PASSKEYS_SIGNED = fs.readFileSync(PASSKEYS_ENTITLEMENTS_PATH, 'utf8');
+  const helpers = [{ subject: 'Freedom Helper.app', entitlementsXml: SIGNED_ENTITLEMENTS }];
+
+  test('a build with the profile and the passkeys plist passes', () => {
+    expect(
+      checkPasskeysEntitlements({ appXml: PASSKEYS_SIGNED, helpers, hasProvisioningProfile: true })
+    ).toEqual([]);
+    // It still carries every base key the media assertion requires.
+    expect(checkEntitlements(PASSKEYS_SIGNED, expectedEntitlementKeys())).toEqual([]);
+  });
+
+  test('a build without the profile and with the base plist passes', () => {
+    expect(
+      checkPasskeysEntitlements({
+        appXml: SIGNED_ENTITLEMENTS,
+        helpers,
+        hasProvisioningProfile: false,
+      })
+    ).toEqual([]);
+  });
+
+  test('the keychain entitlement without the profile fails: macOS would not launch it', () => {
+    expect(
+      checkPasskeysEntitlements({ appXml: PASSKEYS_SIGNED, helpers, hasProvisioningProfile: false })
+    ).toEqual([
+      'the signed app carries keychain-access-groups but embeds no provisioning profile, ' +
+        'so macOS will refuse to launch it',
+    ]);
+  });
+
+  test('the profile without the passkeys plist fails, naming each key', () => {
+    const problems = checkPasskeysEntitlements({
+      appXml: SIGNED_ENTITLEMENTS,
+      helpers,
+      hasProvisioningProfile: true,
+    });
+    expect(problems).toHaveLength(3);
+    expect(problems[0]).toMatch(/^entitlement keychain-access-groups is not/);
+  });
+
+  test('a wrong keychain group fails', () => {
+    const wrong = PASSKEYS_SIGNED.replace('.webauthn</string>', '.other</string>');
+    expect(
+      checkPasskeysEntitlements({ appXml: wrong, helpers, hasProvisioningProfile: true })
+    ).toEqual([
+      expect.stringMatching(
+        /^entitlement keychain-access-groups is not \["46XPHRBLH5\.baby\.freedom\.browser\.webauthn"\]/
+      ),
+    ]);
+  });
+
+  test('a helper carrying the keychain entitlement fails', () => {
+    expect(
+      checkPasskeysEntitlements({
+        appXml: PASSKEYS_SIGNED,
+        helpers: [{ subject: 'Freedom Helper (Renderer).app', entitlementsXml: PASSKEYS_SIGNED }],
+        hasProvisioningProfile: true,
+      })
+    ).toEqual([
+      'Freedom Helper (Renderer).app carries keychain-access-groups, which is for the app only',
+    ]);
+  });
 });

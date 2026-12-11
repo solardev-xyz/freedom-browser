@@ -4001,6 +4001,14 @@ describe('Agent UI', () => {
     toggle.dispatch('click');
     expect(menu.hidden).toBe(false);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    // An Escape an earlier listener already took (the passkey chooser's
+    // cancel) leaves the menu open, like every other Agent surface.
+    ctx.document.handlers.keydown({
+      key: 'Escape',
+      defaultPrevented: true,
+      preventDefault: jest.fn(),
+    });
+    expect(menu.hidden).toBe(false);
     agent.dispatch('click');
     expect(menu.hidden).toBe(true);
     expect(ctx.document.body.classList.contains('agent-first-mode')).toBe(true);

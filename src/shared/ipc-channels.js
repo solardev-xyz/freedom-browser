@@ -445,6 +445,14 @@ module.exports = {
   // Main→renderer broadcast after any decision is recorded or revoked, so
   // the address-bar indicator and the settings page can re-query.
   PERMISSIONS_CHANGED: 'permissions:changed',
+  // Passkey chooser (#5), src/main/passkeys.js. Main asks the window hosting
+  // the requesting tab to choose among several passkeys
+  // ({id, relyingPartyId, accounts, guestId}, main→renderer), withdraws it
+  // when the tab navigates or closes ({id}, main→renderer), and the renderer
+  // answers ({id, credentialId|null}, renderer→main). Chrome-only.
+  PASSKEYS_CHOOSER_REQUEST: 'passkeys:chooser-request',
+  PASSKEYS_CHOOSER_CANCEL: 'passkeys:chooser-cancel',
+  PASSKEYS_CHOOSER_RESPONSE: 'passkeys:chooser-response',
   // Screen sharing (#951), src/main/permissions/screen-share.js. Main opens
   // the picker in the requesting tab's window (main→renderer) and closes it
   // when the request ends without a pick; the chrome lists one pane's
