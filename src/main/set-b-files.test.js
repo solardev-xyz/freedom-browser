@@ -374,7 +374,7 @@ const WRITERS = [
     file: 'balance-cache.json',
     seed: () =>
       writeJson('balance-cache.json', {
-        version: 2,
+        version: 3,
         balances: { '0xaaa': { updatedAt: 1, '1:native': { formatted: '2.0', symbol: 'ETH' } } },
       }),
     load: () => load('./wallet/balance-cache'),

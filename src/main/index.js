@@ -701,7 +701,7 @@ if (webMcpFeatures) app.commandLine.appendSwitch('enable-blink-features', webMcp
 recordWebMcpLaunch(webMcpFeatures);
 // Third-party cookies (#474): a launch-wide switch, so the stored choice at
 // launch decides; see third-party-cookies.js.
-applyThirdPartyCookieBlocking(app, loadSettings(), { logger: log });
+applyThirdPartyCookieBlocking(app, peekSettings(), { logger: log });
 // <link rel=dns-prefetch> asks the system resolver directly: no proxy, no Tor, no CSP,
 // and Chromium ignores X-DNS-Prefetch-Control for it. A workspace preview could
 // otherwise exfiltrate data in a hostname. Disabled for every renderer, because a
