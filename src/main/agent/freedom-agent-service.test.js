@@ -1879,7 +1879,18 @@ describe('FreedomAgentService', () => {
     // Finishing the turn and deleting the conversation keep custody...
     fake.prompt.resolve();
     await service.waitForIdle();
+    // A page's wallet request, as main asks the Agent's sheet for it (#1115).
+    const asks = (method) =>
+      service.handleWalletPrompt('tab_assigned', { kind: 'eth.sign', method, params: [], chainId: 100, view: {} }, {
+        attested: { key: 'https://app.example', transportKey: 'https://app.example' },
+      });
+    await expect(asks('personal_sign')).resolves.toMatchObject({ handled: true,
+      error: { code: 4001, message: expect.stringContaining('Continue the task') } });
     await expect(service.deleteConversation('conversation_test')).resolves.toBe(true);
+    // No conversation is left to continue: only taking control is offered.
+    const orphaned = await asks('personal_sign');
+    expect(orphaned).toMatchObject({ handled: true, error: { code: 4001, message: expect.stringContaining('Take control') } });
+    expect(orphaned.error.message).not.toMatch(/continue/i);
     expect(service.listAgentTabs()).toEqual([
       expect.objectContaining({ tabId: 'tab_assigned', custody: 'agent', conversationId: null }),
     ]);
@@ -1888,6 +1899,7 @@ describe('FreedomAgentService', () => {
     await expect(service.claimTab('tab_assigned')).resolves.toBe(true);
     expect(controller.setPageAgentCustody).toHaveBeenLastCalledWith('tab_assigned', false);
     expect(service.listAgentTabs()).toEqual([]);
+    await expect(asks('personal_sign')).resolves.toEqual({ handled: false });
   });
 
   test('a popup from an Agent-held page opens as an Agent-held tab of the same conversation', async () => {
@@ -3087,13 +3099,17 @@ describe('FreedomAgentService', () => {
       await service.waitForIdle();
     });
 
-    test('a tab the run does not hold, or a prompt main did not attest, is left to the user', async () => {
+    test("a tab the Agent doesn't hold, or a prompt main did not attest, is left to the user; one it holds with no run on it is refused (#1115)", async () => {
       const fake = createFakeSession();
       const walletController = { answerPrompt: jest.fn() };
       const { service } = createService(fake, { walletController });
       await expect(service.handleWalletPrompt('tab_assigned', PROMPT, { attested })).resolves.toEqual({ handled: false });
       await service.start(startOptions());
-      await expect(service.handleWalletPrompt('tab_assigned', PROMPT, { attested })).resolves.toEqual({ handled: false });
+      await expect(service.handleWalletPrompt('tab_assigned', PROMPT, { attested })).resolves.toMatchObject({
+        handled: true,
+        error: { code: 4001 },
+      });
+      await expect(service.handleWalletPrompt('tab_other', PROMPT, { attested })).resolves.toEqual({ handled: false });
       await expect(service.handleWalletPrompt('tab_assigned', PROMPT, {})).resolves.toEqual({ handled: false });
       expect(walletController.answerPrompt).not.toHaveBeenCalled();
 

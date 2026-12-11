@@ -224,6 +224,12 @@ const CUSTODY_LOST = Object.freeze({
   code: INTERNAL_ERROR_CODE,
   message: 'Signing was not confirmed: the Agent no longer holds this tab',
 });
+// A page's request in a tab the Agent holds with nothing of the Agent's to
+// take it, AI switched off among them (#1115).
+const AGENT_HELD = Object.freeze({
+  code: 4001,
+  message: 'Agent still controls this tab. Take control of the tab before using its wallet.',
+});
 const ACCOUNT_UNAVAILABLE = Object.freeze({ code: INTERNAL_ERROR_CODE, message: 'The selected wallet is unavailable' });
 const SELECT_KEYS = new Set(['request', 'page', 'chain_id']);
 const PROMPT_KEYS = new Set(['request', 'prompt', 'page', 'kind', 'view', 'choices']);
@@ -1159,8 +1165,9 @@ function createEip1193Relay(deps = {}) {
    * answer without the sheet (A7-3, and A7-5's fee check), and its approve
    * goes to the core after main's checks, as the user's would: the sheet's
    * account for a connect, one of those offered; "Always allow" and a
-   * fee's confirmation never. The agent service not taking it leaves the
-   * prompt to the user's, `user`, for the same prompt id.
+   * fee's confirmation never. The agent service not taking it refuses the
+   * page while the Agent still holds the tab (#1115), and leaves the prompt
+   * to the user's, `user`, for the same prompt id, once it doesn't.
    */
   async function sheetAsk(entry, prompt, kind, shown, user) {
     const { context } = entry;
@@ -1194,6 +1201,12 @@ function createEip1193Relay(deps = {}) {
     });
     if (decision.handled === false) {
       entry.heard = null;
+      // Nothing of the Agent's takes it, and it still holds the tab: the
+      // user's prompt would be one for a page they aren't driving (#1115).
+      if (sheetAnswers(entry, kind)) {
+        entry.override = { ...AGENT_HELD };
+        return { prompt, closed: 'cancelled' };
+      }
       return user();
     }
     if (decision.refused) {

@@ -805,10 +805,29 @@ describe("a tab the Agent holds: its sheet answers the core's connect and signat
   });
 
   describe("the user's prompt, for the same prompt id, when the sheet doesn't answer it", () => {
-    test.each(PROMPTED)("%s the agent service doesn't take: the user's prompt shows, and its decision answers the core's prompt id", async (method) => {
+    test.each(PROMPTED)("%s the agent service doesn't take, in a tab the Agent still holds: refused, with no prompt (#1115)", async (method) => {
       const env = setup();
       ready(env, method);
       const page = env.tab(DAPP, { custody: true });
+      expect(await ASKS[method](page)).toEqual({
+        error: { code: 4001, message: expect.stringContaining('Agent still controls this tab') },
+      });
+      expect(env.agentPrompt).toHaveBeenCalledTimes(1);
+      expect(env.prompts()).toEqual([]);
+      // The sheet's handle closed, and the core's prompt with it.
+      expect(env.closedHandles).toEqual([expect.objectContaining({ reason: 'cancelled' })]);
+      const [asked] = env.core.asked;
+      expect(asked.answer).toEqual({ prompt: asked.prompt, closed: 'cancelled' });
+    });
+
+    test.each(PROMPTED)("%s the agent service doesn't take, the tab back with the user by then: the user's prompt shows, and its decision answers the core's prompt id", async (method) => {
+      const env = setup();
+      ready(env, method);
+      const page = env.tab(DAPP, { custody: true });
+      env.agentPrompt.mockImplementation(async (guestId) => {
+        env.state.custody.delete(guestId);
+        return { handled: false };
+      });
       const answer = ASKS[method](page);
       await until(() => env.prompts().length === 1);
       expect(env.agentPrompt).toHaveBeenCalledTimes(1);
@@ -1067,6 +1086,7 @@ describe("a tab the Agent holds: its sheet answers the core's connect and signat
       expect(await ASKS.eth_sendTransaction(page)).toEqual(PENDING);
       expect(env.core.asked[1]).toMatchObject({ kind: 'eth.send', answer: { prompt: env.core.asked[1].prompt, busy: true } });
       expect(env.agentPrompt).toHaveBeenCalledTimes(1);
+      env.state.custody.delete(page.guest.id);
       asks[0].resolve({ handled: false });
       await until(() => env.prompts().length === 1);
       expect(await env.decide(env.prompts()[0].handle, false)).toEqual({ ok: true });
