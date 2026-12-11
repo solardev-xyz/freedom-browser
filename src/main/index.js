@@ -1394,7 +1394,7 @@ async function windDown() {
     ['Myotis', () => myotisStopped],
     ['Core', () => coreStopped],
     ['Ant', stopAnt],
-    ['IPFS', stopIpfs],
+    ['IPFS', () => stopIpfs({ final: true })],
     ['Radicle', stopRadicleAtQuit],
     ['Tor', stopTor],
     // freedom-colibrid's processes (freedom-core design 0014).

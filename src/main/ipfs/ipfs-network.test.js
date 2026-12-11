@@ -12,6 +12,7 @@ const {
   canonicalIp,
   reportsPolicy,
   DIRECT,
+  OFFLINE,
 } = require('./ipfs-network');
 const { fakeTorEndpoint: fakeTor } = require('../../../test/helpers/fake-tor-endpoint');
 
@@ -121,6 +122,19 @@ describe('IpfsNetwork', () => {
     expect(heard).toHaveLength(4);
     expect(heard.at(-1)).toEqual({ mode: 'direct' });
     stop();
+  });
+
+  // IPFS off (#30): the cache-only node's process has no way out. A proxy
+  // nothing answers at, on this computer, whatever the profile's setting or
+  // Tor say, and never changing.
+  test('no way out: a proxy at port 1 on this computer, fixed', () => {
+    expect(OFFLINE.current()).toEqual({ mode: 'socks5', ip: '127.0.0.1', port: 1 });
+    expect(networkArg(OFFLINE.current())).toBe('socks5:127.0.0.1:1');
+    const heard = [];
+    const stop = OFFLINE.subscribe((policy) => heard.push(policy));
+    expect(typeof stop).toBe('function');
+    stop();
+    expect(heard).toEqual([]);
   });
 
   test('two policies are the same by mode and endpoint', () => {

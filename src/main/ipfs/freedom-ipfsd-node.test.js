@@ -708,6 +708,67 @@ describe('start', () => {
   });
 });
 
+// IPFS off (#30): the node that serves saved pages, on the same store.
+describe('cache-only', () => {
+  test('spawns under a policy with no way out, whatever the profile routes through, and starts an offline instance', async () => {
+    const tor = fakeTorEndpoint();
+    tor.offer({ ip: '127.0.0.1', port: 9150 });
+    newNode(
+      { request: (message, c) => c.head(message.id, { status: 200, body: false }) },
+      { cacheOnly: true, network: new IpfsNetwork({ routesThroughTor: () => true, tor }) }
+    );
+    const start = node.start();
+    await settle();
+    expect(await start).toBe(true);
+
+    expect(service.spawned).toHaveLength(1);
+    expect(service.spawned[0].args).toEqual([
+      'serve',
+      '--data-dir',
+      DATA_DIR,
+      '--lock-dir',
+      LOCK_DIR,
+      '--network',
+      'socks5:127.0.0.1:1',
+      '--parent-pid',
+      String(process.pid),
+    ]);
+    // The whole of what is asked of the service: offline routing, no router
+    // and no DoH server, the profile's store.
+    const [start1] = child().sent('ipfs.start');
+    expect(start1.params).toEqual({
+      instance: 'p-1',
+      store: { kind: 'disk', max_bytes: 268435456 },
+      routing: {
+        mode: 'offline',
+        delegated_routers: [],
+        dht_query_timeout_s: 3,
+        dht_max_providers: 32,
+        doh_endpoint: 'https://doh.invalid/dns-query',
+      },
+      gateway: { max_concurrent_requests: 8, request_queue_timeout_ms: 15000 },
+    });
+    expect(startRefusal(start1.params, { mode: 'socks5', ip: '127.0.0.1', port: 1 })).toBeNull();
+    expect(JSON.parse(node.buildInfoJson()).service.network).toEqual({
+      mode: 'socks5',
+      ip: '127.0.0.1',
+      port: 1,
+    });
+
+    // Tor moving changes nothing: the process keeps its policy.
+    tor.offer({ ip: '127.0.0.1', port: 9152 });
+    await settle();
+    expect(service.spawned).toHaveLength(1);
+
+    const res = await request();
+    expect(res.status).toBe(200);
+    expect(child().sent('ipfs.request')[0].params).toMatchObject({
+      instance: 'p-1',
+      path: `/ipfs/${CID}`,
+    });
+  });
+});
+
 describe('requests', () => {
   test("ipfs.request carries the plan's path, headers and headers_ms; the head is a Response", async () => {
     const body = bytes(300 * 1024);

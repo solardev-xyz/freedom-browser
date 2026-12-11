@@ -15,6 +15,9 @@
  *   `current()` is null, nothing starts, and IPFS stays `STARTING`. Nothing
  *   falls back to `direct`.
  *
+ * - **No way out** (`OFFLINE`), the process that serves saved pages while
+ *   IPFS is off (#30), whatever the profile's setting says.
+ *
  * Each instance's SOCKS5 credentials are the service's own (design 0007,
  * "Stream isolation"): `ipfs.start` carries none.
  *
@@ -124,6 +127,29 @@ const DIRECT = Object.freeze({
 });
 
 /**
+ * The policy of the process that serves saved pages while IPFS is off
+ * (#30): no way out. `--network` names no such policy, only `direct` or a
+ * proxy, and `direct` isn't one, even for an instance whose routing is
+ * `offline`:
+ * - the service's NAT64 discovery asks the system's DNS servers about
+ *   `ipv4only.arpa` for as long as a `direct` instance lives;
+ * - for a block the store lacks, offline routing looks nothing up, but the
+ *   instance still dials the providers the store remembers from an earlier
+ *   lookup, for the 5 minutes it keeps them.
+ *
+ * Under `socks5` there is no NAT64 discovery, and every dial goes through
+ * the proxy. So this one's proxy is an address nothing answers at: this
+ * computer's port 1 (`tcpmux`), where a dial is refused and nothing leaves
+ * the computer. The service's own gate holds the process to it on every OS,
+ * and its confinement (design 0010) in the kernel too on macOS, and on
+ * Linux from Landlock ABI 4.
+ */
+const OFFLINE = Object.freeze({
+  current: () => ({ mode: 'socks5', ip: '127.0.0.1', port: 1 }),
+  subscribe: () => () => {},
+});
+
+/**
  * The policy as `--network` takes it (freedom-core design 0007, "Spawn"):
  * `direct`, or `socks5:<ip>:<port>`, an IPv6 address in brackets.
  */
@@ -182,4 +208,5 @@ module.exports = {
   canonicalIp,
   reportsPolicy,
   DIRECT,
+  OFFLINE,
 };
