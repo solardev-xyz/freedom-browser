@@ -447,6 +447,7 @@ describe('identity-manager and the core (freedom-browser#651 review)', () => {
       overwrite: false,
       quickUnlock: true,
       userKnowsPassword: false,
+      passphrase: '',
     });
     expect(backend.createVault.mock.calls[0][2]).toEqual({ userKnowsPassword: true });
     const meta = JSON.parse(fs.readFileSync(path.join(dirs.identity, 'vault-meta.json'), 'utf-8'));
@@ -496,6 +497,7 @@ describe('identity-manager and the core (freedom-browser#651 review)', () => {
       invoke(IPC.IDENTITY_IMPORT_MNEMONIC, 'password123', 'abandon about')
     ).resolves.toEqual({
       success: true,
+      wallet: null,
     });
     backend.state.exists = false;
     await expect(
@@ -505,6 +507,110 @@ describe('identity-manager and the core (freedom-browser#651 review)', () => {
     });
     expect(backend.importVault.mock.calls[0][2].userKnowsPassword).toBe(true);
     expect(backend.createVault.mock.calls[0][2].userKnowsPassword).toBe(false);
+  });
+
+  // #1038: an import under a BIP-39 passphrase, and at a path.
+  describe('an import with a passphrase or a path', () => {
+    const PATH = "m/44'/60'/0'/0/2";
+    const WALLET = { index: 1000000, name: 'Wallet 2', address: '0xpath', type: 'mnemonic', path: PATH };
+
+    function load({ preview = { address: '0xpath', path: PATH, isMainWallet: false } } = {}) {
+      const backend = makeVaultBackendMock({ exists: false, unlocked: false });
+      backend.previewImport = jest.fn(async () => preview);
+      backend.accounts.addAtPath = jest.fn(async () => WALLET);
+      backend.accounts.setActive = jest.fn(async () => {});
+      const { mod } = setup(backend);
+      const { ipcMain } = require('electron');
+      mod.registerIdentityIpc();
+      const IPC = require('../shared/ipc-channels');
+      const invoke = (channel, ...args) => ipcMain.handlers.get(channel)({}, ...args);
+      const importing = (options) =>
+        invoke(IPC.IDENTITY_IMPORT_MNEMONIC, 'password123', 'abandon about', true, options);
+      const previewing = (options) =>
+        invoke(IPC.IDENTITY_PREVIEW_IMPORT, 'abandon about', options);
+      return { backend, importing, previewing };
+    }
+
+    test('the passphrase goes to the core as typed, and nothing else of the chrome\'s does', async () => {
+      const { backend, importing } = load();
+      await expect(
+        importing({ passphrase: ' Secret ', quickUnlock: true, overwrite: true })
+      ).resolves.toEqual({ success: true, wallet: null });
+      expect(backend.importVault).toHaveBeenCalledWith('password123', 'abandon about', {
+        overwrite: false,
+        quickUnlock: false,
+        userKnowsPassword: true,
+        passphrase: ' Secret ',
+      });
+      expect(backend.previewImport).not.toHaveBeenCalled();
+    });
+
+    test('the account at the path is added and made active', async () => {
+      const { backend, importing } = load();
+      await expect(importing({ passphrase: 'x', path: PATH })).resolves.toEqual({
+        success: true,
+        wallet: WALLET,
+      });
+      expect(backend.previewImport).toHaveBeenCalledWith('abandon about', {
+        passphrase: 'x',
+        path: PATH,
+      });
+      expect(backend.accounts.addAtPath).toHaveBeenCalledWith('', PATH, null);
+      expect(backend.accounts.setActive).toHaveBeenCalledWith(1000000, null);
+    });
+
+    test("the main wallet's own path adds nothing", async () => {
+      const { backend, importing } = load({
+        preview: { address: '0xuser', path: "m/44'/60'/0'/0/0", isMainWallet: true },
+      });
+      await expect(importing({ path: "m/44'/60'/0'/0/0" })).resolves.toEqual({
+        success: true,
+        wallet: null,
+      });
+      expect(backend.accounts.addAtPath).not.toHaveBeenCalled();
+    });
+
+    test('a path the core refuses stops the import before anything is written', async () => {
+      const { backend, importing, previewing } = load();
+      backend.previewImport.mockRejectedValue(new Error("Enter a path like m/44'/60'/0'/0/0"));
+      const refused = { success: false, error: "Enter a path like m/44'/60'/0'/0/0" };
+      await expect(importing({ path: 'm/44' })).resolves.toEqual(refused);
+      await expect(previewing({ path: 'm/44' })).resolves.toEqual(refused);
+      expect(backend.importVault).not.toHaveBeenCalled();
+    });
+
+    test('once the vault is written, a failure of the path account is reported beside it', async () => {
+      const { backend, importing } = load();
+      jest.spyOn(console, 'error').mockImplementation(() => {});
+      backend.accounts.setActive.mockRejectedValueOnce(new Error('disk full'));
+      await expect(importing({ path: PATH })).resolves.toEqual({
+        success: true,
+        wallet: WALLET,
+        pathAccountError: { path: PATH, added: true, message: 'disk full' },
+      });
+      backend.accounts.addAtPath.mockRejectedValueOnce(new Error('disk full'));
+      await expect(importing({ path: PATH })).resolves.toEqual({
+        success: true,
+        wallet: null,
+        pathAccountError: { path: PATH, added: false, message: 'disk full' },
+      });
+    });
+
+    test('the preview answers the address, with no vault', async () => {
+      const { backend, previewing } = load();
+      await expect(previewing({ passphrase: 'x', path: PATH })).resolves.toEqual({
+        success: true,
+        address: '0xpath',
+        path: PATH,
+        isMainWallet: false,
+      });
+      await previewing();
+      expect(backend.previewImport).toHaveBeenLastCalledWith('abandon about', {
+        passphrase: '',
+        path: null,
+      });
+      expect(backend.importVault).not.toHaveBeenCalled();
+    });
   });
 
   // Design 0013, PRF-2b: Quick Setup's vault comes with quick unlock's

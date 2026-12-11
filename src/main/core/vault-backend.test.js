@@ -749,6 +749,86 @@ describe('vaultBackend', () => {
     expect(core.calls).toHaveLength(0);
   });
 
+  // freedom-browser #1107: the passphrase is part of the seed.
+  test("an import's passphrase goes as typed, in the request and in its reconcile; none sends none", async () => {
+    let lose = true;
+    const core = new FakeCore((method) => {
+      if (method === 'vault.status') return { exists: false, fingerprint: null };
+      if (method === 'vault.import' && lose) throw coreError('core_unavailable', 'The core exited');
+      if (method === 'vault.reconcile') return { status: 'committed', addresses: {} };
+      return { addresses: {} };
+    });
+    const { vaultBackend } = load(core);
+    const passphrase = ' Trezör ';
+    await vaultBackend.importVault('password1', 'abandon about', { passphrase });
+    lose = false;
+    await vaultBackend.importVault('password1', 'abandon about');
+    expect(
+      core.calls
+        .filter(({ method }) => method !== 'vault.status')
+        .map(({ method, params }) => [method, params.passphrase_b64])
+    ).toEqual([
+      ['vault.import', b64(passphrase)],
+      ['vault.reconcile', b64(passphrase)],
+      ['vault.import', undefined],
+    ]);
+  });
+
+  test('a passphrase that would be encoded as another one is refused, with nothing sent', async () => {
+    const core = new FakeCore(() => ({}));
+    const { vaultBackend } = load(core);
+    for (const passphrase of ['a' + String.fromCharCode(0xd800), 7, null]) {
+      const refused = { message: 'Passphrase contains a character that cannot be used' };
+      await expect(
+        vaultBackend.importVault('password1', 'abandon about', { passphrase })
+      ).rejects.toMatchObject(refused);
+      await expect(
+        vaultBackend.previewImport('abandon about', { passphrase })
+      ).rejects.toMatchObject(refused);
+    }
+    expect(core.calls).toEqual([]);
+  });
+
+  test('the same words under another passphrase are another import, not the one a lost reply committed', async () => {
+    let up = false;
+    const core = new FakeCore((method) => {
+      if (method === 'vault.status') return { exists: false, fingerprint: null };
+      if (method === 'vault.import') throw coreError('core_unavailable', 'The core exited');
+      if (method === 'vault.reconcile') {
+        if (!up) throw coreError('core_unavailable', 'The core is not running');
+        return { status: 'committed', addresses: { user_wallet: '0xtrezor' } };
+      }
+      return {};
+    });
+    const { vaultBackend } = load(core);
+    const importing = (passphrase) =>
+      vaultBackend.importVault('password1', 'abandon about', { passphrase });
+    await expect(importing('TREZOR')).rejects.toMatchObject({ code: 'core_unavailable' });
+    up = true;
+    await importing('trezor');
+    // The second was sent on its own.
+    expect(
+      core.calls.filter(({ method }) => method === 'vault.import').map(({ params }) => params.passphrase_b64)
+    ).toEqual([b64('TREZOR'), b64('trezor')]);
+  });
+
+  test('previewImport: the address at a path or the main wallet\'s, its members only when given', async () => {
+    const core = new FakeCore(() => ({ address: '0xA', path: "m/44'/60'/0'/0/2", main_wallet: false }));
+    const { vaultBackend } = load(core);
+    const path = "m/44'/60'/0'/0/2";
+    await expect(
+      vaultBackend.previewImport('abandon about', { passphrase: 'TREZOR', path })
+    ).resolves.toEqual({ address: '0xA', path, isMainWallet: false });
+    await vaultBackend.previewImport('abandon about');
+    expect(core.calls.map(({ method, params }) => [method, params])).toEqual([
+      [
+        'keys.preview_import',
+        { mnemonic_b64: b64('abandon about'), passphrase_b64: b64('TREZOR'), path },
+      ],
+      ['keys.preview_import', { mnemonic_b64: b64('abandon about') }],
+    ]);
+  });
+
   test('a lost create reply is reconciled and installs', async () => {
     let created = false;
     const core = new FakeCore((method, params) => {
@@ -1461,6 +1541,7 @@ describe('vaultBackend', () => {
     );
     await vaultBackend.phone.sent({ job: 'j', sender: 7 });
     await vaultBackend.phone.result({ job: 'j', sender: 7, result: null });
+    await vaultBackend.previewImport('abandon about');
     await vaultBackend.quickUnlockStatus();
     await vaultBackend.quickUnlockEnroll('password2');
     await vaultBackend.quickUnlock();

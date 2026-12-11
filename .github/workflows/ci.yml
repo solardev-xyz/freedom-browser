@@ -2330,7 +2330,9 @@ jobs:
       # transaction and message from the approvals document's waiting state.
       # `wallet-derivation-path.spec.js` (#1039) adds accounts at preset and
       # custom derivation paths with a real vault, and keeps reserved paths
-      # refused.
+      # refused. `wallet-passphrase.spec.js` (#1038) creates and imports seeds
+      # with a BIP-39 passphrase through the real onboarding screens and checks
+      # the keys against ethers.
       # The anvil-backed Safe specs run in `e2e-safe` below.
       # `ledger-hash-only-notice.spec.js` (freedom-core design 0016, Q23;
       # LDG-3's PR 11) renders a Ledger's hash-only warning over a tab in the
@@ -2354,7 +2356,8 @@ jobs:
             test-e2e/send-intent-retry.spec.js \
             test-e2e/held-payments.spec.js \
             test-e2e/publish-text-shortcut.spec.js \
-            test-e2e/wallet-derivation-path.spec.js
+            test-e2e/wallet-derivation-path.spec.js \
+            test-e2e/wallet-passphrase.spec.js
 
       # ── was the `e2e-safe` job ──
       # Safe (multi-owner account) lifecycle through the real UI against an anvil

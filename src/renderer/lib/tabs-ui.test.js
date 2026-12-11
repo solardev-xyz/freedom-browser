@@ -656,7 +656,8 @@ describe('tabs ui behavior', () => {
     mod.setTabStripProjection({ container: createElement('div'), tabIds: [only.id] });
     mod.closeTab(only.id);
     const provider = await import('./dapp-provider.js');
-    expect(provider.getActiveWebview()).toBeNull();
+    // No page in front, for the chrome's connection banners.
+    expect(provider.getActivePageUrl()).toBe('');
     expect(mod.getTabs()).toHaveLength(0);
     expect(electronAPI.closeWindow).not.toHaveBeenCalled();
     mod.setTabStripProjection();

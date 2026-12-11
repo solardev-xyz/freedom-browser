@@ -220,23 +220,70 @@ async function createNewVault(password, strength = 256, userKnowsPassword = true
  * @param {string} password - User's password
  * @param {string} mnemonic - The mnemonic to import
  * @param {boolean} userKnowsPassword - Whether the user knows the password (false for Quick Setup)
- * @param {{quickUnlock?: boolean}} [options] - `quickUnlock`: Quick Setup's
- *   vault, created with quick unlock's credential in the core (design 0013)
- * @returns {Promise<void>}
+ * @param {Object} [options]
+ * @param {boolean} [options.quickUnlock] - Quick Setup's vault, created with
+ *   quick unlock's credential in the core (design 0013)
+ * @param {string} [options.passphrase] - BIP-39 passphrase, as typed ('' for none)
+ * @param {string|null} [options.path] - Also add the account at this path and make it active
+ * @returns {Promise<{wallet: Object|null, pathAccountError?: {path: string, added: boolean, message: string}}>}
+ *   `wallet` is the account added at `path` (null if none was needed or it
+ *   failed); `pathAccountError` says why, when the vault was saved but adding
+ *   or activating that account failed. Only failures before the vault is
+ *   written reject.
  */
 async function importExistingMnemonic(
   password,
   mnemonic,
   userKnowsPassword = true,
-  { quickUnlock = false } = {}
+  { quickUnlock = false, passphrase = '', path: walletPath = null } = {}
 ) {
+  // Checked before anything is written: an import can't be repeated once the
+  // vault exists.
+  const pathWallet =
+    walletPath === null ? null : await previewImport(mnemonic, { passphrase, path: walletPath });
+
   // The vault and its vault-meta.json, written by the core as one operation.
   await vaultBackend.importVault(password, mnemonic, {
     overwrite: false,
     quickUnlock,
     userKnowsPassword,
+    passphrase,
   });
   console.log('[IdentityManager] Mnemonic imported to vault');
+
+  // The first account of most schemes is the main wallet, which already exists.
+  if (!pathWallet || pathWallet.isMainWallet) return { wallet: null };
+  // The vault is saved and unlocked by now, and an import can't be repeated
+  // once it exists. So a failure from here on is not an import failure: the
+  // import is reported as done, with what went wrong for the extra account,
+  // which can still be added from the wallet's account list.
+  let wallet = null;
+  try {
+    wallet = await addWalletAtPath('', pathWallet.path);
+    await setActiveWalletIndex(wallet.index);
+    return { wallet };
+  } catch (err) {
+    console.error('[IdentityManager] Imported, but the path account failed:', err.message);
+    return {
+      wallet,
+      pathAccountError: { path: pathWallet.path, added: wallet !== null, message: err.message },
+    };
+  }
+}
+
+/**
+ * The address an import would give, shown before anything is saved. It's the
+ * only check on a passphrase, because every string gives a valid wallet.
+ * Public data only; the core keeps nothing of it.
+ *
+ * @param {string} mnemonic
+ * @param {Object} [options]
+ * @param {string} [options.passphrase] - BIP-39 passphrase, as typed ('' for none)
+ * @param {string|null} [options.path] - Invalid or reserved paths throw
+ * @returns {Promise<{address: string, path: string, isMainWallet: boolean}>}
+ */
+async function previewImport(mnemonic, { passphrase = '', path: walletPath = null } = {}) {
+  return vaultBackend.previewImport(mnemonic, { passphrase, path: walletPath });
 }
 
 /**
@@ -1764,6 +1811,11 @@ function repairIdentityFiles() {
   }
 }
 
+/** What the chrome may ask of an import: a passphrase and a path, no more. */
+function importOptionsFrom(options) {
+  return { passphrase: options?.passphrase ?? '', path: options?.path ?? null };
+}
+
 /**
  * The renderer's `userKnowsPassword` for a new vault (its setup choice),
  * which the core writes into vault-meta.json and requires as a boolean:
@@ -1811,15 +1863,29 @@ function registerIdentityIpc() {
   // Import mnemonic
   ipcMain.handle(
     IPC.IDENTITY_IMPORT_MNEMONIC,
-    async (_event, password, mnemonic, userKnowsPassword) => {
+    async (_event, password, mnemonic, userKnowsPassword, options) => {
       try {
-        await importExistingMnemonic(password, mnemonic, knowsPasswordFrom(userKnowsPassword));
-        return { success: true };
+        const result = await importExistingMnemonic(
+          password,
+          mnemonic,
+          knowsPasswordFrom(userKnowsPassword),
+          importOptionsFrom(options)
+        );
+        return { success: true, ...result };
       } catch (err) {
         return { success: false, error: err.message };
       }
     }
   );
+
+  // The address an import would give, before anything is saved
+  ipcMain.handle(IPC.IDENTITY_PREVIEW_IMPORT, async (_event, mnemonic, options) => {
+    try {
+      return { success: true, ...(await previewImport(mnemonic, importOptionsFrom(options))) };
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
+  });
 
   // Get vault metadata (setup type, etc.), the core's file; null without
   // one, or when the core can't answer (as an unreadable file read before).
@@ -2069,6 +2135,7 @@ module.exports = {
   isVaultUnlocked,
   createNewVault,
   importExistingMnemonic,
+  previewImport,
   unlockVault,
   quickUnlockVault,
   lockVault,
