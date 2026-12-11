@@ -3,8 +3,9 @@
 **Spec version:** `1.0` (the `specVersion` returned by `swarm_getCapabilities`)
 
 `window.swarm` lets a web page publish to Swarm, read and write chunks and
-feeds, sign with a publisher identity, and send and receive PSS/GSOC
-messages, all through the user's own Swarm node, with per-origin consent.
+feeds, sign with a publisher identity, agree keys with the site's own
+encryption key, and send and receive PSS/GSOC messages, all through the
+user's own Swarm node, with per-origin consent.
 
 It is the only way a page reaches the node. Requests from web content to the
 node's local HTTP API (`localhost:1633` and the port Freedom actually runs it
@@ -77,7 +78,8 @@ A request that has had no answer is rejected with
 
 - **300 s** for `swarm_publish*`, `swarm_send*`, `swarm_createFeed`,
   `swarm_updateFeed`, `swarm_writeFeedEntry`, `swarm_writeSingleOwnerChunk`,
-  `swarm_getSigningIdentity`, `swarm_getMessagingIdentity` and
+  `swarm_getSigningIdentity`, `swarm_getEncryptionKey`,
+  `swarm_deriveSharedSecrets`, `swarm_getMessagingIdentity` and
   `swarm_subscribe` (these may wait on a consent prompt or a node write),
   and `swarm_readData` (a blob of several MiB fetched from the network);
 - **60 s** for everything else, including `swarm_requestAccess`.
@@ -170,7 +172,7 @@ wait: it reports `node-not-ready` until the node is back.
 | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `invalid_params`                                                                                                | Any (generic shape error)                                                                                                |
 | `unsupported_option` (+ `data.option`)                                                                          | Methods that take `options`: it must be absent or `{}`; `swarm_subscribe` `history` on a node without the mailbox        |
-| `payload_too_large` (+ `limit`, `actual`)                                                                       | Publish, chunk, feed-entry and message writes (an empty `swarm_writeFeedEntry` has neither `limit` nor `actual`)         |
+| `payload_too_large` (+ `limit`, `actual`)                                                                       | Publish, chunk, feed-entry and message writes, `swarm_deriveSharedSecrets` (an empty feed entry has neither field)       |
 | `data_too_large` (+ `limit`, `actual`)                                                                          | `swarm_readData`, `swarm_readFeedEntry` (`actual` only when the node declared the size)                                  |
 | `missing_content_type`                                                                                          | `swarm_publishData`                                                                                                      |
 | `empty_files`, `too_many_files`, `invalid_path`, `duplicate_path`, `invalid_index_document`                     | `swarm_publishFiles`                                                                                                     |
@@ -179,6 +181,7 @@ wait: it reports `node-not-ready` until the node is back.
 | `chunk_not_found`, `chunk_type_mismatch`                                                                        | Chunk reads, `swarm_readData`                                                                                            |
 | `invalid_feed_name`, `invalid_topic`, `feed_not_found`, `feed_empty`, `entry_not_found`, `index_already_exists` | Feed methods                                                                                                             |
 | `invalid_topic`, `invalid_recipient`, `invalid_target`, `invalid_payload`, `invalid_address`, `invalid_kind`    | Messaging methods                                                                                                        |
+| `invalid_public_key` (+ `index` when one key of the list is at fault)                                           | `swarm_deriveSharedSecrets`                                                                                              |
 | `too_many_subscriptions` (+ `limit`)                                                                            | `swarm_subscribe`                                                                                                        |
 | `rate_limited`                                                                                                  | Permission-free reads (+ `windowMs`, `maxRequests`, `maxBytes`), new GSOC topics (+ `limit`, `windowMs`, `retryAfterMs`) |
 
@@ -220,14 +223,16 @@ an ENS name.
 |                | `swarm_getUploadStatus`                                                                                                              | connection                   | never                                                                                                                              |
 | **Publish**    | `swarm_publishData`, `swarm_publishFiles`, `swarm_publishChunk`, `swarm_publishSingleOwnerChunk`                                     | connection                   | every call, unless "always allow" (`autoApprove.publish`)                                                                          |
 | **Feeds**      | `swarm_createFeed`, `swarm_updateFeed`, `swarm_writeFeedEntry`                                                                       | connection + feed grant      | the first call grants the tier and picks the identity; later calls prompt unless `autoApprove.feeds`                               |
-| **Signing**    | `swarm_getSigningIdentity`, `swarm_writeSingleOwnerChunk`                                                                            | connection + feed grant      | as Feeds, with `autoApprove.signing`                                                                                               |
+| **Signing**    | `swarm_getSigningIdentity`, `swarm_writeSingleOwnerChunk`, `swarm_getEncryptionKey`, `swarm_deriveSharedSecrets`                     | connection + feed grant      | as Feeds, with `autoApprove.signing`                                                                                               |
 | **Messaging**  | `swarm_getMessagingIdentity`, `swarm_subscribe`, `swarm_sendPss`, `swarm_sendGsoc`                                                   | connection + messaging grant | the first call grants the tier; sends prompt every time unless `autoApprove.messaging`; identity and subscribe do not prompt again |
 |                | `swarm_unsubscribe`                                                                                                                  | connection                   | never                                                                                                                              |
 
 Notes:
 
 - Feeds and Signing share **one** feed grant; they differ only in which
-  auto-approve flag skips the per-call prompt.
+  auto-approve flag skips the per-call prompt. The encryption key methods are
+  in the Signing tier: `autoApprove.signing` covers them too, and their
+  prompt names the encryption key instead of the publisher identity.
 - A feed or signing call while the identity vault is locked asks the user to
   unlock it first (the unlock prompt names the site); then the feed prompt
   shows, unless the site's rule answers. The feed prompt shows the site's
@@ -321,10 +326,10 @@ Feed and SOC writes are signed with the origin's **active publisher
 identity**, which the user picks in the first feeds/signing prompt and can
 change in Settings. Two kinds exist (`identityMode`):
 
-| `identityMode` | Key                                                                                                  | Linkable across origins?                      |
-| -------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------- |
-| `app-scoped`   | A dedicated key derived from the user's vault at `m/44'/73406'/{index}'/0/0`, one index per identity | No                                            |
-| `bee-wallet`   | The Swarm node's wallet key                                                                          | Yes: every origin using it shares the address |
+| `identityMode` | Key                                                                                | Linkable across origins?                      |
+| -------------- | ---------------------------------------------------------------------------------- | --------------------------------------------- |
+| `app-scoped`   | A dedicated key derived from the vault's recovery phrase for this site (see below) | No                                            |
+| `bee-wallet`   | The Swarm node's wallet key                                                        | Yes: every origin using it shares the address |
 
 Both keys sign nothing but Swarm chunks. The user's Ethereum accounts are
 not publisher identities: an account also answers a site's `personal_sign`,
@@ -358,10 +363,53 @@ back to another key, which would be another owner and so another feed.
   so under one a page can only publish a chunk already signed for the
   network.
 
+**App-scoped keys.** A site's app-scoped identities are numbered `n = 0, 1,
+2, …`, and each key is derived from the recovery phrase and the site, the
+recipe the Swarm provider SWIP specifies: path `m/44'/73406'/{a}'/{b}'/{c}'/{n}'`,
+where `a`, `b` and `c` are the first three big-endian 32-bit words of
+`SHA-256("swarm-provider/publisher-key/v1\n" + permissionKey)`, each with its
+top bit cleared. Restoring the recovery phrase (on another device, or after
+reinstalling without the profile) gives a site the same keys again, so its
+feeds can still be updated and others still see the same author. Each such
+identity stores its site and number (`siteKey: { site, index }`), so the key
+does not depend on how a later version normalizes the address. Identities
+created before this recipe keep their counter-numbered keys
+(`m/44'/73406'/{publisherKeyIndex}'/0/0`); those can't be restored from the
+phrase alone. Like the site encryption key, these keys follow the permission
+key, so a redeployed `bzz://<ref>` site gets new ones. They come from the
+whole BIP-39 seed, passphrase included, the same seed the wallet uses: a
+wallet with a passphrase has its own site keys, and restoring them needs the
+phrase and the passphrase. With no passphrase they are exactly the SWIP's.
+
 Messaging is different: PSS decrypts with the **node's** key, so
 `swarm_getMessagingIdentity` always reports `identityMode: 'bee-wallet'`, and
 the PSS public key is the same for every origin. GSOC writes are signed with a
 key mined from the topic, not with any user identity.
+
+### Site encryption key
+
+Each site also has an **encryption key** of its own: a secp256k1 key used
+only for key agreement (`swarm_getEncryptionKey`,
+`swarm_deriveSharedSecrets`), never for signing.
+
+- It is the same whatever publisher identity the site signs with, and **no
+  other site has it**, also when sites share the `bee-wallet` identity. Key
+  agreement on a shared identity would let any site with signing access read
+  what was encrypted to another, so that key is never used for it.
+- It is derived from the vault's recovery phrase at
+  `m/44'/73407'/{a}'/{b}'/{c}'`, where `a`, `b` and `c` are the first three
+  big-endian 32-bit words of
+  `SHA-256("swarm-provider/encryption-key/v1\n" + permissionKey)`,
+  each with its top bit cleared. Restoring the recovery phrase restores the
+  key on any device, with nothing else to back up. The label is
+  vendor-neutral so that the recipe can be standardised with the Swarm
+  provider API, and other browsers derive the same key from the same phrase.
+- It follows the **permission key**. A `bzz://<ref>` origin changes with every
+  redeploy, and so does its key: serve an app that encrypts under an ENS name
+  or a feed manifest, or it cannot read what was encrypted to it before.
+- Disconnecting does not change it, and nothing can rotate it. Rotate group
+  keys with envelope encryption on top of it.
+- Using it needs the identity vault to be unlocked.
 
 ## Origin isolation guarantees
 
@@ -403,6 +451,7 @@ Reported by `swarm_getCapabilities` under `limits`:
 | `maxMessageBytes`      | 4000            | `swarm_sendPss`, `swarm_sendGsoc`                                                    |
 | `maxTargetDepth`       | 3 bytes         | `swarm_sendPss` `targets`                                                            |
 | `maxSubscriptions`     | 32 per origin   | `swarm_subscribe`                                                                    |
+| `maxSharedSecretKeys`  | 256 per call    | `swarm_deriveSharedSecrets` `publicKeys`                                             |
 
 Not reported there:
 
@@ -484,17 +533,23 @@ it serves a [permission manifest](#permission-manifests):
   reason: null | 'not-connected' | 'node-stopped' | 'node-not-ready'
              | 'ultra-light-mode' | 'no-usable-stamps',
   publisherIdentityModes: ['app-scoped', 'bee-wallet'],
-  features: ['messaging'],
-  extensions: { publisherSigning: true, pageSignedSingleOwnerChunks: true,
+  features: ['messaging', 'encryption-key'],
+  extensions: { publisherSigning: true, encryptionKey: true,
+                pageSignedSingleOwnerChunks: true,
                 pssHistory: boolean },  // the node has the PSS mailbox
   limits: { maxDataBytes, maxFilesBytes, maxFileCount, maxPathBytes,
             maxChunkPayloadBytes, maxMessageBytes, maxTargetDepth,
-            maxSubscriptions }
+            maxSubscriptions, maxSharedSecretKeys }
 }
 ```
 
 `reason` is `not-connected` whenever the origin is not connected, regardless
 of node state.
+
+`features` names the extensions a page can rely on, as the Swarm provider
+SWIP does: `messaging` (PSS and GSOC) and `encryption-key` (the
+[site encryption key](#site-encryption-key)). Detect extensions there;
+`extensions` holds flags specific to Freedom.
 
 ### Publishing
 
@@ -700,6 +755,66 @@ The address (`owner`, checksummed with `0x`) that `swarm_writeSingleOwnerChunk`
 and newly created feeds will be signed with, and its kind. Does not need the
 node to be running. This is the way to obtain the signing grant before the
 first write.
+
+### Encryption key
+
+Key agreement with the site's [encryption key](#site-encryption-key). Pages
+encrypt and decrypt themselves (for example HKDF and AES-GCM with WebCrypto);
+the private key never leaves Freedom.
+
+#### `swarm_getEncryptionKey` → `{ publicKey, curve: 'secp256k1' }` (signing tier)
+
+The site's compressed public key (66 hex). Publish it, for example in one of
+the site's feeds, so others can encrypt to it. Does not need the node to be
+running.
+
+#### `swarm_deriveSharedSecrets { publicKeys, options? }` → `{ sharedSecrets }` (signing tier)
+
+ECDH between the site's key and each of 1–256 public keys (compressed, 66
+hex, or uncompressed, 130 hex starting `04`; `0x` optional). Returns, in the
+same order, each shared point's x coordinate as 64 hex: the same value the
+other side gets from its private key and the site's public key. One call is
+one prompt, so wrap a group key for every member in one call.
+
+Use it as key material, not as a key: derive keys from it with a KDF and a
+context of your own. A key that is not a point on secp256k1 is
+`invalid_public_key` with its `index`. The whole list is checked before the
+prompt: a request that would be refused (no keys, more than 256, a malformed
+or off-curve key) gets its `-32602` without one.
+
+It also lets a page use Swarm's access control (ACT) with the site's key,
+building and reading the grantee data itself with the chunk methods. Bee and
+Ant derive ACT keys as `keccak256(x ‖ nonce)` (nonce `0x00` for the lookup
+key, `0x01` for the access-key decryption key), where `x` is this value
+**with its leading zero bytes removed**, as Go's `big.Int.Bytes()` encodes it
+(about one key in 256 has one). Ant's `crates/ant-crypto/src/act.rs` documents
+the full scheme.
+
+For example, one AES key per member from one prompt (`hexToBytes` is a
+helper of your own):
+
+```javascript
+const { sharedSecrets } = await window.swarm.deriveSharedSecrets({ publicKeys: memberKeys });
+const memberAesKeys = await Promise.all(
+  sharedSecrets.map(async (secret) => {
+    const material = await crypto.subtle.importKey('raw', hexToBytes(secret), 'HKDF', false, [
+      'deriveKey',
+    ]);
+    return crypto.subtle.deriveKey(
+      {
+        name: 'HKDF',
+        hash: 'SHA-256',
+        salt: new Uint8Array(32),
+        info: new TextEncoder().encode('my-app/member-key/v1'),
+      },
+      material,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt']
+    );
+  })
+);
+```
 
 ### Messaging
 
