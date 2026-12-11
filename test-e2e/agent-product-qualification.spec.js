@@ -1954,9 +1954,10 @@ test('privileged capability: declining an Agent wallet request is final and reco
 
   await expect(window.locator('#agent-run-status')).toHaveText('Complete', { timeout: 15_000 });
   await expect(window.locator('.agent-tool-item').last()).toContainText('Wallet request declined');
-  expect(
-    await guestValue(window, 'document.querySelector("#connection-status").textContent')
-  ).toBe('Connection rejected 4001');
+  // The page hears of the decline asynchronously, so poll rather than read once.
+  await expect
+    .poll(() => guestValue(window, 'document.querySelector("#connection-status").textContent'))
+    .toBe('Connection rejected 4001');
   expect((await window.locator('#agent-output').textContent()) || '').toContain(
     'left it disconnected'
   );
