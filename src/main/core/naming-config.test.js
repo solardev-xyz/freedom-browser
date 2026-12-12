@@ -138,6 +138,28 @@ describe('the snapshot', () => {
     ]);
   });
 
+  // cored 0.44.0 refuses a naming snapshot whose RPC entries name a provider
+  // for some and not the others: one left out would count as a provider of
+  // its own (freedom-core #665). Main names one for every entry, past the
+  // 64 the core takes too.
+  test('every RPC entry names its provider, as the core reads the snapshot', () => {
+    const base = sources();
+    const urls = [
+      'not a url',
+      'https://a.example',
+      'https://a.example/',
+      'http://localhost:8545',
+      ...Array.from({ length: MAX_RPC_ENDPOINTS }, (_, i) => `https://n${i}.example`),
+    ];
+    const snapshot = buildSnapshot(new EndpointReferences(), {
+      ...base,
+      ens: { ...base.ens, getEffectiveRpcEndpoints: () => urls },
+    });
+    const { rpc } = JSON.parse(JSON.stringify(snapshot));
+    expect(rpc).toHaveLength(MAX_RPC_ENDPOINTS);
+    for (const e of rpc) expect(Number.isSafeInteger(e.provider) && e.provider >= 0).toBe(true);
+  });
+
   test('only the quorum fields today reads go, renamed, their values raw', () => {
     expect(wireQuorum({ k: '4', timeoutMs: 'x', anchorTtlMs: 1, extra: true })).toEqual({
       k: '4',

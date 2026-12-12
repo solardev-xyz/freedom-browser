@@ -3,9 +3,10 @@
 // A quorum counts providers, not URL strings. Two URLs that reach one
 // provider would let it agree with itself and have its answer labelled
 // verified: a trailing slash, two paths, two API keys, or `localhost` and
-// `127.0.0.1`. freedom-core's router merges only equal endpoint references,
-// one per (chain, URL), so main lists each provider once before it counts
-// or references them (design 0005, Configuration: `endpoint-dedup`).
+// `127.0.0.1`. freedom-core knows endpoints only by reference, one per
+// (chain, URL), so main names the provider each one reaches
+// (`providerNumbers`, #1097): the core's quorums count each provider once,
+// and Direct keeps every URL to fail over to.
 //
 // Two URLs are one provider when:
 // - they name the same host, whatever their scheme, port, path, query or

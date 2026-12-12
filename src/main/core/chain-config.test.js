@@ -316,6 +316,47 @@ describe('the snapshot', () => {
         entry(ref, 'https://b.example', 1),
       ]);
     });
+
+    // cored 0.44.0 refuses a chain whose RPC entries name a provider for
+    // some and not the others: one left out would count as a provider of
+    // its own (freedom-core #665). Main names one for every entry.
+    test('every entry of every chain names its provider, as the core reads the snapshot', () => {
+      const urls = [
+        'https://mine.example/rpc',
+        'not a url',
+        'https://a.example',
+        'https://a.example/',
+        'http://localhost:8545',
+        'https://gnosis.drpc.org',
+        'https://b.example',
+      ];
+      const base = registry();
+      const withGnosis = registry({
+        getEndpoints: (chainId, role) =>
+          String(chainId) === '100' && role === 'rpc' ? urls : base.getEndpoints(chainId, role),
+      });
+      const filters = [
+        undefined,
+        // A provider's first URL and another provider's only one left out.
+        (_chainId, url) => url !== 'https://a.example' && url !== 'https://b.example',
+      ];
+      for (const allows of filters) {
+        const snapshot = buildChainSnapshot(
+          new ChainReferences(),
+          sources({ registry: withGnosis }),
+          { allows }
+        );
+        const { chains } = JSON.parse(JSON.stringify(snapshot));
+        expect(chains.find((chain) => chain.chain_id === 100).rpc).toHaveLength(
+          allows ? urls.length - 2 : urls.length
+        );
+        for (const chain of chains) {
+          for (const e of chain.rpc) {
+            expect(Number.isSafeInteger(e.provider) && e.provider >= 0).toBe(true);
+          }
+        }
+      }
+    });
   });
 
   test("the quorum's raw values for k, m and timeoutMs, own ones only", () => {
