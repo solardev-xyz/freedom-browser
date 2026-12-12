@@ -693,7 +693,7 @@ describe('navigation-utils', () => {
     // and, since cored 0.42.0, two waves judged together below M
     // (`cross-wave-agreement-below-m`) agree on two or more. These are the
     // core's trust objects for those scenarios in freedom-core's
-    // vectors/naming-replay.json, at the pinned f10bb68d.
+    // vectors/naming-replay.json, at the pinned c17a2ad3.
     describe('unverified: counts the RPCs that agreed', () => {
       const block = { number: 19999992 };
       const rows = async (trust) => {
