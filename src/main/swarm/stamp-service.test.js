@@ -45,12 +45,17 @@ describe('stamp-service', () => {
         depth: 22,
         usable: true,
         pending: false,
+        propagating: false,
+        expired: false,
         isMutable: true,
         sizeBytes: 7_730_000_000,
         remainingBytes: 5_758_850_000,
         usagePercent: 26,
         ttlSeconds: 2592000,
         expiresApprox: null,
+        relay: null,
+        fullness: 0.255,
+        stampedChunks: null,
       });
     });
 
@@ -83,40 +88,100 @@ describe('stamp-service', () => {
         depth: 41,
         usable: true,
         pending: false,
+        propagating: false,
+        expired: false,
         isMutable: false,
         sizeBytes: 0,
         remainingBytes: 0,
         usagePercent: 0,
         ttlSeconds: 0,
         expiresApprox: null,
+        relay: null,
+        fullness: 0,
+        stampedChunks: null,
       });
     });
 
     // These batches look alike in their normalized fields; the node's raw
-    // entry (its exists, propagating and batchTTL) decides.
+    // entry (its exists, propagating and batchTTL) decides. `propagating` is
+    // the strict read (the node says so); `expired` comes from the raw TTL
+    // and `exists`, never from the duration (main's #1416).
     test.each([
       [
         'propagating (Ant v0.5.52+)',
         { usable: false, propagating: true, exists: true, batchTTL: 2592000 },
-        true,
+        { pending: true, propagating: true, expired: false },
+      ],
+      [
+        'propagating, not yet on chain',
+        { usable: false, propagating: true, exists: false, batchTTL: 0 },
+        { pending: true, propagating: true, expired: false },
       ],
       [
         'rejected by peers',
         { usable: false, propagating: false, exists: true, batchTTL: 2592000 },
-        false,
+        { pending: false, propagating: false, expired: false },
       ],
-      ['expired', { usable: false, propagating: false, exists: true, batchTTL: 0 }, false],
-      ['not on chain', { usable: false, propagating: false, exists: false, batchTTL: -1 }, false],
+      [
+        'expired',
+        { usable: false, propagating: false, exists: true, batchTTL: 0 },
+        { pending: false, propagating: false, expired: true },
+      ],
+      [
+        'not on chain',
+        { usable: false, propagating: false, exists: false, batchTTL: -1 },
+        { pending: false, propagating: false, expired: true },
+      ],
       [
         'awaiting confirmations (no flag)',
         { usable: false, exists: true, batchTTL: 2592000 },
-        true,
+        { pending: true, propagating: false, expired: false },
       ],
-      ['expired (no flag)', { usable: false, exists: true, batchTTL: 0 }, false],
-      ['not on chain (no flag)', { usable: false, exists: false, batchTTL: -1 }, false],
-    ])('a not-usable batch the node reports as %s: pending is %s', (_, raw, pending) => {
+      [
+        'expired (no flag)',
+        { usable: false, exists: true, batchTTL: 0 },
+        { pending: false, propagating: false, expired: true },
+      ],
+      [
+        'not on chain (no flag)',
+        { usable: false, exists: false, batchTTL: -1 },
+        { pending: false, propagating: false, expired: true },
+      ],
+    ])('a not-usable batch the node reports as %s', (_, raw, expected) => {
       const batch = makeBatch({ usable: false, duration: 1 });
-      expect(normalizeBatch(batch, raw).pending).toBe(pending);
+      expect(normalizeBatch(batch, raw)).toMatchObject(expected);
+    });
+
+    test('without a raw entry a batch is neither propagating nor expired', () => {
+      expect(normalizeBatch(makeBatch({ usable: false }))).toMatchObject({
+        propagating: false,
+        expired: false,
+      });
+    });
+
+    // freedom-hq/pinnow#17 (main's #1444): what was stored (Ant's count)
+    // apart from how full the fullest bucket is (the batch's usage).
+    test("reads the node's stamped-chunk count, and how full the fullest bucket is", () => {
+      const batch = makeBatch({ depth: 20, usage: 1 / 16 });
+      expect(normalizeBatch(batch, { usable: true, stampedChunks: 10 })).toMatchObject({
+        stampedChunks: 10,
+        fullness: 1 / 16,
+      });
+      for (const stampedChunks of [undefined, null, -1, 1.5, '10', 2 ** 53]) {
+        expect(normalizeBatch(batch, { usable: true, stampedChunks }).stampedChunks).toBeNull();
+      }
+      expect(normalizeBatch(batch).stampedChunks).toBeNull();
+      expect(normalizeBatch(makeBatch({ usage: 1.5 })).fullness).toBe(1);
+      expect(normalizeBatch(makeBatch({ usage: -0.5 })).fullness).toBe(0);
+    });
+
+    // Ant's relay upload mode (freedom-hq/ant#345, main's #1416).
+    test('reads the relay a batch uploads through, when the node names one as a string', () => {
+      const relay = 'wss://relay.example/chunks/stream';
+      expect(normalizeBatch(makeBatch(), { usable: true, relay }).relay).toBe(relay);
+      for (const other of [undefined, null, 7, {}]) {
+        expect(normalizeBatch(makeBatch(), { usable: true, relay: other }).relay).toBeNull();
+      }
     });
 
     test('a not-usable batch without a raw entry is not pending', () => {

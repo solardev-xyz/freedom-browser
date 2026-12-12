@@ -406,7 +406,10 @@ function shaped(value, required, optional) {
  * A `swarm.stamps` batch (fc-swarm-provider `shell_stamps.rs`
  * `batch_value`): the core's normalized batch fields (sizes in bytes, the
  * duration in seconds), as numbers and strings, then the node's own
- * `exists`, `propagating` and `batchTTL` where it sent them.
+ * `exists`, `propagating` and `batchTTL` where it sent them, its `relay`
+ * where a string and its `stampedChunks` where a non-negative safe integer
+ * (freedom-core #673), and the site that funds it, `fundedBy`, an origin or
+ * null.
  */
 const BATCH = Object.freeze({
   batchID: isBatchId,
@@ -429,6 +432,9 @@ const BATCH_RAW = Object.freeze({
   exists: isBoolean,
   propagating: isBoolean,
   batchTTL: isNumber,
+  relay: isString,
+  stampedChunks: (value) => Number.isSafeInteger(value) && value >= 0,
+  fundedBy: (value) => value === null || isString(value),
 });
 
 /**

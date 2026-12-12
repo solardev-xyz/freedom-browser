@@ -546,7 +546,31 @@ function batchModelOf(batch, raw) {
     remainingBytes: size === batch.size ? batch.remainingSize : Math.ceil(size * (1 - batch.usage)),
     usagePercent: Math.round(batch.usage * 100),
     ttlSeconds: batch.duration,
+    // Main's #1416, #1444 and #1445: what the node says outright, its relay
+    // and its stamped chunks, how full the fullest bucket is, and the site
+    // that funds the batch (none in these cases).
+    propagating: batch.usable !== true && raw.propagating === true,
+    expired:
+      batch.usable !== true &&
+      raw.propagating !== true &&
+      (raw.exists === false || (typeof raw.batchTTL === 'number' && raw.batchTTL <= 0)),
+    relay: typeof raw.relay === 'string' ? raw.relay : null,
+    fullness: Math.min(1, Math.max(0, batch.usage)),
+    stampedChunks:
+      Number.isSafeInteger(raw.stampedChunks) && raw.stampedChunks >= 0 ? raw.stampedChunks : null,
+    fundedBy: null,
   };
+}
+
+/**
+ * The node's raw `/stamps` entries in a case's world: its `stamps`, or the
+ * reply text a case scripts (`-0`, `1e3`, escapes, repeated keys) as
+ * `JSON.parse` reads it.
+ */
+function nodeStamps(node) {
+  if (node.stamps) return node.stamps.stamps;
+  const rule = node.rules.find((r) => r.match.method === 'GET' && r.match.path === '/stamps');
+  return JSON.parse(rule.reply.body).stamps;
 }
 
 describeIfCore('freedom://publish on the core (real freedom-cored)', () => {
@@ -632,7 +656,7 @@ describeIfCore('freedom://publish on the core (real freedom-cored)', () => {
           });
           continue;
         }
-        const raw = c.world.node.stamps.stamps;
+        const raw = nodeStamps(c.world.node);
         expect({ id: c.id, answer }).toEqual({
           id: c.id,
           answer: {

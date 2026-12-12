@@ -77,6 +77,9 @@ test('swarm:get-stamps is one swarm.stamps, each batch the Freedom batch model, 
         duration: 10,
         batchTTL: 10,
         propagating: true,
+        relay: 'wss://relay.example/chunks/stream',
+        stampedChunks: 28,
+        fundedBy: 'https://storage.example',
       }),
       coreBatch({
         batchID: 'b2'.repeat(32),
@@ -84,6 +87,8 @@ test('swarm:get-stamps is one swarm.stamps, each batch the Freedom batch model, 
         usage: 1,
         remainingSize: 0,
         exists: false,
+        stampedChunks: 0,
+        fundedBy: null,
       }),
     ]);
     const answer = await invoke('swarm:get-stamps');
@@ -96,36 +101,54 @@ test('swarm:get-stamps is one swarm.stamps, each batch the Freedom batch model, 
           depth: 22,
           usable: true,
           pending: false,
+          propagating: false,
+          expired: false,
           isMutable: false,
           sizeBytes: 7730000000,
           remainingBytes: 7730000000,
           usagePercent: 0,
           ttlSeconds: 2000,
           expiresApprox: new Date(now + 2000 * 1000).toISOString(),
+          relay: null,
+          fullness: 0,
+          stampedChunks: null,
+          fundedBy: null,
         },
         {
           batchId: 'c3'.repeat(32),
           depth: 22,
           usable: false,
           pending: true,
+          propagating: true,
+          expired: false,
           isMutable: false,
           sizeBytes: 7730000000,
           remainingBytes: 7730000000,
           usagePercent: 0,
           ttlSeconds: 10,
           expiresApprox: new Date(now + 10 * 1000).toISOString(),
+          relay: 'wss://relay.example/chunks/stream',
+          fullness: 0,
+          stampedChunks: 28,
+          fundedBy: 'https://storage.example',
         },
         {
           batchId: 'b2'.repeat(32),
           depth: 22,
           usable: true,
           pending: false,
+          propagating: false,
+          expired: false,
           isMutable: true,
           sizeBytes: 7730000000,
           remainingBytes: 0,
           usagePercent: 100,
           ttlSeconds: 2000,
           expiresApprox: new Date(now + 2000 * 1000).toISOString(),
+          relay: null,
+          fullness: 1,
+          stampedChunks: 0,
+          fundedBy: null,
         },
       ],
     });
@@ -142,6 +165,22 @@ test("pending is read from the batch's own exists, propagating and batchTTL, as 
   expect(pending({ exists: false })).toBe(false);
   expect(pending({ batchTTL: 0 })).toBe(false);
   expect(normalizeCoreBatch(coreBatch({ duration: 0, batchTTL: 0 })).expiresApprox).toBeNull();
+});
+
+test("expired is read from the batch's own exists and batchTTL; fundedBy is the core's origin, else null", () => {
+  const expired = (overrides) =>
+    normalizeCoreBatch(coreBatch({ usable: false, ...overrides })).expired;
+  expect(expired({ batchTTL: 0 })).toBe(true);
+  expect(expired({ exists: false })).toBe(true);
+  expect(expired({ batchTTL: 0, propagating: true })).toBe(false);
+  expect(expired({})).toBe(false);
+  expect(normalizeCoreBatch(coreBatch({ batchTTL: 0 })).expired).toBe(false);
+  expect(normalizeCoreBatch(coreBatch({ fundedBy: 'https://storage.example' })).fundedBy).toBe(
+    'https://storage.example'
+  );
+  for (const fundedBy of [undefined, null, 7]) {
+    expect(normalizeCoreBatch(coreBatch({ fundedBy })).fundedBy).toBeNull();
+  }
 });
 
 test("the core's error, or an answer that isn't a list, fails the handler", async () => {
@@ -161,6 +200,17 @@ test("the core's error, or an answer that isn't a list, fails the handler", asyn
   });
 });
 
+/**
+ * The node's raw `/stamps` entries in a case's world: its `stamps`, or, for
+ * a case that scripts the reply's text (what `JSON.stringify` can't write:
+ * `-0`, `1e3`, escapes, repeated keys), that text as `JSON.parse` reads it.
+ */
+function nodeStamps(node) {
+  if (node.stamps) return node.stamps.stamps;
+  const rule = node.rules.find((r) => r.match.method === 'GET' && r.match.path === '/stamps');
+  return JSON.parse(rule.reply.body).stamps;
+}
+
 testIfVectors(
   "the core's recorded swarm.stamps answers normalize as the reference's batches and raw /stamps do",
   () => {
@@ -170,14 +220,17 @@ testIfVectors(
     const now = Date.parse('2026-11-28T12:00:00.000Z');
     for (const c of listed) {
       const [step] = c.steps;
-      const raw = c.world.node.stamps.stamps;
+      const raw = nodeStamps(c.world.node);
       const answered = readPlain(step.answer.result_typed);
       const fromCore = answered.map((batch) => normalizeCoreBatch(batch, now));
       // The vectors' reference batches, with the node's own entries.
+      // No case funds a batch yet: `fundedBy` comes with the core's store
+      // in its swarm.stamps cases (#1445's main half, still to land).
       const fromReference = step.reference.result.map((batch, i) => ({
         ...normalizeBatch(batch, raw[i]),
         expiresApprox:
           batch.duration > 0 ? new Date(now + batch.duration * 1000).toISOString() : null,
+        fundedBy: null,
       }));
       expect({ id: c.id, stamps: fromCore }).toEqual({ id: c.id, stamps: fromReference });
     }

@@ -117,6 +117,9 @@ const A_BATCH = Object.freeze({
   exists: true,
   propagating: false,
   batchTTL: 2000,
+  relay: 'wss://relay.example/chunks/stream',
+  stampedChunks: 28,
+  fundedBy: 'https://storage.example',
 });
 /** `swarm.upload_status`'s result as the core gives it (replies.rs `normalize_tag`). */
 const A_TAG = Object.freeze({
@@ -130,7 +133,9 @@ const A_TAG = Object.freeze({
   progress: 50,
   done: true,
 });
-const BATCH_RAW = ['exists', 'propagating', 'batchTTL'];
+// The node's own members where it sent them (core #673's `relay` and
+// `stampedChunks` among them), and the site that funds the batch (`fundedBy`).
+const BATCH_RAW = ['exists', 'propagating', 'batchTTL', 'relay', 'stampedChunks', 'fundedBy'];
 /** A value of another type than `value`'s. */
 const otherType = (value) => (typeof value === 'string' ? 1 : 'x');
 const without = (object, key) => {
@@ -414,7 +419,8 @@ describe('the answer, read strictly', () => {
     const one = (batch) => readOwnAnswer('swarm.stamps', resultOf(batch), { id: BATCH });
     // The node's own members are there only where it sent them.
     const bare = BATCH_RAW.reduce(without, A_BATCH);
-    for (const batch of [A_BATCH, bare, without(A_BATCH, 'propagating')]) {
+    const unfunded = { ...A_BATCH, fundedBy: null, relay: '', stampedChunks: 0 };
+    for (const batch of [A_BATCH, bare, without(A_BATCH, 'propagating'), unfunded]) {
       expect(list(batch)).toEqual([batch]);
       expect(one(batch)).toEqual(batch);
     }
@@ -428,10 +434,15 @@ describe('the answer, read strictly', () => {
       { ...A_BATCH, amount: '1e21' },
       { ...A_BATCH, size: undefined },
       { ...A_BATCH, depth: 22n },
+      // A count the core keeps only as a non-negative safe integer.
+      { ...A_BATCH, stampedChunks: -1 },
+      { ...A_BATCH, stampedChunks: 1.5 },
+      { ...A_BATCH, stampedChunks: 2 ** 53 },
     ];
     for (const key of Object.keys(A_BATCH)) {
       if (!BATCH_RAW.includes(key)) odd.push(without(A_BATCH, key));
-      odd.push({ ...A_BATCH, [key]: otherType(A_BATCH[key]) }, { ...A_BATCH, [key]: null });
+      odd.push({ ...A_BATCH, [key]: otherType(A_BATCH[key]) });
+      if (key !== 'fundedBy') odd.push({ ...A_BATCH, [key]: null });
     }
     for (const batch of odd) {
       expect(() => list(batch)).toThrow(INTERNAL);
