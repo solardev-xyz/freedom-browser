@@ -193,7 +193,10 @@ function report(origin, refusal, ended) {
  *   `beforeReconnect()` before each reconnect, and dials again only when it
  *   resolves true (`'later'`: ask again at the next try; anything else:
  *   stop for good)
- * @param {(subscription: Object, payload: Buffer) => void} config.deliver
+ * @param {(subscription: Object, payload: Buffer, options?: {backlog: boolean}) => void} config.deliver -
+ *   `backlog` for what a history subscription held while it established,
+ *   handed over at once when it is; it may close the subscription
+ *   (`cancelById`) rather than take it
  * @param {number} config.maxSubscriptionsPerOrigin
  * @param {number} [config.establishTimeoutMs]
  * @param {{nodeUrl: Function, resolveProxy: Function, torEndpoint?: Function, restartingUrl?: Function}|null} [config.route] -
@@ -227,7 +230,8 @@ function countByOrigin(origin) {
 
 // A history subscription's socket can carry backlog as soon as it opens,
 // before the subscription is established; those messages are held and
-// delivered once it is, at most this many (#1157).
+// delivered once it is, at most this many (#1157). They go to the deliverer
+// as its backlog (`{ backlog: true }`), which it bounds by this count.
 const MAX_HELD_HISTORY_MESSAGES = 256;
 
 function fanOut(socketKey, payload) {
@@ -418,10 +422,14 @@ async function subscribe({
   if (!subscriptions.has(subscriptionId)) throw cancelledError();
 
   subscription.pending = false;
-  // Release what a history subscription held while it established.
+  // Release what a history subscription held while it established, all of
+  // it at once and in order, as its backlog: the deliverer holds it apart
+  // from what comes live, which it can't take this fast.
   const held = subscription.held || [];
   delete subscription.held;
-  for (const payload of held) deliver(subscription, payload);
+  for (const payload of held) deliver(subscription, payload, { backlog: true });
+  // A deliverer that refused the backlog closed it: no id for it.
+  if (!subscriptions.has(subscriptionId)) throw cancelledError();
   return { subscriptionId };
 }
 
@@ -655,5 +663,6 @@ module.exports = {
   PROXY_OR_TOR,
   PROXY_OR_TOR_MESSAGE,
   ROUTE_RECHECK_MS,
+  MAX_HELD_HISTORY_MESSAGES,
   _reset,
 };

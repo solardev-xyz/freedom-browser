@@ -165,6 +165,96 @@ describe('subscription-registry', () => {
     expect(openSocket).toHaveBeenCalledTimes(2);
   });
 
+  describe('PSS history (#1157)', () => {
+    const PSS_KEY = 'cd'.repeat(32);
+
+    test('a history subscription gets its own socket, even next to a live one', async () => {
+      await subscribeEstablished({ origin: 'a.eth', document: '1:1', kind: 'pss', key: PSS_KEY });
+      const { subscriptionId } = await subscribeEstablished({
+        origin: 'b.eth',
+        document: '2:1',
+        kind: 'pss',
+        key: PSS_KEY,
+        history: true,
+      });
+      await subscribeEstablished({ origin: 'c.eth', document: '3:1', kind: 'pss', key: PSS_KEY, history: true });
+
+      expect(openSocket).toHaveBeenCalledTimes(3);
+      expect(opened[0].target).toEqual({ kind: 'pss', key: PSS_KEY });
+      expect(opened[1].target).toEqual({ kind: 'pss', key: PSS_KEY, history: true });
+      expect(opened[2].target).toEqual({ kind: 'pss', key: PSS_KEY, history: true });
+
+      // Its socket feeds only it, and closes with it.
+      opened[1].handlers.onMessage(Buffer.from('backlog'));
+      expect(deliver).toHaveBeenCalledTimes(1);
+      expect(deliver.mock.calls[0][0].id).toBe(subscriptionId);
+      registry.unsubscribe('b.eth', subscriptionId);
+      expect(opened[1].cancel).toHaveBeenCalledTimes(1);
+      expect(opened[0].cancel).not.toHaveBeenCalled();
+      expect(opened[2].cancel).not.toHaveBeenCalled();
+    });
+
+    test('what arrives while it establishes is delivered once it is, in order, as its backlog', async () => {
+      const promise = registry.subscribe({ origin: 'a.eth', document: '1:1', kind: 'pss', key: PSS_KEY, history: true });
+      opened[0].handlers.onMessage(Buffer.from('one'));
+      opened[0].handlers.onMessage(Buffer.from('two'));
+      expect(deliver).not.toHaveBeenCalled();
+
+      opened[0].resolveEstablished();
+      const { subscriptionId } = await promise;
+      opened[0].handlers.onMessage(Buffer.from('three'));
+
+      expect(deliver.mock.calls.map(([sub, payload, options]) => [sub.id, payload.toString(), options])).toEqual([
+        [subscriptionId, 'one', { backlog: true }],
+        [subscriptionId, 'two', { backlog: true }],
+        [subscriptionId, 'three', undefined],
+      ]);
+    });
+
+    test('held messages are bounded and dropped if establishment fails', async () => {
+      const promise = registry.subscribe({ origin: 'a.eth', document: '1:1', kind: 'pss', key: PSS_KEY, history: true });
+      for (let i = 0; i < 300; i += 1) opened[0].handlers.onMessage(Buffer.from(String(i)));
+      opened[0].rejectEstablished(Object.assign(new Error('full'), { reason: 'node_subscription_limit' }));
+      await expect(promise).rejects.toMatchObject({ reason: 'node_subscription_limit' });
+      expect(deliver).not.toHaveBeenCalled();
+      expect(opened[0].cancel).toHaveBeenCalled();
+
+      const bounded = registry.subscribe({ origin: 'a.eth', document: '1:1', kind: 'pss', key: PSS_KEY, history: true });
+      for (let i = 0; i < 300; i += 1) opened[1].handlers.onMessage(Buffer.from(String(i)));
+      opened[1].resolveEstablished();
+      await bounded;
+      expect(deliver).toHaveBeenCalledTimes(registry.MAX_HELD_HISTORY_MESSAGES);
+      expect(registry.MAX_HELD_HISTORY_MESSAGES).toBe(256);
+    });
+
+    test('a backlog the deliverer refuses, closing the subscription, gets no id', async () => {
+      deliver.mockImplementation((sub, _payload, options) => {
+        if (options?.backlog) registry.cancelById(sub.id);
+      });
+      const promise = registry.subscribe({ origin: 'a.eth', document: '1:1', kind: 'pss', key: PSS_KEY, history: true });
+      opened[0].handlers.onMessage(Buffer.from('one'));
+      opened[0].resolveEstablished();
+      await expect(promise).rejects.toMatchObject({ reason: 'subscription_cancelled' });
+      expect(registry.countByOrigin('a.eth')).toBe(0);
+      expect(opened[0].cancel).toHaveBeenCalledTimes(1);
+    });
+
+    test('a live subscription still drops what arrives before it establishes', async () => {
+      const promise = registry.subscribe({ origin: 'a.eth', document: '1:1', kind: 'pss', key: PSS_KEY });
+      opened[0].handlers.onMessage(Buffer.from('early'));
+      opened[0].resolveEstablished();
+      await promise;
+      expect(deliver).not.toHaveBeenCalled();
+    });
+
+    test('history is ignored for gsoc, which shares its socket as before', async () => {
+      await subscribeEstablished({ origin: 'a.eth', document: '1:1', kind: 'gsoc', key: GSOC_KEY });
+      await registry.subscribe({ origin: 'b.eth', document: '2:1', kind: 'gsoc', key: GSOC_KEY, history: true });
+      expect(openSocket).toHaveBeenCalledTimes(1);
+      expect(opened[0].target).toEqual({ kind: 'gsoc', key: GSOC_KEY });
+    });
+  });
+
   test('unsubscribe is origin-scoped and closes the socket with its last subscription', async () => {
     const { subscriptionId } = await subscribeEstablished({ origin: 'a.eth', document: '1:1', kind: 'gsoc', key: GSOC_KEY });
     const { subscriptionId: other } = await registry.subscribe({ origin: 'b.eth', document: '2:1', kind: 'gsoc', key: GSOC_KEY });

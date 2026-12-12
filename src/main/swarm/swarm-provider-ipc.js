@@ -48,37 +48,61 @@ const PAGE_DELIVERY_LIMITS = Object.freeze({
   bytes: 256 * 1024,
 });
 
+// A history subscription's backlog (#1157): what its socket brought before
+// it was established, which the registry held and hands over in one turn
+// once it is, far faster than any page takes it. It waits on a bound of its
+// own, ahead of what comes live: the registry's hold, and as many messages
+// of a chunk's size (Ant sends none larger: a PSS message is at most 4000
+// bytes). So the whole backlog is delivered, and a node that sends past it
+// closes the subscription as a page that can't keep up does.
+const PAGE_BACKLOG_LIMITS = Object.freeze({
+  messages: subscriptionRegistry.MAX_HELD_HISTORY_MESSAGES,
+  bytes: subscriptionRegistry.MAX_HELD_HISTORY_MESSAGES * 4096,
+});
+
 /**
  * A page's subscription through main (PRQ-7b) goes to its own document, in
  * the order its messages came, one at a time: main's `sendEvent` carries
  * the document's nonce, sends only while the document is current, and for a
  * name-keyed document resolves the name again first. Messages waiting
- * meanwhile are held as their raw payloads, bounded (PAGE_DELIVERY_LIMITS);
- * one past the bounds closes the subscription. One that can't be delivered
- * (the document gone, the name moved off its IPNS key) ends the
- * subscription, and a subscription that ends drops whatever still waits.
+ * meanwhile are held as their raw payloads, bounded: a history
+ * subscription's backlog (`backlog`) by PAGE_BACKLOG_LIMITS, the rest by
+ * PAGE_DELIVERY_LIMITS, each counted apart; one past its bound closes the
+ * subscription. One that can't be delivered (the document gone, the name
+ * moved off its IPNS key) ends the subscription, and a subscription that
+ * ends drops whatever still waits.
  */
-function deliverToDocument(subscription, payload) {
+function deliverToDocument(subscription, payload, { backlog = false } = {}) {
   if (subscription.closed) return;
   let outbox = subscription.outbox;
   if (!outbox) {
-    outbox = { items: [], bytes: 0, running: false };
+    outbox = {
+      items: [],
+      live: { messages: 0, bytes: 0 },
+      backlog: { messages: 0, bytes: 0 },
+      running: false,
+    };
     subscription.outbox = outbox;
     subscription.onClosed = () => {
       outbox.items = [];
-      outbox.bytes = 0;
+      outbox.live = { messages: 0, bytes: 0 };
+      outbox.backlog = { messages: 0, bytes: 0 };
     };
   }
-  if (
-    outbox.items.length + 1 > PAGE_DELIVERY_LIMITS.messages ||
-    outbox.bytes + payload.length > PAGE_DELIVERY_LIMITS.bytes
-  ) {
-    log.warn(`[SwarmProvider] subscription ${subscription.kind}:${subscription.key} closed: its page can't keep up`);
+  const waiting = backlog ? outbox.backlog : outbox.live;
+  const limits = backlog ? PAGE_BACKLOG_LIMITS : PAGE_DELIVERY_LIMITS;
+  if (waiting.messages + 1 > limits.messages || waiting.bytes + payload.length > limits.bytes) {
+    log.warn(
+      `[SwarmProvider] subscription ${subscription.kind}:${subscription.key} closed: ${
+        backlog ? 'its backlog is past its bound' : "its page can't keep up"
+      }`
+    );
     subscriptionRegistry.cancelById(subscription.id);
     return;
   }
-  outbox.items.push({ payload, receivedAt: Date.now() });
-  outbox.bytes += payload.length;
+  outbox.items.push({ payload, receivedAt: Date.now(), backlog });
+  waiting.messages += 1;
+  waiting.bytes += payload.length;
   if (!outbox.running) drainToDocument(subscription, outbox);
 }
 
@@ -86,8 +110,10 @@ async function drainToDocument(subscription, outbox) {
   outbox.running = true;
   try {
     while (!subscription.closed && outbox.items.length > 0) {
-      const { payload, receivedAt } = outbox.items.shift();
-      outbox.bytes -= payload.length;
+      const { payload, receivedAt, backlog } = outbox.items.shift();
+      const waiting = backlog ? outbox.backlog : outbox.live;
+      waiting.messages -= 1;
+      waiting.bytes -= payload.length;
       let outcome;
       try {
         outcome = await subscription.deliverTo(subscriptionMessage(subscription, payload, receivedAt));
@@ -145,5 +171,6 @@ function registerSwarmProviderIpc() {
 module.exports = {
   registerSwarmProviderIpc,
   PAGE_DELIVERY_LIMITS,
+  PAGE_BACKLOG_LIMITS,
   MAX_SUBSCRIPTIONS_PER_ORIGIN,
 };

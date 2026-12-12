@@ -893,7 +893,9 @@ once the node accepts the subscription (bounded at 30 s). Errors:
 their own. Delivery is best effort: a subscription whose messages arrive faster
 than Freedom can hand them to the page (more than 64 messages, or 256 KiB,
 waiting) is closed, and the page stops getting its messages; subscribe again to
-resume.
+resume. A history subscription's backlog that came while it opened (at most
+256 messages) isn't counted there: it waits apart, ahead of the live messages,
+and is delivered whole.
 
 #### `swarm_unsubscribe { subscriptionId }` → `{ unsubscribed: true }` (never prompts; needs no connection)
 
