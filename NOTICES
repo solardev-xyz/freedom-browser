@@ -25,7 +25,7 @@ freedom-cored (Rust identity core)
   https://github.com/solardev-xyz/freedom-core
   License: Mozilla Public License 2.0, since cored-v0.40.0 (its text is
   resources/LICENSE, the same as Freedom's). Its source is
-  https://github.com/solardev-xyz/freedom-core at the tag cored-v0.43.0.
+  https://github.com/solardev-xyz/freedom-core at the tag cored-v0.44.0.
   Statically links third-party Rust crates, the C library SQLite 3.54.1
   (public domain) and the Rust toolchain's runtime (on Linux also musl and
   LLVM's libunwind). Their notices ship beside the binary:

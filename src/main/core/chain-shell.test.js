@@ -1,14 +1,13 @@
 const { JsonText, ShellError } = require('./core-client');
 const { makeHop } = require('./naming-shell');
 const { netGatewayFetch } = require('../ipfs/gateway-transport');
-const { MAX_LOOKUPS } = require('../networks/blockscout-logs');
+const { MAX_LOOKUPS } = require('../networks/local-addresses');
 const { FakeClientRequest } = require('../../../test/helpers/fake-electron-net');
 const {
   registerChainShell,
   isChainRequest,
   NOT_SENT,
   ANSWER_BYTES,
-  PAGE_BYTES,
 } = require('./chain-shell');
 const { BroadcastRecords } = require('./chain-broadcasts');
 
@@ -65,7 +64,7 @@ function setUp({ hop, lookup, charge = () => true, broadcasts } = {}) {
     ['e2', { url: 'http://public.example', chainId: 1 }],
     ['e3', { url: 'http://127.0.0.1:8545', chainId: 1 }],
     ['e4', { url: 'https://hidden.onion', chainId: 1 }],
-    ['b1', { url: 'https://gnosis.blockscout.com/api', chainId: 100 }],
+    ['g1', { url: 'https://gnosis.rpc.example', chainId: 100 }],
   ]);
   const generations = new Map([
     [1, 2],
@@ -98,17 +97,6 @@ const rpc = (extra = {}) => ({
   ...extra,
 });
 
-const QUERY =
-  '/v2/addresses/0x1111111111111111111111111111111111111111/token-transfers?type=ERC-20&filter=from&token=0xdbf3ea6f5bee45c02255b2c26a16f300502f68da&block_number=10001&index=0';
-const page = (extra = {}) => ({
-  endpoint: 'b1',
-  query: QUERY,
-  max_bytes: PAGE_BYTES,
-  generation: 5,
-  deadline_ms: 5000,
-  ...extra,
-});
-
 /** The failure code a call ends with. */
 const failure = (pending) =>
   pending.then(
@@ -119,7 +107,7 @@ const failure = (pending) =>
 describe('the chain executors', () => {
   test("take the chain thread's requests, by their params, and leave naming's", () => {
     const { routes } = setUp();
-    expect(routes.map((r) => r.method)).toEqual(['shell.rpc', 'shell.blockscout']);
+    expect(routes.map((r) => r.method)).toEqual(['shell.rpc']);
     expect(isChainRequest({ generation: 1 })).toBe(true);
     expect(isChainRequest({})).toBe(true);
     expect(isChainRequest({ generations: { ens: 1 } })).toBe(false);
@@ -429,127 +417,6 @@ describe('shell.rpc', () => {
       expect(await failure(call('shell.rpc', rpc()))).toBe('network');
     }
   });
-});
-
-describe('shell.blockscout', () => {
-  const URL_OF_PAGE = `https://gnosis.blockscout.com/api${QUERY}`;
-
-  test("one GET of the endpoint's page: status, the headers the core reads, the body", async () => {
-    const hop = jest.fn(async () =>
-      answer(200, '{"items":[],"next_page_params":null}', {
-        'content-length': '36',
-        'x-ratelimit-reset': '1000',
-        'retry-after': '5',
-        'x-ratelimit-limit': '180',
-        'set-cookie': 'a=b',
-        'content-type': 'application/json',
-        server: 'nginx',
-        date: 'today',
-        via: 'proxy',
-        'cache-control': 'no-store',
-      })
-    );
-    const { call } = setUp({ hop });
-    expect(await call('shell.blockscout', page())).toEqual({
-      status: 200,
-      headers: { 'content-length': '36', 'x-ratelimit-reset': '1000', 'retry-after': '5' },
-      body: base64('{"items":[],"next_page_params":null}'),
-    });
-    expect(hop).toHaveBeenCalledWith(
-      URL_OF_PAGE,
-      expect.objectContaining({
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        max: PAGE_BYTES,
-      })
-    );
-  });
-
-  test('sends only the headers the page has, and none it lacks', async () => {
-    const { call } = setUp({ hop: jest.fn(async () => answer(429, '', { 'retry-after': '7' })) });
-    expect(await call('shell.blockscout', page())).toEqual({
-      status: 429,
-      headers: { 'retry-after': '7' },
-      body: '',
-    });
-    const bare = setUp({ hop: jest.fn(async () => answer(200, '{}')) });
-    expect((await bare.call('shell.blockscout', page())).headers).toEqual({});
-  });
-
-  test('a non-2xx page is answered unread, its status for the core to judge', async () => {
-    const { stream, state } = endless('x');
-    const { call } = setUp({
-      hop: makeHop({ fetch: jest.fn(async () => new Response(stream, { status: 503 })) }),
-    });
-    expect(await call('shell.blockscout', page())).toEqual({ status: 503, headers: {}, body: '' });
-    await tick();
-    expect(state.cancelled).toBe(true);
-  });
-
-  test('a redirect on its origin is followed, unresolved; off it, after the name resolves', async () => {
-    const hop = jest
-      .fn()
-      .mockResolvedValueOnce(answer(301, '', { location: '/api/v2/other?x=1' }))
-      .mockResolvedValueOnce(answer(302, '', { location: 'https://gnosisscan.io/api' }))
-      .mockResolvedValueOnce(answer(200, '{}'));
-    const { call, lookup } = setUp({ hop });
-    expect(await call('shell.blockscout', page())).toMatchObject({ status: 200 });
-    expect(hop.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
-      [URL_OF_PAGE, 'GET'],
-      ['https://gnosis.blockscout.com/api/v2/other?x=1', 'GET'],
-      ['https://gnosisscan.io/api', 'GET'],
-    ]);
-    expect(lookup).toHaveBeenCalledTimes(1);
-    expect(lookup).toHaveBeenCalledWith('gnosisscan.io', { all: true, verbatim: true });
-  });
-
-  test.each([
-    ['off https', { location: 'http://gnosis.blockscout.com/api' }],
-    ['without a location', {}],
-    ['to a malformed location', { location: 'https://[' }],
-    ['to a local host', { location: 'https://192.168.1.1/api' }],
-    ['to localhost', { location: 'https://localhost/api' }],
-    ['to an onion name', { location: 'https://wallet.onion/api' }],
-  ])('a redirect %s is refused before it is dialled', async (_name, headers) => {
-    const hop = jest.fn(async () => answer(302, '', headers));
-    const { call, lookup } = setUp({ hop });
-    expect(await failure(call('shell.blockscout', page()))).toBe('refused');
-    expect(hop).toHaveBeenCalledTimes(1);
-    expect(lookup).not.toHaveBeenCalled();
-  });
-
-  test.each([
-    ['resolves to a local address', async () => [{ address: '127.0.0.1', family: 4 }]],
-    [
-      'does not resolve',
-      async () => {
-        throw new Error('getaddrinfo ENOTFOUND');
-      },
-    ],
-  ])('a redirect to a name that %s is refused', async (_name, resolve) => {
-    const hop = jest.fn(async () => answer(302, '', { location: 'https://evil.example/api' }));
-    const { call } = setUp({ hop, lookup: jest.fn(resolve) });
-    expect(await failure(call('shell.blockscout', page()))).toBe('refused');
-    expect(hop).toHaveBeenCalledTimes(1);
-  });
-
-  test('at most three redirects', async () => {
-    const hop = jest.fn(async () => answer(302, '', { location: '/api?again=1' }));
-    const { call } = setUp({ hop });
-    expect(await failure(call('shell.blockscout', page()))).toBe('refused');
-    expect(hop).toHaveBeenCalledTimes(4);
-  });
-
-  test('a browser-style opaque redirect is refused', async () => {
-    const opaque = {
-      type: 'opaqueredirect',
-      status: 0,
-      headers: new Headers(),
-      body: null,
-    };
-    const { call } = setUp({ hop: makeHop({ fetch: jest.fn(async () => opaque) }) });
-    expect(await failure(call('shell.blockscout', page()))).toBe('refused');
-  });
 
   // Review of #692 (security, N1).
   test('lookups a cancel left running keep their slots: past the bound, busy', async () => {
@@ -561,17 +428,15 @@ describe('shell.blockscout', () => {
         })
     );
     const hop = jest.fn(async (url) =>
-      url.startsWith('https://gnosis.blockscout.com/')
-        ? answer(302, '', { location: 'https://gnosisscan.io/api' })
+      url.startsWith('https://a.rpc.example')
+        ? answer(307, '', { location: 'https://b.rpc.example/' })
         : answer(200, '{}')
     );
     const { call } = setUp({ hop, lookup });
-    // Waves of pages, each cancelled while its redirect's lookup runs on.
+    // Waves of exchanges, each cancelled while its redirect's lookup runs on.
     const wave = async (size) => {
       const cancels = Array.from({ length: size }, () => new AbortController());
-      const pending = cancels.map((cancel) =>
-        failure(call('shell.blockscout', page(), cancel.signal))
-      );
+      const pending = cancels.map((cancel) => failure(call('shell.rpc', rpc(), cancel.signal)));
       await tick();
       for (const cancel of cancels) cancel.abort();
       return Promise.all(pending);
@@ -580,47 +445,21 @@ describe('shell.blockscout', () => {
       expect(new Set(await wave(16))).toEqual(new Set(['cancelled']));
     }
     expect(lookup).toHaveBeenCalledTimes(MAX_LOOKUPS);
-    // Every slot is still held: the next page that needs one is busy, and
-    // no lookup starts.
-    expect(await failure(call('shell.blockscout', page()))).toBe('busy');
+    // Every slot is still held: the next redirect that needs one is busy,
+    // and no lookup starts.
+    expect(await failure(call('shell.rpc', rpc()))).toBe('busy');
     expect(lookup).toHaveBeenCalledTimes(MAX_LOOKUPS);
     // Once they settle, the slots come back.
     for (const resolve of settle) resolve([{ address: '104.18.12.34', family: 4 }]);
     lookup.mockImplementation(async () => [{ address: '104.18.12.34', family: 4 }]);
     await tick();
-    expect(await call('shell.blockscout', page())).toMatchObject({ status: 200 });
+    expect(await call('shell.rpc', rpc())).toMatchObject({ status: 200 });
     expect(lookup).toHaveBeenCalledTimes(MAX_LOOKUPS + 1);
   });
 
   test('a hung lookup ends at the deadline, as timeout', async () => {
-    const hop = jest.fn(async () => answer(302, '', { location: 'https://slow.example/api' }));
+    const hop = jest.fn(async () => answer(307, '', { location: 'https://slow.example/' }));
     const { call } = setUp({ hop, lookup: jest.fn(() => new Promise(() => {})) });
-    expect(await failure(call('shell.blockscout', page({ deadline_ms: 5 })))).toBe('timeout');
-  });
-
-  test('a page over the cap is too_large; the cap is at most 8 MiB', async () => {
-    const { call, hop } = setUp();
-    await call('shell.blockscout', page({ max_bytes: 32 * MIB }));
-    expect(hop.mock.calls[0][1].max).toBe(8 * MIB);
-    const over = setUp({
-      hop: makeHop({ fetch: jest.fn(async () => new Response('x'.repeat(2000))) }),
-    });
-    expect(await failure(over.call('shell.blockscout', page({ max_bytes: 1000 })))).toBe(
-      'too_large'
-    );
-  });
-
-  test('stale, unknown or cancelled first: not_sent; a query off the endpoint: refused', async () => {
-    const { call, hop } = setUp();
-    const cancelled = new AbortController();
-    cancelled.abort();
-    expect(await call('shell.blockscout', page({ generation: 4 }))).toEqual(NOT_SENT);
-    expect(await call('shell.blockscout', page({ endpoint: 'nope' }))).toEqual(NOT_SENT);
-    expect(await call('shell.blockscout', page(), cancelled.signal)).toEqual(NOT_SENT);
-    for (const query of ['v2/addresses', '?x=1', undefined, 7]) {
-      expect(await failure(call('shell.blockscout', page({ query })))).toBe('refused');
-    }
-    expect(await failure(call('shell.blockscout', page({ max_bytes: undefined })))).toBe('refused');
-    expect(hop).not.toHaveBeenCalled();
+    expect(await failure(call('shell.rpc', rpc({ deadline_ms: 5 })))).toBe('timeout');
   });
 });

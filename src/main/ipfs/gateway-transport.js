@@ -120,7 +120,7 @@ function isLoopbackGatewayUrl(url) {
 // counts as an onion address. Trailing root dots are stripped: `abc.onion.`
 // is the same name to Chromium and to the resolver, and `abc.onion..` is
 // taken as onion too, failing closed. The one onion test in main: this gate
-// and the redirect checks (blockscout-logs.js, naming-shell.js) all ask it.
+// and the redirect checks (naming-shell.js) all ask it.
 function isOnionHostname(hostname) {
   const host = String(hostname || '')
     .toLowerCase()

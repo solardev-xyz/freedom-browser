@@ -1,9 +1,8 @@
 /**
  * Main's executors for the chain thread's I/O (freedom-core design 0005,
  * Requests the core makes, Transport and Main's pool): `shell.rpc` with
- * `policy: "plain"`, and `shell.blockscout`. Naming's requests share
- * `shell.rpc`; the chain thread's carry one `generation`, where naming's
- * carry `generations` (`isChainRequest`).
+ * `policy: "plain"`. Naming's requests share it; the chain thread's carry
+ * one `generation`, where naming's carry `generations` (`isChainRequest`).
  *
  * - **`{ not_sent: true }`** answers a request main performed nothing for:
  *   its chain's generation is no longer current or its endpoint reference
@@ -25,39 +24,27 @@ const dns = require('node:dns');
 const { JsonText, ShellError } = require('./core-client');
 const { fetchLoop, makeHop, withDeadline, isOk, redirectAllowed } = require('./naming-shell');
 const { validateRpcUrl } = require('../networks/network-registry');
-const {
-  BlockscoutError,
-  LookupsExhausted,
-  MAX_REDIRECTS,
-  REDIRECT_STATUSES,
-  boundLookups,
-  redirectTarget,
-} = require('../networks/blockscout-logs');
+const { boundLookups } = require('../networks/local-addresses');
 
 /**
- * An exchange's reply, `{ status, headers?, body }` with the body as
- * base64, written as JSON once, around the body ({@link JsonText}): the
- * same text JSON.stringify of that object writes, since a status is an
- * integer and base64 needs no escape, without stringifying, measuring and
- * re-encoding a body of up to 18 MiB on main's thread. The headers, short
- * and possibly not ASCII, are stringified on their own.
+ * An exchange's reply, `{ status, body }` with the body as base64, written
+ * as JSON once, around the body ({@link JsonText}): the same text
+ * JSON.stringify of that object writes, since a status is an integer and
+ * base64 needs no escape, without stringifying, measuring and re-encoding
+ * a body of up to 18 MiB on main's thread.
  */
-function bodyReply(status, body, headers = undefined) {
-  const parts = [`{"status":${JSON.stringify(status)}`];
-  if (headers !== undefined) parts.push(Buffer.from(`,"headers":${JSON.stringify(headers)}`));
-  parts.push(',"body":"', body.toString('base64'), '"}');
-  return new JsonText(parts);
+function bodyReply(status, body) {
+  return new JsonText([
+    `{"status":${JSON.stringify(status)},"body":"`,
+    body.toString('base64'),
+    '"}',
+  ]);
 }
 
 /** The largest answer main reads for chain data (deviation
  * `response-caps`): an `html()` document at its 8 MiB limit, as hex in a
  * JSON-RPC answer, with room for envelopes. */
 const ANSWER_BYTES = 18 * 1024 * 1024;
-/** A Blockscout page's cap, as blockscout-logs.js reads one. */
-const PAGE_BYTES = 8 * 1024 * 1024;
-/** The page headers the core reads (its cooldown and size checks): main
- * sends those the page has, three of the eight a reply may carry. */
-const PAGE_HEADERS = ['content-length', 'x-ratelimit-reset', 'retry-after'];
 /** The chain thread's transport failures that main sends. The core also
  * takes `deadline`, which main never sends: its deadline is `timeout`. */
 const CHAIN_FAILURES = new Set([
@@ -108,67 +95,6 @@ function answerCap(maxBytes, cap) {
   return Math.min(maxBytes, cap);
 }
 
-/** A page's URL: the endpoint's, then the core's path and query, which
- * must start the path and can't leave the endpoint's origin; null for
- * anything else. */
-function pageUrl(base, query) {
-  if (typeof query !== 'string' || !query.startsWith('/')) return null;
-  try {
-    const url = new URL(`${base}${query}`);
-    return url.origin === new URL(base).origin ? url.href : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The headers the core reads, those the page has. */
-function pageHeaders(headers) {
-  const kept = {};
-  for (const name of PAGE_HEADERS) {
-    if (Object.hasOwn(headers, name) && typeof headers[name] === 'string') {
-      kept[name] = headers[name];
-    }
-  }
-  return kept;
-}
-
-/**
- * One Blockscout page through blockscout-logs.js's redirect policy: each
- * hop checked before it is dialled (on https, and off the endpoint's origin
- * never to a local address, by name or as it resolves), at most three. A
- * refused hop is one `refused`, its reason not told (design 0005, Logs).
- * Only a 2xx body is read: the core judges the status, the size and the
- * cooldown headers itself. With too many lookups still outstanding, a hop
- * that needs one is `busy`.
- */
-async function readPage(url, { hop, lookup, signal, max, charge }) {
-  const origin = new URL(url).origin;
-  let current = url;
-  for (let hops = 0; ; hops += 1) {
-    const response = await hop(current, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal,
-      max,
-      read: isOk,
-      charge,
-    });
-    if (!REDIRECT_STATUSES.has(response.status)) {
-      return bodyReply(response.status, response.body, pageHeaders(response.headers));
-    }
-    let next;
-    try {
-      next = await redirectTarget(response.headers.location, current, origin, { lookup, signal });
-    } catch (err) {
-      if (err instanceof BlockscoutError) throw new ShellError('refused');
-      if (err instanceof LookupsExhausted) throw new ShellError('busy');
-      throw err;
-    }
-    if (hops + 1 > MAX_REDIRECTS) throw new ShellError('refused');
-    current = next.href;
-  }
-}
-
 // The E2E harness's stand-in for the network behind the chain thread's RPC
 // exchanges (test-harness.js, only under FREEDOM_TEST_MODE), as naming's
 // (naming-shell.js): inert until the harness enables it, and then used only
@@ -204,10 +130,12 @@ function enableChainShellTestHooks() {
 function registerChainShell(client, config, deps = {}) {
   const network = deps.hop || makeHop();
   const hop = (url, init) =>
-    testHooks.enabled === true && typeof testHooks.hop === 'function' ? testHooks.hop(url, init) : network(url, init);
+    testHooks.enabled === true && typeof testHooks.hop === 'function'
+      ? testHooks.hop(url, init)
+      : network(url, init);
   const broadcasts = deps.broadcasts || null;
-  // A redirect's DNS check (RPC and Blockscout): the lookups a cancel or a
-  // deadline left running keep their slots until they settle.
+  // A redirect's DNS check: the lookups a cancel or a deadline left
+  // running keep their slots until they settle.
   const lookup = boundLookups(deps.lookup || dns.promises.lookup);
   // The endpoint behind a request's reference while the request runs under
   // its chain's current generation (one main hasn't seen yet is newer,
@@ -264,21 +192,6 @@ function registerChainShell(client, config, deps = {}) {
     }),
     { when: isChainRequest }
   );
-
-  client.handle(
-    'shell.blockscout',
-    chainHandler(async (params, { signal, charge }) => {
-      const base = current(params)?.url;
-      if (!base || signal.aborted) return NOT_SENT;
-      const url = pageUrl(base, params.query);
-      const max = answerCap(params.max_bytes, PAGE_BYTES);
-      if (!url || max === null) throw new ShellError('refused');
-      return withDeadline(params, signal, (within) =>
-        readPage(url, { hop, lookup, signal: within, max, charge })
-      );
-    }),
-    { when: isChainRequest }
-  );
 }
 
 module.exports = {
@@ -289,6 +202,4 @@ module.exports = {
   chainHandler,
   NOT_SENT,
   ANSWER_BYTES,
-  PAGE_BYTES,
-  PAGE_HEADERS,
 };

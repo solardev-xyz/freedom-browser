@@ -10,7 +10,6 @@ const {
   CONTROL_WATCHDOG_MS,
 } = require('./chain-config');
 
-const LOG_INDEX_URLS = { 100: 'https://gnosis.blockscout.com/api' };
 // The Safe E2E's provider-identity seam with its real gate, under the
 // launch facts a test sets (packaged and no variable unless it says).
 let mockE2eLaunch = { isPackaged: true, env: {} };
@@ -74,7 +73,6 @@ const myotis = (ready = { 1: true, 100: false }) => ({
 const sources = (overrides = {}) => ({
   registry: registry(),
   myotis: myotis(),
-  logIndexUrls: LOG_INDEX_URLS,
   ...overrides,
 });
 
@@ -118,7 +116,6 @@ describe('the snapshot', () => {
           // The first prover.
           prover: { endpoint: ref(1, 'https://p1.example'), zk: true },
           myotis: true,
-          blockscout: null,
         },
         {
           chain_id: 100,
@@ -135,7 +132,6 @@ describe('the snapshot', () => {
           prover: null,
           myotis: true,
           // The Ant profile's log index.
-          blockscout: { endpoint: ref(100, 'https://gnosis.blockscout.com/api') },
         },
         {
           chain_id: 777,
@@ -146,7 +142,6 @@ describe('the snapshot', () => {
           rpc: [],
           prover: null,
           myotis: false,
-          blockscout: null,
         },
         {
           chain_id: 8453,
@@ -156,7 +151,6 @@ describe('the snapshot', () => {
           rpc: [{ endpoint: ref(8453, 'https://base.example'), user_configured: false }],
           prover: null,
           myotis: false,
-          blockscout: null,
         },
       ],
     });

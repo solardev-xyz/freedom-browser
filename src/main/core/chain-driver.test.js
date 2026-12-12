@@ -181,7 +181,7 @@ describe('reads', () => {
     client.hello = { capabilities: ['fragments', 'exclude_sources'] };
     await driver.request(1, 'eth_getTransactionReceipt', ['0xh'], { excludeSources: ['colibri'] });
     await driver.request(1, 'eth_getTransactionCount', ['0xa', 'latest'], {
-      excludeSources: ['myotis', 'nobody', 'colibri', 'myotis', 7, 'blockscout'],
+      excludeSources: ['myotis', 'nobody', 'colibri', 'myotis', 7, 'direct'],
     });
     await driver.request(1, 'eth_blockNumber', [], { excludeSources: [] });
     await driver.request(1, 'eth_blockNumber', [], { excludeSources: ['nobody'] });
@@ -191,7 +191,7 @@ describe('reads', () => {
     );
     expect(exclusions).toEqual([
       ['colibri'],
-      ['myotis', 'colibri', 'blockscout'],
+      ['myotis', 'colibri', 'direct'],
       'none',
       'none',
       'none',

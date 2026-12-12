@@ -2,7 +2,7 @@ const { ethers } = require('ethers');
 const { ShellError } = require('./core-client');
 const { OnionGateRefusal } = require('../ipfs/onion-gate');
 const { isOnionGatewayUrl } = require('../ipfs/gateway-transport');
-const { LookupsExhausted } = require('../networks/blockscout-logs');
+const { LookupsExhausted } = require('../networks/local-addresses');
 const {
   registerNamingShell,
   unlessAborted,

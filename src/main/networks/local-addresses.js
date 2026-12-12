@@ -1,37 +1,13 @@
-// What main still holds of Blockscout's Gnosis log index, the second source
-// of the bundled Ant node's xBZZ Transfer scans (#529): the core pairs its
-// pages with an RPC endpoint's answer (freedom-core design 0005, Logs, the
-// Ant profile), and main's `shell.blockscout` executor (core/chain-shell.js)
-// reads each page for it. That executor needs the index's URL, which main's
-// chain configuration gives the core as a reference (LOG_INDEX_URLS), and
-// the policy each redirect hop is checked against before it is dialled
-// (redirectTarget). The local-address checks and the bounded DNS lookups are
-// shared with the RPC executors' redirects (core/naming-shell.js).
+// What main's executors check a redirect's target against before they dial it
+// (core/naming-shell.js, for the naming and chain requests the core makes):
+// whether it names, or resolves to, an address on this machine or its local
+// networks, with the DNS lookups that takes bounded.
 
 const net = require('node:net');
-const { isOnionHostname } = require('../ipfs/gateway-transport');
-
-const LOG_INDEX_URLS = Object.freeze({ 100: 'https://gnosis.blockscout.com/api' });
-
-// A redirect hop refused, naming why. main's executor answers the core
-// `refused` without the reason (design 0005, Logs).
-class BlockscoutError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'BlockscoutError';
-  }
-}
-
-// Redirects are followed by hand (redirect: 'manual'), each hop checked
-// before it is dialled: an automatic follow would already have sent the
-// wallet address in the query over cleartext by the time a final http: URL
-// could be refused. gnosis.blockscout.com answers with one https redirect.
-const MAX_REDIRECTS = 3;
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 // Addresses on this machine or its local networks, which a redirect off the
-// configured origin must not name or resolve to: a remote Blockscout must not
-// be able to turn the read into a fetch, carrying the wallet address, of a
+// configured origin must not name or resolve to: a remote endpoint must not
+// be able to turn a read into a fetch, carrying what was read for, of a
 // service on the user's machine or LAN. Defence in depth (such a service
 // would also need a certificate valid for the name), so the list covers the
 // common forms rather than every IPv6 transition encoding (Teredo's
@@ -158,50 +134,10 @@ async function resolvesToLocalAddress(hostname, { lookup, signal }) {
   return addresses.some((address) => !net.isIP(address) || isLocalHostname(address));
 }
 
-// Where a redirect from `current` to `location` (its Location header) goes,
-// checked before the hop is dialled: a parseable location, on https, and
-// off `origin` never to this machine or its LAN, by name or by what the name
-// resolves to. A `.onion` name is refused unresolved: it has no DNS answer,
-// and asking the system resolver would leak it. Throws BlockscoutError
-// naming the refusal; a lookup cut short by `signal`, or refused by its
-// bound (LookupsExhausted), throws its own error.
-async function redirectTarget(location, current, origin, { lookup, signal }) {
-  if (!location) throw new BlockscoutError('redirected with no location');
-  let next;
-  try {
-    next = new URL(location, current);
-  } catch {
-    throw new BlockscoutError('redirected to a malformed location');
-  }
-  // A redirect must stay on https; checked before the hop is dialled.
-  if (next.protocol !== 'https:') throw new BlockscoutError('redirected off https');
-  // Off the configured origin, never to this machine or its LAN.
-  if (next.origin !== origin) {
-    if (isLocalHostname(next.hostname)) throw new BlockscoutError('redirected to a local host');
-    if (isOnionHostname(next.hostname)) {
-      throw new BlockscoutError('redirected to a host that does not resolve');
-    }
-    let local;
-    try {
-      local = await resolvesToLocalAddress(next.hostname, { lookup, signal });
-    } catch (err) {
-      if (signal?.aborted || err instanceof LookupsExhausted) throw err;
-      throw new BlockscoutError('redirected to a host that does not resolve');
-    }
-    if (local) throw new BlockscoutError('redirected to a local host');
-  }
-  return next;
-}
-
 module.exports = {
-  BlockscoutError,
   LookupsExhausted,
   MAX_LOOKUPS,
-  MAX_REDIRECTS,
-  REDIRECT_STATUSES,
-  LOG_INDEX_URLS,
   boundLookups,
   isLocalHostname,
   resolvesToLocalAddress,
-  redirectTarget,
 };

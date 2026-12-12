@@ -199,7 +199,6 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
             rpc: [{ endpoint: 'e1', user_configured: true }],
             prover: null,
             myotis: false,
-            blockscout: null,
           },
         ],
       },

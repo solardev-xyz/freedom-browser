@@ -30,10 +30,9 @@ let standaloneAsk = null;
 function attachChain(client, { running } = {}) {
   const registry = require('../networks/network-registry');
   const myotis = require('../myotis/myotis-manager');
-  const { LOG_INDEX_URLS } = require('../networks/blockscout-logs');
   config = new ChainConfig({
     client,
-    sources: { registry, myotis, logIndexUrls: LOG_INDEX_URLS },
+    sources: { registry, myotis },
     log,
   });
   const broadcasts = new BroadcastRecords();

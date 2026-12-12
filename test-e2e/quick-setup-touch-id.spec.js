@@ -194,7 +194,8 @@ test.describe('Quick Setup with Touch ID (0013, PRF-2b, PRF-2d)', () => {
     await expect(win.evaluate(() => window.quickUnlock.unlock())).resolves.toEqual({
       success: true,
     });
-    await expect(win.evaluate(() => window.identity.isUnlocked())).resolves.toEqual({
+    // main's #993 dropped identity.isUnlocked(); getStatus() reports it.
+    await expect(win.evaluate(() => window.identity.getStatus())).resolves.toMatchObject({
       isUnlocked: true,
     });
     expect((await touchIdPrompts(electronApp)).at(-1)).toBe('unlock Freedom Browser');
@@ -210,7 +211,7 @@ test.describe('Quick Setup with Touch ID (0013, PRF-2b, PRF-2d)', () => {
     const dialogs = await clickQuickSetup(win);
     await expect.poll(() => dialogs.length, { timeout: 60_000 }).toBe(1);
     expect(dialogs[0]).toMatch(/Quick Setup did not finish: Touch ID was cancelled/);
-    await expect(win.evaluate(() => window.identity.hasVault())).resolves.toEqual({
+    await expect(win.evaluate(() => window.identity.getStatus())).resolves.toMatchObject({
       hasVault: false,
     });
     for (const name of ['identity-vault.json', 'quick-unlock.dat', 'secrets.json']) {
