@@ -200,7 +200,10 @@ function wire(request) {
  * `POST /bytes` (`feed-wrap-root`) aren't made; an index lookup's
  * `GET /feeds` asks `swarm-only-root-chunk: true` (`index-probe`); and
  * readData's whole `GET /bytes` is the verified walk's chunk reads and
- * ranged `/bytes` (`read-data-verified`, a `{ walk }` mark here).
+ * ranged `/bytes` (`read-data-verified`, a `{ walk }` mark here). An ACT
+ * read's own `accept` of any type (#1187's act-service.js) is main's own
+ * `accept` on the core's call (design 0015's `act_bytes` and `act_bzz`:
+ * the reference's or main's own), which `wire` leaves out.
  */
 function coreWants(requests) {
   const out = [];
@@ -212,6 +215,9 @@ function coreWants(requests) {
     }
     const want = wire(request);
     if (request.deviation === 'index-probe') want.headers = [...(want.headers || []), ['swarm-only-root-chunk', 'true']];
+    if (want.headers?.some(([name]) => name === 'swarm-act-publisher')) {
+      want.headers = want.headers.filter(([name, value]) => !(name === 'accept' && value === '*/*'));
+    }
     out.push(want);
   }
   return out;

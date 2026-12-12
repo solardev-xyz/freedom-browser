@@ -129,6 +129,17 @@ const VIEWS = {
     owner: OTHER,
   },
   'swarm.messaging': { method: 'swarm_sendPss', grantMode: false, topic: 'chat', size: 64 },
+  // #1187: main's own check of an ACT request (describeActRequest).
+  'swarm.act': {
+    method: 'swarm_openAct',
+    publisher: '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
+    address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf',
+    granted: false,
+    reference: 'a1'.repeat(32),
+    historyAddress: 'b2'.repeat(32),
+    timestamp: 1767225600,
+    path: 'docs/readme.txt',
+  },
   'swarm.feed': {
     method: 'swarm_writeSingleOwnerChunk',
     mode: 'signing',
@@ -228,6 +239,7 @@ const hostileViews = {
   'swarm.publish:files': { ...VIEWS['swarm.publish:files'], paths: [HOSTILE.slice(0, 100), HOSTILE.slice(100, 200), 'x'] },
   'swarm.publish:data': { ...VIEWS['swarm.publish:data'], contentType: HOSTILE.slice(0, 256), name: HOSTILE.slice(0, 256) },
   'swarm.messaging': { ...VIEWS['swarm.messaging'], topic: HOSTILE.slice(0, 256) },
+  'swarm.act': { ...VIEWS['swarm.act'], path: HOSTILE.slice(0, 300) },
   'swarm.feed': {
     ...VIEWS['swarm.feed'],
     method: 'swarm_updateFeed',
@@ -306,6 +318,7 @@ describe('every view main builds fits its kind\'s schema', () => {
         'radicle.connect',
         'radicle.node',
         'radicle.sign',
+        'swarm.act',
         'swarm.connect',
         'swarm.feed',
         'swarm.manifest',
@@ -337,6 +350,7 @@ describe('a view off its schema shows the error, and can only be rejected', () =
     'swarm.connect': { href: 'https://example.com' },
     'swarm.publish': { ...VIEWS['swarm.publish:files'], paths: ['a', 'b', 'c', 'd'] },
     'swarm.messaging': { ...VIEWS['swarm.messaging'], topic: 'x'.repeat(257) },
+    'swarm.act': { ...VIEWS['swarm.act'], publisher: `04${'ab'.repeat(64)}` },
     'swarm.feed': { ...VIEWS['swarm.feed'], identities: [{ ...IDENTITY, style: 'color:red' }] },
     'swarm.manifest': { model: { ...VIEWS['swarm.manifest'].model, name: 'x'.repeat(33) } },
     'radicle.connect': { url: 'x' },
@@ -538,6 +552,57 @@ describe('what each template shows and sends', () => {
     expect(grant.heading).toBe('Messaging Access');
     expect(inputs(grant.body, 'checkbox')).toEqual([]);
     expect(grant.form.choices()).toEqual({});
+  });
+
+  // #1187: the publisher, its address, the reference, the history, the
+  // timestamp and the path, each as main's check wrote it; "always allow"
+  // shows the rule as it stands, and a rejection carries it too.
+  test('swarm.act: main\'s canonical request, the rule as it stands, on Open and on Reject', () => {
+    const texts = (body) => body.all().map((n) => n.text);
+    const shown = render('swarm.act', VIEWS['swarm.act']);
+    expect([shown.heading, shown.approve]).toEqual(['Open Shared Content', 'Open']);
+    expect(texts(shown.body)).toEqual(
+      expect.arrayContaining([
+        'Publisher',
+        VIEWS['swarm.act'].publisher,
+        'Publisher address',
+        VIEWS['swarm.act'].address,
+        'Reference',
+        'a1'.repeat(32),
+        'History',
+        'b2'.repeat(32),
+        'Timestamp',
+        '1767225600',
+        'Path',
+        'docs/readme.txt',
+      ])
+    );
+    for (const label of ['Publisher', 'Reference', 'History', 'Path']) {
+      const field = shown.body.all().find((n) => n.className.startsWith('field') && n.children[0]?.text === label);
+      expect(field.className).toBe('field page');
+    }
+    expect(shown.form.choices()).toEqual({ alwaysAllow: false });
+    expect(shown.form.rejectChoices()).toEqual({ alwaysAllow: false });
+    // Granted: ticked, and unticking it is the choice either way.
+    const granted = render('swarm.act', { ...VIEWS['swarm.act'], granted: true });
+    const [box] = inputs(granted.body, 'checkbox');
+    expect(box.checked).toBe(true);
+    box.checked = false;
+    expect(granted.form.choices()).toEqual({ alwaysAllow: false });
+    expect(granted.form.rejectChoices()).toEqual({ alwaysAllow: false });
+    // An empty path is the manifest's root; no timestamp, no path: those rows go.
+    expect(texts(render('swarm.act', { ...VIEWS['swarm.act'], path: '' }).body)).toEqual(expect.arrayContaining(['/']));
+    const { timestamp: _t, path: _p, ...bare } = VIEWS['swarm.act'];
+    expect(texts(render('swarm.act', bare).body)).not.toEqual(expect.arrayContaining(['Path']));
+    expect(texts(render('swarm.act', bare).body)).not.toEqual(expect.arrayContaining(['Timestamp']));
+    for (const off of [
+      { ...VIEWS['swarm.act'], reference: 'A1'.repeat(32) },
+      { ...VIEWS['swarm.act'], historyAddress: 'b2'.repeat(31) },
+      { ...VIEWS['swarm.act'], timestamp: -1 },
+      { ...VIEWS['swarm.act'], extra: 1 },
+    ]) {
+      expect(checkMessage(message('swarm.act', off)).valid).toBe(false);
+    }
   });
 
   test('swarm.publish: a page-signed SOC names its signer when main shows one (#647)', () => {

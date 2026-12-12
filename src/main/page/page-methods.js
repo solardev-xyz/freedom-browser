@@ -101,6 +101,8 @@ const GROUPS = [
     LONG_MS,
   ],
   ['swarm', CLASS.NAME_REVALIDATED, ['swarm_getUploadStatus'], SHORT_MS],
+  // Waits on the ACT prompt, then on the node's ACT lookup (#1187).
+  ['swarm', CLASS.NAME_REVALIDATED, ['swarm_openAct'], LONG_MS],
   [
     'swarm',
     CLASS.NAME_REVALIDATED,

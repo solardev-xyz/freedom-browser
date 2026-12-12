@@ -568,6 +568,11 @@ async function loadCore(world, { keys, binary }) {
       else if (what === 'rule_off') await permissions.setAutoApprove(key, value, false, { source: 'manifest' });
       else if (what === 'messaging' && value === 'revoked') await permissions.revokeMessaging(key, { source: 'manifest' });
       else if (what === 'connection' && value === 'revoked') await permissions.revokePermission(key, { source: 'manifest' });
+      else if (what === 'act' && value === 'revoked') {
+        // The site's ACT grants (#1187), as its permission screen removes
+        // them: the core takes an ACT revoke from the chrome or the page.
+        for (const { publicKey } of permissions.getActGrants(key)) await permissions.revokeActPublisher(key, publicKey);
+      }
       else if (what === 'feed_access' && value === 'revoked') {
         await require(SRC_PATH('core/swarm-stores.js')).identities('revoke-feed-access', { origin: key }, { caller: 'chrome' });
       } else throw new Error(`no world change ${what}`);

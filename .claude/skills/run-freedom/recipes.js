@@ -584,7 +584,7 @@ async function safeActivateFee({ app, win }) {
   await win.waitForTimeout(400);
 }
 
-// Swarm approval screens: 'connect' | 'publish' | 'messaging' | 'feed'.
+// Swarm approval screens: 'connect' | 'publish' | 'messaging' | 'feed' | 'act'.
 // Main's Swarm prompts (`swarm.*`, see the dApp screens above), each with the
 // view main builds for the page's request.
 const SWARM_PUBLISH_HTML = `<!doctype html><title>My app</title>${'<p>Hello Swarm.</p>'.repeat(64)}`;
@@ -647,6 +647,21 @@ const SWARM_PROMPTS = {
           unavailable: false,
         },
         activeIdentityId: 'app-scoped:0',
+      }),
+  ],
+  // ACT open (#648): main's own check of the request, the publisher's
+  // compressed key and its address, and no rule for it yet.
+  act: [
+    '#sidebar-swarm-act-approve',
+    () =>
+      pagePrompt('swarm.act', SWARM_SITE, {
+        method: 'swarm_openAct',
+        publisher: '034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa',
+        address: '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A',
+        granted: false,
+        reference: 'a3'.repeat(32),
+        historyAddress: 'b4'.repeat(32),
+        path: 'letters/2026-11.txt',
       }),
   ],
 };

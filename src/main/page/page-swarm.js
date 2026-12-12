@@ -127,6 +127,24 @@
  *     (`app-scoped:site:<n>`, #1155): the prompt shows the one the core
  *     previews, and the user's pick of it creates exactly that number.
  *
+ * freedom-browser #1187: `swarm_openAct` (served by the core from cored
+ * 0.45.0: freedom-core #668, #669), content a publisher shared with the
+ * node through ACT, with its prompt (`swarm.act`):
+ *
+ *   - the manifest checked first; a site that isn't connected is refused;
+ *     main's own check of the whole request (`describeActRequest`) refuses
+ *     what main would refuse before any prompt, and the prompt shows only
+ *     main's canonical values, never the page's text;
+ *   - the site's grant for that publisher answers, which it never does for
+ *     a tab in Agent custody, read live; otherwise main prompts, one prompt
+ *     at a time per key, so an "always allow" answers the requests queued
+ *     behind it. "Always allow" writes the grant for that publisher only
+ *     (`approval.grant { op: "act" }` under `page`), by main; unticking it
+ *     on the prompt removes one the site held;
+ *   - the open goes to the core with how main approved it (`user` or
+ *     `auto`); for `auto` the core reads the grant and custody again;
+ *   - the content goes out only while the name still answers.
+ *
  * With PRQ-7d every window.swarm method is main's: the chrome's route
  * (`swarm:provider-execute`) and its manifest check and decide are gone,
  * and none of its channels writes a Swarm grant.
@@ -152,6 +170,16 @@ const SWARM_READ_METHODS = Object.freeze([
 
 /** PRQ-7b: connecting. */
 const SWARM_CONNECT_METHODS = Object.freeze(['swarm_requestAccess']);
+
+/** freedom-browser #1187: ACT shares, consented per publisher. */
+const SWARM_ACT_METHODS = Object.freeze(['swarm_openAct']);
+// A read its grant answered whose grant went before the node opened the
+// share: main's answer for no grant (handleOpenAct).
+const ACT_NOT_GRANTED = Object.freeze({
+  code: 4100,
+  message: 'The origin is not authorized for this operation',
+  data: Object.freeze({ reason: 'act_not_granted' }),
+});
 
 /** PRQ-7b: messaging. */
 const SWARM_MESSAGING_METHODS = Object.freeze([
@@ -205,6 +233,7 @@ const SWARM_PAGE_METHODS = Object.freeze([
   ...SWARM_MESSAGING_METHODS,
   ...SWARM_PUBLISH_METHODS,
   ...SWARM_FEED_METHODS,
+  ...SWARM_ACT_METHODS,
 ]);
 
 // The permission-free ones: the key is a rate, never authority.
@@ -396,6 +425,30 @@ function publishView(method, params) {
   return view;
 }
 
+// The ACT prompt's view: main's canonical request (describeActRequest),
+// never the page's text.
+function actView(described) {
+  const { request } = described;
+  return {
+    method: 'swarm_openAct',
+    publisher: described.publicKey,
+    address: described.address,
+    granted: described.granted === true,
+    reference: request.reference,
+    historyAddress: request.historyAddress,
+    ...(request.timestamp !== undefined && { timestamp: request.timestamp }),
+    ...(request.path !== undefined && { path: request.path }),
+  };
+}
+
+// The ACT prompt's "Always allow", as the user left it: absent leaves the
+// site's grant as it is.
+const actChoice = (raw) =>
+  Object.keys(raw).every((name) => name === 'alwaysAllow') &&
+  (raw.alwaysAllow === undefined || typeof raw.alwaysAllow === 'boolean')
+    ? { alwaysAllow: raw.alwaysAllow }
+    : null;
+
 // "Always allow", where a prompt offers it, and nothing else.
 const alwaysAllowChoice = (raw) =>
   Object.keys(raw).every((name) => name === 'alwaysAllow') &&
@@ -505,6 +558,10 @@ function defaultDependencies() {
     updateLastUsed: (key, page) => permissions().updateLastUsed(key, { page }),
     hasMessagingGrant: (key) => permissions().hasMessagingGrant(key),
     grantMessaging: (key, page) => permissions().grantMessaging(key, { page }),
+    describeActRequest: (key, params) => permissions().describeActRequest(key, params),
+    hasActGrant: (key, publisher) => permissions().hasActGrant(key, publisher),
+    grantActPublisher: (key, publisher, page) => permissions().grantActPublisher(key, publisher, { page }),
+    revokeActPublisher: (key, publisher, page) => permissions().revokeActPublisher(key, publisher, { page }),
     getAutoApprove: (key, type) => permissions().getAutoApprove(key, type),
     setAutoApprove: (key, type, enabled, page) => permissions().setAutoApprove(key, type, enabled, { page }),
     lockOrigin: (key, task) => require('../swarm/origin-mutation-lock').withOriginLock(key, task),
@@ -555,6 +612,10 @@ function createSwarmDispatchers(deps = {}) {
     updateLastUsed,
     hasMessagingGrant,
     grantMessaging,
+    describeActRequest,
+    hasActGrant,
+    grantActPublisher,
+    revokeActPublisher,
     getAutoApprove,
     setAutoApprove,
     lockOrigin,
@@ -933,6 +994,115 @@ function createSwarmDispatchers(deps = {}) {
     return out;
   }
 
+  // key -> the tail of its ACT consents: one prompt at a time per key.
+  const actConsents = new Map();
+
+  /**
+   * `swarm_openAct` (#1187): the manifest, the connection, main's own check
+   * of the request, then the site's grant for that publisher or main's
+   * prompt, and the content only while the name still answers.
+   */
+  async function act(context) {
+    const { requester, method, params } = context;
+    const key = requester.key;
+    if (!key) return error(NO_ADDRESS);
+    // What it opens is the user's: keyless once the name moves.
+    const keyless = { keyless: error(NO_ADDRESS) };
+    if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+    const manifest = await manifestFresh(context, keyless, false);
+    if (manifest.error) return { error: manifest.error };
+    if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+    if (!getPermission(key)) return error(NOT_CONNECTED);
+    const previous = actConsents.get(key) || Promise.resolve();
+    let release;
+    const tail = previous.then(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        })
+    );
+    actConsents.set(key, tail);
+    let ruled;
+    let publisher;
+    try {
+      await previous;
+      // Main's own check, before any prompt: a request main would refuse
+      // gets main's -32602.
+      const described = describeActRequest(key, params);
+      if (!described.valid) {
+        return {
+          error: {
+            code: -32602,
+            message: described.message,
+            data: { reason: described.reason, ...(described.option && { option: described.option }) },
+          },
+        };
+      }
+      publisher = described.publicKey;
+      // The grant answers only outside Agent custody, read live now; the
+      // core reads both again before the node opens the share.
+      ruled = described.granted && !custody(requester.guest);
+      if (!ruled) {
+        // A rejection carries the box too: unticked, it removes the grant.
+        const decision = await context.prompt({
+          kind: 'swarm.act',
+          view: actView(described),
+          choices: actChoice,
+          rejectChoices: actChoice,
+        });
+        if (decision.error) return { error: decision.error };
+        const approved = !decision.closed && decision.approve === true;
+        const keep = decision.choices?.alwaysAllow;
+        // A rejection never turns the grant on; unticking still removes it.
+        const change =
+          keep === true && !described.granted && approved
+            ? (page) => grantActPublisher(key, described.publicKey, page)
+            : keep === false && described.granted
+              ? (page) => revokeActPublisher(key, described.publicKey, page)
+              : null;
+        if (change) {
+          let written;
+          try {
+            written = await writeUnderKey(context, keyless, change);
+          } catch (err) {
+            if (approved) return { error: failure(err, 'Failed to save the ACT rule') };
+          }
+          if (written === false) return error(NO_ADDRESS);
+        }
+        if (!approved) return error(USER_REJECTED);
+      }
+    } finally {
+      release?.();
+      if (actConsents.get(key) === tail) actConsents.delete(key);
+    }
+    // The site's last use, as the chrome marked it before each call.
+    try {
+      if (!(await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+    } catch {
+      // The request stands; the timestamp didn't change.
+    }
+    // The read's guard (`meta.page.effect`), after the request's last wait:
+    // the name, then, for a request the grant answered, Agent custody and
+    // that grant, read live, then the document's key, and the read in the
+    // same run. A prompt's request is the user's one answer: no custody, no
+    // grant.
+    const effect = async (run) => {
+      if (!(await context.nameHolds(keyless))) return { refused: error(NO_ADDRESS).error };
+      if (ruled && custody(requester.guest)) return { refused: error(AGENT_CUSTODY).error };
+      if (ruled && hasActGrant(key, publisher) !== true) return { refused: error(ACT_NOT_GRANTED).error };
+      if (!context.holdsKey()) return { refused: error(NO_ADDRESS).error };
+      return { value: await run() };
+    };
+    const out = await executeFor(context, ruled ? 'auto' : 'user', method, params, key, {
+      page: { document: documentKeyOf(requester), effect, signal: context.signal },
+    });
+    if (out.error) return out;
+    // After the node's wait: what the share holds goes out only while the
+    // name still answers.
+    if (!(await context.nameHolds(keyless)) || !context.holdsKey()) return error(NO_ADDRESS);
+    return out;
+  }
+
   /**
    * An upload (PRQ-7c): the manifest, the connection, then the site's
    * publish rule or main's prompt, and the upload under the effect's guard.
@@ -1205,6 +1375,7 @@ function createSwarmDispatchers(deps = {}) {
     dispatchers[`swarm:${method}`] = serve(UPLOAD_METHODS.has(method) ? publish : uploadStatus);
   }
   for (const method of SWARM_FEED_METHODS) dispatchers[`swarm:${method}`] = serve(feed);
+  for (const method of SWARM_ACT_METHODS) dispatchers[`swarm:${method}`] = serve(act);
   return dispatchers;
 }
 
@@ -1243,6 +1414,7 @@ module.exports = {
   SWARM_MESSAGING_METHODS,
   SWARM_PUBLISH_METHODS,
   SWARM_FEED_METHODS,
+  SWARM_ACT_METHODS,
   SWARM_PAGE_METHODS,
   createSwarmDispatchers,
   registerSwarmPageEvents,

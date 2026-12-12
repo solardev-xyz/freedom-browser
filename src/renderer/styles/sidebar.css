@@ -7175,3 +7175,8 @@
 .dapp-tx-fee-retry:hover {
   background: var(--toolbar);
 }
+
+/* An ACT publisher key (66 hex) has no break opportunity of its own. */
+.perms-tx-addr.perms-act-key {
+  word-break: break-all;
+}

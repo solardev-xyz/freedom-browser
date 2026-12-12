@@ -148,6 +148,16 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
         } else if (store === 'swarm' && change.op === 'messaging') {
           if (!all[key]) return { grant: null };
           all[key].messaging = { grantedAt: time };
+        } else if (store === 'swarm' && change.op === 'act') {
+          // An ACT publisher (freedom-core #668): a page's own, its key
+          // compressed and lowercase.
+          if (!caller || typeof caller !== 'object') throw coreError('forbidden', 'an ACT grant comes only from its own prompt, for the page');
+          if (typeof change.publisher !== 'string' || !/^0[23][0-9a-f]{64}$/.test(change.publisher)) {
+            throw coreError('invalid_params', 'change: publisher is not a key');
+          }
+          if (!all[key]) return { grant: null };
+          if (!all[key].act || typeof all[key].act !== 'object' || Array.isArray(all[key].act)) all[key].act = {};
+          all[key].act[change.publisher] = { grantedAt: time };
         } else if (store === 'radicle' && change.op === 'signing') {
           if (!all[key]) return { grant: null };
           all[key].signing = true;
@@ -177,6 +187,13 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
           if (!all[key]?.messaging) return { revoked: false };
           delete all[key].messaging;
           if (all[key].autoApprove) all[key].autoApprove.messaging = false;
+          return { revoked: true };
+        }
+        if (store === 'swarm' && typeof what?.act === 'string') {
+          const grants = all[key]?.act;
+          if (!grants || typeof grants !== 'object' || !Object.hasOwn(grants, what.act)) return { revoked: false };
+          delete grants[what.act];
+          if (Object.keys(grants).length === 0) delete all[key].act;
           return { revoked: true };
         }
         if (typeof what?.flag === 'string') {

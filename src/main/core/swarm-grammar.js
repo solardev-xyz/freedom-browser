@@ -91,6 +91,35 @@ const FORMS = {
     body: null,
     reply: { stream: 'max_bytes' },
   },
+  // An ACT share (#1187, freedom-core #669): the node opens it with its own
+  // key, for the publisher and history the page named. `accept` is main's
+  // own (`MAIN_HEADERS`).
+  act_bytes: {
+    method: 'GET',
+    path: '/bytes/<r>',
+    query: [],
+    headers: [
+      ['accept', '*/*'],
+      ['swarm-act-publisher', '<k>'],
+      ['swarm-act-history-address', '<h>'],
+      ['swarm-act-timestamp', '<ts>', 'row'],
+    ],
+    body: null,
+    reply: { stream: 'max_bytes', read: 'headers' },
+  },
+  act_bzz: {
+    method: 'GET',
+    path: '/bzz/<r>/<path>',
+    query: [],
+    headers: [
+      ['accept', '*/*'],
+      ['swarm-act-publisher', '<k>'],
+      ['swarm-act-history-address', '<h>'],
+      ['swarm-act-timestamp', '<ts>', 'row'],
+    ],
+    body: null,
+    reply: { stream: 'max_bytes', read: 'headers' },
+  },
   feed_head: {
     method: 'GET',
     path: '/feeds/<o>/<t>',
@@ -305,6 +334,17 @@ const ROWS = {
   getMessagingIdentity: {
     ready: 'reachable',
     calls: [{ forms: ['addresses'], count: [1, 1], binds: '' }],
+  },
+  openAct: {
+    ready: 'reachable',
+    calls: [
+      {
+        forms: ['act_bytes', 'act_bzz'],
+        count: [1, 1],
+        binds:
+          'act_bytes without params.path, else act_bzz; <r> = params.reference, lowercased; <path> = params.path, each segment encoded; swarm-act-publisher = params.publisher, compressed and lowercased; swarm-act-history-address = params.historyAddress, lowercased; swarm-act-timestamp = params.timestamp when given; max_bytes = the read budget left',
+      },
+    ],
   },
   publishData: {
     ready: 'publish',
@@ -544,6 +584,12 @@ const VALUES = {
   recipient: '66 lowercase hex, a compressed key (^0[23])',
   name: "the operation's file name, as URLSearchParams encodes it",
   '<s>-<e>': 'decimal byte offsets, s ≤ e',
+  '<r>': "64 or 128 lowercase hex, an ACT share's reference",
+  '<k>': "66 lowercase hex, the publisher's compressed key (^0[23])",
+  '<h>': "64 lowercase hex, the ACT history's address",
+  '<ts>': 'a decimal integer from 0 to 2^53 − 1 (unix seconds)',
+  '<path>':
+    "the share's path, empty or segments joined by /, each as encodeURIComponent encodes it",
 };
 
 /** What main adds to every call (the transport's own aside). */
@@ -600,6 +646,10 @@ const SYNTAX = {
   '<o>': HEX40,
   '<x>': /^(?:[0-9a-f]{4}|[0-9a-f]{6})$/,
   '<uid>': /^[1-9][0-9]{0,15}$/,
+  '<r>': /^(?:[0-9a-f]{64}|[0-9a-f]{128})$/,
+  // A share's path: its segments as encodeURIComponent writes them, or
+  // none; the row binds it to the page's own.
+  '<path>': /^(?:[A-Za-z0-9\-_.!~*'()%]+(?:\/[A-Za-z0-9\-_.!~*'()%]+)*)?$/,
 };
 const QUERY_SYNTAX = {
   sig: /^[0-9a-f]{130}$/,
@@ -1144,6 +1194,39 @@ const BINDINGS = {
     bind: (a, call) => plain(call),
   },
 
+  // An ACT share (#1187): the page's request as main's own check reads it
+  // (act-request.js `validateActRequest`, the one the dispatcher's prompt
+  // shows), which a request main would refuse never passes.
+  openAct: {
+    setup(a) {
+      const checked = require('../swarm/act-request').validateActRequest(a.params);
+      a.act = checked.ok ? checked.value : null;
+    },
+    // A read with no publisher isn't an ACT read at all, whatever form it
+    // names: a plain read of the share's bytes.
+    phase: (a, call) =>
+      Array.isArray(call.headers) &&
+      call.headers.some((pair) => Array.isArray(pair) && pair[0] === 'swarm-act-publisher')
+        ? null
+        : 'form',
+    rowHeaders: (a) =>
+      a.act && a.act.timestamp !== undefined
+        ? { 'swarm-act-timestamp': String(a.act.timestamp) }
+        : {},
+    bind(a, call, ctx) {
+      const act = a.act;
+      if (plain(call) || !act) return 'value';
+      if (call.form !== (act.path === undefined ? 'act_bytes' : 'act_bzz')) return 'form';
+      if (ctx.path['<r>'] !== act.reference) return 'value';
+      if (act.path !== undefined && ctx.path['<path>'] !== actPath(act.path)) return 'value';
+      if (ctx.headers.get('swarm-act-publisher') !== act.publisher) return 'value';
+      if (ctx.headers.get('swarm-act-history-address') !== act.historyAddress) return 'value';
+      // At most the larger read budget's bytes: the core's `max_bytes` is
+      // the budget left.
+      return call.max_bytes <= B ? null : 'value';
+    },
+  },
+
   publishData: {
     setup(a) {
       const name = param(a.params, 'name');
@@ -1492,6 +1575,9 @@ const BINDINGS = {
   },
 };
 
+// An ACT share's path as act-service.js `nodePath` writes it.
+const actPath = (path) => (path === '' ? '' : path.split('/').map(encodeURIComponent).join('/'));
+
 /** A page feed's topic: `params.topic`, lowercased, else keccak256(utf8(key + "/" + name)). */
 function feedTopic(a) {
   const topic = param(a.params, 'topic');
@@ -1569,10 +1655,14 @@ function parsePath(form, path) {
   if (typeof path !== 'string') return null;
   const want = TEMPLATES[form];
   const got = path.split('/');
-  if (got.length !== want.length) return null;
+  // An ACT share's path (`<path>`, the template's last segment) takes the
+  // rest, its slashes with it.
+  const rest = want[want.length - 1] === '<path>';
+  if (rest ? got.length < want.length : got.length !== want.length) return null;
   const values = {};
   for (let i = 0; i < want.length; i++) {
-    if (isPlaceholder(want[i])) values[want[i]] = got[i];
+    if (rest && i === want.length - 1) values['<path>'] = got.slice(i).join('/');
+    else if (isPlaceholder(want[i])) values[want[i]] = got[i];
     else if (got[i] !== want[i]) return null;
   }
   return values;
@@ -1878,6 +1968,8 @@ class Admission {
     const rowHeaders = this.binding.rowHeaders?.(this, call, step) || {};
     const allowed = new Map();
     for (const [name, pattern, when] of form.headers) {
+      // A header main sends itself (an ACT read's `accept`) is never the core's.
+      if (Object.hasOwn(MAIN_HEADERS, name)) continue;
       let required = true;
       if (when === 'row') required = Object.hasOwn(rowHeaders, name);
       else if (when === 'publish')

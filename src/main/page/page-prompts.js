@@ -83,6 +83,8 @@ const KINDS = Object.freeze([
   'swarm.feed',
   'swarm.messaging',
   'swarm.manifest',
+  // #1187: opening an ACT share, consented per publisher.
+  'swarm.act',
   'radicle.connect',
   'radicle.node',
   'radicle.sign',
