@@ -234,10 +234,12 @@ function countByOrigin(origin) {
 // past it is dropped). They go to the deliverer as its backlog (`{ backlog:
 // true }`), which it bounds as the hold is bounded here.
 const MAX_HELD_HISTORY_MESSAGES = 256;
-// The largest message held: a chunk's payload. A PSS message travels in one
-// trojan chunk, so none is larger (what Ant sends is at most 4000 bytes,
-// swarm-grammar.js's `pss_send` row; a Bee peer's up to a few dozen bytes
-// more). A larger one is no PSS message: the node misbehaves.
+// The largest message held: a chunk's payload, a conservative bound. A PSS
+// message travels in one trojan chunk; the pinned Ant (v0.5.81) decodes at
+// most 4096 - 3 * 32 = 4000 bytes of it (ant-crypto's pss.rs) and forwards
+// that payload as the socket's frame (ant-gateway's subscribe.rs), the same
+// 4000 as swarm-grammar.js's `pss_send` row. A larger frame is no PSS
+// message: the node misbehaves.
 const MAX_HELD_MESSAGE_BYTES = 4096;
 // The bytes held at most: the count of chunk-sized messages.
 const MAX_HELD_HISTORY_BYTES = MAX_HELD_HISTORY_MESSAGES * MAX_HELD_MESSAGE_BYTES;
