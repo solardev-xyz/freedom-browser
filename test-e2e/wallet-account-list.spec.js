@@ -273,7 +273,7 @@ test('imports a list from another computer: renames, adds what the seed proves, 
         {
           type: 'mnemonic',
           name: 'From MetaMask',
-          address: identity.deriveWalletAtPath(MNEMONIC, METAMASK_2_PATH).address,
+          address: identity.deriveEthereumKey(MNEMONIC, METAMASK_2_PATH).address,
           path: METAMASK_2_PATH,
         },
         { type: 'mnemonic', name: 'Old account', address: STRANGER, path: defaultPath(7) },
@@ -396,7 +396,7 @@ test('imports a list from another computer: renames, adds what the seed proves, 
       {
         index: HARDWARE_INDEX_BASE + 2,
         name: 'From MetaMask',
-        address: identity.deriveWalletAtPath(MNEMONIC, METAMASK_2_PATH).address,
+        address: identity.deriveEthereumKey(MNEMONIC, METAMASK_2_PATH).address,
         type: 'mnemonic',
       },
       {
