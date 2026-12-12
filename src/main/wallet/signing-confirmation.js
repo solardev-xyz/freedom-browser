@@ -394,6 +394,13 @@ function builtSafeSend(accountIndex, payload) {
   };
 }
 
+/** A sign-in's message: the text itself, or a request that carries it. */
+function signInMessage(payload) {
+  const message = typeof payload === 'string' ? payload : payload?.message;
+  if (typeof message !== 'string' || message.length === 0) throw new Error('Message is required');
+  return message;
+}
+
 /**
  * The canonical facts a confirmation of `kind` binds. Used both when the
  * token is issued and when it is spent, so the two can't drift.
@@ -402,13 +409,6 @@ function builtSafeSend(accountIndex, payload) {
  * @param {number} accountIndex - wallet index (Safe index for safe-*)
  * @param {*} payload - tx object / message / typed data / {method, params}
  */
-/** A sign-in's message: the text itself, or a request that carries it. */
-function signInMessage(payload) {
-  const message = typeof payload === 'string' ? payload : payload?.message;
-  if (typeof message !== 'string' || message.length === 0) throw new Error('Message is required');
-  return message;
-}
-
 function bindingFor(kind, accountIndex, payload) {
   switch (kind) {
     case KINDS.WALLET_SEND:
