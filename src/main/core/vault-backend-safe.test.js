@@ -839,7 +839,6 @@ describe("a Safe's chain reads wait for the core's chain data", () => {
           getEndpointSourceList: () => [],
         },
         myotis: { NETWORKS: new Map() },
-        logIndexUrls: {},
       },
       log: { info() {}, warn() {}, error() {}, debug() {} },
       checks: null,

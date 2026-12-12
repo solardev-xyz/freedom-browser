@@ -8,7 +8,8 @@
 // two auto-pays can never both be signed against headroom for one, and main
 // settles each charge with it (`x402.settle`): `withheld` gives the charge
 // back when the signature never goes out, `sent` keeps it.
-// #1044: an allowance pays only for a live tab the user controls.
+// #1044: an allowance pays only for a live tab the user controls, and has
+// controlled without a break since the request that met the paywall started.
 // #1023: a cap's amount or window is the core's; main's edit is refused.
 
 jest.mock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn() }));
@@ -36,6 +37,8 @@ jest.mock('../identity-manager', () => ({
   getActiveWalletAddress: async () => '0x0000000000000000000000000000000000000001',
   getWalletRecord: () => null,
   isHardwareWalletIndex: (index) => index >= 100,
+  hasVaultKey: (index, record) =>
+    (!record || record.type === 'mnemonic') && (!(index >= 100) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic' },
 }));
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: jest.fn() }));
@@ -116,6 +119,7 @@ beforeEach(async () => {
   confirmations._reset();
   intercept.clearAllPendingPayments();
   intercept.clearAllDetectedPayments();
+  intercept.clearAllRequestContext();
   intercept.clearAllAwaitingResponse();
   intercept.clearAllPendingApprovals();
   intercept.clearAllApprovalClaims();
@@ -129,6 +133,7 @@ beforeEach(async () => {
       hostWebContents: CHROME,
       isDestroyed: () => false,
       loadURL: jest.fn().mockResolvedValue(),
+      getURL: () => '',
     });
   }
   mockHostSend.mockReset();
@@ -157,17 +162,19 @@ const coreAsked = () => mockCore.calls.filter(({ method }) => method === 'x402.a
 // that case has one, and it reads none).
 const settles = () => mockCore.calls.filter(({ method }) => method === 'x402.settle').map(({ params }) => params);
 
-const detect = (tabId, { id, resourceType = 'xhr', url = `${ORIGIN}/seg/${id}` } = {}) =>
-  intercept.detectPaymentRequiredHandler({
-    id,
-    webContentsId: tabId,
-    url,
+// A tab's request as it starts, then its 402; a paywall is the page itself.
+const detect = (tabId, { id, resourceType = 'xhr', url = `${ORIGIN}/seg/${id}`, requestHeaders = {} } = {}) => {
+  const request = { id, webContentsId: tabId, url, method: 'GET', resourceType, requestHeaders };
+  intercept.captureRequestContextHandler(request);
+  if (resourceType === 'mainFrame') mockTabs.get(tabId).getURL = () => url;
+  return intercept.detectPaymentRequiredHandler({
+    ...request,
     statusLine: 'HTTP/1.1 402 Payment Required',
-    resourceType,
     responseHeaders: {
       'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify(REQUIREMENTS)).toString('base64')],
     },
   });
+};
 const retry = (tabId, url, id) =>
   intercept.injectPaymentSignatureHandler({ id, webContentsId: tabId, url, requestHeaders: {} });
 const resume = (tabId) => ipcHandlers['x402:resume-unlock']({ sender: CHROME }, { webContentsId: tabId });
@@ -178,6 +185,7 @@ const settle = async () => {
   for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve));
 };
 const toAgent = (tabId) => setAgentPageCustody(mockTabs.get(tabId), true);
+const toUser = (tabId) => setAgentPageCustody(mockTabs.get(tabId), false);
 
 // The core's signature held (on the device, say) until the test lets it
 // go. The core charges the cap first, as it does before it signs.
@@ -343,7 +351,8 @@ describe('a paywall auto-pay held for a vault unlock (#1024)', () => {
 // #1044: an allowance pays only for a tab the user controls. Detection reads
 // custody as the 402 arrives; a held auto-pay reads it again before the core
 // is asked and once it has signed, so a tab that went into Agent custody
-// meanwhile gets the approval card, with nothing charged or sent.
+// meanwhile, back with the user or not, gets the approval card, with nothing
+// charged or sent.
 describe('a held auto-pay does not pay from the cap once its tab is in Agent custody (#1044)', () => {
   // A vault locked for the first payment, unlocked before the resume.
   const lockVaultOnce = () => {
@@ -378,7 +387,7 @@ describe('a held auto-pay does not pay from the cap once its tab is in Agent cus
     await expect(pending).resolves.toBeNull();
   });
 
-  test('a paywall held for the unlock reloads to its card, uncharged and unsigned', async () => {
+  test('a paywall held for the unlock goes to its card, uncharged and unsigned', async () => {
     await grantCap(PRICE);
     const unlock = lockVaultOnce();
     expect(await detect(42, { id: 52, resourceType: 'mainFrame', url: `${ORIGIN}/e` })).toBeNull();
@@ -387,24 +396,80 @@ describe('a held auto-pay does not pay from the cap once its tab is in Agent cus
 
     toAgent(42);
     unlock();
-    await expect(resume(42)).resolves.toMatchObject({ success: false, code: 'X402_CAP_NOT_COVERED' });
+    await expect(resume(42)).resolves.toMatchObject({ success: false, code: 'X402_CUSTODY_CHANGED' });
     expect(coreAsked()).toHaveLength(1);
     expect(signatures()).toBe(0);
     expect(spent()).toBe('0');
+    // The card asks for this very charge, with no reload: one could pay it
+    // from the cap once the user has the tab back.
+    expect(mockTabs.get(42).loadURL).not.toHaveBeenCalled();
+    expect(cardsRaised()).toHaveLength(1);
+    expect(intercept.getDetectedPayment(42)).toMatchObject({
+      url: `${ORIGIN}/e`,
+      detectionId: cardsRaised()[0],
+      authorizedBy: 'manual',
+    });
     // The resume token is spent: a later resume finds nothing to sign.
     await expect(resume(42)).resolves.toMatchObject({
       success: false,
       error: 'No pending unlock-resume for this tab',
     });
+  });
 
-    // The page loads again, and its 402 goes to the card, as any 402 on a
-    // tab in Agent custody does.
-    expect(mockTabs.get(42).loadURL).toHaveBeenCalledWith(`${ORIGIN}/e`);
-    expect(await detect(42, { id: 53, resourceType: 'mainFrame', url: `${ORIGIN}/e` })).toBeNull();
+  test('a page whose address has a #fragment is still the paywall: its card shows', async () => {
+    await grantCap(PRICE);
+    const unlock = lockVaultOnce();
+    await detect(42, { id: 58, resourceType: 'mainFrame', url: `${ORIGIN}/h` });
     await settle();
-    expect(cardsRaised()).toEqual(['req-53']);
+    mockTabs.get(42).getURL = () => `${ORIGIN}/h#intro`;
+
+    toAgent(42);
+    unlock();
+    await resume(42);
+    expect(cardsRaised()).toHaveLength(1);
+  });
+
+  test.each(['another page', 'a newer charge'])('no card for a charge of a tab now on %s', async (now) => {
+    await grantCap(PRICE);
+    const unlock = lockVaultOnce();
+    await detect(42, { id: 59, resourceType: 'mainFrame', url: `${ORIGIN}/i` });
+    await settle();
+
+    toAgent(42);
+    if (now === 'a newer charge') {
+      await detect(42, { id: 60, resourceType: 'mainFrame', url: `${ORIGIN}/j` });
+      await settle();
+    } else {
+      mockTabs.get(42).getURL = () => `${ORIGIN}/elsewhere`;
+    }
+    mockHostSend.mockClear();
+    unlock();
+    await resume(42);
+    expect(cardsRaised()).toEqual([]);
+    expect(mockTabs.get(42).loadURL).not.toHaveBeenCalled();
+    expect(intercept.getDetectedPayment(42)?.url ?? null).toBe(now === 'a newer charge' ? `${ORIGIN}/j` : null);
     expect(coreAsked()).toHaveLength(1);
-    expect(spent()).toBe('0');
+  });
+
+  test('a subresource held past the capture limit keeps its Range on the card', async () => {
+    await grantCap(PRICE);
+    const unlock = lockVaultOnce();
+    const pending = detect(42, { id: 61, resourceType: 'media', requestHeaders: { Range: 'bytes=0-99' } });
+    await settle();
+    const realNow = Date.now;
+    Date.now = () => realNow() + 61_000;
+    try {
+      toAgent(42);
+      unlock();
+      await resume(42);
+      await settle();
+    } finally {
+      Date.now = realNow;
+    }
+    expect(cardsRaised()).toEqual(['req-61']);
+    expect(intercept.getDetectedPayment(42).requestShape).toEqual({ method: 'GET', range: 'bytes=0-99' });
+    intercept.cleanupWebContents(42);
+    await expect(pending).resolves.toBeNull();
   });
 
   test('a subresource whose tab goes into Agent custody while it is on the device: dropped, given back, to the card', async () => {
@@ -428,7 +493,7 @@ describe('a held auto-pay does not pay from the cap once its tab is in Agent cus
     await expect(pending).resolves.toBeNull();
   });
 
-  test('a paywall whose tab goes into Agent custody while it is on the device: dropped, given back, reloaded to the card', async () => {
+  test('a paywall whose tab goes into Agent custody while it is on the device: dropped, given back, to its card', async () => {
     await grantCap(PRICE);
     const release = holdSign();
     expect(await detect(42, { id: 55, resourceType: 'mainFrame', url: `${ORIGIN}/f` })).toBeNull();
@@ -443,24 +508,85 @@ describe('a held auto-pay does not pay from the cap once its tab is in Agent cus
     expect(settles()).toEqual([{ reservation: expect.any(String), outcome: 'withheld' }]);
     expect(spent()).toBe('0');
     expect(await retry(42, `${ORIGIN}/f`, 65)).toBeNull();
-    expect(mockTabs.get(42).loadURL).toHaveBeenCalledTimes(1);
-    expect(mockTabs.get(42).loadURL).toHaveBeenCalledWith(`${ORIGIN}/f`);
+    expect(mockTabs.get(42).loadURL).not.toHaveBeenCalled();
+    expect(cardsRaised()).toHaveLength(1);
   });
 
-  test("a tab back in the user's hands by the unlock is paid from the cap", async () => {
-    await grantCap(PRICE);
+  test("a tab that was the Agent's meanwhile isn't paid from the cap, though the user has it back", async () => {
+    await grantCap('20000');
     const unlock = lockVaultOnce();
     const pending = detect(42, { id: 56 });
     await settle();
 
     toAgent(42);
-    setAgentPageCustody(mockTabs.get(42), false);
+    toUser(42);
     unlock();
     await expect(resume(42)).resolves.toMatchObject({ success: true });
-    await expect(pending).resolves.toMatchObject({ statusLine: 'HTTP/1.1 307 Temporary Redirect' });
+    await settle();
+    expect(coreAsked()).toHaveLength(1);
+    expect(spent()).toBe('0');
+    expect(cardsRaised()).toEqual(['req-56']);
+    intercept.cleanupWebContents(42);
+    await expect(pending).resolves.toBeNull();
+
+    // The next request, the user's from its start, is.
+    await expect(detect(42, { id: 156 })).resolves.toMatchObject({ statusLine: 'HTTP/1.1 307 Temporary Redirect' });
     expect(spent()).toBe(PRICE);
-    expect(cardsRaised()).toEqual([]);
-    expect((await retry(42, `${ORIGIN}/seg/56`, 66))?.requestHeaders['PAYMENT-SIGNATURE']).toBeDefined();
+  });
+
+  test.each(['with the Agent', 'back with the user'])(
+    'a signature waiting for its request is withheld and its charge given back, the tab %s',
+    async (who) => {
+      await grantCap(PRICE);
+      await expect(detect(42, { id: 62 })).resolves.toMatchObject({ statusLine: 'HTTP/1.1 307 Temporary Redirect' });
+      expect(spent()).toBe(PRICE);
+      toAgent(42);
+      if (who === 'back with the user') toUser(42);
+      expect(await retry(42, `${ORIGIN}/seg/62`, 162)).toBeNull();
+      await settle();
+      expect(settles()).toEqual([{ reservation: expect.any(String), outcome: 'withheld' }]);
+      expect(spent()).toBe('0');
+    }
+  );
+
+  test('a tab that leaves the user while the core takes the payment as sent: no header goes out', async () => {
+    await grantCap(PRICE);
+    await detect(42, { id: 63 });
+    const realSettle = mockCore.x402.settle;
+    mockCore.x402.settle = async (...args) => {
+      const reply = await realSettle(...args);
+      toAgent(42);
+      return reply;
+    };
+    try {
+      expect(await retry(42, `${ORIGIN}/seg/63`, 163)).toBeNull();
+    } finally {
+      mockCore.x402.settle = realSettle;
+    }
+    // The core took it as sent, so the charge stays: the safe side.
+    expect(spent()).toBe(PRICE);
+  });
+
+  test('a request begun in Agent custody, or whose start main never saw, is not paid from the cap', async () => {
+    await grantCap(PRICE);
+    const request = { id: 64, webContentsId: 42, url: `${ORIGIN}/seg/64`, method: 'GET', resourceType: 'xhr', requestHeaders: {} };
+    const paywalled = {
+      ...request,
+      statusLine: 'HTTP/1.1 402 Payment Required',
+      responseHeaders: { 'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify(REQUIREMENTS)).toString('base64')] },
+    };
+    toAgent(42);
+    intercept.captureRequestContextHandler(request);
+    toUser(42);
+    const first = intercept.detectPaymentRequiredHandler(paywalled);
+    await settle();
+    expect(cardsRaised()).toEqual(['req-64']);
+    const second = intercept.detectPaymentRequiredHandler({ ...paywalled, id: 65 });
+    await settle();
+    expect(cardsRaised()).toEqual(['req-64', 'req-65']);
+    expect(coreAsked()).toEqual([]);
+    intercept.cleanupWebContents(42);
+    await Promise.all([first, second]);
   });
 
   test("another tab in Agent custody does not stop a user tab's held paywall", async () => {

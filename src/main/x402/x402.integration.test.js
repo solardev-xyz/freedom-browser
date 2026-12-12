@@ -162,6 +162,8 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
       getActiveWalletAddress: async () => ACCOUNTS[activeIndex],
       getWalletRecord: (index) => DEVICE_RECORDS[index] ?? null,
       isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
+      hasVaultKey: (index, record) =>
+        (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
       recordLedgerAddressCheck: () => {},
       recordRemoteAddressCheck: () => {},
       WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
@@ -253,12 +255,12 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
 
   const detect = (tabId, { resourceType = 'mainFrame', url = `${ORIGIN}/article/${seq}`, accepts } = {}) => {
     seq += 1;
+    // The request as it starts, under the user's custody, then its 402.
+    const request = { id: seq, webContentsId: tabId, url, method: 'GET', resourceType };
+    intercept.captureRequestContextHandler({ ...request, requestHeaders: {} });
     return intercept.detectPaymentRequiredHandler({
-      id: seq,
-      webContentsId: tabId,
-      url,
+      ...request,
       statusLine: 'HTTP/1.1 402 Payment Required',
-      resourceType,
       responseHeaders: {
         'PAYMENT-REQUIRED': [Buffer.from(JSON.stringify(requirementsFor(url, accepts))).toString('base64')],
       },
@@ -471,7 +473,12 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
       try {
         const err = await signFlow
           .signAndQueueRetry(41, {
-            detection: { url: `${ORIGIN}/seg/5`, requirements: requirementsFor(`${ORIGIN}/seg/5`), resourceType: 'xhr' },
+            detection: {
+              url: `${ORIGIN}/seg/5`,
+              requirements: requirementsFor(`${ORIGIN}/seg/5`),
+              resourceType: 'xhr',
+              custodyVersion: require('../wallet/agent-tab-custody').userPageCustodyVersion(41),
+            },
             authorizedBy: 'cap',
           })
           .catch((e) => e);

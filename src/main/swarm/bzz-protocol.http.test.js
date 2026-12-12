@@ -1245,3 +1245,90 @@ describe('bzz: the content label', () => {
     expect(ant.requests).toHaveLength(0);
   });
 });
+
+// browser_read_markdown (page-markdown.js) reaches bzz: through the main
+// process's session.fetch, not a page. The e2e spec swaps this handler for a
+// harness fixture, so pin here that the real handler serves that exact
+// request shape (credential-free, no referrer, no redirects, Markdown Accept).
+describe('bzz: site-provided Markdown read through the real handler', () => {
+  const { readPageMarkdown } = require('../automation/adapters/page-markdown');
+
+  test('serves an advertised alternate, even under a generic type, and forwards the Markdown Accept', async () => {
+    ant.handle((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('# Swarm guide');
+    });
+    const result = await readPageMarkdown({
+      pageUrl: `bzz://${HASH}/docs/`,
+      links: { alternate: ['guide.md'] },
+      fetch: (url, init) => handle(new Request(url, init)),
+    });
+
+    expect(result).toMatchObject({ available: true, url: `bzz://${HASH}/docs/guide.md`, text: '# Swarm guide' });
+    expect(ant.requests.map((r) => r.url)).toEqual([`/bzz/${HASH}/docs/guide.md`]);
+    expect(ant.requests[0].headers.accept).toBe('text/markdown, text/plain;q=0.5');
+    expect(ant.requests[0].headers.cookie).toBeUndefined();
+    expect(ant.requests[0].headers.referer).toBeUndefined();
+  });
+});
+
+// Ant v0.5.80 (freedom-hq/ant#319, #338): the gateway answers only a loopback
+// `Host`, refuses writes and sockets from web pages, and marks every response
+// `nosniff` except a manifest entry stored with an empty Content-Type.
+describe('bzz: against Ant v0.5.80’s browser guards over HTTP', () => {
+  test('reaches the node with its own loopback Host and nothing that reads as a web page', async () => {
+    ant.handle(rangeOrigin);
+    const res = await handle(
+      bzz('/video.mp4', {
+        headers: { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+      })
+    );
+    await res.arrayBuffer();
+
+    const { headers } = ant.requests[0];
+    expect(headers.host).toBe(new URL(ant.origin).host);
+    expect(headers.origin).toBeUndefined();
+    expect(headers['sec-fetch-site']).toBeUndefined();
+  });
+
+  test("passes the node's nosniff through, and leaves an untyped entry sniffable", async () => {
+    ant.handle((req, res) => {
+      if (req.url.endsWith('/app.js')) {
+        res.writeHead(200, {
+          'Content-Type': 'text/javascript; charset=utf-8',
+          'X-Content-Type-Options': 'nosniff',
+        });
+      } else {
+        // An entry stored with an empty Content-Type: no type, no nosniff.
+        res.writeHead(200, {});
+      }
+      res.end('void 0;');
+    });
+
+    const typed = await handle(bzz('/app.js'));
+    expect(typed.headers.get('content-type')).toBe('text/javascript; charset=utf-8');
+    expect(typed.headers.get('x-content-type-options')).toBe('nosniff');
+    await typed.arrayBuffer();
+
+    const untyped = await handle(bzz('/LICENSE'));
+    expect(untyped.headers.get('x-content-type-options')).toBeNull();
+    await untyped.arrayBuffer();
+  });
+
+  test('a Markdown document is still labelled for the reader under nosniff', async () => {
+    ant.handle((_req, res) => {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end('# Title\n');
+    });
+    const res = await handle(
+      bzz('/README.md', { headers: { Accept: 'text/html,application/xhtml+xml' } })
+    );
+
+    expect(res.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(await res.text()).toBe('# Title\n');
+  });
+});

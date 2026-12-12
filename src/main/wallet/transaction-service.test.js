@@ -14,7 +14,6 @@ jest.mock('../networks/chain-data', () => ({
     colibri: { unsupported: new Set(['eth_getLogs']) },
     quorum: { unsupported: new Set() },
     direct: { unsupported: new Set() },
-    blockscout: { unsupported: new Set(['eth_getTransactionReceipt', 'eth_getTransactionCount']) },
   },
 }));
 const {
@@ -784,7 +783,7 @@ describe('getTransactionStatus', () => {
     const recheck = mockChainRequest.mock.calls[2];
     expect(recheck[1]).toBe('eth_getTransactionReceipt');
     expect(new Set(recheck[3].excludeSources)).toEqual(
-      new Set(['myotis', 'colibri', 'direct', 'blockscout'])
+      new Set(['myotis', 'colibri', 'direct'])
     );
   });
 

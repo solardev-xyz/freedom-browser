@@ -1,0 +1,59 @@
+/* Tor-window chrome (#473).
+ *
+ * A Tor window is a private window (private.css applies in full) whose
+ * session goes through Arti. It gets its own dark teal-green palette, so it
+ * can't be mistaken for a private window, which is plum: Tor's own colour
+ * for "connected" is green. The palette lives in pages/styles/tokens.css
+ * (`body.private-window.tor-window`); this sheet only points the chrome's
+ * older names, which private.css sets on `body.private-window`, at it.
+ * `body.private-window.tor-window` out-specifies that (0,2,1 over 0,1,1), and
+ * only the tokens change, so every private-window rule built on them follows.
+ * `--border`, `--text` and `--accent` are tokens.css names already.
+ */
+
+body.private-window.tor-window {
+  --bg: var(--surface-canvas);
+  --toolbar: var(--surface);
+  --muted: var(--text-muted);
+  --menu-bg: var(--surface-raised);
+  --modal-bg: var(--surface-raised);
+}
+
+/* The badge is a `ui-badge ui-badge--accent`, the one tor.html opens with;
+   this only places it where private.css places the Private badge, and keeps
+   `hidden` working over the block's `display`. */
+.tor-badge {
+  margin: 0 6px 0 4px;
+  user-select: none;
+  -webkit-app-region: no-drag;
+}
+
+.tor-badge[hidden] {
+  display: none;
+}
+
+/* Tor's state beside the name, after a dot in its colour (lib/tor-window.js
+   sets `data-tone`). */
+.tor-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-weight: 500;
+  color: var(--text);
+}
+
+.tor-state::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.tor-state[data-tone='on']::before {
+  background: var(--success);
+}
+
+.tor-state[data-tone='pending']::before {
+  background: var(--warning);
+}

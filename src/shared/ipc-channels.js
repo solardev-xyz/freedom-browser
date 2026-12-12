@@ -65,6 +65,8 @@ module.exports = {
   TOR_STATUS_UPDATE: 'tor:statusUpdate',
   TOR_CHECK_BINARY: 'tor:checkBinary',
   TOR_GET_VERSION: 'tor:getVersion',
+  // Start Tor for an .onion address the user asked for, turning it on (#1248).
+  TOR_START_FOR_ONION: 'tor:start-for-onion',
 
   // ENS resolution
   ENS_RESOLVE: 'ens:resolve',
@@ -128,13 +130,31 @@ module.exports = {
   // main → chrome: the window entered (true) or left (false) full screen;
   // the chrome hides itself while it is (browser-fullscreen.js, #78).
   WINDOW_FULLSCREEN_CHANGED: 'window:fullscreen-changed',
+  WINDOW_TOGGLE_TOOLBARS_HIDDEN: 'window:toggle-toolbars-hidden',
+  // main → chrome: the window became toolbarsHidden (true) or got its chrome back
+  // (false); the chrome hides itself as in full screen (browser-fullscreen.js).
+  WINDOW_TOOLBARS_HIDDEN_CHANGED: 'window:toolbars-hidden-changed',
+  // chrome → main: the pointer reached the top edge of a window with its toolbars hidden.
+  WINDOW_REVEAL_EDGE_BAR: 'window:reveal-edge-bar',
+  // main → chrome: show (true) or fold (false) the edge bar.
+  WINDOW_EDGE_BAR_CHANGED: 'window:edge-bar-changed',
+  // chrome → main: a drag on the edge bar, 'start' | 'move' | 'end'.
+  WINDOW_EDGE_BAR_DRAG: 'window:edge-bar-drag',
   WINDOW_NEW: 'window:new',
   // Private windows (ephemeral, non-persisted partition per window)
   WINDOW_NEW_PRIVATE: 'window:new-private',
+  // A Tor window (#473): a private window whose traffic goes through Arti.
+  WINDOW_NEW_TOR: 'window:new-tor',
+  // Sync, from the tab preload when its boot switch is missing: is this a Tor
+  // window's tab? (the PRIVATE_IS_PRIVATE fallback's sibling)
+  PRIVATE_IS_TOR: 'private:is-tor',
   // Sync (sendSync) — webview preloads ask whether they run inside a
   // private window before injecting the wallet providers.
   PRIVATE_IS_PRIVATE: 'private:is-private',
   WINDOW_GET_PLATFORM: 'window:get-platform',
+  // chrome → main: whether two-finger swipes go back/forward (#980).
+  WINDOW_GET_SWIPE_NAVIGATION: 'window:get-swipe-navigation',
+  WINDOW_AWAIT_SWIPE_SCROLL_END: 'window:await-swipe-scroll-end',
   WINDOW_GET_BUTTON_LAYOUT: 'window:get-button-layout',
 
   // App
@@ -197,6 +217,9 @@ module.exports = {
   // <html> before their first paint (see src/main/webview-preload.js).
   GET_THEME: 'internal:get-theme',
   GET_ETHEREUM_INJECT_SOURCE: 'internal:get-ethereum-inject-source',
+  // The scripts and theme a tab needs to render a Markdown document, asked
+  // for by the webview preload only on one (src/main/markdown-view.js).
+  MARKDOWN_GET_VIEW: 'markdown:get-view',
   OPEN_URL_IN_NEW_TAB: 'internal:open-url-in-new-tab',
   SIDEBAR_OPEN_PUBLISH_SETUP: 'sidebar:open-publish-setup',
 
@@ -264,6 +287,9 @@ module.exports = {
   // Under an AGENT_ key the second registration threw during bootstrap and the
   // browser never opened (#803).
   WEBMCP_LAUNCH_STATE: 'agent:webmcp:launch-state',
+  // Whether this launch blocks third-party cookies (third-party-cookies.js):
+  // Settings offers a restart when the stored choice differs (#474).
+  THIRD_PARTY_COOKIES_LAUNCH_STATE: 'cookies:third-party:launch-state',
   AGENT_PROVIDER_GET_STATUS: 'agent:provider:get-status',
   AGENT_PROVIDER_GET_CATALOG: 'agent:provider:get-catalog',
   AGENT_PROVIDER_REFRESH_MODELS: 'agent:provider:refresh-models',
@@ -320,8 +346,6 @@ module.exports = {
   GITHUB_BRIDGE_CHECK_EXISTING: 'github-bridge:check-existing',
 
   // Identity Management
-  IDENTITY_HAS_VAULT: 'identity:has-vault',
-  IDENTITY_IS_UNLOCKED: 'identity:is-unlocked',
   IDENTITY_GENERATE_MNEMONIC: 'identity:generate-mnemonic',
   IDENTITY_CREATE_VAULT: 'identity:create-vault',
   IDENTITY_IMPORT_MNEMONIC: 'identity:import-mnemonic',
@@ -334,6 +358,7 @@ module.exports = {
   IDENTITY_CHANGE_PASSWORD: 'identity:change-password',
   IDENTITY_DELETE_VAULT: 'identity:delete-vault',
   IDENTITY_VALIDATE_MNEMONIC: 'identity:validate-mnemonic',
+  IDENTITY_PREVIEW_IMPORT: 'identity:preview-import',
 
   // Chains — served by the network registry
   NETWORKS_GET_CHAINS: 'networks:get-chains',
@@ -420,6 +445,29 @@ module.exports = {
   // Main→renderer broadcast after any decision is recorded or revoked, so
   // the address-bar indicator and the settings page can re-query.
   PERMISSIONS_CHANGED: 'permissions:changed',
+  // Passkey chooser (#5), src/main/passkeys.js. Main asks the window hosting
+  // the requesting tab to choose among several passkeys
+  // ({id, relyingPartyId, accounts, guestId}, main→renderer), withdraws it
+  // when the tab navigates or closes ({id}, main→renderer), and the renderer
+  // answers ({id, credentialId|null}, renderer→main). Chrome-only.
+  PASSKEYS_CHOOSER_REQUEST: 'passkeys:chooser-request',
+  PASSKEYS_CHOOSER_CANCEL: 'passkeys:chooser-cancel',
+  PASSKEYS_CHOOSER_RESPONSE: 'passkeys:chooser-response',
+  // Screen sharing (#951), src/main/permissions/screen-share.js. Main opens
+  // the picker in the requesting tab's window (main→renderer) and closes it
+  // when the request ends without a pick; the chrome lists one pane's
+  // sources and answers with the pick or null (renderer→main). BLOCKED tells
+  // the window a page that asked through getUserMedia's chromeMediaSource was
+  // stopped; TAB_SHARED and TAB_UNSHARED tell a shared tab's window when its
+  // share starts and ends (main→renderer).
+  SCREEN_SHARE_PICKER_OPEN: 'screen-share:picker-open',
+  SCREEN_SHARE_PICKER_CLOSE: 'screen-share:picker-close',
+  SCREEN_SHARE_LIST_SOURCES: 'screen-share:list-sources',
+  SCREEN_SHARE_RESPOND: 'screen-share:respond',
+  SCREEN_SHARE_OPEN_SYSTEM_SETTINGS: 'screen-share:open-system-settings',
+  SCREEN_SHARE_BLOCKED: 'screen-share:blocked',
+  SCREEN_SHARE_TAB_SHARED: 'screen-share:tab-shared',
+  SCREEN_SHARE_TAB_UNSHARED: 'screen-share:tab-unshared',
   // Popup blocker for tab webviews (#442), src/main/popup-blocker.js.
   // Webview preload → main: may this guest open a new tab for the dweb link
   // it intercepted (gesture consumed if so)? Answers a boolean.

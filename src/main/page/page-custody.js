@@ -13,7 +13,11 @@
  * removed that route.
  */
 
-/** Whether the agent holds the tab `guestId` now (`agent-tab-custody.js`). */
+/**
+ * Whether the agent holds the tab `guestId` now (`agent-tab-custody.js`), or
+ * may be opening it: until that is decided no standing rule answers for it
+ * either.
+ */
 function guestInCustody(guestId) {
   const { webContents } = require('electron');
   let contents;
@@ -22,7 +26,8 @@ function guestInCustody(guestId) {
   } catch {
     contents = null;
   }
-  return require('../wallet/agent-tab-custody').isAgentPage(contents);
+  const { isAgentPage, isUndecidedPageId } = require('../wallet/agent-tab-custody');
+  return isAgentPage(contents) || isUndecidedPageId(guestId);
 }
 
 module.exports = { guestInCustody };

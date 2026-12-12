@@ -8,6 +8,8 @@ const { distinctEndpoints } = require('./networks/endpoint-identity');
 const { UNAVAILABLE } = require('./core/naming-driver');
 const { runWithPrivateLogContext, redactForLog } = require('./private/private-log-context');
 const { isPrivateSender } = require('./private/private-sender');
+const { isTorWebContents } = require('./private/private-windows');
+const { TOR_NAME_LOOKUP_REFUSAL } = require('./tor-window');
 
 // ENS, WNS and GNS names are resolved by the naming core (freedom-core
 // design 0004): the lookups below go to its driver, which returns the
@@ -331,6 +333,14 @@ function errorForLog(err) {
 function registerEnsIpc() {
   ipcMain.handle(IPC.ENS_RESOLVE, async (event, payload = {}) => {
     const { name } = payload;
+    // A Tor window (#473) doesn't look names up: the RPC providers that answer
+    // are outside Tor. The wallet's address lookups below aren't page traffic.
+    if (isTorWebContents(event?.sender)) {
+      return {
+        ...TOR_NAME_LOOKUP_REFUSAL,
+        name: String(name || '').trim().toLowerCase(),
+      };
+    }
 
     return runWithPrivateLogContext(privateResolveContext(event), async () => {
       try {

@@ -12,10 +12,11 @@
 // its own reads, the evidence it wants.
 //
 // Needs `anvil` (foundry) on PATH and network access to the public fork
-// RPC; the spec skips cleanly otherwise (CI has neither).
+// RPCs; the spec skips cleanly otherwise, unless FREEDOM_SAFE_E2E_REQUIRED=1
+// (CI's e2e-safe job). anvil fetches through a failover proxy over several
+// providers (gnosis-fork.js says why, #536).
 
 const { test: base, expect, _electron: electron } = require('@playwright/test');
-const { spawnSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { freedomPath } = require('../test/helpers/freedom-path');
@@ -26,10 +27,10 @@ const BUILTIN_TOKENS = require(path.join(repoRoot, 'src', 'shared', 'tokens.json
 const { closeApp } = require('./close-app');
 const { chromeWindow } = require('./chrome-window');
 const { startRpcForwarder } = require('./rpc-forwarder');
-const { startAnvilFork, waitForFirstBlock, teardown } = require('./anvil-fork');
+const { waitForFirstBlock, teardown } = require('./anvil-fork');
+const { gnosisForkUnavailableReason, startGnosisFork } = require('./gnosis-fork');
 
 const VAULT_PASSWORD = 'Freedom-E2E-Safe-2026!';
-const GNOSIS_FORK_URL = 'https://rpc.gnosischain.com';
 const ANVIL_PORT = 18847; // distinct from the jest fork tests (18845/6)
 // The fork's two endpoints, each a forwarder to it (rpc-forwarder.js).
 const FRONT_PORT = 18851;
@@ -43,25 +44,15 @@ const FEE_READS = ['eth_gasPrice', 'eth_maxPriorityFeePerGas', 'eth_feeHistory']
 const BUILTIN_GNOSIS_SOURCES = ['gno-gnosischain', 'gno-publicnode', 'gno-drpc-public'];
 
 /**
- * anvil present + fork RPC reachable — mirrors the jest fork-test gate.
+ * anvil present + a fork RPC reachable (gnosis-fork.js).
  *
  * With FREEDOM_SAFE_E2E_REQUIRED=1 (the `e2e-safe` CI job) a missing
  * prerequisite throws instead of skipping: a skipped spec reports green, so a
- * broken foundry install or an unreachable fork RPC would otherwise turn the
+ * broken foundry install or unreachable fork RPCs would otherwise turn the
  * job into a silent no-op.
  */
 function safeE2eAvailable() {
-  let missing = null;
-  if (spawnSync('anvil', ['--version']).status !== 0) {
-    missing = 'anvil (foundry) is not on PATH';
-  } else {
-    const probe = spawnSync('curl', [
-      '-sf', '-m', '10', '-X', 'POST', GNOSIS_FORK_URL,
-      '-H', 'Content-Type: application/json',
-      '-d', '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}',
-    ]);
-    if (probe.status !== 0) missing = `the fork RPC ${GNOSIS_FORK_URL} is unreachable`;
-  }
+  const missing = gnosisForkUnavailableReason();
   if (missing && process.env.FREEDOM_SAFE_E2E_REQUIRED === '1') {
     throw new Error(`Safe E2E required but ${missing}`);
   }
@@ -153,7 +144,7 @@ const erc20BalanceOf = (holder) => '0x70a08231' + holder.slice(2).toLowerCase().
  * and the Safe contracts' code.
  *
  * A fresh fork holds no state: anvil fetches each account, its code and
- * each storage slot from the public RPC the first time something reads it,
+ * each storage slot from a public RPC the first time something reads it,
  * one round trip at a time. On CI a cold token balance took 4–6 s. The app
  * reads its wallet's balances as it starts, each read from both endpoints
  * (the quorum), and Electron's network stack keeps at most six connections
@@ -194,13 +185,12 @@ async function warmFork(holders, diagnostics) {
   );
 }
 
-function startGnosisFork(diagnostics) {
+function startFork(diagnostics) {
   // --block-time (not automine): ethers' waitForTransaction — which the
   // app relies on for confirmations — only re-checks receipts when new
   // blocks arrive, exactly like on the real chain. Not --silent: its
-  // output goes to the diagnostics.
-  return startAnvilFork({
-    forkUrl: GNOSIS_FORK_URL,
+  // output goes to the diagnostics, as every failover of its reads does.
+  return startGnosisFork({
     port: ANVIL_PORT,
     args: ['--block-time', '2'],
     log: (line) => diagnostics.add('fixture', line),
@@ -233,7 +223,7 @@ const test = base.extend({
   anvil: async ({ diagnostics }, use) => {
     // Stopped on every path from here (anvil-fork.js): a start that fails
     // stops it itself, and the teardown below runs whatever setup threw.
-    const fork = await startGnosisFork(diagnostics);
+    const fork = await startFork(diagnostics);
     let front = null;
     let forwarder = null;
     try {

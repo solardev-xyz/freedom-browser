@@ -9,21 +9,22 @@ const { createReleaseFetcher } = require('./lib/freedom-core-release');
 // The known-good release this app version is built and CI-tested against.
 // Bump deliberately (with a CI run); never float on `latest`. Override with
 // FREEDOM_CORE_RELEASE_TAG for local testing.
-const PINNED_RELEASE_TAG = 'cored-v0.43.0';
+const PINNED_RELEASE_TAG = 'cored-v0.44.0';
 // In-repo trust root: the sha256 of the pinned release's SHA256SUMS asset
 // (the freedom-core release workflow prints it). Without it, a compromised
 // release could swap binaries and checksums together. Update with the tag.
-// cored-v0.43.0: published as an immutable release (run 48663084017, from
-// freedom-core f10bb68d, its tag's commit); this digest matches the one its
+// cored-v0.44.0: published as an immutable release (run 48922603192, from
+// freedom-core c17a2ad3, its tag's commit); this digest matches the one its
 // publish job printed, the release API's asset digest and the subject of its
-// provenance attestation (release.yml at refs/tags/cored-v0.43.0, read via
-// the API), and was re-checked against the downloaded assets (every archive
-// verified against it). An address's primary name off chain 1 falls back to
-// the default and Ethereum reverse records, and the answer names the one it
-// used (freedom-core design 0004, "Reverse on any EVM chain"; #643), and
-// ecdsa is 0.17.1 (#640). Its archives also hold `LICENSE` (MPL-2.0), which
-// this fetcher doesn't extract.
-const PINNED_SHA256SUMS_DIGEST = 'f0bb4b3cc90d6a1b81d88d662c6e3b19e384482d361378c0ecdba8b9931908f1';
+// provenance attestation (release.yml at refs/tags/cored-v0.44.0), and was
+// re-checked against the downloaded assets (every archive verified against
+// it). A vault with a BIP-39 passphrase (#653), accounts at a chosen path
+// (#654) and an account list's import (#661); Colibri's answers bound to the
+// transaction asked for (#655); Ant's log scans that no quorum can verify go
+// to Direct, and Blockscout is gone, `chain.configure` refusing its member
+// (#659). Its archives also hold `LICENSE` (MPL-2.0), which this fetcher
+// doesn't extract.
+const PINNED_SHA256SUMS_DIGEST = '80a7398abd069afc29d48431eec1e2bf09658d8bf70902ec30d671f780a30614';
 
 // freedom-core tags the core's releases `cored-vX.Y.Z` from 0.6.0 on (its
 // service binaries get tags of their own, `ipfsd-v*`, `radicled-v*` and

@@ -49,6 +49,7 @@ const log = require('../logger');
 const IPC = require('../../shared/ipc-channels');
 const { getToken, getTokenKey } = require('../token-registry');
 const {
+  requestManualApprovalForAutoPay,
   getDetectedPayment,
   clearDetectedPayment,
   consumePendingUnlockResume,
@@ -69,7 +70,7 @@ const {
   narrow: narrowPermission,
 } = require('./caps');
 const paymentHistory = require('../payment-history');
-const { signAndQueueRetry, isCapNotCoveredError } = require('./sign-flow');
+const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError } = require('./sign-flow');
 const { tupleFromAccept, coverageForAccept } = require('./payment-utils');
 const { getActiveWalletAddress, getActiveWalletIndex } = require('../identity-manager');
 const {
@@ -559,13 +560,12 @@ function registerX402Ipc() {
     // Another window's call leaves the wait and the token in place.
     //
     // Neither shape pays from the cap for a tab that has gone into Agent
-    // custody while the payment was held (#1044). Both reach sign-flow
-    // with nothing awaited on the way (the wait's detector resumes in a
-    // microtask), and sign-flow reads custody again there, before it
-    // charges the cap or opens the vault, refusing such a tab as one the
-    // cap doesn't cover. The wait and the token are spent either way: the
-    // subresource goes to the approval card in the detector, and the
-    // paywall reloads to its card below.
+    // custody while the payment was held, back with the user or not (#1044).
+    // Both reach sign-flow with nothing awaited on the way (the wait's
+    // detector resumes in a microtask), and sign-flow reads custody again
+    // there, before it charges the cap or opens the vault. The wait and the
+    // token are spent either way: the subresource goes to the approval card
+    // in the detector, and the paywall's card shows below.
     const id = args.webContentsId;
     if (!guestHostedBy(event.sender, id)) {
       return { success: false, error: NOT_THIS_WINDOW };
@@ -587,11 +587,15 @@ function registerX402Ipc() {
       });
       return { success: true };
     } catch (err) {
-      // The cap no longer covers it (spent while the vault was locked), or
-      // the tab is in Agent custody now: nothing was charged or signed.
-      // Loading the page again brings its 402 back, which now goes to the
-      // approval card.
-      if (isCapNotCoveredError(err) && resume?.detection?.url) {
+      // The tab left the user's custody while the vault was locked: nothing
+      // was charged or signed, and the card asks for this very charge (a
+      // reload could pay it from the cap once the user has the tab back).
+      if (isCustodyChangedError(err) && resume) {
+        requestManualApprovalForAutoPay(id, resume.detection);
+      } else if (isCapNotCoveredError(err) && resume?.detection?.url) {
+        // The cap no longer covers it (spent while the vault was locked).
+        // Loading the page again brings its 402 back, which now goes to the
+        // approval card.
         webContents.fromId(id)?.loadURL(resume.detection.url).catch((navErr) => {
           log.error(`[x402:resume-unlock] reload failed: ${navErr.message}`);
         });

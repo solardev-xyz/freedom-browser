@@ -13,7 +13,7 @@
  *      through multi-step flows (server settlement, follow-up retries).
  */
 
-const { getWalletRecord, isHardwareWalletIndex, WALLET_TYPES } = require('../identity-manager');
+const { getWalletRecord, hasVaultKey } = require('../identity-manager');
 const { resetVaultAutoLockTimer } = require('../vault-timer');
 
 /**
@@ -54,13 +54,13 @@ async function withVaultAccount(walletIndex, operation) {
   // hardware/phone account's index would silently use a key whose address
   // the user has never seen.
   //
-  // The index-range half of the check stands on its own and must come
-  // first: a *deleted* device account has no record at all, and a stale
-  // reference to it (dApp permission, publisher identity, an index from
-  // untrusted renderer code) would otherwise reach derivation at
-  // m/44'/60'/<hardware index>'/0/0 — a phantom account.
+  // `hasVaultKey` refuses the whole device range but for a mnemonic record
+  // there that names its path: a *deleted* device account has no record at
+  // all, and a stale reference to it (dApp permission, publisher identity,
+  // an index from untrusted renderer code) would otherwise reach derivation
+  // at m/44'/60'/<hardware index>'/0/0 — a phantom account.
   const record = getWalletRecord(walletIndex);
-  if (isHardwareWalletIndex(walletIndex) || (record && record.type !== WALLET_TYPES.MNEMONIC)) {
+  if (!hasVaultKey(walletIndex, record)) {
     throw new Error('This account keeps its key on another device; sign via its device signer');
   }
   const result = await operation({ kind: 'account', index: walletIndex });

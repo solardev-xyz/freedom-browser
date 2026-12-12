@@ -11,12 +11,18 @@ const {
   isPrivateWebContents,
   isPrivatePartition,
   getPartitionForWebContents,
+  isTorSession,
+  isTorWebContents,
+  isTorPartition,
 } = require('./private/private-windows');
+const { applyTorWebRtcPolicy } = require('./tor-window');
+const { trackTabNavigation } = require('./tor-held-loads');
 const { WEBVIEW_BOOT_SWITCH, buildWebviewBootSwitch } = require('./webview-boot');
 const { isExternalProtocolUrl, trackUserGestures } = require('./external-protocol');
 const { requestOpenExternal } = require('./permissions/permissions-manager');
 const { claimPopup, reportBlockedPopup } = require('./popup-blocker');
 const { attachTabSwitchKeys } = require('./tab-switch-keys');
+const { isTouchIdPasskeysEnabled } = require('./passkeys');
 const { isAgentPage } = require('./wallet/agent-tab-custody');
 const { trackPageGuest } = require('./page/page-requests');
 
@@ -176,12 +182,14 @@ function hardenWebviewPreferences(webPreferences) {
 function attachWebviewBoot(embedder, webPreferences, params) {
   const partition = webPreferences.partition ?? params?.partition;
   const isPrivate = isPrivateWebContents(embedder) || isPrivatePartition(partition);
+  // A Tor window's tab (#473): its preload takes WebRTC away (tor-window.js).
+  const isTor = isTorWebContents(embedder) || isTorPartition(partition);
   const existing = Array.isArray(webPreferences.additionalArguments)
     ? webPreferences.additionalArguments
     : [];
   webPreferences.additionalArguments = [
     ...existing.filter((arg) => !String(arg).startsWith(WEBVIEW_BOOT_SWITCH)),
-    buildWebviewBootSwitch({ isPrivate }),
+    buildWebviewBootSwitch({ isPrivate, isTor, touchIdPasskeys: isTouchIdPasskeysEnabled() }),
   ];
 }
 
@@ -216,6 +224,16 @@ function lockChromeWindow(contents, tag, isManagedPage) {
 
 function registerWebContentsHandlers({ isManagedPage, openAgentPopup } = {}) {
   app.on('web-contents-created', (_event, contents) => {
+    // TOR WINDOW GUARD (#473): no WebRTC UDP outside the SOCKS proxy, set
+    // before anything in the page runs (tor-window.js).
+    try {
+      if (isTorSession(contents.session)) applyTorWebRtcPolicy(contents);
+    } catch (err) {
+      log.warn('[tor-window] could not set the WebRTC policy:', err?.message || err);
+    }
+    // A page load held back until Tor is connected opens only while it's
+    // still the tab's latest navigation (tor-held-loads.js; #473, #1248).
+    trackTabNavigation(contents);
     let previousRtcPolicy;
     contents.on('did-start-navigation', (_event, url, _inPlace, isMainFrame) => {
       if (!isMainFrame) return;

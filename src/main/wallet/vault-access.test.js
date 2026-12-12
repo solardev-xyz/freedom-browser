@@ -9,6 +9,9 @@ jest.mock('../identity-manager', () => ({
   // Mirrors identity-manager's HARDWARE_INDEX_BASE (inlined: jest.mock
   // factories may not close over out-of-scope constants).
   isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
+  // Mirrors identity-manager's hasVaultKey.
+  hasVaultKey: (index, record) =>
+    (!record || record.type === 'mnemonic') && (index < 1000000 || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger' },
 }));
 jest.mock('../vault-timer', () => ({
@@ -53,6 +56,28 @@ describe('withVaultAccount', () => {
       })
     ).rejects.toThrow('signing failed');
     expect(mockResetVaultAutoLockTimer).not.toHaveBeenCalled();
+  });
+
+  test('hands on a mnemonic account in the high range that names its path', async () => {
+    mockGetWalletRecord.mockReturnValue({
+      index: 1000000,
+      type: 'mnemonic',
+      path: "m/44'/60'/0'/0/2",
+    });
+    const operation = jest.fn();
+    await withVaultAccount(1000000, operation);
+    expect(operation).toHaveBeenCalledWith({ kind: 'account', index: 1000000 });
+  });
+
+  test('refuses a mnemonic record in the high range that names no path', async () => {
+    // Nothing writes this record, but signing at its index would be the
+    // phantom account the deleted-account test below guards against.
+    mockGetWalletRecord.mockReturnValue({ index: 1000000, type: 'mnemonic' });
+    const operation = jest.fn();
+    await expect(withVaultAccount(1000000, operation)).rejects.toThrow(
+      'This account keeps its key on another device'
+    );
+    expect(operation).not.toHaveBeenCalled();
   });
 
   test.each([

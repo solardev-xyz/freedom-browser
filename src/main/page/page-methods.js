@@ -114,8 +114,8 @@ const GROUPS = [
 
   ['radicle', CLASS.NAME_REVALIDATED, ['radicle_requestAccess'], LONG_MS],
   ['radicle', CLASS.NAME_REVALIDATED, ['radicle_getCapabilities', 'radicle_getNodeStatus', 'radicle_listSeededRepos'], SHORT_MS],
-  ['radicle', CLASS.NAME_REVALIDATED, ['radicle_seed'], LONG_MS],
-  ['radicle', CLASS.NAME_REVALIDATED, ['radicle_unseed', 'radicle_sync', 'radicle_getSeedStatus'], SHORT_MS],
+  ['radicle', CLASS.NAME_REVALIDATED, ['radicle_seed', 'radicle_unseed'], LONG_MS],
+  ['radicle', CLASS.NAME_REVALIDATED, ['radicle_sync', 'radicle_getSeedStatus'], SHORT_MS],
   [
     'radicle',
     CLASS.NAME_REVALIDATED,

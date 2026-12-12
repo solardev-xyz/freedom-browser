@@ -466,19 +466,19 @@ async function unlockWithTouchId() {
  * Touch ID in place of the password re-entry `identity:export-mnemonic`
  * asks for. Unlocks the vault (as the password flow does first) and
  * returns the recovery phrase the user asked to see — never the password.
- * @returns {Promise<{success: boolean, mnemonic?: string, error?: string}>}
+ * @returns {Promise<{success: boolean, mnemonic?: string, passphrase?: string, error?: string}>}
  */
 async function exportMnemonicWithTouchId() {
   try {
     const identity = identityManager();
-    const mnemonic = await withTouchId({
-      core: () => identity.quickExportMnemonic(),
+    const phrase = await withTouchId({
+      core: () => identity.quickExportRecoveryPhrase(),
       file: async (password) => {
         await identity.unlockVault(password);
-        return identity.exportMnemonic(password);
+        return identity.exportRecoveryPhrase(password);
       },
     });
-    return { success: true, mnemonic };
+    return { success: true, ...phrase };
   } catch (err) {
     console.error('[QuickUnlock] Failed to export recovery phrase:', err.message);
     return { success: false, error: err.message };

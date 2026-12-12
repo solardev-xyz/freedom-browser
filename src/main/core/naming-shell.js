@@ -20,7 +20,7 @@ const {
   boundLookups,
   isLocalHostname,
   resolvesToLocalAddress,
-} = require('../networks/blockscout-logs');
+} = require('../networks/local-addresses');
 const { prefetchGatewayUrl } = require('../ens-prefetch');
 const { unlessAborted } = require('../lib/unless-aborted');
 
@@ -296,7 +296,7 @@ async function fetchLoop(url, body, deps) {
  *   user runs may redirect within itself.
  * - Off it, never to this machine or its networks: no local name or
  *   address literal, and a clearnet name only once it resolves to no local
- *   address (blockscout-logs.js's checks; not pinned against rebinding). An
+ *   address (local-addresses.js's checks; not pinned against rebinding). An
  *   `.onion` name isn't resolved: the onion gate decides, before any lookup.
  *
  * A lookup cut short by `signal` throws its abort; past the lookup bound,

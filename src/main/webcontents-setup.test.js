@@ -86,6 +86,9 @@ function loadWebContentsSetupModule(options = {}) {
         isPrivateWebContents: options.isPrivateWebContents || (() => false),
         isPrivatePartition: options.isPrivatePartition || (() => false),
         getPartitionForWebContents: options.getPartitionForWebContents || (() => null),
+        isTorSession: options.isTorSession || (() => false),
+        isTorWebContents: options.isTorWebContents || (() => false),
+        isTorPartition: options.isTorPartition || (() => false),
       }),
       [require.resolve('./permissions/permissions-manager')]: () => ({
         requestOpenExternal,
@@ -96,6 +99,9 @@ function loadWebContentsSetupModule(options = {}) {
       ...(options.x402Intercept
         ? { [require.resolve('./x402/intercept')]: () => options.x402Intercept }
         : {}),
+      [require.resolve('./passkeys')]: () => ({
+        isTouchIdPasskeysEnabled: () => options.touchIdPasskeys === true,
+      }),
     },
   });
   const state = require('./state');
@@ -322,6 +328,52 @@ describe('webcontents-setup', () => {
     const boot = bootOf(webPreferences);
     expect(boot.isPrivate).toBe(true);
     expect(boot).not.toHaveProperty('ethereum');
+  });
+
+  // #5: with Touch ID passkeys on, a private webview's preload refuses to
+  // create platform passkeys (see webview-preload.js).
+  test('a private webview gets the passkey guard while Touch ID passkeys are on', () => {
+    const isPrivatePartition = (partition) => partition === 'private-abc';
+    const on = attach(loadWebContentsSetupModule({ isPrivatePartition, touchIdPasskeys: true }), {
+      partition: 'private-abc',
+    });
+    expect(bootOf(on.webPreferences).privatePasskeyGuard).toBe(true);
+    const off = attach(loadWebContentsSetupModule({ isPrivatePartition }), {
+      partition: 'private-abc',
+    });
+    expect(bootOf(off.webPreferences)).not.toHaveProperty('privatePasskeyGuard');
+    const normal = attach(loadWebContentsSetupModule({ touchIdPasskeys: true }));
+    expect(bootOf(normal.webPreferences)).not.toHaveProperty('privatePasskeyGuard');
+    // A Tor window is a private window: it gets the guard too.
+    const tor = attach(
+      loadWebContentsSetupModule({
+        isTorPartition: (p) => p === 'private-tor',
+        touchIdPasskeys: true,
+      }),
+      { partition: 'private-tor' }
+    );
+    expect(bootOf(tor.webPreferences)).toMatchObject({
+      isPrivate: true,
+      isTor: true,
+      privatePasskeyGuard: true,
+    });
+  });
+
+  // #473: a Tor window's tab learns it is one, so its preload takes WebRTC
+  // away; by its partition or by its window, failing closed like private.
+  test('a Tor window\'s tab is told it is one, by partition or by window', () => {
+    const byPartition = attach(
+      loadWebContentsSetupModule({ isTorPartition: (p) => p === 'private-tor' }),
+      { partition: 'private-tor' }
+    );
+    expect(bootOf(byPartition.webPreferences)).toMatchObject({ isPrivate: true, isTor: true });
+    const byWindow = attach(
+      loadWebContentsSetupModule({ isTorWebContents: (contents) => contents.id === 3 }),
+      { partition: 'persist:p' }
+    );
+    expect(bootOf(byWindow.webPreferences)).toMatchObject({ isPrivate: true, isTor: true });
+    const normal = attach(loadWebContentsSetupModule(), { partition: 'persist:p' });
+    expect(bootOf(normal.webPreferences).isTor).toBe(false);
   });
 
   test('preview sessions are forced by main without replacing a private partition', () => {

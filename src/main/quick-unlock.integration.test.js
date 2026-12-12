@@ -83,8 +83,8 @@ jest.mock('./identity-manager', () => {
     quickUnlockVault: async () => {
       await vaultBackend.quickUnlock();
     },
-    exportMnemonic: (password) => vaultBackend.exportMnemonic(password),
-    quickExportMnemonic: () => vaultBackend.quickExportMnemonic(),
+    exportRecoveryPhrase: (password) => vaultBackend.exportRecoveryPhrase(password),
+    quickExportRecoveryPhrase: () => vaultBackend.quickExportRecoveryPhrase(),
     assertPrivateKeyExportable() {},
     exportPrivateKeyForAccount: (index, password) => vaultBackend.exportPrivateKey(password, index),
     quickExportPrivateKeyForAccount: (index) => vaultBackend.quickExportPrivateKey(index),
@@ -414,6 +414,7 @@ describeIfBinary('quick unlock through the real freedom-cored (0013, PRF-2b, PRF
         await expect(quickUnlock.exportMnemonicWithTouchId()).resolves.toEqual({
           success: true,
           mnemonic: ABANDON,
+          passphrase: '',
         });
         expect(runs.at(-1)).toEqual(expect.arrayContaining(['--reason', 'export']));
         expect(mockState.decrypts).toBe(1);

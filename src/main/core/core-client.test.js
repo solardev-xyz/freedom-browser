@@ -287,7 +287,7 @@ describe('CoreClient', () => {
     expect(error.message).toBe('Vault is locked');
   });
 
-  // freedom-core design 0012, APR-3: the pinned core (0.43.0, as every core
+  // freedom-core design 0012, APR-3: the pinned core (0.44.0, as every core
   // from 0.14.0) requires `grant_root`, the permission files' directory; APB-2
   // moves the dApp file to the core and APB-3 Swarm's and Radicle's
   // (`grant_moved`): x402's too, from X402-2.
@@ -1999,12 +1999,12 @@ describe('CoreClient', () => {
       const { send, replies } = await served((client) => {
         client.handle('shell.rpc', chain, { when: isChain });
         client.handle('shell.rpc', naming);
-        client.handle('shell.blockscout', chainOnly, { when: isChain });
+        client.handle('shell.verified', chainOnly, { when: isChain });
       });
       send({ id: 1, method: 'shell.rpc', params: { generations: { ens: 1 } } });
       send({ id: 2, method: 'shell.rpc', params: { generation: 1 } });
-      send({ id: 3, method: 'shell.blockscout', params: { generation: 1 } });
-      send({ id: 4, method: 'shell.blockscout', params: { generations: {} } });
+      send({ id: 3, method: 'shell.verified', params: { generation: 1 } });
+      send({ id: 4, method: 'shell.verified', params: { generations: {} } });
       for (let i = 0; i < 4; i++) await tick();
       expect(naming).toHaveBeenCalledWith({ generations: { ens: 1 } }, expect.anything());
       expect(chain).toHaveBeenCalledWith({ generation: 1 }, expect.anything());
@@ -3023,21 +3023,16 @@ describe('CoreClient', () => {
         { status: 429, bytes: 3 },
         { status: 500, bytes: 4 },
         { status: 599, bytes: 1000 },
-        {
-          status: 200,
-          bytes: 1000,
-          headers: { 'content-length': '1000', 'retry-after': String.fromCharCode(0xe9) },
-        },
-        { status: 200, bytes: forSize(9, POOL_EXEMPT_BYTES) - 1 },
-        { status: 200, bytes: forSize(10, POOL_EXEMPT_BYTES) },
-        { status: 200, bytes: forSize(11, MAX_PAYLOAD) },
-        { status: 200, bytes: forSize(12, MAX_PAYLOAD) + 1 },
-        { status: 200, bytes: forSize(13, MAX_MESSAGE) },
+        { status: 200, bytes: forSize(8, POOL_EXEMPT_BYTES) - 1 },
+        { status: 200, bytes: forSize(9, POOL_EXEMPT_BYTES) },
+        { status: 200, bytes: forSize(10, MAX_PAYLOAD) },
+        { status: 200, bytes: forSize(11, MAX_PAYLOAD) + 1 },
+        { status: 200, bytes: forSize(12, MAX_MESSAGE) },
       ];
       const { core, send } = await served((c) => {
         c.handle('shell.rpc', async ({ n }) => {
-          const { status, bytes, headers } = cases[n];
-          return bodyReply(status, bodyOf(bytes), headers);
+          const { status, bytes } = cases[n];
+          return bodyReply(status, bodyOf(bytes));
         });
       });
       const raw = rawReplies(core);
@@ -3047,19 +3042,15 @@ describe('CoreClient', () => {
         await settle();
       }
       for (const [n, id] of ids.entries()) {
-        const { status, bytes, headers } = cases[n];
-        const result = {
-          status,
-          ...(headers ? { headers } : {}),
-          body: bodyOf(bytes).toString('base64'),
-        };
+        const { status, bytes } = cases[n];
+        const result = { status, body: bodyOf(bytes).toString('base64') };
         const expected = Buffer.from(JSON.stringify({ type: 'response', id, result }), 'utf8');
         expect(raw.get(id)?.equals(expected)).toBe(true);
       }
       // The largest fits the message cap exactly or nearly; one 3-byte step
       // more is past it.
-      expect(raw.get(13).length).toBeLessThanOrEqual(MAX_MESSAGE);
-      expect(envelope(13, cases[12].bytes + 3)).toBeGreaterThan(MAX_MESSAGE);
+      expect(raw.get(12).length).toBeLessThanOrEqual(MAX_MESSAGE);
+      expect(envelope(12, cases[11].bytes + 3)).toBeGreaterThan(MAX_MESSAGE);
     }, 30_000);
 
     test('past the message cap, or to a core that took no fragments, a JSON text result is too_large', async () => {

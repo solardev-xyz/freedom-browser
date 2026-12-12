@@ -2867,7 +2867,7 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
               if (method === 'chain.configure') continue;
               const result =
                 method === 'core.hello'
-                  ? { protocol: 2, core_version: '0.43.0', capabilities: ['streams'], safe3: true }
+                  ? { protocol: 2, core_version: '0.44.0', capabilities: ['streams'], safe3: true }
                   : method === 'eip1193.request'
                     ? { result: '0x' + '77'.repeat(32) }
                     : {};
@@ -2933,7 +2933,6 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
           getEndpointSourceList: () => [],
         },
         myotis: { NETWORKS: new Map() },
-        logIndexUrls: {},
       },
       log: { info() {}, warn() {}, error() {}, debug() {} },
       checks: null,

@@ -3,6 +3,7 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const { pathToFileURL } = require('url');
 const policy = require('./ipc-sender-policy');
+const IPC = require('../shared/ipc-channels');
 
 const {
   isSenderAllowed,
@@ -273,6 +274,20 @@ describe('isSenderAllowed', () => {
     }
   });
 
+  // #5: answering the passkey chooser picks which credential signs the user
+  // in, so no tab may do it for itself, sub-frames and internal pages included.
+  test('the passkey chooser answer is chrome-only', () => {
+    const channel = IPC.PASSKEYS_CHOOSER_RESPONSE;
+    expect(isSenderAllowed(channel, chrome())).toBe(true);
+    expect(isSenderAllowed(channel, chrome({ subFrame: true }))).toBe(false);
+    expect(isSenderAllowed(channel, web('https://webauthn.example.test/'))).toBe(false);
+    expect(isSenderAllowed(channel, web('https://a.example/', { subFrame: true }))).toBe(false);
+    for (const file of ['settings.html', 'home.html', 'private.html']) {
+      expect(isSenderAllowed(channel, page(file))).toBe(false);
+    }
+    expect(WEBVIEW_CHANNEL_TIERS.has(channel)).toBe(false);
+  });
+
   test('public bootstrap channels answer any sender and frame', () => {
     expect(isSenderAllowed('adblock:scriptlets', web())).toBe(true);
     expect(
@@ -394,6 +409,23 @@ describe('isSenderAllowed', () => {
       Object.keys(dns)
     );
     expect(refusedSettingsKeys(web(), { secureDnsMode: 'off' })).toEqual(['secureDnsMode']);
+  });
+
+  // #474: another internal page must not turn third-party cookie blocking off.
+  test('only Settings or the chrome may write blockThirdPartyCookies over settings:save', () => {
+    const { refusedSettingsKeys } = policy;
+    const allow = { blockThirdPartyCookies: false };
+    expect(refusedSettingsKeys(page('settings.html'), allow)).toEqual([]);
+    expect(refusedSettingsKeys(chrome(), allow)).toEqual([]);
+    for (const file of ['home.html', 'history.html', 'private.html', 'error.html']) {
+      expect(refusedSettingsKeys(page(file), { ...allow, theme: 'dark' })).toEqual([
+        'blockThirdPartyCookies',
+      ]);
+    }
+    expect(refusedSettingsKeys(page('settings.html', { subFrame: true }), allow)).toEqual([
+      'blockThirdPartyCookies',
+    ]);
+    expect(refusedSettingsKeys(web(), allow)).toEqual(['blockThirdPartyCookies']);
   });
 
   test('a chrome sender must be the top frame of our index.html in a window', () => {

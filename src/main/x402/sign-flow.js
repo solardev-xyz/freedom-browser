@@ -58,15 +58,22 @@ const { checkLedgerAuthorization, nonceOf } = require('./ledger-authorization');
 const { tupleFromAccept } = require('./payment-utils');
 const { holdIfCovered, releaseHold, awaitSpend } = require('./cap-holds');
 const { createLedgerError } = require('../wallet/ledger/errors');
-const { isUserPageId, isAgentPageId } = require('../wallet/agent-tab-custody');
+const {
+  hasUserPageCustodyVersion,
+  isAgentPageId,
+  userPageCustodyVersion,
+} = require('../wallet/agent-tab-custody');
 const { withVaultAccount } = require('../wallet/vault-access');
 const { discardConfirmation } = require('../wallet/signing-confirmation');
 const { reserveHistorySlot, releaseHistorySlot } = require('../payment-history');
 
 // An auto-pay whose cap no longer covers it, at the moment it would be
 // signed: nothing is signed, and the charge goes to the approval card.
-// A tab that has gone into Agent custody is not covered either.
 const CAP_NOT_COVERED = 'X402_CAP_NOT_COVERED';
+// An auto-pay whose tab left the user's custody since its request started
+// (#1044), with the Agent still or back with the user: nothing is signed,
+// and the charge goes to the approval card, never to the cap again.
+const CUSTODY_CHANGED = 'X402_CUSTODY_CHANGED';
 // Too many x402 records wait to land in the payment history, which the
 // identity core keeps (design 0013, PRF-6(c)): nothing more is signed, so
 // no money leaves without a place in the history.
@@ -78,17 +85,27 @@ function capNotCoveredError(message = "This payment is no longer within the site
   return err;
 }
 
-// An allowance pays only for a live tab the user controls (#1044).
-// Detection reads custody as the 402 arrives (intercept.js); an auto-pay
-// is signed later, after an unlock the user may take minutes over, or a
-// confirmation on a hardware wallet, and the tab can have gone into Agent
-// custody meanwhile. So custody is read again as the auto-pay is charged
-// and signed. A tab in Agent custody is not covered, as at detection:
-// nothing is signed for it, and the charge goes to the approval card.
-function refuseUnlessUserTab(webContentsId) {
-  if (!isUserPageId(webContentsId)) {
-    throw capNotCoveredError("The site's auto-pay allowance pays only for an open tab that isn't in Agent custody");
-  }
+function custodyChangedError() {
+  const err = new Error('Tab control changed. This payment needs a fresh approval.');
+  err.code = CUSTODY_CHANGED;
+  return err;
+}
+
+// An allowance pays only for a live tab the user controls, and has
+// controlled without a break since the request that met the paywall
+// started (`custodyVersion`, stamped then; #1044). Detection reads custody
+// as the 402 arrives (intercept.js); an auto-pay is signed later, after an
+// unlock the user may take minutes over, or a confirmation on a hardware
+// wallet, and the tab can have gone into Agent custody meanwhile. So
+// custody is read again as the auto-pay is charged and signed. Nothing is
+// signed for a tab that left the user's, as at detection, and the charge
+// goes to the approval card.
+function refuseUnlessUserTab(webContentsId, custodyVersion) {
+  if (!hasUserPageCustodyVersion(webContentsId, custodyVersion)) throw custodyChangedError();
+}
+
+function isCustodyChangedError(err) {
+  return err?.code === CUSTODY_CHANGED;
 }
 
 function isCapNotCoveredError(err) {
@@ -343,9 +360,10 @@ async function authorizeAndStash(webContentsId, opts, held, presenting) {
     // An auto-pay is for a tab the user controls now, before the core is
     // asked: one resumed after an unlock included. The core is told the
     // same, and refuses a cap's payment for a tab in custody.
-    refuseUnlessUserTab(webContentsId);
+    refuseUnlessUserTab(webContentsId, detected.custodyVersion);
     const agent = isAgentPageId(webContentsId);
-    params.authorization = { cap: { agent, attributable: agent || isUserPageId(webContentsId) } };
+    const attributable = agent || userPageCustodyVersion(webContentsId) !== null;
+    params.authorization = { cap: { agent, attributable } };
   } else {
     const confirmation = opts.confirmation;
     if (!confirmation || typeof confirmation.token !== 'string') {
@@ -377,7 +395,7 @@ async function authorizeAndStash(webContentsId, opts, held, presenting) {
     reply = device ? await ask() : await withVaultAccount(walletIndex, ask);
   } catch (err) {
     if (authorizedBy === AUTHORIZED_BY.CAP && err?.code === 'not_authorized' && CAP_REFUSALS.has(err.data?.reason)) {
-      throw capNotCoveredError();
+      throw err.data.reason === 'custody' ? custodyChangedError() : capNotCoveredError();
     }
     if (err?.code === 'not_authorized' || err?.code === 'forbidden') {
       const { confirmationError } = require('../wallet/signing-confirmation');
@@ -423,7 +441,7 @@ async function authorizeAndStash(webContentsId, opts, held, presenting) {
   // And again once it is signed: the tab can have gone into Agent custody
   // meanwhile. Nothing awaits from here to the stash, so a signature made
   // for such a tab is dropped unsent, and its charge given back.
-  if (authorizedBy === AUTHORIZED_BY.CAP) refuseUnlessUserTab(webContentsId);
+  if (authorizedBy === AUTHORIZED_BY.CAP) refuseUnlessUserTab(webContentsId, detected.custodyVersion);
 
   const headerValue = Buffer.from(JSON.stringify(payload)).toString('base64');
   const headerName = outgoingHeaderForVersion(detected.requirements.x402Version);
@@ -445,6 +463,7 @@ async function authorizeAndStash(webContentsId, opts, held, presenting) {
       reservation: held.reservation,
       historySlot: held.historySlot,
       charged: reply.charged === true,
+      custodyVersion: detected.custodyVersion,
     },
     detected.requestShape,
   );
@@ -713,7 +732,9 @@ async function settleLedgerEntry(webContentsId, detected, reply, held, ledger, a
 module.exports = {
   signAndQueueRetry,
   isCapNotCoveredError,
+  isCustodyChangedError,
   CAP_NOT_COVERED,
+  CUSTODY_CHANGED,
   PAYMENT_HISTORY_FULL,
   X402_HEADERS,
 };

@@ -273,10 +273,12 @@ function isLive(contents) {
   }
 }
 
-// Whether the agent holds guest `guestId`'s tab now (`agent-tab-custody.js`):
-// a PageContext's `agent` (design 0012), read as main sends the request.
+// Whether the agent holds guest `guestId`'s tab now, or may be opening it
+// (`agent-tab-custody.js`): a PageContext's `agent` (design 0012), read as
+// main sends the request, under which no standing rule answers.
 function defaultIsAgentGuest(guestId) {
-  return require('../wallet/agent-tab-custody').isAgentPageId(guestId);
+  const { isAgentPageId, isUndecidedPageId } = require('../wallet/agent-tab-custody');
+  return isAgentPageId(guestId) || isUndecidedPageId(guestId);
 }
 
 // The chrome window `contents` is the chrome of, as main's own record: the

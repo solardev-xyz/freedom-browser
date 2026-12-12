@@ -520,10 +520,12 @@ describe('radicle_seed and radicle_unseed through main (0011 PRQ-8b)', () => {
     await flush();
     expect(env.pending().map((p) => p.guest)).toEqual([page.guest.id, page.guest.id]);
     expect(env.prompts()).toEqual([]);
-    // Today's page-world limits: 300 s for a seed, 60 s for an unseed.
+    // Five minutes for either, as each can wait on its prompt (#1001).
     env.fire(60_000);
-    expect(await unseed).toEqual({ error: { code: -32603, message: 'Request timed out' } });
+    await flush();
+    expect(env.pending().map((p) => p.guest)).toEqual([page.guest.id, page.guest.id]);
     env.fire(300_000);
+    expect(await unseed).toEqual({ error: { code: -32603, message: 'Request timed out' } });
     expect(await seed).toEqual({ error: { code: -32603, message: 'Request timed out' } });
     env.requests.foreground({ sender: { id: 501 } }, { guest: page.guest.id });
     await flush();

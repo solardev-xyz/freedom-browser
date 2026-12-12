@@ -22,6 +22,7 @@ jest.mock('./core/naming', () => ({
 // real BrowserWindow, so stub the one predicate ens-resolver uses.
 jest.mock('./private/private-windows', () => ({
   isPrivateWebContents: (webContents) => webContents?.isPrivate === true,
+  isTorWebContents: (webContents) => webContents?.isTor === true,
   // The strict classifier's three answers: a sender it can't place (none,
   // destroyed, or without `isPrivate`) is unknown.
   classifyWebContents: (webContents) => {
@@ -276,6 +277,19 @@ describe('IPC handlers', () => {
     const logged = mockLog.error.mock.calls.flat().map((arg) => String(arg?.stack || arg?.message || arg));
     expect(logged.join('\n')).not.toContain(mockStoredKey);
     expect(logged.filter((text) => text.includes('node said: invalid key [key redacted]'))).toHaveLength(3);
+  });
+
+  // #473: a Tor window doesn't look names up, since the RPC providers are
+  // outside Tor. Nothing is resolved or logged for it.
+  test('ENS_RESOLVE refuses a Tor window without looking the name up', async () => {
+    mockCoreDriver = coreDriver();
+    const result = await handlerFor(IPC.ENS_RESOLVE)(
+      { sender: { isPrivate: true, isTor: true } },
+      { name: 'secret-site.eth' }
+    );
+    expect(result).toMatchObject({ type: 'error', reason: 'TOR_WINDOW', name: 'secret-site.eth' });
+    expect(mockCoreDriver.resolveContent).not.toHaveBeenCalled();
+    expect(loggedText()).not.toContain('secret-site');
   });
 
   test("an error whose keys can't be listed is withheld, in the answer and the log", async () => {

@@ -103,6 +103,17 @@ function unb64(value) {
   return Buffer.from(value, 'base64').toString('utf8');
 }
 
+/**
+ * An exported recovery phrase, with its BIP-39 passphrase ('' for none): the
+ * words alone open another wallet, with no error to show it.
+ */
+function recoveryPhrase(result) {
+  return {
+    mnemonic: unb64(result.mnemonic_b64),
+    passphrase: typeof result.passphrase_b64 === 'string' ? unb64(result.passphrase_b64) : '',
+  };
+}
+
 function client() {
   const core = getCoreClient();
   if (!core) throw new VaultBackendError(CORE_UNAVAILABLE, 'The identity core is not running');
@@ -710,6 +721,7 @@ async function reconcile(record) {
       fingerprint_before: record.before,
       password_b64: b64(record.password),
       ...(record.mnemonic ? { mnemonic_b64: b64(record.mnemonic) } : {}),
+      ...(record.passphrase ? { passphrase_b64: b64(record.passphrase) } : {}),
       install: record.install && locks === record.locksAtStart,
     },
     null,
@@ -769,7 +781,10 @@ function drain() {
 
 function sameRequest(a, b) {
   return (
-    a.op === b.op && a.password === b.password && (a.mnemonic || null) === (b.mnemonic || null)
+    a.op === b.op &&
+    a.password === b.password &&
+    (a.mnemonic || null) === (b.mnemonic || null) &&
+    (a.passphrase || '') === (b.passphrase || '')
   );
 }
 
@@ -778,7 +793,7 @@ function sameRequest(a, b) {
  * @param {string} method
  * @param {object|Function} params - or a function returning them, called
  *   after `precheck`
- * @param {object} record - { op, password, mnemonic?, install, onCommitted? }
+ * @param {object} record - { op, password, mnemonic?, passphrase?, install, onCommitted? }
  * @param {Function} [precheck] - runs once earlier work is settled
  */
 function mutate(method, params, record, precheck) {
@@ -816,6 +831,27 @@ function mutate(method, params, record, precheck) {
 }
 
 // ---- local checks main keeps (parity with the JS it replaces) ----
+
+/**
+ * A recovery phrase and its BIP-39 passphrase as the core takes them. A text
+ * that isn't well-formed UTF-16 is refused here: encoding it would make it
+ * another one, and another passphrase is another wallet, with no error.
+ */
+function seedParams(mnemonic, passphrase) {
+  if (typeof mnemonic !== 'string' || !mnemonic.isWellFormed()) {
+    throw new VaultBackendError('invalid_mnemonic', 'Invalid mnemonic');
+  }
+  if (typeof passphrase !== 'string' || !passphrase.isWellFormed()) {
+    throw new VaultBackendError(
+      'invalid_argument',
+      'Passphrase contains a character that cannot be used'
+    );
+  }
+  return {
+    mnemonic_b64: b64(mnemonic),
+    ...(passphrase ? { passphrase_b64: b64(passphrase) } : {}),
+  };
+}
 
 /** `createMnemonic(strength = 256)` → @scure/bip39's argument errors. */
 function wordsFor(strength = 256) {
@@ -887,27 +923,46 @@ const vaultBackend = {
    * @param {boolean} [quickUnlock] - Quick Setup (design 0013, "The re-wrap's
    *   two entries"): the core writes quick unlock's credential for the new
    *   vault before the vault commits, so the vault never exists without it
+   * @param {string} [passphrase] - the phrase's BIP-39 passphrase, as typed
+   *   ('' for none): part of the seed
    */
   async importVault(
     password,
     mnemonic,
-    { overwrite = false, quickUnlock = false, userKnowsPassword = true, onCommitted } = {}
+    {
+      overwrite = false,
+      quickUnlock = false,
+      userKnowsPassword = true,
+      passphrase = '',
+      onCommitted,
+    } = {}
   ) {
-    if (typeof mnemonic !== 'string' || !mnemonic.isWellFormed()) {
-      throw new VaultBackendError('invalid_mnemonic', 'Invalid mnemonic');
-    }
+    const seed = seedParams(mnemonic, passphrase);
     const result = await mutate(
       'vault.import',
       {
         password_b64: b64(password),
-        mnemonic_b64: b64(mnemonic),
+        ...seed,
         overwrite,
         user_knows_password: userKnowsPassword,
         ...(quickUnlock ? { quick_unlock: true } : {}),
       },
-      { op: 'import', password, mnemonic, install: true, onCommitted }
+      { op: 'import', password, mnemonic, passphrase, install: true, onCommitted }
     );
     return { addresses: result.addresses };
+  },
+
+  /**
+   * The address an import would give (`keys.preview_import`): the main
+   * wallet's, or the one at `path`. Needs no vault, and keeps nothing.
+   * @returns {Promise<{address: string, path: string, isMainWallet: boolean}>}
+   */
+  async previewImport(mnemonic, { passphrase = '', path = null } = {}) {
+    const result = await call('keys.preview_import', {
+      ...seedParams(mnemonic, passphrase),
+      ...(path === null ? {} : { path }),
+    });
+    return { address: result.address, path: result.path, isMainWallet: result.main_wallet };
   },
 
   /** @returns {{ addresses: { user_wallet, bee_wallet } }} */
@@ -960,10 +1015,14 @@ const vaultBackend = {
     );
   },
 
-  /** Verifies the password, then needs the vault unlocked. */
-  async exportMnemonic(password) {
-    const result = await call('vault.export_mnemonic', { password_b64: b64(password) });
-    return unb64(result.mnemonic_b64);
+  /**
+   * Verifies the password, then needs the vault unlocked.
+   * @returns {Promise<{mnemonic: string, passphrase: string}>}
+   */
+  async exportRecoveryPhrase(password) {
+    return recoveryPhrase(
+      await call('vault.export_mnemonic', { password_b64: b64(password) })
+    );
   },
 
   /** @returns {string} 0x private key */
@@ -999,11 +1058,13 @@ const vaultBackend = {
     return call('quick_unlock.unlock', {}, 'chrome');
   },
 
-  /** Unlocks with the credential, then exports, with no password. */
-  async quickExportMnemonic() {
+  /**
+   * Unlocks with the credential, then exports, with no password.
+   * @returns {Promise<{mnemonic: string, passphrase: string}>}
+   */
+  async quickExportRecoveryPhrase() {
     watchCore();
-    const result = await call('quick_unlock.export_mnemonic', {}, 'chrome');
-    return unb64(result.mnemonic_b64);
+    return recoveryPhrase(await call('quick_unlock.export_mnemonic', {}, 'chrome'));
   },
 
   /** @returns {string} 0x private key */
@@ -1043,6 +1104,23 @@ const vaultBackend = {
     /** A mnemonic account at the core's next index, needing the vault unlocked: `{ index, name, address }`. */
     async addMnemonic(name, caller = null) {
       return (await accountsCall('accounts.add_mnemonic', named({}, name), caller)).wallet;
+    },
+    /**
+     * A mnemonic account at a path the user chose, needing the vault
+     * unlocked: `{ index, name, address, type, path }`. An invalid or
+     * reserved path, and an address already in the list, are refused.
+     */
+    async addAtPath(name, path, caller = null) {
+      return (await accountsCall('accounts.add_at_path', named({ path }, name), caller)).wallet;
+    },
+    /** The address at `path`, and the name of the account that has it already, or null. */
+    async previewPath(path, caller = null) {
+      const { path: at, address, existing_name: existingName } = await accountsCall(
+        'accounts.preview_path',
+        { path },
+        caller
+      );
+      return { path: at, address, existingName: existingName ?? null };
     },
     /** A phone record whose account the phone proved, `matched`. */
     async addRemote({ name, address }) {

@@ -4,10 +4,16 @@
  * Dispatcher handlers + state stores. No UI; the interstitial + signing
  * wiring lives in WP4.
  *
- *   `x402-capture` (onBeforeSendHeaders): records `{method, range}` per
- *     `details.id` so the detector (which only sees response headers)
- *     can derive a retry key for shape-keyed bucketing. Skipped for
- *     non-x402 resource types (images/stylesheets/fonts/scripts).
+ *   `x402-capture` (onBeforeSendHeaders): records `{method, range,
+ *     custodyVersion}` per `details.id` for every resource type (any
+ *     resource can be paywalled), so the detector (which only sees
+ *     response headers) can derive a retry key for shape-keyed bucketing
+ *     and check that the request started under unbroken user custody.
+ *     `custodyVersion` is stamped once, on the request's first hop; a
+ *     redirect hop (same `details.id`) refreshes method/range but keeps
+ *     the start stamp. Bounded at `MAX_REQUEST_CONTEXT` entries (oldest
+ *     evicted) plus a `REQUEST_CONTEXT_TTL_MS` sweep; a request whose
+ *     capture is gone fails closed to the approval card.
  *
  *   `x402-cleanup` (onCompleted, onErrorOccurred): drops the captured
  *     entry; a TTL backstop on `requestContext.set` covers lifecycle
@@ -46,7 +52,10 @@ const { findCoveringPermission } = require('./payment-utils');
 // gives a charge back for a payment main withheld (`x402.settle`).
 const { settle: settlePayment, settleSent, getPermission } = require('./caps');
 const { isVaultLockedError } = require('../wallet/vault-errors');
-const { isUserPageId } = require('../wallet/agent-tab-custody');
+const {
+  userPageCustodyVersion,
+  hasUserPageCustodyVersion,
+} = require('../wallet/agent-tab-custody');
 const { normalizeOrigin } = require('../../shared/origin-utils');
 const { chromeWindowIdOf } = require('../windows/request-window');
 
@@ -123,27 +132,33 @@ const settlingPayments = new Map();
 // on `onHeadersReceived` reads this to derive a retry key — the response
 // event doesn't carry request headers. Cleared on lifecycle end; TTL on
 // `set()` backstops lifecycle events Electron drops (SW shims, proxy
-// chains). Capture is skipped for non-x402 resource types to keep the
-// map's working set small. Value: { webContentsId, method, range,
-// capturedAt }.
+// chains). Every resource type is captured; MAX_REQUEST_CONTEXT bounds
+// the working set. Value: { webContentsId, method, range, capturedAt,
+// custodyVersion }.
+//
+// The capture is also the cap's consent record: `custodyVersion` is the
+// user-custody version at request start, and the detector only pays from
+// a cap when that still matches. So the TTL is a consent bound too. A 402
+// arriving more than REQUEST_CONTEXT_TTL_MS after the request started (a
+// slow seller, or a redirect chain that long), or a capture evicted by
+// the size bound, finds no capture: the charge goes to the approval card
+// (with a synthetic `range: null` shape) instead of auto-paying. That is
+// deliberate fail-closed behaviour, not a bug to paper over by raising
+// the TTL. The capture-time sweep is lazy, so the detector also checks
+// `capturedAt` itself rather than trusting that a stale entry is gone.
 const requestContext = new Map();
 const REQUEST_CONTEXT_TTL_MS = 60_000;
+const MAX_REQUEST_CONTEXT = 10000;
+// Ids whose capture the TTL sweep or size bound dropped while the request may still be
+// alive. A later redirect hop of such a request must not mint a fresh
+// (post-hop) custody stamp, so it is re-captured with custodyVersion
+// null. Same bound as requestContext; cleared on lifecycle end.
+const sweptRequestIds = new Set();
 // Amortize the lazy TTL sweep so a busy session doesn't pay an O(n)
 // scan on every captured request. One sweep per second is plenty given
 // the TTL is 60s.
 const REQUEST_CONTEXT_SWEEP_INTERVAL_MS = 1000;
 let requestContextLastSweepAt = 0;
-
-// Resource types where the browser issues high-volume requests that
-// will never be x402-paywalled (image galleries, CSS, web fonts). The
-// capture handler runs on every request, so skipping these cuts the
-// per-request cost and bounds `requestContext`'s working set.
-const X402_IRRELEVANT_RESOURCE_TYPES = new Set([
-  'image',
-  'stylesheet',
-  'font',
-  'script',
-]);
 
 // "Auto-pay tried to sign but the vault was locked; the user will unlock
 // via the sidebar and the dedicated x402:resume-unlock IPC will fire to
@@ -416,6 +431,7 @@ function clearAllAwaitingResponse() {
 
 function clearAllRequestContext() {
   requestContext.clear();
+  sweptRequestIds.clear();
   requestContextLastSweepAt = 0;
 }
 
@@ -424,12 +440,18 @@ function clearAllRequestContext() {
 // compute on the followed retry. Runs on every request — must stay
 // cheap. Range is the only discriminator we track today; add others
 // (Accept, Origin, custom headers) when a real endpoint demands it.
+// Drop a capture whose request may still be alive (TTL sweep, size
+// bound), remembering the id so a later hop re-captures fail-closed.
+function forgetRequestContext(id) {
+  requestContext.delete(id);
+  if (sweptRequestIds.size >= MAX_REQUEST_CONTEXT) {
+    sweptRequestIds.delete(sweptRequestIds.values().next().value);
+  }
+  sweptRequestIds.add(id);
+}
+
 function captureRequestContextHandler(details) {
   if (typeof details?.id !== 'number') return null;
-  // Skip resource types that never receive x402 paywalls. Galleries,
-  // CSS-heavy SPAs, and font-laden sites would otherwise flood the
-  // map for no benefit.
-  if (X402_IRRELEVANT_RESOURCE_TYPES.has(details.resourceType)) return null;
   const now = Date.now();
   // Amortized lazy TTL sweep. The lifecycle handlers do the bulk of
   // the cleanup; this scan is a backstop for events Electron drops
@@ -438,15 +460,38 @@ function captureRequestContextHandler(details) {
     requestContextLastSweepAt = now;
     for (const [id, entry] of requestContext) {
       if (now - entry.capturedAt > REQUEST_CONTEXT_TTL_MS) {
-        requestContext.delete(id);
+        forgetRequestContext(id);
       }
     }
   }
+  // A redirect hop reuses `details.id`. Its method/range describe the
+  // request now in flight, but custody is fixed at the first hop: a
+  // navigation begun under Agent custody must not become cap-payable
+  // because the user took control mid-chain. `capturedAt` likewise keeps
+  // measuring from request start, so the TTL bounds the whole chain.
+  const previous = requestContext.get(details.id);
+  let custodyVersion;
+  let capturedAt = now;
+  if (previous) {
+    custodyVersion = previous.custodyVersion;
+    capturedAt = previous.capturedAt;
+    // Re-insert so the size bound evicts by last activity, not first.
+    requestContext.delete(details.id);
+  } else if (sweptRequestIds.has(details.id)) {
+    custodyVersion = null; // Start stamp lost to the sweep: fail closed.
+  } else {
+    custodyVersion = userPageCustodyVersion(details.webContentsId);
+  }
+  // Any resource can be paywalled. Bound the cache rather than guessing
+  // from MIME/resource type; evicted requests fail closed to approval.
+  if (requestContext.size >= MAX_REQUEST_CONTEXT)
+    forgetRequestContext(requestContext.keys().next().value);
   requestContext.set(details.id, {
     webContentsId: details.webContentsId,
     method: details.method ?? 'GET',
     range: getHeaderValue(details.requestHeaders, 'Range'),
-    capturedAt: now,
+    capturedAt,
+    custodyVersion,
   });
   return null;
 }
@@ -467,6 +512,7 @@ function clearRequestContextHandler(details) {
       failed ? { requestError: details.error } : {}
     );
     requestContext.delete(details.id);
+    sweptRequestIds.delete(details.id);
   }
   return null;
 }
@@ -1013,6 +1059,41 @@ function requestVaultUnlockForAutoPay(webContentsId, detection, url) {
   notifyVaultUnlockNeeded(webContentsId, url);
 }
 
+// A held main-frame auto-payment whose custody changed becomes an ordinary
+// exact approval. Never overwrite a newer charge's card on the same tab.
+function requestManualApprovalForAutoPay(webContentsId, detection) {
+  const current = getDetectedPayment(webContentsId);
+  if (!current || current.chargeId !== detection.chargeId) return false;
+  const guest = webContents.fromId(webContentsId);
+  // webRequest URLs never carry a #fragment; the guest's committed URL
+  // does. Compare without it so /article#intro is still "this page".
+  if (
+    !guest ||
+    guest.isDestroyed?.() ||
+    withoutFragment(guest.getURL?.()) !== withoutFragment(detection.url)
+  ) {
+    clearDetectedPayment(webContentsId);
+    return false;
+  }
+  const detectionId = mintDetectionId({});
+  abortPendingApprovalsForTab(webContentsId, new Error('superseded by manual approval'));
+  releaseApprovalClaimsForTab(webContentsId);
+  detectedPayments.set(webContentsId, {
+    ...detection,
+    detectionId,
+    authorizedBy: AUTHORIZED_BY.MANUAL,
+    detectedAt: Date.now(),
+  });
+  sendToHost(webContentsId, 'x402:approval-needed', {
+    webContentsId,
+    detectionId,
+    url: detection.url,
+    requirements: detection.requirements,
+    resourceType: detection.resourceType,
+  });
+  return true;
+}
+
 /**
  * Detect 402+PAYMENT-REQUIRED in a response and either auto-pay (cap
  * covers) or surface an approval card. Async so the cap-covered
@@ -1064,7 +1145,18 @@ async function detectPaymentRequiredHandler(details) {
   // Retry-key shape used by sign-flow → setPendingPayment. Missing
   // capture falls back to a synthetic shape — covers SW-originated
   // requests, proxy chains, and tests driving the detector directly.
-  const captured = requestContext.get(details.id);
+  // The sweep above is lazy (it runs only when a request is captured,
+  // at most once per second), so on an idle session an expired capture
+  // can still be here. Enforce the TTL at the read too: past it, the
+  // capture is treated as gone and the charge fails closed to approval.
+  let captured = requestContext.get(details.id);
+  if (captured && Date.now() - captured.capturedAt > REQUEST_CONTEXT_TTL_MS) {
+    forgetRequestContext(details.id);
+    captured = undefined;
+  }
+  // Derived once, for a charge that goes to its card later too: a
+  // vault-unlock hold can outlast the TTL, and the manual signature must
+  // still match the followed request (its Range included).
   const requestShape = {
     method: captured?.method ?? details.method ?? 'GET',
     range: captured?.range ?? null,
@@ -1078,7 +1170,12 @@ async function detectPaymentRequiredHandler(details) {
   // level navigation; correct for `mainFrame`) or has to leave the tab
   // alone (subresource fetches — wc.loadURL would yank the user off the
   // page that initiated the fetch). See sign-flow.js for the gate.
+  const detectionId = mintDetectionId(details);
+  // `chargeId` names this charge on the tab's record from the start; its
+  // `detectionId` goes on only with its card (below), so that a charge the
+  // cap pays, which no card shows, can't be approved through one.
   detectedPayments.set(details.webContentsId, {
+    chargeId: detectionId,
     url: details.url,
     requirements,
     resourceType: details.resourceType,
@@ -1120,9 +1217,11 @@ async function detectPaymentRequiredHandler(details) {
   // approval card below, the same refusal wallet-ipc applies to dApp
   // auto-approve rules. Nor does a request main cannot attribute to a live
   // user tab (the id names no guest, or one already gone): custody cannot
-  // be read for it, so it fails closed to the card as well. Custody is read
-  // again as the auto-pay is charged and signed (sign-flow.js), so one held
-  // for an unlock or a device doesn't pay once its tab is in Agent custody.
+  // be read for it, so it fails closed to the card as well. Custody must be
+  // the user's, unbroken, from the request's start (its capture), and it is
+  // read again as the auto-pay is charged and signed (sign-flow.js) and as
+  // it is attached, so one held for an unlock or a device doesn't pay once
+  // its tab has been the Agent's, or back with the user (#1044).
   //
   // The identity core charges the cap as it signs (`x402.authorize`,
   // #1024): two auto-pays can't both be signed against headroom for one,
@@ -1130,9 +1229,11 @@ async function detectPaymentRequiredHandler(details) {
   // reads here are the core's, as it last reported them: they only say
   // whether the core is worth asking.
   const origin = originKeyForUrl(details.url);
-  const covering = origin && isUserPageId(details.webContentsId)
-    ? findCoveringPermission(origin, requirements.accepts)
-    : null;
+  const custodyVersion = captured?.custodyVersion;
+  const covering =
+    origin && hasUserPageCustodyVersion(details.webContentsId, custodyVersion)
+      ? findCoveringPermission(origin, requirements.accepts)
+      : null;
   if (covering) {
     log.info(`[x402:detect] active cap covers ${sanitizeUrlForLog(details.url)} — auto-paying`);
     const id = details.webContentsId;
@@ -1145,6 +1246,7 @@ async function detectPaymentRequiredHandler(details) {
     detectedPayments.set(id, {
       ...detectedPayments.get(id),
       authorizedBy: AUTHORIZED_BY.CAP,
+      custodyVersion,
     });
     // Snapshot the detection at the point of decision. The mainFrame
     // path captures it for the setImmediate closure (so a second 402 on
@@ -1154,9 +1256,11 @@ async function detectPaymentRequiredHandler(details) {
     // has a parallel latent gap tracked separately; full request-keyed
     // state for both is future work.
     const detection = {
+      chargeId: detectionId,
+      detectionId,
+      custodyVersion,
       url,
       requirements,
-      detectionId: mintDetectionId(details),
       resourceType: details.resourceType,
       requestShape,
     };
@@ -1175,7 +1279,7 @@ async function detectPaymentRequiredHandler(details) {
       // locked-vault on same tab, TTL) bails to null.
       // Lazy require to dodge the intercept ↔ sign-flow circular dep;
       // hoisted out of the loop so we hit the module cache once.
-      const { signAndQueueRetry, isCapNotCoveredError } = require('./sign-flow');
+      const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError } = require('./sign-flow');
       // Each attempt is the core's: a failed one took no charge, or gave
       // it back, and a retry is charged again.
       while (true) {
@@ -1187,10 +1291,13 @@ async function detectPaymentRequiredHandler(details) {
             responseHeaders: { Location: [url] },
           };
         } catch (err) {
-          if (isCapNotCoveredError(err)) {
+          const custodyChanged = isCustodyChangedError(err);
+          // A newer charge has the tab's card already.
+          if (custodyChanged && getDetectedPayment(id)?.chargeId !== detectionId) return null;
+          if (custodyChanged || isCapNotCoveredError(err)) {
             // The cap no longer covers it (spent while the vault was
-            // being unlocked, say), or the tab has gone into Agent
-            // custody since it was detected: nothing was signed, and it
+            // being unlocked, say), or the tab left the user's custody
+            // since the request started: nothing was signed, and it
             // goes to the approval card below like any other charge.
             log.info(`[x402:auto-pay] not paid from the cap (${err.message}): ${sanitizeUrlForLog(url)}; asking the user`);
             overCap = true;
@@ -1218,13 +1325,19 @@ async function detectPaymentRequiredHandler(details) {
       // briefly while wc.loadURL kicks off the retry.
       setImmediate(() => {
         // Lazy require to dodge the intercept ↔ sign-flow circular dep.
-        const { signAndQueueRetry, isCapNotCoveredError } = require('./sign-flow');
+        const { signAndQueueRetry, isCapNotCoveredError, isCustodyChangedError } = require('./sign-flow');
         signAndQueueRetry(id, { detection, authorizedBy: AUTHORIZED_BY.CAP }).catch((err) => {
-          // The tab went into Agent custody before the signature could be
-          // stashed (#1044): nothing went out and the charge is back.
-          // Loading the page again brings its 402 back, which now goes to
-          // the approval card, as x402:resume-unlock does for a paywall
-          // the cap no longer covers.
+          // The tab left the user's custody before the signature could be
+          // stashed (#1044): nothing went out and the charge is back. The
+          // card asks for this very charge: loading the page again could
+          // pay it from the cap, once the user has the tab back.
+          if (isCustodyChangedError(err)) {
+            requestManualApprovalForAutoPay(id, detection);
+            return;
+          }
+          // The cap no longer covers it: loading the page again brings its
+          // 402 back, which now goes to the approval card, as
+          // x402:resume-unlock does.
           if (isCapNotCoveredError(err)) {
             log.info(`[x402:auto-pay] not paid from the cap (${err.message}); reloading ${sanitizeUrlForLog(url)} for the card`);
             webContents.fromId(id)?.loadURL(url).catch((navErr) => {
@@ -1253,6 +1366,7 @@ async function detectPaymentRequiredHandler(details) {
     // Over the cap after all: the tab's detection is this one, untagged,
     // for the card below.
     detectedPayments.set(id, {
+      chargeId: detectionId,
       url,
       requirements,
       resourceType: details.resourceType,
@@ -1280,7 +1394,6 @@ async function detectPaymentRequiredHandler(details) {
   // approve/reject, and the pendingApprovals Map. P2b fix: a newer 402
   // arriving on the same tab while the user is still deciding aborts
   // the older entry — the sidebar will have replaced the card anyway.
-  const detectionId = mintDetectionId(details);
   abortPendingApprovalsForTab(details.webContentsId, new Error('superseded by newer 402'));
   // The tab's older detections can no longer be approved (their entries are
   // aborted, and the tab-keyed record is about to name this one), so their
@@ -1451,8 +1564,9 @@ function paymentResponseLoggingHandler(details) {
 // Decide whether a pending signature is still authorized to go out. The
 // identity core charged the cap as it signed (sign-flow.js), so nothing is
 // charged here. Returns `true` to withhold it:
-//   - an auto-pay (authorizedBy CAP) without the core's charge, or whose
-//     cap has since been revoked or has expired (as the core last reported
+//   - an auto-pay (authorizedBy CAP) whose tab has left the user's custody
+//     since its request started, without the core's charge, or whose cap has
+//     since been revoked or has expired (as the core last reported
 //     it), is withheld, and settled `withheld` (the core gives the charge
 //     back only to a cap that still stands);
 //   - a payment the user approved goes out regardless.
@@ -1461,6 +1575,13 @@ function paymentResponseLoggingHandler(details) {
 // that predate the field.
 function withholdAtInject(signed, urlForLog) {
   if (signed.authorizedBy !== AUTHORIZED_BY.CAP) return false;
+  // One unbroken period of the user's custody, from the request that met
+  // the paywall to this one (#1044).
+  if (!hasUserPageCustodyVersion(signed.webContentsId, signed.custodyVersion)) {
+    log.info(`[x402:inject] tab custody changed; withholding the automatic payment for ${urlForLog}`);
+    giveBackCharge(signed);
+    return true;
+  }
   if (!signed.charged || !signed.reservation) {
     log.warn(
       `[x402:inject] cap-authorized signature for ${urlForLog} carries no cap charge; ` +
@@ -1547,14 +1668,16 @@ async function sendIfCapStands(signed, details) {
   } finally {
     if (settlingPayments.get(key) === settling) settlingPayments.delete(key);
   }
-  if (settled.sent && settling.ended) {
-    // Its request, or its tab, ended while the core answered: the header
+  const tabLeft = !hasUserPageCustodyVersion(signed.webContentsId, signed.custodyVersion);
+  if (settled.sent && (settling.ended || tabLeft)) {
+    // Its request, or its tab, ended while the core answered, or the tab
+    // left the user's custody (#1044): the header
     // was never attached, so the seller holds nothing, and no record is
     // written. The core spent the reservation as `sent`, so the cap's
     // charge stays where it was taken (as for `cap_changed`); its history
     // slot goes back.
     releaseSlotOf(signed);
-    log.warn(`[x402:inject] the request for ${url} ended before its signature could be attached; nothing was sent`);
+    log.warn(`[x402:inject] the request for ${url} ended, or its tab's custody changed, before its signature could be attached; nothing was sent`);
     return null;
   }
   if (settled.sent) return attachPayment(signed, details);
@@ -1621,6 +1744,7 @@ module.exports = {
   X402_HEADERS,
   AUTHORIZED_BY,
   sendToHost,
+  requestManualApprovalForAutoPay,
   outgoingHeaderForVersion,
   installX402Interception,
   captureRequestContextHandler,

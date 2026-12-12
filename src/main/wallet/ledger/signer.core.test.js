@@ -49,6 +49,8 @@ jest.mock('../../identity-manager', () => ({
   recordLedgerAddressCheck: (...args) => mockRecordLedgerAddressCheck(...args),
   recordRemoteAddressCheck: () => {},
   isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
+  hasVaultKey: (index, record) =>
+    (!record || record.type === 'mnemonic') && (!(Number.isInteger(index) && index >= 1000000) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 jest.mock('../../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
@@ -624,7 +626,7 @@ describe('on the core', () => {
   });
 
   test.each([
-    ['an empty message', 'LEDGER_EMPTY_MESSAGE', "A Ledger can't sign an empty message. Nothing was sent.", (signer) => signer.signMessage('0x')],
+    ['an empty message', -32602, 'Empty messages cannot be signed', (signer) => signer.signMessage('0x')],
     [
       'an array suffix written uint8[02]',
       'LEDGER_TYPE_NOT_CANONICAL',

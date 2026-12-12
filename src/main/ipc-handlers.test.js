@@ -103,6 +103,8 @@ function loadElectron44ClipboardModule(options = {}) {
   });
 }
 
+const DEFAULT_SESSION = { name: 'default session' };
+
 function loadIpcHandlersModule(options = {}) {
   const ipcMain = options.ipcMain || createIpcMainMock();
   const log = {
@@ -247,7 +249,12 @@ function loadIpcHandlersModule(options = {}) {
     nativeImage,
     webContents: options.webContents,
     webContentsList: options.webContentsList,
-    electronOverrides: options.electronOverrides,
+    // A normal window's tabs run on the default session: Save Image and Copy
+    // Image fetch through it (#1248).
+    electronOverrides: {
+      session: { defaultSession: DEFAULT_SESSION },
+      ...options.electronOverrides,
+    },
     extraMocks: {
       [require.resolve('./logger')]: () => log,
       // ipfs-manager, loaded when a profile's IPFS node is reconfigured,
@@ -307,6 +314,8 @@ function loadIpcHandlersModule(options = {}) {
         ? {
             [require.resolve('./private/private-windows')]: () => ({
               isPrivateWebContents: options.isPrivateWebContents,
+              isTorWebContents: options.isTorWebContents || (() => false),
+              getPartitionForWebContents: options.getPartitionForWebContents || (() => null),
             }),
           }
         : {}),
@@ -466,6 +475,9 @@ describe('ipc-handlers', () => {
     expect(win.setFullScreen).toHaveBeenCalledWith(true);
 
     await expect(ctx.ipcMain.invoke(IPC.WINDOW_GET_PLATFORM)).resolves.toBe(process.platform);
+    await expect(ctx.ipcMain.invoke(IPC.WINDOW_GET_SWIPE_NAVIGATION)).resolves.toEqual({
+      twoFinger: expect.any(Boolean),
+    });
     await expect(ctx.ipcMain.invoke(IPC.PROFILE_GET_ACTIVE)).resolves.toEqual({
       id: 'default',
       displayName: 'Default',
@@ -521,6 +533,70 @@ describe('ipc-handlers', () => {
     );
     await ctx.ipcMain.handlers.get(IPC.SIDEBAR_OPEN_PUBLISH_SETUP)(event, { evil: true });
     expect(hostWebContents.send).toHaveBeenLastCalledWith(IPC.SIDEBAR_OPEN_PUBLISH_SETUP, 'setup');
+  });
+
+  describe('waiting for the scroll of a swipe that navigated (#980)', () => {
+    const { EventEmitter } = require('events');
+
+    function guestTab({ id = 7, hostId = 1, destroyed = false } = {}) {
+      const guest = new EventEmitter();
+      guest.id = id;
+      guest.hostWebContents = { id: hostId };
+      guest.isDestroyed = () => destroyed;
+      return guest;
+    }
+
+    function load(guests) {
+      const byId = new Map(guests.map((guest) => [guest.id, guest]));
+      const ctx = loadIpcHandlersModule({
+        webContents: {
+          getAllWebContents: jest.fn(() => []),
+          fromId: jest.fn((id) => {
+            if (id === 99) throw new Error('bad id');
+            return byId.get(id) ?? null;
+          }),
+        },
+      });
+      ctx.mod.registerBaseIpcHandlers();
+      return (sender, id) =>
+        ctx.ipcMain.handlers.get(IPC.WINDOW_AWAIT_SWIPE_SCROLL_END)({ sender }, id);
+    }
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    test('answers for a tab of the asking window once its wheel input is quiet', async () => {
+      jest.useFakeTimers();
+      const guest = guestTab();
+      const wait = load([guest]);
+      const answer = wait({ id: 1 }, 7);
+      guest.emit('input-event', {}, { type: 'mouseWheel' });
+      jest.advanceTimersByTime(150);
+      await expect(answer).resolves.toEqual({ quietForMs: 150 });
+      expect(guest.listenerCount('input-event')).toBe(0);
+    });
+
+    test.each([
+      ['an id that is not a positive integer', { id: 1 }, '7'],
+      ['an unknown id', { id: 1 }, 8],
+      ['an id webContents.fromId rejects', { id: 1 }, 99],
+      ["another window's tab", { id: 2 }, 7],
+      ['the tab itself asking', { id: 7 }, 7],
+      ['a sender without an id', {}, 7],
+    ])('refuses %s', async (_label, sender, id) => {
+      const guest = guestTab();
+      const wait = load([guest]);
+      expect(await wait(sender, id)).toBeNull();
+      expect(guest.listenerCount('input-event')).toBe(0);
+    });
+
+    test('refuses a tab that is gone', async () => {
+      const guest = guestTab({ destroyed: true });
+      const wait = load([guest]);
+      expect(await wait({ id: 1 }, 7)).toBeNull();
+      expect(guest.listenerCount('input-event')).toBe(0);
+    });
   });
 
   test('returns active profile metadata without local paths', async () => {
@@ -586,6 +662,145 @@ describe('ipc-handlers', () => {
     ctx.ipcMain.emit(IPC.WINDOW_NEW_WITH_URL, { sender: {} }, 'https://example.com/public');
     expect(onNewWindow).toHaveBeenCalledWith('https://example.com/public');
     expect(onNewPrivateWindow).toHaveBeenCalledTimes(1);
+  });
+
+  // #473: a link opened from a Tor window stays in Tor, ahead of the
+  // private-window rule (a Tor window is a private window too).
+  test('window:new-with-url from a Tor window opens another Tor window, never a private one', () => {
+    const onNewWindow = jest.fn();
+    const onNewPrivateWindow = jest.fn();
+    const onNewTorWindow = jest.fn();
+    const ctx = loadIpcHandlersModule({
+      isPrivateWebContents: (wc) => wc?.isPrivate === true,
+      isTorWebContents: (wc) => wc?.isTor === true,
+    });
+    ctx.mod.registerBaseIpcHandlers({ onNewWindow, onNewPrivateWindow, onNewTorWindow });
+
+    ctx.ipcMain.emit(
+      IPC.WINDOW_NEW_WITH_URL,
+      { sender: { isPrivate: true, isTor: true } },
+      'https://example.com/tor'
+    );
+    expect(onNewTorWindow).toHaveBeenCalledWith('https://example.com/tor');
+    expect(onNewPrivateWindow).not.toHaveBeenCalled();
+    expect(onNewWindow).not.toHaveBeenCalled();
+
+    ctx.ipcMain.emit(IPC.WINDOW_NEW_TOR, { sender: {} });
+    expect(onNewTorWindow).toHaveBeenCalledTimes(2);
+  });
+
+  // #473: from a Tor window, Save Image / Copy Image fetch through the
+  // window's own session (proxy and gate), never with Node's stack.
+  test('Save Image and Copy Image in a Tor window fetch through its session', async () => {
+    const torSession = { name: 'tor session' };
+    const fromPartition = jest.fn(() => torSession);
+    const ctx = loadIpcHandlersModule({
+      isPrivateWebContents: (wc) => wc?.isPrivate === true,
+      isTorWebContents: (wc) => wc?.isTor === true,
+      getPartitionForWebContents: (wc) => (wc?.isTor ? 'private-tor' : null),
+      electronOverrides: { session: { fromPartition } },
+    });
+    ctx.mod.registerBaseIpcHandlers({});
+    const sender = { isPrivate: true, isTor: true, getOwnerBrowserWindow: () => ({}) };
+    ctx.dialog.showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: '/tmp/x.png' });
+
+    await expect(
+      ctx.ipcMain.handlers.get(IPC.CONTEXT_MENU_SAVE_IMAGE)({ sender }, 'https://example.com/x.png')
+    ).resolves.toEqual({ success: true, filePath: '/tmp/x.png' });
+    expect(fromPartition).toHaveBeenCalledWith('private-tor');
+    // Streamed to disk through the Tor window's session, not Node's stack.
+    expect(ctx.fetchToFile).toHaveBeenCalledWith('https://example.com/x.png', '/tmp/x.png', {
+      session: torSession,
+    });
+
+    await ctx.ipcMain.handlers.get('clipboard:copy-image')({ sender }, 'https://example.com/x.png');
+    expect(ctx.fetchBuffer).toHaveBeenCalledWith('https://example.com/x.png', {
+      session: torSession,
+      maxBytes: 50 * 1024 * 1024,
+    });
+
+    // A Tor window whose session can't be found fetches nothing.
+    const lost = { isPrivate: true, isTor: true, getOwnerBrowserWindow: () => ({}) };
+    const ctx2 = loadIpcHandlersModule({
+      isPrivateWebContents: () => true,
+      isTorWebContents: () => true,
+      getPartitionForWebContents: () => null,
+    });
+    ctx2.mod.registerBaseIpcHandlers({});
+    await expect(
+      ctx2.ipcMain.handlers.get('clipboard:copy-image')(
+        { sender: lost },
+        'https://example.com/x.png'
+      )
+    ).resolves.toMatchObject({ success: false });
+    expect(ctx2.fetchBuffer).not.toHaveBeenCalled();
+  });
+
+  // #1248: a private window's fetch goes through its own session too, so an
+  // `.onion` image follows the `.onion` routing and gate there, and never
+  // reaches the system resolver through Node's stack.
+  test('Save Image and Copy Image in a private window fetch through its session', async () => {
+    const privateSession = { name: 'private session' };
+    const fromPartition = jest.fn(() => privateSession);
+    const ctx = loadIpcHandlersModule({
+      isPrivateWebContents: (wc) => wc?.isPrivate === true,
+      isTorWebContents: () => false,
+      getPartitionForWebContents: (wc) => (wc?.isPrivate ? 'private-abc' : null),
+      electronOverrides: { session: { fromPartition } },
+    });
+    ctx.mod.registerBaseIpcHandlers({});
+    const sender = { isPrivate: true, getOwnerBrowserWindow: () => ({}) };
+    const onion = 'http://example.onion/x.png';
+
+    await ctx.ipcMain.handlers.get('clipboard:copy-image')({ sender }, onion);
+    expect(fromPartition).toHaveBeenCalledWith('private-abc');
+    expect(ctx.fetchBuffer).toHaveBeenCalledWith(onion, {
+      session: privateSession,
+      maxBytes: 50 * 1024 * 1024,
+    });
+
+    // A private window whose session can't be found fetches nothing.
+    const ctx2 = loadIpcHandlersModule({
+      isPrivateWebContents: () => true,
+      isTorWebContents: () => false,
+      getPartitionForWebContents: () => null,
+    });
+    ctx2.mod.registerBaseIpcHandlers({});
+    await expect(
+      ctx2.ipcMain.handlers.get('clipboard:copy-image')({ sender }, onion)
+    ).resolves.toMatchObject({ success: false });
+    expect(ctx2.fetchBuffer).not.toHaveBeenCalled();
+  });
+
+  test('the Swarm probe refuses a Tor window', async () => {
+    const ctx = loadIpcHandlersModule({
+      isPrivateWebContents: (wc) => wc?.isPrivate === true,
+      isTorWebContents: (wc) => wc?.isTor === true,
+    });
+    ctx.mod.registerBaseIpcHandlers({});
+    const result = await ctx.ipcMain.handlers.get(IPC.BZZ_START_PROBE)(
+      { sender: { isPrivate: true, isTor: true } },
+      { hash: 'a'.repeat(64) }
+    );
+    expect(result).toMatchObject({ success: false, error: { code: 'TOR_WINDOW' } });
+  });
+
+  test('window:new-with-url from a Tor window is dropped without a Tor-window factory', () => {
+    const onNewWindow = jest.fn();
+    const onNewPrivateWindow = jest.fn();
+    const ctx = loadIpcHandlersModule({
+      isPrivateWebContents: (wc) => wc?.isPrivate === true,
+      isTorWebContents: (wc) => wc?.isTor === true,
+    });
+    ctx.mod.registerBaseIpcHandlers({ onNewWindow, onNewPrivateWindow });
+
+    ctx.ipcMain.emit(
+      IPC.WINDOW_NEW_WITH_URL,
+      { sender: { isPrivate: true, isTor: true } },
+      'https://example.com/tor'
+    );
+    expect(onNewPrivateWindow).not.toHaveBeenCalled();
+    expect(onNewWindow).not.toHaveBeenCalled();
   });
 
   test('window:new-with-url from a private window is dropped, never downgraded', () => {
@@ -1841,9 +2056,13 @@ describe('ipc-handlers', () => {
         defaultPath: 'logo.png',
       })
     );
+    // Through the window's own session, as the page loaded it (#1248).
     expect(ctx.fetchToFile).toHaveBeenCalledWith(
       'https://example.com/assets/logo.png',
-      '/tmp/logo.png'
+      '/tmp/logo.png',
+      {
+        session: DEFAULT_SESSION,
+      }
     );
   });
 
@@ -1895,7 +2114,10 @@ describe('ipc-handlers', () => {
     ).resolves.toEqual({
       success: true,
     });
-    expect(ctx.fetchBuffer).toHaveBeenCalledWith('https://example.com/image.png');
+    expect(ctx.fetchBuffer).toHaveBeenCalledWith('https://example.com/image.png', {
+      session: DEFAULT_SESSION,
+      maxBytes: 50 * 1024 * 1024,
+    });
     // Electron 43 still gets `writeImage`, on purpose: its `clipboard.write`
     // takes a `{ image }` object and silently ignores an array, so routing the
     // array form here would drop the image with no error at all.

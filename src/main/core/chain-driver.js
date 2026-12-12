@@ -56,7 +56,7 @@ const CONTEXT = { caller: 'chrome' };
 
 /** The sources the router knows, as the core names them (fc-chain's
  * `SOURCES`): the only names a read may exclude. */
-const READ_SOURCES = Object.freeze(['myotis', 'colibri', 'quorum', 'direct', 'blockscout']);
+const READ_SOURCES = Object.freeze(['myotis', 'colibri', 'quorum', 'direct']);
 
 /** A pending request whose core process ended. */
 const RESTARTED = 'Chain data restarted';

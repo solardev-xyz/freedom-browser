@@ -87,10 +87,6 @@ const SOURCE_CAPABILITIES = (() => {
     ],
     quorum: [...SINGLE_NODE_METHODS],
     direct: [],
-    // Every read method but eth_getLogs.
-    blockscout: [...READ_METHODS, ...SINGLE_NODE_METHODS].filter(
-      (method) => method !== 'eth_getLogs'
-    ),
   };
   return Object.freeze(
     Object.fromEntries(

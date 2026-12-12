@@ -48,6 +48,7 @@ const {
   signingAuthorization,
   confirmationError,
 } = require('./signing-confirmation');
+const { assertSignableMessage } = require('../../shared/personal-message');
 
 /**
  * @typedef {Object} Signer
@@ -109,8 +110,18 @@ function createVaultBackend(walletIndex, authorized = {}) {
   let address = null;
   const ownAddress = async () => {
     if (address === null) {
-      const derived = await vaultBackend.addresses({ accounts: [walletIndex] });
-      address = derived.user_wallets[0].address;
+      if (getWalletRecord(walletIndex)?.path) {
+        // An account at a path of its own: the core's list derives it
+        // there, where `keys.addresses` knows the index's path alone.
+        const listed = (await vaultBackend.accounts.list()).find(
+          (wallet) => wallet.index === walletIndex
+        );
+        if (!listed?.address) throw new Error('This account has no address');
+        address = listed.address;
+      } else {
+        const derived = await vaultBackend.addresses({ accounts: [walletIndex] });
+        address = derived.user_wallets[0].address;
+      }
     }
     return address;
   };
@@ -558,6 +569,9 @@ function getSigner(walletIndex, authorized = {}) {
     signTransaction: async (tx) => backend.signTransaction(tx),
     // async: a malformed input rejects like any other signing failure.
     signMessage: async (message) => {
+      // One gate for every backend: malformed hex would sign a truncated
+      // prefix, and an empty message signs the same bytes for every site.
+      assertSignableMessage(message);
       const normalized = normalizeMessage(message);
       return backend.signMessage(normalized, jobOf(authorized?.confirmation?.payload));
     },

@@ -32,6 +32,11 @@
  * the user chose in the native file/folder picker is tracked in
  * src/main/permissions/file-system-access.js and answered from there.
  *
+ * `display-capture` (screen sharing, #951) is not a per-origin decision
+ * either: every share opens Freedom's picker, the pick is the consent and
+ * nothing is remembered. src/main/permissions/screen-share.js owns it,
+ * including the session's display-media handler.
+ *
  * `pointerLock` and `fullscreen` stay auto-allowed (status quo). `hid`
  * is deliberately NOT promptable: Ledger hardware-wallet support drives
  * HID through its own connect flow, so web-page HID requests keep the
@@ -76,6 +81,7 @@ const { normalizeOrigin } = require('../../shared/origin-utils');
 const { getPartitionForWebContents } = require('../private/private-windows');
 const { broadcastToAllWebContents } = require('../lib/broadcast-to-all-webcontents');
 const fileSystemAccess = require('./file-system-access');
+const { requestScreenShare, installScreenShareHandler } = require('./screen-share');
 const {
   permissionKeyForExternalUrl,
   externalUrlForLog,
@@ -111,6 +117,16 @@ const sessionDecisions = new Map();
 // allow/deny applies inside private windows, mirroring Chromium's
 // incognito content-settings inheritance), but nothing flows back.
 const privateDecisions = new Map();
+
+// Private partitions that take none of the profile's saved decisions: Tor
+// windows (#473). An allow from normal browsing would apply there unasked,
+// and some act outside Tor (a torrent client launched for `magnet:` connects
+// directly). They ask again, and keep their answers to themselves.
+const isolatedPartitions = new Set();
+
+// The profile's saved decision, as `privatePartition` may read it.
+const profileDecision = (origin, key, privatePartition) =>
+  isolatedPartitions.has(privatePartition) ? null : store.getDecision(origin, key);
 
 // Dismissal embargo (#364), Chromium's rule: three dismissals of the same
 // origin + permission auto-deny it from then on, without a prompt. Blocks
@@ -270,6 +286,7 @@ function setPrivateDecision(partition, origin, key, decision) {
  * Called from the private-window close cleanup (src/main/index.js).
  */
 function clearPrivateDecisions(partition) {
+  isolatedPartitions.delete(partition);
   clearPrivateDismissCounts(partition);
   fileSystemAccess.clearPrivateFileSystemGrants(partition);
   return privateDecisions.delete(partition);
@@ -445,7 +462,10 @@ function clearSessionDecision(origin, key) {
  */
 function getEffectiveDecision(origin, key, privatePartition = null) {
   if (privatePartition) {
-    return getPrivateDecision(privatePartition, origin, key) || store.getDecision(origin, key);
+    return (
+      getPrivateDecision(privatePartition, origin, key) ||
+      profileDecision(origin, key, privatePartition)
+    );
   }
   return store.getDecision(origin, key) || getSessionDecision(origin, key);
 }
@@ -1081,13 +1101,26 @@ function requestOpenExternal({
  * session — webviews carry no `partition` attribute, so they share it —
  * or a private window's ephemeral partition session, in which case
  * `privatePartition` names it and every decision stays session-only).
+ * `alwaysDenied` names permissions the session refuses without a prompt and
+ * whatever the profile has stored: a Tor window's location (#473). An
+ * `isolated` private partition (a Tor window) takes none of the profile's
+ * saved decisions (isolatedPartitions).
  */
-function installPermissionHandlers(targetSession, { privatePartition = null } = {}) {
+function installPermissionHandlers(
+  targetSession,
+  { privatePartition = null, alwaysDenied = [], isolated = false } = {}
+) {
   if (!targetSession || typeof targetSession.setPermissionRequestHandler !== 'function') {
     return;
   }
+  if (isolated && privatePartition) isolatedPartitions.add(privatePartition);
+  const denied = new Set(alwaysDenied);
 
   targetSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (denied.has(permission)) {
+      callback(false);
+      return;
+    }
     if (permission === 'media' && permitsDictationCapture(webContents, details)) {
       void getOsBlockedMediaKeys(['microphone']).then(blocked =>
         callback(!blocked.length && permitsDictationCapture(webContents, details)));
@@ -1109,6 +1142,18 @@ function installPermissionHandlers(targetSession, { privatePartition = null } = 
         url: details?.externalURL,
         isMainFrame: details?.isMainFrame !== false,
         requestingUrl: details?.requestingUrl,
+        privatePartition,
+      });
+      return;
+    }
+
+    if (permission === 'display-capture') {
+      requestScreenShare({
+        guest: webContents,
+        host: hostForWebContents(webContents),
+        origin: originForRequest(webContents, details),
+        details,
+        callback,
         privatePartition,
       });
       return;
@@ -1148,6 +1193,7 @@ function installPermissionHandlers(targetSession, { privatePartition = null } = 
   });
 
   targetSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    if (denied.has(permission)) return false;
     if (permission === 'media' && permitsDictationCapture(webContents, details, true)) return true;
     if (ALWAYS_ALLOWED.has(permission)) {
       return true;
@@ -1198,6 +1244,15 @@ function installPermissionHandlers(targetSession, { privatePartition = null } = 
       return fileSystemAccess.checkFileSystemAccess({ origin, details, privatePartition });
     }
 
+    // `display-capture` reports allowed: no capture consults this handler
+    // (checked in the running app on 2026-11-12, Electron 45.2.1 — both
+    // getDisplayMedia() and getUserMedia's chromeMediaSource are decided by
+    // the request path, which always opens the picker), and nothing is ever
+    // recorded for it, so there is no deny to report either.
+    if (permission === 'display-capture') {
+      return Boolean(originForRequest(webContents, details, requestingOrigin));
+    }
+
     let keys;
     if (permission === 'media') {
       const key = MEDIA_TYPE_KEYS[details?.mediaType];
@@ -1207,7 +1262,7 @@ function installPermissionHandlers(targetSession, { privatePartition = null } = 
     } else {
       keys = permissionKeysForRequest(permission, details);
     }
-    // Non-promptable permissions (hid, display-capture, …) stay denied.
+    // Non-promptable permissions (hid, serial, …) stay denied.
     if (!keys) return false;
 
     const origin = originForRequest(webContents, details, requestingOrigin);
@@ -1215,6 +1270,9 @@ function installPermissionHandlers(targetSession, { privatePartition = null } = 
 
     return keys.every((key) => getEffectiveDecision(origin, key, privatePartition) !== 'deny');
   });
+
+  // Screen sharing hands over the picked source here (#951).
+  installScreenShareHandler(targetSession);
 
   // A picked path Electron treats as sensitive (system folders, the home
   // folder itself, the profile). Without a listener Electron never answers
@@ -1259,7 +1317,7 @@ function getDecisionsForOrigin(origin, privatePartition = null) {
   if (fileSystemAccess.hasFileSystemGrants(key, privatePartition)) {
     result[FILE_SYSTEM_KEY] = { decision: 'allow', remembered: false };
   }
-  const stored = store.getAllDecisions()[key] || {};
+  const stored = isolatedPartitions.has(privatePartition) ? {} : store.getAllDecisions()[key] || {};
   for (const [permission, decision] of Object.entries(stored)) {
     result[permission] = { decision, remembered: true };
   }
