@@ -116,7 +116,7 @@ class FakeSwarmCore extends EventEmitter {
         id: message.id,
         result: {
           protocol: 2,
-          core_version: '0.43.0',
+          core_version: '0.44.0',
           safe3: true,
           capabilities: ['vault.status', 'fragments', 'streams'],
         },
