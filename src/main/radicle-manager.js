@@ -1179,8 +1179,12 @@ function withRadicleStopped(work) {
   void serviceNode?.stop();
   const restart = wasRunning ? startCancel() : null;
   const rekey = enqueueLifecycle(async () => {
+    // A node in error that isn't running (a failed start, a crash loop's
+    // end): its stop is only the proof the old process is gone, and the
+    // error stays on screen rather than STOPPED (main's #959, R1-M1).
+    const shown = !wasRunning && currentState === STATUS.ERROR ? lastError : null;
     try {
-      await stopNode();
+      await stopNode(shown ? { error: shown } : {});
     } catch (err) {
       // Nothing of `work` ran: the caller says no identity changed.
       throw Object.assign(new Error(err?.message || UNPROVED_STOP_MESSAGE, { cause: err }), {
