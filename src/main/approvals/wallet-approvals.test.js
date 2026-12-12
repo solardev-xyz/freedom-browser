@@ -499,3 +499,31 @@ describe('x402\'s payment asks in the window\'s panel', () => {
     expect(onApproved).not.toHaveBeenCalled();
   });
 });
+
+// A sign-in to a site over HTTP (#1152): the card picks the account and
+// shows the message; the window's panel approves main's own message.
+describe('a sign-in asks in the window\'s panel', () => {
+  const MESSAGE = `club.example wants you to sign in with your Ethereum account:\n${ACTIVE}\n\n\nURI: https://club.example/\nVersion: 1\nChain ID: 1\nNonce: 8nQ2vLx0mK91\nIssued At: 2026-12-11T18:00:00.000Z`;
+  const REQUEST = { message: MESSAGE, site: 'club.example', webContentsId: 7 };
+
+  test("main's view of the account and its message, fitting its template", async () => {
+    const env = setup();
+    const minted = await env.approvals.confirm({ sender: chrome, kind: 'sign-in', index: 0, payload: REQUEST, feeChecked: false }, () => ({ token: 't' }));
+    expect(minted).toEqual({ token: 't', approved: true });
+    const [prompt] = env.prompts;
+    expect(prompt.kind).toBe('wallet.sign_in');
+    expect(prompt.view).toEqual({ account: WALLETS[0], site: 'club.example', message: MESSAGE });
+    expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
+    expect(PROMPT_KINDS['sign-in']).toBe('wallet.sign_in');
+  });
+
+  test('a rejection says no, and an account main can\'t show asks nothing', async () => {
+    const env = setup();
+    env.decisions.push({ approve: false, choices: {} });
+    const onApproved = jest.fn(() => ({ token: 't' }));
+    expect(await env.approvals.confirm({ sender: chrome, kind: 'sign-in', index: 0, payload: REQUEST }, onApproved)).toEqual(REJECTED);
+    expect(await env.approvals.confirm({ sender: chrome, kind: 'sign-in', index: 77, payload: REQUEST }, onApproved)).toEqual(NO_ACCOUNT);
+    expect(env.prompts).toHaveLength(1);
+    expect(onApproved).not.toHaveBeenCalled();
+  });
+});

@@ -607,6 +607,11 @@ function registerWalletIpc() {
       if (kind === CONFIRM_KINDS.EXECUTOR_SEND) {
         return { success: false, error: EXECUTOR_FEE_ON_CORE, code: NOT_CONFIRMED };
       }
+      // A sign-in (#1152): main's own message for the card's challenge and
+      // account, only for the window hosting the tab that asked.
+      if (kind === CONFIRM_KINDS.SIGN_IN) {
+        payload = require('../siwe-auth/intercept').signInApprovalRequest(event?.sender, payload, accountIndex);
+      }
       if (kind === CONFIRM_KINDS.X402_PAYMENT && !guestHostedBy(event?.sender, payload?.webContentsId)) {
         return { success: false, error: 'This payment is not on a tab of this window' };
       }

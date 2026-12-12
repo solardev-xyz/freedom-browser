@@ -947,8 +947,11 @@ function simulatedApprovals() {
       if (!flagged) return null;
       return writeRule(flagged.origin, account, proposedRule(request.tx));
     } else if (method === 'sign.message') {
+      // A page's message, or main's sign-in to a site (`sign-in`, #1152).
       take(token, minter, (entry) =>
-        entry.kind === 'sign-message' && underPage ? { account, payload: { message: request.message }, page: bound } : null
+        (entry.kind === 'sign-message' && underPage) || (entry.kind === 'sign-in' && !underPage)
+          ? { account, payload: { message: request.message }, page: bound }
+          : null
       );
     } else {
       const { expected_hash: expectedHash, ...payload } = request;

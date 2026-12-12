@@ -532,3 +532,37 @@ describe("signing-confirmation: a site's standing rule", () => {
     expect(err.message).toBe("Signing was not confirmed: this request is not covered by the site's auto-approve rules");
   });
 });
+
+// A sign-in to a site over HTTP (#1152): main's own ERC-4361 message for
+// the page a tab loaded, minted as `shell` and spent by the signature.
+describe('signing-confirmation: a sign-in', () => {
+  const MESSAGE =
+    'club.example wants you to sign in with your Ethereum account:\n0x9858EfFD232B4033E47d90003D41EC34EcaEda94\n\n\nURI: https://club.example/\nVersion: 1\nChain ID: 1\nNonce: 8nQ2vLx0mK91\nIssued At: 2026-12-11T18:00:00.000Z';
+  const HEX = '0x' + Buffer.from(MESSAGE, 'utf8').toString('hex');
+
+  beforeEach(() => {
+    _reset();
+    mockCore.reset();
+  });
+
+  afterAll(() => _reset());
+
+  test("binds the message's text as UTF-8, from the panel's request or the text itself", async () => {
+    const { token } = await issueConfirmation(KINDS.SIGN_IN, 2, { message: MESSAGE, site: 'club.example' });
+    expect(mockCore.calls).toEqual([
+      { method: 'approval.issue', params: { kind: 'sign-in', account: 2, payload: { message: HEX } }, page: null },
+    ]);
+    expect(confirmationFor(token, KINDS.SIGN_IN, 2, MESSAGE)).toEqual({
+      token,
+      kind: 'sign-in',
+      account: 2,
+      payload: { message: HEX },
+    });
+  });
+
+  test('a token minted for one route is never presented on another', async () => {
+    const { token } = await issueConfirmation(KINDS.SIGN_IN, 2, { message: MESSAGE });
+    expect(refusal(() => confirmationFor(token, KINDS.SIGN_MESSAGE, 2, MESSAGE)).code).toBe(NOT_CONFIRMED);
+    await expect(issueConfirmation(KINDS.SIGN_IN, 2, { message: '' })).rejects.toThrow('Message is required');
+  });
+});

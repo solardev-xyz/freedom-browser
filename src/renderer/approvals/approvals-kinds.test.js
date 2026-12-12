@@ -316,6 +316,7 @@ describe('every view main builds fits its kind\'s schema', () => {
         'wallet.send',
         'wallet.vault_unlock',
         'wallet.x402_payment',
+        'wallet.sign_in',
       ].sort()
     );
   });
@@ -938,5 +939,45 @@ describe('the Safe signing boards (APS-3b)', () => {
     for (const [kind, view] of off) expect(checkMessage(message(kind, view)).valid).toBe(false);
     expect(checkMessage({ ...message('wallet.safe_board', SEND_BOARD), guest: 4 }).valid).toBe(false);
     expect(checkMessage({ ...message('eth.safe_send', SEND_BOARD), guest: null }).valid).toBe(false);
+  });
+});
+
+// A sign-in to a site over HTTP (#1152), as `main/approvals/wallet-approvals.js`
+// builds it: main's message for the page the tab loaded, whose statement and
+// nonce are the site's.
+describe('a sign-in', () => {
+  const SIGN_IN = {
+    account: ACCOUNT,
+    site: 'club.example',
+    message: `club.example wants you to sign in with your Ethereum account:\n${ADDRESS}\n\nSign in to Example Club\n\nURI: https://club.example/\nVersion: 1\nChain ID: 1\nNonce: 8nQ2vLx0mK91\nIssued At: 2026-12-11T18:00:00.000Z`,
+  };
+
+  test("main's view fits its schema, asks for no choice, and shows the site, the account and the message", () => {
+    expect(checkMessage(message('wallet.sign_in', SIGN_IN)).valid).toBe(true);
+    const shown = render('wallet.sign_in', SIGN_IN);
+    expect(shown.heading).toBe('Sign In');
+    expect(shown.approve).toBe('Sign in');
+    expect(shown.form.choices()).toEqual({});
+    const text = shown.body.textContent;
+    expect(text).toContain('club.example');
+    expect(text).toContain(ADDRESS);
+    expect(text).toContain('Sign in to Example Club');
+    expect(text).toContain("It can't move funds or approve anything else.");
+    const ledger = render('wallet.sign_in', { ...SIGN_IN, account: { ...ACCOUNT, type: 'ledger' } });
+    expect(ledger.body.textContent).toContain('You confirm this on your Ledger');
+  });
+
+  test("the site's statement, hostile, shows as literal text and adds no element", () => {
+    const hostile = render('wallet.sign_in', { ...SIGN_IN, message: `${SIGN_IN.message}\n${HOSTILE}` });
+    const tags = new Set(hostile.body.all().map((n) => n.tagName));
+    for (const tag of ['SCRIPT', 'IMG', 'SVG', 'STYLE', 'A', 'IFRAME', 'FORM', 'OBJECT', 'INPUT']) expect(tags.has(tag)).toBe(false);
+    expect(hostile.body.textContent).toContain('<img src=x onerror=');
+  });
+
+  test('off its schema: an unknown field, a message past its bound, a guest named', () => {
+    expect(checkMessage({ ...message('wallet.sign_in', SIGN_IN), guest: 4 }).valid).toBe(false);
+    for (const view of [{ ...SIGN_IN, memo: 'x' }, { ...SIGN_IN, message: 'x'.repeat(8193) }, { ...SIGN_IN, site: 7 }]) {
+      expect(checkMessage(message('wallet.sign_in', view)).valid).toBe(false);
+    }
   });
 });
