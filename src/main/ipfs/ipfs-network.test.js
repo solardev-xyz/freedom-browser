@@ -124,12 +124,12 @@ describe('IpfsNetwork', () => {
     stop();
   });
 
-  // IPFS off (#30): the cache-only node's process has no way out. A proxy
-  // nothing answers at, on this computer, whatever the profile's setting or
-  // Tor say, and never changing.
-  test('no way out: a proxy at port 1 on this computer, fixed', () => {
-    expect(OFFLINE.current()).toEqual({ mode: 'socks5', ip: '127.0.0.1', port: 1 });
-    expect(networkArg(OFFLINE.current())).toBe('socks5:127.0.0.1:1');
+  // IPFS off (#30): the cache-only node's process opens no connection
+  // (freedom-ipfsd 0.6.5's `--network none`, freedom-core #670), whatever
+  // the profile's setting or Tor say, and never changing.
+  test('no way out: `none`, fixed', () => {
+    expect(OFFLINE.current()).toEqual({ mode: 'none' });
+    expect(networkArg(OFFLINE.current())).toBe('none');
     const heard = [];
     const stop = OFFLINE.subscribe((policy) => heard.push(policy));
     expect(typeof stop).toBe('function');
@@ -150,13 +150,15 @@ describe('IpfsNetwork', () => {
 });
 
 describe('the policy at spawn and in hello (freedom-core design 0010)', () => {
-  test('`--network` takes it as `direct` or `socks5:<ip>:<port>`, IPv6 in brackets', () => {
+  test('`--network` takes it as `direct`, `none` or `socks5:<ip>:<port>`, IPv6 in brackets', () => {
     expect(networkArg({ mode: 'direct' })).toBe('direct');
+    expect(networkArg({ mode: 'none' })).toBe('none');
     expect(networkArg({ mode: 'socks5', ip: '127.0.0.1', port: 9150 })).toBe(
       'socks5:127.0.0.1:9150'
     );
     expect(networkArg({ mode: 'socks5', ip: 'fd00::5', port: 9050 })).toBe('socks5:[fd00::5]:9050');
     expect(() => networkArg(null)).toThrow('no network policy');
+    expect(() => networkArg({ mode: 'offline' })).toThrow('no network policy');
   });
 
   test('an address is compared as the service writes it back', () => {
@@ -175,10 +177,17 @@ describe('the policy at spawn and in hello (freedom-core design 0010)', () => {
 
   test("hello's network must be the policy main passed", () => {
     const socks = { mode: 'socks5', ip: '127.0.0.1', port: 9150 };
+    const none = { mode: 'none' };
     expect(reportsPolicy({ mode: 'direct' }, { mode: 'direct' })).toBe(true);
+    expect(reportsPolicy({ mode: 'none' }, none)).toBe(true);
     expect(reportsPolicy(socks, { ...socks, ip: '::ffff:127.0.0.1' })).toBe(true);
     for (const [reported, policy] of [
       [{ mode: 'direct', ip: '127.0.0.1' }, { mode: 'direct' }],
+      [{ mode: 'none', nat64: null }, none],
+      [{ mode: 'direct' }, none],
+      [none, { mode: 'direct' }],
+      [none, socks],
+      [{ mode: 'socks5', ip: '127.0.0.1', port: 1 }, none],
       [socks, { mode: 'direct' }],
       [{ mode: 'direct' }, socks],
       [{ ...socks, port: 9050 }, socks],

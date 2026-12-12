@@ -74,8 +74,8 @@ let privateInstances = null;
 // "IPFS off" serves what is already saved (#30). While the profile's node is
 // stopped, a page's `ipfs://` request starts a second, cache-only node on the
 // same data directory (FreedomIpfsdNode's `cacheOnly`): an offline instance,
-// in a process whose network policy has no way out. It answers from the store
-// and from IPNS and DNSLink records saved earlier, and connects to nothing.
+// in a process under `--network none`, which opens no connection. It answers
+// from the store and from IPNS and DNSLink records saved earlier.
 // It starts on the first request, not when IPFS is switched off, so a profile
 // that never opens IPFS content while off never opens the store. The two
 // nodes never run together, as each takes the data directory's lock: a start

@@ -489,8 +489,8 @@ describe('ipfs-manager', () => {
       const response = await request(ctx);
 
       expect(ctx.serviceInstances).toHaveLength(1);
-      // Not the profile's network policy: a cache-only node's own has no
-      // way out (freedom-ipfsd-node.test.js, ipfs-network.js OFFLINE).
+      // Not the profile's network policy: a cache-only node's own is `none`
+      // (freedom-ipfsd-node.test.js, ipfs-network.js OFFLINE).
       expect(ctx.serviceInstances[0].config).toEqual(CACHE_ONLY_CONFIG);
       ctx.serviceInstances[0].config.checkGrant();
       expect(ctx.ipfsGrantRefusal).toHaveBeenCalledWith(NATIVE_IPFS_DATA_DIR);

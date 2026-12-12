@@ -21,9 +21,10 @@
  *   until the policy says one.
  * - **Cache-only** (`cacheOnly`, #30): the node that serves saved pages
  *   while IPFS is off, on the same store, in a process of its own: an
- *   instance whose routing is `offline`, under a policy with no way out
- *   (`ipfs-network.js` `OFFLINE`). The manager runs it or the profile's
- *   node, never both: each takes the data directory's lock.
+ *   instance whose routing is `offline`, under `--network none`, which
+ *   opens no connection (`ipfs-network.js` `OFFLINE`). The manager runs it
+ *   or the profile's node, never both: each takes the data directory's
+ *   lock.
  * - **Instance IDs** (0007, "Instance IDs"): `p-1`, `p-2`, … from a counter
  *   per process generation, never reused. `capture()` binds the generation
  *   and the instance serving now; a request on a pair that has been retired
@@ -297,8 +298,8 @@ class FreedomIpfsdNode {
    *   (`ipfs-network.js`): `current()` and `subscribe(listener)`;
    *   `direct` without one
    * @param {boolean} [options.cacheOnly] - serve only what the store holds
-   *   (IPFS off, #30): an offline instance, in a process whose policy is no
-   *   way out (`ipfs-network.js` `OFFLINE`), not `network`
+   *   (IPFS off, #30): an offline instance, in a process under `none`
+   *   (`ipfs-network.js` `OFFLINE`), not `network`
    * @param {Function} [options.checkGrant] - () => null if the data
    *   directory may be granted to the process, or why not (design 0010,
    *   "Main's check"; `service-grant.js`)

@@ -326,7 +326,7 @@ describe('ipfs: on freedom-ipfsd, cancel', () => {
 // IPFS off (#30): the profile's loads go to a cache-only node on the same
 // store, a second process spawned on the first request that needs it.
 describe('ipfs: IPFS off serves saved content (#30)', () => {
-  const CACHE_ONLY = 'socks5:127.0.0.1:1';
+  const CACHE_ONLY = 'none';
   const networkArg = (c) => c.args[c.args.indexOf('--network') + 1];
   const cacheChildren = () => service.children.filter((c) => networkArg(c) === CACHE_ONLY);
   const page = (urlPath = '/') => ipfs(urlPath, { headers: { Accept: NAVIGATION_ACCEPT } });
@@ -338,7 +338,7 @@ describe('ipfs: IPFS off serves saved content (#30)', () => {
     expect(child().exited).toBe(true);
   });
 
-  test('a page opened before loads from the store, through a cache-only node with no way out and an offline instance', async () => {
+  test('a page opened before loads from the store, through a cache-only node under `none` and an offline instance', async () => {
     await stack.manager.stopIpfs();
     onRequest = (message, svc) =>
       serve(message, svc, { headers: { 'content-type': 'text/html' }, body: '<p>saved</p>' });

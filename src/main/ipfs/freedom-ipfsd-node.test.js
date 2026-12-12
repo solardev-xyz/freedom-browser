@@ -176,10 +176,17 @@ describe('the network policy (0007, step 8; design 0010: the process is spawned 
     const { instanceParams } = require('./freedom-ipfsd-node');
     const store = { kind: 'disk', max_bytes: 1 };
     const socks5 = { mode: 'socks5', ip: '127.0.0.1', port: 9150 };
+    const none = { mode: 'none' };
     const auto = instanceParams('p-1', store, 15000);
     expect('network' in auto).toBe(false);
     expect(startRefusal(auto)).toBeNull();
     expect(startRefusal(instanceParams('p-1', store, 15000, socks5), socks5)).toBeNull();
+    const offline = instanceParams('p-1', store, 15000, none, { cacheOnly: true });
+    expect(startRefusal(offline, none)).toBeNull();
+    expect(startRefusal(auto, none)).toBe('network mode none takes routing mode offline');
+    expect(startRefusal(instanceParams('p-1', store, 15000, socks5), none)).toBe(
+      'network mode none takes routing mode offline'
+    );
     // The policy is the process's: a start that carries one is malformed.
     expect(startRefusal({ ...auto, network: { mode: 'direct' } })).toMatch(/malformed/);
     expect(startRefusal(auto, socks5)).toBe(
@@ -574,8 +581,7 @@ describe('confinement (design 0010)', () => {
 
   test('a hello that reports another policy than main passed is a fault', async () => {
     newNode({
-      hello: (message, c) =>
-        c.result(message.id, { ...HELLO, network: { mode: 'socks5', ip: '127.0.0.1', port: 1 } }),
+      hello: (message, c) => c.result(message.id, { ...HELLO, network: { mode: 'none' } }),
     });
     const start = node.start();
     await settle();
@@ -710,7 +716,7 @@ describe('start', () => {
 
 // IPFS off (#30): the node that serves saved pages, on the same store.
 describe('cache-only', () => {
-  test('spawns under a policy with no way out, whatever the profile routes through, and starts an offline instance', async () => {
+  test('spawns under `none`, whatever the profile routes through, and starts an offline instance', async () => {
     const tor = fakeTorEndpoint();
     tor.offer({ ip: '127.0.0.1', port: 9150 });
     newNode(
@@ -729,7 +735,7 @@ describe('cache-only', () => {
       '--lock-dir',
       LOCK_DIR,
       '--network',
-      'socks5:127.0.0.1:1',
+      'none',
       '--parent-pid',
       String(process.pid),
     ]);
@@ -748,12 +754,8 @@ describe('cache-only', () => {
       },
       gateway: { max_concurrent_requests: 8, request_queue_timeout_ms: 15000 },
     });
-    expect(startRefusal(start1.params, { mode: 'socks5', ip: '127.0.0.1', port: 1 })).toBeNull();
-    expect(JSON.parse(node.buildInfoJson()).service.network).toEqual({
-      mode: 'socks5',
-      ip: '127.0.0.1',
-      port: 1,
-    });
+    expect(startRefusal(start1.params, { mode: 'none' })).toBeNull();
+    expect(JSON.parse(node.buildInfoJson()).service.network).toEqual({ mode: 'none' });
 
     // Tor moving changes nothing: the process keeps its policy.
     tor.offer({ ip: '127.0.0.1', port: 9152 });
