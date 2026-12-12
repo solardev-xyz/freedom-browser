@@ -70,6 +70,8 @@ const VAULT_QUEUE = [
   'accounts.add_mnemonic',
   'accounts.preview_path',
   'accounts.add_at_path',
+  'accounts.preview_import',
+  'accounts.import',
   'accounts.add_ledger',
   'accounts.add_remote',
   'accounts.record_address_check',

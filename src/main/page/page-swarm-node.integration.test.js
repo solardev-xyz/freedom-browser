@@ -8,7 +8,9 @@
  * goes through main's page-requests (its documents, tickets and answers),
  * main's page dispatcher with its default deps (the grants, the stores'
  * clients, page-swarm-core.js), the core, and main's executor, to the node
- * through a loopback tap that reads each request as it crosses.
+ * through a loopback tap that reads each request as it crosses (the tap's
+ * name listed in antd's `allowed-hosts`, as main's own dial of the node's
+ * address needs none).
  *
  * antd runs with a postage batch it reads from a loopback chain and no
  * peers, so it stamps and assembles what it is sent (it logs each `/bzz`
@@ -298,11 +300,14 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
   beforeAll(async () => {
     shared.gnosis = await startFakeGnosis({ owner: new Wallet(`0x${POSTAGE_KEY}`).address });
     shared.nodeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-node-e2e-antd-'));
+    // Every request reaches antd with the tap's `Host`, which it refuses
+    // (421) unless listed: the tap first, and its name given to the node.
+    shared.tap = await startTap(() => shared.node.port);
     shared.node = await startAntd({
       dir: shared.nodeDir,
       postage: { batch: BATCH, ownerKey: POSTAGE_KEY, rpcUrl: shared.gnosis.url },
+      allowedHosts: [shared.tap.authority],
     });
-    shared.tap = await startTap(shared.node.port);
     shared.bee = await startBeeDev();
     shared.beeTap = await startTap(shared.bee.port);
   });
