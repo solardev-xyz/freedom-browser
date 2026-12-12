@@ -252,6 +252,10 @@ function bindChallenge(params, requestUrl, now = Date.now(), { overTor = false }
       return { ok: false, reason: 'uri_mismatch' };
     }
     if (named.origin !== url.origin) return { ok: false, reason: 'uri_mismatch' };
+    // A user name or password does not change the origin, but the message's
+    // URI must start with its domain: the core refuses `https://alice@host/`
+    // when it mints the sign-in token, so refuse it here, before the card.
+    if (named.username || named.password) return { ok: false, reason: 'uri_mismatch' };
     uri = named.href;
   }
 

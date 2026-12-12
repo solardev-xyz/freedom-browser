@@ -186,6 +186,18 @@ describe('bindChallenge', () => {
       'https://club.example/',
       'uri_mismatch',
     ],
+    [
+      'a same-origin uri with a user name',
+      { ...base, uri: 'https://alice@club.example/members' },
+      'https://club.example/members',
+      'uri_mismatch',
+    ],
+    [
+      'a same-origin uri with a password',
+      { ...base, uri: 'https://:secret@club.example/members' },
+      'https://club.example/members',
+      'uri_mismatch',
+    ],
     ['a missing nonce', { 'chain-id': '1' }, 'https://club.example/', 'invalid_nonce'],
     ['a short nonce', { ...base, nonce: 'abc' }, 'https://club.example/', 'invalid_nonce'],
     [
