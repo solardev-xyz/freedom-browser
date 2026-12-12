@@ -293,7 +293,7 @@ describeIfBinary("the Agent's sheet answers the real freedom-cored's prompts (00
     const base = `http://127.0.0.1:${node.address().port}`;
     const endpoints = { a100a: `${base}/a`, a100b: `${base}/b` };
     const state = { generation: 0 };
-    const ROUTES = ['shell.rpc', 'shell.blockscout'];
+    const ROUTES = ['shell.rpc'];
     const routes = ROUTES.map((name) => core.shapedHandlers.get(name)?.slice());
     require('../core/chain-shell').registerChainShell(
       core,
@@ -311,7 +311,6 @@ describeIfBinary("the Agent's sheet answers the real freedom-cored's prompts (00
         rpc: Object.keys(endpoints).map((endpoint) => ({ endpoint, user_configured: false })),
         prover: null,
         myotis: false,
-        blockscout: null,
       },
     ]);
     state.generation = generations['100'];
@@ -517,7 +516,12 @@ describeIfBinary("the Agent's sheet answers the real freedom-cored's prompts (00
 
   test('the agent service not taking it shows the user\'s prompt for the same prompt id', async () => {
     const page = await env.held(`${key('f')}/app`);
-    sheet.answer = async () => ({ handled: false });
+    // Back with the user as the sheet is asked: in a tab the Agent still
+    // holds, the page is refused instead (#1115).
+    sheet.answer = async () => {
+      custody.delete(page.guest.id);
+      return { handled: false };
+    };
     const asked = page.ask('personal_sign', [MESSAGE, VAULT_ACCOUNT]);
     await until(() => env.prompts().length === 1);
     expect(sheet.asked).toHaveLength(1);
@@ -535,7 +539,12 @@ describeIfBinary("the Agent's sheet answers the real freedom-cored's prompts (00
   test('the user\'s prompt in custody offers no "Always allow" on a signature or a send (A7-4); a tick relayed anyway is the core\'s mismatch', async () => {
     const site = key('j');
     const page = await env.held(`${site}/app`);
-    sheet.answer = async () => ({ handled: false });
+    // Back with the user as the sheet is asked: in a tab the Agent still
+    // holds, the page is refused instead (#1115).
+    sheet.answer = async () => {
+      custody.delete(page.guest.id);
+      return { handled: false };
+    };
     const offered = custodyOffersAlways ? [false, true] : [false];
     // A signature: the user's prompt, without the box.
     const signing = page.ask('personal_sign', [MESSAGE, VAULT_ACCOUNT]);
@@ -557,6 +566,7 @@ describeIfBinary("the Agent's sheet answers the real freedom-cored's prompts (00
     const closeChain = await chainForSends();
     try {
       const SEND = [{ from: VAULT_ACCOUNT, to: '0x' + '22'.repeat(20), value: '0x1', data: '0x095ea7b3' + '00'.repeat(64) }];
+      custody.add(page.guest.id);
       const sending = page.ask('eth_sendTransaction', SEND);
       await until(() => env.prompts().length === 2);
       expect(seams.asked[1]).toMatchObject({
@@ -574,12 +584,14 @@ describeIfBinary("the Agent's sheet answers the real freedom-cored's prompts (00
         // mismatch, and the page gets an error, nothing signed.
         seams.cross = (method, _params, answer) =>
           method === 'approval.request' && answer.approve ? { ...answer, choices: { ...answer.choices, alwaysAllow: true } } : answer;
+        custody.add(page.guest.id);
         const crossedSign = page.ask('personal_sign', [MESSAGE, VAULT_ACCOUNT]);
         await until(() => env.prompts().length === 3);
         expect(await env.decide(env.prompts()[2].handle, true, { alwaysAllow: false })).toEqual({ ok: true });
         const signAnswer = await crossedSign;
         expect(signAnswer.error).toMatchObject({ code: -32603 });
         expect(signAnswer.result).toBeUndefined();
+        custody.add(page.guest.id);
         const crossedSend = page.ask('eth_sendTransaction', SEND);
         await until(() => env.prompts().length === 4);
         expect(await env.decide(env.prompts()[3].handle, true, { alwaysAllow: false, feeAcknowledged: false })).toEqual({ ok: true });

@@ -7,6 +7,7 @@ jest.mock('./core/naming', () => ({ namingDriver: () => mockCoreDriver }));
 // real BrowserWindow, so stub the one predicate this module uses.
 jest.mock('./private/private-windows', () => ({
   isPrivateWebContents: (webContents) => webContents?.isPrivate === true,
+  isTorWebContents: (webContents) => webContents?.isTor === true,
 }));
 
 const { ipcMain } = require('electron');
@@ -86,6 +87,18 @@ describe('Tezos Domains lookups go to the naming core', () => {
     // Nothing is cached without a core: invalidation is a no-op.
     expect(() => invalidateTezosDomain('alice.tez')).not.toThrow();
     expect(await handlerFor(IPC.TEZOS_DOMAINS_INVALIDATE)({}, {})).toEqual({ ok: true });
+  });
+
+  // #473: a Tor window doesn't look names up (tor-window.js).
+  test('a Tor window is refused before the core is asked', async () => {
+    mockCoreDriver = { resolveTezos: jest.fn() };
+    const result = await handlerFor(IPC.TEZOS_DOMAINS_RESOLVE)(
+      { sender: { isPrivate: true, isTor: true } },
+      { name: 'secret.tez' }
+    );
+    expect(result).toMatchObject({ type: 'error', reason: 'TOR_WINDOW', system: 'tezos' });
+    expect(mockCoreDriver.resolveTezos).not.toHaveBeenCalled();
+    expect(loggedText()).not.toContain('secret');
   });
 
   // PRIVATE MODE GUARD (name logging) — mirrors the ENS resolver: the .tez

@@ -137,12 +137,12 @@ test("a call object's BigInt quantities go to the core as the router's hex", asy
 // Methods and sources): the sources a read may exclude, and the methods
 // each doesn't serve.
 describe('SOURCE_CAPABILITIES', () => {
-  const { SOURCE_CAPABILITIES, READ_METHODS, SINGLE_NODE_METHODS } = require('./chain-data');
+  const { SOURCE_CAPABILITIES, SINGLE_NODE_METHODS } = require('./chain-data');
   const { READ_SOURCES } = require('../core/chain-driver');
 
   test('every source the core knows, and only those', () => {
     expect(Object.keys(SOURCE_CAPABILITIES)).toEqual([...READ_SOURCES]);
-    expect(READ_SOURCES).toEqual(['myotis', 'colibri', 'quorum', 'direct', 'blockscout']);
+    expect(READ_SOURCES).toEqual(['myotis', 'colibri', 'quorum', 'direct']);
   });
 
   test("what each doesn't serve", () => {
@@ -161,17 +161,12 @@ describe('SOURCE_CAPABILITIES', () => {
       ].sort()
     );
     expect(unsupported('direct')).toEqual([]);
-    expect(unsupported('blockscout')).toEqual(
-      [...new Set([...READ_METHODS, ...SINGLE_NODE_METHODS])]
-        .filter((m) => m !== 'eth_getLogs')
-        .sort()
-    );
     // The dropped check reads the nonce only from a source that answers a
-    // receipt as null: of these, Blockscout serves no receipt at all.
+    // receipt as null: each of these serves receipts.
     expect(
       Object.keys(SOURCE_CAPABILITIES).filter((source) =>
         SOURCE_CAPABILITIES[source].unsupported.has('eth_getTransactionReceipt')
       )
-    ).toEqual(['blockscout']);
+    ).toEqual([]);
   });
 });

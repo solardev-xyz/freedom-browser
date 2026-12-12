@@ -110,6 +110,8 @@ jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: () => 100,
   getWalletRecord: (index) => mockState.records.get(index) ?? null,
   isHardwareWalletIndex: (index) => index >= 100,
+  hasVaultKey: (index, record) =>
+    (!record || record.type === 'mnemonic') && (!(index >= 100) || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
   recordLedgerAddressCheck: (index, matched) => {
     mockState.addressChecks.push([index, matched]);
@@ -136,6 +138,7 @@ const { pathToFileURL } = require('url');
 const log = require('../logger');
 const { setPendingPayment, sendToHost } = require('./intercept');
 const { LedgerRelay } = require('../core/ledger-relay');
+const { userPageCustodyVersion } = require('../wallet/agent-tab-custody');
 const { CHANNELS: HASH_ONLY, getHashOnlyWarnings } = require('../wallet/ledger/hash-only-warning');
 const { vaultBackend } = require('../core/vault-backend');
 const { TypedDataEncoder } = require('ethers');
@@ -266,7 +269,7 @@ async function playLane(fc, parentId, apdus) {
 /** Runs one payment to its end: `{ result }` or `{ error }`. */
 async function pay(c, opts = {}) {
   const outcome = await signAndQueueRetry(opts.tab ?? TAB, {
-    detection: detectionOf(c, opts.accepts),
+    detection: { ...detectionOf(c, opts.accepts), custodyVersion: userPageCustodyVersion(opts.tab ?? TAB) },
     walletIndex: ACCOUNT,
     ...(opts.authorizedBy === 'cap'
       ? { authorizedBy: 'cap' }

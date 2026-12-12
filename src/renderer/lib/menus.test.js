@@ -70,6 +70,13 @@ const loadMenusModule = async ({
   const zoomInBtn = createElement();
   const zoomLevelDisplay = createElement();
   const fullscreenBtn = createElement();
+  const hideToolbarsMenuBtn = createElement();
+  const hideToolbarsLabel = { textContent: 'Hide Toolbars' };
+  hideToolbarsMenuBtn.querySelector = jest.fn((selector) =>
+    selector === '.menu-item-label' ? hideToolbarsLabel : null
+  );
+  // What browser-fullscreen.js reports for this window; a test flips it.
+  const toolbarsState = { hidden: false };
   const printBtn = createElement();
   const devtoolsBtn = createElement();
   const aboutBtn = createElement();
@@ -101,6 +108,7 @@ const loadMenusModule = async ({
     getPlatform: jest.fn().mockResolvedValue(platform),
     newWindow: jest.fn(),
     toggleFullscreen: jest.fn(),
+    toggleToolbarsHidden: jest.fn(),
     showAbout: jest.fn(),
     checkForUpdates: jest.fn(),
     onZoomIn: jest.fn((callback) => {
@@ -165,6 +173,7 @@ const loadMenusModule = async ({
         'zoom-in-btn': zoomInBtn,
         'zoom-level': zoomLevelDisplay,
         'fullscreen-btn': fullscreenBtn,
+        'hide-toolbars-menu-btn': hideToolbarsMenuBtn,
         'print-btn': printBtn,
         'devtools-btn': devtoolsBtn,
         'about-btn': aboutBtn,
@@ -202,6 +211,9 @@ const loadMenusModule = async ({
   jest.doMock('./ipfs-ui.js', () => ipfsUiMocks);
   jest.doMock('./myotis-ui.js', () => myotisUiMocks);
   jest.doMock('./radicle-ui.js', () => radicleUiMocks);
+  jest.doMock('./browser-fullscreen.js', () => ({
+    isToolbarsHidden: jest.fn(() => toolbarsState.hidden),
+  }));
 
   const menus = await import('./menus.js');
   const antUi = realAntUi ? await import('./ant-ui.js') : null;
@@ -227,6 +239,8 @@ const loadMenusModule = async ({
       zoomInBtn,
       zoomLevelDisplay,
       fullscreenBtn,
+      hideToolbarsMenuBtn,
+      hideToolbarsLabel,
       printBtn,
       devtoolsBtn,
       aboutBtn,
@@ -243,6 +257,7 @@ const loadMenusModule = async ({
       shortcutEls,
     },
     windowFocusState,
+    toolbarsState,
     handlers: {
       documentHandlers,
       windowHandlers,
@@ -311,9 +326,12 @@ describe('menus', () => {
         'Ctrl+T',
         'Ctrl+N',
         'Ctrl+Shift+N',
+        // New Tor Window (#473): Brave's keys, Alt-based off macOS.
+        'Alt+Shift+N',
         'Ctrl+H',
         // Downloads sits directly after History, Chrome's order (#326).
         'Ctrl+Shift+J',
+        'Ctrl+Shift+D',
         'Ctrl+Alt+I',
       ]);
     });
@@ -350,8 +368,10 @@ describe('menus', () => {
       '⌘T',
       '⌘N',
       '⇧⌘N',
+      '⌥⌘N',
       '⌘Y',
       '⇧⌘J',
+      '⇧⌘D',
       '⌥⌘I',
     ]);
   });
@@ -431,6 +451,7 @@ describe('menus', () => {
     elements.zoomInBtn.handlers.click();
     elements.zoomOutBtn.handlers.click();
     elements.fullscreenBtn.handlers.click();
+    elements.hideToolbarsMenuBtn.handlers.click();
     elements.printBtn.handlers.click();
     elements.devtoolsBtn.handlers.click();
     elements.devtoolsBtn.handlers.click();
@@ -445,10 +466,32 @@ describe('menus', () => {
     expect(webview.setZoomFactor).toHaveBeenCalledWith(1.1);
     expect(webview.setZoomFactor).toHaveBeenCalledWith(1);
     expect(mocks.electronAPI.toggleFullscreen).toHaveBeenCalled();
+    expect(mocks.electronAPI.toggleToolbarsHidden).toHaveBeenCalled();
     expect(webview.print).toHaveBeenCalled();
     expect(webview.openDevTools).toHaveBeenCalled();
     expect(webview.closeDevTools).toHaveBeenCalled();
     expect(mocks.electronAPI.showAbout).toHaveBeenCalled();
+  });
+
+  test('the Hide Toolbars row says Show Toolbars when the menu opens with them hidden', async () => {
+    // Ctrl+L brings the toolbar back while the toolbars stay hidden, so the
+    // hamburger can be opened in that state; the row then shows them.
+    const { menus, elements, toolbarsState } = await loadMenusModule({ platform: 'linux' });
+    menus.initMenus();
+    await Promise.resolve();
+
+    menus.setMenuOpen(true);
+    expect(elements.hideToolbarsLabel.textContent).toBe('Hide Toolbars');
+    menus.setMenuOpen(false);
+
+    toolbarsState.hidden = true;
+    menus.setMenuOpen(true);
+    expect(elements.hideToolbarsLabel.textContent).toBe('Show Toolbars');
+    menus.setMenuOpen(false);
+
+    toolbarsState.hidden = false;
+    menus.setMenuOpen(true);
+    expect(elements.hideToolbarsLabel.textContent).toBe('Hide Toolbars');
   });
 
   test('zoom shortcuts share the hamburger buttons code path and keep the readout in sync', async () => {

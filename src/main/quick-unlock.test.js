@@ -98,6 +98,8 @@ function makeCore({ password = null } = {}) {
   return { state, backend, check, throughCredential, mutation: held };
 }
 
+const PHRASE = { mnemonic: 'word '.repeat(23) + 'word', passphrase: 'TREZOR' };
+
 function makeIdentityManager(core = makeCore()) {
   return {
     unlockVault: jest.fn(async (pw) => {
@@ -105,10 +107,10 @@ function makeIdentityManager(core = makeCore()) {
       core.state.unlocked = true;
     }),
     quickUnlockVault: jest.fn(async () => core.throughCredential()),
-    exportMnemonic: jest.fn().mockResolvedValue('word '.repeat(23) + 'word'),
-    quickExportMnemonic: jest.fn(async () => {
+    exportRecoveryPhrase: jest.fn().mockResolvedValue(PHRASE),
+    quickExportRecoveryPhrase: jest.fn(async () => {
       core.throughCredential();
-      return 'word '.repeat(23) + 'word';
+      return PHRASE;
     }),
     assertPrivateKeyExportable: jest.fn(),
     exportPrivateKeyForAccount: jest.fn().mockResolvedValue('0x' + '11'.repeat(32)),
@@ -433,7 +435,7 @@ describe('quick-unlock', () => {
         error: 'Quick unlock changed during the Touch ID prompt. Try again.',
       });
       expect(systemPreferences.promptTouchID).toHaveBeenCalledTimes(2);
-      expect(identityManager.exportMnemonic).not.toHaveBeenCalled();
+      expect(identityManager.exportRecoveryPhrase).not.toHaveBeenCalled();
     });
 
     test('the file replaced during the prompt by another one for the same vault: refused too', async () => {
@@ -742,15 +744,15 @@ describe('quick-unlock', () => {
 
       const result = await ipcHandlers.get('quick-unlock:export-mnemonic')({});
 
-      expect(result).toEqual({ success: true, mnemonic: 'word '.repeat(23) + 'word' });
+      expect(result).toEqual({ success: true, ...PHRASE });
       expect(leaks(result)).toBe(false);
       if (through === 'core') {
-        expect(identityManager.quickExportMnemonic).toHaveBeenCalledTimes(1);
-        expect(identityManager.exportMnemonic).not.toHaveBeenCalled();
+        expect(identityManager.quickExportRecoveryPhrase).toHaveBeenCalledTimes(1);
+        expect(identityManager.exportRecoveryPhrase).not.toHaveBeenCalled();
       } else {
         expect(identityManager.unlockVault).toHaveBeenCalledWith('s3cret-vault-pw');
         // The core verifies the unsealed password again before exporting.
-        expect(identityManager.exportMnemonic).toHaveBeenCalledWith('s3cret-vault-pw');
+        expect(identityManager.exportRecoveryPhrase).toHaveBeenCalledWith('s3cret-vault-pw');
       }
     });
 
@@ -903,8 +905,8 @@ describe('quick-unlock', () => {
       expect(core.state.unlocked).toBe(true);
 
       // And the exports too.
-      await expect(mod.exportMnemonicWithTouchId()).resolves.toMatchObject({ success: true });
-      expect(identityManager.quickExportMnemonic).toHaveBeenCalledTimes(1);
+      await expect(mod.exportMnemonicWithTouchId()).resolves.toEqual({ success: true, ...PHRASE });
+      expect(identityManager.quickExportRecoveryPhrase).toHaveBeenCalledTimes(1);
       expect(safeStorage.decryptString).toHaveBeenCalledTimes(1);
       expect(fs.existsSync(credentialPath)).toBe(false);
     });
@@ -1093,8 +1095,8 @@ describe('quick-unlock', () => {
         fileAtStatus.push(fs.existsSync(credentialPath));
         return status();
       });
-      await expect(mod.exportMnemonicWithTouchId()).resolves.toMatchObject({ success: true });
-      expect(identityManager.quickExportMnemonic).toHaveBeenCalledTimes(1);
+      await expect(mod.exportMnemonicWithTouchId()).resolves.toEqual({ success: true, ...PHRASE });
+      expect(identityManager.quickExportRecoveryPhrase).toHaveBeenCalledTimes(1);
       expect(safeStorage.decryptString).not.toHaveBeenCalled();
       expect(core.backend.whileVaultHeld).toHaveBeenCalledTimes(1);
       // Asked before the prompt, and again under the queue before the removal.

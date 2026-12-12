@@ -243,6 +243,7 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
     const RADICLE_LONG = new Set([
       'radicle_requestAccess',
       'radicle_seed',
+      'radicle_unseed',
       'radicle_getIdentity',
       'radicle_createIssue',
       'radicle_commentIssue',

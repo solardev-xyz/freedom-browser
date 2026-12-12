@@ -31,6 +31,7 @@ import {
   formatOnchainAppUrl,
   formatOnchainAppDisplayUrl,
   looksLikeOnchainAppInput,
+  isOnionAddress,
 } from './url-utils.js';
 import { buildSearchUrl } from './search-utils.js';
 import { isModalDialogOpen } from './modal-dialog.js';
@@ -52,6 +53,7 @@ import {
   setWebviewEventHandler,
   updateActiveTabTitle,
   updateTabFavicon,
+  isSameFaviconSite,
   setTabLoading,
   getTabs,
   getTabById,
@@ -79,13 +81,20 @@ import {
   buildInternalPageUrl,
 } from './page-urls.js';
 import { clearHistoryTraversal, goBackInHistory, goForwardInHistory } from './history-traversal.js';
+import {
+  cancelSwipeNavigation,
+  handleSwipeNavigationMessage,
+  initSwipeNavigation,
+} from './swipe-navigation.js';
 import { grantContinueOnce, hasContinueOnceGrant } from './name-continue-grants.js';
 import { isTezosDomainHost } from './origin-utils.js';
 import {
   shouldRecordHistory,
   shouldCacheFavicons,
   shouldLearnAutocomplete,
+  isTorWindow,
 } from './private-mode.js';
+import { isTorBlockedTarget, torBlockedPageUrl } from './tor-window.js';
 import { parseEthereumUri } from './ethereum-uri.js';
 import {
   openSendFlow,
@@ -313,7 +322,9 @@ const runFaviconFetch = (tab) => {
   electronAPI
     ?.fetchFaviconWithKey?.(load.internalUrl, load.displayUrl, reported.iconUrl)
     ?.then((favicon) => {
-      if (favicon) {
+      // The tab may have gone on to another site while main fetched; its
+      // strip belongs to that site now, so this one's icon stays out of it.
+      if (favicon && isSameFaviconSite(tab.url, load.pageUrl)) {
         updateTabFavicon(tab.id, load.displayUrl);
       }
     })
@@ -1231,6 +1242,15 @@ const handleEthereumUri = (value) => {
 const startBzzNavigationWithProbe = (webview, target, navState, displayUrl, options = {}) => {
   const gatewayUrl = target.targetUrl;
   const hash = target.swarmHash || extractBzzHash(gatewayUrl);
+  // TOR WINDOW GUARD (#473): a load with a Swarm reference (a bare hash, a
+  // gateway URL) would be probed and fetched through the user's own node,
+  // outside Tor, and isTorBlockedTarget can't tell it from the web by the
+  // typed text. Ordinary web addresses come through here too and load on.
+  if (hash && isTorWindow()) {
+    pushDebug('[TorWindow] Not opening Swarm content in a Tor window');
+    webview.loadURL(torBlockedPageUrl());
+    return;
+  }
   // Probe the same in-manifest path the navigation will load. The gateway
   // URL carries the full path in both the direct-hash and ENS-host cases
   // (the ENS resolution feeds `bzz://<hash><suffix>` back through
@@ -1529,6 +1549,32 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     pushDebug('No active webview to load target');
     return;
   }
+  // TOR WINDOW GUARD (#473): a name or a Swarm/IPFS/Radicle/on-chain address
+  // would be resolved and fetched outside Tor, so a Tor window shows its
+  // notice instead, before anything is looked up (tor-window.js).
+  if (isTorWindow() && isTorBlockedTarget(value)) {
+    pushDebug('[TorWindow] Not opening a name or dweb address in a Tor window');
+    webview.loadURL(torBlockedPageUrl());
+    return;
+  }
+  // An `.onion` address the user asked for (#1248): typed, picked from the
+  // suggestions, a bookmark or a menu item. While Tor isn't running, main
+  // holds the load back (tor-onion-gate.js) and starts Tor only if it's on in
+  // Settings; the user's own address turns it on first. A page's link or
+  // redirect (`pageInitiated`), a navigation's second leg, a re-run and a
+  // load into a given tab (automation) don't: a site mustn't start Tor.
+  if (
+    !targetWebview &&
+    !options.pageInitiated &&
+    !options.continuesNavigation &&
+    !options.keepsAddressBarEdit &&
+    !isTorWindow() &&
+    state.currentTorStatus !== 'running' &&
+    isOnionAddress(value)
+  ) {
+    pushDebug('[Tor] Starting Tor for an .onion address');
+    window.tor?.startForOnion?.()?.catch?.(() => {});
+  }
   // Swarm base bookkeeping follows the navigated tab too: a background page's
   // own `bzz://` navigation must record its base on that tab and its guest,
   // not on the tab the user is looking at (#969).
@@ -1596,6 +1642,8 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     !options.externalProtocolChecked &&
     EXTERNAL_PROTOCOL_INPUT.test(value.trim()) &&
     !BROWSER_HANDLED_INPUT.test(value.trim()) &&
+    // `abc.onion:8080` reads as a scheme, but it's an onion address (#1248).
+    !isOnionAddress(value) &&
     window.externalProtocol?.openFromAddressBar
   ) {
     const typed = value.trim();
@@ -3550,6 +3598,7 @@ export const initNavigation = () => {
         break;
 
       case 'ipc-message': {
+        if (handleSwipeNavigationMessage(data.channel, data.args?.[0])) break;
         if (data.channel === 'ens:continue-unverified') {
           const name = data.args?.[0]?.name;
           if (name) {
@@ -3666,6 +3715,7 @@ export const initNavigation = () => {
       }
 
       case 'tab-switched': {
+        cancelSwipeNavigation();
         // Save address bar state to previous tab before switching. The
         // per-tab view-source record (`prev.isViewingSource`) is owned by
         // tabs.js' did-navigate handler and is already up to date — we
@@ -3841,6 +3891,17 @@ export const initNavigation = () => {
   electronAPI?.onHistoryForward?.(() => {
     if (isActiveTabAgentOwned()) return;
     goForwardInHistory(getActiveWebview());
+  });
+
+  // Two-finger swipe past a page's edge (#980): the same traversal and the
+  // same Agent gate. Three-finger swipes arrive as History > Back / Forward.
+  initSwipeNavigation({
+    getActiveWebview,
+    isNavigationBlocked: isActiveTabAgentOwned,
+    goBack: goBackInHistory,
+    goForward: goForwardInHistory,
+    getSwipeSettings: () => electronAPI?.getSwipeNavigation?.() ?? { twoFinger: false },
+    awaitScrollEnd: (webview) => electronAPI?.awaitSwipeScrollEnd?.(webview.getWebContentsId()),
   });
 
   // Keyboard shortcuts — resolved through the shared shortcut registry so

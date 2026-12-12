@@ -99,6 +99,8 @@ const { pageFor, closeMenus, closeSidebar, dismissOnboarding, go } = require(
 const { screenshotGate } = require('./screenshot-gate');
 const { THEMES, baselineFiles, groupFiles } = require('./screenshot-baselines');
 
+const UI_CATALOG = path.join(__dirname, '..', 'src', 'renderer', 'pages', 'ui-catalog.html');
+
 // Linux, and LCD text off. See `screenshot-gate.js` for both conditions and
 // why a run that meets neither has nothing to say.
 const { enabled: ENABLED, reason: SKIP_REASON } = screenshotGate();
@@ -583,6 +585,18 @@ test.describe('renderer screenshots', () => {
         await shot('57-settings-dns-custom-invalid');
         await page.selectOption('#secure-dns-provider', 'quad9');
         await page.waitForTimeout(300);
+        // Cookies (#474): third-party cookie blocking turned off, which this
+        // launch still has on, so the row offers "Restart now". Turning it on
+        // again matches the launch and hides the button.
+        await page.evaluate(() => {
+          location.hash = 'privacy/cookies';
+        });
+        await page.waitForTimeout(1_500);
+        await page.evaluate(() => document.getElementById('block-third-party-cookies').click());
+        await page.waitForSelector('#third-party-cookies-restart:not([hidden])');
+        await shot('58-settings-cookies-restart');
+        await page.evaluate(() => document.getElementById('block-third-party-cookies').click());
+        await page.waitForSelector('#third-party-cookies-restart[hidden]', { state: 'attached' });
         // The page-wide search (#281): the sidebar field with a query, and
         // the result list that stands in for whichever section was open. The
         // query is deliberately one only static rows answer — the `[data-tor]`
@@ -663,6 +677,14 @@ test.describe('renderer screenshots', () => {
         await snap(surfaces, priv, `${theme}-61-private-sidebar`, {
           mask: [priv.locator('webview')],
         });
+        // A Tor window (#473): its own palette and badge (the recipe keeps
+        // Tor from starting, so it reads "not running"), and its start page.
+        const tor = await recipes.torWindow(ctx);
+        await snap(surfaces, tor, `${theme}-62-tor-window`, {
+          mask: [tor.locator('webview')],
+        });
+        const torPage = await pageFor(electronApp, '/pages/tor.html');
+        await snap(surfaces, torPage, `${theme}-63-tor-page`);
         surfaces.tookEverySurface();
       });
 
@@ -712,6 +734,33 @@ test.describe('renderer screenshots', () => {
           clip: { x: 0, y: 0, width: 640, height: 260 },
         });
         surfaces.tookEverySurface();
+      });
+
+      // The catalog paints the same blocks in a dark and a light column; each
+      // theme's run keeps its own column. It is not an app surface, so it opens
+      // the way `npm run ui:catalog` does: a plain window on the file.
+      test(`ui catalog (${theme})`, async ({ electronApp }) => {
+        test.setTimeout(60_000);
+        const surfaces = surfaceGroup(theme, 'ui catalog');
+        const opened = electronApp.waitForEvent('window');
+        await electronApp.evaluate(({ BrowserWindow }, file) => {
+          const catalog = new BrowserWindow({
+            width: 1200,
+            height: 900,
+            show: false,
+            webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+          });
+          void catalog.loadFile(file);
+        }, UI_CATALOG);
+        const page = await opened;
+        await page.waitForLoadState('load');
+        const column = page.locator(`[data-catalog-column][data-theme="${theme}"]`);
+        await expect(column.locator('.ui-button').first()).toBeVisible();
+        await expect
+          .soft(column)
+          .toHaveScreenshot(surfaces.declared(`${theme}-70-ui-catalog`), COMPARE);
+        surfaces.tookEverySurface();
+        await page.close();
       });
     });
   }

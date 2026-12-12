@@ -22,7 +22,7 @@ const net = require('net');
 const IPC = require('../shared/ipc-channels');
 const { normalizeSocksEndpoint, parseSocksEndpoint } = require('../shared/socks-endpoint');
 const { success, failure } = require('./ipc-contract');
-const { loadSettings } = require('./settings-store');
+const { loadSettings, saveSettings } = require('./settings-store');
 const { getTorDataDir } = require('./profile-paths');
 const { getActiveProfile } = require('./profile-resolver');
 // The profile's catalog, through freedom-cored's subcommands (freedom-core
@@ -32,7 +32,7 @@ const {
   promptForDefaultExternalCandidateProtocol,
 } = require('./profile-external-candidates');
 const { probeSocks5Endpoint, probeTcpEndpoint } = require('./socks-probe');
-const { applyOnionProxy, clearOnionProxy } = require('./tor-proxy');
+const { applyOnionProxy, clearOnionProxy, applyTorWindowProxy } = require('./tor-proxy');
 const {
   MODE,
   DEFAULTS,
@@ -77,6 +77,42 @@ const proxySessions = new Map();
 // when `.onion` is routed DIRECT. A session registered later adopts it, so a
 // private window opened while Tor is already running inherits the same policy.
 let appliedSocksEndpoint = null;
+// The endpoint each tracked session's PAC was last applied with, by key, once
+// the apply has completed. A session's `.onion` route is live only when this
+// matches `appliedSocksEndpoint` and Tor is running (isOnionRouteLive): until
+// then tor-onion-gate.js cancels its `.onion` requests rather than let them go
+// DIRECT, where Chromium hands the name to the system resolver (#1248).
+const onionRoutes = new Map();
+// Tor windows (#473): sessions that send *all* their traffic through Arti,
+// keyed by private partition. Unlike `proxySessions` they are never set to
+// DIRECT. A stop leaves them pointed at the port Arti listened on, so their
+// requests fail rather than leave outside Tor; a new endpoint (a restart on
+// another port, an external Tor) is applied to them as it is to `.onion`.
+const torWindowSessions = new Map();
+// The endpoint each Tor window's proxy was last applied with, by partition.
+// A Tor window's route is live only when this matches the endpoint Tor is
+// running on (isTorWindowRouteLive): until then tor-window.js's gate cancels
+// its requests, so they can't reach whatever else listens on an assumed port.
+const torWindowRoutes = new Map();
+// While Tor isn't running, Tor windows point at a loopback port Freedom holds
+// itself and that refuses every connection, rather than at a port Arti isn't
+// on (yet, or any more) that another program could take. The request gate
+// covers page requests; this covers what doesn't pass through it, like
+// WebRTC's TCP (#473).
+let holdingEndpoint = null;
+
+async function ensureHoldingEndpoint() {
+  if (holdingEndpoint) return holdingEndpoint;
+  const net = require('net');
+  const server = net.createServer((socket) => socket.destroy());
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  server.unref?.();
+  holdingEndpoint = `127.0.0.1:${server.address().port}`;
+  return holdingEndpoint;
+}
 let artiBootstrapped = false;
 let artiOutputBuffer = '';
 // The SOCKS endpoint offered to each service process that a profile can
@@ -139,10 +175,12 @@ function getProfileTorConfig() {
 }
 
 function getPromptWindowForEvent(event) {
-  return BrowserWindow.fromWebContents?.(event?.sender)
-    || BrowserWindow.getFocusedWindow?.()
-    || BrowserWindow.getAllWindows?.()[0]
-    || null;
+  return (
+    BrowserWindow.fromWebContents?.(event?.sender) ||
+    BrowserWindow.getFocusedWindow?.() ||
+    BrowserWindow.getAllWindows?.()[0] ||
+    null
+  );
 }
 
 function isManagedTorConfig(config = getProfileTorConfig()) {
@@ -158,9 +196,12 @@ function isDisabledTorConfig(config = getProfileTorConfig()) {
 }
 
 function hasUnknownTorMode(config) {
-  return Boolean(config?.mode) && !isManagedTorConfig(config)
-    && !isExternalTorConfig(config)
-    && !isDisabledTorConfig(config);
+  return (
+    Boolean(config?.mode) &&
+    !isManagedTorConfig(config) &&
+    !isExternalTorConfig(config) &&
+    !isDisabledTorConfig(config)
+  );
 }
 
 function getConfiguredTorSocksPort(config = getProfileTorConfig()) {
@@ -239,13 +280,41 @@ function beginStartAttempt() {
 
 function updateState(newState, error = null) {
   log.info('[Tor] State change:', currentState, '->', newState, error ? `(error: ${error})` : '');
+  const previousState = currentState;
   currentState = newState;
   lastError = error;
   publishServiceEndpoints();
+  // Tor windows follow the state: held off unless Tor is up (rerouteTorWindows).
+  if (torWindowSessions.size > 0) rerouteTorWindows();
+  // applyTorProxy applies `.onion` routing before it reports RUNNING, so the
+  // sessions it routes are live by now (#1248).
+  if (newState === STATUS.RUNNING) notifyOnionRoutingLive();
+  // A start that ended without Tor: an `.onion` tab waiting for it says so
+  // rather than wait for good (tor-onion-gate.js).
+  if (
+    newState === STATUS.ERROR ||
+    (newState === STATUS.STOPPED && previousState === STATUS.STARTING)
+  ) {
+    notifyTorStartFailed();
+  }
+  broadcastStatus();
+}
+
+// What a window's Tor status reads: the state, its error, and for a Tor
+// window's badge, why Tor can't run here (torWindowUnavailableReason).
+function statusPayload() {
+  return {
+    status: currentState,
+    error: lastError,
+    torWindowUnavailable: torWindowUnavailableReason(),
+  };
+}
+
+function broadcastStatus() {
   const windows = require('electron').BrowserWindow.getAllWindows();
   for (const win of windows) {
     try {
-      win.webContents.send(IPC.TOR_STATUS_UPDATE, { status: currentState, error: lastError });
+      win.webContents.send(IPC.TOR_STATUS_UPDATE, statusPayload());
     } catch {
       // Window might be closing
     }
@@ -274,7 +343,11 @@ function isPortOpen(port, host = '127.0.0.1') {
 }
 
 /** Find an available port starting from the default. */
-async function findAvailablePort(defaultPort, maxAttempts = DEFAULTS.tor.fallbackRange, options = {}) {
+async function findAvailablePort(
+  defaultPort,
+  maxAttempts = DEFAULTS.tor.fallbackRange,
+  options = {}
+) {
   const reservedPorts = options.reservedPorts || new Set();
   for (let i = 0; i < maxAttempts; i++) {
     const port = defaultPort + i;
@@ -339,9 +412,259 @@ function startHealthCheck(mode) {
  */
 async function applyOnionRouting(endpoint) {
   appliedSocksEndpoint = endpoint;
-  await Promise.all(
-    [...proxySessions.values()].map((targetSession) => applyOnionProxy(targetSession, endpoint))
-  );
+  await Promise.all([
+    ...[...proxySessions.entries()].map(([key, targetSession]) =>
+      applyOnionRoute(key, targetSession, endpoint)
+    ),
+    rerouteTorWindows(),
+  ]);
+}
+
+// Apply a session's `.onion` PAC, and record the endpoint once it's in place,
+// unless the policy or the session changed meanwhile.
+async function applyOnionRoute(key, targetSession, endpoint) {
+  await applyOnionProxy(targetSession, endpoint);
+  if (proxySessions.get(key) === targetSession && appliedSocksEndpoint === endpoint) {
+    onionRoutes.set(key, endpoint);
+  }
+}
+
+/**
+ * Whether a session may send `.onion` requests now: Tor is running, and this
+ * session's PAC sends `.onion` to the endpoint Tor validated. Anything else
+ * (Tor off, starting, stopped, crashed, the session not tracked or not yet
+ * re-pointed) is not live, and tor-onion-gate.js holds the request back.
+ */
+function isOnionRouteLive(targetSession) {
+  if (currentState !== STATUS.RUNNING || !appliedSocksEndpoint) return false;
+  for (const [key, candidate] of proxySessions) {
+    if (candidate === targetSession) return onionRoutes.get(key) === appliedSocksEndpoint;
+  }
+  return false;
+}
+
+// Told each time `.onion` routing goes live, so the `.onion` page loads held
+// back meanwhile can open (tor-held-loads.js#resumeHeldLoads).
+const onionRoutingLiveListeners = new Set();
+
+/** Call `listener` whenever `.onion` routing goes live on a session. */
+function onOnionRoutingLive(listener) {
+  onionRoutingLiveListeners.add(listener);
+  return () => onionRoutingLiveListeners.delete(listener);
+}
+
+// Told each time Tor ends up down after all (an error, or a start that
+// stopped), so `.onion` loads waiting for it can say so.
+const torStartFailedListeners = new Set();
+
+/** Call `listener` whenever Tor errors, or a start ends without it running. */
+function onTorStartFailed(listener) {
+  torStartFailedListeners.add(listener);
+  return () => torStartFailedListeners.delete(listener);
+}
+
+function notifyTorStartFailed() {
+  for (const listener of torStartFailedListeners) {
+    try {
+      listener();
+    } catch (err) {
+      log.error('[Tor] start-failed listener failed:', err.message);
+    }
+  }
+}
+
+function notifyOnionRoutingLive() {
+  for (const listener of onionRoutingLiveListeners) {
+    try {
+      listener();
+    } catch (err) {
+      log.error('[Tor] .onion routing listener failed:', err.message);
+    }
+  }
+}
+
+// Apply a Tor window's proxy, and record the endpoint once it's in place.
+async function applyTorWindowRoute(key, targetSession, endpoint) {
+  torWindowRoutes.delete(key);
+  await applyTorWindowProxy(targetSession, endpoint);
+  if (torWindowSessions.get(key) === targetSession) torWindowRoutes.set(key, endpoint);
+}
+
+/**
+ * Whether a Tor window's session may send requests now: Tor is running, on an
+ * endpoint it validated, and this session's proxy points there. Anything else
+ * (Tor off, starting, stopped, crashed, or this session not yet re-pointed)
+ * is not live.
+ */
+function isTorWindowRouteLive(targetSession) {
+  if (currentState !== STATUS.RUNNING || !appliedSocksEndpoint) return false;
+  for (const [key, candidate] of torWindowSessions) {
+    if (candidate === targetSession) return torWindowRoutes.get(key) === appliedSocksEndpoint;
+  }
+  return false;
+}
+
+/**
+ * The SOCKS endpoint Tor windows go through while Tor runs, else null: they
+ * are held off on Freedom's own refusing port then (rerouteTorWindows).
+ */
+function torWindowEndpoint() {
+  // Only once running: after a crash `appliedSocksEndpoint` still names the
+  // dead run's port (kept for `.onion`, see reassertOnionRouting), and a
+  // restart's STARTING must not route Tor windows back to it before the new
+  // run has validated its own (applyTorProxy sets RUNNING after that).
+  return currentState === STATUS.RUNNING && appliedSocksEndpoint ? appliedSocksEndpoint : null;
+}
+
+// Told each time Tor windows have been pointed at a running Tor, so what they
+// held back meanwhile can open (tor-held-loads.js#resumeHeldLoads).
+const torWindowsLiveListeners = new Set();
+
+/** Call `listener` whenever Tor windows are routed through a running Tor. */
+function onTorWindowsLive(listener) {
+  torWindowsLiveListeners.add(listener);
+  return () => torWindowsLiveListeners.delete(listener);
+}
+
+// Re-point every Tor window at where it should go now: Arti while Tor is up on
+// an endpoint in use (torWindowEndpoint), Freedom's refusing port otherwise.
+// Runs are queued, and each decides when it runs, so the last one always
+// reflects the current state, whatever order the triggers fired in.
+let torWindowRouting = Promise.resolve();
+function rerouteTorWindows() {
+  torWindowRouting = torWindowRouting.then(async () => {
+    const endpoint = torWindowEndpoint();
+    const target = endpoint || (await ensureHoldingEndpoint());
+    await Promise.all(
+      [...torWindowSessions.entries()].map(([key, targetSession]) =>
+        torWindowRoutes.get(key) === target
+          ? null
+          : applyTorWindowRoute(key, targetSession, target).catch((err) => {
+              log.error(`[Tor] Failed to route Tor window session ${key}:`, err.message);
+            })
+      )
+    );
+    if (!endpoint) return;
+    for (const listener of torWindowsLiveListeners) {
+      try {
+        listener();
+      } catch (err) {
+        log.error('[Tor] Tor window listener failed:', err.message);
+      }
+    }
+  });
+  return torWindowRouting;
+}
+
+/**
+ * Track a Tor window's session and point it at Arti for everything. Resolves
+ * once the proxy is in place; the caller opens the window only then, so its
+ * first request can't go out before the route exists. Rejects if the proxy
+ * can't be applied, and the caller then refuses to open the window.
+ *
+ * @param {string} key - the window's private partition
+ * @param {import('electron').Session} targetSession
+ */
+async function registerTorWindowSession(key, targetSession) {
+  if (!key || !targetSession) throw new Error('Tor window session missing');
+  torWindowSessions.set(key, targetSession);
+  await rerouteTorWindows();
+  // rerouteTorWindows logs a failed apply; the window must not open on it.
+  if (!torWindowRoutes.has(key)) {
+    torWindowSessions.delete(key);
+    throw new Error('could not route the session through Tor');
+  }
+}
+
+/** Stop tracking a Tor window's session (its window closed). */
+function unregisterTorWindowSession(key) {
+  torWindowSessions.delete(key);
+  torWindowRoutes.delete(key);
+}
+
+/**
+ * Start Tor because something needs it now, unless it's running or on its way.
+ * With Tor turned off in Settings, `turnOn` turns it on first, as Settings →
+ * Advanced → Enable Tor would; without it, nothing starts. Returns whether Tor
+ * is on (and so running or on its way).
+ */
+function startTorOnDemand({ promptWindow, turnOn, reason }) {
+  // A start that can't succeed isn't attempted: it would leave the tab on
+  // "Waiting for Tor" for good, and turn Enable Tor on for nothing. The tab
+  // says why instead (tor-held-loads.js, the Tor window's badge).
+  const unavailable = torWindowUnavailableReason();
+  if (unavailable) {
+    log.info(`[Tor] Not starting for ${reason}: ${unavailable}`);
+    broadcastStatus();
+    return unavailable;
+  }
+  if (loadSettings().enableTorIntegration !== true) {
+    if (!turnOn) return 'off';
+    log.info(`[Tor] Turning Tor on for ${reason}`);
+    saveSettings({ enableTorIntegration: true });
+  }
+  // While stopping too: startTor queues the start for once the stop is done.
+  if (currentState !== STATUS.RUNNING && currentState !== STATUS.STARTING) {
+    log.info(`[Tor] Starting for ${reason}`);
+    // The harness records the start instead in specs that check Tor's
+    // on-demand starts with Tor not running (test-harness.js#recordTorWindowStarts).
+    const start = globalThis.__FREEDOM_TEST_TOR_WINDOW_START__ || startTor;
+    start({ checkDefaultExternalCandidate: true, promptWindow });
+    // A start that failed before its first await (an unknown Tor mode, no
+    // binary) has already told onTorStartFailed's listeners, before the
+    // caller held anything: say so here.
+    if (currentState === STATUS.ERROR) return 'failed';
+  }
+  return null;
+}
+
+/**
+ * Start Tor for a Tor window. Opening a Tor window is the request, and so is
+ * a page load in one while Tor isn't running (tor-window.js): the window can
+ * do nothing without Tor, so this turns Tor on in Settings if it's off.
+ * Returns why Tor can't run here (torWindowUnavailableReason), or null.
+ */
+function ensureTorForTorWindow({ promptWindow } = {}) {
+  return startTorOnDemand({ promptWindow, turnOn: true, reason: 'a Tor window' });
+}
+
+/**
+ * Start Tor for an `.onion` address in a normal or private window (#1248).
+ * Turns Tor on in Settings only when the user asked (`turnOn`): an address
+ * they typed, or the notice's Start Tor button. Returns null when Tor is
+ * running or on its way, `off` when it's off in Settings and stays off,
+ * `failed` when the start failed at once, or why it can't run here
+ * (`disabled`, `missing`: torWindowUnavailableReason).
+ */
+function ensureTorForOnion({ promptWindow, turnOn = false } = {}) {
+  return startTorOnDemand({ promptWindow, turnOn, reason: 'an .onion address' });
+}
+
+/**
+ * Why Tor can't run here, for a Tor window or an `.onion` address
+ * (startTorOnDemand), or null if it can: `disabled` (the
+ * profile's Tor mode is Disabled, Settings > Nodes) or `missing` (the profile
+ * runs the bundled Arti and the build bundles none, a source build that
+ * skipped `npm run tor:download`). An external Tor needs no binary. A Tor
+ * that's already up, or on its way, is never unavailable: the profile may
+ * have changed under it, but it's the node the windows are routed through.
+ */
+function torWindowUnavailableReason() {
+  if (currentState === STATUS.RUNNING || currentState === STATUS.STARTING) return null;
+  const config = getProfileTorConfig();
+  if (isDisabledTorConfig(config)) return 'disabled';
+  // The harness's stand-in for startTor (test-harness.js#recordTorWindowStarts)
+  // needs no binary: specs check Tor windows on CI runners that bundle none.
+  const startStandIn = Boolean(globalThis.__FREEDOM_TEST_TOR_WINDOW_START__);
+  if (
+    !startStandIn &&
+    !isExternalTorConfig(config) &&
+    !hasUnknownTorMode(config) &&
+    !checkBinary()
+  ) {
+    return 'missing';
+  }
+  return null;
 }
 
 /**
@@ -358,9 +681,13 @@ async function reassertOnionRouting() {
   }
 }
 
-/** Restore DIRECT `.onion` connections on every tracked session. */
+/**
+ * Restore DIRECT `.onion` connections on every tracked session. Tor window
+ * sessions are deliberately not among them: they keep their SOCKS route.
+ */
 async function clearOnionRouting() {
   appliedSocksEndpoint = null;
+  onionRoutes.clear();
   await Promise.all(
     [...proxySessions.values()].map((targetSession) =>
       clearOnionProxy(targetSession).catch(() => {})
@@ -380,15 +707,21 @@ async function clearOnionRouting() {
 function registerOnionRoutingSession(key, targetSession) {
   if (!key || !targetSession) return;
   proxySessions.set(key, targetSession);
+  onionRoutes.delete(key);
   if (!appliedSocksEndpoint) return;
-  applyOnionProxy(targetSession, appliedSocksEndpoint).catch((err) => {
-    log.error(`[Tor] Failed to apply .onion routing to session ${key}:`, err.message);
-  });
+  applyOnionRoute(key, targetSession, appliedSocksEndpoint)
+    .then(() => {
+      if (isOnionRouteLive(targetSession)) notifyOnionRoutingLive();
+    })
+    .catch((err) => {
+      log.error(`[Tor] Failed to apply .onion routing to session ${key}:`, err.message);
+    });
 }
 
 /** Stop tracking a session (private window closed; its session is gone). */
 function unregisterOnionRoutingSession(key) {
   proxySessions.delete(key);
+  onionRoutes.delete(key);
 }
 
 /**
@@ -491,6 +824,8 @@ function startDisabledTor() {
 function syncProfileMode() {
   if (currentState !== STATUS.STOPPED) return;
   clearTorServiceEntry();
+  // A Tor window's badge says whether this profile can run Tor at all.
+  broadcastStatus();
 }
 
 // Clear the Tor registry entry, but keep publishing `disabled` for a stopped
@@ -1015,6 +1350,28 @@ function registerTorIpc() {
     return { status: currentState, error: lastError };
   });
 
+  // The user asked for an `.onion` address: typed into the address bar (the
+  // chrome), or the Start Tor button on the notice an `.onion` page load
+  // shows while Tor is off (the error page, freedomAPI.startTorForOnion).
+  // Unlike TOR_START, this turns Tor on in Settings first (#1248).
+  ipcMain.handle(IPC.TOR_START_FOR_ONION, (event) => {
+    log.info('[Tor] IPC: start for an .onion address');
+    const sender = event?.sender?.hostWebContents || event?.sender;
+    const result = ensureTorForOnion({
+      promptWindow: getPromptWindowForEvent({ sender }),
+      turnOn: true,
+    });
+    // `unavailable`: Tor can't run here (`disabled`, `missing`), nothing was
+    // started or turned on, and the notice says why. `failed`: the start
+    // failed at once.
+    return {
+      status: currentState,
+      error: lastError,
+      unavailable: result === 'disabled' || result === 'missing' ? result : null,
+      failed: result === 'failed',
+    };
+  });
+
   ipcMain.handle(IPC.TOR_STOP, () => {
     log.info('[Tor] IPC: stop requested');
     stopTor();
@@ -1022,8 +1379,10 @@ function registerTorIpc() {
   });
 
   ipcMain.handle(IPC.TOR_GET_STATUS, () => {
-    if (!isTorEnabled()) return torDisabledResponse;
-    return { status: currentState, error: lastError };
+    if (!isTorEnabled()) {
+      return { ...torDisabledResponse, torWindowUnavailable: torWindowUnavailableReason() };
+    }
+    return statusPayload();
   });
 
   ipcMain.handle(IPC.TOR_CHECK_BINARY, () => {
@@ -1055,6 +1414,19 @@ module.exports = {
   stopTor,
   registerOnionRoutingSession,
   unregisterOnionRoutingSession,
+  registerTorWindowSession,
+  unregisterTorWindowSession,
+  torWindowEndpoint,
+  isTorWindowRouteLive,
+  onTorWindowsLive,
+  // Tests: settle once the queued Tor-window routing has run.
+  whenTorWindowsRouted: () => torWindowRouting,
+  ensureTorForTorWindow,
+  ensureTorForOnion,
+  isOnionRouteLive,
+  onOnionRoutingLive,
+  onTorStartFailed,
+  torWindowUnavailableReason,
   getActivePort,
   getIpfsSocksEndpoint,
   onIpfsSocksEndpointChange,

@@ -6,7 +6,7 @@
  *
  * The core is never given an endpoint URL. Each (chain, URL) has its own
  * reference, a keyed hash under a key made for each core process: the
- * core's `shell.rpc` and `shell.blockscout` carry no chain ID, so the
+ * core's `shell.rpc` carries no chain ID, so the
  * reference tells main's executors whose generation a request must be
  * current in. A re-added endpoint gets its reference back, and nothing
  * outside this process can map one back.
@@ -143,29 +143,27 @@ function rpcPairs(registry) {
  * The configuration snapshot: one entry for every chain the registry
  * configures, its inputs computed where the router computes them (the read
  * and broadcast orders or their defaults, the raw quorum, the RPC endpoints
- * in registry order, the first prover), whether Myotis serves the chain,
- * and Blockscout's log index for the Ant profile. A chain whose ID can't
- * cross the wire is left out: the router could never be asked for it
+ * in registry order, the first prover), and whether Myotis serves the
+ * chain. A chain whose ID can't cross the wire is left out: the router could never be asked for it
  * either. It is a proposal: its references stay pinned until it is
  * settled.
  *
  * Only RPC endpoints `allows` lets in are listed: those whose `eth_chainId`
- * answered the chain (endpoint-checks.js). The prover and Blockscout's
- * index speak other protocols, and aren't asked.
+ * answered the chain (endpoint-checks.js). The prover speaks another
+ * protocol, and isn't asked.
  *
  * @param {ChainReferences} refs
- * @param {object} sources - { registry, myotis, logIndexUrls }
+ * @param {object} sources - { registry, myotis }
  * @param {object} [options] - allows(chainId, url): whether the endpoint
  *   answered the chain; by default every endpoint is listed
  */
-function buildChainSnapshot(refs, { registry, myotis, logIndexUrls = {} }, { allows } = {}) {
+function buildChainSnapshot(refs, { registry, myotis }, { allows } = {}) {
   refs.propose();
   const chains = [];
   for (const [chainId, key, network] of wireChains(registry)) {
     const served = myotis.NETWORKS?.has(chainId) === true;
     const ref = (url) => refs.endpointRef(chainId, url);
     const [prover] = strings(registry.getEndpoints(chainId, 'prover'));
-    const index = logIndexUrls[chainId];
     const quorum = wireQuorum(network?.quorum);
     const name = myotis.NETWORKS?.get(chainId)?.displayName ?? network?.name;
     chains.push({
@@ -189,7 +187,6 @@ function buildChainSnapshot(refs, { registry, myotis, logIndexUrls = {} }, { all
         })),
       prover: prover ? { endpoint: ref(prover), zk: network?.zkProof !== false } : null,
       myotis: served,
-      blockscout: typeof index === 'string' ? { endpoint: ref(index) } : null,
     });
   }
   return { chains };
@@ -223,7 +220,7 @@ class ChainConfig {
   /**
    * @param {object} options
    * @param {import('./core-client').CoreClient} options.client
-   * @param {object} options.sources - { registry, myotis, logIndexUrls }
+   * @param {object} options.sources - { registry, myotis }
    * @param {object} [options.log]
    * @param {EndpointChecks|null} [options.checks] - the endpoints' chain
    *   checks; null lists every endpoint unchecked (tests whose endpoints

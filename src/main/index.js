@@ -521,6 +521,7 @@ const { dropPartition: dropPrivateDownloads } = require('./downloads/private-dow
 const { registerFaviconsIpc } = require('./favicons');
 const { registerEnsIpc } = require('./ens-resolver');
 const { registerGatewayOfferIpc } = require('./gateway-offer');
+const { registerMarkdownViewIpc, installMarkdownDocumentHeaders } = require('./markdown-view');
 const myotisManager = require('./myotis/myotis-manager');
 const { registerTezosDomainsIpc } = require('./tezos-domains-resolver');
 const {
@@ -555,7 +556,15 @@ const {
   getStatus: getTorStatus,
   registerOnionRoutingSession,
   unregisterOnionRoutingSession,
+  unregisterTorWindowSession,
 } = require('./tor-manager');
+const {
+  openTorWindow,
+  blockDwebSchemes,
+  installTorWindowGate,
+  TOR_DENIED_PERMISSIONS,
+} = require('./tor-window');
+const { installOnionGate } = require('./tor-onion-gate');
 const {
   registerIdentityIpc,
   hasVault,
@@ -580,6 +589,7 @@ const {
   registerPermissionsIpc,
   clearPrivateDecisions: clearPrivatePermissionDecisions,
 } = require('./permissions/permissions-manager');
+const { registerScreenShareIpc } = require('./permissions/screen-share');
 const { registerExternalProtocolIpc } = require('./external-protocol');
 const { registerPopupBlockerIpc } = require('./popup-blocker');
 const { registerSwarmIpc } = require('./swarm/stamp-service');
@@ -623,6 +633,11 @@ const { setupApplicationMenu, stopHistoryMenuRefresh, updateTabMenuItems } = req
 const { registerWebContentsHandlers } = require('./webcontents-setup');
 const { registerClientCertificateHandler } = require('./client-certificate');
 const {
+  configureTouchIdPasskeys,
+  installPasskeyAccountChooser,
+  registerPasskeysIpc,
+} = require('./passkeys');
+const {
   createAgentNodeLifecycleTestOptions,
   createAgentNodeRequestTestOptions,
   createAgentWalletTestOptions,
@@ -649,6 +664,10 @@ const {
   recordWebMcpLaunch,
   registerWebMcpLaunchIpc,
 } = require('./agent/webmcp-launch');
+const {
+  applyThirdPartyCookieBlocking,
+  registerThirdPartyCookiesIpc,
+} = require('./third-party-cookies');
 let agentPreviewNetwork;
 const { getAgentDataDir } = require('./profile-paths');
 const { createHiddenPageManager } = require('./automation/hidden-page-manager');
@@ -680,6 +699,9 @@ function hasRuntimeNodeTransition() {
 const webMcpFeatures = webMcpBlinkFeatures(peekSettings());
 if (webMcpFeatures) app.commandLine.appendSwitch('enable-blink-features', webMcpFeatures);
 recordWebMcpLaunch(webMcpFeatures);
+// Third-party cookies (#474): a launch-wide switch, so the stored choice at
+// launch decides; see third-party-cookies.js.
+applyThirdPartyCookieBlocking(app, peekSettings(), { logger: log });
 // <link rel=dns-prefetch> asks the system resolver directly: no proxy, no Tor, no CSP,
 // and Chromium ignores X-DNS-Prefetch-Control for it. A workspace preview could
 // otherwise exfiltrate data in a hostname. Disabled for every renderer, because a
@@ -755,9 +777,11 @@ async function bootstrap() {
     onSetTitle: setWindowTitle,
     onNewWindow: createMainWindow,
     onNewPrivateWindow: createPrivateWindow,
+    onNewTorWindow: openTorWindow,
   });
   registerSettingsIpc();
   registerWebMcpLaunchIpc(ipcMain);
+  registerThirdPartyCookiesIpc(ipcMain);
   registerAdblockIpc();
   registerShortcutsIpc();
   registerBookmarksIpc();
@@ -787,6 +811,7 @@ async function bootstrap() {
   registerFaviconsIpc();
   registerEnsIpc();
   registerGatewayOfferIpc();
+  registerMarkdownViewIpc();
   registerTezosDomainsIpc();
   registerAntIpc();
   registerIpfsIpc();
@@ -832,6 +857,8 @@ async function bootstrap() {
   registerNetworkConfigIpc();
   registerDappPermissionsIpc();
   registerPermissionsIpc();
+  registerPasskeysIpc();
+  registerScreenShareIpc();
   registerExternalProtocolIpc();
   registerPopupBlockerIpc({
     // A dweb-link popup from a page in Agent custody stays in Agent custody.
@@ -941,6 +968,12 @@ async function bootstrap() {
   // First in the chain, so no rewrite or later handler can wave a request
   // to the local Ant API past it (docs/security-audit-electron.md, O-1).
   // Runs in test mode too — it is browser policy, like onchain-app-guard.
+  // The Tor window gate (#473) cancels a Tor window's requests while its
+  // route through Tor isn't live; it goes ahead of anything that could
+  // rewrite them. The `.onion` gate (#1248) does the same for `.onion`
+  // addresses in normal and private windows while Tor isn't routing them.
+  installTorWindowGate();
+  installOnionGate();
   installAntApiGuard();
   installRequestRewriter();
   // After the rewriter (which owns scheme/gateway rewriting) and before
@@ -956,12 +989,21 @@ async function bootstrap() {
   // taken off every bzz:/ipfs:/ipns: response, kept for a main frame. Runs
   // in test mode too, where the harness's fixtures play main's label.
   installContentTrustCapture();
+  // A Markdown document's charset and sandbox, before Chromium reads it (#1035).
+  installMarkdownDocumentHeaders();
   installX402Interception();
   attachWebRequestDispatcher(defaultSession);
   // Per-site permission prompts (camera, mic, notifications, …) with
   // deny-by-default for everything unhandled. Webviews don't set a
   // `partition` attribute, so the default session is the one they use.
   installPermissionHandlers(defaultSession);
+  // Touch ID passkeys (#5): on only in a macOS build that embeds the
+  // provisioning profile its keychain entitlement needs. Before the first
+  // window, whose webviews' boot switch reads the result. The account chooser
+  // goes on the default session either way: without it Electron cancels
+  // every sign-in that lists passkeys.
+  configureTouchIdPasskeys();
+  installPasskeyAccountChooser(defaultSession);
   // All webviews run on the default session (no partitions today), so this
   // one hook covers every download source — including the bzz:/ipfs:/ipns:
   // protocol handlers, whose responses route through Chromium's download
@@ -977,13 +1019,19 @@ async function bootstrap() {
   // private sessions. The wallet providers are unavailable in private
   // windows, so no payment could ever be signed; excluding the x402
   // handlers keeps 402 responses flowing to the page untouched.
-  setPrivateSessionConfigurator((privateSession, { partition }) => {
+  setPrivateSessionConfigurator((privateSession, { partition, tor = false }) => {
     // The dweb protocol handlers log request URLs (and, underneath, the
     // names they resolve) to the persistent main.log. Passing the partition
     // marks this session's registrations private so those lines are
     // redacted — see src/main/private/private-log-context.js.
     if (TEST_MODE) {
       registerStubProtocols(privateSession, { privatePartition: partition });
+      // A Tor window (#473) answers the dweb schemes with its notice, in
+      // place of the harness's stubs too, so tests see what users get.
+      if (tor) blockDwebSchemes(privateSession);
+    } else if (tor) {
+      // Its own nodes and RPC providers are outside Tor: tor-window.js.
+      blockDwebSchemes(privateSession);
     } else {
       registerBzzProtocol(privateSession, { privatePartition: partition });
       registerIpfsProtocol(privateSession, { privatePartition: partition });
@@ -996,12 +1044,22 @@ async function bootstrap() {
       exclude: (name) => name.startsWith('x402-'),
     });
     attachDownloadsManager(privateSession, { privatePartition: partition });
-    installPermissionHandlers(privateSession, { privatePartition: partition });
+    installPermissionHandlers(privateSession, {
+      privatePartition: partition,
+      alwaysDenied: tor ? TOR_DENIED_PERMISSIONS : [],
+      isolated: tor,
+    });
+    // PRIVATE MODE GUARD (passkeys): answers sign-in (a security key's
+    // accounts) only for this private or Tor window's own tabs; creating a
+    // Touch ID passkey here is refused by the webview preload.
+    installPasskeyAccountChooser(privateSession, { privatePartition: partition });
     // `.onion` routing is per-session: the PAC on the default session does
     // not cover this partition, so without this registration a private window
     // resolves *.onion DIRECT and hands the onion hostname to the system
     // resolver. Applies the live policy immediately when Tor is already up.
-    registerOnionRoutingSession(partition, privateSession);
+    // A Tor window's session is routed as a whole instead, and before its
+    // window opens (tor-window.js#openTorWindow).
+    if (!tor) registerOnionRoutingSession(partition, privateSession);
   });
   // On private-window close: cancel the window's still-running downloads
   // FIRST (once its rows are gone nothing can see or stop them, and a
@@ -1015,6 +1073,7 @@ async function bootstrap() {
   registerPrivateCleanup((partition) => clearPrivatePermissionDecisions(partition));
   registerPrivateCleanup((partition) => unregisterOnionRoutingSession(partition));
   registerPrivateCleanup((partition) => closeDwebSession(partition));
+  registerPrivateCleanup((partition) => unregisterTorWindowSession(partition));
   // Colibri's private store (#1058): the private windows share one in-memory
   // verifier store per chain (a freedom-colibrid private process's), dropped
   // once the last of them has closed.

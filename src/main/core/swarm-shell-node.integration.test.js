@@ -216,15 +216,17 @@ class MessageReader {
 }
 
 /**
- * A loopback reverse proxy in front of the node: each connection's bytes
- * relayed untouched, both ways, and read as HTTP/1.1 (`MessageReader`).
- * `requests` holds every request in order, each with the node's answer to
- * it (`answer`: its status and the event it started in).
+ * A loopback reverse proxy in front of the node at `upstreamPort` (read at
+ * each connection: the tap starts before its node): each connection's
+ * bytes relayed untouched, both ways, and read as HTTP/1.1
+ * (`MessageReader`). `requests` holds every request in order, each with
+ * the node's answer to it (`answer`: its status and the event it started
+ * in).
  */
 function startTap(upstreamPort) {
   const requests = [];
   const server = net.createServer((client) => {
-    const upstream = net.connect(upstreamPort, '127.0.0.1');
+    const upstream = net.connect(upstreamPort(), '127.0.0.1');
     const unanswered = [];
     let events = 0;
     const asked = new MessageReader((message) => {
@@ -380,7 +382,13 @@ describeIfNode('main’s Swarm executor against the bundled antd (SWARM_NODE_E2E
   beforeAll(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'freedom-swarm-antd-'));
     seedCache(path.join(dir, 'chunks.sqlite'), dwebVerify.swarm.chunks);
-    const port = await freePort();
+    // Every call goes through the tap, on loopback as the node is, with the
+    // tap's `Host`: antd refuses one off its own port (421) unless it is
+    // listed (Ant v0.5.80+, freedom-hq/ant#319), so the tap comes first and
+    // its name is given to the node.
+    let port = null;
+    tap = await startTap(() => port);
+    port = await freePort();
     origin = `http://127.0.0.1:${port}`;
     antd = spawn(
       ANTD,
@@ -394,6 +402,8 @@ describeIfNode('main’s Swarm executor against the bundled antd (SWARM_NODE_E2E
         '--bootnodes',
         BOOTNODE,
         '--gnosis-logs-rpc-url=',
+        '--allowed-hosts',
+        new URL(tap.url).host,
         '--log-level',
         'warn',
       ],
@@ -415,8 +425,6 @@ describeIfNode('main’s Swarm executor against the bundled antd (SWARM_NODE_E2E
       }
       await new Promise((resolve) => setTimeout(resolve, 200));
     }
-    // Every call goes through the tap, on loopback as the node is.
-    tap = await startTap(port);
     mockRegistry.url = tap.url;
   });
 

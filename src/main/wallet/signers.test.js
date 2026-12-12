@@ -51,6 +51,9 @@ jest.mock('../identity-manager', () => ({
   // Mirrors identity-manager's HARDWARE_INDEX_BASE (inlined: jest.mock
   // factories may not close over out-of-scope constants).
   isHardwareWalletIndex: (index) => Number.isInteger(index) && index >= 1000000,
+  // Mirrors identity-manager's hasVaultKey.
+  hasVaultKey: (index, record) =>
+    (!record || record.type === 'mnemonic') && (index < 1000000 || Boolean(record?.path)),
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 jest.mock('../vault-timer', () => ({
@@ -522,6 +525,26 @@ describe('getSigner (vault-backed)', () => {
     const signer = getSigner(3);
     await expect(signer.getAddress()).resolves.toBe(testWallet.address);
     expect(coreCalls('keys.addresses')).toEqual([['keys.addresses', [3]]]);
+  });
+
+  test("an account at an explicit path: its address is the core's list's, and its signature is checked against it", async () => {
+    const path = "m/44'/60'/0'/0/2";
+    mockGetWalletRecord.mockReturnValue({ index: 1000000, type: 'mnemonic', path, address: '0xstale' });
+    const { vaultBackend } = require('../core/vault-backend');
+    const listed = { index: 1000000, type: 'mnemonic', path, address: testWallet.address };
+    vaultBackend.accounts = { list: jest.fn(async () => [{ index: 0, address: '0xmain' }, listed]) };
+
+    const signer = getSigner(1000000);
+    await expect(signer.getAddress()).resolves.toBe(testWallet.address);
+    // The index's own address, at m/44'/60'/1000000'/0/0, is never asked for.
+    expect(coreCalls('keys.addresses')).toEqual([]);
+    expect(verifyMessage('hello freedom', await signer.signMessage('hello freedom'))).toBe(
+      testWallet.address
+    );
+
+    // A core that signed with another key than the path's is refused.
+    listed.address = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC';
+    await expect(getSigner(1000000).signMessage('hello freedom')).rejects.toThrow('does not match');
   });
 });
 
@@ -1549,5 +1572,41 @@ describe("getSigner: the caller's last check, right before the signature", () =>
       })
     ).rejects.toBe(refusal);
     expect(coreCalls('sign.transaction')).toEqual([]);
+  });
+});
+
+describe('personal_sign input validation (every backend)', () => {
+  const INVALID = [
+    ['empty text', ''],
+    ['empty hex', '0x'],
+    ['odd-length hex', '0xabc'],
+    ['non-hex characters', '0xdeadZZbeef'],
+    ['no hex digits', '0xhello'],
+  ];
+
+  test.each(INVALID)('the vault backend refuses %s before the core is asked', async (_label, message) => {
+    mockGetWalletRecord.mockReturnValue({ index: 0, type: 'mnemonic' });
+    await expect(getSigner(0).signMessage(message)).rejects.toMatchObject({
+      code: -32602,
+      message: expect.stringMatching(/Empty messages cannot be signed|Invalid hex message/),
+    });
+    expect(mockCore.calls).toEqual([]);
+  });
+
+  test.each(INVALID)(
+    'the remote backend refuses %s before the phone call',
+    async (_label, message) => {
+      mockRemoteBackend.signMessage.mockReset();
+      mockGetWalletRecord.mockReturnValue({ index: 4, type: 'remote' });
+      await expect(getSigner(4).signMessage(message)).rejects.toThrow(
+        /Empty messages cannot be signed|Invalid hex message/
+      );
+      expect(mockRemoteBackend.signMessage).not.toHaveBeenCalled();
+    }
+  );
+
+  test('valid hex and plain text still reach the backend unchanged', async () => {
+    await expect(getSigner(0).signMessage('0xdeadbeef')).resolves.toMatch(/^0x/);
+    await expect(getSigner(0).signMessage('hello freedom')).resolves.toMatch(/^0x/);
   });
 });

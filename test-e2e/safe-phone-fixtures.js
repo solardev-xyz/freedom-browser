@@ -9,7 +9,6 @@
 // needs the phone signature after the vault's free one.
 
 const { test: base, expect, _electron: electron, chromium } = require('@playwright/test');
-const { spawnSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { freedomPath } = require('../test/helpers/freedom-path');
@@ -23,14 +22,14 @@ const { WEBRTC_LOCAL_SWITCH } = require('../test/helpers/webrtc');
 const { closeApp } = require('./close-app');
 const { chromeWindow } = require('./chrome-window');
 const { startRpcForwarder } = require('./rpc-forwarder');
-const { startAnvilFork, waitForFirstBlock, teardown } = require('./anvil-fork');
+const { waitForFirstBlock, teardown } = require('./anvil-fork');
+const { gnosisForkUnavailableReason, startGnosisFork } = require('./gnosis-fork');
 
 const VAULT_PASSWORD = 'Freedom-E2E-Safe-Phone-2026!';
-const GNOSIS_FORK_URL = 'https://rpc.gnosischain.com';
 const ANVIL_PORT = 18848; // distinct from the other suites
+const ANVIL_URL = `http://127.0.0.1:${ANVIL_PORT}`;
 // The fork's second endpoint, a forwarder (rpc-forwarder.js).
 const FORWARDER_PORT = 18850;
-const ANVIL_URL = `http://127.0.0.1:${ANVIL_PORT}`;
 
 // Anvil/Hardhat-default test key — well-known, never funded on mainnet.
 // The fake phone page signs with it; the seeded remote record carries
@@ -48,17 +47,7 @@ const BUILTIN_GNOSIS_SOURCES = ['gno-gnosischain', 'gno-publicnode', 'gno-drpc-p
  * skipping, as safe-fixtures.js does under FREEDOM_SAFE_E2E_REQUIRED.
  */
 function safePhoneE2eAvailable() {
-  let missing = null;
-  if (spawnSync('anvil', ['--version']).status !== 0) {
-    missing = 'anvil (foundry) is not on PATH';
-  } else {
-    const probe = spawnSync('curl', [
-      '-sf', '-m', '10', '-X', 'POST', GNOSIS_FORK_URL,
-      '-H', 'Content-Type: application/json',
-      '-d', '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}',
-    ]);
-    if (probe.status !== 0) missing = `the fork RPC ${GNOSIS_FORK_URL} is unreachable`;
-  }
+  const missing = gnosisForkUnavailableReason();
   if (missing && process.env.FREEDOM_PHONE_E2E_REQUIRED === '1') {
     throw new Error(`Phone E2E required but ${missing}`);
   }
@@ -77,12 +66,12 @@ async function rpc(method, params = []) {
 }
 
 const test = base.extend({
+  // The anvil fork, as in safe-fixtures.js (gnosis-fork.js, #536).
   // eslint-disable-next-line no-empty-pattern
   anvil: async ({}, use) => {
     // Stopped on every path from here (anvil-fork.js): a start that fails
     // stops it itself, and the teardown below runs whatever setup threw.
-    const fork = await startAnvilFork({
-      forkUrl: GNOSIS_FORK_URL,
+    const fork = await startGnosisFork({
       port: ANVIL_PORT,
       args: ['--block-time', '2', '--silent'],
     });

@@ -591,8 +591,11 @@ describe('vaultBackend', () => {
         case 'accounts.record_address_check':
           return { address_check: 'matched' };
         case 'accounts.add_mnemonic':
+        case 'accounts.add_at_path':
         case 'accounts.add_remote':
           return { wallet: { index: 7 } };
+        case 'accounts.preview_path':
+          return { path: "m/44'/60'/0'/0/2", address: '0xP', existing_name: null };
         default:
           return { durable: false };
       }
@@ -605,6 +608,14 @@ describe('vaultBackend', () => {
     await expect(accounts.active()).resolves.toBe(2);
     await expect(accounts.addMnemonic('Spare', 'chrome')).resolves.toEqual({ index: 7 });
     await expect(accounts.addMnemonic(undefined)).resolves.toEqual({ index: 7 });
+    await expect(accounts.previewPath("m/44'/60'/0'/0/02", 'chrome')).resolves.toEqual({
+      path: "m/44'/60'/0'/0/2",
+      address: '0xP',
+      existingName: null,
+    });
+    await expect(accounts.addAtPath('MetaMask', "m/44'/60'/0'/0/2", 'chrome')).resolves.toEqual({
+      index: 7,
+    });
     // No Ledger record from main (design 0016: the core writes it in
     // `ledger.add`), so no `accounts.add_ledger`.
     expect(accounts.addLedger).toBeUndefined();
@@ -626,6 +637,8 @@ describe('vaultBackend', () => {
       ['accounts.active', {}, 'shell'],
       ['accounts.add_mnemonic', { name: 'Spare' }, 'chrome'],
       ['accounts.add_mnemonic', {}, 'shell'],
+      ['accounts.preview_path', { path: "m/44'/60'/0'/0/02" }, 'chrome'],
+      ['accounts.add_at_path', { path: "m/44'/60'/0'/0/2", name: 'MetaMask' }, 'chrome'],
       ['accounts.add_remote', { address: '0xB' }, 'shell'],
       [
         'accounts.record_address_check',
@@ -734,6 +747,86 @@ describe('vaultBackend', () => {
       message: 'Invalid mnemonic',
     });
     expect(core.calls).toHaveLength(0);
+  });
+
+  // freedom-browser #1107: the passphrase is part of the seed.
+  test("an import's passphrase goes as typed, in the request and in its reconcile; none sends none", async () => {
+    let lose = true;
+    const core = new FakeCore((method) => {
+      if (method === 'vault.status') return { exists: false, fingerprint: null };
+      if (method === 'vault.import' && lose) throw coreError('core_unavailable', 'The core exited');
+      if (method === 'vault.reconcile') return { status: 'committed', addresses: {} };
+      return { addresses: {} };
+    });
+    const { vaultBackend } = load(core);
+    const passphrase = ' Trezör ';
+    await vaultBackend.importVault('password1', 'abandon about', { passphrase });
+    lose = false;
+    await vaultBackend.importVault('password1', 'abandon about');
+    expect(
+      core.calls
+        .filter(({ method }) => method !== 'vault.status')
+        .map(({ method, params }) => [method, params.passphrase_b64])
+    ).toEqual([
+      ['vault.import', b64(passphrase)],
+      ['vault.reconcile', b64(passphrase)],
+      ['vault.import', undefined],
+    ]);
+  });
+
+  test('a passphrase that would be encoded as another one is refused, with nothing sent', async () => {
+    const core = new FakeCore(() => ({}));
+    const { vaultBackend } = load(core);
+    for (const passphrase of ['a' + String.fromCharCode(0xd800), 7, null]) {
+      const refused = { message: 'Passphrase contains a character that cannot be used' };
+      await expect(
+        vaultBackend.importVault('password1', 'abandon about', { passphrase })
+      ).rejects.toMatchObject(refused);
+      await expect(
+        vaultBackend.previewImport('abandon about', { passphrase })
+      ).rejects.toMatchObject(refused);
+    }
+    expect(core.calls).toEqual([]);
+  });
+
+  test('the same words under another passphrase are another import, not the one a lost reply committed', async () => {
+    let up = false;
+    const core = new FakeCore((method) => {
+      if (method === 'vault.status') return { exists: false, fingerprint: null };
+      if (method === 'vault.import') throw coreError('core_unavailable', 'The core exited');
+      if (method === 'vault.reconcile') {
+        if (!up) throw coreError('core_unavailable', 'The core is not running');
+        return { status: 'committed', addresses: { user_wallet: '0xtrezor' } };
+      }
+      return {};
+    });
+    const { vaultBackend } = load(core);
+    const importing = (passphrase) =>
+      vaultBackend.importVault('password1', 'abandon about', { passphrase });
+    await expect(importing('TREZOR')).rejects.toMatchObject({ code: 'core_unavailable' });
+    up = true;
+    await importing('trezor');
+    // The second was sent on its own.
+    expect(
+      core.calls.filter(({ method }) => method === 'vault.import').map(({ params }) => params.passphrase_b64)
+    ).toEqual([b64('TREZOR'), b64('trezor')]);
+  });
+
+  test('previewImport: the address at a path or the main wallet\'s, its members only when given', async () => {
+    const core = new FakeCore(() => ({ address: '0xA', path: "m/44'/60'/0'/0/2", main_wallet: false }));
+    const { vaultBackend } = load(core);
+    const path = "m/44'/60'/0'/0/2";
+    await expect(
+      vaultBackend.previewImport('abandon about', { passphrase: 'TREZOR', path })
+    ).resolves.toEqual({ address: '0xA', path, isMainWallet: false });
+    await vaultBackend.previewImport('abandon about');
+    expect(core.calls.map(({ method, params }) => [method, params])).toEqual([
+      [
+        'keys.preview_import',
+        { mnemonic_b64: b64('abandon about'), passphrase_b64: b64('TREZOR'), path },
+      ],
+      ['keys.preview_import', { mnemonic_b64: b64('abandon about') }],
+    ]);
   });
 
   test('a lost create reply is reconciled and installs', async () => {
@@ -1215,7 +1308,8 @@ describe('vaultBackend', () => {
       if (method === 'quick_unlock.status')
         return { enabled: true, policy: 'unattended', available: true };
       if (method === 'quick_unlock.unlock') return { addresses: { user_wallet: '0x1' } };
-      if (method === 'quick_unlock.export_mnemonic') return { mnemonic_b64: b64('abandon about') };
+      if (method === 'quick_unlock.export_mnemonic')
+        return { mnemonic_b64: b64('abandon about'), passphrase_b64: b64(' Café ') };
       if (method === 'quick_unlock.export_private_key') return { private_key_hex: '0xabc' };
       return {};
     });
@@ -1229,7 +1323,12 @@ describe('vaultBackend', () => {
     await expect(vaultBackend.quickUnlock()).resolves.toEqual({
       addresses: { user_wallet: '0x1' },
     });
-    await expect(vaultBackend.quickExportMnemonic()).resolves.toBe('abandon about');
+    // A phrase comes with its passphrase, exactly as typed: the words alone
+    // open another wallet.
+    await expect(vaultBackend.quickExportRecoveryPhrase()).resolves.toEqual({
+      mnemonic: 'abandon about',
+      passphrase: ' Café ',
+    });
     await expect(vaultBackend.quickExportPrivateKey(3)).resolves.toBe('0xabc');
     await expect(vaultBackend.quickUnlockDisable()).resolves.toBeUndefined();
     expect(core.calls.map(({ method, params, context }) => [method, params, context])).toEqual([
@@ -1346,6 +1445,8 @@ describe('vaultBackend', () => {
       'accounts.meta',
       'accounts.active',
       'accounts.add_mnemonic',
+      'accounts.preview_path',
+      'accounts.add_at_path',
       'accounts.add_remote',
       'accounts.record_address_check',
       'accounts.add_safe',
@@ -1401,7 +1502,7 @@ describe('vaultBackend', () => {
     vaultBackend.touch();
     await vaultBackend.verifyPassword('password1');
     await vaultBackend.changePassword('password1', 'password2');
-    await vaultBackend.exportMnemonic('password2');
+    await vaultBackend.exportRecoveryPhrase('password2');
     await vaultBackend.exportPrivateKey('password2', 0);
     await vaultBackend.addresses({ accounts: [0] });
     await vaultBackend.sealRadicleKey(Buffer.alloc(32, 9).toString('base64'));
@@ -1440,10 +1541,11 @@ describe('vaultBackend', () => {
     );
     await vaultBackend.phone.sent({ job: 'j', sender: 7 });
     await vaultBackend.phone.result({ job: 'j', sender: 7, result: null });
+    await vaultBackend.previewImport('abandon about');
     await vaultBackend.quickUnlockStatus();
     await vaultBackend.quickUnlockEnroll('password2');
     await vaultBackend.quickUnlock();
-    await vaultBackend.quickExportMnemonic();
+    await vaultBackend.quickExportRecoveryPhrase();
     await vaultBackend.quickExportPrivateKey(0);
     await vaultBackend.quickUnlockDisable();
     await vaultBackend.deleteVault('password2');
@@ -1452,6 +1554,8 @@ describe('vaultBackend', () => {
     await accounts.meta();
     await accounts.active();
     await accounts.addMnemonic('n');
+    await accounts.previewPath("m/44'/60'/0'/0/2");
+    await accounts.addAtPath('n', "m/44'/60'/0'/0/2");
     await accounts.addRemote({ address: '0xB' });
     await accounts.recordAddressCheck('ledger', 1, true);
     await accounts.setActive(0);

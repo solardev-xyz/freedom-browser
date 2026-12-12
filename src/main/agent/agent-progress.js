@@ -91,6 +91,11 @@ const OPERATION_PROGRESS = Object.freeze({
     intent: 'Closing a page',
     completed: 'Closed a page',
   },
+  [OPERATIONS.READ_MARKDOWN]: {
+    effect: ACTIVITY_EFFECTS.OBSERVED,
+    intent: 'Reading a site-provided Markdown source',
+    completed: 'Read a site-provided Markdown source',
+  },
   [OPERATIONS.SNAPSHOT]: {
     effect: ACTIVITY_EFFECTS.OBSERVED,
     intent: 'Reading the current page',
@@ -1047,6 +1052,7 @@ function activityProgress(operation, receipt = {}) {
       [OPERATIONS.GET_TAB]: ['Checking', 'Checked'],
       [OPERATIONS.FOCUS_TAB]: ['Switching to', 'Switched to'],
       [OPERATIONS.CLOSE_TAB]: ['Closing', 'Closed'],
+      [OPERATIONS.READ_MARKDOWN]: ['Reading Markdown from', 'Read Markdown from'],
       [OPERATIONS.SNAPSHOT]: ['Reading', 'Read'],
       [OPERATIONS.SCREENSHOT]: ['Looking at', 'Looked at'],
       [OPERATIONS.NAVIGATE]: ['Navigating to', 'Navigated to'],
@@ -1908,7 +1914,9 @@ function buildAgentOutcomeFromReceipts(activity, status, error, options = {}) {
     kind: 'recovery',
     verification: counts.successful ? 'partial' : 'none',
     tone: 'danger',
-    headline: providerPresentation ? 'Model connection failed' : 'Agent stopped before completion',
+    headline: providerPresentation?.category === PROVIDER_FAILURE_CATEGORIES.TOOLS_UNSUPPORTED
+      ? 'Choose a compatible model'
+      : providerPresentation ? 'Model connection failed' : 'Agent stopped before completion',
     detail: `${failureExplanation} ${browserState}${destinationNote}`.trim(),
     ...(providerPresentation?.technicalDetails && {
       technicalDetails: providerPresentation.technicalDetails,
@@ -1919,7 +1927,7 @@ function buildAgentOutcomeFromReceipts(activity, status, error, options = {}) {
       : providerPresentation?.nextStep || 'You can safely try the task again.',
     retrySafety: retryNeedsReview ? 'review' : 'safe',
     canRetry: !retryNeedsReview && providerPresentation?.recovery === 'transient',
-    ...(providerPresentation?.category === PROVIDER_FAILURE_CATEGORIES.MODEL_UNAVAILABLE && {
+    ...([PROVIDER_FAILURE_CATEGORIES.MODEL_UNAVAILABLE, PROVIDER_FAILURE_CATEGORIES.TOOLS_UNSUPPORTED].includes(providerPresentation?.category) && {
       providerAction: 'choose_model',
     }),
     counts,

@@ -141,7 +141,7 @@ describe('preload', () => {
       beeApiEnv: 'http://127.0.0.1:1700',
     });
 
-    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledTimes(30);
+    expect(contextBridge.exposeInMainWorld).toHaveBeenCalledTimes(32);
     expect(Object.keys(exposures)).toEqual([
       'nodeConfig',
       'internalPages',
@@ -165,7 +165,9 @@ describe('preload', () => {
       'networks',
       'payments',
       'tokens',
+      'passkeys',
       'sitePermissions',
+      'screenShare',
       'externalProtocol',
       'pagePrompts',
       'dappPermissions',
@@ -201,6 +203,14 @@ describe('preload', () => {
       [exposures.electronAPI, 'awaitSwarmProbe', ['probe-1'], IPC.BZZ_AWAIT_PROBE, [{ id: 'probe-1' }]],
       [exposures.electronAPI, 'cancelSwarmProbe', ['probe-1'], IPC.BZZ_CANCEL_PROBE, [{ id: 'probe-1' }]],
       [exposures.electronAPI, 'getPlatform', [], IPC.WINDOW_GET_PLATFORM, []],
+      [exposures.electronAPI, 'getSwipeNavigation', [], IPC.WINDOW_GET_SWIPE_NAVIGATION, []],
+      [
+        exposures.electronAPI,
+        'awaitSwipeScrollEnd',
+        [7],
+        IPC.WINDOW_AWAIT_SWIPE_SCROLL_END,
+        [7],
+      ],
       [exposures.electronAPI, 'getActiveProfile', [], IPC.PROFILE_GET_ACTIVE, []],
       [exposures.electronAPI, 'listProfiles', [], IPC.PROFILE_LIST, []],
       [
@@ -518,12 +528,16 @@ describe('preload', () => {
       [exposures.swarmManifest, 'get', ['origin.eth'], IPC.SWARM_MANIFEST_GET, ['origin.eth']],
       [exposures.swarmManifest, 'useIndividual', ['origin.eth', 'feeds'], IPC.SWARM_MANIFEST_USE_INDIVIDUAL, [{ origin: 'origin.eth', capability: 'feeds' }]],
       [exposures.swarmManifest, 'disconnect', ['origin.eth'], IPC.SWARM_MANIFEST_DISCONNECT, ['origin.eth']],
+      [exposures.passkeys, 'respondToChooser', [{ id: 3, credentialId: 'cred' }], IPC.PASSKEYS_CHOOSER_RESPONSE, [{ id: 3, credentialId: 'cred' }]],
       [exposures.sitePermissions, 'respondToPrompt', [{ id: 1, decision: 'allow', remember: true }], IPC.PERMISSIONS_PROMPT_RESPONSE, [{ id: 1, decision: 'allow', remember: true }]],
       [exposures.sitePermissions, 'getForOrigin', ['https://example.com'], IPC.PERMISSIONS_GET_FOR_ORIGIN, ['https://example.com']],
       // #366: the chrome popover's Remove is window-scoped — main reads the
       // marker here and resolves the window itself from the IPC sender.
       [exposures.sitePermissions, 'revoke', ['https://example.com', 'camera'], IPC.PERMISSIONS_REVOKE, ['https://example.com', 'camera', { scope: 'window' }]],
       [exposures.sitePermissions, 'revokeOrigin', ['https://example.com'], IPC.PERMISSIONS_REVOKE_ORIGIN, ['https://example.com', { scope: 'window' }]],
+      [exposures.screenShare, 'listSources', [5, 'window'], IPC.SCREEN_SHARE_LIST_SOURCES, [{ id: 5, kind: 'window' }]],
+      [exposures.screenShare, 'respond', [5, 'screen:1:0', true], IPC.SCREEN_SHARE_RESPOND, [{ id: 5, sourceId: 'screen:1:0', audio: true }]],
+      [exposures.screenShare, 'openSystemSettings', [5], IPC.SCREEN_SHARE_OPEN_SYSTEM_SETTINGS, [{ id: 5 }]],
       [exposures.externalProtocol, 'openFromAddressBar', ['magnet:?xt=a'], IPC.EXTERNAL_PROTOCOL_OPEN_FROM_ADDRESS_BAR, ['magnet:?xt=a']],
       [exposures.payments, 'getRecent', [{ limit: 10 }], IPC.PAYMENTS_GET_RECENT, [{ limit: 10 }]],
       [exposures.payments, 'getById', [7], IPC.PAYMENTS_GET_BY_ID, [7]],
@@ -580,6 +594,9 @@ describe('preload', () => {
       [exposures.electronAPI, 'minimizeWindow', [], IPC.WINDOW_MINIMIZE, []],
       [exposures.electronAPI, 'maximizeWindow', [], IPC.WINDOW_MAXIMIZE, []],
       [exposures.electronAPI, 'toggleFullscreen', [], IPC.WINDOW_TOGGLE_FULLSCREEN, []],
+      [exposures.electronAPI, 'toggleToolbarsHidden', [], IPC.WINDOW_TOGGLE_TOOLBARS_HIDDEN, []],
+      [exposures.electronAPI, 'revealEdgeBar', [], IPC.WINDOW_REVEAL_EDGE_BAR, []],
+      [exposures.electronAPI, 'foldEdgeBar', [], IPC.WINDOW_REVEAL_EDGE_BAR, [false]],
       [exposures.electronAPI, 'newWindow', [], IPC.WINDOW_NEW, []],
       [
         exposures.electronAPI,
@@ -716,6 +733,14 @@ describe('preload', () => {
         [{ id: 1, origin: 'https://example.com', keys: ['camera'], guestId: 7 }],
       ],
       [
+        exposures.passkeys,
+        'onChooserRequest',
+        IPC.PASSKEYS_CHOOSER_REQUEST,
+        [{ id: 3, relyingPartyId: 'a.test', accounts: [{ credentialId: 'c' }], guestId: 7 }],
+        [{ id: 3, relyingPartyId: 'a.test', accounts: [{ credentialId: 'c' }], guestId: 7 }],
+      ],
+      [exposures.passkeys, 'onChooserCancel', IPC.PASSKEYS_CHOOSER_CANCEL, [{ id: 3 }], [{ id: 3 }]],
+      [
         exposures.sitePermissions,
         'onPromptCancel',
         IPC.PERMISSIONS_PROMPT_CANCEL,
@@ -731,6 +756,11 @@ describe('preload', () => {
       ],
       [exposures.electronAPI, 'onUpdateState', 'update:state', [{ status: 'downloading', percent: 42 }], [{ status: 'downloading', percent: 42 }]],
       [exposures.sitePermissions, 'onChanged', IPC.PERMISSIONS_CHANGED, [{}], [{}]],
+      [exposures.screenShare, 'onPickerOpen', IPC.SCREEN_SHARE_PICKER_OPEN, [{ id: 5, guestId: 7, origin: 'https://meet.example.com' }], [{ id: 5, guestId: 7, origin: 'https://meet.example.com' }]],
+      [exposures.screenShare, 'onPickerClose', IPC.SCREEN_SHARE_PICKER_CLOSE, [{ id: 5 }], [{ id: 5 }]],
+      [exposures.screenShare, 'onTabShared', IPC.SCREEN_SHARE_TAB_SHARED, [{ guestId: 7 }], [{ guestId: 7 }]],
+      [exposures.screenShare, 'onTabUnshared', IPC.SCREEN_SHARE_TAB_UNSHARED, [{ guestId: 7 }], [{ guestId: 7 }]],
+      [exposures.screenShare, 'onBlocked', IPC.SCREEN_SHARE_BLOCKED, [{ origin: 'https://meet.example.com', guestId: 7 }], [{ origin: 'https://meet.example.com', guestId: 7 }]],
       [exposures.githubBridge, 'onProgress', IPC.GITHUB_BRIDGE_PROGRESS, [{ step: 'cloning' }], [{ step: 'cloning' }]],
       [exposures.serviceRegistry, 'onUpdate', IPC.SERVICE_REGISTRY_UPDATE, [{ ant: { mode: 'bundled' } }], [{ ant: { mode: 'bundled' } }]],
       [exposures.publishSetup, 'onState', IPC.SWARM_SETUP_STATE, [{ readiness: { ok: true } }], [{ readiness: { ok: true } }]],

@@ -39,11 +39,31 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('window:fullscreen-changed', handler);
     return () => ipcRenderer.removeListener('window:fullscreen-changed', handler);
   },
+  toggleToolbarsHidden: () => ipcRenderer.send('window:toggle-toolbars-hidden'),
+  onToolbarsHiddenChanged: (callback) => {
+    const handler = (_event, isToolbarsHidden, nativeDrag) =>
+      callback(isToolbarsHidden === true, nativeDrag === true);
+    ipcRenderer.on('window:toolbars-hidden-changed', handler);
+    return () => ipcRenderer.removeListener('window:toolbars-hidden-changed', handler);
+  },
+  revealEdgeBar: () => ipcRenderer.send('window:reveal-edge-bar'),
+  foldEdgeBar: () => ipcRenderer.send('window:reveal-edge-bar', false),
+  dragEdgeBar: (phase) => ipcRenderer.send('window:edge-bar-drag', phase),
+  onEdgeBarChanged: (callback) => {
+    const handler = (_event, revealed) => callback(revealed === true);
+    ipcRenderer.on('window:edge-bar-changed', handler);
+    return () => ipcRenderer.removeListener('window:edge-bar-changed', handler);
+  },
   newWindow: () => ipcRenderer.send('window:new'),
   newPrivateWindow: () => ipcRenderer.send('window:new-private'),
+  newTorWindow: () => ipcRenderer.send('window:new-tor'),
   openUrlInNewWindow: (url) => ipcRenderer.send('window:new-with-url', url),
   showAbout: () => ipcRenderer.send('app:show-about'),
   getPlatform: () => ipcRenderer.invoke('window:get-platform'),
+  // { twoFinger } — whether a two-finger swipe past a page's edge navigates (#980).
+  getSwipeNavigation: () => ipcRenderer.invoke('window:get-swipe-navigation'),
+  awaitSwipeScrollEnd: (webContentsId) =>
+    ipcRenderer.invoke('window:await-swipe-scroll-end', webContentsId),
   // Synchronous copy of process.platform for renderer/platform-init.js, which
   // must tag <html> before first paint (getPlatform() resolves too late for
   // layout that differs per OS, e.g. the macOS traffic-light spacer).
@@ -724,6 +744,9 @@ contextBridge.exposeInMainWorld('tor', {
   getStatus: () => ipcRenderer.invoke('tor:getStatus'),
   checkBinary: () => ipcRenderer.invoke('tor:checkBinary'),
   getVersion: () => ipcRenderer.invoke('tor:getVersion'),
+  // An .onion address the user typed or opened: turns Tor on and starts it
+  // (#1248).
+  startForOnion: () => ipcRenderer.invoke('tor:start-for-onion'),
   onStatusUpdate: (callback) => {
     const handler = (_event, value) => callback(value);
     ipcRenderer.on('tor:statusUpdate', handler);
@@ -755,15 +778,15 @@ contextBridge.exposeInMainWorld('serviceRegistry', {
 });
 
 contextBridge.exposeInMainWorld('identity', {
-  hasVault: () => ipcRenderer.invoke('identity:has-vault'),
-  isUnlocked: () => ipcRenderer.invoke('identity:is-unlocked'),
   getStatus: () => ipcRenderer.invoke('identity:get-status'),
   getVaultMeta: () => ipcRenderer.invoke('identity:get-vault-meta'),
   generateMnemonic: (strength = 256) => ipcRenderer.invoke('identity:generate-mnemonic', strength),
   createVault: (password, strength = 256, userKnowsPassword = true) =>
     ipcRenderer.invoke('identity:create-vault', password, strength, userKnowsPassword),
-  importMnemonic: (password, mnemonic, userKnowsPassword = true) =>
-    ipcRenderer.invoke('identity:import-mnemonic', password, mnemonic, userKnowsPassword),
+  importMnemonic: (password, mnemonic, userKnowsPassword = true, options) =>
+    ipcRenderer.invoke('identity:import-mnemonic', password, mnemonic, userKnowsPassword, options),
+  previewImport: (mnemonic, options) =>
+    ipcRenderer.invoke('identity:preview-import', mnemonic, options),
   unlock: (password) => ipcRenderer.invoke('identity:unlock', password),
   lock: () => ipcRenderer.invoke('identity:lock'),
   injectAll: (radicleAlias = 'FreedomBrowser', force = false) =>
@@ -822,6 +845,8 @@ contextBridge.exposeInMainWorld('wallet', {
   getActiveIndex: () => ipcRenderer.invoke('wallet:get-active-index'),
   setActiveWallet: (index) => ipcRenderer.invoke('wallet:set-active-wallet', index),
   createDerivedWallet: (name) => ipcRenderer.invoke('wallet:create-derived-wallet', name),
+  previewWalletAtPath: (path) => ipcRenderer.invoke('wallet:preview-wallet-at-path', path),
+  addWalletAtPath: (name, path) => ipcRenderer.invoke('wallet:add-wallet-at-path', name, path),
   renameWallet: (index, newName) => ipcRenderer.invoke('wallet:rename-wallet', index, newName),
   deleteWallet: (index) => ipcRenderer.invoke('wallet:delete-wallet', index),
   getActiveAddress: () => ipcRenderer.invoke('wallet:get-active-address'),
@@ -1050,6 +1075,26 @@ contextBridge.exposeInMainWorld('tokens', {
 // it (#1040). A page's chain reads are main's (freedom-core design 0011);
 // the settings page reads only whether a key is set.
 
+// Passkey chooser (#5): main asks this window to choose among a site's
+// passkeys; src/renderer/lib/passkey-chooser-ui.js shows it.
+contextBridge.exposeInMainWorld('passkeys', {
+  // ({id, relyingPartyId, accounts: [{credentialId, name, displayName}],
+  // guestId}); shown only while the requesting tab is active.
+  onChooserRequest: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('passkeys:chooser-request', handler);
+    return () => ipcRenderer.removeListener('passkeys:chooser-request', handler);
+  },
+  // Main withdrew a chooser ({id}): the tab navigated or closed.
+  onChooserCancel: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('passkeys:chooser-cancel', handler);
+    return () => ipcRenderer.removeListener('passkeys:chooser-cancel', handler);
+  },
+  // Answer: {id, credentialId} with one of the offered ids, or null to cancel.
+  respondToChooser: (response) => ipcRenderer.invoke('passkeys:chooser-response', response),
+});
+
 // Site permissions (web permission prompts). The chrome renderer shows
 // the anchored prompt + the address-bar indicator; both live here.
 contextBridge.exposeInMainWorld('sitePermissions', {
@@ -1098,6 +1143,46 @@ contextBridge.exposeInMainWorld('sitePermissions', {
   // (persisted from a normal window, partition-only from a private one);
   // main resolves which window from the IPC sender.
   allowPopups: (origin) => ipcRenderer.invoke('popups:allow-site', origin),
+});
+
+// Screen sharing (#951): the picker a site's getDisplayMedia() opens in this
+// window. Main sends {id, guestId, origin, audio: {tab, screen}, platform};
+// the picker lists one pane at a time ('tab' | 'window' | 'screen') and
+// answers with a listed source id, or null to cancel.
+contextBridge.exposeInMainWorld('screenShare', {
+  onPickerOpen: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:picker-open', handler);
+    return () => ipcRenderer.removeListener('screen-share:picker-open', handler);
+  },
+  // Main ended the request without a pick ({id}): the tab navigated or closed.
+  onPickerClose: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:picker-close', handler);
+    return () => ipcRenderer.removeListener('screen-share:picker-close', handler);
+  },
+  // A page asked through getUserMedia's chromeMediaSource and was stopped
+  // ({origin, guestId}).
+  onBlocked: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:blocked', handler);
+    return () => ipcRenderer.removeListener('screen-share:blocked', handler);
+  },
+  // A tab in this window is being shared ({guestId}), or no longer is.
+  onTabShared: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:tab-shared', handler);
+    return () => ipcRenderer.removeListener('screen-share:tab-shared', handler);
+  },
+  onTabUnshared: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('screen-share:tab-unshared', handler);
+    return () => ipcRenderer.removeListener('screen-share:tab-unshared', handler);
+  },
+  listSources: (id, kind) => ipcRenderer.invoke('screen-share:list-sources', { id, kind }),
+  respond: (id, sourceId, audio) =>
+    ipcRenderer.invoke('screen-share:respond', { id, sourceId, audio }),
+  openSystemSettings: (id) => ipcRenderer.invoke('screen-share:open-system-settings', { id }),
 });
 
 // External-protocol URLs typed into the address bar (magnet:, mailto:, …).

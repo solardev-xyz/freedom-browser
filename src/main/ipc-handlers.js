@@ -12,11 +12,32 @@ const {
   nativeImage,
   webContents,
   ClipboardItem,
+  session,
 } = require('electron');
 const { URL } = require('url');
 const path = require('path');
 const { activeBzzBases } = require('./state');
 const { fetchBuffer, fetchToFile } = require('./http-fetch');
+
+// Save Image and Copy Image fetch the image again, through the window's own
+// session as the page's request went: its proxy and gates apply, streamed to
+// disk for a save and capped for the clipboard. http-fetch.js's Node stack
+// goes out outside any session: from a Tor window, from the user's own IP
+// address (#473); for an `.onion` image elsewhere, past the `.onion` routing
+// and gate, handing the name to the system resolver (#1248). The sender is
+// the window's chrome, so a private or Tor window's session is found by its
+// partition. A private window without one is refused.
+const CLIPBOARD_IMAGE_MAX_BYTES = 50 * 1024 * 1024;
+
+function fetchSessionFor(sender) {
+  const partition = getPartitionForWebContents(sender);
+  if (partition) return session.fromPartition(partition);
+  if (isPrivateWebContents(sender) || isTorWebContents(sender)) {
+    throw new Error("The window's session wasn't found");
+  }
+  if (!session?.defaultSession) throw new Error("The window's session wasn't found");
+  return session.defaultSession;
+}
 const { success, failure, validateWebContentsId } = require('./ipc-contract');
 const IPC = require('../shared/ipc-channels');
 const { normalizeSocksEndpoint } = require('../shared/socks-endpoint');
@@ -31,13 +52,24 @@ const { getActiveProfile, validateProfileDeletionForActiveApp } = require('./pro
 // design 0013, PRF-4; profile-manager.js).
 const profileManager = require('./profile-manager');
 const { openOrFocusProfile } = require('./profile-launcher');
-const { isPrivateWebContents } = require('./private/private-windows');
+const {
+  isPrivateWebContents,
+  isTorWebContents,
+  getPartitionForWebContents,
+} = require('./private/private-windows');
 const { readProfileFocusAck, requestProfileQuitAsync } = require('./profile-focus-handoff');
 const { isProfileLocked } = require('./profile-lock');
 const { withCoreGate } = require('./core/core-gate');
 const { withIpfsGate } = require('./ipfs/ipfsd-gate');
 const { withRadicleGate } = require('./radicle/radicled-gate');
 const { relaunchArgs } = require('./launch-urls');
+const {
+  toggleToolbarsHidden,
+  revealEdgeBar,
+  foldEdgeBarFromChrome,
+  dragEdgeBar,
+} = require('./browser-fullscreen');
+const { awaitScrollEnd, getSwipeNavigationState } = require('./swipe-navigation');
 
 // Bzz content probes, keyed by probe id. Each entry exposes a promise that
 // resolves to the probe outcome. Entries survive until BZZ_AWAIT_PROBE
@@ -742,8 +774,13 @@ function registerBaseIpcHandlers(callbacks = {}) {
   // Each probe is split across start/await/cancel so the renderer can
   // obtain the id before the probe settles (enabling mid-flight cancel
   // from the stop button / next navigation).
-  ipcMain.handle(IPC.BZZ_START_PROBE, (_event, payload = {}) => {
+  ipcMain.handle(IPC.BZZ_START_PROBE, (event, payload = {}) => {
     const { hash, path } = payload;
+    // TOR WINDOW GUARD (#473): the probe asks the user's own Swarm node,
+    // outside Tor, and a Tor window doesn't open Swarm content.
+    if (isTorWebContents(event?.sender)) {
+      return failure('TOR_WINDOW', "Swarm content doesn't open in Tor windows");
+    }
     if (typeof hash !== 'string' || !hash) {
       return failure('INVALID_HASH', 'Missing hash');
     }
@@ -835,6 +872,28 @@ function registerBaseIpcHandlers(callbacks = {}) {
     return process.platform;
   });
 
+  // Asked at the start of each two-finger swipe past a page's edge (#980),
+  // so a change to "Swipe between pages" applies without a restart.
+  ipcMain.handle(IPC.WINDOW_GET_SWIPE_NAVIGATION, () => getSwipeNavigationState());
+
+  // After a two-finger swipe navigates, the chrome waits for that tab's scroll
+  // to be over before it takes another swipe from it. Only for a tab of the
+  // asking window: a page could otherwise keep listeners on other tabs.
+  ipcMain.handle(IPC.WINDOW_AWAIT_SWIPE_SCROLL_END, (event, webContentsId) => {
+    if (!validateWebContentsId(webContentsId)) return null;
+    let contents;
+    try {
+      contents = webContents.fromId(webContentsId);
+    } catch {
+      return null;
+    }
+    if (!contents || contents.isDestroyed?.()) return null;
+    if (!Number.isInteger(event?.sender?.id) || contents.hostWebContents?.id !== event.sender.id) {
+      return null;
+    }
+    return awaitScrollEnd(contents);
+  });
+
   // Which window-manager buttons the desktop expects (GNOME defaults to
   // close-only). Returns null off-GNOME/non-Linux so the caller shows all three.
   ipcMain.handle(IPC.WINDOW_GET_BUTTON_LAYOUT, async () => {
@@ -873,6 +932,26 @@ function registerBaseIpcHandlers(callbacks = {}) {
     }
   });
 
+  ipcMain.on(IPC.WINDOW_TOGGLE_TOOLBARS_HIDDEN, (event) => {
+    const win = event.sender.getOwnerBrowserWindow();
+    if (win) toggleToolbarsHidden(win);
+  });
+
+  // `false` folds it (honoured on a Wayland session only, see
+  // browser-fullscreen.js); anything else reveals it.
+  ipcMain.on(IPC.WINDOW_REVEAL_EDGE_BAR, (event, reveal) => {
+    const win = event.sender.getOwnerBrowserWindow();
+    if (!win) return;
+    if (reveal === false) foldEdgeBarFromChrome(win);
+    else revealEdgeBar(win);
+  });
+
+  ipcMain.on(IPC.WINDOW_EDGE_BAR_DRAG, (event, phase) => {
+    if (!['start', 'move', 'end'].includes(phase)) return;
+    const win = event.sender.getOwnerBrowserWindow();
+    if (win) dragEdgeBar(win, phase);
+  });
+
   ipcMain.on(IPC.WINDOW_NEW, () => {
     if (callbacks.onNewWindow) {
       callbacks.onNewWindow();
@@ -887,6 +966,17 @@ function registerBaseIpcHandlers(callbacks = {}) {
   // sender through the private registry so the guard holds whatever the
   // renderer sends.
   ipcMain.on(IPC.WINDOW_NEW_WITH_URL, (event, url) => {
+    // TOR WINDOW GUARD (#473): asked from a Tor window, the link opens in
+    // another Tor window, never on a session outside Tor. Checked first: a
+    // Tor window is a private window too.
+    if (isTorWebContents(event?.sender)) {
+      if (callbacks.onNewTorWindow) {
+        callbacks.onNewTorWindow(url);
+      } else {
+        log.warn('[tor-window] no Tor-window factory — dropping window:new-with-url');
+      }
+      return;
+    }
     if (isPrivateWebContents(event?.sender)) {
       if (callbacks.onNewPrivateWindow) {
         callbacks.onNewPrivateWindow(url);
@@ -909,11 +999,21 @@ function registerBaseIpcHandlers(callbacks = {}) {
     }
   });
 
+  ipcMain.on(IPC.WINDOW_NEW_TOR, () => {
+    if (callbacks.onNewTorWindow) {
+      callbacks.onNewTorWindow();
+    }
+  });
+
   // Sync: a webview preload asks (before any page script runs) whether it
   // lives inside a private window, to gate wallet provider injection.
   // PRIVATE MODE GUARD (providers): consumer is src/main/webview-preload.js.
   ipcMain.on(IPC.PRIVATE_IS_PRIVATE, (event) => {
     event.returnValue = isPrivateWebContents(event.sender);
+  });
+
+  ipcMain.on(IPC.PRIVATE_IS_TOR, (event) => {
+    event.returnValue = isTorWebContents(event.sender);
   });
 
   ipcMain.on(IPC.APP_SHOW_ABOUT, () => {
@@ -1022,7 +1122,7 @@ function registerBaseIpcHandlers(callbacks = {}) {
         return { success: false, canceled: true };
       }
 
-      await fetchToFile(imageUrl, result.filePath);
+      await fetchToFile(imageUrl, result.filePath, { session: fetchSessionFor(event?.sender) });
       return { success: true, filePath: result.filePath };
     } catch (error) {
       log.error('[context-menu] Failed to save image:', error);
@@ -1076,13 +1176,16 @@ function registerBaseIpcHandlers(callbacks = {}) {
   });
 
   // Copy image to clipboard
-  ipcMain.handle('clipboard:copy-image', async (_event, imageUrl) => {
+  ipcMain.handle('clipboard:copy-image', async (event, imageUrl) => {
     if (!imageUrl) {
       return { success: false, error: 'No image URL provided' };
     }
 
     try {
-      const imageData = await fetchBuffer(imageUrl);
+      const imageData = await fetchBuffer(imageUrl, {
+        session: fetchSessionFor(event?.sender),
+        maxBytes: CLIPBOARD_IMAGE_MAX_BYTES,
+      });
       const image = nativeImage.createFromBuffer(imageData);
 
       if (image.isEmpty()) {

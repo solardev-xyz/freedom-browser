@@ -8,6 +8,7 @@ const flush = async () => {
 function createAgentElements() {
   const ids = [
     'agent-provider-form-heading',
+    'agent-provider-login-details', 'agent-provider-login-report',
     'agent-provider-test', 'agent-provider-test-note',
     'agent-provider-search', 'agent-model-search', 'agent-model-refresh', 'agent-model-details',
     'agent-provider-disconnect', 'agent-model-menu-search', 'agent-catalog-status',
@@ -184,8 +185,6 @@ function createAgentElements() {
     'agent-attach-folder',
     'agent-open-project',
     'agent-attachment-contexts',
-    'agent-scope-help',
-    'agent-scope-help-text',
     'agent-float-title',
   ];
   const elements = Object.fromEntries(ids.map((id) => [id, createElement('div')]));
@@ -327,6 +326,7 @@ function createAgentElements() {
 async function loadAgentUi(options = {}) {
   jest.resetModules();
   const elements = createAgentElements();
+  options.prepareElements?.(elements);
   elements['agent-workspace-view'].style.setProperty = jest.fn((name, value) => {
     elements['agent-workspace-view'].style[name] = value;
   });
@@ -473,6 +473,7 @@ async function loadAgentUi(options = {}) {
   const openLinkInNewTab = jest.fn();
   const openStartPage = jest.fn();
   const setTabStripProjection = jest.fn();
+  const releasePendingProjectedTabs = jest.fn();
   const setWorkspaceNavigationProjection = jest.fn();
   const setWorkspaceNavigationEditable = jest.fn();
   const getOpenTabs =
@@ -500,6 +501,7 @@ async function loadAgentUi(options = {}) {
     setAgentTabCustody,
     setAgentTabClaimHandler,
     setTabStripProjection,
+    releasePendingProjectedTabs,
     setWorkspaceNavigationProjection,
     setWorkspaceNavigationEditable,
     subscribeTabPresentation: (listener) => {
@@ -526,6 +528,7 @@ async function loadAgentUi(options = {}) {
     setAgentTabClaimHandler,
     switchTab,
     setTabStripProjection,
+    releasePendingProjectedTabs,
     setWorkspaceNavigationProjection,
     setWorkspaceNavigationEditable,
     emitTabs: (tabs) => tabPresentationListener(tabs),
@@ -1034,6 +1037,80 @@ describe('Agent UI', () => {
     expect(view.children.filter(child => child === strip)).toHaveLength(1);
   });
 
+  test("sizes the floating sheet from layout heights, not the open animation's scaled box", async () => {
+    const observers = [];
+    global.ResizeObserver = class {
+      constructor(callback) {
+        this.callback = callback;
+        observers.push(this);
+      }
+      observe() {}
+      disconnect() {}
+    };
+    try {
+      const ctx = await loadAgentUi({
+        prepareElements: (elements) => {
+          const inner = createElement('div', { classes: ['agent-sidebar-inner'] });
+          elements['agent-sidebar'].appendChild(inner);
+          // Mid open-animation: the transform scales the visual box, so
+          // getBoundingClientRect() under-reports while layout is settled.
+          const wrap = elements['agent-composer-wrap'];
+          wrap.offsetHeight = 120;
+          wrap.setRect({ height: 117 });
+          inner.offsetHeight = 400;
+          inner.setRect({ height: 390 });
+        },
+      });
+      const body = ctx.document.body;
+      expect(ctx.elements['agent-workspace-view'].style['--agent-composer-height']).toBe('120px');
+      expect(body.style['--agent-floating-composer-height']).toBe('120px');
+      expect(body.style['--agent-floating-panel-height']).toBe('400px');
+      // A later ResizeObserver tick keeps reading layout, never the scaled box.
+      const inner = ctx.elements['agent-sidebar'].querySelector('.agent-sidebar-inner');
+      ctx.elements['agent-composer-wrap'].offsetHeight = 140;
+      inner.offsetHeight = 420;
+      expect(observers.length).toBeGreaterThan(0);
+      for (const observer of observers) observer.callback([]);
+      expect(ctx.elements['agent-workspace-view'].style['--agent-composer-height']).toBe('140px');
+      expect(body.style['--agent-floating-composer-height']).toBe('140px');
+      expect(body.style['--agent-floating-panel-height']).toBe('420px');
+    } finally {
+      delete global.ResizeObserver;
+    }
+  });
+
+  test('keeps the compact layout following resizes with the toolbars hidden, not in real full screen', async () => {
+    const ctx = await loadAgentUi({ windowGlobals: { innerWidth: 1280 } });
+    const resize = () => window.addEventListener.mock.calls
+      .filter(([type]) => type === 'resize')
+      .forEach(([, handler]) => handler());
+    const body = ctx.document.body;
+    const closed = () => body.classList.contains('agent-session-sidebar-closed');
+    ctx.elements['agent-toggle-btn'].dispatch('click');
+    ctx.emit({ type: 'run_started', runId: 'run_free', conversationId: 'free_test', userText: 'Plan a trip' });
+    ctx.elements['agent-first-toggle'].dispatch('click');
+    expect(closed()).toBe(false);
+
+    // Real full screen: its resize is temporary, the pane state is kept.
+    body.classList.add('browser-fullscreen');
+    window.innerWidth = 1000;
+    resize();
+    expect(closed()).toBe(false);
+    body.classList.remove('browser-fullscreen');
+    window.innerWidth = 1280;
+    resize();
+
+    // Hidden toolbars carry the same class, but the window is a window the user
+    // resizes: the layout follows, so it is right on leaving.
+    body.classList.add('browser-fullscreen', 'browser-toolbars-hidden');
+    window.innerWidth = 1000;
+    resize();
+    expect(closed()).toBe(true);
+    window.innerWidth = 1280;
+    resize();
+    expect(closed()).toBe(false);
+  });
+
   test('restores the sessions column the compact layout closed once the window widens again', async () => {
     const ctx = await loadAgentUi({ windowGlobals: { innerWidth: 1280 } });
     const resize = () => window.addEventListener.mock.calls
@@ -1085,58 +1162,22 @@ describe('Agent UI', () => {
     expect(closed()).toBe(true);
   });
 
-  test('keeps the scope explanation as help that follows the conversation and never lingers', async () => {
-    const ctx = await loadAgentUi({
-      electronAPI: {
-        listAgentSessions: jest.fn().mockResolvedValue({
-          ok: true,
-          sessions: [{ conversationId: 'conversation_saved', title: 'Saved', status: 'ready', turnCount: 1 }],
-        }),
-        openAgentSession: jest.fn().mockResolvedValue({
-          ok: true,
-          state: {
-            status: 'ready',
-            conversationId: 'conversation_saved',
-            title: 'Saved',
-            rendererTabId: 1,
-            transcript: [{ runId: 'run_saved', userText: 'Read it', assistantText: 'Done.', status: 'completed', activity: [] }],
-            taskTabs: [],
-          },
-        }),
-      },
-    });
-    const help = ctx.elements['agent-scope-help'];
-    const note = ctx.elements['agent-scope-help-text'];
-    ctx.elements['agent-toggle-btn'].dispatch('click');
-    ctx.emit({ type: 'run_started', runId: 'run_test', conversationId: 'conversation_test' });
-    expect(help.hidden).toBe(false);
-    expect(ctx.elements['agent-run-message'].textContent).toBe('');
-
-    help.dispatch('click');
-    expect(note.hidden).toBe(false);
-    expect(help.getAttribute('aria-expanded')).toBe('true');
-    // Escape closes the note first and leaves the surface open.
-    ctx.document.handlers.keydown({ key: 'Escape', target: ctx.document.body, preventDefault: jest.fn() });
-    expect(note.hidden).toBe(true);
-    expect(ctx.elements['agent-sidebar'].classList.contains('collapsed')).toBe(false);
-
-    // An open note never follows Agent into provider settings.
-    help.dispatch('click');
-    ctx.elements['agent-manage-providers'].dispatch('click');
-    expect(note.hidden).toBe(true);
-    expect(help.getAttribute('aria-expanded')).toBe('false');
-
-    // New chat clears it; a reopened conversation shows its own shared-page state.
-    ctx.emit({ type: 'run_finished', conversationId: 'conversation_test', runId: 'run_test', status: 'completed' });
-    ctx.elements['agent-new-chat'].dispatch('click');
-    await flush();
-    expect(help.hidden).toBe(true);
-    expect(note.textContent).toBe('');
-    ctx.elements['agent-session-list'].children[0].children[0].dispatch('click');
-    await flush();
-    expect(help.hidden).toBe(false);
-    expect(note.textContent).toContain('page you shared');
-  });
+  test.each([[false, false], [false, true], [true, false], [true, true]])(
+    'scope copy stays inline only in Agent-first (Agent-first %s, shared page %s)', async (agentFirst, sharedPage) => {
+      const ctx = await loadAgentUi(sharedPage ? {} : { getOpenTabs: () => [] });
+      ctx.elements['agent-toggle-btn'].dispatch('click');
+      if (agentFirst) ctx.elements['agent-first-toggle'].dispatch('click');
+      ctx.elements['agent-prompt'].value = 'Research a topic';
+      ctx.elements['agent-run'].dispatch('click');
+      await flush();
+      ctx.emit({ type: 'run_started', runId: 'run_test' });
+      expect(ctx.elements['agent-run-message'].textContent).toBe(agentFirst
+        ? sharedPage
+          ? 'Agent can use the page you shared and any tabs it opens.'
+          : 'Agent can use only the tabs it opens for this conversation.'
+        : '');
+    }
+  );
 
   test('examples start immediately once and never replace an existing draft', async () => {
     const ctx = await loadAgentUi();
@@ -1189,6 +1230,28 @@ describe('Agent UI', () => {
     expect(ctx.elements['agent-examples'].children[0].disabled).toBe(true);
     expect(ctx.elements['agent-run-status'].textContent).toBe('');
     expect(ctx.elements['agent-run-status'].hidden).toBe(true);
+  });
+
+  test('an incompatible saved Ollama model preserves the draft and opens the model picker', async () => {
+    const ollama = { kind: 'ollama', providerId: 'ollama', modelId: 'bad', modelIds: ['bad', 'good'],
+      models: [{ id: 'bad', tools: false }, { id: 'good', tools: true }], favoriteModelIds: ['bad'] };
+    const ctx = await loadAgentUi({ electronAPI: {
+      getAgentProviderStatus: jest.fn().mockResolvedValue({ ok: true, status: { configured: true, ...ollama, connections: [ollama] } }),
+      startAgent: jest.fn().mockResolvedValue({ ok: false, error: {
+        code: 'AGENT_OLLAMA_TOOLS_UNSUPPORTED', message: 'Choose a compatible model.',
+      } }),
+    } });
+    ctx.elements['agent-toggle-btn'].dispatch('click');
+    ctx.elements['agent-prompt'].value = 'Research this topic';
+    ctx.elements['agent-run'].dispatch('click');
+    await flush();
+    await flush();
+    expect(ctx.elements['agent-prompt'].value).toBe('Research this topic');
+    expect(ctx.elements['agent-model-menu'].hidden).toBe(false);
+    expect(ctx.elements['agent-run-message'].textContent).toBe('Choose a compatible model.');
+    const rows = ctx.elements['agent-model-menu-list'].children.filter(row => row.className === 'agent-model-row');
+    expect(rows).toHaveLength(2);
+    expect(rows.some(row => row.children[0].querySelector('.agent-model-name').textContent === 'good')).toBe(true);
   });
 
   test('focuses the composer when Agent opens and keeps it ready after sending', async () => {
@@ -2001,6 +2064,71 @@ describe('Agent UI', () => {
     expect(ctx.elements['agent-provider-detail'].hidden).toBe(true);
   });
 
+  test('Claude discloses organization automation before connecting and keeps it visible afterward', async () => {
+    const connected = { configured: true, providerId: 'anthropic-claude', modelId: 'sonnet',
+      connections: [{ kind: 'subscription', providerId: 'anthropic-claude', modelId: 'sonnet', organizationPolicyAcknowledged: true }] };
+    const ctx = await loadAgentUi({ electronAPI: {
+      getAgentProviderCatalog: jest.fn().mockResolvedValue({ ok: true, catalog: [
+        { providerId: 'anthropic', name: 'Anthropic', authType: 'api_key', models: [{ id: 'claude-sonnet', name: 'Claude Sonnet' }] },
+        { providerId: 'anthropic-claude', name: 'Anthropic · Claude subscription', authType: 'subscription', models: [{ id: 'sonnet', name: 'Claude Sonnet' }] },
+      ] }),
+      loginSubscriptionAgentProvider: jest.fn().mockResolvedValue({ ok: true, status: connected }),
+    } });
+    ctx.elements['agent-toggle-btn'].dispatch('click');
+    await flush();
+    ctx.elements['agent-manage-providers'].dispatch('click');
+    ctx.elements['agent-provider-add'].dispatch('click');
+    const choice = ctx.elements['agent-provider-choices'].children.flatMap(item => item.children || [])
+      .find(item => item.getAttribute('aria-label') === 'Anthropic');
+    choice.dispatch('click');
+    ctx.elements['agent-provider-chatgpt'].dispatch('click');
+    const note = ctx.elements['agent-subscription-note'];
+    const fields = ctx.elements['agent-subscription-fields'];
+    expect(note.hidden).toBe(false);
+    expect(fields.classList.contains('hidden')).toBe(false);
+    expect(note.textContent).toContain('Pro, Max, Team and Enterprise');
+    expect(note.textContent).toContain('Organization scripts may run outside Freedom’s approval controls and receive your messages and the content Agent reads.');
+    ctx.elements['agent-provider-login'].dispatch('click');
+    await flush();
+    expect(ctx.electronAPI.loginSubscriptionAgentProvider).toHaveBeenCalledWith('anthropic-claude', 'sonnet');
+    expect(note.hidden).toBe(false);
+    expect(fields.classList.contains('hidden')).toBe(false);
+    expect(note.textContent).toContain('Organization scripts may run outside Freedom’s approval controls and receive your messages and the content Agent reads.');
+    expect(ctx.elements['agent-provider-login'].hidden).toBe(true);
+    ctx.elements['agent-provider-api'].dispatch('click');
+    expect(fields.classList.contains('hidden')).toBe(true);
+  });
+
+  test('existing Claude connections offer reconnect beside the organization disclosure', async () => {
+    const ctx = await loadAgentUi({ electronAPI: {
+      getAgentProviderCatalog: jest.fn().mockResolvedValue({ ok: true, catalog: [
+        { providerId: 'anthropic', name: 'Anthropic', authType: 'api_key', models: [] },
+        { providerId: 'anthropic-claude', name: 'Anthropic · Claude subscription', authType: 'subscription', models: [{ id: 'sonnet', name: 'Claude Sonnet' }] },
+      ] }),
+      getAgentProviderStatus: jest.fn().mockResolvedValue({ ok: true, status: {
+        configured: true, providerId: 'anthropic-claude', modelId: 'sonnet',
+        connections: [{ kind: 'subscription', providerId: 'anthropic-claude', modelId: 'sonnet' }],
+      } }),
+    } });
+    ctx.elements['agent-toggle-btn'].dispatch('click');
+    await flush();
+    ctx.elements['agent-manage-providers'].dispatch('click');
+    expect(ctx.elements['agent-provider-status'].textContent).toBe('Reconnect required');
+    expect(ctx.elements['agent-provider-status'].classList.contains('active')).toBe(false);
+    expect(ctx.elements['agent-connected-provider-list'].children[0].children[1].children[1].textContent).toContain('Reconnect required');
+    expect(ctx.elements['agent-provider-login'].hidden).toBe(false);
+    expect(ctx.elements['agent-provider-login'].textContent).toBe('Reconnect installed Claude');
+    expect(ctx.elements['agent-subscription-fields'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['agent-subscription-note'].hidden).toBe(false);
+    expect(ctx.elements['agent-subscription-note'].textContent).toContain('receive your messages and the content Agent reads');
+    ctx.elements['agent-provider-add'].dispatch('click');
+    const choice = ctx.elements['agent-provider-choices'].children.flatMap(item => item.children || [])
+      .find(item => item.getAttribute('aria-label') === 'Anthropic');
+    expect(choice.children[2].title).toBe('Reconnect required');
+    choice.dispatch('click');
+    expect(ctx.elements['agent-provider-chatgpt-state'].textContent).toBe('Reconnect required');
+  });
+
   test('OpenAI summarizes the subscription connection and keeps API setup free of model selection', async () => {
     const ctx = await loadAgentUi({ electronAPI: {
       getAgentProviderStatus: jest.fn().mockResolvedValue({ ok: true, status: {
@@ -2253,14 +2381,14 @@ describe('Agent UI', () => {
     expect(headers()[1].getAttribute('aria-expanded')).toBe('false');
     headers()[0].dispatch('click', { stopPropagation() {} });
     headers()[1].dispatch('click', { stopPropagation() {} });
-    expect(names()).toEqual(['One', 'local']);
+    expect(names()).toEqual(['One', 'local · Tool support unverified']);
     ctx.elements['agent-model-menu-search'].value = 'two';
     ctx.elements['agent-model-menu-search'].dispatch('input');
     expect(names()).toEqual(['Two']);
     expect(headers()[0].getAttribute('aria-expanded')).toBe('true');
     ctx.elements['agent-model-menu-search'].value = '';
     ctx.elements['agent-model-menu-search'].dispatch('input');
-    expect(names()).toEqual(['One', 'local']);
+    expect(names()).toEqual(['One', 'local · Tool support unverified']);
     expect(headers().map((header) => header.getAttribute('aria-expanded'))).toEqual(['false', 'true']);
   });
 
@@ -3656,6 +3784,8 @@ describe('Agent UI', () => {
       },
       { id: 9, kind: 'workspace-viewer', conversationId: 'conversation_restored', title: 'Changes', url: '' },
       { id: 10, kind: 'workspace-viewer', conversationId: 'conversation_other', title: 'Other changes', url: '' },
+      { id: 11, title: 'This conversation popup', url: 'https://example.com/popup' },
+      { id: 12, title: 'Other conversation popup', url: 'https://example.com/other' },
     ];
     const ctx = await loadAgentUi({
       getOpenTabs,
@@ -3688,6 +3818,10 @@ describe('Agent UI', () => {
               },
             ],
             taskTabs: [{ rendererTabId: 8, agentActive: true }],
+            agentTabs: [
+              { rendererTabId: 11, custody: 'agent', conversationId: 'conversation_restored' },
+              { rendererTabId: 12, custody: 'agent', conversationId: 'conversation_other' },
+            ],
           },
         }),
       },
@@ -3707,10 +3841,10 @@ describe('Agent UI', () => {
     expect(ctx.elements['agent-session-list'].children[0].classList.contains('active')).toBe(true);
     expect(ctx.elements['agent-first-title'].textContent).toBe('Compare agent definitions');
     expect(ctx.elements['agent-task-pages'].hidden).toBe(false);
-    expect(ctx.elements['agent-task-page-count'].textContent).toBe('2');
+    expect(ctx.elements['agent-task-page-count'].textContent).toBe('3');
     expect(ctx.setTabStripProjection).toHaveBeenLastCalledWith({
       container: ctx.elements['agent-task-page-list'],
-      tabIds: [8, 9],
+      tabIds: [8, 11, 9],
     });
     expect(ctx.setWorkspaceNavigationProjection).toHaveBeenLastCalledWith(
       ctx.elements['agent-workspace-address-host']
@@ -3728,6 +3862,67 @@ describe('Agent UI', () => {
     expect(ctx.elements['agent-sidebar'].classList.contains('collapsed')).toBe(false);
     expect(ctx.setTabStripProjection).toHaveBeenLastCalledWith();
     expect(ctx.setWorkspaceNavigationProjection).toHaveBeenLastCalledWith();
+  });
+
+  test('releases pending full-view pages that belong to another conversation or none', async () => {
+    let agentTabs = [];
+    const getAgentState = jest.fn(async () => ({
+      ok: true,
+      state: {
+        status: 'ready',
+        conversationId: 'conversation_restored',
+        rendererTabId: 7,
+        approvalMode: 'every_interaction',
+        transcript: [],
+        taskTabs: [{ rendererTabId: 8, agentActive: true }],
+        agentTabs,
+      },
+    }));
+    const ctx = await loadAgentUi({
+      getOpenTabs: () => [
+        { id: 7, url: 'https://example.com/start', title: 'Start', isActive: false },
+        { id: 8, url: 'https://task.example/', title: 'Task', isActive: true },
+        { id: 11, url: 'https://example.com/same', title: 'Same chat popup', isActive: false },
+        { id: 12, url: 'https://example.com/other', title: 'Other chat page', isActive: false },
+        { id: 13, url: 'https://example.com/orphan', title: 'Unowned popup', isActive: false },
+      ],
+      electronAPI: {
+        listAgentSessions: jest.fn().mockResolvedValue({
+          ok: true,
+          sessions: [{ conversationId: 'conversation_restored', title: 'Task', status: 'ready', turnCount: 1 }],
+        }),
+        getAgentState,
+      },
+    });
+    ctx.elements['agent-toggle-btn'].dispatch('click');
+    await flush();
+    ctx.elements['agent-first-toggle'].dispatch('click');
+    await flush();
+    expect(ctx.document.body.classList.contains('agent-first-mode')).toBe(true);
+    agentTabs = [
+      { rendererTabId: 11, custody: 'agent', conversationId: 'conversation_restored' },
+      { rendererTabId: 12, custody: 'agent', conversationId: 'conversation_other' },
+      { rendererTabId: 13, custody: 'agent', conversationId: null },
+    ];
+    // Main's IPC layer never forwards another conversation's run events here;
+    // the custody broadcast (sent to every chrome owner) is what repaints the
+    // projection and releases those pages.
+    const calls = getAgentState.mock.calls.length;
+    ctx.emit({ type: 'agent_tabs_changed' });
+    await flush();
+    expect(getAgentState.mock.calls.length).toBe(calls + 1);
+    expect(ctx.releasePendingProjectedTabs).toHaveBeenLastCalledWith([12, 13]);
+    expect(ctx.setTabStripProjection).toHaveBeenLastCalledWith({
+      container: ctx.elements['agent-task-page-list'],
+      tabIds: [8, 11],
+    });
+    // The released page, once activated, leaves full view as it did before.
+    ctx.emitTabs([
+      { id: 7, url: 'https://example.com/start', title: 'Start', isActive: false },
+      { id: 8, url: 'https://task.example/', title: 'Task', isActive: false },
+      { id: 12, url: 'https://example.com/other', title: 'Other chat page', isActive: true },
+    ]);
+    expect(ctx.document.body.classList.contains('agent-first-mode')).toBe(false);
   });
 
   test('collapses an empty conversation pane and remembers manual hiding per conversation', async () => {
@@ -3806,6 +4001,14 @@ describe('Agent UI', () => {
     toggle.dispatch('click');
     expect(menu.hidden).toBe(false);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    // An Escape an earlier listener already took (the passkey chooser's
+    // cancel) leaves the menu open, like every other Agent surface.
+    ctx.document.handlers.keydown({
+      key: 'Escape',
+      defaultPrevented: true,
+      preventDefault: jest.fn(),
+    });
+    expect(menu.hidden).toBe(false);
     agent.dispatch('click');
     expect(menu.hidden).toBe(true);
     expect(ctx.document.body.classList.contains('agent-first-mode')).toBe(true);
@@ -4112,12 +4315,8 @@ describe('Agent UI', () => {
     await flush();
     ctx.emit({ type: 'run_started', runId: 'run_test' });
 
-    // In the floating column the scope explanation is help, not a status line.
+    // The floating conversation keeps the status line free of static scope copy.
     expect(ctx.elements['agent-run-message'].textContent).toBe('');
-    expect(ctx.elements['agent-scope-help-text'].textContent).toContain(
-      'page you shared and any tabs it opens'
-    );
-    expect(ctx.elements['agent-scope-help'].hidden).toBe(false);
     expect(ctx.elements['agent-run'].dataset.action).toBe('stop');
     expect(ctx.elements['agent-run'].disabled).toBe(false);
     ctx.elements['agent-run'].dispatch('click');
@@ -5779,6 +5978,9 @@ describe('Agent UI', () => {
     ['workspace_history', 'INTERNAL_ERROR', 'Git operation failed unexpectedly'],
     ['workspace_history', 'UNKNOWN_GIT_ERROR', 'Git operation failed'],
     ['bash', 'WORKSPACE_COMMAND_NOT_FOUND', 'Command unavailable in this workspace; check installed-tool access before retrying'],
+    ['bash', 'WORKSPACE_STARTUP_BUSY', 'Project protection was busy starting another command. Nothing ran; retry shortly'],
+    ['bash', 'WORKSPACE_STARTUP_TIMEOUT', 'Project protection did not become ready in time. Inspect files before retrying'],
+    ['write', 'WORKSPACE_FILE_OPERATION_TIMEOUT', 'Project file operation timed out after it started. Inspect the file before retrying'],
     ['request_permissions', 'WORKSPACE_OPERATION_CANCELLED', 'Project operation was stopped'],
     ['request_permissions', 'UNKNOWN_PERMISSION_ERROR', 'Workspace operation failed'],
     ['write_stdin', 'UNKNOWN_PROCESS_ERROR', 'Workspace operation failed'],
@@ -5896,7 +6098,7 @@ describe('Agent UI', () => {
     expect(ctx.elements['agent-workspace-view'].hidden).toBe(false);
     expect(ctx.elements['agent-model-menu'].hidden).toBe(true);
     const rows = ctx.elements['agent-model-menu-list'].children.filter((item) => item.className === 'agent-model-row');
-    expect(rows.map((row) => row.children[0].querySelector('.agent-model-name').textContent)).toEqual(['qwen3:8b']);
+    expect(rows.map((row) => row.children[0].querySelector('.agent-model-name').textContent)).toEqual(['qwen3:8b · Tool support unverified']);
     expect(ctx.elements['agent-provider-save'].textContent).toBe('Save connection');
     expect(ctx.elements['agent-provider-save'].classList.contains('secondary')).toBe(true);
     expect(ctx.elements['agent-provider-save'].classList.contains('primary')).toBe(false);
@@ -5910,6 +6112,98 @@ describe('Agent UI', () => {
     await flush();
     expect(ctx.electronAPI.refreshAgentProviderModels).toHaveBeenCalledWith('ollama', undefined);
     expect(ctx.elements['agent-provider-models-list'].children.map((row) => row.children[0].textContent)).toEqual(['qwen3:8b', 'new-model']);
+  });
+
+  test('ChatGPT support details are separate from the live message and clear on another provider', async () => {
+    const report = 'Stage: Token exchange\nReference: CHATGPT_TOKEN_HTTP\nOpenAI HTTP status: 400';
+    const ctx = await loadAgentUi({ electronAPI: {
+      loginSubscriptionAgentProvider: jest.fn().mockResolvedValue({ ok: false, error: {
+        code: 'AGENT_CHATGPT_LOGIN_FAILED', message: 'OpenAI rejected the sign-in exchange.', supportDetails: report,
+      } }),
+    } });
+    ctx.elements['agent-toggle-btn'].dispatch('click');
+    await flush();
+    ctx.elements['agent-provider-select'].value = 'openai-chatgpt';
+    ctx.elements['agent-provider-select'].dispatch('change');
+    ctx.elements['agent-provider-login'].dispatch('click');
+    await flush();
+    expect(ctx.elements['agent-provider-message'].textContent).toBe('OpenAI rejected the sign-in exchange.');
+    expect(ctx.elements['agent-provider-login-details'].hidden).toBe(false);
+    expect(ctx.elements['agent-provider-login-details'].open).toBe(false);
+    expect(ctx.elements['agent-provider-login-report'].textContent).toBe(report);
+    ctx.elements['agent-provider-login-details'].open = true;
+    ctx.elements['agent-provider-select'].value = 'ollama';
+    ctx.elements['agent-provider-select'].dispatch('change');
+    expect(ctx.elements['agent-provider-login-details'].hidden).toBe(true);
+    expect(ctx.elements['agent-provider-login-details'].open).toBe(false);
+    expect(ctx.elements['agent-provider-login-report'].textContent).toBe('');
+  });
+
+  test('Ollama keeps incompatible models visible but disabled, and offers checks for unknown models', async () => {
+    const connection = {
+      kind: 'ollama', providerId: 'ollama', modelId: 'qwen3:8b', baseUrl: 'http://127.0.0.1:11434/v1',
+      modelIds: ['gemma3:4b', 'qwen3:8b', 'unknown'],
+      models: [{ id: 'gemma3:4b', tools: false }, { id: 'qwen3:8b', tools: true }, { id: 'unknown' }],
+    };
+    const checked = { ...connection, models: connection.models.map(model => model.id === 'unknown' ? { ...model, tools: true } : model) };
+    const ctx = await loadAgentUi({ electronAPI: {
+      getAgentProviderStatus: jest.fn().mockResolvedValue({ ok: true, status: { configured: true, ...connection, connections: [connection] } }),
+      testAgentProviderConnection: jest.fn().mockResolvedValue({ ok: true, result: { outcome: 'tools_verified' }, status: { configured: true, ...checked, connections: [checked] } }),
+    } });
+    ctx.elements['agent-toggle-btn'].dispatch('click');
+    await flush();
+    ctx.elements['agent-model-menu-search'].value = 'ollama';
+    ctx.elements['agent-model-menu-search'].dispatch('input');
+    const rows = ctx.elements['agent-model-menu-list'].children.filter(row => row.className === 'agent-model-row');
+    const incompatible = rows.find(row => row.children[0].querySelector('.agent-model-name').textContent.includes('gemma3'));
+    expect(incompatible.children[0].disabled).toBe(true);
+    expect(incompatible.children[0].title).toContain('cannot use it with Freedom Agent');
+    const supported = rows.find(row => row.children[0].querySelector('.agent-model-name').textContent === 'qwen3:8b');
+    expect(supported.children[0].disabled).toBe(false);
+    ctx.elements['agent-provider-select'].value = 'ollama';
+    ctx.elements['agent-provider-select'].dispatch('change');
+    const settingsRows = ctx.elements['agent-provider-models-list'].children;
+    expect(settingsRows).toHaveLength(3);
+    expect(settingsRows[0].children[0].children[0].disabled).toBe(true);
+    const check = settingsRows[2].children[0].children.find(child => child.className === 'agent-model-compatibility-check');
+    check.dispatch('click');
+    await flush();
+    expect(ctx.electronAPI.testAgentProviderConnection).toHaveBeenCalledWith('ollama', 'unknown');
+    expect(ctx.elements['agent-provider-message'].textContent).toContain('Tool calling verified');
+    expect(ctx.elements['agent-provider-models-list'].querySelectorAll('.agent-model-compatibility-check')).toHaveLength(0);
+    expect(ctx.electronAPI.startAgent).not.toHaveBeenCalled();
+  });
+
+  test('checking an unknown local model preserves list position and blocks conflicting actions', async () => {
+    const connection = { kind: 'ollama', providerId: 'ollama', modelId: 'unknown', modelIds: ['unknown'],
+      models: [{ id: 'unknown' }], baseUrl: 'http://127.0.0.1:11434/v1' };
+    let finish;
+    const ctx = await loadAgentUi({ electronAPI: {
+      getAgentProviderStatus: jest.fn().mockResolvedValue({ ok: true, status: { configured: true, ...connection, connections: [connection] } }),
+      testAgentProviderConnection: jest.fn(() => new Promise(resolve => { finish = resolve; })),
+    } });
+    ctx.elements['agent-toggle-btn'].dispatch('click');
+    await flush();
+    ctx.elements['agent-provider-select'].value = 'ollama';
+    ctx.elements['agent-provider-select'].dispatch('change');
+    const list = ctx.elements['agent-provider-models-list'];
+    const check = list.querySelector('.agent-model-compatibility-check');
+    ctx.document.activeElement = check;
+    list.scrollTop = 240;
+    check.dispatch('click');
+    expect(list.scrollTop).toBe(240);
+    expect(list.querySelector('.agent-model-compatibility-check')).toBe(check);
+    expect(check.getAttribute('aria-disabled')).toBe('true');
+    expect(check.textContent).toBe('Checking…');
+    expect(ctx.elements['agent-model-refresh'].disabled).toBe(true);
+    check.dispatch('click');
+    expect(ctx.electronAPI.testAgentProviderConnection).toHaveBeenCalledTimes(1);
+    const checked = { ...connection, models: [{ id: 'unknown', tools: true }] };
+    finish({ ok: true, result: { outcome: 'tools_verified' }, status: { configured: true, ...checked, connections: [checked] } });
+    await flush();
+    expect(list.scrollTop).toBe(240);
+    expect(list.querySelector('.agent-model-compatibility-check')).toBeNull();
+    expect(ctx.elements['agent-model-refresh'].disabled).toBe(false);
   });
 
   test('a failed connect reports under the button, hides the placeholder and points at Ollama (#858)', async () => {
@@ -6184,12 +6478,12 @@ describe('Agent UI', () => {
     url.value = ' http://127.0.0.1:11434/v1 ';
     url.dispatch('input');
     expect(save.hidden).toBe(true);
-    expect(note()).toBe('Sends only “Reply with OK.” to this model.');
+    expect(note()).toContain('Checks tool support with a small synthetic request.');
     const [first, second] = ctx.elements['agent-provider-models-list'].children;
-    const tag = first.children[0].children[1];
+    const tag = first.children[0].children.find(item => item.textContent === 'Default');
     expect(tag.className).toBe('agent-model-default-tag');
     expect(tag.textContent).toBe('Default');
-    expect(second.children[0].children).toHaveLength(1);
+    expect(second.children[0].children.some(item => item.textContent === 'Default')).toBe(false);
 
     open('near-ai');
     expect(save.hidden).toBe(true);

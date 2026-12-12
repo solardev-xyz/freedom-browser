@@ -82,9 +82,10 @@ test('until a chain is configured, main performs nothing for the chain thread: n
   const { call } = attached();
   const generation = Number.MAX_SAFE_INTEGER;
   expect(
-    await call('shell.blockscout', {
-      endpoint: 'b1',
-      query: '/v2/x',
+    await call('shell.rpc', {
+      endpoint: 'e1',
+      body: '{}',
+      policy: 'plain',
       max_bytes: 1024,
       generation,
       deadline_ms: 1000,

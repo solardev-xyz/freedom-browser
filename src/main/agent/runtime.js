@@ -210,8 +210,9 @@ function createFreedomAgentRuntime(options = {}) {
   return {
     // The identity core's prompt for a page's connect, signature or send in
     // a tab the agent may hold (freedom-core design 0012, "The Agent's
-    // answer", APB-5): the Agent's sheet decides it, or `{ handled: false }`
-    // for a tab it doesn't hold, which leaves it to the user's prompt. This
+    // answer", APB-5): the Agent's sheet decides it, or the page is refused
+    // in a tab the Agent holds with no run to take it (#1115), or
+    // `{ handled: false }`, which leaves it to main (page-eip1193.js). This
     // is the only route into the service for a page's request. `pageRequest`
     // is main's: the attested key, the signal main aborts when the handle
     // for the sheet's decision closes, and the page's answer.

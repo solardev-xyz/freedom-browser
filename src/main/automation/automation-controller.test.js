@@ -84,6 +84,20 @@ describe('AutomationController', () => {
     expect(adapter.readFrame).not.toHaveBeenCalled();
   });
 
+  test('Markdown reads retain policy authorization and the trusted cancellation signal', async () => {
+    const { controller, authorize } = createController();
+    const adapter = new FakePageAdapter();
+    adapter.readMarkdown = jest.fn(async () => ({ available: true, text: '# Fixture' }));
+    const tabId = controller.registerPage(adapter);
+    const signal = new AbortController().signal;
+    expect(await controller.execute(OPERATIONS.READ_MARKDOWN, { tabId, source: 'site-index' }, { signal })).toMatchObject({ ok: true });
+    expect(adapter.readMarkdown).toHaveBeenCalledWith({ source: 'site-index', signal });
+    authorize.mockResolvedValue({ allowed: false });
+    adapter.readMarkdown.mockClear();
+    expect(await controller.execute(OPERATIONS.READ_MARKDOWN, { tabId })).toMatchObject({ ok: false });
+    expect(adapter.readMarkdown).not.toHaveBeenCalled();
+  });
+
   test('passes validated snapshot windows through the existing policy boundary', async () => {
     const { controller, authorize } = createController();
     const adapter = new FakePageAdapter();
@@ -596,4 +610,18 @@ test('page tool discovery handles an adapter without WebMCP, including workspace
   const tabId = controller.registerPage(new FakePageAdapter());
   const result = await controller.execute(OPERATIONS.LIST_PAGE_TOOLS, { tabId });
   expect(result).toMatchObject({ ok: true, result: { available: false, tools: [] } });
+});
+
+test('custody remains attached to the actual guest across controller instances until explicit takeover', () => {
+  const first = createController().controller;
+  const next = createController().controller;
+  const adapter = new FakePageAdapter(); adapter.webContents = { id: 12 };
+  const firstId = first.registerPage(adapter);
+  const nextId = next.registerPage(adapter);
+  first.setPageAgentCustody(firstId, true);
+  expect(next.isPageAgentCustody(nextId)).toBe(true);
+  next.setPageAgentCustody(nextId, false);
+  expect(first.isPageAgentCustody(firstId)).toBe(false);
+  first.unregisterPage(firstId);
+  expect(first.isPageAgentCustody(firstId)).toBe(false);
 });

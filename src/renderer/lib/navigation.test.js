@@ -149,6 +149,18 @@ const loadNavigationModule = async (options = {}) => {
     }),
     updateActiveTabTitle: jest.fn(),
     updateTabFavicon: jest.fn(),
+    // Mirrors tabs.js#isSameFaviconSite for the http(s) pages these tests
+    // load: same host, same per-site cached icon.
+    isSameFaviconSite: jest.fn((a, b) => {
+      const hostOf = (url) => {
+        try {
+          return new URL(url).host;
+        } catch {
+          return '';
+        }
+      };
+      return hostOf(a) !== '' && hostOf(a) === hostOf(b);
+    }),
     setTabLoading: jest.fn(),
     getTabs: jest.fn(() => tabsRef.list),
     getTabById: jest.fn((tabId) => {
@@ -269,6 +281,9 @@ const loadNavigationModule = async (options = {}) => {
       if (/^bzz:/i.test(raw)) return true;
       return /^[a-fA-F0-9]{64}([a-fA-F0-9]{64})?$/.test(raw.split('/')[0]);
     }),
+    isOnionAddress: jest.fn((input) =>
+      /^(?:https?:\/\/)?[a-z0-9.-]+\.onion(?::\d+)?(?:[/?#]|$)/i.test((input || '').trim())
+    ),
     formatRadicleUrl: jest.fn((input) => {
       if (!input.startsWith('rad://')) return null;
       return {
@@ -1105,6 +1120,8 @@ describe('navigation', () => {
 
     ctx.elements.addressInput.value = 'https://recorded.example';
     ctx.activeRef.tab.title = 'Recorded Title';
+    // tabs.js commits the page the tab is on at did-navigate.
+    ctx.activeRef.tab.url = 'https://loaded.example';
 
     ctx.tabsMocks.webviewEventHandler('did-stop-loading', {
       url: 'https://loaded.example',
@@ -1299,6 +1316,67 @@ describe('navigation', () => {
       });
 
       expect(ctx.electronAPI.fetchFaviconWithKey).not.toHaveBeenCalled();
+    });
+
+    // A slow icon fetch can land after the tab has gone on to another site:
+    // painting it then put the old site's icon on the new site's tab.
+    test('an icon that lands after the tab left for another site is not painted', async () => {
+      const ctx = await loadNavigationModule();
+      await ctx.mod.initNavigation();
+      await flushMicrotasks();
+      let finishFetch;
+      ctx.electronAPI.fetchFaviconWithKey.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishFetch = resolve;
+        })
+      );
+      ctx.activeRef.tab.url = 'https://shop.example/item';
+
+      await finishLoad(ctx, {
+        displayUrl: 'https://shop.example/item',
+        pageUrl: 'https://shop.example/item',
+      });
+      await reportFavicon(ctx, {
+        pageUrl: 'https://shop.example/item',
+        iconUrl: 'https://shop.example/icon.png',
+      });
+      ctx.tabsMocks.updateTabFavicon.mockClear();
+      ctx.activeRef.tab.url = 'https://elsewhere.example/';
+      finishFetch('data:image/png;base64,shop');
+      await flushMicrotasks();
+
+      expect(ctx.tabsMocks.updateTabFavicon).not.toHaveBeenCalled();
+    });
+
+    test('an icon that lands while the tab is on another page of the site is painted', async () => {
+      const ctx = await loadNavigationModule();
+      await ctx.mod.initNavigation();
+      await flushMicrotasks();
+      let finishFetch;
+      ctx.electronAPI.fetchFaviconWithKey.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishFetch = resolve;
+        })
+      );
+      ctx.activeRef.tab.url = 'https://shop.example/item';
+
+      await finishLoad(ctx, {
+        displayUrl: 'https://shop.example/item',
+        pageUrl: 'https://shop.example/item',
+      });
+      await reportFavicon(ctx, {
+        pageUrl: 'https://shop.example/item',
+        iconUrl: 'https://shop.example/icon.png',
+      });
+      ctx.tabsMocks.updateTabFavicon.mockClear();
+      ctx.activeRef.tab.url = 'https://shop.example/cart';
+      finishFetch('data:image/png;base64,shop');
+      await flushMicrotasks();
+
+      expect(ctx.tabsMocks.updateTabFavicon).toHaveBeenCalledWith(
+        ctx.activeRef.tab.id,
+        'https://shop.example/item'
+      );
     });
 
     test('a report for a tab that no longer exists is ignored', async () => {
@@ -1697,6 +1775,54 @@ describe('navigation', () => {
   // blocklist, and only a scheme the OS has a handler for). Anything main
   // declines re-enters the ordinary pipeline once — which, with the URL
   // helpers mocked here, ends in the search fallback.
+  // #1248: an .onion address the user asked for turns Tor on and starts it
+  // while Tor isn't running; main's gate holds the load back meanwhile. A
+  // page-driven load, a re-run or a load into a given tab doesn't.
+  describe('an .onion address while Tor is not running', () => {
+    const ONION = 'http://exampleonionaddressxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.onion/';
+    const load = async (torStatus = 'stopped') => {
+      const ctx = await loadNavigationModule();
+      await ctx.mod.initNavigation();
+      await flushMicrotasks();
+      ctx.state.currentTorStatus = torStatus;
+      global.window.tor = { startForOnion: jest.fn(() => Promise.resolve({})) };
+      return ctx;
+    };
+
+    test('a typed or bookmarked address starts Tor, and still loads', async () => {
+      const ctx = await load();
+      ctx.mod.loadTarget(ONION, null, null, { commitsAddressBar: true });
+      expect(global.window.tor.startForOnion).toHaveBeenCalledTimes(1);
+      expect(ctx.activeRef.tab.webview.loadURL).toHaveBeenCalledWith(ONION);
+
+      ctx.mod.loadTarget('exampleonionaddressxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.onion');
+      expect(global.window.tor.startForOnion).toHaveBeenCalledTimes(2);
+    });
+
+    test('an onion address with a port is not taken for an external scheme', async () => {
+      const ctx = await load();
+      global.window.externalProtocol = { openFromAddressBar: jest.fn() };
+      ctx.mod.loadTarget('exampleonion.onion:8080/x', null, null, { commitsAddressBar: true });
+      expect(global.window.externalProtocol.openFromAddressBar).not.toHaveBeenCalled();
+      expect(global.window.tor.startForOnion).toHaveBeenCalledTimes(1);
+    });
+
+    test('nothing else starts it', async () => {
+      const ctx = await load();
+      const webview = ctx.activeRef.tab.webview;
+      ctx.mod.loadTarget(ONION, null, null, { pageInitiated: true });
+      ctx.mod.loadTarget(ONION, null, null, { continuesNavigation: true });
+      ctx.mod.loadTarget(ONION, null, null, { keepsAddressBarEdit: true });
+      ctx.mod.loadTarget(ONION, null, webview);
+      ctx.mod.loadTarget('https://example.com/', null, null, { commitsAddressBar: true });
+      expect(global.window.tor.startForOnion).not.toHaveBeenCalled();
+
+      const running = await load('running');
+      running.mod.loadTarget(ONION, null, null, { commitsAddressBar: true });
+      expect(global.window.tor.startForOnion).not.toHaveBeenCalled();
+    });
+  });
+
   describe('address bar external-protocol URLs', () => {
     const load = async (result) => {
       const ctx = await loadNavigationModule();

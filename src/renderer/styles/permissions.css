@@ -121,6 +121,19 @@
   color: #ffffff;
 }
 
+/* Passkey chooser (#5): the prompt's panel, a row per passkey (ui-list-row)
+   and a Cancel button (ui-button). */
+.passkey-chooser-site {
+  font-weight: 600;
+}
+
+.passkey-chooser-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-bottom: var(--space-3);
+}
+
 /* Address-bar indicator: shown when the current site holds recorded
    permission decisions. Sits left of the bookmark button; shifts over
    when the GitHub-bridge button is also visible. */

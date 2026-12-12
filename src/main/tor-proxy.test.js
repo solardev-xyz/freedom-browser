@@ -26,6 +26,20 @@ describe('buildOnionPacScript', () => {
     expect(find('http://sub.abc.onion/', 'sub.abc.onion')).toContain('SOCKS5 127.0.0.1:9150');
   });
 
+  test('routes a fully qualified .onion host (trailing dot) through it too (#1248)', () => {
+    const find = compilePac(pac);
+    expect(find('http://abc.onion./', 'abc.onion.')).toContain('SOCKS5 127.0.0.1:9150');
+    expect(find('wss://ABC.ONION./ws', 'ABC.ONION.')).toContain('SOCKS5 127.0.0.1:9150');
+    expect(find('https://example.com./', 'example.com.')).toBe('DIRECT');
+  });
+
+  test('strips every trailing dot, so `abc.onion..` cannot go DIRECT (#1248)', () => {
+    const find = compilePac(pac);
+    expect(find('http://abc.onion../', 'abc.onion..')).toContain('SOCKS5 127.0.0.1:9150');
+    expect(find('http://abc.onion.../', 'abc.onion...')).toContain('SOCKS5 127.0.0.1:9150');
+    expect(find('https://example.com../', 'example.com..')).toBe('DIRECT');
+  });
+
   test('returns DIRECT for clearnet hosts', () => {
     const find = compilePac(pac);
     expect(find('https://example.com/', 'example.com')).toBe('DIRECT');
@@ -73,5 +87,32 @@ describe('applyOnionProxy / clearOnionProxy', () => {
   test('no-ops gracefully when session has no setProxy', async () => {
     await expect(applyOnionProxy(null, '127.0.0.1:9150')).resolves.toBeUndefined();
     await expect(clearOnionProxy({})).resolves.toBeUndefined();
+  });
+});
+
+describe('Tor window proxy (#473)', () => {
+  const { buildTorWindowProxyConfig, applyTorWindowProxy } = require('./tor-proxy');
+
+  test('sends everything, loopback included, to SOCKS5 with no fallback', () => {
+    expect(buildTorWindowProxyConfig('127.0.0.1:9150')).toEqual({
+      mode: 'fixed_servers',
+      proxyRules: 'socks5://127.0.0.1:9150',
+      proxyBypassRules: '<-loopback>',
+    });
+  });
+
+  test('applies it and closes connections made before', async () => {
+    const session = {
+      setProxy: jest.fn().mockResolvedValue(undefined),
+      forceReloadProxyConfig: jest.fn().mockResolvedValue(undefined),
+      closeAllConnections: jest.fn().mockResolvedValue(undefined),
+    };
+    await applyTorWindowProxy(session, '127.0.0.1:9150');
+    expect(session.setProxy).toHaveBeenCalledWith(buildTorWindowProxyConfig('127.0.0.1:9150'));
+    expect(session.closeAllConnections).toHaveBeenCalled();
+  });
+
+  test('throws without a session, so the window is refused rather than opened unrouted', async () => {
+    await expect(applyTorWindowProxy(null, '127.0.0.1:9150')).rejects.toThrow();
   });
 });

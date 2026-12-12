@@ -1,0 +1,3 @@
+- Looking for your existing Swarm storage takes seconds again for a wallet with history, instead of most of an hour ([#596](https://github.com/solardev-xyz/freedom-browser/issues/596))
+  - Blockscout, which let two independent sources agree on a wallet's whole history, has blocked automated clients since 2026-11-06, so Freedom no longer uses it
+  - The whole history now comes from one Gnosis Chain server, unverified. A search of recent blocks that several servers have answered before is still checked by them: when they disagree or are unreachable, Freedom waits and tries again instead of taking one server's word

@@ -29,6 +29,10 @@ The built-in start page offers a dismissible AI invitation while AI is off.
 Dismissal is saved for that profile and survives restart; Settings remains
 available. Private windows and custom homepages do not show this invitation.
 
+The “What can AI see?” link beside **Enable AI features** opens the
+[Agent privacy guide](user/ai-what-it-sees.md); the start-page setup banner links
+to the same explanation.
+
 ## Node Endpoints
 
 Freedom automatically manages node connections per profile. In a **packaged build**, the default profile's managed endpoints start at:
@@ -149,6 +153,14 @@ Strict has two exceptions: the provider's own hostname is looked up through the 
 The providers are Quad9 (`https://dns.quad9.net/dns-query`, which refuses known malware and phishing domains), Cloudflare (`https://cloudflare-dns.com/dns-query`) and Mullvad (`https://dns.mullvad.net/dns-query`), or **Custom**: any `https://` DNS-over-HTTPS address, optionally with the RFC 8484 `{?dns}` variable. A change applies at once, with no restart. The profile's `settings.json` keeps the choice as `secureDnsMode` (`automatic`, `secure` or `off`), `secureDnsProvider` and `secureDnsCustomTemplate`; only the Settings page may change them.
 
 It applies to everything Chromium's network stack looks up, in every window, private ones too: pages, internal pages, downloads, favicons, updates, an external IPFS gateway and ENS CCIP-Read gateways. The requests the main process makes with Node's own stack still use the system's DNS — Ethereum and Gnosis RPC providers (ENS lookups included), the chain list, Freedom Agent's AI providers and the GitHub bridge — and so do the bundled nodes. See [Features → Secure DNS](features.md#settings--ui) for what it does and doesn't hide.
+
+## Third-party cookies
+
+**Settings → Privacy and security → Cookies → Block third-party cookies** is on by default. The profile's `settings.json` keeps it as `blockThirdPartyCookies` (`true` or `false`; any other value counts as `true`), and only the Settings page may change it.
+
+Freedom blocks them with Chromium's `--test-third-party-cookie-phaseout` switch, which Electron reads once at launch, so a change takes effect after a restart. The switch only works while third-party storage is partitioned (Chromium's `ThirdPartyStoragePartitioning` feature, on by default): with blocking on, Freedom takes that feature out of a `--disable-features` list it was launched with, and logs that it did.
+
+Electron offers no per-site exception. A site's Storage Access API request (`document.requestStorageAccess()`) is refused, as before: granting it would tell the site it has access while its cookies stay blocked.
 
 ## Home Page
 

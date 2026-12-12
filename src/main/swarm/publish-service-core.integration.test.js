@@ -3,7 +3,7 @@
  * calls", Uploads, Bounds, SWM-8's Done-when and the 2026-11-28 amendment;
  * the SWM-6 to SWM-9 plan's PR 8.3): the IPC handlers of publish-service.js
  * and stamp-service.js as production registers them (the build's own hello,
- * the real freedom-cored 0.43.0, main's executor), against a node on
+ * the real freedom-cored 0.44.0, main's executor), against a node on
  * loopback.
  *
  * - **The IPC cases:** each `shell` case of the pinned core's

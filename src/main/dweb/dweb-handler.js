@@ -68,6 +68,7 @@ const { errorPage } = require('./error-page');
 const { STRICT_MESSAGES } = require('./verify-plan');
 const { dwebVerifier } = require('../core/dweb-verify');
 const { acquireDwebFetch, fenceDwebSession } = require('./fetch-admission');
+const { labelMarkdownDocument } = require('../lib/gateway-response-headers');
 const { redactForLog, redactUrlForLog } = require('../private/private-log-context');
 
 /** The longest request URL, and the most header text, in UTF-16 units. */
@@ -182,7 +183,15 @@ async function handleDwebRequest(request, options) {
     options.backend.release?.();
   };
   try {
-    return await handle(request, options, release);
+    const response = await handle(request, options, release);
+    if (!navigationLike(request)) return response;
+    // A Markdown file is given a type the tab renders (#1035). After the
+    // plan's operations, so a small untyped one on IPFS is `small_text`'s
+    // text/plain by now, which the tab renders at a .md path all the same.
+    return labelMarkdownDocument(response, {
+      url: request.url,
+      headers: new Headers(request.headers || {}),
+    });
   } catch (err) {
     release();
     throw err;
