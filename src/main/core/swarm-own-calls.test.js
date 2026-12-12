@@ -41,7 +41,7 @@ const path = require('path');
 const { CoreError } = require('./core-client');
 const { MAX_PAYLOAD } = require('./frame');
 const { paramParts } = require('./swarm-grammar');
-const { writeTyped } = require('./swarm-typed');
+const { readPlain, writeTyped } = require('./swarm-typed');
 const {
   ENTRY_MAX_BYTES,
   ENTRY_TOO_LARGE_MESSAGE,
@@ -134,8 +134,9 @@ const A_TAG = Object.freeze({
   done: true,
 });
 // The node's own members where it sent them (core #673's `relay` and
-// `stampedChunks` among them), and the site that funds the batch (`fundedBy`).
-const BATCH_RAW = ['exists', 'propagating', 'batchTTL', 'relay', 'stampedChunks', 'fundedBy'];
+// `stampedChunks` among them). The site that funds the batch (`fundedBy`)
+// is always there.
+const BATCH_RAW = ['exists', 'propagating', 'batchTTL', 'relay', 'stampedChunks'];
 /** A value of another type than `value`'s. */
 const otherType = (value) => (typeof value === 'string' ? 1 : 'x');
 const without = (object, key) => {
@@ -462,6 +463,46 @@ describe('the answer, read strictly', () => {
     }
   });
 
+  // #1445's core half: `fundedBy` is always there, null or the funding
+  // site's key as the core keeps a claim. Missing, or no such key, the
+  // batch is refused, never read as the node wallet's.
+  test("swarm.stamps' fundedBy: null or a site's permission key, never missing", () => {
+    const read = (batch) => readOwnAnswer('swarm.stamps', resultOf([batch]), {});
+    for (const fundedBy of [
+      null,
+      'https://storage.example',
+      'http://localhost:8787',
+      'https://storage.example:8443',
+      'myapp.eth',
+      'shop.tez',
+      `bzz://${'ab'.repeat(32)}`,
+      'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi',
+    ]) {
+      expect(read({ ...A_BATCH, fundedBy })).toEqual([{ ...A_BATCH, fundedBy }]);
+    }
+    for (const fundedBy of [
+      undefined,
+      '',
+      'not an origin',
+      'storage.example',
+      'https://storage.example/',
+      'https://storage.example/path',
+      'HTTPS://Storage.example',
+      'https://user@storage.example',
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'bzz://myapp.eth',
+      'MyApp.eth',
+      ' https://storage.example',
+      7,
+      true,
+      {},
+    ]) {
+      const batch = fundedBy === undefined ? without(A_BATCH, 'fundedBy') : { ...A_BATCH, fundedBy };
+      expect(() => read(batch)).toThrow(INTERNAL);
+    }
+  });
+
   test("swarm.upload_status' result is exactly normalizeTag's: a member missing, one more, or one of another type is internal", () => {
     const read = (tag) => readOwnAnswer('swarm.upload_status', resultOf(tag), { tag_uid: 101 });
     const plain = without(A_TAG, 'reference');
@@ -492,8 +533,9 @@ describe('the answer, read strictly', () => {
         ['swarm.stamps', 'swarm.upload_status'].includes(c.method)
       );
       expect(cases.length).toBeGreaterThanOrEqual(9);
-      // The reference's batches, without the node's own members the core adds.
-      const mapped = (batch) => BATCH_RAW.reduce(without, batch);
+      // The reference's batches, without the node's own members the core
+      // adds, nor the funding site, the core's own.
+      const mapped = (batch) => [...BATCH_RAW, 'fundedBy'].reduce(without, batch);
       for (const c of cases) {
         const [step] = c.steps;
         let read;
@@ -504,9 +546,16 @@ describe('the answer, read strictly', () => {
         } catch (err) {
           read = { error: err.message, internal: err instanceof CoreError };
         }
-        const expected = step.reference.error
-          ? { error: step.reference.error.message, internal: false }
-          : { result: step.reference.result };
+        // Before the core's #1445 half no recorded batch has `fundedBy`:
+        // such an answer is refused, never read as the node wallet's.
+        const answered = step.reference.error ? null : readPlain(step.answer.result_typed);
+        const batches = Array.isArray(answered) ? answered : answered ? [answered] : [];
+        const unfunded =
+          c.method === 'swarm.stamps' && batches.some((batch) => !Object.hasOwn(batch, 'fundedBy'));
+        let expected;
+        if (step.reference.error) expected = { error: step.reference.error.message, internal: false };
+        else if (unfunded) expected = { error: expect.stringContaining('swarm.stamps'), internal: true };
+        else expected = { result: step.reference.result };
         expect({ id: c.id, read }).toEqual({ id: c.id, read: expected });
       }
     }

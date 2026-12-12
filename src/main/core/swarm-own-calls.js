@@ -84,6 +84,7 @@ const { SWARM_DEADLINE_MS, idleWatchdogMs, isIdleMethod, watchdogMs } = require(
 const { rowFor } = require('./swarm-grammar');
 const { INLINE_BYTES, TypedFormError, readPlain } = require('./swarm-typed');
 const { swarmIoPool } = require('./swarm-io-pool');
+const { isDwebNameHost, normalizeOrigin } = require('../../shared/origin-utils');
 
 const SHELL = Object.freeze({ caller: 'shell' });
 const HEX = /^[0-9a-f]+$/;
@@ -403,13 +404,40 @@ function shaped(value, required, optional) {
 }
 
 /**
+ * A site that funds a batch, as the core keeps a storage claim: the key of
+ * the page that added it, a Swarm permission key (origin-utils.js
+ * `normalizeOrigin` of its PageContext origin), already in that normal
+ * form. A page's key is a serialized web origin (`http:` or `https:`,
+ * exactly WHATWG URL's `origin`), a dweb name (ENS, Tezos), or a `bzz:`,
+ * `ipfs:` or `ipns:` origin; main's #1416 lets any of them hold the storage
+ * grant (only its sign-in is for web origins alone). Anything else (empty,
+ * a path, another scheme, a name in capitals, text) is no key the core
+ * keeps.
+ */
+function isFundingOrigin(value) {
+  if (!isString(value) || value === '' || normalizeOrigin(value) !== value) return false;
+  if (/^https?:\/\//.test(value)) {
+    try {
+      return new URL(value).origin === value;
+    } catch {
+      return false;
+    }
+  }
+  if (/^(bzz|ipfs|ipns):\/\/[^/?#\s:@]+$/.test(value)) return true;
+  return !/[\s/?#:@]/.test(value) && isDwebNameHost(value);
+}
+
+/**
  * A `swarm.stamps` batch (fc-swarm-provider `shell_stamps.rs`
  * `batch_value`): the core's normalized batch fields (sizes in bytes, the
- * duration in seconds), as numbers and strings, then the node's own
- * `exists`, `propagating` and `batchTTL` where it sent them, its `relay`
- * where a string and its `stampedChunks` where a non-negative safe integer
- * (freedom-core #673), and the site that funds it, `fundedBy`, an origin or
- * null.
+ * duration in seconds), as numbers and strings, and the site that funds
+ * it, `fundedBy`, always there (#1445's core half): a funding origin, or
+ * null for a batch no site added. Then the node's own `exists`,
+ * `propagating` and `batchTTL` where it sent them, its `relay` where a
+ * string and its `stampedChunks` where a non-negative safe integer
+ * (freedom-core #673). A batch without `fundedBy` is refused: read as
+ * null, a site's batch would show as the node wallet's, with the controls
+ * that pay for it.
  */
 const BATCH = Object.freeze({
   batchID: isBatchId,
@@ -427,6 +455,7 @@ const BATCH = Object.freeze({
   remainingSize: isNumber,
   theoreticalSize: isNumber,
   duration: isNumber,
+  fundedBy: (value) => value === null || isFundingOrigin(value),
 });
 const BATCH_RAW = Object.freeze({
   exists: isBoolean,
@@ -434,7 +463,6 @@ const BATCH_RAW = Object.freeze({
   batchTTL: isNumber,
   relay: isString,
   stampedChunks: (value) => Number.isSafeInteger(value) && value >= 0,
-  fundedBy: (value) => value === null || isString(value),
 });
 
 /**
