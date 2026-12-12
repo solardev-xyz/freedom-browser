@@ -84,7 +84,7 @@ const { SWARM_DEADLINE_MS, idleWatchdogMs, isIdleMethod, watchdogMs } = require(
 const { rowFor } = require('./swarm-grammar');
 const { INLINE_BYTES, TypedFormError, readPlain } = require('./swarm-typed');
 const { swarmIoPool } = require('./swarm-io-pool');
-const { isDwebNameHost, normalizeOrigin } = require('../../shared/origin-utils');
+const { isPageKey } = require('../page/page-documents');
 
 const SHELL = Object.freeze({ caller: 'shell' });
 const HEX = /^[0-9a-f]+$/;
@@ -405,26 +405,14 @@ function shaped(value, required, optional) {
 
 /**
  * A site that funds a batch, as the core keeps a storage claim: the key of
- * the page that added it, a Swarm permission key (origin-utils.js
- * `normalizeOrigin` of its PageContext origin), already in that normal
- * form. A page's key is a serialized web origin (`http:` or `https:`,
- * exactly WHATWG URL's `origin`), a dweb name (ENS, Tezos), or a `bzz:`,
- * `ipfs:` or `ipns:` origin; main's #1416 lets any of them hold the storage
- * grant (only its sign-in is for web origins alone). Anything else (empty,
- * a path, another scheme, a name in capitals, text) is no key the core
- * keeps.
+ * the page that added it, which the core stores as the page's PageContext
+ * origin, verbatim. Any key main attests for a page (page-documents.js
+ * `isPageKey`) may hold the storage grant, so any may come back; anything
+ * else (empty, a path, a name not in its normal form, text) is no key the
+ * core keeps.
  */
 function isFundingOrigin(value) {
-  if (!isString(value) || value === '' || normalizeOrigin(value) !== value) return false;
-  if (/^https?:\/\//.test(value)) {
-    try {
-      return new URL(value).origin === value;
-    } catch {
-      return false;
-    }
-  }
-  if (/^(bzz|ipfs|ipns):\/\/[^/?#\s:@]+$/.test(value)) return true;
-  return !/[\s/?#:@]/.test(value) && isDwebNameHost(value);
+  return isString(value) && isPageKey(value);
 }
 
 /**

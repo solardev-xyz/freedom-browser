@@ -464,10 +464,12 @@ describe('the answer, read strictly', () => {
   });
 
   // #1445's core half: `fundedBy` is always there, null or the funding
-  // site's key as the core keeps a claim. Missing, or no such key, the
-  // batch is refused, never read as the node wallet's.
-  test("swarm.stamps' fundedBy: null or a site's permission key, never missing", () => {
+  // site's key as the core keeps a claim: any key page-documents.js attests
+  // for a page (`isPageKey`). Missing, or no such key, the batch is
+  // refused, never read as the node wallet's.
+  test("swarm.stamps' fundedBy: null or a page's attested key, never missing", () => {
     const read = (batch) => readOwnAnswer('swarm.stamps', resultOf([batch]), {});
+    const WEB3 = `web3://0x${'00'.repeat(19)}01`;
     for (const fundedBy of [
       null,
       'https://storage.example',
@@ -475,8 +477,16 @@ describe('the answer, read strictly', () => {
       'https://storage.example:8443',
       'myapp.eth',
       'shop.tez',
+      'name.box',
       `bzz://${'ab'.repeat(32)}`,
       'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi',
+      'ipns://k51qzi5uqu5dlvj2baxnqndepeb86cbk3ng7n3i46uzyxzyqj2xjonzllnv0v8',
+      // A DNS name bound to an IPNS document.
+      'example.com',
+      'storage.example',
+      'rad://z123abc',
+      WEB3,
+      `${WEB3}:100`,
     ]) {
       expect(read({ ...A_BATCH, fundedBy })).toEqual([{ ...A_BATCH, fundedBy }]);
     }
@@ -484,7 +494,7 @@ describe('the answer, read strictly', () => {
       undefined,
       '',
       'not an origin',
-      'storage.example',
+      'Example.COM',
       'https://storage.example/',
       'https://storage.example/path',
       'HTTPS://Storage.example',
@@ -494,6 +504,9 @@ describe('the answer, read strictly', () => {
       'bzz://myapp.eth',
       'MyApp.eth',
       ' https://storage.example',
+      'rad://z123abc/tree',
+      `${WEB3}:1`,
+      'ens://myapp.eth',
       7,
       true,
       {},
