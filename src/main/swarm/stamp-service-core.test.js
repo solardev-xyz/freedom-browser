@@ -205,6 +205,23 @@ test("the core's error, or an answer that isn't a list, fails the handler", asyn
  * a case that scripts the reply's text (what `JSON.stringify` can't write:
  * `-0`, `1e3`, escapes, repeated keys), that text as `JSON.parse` reads it.
  */
+/**
+ * The site that added a batch with swarm_addBatch, as the core reads it for
+ * a batch's `fundedBy` (#1445's `findStorageBatchOrigin`): the case's live
+ * grant records first, in the file's order, then its parked claims; a
+ * record's batches are its storage grant's, else its own (`record?.storage
+ * ?.batches || record?.batches`). Null when nothing claims the batch. The
+ * key is bee-js's batch id, 64 lowercase hex digits.
+ */
+function fundedByOf(world, batchId) {
+  const claimant = (records) =>
+    Object.entries(records || {}).find(([, record]) => {
+      const batches = record?.storage?.batches || record?.batches;
+      return Boolean(batches) && typeof batches === 'object' && Object.hasOwn(batches, batchId);
+    })?.[0];
+  return claimant(world.grants) ?? claimant(world.parked) ?? null;
+}
+
 function nodeStamps(node) {
   if (node.stamps) return node.stamps.stamps;
   const rule = node.rules.find((r) => r.match.method === 'GET' && r.match.path === '/stamps');
@@ -223,14 +240,14 @@ testIfVectors(
       const raw = nodeStamps(c.world.node);
       const answered = readPlain(step.answer.result_typed);
       const fromCore = answered.map((batch) => normalizeCoreBatch(batch, now));
-      // The vectors' reference batches, with the node's own entries.
-      // No case funds a batch yet: `fundedBy` comes with the core's store
-      // in its swarm.stamps cases (#1445's main half, still to land).
+      // The vectors' reference batches, with the node's own entries, each
+      // funded by the site whose claim holds it (#1445's main half, still
+      // to land in the reference, reads it from the same records).
       const fromReference = step.reference.result.map((batch, i) => ({
         ...normalizeBatch(batch, raw[i]),
         expiresApprox:
           batch.duration > 0 ? new Date(now + batch.duration * 1000).toISOString() : null,
-        fundedBy: null,
+        fundedBy: fundedByOf(c.world, batch.batchID),
       }));
       expect({ id: c.id, stamps: fromCore }).toEqual({ id: c.id, stamps: fromReference });
     }
