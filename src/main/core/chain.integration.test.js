@@ -777,4 +777,47 @@ describeIfChain("chain data's executors with the real freedom-cored", () => {
     expect(direct).toMatchObject({ source: 'direct', verified: false });
     expect(isVerifiedEvidence(direct)).toBe(false);
   });
+
+  // freedom-core #665 (cored 0.44.0): each RPC entry names the provider it
+  // reaches, and a chain that names one for some entries and not the others
+  // is refused whole, since one left out would count as a provider of its
+  // own. chain-config.js names one for every entry.
+  test("main's snapshot, two URLs at one provider among it, is one the core takes; a mix it refuses", async () => {
+    const { buildChainSnapshot, ChainReferences } = require('./chain-config');
+    const { call } = await start();
+    const urls = [`${rpc.base}/`, `${rpc.base}/?second`, 'https://other.example'];
+    const registry = {
+      getAllNetworks: () => ({
+        1: {
+          name: 'Ethereum',
+          access: { readOrder: ['quorum', 'direct'], broadcastOrder: ['direct'] },
+          quorum: { k: 2, m: 2, timeoutMs: 5000 },
+        },
+      }),
+      getEndpoints: (_chainId, role) => (role === 'rpc' ? urls : []),
+      getEndpointSources: () => [],
+      getEndpointSourceList: () => [],
+    };
+    const built = buildChainSnapshot(new ChainReferences(), {
+      registry,
+      myotis: { NETWORKS: new Map(), isReady: () => false },
+    });
+    const [chain] = built.chains;
+    // One loopback node behind two URLs: one provider.
+    expect(chain.rpc.map((e) => e.provider)).toEqual([0, 0, 1]);
+    const { generations } = await call('chain.configure', built);
+    expect(generations['1']).toBeGreaterThan(0);
+
+    const mixed = {
+      ...chain,
+      rpc: chain.rpc.map((e, i) => (i === 0 ? { ...e, provider: undefined } : e)),
+    };
+    const err = await call('chain.configure', { chains: [mixed] }).catch((e) => e);
+    expect(err).toMatchObject({ code: 'invalid_argument', message: 'Invalid parameters' });
+    // Unnamed throughout, as an older main sends it: taken.
+    const none = { ...chain, rpc: chain.rpc.map((e) => ({ ...e, provider: undefined })) };
+    await expect(call('chain.configure', { chains: [none] })).resolves.toHaveProperty(
+      'generations'
+    );
+  });
 });

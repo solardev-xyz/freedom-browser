@@ -497,6 +497,30 @@ describeIfBinary('naming with the real freedom-cored', () => {
     await expect(driver.invalidateTezos('alice.tez')).resolves.toBeUndefined();
   });
 
+  // freedom-core #665 (cored 0.44.0): each RPC entry names the provider it
+  // reaches, and a snapshot that names one for some entries and not the
+  // others is refused, since one left out would count as a provider of its
+  // own. naming-config.js names one for every entry.
+  test("main's snapshot, two URLs at one provider among it, is one the core takes; a mix it refuses", async () => {
+    endpoints = [RPC[0], `${RPC[0]}/`, ...RPC.slice(1)];
+    const { config } = await start(failing);
+    const sent = jest.spyOn(client, 'requestTo');
+    await config.configure();
+    const configure = sent.mock.calls.find(([, method]) => method === 'naming.configure');
+    const [gen, , params, context] = configure;
+    expect(params.rpc.map((e) => e.provider)).toEqual([0, 0, 1, 2]);
+    // Taken: the core answered it.
+    await expect(sent.mock.results[sent.mock.calls.indexOf(configure)].value).resolves.toBeTruthy();
+
+    const mixed = {
+      ...params,
+      rpc: params.rpc.map((e, i) => (i === 1 ? { endpoint: e.endpoint } : e)),
+    };
+    await expect(client.requestTo(gen, 'naming.configure', mixed, context)).rejects.toMatchObject({
+      code: 'invalid_argument',
+    });
+  });
+
   test("replies over one frame reach the core in fragments, and each one's credit comes back", async () => {
     const { driver } = await start(failing);
     const gen = client.current;

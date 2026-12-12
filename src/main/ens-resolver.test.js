@@ -274,9 +274,13 @@ describe('IPC handlers', () => {
     // Logged without it too, before the log is written: the persistent log
     // and the diagnostics buffer (which cuts URLs, not keys) get the same.
     expect(mockLog.error).toHaveBeenCalledTimes(3);
-    const logged = mockLog.error.mock.calls.flat().map((arg) => String(arg?.stack || arg?.message || arg));
+    const logged = mockLog.error.mock.calls
+      .flat()
+      .map((arg) => String(arg?.stack || arg?.message || arg));
     expect(logged.join('\n')).not.toContain(mockStoredKey);
-    expect(logged.filter((text) => text.includes('node said: invalid key [key redacted]'))).toHaveLength(3);
+    expect(
+      logged.filter((text) => text.includes('node said: invalid key [key redacted]'))
+    ).toHaveLength(3);
   });
 
   // #473: a Tor window doesn't look names up, since the RPC providers are
@@ -306,7 +310,9 @@ describe('IPC handlers', () => {
       };
       const answer = await handlerFor(IPC.ENS_RESOLVE)(normalEvent, { name: 'x.eth' });
       expect(answer.error).toBe('RPC error (details withheld)');
-      expect(mockLog.error.mock.calls).toEqual([['[ens] resolution error', 'RPC error (details withheld)']]);
+      expect(mockLog.error.mock.calls).toEqual([
+        ['[ens] resolution error', 'RPC error (details withheld)'],
+      ]);
     } finally {
       mockRegistry.withoutApiKeys = withoutApiKeys;
     }
@@ -494,9 +500,12 @@ describe('configuration sources', () => {
     expect(getEffectiveRpcEndpoints()).toEqual(['https://B.example', 'https://a.example']);
   });
 
-  test('the effective RPC pool keeps each provider once, by its first URL (#1094)', () => {
+  // Every URL stays, each once: the core's ENS quorum counts each provider
+  // once by the numbers naming-config.js sends, and its single-source path
+  // can fail over to a second URL at one provider (#1097).
+  test('the effective RPC pool keeps every URL at a provider', () => {
     delete process.env.ETH_RPC;
-    mockRegistry.getEndpoints.mockReturnValue([
+    const urls = [
       'https://a.example/v2/one',
       'https://a.example/',
       'https://a.example/v2/two',
@@ -505,22 +514,12 @@ describe('configuration sources', () => {
       'https://lb.drpc.live/ethereum/key',
       'https://eth.drpc.org',
       'https://b.example',
-    ]);
-    expect(getEffectiveRpcEndpoints()).toEqual([
-      'https://a.example/v2/one',
-      'http://127.0.0.1:8545',
-      'https://lb.drpc.live/ethereum/key',
-      'https://b.example',
-    ]);
+    ];
+    mockRegistry.getEndpoints.mockReturnValue(urls);
+    expect(getEffectiveRpcEndpoints()).toEqual(urls);
 
-    // ETH_RPC stands for its provider.
     process.env.ETH_RPC = 'http://[::1]:8545';
-    expect(getEffectiveRpcEndpoints()).toEqual([
-      'http://[::1]:8545',
-      'https://a.example/v2/one',
-      'https://lb.drpc.live/ethereum/key',
-      'https://b.example',
-    ]);
+    expect(getEffectiveRpcEndpoints()).toEqual(['http://[::1]:8545', ...urls]);
   });
 
   describe('the direct candidate', () => {
@@ -601,8 +600,14 @@ describe('configuration sources', () => {
     test.each([
       // Without Myotis in the saved order (its toggle is off), Colibri's
       // slot is the quorum alone: the substitution must not turn Myotis on.
-      [['colibri', 'direct'], ['quorum', 'direct']],
-      [['direct', 'colibri'], ['direct', 'quorum']],
+      [
+        ['colibri', 'direct'],
+        ['quorum', 'direct'],
+      ],
+      [
+        ['direct', 'colibri'],
+        ['direct', 'quorum'],
+      ],
       [['quorum', 'colibri'], ['quorum']],
       [['colibri'], ['quorum']],
       // With Myotis on, the slot gets Myotis and then the quorum.
