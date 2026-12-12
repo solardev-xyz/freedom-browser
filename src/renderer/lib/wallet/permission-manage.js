@@ -38,6 +38,7 @@ let swarmPermsPublishToggle;
 let swarmPermsFeedsToggle;
 let swarmPermsSigningToggle;
 let swarmPermsMessagingToggle;
+let swarmPermsStorageToggle;
 let swarmPermsManifestSection;
 let swarmPermsManifestList;
 let swarmPermsIdentitySelector;
@@ -97,6 +98,7 @@ export function initPermissionManage() {
   swarmPermsFeedsToggle = document.getElementById('swarm-perms-feeds-toggle');
   swarmPermsSigningToggle = document.getElementById('swarm-perms-signing-toggle');
   swarmPermsMessagingToggle = document.getElementById('swarm-perms-messaging-toggle');
+  swarmPermsStorageToggle = document.getElementById('swarm-perms-storage-toggle');
   swarmPermsManifestSection = document.getElementById('swarm-perms-manifest-section');
   swarmPermsManifestList = document.getElementById('swarm-perms-manifest-list');
   swarmPermsIdentitySelector = document.getElementById('swarm-perms-identity-selector');
@@ -145,6 +147,24 @@ export function initPermissionManage() {
       console.error('[WalletUI] Revoking Swarm messaging failed:', err);
     }
     syncSwarmMessagingToggle();
+    updateSwarmConnectionBanner(swarmPermsKey);
+  });
+  // Storage access (#1416), likewise granted only from main's storage
+  // prompt. Off: the site stops seeing the batches it added; they stay with
+  // the node, and still its.
+  swarmPermsStorageToggle?.addEventListener('change', async () => {
+    if (!swarmPermsKey) return;
+    if (swarmPermsStorageToggle.checked) {
+      swarmPermsStorageToggle.checked = false;
+      syncSwarmStorageToggle();
+      return;
+    }
+    try {
+      await window.swarmPermissions.revokeStorage(swarmPermsKey);
+    } catch (err) {
+      console.error('[WalletUI] Revoking Swarm storage failed:', err);
+    }
+    syncSwarmStorageToggle();
     updateSwarmConnectionBanner(swarmPermsKey);
   });
 
@@ -319,6 +339,7 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
     swarmPermsMessagingToggle.checked = await window.swarmPermissions.hasMessagingGrant(permissionKey);
     syncSwarmMessagingToggle();
   }
+  await refreshSwarmStorageToggle(permissionKey);
   await renderManifestGrant(permissionKey);
   await refreshSwarmIdentitySection();
 
@@ -377,7 +398,23 @@ async function refreshSwarmPermissionControls(origin) {
     swarmPermsMessagingToggle.checked = await window.swarmPermissions.hasMessagingGrant(origin);
     syncSwarmMessagingToggle();
   }
+  await refreshSwarmStorageToggle(origin);
   updateSwarmConnectionBanner(origin);
+}
+
+async function refreshSwarmStorageToggle(origin) {
+  if (!swarmPermsStorageToggle) return;
+  swarmPermsStorageToggle.checked = (await window.swarmPermissions.hasStorageGrant?.(origin)) === true;
+  syncSwarmStorageToggle();
+}
+
+// Off can't be turned on here: only from a storage prompt.
+function syncSwarmStorageToggle() {
+  if (!swarmPermsStorageToggle) return;
+  swarmPermsStorageToggle.disabled = !swarmPermsStorageToggle.checked;
+  swarmPermsStorageToggle.title = swarmPermsStorageToggle.checked
+    ? ''
+    : 'This site asks for storage access when it first adds storage or signs you in';
 }
 
 // Off can't be turned on here: only from a messaging prompt.

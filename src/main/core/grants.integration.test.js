@@ -34,6 +34,11 @@ const SITE = 'https://app.example';
 const RID = 'rad:z3gqcJUoA1n9HaHKufZs5FCSGazv5';
 const OTHER = 'https://other.example';
 const OLD = 'https://old.example';
+// A site main's nightly let fund storage (#1416): its grant, its rule and a
+// batch it added, as main's swarm-permissions.js wrote them.
+const FUNDER = 'https://storage.example';
+const FUNDED_BATCH = 'ab'.repeat(32);
+const RELAY = 'wss://relay.storage.example/chunks/stream';
 const page = (origin, overrides = {}) => ({
   origin,
   top_origin: origin,
@@ -50,6 +55,13 @@ const OLD_SWARM = {
     connectedAt: 1700000000000,
     lastUsed: 1700000000000,
     autoApprove: { publish: true, feeds: false, signing: false, messaging: false },
+  },
+  [FUNDER]: {
+    origin: FUNDER,
+    connectedAt: 1700000000000,
+    lastUsed: 1700000000001,
+    autoApprove: { publish: false, feeds: false, signing: false, messaging: false, storage: true },
+    storage: { grantedAt: 1700000000002, batches: { [FUNDED_BATCH]: { relay: RELAY, addedAt: 1700000000003 } } },
   },
 };
 const OLD_RADICLE = {
@@ -188,9 +200,15 @@ describeIfBinary('the Swarm and Radicle files with the real freedom-cored (APB-3
     ]);
     // What main holds is what the core wrote, and what an older build reads.
     const file = referenceRead(path.join(root, 'swarm-permissions.json'));
-    expect(Object.keys(file)).toEqual([OLD, SITE]);
+    expect(Object.keys(file)).toEqual([OLD, FUNDER, SITE]);
     expect(file[SITE]).toEqual(swarm.getPermission(SITE));
-    expect(file[SITE].autoApprove).toEqual({ publish: false, feeds: false, signing: false, messaging: false });
+    expect(file[SITE].autoApprove).toEqual({
+      publish: false,
+      feeds: false,
+      signing: false,
+      messaging: false,
+      storage: false,
+    });
     expect(file[SITE].messaging).toBeUndefined();
     expect(file[OLD]).toEqual(OLD_SWARM[OLD]);
     expect(swarm.getAllPermissions()).toEqual(Object.values(file).sort((a, b) => b.lastUsed - a.lastUsed));
@@ -198,6 +216,40 @@ describeIfBinary('the Swarm and Radicle files with the real freedom-cored (APB-3
     calls.length = 0;
     await expect(swarm.grantPermission(OTHER, { page: page(SITE) })).rejects.toThrow('only its own');
     expect(writes()).toEqual([]);
+  });
+
+  // #1416 on the core (freedom-core #674, #675): the storage grant is a
+  // page's own decision (main's storage prompt), the chrome narrows it, and
+  // the batches the site added stay its claims, parked in
+  // swarm-storage-claims.json while it is disconnected, in main's format.
+  test("a site's storage grant: the chrome revokes it and its rule, its claims stay, and a disconnect parks them", async () => {
+    const claim = { [FUNDED_BATCH]: { relay: RELAY, addedAt: 1700000000003 } };
+    const store = require('./grants').grantStore('swarm');
+    expect(swarm.hasStorageGrant(FUNDER)).toBe(true);
+    expect(swarm.getAutoApprove(FUNDER, 'storage')).toBe(true);
+    // Neither the chrome nor main's own (shell) can grant it: a page alone.
+    await expect(swarm.setAutoApprove(FUNDER, 'storage', true)).rejects.toThrow('only from its prompt');
+    await expect(store.grant({ op: 'storage', key: FUNDER }, null)).rejects.toMatchObject({ code: 'forbidden' });
+    calls.length = 0;
+
+    expect(await swarm.setAutoApprove(FUNDER, 'storage', false)).toBe(true);
+    expect(await swarm.revokeStorage(FUNDER)).toBe(true);
+    expect(await swarm.revokeStorage(FUNDER)).toBe(false);
+    expect(writes()).toEqual([
+      ['approval.revoke', 'chrome', { store: 'swarm', key: FUNDER, what: { flag: 'storage' } }],
+      ['approval.revoke', 'chrome', { store: 'swarm', key: FUNDER, what: 'storage' }],
+    ]);
+    expect(swarm.hasStorageGrant(FUNDER)).toBe(false);
+    const file = referenceRead(path.join(root, 'swarm-permissions.json'));
+    expect(file[FUNDER]).toEqual(swarm.getPermission(FUNDER));
+    expect(file[FUNDER].storage).toEqual({ batches: claim });
+    expect(file[FUNDER].autoApprove.storage).toBe(false);
+
+    // A disconnect parks the claim, in main's format.
+    expect(await swarm.revokePermission(FUNDER)).toBe(true);
+    expect(swarm.getPermission(FUNDER)).toBeNull();
+    expect(referenceRead(path.join(root, 'swarm-permissions.json'))[FUNDER]).toBeUndefined();
+    expect(referenceRead(path.join(root, 'swarm-storage-claims.json'))).toEqual({ [FUNDER]: { batches: claim } });
   });
 
   test("a manifest's projection is main's own (shell), naming the key", async () => {

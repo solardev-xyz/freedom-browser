@@ -138,6 +138,7 @@ const permissionElementIds = [
   'swarm-perms-feeds-toggle',
   'swarm-perms-signing-toggle',
   'swarm-perms-messaging-toggle',
+  'swarm-perms-storage-toggle',
   'swarm-perms-disconnect',
   'sidebar-x402-permissions',
   'x402-perms-back',
@@ -485,6 +486,54 @@ describe('permission-manage: Swarm messaging can only be revoked here (0011 PRQ-
     toggle.checked = false;
     await toggle.fire('change');
     expect(global.window.swarmPermissions.revokeMessaging).toHaveBeenCalledWith('bzz://aaaa');
+    expect(toggle.disabled).toBe(true);
+  });
+});
+
+// #1416: main grants Swarm storage from the user's decision on its own
+// storage prompt, as messaging. Here it can only be revoked.
+describe('permission-manage: Swarm storage can only be revoked here (#1416)', () => {
+  afterEach(() => {
+    global.window = originalWindow;
+    global.document = originalDocument;
+    jest.restoreAllMocks();
+  });
+
+  async function showSwarm(ctx, granted) {
+    Object.assign(global.window.swarmPermissions, {
+      getPermission: jest.fn().mockResolvedValue({ origin: 'bzz://aaaa', autoApprove: {} }),
+      hasMessagingGrant: jest.fn().mockResolvedValue(false),
+      hasStorageGrant: jest.fn().mockResolvedValue(granted),
+      revokeStorage: jest.fn().mockResolvedValue(true),
+    });
+    global.window.identity = { getStatus: jest.fn().mockResolvedValue({ isUnlocked: true }) };
+    global.window.swarmFeedStore = {
+      getOriginIdentities: jest.fn().mockResolvedValue({ activeIdentityId: 'a', identities: [{ id: 'a', mode: 'app-scoped', stored: true }] }),
+    };
+    await ctx.mod.showSwarmPermissions('bzz://aaaa');
+    return ctx.elements['swarm-perms-storage-toggle'];
+  }
+
+  test('no grant shows disabled, and turning it on asks main for nothing', async () => {
+    const ctx = await loadPermissionManage();
+    const toggle = await showSwarm(ctx, false);
+    expect(toggle.checked).toBe(false);
+    expect(toggle.disabled).toBe(true);
+    toggle.checked = true;
+    await toggle.fire('change');
+    expect(toggle.checked).toBe(false);
+    expect(global.window.swarmPermissions.revokeStorage).not.toHaveBeenCalled();
+  });
+
+  test('a grant can be revoked, and then shows disabled', async () => {
+    const ctx = await loadPermissionManage();
+    const toggle = await showSwarm(ctx, true);
+    expect(global.window.swarmPermissions.hasStorageGrant).toHaveBeenCalledWith('bzz://aaaa');
+    expect(toggle.checked).toBe(true);
+    expect(toggle.disabled).toBe(false);
+    toggle.checked = false;
+    await toggle.fire('change');
+    expect(global.window.swarmPermissions.revokeStorage).toHaveBeenCalledWith('bzz://aaaa');
     expect(toggle.disabled).toBe(true);
   });
 });

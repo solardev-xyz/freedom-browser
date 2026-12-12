@@ -1060,7 +1060,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       expect(grants).toEqual({
         [APP]: expect.objectContaining({
           origin: APP,
-          autoApprove: { publish: true, feeds: true, signing: false, messaging: false },
+          autoApprove: { publish: true, feeds: true, signing: false, messaging: false, storage: false },
         }),
       });
       expect(grantsFileOf(place)).toEqual(grants);
@@ -1101,7 +1101,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       expect(grantsBefore).toEqual({
         [APP]: expect.objectContaining({
           origin: APP,
-          autoApprove: { publish: true, feeds: true, signing: false, messaging: false },
+          autoApprove: { publish: true, feeds: true, signing: false, messaging: false, storage: false },
         }),
       });
 

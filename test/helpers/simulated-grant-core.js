@@ -13,6 +13,13 @@
  * - a page (a PageContext object) changes only its own key;
  * - `shell` (null) grants only in the Swarm store, naming `change.key`;
  * - `'chrome'` only narrows; a last use only from a page.
+ * The Swarm store has #1416's storage grant (freedom-core #674, #675): a
+ * connect writes `storage: false` among its rules and brings back the key's
+ * batch claims (`storage.batches`, the live entry's and the parked ones),
+ * without the grant; `{ op: "storage" }` and the `storage` rule are granted
+ * under `page` alone; `approval.revoke "storage"` drops the grant and the
+ * rule and keeps the claims; a disconnect parks them (`core.claims`, as
+ * `swarm-storage-claims.json` holds them).
  *
  * Install it with `useSimulatedGrantCore()`, which loads main's mirrors
  * (src/main/core/grants.js) from it. `core.calls` records each write as
@@ -41,6 +48,8 @@ function coreError(code, message, data) {
 
 function simulatedGrantCore({ now = () => Date.now() } = {}) {
   const entries = { swarm: {}, radicle: {} };
+  // Disconnected Swarm sites' batch claims: { [key]: { batches } }.
+  const claims = {};
   const calls = [];
   const failures = [];
   // The key reads' answers held by holdKeyReads(), or null.
@@ -83,12 +92,14 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
     throw failure.error;
   }
 
-  const swarmDefaults = () => ({ publish: false, feeds: false, signing: false, messaging: false });
+  const swarmDefaults = () => ({ publish: false, feeds: false, signing: false, messaging: false, storage: false });
+  const hasBatches = (batches) => !!batches && typeof batches === 'object' && Object.keys(batches).length > 0;
   const radicleDefaults = () => ({ node: false, signing: false });
 
   return {
     calls,
     entries,
+    claims,
     failNext(method, error, { skip = 0 } = {}) {
       failures.push({ method, error, skip });
     },
@@ -131,16 +142,29 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
         throw coreError('forbidden', "this caller can't write this store's grants");
       }
       if (caller && change.key !== undefined) throw coreError('invalid_argument', 'change: a page changes its own grant');
+      // The storage grant and its rule: a page's own decision only.
+      if (!caller && (change.op === 'storage' || (change.op === 'flag' && change.flag === 'storage'))) {
+        throw coreError('forbidden', "this caller can't write this store's grants");
+      }
       const key = caller ? caller.origin : change.key;
       if (typeof key !== 'string') throw coreError('invalid_argument', 'missing field key');
       const all = entries[store];
       return applying('approval.grant', false, () => {
         const time = now();
         if (change.op === 'connect') {
-          all[key] =
-            store === 'swarm'
-              ? { origin: key, connectedAt: time, lastUsed: time, autoApprove: swarmDefaults() }
-              : { origin: key, connectedAt: time, lastUsed: time, signing: false, autoApprove: radicleDefaults() };
+          if (store === 'swarm') {
+            const entry = { origin: key, connectedAt: time, lastUsed: time, autoApprove: swarmDefaults() };
+            // The site's claims come back, without the grant.
+            const batches = { ...(claims[key]?.batches || {}), ...(all[key]?.storage?.batches || {}) };
+            if (hasBatches(batches)) entry.storage = { batches };
+            all[key] = entry;
+            delete claims[key];
+          } else {
+            all[key] = { origin: key, connectedAt: time, lastUsed: time, signing: false, autoApprove: radicleDefaults() };
+          }
+        } else if (store === 'swarm' && change.op === 'storage') {
+          if (!all[key]) return { grant: null };
+          all[key].storage = { grantedAt: time, batches: all[key].storage?.batches || {} };
         } else if (change.op === 'flag') {
           if (!all[key]) return { grant: null };
           all[key].autoApprove ||= store === 'swarm' ? swarmDefaults() : radicleDefaults();
@@ -168,6 +192,9 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
       return applying('approval.revoke', true, () => {
         if (what === 'grant') {
           const had = Boolean(all[key]);
+          // A disconnect parks the site's batch claims.
+          const batches = store === 'swarm' ? all[key]?.storage?.batches : null;
+          if (hasBatches(batches)) claims[key] = { batches: { ...(claims[key]?.batches || {}), ...batches } };
           delete all[key];
           // A revoked Radicle grant forgets the key's R-6 count.
           if (store === 'radicle') buckets.delete(key);
@@ -177,6 +204,12 @@ function simulatedGrantCore({ now = () => Date.now() } = {}) {
           if (!all[key]?.messaging) return { revoked: false };
           delete all[key].messaging;
           if (all[key].autoApprove) all[key].autoApprove.messaging = false;
+          return { revoked: true };
+        }
+        if (store === 'swarm' && what === 'storage') {
+          if (!all[key]?.storage?.grantedAt) return { revoked: false };
+          all[key].storage = { batches: all[key].storage.batches || {} };
+          if (all[key].autoApprove) all[key].autoApprove.storage = false;
           return { revoked: true };
         }
         if (typeof what?.flag === 'string') {

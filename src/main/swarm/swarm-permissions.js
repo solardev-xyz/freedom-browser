@@ -7,12 +7,20 @@
  *
  * Schema per origin (`swarm-permissions.json`):
  *   { origin, connectedAt, lastUsed,
- *     autoApprove: { publish: false, feeds: false, signing: false, messaging: false },
- *     messaging?: { grantedAt } }
+ *     autoApprove: { publish: false, feeds: false, signing: false, messaging: false, storage: false },
+ *     messaging?: { grantedAt },
+ *     storage?: { grantedAt?, batches: { [batchId]: { relay, addedAt } } } }
  *
  * `messaging` is the messaging-tier grant (PSS/GSOC subscribe + send +
  * identity disclosure); `autoApprove.messaging` additionally skips the
  * per-send prompt for granted origins.
+ *
+ * `storage` is the storage tier (#1416, freedom-core design 0012, "A page's
+ * storage grant"): held while `grantedAt` is there. `storage.batches` are
+ * the batches the site added with swarm_addBatch, its claims on them, which
+ * only the core writes. They outlive the grant: a revoke keeps them, and a
+ * disconnect parks them in `swarm-storage-claims.json`, the core's too,
+ * until the site connects again.
  *
  * The identity core writes the file (freedom-core design 0012, APB-3:
  * `swarm` is in the hello's `grant_moved`), and main writes it nowhere.
@@ -41,18 +49,22 @@ const NO_DECISION = 'A Swarm grant is written only from its prompt or a manifest
 const GRANT_REFUSED = 'A Swarm connection is granted only from its own prompt';
 const MESSAGING_GRANT_REFUSED = 'Swarm messaging is granted only from its own prompt';
 const MESSAGING_RULE_REFUSED = 'Messaging auto-approve is turned on only from a messaging prompt';
+const STORAGE_GRANT_REFUSED = 'Swarm storage is granted only from its own prompt';
+const STORAGE_RULE_REFUSED = 'Storage auto-approve is turned on only from a storage prompt';
 const PUBLISH_RULE_REFUSED = 'Publish auto-approve is turned on only from a publish prompt';
 const FEEDS_RULE_REFUSED = 'Feed auto-approve is turned on only from a feed prompt';
 const SIGNING_RULE_REFUSED = 'Signing auto-approve is turned on only from a signing prompt';
 const RULE_REFUSED = 'Swarm auto-approve is turned on only from its own prompt';
 // Every rule is main's alone to turn on, from the user's "always allow" on
 // the prompt it showed (freedom-core design 0011, "Grants"): messaging from
-// PRQ-7b, publishing from PRQ-7c, feeds and signing from PRQ-7d.
+// PRQ-7b, publishing from PRQ-7c, feeds and signing from PRQ-7d, storage
+// from #1416's prompts (the core takes it only under `page`).
 const RULES_ONLY_FROM_MAIN = Object.freeze({
   messaging: MESSAGING_RULE_REFUSED,
   publish: PUBLISH_RULE_REFUSED,
   feeds: FEEDS_RULE_REFUSED,
   signing: SIGNING_RULE_REFUSED,
+  storage: STORAGE_RULE_REFUSED,
 });
 
 /**
@@ -173,12 +185,12 @@ async function updateLastUsed(origin, { page = null } = {}) {
   return true;
 }
 
-const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging']);
+const VALID_AUTO_APPROVE_TYPES = new Set(['publish', 'feeds', 'signing', 'messaging', 'storage']);
 
 /**
  * Check if an auto-approve type is enabled for an origin.
  * @param {string} origin
- * @param {'publish'|'feeds'|'signing'|'messaging'} type
+ * @param {'publish'|'feeds'|'signing'|'messaging'|'storage'} type
  * @returns {boolean}
  */
 function getAutoApprove(origin, type) {
@@ -191,7 +203,7 @@ function getAutoApprove(origin, type) {
  * Set an auto-approve type for an origin: on as a grant (`flag`), off as a
  * revoke of the flag.
  * @param {string} origin
- * @param {'publish'|'feeds'|'signing'|'messaging'} type
+ * @param {'publish'|'feeds'|'signing'|'messaging'|'storage'} type
  * @param {boolean} enabled
  * @param {{ page?: object, source?: string }} [options]
  * @returns {Promise<boolean>} True if updated
@@ -244,6 +256,35 @@ async function revokeMessaging(origin, options = {}) {
 function hasMessagingGrant(origin) {
   const permission = getPermission(origin);
   return !!permission?.messaging;
+}
+
+/**
+ * Check whether an origin holds the storage-tier grant (#1416).
+ * @param {string} origin
+ * @returns {boolean}
+ */
+function hasStorageGrant(origin) {
+  const permission = getPermission(origin);
+  return !!permission?.storage?.grantedAt;
+}
+
+/**
+ * Revoke the storage tier: the grant and its rule go (`approval.revoke {
+ * what: "storage" }`). The batches the origin added stay with the node, and
+ * their claims stay on its record, so a later grant lists them again and
+ * they still count toward its limit. Messaging and its subscriptions are
+ * left as they are: the storage grant isn't theirs.
+ * @param {string} origin
+ * @param {{ page?: object, source?: string }} [options]
+ * @returns {Promise<boolean>} True if revoked
+ */
+async function revokeStorage(origin, options = {}) {
+  const key = normalizeOrigin(origin);
+  if (!getPermission(key)?.storage?.grantedAt) return false;
+  await store().revoke(key, 'storage', callerFor(key, options));
+  if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'storageGrant');
+  console.log('[SwarmPermissions] Storage revoked for:', key);
+  return true;
 }
 
 /**
@@ -305,6 +346,24 @@ function registerSwarmPermissionsIpc() {
     return withOriginLock(origin, () => revokeMessaging(origin));
   });
 
+  // Refused for every site, as messaging's (#1416 on the core): the storage
+  // grant is written by main from the user's decision on its own storage
+  // prompt, under `page`, which is the only caller the core takes it from.
+  // Revoking it (swarm:revoke-storage) stays open. Main's
+  // swarm:describe-storage-batch has no channel: main describes a batch for
+  // its own prompt.
+  ipcMain.handle(IPC.SWARM_GRANT_STORAGE, () => {
+    throw new Error(STORAGE_GRANT_REFUSED);
+  });
+
+  ipcMain.handle(IPC.SWARM_HAS_STORAGE_GRANT, (_event, origin) => {
+    return hasStorageGrant(origin);
+  });
+
+  ipcMain.handle(IPC.SWARM_REVOKE_STORAGE, (_event, origin) => {
+    return withOriginLock(origin, () => revokeStorage(origin));
+  });
+
   console.log('[SwarmPermissions] IPC handlers registered');
 }
 
@@ -332,6 +391,8 @@ module.exports = {
   grantMessaging,
   revokeMessaging,
   hasMessagingGrant,
+  hasStorageGrant,
+  revokeStorage,
   onRevoke,
   onManifestMutation,
   registerSwarmPermissionsIpc,
