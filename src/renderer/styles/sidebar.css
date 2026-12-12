@@ -7097,6 +7097,8 @@
 
 .dapp-tx-fee-retry:hover {
   background: var(--toolbar);
+}
+
 /* ============================================
    Account list export and import (#1037)
    ============================================ */
