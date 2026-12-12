@@ -412,6 +412,9 @@ async function worldOf(kase, { keys, trees }) {
   if (kase.manifests !== null && kase.manifests !== undefined) {
     fs.writeFileSync(path.join(dir, 'swarm-manifest-grants.json'), kase.manifests);
   }
+  // A disconnected site's batch claims (#1416), the core's second grant
+  // file, as swarm-permissions.js's park writes it.
+  if (kase.parked) fs.writeFileSync(path.join(dir, 'swarm-storage-claims.json'), JSON.stringify(kase.parked, null, 2));
   fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ enableIdentityWallet: kase.identity_wallet !== false }));
   const session = kase.session || null;
   // A node the case places at a remote address reaches this one: main's
@@ -561,6 +564,7 @@ async function loadCore(world, { keys, binary }) {
       } else if (what === 'name') world.nameHolds = value !== 'moved';
       else if (what === 'rule_off') await permissions.setAutoApprove(key, value, false, { source: 'manifest' });
       else if (what === 'messaging' && value === 'revoked') await permissions.revokeMessaging(key, { source: 'manifest' });
+      else if (what === 'storage' && value === 'revoked') await permissions.revokeStorage(key, { source: 'manifest' });
       else if (what === 'connection' && value === 'revoked') await permissions.revokePermission(key, { source: 'manifest' });
       else if (what === 'feed_access' && value === 'revoked') {
         await require(SRC_PATH('core/swarm-stores.js')).identities('revoke-feed-access', { origin: key }, { caller: 'chrome' });

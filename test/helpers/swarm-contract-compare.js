@@ -200,12 +200,16 @@ function wire(request) {
  * `POST /bytes` (`feed-wrap-root`) aren't made; an index lookup's
  * `GET /feeds` asks `swarm-only-root-chunk: true` (`index-probe`); and
  * readData's whole `GET /bytes` is the verified walk's chunk reads and
- * ranged `/bytes` (`read-data-verified`, a `{ walk }` mark here).
+ * ranged `/bytes` (`read-data-verified`, a `{ walk }` mark here); and a
+ * sign-in's `GET /addresses` for an expiry `Date.parse` reads as NaN isn't
+ * made (`sign-in-expiry`: the core refuses it before the node).
  */
+const DROPPED_REQUESTS = new Set(['stamps-one-read', 'feed-wrap-root', 'sign-in-expiry']);
+
 function coreWants(requests) {
   const out = [];
   for (const request of requests) {
-    if (request.deviation === 'stamps-one-read' || request.deviation === 'feed-wrap-root') continue;
+    if (DROPPED_REQUESTS.has(request.deviation)) continue;
     if (request.deviation === 'read-data-verified') {
       out.push({ walk: request.path.slice('/bytes/'.length) });
       continue;
@@ -449,8 +453,18 @@ function clockFixer(clocks, window) {
     const shortened = `${want.message.slice(0, index)}Retry in ${n} s${want.message.slice(index + text.length)}`;
     return got.message === shortened ? { ...fixed, message: want.message } : fixed;
   };
+  // A batch's `expiresAt` (#1416's storage status): the clock it was read
+  // at plus the batch's TTL, so the run's clock moves it by as much as it
+  // moves a clock.
+  const movedFromAClock = (got, want) => {
+    const shift = Date.parse(got) - Date.parse(want);
+    return clocks.some((c) => shift >= window.from - c - 1000 && shift <= window.to - c + 1000);
+  };
   const fix = (got, want, key) => {
     if (typeof want === 'number' && clocks.includes(want) && typeof got === 'number' && within(got)) return want;
+    if (key === 'expiresAt' && typeof want === 'string' && typeof got === 'string' && ISO_TIME.test(want) && ISO_TIME.test(got)) {
+      if (movedFromAClock(got, want)) return want;
+    }
     // A wait the core's running clock has shortened since its window began.
     if (key === 'retryAfterMs' && typeof want === 'number' && typeof got === 'number' && got <= want && got >= want - spent) {
       return want;
@@ -464,6 +478,44 @@ function clockFixer(clocks, window) {
     return got;
   };
   return fix;
+}
+
+const ISO_TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/;
+
+// A sign-in message's `Issued At:` line (#1416), and the time it holds as
+// main's storage-service.js writes it: whole seconds, `Z`.
+const ISSUED_AT = /^Issued At: (.*)$/m;
+const WHOLE_SECONDS = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
+const isSignIn = (value) =>
+  value !== null &&
+  typeof value === 'object' &&
+  Object.keys(value).sort().join() === 'address,message,signature' &&
+  Object.values(value).every((member) => typeof member === 'string');
+
+/**
+ * A sign-in the core signed at its own clock (#1416, freedom-core #684),
+ * taken as the reference's when it is the reference's in all else: its
+ * message the reference's but for `Issued At`, a whole second within the
+ * run's window; its address the reference's; and its signature the node
+ * wallet's over that message (EIP-191, recovered to that address). The
+ * clock moves `Issued At`, and so the signature, and nothing else.
+ */
+function signInFixed(got, want, window) {
+  const answer = got?.result;
+  const reference = want?.result;
+  if (!isSignIn(answer) || !isSignIn(reference) || answer.address !== reference.address) return got;
+  const issued = ISSUED_AT.exec(answer.message);
+  if (!issued || !ISSUED_AT.test(reference.message) || !WHOLE_SECONDS.test(issued[1])) return got;
+  if (answer.message.replace(ISSUED_AT, '') !== reference.message.replace(ISSUED_AT, '')) return got;
+  const at = Date.parse(issued[1]);
+  if (!(at >= Math.floor(window.from / 1000) * 1000 && at <= window.to)) return got;
+  let signer;
+  try {
+    signer = require('ethers').verifyMessage(answer.message, answer.signature);
+  } catch {
+    return got;
+  }
+  return signer === reference.address ? want : got;
 }
 
 /** A store file's text with the core's times fixed, as it would read with the reference's clock. */
@@ -625,6 +677,9 @@ function compareCase(kase, record) {
         // route test before the subscribe's probe (subscription-registry.js
         // `checkRoute`).
         wantRequests = [];
+      } else if ('error' in kase.core && wantRequests.length === 0) {
+        // Refused before any node call: every request the reference made is
+        // one the core doesn't (`sign-in-expiry`).
       } else if ('error' in kase.core) {
         // A refusal of the core's own, mid-way: the reference's requests
         // through the one the core refuses, exactly.
@@ -664,7 +719,7 @@ function compareCase(kase, record) {
         problems.push(`step ${k}: a transport failure answered ${show(got)} against code ${want.error?.code} and ${show(text)}`);
       }
       deviated = got;
-    } else if (!sameAnswer(fix(got, want), want)) {
+    } else if (!sameAnswer(fix(signInFixed(got, want, record.window), want), want)) {
       problems.push(`step ${k} answer: ${show(got)} against ${show(want)}`);
     }
     const same = sameRequests(gotRequests, wantRequests, { window: record.window, walks: ran.walks });
@@ -714,13 +769,27 @@ const LEFT_OUT_ON_CORE = Object.freeze({
     "1 MiB of targets: past every request's 1 MiB bound (shared/page-request-bounds.js), which page-requests answers before the backend",
   'capabilities-grants-unavailable':
     "main's grant mirror not loaded: the reference read the grants through it; the core's backend reads its own",
+  'sign-in-expiry':
+    'an expiry the case\'s clock (2026-01-01) has ahead and the core\'s own clock has past: the core refuses it as past',
+  'sign-in-expiry-offset-fraction':
+    'an expiry the case\'s clock (2026-01-01) has ahead and the core\'s own clock has past: the core refuses it as past',
 });
+
+/**
+ * Whether a case reads Gnosis (#1416's add: the batch, its balance and the
+ * price, the reference's `chain` events): the core's chain thread reads its
+ * configured sources, and whether a read is verified is theirs, neither of
+ * which this suite scripts. fc-swarm-provider's `storage_vectors` plays
+ * these cases against the reference's reads, at the machine.
+ */
+const readsChain = (kase) => kase.steps.some((step) => (step.events || []).some((event) => event.chain));
 
 /** The run's counts, printed after the suite. */
 function summary(seen, outside) {
   const lines = [`[swarm contract] core: ${seen.played} cases played`];
   lines.push(`  left out (executeSwarmMethod with no page, not window.swarm through the dispatcher): ${outside.length}`);
   for (const [id, why] of Object.entries(LEFT_OUT_ON_CORE)) lines.push(`  left out on core: ${id} (${why})`);
+  if (seen.chain) lines.push(`  left out on core, reading Gnosis through the core's chain thread: ${seen.chain}`);
   for (const id of Object.keys(KNOWN_CORE_VECTOR_DIFFERENCES)) {
     lines.push(`  known core-vectors difference, held to the reference: ${id}`);
   }
@@ -736,9 +805,11 @@ module.exports = {
   deviationOf,
   expectedAnswer,
   interleaves,
+  readsChain,
   requestProblems,
   sameAnswer,
   sameRequests,
+  signInFixed,
   summary,
   timeFixer,
   wire,
