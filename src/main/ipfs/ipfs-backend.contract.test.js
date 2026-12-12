@@ -127,7 +127,10 @@ function inspect(partition, read) {
   }
 }
 
-const isUp = (partition = null) => inspect(partition, (captured) => captured.ref.up);
+// The node's readiness: while IPFS is off, the profile's capture is the
+// saved pages' (#30), which is up without a node.
+const isUp = (partition = null) =>
+  inspect(partition, (captured) => captured.ref.up && !captured.saved);
 
 /** `body`, pulled only on demand as the executor's is, calling `onEnd` once
  * it ends, errors or is cancelled. */
@@ -519,16 +522,22 @@ describeContract('IPFS backend contract (freedom-ipfsd)', () => {
       await idle();
     }, 30_000);
 
-    test('through the handler: a stopped node is a 503, and nothing is requested', async () => {
+    test('through the handler: a stopped node serves only what is saved (#30), and nothing is requested', async () => {
+      const unsaved = content.file(uniqueBytes(2000));
+      const loaded = await ipfs(`ipfs://${site.text.cid}/`);
+      expect((await bodyOf(loaded)).toString()).toBe('hello contract\n');
       await backend.manager.stopIpfs();
       const before = fixture.requests.length;
 
-      const res = await ipfs(`ipfs://${site.text.cid}/`);
+      const saved = await ipfs(`ipfs://${site.text.cid}/`);
+      const missing = await ipfs(`ipfs://${unsaved.cid}/`);
 
-      expect(res.status).toBe(503);
-      expect(await res.json()).toEqual({ code: 503, message: 'freedom-ipfs node is not running' });
+      expect(saved.status).toBe(200);
+      expect((await bodyOf(saved)).toString()).toBe('hello contract\n');
+      expect(missing.status).toBe(502);
+      await bodyOf(missing);
       expect(fixture.requests).toHaveLength(before);
-    });
+    }, 30_000);
 
     test("through the handler: a rejection is a 502 with the backend's message", async () => {
       const file = content.file(uniqueBytes(2000));
@@ -796,15 +805,18 @@ describeContract('IPFS backend contract (freedom-ipfsd)', () => {
   // `ref.up` is node readiness, and the backend a request captured stays the
   // one it uses ("Instance IDs": a continuation never reaches a replacement).
   describe('readiness and capture', () => {
-    test('a stopped node: ref.up is false for every partition, and its URL stays null', async () => {
+    test("a stopped node: a private partition's ref.up is false, the profile's is the saved pages' (#30), and the URL stays null", async () => {
       await backend.manager.stopIpfs();
 
-      for (const partition of [null, PRIVATE]) {
-        inspect(partition, (captured) => {
-          expect(captured.ref).toEqual({ ipfs: 'native', up: false });
-          expect(captured.url).toBeNull();
-        });
-      }
+      inspect(PRIVATE, (captured) => {
+        expect(captured.ref).toEqual({ ipfs: 'native', up: false });
+        expect(captured.url).toBeNull();
+      });
+      inspect(null, (captured) => {
+        expect(captured.ref).toEqual({ ipfs: 'native', up: true });
+        expect(captured.saved).toEqual({ path: null, unavailable: false });
+        expect(captured.url).toBeNull();
+      });
     });
 
     test('a backend captured before a stop rejects as not running, and sends nothing', async () => {
@@ -870,6 +882,127 @@ describeContract('IPFS backend contract (freedom-ipfsd)', () => {
       expect(res.status).toBe(200);
       await bodyOf(res);
     }, 30_000);
+  });
+
+  // IPFS off (#30): the cache-only node on the same store, in a process
+  // under `--network none` (ipfs-network.js OFFLINE; freedom-ipfsd 0.6.5,
+  // freedom-core #670), and its offline instance.
+  describe('IPFS off: saved pages (#30)', () => {
+    const NONE = { mode: 'none' };
+    const page = (cid) => ipfs(`ipfs://${cid}/`, { headers: { Accept: NAVIGATION_ACCEPT } });
+
+    test('a page opened before loads from the store; nothing else is asked of the network, a provider the store remembers included', async () => {
+      const index = uniqueBytes(3000);
+      const opened = content.dir({ 'index.html': content.file(index) });
+      const unsaved = content.file(uniqueBytes(2000));
+      // A provider found for it, whose block never came: the store keeps
+      // the provider for 5 minutes, and offline routing would dial it.
+      const remembered = content.file(uniqueBytes(2000));
+      const provider = await fixture.isolate(remembered);
+      provider.stall(remembered.cid);
+      expect((await page(opened.cid)).status).toBe(200);
+      const stalled = ipfs(`ipfs://${remembered.cid}/`);
+      await waitFor(() => fixture.asked(remembered.cid), { what: 'the block request' });
+
+      const nodesBefore = backend.nodes.length;
+      await backend.manager.stopIpfs();
+      await stalled.then(bodyOf).catch(() => {});
+      // Switched off, nothing has started.
+      expect(backend.nodes).toHaveLength(nodesBefore);
+      // It would answer now.
+      provider.release(remembered.cid);
+      const before = fixture.requests.length;
+
+      const saved = await page(opened.cid);
+      const missing = await page(unsaved.cid);
+      const notFetched = await page(remembered.cid);
+
+      expect(saved.status).toBe(200);
+      expect(await bodyOf(saved)).toEqual(index);
+      for (const res of [missing, notFetched]) {
+        expect(res.status).toBe(503);
+        expect((await bodyOf(res)).toString()).toContain('<title>Not saved on this device</title>');
+      }
+      expect(fixture.requests.slice(before)).toEqual([]);
+
+      // What was asked of the service, and what the process reports.
+      const cacheNode = backend.nodes.at(-1);
+      expect(backend.nodes).toHaveLength(nodesBefore + 1);
+      const { args } = cacheNode.client;
+      expect(args[args.indexOf('--network') + 1]).toBe('none');
+      expect(backend.starts.at(-1).routing).toEqual({
+        mode: 'offline',
+        delegated_routers: [],
+        dht_query_timeout_s: 3,
+        dht_max_providers: 32,
+        doh_endpoint: 'https://doh.invalid/dns-query',
+      });
+      expect(cacheNode.serviceHello.network).toEqual(NONE);
+      await cacheNode.refreshStats();
+      // No DNS configuration and no NAT64 discovery: neither runs under
+      // `none`, so nothing asks the system's DNS servers either.
+      expect(cacheNode.liveStats().network).toEqual({ mode: 'none', dns: null, nat64: null });
+      console.log(
+        `freedom-ipfsd cache-only confinement on ${process.platform}: ` +
+          JSON.stringify(cacheNode.confinement)
+      );
+      // The kernel denies the network too where the platform can (Seatbelt;
+      // seccomp, and Landlock from ABI 4); on Windows the service's own
+      // revoke is the only enforcement (design 0010). Nothing resolves a
+      // name, so there is no resolution to report.
+      expect(cacheNode.confinement.network).toBe(
+        process.platform === 'win32' ? 'unavailable' : 'enforced'
+      );
+      expect(cacheNode.confinement.resolution).toBeNull();
+    }, 60_000);
+
+    // freedom-ipfsd 0.6.5 (freedom-ipfs #95): an offline miss writes no
+    // provider record into the store the profile's node shares. Before it,
+    // the miss left an empty provider set for 30 s, and the profile's node
+    // answered 502 for that CID until it expired.
+    test('switching IPFS on right after a miss serves the page at once', async () => {
+      const bytes = uniqueBytes(2000);
+      const file = content.file(bytes);
+      await backend.manager.stopIpfs();
+      const miss = await page(file.cid);
+      expect(miss.status).toBe(503);
+      expect((await bodyOf(miss)).toString()).toContain('<title>Not saved on this device</title>');
+      expect(fixture.asked(file.cid)).toBe(false);
+
+      await backend.manager.startIpfs();
+      const asked = Date.now();
+      const res = await page(file.cid);
+
+      expect(res.status).toBe(200);
+      expect(await bodyOf(res)).toEqual(bytes);
+      expect(Date.now() - asked).toBeLessThan(10_000);
+      expect(fixture.asked(file.cid)).toBe(true);
+    }, 60_000);
+
+    test('switching IPFS on stops the cache-only process first, and the profile node serves again', async () => {
+      const file = content.file(uniqueBytes(2000));
+      await bodyOf(await page(file.cid));
+      await backend.manager.stopIpfs();
+      const saved = await page(file.cid);
+      expect(saved.status).toBe(200);
+      await bodyOf(saved);
+      const cacheNode = backend.nodes.at(-1);
+      expect(cacheNode.cacheOnly).toBe(true);
+      const child = cacheNode.client.current.child;
+      const exited = new Promise((resolve) => child.once('exit', resolve));
+
+      await backend.manager.startIpfs();
+
+      await exited;
+      expect(cacheNode.state).toBe('stopped');
+      expect(backend.nodes.at(-1).cacheOnly).toBe(false);
+      expect(isUp()).toBe(true);
+      const started = stats().total_started;
+      const res = await page(file.cid);
+      expect(res.status).toBe(200);
+      await bodyOf(res);
+      expect(stats().total_started).toBeGreaterThan(started);
+    }, 60_000);
   });
 
   describe('private partitions', () => {

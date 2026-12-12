@@ -176,10 +176,17 @@ describe('the network policy (0007, step 8; design 0010: the process is spawned 
     const { instanceParams } = require('./freedom-ipfsd-node');
     const store = { kind: 'disk', max_bytes: 1 };
     const socks5 = { mode: 'socks5', ip: '127.0.0.1', port: 9150 };
+    const none = { mode: 'none' };
     const auto = instanceParams('p-1', store, 15000);
     expect('network' in auto).toBe(false);
     expect(startRefusal(auto)).toBeNull();
     expect(startRefusal(instanceParams('p-1', store, 15000, socks5), socks5)).toBeNull();
+    const offline = instanceParams('p-1', store, 15000, none, { cacheOnly: true });
+    expect(startRefusal(offline, none)).toBeNull();
+    expect(startRefusal(auto, none)).toBe('network mode none takes routing mode offline');
+    expect(startRefusal(instanceParams('p-1', store, 15000, socks5), none)).toBe(
+      'network mode none takes routing mode offline'
+    );
     // The policy is the process's: a start that carries one is malformed.
     expect(startRefusal({ ...auto, network: { mode: 'direct' } })).toMatch(/malformed/);
     expect(startRefusal(auto, socks5)).toBe(
@@ -574,8 +581,7 @@ describe('confinement (design 0010)', () => {
 
   test('a hello that reports another policy than main passed is a fault', async () => {
     newNode({
-      hello: (message, c) =>
-        c.result(message.id, { ...HELLO, network: { mode: 'socks5', ip: '127.0.0.1', port: 1 } }),
+      hello: (message, c) => c.result(message.id, { ...HELLO, network: { mode: 'none' } }),
     });
     const start = node.start();
     await settle();
@@ -705,6 +711,63 @@ describe('start', () => {
     // Ended as a fault, and retried under the crash policy until it gives up.
     await clock.advance(60_000);
     expect(await start).toBe(false);
+  });
+});
+
+// IPFS off (#30): the node that serves saved pages, on the same store.
+describe('cache-only', () => {
+  test('spawns under `none`, whatever the profile routes through, and starts an offline instance', async () => {
+    const tor = fakeTorEndpoint();
+    tor.offer({ ip: '127.0.0.1', port: 9150 });
+    newNode(
+      { request: (message, c) => c.head(message.id, { status: 200, body: false }) },
+      { cacheOnly: true, network: new IpfsNetwork({ routesThroughTor: () => true, tor }) }
+    );
+    const start = node.start();
+    await settle();
+    expect(await start).toBe(true);
+
+    expect(service.spawned).toHaveLength(1);
+    expect(service.spawned[0].args).toEqual([
+      'serve',
+      '--data-dir',
+      DATA_DIR,
+      '--lock-dir',
+      LOCK_DIR,
+      '--network',
+      'none',
+      '--parent-pid',
+      String(process.pid),
+    ]);
+    // The whole of what is asked of the service: offline routing, no router
+    // and no DoH server, the profile's store.
+    const [start1] = child().sent('ipfs.start');
+    expect(start1.params).toEqual({
+      instance: 'p-1',
+      store: { kind: 'disk', max_bytes: 268435456 },
+      routing: {
+        mode: 'offline',
+        delegated_routers: [],
+        dht_query_timeout_s: 3,
+        dht_max_providers: 32,
+        doh_endpoint: 'https://doh.invalid/dns-query',
+      },
+      gateway: { max_concurrent_requests: 8, request_queue_timeout_ms: 15000 },
+    });
+    expect(startRefusal(start1.params, { mode: 'none' })).toBeNull();
+    expect(JSON.parse(node.buildInfoJson()).service.network).toEqual({ mode: 'none' });
+
+    // Tor moving changes nothing: the process keeps its policy.
+    tor.offer({ ip: '127.0.0.1', port: 9152 });
+    await settle();
+    expect(service.spawned).toHaveLength(1);
+
+    const res = await request();
+    expect(res.status).toBe(200);
+    expect(child().sent('ipfs.request')[0].params).toMatchObject({
+      instance: 'p-1',
+      path: `/ipfs/${CID}`,
+    });
   });
 });
 

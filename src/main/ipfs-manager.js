@@ -70,6 +70,36 @@ let healthCheckInterval = null;
 // they serve beside, and stopped with it. Nothing spawns until a private
 // window's first IPFS request.
 let privateInstances = null;
+
+// "IPFS off" serves what is already saved (#30). While the profile's node is
+// stopped, a page's `ipfs://` request starts a second, cache-only node on the
+// same data directory (FreedomIpfsdNode's `cacheOnly`): an offline instance,
+// in a process under `--network none`, which opens no connection. It answers
+// from the store and from IPNS and DNSLink records saved earlier.
+// It starts on the first request, not when IPFS is switched off, so a profile
+// that never opens IPFS content while off never opens the store. The two
+// nodes never run together, as each takes the data directory's lock: a start
+// of the profile's node stops this one first, and this one starts only in an
+// op (enqueueOp) while the profile's is stopped. Not for a profile with IPFS
+// disabled (that means no IPFS at all) or on an external gateway (Freedom's
+// store isn't the one in use there), and not for a private window, whose
+// loads never read or touch the profile's store (freedom-core design 0007,
+// "Private windows").
+let cacheNode = null;
+// The last cache-only node's stop: a node of either kind takes the data
+// directory's lock once it has let it go.
+let cacheNodeStop = Promise.resolve();
+// When a cache-only start last failed (performance.now(), null if it hasn't),
+// so a page full of subresources doesn't spawn the service once per request.
+// Monotonic: a wall clock stepped back would stretch the back-off to hours.
+let cacheNodeFailedAt = null;
+const CACHE_NODE_RETRY_MS = 10_000;
+// Starts of the profile's node requested and not yet settled: no cache-only
+// node starts meanwhile, as the start would only stop it again.
+let startsPending = 0;
+// Closed by the final stop at quit: a request still waiting on its name
+// lookup when the windows went away must not reopen the store afterwards.
+let cacheAdmissionClosed = false;
 /**
  * Whether the profile routes IPFS through Tor: its "Route IPFS through Tor"
  * setting (freedom-core design 0007, "Where the proxy comes from"), a
@@ -218,6 +248,12 @@ function isDisabledIpfsConfig(config = getProfileIpfsConfig()) {
 
 function isExternalIpfsConfig(config = getProfileIpfsConfig()) {
   return config?.mode === 'external';
+}
+
+// Whether "IPFS off" can still serve saved content for this profile: the
+// managed (bundled) node, with its binary.
+function canServeFromCache(config = getProfileIpfsConfig()) {
+  return !isDisabledIpfsConfig(config) && !isExternalIpfsConfig(config) && checkBinary();
 }
 
 // "Verify content from this node" (freedom-core design 0009, Modes): per
@@ -700,6 +736,7 @@ function publishExternalIpfsMode(gateway, { serving = false } = {}) {
     externalGateway: gateway || null,
     mode: MODE.EXTERNAL,
     backend: 'external-gateway',
+    cacheOnly: false,
   });
 }
 
@@ -818,6 +855,89 @@ async function startExternalIpfs(config) {
   activateExternalGateway(url, await probeGatewaySupport(url));
 }
 
+function handleCacheNodeFailure(reason, node) {
+  if (!node || node !== cacheNode) return;
+  log.warn(`[IPFS] Cache-only node failed: ${reason || 'unknown reason'}`);
+  cacheNodeFailedAt = performance.now();
+  void stopCacheNode(node);
+}
+
+/**
+ * Stops the cache-only node, or `node` if it is still the current one, at
+ * once: serving, or still starting, whose start then settles false. Resolves
+ * once every cache-only process has exited, and so let the data directory
+ * go.
+ */
+function stopCacheNode(node = cacheNode) {
+  if (node && node === cacheNode) {
+    cacheNode = null;
+    const stopped = node.stop().catch((err) => {
+      log.warn('[IPFS] Error while stopping the cache-only node:', err.message);
+    });
+    cacheNodeStop = Promise.all([cacheNodeStop, stopped]).then(() => {});
+  }
+  return cacheNodeStop;
+}
+
+/** Whether a request admitted now is served from the store (#30): IPFS is
+ * off, with no start of it pending, on a profile whose store it can serve. */
+function servesFromCache() {
+  return (
+    currentState === STATUS.STOPPED &&
+    !activeNode &&
+    startsPending === 0 &&
+    !cacheAdmissionClosed &&
+    canServeFromCache()
+  );
+}
+
+// Called inside enqueueOp ops only, so it never runs beside a start or stop
+// of the profile's node.
+async function doEnsureCacheNode(signal) {
+  if (cacheNode) return cacheNode;
+  // A request cancelled while it waited (its tab closed) starts nothing.
+  if (signal?.aborted || !servesFromCache()) return null;
+  if (cacheNodeFailedAt !== null && performance.now() - cacheNodeFailedAt < CACHE_NODE_RETRY_MS) {
+    return null;
+  }
+  await cacheNodeStop;
+  if (cacheNode || !servesFromCache()) return cacheNode;
+
+  const dataDir = getIpfsDataPath();
+  const node = new FreedomIpfsdNode({
+    dataDir,
+    lockDir: getLockDir(),
+    shellVersion: app.getVersion(),
+    cacheOnly: true,
+    checkGrant: () => ipfsGrantRefusal(dataDir),
+    onFailure: (reason, failedNode) => handleCacheNodeFailure(reason, failedNode),
+  });
+  cacheNode = node;
+  let started = false;
+  try {
+    started = await node.start();
+  } catch (err) {
+    log.warn('[IPFS] Cache-only node failed to start:', err.message);
+  }
+  // Switched on, stopped or moved off the managed node meanwhile: that took
+  // it down.
+  if (cacheNode !== node) return null;
+  if (!started) {
+    cacheNodeFailedAt = performance.now();
+    log.warn(`[IPFS] Cache-only node failed to start: ${node.failureReason || 'unknown reason'}`);
+    void stopCacheNode(node);
+    return null;
+  }
+  cacheNodeFailedAt = null;
+  log.info('[IPFS] IPFS is off: serving saved content only');
+  return node;
+}
+
+function ensureCacheNode(signal) {
+  if (cacheNode?.isHealthy()) return Promise.resolve(cacheNode);
+  return enqueueOp(() => doEnsureCacheNode(signal));
+}
+
 async function doStartIpfs(requestedAt = stopsRequested) {
   if (currentState === STATUS.RUNNING || currentState === STATUS.STARTING) {
     log.info(`[IPFS] Ignoring start request, current state: ${currentState}`);
@@ -825,6 +945,9 @@ async function doStartIpfs(requestedAt = stopsRequested) {
   }
 
   updateState(STATUS.STARTING);
+  // The profile's node opens the same data directory: the cache-only node
+  // lets it go first.
+  await stopCacheNode();
 
   const profileConfig = getProfileIpfsConfig();
 
@@ -887,6 +1010,9 @@ async function doStartIpfs(requestedAt = stopsRequested) {
     const started = await node.start();
     if (takenOver()) return;
     if (!started) {
+      // Nothing is served from the store in ERROR (#30): the Nodes menu
+      // stops saying saved pages load.
+      updateService('ipfs', { cacheOnly: false });
       // The service node's own reason where it has one: a refused grant or
       // confinement (freedom-core design 0010), or today's text.
       updateState(STATUS.ERROR, node.failureReason || 'Failed to start freedom-ipfs native node');
@@ -896,6 +1022,7 @@ async function doStartIpfs(requestedAt = stopsRequested) {
   } catch (err) {
     if (takenOver()) return;
     log.error('[IPFS] Failed to start freedom-ipfs native node:', err);
+    updateService('ipfs', { cacheOnly: false });
     updateState(STATUS.ERROR, err.message);
     setStatusMessage('ipfs', 'Node failed to start');
     return;
@@ -914,6 +1041,7 @@ async function doStartIpfs(requestedAt = stopsRequested) {
     gateway: null,
     mode: MODE.BUNDLED,
     backend: 'freedom-ipfs',
+    cacheOnly: false,
   });
   setStatusMessage('ipfs', `Node: ${nodeLabel}`);
   updateState(STATUS.RUNNING);
@@ -953,6 +1081,12 @@ function publishStoppedIpfsMode() {
     return;
   }
   clearService('ipfs');
+  // Tells the renderer an `ipfs://` load can still go through (#30): the
+  // Nodes menu says so, and navigation stops sending it to the "not running"
+  // page.
+  if (canServeFromCache(config)) {
+    updateService('ipfs', { cacheOnly: true });
+  }
 }
 
 // The profile's IPFS node config changed (Settings > Nodes) or the node was
@@ -965,6 +1099,10 @@ function publishStoppedIpfsMode() {
 // bundled node cannot run left the toggle hard-disabled until the next launch.
 async function doSyncIpfsProfileMode() {
   const config = getProfileIpfsConfig();
+
+  // A profile that no longer uses the managed node has nothing to serve from
+  // Freedom's store.
+  if (!canServeFromCache(config)) await stopCacheNode();
 
   if (isDisabledIpfsConfig(config)) {
     if (currentState === STATUS.RUNNING || currentState === STATUS.STARTING) {
@@ -1023,6 +1161,8 @@ async function doSyncIpfsProfileMode() {
 // `takeover`: the stop of a service node that was still starting (stopIpfs),
 // which STOPPED waits for, as for the active node's.
 async function doStopIpfs(takeover = null) {
+  // Also the quit path: the cache-only node goes down with everything else.
+  await stopCacheNode();
   if (currentState === STATUS.STOPPED && !activeNode && !takeover) {
     publishStoppedIpfsMode();
     return;
@@ -1056,7 +1196,13 @@ async function doStopIpfs(takeover = null) {
 // has fully settled, so awaiting start()/stop() yields the final node status.
 function startIpfs() {
   const requestedAt = stopsRequested;
-  return enqueueOp(() => doStartIpfs(requestedAt));
+  // The cache-only node goes now, even mid-start, rather than once its op
+  // has settled: the switch doesn't wait for a start it ends anyway.
+  startsPending += 1;
+  void stopCacheNode();
+  return enqueueOp(() => doStartIpfs(requestedAt)).finally(() => {
+    startsPending -= 1;
+  });
 }
 
 // A stop's immediate part, before its op waits its turn: a bundled start
@@ -1075,7 +1221,10 @@ function takeOverStart() {
     : null;
 }
 
-function stopIpfs() {
+// `final` is the quit path: after it, no request starts the cache-only node.
+function stopIpfs({ final = false } = {}) {
+  if (final) cacheAdmissionClosed = true;
+  void stopCacheNode();
   // Quit and the nodes menu: a start requested after this stop waits for it.
   const takeover = takeOverStart();
   return enqueueOp(() => doStopIpfs(takeover));
@@ -1088,6 +1237,9 @@ function stopIpfs() {
 // start it cancelled never leaves the state STARTING whatever the profile says
 // by then.
 function syncProfileMode() {
+  // Not after a cache-only start still in its op: the profile no longer has
+  // a store Freedom serves.
+  if (!canServeFromCache()) void stopCacheNode();
   if (!isDisabledIpfsConfig()) return enqueueOp(doSyncIpfsProfileMode);
   const takeover = takeOverStart();
   return enqueueOp(async () => {
@@ -1207,7 +1359,9 @@ async function requestExternalGateway(
  * handler releases on every exit (freedom-core design 0007, "Main's side"),
  * idempotent. On freedom-ipfsd, a private partition is served by an
  * instance of its own, which the lease pins (`privateBackend`); everything
- * else is served by the profile's node, and its lease holds nothing.
+ * else is served by the profile's node, and its lease holds nothing. While
+ * IPFS is off, that is the cache-only node, on what is saved
+ * (`savedBackend`, #30): a private partition gets none.
  *
  * The gateway's verification (freedom-core design 0009, Verify plans) is
  * captured with it: with the profile's setting on, `verify: true` in the
@@ -1255,7 +1409,8 @@ function ipfsBackend({ partition = null } = {}) {
   // plan's headers deadline itself; its queue bound is the one it was
   // started with.
   const node = checkHealth() ? activeNode : null;
-  return partition === null ? serviceBackend(node) : privateBackend(node, partition);
+  if (partition !== null) return privateBackend(node, partition);
+  return !node && servesFromCache() ? savedBackend() : serviceBackend(node);
 }
 
 const jsonStatus = (status, message) =>
@@ -1312,6 +1467,42 @@ function serviceBackend(node) {
       captured
         ? node.request(captured, init)
         : Promise.reject(new Error('freedom-ipfs native node is not running')),
+    release() {},
+  };
+}
+
+/**
+ * The backend while IPFS is off (#30): the cache-only node, which the first
+ * request that needs it starts. Its `saved` tells ipfs-protocol.js what
+ * became of the request, so a page load the store can't serve gets a page
+ * that says so: `path`, the node-relative path asked for once one is, and
+ * `unavailable`, set when no cache-only node could answer it (a start that
+ * failed, or is waiting out its back-off, a node restarting, or a request
+ * that failed). Unavailable, it answers the 503 of a node that isn't
+ * running, as the managed node's absence. Its lease holds nothing.
+ */
+function savedBackend() {
+  const saved = { path: null, unavailable: false };
+  return {
+    ref: { ipfs: 'native', up: true },
+    url: null,
+    saved,
+    async request(init) {
+      saved.path = init.path;
+      const node = await ensureCacheNode(init.signal);
+      const pair = node?.isHealthy() ? node.capture() : null;
+      if (!pair) {
+        saved.unavailable = true;
+        return jsonStatus(503, 'freedom-ipfs node is not running');
+      }
+      try {
+        return await node.request(pair, init);
+      } catch (err) {
+        // Cancelled, its answer goes to nobody.
+        if (err?.code !== 'cancelled') saved.unavailable = true;
+        throw err;
+      }
+    },
     release() {},
   };
 }

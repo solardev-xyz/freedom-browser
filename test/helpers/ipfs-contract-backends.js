@@ -28,6 +28,9 @@
  *   leases exist (null before), and `closeDwebSession(partition)`, the
  *   handler's backstop;
  * - `exitText`: the message an open body errors with when the backend ends;
+ * - `starts`: every `ipfs.start`'s params as production sent them, and
+ *   `nodes`, every node the manager made, the cache-only ones (#30)
+ *   included;
  * - `readAheadBytes`: how far the backend may read ahead of a paused
  *   consumer (deviation `read-ahead`).
  */
@@ -92,8 +95,9 @@ function afterFreshStats(body, fresh) {
  * freedom-ipfsd behind `ipfs-manager.js`. Only the start is shimmed:
  * `ipfs.start`'s params are recorded as production sends them, then sent
  * with the fixture's routers (`routers`: the router, then its pool, so every
- * provider is a configured target) in delegated-only routing. The process is
- * the real binary, on a data directory and a lock directory of its own.
+ * provider is a configured target) in delegated-only routing. A cache-only
+ * node's offline start (#30) is sent as it is. The process is the real
+ * binary, on a data directory and a lock directory of its own.
  *
  * The suite reads the gateway counters synchronously
  * (`getNativeDiagnostics()`), and the service's come in `ipfs.stats`
@@ -132,6 +136,9 @@ async function loadIpfsdBackend({ router, routers = [router] }) {
         class ShimmedClient extends actual.IpfsdClient {
           startInstance(gen, params, options) {
             starts.push(params);
+            if (params.routing.mode === 'offline') {
+              return super.startInstance(gen, params, options);
+            }
             return super.startInstance(
               gen,
               {
@@ -261,9 +268,14 @@ async function loadIpfsdBackend({ router, routers = [router] }) {
     readAheadBytes: 128 * 1024,
     // Deviation `exit-text`.
     exitText: 'freedom-ipfs service exited',
+    starts,
+    nodes,
     startConfig() {
-      // The profile's instance: a private one is in memory.
-      const start = starts.findLast((params) => params.store.kind === 'disk');
+      // The profile's instance: a private one is in memory, and a
+      // cache-only one (#30) offline.
+      const start = starts.findLast(
+        (params) => params.store.kind === 'disk' && params.routing.mode !== 'offline'
+      );
       return {
         routing: routingModeName(start.routing.mode),
         delegatedRouters: start.routing.delegated_routers,

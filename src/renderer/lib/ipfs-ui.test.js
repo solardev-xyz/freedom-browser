@@ -23,6 +23,7 @@ const loadIpfsModule = async (options = {}) => {
       ipfs: {
         api: 'http://ipfs.test',
         mode: options.mode || 'none',
+        cacheOnly: options.cacheOnly ?? false,
         statusMessage: options.statusMessage ?? null,
         tempMessage: options.tempMessage ?? null,
       },
@@ -53,6 +54,8 @@ const loadIpfsModule = async (options = {}) => {
   ipfsUnverifiableNotice.hidden = true; // as the markup ships it
   const ipfsVerifyFailedNotice = createElement('p');
   ipfsVerifyFailedNotice.hidden = true;
+  const ipfsCacheNote = createElement('p');
+  ipfsCacheNote.hidden = true;
   const body = createElement('body');
   body.appendChild(ipfsInfoPanel);
   const document = createDocument({
@@ -71,6 +74,7 @@ const loadIpfsModule = async (options = {}) => {
       'ipfs-status-value': ipfsStatusValue,
       'ipfs-unverifiable-notice': ipfsUnverifiableNotice,
       'ipfs-verify-failed-notice': ipfsVerifyFailedNotice,
+      'ipfs-cache-note': ipfsCacheNote,
     },
   });
   let statusHandler = null;
@@ -122,6 +126,9 @@ const loadIpfsModule = async (options = {}) => {
     });
   global.window = {
     ipfs: ipfsApi,
+    // A private window's `?privatePartition=private-<uuid>`, which
+    // private-mode.js reads at import time.
+    ...(options.locationSearch ? { location: { search: options.locationSearch } } : {}),
   };
   global.document = document;
 
@@ -159,6 +166,7 @@ const loadIpfsModule = async (options = {}) => {
       ipfsStatusValue,
       ipfsUnverifiableNotice,
       ipfsVerifyFailedNotice,
+      ipfsCacheNote,
     },
   };
 };
@@ -477,6 +485,42 @@ describe('ipfs-ui', () => {
 
     expect(ctx.ipfsApi.stop).toHaveBeenCalled();
     expect(ctx.debugMocks.pushDebug).toHaveBeenCalledWith('User toggled IPFS Off');
+  });
+
+  test('says saved pages still load while IPFS is off and main serves them (#30)', async () => {
+    const ctx = await loadIpfsModule({ currentIpfsStatus: 'stopped', cacheOnly: true });
+    ctx.mod.initIpfsUi();
+    await flushMicrotasks();
+
+    ctx.mod.updateIpfsToggleState();
+    expect(ctx.elements.ipfsCacheNote.hidden).toBe(false);
+
+    // Switching on hides it at once, before the node reports back.
+    ctx.elements.ipfsToggleBtn.dispatch('click');
+    expect(ctx.elements.ipfsCacheNote.hidden).toBe(true);
+    await flushMicrotasks();
+    ctx.mod.updateIpfsUi('running');
+    expect(ctx.elements.ipfsCacheNote.hidden).toBe(true);
+
+    // Main stops publishing it (disabled profile, external gateway, no add-on).
+    ctx.mod.updateIpfsUi('stopped');
+    expect(ctx.elements.ipfsCacheNote.hidden).toBe(false);
+    ctx.state.registry.ipfs.cacheOnly = false;
+    ctx.mod.updateIpfsToggleState();
+    expect(ctx.elements.ipfsCacheNote.hidden).toBe(true);
+  });
+
+  test("never says so in a private window, whose loads don't read the store (#30)", async () => {
+    const ctx = await loadIpfsModule({
+      currentIpfsStatus: 'stopped',
+      cacheOnly: true,
+      locationSearch: '?privatePartition=private-test',
+    });
+    ctx.mod.initIpfsUi();
+    await flushMicrotasks();
+
+    ctx.mod.updateIpfsToggleState();
+    expect(ctx.elements.ipfsCacheNote.hidden).toBe(true);
   });
 
   // #350: on a host where the bundled node can't run, an external gateway is

@@ -19,6 +19,12 @@
  *   Tor, and no endpoint from Tor yet), nothing is spawned: the node stays
  *   `starting`, and tells the manager it waits (`onChange('waiting')`),
  *   until the policy says one.
+ * - **Cache-only** (`cacheOnly`, #30): the node that serves saved pages
+ *   while IPFS is off, on the same store, in a process of its own: an
+ *   instance whose routing is `offline`, under `--network none`, which
+ *   opens no connection (`ipfs-network.js` `OFFLINE`). The manager runs it
+ *   or the profile's node, never both: each takes the data directory's
+ *   lock.
  * - **Instance IDs** (0007, "Instance IDs"): `p-1`, `p-2`, … from a counter
  *   per process generation, never reused. `capture()` binds the generation
  *   and the instance serving now; a request on a pair that has been retired
@@ -75,7 +81,7 @@ const {
   getIpfsdBinaryPath,
   persistentArgs,
 } = require('./ipfsd-client');
-const { DIRECT, supersedes } = require('./ipfs-network');
+const { DIRECT, OFFLINE, supersedes } = require('./ipfs-network');
 
 const MIB = 1024 * 1024;
 // A request's head deadline (0007, Parity): the plan's `headers_ms` when it
@@ -104,6 +110,9 @@ const DHT_MAX_PROVIDERS = 32;
 // requires (design 0007, decision D9). It is a configured target of the
 // instance's network policy.
 const DOH_ENDPOINT = 'https://cloudflare-dns.com/dns-query';
+// A cache-only instance's, which asks none: the member is required, and
+// `.invalid` (RFC 2606) is no server's name.
+const NO_DOH_ENDPOINT = 'https://doh.invalid/dns-query';
 const MAX_CONCURRENT_REQUESTS = 8;
 const HEALTH_INTERVAL_MS = 5_000;
 const STATS_FRESH_MS = 15_000;
@@ -214,22 +223,28 @@ function nativeBody(body) {
  * routing is the delegated routers only: the service takes no other
  * (decision D6), since the light DHT would dial dozens of peers per query,
  * each through Tor.
+ *
+ * A cache-only instance (#30) is offline: no routers, no DHT and no DoH. It
+ * serves what its store holds, and resolves a name only from a record saved
+ * earlier.
  */
 function instanceParams(
   instance,
   store,
   requestQueueTimeoutMs = REQUEST_QUEUE_TIMEOUT_MS,
-  network = { mode: 'direct' }
+  network = { mode: 'direct' },
+  { cacheOnly = false } = {}
 ) {
+  const onlineMode = network.mode === 'socks5' ? 'delegated' : 'auto';
   return {
     instance,
     store,
     routing: {
-      mode: network.mode === 'socks5' ? 'delegated' : 'auto',
-      delegated_routers: DELEGATED_ROUTERS.split(','),
+      mode: cacheOnly ? 'offline' : onlineMode,
+      delegated_routers: cacheOnly ? [] : DELEGATED_ROUTERS.split(','),
       dht_query_timeout_s: DHT_QUERY_TIMEOUT_S,
       dht_max_providers: DHT_MAX_PROVIDERS,
-      doh_endpoint: DOH_ENDPOINT,
+      doh_endpoint: cacheOnly ? NO_DOH_ENDPOINT : DOH_ENDPOINT,
     },
     gateway: {
       max_concurrent_requests: MAX_CONCURRENT_REQUESTS,
@@ -282,6 +297,9 @@ class FreedomIpfsdNode {
    * @param {object} [options.network] - the network policy
    *   (`ipfs-network.js`): `current()` and `subscribe(listener)`;
    *   `direct` without one
+   * @param {boolean} [options.cacheOnly] - serve only what the store holds
+   *   (IPFS off, #30): an offline instance, in a process under `none`
+   *   (`ipfs-network.js` `OFFLINE`), not `network`
    * @param {Function} [options.checkGrant] - () => null if the data
    *   directory may be granted to the process, or why not (design 0010,
    *   "Main's check"; `service-grant.js`)
@@ -301,6 +319,7 @@ class FreedomIpfsdNode {
     onFailure = null,
     onChange = null,
     network = DIRECT,
+    cacheOnly = false,
     checkGrant = null,
     command = null,
     spawn = spawnProcess,
@@ -315,7 +334,8 @@ class FreedomIpfsdNode {
     this.requestQueueTimeoutMs = requestQueueTimeoutMs;
     this.onFailure = onFailure;
     this.onChange = onChange;
-    this.network = network;
+    this.cacheOnly = cacheOnly;
+    this.network = cacheOnly ? OFFLINE : network;
     this.checkGrant = checkGrant;
     // Whether nothing is spawned for want of a network policy; the
     // subscription to the policy's changes; and a policy change's stop of
@@ -591,7 +611,8 @@ class FreedomIpfsdNode {
       instance,
       { kind: 'disk', max_bytes: this.maxCacheBytes },
       this.requestQueueTimeoutMs,
-      network
+      network,
+      { cacheOnly: this.cacheOnly }
     );
   }
 

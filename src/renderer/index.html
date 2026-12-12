@@ -1083,6 +1083,11 @@
               </span>
             </span>
           </button>
+          <!-- IPFS off still opens what is saved (#30): shown while the switch
+               is off and main can serve from the local store. -->
+          <p class="ipfs-cache-note" id="ipfs-cache-note" hidden>
+            Pages you've opened before still load.
+          </p>
           <div class="ipfs-info">
             <!-- An external gateway without raw blocks, while its "Verify
                  content from this node" is on: its content loads unverified

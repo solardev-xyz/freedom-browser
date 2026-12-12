@@ -349,6 +349,7 @@ async function handle(request, { backend, partition = null, tag, onTrust }, rele
 
 module.exports = {
   handleDwebRequest,
+  navigationLike,
   MAX_URL_UNITS,
   MAX_HEADER_UNITS,
 };
