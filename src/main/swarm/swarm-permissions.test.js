@@ -320,15 +320,22 @@ describe('swarm-permissions', () => {
       expect(core.calls).toEqual([]);
     });
 
-    test("a storage revoke leaves messaging and its subscriptions as they are", async () => {
+    // As main's revokeStorage: the revoke listeners hear it (the provider
+    // ends the site's live subscriptions); the messaging grant stays.
+    test('a storage revoke notifies the revoke listeners, and keeps the messaging grant', async () => {
       const listener = jest.fn();
       onRevoke(listener);
       await grantPermission(SITE, page(SITE));
       await grantMessaging(SITE, page(SITE));
       await grantStorage();
       expect(await revokeStorage(SITE)).toBe(true);
-      expect(listener).not.toHaveBeenCalled();
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith(SITE);
       expect(hasMessagingGrant(SITE)).toBe(true);
+      // Nothing to revoke: nobody is told.
+      listener.mockClear();
+      expect(await revokeStorage(SITE)).toBe(false);
+      expect(listener).not.toHaveBeenCalled();
       onRevoke(null);
     });
 

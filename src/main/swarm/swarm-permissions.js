@@ -272,8 +272,9 @@ function hasStorageGrant(origin) {
  * Revoke the storage tier: the grant and its rule go (`approval.revoke {
  * what: "storage" }`). The batches the origin added stay with the node, and
  * their claims stay on its record, so a later grant lists them again and
- * they still count toward its limit. Messaging and its subscriptions are
- * left as they are: the storage grant isn't theirs.
+ * they still count toward its limit. The revoke listeners hear it, as on
+ * main: the site's live subscriptions end (it keeps its messaging grant,
+ * and subscribes again).
  * @param {string} origin
  * @param {{ page?: object, source?: string }} [options]
  * @returns {Promise<boolean>} True if revoked
@@ -282,6 +283,7 @@ async function revokeStorage(origin, options = {}) {
   const key = normalizeOrigin(origin);
   if (!getPermission(key)?.storage?.grantedAt) return false;
   await store().revoke(key, 'storage', callerFor(key, options));
+  notifyRevokeListeners(key);
   if ((options.source ?? 'user') === 'user') notifyManifestMutation(key, 'storageGrant');
   console.log('[SwarmPermissions] Storage revoked for:', key);
   return true;
