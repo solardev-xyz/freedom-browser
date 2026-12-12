@@ -120,6 +120,8 @@ const METHOD_CLASSES = Object.freeze({
   // #1095).
   'accounts.preview_path': VAULT,
   'accounts.add_at_path': VAULT,
+  'accounts.preview_import': VAULT,
+  'accounts.import': VAULT,
   'accounts.add_ledger': VAULT,
   'accounts.add_remote': VAULT,
   'accounts.record_address_check': VAULT,
