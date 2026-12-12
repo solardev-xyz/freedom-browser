@@ -86,6 +86,8 @@ const KINDS = Object.freeze([
   // #1416: a site's storage grant, an add of storage it paid for, a sign-in
   // with the node wallet.
   'swarm.storage',
+  // #1187: opening an ACT share, consented per publisher.
+  'swarm.act',
   'radicle.connect',
   'radicle.node',
   'radicle.sign',

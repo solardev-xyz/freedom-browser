@@ -381,6 +381,21 @@ of `/bzz/` with them is unconfirmed.
 - Allowlist forwarded headers (`Range`, `If-*`, `Accept*`).
 - Reject encoded separators in the path.
 
+**ACT since then.** Ant does implement ACT (freedom-hq/ant#30), and `bzz:`
+still forwards no `Swarm-Act*` header. Pages open ACT shares only through
+`window.swarm.openAct`
+([#648](https://github.com/solardev-xyz/freedom-browser/issues/648)). The
+identity core builds the node's request (freedom-core #669), with the ACT
+headers, and only after the user approved that call, in main's prompt naming
+the publisher, or under an "always allow" rule stored for that one site and
+publisher. Main normalises the publisher key before it prompts or stores a
+rule (only main's prompt stores one, as a page's own grant, freedom-core
+#668), and the core re-checks the rule and the Agent's hold on the tab
+before the node opens the share. Main's executor admits the node's call only
+for the reference, path, publisher and history the page's own request names.
+A private window's request is refused before any dispatcher. The node
+decrypts with its own key, which Freedom never reads.
+
 **Node-wallet sign-in (storage extension, #1405).** `window.swarm.signIn`
 signs with the node wallet, the key that owns the node's batches and every
 postage stamp. That makes it worth guarding like a stamp signer. The

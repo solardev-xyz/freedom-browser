@@ -22,6 +22,15 @@
  * disconnect parks them in `swarm-storage-claims.json`, the core's too,
  * until the site connects again.
  *
+ * `act` holds the publishers this origin may open ACT shares from without a
+ * prompt (#648): `{ [compressed publisher key]: { grantedAt } }`. It is per
+ * publisher on purpose: the node's ACT key is one identity for every site,
+ * so a per-site flag would hand everything ever shared with the user to any
+ * site allowed once. It lives in the origin's record, so disconnecting the
+ * origin drops it with everything else. Only a page writes it, from main's
+ * ACT prompt (`approval.grant { op: 'act' }` under `page`, freedom-core
+ * #668); the chrome only removes one.
+ *
  * The identity core writes the file (freedom-core design 0012, APB-3:
  * `swarm` is in the hello's `grant_moved`), and main writes it nowhere.
  * Reads are the core's store as main last read it (core/grants.js); each
@@ -38,6 +47,8 @@ const IPC = require('../../shared/ipc-channels');
 const { normalizeOrigin } = require('../../shared/origin-utils');
 const { withOriginLock } = require('./origin-mutation-lock');
 const { grantStore } = require('../core/grants');
+const { normalizeActPublisher } = require('./act-publisher');
+const { validateActRequest } = require('./act-request');
 
 const store = () => grantStore('swarm');
 // A widening that is neither a page's nor a manifest's (see above).
@@ -51,6 +62,7 @@ const MESSAGING_GRANT_REFUSED = 'Swarm messaging is granted only from its own pr
 const MESSAGING_RULE_REFUSED = 'Messaging auto-approve is turned on only from a messaging prompt';
 const STORAGE_GRANT_REFUSED = 'Swarm storage is granted only from its own prompt';
 const STORAGE_RULE_REFUSED = 'Storage auto-approve is turned on only from a storage prompt';
+const ACT_GRANT_REFUSED = 'An ACT publisher is allowed only from its own prompt';
 const PUBLISH_RULE_REFUSED = 'Publish auto-approve is turned on only from a publish prompt';
 const FEEDS_RULE_REFUSED = 'Feed auto-approve is turned on only from a feed prompt';
 const SIGNING_RULE_REFUSED = 'Signing auto-approve is turned on only from a signing prompt';
@@ -311,6 +323,101 @@ async function revokeStorage(origin, options = {}) {
 }
 
 /**
+ * Let an origin open ACT shares from one publisher without asking ("always
+ * allow" on the ACT prompt), from the page's own decision: `approval.grant
+ * { op: "act", publisher }` under `page`, the only caller the core takes it
+ * from (freedom-core #668). Needs the origin's connection grant.
+ * @param {string} origin
+ * @param {string} publisher - any spelling normalizeActPublisher accepts
+ * @param {{ page: object }} options the requester's PageContext
+ * @returns {Promise<boolean>} True if stored
+ */
+async function grantActPublisher(origin, publisher, options = {}) {
+  const normalized = normalizeActPublisher(publisher);
+  if (!normalized) return false;
+  const key = normalizeOrigin(origin);
+  if (!getPermission(key)) return false;
+  if (!options.page) throw new Error(ACT_GRANT_REFUSED);
+  const caller = callerFor(key, options, true);
+  await store().grant({ op: 'act', publisher: normalized.publicKey }, caller);
+  console.log('[SwarmPermissions] ACT publisher allowed for:', key);
+  return true;
+}
+
+/**
+ * Remove the "always allow" for one publisher (`approval.revoke { what:
+ * { act: publisher } }`), by the chrome or the page for its own key.
+ * @returns {Promise<boolean>} True if a stored grant was removed
+ */
+async function revokeActPublisher(origin, publisher, options = {}) {
+  const normalized = normalizeActPublisher(publisher);
+  if (!normalized) return false;
+  const key = normalizeOrigin(origin);
+  const grants = getPermission(key)?.act;
+  if (!grants || typeof grants !== 'object' || !Object.hasOwn(grants, normalized.publicKey)) return false;
+  await store().revoke(key, { act: normalized.publicKey }, callerFor(key, options));
+  console.log('[SwarmPermissions] ACT publisher removed for:', key);
+  return true;
+}
+
+/**
+ * Whether `origin` may open ACT shares from `publisher` without a prompt.
+ * False for a malformed publisher and for an origin with no connection.
+ */
+function hasActGrant(origin, publisher) {
+  const normalized = normalizeActPublisher(publisher);
+  if (!normalized) return false;
+  const grants = getPermission(origin)?.act;
+  return !!grants && typeof grants === 'object' && Object.hasOwn(grants, normalized.publicKey);
+}
+
+/**
+ * The publishers an origin may open ACT shares from without a prompt.
+ * @returns {{ publicKey: string, address: string, grantedAt: number }[]}
+ */
+function getActGrants(origin) {
+  const grants = getPermission(origin)?.act;
+  if (!grants || typeof grants !== 'object') return [];
+  const out = [];
+  for (const [publicKey, entry] of Object.entries(grants)) {
+    const normalized = normalizeActPublisher(publicKey);
+    if (!normalized) continue;
+    out.push({ ...normalized, grantedAt: Number(entry?.grantedAt) || 0 });
+  }
+  return out.sort((a, b) => b.grantedAt - a.grantedAt);
+}
+
+/**
+ * What the ACT prompt shows for a swarm_openAct request: main's own
+ * validation of the whole request (act-request.js), its canonical values,
+ * and whether a rule for this publisher already exists. The prompt shows
+ * only these, never the page's text, and is not shown at all for a request
+ * main would refuse. Main's dispatcher asks it (page-swarm.js); no channel
+ * gives it to the chrome.
+ * @returns {{ valid: false, reason: string, message: string }
+ *   | { valid: true, request: Object, publicKey: string, address: string, granted: boolean }}
+ */
+function describeActRequest(origin, params) {
+  const checked = validateActRequest(params);
+  if (!checked.ok) {
+    return {
+      valid: false,
+      reason: checked.reason,
+      message: checked.message,
+      ...(checked.option && { option: checked.option }),
+    };
+  }
+  const request = checked.value;
+  return {
+    valid: true,
+    request,
+    publicKey: request.publisher,
+    address: request.address,
+    granted: hasActGrant(origin, request.publisher),
+  };
+}
+
+/**
  * Resolves once the running core's store has been read: true, or false if
  * it can't be (core/grants.js).
  */
@@ -387,6 +494,24 @@ function registerSwarmPermissionsIpc() {
     return withOriginLock(origin, () => revokeStorage(origin));
   });
 
+  // Refused for every site, as messaging's (#1187 on the core): an ACT
+  // publisher is allowed by main from the user's "always allow" on its own
+  // ACT prompt, under `page`, the only caller the core takes it from.
+  // Listing and removing stay open (the site's permission screen). Main's
+  // swarm:describe-act-request has no channel: main describes a request
+  // for its own prompt.
+  ipcMain.handle(IPC.SWARM_GRANT_ACT, () => {
+    throw new Error(ACT_GRANT_REFUSED);
+  });
+
+  ipcMain.handle(IPC.SWARM_REVOKE_ACT, (_event, origin, publisher) => {
+    return withOriginLock(origin, () => revokeActPublisher(origin, publisher));
+  });
+
+  ipcMain.handle(IPC.SWARM_GET_ACT_GRANTS, (_event, origin) => {
+    return getActGrants(origin);
+  });
+
   console.log('[SwarmPermissions] IPC handlers registered');
 }
 
@@ -414,6 +539,11 @@ module.exports = {
   grantMessaging,
   revokeMessaging,
   hasMessagingGrant,
+  grantActPublisher,
+  revokeActPublisher,
+  hasActGrant,
+  getActGrants,
+  describeActRequest,
   hasStorageGrant,
   grantStorage,
   revokeStorage,

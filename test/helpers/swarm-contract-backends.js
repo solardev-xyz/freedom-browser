@@ -238,7 +238,7 @@ function electronOf(world) {
  * Mocks main's boundaries for a fresh registry: Electron, the loggers, the
  * service registry (the node's URL and kind, Tor), the publish readiness,
  * the vault timer, the Freedom data directory, private windows, the
- * manifest's fetch (`handleBzzRequest`: the world's manifest, else the
+ * manifest's fetch (`handleBzzRequest`: the world's manifests, else the
  * node's 404), the chrome's windows, and identity-manager.js's lower
  * modules (for its requires only, as the generator loads it).
  */
@@ -283,11 +283,16 @@ function mockBoundaries(world) {
   mock('private/private-windows.js', () => ({ isPrivateWebContents: () => false, getPartitionForWebContents: () => null }));
   mock('swarm/bzz-protocol.js', () => ({
     ...jest.requireActual(SRC_PATH('swarm/bzz-protocol.js')),
+    // A site's two manifest files (#1160): `swarm-manifest.json`, the case's
+    // `swarm_manifest`, and `freedom-manifest.json`, its `manifest`; the
+    // node's 404 for one the case doesn't give.
     handleBzzRequest: async (request) => {
-      if (!/^bzz:\/\/[^/]+\/freedom-manifest\.json$/.test(request.url)) throw new Error(`no bzz: ${request.url} here`);
+      const file = /^bzz:\/\/[^/]+\/(swarm|freedom)-manifest\.json$/.exec(request.url)?.[1];
+      if (!file) throw new Error(`no bzz: ${request.url} here`);
       world.events.push({ manifest_fetch: request.url });
-      if (world.manifest === undefined) return new Response('Not Found', { status: 404 });
-      return new Response(JSON.stringify(world.manifest), { status: 200, headers: { 'content-type': 'application/json' } });
+      const manifest = file === 'swarm' ? world.swarmManifest : world.manifest;
+      if (manifest === undefined) return new Response('Not Found', { status: 404 });
+      return new Response(JSON.stringify(manifest), { status: 200, headers: { 'content-type': 'application/json' } });
     },
   }));
   mock('windows/mainWindow.js', () => ({
@@ -443,6 +448,9 @@ async function worldOf(kase, { keys, trees }) {
     grantsLoaded: kase.grants_unavailable !== true,
     nameHolds: true,
     manifest: kase.manifest,
+    swarmManifest: kase.swarm_manifest,
+    vaultMeta: kase.vault_meta,
+    accounts: kase.accounts,
     readiness: kase.readiness ?? { ok: true },
     unlocked: kase.vault !== 'locked',
     grants: structuredClone(kase.grants ?? connected(kase.origin, kase.clock)),
@@ -487,6 +495,13 @@ async function loadCore(world, { keys, binary }) {
   jest.resetModules();
   mockBoundaries(world);
   copyDir(path.join(root, 'identity'), path.join(world.dir, 'identity'));
+  // The vault's records (`vault-meta.json`, the core's: `vault_meta` is in
+  // the hello's `store_moved`) as the case's world has them, as the
+  // generator writes it (swarm-run.js); a case that lists accounts with no
+  // meta has none.
+  const metaFile = path.join(world.dir, 'identity', 'vault-meta.json');
+  if (world.vaultMeta !== undefined) fs.writeFileSync(metaFile, JSON.stringify(world.vaultMeta, null, 2));
+  else if (world.accounts !== undefined) fs.rmSync(metaFile, { force: true });
   writeGrants(world);
   let client = null;
   let swarmShell = null;
@@ -566,6 +581,11 @@ async function loadCore(world, { keys, binary }) {
       else if (what === 'messaging' && value === 'revoked') await permissions.revokeMessaging(key, { source: 'manifest' });
       else if (what === 'storage' && value === 'revoked') await permissions.revokeStorage(key, { source: 'manifest' });
       else if (what === 'connection' && value === 'revoked') await permissions.revokePermission(key, { source: 'manifest' });
+      else if (what === 'act' && value === 'revoked') {
+        // The site's ACT grants (#1187), as its permission screen removes
+        // them: the core takes an ACT revoke from the chrome or the page.
+        for (const { publicKey } of permissions.getActGrants(key)) await permissions.revokeActPublisher(key, publicKey);
+      }
       else if (what === 'feed_access' && value === 'revoked') {
         await require(SRC_PATH('core/swarm-stores.js')).identities('revoke-feed-access', { origin: key }, { caller: 'chrome' });
       } else throw new Error(`no world change ${what}`);

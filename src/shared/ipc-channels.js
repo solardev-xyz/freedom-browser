@@ -512,6 +512,9 @@ module.exports = {
   SWARM_GRANT_STORAGE: 'swarm:grant-storage',
   SWARM_HAS_STORAGE_GRANT: 'swarm:has-storage-grant',
   SWARM_REVOKE_STORAGE: 'swarm:revoke-storage',
+  SWARM_GRANT_ACT: 'swarm:grant-act',
+  SWARM_REVOKE_ACT: 'swarm:revoke-act',
+  SWARM_GET_ACT_GRANTS: 'swarm:get-act-grants',
 
   // Swarm permission manifests
   SWARM_MANIFEST_GET: 'swarm:manifest-get',

@@ -17,6 +17,7 @@ const {
   SWARM_MESSAGING_METHODS,
   SWARM_PUBLISH_METHODS,
   SWARM_FEED_METHODS,
+  SWARM_ACT_METHODS,
   SWARM_STORAGE_METHODS,
   SWARM_PAGE_METHODS,
   createSwarmDispatchers,
@@ -213,6 +214,8 @@ const SWARM_KNOWN_METHODS = Object.freeze([
   'swarm_unsubscribe',
   'swarm_sendPss',
   'swarm_sendGsoc',
+  // window.swarm.openAct (#1187), which the core serves from cored 0.45.0.
+  'swarm_openAct',
   // The storage extension's four (#1416), which the core serves from cored
   // 0.45.0 (freedom-core #680, #683, #684).
   'swarm_getStorageOwner',
@@ -230,6 +233,7 @@ describe('Swarm reads through main (freedom-core design 0011, PRQ-7a)', () => {
       ...SWARM_MESSAGING_METHODS,
       ...SWARM_PUBLISH_METHODS,
       ...SWARM_FEED_METHODS,
+      ...SWARM_ACT_METHODS,
       ...SWARM_STORAGE_METHODS,
     ]);
     // Every method of window.swarm is main's.
@@ -249,6 +253,7 @@ describe('Swarm reads through main (freedom-core design 0011, PRQ-7a)', () => {
       ...SWARM_MESSAGING_METHODS,
       ...SWARM_PUBLISH_METHODS,
       ...SWARM_FEED_METHODS,
+      ...SWARM_ACT_METHODS,
       ...SWARM_STORAGE_METHODS,
     ]) {
       expect({ method, class: methodRow('swarm', method).class }).toEqual({

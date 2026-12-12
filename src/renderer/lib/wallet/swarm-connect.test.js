@@ -106,6 +106,17 @@ const elementIds = [
   'swarm-storage-auto-approve',
   'swarm-storage-reject',
   'swarm-storage-confirm',
+  'sidebar-swarm-act-approve',
+  'swarm-act-back',
+  'swarm-act-site',
+  'swarm-act-publisher',
+  'swarm-act-publisher-address',
+  'swarm-act-reference',
+  'swarm-act-path-row',
+  'swarm-act-path',
+  'swarm-act-auto-approve',
+  'swarm-act-reject',
+  'swarm-act-confirm',
   'sidebar-swarm-feed-approve',
   'swarm-feed-back',
   'swarm-feed-title',
@@ -361,6 +372,46 @@ describe('swarm screens queue main\'s prompts', () => {
     await el('swarm-storage-reject').fire('click');
     expect(decide).toHaveBeenLastCalledWith('s3', false, {});
     expect(shown('sidebar-swarm-storage-approve')).toBe(false);
+  });
+
+  // #1187: main's canonical request, and the rule as it stands, which the
+  // box carries on Open and on Reject alike.
+  test('the ACT screen: main\'s view, the rule as it stands, and the box sent either way', async () => {
+    const ctx = await loadSwarmConnect();
+    const { decide } = global.window.pagePrompts;
+    const el = (id) => ctx.elements[id];
+    const view = {
+      method: 'swarm_openAct',
+      publisher: '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
+      address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf',
+      granted: true,
+      reference: 'a1'.repeat(32),
+      historyAddress: 'b2'.repeat(32),
+      path: '',
+    };
+    showPrompt(ctx, 'swarm.act', 'a1', view);
+    showPrompt(ctx, 'swarm.act', 'a2', { ...view, granted: false, path: undefined });
+
+    expect(el('swarm-act-site').textContent).toBe('bzz://aaaa');
+    expect(el('swarm-act-publisher').textContent).toBe(view.publisher);
+    expect(el('swarm-act-publisher-address').textContent).toBe(view.address);
+    expect(el('swarm-act-reference').textContent).toBe('a1'.repeat(32));
+    expect(el('swarm-act-path-row').classList.contains('hidden')).toBe(false);
+    expect(el('swarm-act-path').textContent).toBe('/');
+    expect(el('swarm-act-auto-approve').checked).toBe(true);
+    // Unticked and rejected: main removes the rule.
+    el('swarm-act-auto-approve').checked = false;
+    await armPrompt();
+    await el('swarm-act-reject').fire('click');
+    expect(decide.mock.calls).toEqual([['a1', false, { alwaysAllow: false }]]);
+
+    expect(el('swarm-act-path-row').classList.contains('hidden')).toBe(true);
+    expect(el('swarm-act-auto-approve').checked).toBe(false);
+    el('swarm-act-auto-approve').checked = true;
+    await armPrompt();
+    await el('swarm-act-confirm').fire('click');
+    expect(decide).toHaveBeenLastCalledWith('a2', true, { alwaysAllow: true });
+    expect(el('sidebar-swarm-act-approve').classList.contains('hidden')).toBe(true);
   });
 
   test('concurrent publish prompts queue as well', async () => {

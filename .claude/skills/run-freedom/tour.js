@@ -122,6 +122,9 @@ async function tour(theme, failures) {
       await r.swarmApproval(ctx, kind);
       await snap(19 + i, `swarm-${kind}`);
     }
+    // Numbered 22b so the shots after it keep their numbers.
+    await r.swarmApproval(ctx, 'act');
+    await snap('22b', 'swarm-act');
     // Storage extension (#1405); 22c so later shots keep their numbers.
     await r.swarmApproval(ctx, 'storage-add');
     await snap('22c', 'swarm-storage');

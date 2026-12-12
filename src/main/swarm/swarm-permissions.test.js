@@ -29,6 +29,11 @@ const {
   grantMessaging,
   revokeMessaging,
   hasMessagingGrant,
+  grantActPublisher,
+  revokeActPublisher,
+  hasActGrant,
+  getActGrants,
+  describeActRequest,
   hasStorageGrant,
   grantStorage: grantStorageAs,
   revokeStorage,
@@ -439,5 +444,67 @@ describe('swarm-permissions', () => {
         ['storage', 'chrome'],
       ]);
     });
+  });
+});
+
+// #1187 on the core (freedom-core #668): a site's ACT grant per publisher,
+// a page's own from main's ACT prompt; the chrome lists and removes them.
+describe('ACT grants per publisher (#1187)', () => {
+  const SITE = 'https://app.example';
+  const KEY = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+  const WHOLE =
+    '0x0479BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8';
+
+  test("a page's own grant, under any spelling of the key, for that publisher alone; the chrome only removes", async () => {
+    expect(await grantActPublisher(SITE, KEY, page(SITE))).toBe(false);
+    await grantPermission(SITE, page(SITE));
+    await expect(grantActPublisher(SITE, KEY)).rejects.toThrow('only from its own prompt');
+    await expect(grantActPublisher(SITE, KEY, page('https://other.example'))).rejects.toThrow('only its own');
+    expect(await grantActPublisher(SITE, 'not a key', page(SITE))).toBe(false);
+    core.calls.length = 0;
+    expect(await grantActPublisher(SITE, WHOLE, page(SITE))).toBe(true);
+    expect(core.calls).toEqual([
+      { method: 'approval.grant', params: { store: 'swarm', change: { op: 'act', publisher: KEY } }, caller: 'page' },
+    ]);
+    expect(hasActGrant(SITE, `0x${KEY.toUpperCase()}`)).toBe(true);
+    expect(hasActGrant(SITE, `03${KEY.slice(2)}`)).toBe(false);
+    expect(getActGrants(SITE)).toEqual([
+      { publicKey: KEY, address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf', grantedAt: expect.any(Number) },
+    ]);
+    expect(describeActRequest(SITE, { reference: 'A1'.repeat(32), publisher: WHOLE, historyAddress: 'b2'.repeat(32) })).toEqual({
+      valid: true,
+      request: {
+        reference: 'a1'.repeat(32),
+        publisher: KEY,
+        address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf',
+        historyAddress: 'b2'.repeat(32),
+      },
+      publicKey: KEY,
+      address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf',
+      granted: true,
+    });
+    expect(describeActRequest(SITE, { reference: 'x' })).toEqual({
+      valid: false,
+      reason: 'invalid_reference',
+      message: 'reference must be a 64- or 128-character hex string',
+    });
+    core.calls.length = 0;
+    expect(await revokeActPublisher(SITE, WHOLE)).toBe(true);
+    expect(core.calls).toEqual([
+      { method: 'approval.revoke', params: { store: 'swarm', key: SITE, what: { act: KEY } }, caller: 'chrome' },
+    ]);
+    expect(hasActGrant(SITE, KEY)).toBe(false);
+    expect(getActGrants(SITE)).toEqual([]);
+    expect(await revokeActPublisher(SITE, KEY)).toBe(false);
+  });
+
+  test('the chrome may list and remove, never allow: swarm:grant-act is refused', async () => {
+    registerSwarmPermissionsIpc();
+    await grantPermission(SITE, page(SITE));
+    await grantActPublisher(SITE, KEY, page(SITE));
+    expect(() => ipcHandlers['swarm:grant-act']({}, SITE, KEY)).toThrow('only from its own prompt');
+    expect(ipcHandlers['swarm:get-act-grants']({}, SITE)).toHaveLength(1);
+    expect(await ipcHandlers['swarm:revoke-act']({}, SITE, KEY)).toBe(true);
+    expect(ipcHandlers['swarm:get-act-grants']({}, SITE)).toEqual([]);
   });
 });

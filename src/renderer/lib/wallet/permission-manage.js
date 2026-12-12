@@ -39,6 +39,7 @@ let swarmPermsFeedsToggle;
 let swarmPermsSigningToggle;
 let swarmPermsMessagingToggle;
 let swarmPermsStorageToggle;
+let swarmPermsActList;
 let swarmPermsManifestSection;
 let swarmPermsManifestList;
 let swarmPermsIdentitySelector;
@@ -99,6 +100,7 @@ export function initPermissionManage() {
   swarmPermsSigningToggle = document.getElementById('swarm-perms-signing-toggle');
   swarmPermsMessagingToggle = document.getElementById('swarm-perms-messaging-toggle');
   swarmPermsStorageToggle = document.getElementById('swarm-perms-storage-toggle');
+  swarmPermsActList = document.getElementById('swarm-perms-act-list');
   swarmPermsManifestSection = document.getElementById('swarm-perms-manifest-section');
   swarmPermsManifestList = document.getElementById('swarm-perms-manifest-list');
   swarmPermsIdentitySelector = document.getElementById('swarm-perms-identity-selector');
@@ -340,6 +342,7 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
     syncSwarmMessagingToggle();
   }
   await refreshSwarmStorageToggle(permissionKey);
+  await renderActGrants(permissionKey);
   await renderManifestGrant(permissionKey);
   await refreshSwarmIdentitySection();
 
@@ -349,6 +352,64 @@ export async function showSwarmPermissions(permissionKey, options = {}) {
 
   if (options.focusIdentity) {
     document.getElementById('swarm-perms-identity-section')?.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+/**
+ * The publishers this site may open ACT shares from without asking (#648),
+ * each with its own Remove: the rule is per publisher, so is its revocation.
+ * Only the site's own ACT prompt allows one; here one only goes.
+ */
+async function renderActGrants(origin) {
+  if (!swarmPermsActList) return;
+  let grants = [];
+  try {
+    grants = (await window.swarmPermissions.getActGrants(origin)) || [];
+  } catch (err) {
+    console.error('[PermissionManage] Failed to load ACT rules:', err);
+  }
+  if (swarmPermsKey !== origin) return;
+
+  swarmPermsActList.innerHTML = '';
+  if (!grants.length) {
+    const empty = document.createElement('div');
+    empty.className = 'perms-empty';
+    empty.textContent = 'No publishers allowed without asking';
+    swarmPermsActList.appendChild(empty);
+    return;
+  }
+
+  for (const grant of grants) {
+    const row = document.createElement('div');
+    row.className = 'perms-tx-rule';
+
+    const info = document.createElement('div');
+    info.className = 'perms-tx-info';
+
+    const key = document.createElement('code');
+    key.className = 'perms-tx-addr perms-act-key';
+    key.textContent = grant.publicKey;
+
+    const address = document.createElement('span');
+    address.className = 'perms-tx-chain';
+    address.textContent = grant.address;
+
+    info.appendChild(key);
+    info.appendChild(address);
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'perms-tx-remove';
+    removeBtn.textContent = 'Remove';
+    removeBtn.addEventListener('click', async () => {
+      await window.swarmPermissions.revokeAct(origin, grant.publicKey);
+      await renderActGrants(origin);
+      updateSwarmConnectionBanner(origin);
+    });
+
+    row.appendChild(info);
+    row.appendChild(removeBtn);
+    swarmPermsActList.appendChild(row);
   }
 }
 
@@ -399,6 +460,7 @@ async function refreshSwarmPermissionControls(origin) {
     syncSwarmMessagingToggle();
   }
   await refreshSwarmStorageToggle(origin);
+  await renderActGrants(origin);
   updateSwarmConnectionBanner(origin);
 }
 
@@ -444,6 +506,7 @@ export function closeSwarmPerms() {
   walletState.identityView?.classList.remove('hidden');
   swarmPermsKey = null;
   swarmPermsIdentityState = null;
+  if (swarmPermsActList) swarmPermsActList.innerHTML = '';
   if (swarmPermsIdentitySelector) swarmPermsIdentitySelector.innerHTML = '';
   if (swarmPermsIdentityNote) {
     swarmPermsIdentityNote.textContent = '';

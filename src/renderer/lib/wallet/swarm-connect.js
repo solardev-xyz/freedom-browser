@@ -2,8 +2,8 @@
  * Swarm Connect Module
  *
  * The screens of main's Swarm prompts for a page's requests (connect,
- * publish, messaging, storage, feeds and signing; freedom-core design
- * 0011), plus the Swarm connection banner in the sidebar.
+ * publish, messaging, storage, ACT shares, feeds and signing; freedom-core
+ * design 0011), plus the Swarm connection banner in the sidebar.
  */
 
 import { walletState, registerScreenHider, hideAllSubscreens } from './wallet-state.js';
@@ -86,6 +86,19 @@ let swarmStorageAutoApproveCheckbox;
 let swarmStorageRejectBtn;
 let swarmStorageConfirmBtn;
 
+// DOM references — ACT approval screen (#648)
+let swarmActScreen;
+let swarmActBackBtn;
+let swarmActSite;
+let swarmActPublisher;
+let swarmActPublisherAddress;
+let swarmActReference;
+let swarmActPathRow;
+let swarmActPath;
+let swarmActAutoApproveCheckbox;
+let swarmActRejectBtn;
+let swarmActConfirmBtn;
+
 // DOM references — feed approval screen
 let swarmFeedScreen;
 let swarmFeedBackBtn;
@@ -118,6 +131,9 @@ const swarmMessagingQueue = createPromptQueue(presentSwarmMessagingApproval, (ar
 });
 const swarmStorageQueue = createPromptQueue(presentSwarmStorageApproval, (armed) => {
   setButtonsDisabled([swarmStorageConfirmBtn, swarmStorageRejectBtn], !armed);
+});
+const swarmActQueue = createPromptQueue(presentSwarmActApproval, (armed) => {
+  setButtonsDisabled([swarmActConfirmBtn, swarmActRejectBtn], !armed);
 });
 const swarmFeedQueue = createPromptQueue(presentSwarmFeedApproval, (armed) => {
   setButtonsDisabled([swarmFeedRejectBtn], !armed);
@@ -323,10 +339,30 @@ export function initSwarmConnect() {
     if (wasVisible) reportDismissed(swarmStorageQueue);
   });
 
+  swarmActScreen = document.getElementById('sidebar-swarm-act-approve');
+  swarmActBackBtn = document.getElementById('swarm-act-back');
+  swarmActSite = document.getElementById('swarm-act-site');
+  swarmActPublisher = document.getElementById('swarm-act-publisher');
+  swarmActPublisherAddress = document.getElementById('swarm-act-publisher-address');
+  swarmActReference = document.getElementById('swarm-act-reference');
+  swarmActPathRow = document.getElementById('swarm-act-path-row');
+  swarmActPath = document.getElementById('swarm-act-path');
+  swarmActAutoApproveCheckbox = document.getElementById('swarm-act-auto-approve');
+  swarmActRejectBtn = document.getElementById('swarm-act-reject');
+  swarmActConfirmBtn = document.getElementById('swarm-act-confirm');
+
+  registerScreenHider(() => {
+    if (swarmActQueue.presenting) return;
+    const wasVisible = swarmActScreen && !swarmActScreen.classList.contains('hidden');
+    swarmActScreen?.classList.add('hidden');
+    if (wasVisible) reportDismissed(swarmActQueue);
+  });
+
   setupSwarmConnectScreen();
   setupSwarmPublishScreen();
   setupSwarmMessagingScreen();
   setupSwarmStorageScreen();
+  setupSwarmActScreen();
   setupSwarmFeedScreen();
 
   // Main's own prompts for a page's requests: connecting, and messaging
@@ -375,6 +411,17 @@ export function initSwarmConnect() {
         };
       },
       closeSwarmStorageApproval
+    )
+  );
+  // ACT shares (#1187): main's own check of the request, never the page's
+  // text, and the site's rule for that publisher as it stands.
+  registerPagePromptRenderer(
+    'swarm.act',
+    pagePromptRenderer(
+      swarmActQueue,
+      () => swarmActScreen,
+      (prompt) => ({ handle: prompt.handle, permissionKey: siteOf(prompt), view: prompt.view || {} }),
+      closeSwarmActApproval
     )
   );
   registerPagePromptRenderer(
@@ -526,7 +573,11 @@ export async function updateSwarmConnectionBanner(permissionKey = null) {
       if (swarmConnectionSite) {
         swarmConnectionSite.textContent = permissionKey;
       }
-      const hasAutoApprove = permission.autoApprove?.publish || permission.autoApprove?.feeds || permission.autoApprove?.signing;
+      const hasAutoApprove =
+        permission.autoApprove?.publish ||
+        permission.autoApprove?.feeds ||
+        permission.autoApprove?.signing ||
+        Object.keys(permission.act || {}).length > 0;
       swarmAutoApproveBadge?.classList.toggle('hidden', !hasAutoApprove);
 
       currentBannerPermissionKey = permissionKey;
@@ -916,6 +967,55 @@ async function approveSwarmStorage(pending) {
   // Main writes the grant or the rule, for the site it attested; "always
   // allow" only where the prompt offers it (an add or a sign-in).
   await decidePagePrompt(pending.handle, true, pending.options?.grantMode ? {} : { alwaysAllow });
+}
+
+// ============================================
+// ACT approval prompt (#648)
+// ============================================
+
+function setupSwarmActScreen() {
+  const settleWith = (approve) => () => {
+    const pending = swarmActQueue.claim();
+    if (!pending) return;
+    // Read the shared checkbox before the first await (see approveSwarmPublish).
+    // The rule counts on Reject too: unticked, it removes one the site held.
+    const alwaysAllow = !!swarmActAutoApproveCheckbox?.checked;
+    decidePagePrompt(pending.handle, approve, { alwaysAllow });
+    closeSwarmActApproval();
+  };
+  swarmActBackBtn?.addEventListener('click', settleWith(false));
+  swarmActRejectBtn?.addEventListener('click', settleWith(false));
+  swarmActConfirmBtn?.addEventListener('click', settleWith(true));
+}
+
+/**
+ * Main's prompt for a site's swarm_openAct: its own check of the request
+ * (describeActRequest's canonical values), the normalised publisher key the
+ * grant and the node request use, its address, and whether the site holds
+ * the rule for it (only an Agent-held tab is asked despite one).
+ */
+function presentSwarmActApproval({ permissionKey, view }) {
+  if (swarmActSite) swarmActSite.textContent = permissionKey || 'Unknown';
+  if (swarmActPublisher) swarmActPublisher.textContent = typeof view?.publisher === 'string' ? view.publisher : '';
+  if (swarmActPublisherAddress) swarmActPublisherAddress.textContent = typeof view?.address === 'string' ? view.address : '';
+  if (swarmActReference) swarmActReference.textContent = typeof view?.reference === 'string' ? view.reference : '';
+  const hasPath = typeof view?.path === 'string';
+  swarmActPathRow?.classList.toggle('hidden', !hasPath);
+  if (swarmActPath) swarmActPath.textContent = hasPath ? view.path || '/' : '';
+  // Shows the rule as it stands, so unticking it here removes it.
+  if (swarmActAutoApproveCheckbox) swarmActAutoApproveCheckbox.checked = view?.granted === true;
+
+  hideAllSubscreens();
+  walletState.identityView?.classList.add('hidden');
+  swarmActScreen?.classList.remove('hidden');
+
+  openSidebarPanel();
+}
+
+function closeSwarmActApproval() {
+  swarmActScreen?.classList.add('hidden');
+  walletState.identityView?.classList.remove('hidden');
+  swarmActQueue.settle();
 }
 
 // ============================================

@@ -570,6 +570,57 @@
     },
   });
 
+  // --- An ACT share (#1187): content a publisher shared with the node -------
+  //
+  // Main's view is its own check of the page's request (describeActRequest):
+  // each value in main's canonical form (lowercase hex, the compressed
+  // publisher key), but each still one the page named, so shown as the
+  // page's. "Always allow" is per publisher and shows the rule as it stands:
+  // unticked, on Open or Reject, it removes it. The copy is main's
+  // swarm-connect.js.
+
+  const ACT_PATH_CHARS = 1024;
+  const swarmAct = Object.freeze({
+    schema: record(
+      {
+        method: oneOf('swarm_openAct'),
+        publisher: text(66, { pattern: /^0[23][0-9a-f]{64}$/ }),
+        address: text(42, { pattern: ADDRESS }),
+        granted: boolean(),
+        reference: text(128, { pattern: /^(?:[0-9a-f]{64}|[0-9a-f]{128})$/ }),
+        historyAddress: text(64, { pattern: /^[0-9a-f]{64}$/ }),
+        timestamp: integer({ min: 0 }),
+        path: text(ACT_PATH_CHARS),
+      },
+      { optional: ['timestamp', 'path'] }
+    ),
+    heading: () => 'Open Shared Content',
+    approve: () => 'Open',
+    render(view, ui, body) {
+      body.append(
+        ui.note('wants to open content this publisher shared with you'),
+        ui.page('Publisher', view.publisher, { mono: true }),
+        ui.page('Publisher address', view.address, { mono: true }),
+        ui.page('Reference', view.reference, { mono: true }),
+        ui.page('History', view.historyAddress, { mono: true })
+      );
+      // The history's state as of these unix seconds, as the page gave them.
+      if (view.timestamp !== undefined) body.append(ui.page('Timestamp', String(view.timestamp)));
+      if (view.path !== undefined) body.append(ui.page('Path', view.path || '/'));
+      body.append(
+        ui.warning(
+          'Your Swarm node decrypts this with its own key and gives the content to this site. Only content this publisher shared with you can be opened.'
+        )
+      );
+      const always = ui.checkbox('Always allow this site to open what this publisher shares with you', {
+        checked: view.granted,
+      });
+      body.append(always.element);
+      const choices = () => ({ alwaysAllow: checked(always) });
+      return { choices, rejectChoices: choices };
+    },
+  });
+
   // --- The storage extension (#1416): a site funds storage for the node ------
   //
   // Three modes, main's (page-swarm.js `storageView`): the storage grant, an
@@ -1499,6 +1550,7 @@
     'swarm.connect': swarmConnect,
     'swarm.publish': swarmPublish,
     'swarm.messaging': swarmMessaging,
+    'swarm.act': swarmAct,
     'swarm.storage': swarmStorage,
     'swarm.feed': swarmFeed,
     'swarm.manifest': swarmManifest,

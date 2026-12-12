@@ -93,9 +93,11 @@ describeIfVectors("the Swarm store calls against vectors/swarm.json's shell case
     const counts = {};
     for (const c of cases) counts[c.method] = (counts[c.method] || 0) + 1;
     // cored 0.33.0's (core PR K1): history-add-update and
-    // history-update-blob join the history's two.
-    expect(counts).toEqual({ 'swarm.identities': 21, 'swarm.history': 4, 'swarm.manifest': 15 });
-    expect(cases).toHaveLength(40);
+    // history-update-blob join the history's two. cored 0.45.0's: the
+    // manifest's storage capability (freedom-core #676, three) and its
+    // two file names (#672, nine).
+    expect(counts).toEqual({ 'swarm.identities': 21, 'swarm.history': 4, 'swarm.manifest': 27 });
+    expect(cases).toHaveLength(52);
   });
 
   test.each(cases.map((c) => [c.id, c]))('%s', async (_id, testCase) => {

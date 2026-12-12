@@ -53,6 +53,7 @@ const { swarmCoreDependencies, createSwarmCoreExecute, VAULT_TIMER_METHODS } = r
 const { createCoreRequests } = require('./page-core-requests');
 const { createEip1193Relay } = require('./page-eip1193');
 const { startSwarmCore, until, tick } = require('../../../test/helpers/fake-swarm-core');
+const { validateActRequest } = require('../swarm/act-request');
 
 const KIB = 1024;
 const CHROME_URL = 'file:///app/src/renderer/index.html';
@@ -73,6 +74,8 @@ const SIG = '17'.repeat(65);
 const PEER = SigningKey.computePublicKey(`0x${'22'.repeat(32)}`, true);
 const RULES = Object.freeze({ publish: true, feeds: true, signing: true, messaging: true, storage: true });
 const PROMPT = 'c'.repeat(32);
+// An ACT share's publisher: secp256k1's generator, compressed.
+const ACT_PUBLISHER = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
 
 let nextGuest = 1;
 let nextNonce = 1;
@@ -194,6 +197,10 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
   const state = {
     grants: new Map([[KEY, { autoApprove: { ...rules } }], [OTHER_KEY, { autoApprove: { ...rules } }]]),
     messaging: true,
+    // The site's ACT grant for the publisher it asks for (#1187), and each
+    // change main wrote.
+    act: true,
+    actWrites: [],
     // The storage grant (#1416), and each one main wrote.
     storage: true,
     storageWrites: [],
@@ -242,6 +249,21 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     hasMessagingGrant: () => state.messaging,
     grantMessaging: async () => {
       state.messaging = true;
+    },
+    // Main's own check of the request (act-request.js), over the test's grant.
+    describeActRequest: (key, params) => {
+      const checked = validateActRequest(params);
+      if (!checked.ok) return { valid: false, reason: checked.reason, message: checked.message };
+      return { valid: true, request: checked.value, publicKey: checked.value.publisher, address: checked.value.address, granted: state.act };
+    },
+    hasActGrant: () => state.act,
+    grantActPublisher: async (key, publisher, page) => {
+      state.actWrites.push({ grant: publisher, key, page });
+      state.act = true;
+    },
+    revokeActPublisher: async (key, publisher, page) => {
+      state.actWrites.push({ revoke: publisher, key, page });
+      state.act = false;
     },
     hasStorageGrant: () => state.storage,
     grantStorage: async (key, page) => {
@@ -398,6 +420,8 @@ const METHODS = [
   ['swarm_getSigningIdentity', {}, 'auto'],
   ['swarm_getEncryptionKey', {}, 'auto'],
   ['swarm_deriveSharedSecrets', { publicKeys: [PEER] }, 'auto'],
+  // #1187: a share the site's ACT grant for its publisher answers.
+  ['swarm_openAct', { reference: REF, publisher: ACT_PUBLISHER, historyAddress: OTHER_REF }, 'auto'],
   // #1416: the storage grant's reads, and a sign-in the storage rule answers.
   ['swarm_getStorageOwner', {}, null],
   ['swarm_getStorageStatus', {}, null],
@@ -515,6 +539,64 @@ describe("each window.swarm method goes to the core as swarm.request (0015's pro
     expect(env.opened[0].capture.key).toBe(request.context.page.origin);
     env.core().respond(request.id, typedResult({ data: '' }));
     expect(await asked).toEqual({ result: { data: '' } });
+  });
+});
+
+describe("window.swarm.openAct (#1187): main's own check, the prompt per publisher, and how main approved it", () => {
+  const ACT = { reference: REF.toUpperCase(), publisher: `0x${ACT_PUBLISHER}`, historyAddress: OTHER_REF, path: 'docs/a b.txt' };
+
+  test("without the grant: the prompt shows main's canonical request, and \"always allow\" writes that publisher's grant", async () => {
+    const env = await setup();
+    env.state.act = false;
+    const page = env.tab();
+    const asked = page.ask('swarm_openAct', ACT);
+    await until(() => env.prompts().length === 1, 'the ACT prompt');
+    const [prompt] = env.prompts();
+    expect(prompt.kind).toBe('swarm.act');
+    expect(prompt.view).toEqual({
+      method: 'swarm_openAct',
+      publisher: ACT_PUBLISHER,
+      address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf',
+      granted: false,
+      reference: REF,
+      historyAddress: OTHER_REF,
+      path: 'docs/a b.txt',
+    });
+    env.decide(prompt.handle, true, { alwaysAllow: true });
+    const request = await env.swarmRequest();
+    expect(request.params.approval).toBe('user');
+    expect(env.opened[0].capture.row).toBe('openAct');
+    expect(env.state.actWrites).toEqual([
+      { grant: ACT_PUBLISHER, key: KEY, page: expect.objectContaining({ origin: KEY, navigation: page.navigation }) },
+    ]);
+    env.core().respond(request.id, typedResult({ data: 'aGk=', encoding: 'base64', contentType: 'text/plain' }));
+    expect(await asked).toEqual({ result: { data: 'aGk=', encoding: 'base64', contentType: 'text/plain' } });
+  });
+
+  test('a request main would refuse gets its -32602, with no prompt and no request', async () => {
+    const env = await setup();
+    const page = env.tab();
+    expect(await page.ask('swarm_openAct', { ...ACT, publisher: `06${'ab'.repeat(32)}` })).toEqual({
+      error: {
+        code: -32602,
+        message: 'publisher must be a secp256k1 public key: 66 hex characters starting 02 or 03, or 130 starting 04',
+        data: { reason: 'invalid_publisher' },
+      },
+    });
+    expect(env.prompts()).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test('in custody the grant never answers: the prompt, ticked; unticked and rejected, main removes the grant', async () => {
+    const env = await setup({ custody: true });
+    const page = env.tab();
+    const asked = page.ask('swarm_openAct', ACT);
+    await until(() => env.prompts().length === 1, 'the ACT prompt');
+    expect(env.prompts()[0].view.granted).toBe(true);
+    env.decide(env.prompts()[0].handle, false, { alwaysAllow: false });
+    expect(await asked).toEqual({ error: { code: 4001, message: 'User rejected the request' } });
+    expect(env.state.actWrites).toEqual([{ revoke: ACT_PUBLISHER, key: KEY, page: expect.objectContaining({ origin: KEY }) }]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
   });
 });
 

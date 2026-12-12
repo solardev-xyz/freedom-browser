@@ -228,16 +228,19 @@ function feedIdentifier(libs, topic, index) {
   );
 }
 
-/** The indexes a feed's probes may ask for (swarm-run.js `candidateIndexes`). */
+/**
+ * The indexes a feed's probes may ask for (swarm-run.js `candidateIndexes`,
+ * as freedom-core #660 has it: the probe's bounds are 2^j − 1).
+ */
 function candidateIndexes(targets) {
   const set = new Set();
   for (let i = 0; i <= 300; i++) set.add(i);
-  for (let j = 0; j <= 41; j++) set.add(2 ** j);
+  for (let j = 0; j <= 41; j++) set.add(2 ** j - 1);
   for (const t of targets) {
     for (let j = 0; j <= 41; j++) {
-      const base = Math.floor(t / 2 ** j) * 2 ** j;
-      set.add(base);
-      if (j > 0) set.add(base + 2 ** (j - 1));
+      const bound = Math.floor((t + 1) / 2 ** j) * 2 ** j - 1;
+      set.add(bound);
+      if (j > 0) set.add(bound + 2 ** (j - 1));
       set.add(t + 1);
     }
   }
@@ -257,6 +260,8 @@ async function nodeWorld(spec = {}, { keyOf, trees }) {
     addresses: spec.addresses,
     tags: spec.tags,
     node: spec.node,
+    // The ACT shares the node opens (#1187), as swarm-node.js `act`.
+    act: spec.act || [],
     chunks: new Map(),
     blobs: new Map(),
     feeds: [],
@@ -354,6 +359,7 @@ class ContractNode {
     this.feeds = world.feeds;
     this.stamps = world.stamps;
     this.addresses = world.addresses;
+    this.act = world.act || [];
     this.tags = world.tags || {};
     this.nodeInfo = world.node || { beeMode: 'light', chequebookEnabled: true, swapEnabled: true };
     this.feedIndex = world.feedIndex;
@@ -681,6 +687,31 @@ class ContractNode {
     if (method === 'GET' && path.startsWith('/chunks/')) {
       const chunk = this.chunks.get(path.slice('/chunks/'.length));
       return chunk ? { status: 200, headers: { 'content-type': 'binary/octet-stream' }, body: chunk } : notFound;
+    }
+    // An ACT share (#1187), as Ant answers a GET with `swarm-act-*` headers
+    // (swarm-node.js): the one whose reference, compressed publisher, history
+    // and path match, and timestamp where it names one; else Ant's 404.
+    const actPublisher = request.headers.find(([name]) => name === 'swarm-act-publisher')?.[1];
+    if (method === 'GET' && actPublisher !== undefined && (path.startsWith('/bytes/') || path.startsWith('/bzz/'))) {
+      const header = (name) => request.headers.find(([n]) => n === name)?.[1];
+      const [, kind, reference, ...rest] = path.split('/');
+      const sharePath = kind === 'bzz' ? rest.map(decodeURIComponent).join('/') : undefined;
+      const share = this.act.find(
+        (s) =>
+          s.reference === reference &&
+          s.publisher === actPublisher &&
+          s.history === header('swarm-act-history-address') &&
+          s.path === sharePath &&
+          (s.timestamp === undefined || String(s.timestamp) === header('swarm-act-timestamp'))
+      );
+      if (!share) {
+        return { status: 404, statusText: 'Not Found', json: { code: 404, message: 'act or history entry not found' } };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': share.contentType ?? 'application/octet-stream' },
+        body: Buffer.from(share.body, 'utf8'),
+      };
     }
     if (method === 'GET' && path.startsWith('/bytes/')) {
       const blob = this.blobs.get(path.slice('/bytes/'.length));
