@@ -706,8 +706,10 @@
         origin: text(2048),
         name: text(32),
         description: text(160),
-        changed: list(4, record({ key: text(32), label: text(64), detail: text(256), why: text(140) })),
-        removed: list(4, record({ key: text(32), label: text(64) })),
+        // A manifest's capabilities: publish, feeds, signing, messaging and,
+        // with #1416 (freedom-core #676), storage.
+        changed: list(5, record({ key: text(32), label: text(64), detail: text(256), why: text(140) })),
+        removed: list(5, record({ key: text(32), label: text(64) })),
         createsIdentity: boolean(),
         preservedIdentity: boolean(),
         isUpdate: boolean(),

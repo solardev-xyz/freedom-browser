@@ -598,6 +598,30 @@ describe('what each template shows and sends', () => {
     ).toBe(false);
   });
 
+  // freedom-core #676: a manifest may declare #1416's storage capability,
+  // so a sheet changes or removes all five; a sixth is off the schema.
+  test('swarm.manifest: all five capabilities, storage among them, and no more', () => {
+    const capability = (key, label) => ({ key, label, detail: `${label} detail`, why: `For ${key}` });
+    const five = [
+      capability('publish', 'Publish to Swarm'),
+      capability('feeds', 'Manage feeds'),
+      capability('signing', 'Sign Swarm content'),
+      capability('messaging', 'Send and receive messages'),
+      capability('storage', 'Provide storage'),
+    ];
+    const removed = five.map(({ key, label }) => ({ key, label }));
+    const view = { model: { ...VIEWS['swarm.manifest'].model, changed: five, removed } };
+    expect(checkMessage(message('swarm.manifest', view)).valid).toBe(true);
+    expect(render('swarm.manifest', view).body.textContent).toContain('Provide storage removed');
+    const six = [...five, capability('extra', 'Extra')];
+    for (const model of [
+      { ...view.model, changed: six },
+      { ...view.model, removed: six.map(({ key, label }) => ({ key, label })) },
+    ]) {
+      expect(checkMessage(message('swarm.manifest', { model })).valid).toBe(false);
+    }
+  });
+
   test('swarm.manifest: asking each time unless the user allows all', () => {
     const { body, form } = render('swarm.manifest', VIEWS['swarm.manifest']);
     expect(form.choices()).toEqual({ outcome: 'individual' });
