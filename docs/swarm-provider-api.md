@@ -380,6 +380,8 @@ key, so a redeployed `bzz://<ref>` site gets new ones. They come from the
 whole BIP-39 seed, passphrase included, the same seed the wallet uses: a
 wallet with a passphrase has its own site keys, and restoring them needs the
 phrase and the passphrase. With no passphrase they are exactly the SWIP's.
+Such an identity needs this version or later: an older Freedom keeps it in
+the file but can't sign with it or show its owner until you update again.
 
 Messaging is different: PSS decrypts with the **node's** key, so
 `swarm_getMessagingIdentity` always reports `identityMode: 'bee-wallet'`, and

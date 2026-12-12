@@ -31,8 +31,10 @@
  *   core, page-swarm-core.js, against a node on loopback), grants (a feed
  *   grant, and a manifest's projections), manifest records and history rows
  *   (completed, failed, and the legacy publish-history.json the core
- *   imports at its start, D10); then the reference modules
- *   (test/helpers/reference-*.js, the released build's stores) load those
+ *   imports at its start, D10); then the released build's stores
+ *   (test/helpers/released-feed-store.js and
+ *   released-permission-manifests.js, before main's #1153 and #1164, and
+ *   reference-publish-history.js) load those
  *   files and give the core's answers (`get-all-origins`,
  *   `get-origin-identities`, manifest `get`, history `list`) and its feed's
  *   record. The other way, the core loads what the reference wrote and
@@ -156,7 +158,9 @@ function ownersOf(state) {
  *   `startNamed`; their hello names `swarm_stores`), and the reference
  *   modules beside them on `userDataDir`'s Freedom root, for the module
  *   suites;
- * - `'reference'`: the reference modules alone (a build before SWM-6).
+ * - `'reference'`: the released build's modules alone (a build before
+ *   SWM-6, and before main's #1153 and #1164: released-feed-store.js and
+ *   released-permission-manifests.js), for the rollback and rollout tests.
  * A manifest's fetch answers `serving.spec` (permission-manifest-cases.js
  * `responseFor`) and is kept in `fetched`; the node's API is `nodeUrl`.
  */
@@ -226,11 +230,21 @@ function loadWorld({ userDataDir, kind = 'core', owners, nodeUrl = null }) {
     };
     mainHandlers = register(main);
   }
-  reference = {
-    feeds: require('../../../test/helpers/reference-feed-store'),
-    manifests: require('../../../test/helpers/reference-permission-manifests'),
-    history: require('../../../test/helpers/reference-publish-history'),
-  };
+  // The module cases' oracle takes #1153 and #1164 as the core does; the
+  // released build, which the rollback and rollout tests stand for, has
+  // neither.
+  reference =
+    kind === 'reference'
+      ? {
+          feeds: require('../../../test/helpers/released-feed-store'),
+          manifests: require('../../../test/helpers/released-permission-manifests'),
+          history: require('../../../test/helpers/reference-publish-history'),
+        }
+      : {
+          feeds: require('../../../test/helpers/reference-feed-store'),
+          manifests: require('../../../test/helpers/reference-permission-manifests'),
+          history: require('../../../test/helpers/reference-publish-history'),
+        };
   referenceHandlers = register(reference);
   return Object.assign(world, {
     main,
@@ -704,6 +718,26 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
   }
 
   /**
+   * The core's answers as the released build gives the same state: since
+   * main's #1164 (core #667) an identity state, and each identity in it,
+   * carries `siteKey`, null for one that isn't a site's own key; the
+   * released build's answers have no such member. A real site key stays:
+   * the released build can't show one (feed-store-core.test.js).
+   */
+  function asReleased(answers) {
+    const strip = (value) => {
+      if (Array.isArray(value)) return value.map(strip);
+      if (!value || typeof value !== 'object') return value;
+      return Object.fromEntries(
+        Object.entries(value)
+          .filter(([key, member]) => !(key === 'siteKey' && member === null))
+          .map(([key, member]) => [key, strip(member)])
+      );
+    };
+    return strip(answers);
+  }
+
+  /**
    * The Swarm grants as `core`'s grant store holds them (`approval.grants`,
    * main's read), keyed by site as swarm-permissions.json keeps them.
    */
@@ -1045,7 +1079,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       // The reference gives the core's answers, each row once (the legacy
       // entries' too), and the feed's record the core answered.
       const back = await nextStartOnReference(place, (modules) => modules.feeds.getFeed(APP, 'notes'));
-      expect(back.answers).toEqual(answers);
+      expect(back.answers).toEqual(asReleased(answers));
       expectNoRowTwice(back.answers.history.entries);
       expect(legacyRows(back.answers.history.entries)).toEqual(ONCE);
       expect(back.read).toMatchObject({
@@ -1120,7 +1154,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       let grantsAfter;
       try {
         await importVault(core);
-        expect(await answersOf(world.mainHandlers)).toEqual(before);
+        expect(asReleased(await answersOf(world.mainHandlers))).toEqual(before);
         expect(await grantsOf(core)).toEqual(grantsBefore);
         expect(await pageFeed(world, APP, 'notes')).toEqual(feed);
         expect(node.calls).toEqual([]);
@@ -1165,7 +1199,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       const back = await nextStartOnReference(place, (modules) =>
         modules.feeds.getFeed(APP, 'notes')
       );
-      expect(back.answers).toEqual(after);
+      expect(back.answers).toEqual(asReleased(after));
       expectNoRowTwice(back.answers.history.entries);
       expect(legacyRows(back.answers.history.entries)).toEqual(ONCE);
       expect(back.read).toEqual(record);
@@ -1255,7 +1289,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       // core's answers but for that row.
       const back = await nextStartOnReference(place);
       const { history, ...rest } = back.answers;
-      const { history: _history, ...core } = answers;
+      const { history: _history, ...core } = asReleased(answers);
       expect(rest).toEqual(core);
       expect(history.entries.map((row) => [row.id, row.status, row.name.length])).toEqual([
         [1, 'completed', name.length],
@@ -1306,7 +1340,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
         (identity) => identity.label !== 'Kept under another key'
       );
       const seeded = fs.readFileSync(file, 'utf8');
-      expect(await coreAnswers(place)).toEqual(repaired);
+      expect(asReleased(await coreAnswers(place))).toEqual(repaired);
       // The repairs are in memory only: the core's open and reads leave the
       // file exactly as it was (Codex round 2 on #1389).
       expect(fs.readFileSync(file, 'utf8')).toBe(seeded);
@@ -1388,7 +1422,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       // The core reads the .bak instead and completes its journal: its
       // answers are the same but for that record, the journal's, whose
       // revision is the number.
-      expect(await coreAnswers(place)).toEqual({
+      expect(asReleased(await coreAnswers(place))).toEqual({
         ...expected,
         manifests: { ...expected.manifests, [APP]: individual },
       });

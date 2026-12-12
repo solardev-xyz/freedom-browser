@@ -7,12 +7,12 @@
 // freedom-core's vectors patch it since #667
 // (vectors/generator/swarm-patches/1164-site-publisher-keys.diff), the
 // owner of a site key from identity-manager's getSitePublisherAddress, which
-// only a test gives (main's own derives no keys). It is how a build on the
-// JS Swarm backend, or one from before SWM-7's flip, reads and writes
-// swarm-feeds.json: for the simulated core of the unit suites
-// (simulated-swarm-stores-core.js), and for the rollback and rollout tests
-// of the files the core writes once a hello names `swarm_stores` (the SWM-6
-// to SWM-9 plan's point 2, PR 6.5). Never main's code.
+// only a test gives (main's own derives no keys). It reads and writes
+// swarm-feeds.json as the core does: for the simulated core of the unit
+// suites (simulated-swarm-stores-core.js), and as the oracle of the
+// real-core store suites' module cases. The released build has no #1164:
+// the rollback and rollout tests take released-feed-store.js, this file
+// before it. Never main's code.
 /**
  * Feed Metadata Store
  *

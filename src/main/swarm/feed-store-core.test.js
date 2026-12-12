@@ -256,6 +256,83 @@ describe("feed-store.js's store cases on the simulated core", () => {
   });
 });
 
+// The released build (v0.8.8) has no #1164: it reads swarm-feeds.json as
+// test/helpers/released-feed-store.js does. A site's own publisher key
+// (`siteKey`, `publisherKeyIndex: null`), which the core makes since #667,
+// is what a rollback to it finds.
+describe('a rollback to the released build with a site-key identity (#1164)', () => {
+  const SITE = 'blog.eth';
+  const OTHER = 'other.eth';
+  const readFile = (dir) => JSON.parse(fs.readFileSync(path.join(dir, FEEDS_FILE), 'utf8'));
+
+  test("the released build can't sign with it or show its owner, keeps it whole when it writes, and the core uses it again after", async () => {
+    const dir = tempDir('rollback-site-key');
+    app.getPath.mockReturnValue(dir);
+
+    // This build, on the core: the site's own key, active, with feed access.
+    await mainSide.chrome(IPC.SWARM_CREATE_APP_SCOPED_IDENTITY, [SITE, { label: 'Blog key' }]);
+    await mainSide.main('grantFeedAccess', [SITE]);
+    const made = await mainSide.chrome(IPC.SWARM_GET_ORIGIN_IDENTITIES, [SITE]);
+    const siteKey = made.identities.find((one) => one.stored && one.mode === 'app-scoped');
+    expect(siteKey).toMatchObject({
+      id: 'app-scoped:site:0',
+      publisherKeyIndex: null,
+      siteKey: { site: SITE, index: 0 },
+      owner: `0xSite0:${SITE}`,
+    });
+    expect(made.activeIdentityId).toBe(siteKey.id);
+    const written = readFile(dir).origins[SITE].identities[siteKey.id];
+
+    // The released build on the same file.
+    const released = require('../../../test/helpers/released-feed-store');
+    released._resetCache();
+    const state = released.getOriginIdentityState(SITE);
+    expect(state).toMatchObject({ activeIdentityId: siteKey.id, identityMode: 'app-scoped', feedGranted: true });
+    // It signs with the active identity's publisherKeyIndex (swarm-signer.js
+    // at acd434535: "App-scoped identity is missing a publisher key index"
+    // when there is none), and shows its owner the same way: neither works.
+    expect(state.publisherKeyIndex).toBeNull();
+    await expect(released.getOriginIdentityStateWithOwners(SITE)).rejects.toThrow(
+      'App-scoped identity is missing a publisher key index'
+    );
+    // Taken as shared with other sites, so it would sign no raw SOC either.
+    expect(released.isIdentitySharedWithOtherOrigins(SITE, state.identities.find((one) => one.id === siteKey.id))).toBe(
+      true
+    );
+
+    // What the released build writes: another site's identity (the whole
+    // file rewritten), and the site's own changes, its identity switched
+    // away and back, its feed access revoked and granted again.
+    released.createAppScopedIdentity(OTHER, { label: 'Other key' });
+    released.ensureAntWalletIdentity(SITE, { activate: true });
+    expect(released.getOriginIdentityState(SITE).activeIdentityId).toBe('bee-wallet');
+    released.activateIdentity(SITE, siteKey.id);
+    released.revokeFeedAccess(SITE);
+    released.grantFeedAccess(SITE);
+    const rewritten = readFile(dir);
+    // The site-key identity survives every write as the core wrote it.
+    expect(rewritten.origins[SITE].identities[siteKey.id]).toEqual({
+      ...written,
+      lastUsedAt: expect.any(Number),
+    });
+    expect(rewritten.origins[SITE].identities[siteKey.id].siteKey).toEqual({ site: SITE, index: 0 });
+    expect(rewritten.origins[SITE].activeIdentityId).toBe(siteKey.id);
+    // Its own new identity is a counter-numbered one, as it always made.
+    expect(Object.values(rewritten.origins[OTHER].identities)).toEqual([
+      expect.objectContaining({ id: 'app-scoped:0', publisherKeyIndex: 0 }),
+    ]);
+
+    // Back on this build: the core uses the site's own key again.
+    sim.restart();
+    const back = await mainSide.chrome(IPC.SWARM_GET_ORIGIN_IDENTITIES, [SITE]);
+    expect(back.activeIdentityId).toBe(siteKey.id);
+    expect(back.identities.find((one) => one.id === siteKey.id)).toMatchObject({
+      siteKey: { site: SITE, index: 0 },
+      owner: `0xSite0:${SITE}`,
+    });
+  });
+});
+
 describe("the feed store is the core's: main never opens its file", () => {
   test("main's module offers only the core's paths: no function reads or writes the file", () => {
     expect(Object.keys(feeds).sort()).toEqual(['coreOps', 'registerFeedStoreIpc']);

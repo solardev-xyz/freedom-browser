@@ -6,12 +6,12 @@
 // its require paths and the signing capability's detail, which main's #1153
 // changed (the core's text from freedom-core #667, whose vectors patch the
 // same line). Its feed store is the reference's
-// (reference-feed-store.js). It is how a build on the JS Swarm backend, or
-// one from before SWM-7's flip, reads and writes swarm-manifest-grants.json
-// and its projections onto the Swarm grants: for the simulated core of the
-// unit suites (simulated-swarm-stores-core.js), and for the rollback and
-// rollout tests of the files the core writes once a hello names
-// `swarm_stores` (the SWM-6 to SWM-9 plan's point 2, PR 6.5). Never main's
+// (reference-feed-store.js). It reads and writes swarm-manifest-grants.json
+// and its projections onto the Swarm grants as the core does: for the
+// simulated core of the unit suites (simulated-swarm-stores-core.js), and as
+// the oracle of the real-core store suites' module cases. The released build
+// has neither #1153 nor #1164: the rollback and rollout tests take
+// released-permission-manifests.js, this file before them. Never main's
 // code.
 /**
  * Main-process authority for bzz-hosted Swarm permission manifests.

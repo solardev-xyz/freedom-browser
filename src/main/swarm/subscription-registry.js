@@ -230,9 +230,40 @@ function countByOrigin(origin) {
 
 // A history subscription's socket can carry backlog as soon as it opens,
 // before the subscription is established; those messages are held and
-// delivered once it is, at most this many (#1157). They go to the deliverer
-// as its backlog (`{ backlog: true }`), which it bounds by this count.
+// delivered once it is, at most this many (#1157), as main holds them (one
+// past it is dropped). They go to the deliverer as its backlog (`{ backlog:
+// true }`), which it bounds as the hold is bounded here.
 const MAX_HELD_HISTORY_MESSAGES = 256;
+// The largest message held: a chunk's payload. A PSS message travels in one
+// trojan chunk, so none is larger (what Ant sends is at most 4000 bytes,
+// swarm-grammar.js's `pss_send` row; a Bee peer's up to a few dozen bytes
+// more). A larger one is no PSS message: the node misbehaves.
+const MAX_HELD_MESSAGE_BYTES = 4096;
+// The bytes held at most: the count of chunk-sized messages.
+const MAX_HELD_HISTORY_BYTES = MAX_HELD_HISTORY_MESSAGES * MAX_HELD_MESSAGE_BYTES;
+
+/**
+ * Hold one message a history subscription's socket brought before it was
+ * established, bounded as it arrives, before anything is retained: a
+ * message past MAX_HELD_MESSAGE_BYTES, or one that takes the hold past
+ * MAX_HELD_HISTORY_BYTES, ends the subscription at once (its subscribe()
+ * refuses, `subscription_cancelled`), as a backlog past the deliverer's
+ * bound does once it is established. Past MAX_HELD_HISTORY_MESSAGES the
+ * message is dropped, as main's hold drops it.
+ */
+function hold(sub, payload) {
+  if (payload.length > MAX_HELD_MESSAGE_BYTES) {
+    removeSubscription(sub);
+    return;
+  }
+  if (sub.held.length >= MAX_HELD_HISTORY_MESSAGES) return;
+  if (sub.heldBytes + payload.length > MAX_HELD_HISTORY_BYTES) {
+    removeSubscription(sub);
+    return;
+  }
+  sub.held.push(payload);
+  sub.heldBytes += payload.length;
+}
 
 function fanOut(socketKey, payload) {
   const socket = sockets.get(socketKey);
@@ -245,8 +276,8 @@ function fanOut(socketKey, payload) {
     if (!sub) continue;
     if (!sub.pending) deliver(sub, payload);
     // A history subscription's backlog can come before it is established:
-    // held, not dropped, up to the node's own bound.
-    else if (sub.held && sub.held.length < MAX_HELD_HISTORY_MESSAGES) sub.held.push(payload);
+    // held, not dropped, within its bounds.
+    else if (sub.held) hold(sub, payload);
   }
 }
 
@@ -376,7 +407,7 @@ async function subscribe({
     history: withHistory,
     pending: true,
     // What its socket brings before it is established (the backlog), held.
-    ...(withHistory ? { held: [] } : {}),
+    ...(withHistory ? { held: [], heldBytes: 0 } : {}),
     opener,
     attached: false,
     endedBy: null,
@@ -427,6 +458,7 @@ async function subscribe({
   // from what comes live, which it can't take this fast.
   const held = subscription.held || [];
   delete subscription.held;
+  delete subscription.heldBytes;
   for (const payload of held) deliver(subscription, payload, { backlog: true });
   // A deliverer that refused the backlog closed it: no id for it.
   if (!subscriptions.has(subscriptionId)) throw cancelledError();
@@ -664,5 +696,7 @@ module.exports = {
   PROXY_OR_TOR_MESSAGE,
   ROUTE_RECHECK_MS,
   MAX_HELD_HISTORY_MESSAGES,
+  MAX_HELD_MESSAGE_BYTES,
+  MAX_HELD_HISTORY_BYTES,
   _reset,
 };

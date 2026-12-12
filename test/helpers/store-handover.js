@@ -229,7 +229,9 @@ const FS_PROMISE_PATH_CALLS = FS_PATH_CALLS.filter(
     !['createReadStream', 'createWriteStream', 'exists', 'openAsBlob', 'watchFile'].includes(name)
 ).concat(['lchmod']);
 
-const REFERENCE_MODULES = path.join(ROOT, 'test', 'helpers', 'reference-');
+// The reference modules: the core's oracle (reference-*.js) and the
+// released build's (released-*.js).
+const REFERENCE_MODULES = ['reference-', 'released-'].map((prefix) => path.join(ROOT, 'test', 'helpers', prefix));
 
 /** The files of a V8 stack's frames, innermost first. */
 function stackFiles(stack) {
@@ -245,10 +247,11 @@ function stackFiles(stack) {
  * Whether a touch's stack is main's: its innermost frame outside Node,
  * node_modules and the watching files (`skip`) is a module under src/ that
  * isn't a test, and no frame is a reference module's
- * (test/helpers/reference-*.js), which may call main's helpers.
+ * (test/helpers/reference-*.js and released-*.js), which may call main's
+ * helpers.
  */
 function isMainStack(files, skip) {
-  if (files.some((file) => file.startsWith(REFERENCE_MODULES))) return false;
+  if (files.some((file) => REFERENCE_MODULES.some((prefix) => file.startsWith(prefix)))) return false;
   const inner = files.find(
     (file) =>
       path.isAbsolute(file) && !file.split(/[\\/]/).includes('node_modules') && !skip.includes(file)
