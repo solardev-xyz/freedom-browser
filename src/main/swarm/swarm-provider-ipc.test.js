@@ -17,6 +17,7 @@
 
 const mockRegistry = {
   MAX_HELD_HISTORY_MESSAGES: 256,
+  MAX_HELD_HISTORY_BYTES: 256 * 4096,
   configure: jest.fn(),
   cancelById: jest.fn(),
   cancelByOrigin: jest.fn(),
@@ -272,7 +273,51 @@ describe("a history subscription's backlog (#1157)", () => {
     }
   });
 
-  test('through the real registry: a backlog the deliverer refuses gets no id', async () => {
+  test('through the real registry: chunk-sized messages fill the hold to its 1 MiB, all delivered; one past the count is dropped, as on main', async () => {
+    const real = jest.requireActual('./subscription-registry');
+    real._reset();
+    const { deliver } = configured();
+    mockRegistry.cancelById.mockImplementation((id) => real.cancelById(id));
+    let socket;
+    real.configure({
+      openSocket: (target, handlers) => {
+        let established;
+        socket = { handlers, established: new Promise((resolve) => (established = resolve)), cancel: jest.fn() };
+        socket.establish = established;
+        return socket;
+      },
+      deliver,
+      maxSubscriptionsPerOrigin: MAX_SUBSCRIPTIONS_PER_ORIGIN,
+    });
+    try {
+      const got = [];
+      const send = jest.fn(async (message) => {
+        got.push(Buffer.from(message.result.data, 'base64'));
+        return { ok: true };
+      });
+      const opening = real.subscribe({ origin: 'myapp.eth', document: '7:1', deliverTo: send, kind: 'pss', key: KEY, history: true });
+      expect(real.MAX_HELD_HISTORY_BYTES).toBe(1024 * 1024);
+      const full = Array.from({ length: real.MAX_HELD_HISTORY_MESSAGES }, (_, i) =>
+        Buffer.alloc(real.MAX_HELD_MESSAGE_BYTES, i % 251)
+      );
+      for (const payload of full) socket.handlers.onMessage(payload);
+      // The hold is at its byte bound exactly, and still open.
+      expect(full.reduce((sum, payload) => sum + payload.length, 0)).toBe(real.MAX_HELD_HISTORY_BYTES);
+      expect(real.countByOrigin('myapp.eth')).toBe(1);
+      socket.handlers.onMessage(Buffer.from('one past the count'));
+      socket.establish();
+      const { subscriptionId } = await opening;
+      for (let i = 0; i < 20 && got.length < full.length; i += 1) await flush();
+      expect(got).toEqual(full);
+      expect(mockRegistry.cancelById).not.toHaveBeenCalled();
+      real.unsubscribe('myapp.eth', subscriptionId);
+    } finally {
+      mockRegistry.cancelById.mockReset();
+      real._reset();
+    }
+  });
+
+  test('through the real registry: the hold refuses a message past a chunk before retaining it, and subscribe() refuses', async () => {
     const real = jest.requireActual('./subscription-registry');
     real._reset();
     const { deliver } = configured();
@@ -297,13 +342,24 @@ describe("a history subscription's backlog (#1157)", () => {
         key: KEY,
         history: true,
       });
-      // A node that sends past a chunk's size: past the first, in flight at
-      // once, the backlog's bytes overrun.
-      for (let i = 0; i < 3; i += 1) socket.handlers.onMessage(Buffer.alloc(PAGE_BACKLOG_LIMITS.bytes / 2 + 1));
-      socket.establish();
-      await expect(opening).rejects.toMatchObject({ reason: 'subscription_cancelled' });
+      expect(PAGE_BACKLOG_LIMITS).toEqual({
+        messages: real.MAX_HELD_HISTORY_MESSAGES,
+        bytes: real.MAX_HELD_HISTORY_BYTES,
+      });
+      // A node that sends a frame past a chunk's size while the
+      // subscription establishes: refused as it arrives, before it is held,
+      // and the subscription ends then, its socket closed.
+      socket.handlers.onMessage(Buffer.alloc(real.MAX_HELD_MESSAGE_BYTES));
+      expect(real.countByOrigin('myapp.eth')).toBe(1);
+      socket.handlers.onMessage(Buffer.alloc(real.MAX_HELD_MESSAGE_BYTES + 1));
       expect(real.countByOrigin('myapp.eth')).toBe(0);
       expect(socket.cancel).toHaveBeenCalledTimes(1);
+      await expect(opening).rejects.toMatchObject({ reason: 'subscription_cancelled' });
+      // Nothing it held reaches the page, nor anything after.
+      socket.handlers.onMessage(Buffer.from('late'));
+      socket.establish();
+      await flush();
+      expect(mockRegistry.cancelById).not.toHaveBeenCalled();
     } finally {
       mockRegistry.cancelById.mockReset();
       real._reset();

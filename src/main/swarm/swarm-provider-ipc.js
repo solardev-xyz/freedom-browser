@@ -51,13 +51,14 @@ const PAGE_DELIVERY_LIMITS = Object.freeze({
 // A history subscription's backlog (#1157): what its socket brought before
 // it was established, which the registry held and hands over in one turn
 // once it is, far faster than any page takes it. It waits on a bound of its
-// own, ahead of what comes live: the registry's hold, and as many messages
-// of a chunk's size (Ant sends none larger: a PSS message is at most 4000
-// bytes). So the whole backlog is delivered, and a node that sends past it
-// closes the subscription as a page that can't keep up does.
+// own, ahead of what comes live: the registry's own hold, in messages and
+// in bytes (as many messages of a chunk's size, which no PSS message
+// passes), which the registry already enforced as each message arrived. So
+// the whole backlog is delivered, and a backlog past it closes the
+// subscription as a page that can't keep up does.
 const PAGE_BACKLOG_LIMITS = Object.freeze({
   messages: subscriptionRegistry.MAX_HELD_HISTORY_MESSAGES,
-  bytes: subscriptionRegistry.MAX_HELD_HISTORY_MESSAGES * 4096,
+  bytes: subscriptionRegistry.MAX_HELD_HISTORY_BYTES,
 });
 
 /**

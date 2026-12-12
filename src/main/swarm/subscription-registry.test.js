@@ -227,6 +227,19 @@ describe('subscription-registry', () => {
       expect(registry.MAX_HELD_HISTORY_MESSAGES).toBe(256);
     });
 
+    test('the hold is bounded in bytes as each message arrives: one past a chunk ends the subscription before it is held', async () => {
+      const promise = registry.subscribe({ origin: 'a.eth', document: '1:1', kind: 'pss', key: PSS_KEY, history: true });
+      opened[0].handlers.onMessage(Buffer.alloc(registry.MAX_HELD_MESSAGE_BYTES));
+      expect(registry.countByOrigin('a.eth')).toBe(1);
+      opened[0].handlers.onMessage(Buffer.alloc(registry.MAX_HELD_MESSAGE_BYTES + 1));
+      expect(registry.countByOrigin('a.eth')).toBe(0);
+      expect(opened[0].cancel).toHaveBeenCalledTimes(1);
+      await expect(promise).rejects.toMatchObject({ reason: 'subscription_cancelled' });
+      opened[0].resolveEstablished();
+      expect(deliver).not.toHaveBeenCalled();
+      expect(registry.MAX_HELD_HISTORY_BYTES).toBe(registry.MAX_HELD_HISTORY_MESSAGES * registry.MAX_HELD_MESSAGE_BYTES);
+    });
+
     test('a backlog the deliverer refuses, closing the subscription, gets no id', async () => {
       deliver.mockImplementation((sub, _payload, options) => {
         if (options?.backlog) registry.cancelById(sub.id);
