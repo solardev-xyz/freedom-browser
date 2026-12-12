@@ -31,6 +31,7 @@ const {
   normalized,
   playFeedStoreCase,
 } = require('../../../test/helpers/feed-store-cases');
+const { sitePublisherAddress } = require('../../../test/helpers/site-publisher-keys');
 
 const { current } = coredBinaries();
 const describeIfCurrent = current && fs.existsSync(current) ? describe : describe.skip;
@@ -45,7 +46,9 @@ const b64 = (text) => Buffer.from(text, 'utf8').toString('base64');
 
 /**
  * The reference's owners, as identity-manager.js reads them from the vault:
- * the core's addresses for the same phrase, and its messages while locked.
+ * the core's addresses for the same phrase, and its messages while locked;
+ * a site's own key (#1164) as the core's vault derives it from the phrase
+ * (site-publisher-keys.js, held to keys.json).
  */
 function ownersOf(state) {
   return {
@@ -55,6 +58,10 @@ function ownersOf(state) {
       const found = state.addresses.publishers.find((one) => one.origin_index === index);
       if (!found) throw new Error(`no address for publisher ${index} in the test`);
       return found.address;
+    },
+    getSitePublisherAddress: async (site, index) => {
+      if (!state.unlocked) throw new Error('Vault must be unlocked to derive publisher keys');
+      return sitePublisherAddress(ABANDON, site, index);
     },
     getDerivedWallets: async () => state.wallets,
   };
