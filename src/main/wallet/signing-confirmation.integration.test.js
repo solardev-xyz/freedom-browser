@@ -678,6 +678,60 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
     });
   });
 
+  // Signing in to a site over HTTP (#1152; cored 0.44.0, freedom-core #662):
+  // main mints `sign-in` as `shell` for the ERC-4361 message it built, and
+  // main's own signer spends it on `sign.message`.
+  describe("a sign-in over HTTP: main's `sign-in` token", () => {
+    const SIGNER = new Wallet(ABANDON_KEY).address;
+    let getSigner;
+    let buildSiweMessage;
+
+    beforeAll(() => {
+      ({ getSigner } = require('./signers'));
+      ({ buildSiweMessage } = require('../siwe-auth/message'));
+    });
+
+    const siwe = (nonce = 'n0nce0001') =>
+      buildSiweMessage({
+        scheme: 'http',
+        domain: 'localhost:8080',
+        address: SIGNER,
+        statement: 'Sign in to the club',
+        uri: 'http://localhost:8080/members',
+        version: '1',
+        chainId: 1,
+        nonce,
+        issuedAt: '2026-12-12T00:00:00.000Z',
+      });
+    const signIn = (confirmation, message, index = 0) =>
+      vaultBackend.sign.message(account(index), Buffer.from(message, 'utf8'), sc.signingAuthorization(confirmation));
+
+    test("it signs the message it was minted for, through main's signer, once", async () => {
+      const message = siwe();
+      const confirmation = await walletToken('sign-in', 0, message);
+      const issue = calls.find((call) => call.method === 'approval.issue');
+      expect(issue.context).toEqual({ caller: 'shell' });
+      expect(issue.params).toMatchObject({ kind: 'sign-in', account: 0 });
+      const signature = await getSigner(0, { confirmation }).signMessage(message);
+      expect(require('ethers').verifyMessage(message, signature)).toBe(SIGNER);
+      expect(calls.find((call) => call.method === 'sign.message').context).toEqual({ caller: 'shell' });
+      // Burnt by its first presentation.
+      expect(await reasonOf(signIn(confirmation, message))).toBe('unknown_token');
+    });
+
+    test('another message or another account is refused', async () => {
+      const message = siwe();
+      expect(await reasonOf(signIn(await walletToken('sign-in', 0, message), siwe('n0nce0002')))).toBe('mismatch');
+      expect(await reasonOf(signIn(await walletToken('sign-in', 0, message), message, 1))).toBe('mismatch');
+    });
+
+    test("a message not laid out as ERC-4361's gets no token", async () => {
+      const err = await refusal(sc.issueConfirmation('sign-in', 0, 'hello'));
+      expect(err).toMatchObject({ code: 'invalid_argument', message: expect.stringMatching(/ERC-4361/) });
+      expect(calls.filter((call) => call.method === 'approval.issue').at(-1).params.kind).toBe('sign-in');
+    });
+  });
+
   // A Safe's send token binds design 0016's form only (D6): the SafeTx the
   // core built, which `safe.propose` spends (safe/core-sends.js); a site's
   // and a Safe message's are the core's, spent by its own Safe steps. Main

@@ -1275,6 +1275,26 @@ describe('the freedom-radicled node', () => {
     expect(node.stopCalls).toBeGreaterThan(0);
   });
 
+  // Main's #959 (R1-M1): a re-key over a node that failed to start runs, and
+  // leaves its error on screen.
+  test("a re-key over a start that failed keeps the node's error, and starts nothing", async () => {
+    const ctx = load();
+    const started = ctx.mod.startRadicle();
+    await flush();
+    const first = ctx.node();
+    first.failureReason = 'Radicle is still repairing its data';
+    first.resolveStart(false);
+    await started;
+    const work = jest.fn(async () => 'rekeyed');
+    await expect(ctx.mod.createRadicleLifecycle().withStopped(work)).resolves.toBe('rekeyed');
+    expect(work).toHaveBeenCalled();
+    expect(ctx.mod.getCurrentStatus()).toEqual({
+      status: 'error',
+      error: 'Radicle is still repairing its data',
+    });
+    expect(ctx.radicledNode.nodes).toHaveLength(1);
+  });
+
   test("a start that fails: the error state, with the node's reason; the Retry is a fresh node, after the last one stopped", async () => {
     const ctx = load();
     const started = ctx.mod.startRadicle();

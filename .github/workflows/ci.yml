@@ -2342,6 +2342,9 @@ jobs:
       # `ledger-hash-only-notice.spec.js` (freedom-core design 0016, Q23;
       # LDG-3's PR 11) renders a Ledger's hash-only warning over a tab in the
       # real chrome, and reports it on screen only in a visible window.
+      # `siwe-http-auth.spec.js` (#1152) signs in to the SIWE reference server
+      # on localhost through the sign-in card and the approvals document, with
+      # a real vault and the real webRequest hooks.
       # `wallet-account-list.spec.js` (#1037) exports the account list and
       # imports one from another computer, adding only what the real vault's
       # seed proves.
@@ -2350,6 +2353,7 @@ jobs:
         run: |
           xvfb-run -a npm run test:e2e -- --output=test-results/e2e-wallet \
             test-e2e/dapp-background-tab.spec.js \
+            test-e2e/siwe-http-auth.spec.js \
             test-e2e/send-ledger-confirm.spec.js \
             test-e2e/dapp-tx-ledger-confirm.spec.js \
             test-e2e/ledger-hash-only-notice.spec.js \

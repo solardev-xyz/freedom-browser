@@ -419,6 +419,21 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
     expect(stub.safeAt(safeB.address).nonce).toBe(1);
   });
 
+  // Main's #1086 on cored 0.44.0 (freedom-core #664): the core sets a
+  // damaged pending file aside and names it in the board's own answer,
+  // which main keeps for the run, for the wallet's notice.
+  test("a damaged safe-pending.json: the core sets it aside, and the board's answer names it", async () => {
+    const file = path.join(world.root, 'safe-pending.json');
+    fs.writeFileSync(file, '{ not json');
+    await restartCore(world);
+    await pendingStore.ready;
+    expect(transactions.getPendingSetAside()).toBeNull();
+    expect(await transactions.getAllSafeSendStates()).toEqual([]);
+    expect(transactions.getPendingSetAside()).toBe('safe-pending.json.unreadable');
+    expect(fs.readFileSync(path.join(world.root, 'safe-pending.json.unreadable'), 'utf8')).toBe('{ not json');
+    expect(pendingStore.listPendingIndexes()).toEqual([]);
+  });
+
   // One page harness for the describes below that need a page.
   let sharedHarness = null;
   const harness = () => (sharedHarness ??= pageHarness(world));

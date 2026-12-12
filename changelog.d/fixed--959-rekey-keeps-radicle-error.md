@@ -1,0 +1,1 @@
+- Resetting the Radicle identity while the Radicle node is in error keeps the error on screen instead of showing it stopped ([#959](https://github.com/solardev-xyz/freedom-browser/pull/959))
