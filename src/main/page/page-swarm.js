@@ -353,6 +353,13 @@ const FEED_REJECTED = Object.freeze({ code: 4001, message: 'User rejected feed a
 const UNLOCK_CANCELLED = Object.freeze({ code: 4001, message: 'User cancelled unlock' });
 const USER_REJECTED = Object.freeze({ code: 4001, message: 'User rejected the request' });
 const MANIFEST_UNRESOLVED = Object.freeze({ code: 4900, message: 'Could not refresh this app’s permission manifest' });
+// A site disconnected while its request waited: main's answer once its
+// prompt is done (executeSwarmMethod's notConnected()), and the core's.
+const NO_LONGER_CONNECTED = Object.freeze({
+  code: 4100,
+  message: 'The origin is not authorized for this operation',
+  data: Object.freeze({ reason: 'not_connected' }),
+});
 // As main answers a request Agent custody refuses.
 const AGENT_CUSTODY = Object.freeze({
   code: 4100,
@@ -791,16 +798,20 @@ function createSwarmDispatchers(deps = {}) {
    * key's lock (as the chrome's writes were), the name checked again inside
    * it, then the document's key, and in the same run the write leaves for
    * the identity core under `page`, with the PageContext read there (design
-   * 0012, APB-3). Resolves false with nothing written, or true once the
-   * core has answered and main has read the key back. A write that fails
+   * 0012, APB-3). Resolves null once the core has answered and main has
+   * read the key back, or the request's refusal with nothing written: the
+   * name or the document's key moved (keyless), or the write answered
+   * false, which each grant write (updateLastUsed, setAutoApprove,
+   * grantMessaging, grantActPublisher) does only for a site without a
+   * connection, disconnected while the request waited. A write that fails
    * rejects.
    */
   function writeUnderKey(context, keyless, write) {
     return lockOrigin(context.requester.key, async () => {
-      if (!(await context.nameHolds(keyless))) return false;
-      if (!context.holdsKey()) return false;
-      await write(context.pageContext());
-      return true;
+      if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+      if (!context.holdsKey()) return error(NO_ADDRESS);
+      if ((await write(context.pageContext())) === false) return error(NO_LONGER_CONNECTED);
+      return null;
     });
   }
 
@@ -935,7 +946,8 @@ function createSwarmDispatchers(deps = {}) {
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
     if (getPermission(key)) {
-      if (!(await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+      const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
     } else {
       const decision = await context.prompt({
         kind: 'swarm.connect',
@@ -944,17 +956,17 @@ function createSwarmDispatchers(deps = {}) {
       });
       if (decision.error) return { error: decision.error };
       if (decision.closed || decision.approve !== true) return error(CONNECT_REJECTED);
-      let written;
+      let refused;
       try {
         // A grant another document of the key wrote meanwhile is kept, with
         // its rules.
-        written = await writeUnderKey(context, keyless, async (page) => {
+        refused = await writeUnderKey(context, keyless, async (page) => {
           if (!getPermission(key)) await grantPermission(key, page);
         });
       } catch (err) {
         return { error: failure(err, 'Failed to save the connection') };
       }
-      if (!written) return error(NO_ADDRESS);
+      if (refused) return refused;
     }
     const out = await executeFor(context, null, 'swarm_requestAccess', {}, key);
     if (!out.error && !connectedBefore) context.afterAnswer(() => announce(context, 'connect'));
@@ -1049,13 +1061,13 @@ function createSwarmDispatchers(deps = {}) {
       });
       if (decision.error) return { error: decision.error };
       if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
-      let written;
+      let refused;
       try {
-        written = await writeUnderKey(context, nameCheck, (page) => grantMessaging(key, page));
+        refused = await writeUnderKey(context, nameCheck, (page) => grantMessaging(key, page));
       } catch (err) {
         return { error: failure(err, 'Failed to save messaging access') };
       }
-      if (!written) return error(NO_ADDRESS);
+      if (refused) return refused;
     } else if (isSend && !ruled) {
       const decision = await context.prompt({
         kind: 'swarm.messaging',
@@ -1066,18 +1078,19 @@ function createSwarmDispatchers(deps = {}) {
       if (decision.error) return { error: decision.error };
       if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
       if (decision.choices.alwaysAllow) {
-        let written;
+        let refused;
         try {
-          written = await writeUnderKey(context, nameCheck, (page) => setAutoApprove(key, 'messaging', true, page));
+          refused = await writeUnderKey(context, nameCheck, (page) => setAutoApprove(key, 'messaging', true, page));
         } catch (err) {
           return { error: failure(err, 'Failed to save the messaging rule') };
         }
-        if (!written) return error(NO_ADDRESS);
+        if (refused) return refused;
       }
     }
     // The site's last use, as the chrome marked it before each call.
     try {
-      if (!(await writeUnderKey(context, nameCheck, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+      const refused = await writeUnderKey(context, nameCheck, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
     } catch {
       // The request stands; the timestamp didn't change.
     }
@@ -1161,20 +1174,25 @@ function createSwarmDispatchers(deps = {}) {
         const approved = !decision.closed && decision.approve === true;
         const keep = decision.choices?.alwaysAllow;
         // A rejection never turns the grant on; unticking still removes it.
+        // A grant on a site disconnected meanwhile answers false (main's
+        // `notConnected()`); a grant gone before the untick, the connection's
+        // with it, is what the box asked for.
         const change =
           keep === true && !described.granted && approved
             ? (page) => grantActPublisher(key, described.publicKey, page)
             : keep === false && described.granted
-              ? (page) => revokeActPublisher(key, described.publicKey, page)
+              ? async (page) => {
+                  await revokeActPublisher(key, described.publicKey, page);
+                }
               : null;
         if (change) {
-          let written;
+          let refused = null;
           try {
-            written = await writeUnderKey(context, keyless, change);
+            refused = await writeUnderKey(context, keyless, change);
           } catch (err) {
             if (approved) return { error: failure(err, 'Failed to save the ACT rule') };
           }
-          if (written === false) return error(NO_ADDRESS);
+          if (refused) return refused;
         }
         if (!approved) return error(USER_REJECTED);
       }
@@ -1184,22 +1202,31 @@ function createSwarmDispatchers(deps = {}) {
     }
     // The site's last use, as the chrome marked it before each call.
     try {
-      if (!(await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+      const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
     } catch {
       // The request stands; the timestamp didn't change.
     }
     // The read's guard (`meta.page.effect`), after the request's last wait:
-    // the name, then, for a request the grant answered, Agent custody and
-    // that grant, read live, then the document's key, and the read in the
-    // same run. A prompt's request is the user's one answer: no custody, no
-    // grant.
+    // the name, the site's connection, then, for a request the grant
+    // answered, Agent custody and that grant, read live, then the document's
+    // key, and the read in the same run. A prompt's request is the user's
+    // one answer: no custody, no grant, but no read for a site disconnected
+    // since.
     const effect = async (run) => {
       if (!(await context.nameHolds(keyless))) return { refused: error(NO_ADDRESS).error };
+      if (!getPermission(key)) return { refused: error(NO_LONGER_CONNECTED).error };
       if (ruled && custody(requester.guest)) return { refused: error(AGENT_CUSTODY).error };
       if (ruled && hasActGrant(key, publisher) !== true) return { refused: error(ACT_NOT_GRANTED).error };
       if (!context.holdsKey()) return { refused: error(NO_ADDRESS).error };
       return { value: await run() };
     };
+    // The connection, read live as the request leaves for the core, in the
+    // same run: where main reads it after its prompt (executeSwarmMethod's
+    // `notConnected()`, before handleOpenAct). The core's read takes the
+    // user's answer as the consent and reads no connection for it, so a
+    // site disconnected while the prompt waited is refused here.
+    if (!getPermission(key)) return error(NO_LONGER_CONNECTED);
     const out = await executeFor(context, ruled ? 'auto' : 'user', method, params, key, {
       page: { document: documentKeyOf(requester), effect, signal: context.signal },
     });
@@ -1243,18 +1270,19 @@ function createSwarmDispatchers(deps = {}) {
       if (decision.error) return { error: decision.error };
       if (decision.closed || decision.approve !== true) return error(PUBLISH_REJECTED);
       if (decision.choices.alwaysAllow) {
-        let written;
+        let refused;
         try {
-          written = await writeUnderKey(context, nameCheck, (page) => setAutoApprove(key, 'publish', true, page));
+          refused = await writeUnderKey(context, nameCheck, (page) => setAutoApprove(key, 'publish', true, page));
         } catch (err) {
           return { error: failure(err, 'Failed to save the publish rule') };
         }
-        if (!written) return error(NO_ADDRESS);
+        if (refused) return refused;
       }
     }
     // The site's last use, as the chrome marked it before each call.
     try {
-      if (!(await writeUnderKey(context, nameCheck, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+      const refused = await writeUnderKey(context, nameCheck, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
     } catch {
       // The request stands; the timestamp didn't change.
     }
@@ -1289,7 +1317,8 @@ function createSwarmDispatchers(deps = {}) {
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
     if (!getPermission(key)) return error(NOT_CONNECTED);
     try {
-      if (!(await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+      const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
     } catch {
       // The request stands; the timestamp didn't change.
     }
@@ -1332,13 +1361,13 @@ function createSwarmDispatchers(deps = {}) {
       });
       if (decision.error) return { error: decision.error };
       if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
-      let written;
+      let refused;
       try {
-        written = await writeUnderKey(context, keyless, (page) => grantStorage(key, page));
+        refused = await writeUnderKey(context, keyless, (page) => grantStorage(key, page));
       } catch (err) {
         return { error: failure(err, 'Failed to save storage access') };
       }
-      if (!written) return error(NO_ADDRESS);
+      if (refused) return refused;
     }
     let ruled = false;
     if (perCall) {
@@ -1378,19 +1407,20 @@ function createSwarmDispatchers(deps = {}) {
         if (decision.error) return { error: decision.error };
         if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
         if (decision.choices.alwaysAllow) {
-          let written;
+          let refused;
           try {
-            written = await writeUnderKey(context, keyless, (page) => setAutoApprove(key, 'storage', true, page));
+            refused = await writeUnderKey(context, keyless, (page) => setAutoApprove(key, 'storage', true, page));
           } catch (err) {
             return { error: failure(err, 'Failed to save the storage rule') };
           }
-          if (!written) return error(NO_ADDRESS);
+          if (refused) return refused;
         }
       }
     }
     // The site's last use, as the chrome marked it before each call.
     try {
-      if (!(await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+      const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
     } catch {
       // The request stands; the timestamp didn't change.
     }
@@ -1519,24 +1549,26 @@ function createSwarmDispatchers(deps = {}) {
         const decision = await context.prompt({ kind: 'swarm.feed', view, choices: feedChoices(view) });
         if (decision.error) return { error: decision.error };
         if (decision.closed || decision.approve !== true) return error(FEED_REJECTED);
-        let written;
+        let refused;
         try {
-          written = await writeUnderKey(context, nameCheck, async (page) => {
+          refused = await writeUnderKey(context, nameCheck, async (page) => {
             const granting = grantFeedIdentity(key, decision.choices.identity, view, preview);
             if (isThenable(granting)) await granting;
-            if (decision.choices.alwaysAllow) await setAutoApprove(key, rule, true, page);
+            if (decision.choices.alwaysAllow) return setAutoApprove(key, rule, true, page);
+            return true;
           });
         } catch (err) {
           if (err?.code === 'identity_taken' && shown < MAX_FEED_PROMPTS) continue;
           return { error: failure(err, 'Failed to set feed identity') };
         }
-        if (!written) return error(NO_ADDRESS);
+        if (refused) return refused;
         break;
       }
     }
     // The site's last use, as the chrome marked it before each call.
     try {
-      if (!(await writeUnderKey(context, nameCheck, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+      const refused = await writeUnderKey(context, nameCheck, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
     } catch {
       // The request stands; the timestamp didn't change.
     }

@@ -201,6 +201,8 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     // change main wrote.
     act: true,
     actWrites: [],
+    // The site's last-use write fails (the identity core gone meanwhile).
+    lastUsedFails: false,
     // The storage grant (#1416), and each one main wrote.
     storage: true,
     storageWrites: [],
@@ -245,10 +247,17 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     grantsLoaded: async () => true,
     getPermission: (key) => state.grants.get(key) || null,
     grantPermission: async (key) => state.grants.set(key, { autoApprove: {} }),
-    updateLastUsed: async () => {},
+    // Each grant write answers as swarm-permissions.js's: false, with
+    // nothing written, for a site without a connection.
+    updateLastUsed: async (key) => {
+      if (state.lastUsedFails) throw new Error('The identity core gave no answer');
+      return state.grants.has(key);
+    },
     hasMessagingGrant: () => state.messaging,
-    grantMessaging: async () => {
+    grantMessaging: async (key) => {
+      if (!state.grants.has(key)) return false;
       state.messaging = true;
+      return true;
     },
     // Main's own check of the request (act-request.js), over the test's grant.
     describeActRequest: (key, params) => {
@@ -258,20 +267,26 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     },
     hasActGrant: () => state.act,
     grantActPublisher: async (key, publisher, page) => {
+      if (!state.grants.has(key)) return false;
       state.actWrites.push({ grant: publisher, key, page });
       state.act = true;
+      return true;
     },
     revokeActPublisher: async (key, publisher, page) => {
+      if (!state.grants.has(key) || !state.act) return false;
       state.actWrites.push({ revoke: publisher, key, page });
       state.act = false;
+      return true;
     },
     hasStorageGrant: () => state.storage,
     grantStorage: async (key, page) => {
+      if (!state.grants.has(key)) return false;
       state.storageWrites.push({ key, page });
       state.storage = true;
+      return true;
     },
     getAutoApprove: (key, type) => state.grants.get(key)?.autoApprove?.[type] === true,
-    setAutoApprove: async () => {},
+    setAutoApprove: async (key) => state.grants.has(key),
     lockOrigin: (_key, task) => task(),
     checkManifest: async () => ({ kind: 'legacy' }),
     decideManifest: async () => ({ allowed: true }),
@@ -529,6 +544,19 @@ describe("each window.swarm method goes to the core as swarm.request (0015's pro
     await third;
   });
 
+  test("a site disconnected while the publish prompt waits: main's not_connected, and no request", async () => {
+    const env = await setup({ rules: { publish: false } });
+    const page = env.tab();
+    const asked = page.ask('swarm_publishData', { data: 'x' });
+    await until(() => env.prompts().length === 1, 'the publish prompt');
+    env.state.grants.delete(KEY);
+    env.decide(env.prompts()[0].handle, true, { alwaysAllow: true });
+    expect(await asked).toEqual({
+      error: { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_connected' } },
+    });
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
   test('a document of a DNS name over IPNS goes with its transport key', async () => {
     const env = await setup();
     const page = await env.named();
@@ -596,6 +624,50 @@ describe("window.swarm.openAct (#1187): main's own check, the prompt per publish
     env.decide(env.prompts()[0].handle, false, { alwaysAllow: false });
     expect(await asked).toEqual({ error: { code: 4001, message: 'User rejected the request' } });
     expect(env.state.actWrites).toEqual([{ revoke: ACT_PUBLISHER, key: KEY, page: expect.objectContaining({ origin: KEY }) }]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  // The site disconnected from another window while its ACT prompt waits:
+  // the user's Open is no read for it. Main reads the connection after its
+  // prompt (executeSwarmMethod's notConnected()); the core's read takes the
+  // user's answer as the consent and reads none.
+  const DISCONNECTED_SINCE = {
+    error: { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_connected' } },
+  };
+
+  async function promptThenDisconnect(env) {
+    env.state.act = false;
+    const page = env.tab();
+    const asked = page.ask('swarm_openAct', ACT);
+    await until(() => env.prompts().length === 1, 'the ACT prompt');
+    env.state.grants.delete(KEY);
+    return { asked, handle: env.prompts()[0].handle };
+  }
+
+  test('a whole-grant revoke while the prompt waits, then Open: main\'s not_connected, and no request', async () => {
+    const env = await setup();
+    const { asked, handle } = await promptThenDisconnect(env);
+    env.decide(handle, true, { alwaysAllow: false });
+    expect(await asked).toEqual(DISCONNECTED_SINCE);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test('"always allow" on a site disconnected meanwhile: no grant, the refusal, and no request', async () => {
+    const env = await setup();
+    const { asked, handle } = await promptThenDisconnect(env);
+    env.decide(handle, true, { alwaysAllow: true });
+    expect(await asked).toEqual(DISCONNECTED_SINCE);
+    expect(env.state.actWrites).toEqual([]);
+    expect(env.state.act).toBe(false);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test('a last-use write that fails lets the request stand, but not for a site disconnected meanwhile', async () => {
+    const env = await setup();
+    env.state.lastUsedFails = true;
+    const { asked, handle } = await promptThenDisconnect(env);
+    env.decide(handle, true, { alwaysAllow: false });
+    expect(await asked).toEqual(DISCONNECTED_SINCE);
     expect(env.core().requests('swarm.request')).toEqual([]);
   });
 });
@@ -735,6 +807,21 @@ describe('the storage extension (#1416): the grant, the core\'s description of a
     expect(await asked).toEqual({ result: signed });
     // A signed sign-in resets the vault's auto-lock timer (vault.touch).
     expect(env.vaultTimer).toHaveBeenCalledTimes(1);
+  });
+
+  test("a site disconnected while the grant prompt waits: no grant, main's not_connected, and no request", async () => {
+    const env = await setup();
+    env.state.storage = false;
+    const page = env.tab();
+    const asked = page.ask('swarm_getStorageOwner', {});
+    await until(() => env.prompts().length === 1, 'the grant prompt');
+    env.state.grants.delete(KEY);
+    env.decide(env.prompts()[0].handle, true, {});
+    expect(await asked).toEqual({
+      error: { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_connected' } },
+    });
+    expect(env.state.storageWrites).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
   });
 
   test('a rejected grant writes nothing and asks the core nothing', async () => {
