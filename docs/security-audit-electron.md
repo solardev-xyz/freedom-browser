@@ -381,6 +381,49 @@ of `/bzz/` with them is unconfirmed.
 - Allowlist forwarded headers (`Range`, `If-*`, `Accept*`).
 - Reject encoded separators in the path.
 
+**Node-wallet sign-in (storage extension, #1405).** `window.swarm.signIn`
+signs with the node wallet, the key that owns the node's batches and every
+postage stamp. That makes it worth guarding like a stamp signer. The
+identity core serves it (freedom-core design 0002's amendment and 0015's
+storage extension; cored 0.45.0):
+- the core builds the whole ERC-4361 message from the requesting origin
+  main attested: a fixed statement, chain 100 and the
+  `urn:swarm-provider:storage-owner` resource;
+- the page supplies only a nonce, at least 8 alphanumeric characters, and an
+  optional RFC 3339 expiry, which must be a real time in the future;
+- the vault reads the message back before it signs, and signs only this
+  exact layout, for that origin, with the Bee wallet, whose address the
+  message names, so the result can't be a stamp digest or another site's
+  sign-in. Main can't hand the Bee wallet a message of its own: the core's
+  `sign.message` refuses that key;
+- only web origins (`https`, or `http` on loopback) can sign in, and each
+  call prompts unless the site holds the storage grant's auto-approve, which
+  never answers for a tab the Agent holds. Main hands the core how it
+  approved the call (`user` or `auto`), never nothing, and the core re-reads
+  the grant, the rule and the Agent's hold just before the vault signs. The
+  other storage methods (owner, add batch, status) take any connected
+  origin, `bzz:` and ENS sites included;
+- it signs only while Ant's own address (`/addresses`) is that key, so a
+  sign-in always proves the address that owns the node's batches. The same
+  check guards `swarm_getStorageOwner`, so a site can't be told to buy for a
+  key the node doesn't stamp with.
+
+`swarm_addBatch` is checked by the core on chain, through its own chain
+reads, before its prompt (`swarm.describe`). The prompt shows the core's
+reading of the batch, not the page's text, but for the relay's host, shown
+as the page's. Ant's connect re-binds an already registered batch to the
+relay it is given, so the core refuses (`batch_in_use`) a batch the node
+already holds unless the asking origin added it: the user's own batches and
+another site's can't be routed through a new relay. The origin claims the
+batch before the node is asked, so two origins adding it at once can't both
+pass. While Ant is still rediscovering its wallet's batches the check fails
+closed, since `/stamps` can then leave out the user's own batch. The core
+only describes a batch for an origin that already holds the storage grant:
+whether a batch is the node's says which address the node wallet is.
+Main's executor admits the node's adoption call (`POST /v0/storage/connect`)
+only with the body the page's own params give: that batch, and that relay as
+main itself reads it.
+
 ### O-3 Gateway-form `ipfs:` URLs share one origin
 
 **Medium** · `src/main/ipfs/ipfs-protocol.js:182-218`, `:361-387`

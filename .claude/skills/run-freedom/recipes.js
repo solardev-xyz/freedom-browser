@@ -584,9 +584,30 @@ async function safeActivateFee({ app, win }) {
   await win.waitForTimeout(400);
 }
 
-// Swarm approval screens: 'connect' | 'publish' | 'messaging' | 'feed'.
+// Swarm approval screens: 'connect' | 'publish' | 'messaging' | 'feed'
+// | 'storage' (the storage grant) | 'storage-add' | 'storage-add-unverified'
+// | 'storage-sign-in' (#1405).
 // Main's Swarm prompts (`swarm.*`, see the dApp screens above), each with the
 // view main builds for the page's request.
+const STORAGE_SITE = { key: 'https://storage.example', label: 'https://storage.example' };
+// An add's prompt view: the core's description of the batch.
+const storageAddView = (verified) => ({
+  method: 'swarm_addBatch',
+  grantMode: false,
+  batch: {
+    batchId: 'a7'.repeat(32),
+    owner: '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0',
+    depth: 22,
+    bucketDepth: 16,
+    immutable: true,
+    capacityBytes: 7_700_000_000,
+    expiresAt: '2027-12-31T00:00:00.000Z',
+    relay: 'wss://relay.storage.example/chunks/stream',
+    relayHost: 'relay.storage.example',
+    verified,
+    addedBefore: false,
+  },
+});
 const SWARM_PUBLISH_HTML = `<!doctype html><title>My app</title>${'<p>Hello Swarm.</p>'.repeat(64)}`;
 const SWARM_MESSAGE = 'Hello from myapp.eth';
 const SWARM_PROMPTS = {
@@ -648,6 +669,25 @@ const SWARM_PROMPTS = {
         },
         activeIdentityId: 'app-scoped:0',
       }),
+  ],
+  // Storage extension (#1405): the grant, an add showing the core's
+  // description of the batch (`swarm.describe`), and a sign-in.
+  storage: [
+    '#sidebar-swarm-storage-approve',
+    () => pagePrompt('swarm.storage', STORAGE_SITE, { method: 'swarm_getStorageOwner', grantMode: true }),
+  ],
+  'storage-add': [
+    '#sidebar-swarm-storage-approve',
+    () => pagePrompt('swarm.storage', STORAGE_SITE, storageAddView(true)),
+  ],
+  // The core read the batch from a single RPC (no quorum): the prompt says so.
+  'storage-add-unverified': [
+    '#sidebar-swarm-storage-approve',
+    () => pagePrompt('swarm.storage', STORAGE_SITE, storageAddView(false)),
+  ],
+  'storage-sign-in': [
+    '#sidebar-swarm-storage-approve',
+    () => pagePrompt('swarm.storage', STORAGE_SITE, { method: 'swarm_signIn', grantMode: false }),
   ],
 };
 

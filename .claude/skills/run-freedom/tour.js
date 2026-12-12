@@ -122,6 +122,9 @@ async function tour(theme, failures) {
       await r.swarmApproval(ctx, kind);
       await snap(19 + i, `swarm-${kind}`);
     }
+    // Storage extension (#1405); 22c so later shots keep their numbers.
+    await r.swarmApproval(ctx, 'storage-add');
+    await snap('22c', 'swarm-storage');
   });
   // The last Swarm prompt still owns the sidebar; dismissing it is what makes
   // #sidebar-close reachable again (and keeps it out of every later shot).
