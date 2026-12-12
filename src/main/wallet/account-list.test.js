@@ -221,7 +221,9 @@ describe('the dialogs and the import session', () => {
   });
 
   test('a list whose accounts the core refuses never opens', async () => {
-    pick(writeList('bad.json', listText([{ type: 'mnemonic', name: 'A', address: MAIN, path: 'm/x' }])));
+    pick(
+      writeList('bad.json', listText([{ type: 'mnemonic', name: 'A', address: MAIN, path: 'm/x' }]))
+    );
     mockIdentityManager.previewAccountListImport.mockRejectedValueOnce(
       Object.assign(new Error("This file isn't an account list from Freedom"), {
         code: INVALID_ACCOUNT_LIST,
@@ -229,7 +231,9 @@ describe('the dialogs and the import session', () => {
     );
     await expect(openAccountList(win)).rejects.toMatchObject({ code: INVALID_ACCOUNT_LIST });
     // Another refusal (the vault's, the core's) keeps its own.
-    pick(writeList('ok.json', listText([{ type: 'mnemonic', name: 'A', address: MAIN, path: 'm/0' }])));
+    pick(
+      writeList('ok.json', listText([{ type: 'mnemonic', name: 'A', address: MAIN, path: 'm/0' }]))
+    );
     mockIdentityManager.previewAccountListImport.mockRejectedValueOnce(
       Object.assign(new Error('No vault found'), { code: 'other' })
     );
@@ -239,12 +243,13 @@ describe('the dialogs and the import session', () => {
   test("preview and import are the core's plan for the file's accounts, the session ending with the import", async () => {
     const list = buildAccountList(WALLETS);
     pick(writeList('backup.json', JSON.stringify(list)));
-    mockIdentityManager.previewAccountListImport.mockResolvedValue([{ kind: 'add', name: 'Joint' }]);
+    const shown = [{ kind: 'add', name: 'Joint', address: SAFE, type: 'safe' }];
+    mockIdentityManager.previewAccountListImport.mockResolvedValue(shown);
     const opened = await openAccountList(win);
     expect(opened).toEqual({ token: expect.any(String), fileName: 'backup.json', count: 6 });
 
     const preview = await previewImport(opened.token);
-    expect(preview).toEqual({ fileName: 'backup.json', count: 6, rows: [{ kind: 'add', name: 'Joint' }] });
+    expect(preview).toEqual({ fileName: 'backup.json', count: 6, rows: shown });
     expect(mockIdentityManager.previewAccountListImport).toHaveBeenLastCalledWith(list.accounts);
 
     mockIdentityManager.applyAccountListImport.mockResolvedValueOnce([{ kind: 'add' }]);
@@ -253,6 +258,129 @@ describe('the dialogs and the import session', () => {
 
     // The session ends with the import.
     await expect(previewImport(opened.token)).rejects.toThrow('Choose the file again');
+  });
+
+  test('a Safe no preview showed as added is held back, even if the core would add it now', async () => {
+    const list = buildAccountList(WALLETS);
+    pick(writeList('backup.json', JSON.stringify(list)));
+    const waiting = {
+      kind: 'skip',
+      reason: 'owners-locked',
+      name: 'Joint',
+      address: SAFE,
+      type: 'safe',
+      missingOwners: [{ name: 'Main Wallet', address: MAIN }],
+    };
+    mockIdentityManager.previewAccountListImport.mockResolvedValue([
+      { kind: 'rename', name: 'Main Wallet', address: MAIN, type: 'mnemonic', from: 'Old' },
+      waiting,
+    ]);
+    const opened = await openAccountList(win);
+    await previewImport(opened.token);
+
+    // Another window unlocks: the core would now add the Safe, but it is
+    // never sent, and comes back skipped with its preview's reason.
+    mockIdentityManager.applyAccountListImport.mockImplementationOnce(async (accounts) =>
+      accounts.map((account) => ({ kind: 'add', name: account.name, address: account.address }))
+    );
+    const { rows } = await importAccountList(opened.token);
+    const sent = mockIdentityManager.applyAccountListImport.mock.calls[0][0];
+    expect(sent).toEqual(list.accounts.filter((account) => account.type !== 'safe'));
+    expect(rows).toHaveLength(6);
+    expect(rows[5]).toEqual(waiting);
+    expect(rows.filter((row) => row.kind === 'add')).toHaveLength(5);
+  });
+
+  test('a Safe one preview showed as added stays in, whatever a later preview says', async () => {
+    const list = buildAccountList(WALLETS);
+    pick(writeList('backup.json', JSON.stringify(list)));
+    const safeRow = (kind) => ({
+      kind,
+      reason: kind === 'skip' ? 'owners' : undefined,
+      address: SAFE.toLowerCase(),
+      type: 'safe',
+    });
+    mockIdentityManager.previewAccountListImport.mockResolvedValue([safeRow('add')]);
+    const opened = await openAccountList(win);
+    await previewImport(opened.token);
+    mockIdentityManager.previewAccountListImport.mockResolvedValue([safeRow('skip')]);
+    await previewImport(opened.token);
+
+    // The core plans it again and decides.
+    mockIdentityManager.applyAccountListImport.mockResolvedValueOnce([safeRow('skip')]);
+    await expect(importAccountList(opened.token)).resolves.toEqual({ rows: [safeRow('skip')] });
+    expect(mockIdentityManager.applyAccountListImport).toHaveBeenCalledWith(list.accounts);
+  });
+
+  test('a list of only held-back Safes asks the core for nothing', async () => {
+    const [safe] = buildAccountList(WALLETS).accounts.filter((account) => account.type === 'safe');
+    pick(writeList('safe.json', listText([safe])));
+    mockIdentityManager.previewAccountListImport.mockResolvedValue([]);
+    const opened = await openAccountList(win);
+
+    await expect(importAccountList(opened.token)).resolves.toEqual({
+      rows: [
+        { kind: 'skip', reason: 'safe-unchecked', name: 'Joint', address: SAFE, type: 'safe' },
+      ],
+    });
+    expect(mockIdentityManager.applyAccountListImport).not.toHaveBeenCalled();
+  });
+
+  test('a file that grows past the limit after its size was checked is refused', async () => {
+    const list = buildAccountList(WALLETS);
+    const filePath = writeList('growing.json', JSON.stringify(list));
+    pick(filePath);
+    const realOpen = fs.promises.open;
+    const open = jest.spyOn(fs.promises, 'open').mockImplementationOnce(async (...args) => {
+      const handle = await realOpen(...args);
+      const realStat = handle.stat.bind(handle);
+      handle.stat = async () => {
+        const stat = await realStat();
+        // Grown after the check: still a valid list, padded past 1 MiB.
+        fs.writeFileSync(filePath, JSON.stringify(list) + ' '.repeat(2 * 1024 * 1024));
+        return stat;
+      };
+      return handle;
+    });
+    try {
+      await expect(openAccountList(win)).rejects.toMatchObject({ code: INVALID_ACCOUNT_LIST });
+    } finally {
+      open.mockRestore();
+    }
+    expect(mockIdentityManager.previewAccountListImport).not.toHaveBeenCalled();
+  });
+
+  (process.platform === 'win32' ? test.skip : test)(
+    'a FIFO is refused at once, not waited on',
+    async () => {
+      const fifo = path.join(tmpDir, 'pipe.json');
+      require('child_process').execFileSync('mkfifo', [fifo]);
+      pick(fifo);
+      await expect(openAccountList(win)).rejects.toMatchObject({ code: INVALID_ACCOUNT_LIST });
+    }
+  );
+
+  test('a failed export leaves the earlier file whole, and no temporary file', async () => {
+    const target = writeList('backup.json', 'the earlier list\n');
+    mockDialog.showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: target });
+    const rename = jest
+      .spyOn(fs.promises, 'rename')
+      .mockRejectedValueOnce(Object.assign(new Error('no space'), { code: 'ENOSPC' }));
+    try {
+      await expect(exportAccountList(win)).rejects.toThrow('no space');
+    } finally {
+      rename.mockRestore();
+    }
+    expect(fs.readFileSync(target, 'utf-8')).toBe('the earlier list\n');
+    expect(fs.readdirSync(tmpDir)).toEqual(['backup.json']);
+  });
+
+  test('export replaces an earlier file', async () => {
+    const target = writeList('backup.json', 'the earlier list\n');
+    mockDialog.showSaveDialog.mockResolvedValueOnce({ canceled: false, filePath: target });
+    await exportAccountList(win);
+    expect(JSON.parse(fs.readFileSync(target, 'utf-8'))).toEqual(buildAccountList(WALLETS));
+    expect(fs.readdirSync(tmpDir)).toEqual(['backup.json']);
   });
 
   test('an unknown token is refused', async () => {

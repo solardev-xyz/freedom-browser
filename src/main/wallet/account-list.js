@@ -22,7 +22,11 @@
  *
  * Importing goes through a session: main reads the file the user picked, and
  * the renderer only ever holds a token for it, so what gets imported is the
- * file that was previewed, read by main.
+ * file that was previewed, read by main. The session also remembers which
+ * Safes a preview showed as ones the import adds or keeps: as in main
+ * (#1121's checked Safes), a Safe no preview showed that way is held back
+ * from the import, even if the wallet has changed since so that the core
+ * would now add it.
  *
  * What may be taken from a file is the identity core's (freedom-core design
  * 0013, "An account list file"): main reads the file's envelope and hands its
@@ -134,8 +138,37 @@ async function exportAccountList(win) {
   if (result.canceled || !result.filePath) {
     return { canceled: true };
   }
-  await fs.promises.writeFile(result.filePath, `${JSON.stringify(list, null, 2)}\n`, 'utf-8');
+  await replaceFile(result.filePath, `${JSON.stringify(list, null, 2)}\n`);
   return { fileName: path.basename(result.filePath), count: list.accounts.length };
+}
+
+/**
+ * Write `text` to `target` without ever leaving it empty or half written:
+ * into a new file beside it, flushed, then renamed over it. A failed write
+ * leaves the earlier file as it was. Choosing a symbolic link replaces the
+ * link with the list; the file it pointed to is left alone.
+ *
+ * @param {string} target
+ * @param {string} text
+ */
+async function replaceFile(target, text) {
+  const temp = path.join(
+    path.dirname(target),
+    `.${path.basename(target)}.${crypto.randomUUID()}.tmp`
+  );
+  let handle;
+  try {
+    handle = await fs.promises.open(temp, 'wx');
+    await handle.writeFile(text, 'utf-8');
+    await handle.sync();
+    await handle.close();
+    handle = null;
+    await fs.promises.rename(temp, target);
+  } catch (err) {
+    await handle?.close().catch(() => {});
+    await fs.promises.rm(temp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 // ============================================
@@ -189,12 +222,15 @@ function asListError(err) {
   throw err;
 }
 
-// token -> { accounts, fileName }
+// token -> { accounts, fileName, shownSafes, safeRows }
+//   shownSafes: lowercased addresses of the Safes a preview showed as added
+//     or kept (any kind but `skip`), for the rest of the session
+//   safeRows: each Safe's row in the latest preview, by lowercased address
 const sessions = new Map();
 
 function openSession(accounts, fileName) {
   const token = crypto.randomUUID();
-  sessions.set(token, { accounts, fileName });
+  sessions.set(token, { accounts, fileName, shownSafes: new Set(), safeRows: new Map() });
   while (sessions.size > MAX_SESSIONS) {
     sessions.delete(sessions.keys().next().value);
   }
@@ -229,16 +265,52 @@ async function openAccountList(win) {
   if (result.canceled || !filePath) {
     return { canceled: true };
   }
-  const stat = await fs.promises.stat(filePath);
-  if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
-    throw invalidAccountList();
-  }
-  const accounts = parseAccountList(await fs.promises.readFile(filePath, 'utf-8'));
+  const accounts = parseAccountList(await readListFile(filePath));
   // The core checks every account now, so a list it refuses never opens.
   await previewAccountListImport(accounts).catch(asListError);
   const fileName = path.basename(filePath);
   return { token: openSession(accounts, fileName), fileName, count: accounts.length };
 }
+
+/**
+ * Read the picked file, at most MAX_FILE_BYTES of it. One open handle is
+ * checked and read, so the file can't be swapped or grown between the check
+ * and the read. Opened without blocking, so a FIFO is refused rather than
+ * waited on (a regular file reads the same either way).
+ *
+ * @param {string} filePath
+ * @returns {Promise<string>}
+ * @throws {Error} code INVALID_ACCOUNT_LIST
+ */
+async function readListFile(filePath) {
+  const handle = await fs.promises.open(
+    filePath,
+    fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0)
+  );
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
+      throw invalidAccountList();
+    }
+    // One byte more than allowed tells a file that grew after the check.
+    const buffer = Buffer.alloc(MAX_FILE_BYTES + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+      if (bytesRead === 0) break;
+      length += bytesRead;
+    }
+    if (length > MAX_FILE_BYTES) {
+      throw invalidAccountList();
+    }
+    return buffer.toString('utf-8', 0, length);
+  } finally {
+    await handle.close();
+  }
+}
+
+const isSafe = (account) => account?.type === WALLET_TYPES.SAFE;
+const addressKey = (value) => (typeof value === 'string' ? value.toLowerCase() : '');
 
 /**
  * What importing the opened file would do now (the core's plan, each Safe's
@@ -250,20 +322,49 @@ async function openAccountList(win) {
 async function previewImport(token) {
   const session = getSession(token);
   const rows = await previewAccountListImport(session.accounts).catch(asListError);
+  const safes = new Set(session.accounts.filter(isSafe).map((safe) => addressKey(safe.address)));
+  for (const row of rows) {
+    const key = addressKey(row?.address);
+    if (!safes.has(key)) continue;
+    session.safeRows.set(key, row);
+    if (row.kind !== 'skip') session.shownSafes.add(key);
+  }
   return { fileName: session.fileName, count: session.accounts.length, rows };
 }
 
 /**
  * Import the opened file, planned again over the wallet list as it is now.
+ * Safes no preview showed as added or kept are held back (main's checked
+ * Safes), so the import never adds a Safe the preview didn't show; they come
+ * back as skipped, with the reason their preview gave.
  *
  * @param {string} token - From openAccountList
  * @returns {Promise<{rows: Array<Object>}>}
  */
 async function importAccountList(token) {
   const session = getSession(token);
-  const rows = await applyAccountListImport(session.accounts).catch(asListError);
+  const heldBack = (account) =>
+    isSafe(account) && !session.shownSafes.has(addressKey(account.address));
+  const sent = session.accounts.filter((account) => !heldBack(account));
+  // The core takes a list of at least one account.
+  const planned = sent.length ? await applyAccountListImport(sent).catch(asListError) : [];
   sessions.delete(token);
-  return { rows };
+  if (sent.length === session.accounts.length) return { rows: planned };
+  const byAddress = new Map(planned.map((row) => [addressKey(row?.address), row]));
+  const rows = session.accounts.map((account) => {
+    if (!heldBack(account)) return byAddress.get(addressKey(account.address));
+    const shown = session.safeRows.get(addressKey(account.address));
+    return shown
+      ? { ...shown, kind: 'skip' }
+      : {
+          kind: 'skip',
+          reason: 'safe-unchecked',
+          name: account.name,
+          address: account.address,
+          type: account.type,
+        };
+  });
+  return { rows: rows.filter(Boolean) };
 }
 
 module.exports = {
