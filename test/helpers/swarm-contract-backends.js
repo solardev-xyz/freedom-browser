@@ -446,6 +446,8 @@ async function worldOf(kase, { keys, trees }) {
     nameHolds: true,
     manifest: kase.manifest,
     swarmManifest: kase.swarm_manifest,
+    vaultMeta: kase.vault_meta,
+    accounts: kase.accounts,
     readiness: kase.readiness ?? { ok: true },
     unlocked: kase.vault !== 'locked',
     grants: structuredClone(kase.grants ?? connected(kase.origin, kase.clock)),
@@ -490,6 +492,13 @@ async function loadCore(world, { keys, binary }) {
   jest.resetModules();
   mockBoundaries(world);
   copyDir(path.join(root, 'identity'), path.join(world.dir, 'identity'));
+  // The vault's records (`vault-meta.json`, the core's: `vault_meta` is in
+  // the hello's `store_moved`) as the case's world has them, as the
+  // generator writes it (swarm-run.js); a case that lists accounts with no
+  // meta has none.
+  const metaFile = path.join(world.dir, 'identity', 'vault-meta.json');
+  if (world.vaultMeta !== undefined) fs.writeFileSync(metaFile, JSON.stringify(world.vaultMeta, null, 2));
+  else if (world.accounts !== undefined) fs.rmSync(metaFile, { force: true });
   writeGrants(world);
   let client = null;
   let swarmShell = null;

@@ -200,15 +200,19 @@ function wire(request) {
  * `POST /bytes` (`feed-wrap-root`) aren't made; an index lookup's
  * `GET /feeds` asks `swarm-only-root-chunk: true` (`index-probe`); and
  * readData's whole `GET /bytes` is the verified walk's chunk reads and
- * ranged `/bytes` (`read-data-verified`, a `{ walk }` mark here). An ACT
+ * ranged `/bytes` (`read-data-verified`, a `{ walk }` mark here); a SOC
+ * signed with a high `s` makes no node request (`signed-soc-low-s`: the
+ * core refuses it before the row and the batch). An ACT
  * read's own `accept` of any type (#1187's act-service.js) is main's own
  * `accept` on the core's call (design 0015's `act_bytes` and `act_bzz`:
  * the reference's or main's own), which `wire` leaves out.
  */
+const DROPPED_REQUESTS = new Set(['stamps-one-read', 'feed-wrap-root', 'signed-soc-low-s']);
+
 function coreWants(requests) {
   const out = [];
   for (const request of requests) {
-    if (request.deviation === 'stamps-one-read' || request.deviation === 'feed-wrap-root') continue;
+    if (DROPPED_REQUESTS.has(request.deviation)) continue;
     if (request.deviation === 'read-data-verified') {
       out.push({ walk: request.path.slice('/bytes/'.length) });
       continue;
@@ -587,9 +591,9 @@ const CANCELLED_ROW = 'cancelled';
  * window by the caller. Every such deviation is one step, so its rows are
  * that step's.
  */
-function deviationAfter(kase, how, answer) {
+function deviationAfter(kase, how, answer, beforeAnyNode = false) {
   if (how === 'exact' && kase.core.after) return kase.core.after;
-  if (kase.core_before === 'any node call') return { feeds: kase.after.feeds, history: [] };
+  if (kase.core_before === 'any node call' || beforeAnyNode) return { feeds: kase.after.feeds, history: [] };
   if (!('error' in answer)) return kase.after;
   const text = how === 'cancelled' ? CANCELLED_ROW : answer.error.message;
   const failed = (row) => ({
@@ -612,6 +616,8 @@ function compareCase(kase, record) {
   const last = kase.steps.length - 1;
   // The core's answer in the deviation's place, for its stores.
   let deviated = null;
+  // A refusal of the core's own before any node call, which writes no row.
+  let beforeAnyNode = false;
   kase.steps.forEach((step, k) => {
     const ran = record.steps[k];
     if (ran.skipped) return;
@@ -631,6 +637,10 @@ function compareCase(kase, record) {
         // route test before the subscribe's probe (subscription-registry.js
         // `checkRoute`).
         wantRequests = [];
+      } else if ('error' in kase.core && wantRequests.length === 0) {
+        // Refused before any node call: every request the reference made is
+        // one the core doesn't (`signed-soc-low-s`).
+        beforeAnyNode = true;
       } else if ('error' in kase.core) {
         // A refusal of the core's own, mid-way: the reference's requests
         // through the one the core refuses, exactly.
@@ -693,7 +703,7 @@ function compareCase(kase, record) {
   let wantAfter = kase.after;
   if (how !== 'reference') {
     if (kase.steps.length !== 1) problems.push(`a deviation (${how}) of ${kase.steps.length} steps: its rows can't be told apart`);
-    if (deviated) wantAfter = deviationAfter(kase, how, deviated);
+    if (deviated) wantAfter = deviationAfter(kase, how, deviated, beforeAnyNode);
     else problems.push(`no answer in the deviation's place (${how})`);
   }
   if (fixedText(record.after.feeds, wantAfter.feeds, fix) !== wantAfter.feeds) {
@@ -720,6 +730,8 @@ const LEFT_OUT_ON_CORE = Object.freeze({
     "1 MiB of targets: past every request's 1 MiB bound (shared/page-request-bounds.js), which page-requests answers before the backend",
   'capabilities-grants-unavailable':
     "main's grant mirror not loaded: the reference read the grants through it; the core's backend reads its own",
+  'publish-soc-accounts-unreadable':
+    "accounts that can't be read: the core reads them from its vault-meta.json, which it also needs to unlock, so an unreadable one fails the case's own set-up (freedom-core's swarm_writes leaves it out too)",
 });
 
 /** The run's counts, printed after the suite. */
