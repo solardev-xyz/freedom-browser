@@ -360,6 +360,39 @@ function cancelSend(event) {
   return { success: true };
 }
 
+// The pending Safe transactions' file can't be read: the notice's code
+// (main's #1086).
+const SAFE_PENDING_UNREADABLE = 'SAFE_PENDING_UNREADABLE';
+
+/**
+ * What the wallet says about the pending Safe transactions' file itself, or
+ * null: a damaged copy the core set aside in this run (main's #1086), named
+ * where it is, as the board's own answer said (`safe.pending`'s
+ * `set_aside`), so a core that ends after it can't lose it.
+ */
+function safePendingNotice() {
+  let name;
+  try {
+    name = require('./safe/safe-transactions').getPendingSetAside();
+  } catch {
+    return null;
+  }
+  if (typeof name !== 'string' || !name) return null;
+  // Where it is, or its name alone: the notice never fails the list.
+  let where = name;
+  try {
+    where = require('../profile-paths').getFreedomDataPath(name);
+  } catch {
+    // keep the name
+  }
+  return {
+    message:
+      'The unfinished Safe transactions file was damaged and has been set aside as ' +
+      `${where}. It may still hold collected signatures; ` +
+      'unfinished transactions start fresh from here.',
+  };
+}
+
 /**
  * A wallet handler, registered with its replies redacted (#1040): many
  * answer a failure with `err.message`, and an RPC error can quote a keyed
@@ -573,6 +606,11 @@ function registerWalletIpc() {
       // main holds (`feeAskId`): never minted here.
       if (kind === CONFIRM_KINDS.EXECUTOR_SEND) {
         return { success: false, error: EXECUTOR_FEE_ON_CORE, code: NOT_CONFIRMED };
+      }
+      // A sign-in (#1152): main's own message for the card's challenge and
+      // account, only for the window hosting the tab that asked.
+      if (kind === CONFIRM_KINDS.SIGN_IN) {
+        payload = require('../siwe-auth/intercept').signInApprovalRequest(event?.sender, payload, accountIndex);
       }
       if (kind === CONFIRM_KINDS.X402_PAYMENT && !guestHostedBy(event?.sender, payload?.webContentsId)) {
         return { success: false, error: 'This payment is not on a tab of this window' };
@@ -865,10 +903,14 @@ function registerWalletIpc() {
   handle('wallet:safe-pending-list', async () => {
     try {
       const { getAllSafeSendStates } = require('./safe/safe-transactions');
-      // The core's board, read (`safe.pending`).
-      return { success: true, states: await getAllSafeSendStates() };
+      // The core's board, read (`safe.pending`), and what the user must hear
+      // about its file (main's #1086).
+      const states = await getAllSafeSendStates();
+      return { success: true, states, storeNotice: safePendingNotice() };
     } catch (err) {
-      return { success: false, error: err.message };
+      // The file can't be read now: nothing was changed (the core's own text).
+      const unreadable = err?.code === 'storage' && err?.data?.store === 'safe_pending';
+      return { success: false, error: err.message, ...(unreadable ? { code: SAFE_PENDING_UNREADABLE } : {}) };
     }
   });
 

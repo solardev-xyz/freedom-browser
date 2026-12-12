@@ -55,6 +55,7 @@ jest.mock('./safe/safe-transactions', () => ({
   cancelSafeSend: jest.fn(async () => {}),
   getSafeSendState: jest.fn(() => null),
   getAllSafeSendStates: jest.fn(() => []),
+  getPendingSetAside: jest.fn(() => null),
   executeChromeSafeSend: jest.fn(async () => ({ status: 'executed' })),
 }));
 let mockWalletApprovals = null;
@@ -256,7 +257,15 @@ describe('on the core', () => {
 
   test("the pending list and a Safe's state are the core's board, read", async () => {
     transactions.getAllSafeSendStates.mockResolvedValueOnce([BOARD]);
-    expect(await handlers['wallet:safe-pending-list']({})).toEqual({ success: true, states: [BOARD] });
+    // No damaged file set aside: nothing more to say (main's #1086).
+    expect(await handlers['wallet:safe-pending-list']({})).toEqual({ success: true, states: [BOARD], storeNotice: null });
+    // A damaged file the board's answer named: where it is now (#1086).
+    transactions.getAllSafeSendStates.mockResolvedValueOnce([BOARD]);
+    transactions.getPendingSetAside.mockReturnValueOnce('safe-pending.json.unreadable');
+    const listed = await handlers['wallet:safe-pending-list']({});
+    expect(listed).toMatchObject({ success: true, states: [BOARD] });
+    expect(listed.storeNotice.message).toContain('safe-pending.json.unreadable');
+    expect(listed.storeNotice.message).toContain('may still hold collected signatures');
     transactions.getSafeSendState.mockResolvedValueOnce(BOARD);
     expect(await handlers['wallet:safe-state']({}, 7)).toEqual({ success: true, state: BOARD });
   });

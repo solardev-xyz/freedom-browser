@@ -1,0 +1,1 @@
+- A site's transaction or signature that waits while Freedom starts goes on the chain the site asked on, even if you switch the window's network meanwhile ([#938](https://github.com/solardev-xyz/freedom-browser/pull/938))

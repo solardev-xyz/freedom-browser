@@ -23,7 +23,11 @@
  *   bytes relayed untouched both ways, each request read as it crosses
  *   (its head, framing, body bytes, whether it came whole, the node's
  *   status, an upgrade), and a request's body held after a number of bytes
- *   (its client's socket paused) until it is let go.
+ *   (its client's socket paused) until it is let go. Its `Host` is the
+ *   tap's own, which a loopback antd refuses (421) unless it is listed
+ *   (`allowedHosts`, Ant v0.5.80+, freedom-hq/ant#319: only loopback names
+ *   on the node's own port pass): the tap is started first and its
+ *   `authority` handed to the node.
  * - **Swarm's trees** as antd builds them: `swarmTree` (leaves of 4096
  *   bytes, intermediate chunks of up to 128 references, no erasure coding,
  *   no encryption), `feedEntry` (a sequence feed's SOC at an index, signed
@@ -169,10 +173,17 @@ function seedChunks(file, chunks) {
 /**
  * Starts antd on `dir` with its API on a free loopback port, offline; with
  * `postage` (`{ batch, ownerKey, rpcUrl }`), the batch bound for uploads
- * and read from `rpcUrl`. Resolves once its API answers (and lists the
- * batch usable). Its log (stdout and stderr, without colour) is kept.
+ * and read from `rpcUrl`; with `allowedHosts` (`host:port` each), those
+ * `Host` values answered too, besides the loopback names on its own port.
+ * Resolves once its API answers (and lists the batch usable). Its log
+ * (stdout and stderr, without colour) is kept.
  */
-async function startAntd({ dir, postage = null, logLevel = 'warn,ant_gateway=debug' }) {
+async function startAntd({
+  dir,
+  postage = null,
+  allowedHosts = [],
+  logLevel = 'warn,ant_gateway=debug',
+}) {
   if (!fs.existsSync(ANTD)) throw new Error(`antd is missing at ${ANTD}: run npm run ant:download`);
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
@@ -191,6 +202,7 @@ async function startAntd({ dir, postage = null, logLevel = 'warn,ant_gateway=deb
     '--log-level',
     logLevel,
   ];
+  if (allowedHosts.length) args.push('--allowed-hosts', allowedHosts.join(','));
   if (postage) {
     args.push(
       '--gnosis-rpc-url',
@@ -336,20 +348,24 @@ class MessageReader {
 }
 
 /**
- * A loopback relay in front of the node at `upstreamPort`. `requests` holds
- * every request in order: `{ method, target, headers, framing, bytes,
- * whole, upgrade, status, clientEnded }`, `status` the node's answer
- * (null until it comes) and `clientEnded` set once the client's side of
- * the connection closed. `holdBody(match, after)` pauses the client's
- * socket once the next request `match(request)` takes has sent `after`
- * body bytes; `held` then names it, and `letGo()` resumes it.
+ * A loopback relay in front of the node at `upstreamPort` (a port, or a
+ * function giving it, read at each connection: a tap started before its
+ * node). `authority` is the tap's `127.0.0.1:<port>`, the `Host` every
+ * request crosses it with. `requests` holds every request in order:
+ * `{ method, target, headers, framing, bytes, whole, upgrade, status,
+ * clientEnded }`, `status` the node's answer (null until it comes) and
+ * `clientEnded` set once the client's side of the connection closed.
+ * `holdBody(match, after)` pauses the client's socket once the next
+ * request `match(request)` takes has sent `after` body bytes; `held` then
+ * names it, and `letGo()` resumes it.
  */
 async function startTap(upstreamPort) {
   const requests = [];
   const connections = new Set();
   const tap = { requests, hold: null, held: null };
   const server = net.createServer((client) => {
-    const upstream = net.connect(upstreamPort, '127.0.0.1');
+    const port = typeof upstreamPort === 'function' ? upstreamPort() : upstreamPort;
+    const upstream = net.connect(port, '127.0.0.1');
     const connection = { client, upstream };
     connections.add(connection);
     const unanswered = [];
@@ -405,7 +421,8 @@ async function startTap(upstreamPort) {
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   tap.port = server.address().port;
-  tap.url = `http://127.0.0.1:${tap.port}`;
+  tap.authority = `127.0.0.1:${tap.port}`;
+  tap.url = `http://${tap.authority}`;
   tap.holdBody = (match, after) =>
     new Promise((reached) => {
       tap.held = null;

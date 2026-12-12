@@ -184,6 +184,14 @@ function getAllSafeSendStates() {
 }
 
 /**
+ * The name the core gave a damaged pending-transactions file it set aside,
+ * as the board last said (main's #1086), or null.
+ */
+function getPendingSetAside() {
+  return core().pendingSetAside();
+}
+
+/**
  * Discard the pending SafeTx the board shows (`safeTxHash`, required;
  * collected signatures are thrown away): `safe.discard`. Refused while a
  * step of the Safe runs.
@@ -253,6 +261,7 @@ module.exports = {
   executeSafePending,
   getSafeSendState,
   getAllSafeSendStates,
+  getPendingSetAside,
   cancelSafeSend,
   onSafeSendSettled,
   guardSiteSafeSend,

@@ -3,9 +3,10 @@
 // A quorum counts providers, not URL strings. Two URLs that reach one
 // provider would let it agree with itself and have its answer labelled
 // verified: a trailing slash, two paths, two API keys, or `localhost` and
-// `127.0.0.1`. freedom-core's router merges only equal endpoint references,
-// one per (chain, URL), so main lists each provider once before it counts
-// or references them (design 0005, Configuration: `endpoint-dedup`).
+// `127.0.0.1`. freedom-core knows endpoints only by reference, one per
+// (chain, URL), so main names the provider each one reaches
+// (`providerNumbers`, #1097): the core's quorums count each provider once,
+// and Direct keeps every URL to fail over to.
 //
 // Two URLs are one provider when:
 // - they name the same host, whatever their scheme, port, path, query or
@@ -141,4 +142,30 @@ function distinctEndpoints(
   return out;
 }
 
-module.exports = { endpointIdentity, distinctEndpoints, catalogProviders };
+/**
+ * Each URL's provider as a number, the first provider listed 0, the next 1:
+ * what the core's quorums count (freedom-core design 0005 and 0004, #1097).
+ * The numbers name no host, so the core, which knows endpoints only by
+ * reference, learns nothing more from them than that two are one provider.
+ *
+ * @param {string[]} urls
+ * @param {Array<{id: string, domains: string[]}>} [providers]
+ * @param {Map<string, string> | null} [overrides]
+ * @returns {Map<string, number>} by URL
+ */
+function providerNumbers(
+  urls,
+  providers = PROVIDERS,
+  overrides = activeProviderIdentityOverrides()
+) {
+  const numbers = new Map();
+  const byIdentity = new Map();
+  for (const url of urls || []) {
+    const identity = endpointIdentity(url, providers, overrides);
+    if (!byIdentity.has(identity)) byIdentity.set(identity, byIdentity.size);
+    numbers.set(url, byIdentity.get(identity));
+  }
+  return numbers;
+}
+
+module.exports = { endpointIdentity, distinctEndpoints, providerNumbers, catalogProviders };

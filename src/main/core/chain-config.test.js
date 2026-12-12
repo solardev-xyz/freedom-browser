@@ -110,8 +110,8 @@ describe('the snapshot', () => {
           // Raw, and only what the router reads.
           quorum: { k: 3, m: 2, timeout_ms: 5000 },
           rpc: [
-            { endpoint: ref(1, 'https://a.eth.example'), user_configured: false },
-            { endpoint: ref(1, 'https://b.eth.example'), user_configured: false },
+            { endpoint: ref(1, 'https://a.eth.example'), user_configured: false, provider: 0 },
+            { endpoint: ref(1, 'https://b.eth.example'), user_configured: false, provider: 1 },
           ],
           // The first prover.
           prover: { endpoint: ref(1, 'https://p1.example'), zk: true },
@@ -126,8 +126,8 @@ describe('the snapshot', () => {
           broadcast_order: ['myotis', 'direct'],
           quorum: { k: '4' },
           rpc: [
-            { endpoint: ref(100, 'https://user.gno.example'), user_configured: true },
-            { endpoint: ref(100, 'https://a.eth.example'), user_configured: false },
+            { endpoint: ref(100, 'https://user.gno.example'), user_configured: true, provider: 0 },
+            { endpoint: ref(100, 'https://a.eth.example'), user_configured: false, provider: 1 },
           ],
           prover: null,
           myotis: true,
@@ -148,7 +148,9 @@ describe('the snapshot', () => {
           display_name: 'Base',
           read_order: ['quorum', 'direct'],
           broadcast_order: ['direct'],
-          rpc: [{ endpoint: ref(8453, 'https://base.example'), user_configured: false }],
+          rpc: [
+            { endpoint: ref(8453, 'https://base.example'), user_configured: false, provider: 0 },
+          ],
           prover: null,
           myotis: false,
         },
@@ -194,7 +196,7 @@ describe('the snapshot', () => {
     expect(chain).not.toHaveProperty('quorum');
   });
 
-  describe('each provider once (#1094)', () => {
+  describe('each URL, with its provider (#1094, #1097)', () => {
     // One Gnosis chain whose RPC list is `urls`, with `mine` a user source.
     const gnosis = (urls) =>
       registry({
@@ -209,9 +211,16 @@ describe('the snapshot', () => {
       const [chain] = buildChainSnapshot(refs, sources({ registry: gnosis(urls) }), options).chains;
       return { rpc: chain.rpc, ref: (url) => refs.endpointRef(100, url) };
     };
+    const entry = (ref, url, provider, userConfigured = false) => ({
+      endpoint: ref(url),
+      user_configured: userConfigured,
+      provider,
+    });
 
-    test('two URLs that reach one provider are one reference, the first URL', () => {
-      const { rpc, ref } = snapshotRpc([
+    // The core's quorum counts each provider once, at its first URL; Direct
+    // keeps every URL, so it fails over to a second at one provider.
+    test('every URL goes, numbered by the provider it reaches, the first provider 0', () => {
+      const urls = [
         'https://mine.example/rpc',
         'https://a.example',
         'https://a.example/',
@@ -225,31 +234,27 @@ describe('the snapshot', () => {
         'https://gnosis-mainnet.g.alchemy.com/v2/two',
         'http://127.0.0.1:8546',
         'https://b.example',
-      ]);
+      ];
+      const { rpc, ref } = snapshotRpc(urls);
       expect(rpc).toEqual([
-        // The user's provider keeps the user's URL and its trust.
-        { endpoint: ref('https://mine.example/rpc'), user_configured: true },
-        { endpoint: ref('https://a.example'), user_configured: false },
-        { endpoint: ref('http://127.0.0.1:8545'), user_configured: false },
-        { endpoint: ref('https://lb.drpc.live/gnosis/key'), user_configured: false },
-        { endpoint: ref('https://gnosis-mainnet.g.alchemy.com/v2/one'), user_configured: false },
-        // Another loopback port is the same provider (#1097 round 1).
-        { endpoint: ref('https://b.example'), user_configured: false },
+        // The user's provider is counted at the user's URL, with its trust.
+        entry(ref, 'https://mine.example/rpc', 0, true),
+        entry(ref, 'https://a.example', 1),
+        entry(ref, 'https://a.example/', 1),
+        entry(ref, 'https://mine.example/other-key', 0),
+        // Every loopback endpoint is one provider, whatever its port or address.
+        entry(ref, 'http://127.0.0.1:8545', 2),
+        entry(ref, 'http://localhost:8545/', 2),
+        entry(ref, 'http://[::1]:8545', 2),
+        entry(ref, 'https://lb.drpc.live/gnosis/key', 3),
+        entry(ref, 'https://gnosis.drpc.org', 3),
+        entry(ref, 'https://gnosis-mainnet.g.alchemy.com/v2/one', 4),
+        entry(ref, 'https://gnosis-mainnet.g.alchemy.com/v2/two', 4),
+        entry(ref, 'http://127.0.0.1:8546', 2),
+        entry(ref, 'https://b.example', 5),
       ]);
-    });
-
-    test('every loopback endpoint is one reference, whatever its port or address', () => {
-      const { rpc, ref } = snapshotRpc([
-        'http://127.0.0.1:8545',
-        'http://127.0.0.1:18549',
-        'http://127.0.0.2:8545',
-        'http://[::1]:8546',
-        'https://b.example',
-      ]);
-      expect(rpc).toEqual([
-        { endpoint: ref('http://127.0.0.1:8545'), user_configured: false },
-        { endpoint: ref('https://b.example'), user_configured: false },
-      ]);
+      // Each URL its own reference: the core learns only which share one.
+      expect(new Set(rpc.map((e) => e.endpoint)).size).toBe(urls.length);
     });
 
     // The Safe E2E lists its anvil fork and a forwarder in front of it, two
@@ -269,47 +274,88 @@ describe('the snapshot', () => {
         mockE2eLaunch = { isPackaged: true, env: {} };
       });
 
-      test('an unpackaged launch with the variable: two references', () => {
+      test('an unpackaged launch with the variable: two providers', () => {
         mockE2eLaunch = { isPackaged: false, env };
         const { rpc, ref } = snapshotRpc(E2E);
-        expect(rpc).toEqual(E2E.map((url) => ({ endpoint: ref(url), user_configured: false })));
+        expect(rpc).toEqual([entry(ref, E2E[0], 0), entry(ref, E2E[1], 1)]);
       });
 
       test.each([
         ['a packaged build, with the variable', { isPackaged: true, env }],
         ['an unpackaged launch without the variable', { isPackaged: false, env: {} }],
-      ])('%s: one reference', (_name, launch) => {
+      ])('%s: one provider', (_name, launch) => {
         mockE2eLaunch = launch;
         const { rpc, ref } = snapshotRpc(E2E);
-        expect(rpc).toEqual([{ endpoint: ref(E2E[0]), user_configured: false }]);
+        expect(rpc).toEqual([entry(ref, E2E[0], 0), entry(ref, E2E[1], 0)]);
       });
     });
 
-    test('every URL collapsing to one provider leaves one endpoint', () => {
-      const { rpc, ref } = snapshotRpc(['http://127.0.0.1:8545', 'http://localhost:8545']);
-      expect(rpc).toEqual([{ endpoint: ref('http://127.0.0.1:8545'), user_configured: false }]);
-    });
-
-    test('the 64 are distinct providers, counted after the repeats', () => {
+    test('the 64 are the first URLs, a URL listed again counted once', () => {
       const urls = Array.from({ length: MAX_RPC_ENDPOINTS + 3 }, (_, i) => [
         `https://n${i}.example`,
-        `https://n${i}.example/again`,
+        `https://n${i}.example`,
       ]).flat();
       const { rpc, ref } = snapshotRpc(urls);
       expect(rpc).toHaveLength(MAX_RPC_ENDPOINTS);
-      expect(rpc.map((entry) => entry.endpoint)).toEqual(
+      expect(rpc.map((e) => e.endpoint)).toEqual(
         Array.from({ length: MAX_RPC_ENDPOINTS }, (_, i) => ref(`https://n${i}.example`))
+      );
+      expect(rpc.map((e) => e.provider)).toEqual(
+        Array.from({ length: MAX_RPC_ENDPOINTS }, (_, i) => i)
       );
     });
 
-    test("only a provider's first URL is checked for its chain, and stands for it", () => {
+    test('each URL is checked for its chain; one that fails is left out, its provider kept by the others', () => {
       const urls = ['https://a.example', 'https://a.example/', 'https://b.example'];
-      expect(rpcPairs(gnosis(urls))).toEqual([
-        { chainId: 100, url: 'https://a.example' },
-        { chainId: 100, url: 'https://b.example' },
+      expect(rpcPairs(gnosis(urls))).toEqual(urls.map((url) => ({ chainId: 100, url })));
+      const { rpc, ref } = snapshotRpc(urls, {
+        allows: (_chainId, url) => url !== 'https://a.example',
+      });
+      expect(rpc).toEqual([
+        entry(ref, 'https://a.example/', 0),
+        entry(ref, 'https://b.example', 1),
       ]);
-      const { rpc, ref } = snapshotRpc(urls, { allows: (_chainId, url) => url !== 'https://a.example' });
-      expect(rpc).toEqual([{ endpoint: ref('https://b.example'), user_configured: false }]);
+    });
+
+    // cored 0.44.0 refuses a chain whose RPC entries name a provider for
+    // some and not the others: one left out would count as a provider of
+    // its own (freedom-core #665). Main names one for every entry.
+    test('every entry of every chain names its provider, as the core reads the snapshot', () => {
+      const urls = [
+        'https://mine.example/rpc',
+        'not a url',
+        'https://a.example',
+        'https://a.example/',
+        'http://localhost:8545',
+        'https://gnosis.drpc.org',
+        'https://b.example',
+      ];
+      const base = registry();
+      const withGnosis = registry({
+        getEndpoints: (chainId, role) =>
+          String(chainId) === '100' && role === 'rpc' ? urls : base.getEndpoints(chainId, role),
+      });
+      const filters = [
+        undefined,
+        // A provider's first URL and another provider's only one left out.
+        (_chainId, url) => url !== 'https://a.example' && url !== 'https://b.example',
+      ];
+      for (const allows of filters) {
+        const snapshot = buildChainSnapshot(
+          new ChainReferences(),
+          sources({ registry: withGnosis }),
+          { allows }
+        );
+        const { chains } = JSON.parse(JSON.stringify(snapshot));
+        expect(chains.find((chain) => chain.chain_id === 100).rpc).toHaveLength(
+          allows ? urls.length - 2 : urls.length
+        );
+        for (const chain of chains) {
+          for (const e of chain.rpc) {
+            expect(Number.isSafeInteger(e.provider) && e.provider >= 0).toBe(true);
+          }
+        }
+      }
     });
   });
 
