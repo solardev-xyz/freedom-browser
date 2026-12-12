@@ -52,6 +52,15 @@ const GUEST = 1;
 const WINDOW = 1;
 const FRAME = 1;
 const NAVIGATION = 1;
+// Whose node a case's is (its `ant`), as the generator's world tells it
+// (swarm-world.js's ANT): Freedom's own antd, another node, or one still
+// starting that Freedom manages.
+const ANT = Object.freeze({
+  own: Object.freeze({ settled: true, managed: true, bundled: true }),
+  other: Object.freeze({ settled: true, managed: false, bundled: false }),
+  starting: Object.freeze({ settled: false, managed: true, bundled: false }),
+});
+
 // Arti's SOCKS endpoint while a case says Tor is on.
 const ARTI = '127.0.0.1:19150';
 
@@ -286,10 +295,16 @@ function mockBoundaries(world) {
     isMainBrowserWindow: () => false,
     getLastFocusedMainWindow: () => null,
   }));
+  // Whose node it is (the case's `ant`, swarm-world.js's ANT): the PSS
+  // mailbox (#1162) getCapabilities' `pssHistory` reports and a subscribe's
+  // `history` reads.
+  const ant = ANT[world.ant] || ANT.own;
   mock('ant-manager.js', () => ({
     restartingUrl: () => null,
-    isNodeSettled: () => true,
+    isNodeSettled: () => ant.settled,
     waitForNodeSettled: async () => true,
+    isBundledAntNode: () => ant.bundled,
+    isManagedAntNode: () => ant.managed,
   }));
   // Main's dials of a remote node go on the session's stack: here, to the
   // node the case aliases.
@@ -410,6 +425,7 @@ async function worldOf(kase, { keys, trees }) {
     nodeUrl: kase.node_stopped ? null : session?.node_url && !loopbackSession ? session.node_url : nodeUrl,
     nodeKind: session?.node_kind === 'external' ? 'external' : 'bundled',
     tor: session?.tor === true,
+    ant: kase.ant ?? 'own',
     // The session's proxy for the node's URL: a proxy the case turns on is
     // the session's; Freedom's Tor carries `.onion` names only
     // (tor-proxy.js), so a node at a normal address stays DIRECT with Tor
