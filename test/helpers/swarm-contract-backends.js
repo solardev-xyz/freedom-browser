@@ -229,7 +229,7 @@ function electronOf(world) {
  * Mocks main's boundaries for a fresh registry: Electron, the loggers, the
  * service registry (the node's URL and kind, Tor), the publish readiness,
  * the vault timer, the Freedom data directory, private windows, the
- * manifest's fetch (`handleBzzRequest`: the world's manifest, else the
+ * manifest's fetch (`handleBzzRequest`: the world's manifests, else the
  * node's 404), the chrome's windows, and identity-manager.js's lower
  * modules (for its requires only, as the generator loads it).
  */
@@ -274,11 +274,16 @@ function mockBoundaries(world) {
   mock('private/private-windows.js', () => ({ isPrivateWebContents: () => false, getPartitionForWebContents: () => null }));
   mock('swarm/bzz-protocol.js', () => ({
     ...jest.requireActual(SRC_PATH('swarm/bzz-protocol.js')),
+    // A site's two manifest files (#1160): `swarm-manifest.json`, the case's
+    // `swarm_manifest`, and `freedom-manifest.json`, its `manifest`; the
+    // node's 404 for one the case doesn't give.
     handleBzzRequest: async (request) => {
-      if (!/^bzz:\/\/[^/]+\/freedom-manifest\.json$/.test(request.url)) throw new Error(`no bzz: ${request.url} here`);
+      const file = /^bzz:\/\/[^/]+\/(swarm|freedom)-manifest\.json$/.exec(request.url)?.[1];
+      if (!file) throw new Error(`no bzz: ${request.url} here`);
       world.events.push({ manifest_fetch: request.url });
-      if (world.manifest === undefined) return new Response('Not Found', { status: 404 });
-      return new Response(JSON.stringify(world.manifest), { status: 200, headers: { 'content-type': 'application/json' } });
+      const manifest = file === 'swarm' ? world.swarmManifest : world.manifest;
+      if (manifest === undefined) return new Response('Not Found', { status: 404 });
+      return new Response(JSON.stringify(manifest), { status: 200, headers: { 'content-type': 'application/json' } });
     },
   }));
   mock('windows/mainWindow.js', () => ({
@@ -424,6 +429,7 @@ async function worldOf(kase, { keys, trees }) {
     grantsLoaded: kase.grants_unavailable !== true,
     nameHolds: true,
     manifest: kase.manifest,
+    swarmManifest: kase.swarm_manifest,
     readiness: kase.readiness ?? { ok: true },
     unlocked: kase.vault !== 'locked',
     grants: structuredClone(kase.grants ?? connected(kase.origin, kase.clock)),

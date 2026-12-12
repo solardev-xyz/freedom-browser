@@ -105,19 +105,26 @@ function stillAsking(sender, fetchContext) {
   );
 }
 
+// Where a site declares its manifest, newest name first (#1160):
+// `swarm-manifest.json`, the name the Swarm provider SWIP uses, and
+// Freedom's original `freedom-manifest.json`. The core reads them in turn
+// (freedom-core #672), one fetch at a time.
+const MANIFEST_FILES = Object.freeze(['swarm-manifest.json', 'freedom-manifest.json']);
+
 /**
- * Where a committed URL's manifest is: `bzz://<host>/freedom-manifest.json`,
- * or null for a URL that doesn't parse or isn't `bzz:` (`unsupported`).
+ * Where a committed URL's manifest may be: `bzz://<host>/swarm-manifest.json`
+ * and `bzz://<host>/freedom-manifest.json`, or an empty list for a URL that
+ * doesn't parse or isn't `bzz:` (`unsupported`).
  */
-function manifestUrlOf(committedUrl) {
+function manifestUrlsOf(committedUrl) {
   let url;
   try {
     url = new URL(committedUrl);
   } catch {
-    return null;
+    return [];
   }
-  if (url.protocol !== 'bzz:') return null;
-  return `bzz://${url.host}/freedom-manifest.json`;
+  if (url.protocol !== 'bzz:') return [];
+  return MANIFEST_FILES.map((file) => `bzz://${url.host}/${file}`);
 }
 
 /**
@@ -267,9 +274,9 @@ async function readAskedBody(response, signal, idleTimeoutMs = BODY_IDLE_TIMEOUT
  * 0015, D6; the SWM-6 to SWM-9 plan, point 6), its handler's context the
  * service client's (`signal`, `charge`, `shrink` on the Swarm I/O pool,
  * `generation`). `for` must name a check main sent that is still running
- * (`manifestAsks`) and `url` that check's manifest, the `bzz:` address
- * `manifestUrlOf` names: anything else, a non-`bzz:` URL among it, is
- * fetched never, and answered `{ failed: true }`, as is a check whose
+ * (`manifestAsks`) and `url` one of that check's two manifest files, the
+ * `bzz:` addresses `manifestUrlsOf` names: anything else, a non-`bzz:` URL
+ * among it, is fetched never, and answered `{ failed: true }`, as is a check whose
  * window has gone or moved partition since. Otherwise main fetches it:
  * `handleBzzRequest` on that window's session with its private context,
  * its 2xx body read under the 15 s idle bound to at most 8 KiB and a byte
@@ -288,8 +295,8 @@ async function answerManifestAsk(params, context = {}) {
   const entry = manifestAsks.get(askKey(generation, ask.for));
   // No check of main's running under that ID: nothing to fetch for.
   if (!entry) return ASK_FAILED;
-  // Only the check's own manifest, at its `bzz:` address.
-  if (ask.url !== manifestUrlOf(entry.url)) {
+  // Only the check's own manifest files, at their `bzz:` addresses.
+  if (!manifestUrlsOf(entry.url).includes(ask.url)) {
     console.warn('[PermissionManifests] A manifest ask for another address was answered failed');
     return ASK_FAILED;
   }

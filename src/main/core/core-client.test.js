@@ -1166,7 +1166,9 @@ describe('CoreClient', () => {
     const stores = createSwarmStores({ request: (...args) => client.request(...args) });
     const OWNERS = storeWatchdogMs('swarm.identities', 'getOriginIdentityStateWithOwners');
     const CHECK = storeWatchdogMs('swarm.manifest', 'check');
-    expect([OWNERS, CHECK]).toEqual([75_000, 195_000]);
+    // A check's five waits (#1160): a place, then each of its two files'
+    // charge and fetch.
+    expect([OWNERS, CHECK]).toEqual([75_000, 315_000]);
     const armed = (ms) => timers.filter((t) => t.ms === ms && !t.cleared).length;
 
     // Waiting for a place, answered after 20 s: the immediate bound passes
@@ -1185,7 +1187,7 @@ describe('CoreClient', () => {
     await expect(waited).resolves.toBeNull();
     expect(armed(OWNERS)).toBe(0);
 
-    // A check goes with its three waits' bound.
+    // A check goes with its five waits' bound.
     const check = stores.manifest('check', { key: 'k', url: 'bzz://a/' }).catch((e) => e);
     await tick();
     expect(armed(CHECK)).toBe(1);
