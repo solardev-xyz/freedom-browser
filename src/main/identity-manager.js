@@ -1645,6 +1645,31 @@ async function previewWalletAtPath(path, caller = null) {
 }
 
 /**
+ * What importing an account list's accounts would do (#1037): a row for
+ * each, `same`, `rename` (with `from`), `add`, or `skip` with a `reason`,
+ * from the identity core, which checks the accounts and works out each
+ * Safe's address (`accounts.preview_import`). Nothing is saved.
+ *
+ * @param {Array<Object>} accounts - The file's accounts (wallet/account-list.js)
+ * @returns {Promise<Array<Object>>}
+ */
+async function previewAccountListImport(accounts) {
+  return vaultBackend.accounts.previewImport(accounts);
+}
+
+/**
+ * Import an account list's accounts: the core plans it against the wallet
+ * list as it is now and saves the renames and additions in one write
+ * (`accounts.import`).
+ *
+ * @param {Array<Object>} accounts - The file's accounts (wallet/account-list.js)
+ * @returns {Promise<Array<Object>>} The rows of what was done
+ */
+async function applyAccountListImport(accounts) {
+  return vaultBackend.accounts.importList(accounts);
+}
+
+/**
  * Rename a derived wallet
  * @param {number} index - Wallet index
  * @param {string} newName - New wallet name
@@ -2173,6 +2198,8 @@ module.exports = {
   checkRemoteWallet,
   recordRemoteAddressCheck,
   renameDerivedWallet,
+  previewAccountListImport,
+  applyAccountListImport,
   deleteDerivedWallet,
   getActiveWalletAddress,
 

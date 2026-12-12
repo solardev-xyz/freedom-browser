@@ -1113,6 +1113,19 @@ const vaultBackend = {
     async addAtPath(name, path, caller = null) {
       return (await accountsCall('accounts.add_at_path', named({ path }, name), caller)).wallet;
     },
+    /**
+     * What importing an account list file's `accounts` would do
+     * (freedom-browser #1037, cored 0.44.0): a row for each, the core's
+     * plan; nothing written. A list the core refuses throws its code,
+     * INVALID_ACCOUNT_LIST. Main's only: the file is one main read.
+     */
+    async previewImport(accounts) {
+      return (await accountsCall('accounts.preview_import', { accounts })).rows;
+    },
+    /** That import, planned again over the list as it is, and written. */
+    async importList(accounts) {
+      return (await accountsCall('accounts.import', { accounts })).rows;
+    },
     /** The address at `path`, and the name of the account that has it already, or null. */
     async previewPath(path, caller = null) {
       const { path: at, address, existing_name: existingName } = await accountsCall(

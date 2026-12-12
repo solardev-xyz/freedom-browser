@@ -596,6 +596,9 @@ describe('vaultBackend', () => {
           return { wallet: { index: 7 } };
         case 'accounts.preview_path':
           return { path: "m/44'/60'/0'/0/2", address: '0xP', existing_name: null };
+        case 'accounts.preview_import':
+        case 'accounts.import':
+          return { rows: [{ kind: 'same' }] };
         default:
           return { durable: false };
       }
@@ -616,6 +619,10 @@ describe('vaultBackend', () => {
     await expect(accounts.addAtPath('MetaMask', "m/44'/60'/0'/0/2", 'chrome')).resolves.toEqual({
       index: 7,
     });
+    // An account list file's accounts (#1037): main's own, as it read them.
+    const list = [{ type: 'remote', name: 'Pixel', address: '0xB' }];
+    await expect(accounts.previewImport(list)).resolves.toEqual([{ kind: 'same' }]);
+    await expect(accounts.importList(list)).resolves.toEqual([{ kind: 'same' }]);
     // No Ledger record from main (design 0016: the core writes it in
     // `ledger.add`), so no `accounts.add_ledger`.
     expect(accounts.addLedger).toBeUndefined();
@@ -639,6 +646,8 @@ describe('vaultBackend', () => {
       ['accounts.add_mnemonic', {}, 'shell'],
       ['accounts.preview_path', { path: "m/44'/60'/0'/0/02" }, 'chrome'],
       ['accounts.add_at_path', { path: "m/44'/60'/0'/0/2", name: 'MetaMask' }, 'chrome'],
+      ['accounts.preview_import', { accounts: [{ type: 'remote', name: 'Pixel', address: '0xB' }] }, 'shell'],
+      ['accounts.import', { accounts: [{ type: 'remote', name: 'Pixel', address: '0xB' }] }, 'shell'],
       ['accounts.add_remote', { address: '0xB' }, 'shell'],
       [
         'accounts.record_address_check',
@@ -1447,6 +1456,8 @@ describe('vaultBackend', () => {
       'accounts.add_mnemonic',
       'accounts.preview_path',
       'accounts.add_at_path',
+      'accounts.preview_import',
+      'accounts.import',
       'accounts.add_remote',
       'accounts.record_address_check',
       'accounts.add_safe',
@@ -1556,6 +1567,8 @@ describe('vaultBackend', () => {
     await accounts.addMnemonic('n');
     await accounts.previewPath("m/44'/60'/0'/0/2");
     await accounts.addAtPath('n', "m/44'/60'/0'/0/2");
+    await vaultBackend.accounts.previewImport([]);
+    await vaultBackend.accounts.importList([]);
     await accounts.addRemote({ address: '0xB' });
     await accounts.recordAddressCheck('ledger', 1, true);
     await accounts.setActive(0);
