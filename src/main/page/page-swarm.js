@@ -127,6 +127,36 @@
  *     (`app-scoped:site:<n>`, #1155): the prompt shows the one the core
  *     previews, and the user's pick of it creates exactly that number.
  *
+ * The storage extension (#1416, served by the core from cored 0.45.0:
+ * freedom-core #680, #681, #683, #684), a site's storage grant, for
+ * `swarm_getStorageOwner`, `swarm_getStorageStatus`, `swarm_addBatch` and
+ * `swarm_signIn`:
+ *
+ *   - the manifest checked first; a site that isn't connected is refused;
+ *   - a site without the storage grant is asked for it (`swarm.storage`,
+ *     grant mode), and main writes it (`approval.grant { op: "storage" }`
+ *     under `page`, the only caller the core takes it from), under the
+ *     key's lock once the name answers again, as for messaging;
+ *   - `swarm_addBatch` is described first by the core (`swarm.describe`:
+ *     the batch as it read it on Gnosis and its claim check), and an add it
+ *     refuses gets its error and no prompt; then main prompts
+ *     (`swarm.storage`, add mode, showing that description), unless the
+ *     site's storage rule answers a re-add of a batch it added before;
+ *   - `swarm_signIn` is prompted for (`swarm.storage`, sign-in mode), unless
+ *     the site's storage rule answers it; the core builds the message for
+ *     the page's own origin and the vault signs it with the Bee wallet, and
+ *     a signed answer resets the vault's auto-lock timer
+ *     (page-swarm-core.js);
+ *   - the rule answers only under a grant held before the request, and
+ *     never for a tab in Agent custody, read live; "Always allow" sets it
+ *     (`approval.grant { op: "flag", flag: "storage" }`), by main;
+ *   - an add and a sign-in go to the core with how main approved them
+ *     (`user` for the prompt, `auto` for the rule), never without: the core
+ *     re-reads the grant, the rule and custody before the claim and the
+ *     signature;
+ *   - what the answer reveals (the node wallet's address, the site's
+ *     batches, a signature) goes out only while the name still answers.
+ *
  * With PRQ-7d every window.swarm method is main's: the chrome's route
  * (`swarm:provider-execute`) and its manifest check and decide are gone,
  * and none of its channels writes a Swarm grant.
@@ -198,6 +228,16 @@ const DISCLOSING = new Set([
   'swarm_deriveSharedSecrets',
 ]);
 
+/** #1416: the storage extension, under the site's storage grant. */
+const SWARM_STORAGE_METHODS = Object.freeze([
+  'swarm_getStorageOwner',
+  'swarm_addBatch',
+  'swarm_getStorageStatus',
+  'swarm_signIn',
+]);
+// The two a prompt or the site's storage rule approves each time.
+const STORAGE_PER_CALL = new Set(['swarm_addBatch', 'swarm_signIn']);
+
 /** Every method main's Swarm dispatcher serves: all of window.swarm's. */
 const SWARM_PAGE_METHODS = Object.freeze([
   ...SWARM_READ_METHODS,
@@ -205,6 +245,7 @@ const SWARM_PAGE_METHODS = Object.freeze([
   ...SWARM_MESSAGING_METHODS,
   ...SWARM_PUBLISH_METHODS,
   ...SWARM_FEED_METHODS,
+  ...SWARM_STORAGE_METHODS,
 ]);
 
 // The permission-free ones: the key is a rate, never authority.
@@ -419,6 +460,64 @@ function messagingView(method, params, grantMode) {
   return view;
 }
 
+const BATCH_HEX = /^[0-9a-f]{64}$/;
+const OWNER_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const isByte = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 255;
+const textOrNull = (value) => value === null || typeof value === 'string';
+
+/**
+ * The core's description of an add (`swarm.describe`, freedom-core #681,
+ * main's #1416 `describeAddBatch`), as main's add prompt takes it: its
+ * eleven members, each of its type, or null. What the core read on Gnosis
+ * (owner, depth, size, expiry, whether a quorum or a proof verified it),
+ * whether this site added the batch before, and the relay the page named
+ * as WHATWG's URL reads it, with its host.
+ */
+function storageBatch(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const batch = {
+    batchId: value.batchId,
+    owner: value.owner,
+    depth: value.depth,
+    bucketDepth: value.bucketDepth,
+    immutable: value.immutable,
+    capacityBytes: value.capacityBytes,
+    expiresAt: value.expiresAt,
+    relay: value.relay,
+    relayHost: value.relayHost,
+    verified: value.verified,
+    addedBefore: value.addedBefore,
+  };
+  const ok =
+    typeof batch.batchId === 'string' &&
+    BATCH_HEX.test(batch.batchId) &&
+    typeof batch.owner === 'string' &&
+    OWNER_ADDRESS.test(batch.owner) &&
+    isByte(batch.depth) &&
+    isByte(batch.bucketDepth) &&
+    typeof batch.immutable === 'boolean' &&
+    Number.isSafeInteger(batch.capacityBytes) &&
+    batch.capacityBytes >= 0 &&
+    textOrNull(batch.expiresAt) &&
+    textOrNull(batch.relay) &&
+    textOrNull(batch.relayHost) &&
+    typeof batch.verified === 'boolean' &&
+    typeof batch.addedBefore === 'boolean';
+  return ok ? batch : null;
+}
+
+/**
+ * The storage prompt's view (design 0011, "What a prompt shows"; #1416's
+ * three modes): the method and the mode, main's own; for an add, the core's
+ * description of the batch (`storageBatch`). Nothing of the page's params:
+ * a sign-in's message is the core's, built after the prompt for the page's
+ * own origin.
+ */
+function storageView(method, grantMode, batch = null) {
+  if (grantMode || method !== 'swarm_addBatch') return { method, grantMode };
+  return { method, grantMode, batch };
+}
+
 // A feed name as the methods accept one (`validateFeedName`), or undefined.
 function feedName(value) {
   if (typeof value !== 'string' || value.length === 0 || value.length > MAX_FEED_NAME || value.includes('/')) return undefined;
@@ -505,6 +604,11 @@ function defaultDependencies() {
     updateLastUsed: (key, page) => permissions().updateLastUsed(key, { page }),
     hasMessagingGrant: (key) => permissions().hasMessagingGrant(key),
     grantMessaging: (key, page) => permissions().grantMessaging(key, { page }),
+    hasStorageGrant: (key) => permissions().hasStorageGrant(key),
+    grantStorage: (key, page) => permissions().grantStorage(key, { page }),
+    // The core's `swarm.describe` of an add (page-swarm-core.js, freedom-core
+    // #681), under the request's PageContext.
+    describeAddBatch: (params, key, request) => backend().describeAddBatch(params, key, request),
     getAutoApprove: (key, type) => permissions().getAutoApprove(key, type),
     setAutoApprove: (key, type, enabled, page) => permissions().setAutoApprove(key, type, enabled, { page }),
     lockOrigin: (key, task) => require('../swarm/origin-mutation-lock').withOriginLock(key, task),
@@ -555,6 +659,9 @@ function createSwarmDispatchers(deps = {}) {
     updateLastUsed,
     hasMessagingGrant,
     grantMessaging,
+    hasStorageGrant,
+    grantStorage,
+    describeAddBatch,
     getAutoApprove,
     setAutoApprove,
     lockOrigin,
@@ -1023,6 +1130,118 @@ function createSwarmDispatchers(deps = {}) {
     return out;
   }
 
+  /**
+   * The storage extension (#1416): the manifest, the connection, then the
+   * storage grant or main's grant prompt; for an add, the core's
+   * description and the add's prompt, or the site's rule for a re-add; for
+   * a sign-in, its prompt or the rule; and the answer only while the name
+   * still answers.
+   */
+  async function storage(context) {
+    const { requester, method, params } = context;
+    const key = requester.key;
+    if (!key) return error(NO_ADDRESS);
+    // The node wallet's address, the site's batches and a sign-in for its
+    // origin are the user's: keyless once the name moves.
+    const keyless = { keyless: error(NO_ADDRESS) };
+    if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+    const manifest = await manifestFresh(context, keyless, false);
+    if (manifest.error) return { error: manifest.error };
+    if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+    if (!getPermission(key)) return error(NOT_CONNECTED);
+    const perCall = STORAGE_PER_CALL.has(method);
+    // A grant held before this request is the only one a rule may answer
+    // under, as main's renderer had it: a fresh grant always asks, and the
+    // grant's prompt grants access alone.
+    const heldBefore = hasStorageGrant(key) === true;
+    if (!heldBefore) {
+      const decision = await context.prompt({
+        kind: 'swarm.storage',
+        view: storageView(method, true),
+        choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
+      });
+      if (decision.error) return { error: decision.error };
+      if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
+      let written;
+      try {
+        written = await writeUnderKey(context, keyless, (page) => grantStorage(key, page));
+      } catch (err) {
+        return { error: failure(err, 'Failed to save storage access') };
+      }
+      if (!written) return error(NO_ADDRESS);
+    }
+    let ruled = false;
+    if (perCall) {
+      let batch = null;
+      if (method === 'swarm_addBatch') {
+        // The core's own reading of the batch and its claim check, before
+        // any per-call prompt: a request it refuses gets its error and no
+        // prompt, and the prompt shows the reading, never the page's text
+        // but the relay's host.
+        let described;
+        try {
+          described = await describeAddBatch(params, key, { context });
+        } catch (err) {
+          return { error: failure(err, 'Could not read the batch') };
+        }
+        if (described?.error) return { error: described.error };
+        batch = storageBatch(described?.result);
+        if (!batch) return { error: { code: INTERNAL_ERROR_CODE, message: 'Could not read the batch' } };
+        if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+      }
+      // The rule answers a sign-in, and an add only of a batch this site
+      // added before (a new relay, a retry): a first add always asks. Only
+      // outside Agent custody, read live now; a request that goes to its
+      // prompt keeps it, whatever custody does next.
+      ruled =
+        heldBefore &&
+        (batch === null || batch.addedBefore === true) &&
+        getAutoApprove(key, 'storage') === true &&
+        !custody(requester.guest);
+      if (!ruled) {
+        const decision = await context.prompt({
+          kind: 'swarm.storage',
+          view: storageView(method, false, batch),
+          // "Always allow", the prompt's one choice.
+          choices: alwaysAllowChoice,
+        });
+        if (decision.error) return { error: decision.error };
+        if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
+        if (decision.choices.alwaysAllow) {
+          let written;
+          try {
+            written = await writeUnderKey(context, keyless, (page) => setAutoApprove(key, 'storage', true, page));
+          } catch (err) {
+            return { error: failure(err, 'Failed to save the storage rule') };
+          }
+          if (!written) return error(NO_ADDRESS);
+        }
+      }
+    }
+    // The site's last use, as the chrome marked it before each call.
+    try {
+      if (!(await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+    } catch {
+      // The request stands; the timestamp didn't change.
+    }
+    const page = { document: documentKeyOf(requester) };
+    if (perCall) {
+      // An add's claim and the node's adoption, and a sign-in's signature,
+      // after the request's last wait: the name, custody and the rule for a
+      // request the rule answered, and the document's key.
+      page.effect = (run) => guardEffect(context, keyless, ruled ? 'storage' : null, run);
+      page.signal = context.signal;
+    }
+    // An add and a sign-in always say how main approved them: the core
+    // refuses either without it.
+    const out = await executeFor(context, perCall ? (ruled ? 'auto' : 'user') : null, method, params, key, { page });
+    if (out.error) return out;
+    // After the core's wait: what it reveals goes out only while the name
+    // still answers.
+    if (!(await context.nameHolds(keyless)) || !context.holdsKey()) return error(NO_ADDRESS);
+    return out;
+  }
+
   async function vaultUnlocked() {
     try {
       return (await isVaultUnlocked()) === true;
@@ -1205,6 +1424,7 @@ function createSwarmDispatchers(deps = {}) {
     dispatchers[`swarm:${method}`] = serve(UPLOAD_METHODS.has(method) ? publish : uploadStatus);
   }
   for (const method of SWARM_FEED_METHODS) dispatchers[`swarm:${method}`] = serve(feed);
+  for (const method of SWARM_STORAGE_METHODS) dispatchers[`swarm:${method}`] = serve(storage);
   return dispatchers;
 }
 
@@ -1243,6 +1463,7 @@ module.exports = {
   SWARM_MESSAGING_METHODS,
   SWARM_PUBLISH_METHODS,
   SWARM_FEED_METHODS,
+  SWARM_STORAGE_METHODS,
   SWARM_PAGE_METHODS,
   createSwarmDispatchers,
   registerSwarmPageEvents,

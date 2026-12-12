@@ -83,6 +83,9 @@ const KINDS = Object.freeze([
   'swarm.feed',
   'swarm.messaging',
   'swarm.manifest',
+  // #1416: a site's storage grant, an add of storage it paid for, a sign-in
+  // with the node wallet.
+  'swarm.storage',
   'radicle.connect',
   'radicle.node',
   'radicle.sign',

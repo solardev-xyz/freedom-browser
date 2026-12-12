@@ -129,6 +129,26 @@ const VIEWS = {
     owner: OTHER,
   },
   'swarm.messaging': { method: 'swarm_sendPss', grantMode: false, topic: 'chat', size: 64 },
+  // #1416's three modes; an add's batch is the core's description (freedom-core #681).
+  'swarm.storage:grant': { method: 'swarm_getStorageOwner', grantMode: true },
+  'swarm.storage:sign-in': { method: 'swarm_signIn', grantMode: false },
+  'swarm.storage:add': {
+    method: 'swarm_addBatch',
+    grantMode: false,
+    batch: {
+      batchId: 'a7'.repeat(32),
+      owner: OTHER,
+      depth: 20,
+      bucketDepth: 16,
+      immutable: true,
+      capacityBytes: 44700000,
+      expiresAt: '2027-03-01T12:00:00.000Z',
+      relay: 'wss://relay.example/chunks/stream',
+      relayHost: 'relay.example',
+      verified: true,
+      addedBefore: false,
+    },
+  },
   'swarm.feed': {
     method: 'swarm_writeSingleOwnerChunk',
     mode: 'signing',
@@ -228,6 +248,11 @@ const hostileViews = {
   'swarm.publish:files': { ...VIEWS['swarm.publish:files'], paths: [HOSTILE.slice(0, 100), HOSTILE.slice(100, 200), 'x'] },
   'swarm.publish:data': { ...VIEWS['swarm.publish:data'], contentType: HOSTILE.slice(0, 256), name: HOSTILE.slice(0, 256) },
   'swarm.messaging': { ...VIEWS['swarm.messaging'], topic: HOSTILE.slice(0, 256) },
+  // The relay the page named: its host is shown, its whole text never.
+  'swarm.storage:add': {
+    ...VIEWS['swarm.storage:add'],
+    batch: { ...VIEWS['swarm.storage:add'].batch, relay: HOSTILE, relayHost: HOSTILE.slice(0, 300) },
+  },
   'swarm.feed': {
     ...VIEWS['swarm.feed'],
     method: 'swarm_updateFeed',
@@ -311,6 +336,7 @@ describe('every view main builds fits its kind\'s schema', () => {
         'swarm.manifest',
         'swarm.messaging',
         'swarm.publish',
+        'swarm.storage',
         'test.prompt',
         'vault.unlock',
         'wallet.executor_send',
@@ -337,6 +363,7 @@ describe('a view off its schema shows the error, and can only be rejected', () =
     'swarm.connect': { href: 'https://example.com' },
     'swarm.publish': { ...VIEWS['swarm.publish:files'], paths: ['a', 'b', 'c', 'd'] },
     'swarm.messaging': { ...VIEWS['swarm.messaging'], topic: 'x'.repeat(257) },
+    'swarm.storage': { ...VIEWS['swarm.storage:add'], batch: { ...VIEWS['swarm.storage:add'].batch, extra: 1 } },
     'swarm.feed': { ...VIEWS['swarm.feed'], identities: [{ ...IDENTITY, style: 'color:red' }] },
     'swarm.manifest': { model: { ...VIEWS['swarm.manifest'].model, name: 'x'.repeat(33) } },
     'radicle.connect': { url: 'x' },
@@ -538,6 +565,76 @@ describe('what each template shows and sends', () => {
     expect(grant.heading).toBe('Messaging Access');
     expect(inputs(grant.body, 'checkbox')).toEqual([]);
     expect(grant.form.choices()).toEqual({});
+  });
+
+  // #1416, main's swarm-connect.js copy: the grant asks once and offers no
+  // rule; an add shows the core's reading and the relay's host as the
+  // page's; a sign-in shows none of the page's text.
+  test('swarm.storage: the grant, an add with the core\'s reading, a sign-in; "always allow" but on the grant', () => {
+    const texts = (body) => body.all().map((n) => n.text);
+    const grant = render('swarm.storage', VIEWS['swarm.storage:grant']);
+    expect([grant.heading, grant.approve]).toEqual(['Storage Access', 'Allow']);
+    expect(grant.body.textContent).toContain('wants to provide storage for your node');
+    expect(grant.body.textContent).toContain('The site learns your node’s wallet address');
+    expect(inputs(grant.body, 'checkbox')).toEqual([]);
+    expect(grant.form.choices()).toEqual({});
+    for (const method of ['swarm_addBatch', 'swarm_getStorageStatus', 'swarm_signIn']) {
+      expect(checkMessage(message('swarm.storage', { method, grantMode: true })).valid).toBe(true);
+    }
+
+    const add = render('swarm.storage', VIEWS['swarm.storage:add']);
+    expect([add.heading, add.approve]).toEqual(['Add Storage', 'Allow']);
+    expect(texts(add.body)).toEqual(
+      expect.arrayContaining([
+        'wants to add storage it paid for',
+        'Size',
+        '42.63 MB',
+        'Paid until',
+        new Date('2027-03-01T12:00:00.000Z').toLocaleDateString(),
+        'Uploads through',
+        'relay.example',
+        'Read from Gnosis',
+        'Verified',
+      ])
+    );
+    // The host is the page's; the size, date and check are main's.
+    const field = (label) => add.body.all().find((n) => n.className.startsWith('field') && n.children[0]?.text === label);
+    expect(field('Uploads through').className).toBe('field page');
+    for (const label of ['Size', 'Paid until', 'Read from Gnosis']) expect(field(label).className).toBe('field own');
+    expect(add.body.textContent).not.toContain('Only one Gnosis source answered');
+    expect(add.body.textContent).not.toContain('a7a7');
+    expect(add.form.choices()).toEqual({ alwaysAllow: false });
+    inputs(add.body, 'checkbox')[0].checked = true;
+    expect(add.form.choices()).toEqual({ alwaysAllow: true });
+
+    // Unverified, no relay, no size the table knows, no expiry: those rows go.
+    const bare = render('swarm.storage', {
+      ...VIEWS['swarm.storage:add'],
+      batch: { ...VIEWS['swarm.storage:add'].batch, verified: false, relay: null, relayHost: null, capacityBytes: 0, expiresAt: null },
+    });
+    expect(texts(bare.body)).not.toEqual(expect.arrayContaining(['Uploads through']));
+    expect(texts(bare.body)).not.toEqual(expect.arrayContaining(['Size']));
+    expect(texts(bare.body)).not.toEqual(expect.arrayContaining(['Paid until']));
+    expect(texts(bare.body)).toEqual(expect.arrayContaining(['One source, not verified']));
+    expect(bare.body.textContent).toContain('Only one Gnosis source answered, so the size and date above are not verified.');
+
+    const signIn = render('swarm.storage', VIEWS['swarm.storage:sign-in']);
+    expect([signIn.heading, signIn.approve]).toEqual(['Sign In', 'Allow']);
+    expect(signIn.body.textContent).toContain('wants you to sign in with your node’s wallet');
+    expect(signIn.body.textContent).toContain('Freedom writes the sign-in message; the site cannot choose what you sign.');
+    expect(signIn.form.choices()).toEqual({ alwaysAllow: false });
+
+    // A sign-in carries no batch, an add always one; a re-add is no other mode.
+    for (const off of [
+      { ...VIEWS['swarm.storage:sign-in'], batch: VIEWS['swarm.storage:add'].batch },
+      { method: 'swarm_addBatch', grantMode: false },
+      { method: 'swarm_getStorageStatus', grantMode: false },
+      { method: 'swarm_publishData', grantMode: true },
+      { ...VIEWS['swarm.storage:add'], batch: { ...VIEWS['swarm.storage:add'].batch, expiresAt: 'soon' } },
+      { ...VIEWS['swarm.storage:add'], batch: { ...VIEWS['swarm.storage:add'].batch, batchId: 'A7'.repeat(32) } },
+    ]) {
+      expect(checkMessage(message('swarm.storage', off)).valid).toBe(false);
+    }
   });
 
   test('swarm.publish: a page-signed SOC names its signer when main shows one (#647)', () => {

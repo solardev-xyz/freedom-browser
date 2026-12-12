@@ -269,6 +269,27 @@ function hasStorageGrant(origin) {
 }
 
 /**
+ * Grant the storage tier (#1416) to an already-connected origin, from the
+ * user's approval on main's own storage prompt: `approval.grant { op:
+ * "storage" }` under `page` alone, for the page's own key, the only caller
+ * the core takes it from (freedom-core design 0012, "A page's storage
+ * grant"). The batches the origin added before stay as they were.
+ * @param {string} origin
+ * @param {{ page: object }} options the requester's PageContext
+ * @returns {Promise<boolean>} True if granted
+ */
+async function grantStorage(origin, options = {}) {
+  const key = normalizeOrigin(origin);
+  if (!getPermission(key)) return false;
+  if (!options.page) throw new Error(STORAGE_GRANT_REFUSED);
+  const caller = callerFor(key, options, true);
+  await store().grant({ op: 'storage' }, caller);
+  notifyManifestMutation(key, 'storageGrant');
+  console.log('[SwarmPermissions] Storage granted for:', key);
+  return true;
+}
+
+/**
  * Revoke the storage tier: the grant and its rule go (`approval.revoke {
  * what: "storage" }`). The batches the origin added stay with the node, and
  * their claims stay on its record, so a later grant lists them again and
@@ -394,6 +415,7 @@ module.exports = {
   revokeMessaging,
   hasMessagingGrant,
   hasStorageGrant,
+  grantStorage,
   revokeStorage,
   onRevoke,
   onManifestMutation,

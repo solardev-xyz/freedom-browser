@@ -131,6 +131,25 @@ const FORMS = {
     body: null,
     reply: { whole: 65536, json: true },
   },
+  // Ant-only (design 0015's D2, the storage extension of #1416): the
+  // wallet scan an add's claim check reads, and the node's adoption of a
+  // batch a site paid for, a JSON body the addBatch row binds.
+  health: {
+    method: 'GET',
+    path: '/health',
+    query: [],
+    headers: [],
+    body: null,
+    reply: { whole: 65536, json: true },
+  },
+  storage_connect: {
+    method: 'POST',
+    path: '/v0/storage/connect',
+    query: [],
+    headers: [['content-type', 'application/json']],
+    body: ['base64'],
+    reply: { whole: 65536, json: true },
+  },
   bzz_file: {
     method: 'POST',
     path: '/bzz',
@@ -305,6 +324,73 @@ const ROWS = {
   getMessagingIdentity: {
     ready: 'reachable',
     calls: [{ forms: ['addresses'], count: [1, 1], binds: '' }],
+  },
+  getStorageOwner: {
+    ready: null,
+    calls: [{ forms: ['addresses'], count: [0, 1], when: 'the vault is unlocked', binds: '' }],
+  },
+  getStorageStatus: {
+    ready: null,
+    calls: [
+      { forms: ['stamps'], count: [1, 1], binds: '' },
+      { forms: ['addresses'], count: [0, 1], when: 'the vault is unlocked', binds: '' },
+    ],
+  },
+  'swarm.describe': {
+    ready: null,
+    calls: [
+      {
+        forms: ['addresses'],
+        count: [0, 1],
+        when: 'the params are valid and the vault is unlocked',
+        binds: '',
+      },
+      {
+        forms: ['health'],
+        count: [0, 1],
+        when: "the chain answered the batch as the node wallet's and funded, and no site claims it",
+        binds: '',
+      },
+      { forms: ['stamps'], count: [0, 1], when: "the node's wallet scan is done", binds: '' },
+    ],
+  },
+  addBatch: {
+    ready: null,
+    calls: [
+      {
+        forms: ['addresses'],
+        count: [0, 1],
+        when: "the storage grant holds at the site's turn, the params are valid and the vault is unlocked",
+        binds: '',
+      },
+      { forms: ['health'], count: [0, 1], when: "as swarm.describe's", binds: '' },
+      { forms: ['stamps'], count: [0, 1], when: "as swarm.describe's", binds: '' },
+      {
+        forms: ['storage_connect'],
+        count: [0, 1],
+        when: "the description holds, the effect guard passed, the add's checks passed and the site holds the claim",
+        binds:
+          "the body = JSON.stringify({ batchId }), or ({ batchId, relay }) with a relay: the batch as 64 lowercase hex, the relay as params.relay's href",
+      },
+      { forms: ['stamps'], count: [0, 1], when: 'the node adopted the batch', binds: '' },
+      {
+        forms: ['addresses'],
+        count: [0, 1],
+        when: 'the node adopted the batch and the vault is unlocked',
+        binds: '',
+      },
+    ],
+  },
+  signIn: {
+    ready: null,
+    calls: [
+      {
+        forms: ['addresses'],
+        count: [0, 1],
+        when: 'the params are valid, the page is a web origin and the vault is unlocked',
+        binds: '',
+      },
+    ],
   },
   publishData: {
     ready: 'publish',
@@ -1144,6 +1230,33 @@ const BINDINGS = {
     bind: (a, call) => plain(call),
   },
 
+  getStorageOwner: {
+    bind: (a, call) => plain(call),
+  },
+
+  getStorageStatus: {
+    bind: (a, call) => plain(call),
+  },
+
+  'swarm.describe': {
+    bind: (a, call) => plain(call),
+  },
+
+  addBatch: {
+    setup(a) {
+      a.connectBody = storageConnectBody(a.params);
+    },
+    bind: (a, call) => plain(call),
+    body(a, call, ctx) {
+      if (call.form !== 'storage_connect') return null;
+      return a.connectBody && ctx.body.bytes.equals(a.connectBody) ? null : 'body';
+    },
+  },
+
+  signIn: {
+    bind: (a, call) => plain(call),
+  },
+
   publishData: {
     setup(a) {
       const name = param(a.params, 'name');
@@ -1491,6 +1604,50 @@ const BINDINGS = {
     bind: (a, call, ctx) => plain(call) || (a.uid && ctx.path['<uid>'] === a.uid ? null : 'value'),
   },
 };
+
+// A batch ID as #1416's storage-service.js takes it.
+const STORAGE_BATCH_ID = /^(0x)?[0-9a-fA-F]{64}$/;
+
+/**
+ * The only body `storage_connect` may carry for an add (design 0015's
+ * addBatch row): `JSON.stringify({ batchId })`, or `({ batchId, relay })`
+ * with a relay, as #1416's `connectBatch` sends it: the batch as 64
+ * lowercase hex, the relay as WHATWG's `href` of `params.relay`. Null for
+ * params no add takes, which no body matches. The relay is also held to
+ * #1416's own rule (`validateRelay`: `wss:`, or `ws:` on a loopback host,
+ * a `…/chunks/stream` path, no query, fragment or user info), so the node
+ * is never bound to a relay main's own reading refuses, whatever the core
+ * asks.
+ */
+function storageConnectBody(params) {
+  const batchId = param(params, 'batchId');
+  if (typeof batchId !== 'string' || !STORAGE_BATCH_ID.test(batchId)) return null;
+  const body = { batchId: batchId.replace(/^0x/, '').toLowerCase() };
+  const relay = param(params, 'relay');
+  if (!isNullish(relay)) {
+    if (typeof relay !== 'string') return null;
+    let url;
+    try {
+      url = new URL(relay);
+    } catch {
+      return null;
+    }
+    const { isLoopbackHost } = require('../siwe-auth/challenge');
+    if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && isLoopbackHost(url.hostname)))
+      return null;
+    if (
+      !url.pathname.endsWith('/chunks/stream') ||
+      url.search ||
+      url.hash ||
+      url.username ||
+      url.password
+    ) {
+      return null;
+    }
+    body.relay = url.href;
+  }
+  return Buffer.from(JSON.stringify(body), 'utf8');
+}
 
 /** A page feed's topic: `params.topic`, lowercased, else keccak256(utf8(key + "/" + name)). */
 function feedTopic(a) {
@@ -1940,8 +2097,9 @@ class Admission {
 /**
  * A parent's row: a page's method (`swarm_readChunk`; `readFeedEntry`'s
  * by whether `params.index` is given) or main's own (`swarm.publish` by
- * its kind, `swarm.feed` by its op, `swarm.stamps`, `swarm.upload_status`).
- * Null for a method with no row.
+ * its kind, `swarm.feed` by its op, `swarm.stamps`, `swarm.upload_status`,
+ * and `swarm.describe`, main's description of a page's `swarm_addBatch`,
+ * whose params are the add's). Null for a method with no row.
  *
  * @param {string} method
  * @param {*} params - as the Admission takes them
@@ -1957,7 +2115,8 @@ function rowFor(method, params) {
     const op = param(params, 'op');
     return op === 'create' || op === 'update' || op === 'read' ? `swarm.feed:${op}` : null;
   }
-  if (method === 'swarm.stamps' || method === 'swarm.upload_status') return method;
+  if (method === 'swarm.stamps' || method === 'swarm.upload_status' || method === 'swarm.describe')
+    return method;
   if (typeof method !== 'string' || !method.startsWith('swarm_')) return null;
   const name = method.slice('swarm_'.length);
   if (name === 'readFeedEntry') {

@@ -123,6 +123,15 @@ const GROUPS = [
     LONG_MS,
   ],
   ['swarm', CLASS.EXEMPT, ['swarm_unsubscribe'], SHORT_MS],
+  // The storage extension (#1416): the first call waits on the storage
+  // grant's prompt; an add then on its own prompt, the chain and the node,
+  // a sign-in on its prompt and the vault (main's webview preload: 300 s).
+  [
+    'swarm',
+    CLASS.NAME_REVALIDATED,
+    ['swarm_getStorageOwner', 'swarm_addBatch', 'swarm_getStorageStatus', 'swarm_signIn'],
+    LONG_MS,
+  ],
 
   ['radicle', CLASS.NAME_REVALIDATED, ['radicle_requestAccess'], LONG_MS],
   ['radicle', CLASS.NAME_REVALIDATED, ['radicle_getCapabilities', 'radicle_getNodeStatus', 'radicle_listSeededRepos'], SHORT_MS],

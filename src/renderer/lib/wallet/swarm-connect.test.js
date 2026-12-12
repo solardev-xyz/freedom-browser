@@ -88,6 +88,24 @@ const elementIds = [
   'swarm-messaging-auto-approve',
   'swarm-messaging-reject',
   'swarm-messaging-confirm',
+  'sidebar-swarm-storage-approve',
+  'swarm-storage-back',
+  'swarm-storage-title',
+  'swarm-storage-site',
+  'swarm-storage-wants',
+  'swarm-storage-size-row',
+  'swarm-storage-size',
+  'swarm-storage-expiry-row',
+  'swarm-storage-expiry',
+  'swarm-storage-relay-row',
+  'swarm-storage-relay',
+  'swarm-storage-check-row',
+  'swarm-storage-check',
+  'swarm-storage-warning',
+  'swarm-storage-auto-approve-label',
+  'swarm-storage-auto-approve',
+  'swarm-storage-reject',
+  'swarm-storage-confirm',
   'sidebar-swarm-feed-approve',
   'swarm-feed-back',
   'swarm-feed-title',
@@ -284,6 +302,65 @@ describe('swarm screens queue main\'s prompts', () => {
     expect(displaced.mock.calls).toEqual([['m1'], ['m2']]);
     expect(global.window.pagePrompts.decide).not.toHaveBeenCalled();
     expect(ctx.elements['sidebar-swarm-messaging-approve'].classList.contains('hidden')).toBe(true);
+  });
+
+  // #1405: main's three storage modes; an add shows the core's description
+  // of the batch, and the rule is offered on an add and a sign-in alone.
+  test("the storage screen: the grant, an add with the core's reading, a sign-in", async () => {
+    const ctx = await loadSwarmConnect();
+    const { decide } = global.window.pagePrompts;
+    const el = (id) => ctx.elements[id];
+    const shown = (id) => !el(id).classList.contains('hidden');
+    const batch = {
+      batchId: 'a7'.repeat(32),
+      owner: '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0',
+      depth: 20,
+      bucketDepth: 16,
+      immutable: true,
+      capacityBytes: 44_700_000,
+      expiresAt: '2027-03-01T12:00:00.000Z',
+      relay: 'wss://relay.example/chunks/stream',
+      relayHost: 'relay.example',
+      verified: false,
+      addedBefore: false,
+    };
+
+    showPrompt(ctx, 'swarm.storage', 's1', { method: 'swarm_getStorageOwner', grantMode: true });
+    showPrompt(ctx, 'swarm.storage', 's2', { method: 'swarm_addBatch', grantMode: false, batch });
+    showPrompt(ctx, 'swarm.storage', 's3', { method: 'swarm_signIn', grantMode: false });
+
+    expect(el('swarm-storage-title').textContent).toBe('Storage Access');
+    expect(el('swarm-storage-wants').textContent).toBe('wants to provide storage for your node');
+    expect(el('swarm-storage-warning').textContent).toContain('The site learns your node’s wallet address');
+    for (const row of ['size', 'expiry', 'relay', 'check']) expect(shown(`swarm-storage-${row}-row`)).toBe(false);
+    expect(shown('swarm-storage-auto-approve-label')).toBe(false);
+    await armPrompt();
+    await el('swarm-storage-confirm').fire('click');
+    expect(decide.mock.calls).toEqual([['s1', true, {}]]);
+
+    expect(el('swarm-storage-title').textContent).toBe('Add Storage');
+    expect(el('swarm-storage-site').textContent).toBe('bzz://aaaa');
+    expect(el('swarm-storage-size').textContent).toBe('42.63 MB');
+    expect(el('swarm-storage-expiry').textContent).toBe(new Date(batch.expiresAt).toLocaleDateString());
+    expect(el('swarm-storage-relay').textContent).toBe('relay.example');
+    expect(el('swarm-storage-check').textContent).toBe('One source, not verified');
+    expect(el('swarm-storage-warning').textContent).toContain('Only one Gnosis source answered');
+    expect(shown('swarm-storage-auto-approve-label')).toBe(true);
+    el('swarm-storage-auto-approve').checked = true;
+    await armPrompt();
+    await el('swarm-storage-confirm').fire('click');
+    expect(decide).toHaveBeenLastCalledWith('s2', true, { alwaysAllow: true });
+
+    expect(el('swarm-storage-title').textContent).toBe('Sign In');
+    expect(el('swarm-storage-wants').textContent).toBe('wants you to sign in with your node’s wallet');
+    expect(el('swarm-storage-warning').textContent).toContain('the site cannot choose what you sign');
+    for (const row of ['size', 'expiry', 'relay', 'check']) expect(shown(`swarm-storage-${row}-row`)).toBe(false);
+    // A fresh prompt never inherits the last one's tick.
+    expect(el('swarm-storage-auto-approve').checked).toBe(false);
+    await armPrompt();
+    await el('swarm-storage-reject').fire('click');
+    expect(decide).toHaveBeenLastCalledWith('s3', false, {});
+    expect(shown('sidebar-swarm-storage-approve')).toBe(false);
   });
 
   test('concurrent publish prompts queue as well', async () => {

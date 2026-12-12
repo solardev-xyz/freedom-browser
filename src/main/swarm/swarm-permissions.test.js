@@ -30,6 +30,7 @@ const {
   revokeMessaging,
   hasMessagingGrant,
   hasStorageGrant,
+  grantStorage: grantStorageAs,
   revokeStorage,
   onRevoke,
   registerSwarmPermissionsIpc,
@@ -337,6 +338,25 @@ describe('swarm-permissions', () => {
       expect(await revokeStorage(SITE)).toBe(false);
       expect(listener).not.toHaveBeenCalled();
       onRevoke(null);
+    });
+
+    // Main's own write of the grant, from the user's approval on its storage
+    // prompt (page-swarm.js): under `page` alone, for that page's key.
+    test('grantStorage is a page\'s own grant: never the chrome\'s, a manifest\'s or another page\'s', async () => {
+      expect(await grantStorageAs(SITE, page(SITE))).toBe(false);
+      await grantPermission(SITE, page(SITE));
+      await expect(grantStorageAs(SITE)).rejects.toThrow('only from its own prompt');
+      await expect(grantStorageAs(SITE, { source: 'manifest' })).rejects.toThrow('only from its own prompt');
+      await expect(grantStorageAs(SITE, page('https://other.example'))).rejects.toThrow('only its own');
+      expect(hasStorageGrant(SITE)).toBe(false);
+      core.calls.length = 0;
+      expect(await grantStorageAs(SITE, page(SITE))).toBe(true);
+      expect(core.calls).toEqual([
+        { method: 'approval.grant', params: { store: 'swarm', change: { op: 'storage' } }, caller: 'page' },
+      ]);
+      expect(hasStorageGrant(SITE)).toBe(true);
+      // The rule stays off: only its own "Always allow" turns it on.
+      expect(getAutoApprove(SITE, 'storage')).toBe(false);
     });
 
     test("a page revokes only its own; the rule is turned off by the chrome, on only by a page", async () => {

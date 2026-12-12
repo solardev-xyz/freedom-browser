@@ -570,6 +570,87 @@
     },
   });
 
+  // --- The storage extension (#1416): a site funds storage for the node ------
+  //
+  // Three modes, main's (page-swarm.js `storageView`): the storage grant, an
+  // add of a batch the site paid for, and a sign-in with the node wallet. An
+  // add's batch is the core's own description (`swarm.describe`): what it
+  // read on Gnosis is shown as main's; the relay's host, which the page
+  // named, as the page's. A sign-in's message is the core's, built after
+  // the prompt for the page's own origin, so the prompt shows none of the
+  // page's text. The copy is main's swarm-connect.js.
+
+  const STORAGE_METHODS = ['swarm_getStorageOwner', 'swarm_addBatch', 'swarm_getStorageStatus', 'swarm_signIn'];
+  // A time as `Date.prototype.toISOString` writes it, years past 9999 too.
+  const ISO_TIME = /^(?:[+-][0-9]{6}|[0-9]{4})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/;
+  const BYTE = integer({ min: 0, max: 255 });
+  const STORAGE_BATCH = record({
+    batchId: text(64, { pattern: /^[0-9a-f]{64}$/ }),
+    owner: text(42, { pattern: ADDRESS }),
+    depth: BYTE,
+    bucketDepth: BYTE,
+    immutable: boolean(),
+    capacityBytes: integer({ min: 0 }),
+    expiresAt: nullable(text(32, { pattern: ISO_TIME })),
+    // The page's relay as WHATWG's URL reads it, and its host: a field's
+    // bound is the whole view's, as for a paid URL.
+    relay: nullable(text(MAX_PARTED_VIEW_BYTES)),
+    relayHost: nullable(text(MAX_PARTED_VIEW_BYTES)),
+    verified: boolean(),
+    addedBefore: boolean(),
+  });
+  const STORAGE_GRANT_WARNING =
+    'The site learns your node’s wallet address, which every site that asks sees too. It can then ' +
+    'add storage it paid for to your node and sign you in with that address. Storage it adds is ' +
+    'yours: it stays with your node if you leave the site.';
+  const STORAGE_ADD_WARNING =
+    'The storage is yours and stays with your node. A relay sees what you upload through it; ' +
+    'upload private files encrypted.';
+  const STORAGE_ADD_UNVERIFIED_WARNING =
+    'Only one Gnosis source answered, so the size and date above are not verified. Your node ' +
+    'checks the owner and balance again before it uses the storage.';
+  const STORAGE_SIGN_IN_WARNING =
+    'Signing in proves to the site that you control the wallet that owns your storage. Freedom ' +
+    'writes the sign-in message; the site cannot choose what you sign.';
+  const swarmStorage = Object.freeze({
+    schema: anyOf(
+      record({ method: oneOf(...STORAGE_METHODS), grantMode: oneOf(true) }),
+      record({ method: oneOf('swarm_signIn'), grantMode: oneOf(false) }),
+      record({ method: oneOf('swarm_addBatch'), grantMode: oneOf(false), batch: STORAGE_BATCH })
+    ),
+    heading: (view) => (view.grantMode ? 'Storage Access' : view.method === 'swarm_addBatch' ? 'Add Storage' : 'Sign In'),
+    approve: () => 'Allow',
+    render(view, ui, body) {
+      if (view.grantMode) {
+        body.append(ui.note('wants to provide storage for your node'), ui.warning(STORAGE_GRANT_WARNING));
+        // The grant only grants access: a first add or sign-in still asks.
+        return { choices: () => ({}) };
+      }
+      if (view.method === 'swarm_addBatch') {
+        const { batch } = view;
+        body.append(ui.note('wants to add storage it paid for'));
+        if (batch.capacityBytes > 0) body.append(ui.own('Size', formatBytes(batch.capacityBytes)));
+        if (batch.expiresAt !== null) body.append(ui.own('Paid until', new Date(batch.expiresAt).toLocaleDateString()));
+        if (batch.relayHost !== null) body.append(ui.page('Uploads through', batch.relayHost));
+        // Whether the core's reading came from a verified source (a quorum
+        // of RPCs or a proof) or from a single RPC that could show any size
+        // and expiry. The node re-checks the owner and balance when it
+        // adopts the batch either way.
+        body.append(ui.own('Read from Gnosis', batch.verified ? 'Verified' : 'One source, not verified'));
+        body.append(
+          ui.warning(batch.verified ? STORAGE_ADD_WARNING : `${STORAGE_ADD_UNVERIFIED_WARNING} ${STORAGE_ADD_WARNING}`)
+        );
+      } else {
+        body.append(ui.note('wants you to sign in with your node’s wallet'), ui.warning(STORAGE_SIGN_IN_WARNING));
+      }
+      const always = ui.checkbox(
+        'Always allow this site to sign you in and update storage it already added without asking. New storage still asks.'
+      );
+      body.append(always.element);
+      return { choices: () => ({ alwaysAllow: checked(always) }) };
+    },
+  });
+
   const IDENTITY = record({
     id: text(128),
     mode: text(32),
@@ -1418,6 +1499,7 @@
     'swarm.connect': swarmConnect,
     'swarm.publish': swarmPublish,
     'swarm.messaging': swarmMessaging,
+    'swarm.storage': swarmStorage,
     'swarm.feed': swarmFeed,
     'swarm.manifest': swarmManifest,
     'radicle.connect': radicleConnect,

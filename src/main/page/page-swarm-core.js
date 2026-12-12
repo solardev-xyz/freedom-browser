@@ -62,6 +62,12 @@
  *   - **`swarm_unsubscribe`** never reaches the core (D5): main ends one of
  *     the document's own subscriptions in the subscription registry, as the
  *     JS backend's `handleUnsubscribe` did, with its answers.
+ *   - **`swarm.describe`** (cored 0.45.0, freedom-core #681): main's
+ *     description of a page's `swarm_addBatch` before its prompt, sent as a
+ *     request is, under `page` with the request's PageContext and its
+ *     signal, with no `approval`; its parent takes the `swarm.describe` row
+ *     with the add's params. `swarm_addBatch` and `swarm_signIn` always
+ *     carry their `approval` (the core refuses either without one).
  */
 
 const defaultLog = require('../logger');
@@ -73,6 +79,8 @@ const { methodRow } = require('./page-methods');
 const { bindingOf, getCoreRequests, pageContextOf } = require('./page-core-requests');
 
 const METHOD = 'swarm.request';
+// Main's description of a page's request before its prompt (#1416's add).
+const DESCRIBE = 'swarm.describe';
 // The core's `swarm` deadline when a method has no timer of its own.
 const SWARM_DEADLINE_MS = 300_000;
 const INTERNAL_ERROR_CODE = -32603;
@@ -109,7 +117,15 @@ const VAULT_TIMER_METHODS = new Set([
   'swarm_getSigningIdentity',
   'swarm_getEncryptionKey',
   'swarm_deriveSharedSecrets',
+  // The storage sign-in the vault signs with the Bee wallet (#1416).
+  'swarm_signIn',
 ]);
+
+// The methods whose request is only ever main's after its prompt or the
+// site's rule (#1416): never sent without how main approved it, which the
+// core refuses too (freedom-core #683, #684).
+const APPROVAL_REQUIRED = new Set(['swarm_addBatch', 'swarm_signIn']);
+const UNAPPROVED = Object.freeze({ code: INTERNAL_ERROR_CODE, message: 'Internal error' });
 
 const error = (base) => ({ error: { ...base, ...(base.data ? { data: { ...base.data } } : {}) } });
 
@@ -271,9 +287,13 @@ function createSwarmCoreExecute(deps = {}) {
     return { row, params };
   }
 
-  return async function execute(method, params, key, meta, { context = null, approval = null } = {}) {
-    if (method === 'swarm_unsubscribe') return unsubscribe(params, meta);
-    if (!context) return { error: { code: INTERNAL_ERROR_CODE, message: 'Internal error' } };
+  /**
+   * One page request to the core: `swarm.request` for the page's method, or
+   * `swarm.describe` (`describe`) for main's description of it before its
+   * prompt, whose parent takes the `swarm.describe` row with the method's
+   * params. Answers the page's `{ result }` or `{ error }`.
+   */
+  async function send(method, params, meta, { context, approval, describe }) {
     const { requester } = context;
     // A key no name check can pass is never sent as bound (page-eip1193.js
     // answers such a document keyless too).
@@ -285,7 +305,7 @@ function createSwarmCoreExecute(deps = {}) {
     let capture;
     try {
       encoded = writePageParams(method, params);
-      capture = captureOf(method, encoded);
+      capture = captureOf(describe ? DESCRIBE : method, encoded);
     } catch (err) {
       log.warn('[Swarm] a page request the typed form refuses', { reason: err?.name || 'Error' });
       return error(INVALID_PARAMS);
@@ -294,7 +314,9 @@ function createSwarmCoreExecute(deps = {}) {
     const page = pageContextOf(context);
     const deadlineMs = methodRow('swarm', method)?.timeoutMs ?? null;
     const body = { method: { string: method }, params: encoded.typed };
-    if (approval === 'user' || approval === 'auto') body.approval = approval;
+    // A description has no approval of its own (main describes before its
+    // prompt); every request main approved carries how.
+    if (!describe && (approval === 'user' || approval === 'auto')) body.approval = approval;
     if (deadlineMs !== null) body.deadline_ms = deadlineMs;
     const subscriber =
       method === 'swarm_subscribe' && typeof meta?.page?.document === 'string' && typeof meta.page.deliverTo === 'function'
@@ -308,9 +330,10 @@ function createSwarmCoreExecute(deps = {}) {
     let parent = null;
     let unheld = false;
     let reply;
+    const coreMethod = describe ? DESCRIBE : METHOD;
     try {
-      reply = await client.request(METHOD, body, { caller: 'page', page }, {
-        watchdogMs: watchdogMs(METHOD, deadlineMs ?? undefined),
+      reply = await client.request(coreMethod, body, { caller: 'page', page }, {
+        watchdogMs: watchdogMs(coreMethod, deadlineMs ?? undefined),
         signal,
         pool,
         onSent: (id, generation) => {
@@ -353,7 +376,7 @@ function createSwarmCoreExecute(deps = {}) {
     const { result: answered, release } = pool ? reply : { result: reply, release: () => {} };
     const out = pageAnswer(answered);
     handOn(context, release);
-    if (VAULT_TIMER_METHODS.has(method) && out.result) {
+    if (!describe && VAULT_TIMER_METHODS.has(method) && out.result) {
       try {
         resetVaultTimer();
       } catch {
@@ -361,7 +384,28 @@ function createSwarmCoreExecute(deps = {}) {
       }
     }
     return out;
+  }
+
+  const execute = async function execute(method, params, key, meta, { context = null, approval = null } = {}) {
+    if (method === 'swarm_unsubscribe') return unsubscribe(params, meta);
+    if (!context) return { error: { code: INTERNAL_ERROR_CODE, message: 'Internal error' } };
+    if (APPROVAL_REQUIRED.has(method) && approval !== 'user' && approval !== 'auto') return error(UNAPPROVED);
+    return send(method, params, meta, { context, approval, describe: false });
   };
+
+  /**
+   * Main's description of a page's request before its prompt (`swarm.describe`,
+   * freedom-core #681): `swarm_addBatch`'s alone, the batch as the core read
+   * it on Gnosis and its claim check, which the add's prompt shows. Answers
+   * `{ result: <description> }`, or the page's `{ error }` for an add the
+   * core would refuse, which then gets no prompt.
+   */
+  execute.describe = async function describe(method, params, key, { context = null } = {}) {
+    if (method !== 'swarm_addBatch' || !context) return { error: { code: INTERNAL_ERROR_CODE, message: 'Internal error' } };
+    return send(method, params, null, { context, approval: null, describe: true });
+  };
+
+  return execute;
 }
 
 /**
@@ -373,8 +417,10 @@ function createSwarmCoreExecute(deps = {}) {
  */
 function swarmCoreDependencies(deps = {}) {
   const subscriptions = deps.subscriptions || (() => require('../swarm/subscription-registry'));
+  const execute = createSwarmCoreExecute(deps);
   return {
-    execute: createSwarmCoreExecute(deps),
+    execute,
+    describeAddBatch: (params, key, request) => execute.describe('swarm_addBatch', params, key, request),
     endDocumentSubscriptions: (document) => subscriptions().cancelByDocument(document),
     endDocumentSubscription: (document, subscriptionId) => {
       try {

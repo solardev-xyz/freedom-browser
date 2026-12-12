@@ -71,7 +71,7 @@ const ID = 'f6'.repeat(32);
 const SIG = '17'.repeat(65);
 // A public key on secp256k1, compressed, as main's check writes it.
 const PEER = SigningKey.computePublicKey(`0x${'22'.repeat(32)}`, true);
-const RULES = Object.freeze({ publish: true, feeds: true, signing: true, messaging: true });
+const RULES = Object.freeze({ publish: true, feeds: true, signing: true, messaging: true, storage: true });
 const PROMPT = 'c'.repeat(32);
 
 let nextGuest = 1;
@@ -194,6 +194,9 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
   const state = {
     grants: new Map([[KEY, { autoApprove: { ...rules } }], [OTHER_KEY, { autoApprove: { ...rules } }]]),
     messaging: true,
+    // The storage grant (#1416), and each one main wrote.
+    storage: true,
+    storageWrites: [],
     feedGrant: true,
     custody,
     agent: false,
@@ -239,6 +242,11 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     hasMessagingGrant: () => state.messaging,
     grantMessaging: async () => {
       state.messaging = true;
+    },
+    hasStorageGrant: () => state.storage,
+    grantStorage: async (key, page) => {
+      state.storageWrites.push({ key, page });
+      state.storage = true;
     },
     getAutoApprove: (key, type) => state.grants.get(key)?.autoApprove?.[type] === true,
     setAutoApprove: async () => {},
@@ -390,6 +398,10 @@ const METHODS = [
   ['swarm_getSigningIdentity', {}, 'auto'],
   ['swarm_getEncryptionKey', {}, 'auto'],
   ['swarm_deriveSharedSecrets', { publicKeys: [PEER] }, 'auto'],
+  // #1416: the storage grant's reads, and a sign-in the storage rule answers.
+  ['swarm_getStorageOwner', {}, null],
+  ['swarm_getStorageStatus', {}, null],
+  ['swarm_signIn', { nonce: 'k7Xf2Qp9rTz4' }, 'auto'],
 ];
 
 describe("each window.swarm method goes to the core as swarm.request (0015's protocol, D5)", () => {
@@ -503,6 +515,175 @@ describe("each window.swarm method goes to the core as swarm.request (0015's pro
     expect(env.opened[0].capture.key).toBe(request.context.page.origin);
     env.core().respond(request.id, typedResult({ data: '' }));
     expect(await asked).toEqual({ result: { data: '' } });
+  });
+});
+
+// The core's description of an add (freedom-core #681), as main's prompt shows it.
+const BATCH = 'a7'.repeat(32);
+const description = (overrides = {}) => ({
+  batchId: BATCH,
+  owner: '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0',
+  depth: 20,
+  bucketDepth: 16,
+  immutable: true,
+  capacityBytes: 44700000,
+  expiresAt: '2027-03-01T12:00:00.000Z',
+  relay: 'wss://relay.example/chunks/stream',
+  relayHost: 'relay.example',
+  verified: true,
+  addedBefore: false,
+  ...overrides,
+});
+const ADD = { batchId: BATCH, relay: 'wss://relay.example/chunks/stream' };
+
+describe('the storage extension (#1416): the grant, the core\'s description of an add, and how main approved it', () => {
+  async function describeRequest(env, n = 0) {
+    await until(() => env.core().requests('swarm.describe').length > n, `swarm.describe #${n}`);
+    return env.core().requests('swarm.describe')[n];
+  }
+
+  test("an add is described first: swarm.describe with the add's params and no approval, its parent on the swarm.describe row", async () => {
+    const env = await setup({ rules: { storage: false } });
+    const page = env.tab();
+    const asked = page.ask('swarm_addBatch', ADD);
+    const described = await describeRequest(env);
+    expect(described.params).toEqual({
+      method: { string: 'swarm_addBatch' },
+      params: writePageParams('swarm_addBatch', ADD).typed,
+      deadline_ms: 300_000,
+    });
+    expect(described.context).toEqual({
+      caller: 'page',
+      page: { origin: KEY, top_origin: KEY, frame: 1000 + page.guest.id, navigation: page.navigation, agent: false },
+    });
+    expect(env.opened).toHaveLength(1);
+    expect(env.opened[0].capture.row).toBe('swarm.describe');
+    expect(env.opened[0].capture.params).toEqual(readTyped(described.params.params));
+    expect(env.coreRequests.size('swarm')).toBe(1);
+    env.core().respond(described.id, typedResult(description()));
+    // The add's prompt shows the core's description, never the page's params.
+    await until(() => env.prompts().length === 1, 'the add prompt');
+    const [prompt] = env.prompts();
+    expect(prompt.kind).toBe('swarm.storage');
+    expect(prompt.view).toEqual({ method: 'swarm_addBatch', grantMode: false, batch: description() });
+    const decided = env.decide(prompt.handle, true, { alwaysAllow: false });
+    const request = await env.swarmRequest();
+    expect(request.params.approval).toBe('user');
+    expect(env.opened[1].capture.row).toBe('addBatch');
+    env.core().respond(request.id, typedResult({ added: true, batch: { batchId: BATCH } }));
+    expect(await asked).toEqual({ result: { added: true, batch: { batchId: BATCH } } });
+    expect(await decided).toEqual({ ok: true });
+    // An add resets no timer; only a signed sign-in does.
+    expect(env.vaultTimer).not.toHaveBeenCalled();
+  });
+
+  test("an add the core refuses gets the core's error, and no prompt and no request", async () => {
+    const env = await setup();
+    const page = env.tab();
+    const asked = page.ask('swarm_addBatch', { batchId: 'x' });
+    const described = await describeRequest(env);
+    const error = { code: -32602, message: 'batchId must be 64 hex characters', data: { reason: 'invalid_params' } };
+    env.core().respond(described.id, { error_typed: writeTyped(error) });
+    expect(await asked).toEqual({ error });
+    expect(env.prompts()).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test("a description main can't read is no prompt: -32603", async () => {
+    const env = await setup();
+    const page = env.tab();
+    const asked = page.ask('swarm_addBatch', ADD);
+    const described = await describeRequest(env);
+    env.core().respond(described.id, typedResult(description({ relayHost: 7 })));
+    expect(await asked).toEqual({ error: { code: -32603, message: 'Could not read the batch' } });
+    expect(env.prompts()).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test('the rule answers a re-add outside custody (`auto`); a first add, and a re-add in custody, ask (`user`)', async () => {
+    const env = await setup();
+    const page = env.tab();
+    // A re-add, the rule on, no custody: no prompt.
+    const reAdd = page.ask('swarm_addBatch', ADD);
+    env.core().respond((await describeRequest(env, 0)).id, typedResult(description({ addedBefore: true })));
+    const first = await env.swarmRequest(0);
+    expect(first.params.approval).toBe('auto');
+    env.core().respond(first.id, typedResult({ added: true }));
+    await reAdd;
+    expect(env.prompts()).toEqual([]);
+    // A first add, the rule on: the prompt.
+    const fresh = page.ask('swarm_addBatch', ADD);
+    env.core().respond((await describeRequest(env, 1)).id, typedResult(description()));
+    await until(() => env.prompts().length === 1, 'the first add prompt');
+    env.decide(env.prompts()[0].handle, true, { alwaysAllow: false });
+    const second = await env.swarmRequest(1);
+    expect(second.params.approval).toBe('user');
+    env.core().respond(second.id, typedResult({ added: true }));
+    await fresh;
+    // A re-add in custody: the prompt.
+    env.state.custody = true;
+    const held = page.ask('swarm_addBatch', ADD);
+    env.core().respond((await describeRequest(env, 2)).id, typedResult(description({ addedBefore: true })));
+    await until(() => env.prompts().length === 2, 'the custody prompt');
+    env.decide(env.prompts()[1].handle, true, { alwaysAllow: false });
+    const third = await env.swarmRequest(2);
+    expect(third.params.approval).toBe('user');
+    env.core().respond(third.id, typedResult({ added: true }));
+    await held;
+  });
+
+  test('without the grant: its prompt first, written for the page, then the sign-in\'s own prompt, which the rule of a fresh grant never answers', async () => {
+    const env = await setup();
+    env.state.storage = false;
+    const page = env.tab();
+    const asked = page.ask('swarm_signIn', { nonce: 'k7Xf2Qp9rTz4' });
+    await until(() => env.prompts().length === 1, 'the grant prompt');
+    expect(env.prompts()[0]).toMatchObject({ kind: 'swarm.storage', view: { method: 'swarm_signIn', grantMode: true } });
+    env.decide(env.prompts()[0].handle, true, {});
+    await until(() => env.prompts().length === 2, 'the sign-in prompt');
+    expect(env.state.storageWrites).toEqual([
+      { key: KEY, page: expect.objectContaining({ origin: KEY, navigation: page.navigation }) },
+    ]);
+    expect(env.prompts()[1]).toMatchObject({ kind: 'swarm.storage', view: { method: 'swarm_signIn', grantMode: false } });
+    env.decide(env.prompts()[1].handle, true, { alwaysAllow: false });
+    const request = await env.swarmRequest();
+    expect(request.params.approval).toBe('user');
+    const signed = { message: 'm', signature: `0x${'11'.repeat(65)}`, address: '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0' };
+    env.core().respond(request.id, typedResult(signed));
+    expect(await asked).toEqual({ result: signed });
+    // A signed sign-in resets the vault's auto-lock timer (vault.touch).
+    expect(env.vaultTimer).toHaveBeenCalledTimes(1);
+  });
+
+  test('a rejected grant writes nothing and asks the core nothing', async () => {
+    const env = await setup();
+    env.state.storage = false;
+    const page = env.tab();
+    const asked = page.ask('swarm_getStorageOwner', {});
+    await until(() => env.prompts().length === 1, 'the grant prompt');
+    env.decide(env.prompts()[0].handle, false, {});
+    expect(await asked).toEqual({ error: { code: 4001, message: 'User rejected the request' } });
+    expect(env.state.storageWrites).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test('an add or a sign-in is never sent without how main approved it', async () => {
+    const env = await setup();
+    const page = env.tab();
+    const execute = createSwarmCoreExecute(env.coreDeps);
+    const context = { requester: { key: KEY }, signal: new AbortController().signal };
+    for (const [method, params] of [
+      ['swarm_addBatch', ADD],
+      ['swarm_signIn', { nonce: 'k7Xf2Qp9rTz4' }],
+    ]) {
+      for (const approval of [null, undefined, 'rule', '']) {
+        expect(await execute(method, params, KEY, null, { context, approval })).toEqual({
+          error: { code: -32603, message: 'Internal error' },
+        });
+      }
+    }
+    expect(env.core().requests('swarm.request')).toEqual([]);
+    expect(page).toBeTruthy();
   });
 });
 
