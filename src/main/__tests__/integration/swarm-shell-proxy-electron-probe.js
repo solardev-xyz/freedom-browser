@@ -85,6 +85,9 @@ const { bodyClient, unreadParts } = require('../../../../test/helpers/swarm-uplo
 const socksSeen = [];
 // What the origin saw: each request, tagged with the call main was making.
 const originSeen = [];
+// The local ports of the SOCKS tunnels open now. A port leaves when its
+// tunnel closes: a later direct connection may get the same port number,
+// and is not the proxy's.
 const tunnelPorts = new Set();
 // The reply the origin gives the next call (not `/node`), as the scenario
 // recorded it: `{ status, headers, body }`, or `{ status: null }` for a
@@ -188,7 +191,9 @@ function startSocks(originPort) {
           const port = request.readUInt16BE(offset);
           socksSeen.push(`${host}:${port}`);
           const upstream = net.connect(originPort, '127.0.0.1', () => {
-            tunnelPorts.add(upstream.localPort);
+            const tunnelPort = upstream.localPort;
+            tunnelPorts.add(tunnelPort);
+            upstream.once('close', () => tunnelPorts.delete(tunnelPort));
             socket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
             socket.pipe(upstream);
             upstream.pipe(socket);
@@ -774,6 +779,11 @@ async function resendLeg(ses, backend, files, socksPort) {
     // Every request of the leg, the writes' among them, through the route,
     // and nothing else through the proxy.
     leg.via = [...new Set(originSeen.slice(from).map((e) => e.viaProxy))];
+    // A request that came the other way, named, for the test's message.
+    leg.otherRoute = originSeen
+      .slice(from)
+      .filter((e) => e.viaProxy !== (route === 'socks'))
+      .map(({ method, path: url, form }) => ({ method, url, form }));
     leg.socks = [...new Set(socksSeen.slice(socksFrom))];
     routes[route] = leg;
   }
