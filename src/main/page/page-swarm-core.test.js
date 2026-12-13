@@ -26,16 +26,25 @@ jest.mock('../service-registry', () => ({
 }));
 jest.mock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));
 jest.mock('../profile-resolver', () => ({ getActiveProfile: () => null }));
+// The node's kind, as ant-manager tells it (#1157's mailbox): Freedom's own.
+const mockAnt = { settled: true, bundled: true, managed: true };
+jest.mock('../ant-manager', () => ({
+  isNodeSettled: () => mockAnt.settled,
+  isBundledAntNode: () => mockAnt.bundled,
+  isManagedAntNode: () => mockAnt.managed,
+}));
 jest.mock('../core/dweb-verify', () => ({ dwebVerifier: () => null }));
 jest.mock('../core/naming', () => ({ namingDriver: () => null }));
 // The page's errors leave with no stored API key in them: none here.
 jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => String(text) }));
 
 const { EventEmitter } = require('events');
+const { SigningKey } = require('ethers');
 const { KIND_ABORT } = require('../core/frame');
 const { SwarmIoPool } = require('../core/swarm-io-pool');
 const { readTyped, writePageParams, writeTyped } = require('../core/swarm-typed');
-const { rowFor } = require('../core/swarm-grammar');
+const { rowFor, feedUpdateAddress } = require('../core/swarm-grammar');
+const { spanBytes, wireAddress } = require('../core/swarm-tree');
 const { createPageDocuments } = require('./page-documents');
 const { createPageRequests } = require('./page-requests');
 const { methodRow } = require('./page-methods');
@@ -44,6 +53,7 @@ const { swarmCoreDependencies, createSwarmCoreExecute, VAULT_TIMER_METHODS } = r
 const { createCoreRequests } = require('./page-core-requests');
 const { createEip1193Relay } = require('./page-eip1193');
 const { startSwarmCore, until, tick } = require('../../../test/helpers/fake-swarm-core');
+const { validateActRequest } = require('../swarm/act-request');
 
 const KIB = 1024;
 const CHROME_URL = 'file:///app/src/renderer/index.html';
@@ -59,8 +69,13 @@ const OTHER_REF = 'b2'.repeat(32);
 const TOPIC = 'c3'.repeat(32);
 const OWNER = 'd4'.repeat(20);
 const ID = 'f6'.repeat(32);
-const RULES = Object.freeze({ publish: true, feeds: true, signing: true, messaging: true });
+const SIG = '17'.repeat(65);
+// A public key on secp256k1, compressed, as main's check writes it.
+const PEER = SigningKey.computePublicKey(`0x${'22'.repeat(32)}`, true);
+const RULES = Object.freeze({ publish: true, feeds: true, signing: true, messaging: true, storage: true });
 const PROMPT = 'c'.repeat(32);
+// An ACT share's publisher: secp256k1's generator, compressed.
+const ACT_PUBLISHER = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
 
 let nextGuest = 1;
 let nextNonce = 1;
@@ -182,6 +197,15 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
   const state = {
     grants: new Map([[KEY, { autoApprove: { ...rules } }], [OTHER_KEY, { autoApprove: { ...rules } }]]),
     messaging: true,
+    // The site's ACT grant for the publisher it asks for (#1187), and each
+    // change main wrote.
+    act: true,
+    actWrites: [],
+    // The site's last-use write fails (the identity core gone meanwhile).
+    lastUsedFails: false,
+    // The storage grant (#1416), and each one main wrote.
+    storage: true,
+    storageWrites: [],
     feedGrant: true,
     custody,
     agent: false,
@@ -206,6 +230,7 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
   };
   const vaultTimer = jest.fn();
   const routeToSetup = jest.fn();
+  const createIdentityAt = jest.fn();
   const coreDeps = {
     coreClient: () => client,
     swarmShell: () => shell,
@@ -222,13 +247,46 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     grantsLoaded: async () => true,
     getPermission: (key) => state.grants.get(key) || null,
     grantPermission: async (key) => state.grants.set(key, { autoApprove: {} }),
-    updateLastUsed: async () => {},
+    // Each grant write answers as swarm-permissions.js's: false, with
+    // nothing written, for a site without a connection.
+    updateLastUsed: async (key) => {
+      if (state.lastUsedFails) throw new Error('The identity core gave no answer');
+      return state.grants.has(key);
+    },
     hasMessagingGrant: () => state.messaging,
-    grantMessaging: async () => {
+    grantMessaging: async (key) => {
+      if (!state.grants.has(key)) return false;
       state.messaging = true;
+      return true;
+    },
+    // Main's own check of the request (act-request.js), over the test's grant.
+    describeActRequest: (key, params) => {
+      const checked = validateActRequest(params);
+      if (!checked.ok) return { valid: false, reason: checked.reason, message: checked.message };
+      return { valid: true, request: checked.value, publicKey: checked.value.publisher, address: checked.value.address, granted: state.act };
+    },
+    hasActGrant: () => state.act,
+    grantActPublisher: async (key, publisher, page) => {
+      if (!state.grants.has(key)) return false;
+      state.actWrites.push({ grant: publisher, key, page });
+      state.act = true;
+      return true;
+    },
+    revokeActPublisher: async (key, publisher, page) => {
+      if (!state.grants.has(key) || !state.act) return false;
+      state.actWrites.push({ revoke: publisher, key, page });
+      state.act = false;
+      return true;
+    },
+    hasStorageGrant: () => state.storage,
+    grantStorage: async (key, page) => {
+      if (!state.grants.has(key)) return false;
+      state.storageWrites.push({ key, page });
+      state.storage = true;
+      return true;
     },
     getAutoApprove: (key, type) => state.grants.get(key)?.autoApprove?.[type] === true,
-    setAutoApprove: async () => {},
+    setAutoApprove: async (key) => state.grants.has(key),
     lockOrigin: (_key, task) => task(),
     checkManifest: async () => ({ kind: 'legacy' }),
     decideManifest: async () => ({ allowed: true }),
@@ -238,8 +296,15 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     isVaultUnlocked: async () => true,
     hasFeedGrant: () => state.feedGrant,
     identityState: async () => ({ identities: [], activeIdentityId: null }),
-    previewIdentity: async () => ({ id: 'app-scoped:1', mode: 'app-scoped', label: '', owner: null, publisherKeyIndex: 1 }),
-    createIdentityAt: () => {},
+    // The site's own next key (#1155), as the core previews it.
+    previewIdentity: async () => ({
+      id: 'app-scoped:site:0',
+      mode: 'app-scoped',
+      label: '',
+      owner: null,
+      siteKey: { site: KEY, index: 0 },
+    }),
+    createIdentityAt,
     ensureAntWalletIdentity: () => {},
     activateIdentity: () => {},
     assertFeedGrantable: () => {},
@@ -317,6 +382,7 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     registry,
     vaultTimer,
     routeToSetup,
+    createIdentityAt,
     tab,
     named,
     swarmRequest,
@@ -356,12 +422,25 @@ const METHODS = [
   ['swarm_publishData', { data: 'hello', contentType: 'text/plain', name: 'h.txt' }, 'auto'],
   ['swarm_publishFiles', { files: [{ path: 'a.txt', bytes: new Uint8Array([7]) }], indexDocument: 'a.txt' }, 'auto'],
   ['swarm_publishChunk', { data: new Uint8Array([1, 2, 3]) }, 'auto'],
+  [
+    'swarm_publishSingleOwnerChunk',
+    { owner: OWNER, identifier: ID, signature: SIG, data: new Uint8Array([4]) },
+    'auto',
+  ],
   ['swarm_getUploadStatus', { tagUid: 5 }, null],
   ['swarm_createFeed', { name: 'blog' }, 'auto'],
   ['swarm_updateFeed', { feedId: 'blog', reference: REF }, 'auto'],
   ['swarm_writeFeedEntry', { name: 'blog', data: 'entry' }, 'auto'],
   ['swarm_writeSingleOwnerChunk', { identifier: ID, data: new Uint8Array([4]) }, 'auto'],
   ['swarm_getSigningIdentity', {}, 'auto'],
+  ['swarm_getEncryptionKey', {}, 'auto'],
+  ['swarm_deriveSharedSecrets', { publicKeys: [PEER] }, 'auto'],
+  // #1187: a share the site's ACT grant for its publisher answers.
+  ['swarm_openAct', { reference: REF, publisher: ACT_PUBLISHER, historyAddress: OTHER_REF }, 'auto'],
+  // #1416: the storage grant's reads, and a sign-in the storage rule answers.
+  ['swarm_getStorageOwner', {}, null],
+  ['swarm_getStorageStatus', {}, null],
+  ['swarm_signIn', { nonce: 'k7Xf2Qp9rTz4' }, 'auto'],
 ];
 
 describe("each window.swarm method goes to the core as swarm.request (0015's protocol, D5)", () => {
@@ -465,6 +544,19 @@ describe("each window.swarm method goes to the core as swarm.request (0015's pro
     await third;
   });
 
+  test("a site disconnected while the publish prompt waits: main's not_connected, and no request", async () => {
+    const env = await setup({ rules: { publish: false } });
+    const page = env.tab();
+    const asked = page.ask('swarm_publishData', { data: 'x' });
+    await until(() => env.prompts().length === 1, 'the publish prompt');
+    env.state.grants.delete(KEY);
+    env.decide(env.prompts()[0].handle, true, { alwaysAllow: true });
+    expect(await asked).toEqual({
+      error: { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_connected' } },
+    });
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
   test('a document of a DNS name over IPNS goes with its transport key', async () => {
     const env = await setup();
     const page = await env.named();
@@ -475,6 +567,292 @@ describe("each window.swarm method goes to the core as swarm.request (0015's pro
     expect(env.opened[0].capture.key).toBe(request.context.page.origin);
     env.core().respond(request.id, typedResult({ data: '' }));
     expect(await asked).toEqual({ result: { data: '' } });
+  });
+});
+
+describe("window.swarm.openAct (#1187): main's own check, the prompt per publisher, and how main approved it", () => {
+  const ACT = { reference: REF.toUpperCase(), publisher: `0x${ACT_PUBLISHER}`, historyAddress: OTHER_REF, path: 'docs/a b.txt' };
+
+  test("without the grant: the prompt shows main's canonical request, and \"always allow\" writes that publisher's grant", async () => {
+    const env = await setup();
+    env.state.act = false;
+    const page = env.tab();
+    const asked = page.ask('swarm_openAct', ACT);
+    await until(() => env.prompts().length === 1, 'the ACT prompt');
+    const [prompt] = env.prompts();
+    expect(prompt.kind).toBe('swarm.act');
+    expect(prompt.view).toEqual({
+      method: 'swarm_openAct',
+      publisher: ACT_PUBLISHER,
+      address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf',
+      granted: false,
+      reference: REF,
+      historyAddress: OTHER_REF,
+      path: 'docs/a b.txt',
+    });
+    env.decide(prompt.handle, true, { alwaysAllow: true });
+    const request = await env.swarmRequest();
+    expect(request.params.approval).toBe('user');
+    expect(env.opened[0].capture.row).toBe('openAct');
+    expect(env.state.actWrites).toEqual([
+      { grant: ACT_PUBLISHER, key: KEY, page: expect.objectContaining({ origin: KEY, navigation: page.navigation }) },
+    ]);
+    env.core().respond(request.id, typedResult({ data: 'aGk=', encoding: 'base64', contentType: 'text/plain' }));
+    expect(await asked).toEqual({ result: { data: 'aGk=', encoding: 'base64', contentType: 'text/plain' } });
+  });
+
+  test('a request main would refuse gets its -32602, with no prompt and no request', async () => {
+    const env = await setup();
+    const page = env.tab();
+    expect(await page.ask('swarm_openAct', { ...ACT, publisher: `06${'ab'.repeat(32)}` })).toEqual({
+      error: {
+        code: -32602,
+        message: 'publisher must be a secp256k1 public key: 66 hex characters starting 02 or 03, or 130 starting 04',
+        data: { reason: 'invalid_publisher' },
+      },
+    });
+    expect(env.prompts()).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test('in custody the grant never answers: the prompt, ticked; unticked and rejected, main removes the grant', async () => {
+    const env = await setup({ custody: true });
+    const page = env.tab();
+    const asked = page.ask('swarm_openAct', ACT);
+    await until(() => env.prompts().length === 1, 'the ACT prompt');
+    expect(env.prompts()[0].view.granted).toBe(true);
+    env.decide(env.prompts()[0].handle, false, { alwaysAllow: false });
+    expect(await asked).toEqual({ error: { code: 4001, message: 'User rejected the request' } });
+    expect(env.state.actWrites).toEqual([{ revoke: ACT_PUBLISHER, key: KEY, page: expect.objectContaining({ origin: KEY }) }]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  // The site disconnected from another window while its ACT prompt waits:
+  // the user's Open is no read for it. Main reads the connection after its
+  // prompt (executeSwarmMethod's notConnected()); the core's read takes the
+  // user's answer as the consent and reads none.
+  const DISCONNECTED_SINCE = {
+    error: { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_connected' } },
+  };
+
+  async function promptThenDisconnect(env) {
+    env.state.act = false;
+    const page = env.tab();
+    const asked = page.ask('swarm_openAct', ACT);
+    await until(() => env.prompts().length === 1, 'the ACT prompt');
+    env.state.grants.delete(KEY);
+    return { asked, handle: env.prompts()[0].handle };
+  }
+
+  test('a whole-grant revoke while the prompt waits, then Open: main\'s not_connected, and no request', async () => {
+    const env = await setup();
+    const { asked, handle } = await promptThenDisconnect(env);
+    env.decide(handle, true, { alwaysAllow: false });
+    expect(await asked).toEqual(DISCONNECTED_SINCE);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test('"always allow" on a site disconnected meanwhile: no grant, the refusal, and no request', async () => {
+    const env = await setup();
+    const { asked, handle } = await promptThenDisconnect(env);
+    env.decide(handle, true, { alwaysAllow: true });
+    expect(await asked).toEqual(DISCONNECTED_SINCE);
+    expect(env.state.actWrites).toEqual([]);
+    expect(env.state.act).toBe(false);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test('a last-use write that fails lets the request stand, but not for a site disconnected meanwhile', async () => {
+    const env = await setup();
+    env.state.lastUsedFails = true;
+    const { asked, handle } = await promptThenDisconnect(env);
+    env.decide(handle, true, { alwaysAllow: false });
+    expect(await asked).toEqual(DISCONNECTED_SINCE);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+});
+
+// The core's description of an add (freedom-core #681), as main's prompt shows it.
+const BATCH = 'a7'.repeat(32);
+const description = (overrides = {}) => ({
+  batchId: BATCH,
+  owner: '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0',
+  depth: 20,
+  bucketDepth: 16,
+  immutable: true,
+  capacityBytes: 44700000,
+  expiresAt: '2027-03-01T12:00:00.000Z',
+  relay: 'wss://relay.example/chunks/stream',
+  relayHost: 'relay.example',
+  verified: true,
+  addedBefore: false,
+  ...overrides,
+});
+const ADD = { batchId: BATCH, relay: 'wss://relay.example/chunks/stream' };
+
+describe('the storage extension (#1416): the grant, the core\'s description of an add, and how main approved it', () => {
+  async function describeRequest(env, n = 0) {
+    await until(() => env.core().requests('swarm.describe').length > n, `swarm.describe #${n}`);
+    return env.core().requests('swarm.describe')[n];
+  }
+
+  test("an add is described first: swarm.describe with the add's params and no approval, its parent on the swarm.describe row", async () => {
+    const env = await setup({ rules: { storage: false } });
+    const page = env.tab();
+    const asked = page.ask('swarm_addBatch', ADD);
+    const described = await describeRequest(env);
+    expect(described.params).toEqual({
+      method: { string: 'swarm_addBatch' },
+      params: writePageParams('swarm_addBatch', ADD).typed,
+      deadline_ms: 300_000,
+    });
+    expect(described.context).toEqual({
+      caller: 'page',
+      page: { origin: KEY, top_origin: KEY, frame: 1000 + page.guest.id, navigation: page.navigation, agent: false },
+    });
+    expect(env.opened).toHaveLength(1);
+    expect(env.opened[0].capture.row).toBe('swarm.describe');
+    expect(env.opened[0].capture.params).toEqual(readTyped(described.params.params));
+    expect(env.coreRequests.size('swarm')).toBe(1);
+    env.core().respond(described.id, typedResult(description()));
+    // The add's prompt shows the core's description, never the page's params.
+    await until(() => env.prompts().length === 1, 'the add prompt');
+    const [prompt] = env.prompts();
+    expect(prompt.kind).toBe('swarm.storage');
+    expect(prompt.view).toEqual({ method: 'swarm_addBatch', grantMode: false, batch: description() });
+    const decided = env.decide(prompt.handle, true, { alwaysAllow: false });
+    const request = await env.swarmRequest();
+    expect(request.params.approval).toBe('user');
+    expect(env.opened[1].capture.row).toBe('addBatch');
+    env.core().respond(request.id, typedResult({ added: true, batch: { batchId: BATCH } }));
+    expect(await asked).toEqual({ result: { added: true, batch: { batchId: BATCH } } });
+    expect(await decided).toEqual({ ok: true });
+    // An add resets no timer; only a signed sign-in does.
+    expect(env.vaultTimer).not.toHaveBeenCalled();
+  });
+
+  test("an add the core refuses gets the core's error, and no prompt and no request", async () => {
+    const env = await setup();
+    const page = env.tab();
+    const asked = page.ask('swarm_addBatch', { batchId: 'x' });
+    const described = await describeRequest(env);
+    const error = { code: -32602, message: 'batchId must be 64 hex characters', data: { reason: 'invalid_params' } };
+    env.core().respond(described.id, { error_typed: writeTyped(error) });
+    expect(await asked).toEqual({ error });
+    expect(env.prompts()).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test("a description main can't read is no prompt: -32603", async () => {
+    const env = await setup();
+    const page = env.tab();
+    const asked = page.ask('swarm_addBatch', ADD);
+    const described = await describeRequest(env);
+    env.core().respond(described.id, typedResult(description({ relayHost: 7 })));
+    expect(await asked).toEqual({ error: { code: -32603, message: 'Could not read the batch' } });
+    expect(env.prompts()).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test('the rule answers a re-add outside custody (`auto`); a first add, and a re-add in custody, ask (`user`)', async () => {
+    const env = await setup();
+    const page = env.tab();
+    // A re-add, the rule on, no custody: no prompt.
+    const reAdd = page.ask('swarm_addBatch', ADD);
+    env.core().respond((await describeRequest(env, 0)).id, typedResult(description({ addedBefore: true })));
+    const first = await env.swarmRequest(0);
+    expect(first.params.approval).toBe('auto');
+    env.core().respond(first.id, typedResult({ added: true }));
+    await reAdd;
+    expect(env.prompts()).toEqual([]);
+    // A first add, the rule on: the prompt.
+    const fresh = page.ask('swarm_addBatch', ADD);
+    env.core().respond((await describeRequest(env, 1)).id, typedResult(description()));
+    await until(() => env.prompts().length === 1, 'the first add prompt');
+    env.decide(env.prompts()[0].handle, true, { alwaysAllow: false });
+    const second = await env.swarmRequest(1);
+    expect(second.params.approval).toBe('user');
+    env.core().respond(second.id, typedResult({ added: true }));
+    await fresh;
+    // A re-add in custody: the prompt.
+    env.state.custody = true;
+    const held = page.ask('swarm_addBatch', ADD);
+    env.core().respond((await describeRequest(env, 2)).id, typedResult(description({ addedBefore: true })));
+    await until(() => env.prompts().length === 2, 'the custody prompt');
+    env.decide(env.prompts()[1].handle, true, { alwaysAllow: false });
+    const third = await env.swarmRequest(2);
+    expect(third.params.approval).toBe('user');
+    env.core().respond(third.id, typedResult({ added: true }));
+    await held;
+  });
+
+  test('without the grant: its prompt first, written for the page, then the sign-in\'s own prompt, which the rule of a fresh grant never answers', async () => {
+    const env = await setup();
+    env.state.storage = false;
+    const page = env.tab();
+    const asked = page.ask('swarm_signIn', { nonce: 'k7Xf2Qp9rTz4' });
+    await until(() => env.prompts().length === 1, 'the grant prompt');
+    expect(env.prompts()[0]).toMatchObject({ kind: 'swarm.storage', view: { method: 'swarm_signIn', grantMode: true } });
+    env.decide(env.prompts()[0].handle, true, {});
+    await until(() => env.prompts().length === 2, 'the sign-in prompt');
+    expect(env.state.storageWrites).toEqual([
+      { key: KEY, page: expect.objectContaining({ origin: KEY, navigation: page.navigation }) },
+    ]);
+    expect(env.prompts()[1]).toMatchObject({ kind: 'swarm.storage', view: { method: 'swarm_signIn', grantMode: false } });
+    env.decide(env.prompts()[1].handle, true, { alwaysAllow: false });
+    const request = await env.swarmRequest();
+    expect(request.params.approval).toBe('user');
+    const signed = { message: 'm', signature: `0x${'11'.repeat(65)}`, address: '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0' };
+    env.core().respond(request.id, typedResult(signed));
+    expect(await asked).toEqual({ result: signed });
+    // A signed sign-in resets the vault's auto-lock timer (vault.touch).
+    expect(env.vaultTimer).toHaveBeenCalledTimes(1);
+  });
+
+  test("a site disconnected while the grant prompt waits: no grant, main's not_connected, and no request", async () => {
+    const env = await setup();
+    env.state.storage = false;
+    const page = env.tab();
+    const asked = page.ask('swarm_getStorageOwner', {});
+    await until(() => env.prompts().length === 1, 'the grant prompt');
+    env.state.grants.delete(KEY);
+    env.decide(env.prompts()[0].handle, true, {});
+    expect(await asked).toEqual({
+      error: { code: 4100, message: 'The origin is not authorized for this operation', data: { reason: 'not_connected' } },
+    });
+    expect(env.state.storageWrites).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test('a rejected grant writes nothing and asks the core nothing', async () => {
+    const env = await setup();
+    env.state.storage = false;
+    const page = env.tab();
+    const asked = page.ask('swarm_getStorageOwner', {});
+    await until(() => env.prompts().length === 1, 'the grant prompt');
+    env.decide(env.prompts()[0].handle, false, {});
+    expect(await asked).toEqual({ error: { code: 4001, message: 'User rejected the request' } });
+    expect(env.state.storageWrites).toEqual([]);
+    expect(env.core().requests('swarm.request')).toEqual([]);
+  });
+
+  test('an add or a sign-in is never sent without how main approved it', async () => {
+    const env = await setup();
+    const page = env.tab();
+    const execute = createSwarmCoreExecute(env.coreDeps);
+    const context = { requester: { key: KEY }, signal: new AbortController().signal };
+    for (const [method, params] of [
+      ['swarm_addBatch', ADD],
+      ['swarm_signIn', { nonce: 'k7Xf2Qp9rTz4' }],
+    ]) {
+      for (const approval of [null, undefined, 'rule', '']) {
+        expect(await execute(method, params, KEY, null, { context, approval })).toEqual({
+          error: { code: -32603, message: 'Internal error' },
+        });
+      }
+    }
+    expect(env.core().requests('swarm.request')).toEqual([]);
+    expect(page).toBeTruthy();
   });
 });
 
@@ -720,8 +1098,17 @@ describe('cancel at each step (0015, Deadlines and cancel)', () => {
   test('while a body streams: the stream aborted, and the pool back at 0', async () => {
     const env = await setup();
     let controller;
+    // A feed entry over one chunk: its SOC wraps a root of 5,000 bytes, whose
+    // join streams (#1170: a feed read's only streamed call).
+    const root = Buffer.concat([spanBytes(5000), Buffer.alloc(64, 7)]);
+    const wrapped = wireAddress(root);
+    const soc = feedUpdateAddress(TOPIC, OWNER, 0n);
     env.node.routes.set(
-      `/feeds/${OWNER}/${TOPIC}`,
+      `/chunks/${soc}`,
+      () => new Response(Buffer.concat([Buffer.alloc(97), root]), { status: 200 })
+    );
+    env.node.routes.set(
+      `/bytes/${wrapped}`,
       () =>
         new Response(
           new ReadableStream({
@@ -734,18 +1121,29 @@ describe('cancel at each step (0015, Deadlines and cancel)', () => {
         )
     );
     const page = env.tab();
-    const asked = page.ask('swarm_readFeedEntry', { topic: TOPIC, owner: OWNER });
+    const asked = page.ask('swarm_readFeedEntry', { topic: TOPIC, owner: OWNER, index: 0 });
     const request = await env.swarmRequest();
-    expect(env.opened[0].capture.row).toBe('readFeedEntry_latest');
+    expect(env.opened[0].capture.row).toBe('readFeedEntry_index');
     const ready = env.core().ready(request.id, 'reachable');
     expect((await env.answer(ready)).result).toEqual({ ok: true });
-    const call = env.core().api(request.id, {
-      form: 'feed_latest',
+    const entry = env.core().api(request.id, {
+      form: 'chunk',
       method: 'GET',
-      path: `/feeds/${OWNER}/${TOPIC}`,
+      path: `/chunks/${soc}`,
       query: [],
       headers: [],
-      max_bytes: 5 * KIB * KIB,
+      max_bytes: 4201,
+      stream: false,
+      feed: { owner: OWNER, index: 0 },
+    });
+    expect((await env.answer(entry)).result).toMatchObject({ status: 200 });
+    const call = env.core().api(request.id, {
+      form: 'bytes',
+      method: 'GET',
+      path: `/bytes/${wrapped}`,
+      query: [],
+      headers: [],
+      max_bytes: 5000,
       stream: true,
     });
     expect((await env.answer(call)).result).toMatchObject({ status: 200 });
@@ -774,6 +1172,133 @@ describe('cancel at each step (0015, Deadlines and cancel)', () => {
     const late = env.core().api(request.id, chunkCall(REF));
     expect((await env.answer(late)).error).toMatchObject({ code: 'invalid_argument', data: { rule: 'ended' } });
     expect(env.node.dials).toHaveLength(0);
+  });
+});
+
+describe("main's own refusals and prompt views, before the core (#1157, #647, #991, #1155)", () => {
+  test("a subscription's `history` that is no boolean, or a mailbox on a node known to be another's, is refused before any prompt", async () => {
+    const env = await setup();
+    env.state.messaging = false;
+    const page = env.tab();
+    expect(
+      await page.ask('swarm_subscribe', { kind: 'pss', topic: 'chat', history: 'yes' })
+    ).toEqual({
+      error: {
+        code: -32602,
+        message: 'history must be a boolean',
+        data: { reason: 'invalid_params' },
+      },
+    });
+    // A node that has settled as one Freedom didn't start.
+    mockAnt.bundled = false;
+    try {
+      expect(
+        await page.ask('swarm_subscribe', { kind: 'pss', topic: 'chat', history: true })
+      ).toEqual({
+        error: {
+          code: -32602,
+          message: 'history is not available on this node',
+          data: { reason: 'unsupported_option', option: 'history' },
+        },
+      });
+    } finally {
+      mockAnt.bundled = true;
+    }
+    expect(env.prompts()).toEqual([]);
+    expect(env.core().requests('swarm.request')).toHaveLength(0);
+  });
+
+  test("a page-signed SOC's publish prompt shows its size, and its owner only as the method accepts one", async () => {
+    const env = await setup({ rules: { ...RULES, publish: false } });
+    const page = env.tab();
+    const params = {
+      owner: `0x${OWNER}`,
+      identifier: ID,
+      signature: SIG,
+      data: new Uint8Array([1, 2, 3]),
+    };
+    const first = page.ask('swarm_publishSingleOwnerChunk', params);
+    await until(() => env.prompts().length === 1, 'the publish prompt');
+    expect(env.prompts()[0]).toMatchObject({
+      kind: 'swarm.publish',
+      view: { method: 'swarm_publishSingleOwnerChunk', kind: 'soc', size: 3, owner: `0x${OWNER}` },
+    });
+    env.decide(env.prompts()[0].handle, false);
+    expect((await first).error).toMatchObject({ code: 4001 });
+    page.ask('swarm_publishSingleOwnerChunk', { ...params, owner: 'not an owner' });
+    await until(() => env.prompts().length === 2, 'the second prompt');
+    expect(env.prompts()[1].view).toEqual({
+      method: 'swarm_publishSingleOwnerChunk',
+      kind: 'soc',
+      size: 3,
+    });
+  });
+
+  test('a shared-secrets request main would refuse gets its -32602 before any prompt, and nothing reaches the core', async () => {
+    const env = await setup({ rules: { ...RULES, signing: false } });
+    const page = env.tab();
+    const refused = (message, data) => ({ error: { code: -32602, message, data } });
+    for (const [params, answer] of [
+      [
+        { publicKeys: [] },
+        refused('publicKeys must be a non-empty array', { reason: 'invalid_public_key' }),
+      ],
+      [
+        { publicKeys: new Array(257).fill(PEER) },
+        refused('publicKeys may hold at most 256 keys', {
+          reason: 'payload_too_large',
+          limit: 256,
+          actual: 257,
+        }),
+      ],
+      [
+        { publicKeys: [PEER, `02${'ff'.repeat(32)}`] },
+        refused('public key is not a point on secp256k1', {
+          reason: 'invalid_public_key',
+          index: 1,
+        }),
+      ],
+      [
+        { publicKeys: [PEER], options: { x: 1 } },
+        refused('Unsupported option: x', { reason: 'unsupported_option', option: 'x' }),
+      ],
+    ]) {
+      expect(await page.ask('swarm_deriveSharedSecrets', params)).toEqual(answer);
+    }
+    expect(env.prompts()).toEqual([]);
+    expect(env.core().requests('swarm.request')).toHaveLength(0);
+  });
+
+  test("the encryption key's prompt names the keys as main's check reads them, and a new identity is the site's own next key", async () => {
+    const env = await setup({ rules: { ...RULES, signing: false } });
+    const page = env.tab();
+    const params = { publicKeys: [PEER.slice(2).toUpperCase()] };
+    const asked = page.ask('swarm_deriveSharedSecrets', params);
+    await until(() => env.prompts().length === 1, 'the prompt');
+    const [prompt] = env.prompts();
+    expect(prompt.kind).toBe('swarm.feed');
+    expect(prompt.view).toMatchObject({
+      method: 'swarm_deriveSharedSecrets',
+      mode: 'signing',
+      publicKeys: [PEER],
+      newIdentity: { id: 'app-scoped:site:0', stored: false },
+    });
+    env.decide(prompt.handle, true, { identity: 'app-scoped:site:0' });
+    const request = await env.swarmRequest();
+    // The number the prompt showed, and the page's own params to the core.
+    expect(env.createIdentityAt).toHaveBeenCalledWith(KEY, 0);
+    expect(request.params.approval).toBe('user');
+    expect(readTyped(request.params.params)).toEqual(params);
+    env.core().respond(request.id, typedResult({ sharedSecrets: ['ab'.repeat(32)] }));
+    expect(await asked).toEqual({ result: { sharedSecrets: ['ab'.repeat(32)] } });
+
+    page.ask('swarm_getEncryptionKey', {});
+    await until(() => env.prompts().length === 2, 'the second prompt');
+    expect(env.prompts()[1].view).toMatchObject({
+      method: 'swarm_getEncryptionKey',
+      mode: 'signing',
+    });
+    expect(env.prompts()[1].view.publicKeys).toBeUndefined();
   });
 });
 
@@ -820,8 +1345,9 @@ describe('swarm_unsubscribe never reaches the core (D5)', () => {
     env.registry.unsubscribeDocument.mockImplementationOnce(() => {
       throw Object.assign(new Error('Subscription not found'), { reason: 'subscription_not_found' });
     });
+    // Idempotent (#1157): an id that is already gone is unsubscribed.
     expect(await page.ask('swarm_unsubscribe', { subscriptionId: 's2' })).toEqual({
-      error: { code: -32602, message: 'Subscription not found', data: { reason: 'subscription_not_found' } },
+      result: { unsubscribed: true },
     });
     expect(await page.ask('swarm_unsubscribe', { subscriptionId: '' })).toEqual({
       error: { code: -32602, message: 'subscriptionId is required', data: { reason: 'invalid_params' } },

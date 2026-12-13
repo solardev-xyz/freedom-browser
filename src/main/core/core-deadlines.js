@@ -297,8 +297,11 @@ const METHOD_CLASSES = Object.freeze({
   // them on the core's Swarm backend only (from SWM-7's flip); its own
   // `swarm.publish`, `swarm.stamps` and `swarm.upload_status` go through
   // core/swarm-own-calls.js (SWM-8), `swarm.publish`'s watchdog moved on by
-  // its progress (core/swarm-shell.js).
+  // its progress (core/swarm-shell.js). cored 0.45.0 (#1416, freedom-core
+  // #681): `swarm.describe`, a page's (`page` only) like `swarm.request`,
+  // is main's description of a page's `swarm_addBatch` before its prompt.
   'swarm.request': SWARM,
+  'swarm.describe': SWARM,
   'swarm.body': IDLE,
   'swarm.publish': IDLE,
   'swarm.feed': SWARM,

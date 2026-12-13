@@ -28,9 +28,8 @@
  *   whatever its length, its bytes part k's in the scenario's `parts`
  *   (`partBytes`); a form with a body whose scenario recorded none (an
  *   empty upload) gets the empty `{ base64: '' }`;
- * - **`max_bytes`** as recorded, else the form's whole-reply cap, or B for a
- *   streamed `feed_latest` (the site's `maxBytes`, which the scenarios
- *   don't record);
+ * - **`max_bytes`** as recorded (every streamed `bytes` call records its
+ *   own), else the form's whole-reply cap, or B;
  * - **replies:** a chunk's body inline or from dweb-verify.json's chunk
  *   store (`body_ref`); `bytes_up`'s reference, which the scenarios don't
  *   record, is the root the reference read back (the `feed-wrap-root`

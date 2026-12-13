@@ -69,7 +69,8 @@
  *
  * PRQ-7c: publishing, with its prompt (`swarm.publish`):
  *
- *   - `swarm_publishData`, `swarm_publishFiles`, `swarm_publishChunk`: the
+ *   - `swarm_publishData`, `swarm_publishFiles`, `swarm_publishChunk`,
+ *     `swarm_publishSingleOwnerChunk` (a chunk the page signed itself): the
  *     manifest checked first, as for messaging; a site that isn't
  *     connected is refused; otherwise main prompts (`swarm.publish`, with
  *     main's view of what the page would publish), unless the site's
@@ -96,8 +97,11 @@
  *
  *   - `swarm_createFeed`, `swarm_updateFeed`, `swarm_writeFeedEntry` (the
  *     site's feeds rule) and `swarm_writeSingleOwnerChunk`,
- *     `swarm_getSigningIdentity` (its signing rule): the manifest checked
- *     first; a site that isn't connected is refused. The identity core
+ *     `swarm_getSigningIdentity`, `swarm_getEncryptionKey`,
+ *     `swarm_deriveSharedSecrets` (its signing rule): the manifest checked
+ *     first; a site that isn't connected is refused, and a shared-secrets
+ *     request main would refuse is refused then, before any prompt
+ *     (`shared-secrets-request.js`, main's own check). The identity core
  *     signs with the vault's keys and the prompt shows their owners, so a
  *     locked vault is unlocked first, on main's own prompt (`vault.unlock`).
  *     Then main prompts (`swarm.feed`), unless the site has feed access and
@@ -116,8 +120,60 @@
  *     checks, by the services themselves (`guard(send)`): the guard owns the
  *     write. What a write leaves under the key (a feed's record, its last
  *     reference) is recorded only while the name answers. The signing
- *     identity, which discloses the site's owner, answers keyless once the
+ *     identity, which discloses the site's owner, and the encryption key's
+ *     two, which answer with the site's own key, answer keyless once the
  *     name has moved.
+ *   - A new app-scoped identity is the site's own next key
+ *     (`app-scoped:site:<n>`, #1155): the prompt shows the one the core
+ *     previews, and the user's pick of it creates exactly that number.
+ *
+ * freedom-browser #1187: `swarm_openAct` (served by the core from cored
+ * 0.45.0: freedom-core #668, #669), content a publisher shared with the
+ * node through ACT, with its prompt (`swarm.act`):
+ *
+ *   - the manifest checked first; a site that isn't connected is refused;
+ *     main's own check of the whole request (`describeActRequest`) refuses
+ *     what main would refuse before any prompt, and the prompt shows only
+ *     main's canonical values, never the page's text;
+ *   - the site's grant for that publisher answers, which it never does for
+ *     a tab in Agent custody, read live; otherwise main prompts, one prompt
+ *     at a time per key, so an "always allow" answers the requests queued
+ *     behind it. "Always allow" writes the grant for that publisher only
+ *     (`approval.grant { op: "act" }` under `page`), by main; unticking it
+ *     on the prompt removes one the site held;
+ *   - the open goes to the core with how main approved it (`user` or
+ *     `auto`); for `auto` the core reads the grant and custody again;
+ *   - the content goes out only while the name still answers.
+ *
+ * The storage extension (#1416, served by the core from cored 0.45.0:
+ * freedom-core #680, #681, #683, #684), a site's storage grant, for
+ * `swarm_getStorageOwner`, `swarm_getStorageStatus`, `swarm_addBatch` and
+ * `swarm_signIn`:
+ *
+ *   - the manifest checked first; a site that isn't connected is refused;
+ *   - a site without the storage grant is asked for it (`swarm.storage`,
+ *     grant mode), and main writes it (`approval.grant { op: "storage" }`
+ *     under `page`, the only caller the core takes it from), under the
+ *     key's lock once the name answers again, as for messaging;
+ *   - `swarm_addBatch` is described first by the core (`swarm.describe`:
+ *     the batch as it read it on Gnosis and its claim check), and an add it
+ *     refuses gets its error and no prompt; then main prompts
+ *     (`swarm.storage`, add mode, showing that description), unless the
+ *     site's storage rule answers a re-add of a batch it added before;
+ *   - `swarm_signIn` is prompted for (`swarm.storage`, sign-in mode), unless
+ *     the site's storage rule answers it; the core builds the message for
+ *     the page's own origin and the vault signs it with the Bee wallet, and
+ *     a signed answer resets the vault's auto-lock timer
+ *     (page-swarm-core.js);
+ *   - the rule answers only under a grant held before the request, and
+ *     never for a tab in Agent custody, read live; "Always allow" sets it
+ *     (`approval.grant { op: "flag", flag: "storage" }`), by main;
+ *   - an add and a sign-in go to the core with how main approved them
+ *     (`user` for the prompt, `auto` for the rule), never without: the core
+ *     re-reads the grant, the rule and custody before the claim and the
+ *     signature;
+ *   - what the answer reveals (the node wallet's address, the site's
+ *     batches, a signature) goes out only while the name still answers.
  *
  * With PRQ-7d every window.swarm method is main's: the chrome's route
  * (`swarm:provider-execute`) and its manifest check and decide are gone,
@@ -145,6 +201,16 @@ const SWARM_READ_METHODS = Object.freeze([
 /** PRQ-7b: connecting. */
 const SWARM_CONNECT_METHODS = Object.freeze(['swarm_requestAccess']);
 
+/** freedom-browser #1187: ACT shares, consented per publisher. */
+const SWARM_ACT_METHODS = Object.freeze(['swarm_openAct']);
+// A read its grant answered whose grant went before the node opened the
+// share: main's answer for no grant (handleOpenAct).
+const ACT_NOT_GRANTED = Object.freeze({
+  code: 4100,
+  message: 'The origin is not authorized for this operation',
+  data: Object.freeze({ reason: 'act_not_granted' }),
+});
+
 /** PRQ-7b: messaging. */
 const SWARM_MESSAGING_METHODS = Object.freeze([
   'swarm_getMessagingIdentity',
@@ -159,6 +225,7 @@ const SWARM_PUBLISH_METHODS = Object.freeze([
   'swarm_publishData',
   'swarm_publishFiles',
   'swarm_publishChunk',
+  'swarm_publishSingleOwnerChunk',
   'swarm_getUploadStatus',
 ]);
 
@@ -169,14 +236,35 @@ const SWARM_FEED_METHODS = Object.freeze([
   'swarm_writeFeedEntry',
   'swarm_writeSingleOwnerChunk',
   'swarm_getSigningIdentity',
+  'swarm_getEncryptionKey',
+  'swarm_deriveSharedSecrets',
 ]);
+// The site's own encryption key shares the signing grant and its rule.
 const FEED_RULES = Object.freeze({
   swarm_createFeed: 'feeds',
   swarm_updateFeed: 'feeds',
   swarm_writeFeedEntry: 'feeds',
   swarm_writeSingleOwnerChunk: 'signing',
   swarm_getSigningIdentity: 'signing',
+  swarm_getEncryptionKey: 'signing',
+  swarm_deriveSharedSecrets: 'signing',
 });
+// What discloses the site's own keys' answers: keyless once the name moves.
+const DISCLOSING = new Set([
+  'swarm_getSigningIdentity',
+  'swarm_getEncryptionKey',
+  'swarm_deriveSharedSecrets',
+]);
+
+/** #1416: the storage extension, under the site's storage grant. */
+const SWARM_STORAGE_METHODS = Object.freeze([
+  'swarm_getStorageOwner',
+  'swarm_addBatch',
+  'swarm_getStorageStatus',
+  'swarm_signIn',
+]);
+// The two a prompt or the site's storage rule approves each time.
+const STORAGE_PER_CALL = new Set(['swarm_addBatch', 'swarm_signIn']);
 
 /** Every method main's Swarm dispatcher serves: all of window.swarm's. */
 const SWARM_PAGE_METHODS = Object.freeze([
@@ -185,6 +273,8 @@ const SWARM_PAGE_METHODS = Object.freeze([
   ...SWARM_MESSAGING_METHODS,
   ...SWARM_PUBLISH_METHODS,
   ...SWARM_FEED_METHODS,
+  ...SWARM_ACT_METHODS,
+  ...SWARM_STORAGE_METHODS,
 ]);
 
 // The permission-free ones: the key is a rate, never authority.
@@ -202,7 +292,12 @@ const NO_WAIT = new Set(['swarm_listFeeds']);
 const SEND_METHODS = new Set(['swarm_sendPss', 'swarm_sendGsoc']);
 
 // The uploads a site's publish rule may answer.
-const UPLOAD_METHODS = new Set(['swarm_publishData', 'swarm_publishFiles', 'swarm_publishChunk']);
+const UPLOAD_METHODS = new Set([
+  'swarm_publishData',
+  'swarm_publishFiles',
+  'swarm_publishChunk',
+  'swarm_publishSingleOwnerChunk',
+]);
 
 // The writes that need publishing set up, and the node's reasons that say
 // it isn't (`checkSwarmPreFlight`): a failure for one of them takes the
@@ -258,6 +353,13 @@ const FEED_REJECTED = Object.freeze({ code: 4001, message: 'User rejected feed a
 const UNLOCK_CANCELLED = Object.freeze({ code: 4001, message: 'User cancelled unlock' });
 const USER_REJECTED = Object.freeze({ code: 4001, message: 'User rejected the request' });
 const MANIFEST_UNRESOLVED = Object.freeze({ code: 4900, message: 'Could not refresh this app’s permission manifest' });
+// A site disconnected while its request waited: main's answer once its
+// prompt is done (executeSwarmMethod's notConnected()), and the core's.
+const NO_LONGER_CONNECTED = Object.freeze({
+  code: 4100,
+  message: 'The origin is not authorized for this operation',
+  data: Object.freeze({ reason: 'not_connected' }),
+});
 // As main answers a request Agent custody refuses.
 const AGENT_CUSTODY = Object.freeze({
   code: 4100,
@@ -270,11 +372,32 @@ const RULE_OFF = Object.freeze({
   message: 'The origin is not authorized for this operation',
   data: Object.freeze({ reason: 'not_auto_approved' }),
 });
+// swarm_subscribe's `history` (#1157), refused before any prompt with the
+// answers main's service gives: one that isn't a boolean, and a PSS mailbox
+// on a node known to have none.
+const HISTORY_NOT_BOOLEAN = Object.freeze({
+  code: -32602,
+  message: 'history must be a boolean',
+  data: Object.freeze({ reason: 'invalid_params' }),
+});
+const HISTORY_UNAVAILABLE = Object.freeze({
+  code: -32602,
+  message: 'history is not available on this node',
+  data: Object.freeze({ reason: 'unsupported_option', option: 'history' }),
+});
 const INTERNAL_ERROR_CODE = -32603;
 // The key a keyless document's permission-free reads are rated on.
 const KEYLESS_BUCKET = '';
 
 const error = (base) => ({ error: { ...base, ...(base.data ? { data: { ...base.data } } : {}) } });
+
+// Whether the node may have Ant's PSS mailbox, as swarm_getCapabilities'
+// `pssHistory` says: Freedom's own antd, or, while the node is still
+// starting, one Ant may yet spawn.
+function pssHistoryPossible() {
+  const ant = require('../ant-manager');
+  return ant.isNodeSettled() ? ant.isBundledAntNode() === true : ant.isManagedAntNode() === true;
+}
 
 function failure(err, fallback) {
   const message = typeof err?.message === 'string' && err.message ? err.message : fallback;
@@ -314,8 +437,9 @@ const boundedText = (value, max) =>
  * The publish prompt's view (design 0011, "What a prompt shows"): the method
  * and the kind of upload, main's own; of the page's, the sizes main measured,
  * and its text only as far as each field's bound: a data upload's content
- * type and name, and the first paths of a files upload, each as the method
- * accepts a path.
+ * type and name, the first paths of a files upload, each as the method
+ * accepts a path, and a page-signed chunk's owner, as the method accepts an
+ * owner.
  */
 function publishView(method, params) {
   if (method === 'swarm_publishFiles') {
@@ -333,6 +457,14 @@ function publishView(method, params) {
   }
   const size = payloadBytes(params?.data) ?? 0;
   if (method === 'swarm_publishChunk') return { method, kind: 'chunk', size };
+  if (method === 'swarm_publishSingleOwnerChunk') {
+    // The key the page signed it with, as the method accepts an owner;
+    // Freedom signs nothing.
+    const owner = typeof params?.owner === 'string' ? params.owner.replace(/^0x/, '') : '';
+    const view = { method, kind: 'soc', size };
+    if (/^[0-9a-fA-F]{40}$/.test(owner)) view.owner = `0x${owner}`;
+    return view;
+  }
   const view = { method, kind: 'data', size };
   const contentType = boundedText(params?.contentType, MAX_VIEW_TEXT_BYTES);
   if (contentType !== undefined) view.contentType = contentType;
@@ -340,6 +472,30 @@ function publishView(method, params) {
   if (name !== undefined) view.name = name;
   return view;
 }
+
+// The ACT prompt's view: main's canonical request (describeActRequest),
+// never the page's text.
+function actView(described) {
+  const { request } = described;
+  return {
+    method: 'swarm_openAct',
+    publisher: described.publicKey,
+    address: described.address,
+    granted: described.granted === true,
+    reference: request.reference,
+    historyAddress: request.historyAddress,
+    ...(request.timestamp !== undefined && { timestamp: request.timestamp }),
+    ...(request.path !== undefined && { path: request.path }),
+  };
+}
+
+// The ACT prompt's "Always allow", as the user left it: absent leaves the
+// site's grant as it is.
+const actChoice = (raw) =>
+  Object.keys(raw).every((name) => name === 'alwaysAllow') &&
+  (raw.alwaysAllow === undefined || typeof raw.alwaysAllow === 'boolean')
+    ? { alwaysAllow: raw.alwaysAllow }
+    : null;
 
 // "Always allow", where a prompt offers it, and nothing else.
 const alwaysAllowChoice = (raw) =>
@@ -362,6 +518,64 @@ function messagingView(method, params, grantMode) {
     if (size !== null) view.size = size;
   }
   return view;
+}
+
+const BATCH_HEX = /^[0-9a-f]{64}$/;
+const OWNER_ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+const isByte = (value) => Number.isSafeInteger(value) && value >= 0 && value <= 255;
+const textOrNull = (value) => value === null || typeof value === 'string';
+
+/**
+ * The core's description of an add (`swarm.describe`, freedom-core #681,
+ * main's #1416 `describeAddBatch`), as main's add prompt takes it: its
+ * eleven members, each of its type, or null. What the core read on Gnosis
+ * (owner, depth, size, expiry, whether a quorum or a proof verified it),
+ * whether this site added the batch before, and the relay the page named
+ * as WHATWG's URL reads it, with its host.
+ */
+function storageBatch(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const batch = {
+    batchId: value.batchId,
+    owner: value.owner,
+    depth: value.depth,
+    bucketDepth: value.bucketDepth,
+    immutable: value.immutable,
+    capacityBytes: value.capacityBytes,
+    expiresAt: value.expiresAt,
+    relay: value.relay,
+    relayHost: value.relayHost,
+    verified: value.verified,
+    addedBefore: value.addedBefore,
+  };
+  const ok =
+    typeof batch.batchId === 'string' &&
+    BATCH_HEX.test(batch.batchId) &&
+    typeof batch.owner === 'string' &&
+    OWNER_ADDRESS.test(batch.owner) &&
+    isByte(batch.depth) &&
+    isByte(batch.bucketDepth) &&
+    typeof batch.immutable === 'boolean' &&
+    Number.isSafeInteger(batch.capacityBytes) &&
+    batch.capacityBytes >= 0 &&
+    textOrNull(batch.expiresAt) &&
+    textOrNull(batch.relay) &&
+    textOrNull(batch.relayHost) &&
+    typeof batch.verified === 'boolean' &&
+    typeof batch.addedBefore === 'boolean';
+  return ok ? batch : null;
+}
+
+/**
+ * The storage prompt's view (design 0011, "What a prompt shows"; #1416's
+ * three modes): the method and the mode, main's own; for an add, the core's
+ * description of the batch (`storageBatch`). Nothing of the page's params:
+ * a sign-in's message is the core's, built after the prompt for the page's
+ * own origin.
+ */
+function storageView(method, grantMode, batch = null) {
+  if (grantMode || method !== 'swarm_addBatch') return { method, grantMode };
+  return { method, grantMode, batch };
 }
 
 // A feed name as the methods accept one (`validateFeedName`), or undefined.
@@ -388,8 +602,9 @@ function identityView(identity) {
  * The feed prompt's view (design 0011, "What a prompt shows"): the method
  * and the rule it offers, main's own; the site's publisher identities and
  * their owners, the active one, and a new app-scoped one the user may pick
- * instead, main's own too; and of the page's, the feed's name or the
- * chunk's identifier, only as the method accepts them.
+ * instead, main's own too; and of the page's, the feed's name, the chunk's
+ * identifier or the public keys of a shared-secrets request, only as the
+ * method accepts them.
  */
 function feedView(method, params, state, preview) {
   const view = { method, mode: FEED_RULES[method] };
@@ -398,6 +613,9 @@ function feedView(method, params, state, preview) {
     if (name !== undefined) view.name = name;
   } else if (method === 'swarm_writeSingleOwnerChunk' && typeof params?.identifier === 'string' && IDENTIFIER.test(params.identifier)) {
     view.identifier = params.identifier;
+  } else if (method === 'swarm_deriveSharedSecrets') {
+    // The keys as main's own check of the request reads them.
+    view.publicKeys = params.publicKeys;
   }
   view.identities = (Array.isArray(state?.identities) ? state.identities : []).map(identityView);
   view.newIdentity = identityView({ ...preview, stored: false });
@@ -446,6 +664,15 @@ function defaultDependencies() {
     updateLastUsed: (key, page) => permissions().updateLastUsed(key, { page }),
     hasMessagingGrant: (key) => permissions().hasMessagingGrant(key),
     grantMessaging: (key, page) => permissions().grantMessaging(key, { page }),
+    describeActRequest: (key, params) => permissions().describeActRequest(key, params),
+    hasActGrant: (key, publisher) => permissions().hasActGrant(key, publisher),
+    grantActPublisher: (key, publisher, page) => permissions().grantActPublisher(key, publisher, { page }),
+    revokeActPublisher: (key, publisher, page) => permissions().revokeActPublisher(key, publisher, { page }),
+    hasStorageGrant: (key) => permissions().hasStorageGrant(key),
+    grantStorage: (key, page) => permissions().grantStorage(key, { page }),
+    // The core's `swarm.describe` of an add (page-swarm-core.js, freedom-core
+    // #681), under the request's PageContext.
+    describeAddBatch: (params, key, request) => backend().describeAddBatch(params, key, request),
     getAutoApprove: (key, type) => permissions().getAutoApprove(key, type),
     setAutoApprove: (key, type, enabled, page) => permissions().setAutoApprove(key, type, enabled, { page }),
     lockOrigin: (key, task) => require('../swarm/origin-mutation-lock').withOriginLock(key, task),
@@ -463,7 +690,8 @@ function defaultDependencies() {
     hasFeedGrant: (key) => feeds().coreOps.hasFeedGrant(key),
     identityState: (key) => feeds().coreOps.getOriginIdentityStateWithOwners(key),
     previewIdentity: (key) => feeds().coreOps.previewAppScopedIdentity(key),
-    createIdentityAt: (key, publisherKeyIndex) => feeds().coreOps.createAppScopedIdentityAt(key, publisherKeyIndex, { activate: true }),
+    createIdentityAt: (key, index) =>
+      feeds().coreOps.createAppScopedIdentityAt(key, index, { activate: true }),
     ensureAntWalletIdentity: (key) => feeds().coreOps.ensureAntWalletIdentity(key, { activate: true }),
     activateIdentity: (key, id) => feeds().coreOps.activateIdentity(key, id),
     assertFeedGrantable: (key) => feeds().coreOps.assertFeedGrantable(key),
@@ -495,6 +723,13 @@ function createSwarmDispatchers(deps = {}) {
     updateLastUsed,
     hasMessagingGrant,
     grantMessaging,
+    describeActRequest,
+    hasActGrant,
+    grantActPublisher,
+    revokeActPublisher,
+    hasStorageGrant,
+    grantStorage,
+    describeAddBatch,
     getAutoApprove,
     setAutoApprove,
     lockOrigin,
@@ -563,16 +798,20 @@ function createSwarmDispatchers(deps = {}) {
    * key's lock (as the chrome's writes were), the name checked again inside
    * it, then the document's key, and in the same run the write leaves for
    * the identity core under `page`, with the PageContext read there (design
-   * 0012, APB-3). Resolves false with nothing written, or true once the
-   * core has answered and main has read the key back. A write that fails
+   * 0012, APB-3). Resolves null once the core has answered and main has
+   * read the key back, or the request's refusal with nothing written: the
+   * name or the document's key moved (keyless), or the write answered
+   * false, which each grant write (updateLastUsed, setAutoApprove,
+   * grantMessaging, grantActPublisher) does only for a site without a
+   * connection, disconnected while the request waited. A write that fails
    * rejects.
    */
   function writeUnderKey(context, keyless, write) {
     return lockOrigin(context.requester.key, async () => {
-      if (!(await context.nameHolds(keyless))) return false;
-      if (!context.holdsKey()) return false;
-      await write(context.pageContext());
-      return true;
+      if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+      if (!context.holdsKey()) return error(NO_ADDRESS);
+      if ((await write(context.pageContext())) === false) return error(NO_LONGER_CONNECTED);
+      return null;
     });
   }
 
@@ -707,7 +946,8 @@ function createSwarmDispatchers(deps = {}) {
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
     if (getPermission(key)) {
-      if (!(await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+      const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
     } else {
       const decision = await context.prompt({
         kind: 'swarm.connect',
@@ -716,17 +956,17 @@ function createSwarmDispatchers(deps = {}) {
       });
       if (decision.error) return { error: decision.error };
       if (decision.closed || decision.approve !== true) return error(CONNECT_REJECTED);
-      let written;
+      let refused;
       try {
         // A grant another document of the key wrote meanwhile is kept, with
         // its rules.
-        written = await writeUnderKey(context, keyless, async (page) => {
+        refused = await writeUnderKey(context, keyless, async (page) => {
           if (!getPermission(key)) await grantPermission(key, page);
         });
       } catch (err) {
         return { error: failure(err, 'Failed to save the connection') };
       }
-      if (!written) return error(NO_ADDRESS);
+      if (refused) return refused;
     }
     const out = await executeFor(context, null, 'swarm_requestAccess', {}, key);
     if (!out.error && !connectedBefore) context.afterAnswer(() => announce(context, 'connect'));
@@ -778,6 +1018,24 @@ function createSwarmDispatchers(deps = {}) {
     const { requester, method, params } = context;
     const key = requester.key;
     if (!key) return error(NO_ADDRESS);
+    // A malformed `history`, or a PSS mailbox on a node without one, is
+    // refused before the manifest check and any prompt, so it can't leave a
+    // grant behind (#1157); the service refuses both too. Only a valid kind
+    // is refused for `history`, since the service checks `kind` first. A
+    // node still starting may turn out to have the mailbox: the request goes
+    // on, and the service decides once it has settled.
+    if (method === 'swarm_subscribe' && params && typeof params === 'object') {
+      const { kind, history } = params;
+      if (
+        (kind === 'pss' || kind === 'gsoc') &&
+        history !== undefined &&
+        typeof history !== 'boolean'
+      ) {
+        return error(HISTORY_NOT_BOOLEAN);
+      }
+      if (kind === 'pss' && history === true && !pssHistoryPossible())
+        return error(HISTORY_UNAVAILABLE);
+    }
     const keyless = { keyless: error(NO_ADDRESS) };
     // A send that went out after a passing check answers as sent, even if
     // the name moves afterwards: the message is on the network for the
@@ -803,13 +1061,13 @@ function createSwarmDispatchers(deps = {}) {
       });
       if (decision.error) return { error: decision.error };
       if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
-      let written;
+      let refused;
       try {
-        written = await writeUnderKey(context, nameCheck, (page) => grantMessaging(key, page));
+        refused = await writeUnderKey(context, nameCheck, (page) => grantMessaging(key, page));
       } catch (err) {
         return { error: failure(err, 'Failed to save messaging access') };
       }
-      if (!written) return error(NO_ADDRESS);
+      if (refused) return refused;
     } else if (isSend && !ruled) {
       const decision = await context.prompt({
         kind: 'swarm.messaging',
@@ -820,18 +1078,19 @@ function createSwarmDispatchers(deps = {}) {
       if (decision.error) return { error: decision.error };
       if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
       if (decision.choices.alwaysAllow) {
-        let written;
+        let refused;
         try {
-          written = await writeUnderKey(context, nameCheck, (page) => setAutoApprove(key, 'messaging', true, page));
+          refused = await writeUnderKey(context, nameCheck, (page) => setAutoApprove(key, 'messaging', true, page));
         } catch (err) {
           return { error: failure(err, 'Failed to save the messaging rule') };
         }
-        if (!written) return error(NO_ADDRESS);
+        if (refused) return refused;
       }
     }
     // The site's last use, as the chrome marked it before each call.
     try {
-      if (!(await writeUnderKey(context, nameCheck, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+      const refused = await writeUnderKey(context, nameCheck, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
     } catch {
       // The request stands; the timestamp didn't change.
     }
@@ -852,6 +1111,129 @@ function createSwarmDispatchers(deps = {}) {
       }
       return error(NO_ADDRESS);
     }
+    return out;
+  }
+
+  // key -> the tail of its ACT consents: one prompt at a time per key.
+  const actConsents = new Map();
+
+  /**
+   * `swarm_openAct` (#1187): the manifest, the connection, main's own check
+   * of the request, then the site's grant for that publisher or main's
+   * prompt, and the content only while the name still answers.
+   */
+  async function act(context) {
+    const { requester, method, params } = context;
+    const key = requester.key;
+    if (!key) return error(NO_ADDRESS);
+    // What it opens is the user's: keyless once the name moves.
+    const keyless = { keyless: error(NO_ADDRESS) };
+    if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+    const manifest = await manifestFresh(context, keyless, false);
+    if (manifest.error) return { error: manifest.error };
+    if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+    if (!getPermission(key)) return error(NOT_CONNECTED);
+    const previous = actConsents.get(key) || Promise.resolve();
+    let release;
+    const tail = previous.then(
+      () =>
+        new Promise((resolve) => {
+          release = resolve;
+        })
+    );
+    actConsents.set(key, tail);
+    let ruled;
+    let publisher;
+    try {
+      await previous;
+      // Main's own check, before any prompt: a request main would refuse
+      // gets main's -32602.
+      const described = describeActRequest(key, params);
+      if (!described.valid) {
+        return {
+          error: {
+            code: -32602,
+            message: described.message,
+            data: { reason: described.reason, ...(described.option && { option: described.option }) },
+          },
+        };
+      }
+      publisher = described.publicKey;
+      // The grant answers only outside Agent custody, read live now; the
+      // core reads both again before the node opens the share.
+      ruled = described.granted && !custody(requester.guest);
+      if (!ruled) {
+        // A rejection carries the box too: unticked, it removes the grant.
+        const decision = await context.prompt({
+          kind: 'swarm.act',
+          view: actView(described),
+          choices: actChoice,
+          rejectChoices: actChoice,
+        });
+        if (decision.error) return { error: decision.error };
+        const approved = !decision.closed && decision.approve === true;
+        const keep = decision.choices?.alwaysAllow;
+        // A rejection never turns the grant on; unticking still removes it.
+        // A grant on a site disconnected meanwhile answers false (main's
+        // `notConnected()`); a grant gone before the untick, the connection's
+        // with it, is what the box asked for.
+        const change =
+          keep === true && !described.granted && approved
+            ? (page) => grantActPublisher(key, described.publicKey, page)
+            : keep === false && described.granted
+              ? async (page) => {
+                  await revokeActPublisher(key, described.publicKey, page);
+                }
+              : null;
+        if (change) {
+          let refused = null;
+          try {
+            refused = await writeUnderKey(context, keyless, change);
+          } catch (err) {
+            if (approved) return { error: failure(err, 'Failed to save the ACT rule') };
+          }
+          if (refused) return refused;
+        }
+        if (!approved) return error(USER_REJECTED);
+      }
+    } finally {
+      release?.();
+      if (actConsents.get(key) === tail) actConsents.delete(key);
+    }
+    // The site's last use, as the chrome marked it before each call.
+    try {
+      const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
+    } catch {
+      // The request stands; the timestamp didn't change.
+    }
+    // The read's guard (`meta.page.effect`), after the request's last wait:
+    // the name, the site's connection, then, for a request the grant
+    // answered, Agent custody and that grant, read live, then the document's
+    // key, and the read in the same run. A prompt's request is the user's
+    // one answer: no custody, no grant, but no read for a site disconnected
+    // since.
+    const effect = async (run) => {
+      if (!(await context.nameHolds(keyless))) return { refused: error(NO_ADDRESS).error };
+      if (!getPermission(key)) return { refused: error(NO_LONGER_CONNECTED).error };
+      if (ruled && custody(requester.guest)) return { refused: error(AGENT_CUSTODY).error };
+      if (ruled && hasActGrant(key, publisher) !== true) return { refused: error(ACT_NOT_GRANTED).error };
+      if (!context.holdsKey()) return { refused: error(NO_ADDRESS).error };
+      return { value: await run() };
+    };
+    // The connection, read live as the request leaves for the core, in the
+    // same run: where main reads it after its prompt (executeSwarmMethod's
+    // `notConnected()`, before handleOpenAct). The core's read takes the
+    // user's answer as the consent and reads no connection for it, so a
+    // site disconnected while the prompt waited is refused here.
+    if (!getPermission(key)) return error(NO_LONGER_CONNECTED);
+    const out = await executeFor(context, ruled ? 'auto' : 'user', method, params, key, {
+      page: { document: documentKeyOf(requester), effect, signal: context.signal },
+    });
+    if (out.error) return out;
+    // After the node's wait: what the share holds goes out only while the
+    // name still answers.
+    if (!(await context.nameHolds(keyless)) || !context.holdsKey()) return error(NO_ADDRESS);
     return out;
   }
 
@@ -888,18 +1270,19 @@ function createSwarmDispatchers(deps = {}) {
       if (decision.error) return { error: decision.error };
       if (decision.closed || decision.approve !== true) return error(PUBLISH_REJECTED);
       if (decision.choices.alwaysAllow) {
-        let written;
+        let refused;
         try {
-          written = await writeUnderKey(context, nameCheck, (page) => setAutoApprove(key, 'publish', true, page));
+          refused = await writeUnderKey(context, nameCheck, (page) => setAutoApprove(key, 'publish', true, page));
         } catch (err) {
           return { error: failure(err, 'Failed to save the publish rule') };
         }
-        if (!written) return error(NO_ADDRESS);
+        if (refused) return refused;
       }
     }
     // The site's last use, as the chrome marked it before each call.
     try {
-      if (!(await writeUnderKey(context, nameCheck, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+      const refused = await writeUnderKey(context, nameCheck, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
     } catch {
       // The request stands; the timestamp didn't change.
     }
@@ -934,13 +1317,127 @@ function createSwarmDispatchers(deps = {}) {
     if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
     if (!getPermission(key)) return error(NOT_CONNECTED);
     try {
-      if (!(await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+      const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
     } catch {
       // The request stands; the timestamp didn't change.
     }
     // From here to the read of the tag's owner, one run.
     if (!context.holdsKey()) return error(NO_ADDRESS);
     const out = await executeFor(context, null, method, params, key);
+    if (!(await context.nameHolds(keyless)) || !context.holdsKey()) return error(NO_ADDRESS);
+    return out;
+  }
+
+  /**
+   * The storage extension (#1416): the manifest, the connection, then the
+   * storage grant or main's grant prompt; for an add, the core's
+   * description and the add's prompt, or the site's rule for a re-add; for
+   * a sign-in, its prompt or the rule; and the answer only while the name
+   * still answers.
+   */
+  async function storage(context) {
+    const { requester, method, params } = context;
+    const key = requester.key;
+    if (!key) return error(NO_ADDRESS);
+    // The node wallet's address, the site's batches and a sign-in for its
+    // origin are the user's: keyless once the name moves.
+    const keyless = { keyless: error(NO_ADDRESS) };
+    if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+    const manifest = await manifestFresh(context, keyless, false);
+    if (manifest.error) return { error: manifest.error };
+    if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+    if (!getPermission(key)) return error(NOT_CONNECTED);
+    const perCall = STORAGE_PER_CALL.has(method);
+    // A grant held before this request is the only one a rule may answer
+    // under, as main's renderer had it: a fresh grant always asks, and the
+    // grant's prompt grants access alone.
+    const heldBefore = hasStorageGrant(key) === true;
+    if (!heldBefore) {
+      const decision = await context.prompt({
+        kind: 'swarm.storage',
+        view: storageView(method, true),
+        choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
+      });
+      if (decision.error) return { error: decision.error };
+      if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
+      let refused;
+      try {
+        refused = await writeUnderKey(context, keyless, (page) => grantStorage(key, page));
+      } catch (err) {
+        return { error: failure(err, 'Failed to save storage access') };
+      }
+      if (refused) return refused;
+    }
+    let ruled = false;
+    if (perCall) {
+      let batch = null;
+      if (method === 'swarm_addBatch') {
+        // The core's own reading of the batch and its claim check, before
+        // any per-call prompt: a request it refuses gets its error and no
+        // prompt, and the prompt shows the reading, never the page's text
+        // but the relay's host.
+        let described;
+        try {
+          described = await describeAddBatch(params, key, { context });
+        } catch (err) {
+          return { error: failure(err, 'Could not read the batch') };
+        }
+        if (described?.error) return { error: described.error };
+        batch = storageBatch(described?.result);
+        if (!batch) return { error: { code: INTERNAL_ERROR_CODE, message: 'Could not read the batch' } };
+        if (!(await context.nameHolds(keyless))) return error(NO_ADDRESS);
+      }
+      // The rule answers a sign-in, and an add only of a batch this site
+      // added before (a new relay, a retry): a first add always asks. Only
+      // outside Agent custody, read live now; a request that goes to its
+      // prompt keeps it, whatever custody does next.
+      ruled =
+        heldBefore &&
+        (batch === null || batch.addedBefore === true) &&
+        getAutoApprove(key, 'storage') === true &&
+        !custody(requester.guest);
+      if (!ruled) {
+        const decision = await context.prompt({
+          kind: 'swarm.storage',
+          view: storageView(method, false, batch),
+          // "Always allow", the prompt's one choice.
+          choices: alwaysAllowChoice,
+        });
+        if (decision.error) return { error: decision.error };
+        if (decision.closed || decision.approve !== true) return error(USER_REJECTED);
+        if (decision.choices.alwaysAllow) {
+          let refused;
+          try {
+            refused = await writeUnderKey(context, keyless, (page) => setAutoApprove(key, 'storage', true, page));
+          } catch (err) {
+            return { error: failure(err, 'Failed to save the storage rule') };
+          }
+          if (refused) return refused;
+        }
+      }
+    }
+    // The site's last use, as the chrome marked it before each call.
+    try {
+      const refused = await writeUnderKey(context, keyless, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
+    } catch {
+      // The request stands; the timestamp didn't change.
+    }
+    const page = { document: documentKeyOf(requester) };
+    if (perCall) {
+      // An add's claim and the node's adoption, and a sign-in's signature,
+      // after the request's last wait: the name, custody and the rule for a
+      // request the rule answered, and the document's key.
+      page.effect = (run) => guardEffect(context, keyless, ruled ? 'storage' : null, run);
+      page.signal = context.signal;
+    }
+    // An add and a sign-in always say how main approved them: the core
+    // refuses either without it.
+    const out = await executeFor(context, perCall ? (ruled ? 'auto' : 'user') : null, method, params, key, { page });
+    if (out.error) return out;
+    // After the core's wait: what it reveals goes out only while the name
+    // still answers.
     if (!(await context.nameHolds(keyless)) || !context.holdsKey()) return error(NO_ADDRESS);
     return out;
   }
@@ -967,7 +1464,7 @@ function createSwarmDispatchers(deps = {}) {
   function grantFeedIdentity(key, picked, view, preview) {
     let chosen;
     if (picked === 'bee-wallet') chosen = ensureAntWalletIdentity(key);
-    else if (picked === view.newIdentity.id) chosen = createIdentityAt(key, preview.publisherKeyIndex);
+    else if (picked === view.newIdentity.id) chosen = createIdentityAt(key, preview.siteKey.index);
     else chosen = activateIdentity(key, picked);
     return andThen(chosen, () =>
       andThen(assertFeedGrantable(key), () =>
@@ -988,8 +1485,9 @@ function createSwarmDispatchers(deps = {}) {
     const rule = FEED_RULES[method];
     // A write that went out after a passing check answers as written, even
     // if the name moves afterwards, as an upload does. The signing identity
-    // discloses the site's owner, so it answers keyless then.
-    const discloses = method === 'swarm_getSigningIdentity';
+    // discloses the site's owner, and the encryption key's answers the
+    // site's own key, so they answer keyless then.
+    const discloses = DISCLOSING.has(method);
     const keyless = { keyless: error(NO_ADDRESS) };
     const nameCheck = discloses ? keyless : {};
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
@@ -997,6 +1495,24 @@ function createSwarmDispatchers(deps = {}) {
     if (manifest.error) return { error: manifest.error };
     if (!(await context.nameHolds(nameCheck))) return error(NO_ADDRESS);
     if (!getPermission(key)) return error(NOT_CONNECTED);
+    // A shared-secrets request main would refuse gets its -32602 and no
+    // prompt: the user is never asked to approve one that can't succeed.
+    let promptParams = params;
+    if (method === 'swarm_deriveSharedSecrets') {
+      const checked = require('../swarm/shared-secrets-request').validateSharedSecretsRequest(
+        params
+      );
+      if (!checked.ok) {
+        return {
+          error: {
+            code: -32602,
+            message: checked.message,
+            data: { reason: checked.reason, ...checked.data },
+          },
+        };
+      }
+      promptParams = { publicKeys: checked.value.publicKeys };
+    }
     // A standing rule is chosen only for a site with feed access and outside
     // Agent custody, read live now. A request that goes to its prompt keeps
     // it, whatever custody does next; one the rule answers reads custody
@@ -1025,7 +1541,7 @@ function createSwarmDispatchers(deps = {}) {
         let preview;
         try {
           preview = await previewIdentity(key);
-          view = feedView(method, params, await identityState(key), preview);
+          view = feedView(method, promptParams, await identityState(key), preview);
         } catch (err) {
           return { error: failure(err, 'Failed to load publisher identities') };
         }
@@ -1033,24 +1549,26 @@ function createSwarmDispatchers(deps = {}) {
         const decision = await context.prompt({ kind: 'swarm.feed', view, choices: feedChoices(view) });
         if (decision.error) return { error: decision.error };
         if (decision.closed || decision.approve !== true) return error(FEED_REJECTED);
-        let written;
+        let refused;
         try {
-          written = await writeUnderKey(context, nameCheck, async (page) => {
+          refused = await writeUnderKey(context, nameCheck, async (page) => {
             const granting = grantFeedIdentity(key, decision.choices.identity, view, preview);
             if (isThenable(granting)) await granting;
-            if (decision.choices.alwaysAllow) await setAutoApprove(key, rule, true, page);
+            if (decision.choices.alwaysAllow) return setAutoApprove(key, rule, true, page);
+            return true;
           });
         } catch (err) {
           if (err?.code === 'identity_taken' && shown < MAX_FEED_PROMPTS) continue;
           return { error: failure(err, 'Failed to set feed identity') };
         }
-        if (!written) return error(NO_ADDRESS);
+        if (refused) return refused;
         break;
       }
     }
     // The site's last use, as the chrome marked it before each call.
     try {
-      if (!(await writeUnderKey(context, nameCheck, (page) => updateLastUsed(key, page)))) return error(NO_ADDRESS);
+      const refused = await writeUnderKey(context, nameCheck, (page) => updateLastUsed(key, page));
+      if (refused) return refused;
     } catch {
       // The request stands; the timestamp didn't change.
     }
@@ -1108,6 +1626,8 @@ function createSwarmDispatchers(deps = {}) {
     dispatchers[`swarm:${method}`] = serve(UPLOAD_METHODS.has(method) ? publish : uploadStatus);
   }
   for (const method of SWARM_FEED_METHODS) dispatchers[`swarm:${method}`] = serve(feed);
+  for (const method of SWARM_ACT_METHODS) dispatchers[`swarm:${method}`] = serve(act);
+  for (const method of SWARM_STORAGE_METHODS) dispatchers[`swarm:${method}`] = serve(storage);
   return dispatchers;
 }
 
@@ -1146,6 +1666,8 @@ module.exports = {
   SWARM_MESSAGING_METHODS,
   SWARM_PUBLISH_METHODS,
   SWARM_FEED_METHODS,
+  SWARM_ACT_METHODS,
+  SWARM_STORAGE_METHODS,
   SWARM_PAGE_METHODS,
   createSwarmDispatchers,
   registerSwarmPageEvents,

@@ -33,6 +33,9 @@ jest.mock('./core-process', () => ({ getCoreClient: jest.fn(() => null) }));
 jest.mock('../identity-manager', () => ({
   getBeeWalletAddress: async () => '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0',
   getPublisherAddress: async (index) => `0x${String(index + 1).padStart(40, '0')}`,
+  // A site's own key number n (#1155): its own address, one per site and n.
+  getSitePublisherAddress: async (site, index) =>
+    `0x${Buffer.from(`${site}#${index}`).toString('hex').slice(0, 40).padEnd(40, '0')}`,
   getDerivedWallets: () => [],
 }));
 
@@ -201,8 +204,8 @@ describe('the ops, as the core defines them', () => {
 describe('sending', () => {
   // Design 0015, D13 and Budgets: the ops that take a place in the swarm
   // thread's gate may wait 60 s for it and its base (and `check` 60 s for
-  // its fetch's charge, then 60 s for the fetch); the rest are answered at
-  // once. The methods stay deadline-less (D5): only main's watchdog moves.
+  // each fetch's charge, then 60 s for the fetch, for each of its two files,
+  // #1160); the rest are answered at once. The methods stay deadline-less (D5): only main's watchdog moves.
   test('each op has its watchdog: D13 waits in turn plus the margin where it takes a place, else immediate', () => {
     expect(swarmStores.STORE_WAIT_MS).toBe(60_000);
     const gated = {};
@@ -221,7 +224,7 @@ describe('sending', () => {
       'swarm.identities activate-feed-identity': 75_000,
       'swarm.identities getOriginIdentityStateWithOwners': 75_000,
       'swarm.identities previewAppScopedIdentity': 75_000,
-      'swarm.manifest check': 195_000,
+      'swarm.manifest check': 315_000,
     });
     expect(() => storeWatchdogMs('swarm.history', 'drop')).toThrow(TypeError);
     expect(() => storeWatchdogMs('swarm.feed', 'list')).toThrow(TypeError);
@@ -236,7 +239,7 @@ describe('sending', () => {
     await stores.identities('getOriginIdentityStateWithOwners', { key: 'k' });
     await stores.manifest('check', { key: 'k', url: 'bzz://a/' });
     expect(sent.map(({ options }) => options.watchdogMs)).toEqual([
-      15_000, 15_000, 15_000, 75_000, 195_000,
+      15_000, 15_000, 15_000, 75_000, 315_000,
     ]);
     sent.splice(3);
     expect(sent.map(({ method, context }) => [method, context])).toEqual([
@@ -481,8 +484,9 @@ describe('the simulated core, on the reference modules', () => {
       index: 0,
       options: { activate: true },
     });
-    // createAppScopedIdentityAt's own answer: the site's entry.
-    expect(created).toMatchObject({ activeIdentityId: 'app-scoped:0', publisherKeyIndex: 0 });
+    // createAppScopedIdentityAt's own answer: the site's entry, its new
+    // identity the site's own key number 0 (#1155).
+    expect(created).toMatchObject({ activeIdentityId: 'app-scoped:site:0', publisherKeyIndex: null });
     expect(await sim.stores.identities('grantFeedAccess', { key })).toBeUndefined();
     expect(await sim.stores.identities('hasFeedGrant', { key })).toBe(true);
     const state = await sim.stores.identities(
@@ -492,15 +496,15 @@ describe('the simulated core, on the reference modules', () => {
     );
     expect(state).toMatchObject({
       origin: key,
-      activeIdentityId: 'app-scoped:0',
+      activeIdentityId: 'app-scoped:site:0',
       feedGranted: true,
     });
-    expect(state.identities.find((i) => i.id === 'app-scoped:0').owner).toBe(
-      `0x${'1'.padStart(40, '0')}`
+    expect(state.identities.find((i) => i.id === 'app-scoped:site:0').owner).toBe(
+      `0x${Buffer.from(`${key}#0`).toString('hex').slice(0, 40).padEnd(40, '0')}`
     );
     const file = JSON.parse(fs.readFileSync(path.join(root, 'swarm-feeds.json'), 'utf8'));
     expect(file.origins[key]).toMatchObject({
-      activeIdentityId: 'app-scoped:0',
+      activeIdentityId: 'app-scoped:site:0',
       feedGranted: true,
     });
     expect(sim.references().feeds.getOriginEntry(key).feedGranted).toBe(true);
@@ -632,7 +636,12 @@ describe('the simulated core, on the reference modules', () => {
     expect(asked).toEqual([]);
     const consent = await sim.stores.manifest('check', { key, url, eager: true });
     // `for` names the check's envelope ID: the requests before it took 1.
-    expect(asked).toEqual([{ for: 2, url: `${key}/freedom-manifest.json` }]);
+    // `swarm-manifest.json` first (#1160): its body's schema is the old
+    // file's, so it is invalid, and `freedom-manifest.json` answers.
+    expect(asked).toEqual([
+      { for: 2, url: `${key}/swarm-manifest.json` },
+      { for: 2, url: `${key}/freedom-manifest.json` },
+    ]);
     expect(consent).toMatchObject({ kind: 'consent', token: expect.any(String) });
     expect(consent.model).toMatchObject({ origin: key, name: 'Freedom Notes' });
     const refused = await sim.stores.manifest('decide', {

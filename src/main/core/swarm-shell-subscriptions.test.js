@@ -155,7 +155,7 @@ describe('through the client: question 4 and D16', () => {
 
   /** Asks `shell.swarm_subscribe`, and lets its socket establish once it is made. */
   async function opened(parent, key = TOPIC_HEX, kind = 'pss') {
-    const ask = core.ask('shell.swarm_subscribe', { for: parent.id, kind, key });
+    const ask = core.ask('shell.swarm_subscribe', { for: parent.id, kind, key, history: false });
     await until(() => WebSocketSpy.mock.calls.length > 0, 'the socket');
     FakeWebSocket.made[0].open();
     await until(() => core.reply(ask), 'the subscribe answer', 3000);
@@ -214,7 +214,12 @@ describe('through the client: question 4 and D16', () => {
     const { parent, ready } = await readyParent();
     expect(ready.result).toEqual({ ok: true });
     proxy = 'PROXY proxy.example:8080';
-    const ask = core.ask('shell.swarm_subscribe', { for: parent.id, kind: 'pss', key: TOPIC_HEX });
+    const ask = core.ask('shell.swarm_subscribe', {
+      for: parent.id,
+      kind: 'pss',
+      key: TOPIC_HEX,
+      history: false,
+    });
     await until(() => core.reply(ask), 'the subscribe answer');
     expect(core.reply(ask).result).toEqual({
       failed: { reason: 'proxy-or-tor', message: 'Node not available: proxy-or-tor' },
@@ -228,7 +233,12 @@ describe('through the client: question 4 and D16', () => {
     const { parent, ready } = await readyParent();
     expect(ready.result).toEqual({ ok: true });
     mockRegistry.url = 'https://other.example';
-    const ask = core.ask('shell.swarm_subscribe', { for: parent.id, kind: 'pss', key: TOPIC_HEX });
+    const ask = core.ask('shell.swarm_subscribe', {
+      for: parent.id,
+      kind: 'pss',
+      key: TOPIC_HEX,
+      history: false,
+    });
     await until(() => core.reply(ask), 'the subscribe answer');
     expect(core.reply(ask).result).toEqual({
       failed: { reason: 'subscription_cancelled', message: 'The Swarm node changed before the subscription opened' },
@@ -252,7 +262,12 @@ describe('through the client: question 4 and D16', () => {
 
   test("D16's late { id }: the core's cancel while it opens closes it, and only `cancelled` goes", async () => {
     const { parent } = await readyParent();
-    const ask = core.ask('shell.swarm_subscribe', { for: parent.id, kind: 'pss', key: TOPIC_HEX });
+    const ask = core.ask('shell.swarm_subscribe', {
+      for: parent.id,
+      kind: 'pss',
+      key: TOPIC_HEX,
+      history: false,
+    });
     await until(() => WebSocketSpy.mock.calls.length > 0, 'the socket');
     core.cancel(ask);
     await until(() => core.reply(ask), 'the cancel answer');
@@ -269,7 +284,12 @@ describe('through the client: question 4 and D16', () => {
   test("D16's late { id }: the parent's end while it opens closes it; the answer waits for the core's cancel", async () => {
     const controller = new AbortController();
     const { parent } = await readyParent({ capture: { signal: controller.signal } });
-    const ask = core.ask('shell.swarm_subscribe', { for: parent.id, kind: 'pss', key: TOPIC_HEX });
+    const ask = core.ask('shell.swarm_subscribe', {
+      for: parent.id,
+      kind: 'pss',
+      key: TOPIC_HEX,
+      history: false,
+    });
     await until(() => WebSocketSpy.mock.calls.length > 0, 'the socket');
     controller.abort();
     await until(() => FakeWebSocket.made[0].closed.length > 0, 'the close');
@@ -368,11 +388,11 @@ describe('the readers and the rules (direct)', () => {
   test.each([
     ['not an object', null],
     ['a member missing', { for: 1, kind: 'pss' }],
-    ['an unknown member', { for: 1, kind: 'pss', key: TOPIC_HEX, x: 1 }],
-    ['no ID', { for: 0, kind: 'pss', key: TOPIC_HEX }],
-    ['another kind', { for: 1, kind: 'feed', key: TOPIC_HEX }],
-    ['a key in capitals', { for: 1, kind: 'pss', key: TOPIC_HEX.toUpperCase() }],
-    ['a short key', { for: 1, kind: 'pss', key: 'ab' }],
+    ['an unknown member', { for: 1, kind: 'pss', key: TOPIC_HEX, history: false, x: 1 }],
+    ['no ID', { for: 0, kind: 'pss', key: TOPIC_HEX, history: false }],
+    ['another kind', { for: 1, kind: 'feed', key: TOPIC_HEX, history: false }],
+    ['a key in capitals', { for: 1, kind: 'pss', key: TOPIC_HEX.toUpperCase(), history: false }],
+    ['a short key', { for: 1, kind: 'pss', key: 'ab', history: false }],
   ])('shell.swarm_subscribe read strictly: %s is form', async (_label, params) => {
     expect(await outcome(shell().subscribe(params, ctx()))).toEqual({ rule: 'form' });
   });
@@ -380,26 +400,50 @@ describe('the readers and the rules (direct)', () => {
   test('the rules: ended, form, order, value, count', async () => {
     const s = shell();
     // A parent never sent: a core fault.
-    expect(await outcome(s.subscribe({ for: 999_999, kind: 'pss', key: TOPIC_HEX }, ctx()))).toEqual({ rule: 'ended' });
+    expect(
+      await outcome(
+        s.subscribe({ for: 999_999, kind: 'pss', key: TOPIC_HEX, history: false }, ctx())
+      )
+    ).toEqual({ rule: 'ended' });
     // Another row's parent.
     const chunk = parent(s, 'readChunk', { reference: ADDRESS });
-    expect(await outcome(s.subscribe({ for: chunk, kind: 'pss', key: TOPIC_HEX }, ctx()))).toEqual({ rule: 'form' });
+    expect(
+      await outcome(s.subscribe({ for: chunk, kind: 'pss', key: TOPIC_HEX, history: false }, ctx()))
+    ).toEqual({ rule: 'form' });
     // Before its ready check, or after one that failed.
     const early = parent(s);
-    expect(await outcome(s.subscribe({ for: early, kind: 'pss', key: TOPIC_HEX }, ctx()))).toEqual({ rule: 'order' });
+    expect(
+      await outcome(s.subscribe({ for: early, kind: 'pss', key: TOPIC_HEX, history: false }, ctx()))
+    ).toEqual({ rule: 'order' });
     const refusing = shell({ subscribeCheck: async () => 'proxy-or-tor' });
     const refused = parent(refusing);
     expect(await refusing.ready({ for: refused, check: 'subscribe' }, ctx())).toEqual({ ok: false, reason: 'proxy-or-tor' });
-    expect(await outcome(refusing.subscribe({ for: refused, kind: 'pss', key: TOPIC_HEX }, ctx()))).toEqual({ rule: 'order' });
+    expect(
+      await outcome(
+        refusing.subscribe({ for: refused, kind: 'pss', key: TOPIC_HEX, history: false }, ctx())
+      )
+    ).toEqual({ rule: 'order' });
     // Another kind, or another key than the params give.
     const pssKind = await readied(s);
-    expect(await outcome(s.subscribe({ for: pssKind, kind: 'gsoc', key: TOPIC_HEX }, ctx()))).toEqual({ rule: 'value' });
+    expect(
+      await outcome(
+        s.subscribe({ for: pssKind, kind: 'gsoc', key: TOPIC_HEX, history: false }, ctx())
+      )
+    ).toEqual({ rule: 'value' });
     const pssKey = await readied(s);
-    expect(await outcome(s.subscribe({ for: pssKey, kind: 'pss', key: ADDRESS }, ctx()))).toEqual({ rule: 'value' });
+    expect(
+      await outcome(s.subscribe({ for: pssKey, kind: 'pss', key: ADDRESS, history: false }, ctx()))
+    ).toEqual({ rule: 'value' });
     const gsoc = await readied(s, { kind: 'gsoc', address: ADDRESS.toUpperCase() });
-    expect(await outcome(s.subscribe({ for: gsoc, kind: 'gsoc', key: 'cd'.repeat(32) }, ctx()))).toEqual({ rule: 'value' });
+    expect(
+      await outcome(
+        s.subscribe({ for: gsoc, kind: 'gsoc', key: 'cd'.repeat(32), history: false }, ctx())
+      )
+    ).toEqual({ rule: 'value' });
     // A refused parent refuses what follows.
-    expect(await outcome(s.subscribe({ for: gsoc, kind: 'gsoc', key: ADDRESS }, ctx()))).toEqual({ rule: 'ended' });
+    expect(
+      await outcome(s.subscribe({ for: gsoc, kind: 'gsoc', key: ADDRESS, history: false }, ctx()))
+    ).toEqual({ rule: 'ended' });
   });
 
   test('once: a second shell.swarm_subscribe is count', async () => {
@@ -414,7 +458,9 @@ describe('the readers and the rules (direct)', () => {
     };
     const s = shell({ subscriptions: () => subscriptions });
     const gsoc = await readied(s, { kind: 'gsoc', address: ADDRESS.toUpperCase() });
-    expect(await outcome(s.subscribe({ for: gsoc, kind: 'gsoc', key: ADDRESS }, ctx()))).toEqual({ result: { id: 's1' } });
+    expect(
+      await outcome(s.subscribe({ for: gsoc, kind: 'gsoc', key: ADDRESS, history: false }, ctx()))
+    ).toEqual({ result: { id: 's1' } });
     expect(opens[0]).toMatchObject({
       origin: KEY,
       document: '7:1',
@@ -424,10 +470,16 @@ describe('the readers and the rules (direct)', () => {
       opener: 'core:1',
       signal: expect.any(AbortSignal),
     });
-    expect(await outcome(s.subscribe({ for: gsoc, kind: 'gsoc', key: ADDRESS }, ctx()))).toEqual({ rule: 'count' });
+    expect(
+      await outcome(s.subscribe({ for: gsoc, kind: 'gsoc', key: ADDRESS, history: false }, ctx()))
+    ).toEqual({ rule: 'count' });
     // A GSOC topic's key is the core's mined address, which main takes.
     const topic = await readied(s, { kind: 'gsoc', topic: TOPIC });
-    expect(await outcome(s.subscribe({ for: topic, kind: 'gsoc', key: 'ef'.repeat(32) }, ctx()))).toEqual({ result: { id: 's2' } });
+    expect(
+      await outcome(
+        s.subscribe({ for: topic, kind: 'gsoc', key: 'ef'.repeat(32), history: false }, ctx())
+      )
+    ).toEqual({ result: { id: 's2' } });
   });
 
   test("the registry's failure is { failed: { reason?, message } }, its text bounded", async () => {
@@ -445,7 +497,13 @@ describe('the readers and the rules (direct)', () => {
     const answers = [];
     for (let i = 0; i < 3; i++) {
       const id = await readied(s);
-      answers.push((await outcome(s.subscribe({ for: id, kind: 'pss', key: TOPIC_HEX }, ctx()))).result);
+      answers.push(
+        (
+          await outcome(
+            s.subscribe({ for: id, kind: 'pss', key: TOPIC_HEX, history: false }, ctx())
+          )
+        ).result
+      );
     }
     expect(answers[0]).toEqual({
       failed: { reason: 'too_many_subscriptions', message: 'Origin has reached the maximum of 32 subscriptions' },
@@ -459,7 +517,9 @@ describe('the readers and the rules (direct)', () => {
     const id = nextId++;
     s.open({ generation: 1, id }, { row: 'subscribe', params: PSS, key: KEY, backend: node().backend });
     expect(await s.ready({ for: id, check: 'subscribe' }, ctx())).toEqual({ ok: true });
-    expect(await outcome(s.subscribe({ for: id, kind: 'pss', key: TOPIC_HEX }, ctx()))).toEqual({
+    expect(
+      await outcome(s.subscribe({ for: id, kind: 'pss', key: TOPIC_HEX, history: false }, ctx()))
+    ).toEqual({
       result: { failed: { message: 'The subscription has no document' } },
     });
     expect(() =>
@@ -474,9 +534,11 @@ describe('the readers and the rules (direct)', () => {
     ended.abort();
     const c = ctx();
     let settled = false;
-    const pending = s.subscribe({ for: id, kind: 'pss', key: TOPIC_HEX }, c).then(() => {
-      settled = true;
-    });
+    const pending = s
+      .subscribe({ for: id, kind: 'pss', key: TOPIC_HEX, history: false }, c)
+      .then(() => {
+        settled = true;
+      });
     await sleep(10);
     expect(settled).toBe(false);
     c.controller.abort();

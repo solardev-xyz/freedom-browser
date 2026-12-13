@@ -25,8 +25,13 @@
  *   a case whose recorded `core` answer main's own route test now reads
  *   otherwise is held to the reference; the test below fails once
  *   freedom-core's vectors change it, so the entry goes then.
- * - **Left out on the core** (`LEFT_OUT_ON_CORE`), each with why, and the
- *   cases that call `executeSwarmMethod` with no page.
+ * - **Left out on the core** (`LEFT_OUT_ON_CORE`), each with why, the
+ *   cases that call `executeSwarmMethod` with no page, and #1416's adds
+ *   that read Gnosis (`readsChain`: the core's chain thread reads its own
+ *   sources, which this suite doesn't script; fc-swarm-provider's
+ *   `storage_vectors` plays them). A sign-in the core signs at its own
+ *   clock is held to the reference's message but for `Issued At`, its
+ *   signature recovered to the node wallet (`signInFixed`).
  *
  * - **The reference's provider suites' behaviour the vectors lack**
  *   (test/helpers/swarm-contract-cases.js `contractCases`): feed writes to
@@ -64,6 +69,7 @@ const {
   KNOWN_CORE_VECTOR_DIFFERENCES,
   LEFT_OUT_ON_CORE,
   compareCase,
+  readsChain,
   requestProblems,
   summary,
   timeFixer,
@@ -80,10 +86,11 @@ jest.setTimeout(120_000);
 
 const env = vectors ? { keys: vectors.keys, trees: new Map(), binary } : null;
 const cases = (vectors?.swarm.methods || []).filter(
-  (kase) => kase.steps.some(viaDispatcher) && !Object.hasOwn(LEFT_OUT_ON_CORE, kase.id)
+  (kase) => kase.steps.some(viaDispatcher) && !Object.hasOwn(LEFT_OUT_ON_CORE, kase.id) && !readsChain(kase)
 );
 const outside = (vectors?.swarm.methods || []).filter((kase) => !kase.steps.some(viaDispatcher));
-const seen = { played: 0, deviations: new Map() };
+const chainCases = (vectors?.swarm.methods || []).filter(readsChain);
+const seen = { played: 0, deviations: new Map(), chain: chainCases.length };
 
 describeIf("window.swarm's contract on the core: vectors/swarm.json's methods", () => {
   afterAll(() => {
@@ -101,6 +108,13 @@ describeIf("window.swarm's contract on the core: vectors/swarm.json's methods", 
       expect(kase?.deviation).toBe('subscribe-proxy');
       expect(kase.core?.error?.data).toEqual({ reason: 'proxy-or-tor' });
     }
+  });
+
+  // #1416's add reads the batch on Gnosis (readsChain): only adds, each
+  // through the dispatcher, are left out for it.
+  test("the cases left out for reading Gnosis are swarm_addBatch's alone", () => {
+    expect(chainCases.length).toBeGreaterThan(0);
+    for (const kase of chainCases) expect({ id: kase.id, methods: kase.steps.map((step) => step.method) }).toEqual({ id: kase.id, methods: ['swarm_addBatch'] });
   });
 
   test('each case left out on the core is in the vectors', () => {

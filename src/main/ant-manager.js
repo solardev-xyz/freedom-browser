@@ -347,6 +347,17 @@ function resolveCacheCapacityBytes(dataDir) {
  * leaves it alone. Whether the running antd has the switch at all is read from
  * the node itself (`GET /node`'s `settlement`, browsing-credit-service.js).
  */
+/**
+ * True only once this run has positively settled on spawning Freedom's own
+ * antd (MODE.BUNDLED). isManagedAntNode() is also true before that decision
+ * (MODE.NONE, launch or a start in flight), when the port probe may still
+ * pick a reused Bee or older Ant: callers that need to know the node's
+ * actual binary (the PSS mailbox, #1157) ask this one instead.
+ */
+function isBundledAntNode() {
+  return currentMode === MODE.BUNDLED && isManagedAntNode();
+}
+
 function isManagedAntNode() {
   return !(
     currentMode === MODE.REUSED ||
@@ -2162,6 +2173,7 @@ module.exports = {
   hasInjectedKeys,
   getPrimaryEthereumRpcUrl,
   isManagedAntNode,
+  isBundledAntNode,
   buildAntConfigContent,
   settleHandoffs,
   STATUS,

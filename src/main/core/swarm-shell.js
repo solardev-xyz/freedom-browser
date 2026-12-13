@@ -137,10 +137,10 @@
  *   read to 8 KiB and cut there. A 2xx whole call is `{ status,
  *   status_text, headers, body_base64 }`, its body at most `max_bytes`
  *   (`too_large` past it, or when its declared length is). A 2xx streaming
- *   call (`bytes`, `feed_latest`) is the head `{ status, status_text,
- *   headers }`, with no `body` member, then its bytes under the core's
- *   credit, ended `too_large` past `max_bytes` (at once, before any piece,
- *   when its declared length is). Only the five headers the core reads are
+ *   call (`bytes`, the one form that streams) is the head `{ status,
+ *   status_text, headers }`, with no `body` member, then its bytes under
+ *   the core's credit, ended `too_large` past `max_bytes` (at once, before
+ *   any piece, when its declared length is). Only the five headers the core reads are
  *   forwarded, in `Headers`' order (a `content-length` beside a
  *   `content-encoding` already dropped), each value at most 1 KiB, and the
  *   reason phrase at most 1 KiB, or the call fails `error`.
@@ -247,7 +247,7 @@ const API_REQUIRED = ['for', 'form', 'method', 'path', 'query', 'headers', 'max_
 const API_OPTIONAL = ['body', 'feed', 'tree'];
 const READY_MEMBERS = ['for', 'check'];
 const PART_MEMBERS = ['for', 'part'];
-const SUBSCRIBE_MEMBERS = ['for', 'kind', 'key'];
+const SUBSCRIBE_MEMBERS = ['for', 'kind', 'key', 'history'];
 const UNSUBSCRIBE_MEMBERS = ['id'];
 const KINDS = new Set(['gsoc', 'pss']);
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -255,7 +255,13 @@ const HEX64 = /^[0-9a-f]{64}$/;
 const FAILED_TEXT = 1024;
 // fc-protocol's `is_error_code`: the errno name a part's abort may carry.
 const ERRNO = /^[A-Z][A-Z0-9_]{0,31}$/;
-const CHECKS = new Set(['publish', 'reachable', 'subscribe']);
+const CHECKS = new Set(['publish', 'reachable', 'subscribe', 'capabilities']);
+// The refusal of Ant's PSS mailbox on a node that hasn't one (#1157), as
+// main's own subscribe gives it.
+const HISTORY_UNAVAILABLE = Object.freeze({
+  reason: 'unsupported_option',
+  message: 'history is not available on this node',
+});
 const FORWARDED = new Set(REPLY_HEADERS.read);
 
 const NODE_STOPPED = Object.freeze({ ok: false, reason: 'node-stopped' });
@@ -342,12 +348,13 @@ function readPart(params) {
   return { for: params.for, part };
 }
 
-/** `shell.swarm_subscribe`'s params, read strictly: `{ for, kind, key }`, or null. */
+/** `shell.swarm_subscribe`'s params, read strictly: `{ for, kind, key, history }`, or null. */
 function readSubscribe(params) {
   if (!exactly(params, SUBSCRIBE_MEMBERS)) return null;
   if (!Number.isSafeInteger(params.for) || params.for < 1) return null;
   if (!KINDS.has(params.kind) || typeof params.key !== 'string' || !HEX64.test(params.key)) return null;
-  return { for: params.for, kind: params.kind, key: params.key };
+  if (typeof params.history !== 'boolean') return null;
+  return { for: params.for, kind: params.kind, key: params.key, history: params.history };
 }
 
 /**
@@ -367,6 +374,9 @@ function subscribeRule(entry, ask) {
   if (param(params, 'kind') !== ask.kind) return 'value';
   const address = param(params, 'address');
   if (ask.kind === 'pss' && topicOf(param(params, 'topic')) !== ask.key) return 'value';
+  // The mailbox exactly where the page asked for it: a PSS subscription's
+  // `history: true`.
+  if (ask.history !== (ask.kind === 'pss' && param(params, 'history') === true)) return 'value';
   if (ask.kind === 'gsoc' && !isNullish(address)) {
     if (typeof address !== 'string' || address.toLowerCase() !== ask.key) return 'value';
   }
@@ -1145,6 +1155,8 @@ class SwarmShell {
     node = {
       isNodeSettled: () => require('../ant-manager').isNodeSettled(),
       waitForNodeSettled: (ms) => require('../ant-manager').waitForNodeSettled(ms),
+      isManagedAntNode: () => require('../ant-manager').isManagedAntNode(),
+      isBundledAntNode: () => require('../ant-manager').isBundledAntNode(),
     },
     subscriptions = () => require('../swarm/subscription-registry'),
     subscribeCheck = async ({ backend, key }) =>
@@ -1397,7 +1409,25 @@ class SwarmShell {
       return untilCancelled(signal);
     }
     entry.admission.readyAnswered(answer.ok);
+    // getCapabilities' check carries whether the node has Ant's PSS mailbox,
+    // in its failure answer too (#1157).
+    if (ask.check === 'capabilities') return { ...answer, pss_history: this.pssHistory() };
     return answer;
+  }
+
+  /**
+   * Whether the node may have Ant's PSS mailbox, as getCapabilities'
+   * `pssHistory` says: Freedom's own antd, or, while the node is still
+   * starting, one Ant may yet spawn. False where it can't be read.
+   */
+  pssHistory() {
+    try {
+      return this.node.isNodeSettled()
+        ? this.node.isBundledAntNode() === true
+        : this.node.isManagedAntNode() === true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -1427,7 +1457,8 @@ class SwarmShell {
 
   async readiness(entry, check, signal) {
     if (!(await this.settled(entry, signal))) return NODE_NOT_READY;
-    if (check === 'publish') return readinessOf(await this.publishReadiness());
+    if (check === 'publish' || check === 'capabilities')
+      return readinessOf(await this.publishReadiness());
     if (check === 'subscribe') {
       const reason = await this.subscribeCheck({ backend: entry.backend, key: entry.admission.key });
       if (typeof reason === 'string' && reason) return { ok: false, reason };
@@ -1463,6 +1494,11 @@ class SwarmShell {
       this.log.warn('[Core] shell.swarm_subscribe for a parent with no document');
       return failedOpen(new Error('The subscription has no document'));
     }
+    // Only Freedom's own antd is known to have the mailbox: a node that
+    // turned out to be another's is refused here (#1157).
+    if (ask.history && !(this.node.isNodeSettled() && this.node.isBundledAntNode())) {
+      return { failed: { ...HISTORY_UNAVAILABLE } };
+    }
     const life = AbortSignal.any([signal, entry.life.signal]);
     const registry = this.subscriptions();
     let opened;
@@ -1473,6 +1509,7 @@ class SwarmShell {
         deliverTo: entry.subscriber.deliverTo,
         kind: ask.kind,
         key: ask.key,
+        ...(ask.history ? { history: true } : {}),
         nodeUrl: entry.backend.url || null,
         signal: life,
         opener: this.openerOf(generation),

@@ -379,17 +379,22 @@ describeIfVectors("the values main derives against vectors/swarm.json's feeds", 
     }
   });
 
-  test('the longest probe run is 81 reads', () => {
-    const probe = new HeadProbe();
-    let reads = 0;
-    // Every index up to 2^40 − 1 exists.
-    while (probe.nextIndex !== null) {
-      const index = probe.nextIndex;
-      probe.asked();
-      probe.answer(index < 2 ** 40 ? 200 : 404);
-      reads += 1;
-    }
-    expect(reads).toBe(81);
-    expect(probe.nextWriteIndex).toBe(2 ** 40);
+  test('the longest probe run is 80 reads', () => {
+    // From the highest index found, 1, 2, 4, … past it, then the halving
+    // (#1170): every index up to 2^40 − 2 existing takes the most reads.
+    const run = (head) => {
+      const probe = new HeadProbe();
+      let reads = 0;
+      while (probe.nextIndex !== null) {
+        const index = probe.nextIndex;
+        probe.asked();
+        probe.answer(index <= head ? 200 : 404);
+        reads += 1;
+      }
+      return { reads, next: probe.nextWriteIndex };
+    };
+    expect(run(2 ** 40 - 2)).toEqual({ reads: 80, next: 2 ** 40 - 1 });
+    // One more and the probe's next step is past 2^40: it fails.
+    expect(run(2 ** 40 - 1)).toEqual({ reads: 41, next: undefined });
   });
 });

@@ -84,6 +84,7 @@ const { SWARM_DEADLINE_MS, idleWatchdogMs, isIdleMethod, watchdogMs } = require(
 const { rowFor } = require('./swarm-grammar');
 const { INLINE_BYTES, TypedFormError, readPlain } = require('./swarm-typed');
 const { swarmIoPool } = require('./swarm-io-pool');
+const { isPageKey } = require('../page/page-documents');
 
 const SHELL = Object.freeze({ caller: 'shell' });
 const HEX = /^[0-9a-f]+$/;
@@ -403,10 +404,28 @@ function shaped(value, required, optional) {
 }
 
 /**
+ * A site that funds a batch, as the core keeps a storage claim: the key of
+ * the page that added it, which the core stores as the page's PageContext
+ * origin, verbatim. Any key main attests for a page (page-documents.js
+ * `isPageKey`) may hold the storage grant, so any may come back; anything
+ * else (empty, a path, a name not in its normal form, text) is no key the
+ * core keeps.
+ */
+function isFundingOrigin(value) {
+  return isString(value) && isPageKey(value);
+}
+
+/**
  * A `swarm.stamps` batch (fc-swarm-provider `shell_stamps.rs`
  * `batch_value`): the core's normalized batch fields (sizes in bytes, the
- * duration in seconds), as numbers and strings, then the node's own
- * `exists`, `propagating` and `batchTTL` where it sent them.
+ * duration in seconds), as numbers and strings, and the site that funds
+ * it, `fundedBy`, always there (#1445's core half): a funding origin, or
+ * null for a batch no site added. Then the node's own `exists`,
+ * `propagating` and `batchTTL` where it sent them, its `relay` where a
+ * string and its `stampedChunks` where a non-negative safe integer
+ * (freedom-core #673). A batch without `fundedBy` is refused: read as
+ * null, a site's batch would show as the node wallet's, with the controls
+ * that pay for it.
  */
 const BATCH = Object.freeze({
   batchID: isBatchId,
@@ -424,11 +443,14 @@ const BATCH = Object.freeze({
   remainingSize: isNumber,
   theoreticalSize: isNumber,
   duration: isNumber,
+  fundedBy: (value) => value === null || isFundingOrigin(value),
 });
 const BATCH_RAW = Object.freeze({
   exists: isBoolean,
   propagating: isBoolean,
   batchTTL: isNumber,
+  relay: isString,
+  stampedChunks: (value) => Number.isSafeInteger(value) && value >= 0,
 });
 
 /**

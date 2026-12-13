@@ -511,7 +511,7 @@ async function startStoresCore({ pool = new SwarmIoPool() } = {}) {
         id: message.id,
         result: {
           protocol: 2,
-          core_version: '0.44.0',
+          core_version: '0.45.0',
           safe3: true,
           capabilities: ['vault.status', 'fragments', 'streams'],
           store_moved: message.params.store_moved,
@@ -618,6 +618,34 @@ describe("shell.swarm_manifest: main fetches a running check's manifest on its w
     expect((await ask({ for: check.id, url: manifestUrl })).result).toEqual({ failed: true });
     expect(handleBzzRequest).toHaveBeenCalledTimes(1);
     expect(started.pool.held).toBe(0);
+  });
+
+  // #1160 (freedom-core #672): the core reads `swarm-manifest.json` first,
+  // then, where the lookup goes on, `freedom-manifest.json`, one ask each.
+  test("the check's two files, swarm-manifest.json first, each fetched as the core asks it", async () => {
+    await start();
+    serving.spec = manifest({ publish: { why: 'Publish releases' } });
+    const { checking, check } = await sendCheck();
+    const newUrl = `bzz://${SITE}/swarm-manifest.json`;
+    expect((await ask({ for: check.id, url: newUrl })).result).toEqual({
+      status: 200,
+      body_base64: Buffer.from(body).toString('base64'),
+    });
+    expect((await ask({ for: check.id, url: manifestUrl })).result.status).toBe(200);
+    expect(handleBzzRequest.mock.calls.map(([request]) => request.url)).toEqual([newUrl, manifestUrl]);
+    // Another spelling of the new name, or the new name on another site, is
+    // no file of the check's.
+    for (const url of [
+      `bzz://${SITE}/Swarm-Manifest.json`,
+      `bzz://${SITE}/swarm-manifest.json?x`,
+      `bzz://${SITE}/dir/swarm-manifest.json`,
+      'bzz://other.eth/swarm-manifest.json',
+    ]) {
+      expect([url, (await ask({ for: check.id, url })).result]).toEqual([url, { failed: true }]);
+    }
+    expect(handleBzzRequest).toHaveBeenCalledTimes(2);
+    answerCheck(check.id);
+    await checking;
   });
 
   test("a private window's check is fetched on its own session, with its private context", async () => {

@@ -122,7 +122,44 @@ const VIEWS = {
   'swarm.publish:files': { method: 'swarm_publishFiles', kind: 'files', count: 5, size: 2048, paths: ['index.html', 'a.css', 'b.js'] },
   'swarm.publish:data': { method: 'swarm_publishData', kind: 'data', size: 12, contentType: 'text/plain', name: 'note.txt' },
   'swarm.publish:chunk': { method: 'swarm_publishChunk', kind: 'chunk', size: 4096 },
+  'swarm.publish:soc': {
+    method: 'swarm_publishSingleOwnerChunk',
+    kind: 'soc',
+    size: 5,
+    owner: OTHER,
+  },
   'swarm.messaging': { method: 'swarm_sendPss', grantMode: false, topic: 'chat', size: 64 },
+  // #1187: main's own check of an ACT request (describeActRequest).
+  'swarm.act': {
+    method: 'swarm_openAct',
+    publisher: '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
+    address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf',
+    granted: false,
+    reference: 'a1'.repeat(32),
+    historyAddress: 'b2'.repeat(32),
+    timestamp: 1767225600,
+    path: 'docs/readme.txt',
+  },
+  // #1416's three modes; an add's batch is the core's description (freedom-core #681).
+  'swarm.storage:grant': { method: 'swarm_getStorageOwner', grantMode: true },
+  'swarm.storage:sign-in': { method: 'swarm_signIn', grantMode: false },
+  'swarm.storage:add': {
+    method: 'swarm_addBatch',
+    grantMode: false,
+    batch: {
+      batchId: 'a7'.repeat(32),
+      owner: OTHER,
+      depth: 20,
+      bucketDepth: 16,
+      immutable: true,
+      capacityBytes: 44700000,
+      expiresAt: '2027-03-01T12:00:00.000Z',
+      relay: 'wss://relay.example/chunks/stream',
+      relayHost: 'relay.example',
+      verified: true,
+      addedBefore: false,
+    },
+  },
   'swarm.feed': {
     method: 'swarm_writeSingleOwnerChunk',
     mode: 'signing',
@@ -222,6 +259,12 @@ const hostileViews = {
   'swarm.publish:files': { ...VIEWS['swarm.publish:files'], paths: [HOSTILE.slice(0, 100), HOSTILE.slice(100, 200), 'x'] },
   'swarm.publish:data': { ...VIEWS['swarm.publish:data'], contentType: HOSTILE.slice(0, 256), name: HOSTILE.slice(0, 256) },
   'swarm.messaging': { ...VIEWS['swarm.messaging'], topic: HOSTILE.slice(0, 256) },
+  'swarm.act': { ...VIEWS['swarm.act'], path: HOSTILE.slice(0, 300) },
+  // The relay the page named: its host is shown, its whole text never.
+  'swarm.storage:add': {
+    ...VIEWS['swarm.storage:add'],
+    batch: { ...VIEWS['swarm.storage:add'].batch, relay: HOSTILE, relayHost: HOSTILE.slice(0, 300) },
+  },
   'swarm.feed': {
     ...VIEWS['swarm.feed'],
     method: 'swarm_updateFeed',
@@ -300,11 +343,13 @@ describe('every view main builds fits its kind\'s schema', () => {
         'radicle.connect',
         'radicle.node',
         'radicle.sign',
+        'swarm.act',
         'swarm.connect',
         'swarm.feed',
         'swarm.manifest',
         'swarm.messaging',
         'swarm.publish',
+        'swarm.storage',
         'test.prompt',
         'vault.unlock',
         'wallet.executor_send',
@@ -331,6 +376,8 @@ describe('a view off its schema shows the error, and can only be rejected', () =
     'swarm.connect': { href: 'https://example.com' },
     'swarm.publish': { ...VIEWS['swarm.publish:files'], paths: ['a', 'b', 'c', 'd'] },
     'swarm.messaging': { ...VIEWS['swarm.messaging'], topic: 'x'.repeat(257) },
+    'swarm.act': { ...VIEWS['swarm.act'], publisher: `04${'ab'.repeat(64)}` },
+    'swarm.storage': { ...VIEWS['swarm.storage:add'], batch: { ...VIEWS['swarm.storage:add'].batch, extra: 1 } },
     'swarm.feed': { ...VIEWS['swarm.feed'], identities: [{ ...IDENTITY, style: 'color:red' }] },
     'swarm.manifest': { model: { ...VIEWS['swarm.manifest'].model, name: 'x'.repeat(33) } },
     'radicle.connect': { url: 'x' },
@@ -534,6 +581,140 @@ describe('what each template shows and sends', () => {
     expect(grant.form.choices()).toEqual({});
   });
 
+  // #1187: the publisher, its address, the reference, the history, the
+  // timestamp and the path, each as main's check wrote it; "always allow"
+  // shows the rule as it stands, and a rejection carries it too.
+  test('swarm.act: main\'s canonical request, the rule as it stands, on Open and on Reject', () => {
+    const texts = (body) => body.all().map((n) => n.text);
+    const shown = render('swarm.act', VIEWS['swarm.act']);
+    expect([shown.heading, shown.approve]).toEqual(['Open Shared Content', 'Open']);
+    expect(texts(shown.body)).toEqual(
+      expect.arrayContaining([
+        'Publisher',
+        VIEWS['swarm.act'].publisher,
+        'Publisher address',
+        VIEWS['swarm.act'].address,
+        'Reference',
+        'a1'.repeat(32),
+        'History',
+        'b2'.repeat(32),
+        'Timestamp',
+        '1767225600',
+        'Path',
+        'docs/readme.txt',
+      ])
+    );
+    for (const label of ['Publisher', 'Reference', 'History', 'Path']) {
+      const field = shown.body.all().find((n) => n.className.startsWith('field') && n.children[0]?.text === label);
+      expect(field.className).toBe('field page');
+    }
+    expect(shown.form.choices()).toEqual({ alwaysAllow: false });
+    expect(shown.form.rejectChoices()).toEqual({ alwaysAllow: false });
+    // Granted: ticked, and unticking it is the choice either way.
+    const granted = render('swarm.act', { ...VIEWS['swarm.act'], granted: true });
+    const [box] = inputs(granted.body, 'checkbox');
+    expect(box.checked).toBe(true);
+    box.checked = false;
+    expect(granted.form.choices()).toEqual({ alwaysAllow: false });
+    expect(granted.form.rejectChoices()).toEqual({ alwaysAllow: false });
+    // An empty path is the manifest's root; no timestamp, no path: those rows go.
+    expect(texts(render('swarm.act', { ...VIEWS['swarm.act'], path: '' }).body)).toEqual(expect.arrayContaining(['/']));
+    const { timestamp: _t, path: _p, ...bare } = VIEWS['swarm.act'];
+    expect(texts(render('swarm.act', bare).body)).not.toEqual(expect.arrayContaining(['Path']));
+    expect(texts(render('swarm.act', bare).body)).not.toEqual(expect.arrayContaining(['Timestamp']));
+    for (const off of [
+      { ...VIEWS['swarm.act'], reference: 'A1'.repeat(32) },
+      { ...VIEWS['swarm.act'], historyAddress: 'b2'.repeat(31) },
+      { ...VIEWS['swarm.act'], timestamp: -1 },
+      { ...VIEWS['swarm.act'], extra: 1 },
+    ]) {
+      expect(checkMessage(message('swarm.act', off)).valid).toBe(false);
+    }
+  });
+
+  // #1416, main's swarm-connect.js copy: the grant asks once and offers no
+  // rule; an add shows the core's reading and the relay's host as the
+  // page's; a sign-in shows none of the page's text.
+  test('swarm.storage: the grant, an add with the core\'s reading, a sign-in; "always allow" but on the grant', () => {
+    const texts = (body) => body.all().map((n) => n.text);
+    const grant = render('swarm.storage', VIEWS['swarm.storage:grant']);
+    expect([grant.heading, grant.approve]).toEqual(['Storage Access', 'Allow']);
+    expect(grant.body.textContent).toContain('wants to provide storage for your node');
+    expect(grant.body.textContent).toContain('The site learns your node’s wallet address');
+    expect(inputs(grant.body, 'checkbox')).toEqual([]);
+    expect(grant.form.choices()).toEqual({});
+    for (const method of ['swarm_addBatch', 'swarm_getStorageStatus', 'swarm_signIn']) {
+      expect(checkMessage(message('swarm.storage', { method, grantMode: true })).valid).toBe(true);
+    }
+
+    const add = render('swarm.storage', VIEWS['swarm.storage:add']);
+    expect([add.heading, add.approve]).toEqual(['Add Storage', 'Allow']);
+    expect(texts(add.body)).toEqual(
+      expect.arrayContaining([
+        'wants to add storage it paid for',
+        'Size',
+        '42.63 MB',
+        'Paid until',
+        new Date('2027-03-01T12:00:00.000Z').toLocaleDateString(),
+        'Uploads through',
+        'relay.example',
+        'Read from Gnosis',
+        'Verified',
+      ])
+    );
+    // The host is the page's; the size, date and check are main's.
+    const field = (label) => add.body.all().find((n) => n.className.startsWith('field') && n.children[0]?.text === label);
+    expect(field('Uploads through').className).toBe('field page');
+    for (const label of ['Size', 'Paid until', 'Read from Gnosis']) expect(field(label).className).toBe('field own');
+    expect(add.body.textContent).not.toContain('Only one Gnosis source answered');
+    expect(add.body.textContent).not.toContain('a7a7');
+    expect(add.form.choices()).toEqual({ alwaysAllow: false });
+    inputs(add.body, 'checkbox')[0].checked = true;
+    expect(add.form.choices()).toEqual({ alwaysAllow: true });
+
+    // Unverified, no relay, no size the table knows, no expiry: those rows go.
+    const bare = render('swarm.storage', {
+      ...VIEWS['swarm.storage:add'],
+      batch: { ...VIEWS['swarm.storage:add'].batch, verified: false, relay: null, relayHost: null, capacityBytes: 0, expiresAt: null },
+    });
+    expect(texts(bare.body)).not.toEqual(expect.arrayContaining(['Uploads through']));
+    expect(texts(bare.body)).not.toEqual(expect.arrayContaining(['Size']));
+    expect(texts(bare.body)).not.toEqual(expect.arrayContaining(['Paid until']));
+    expect(texts(bare.body)).toEqual(expect.arrayContaining(['One source, not verified']));
+    expect(bare.body.textContent).toContain('Only one Gnosis source answered, so the size and date above are not verified.');
+
+    const signIn = render('swarm.storage', VIEWS['swarm.storage:sign-in']);
+    expect([signIn.heading, signIn.approve]).toEqual(['Sign In', 'Allow']);
+    expect(signIn.body.textContent).toContain('wants you to sign in with your node’s wallet');
+    expect(signIn.body.textContent).toContain('Freedom writes the sign-in message; the site cannot choose what you sign.');
+    expect(signIn.form.choices()).toEqual({ alwaysAllow: false });
+
+    // A sign-in carries no batch, an add always one; a re-add is no other mode.
+    for (const off of [
+      { ...VIEWS['swarm.storage:sign-in'], batch: VIEWS['swarm.storage:add'].batch },
+      { method: 'swarm_addBatch', grantMode: false },
+      { method: 'swarm_getStorageStatus', grantMode: false },
+      { method: 'swarm_publishData', grantMode: true },
+      { ...VIEWS['swarm.storage:add'], batch: { ...VIEWS['swarm.storage:add'].batch, expiresAt: 'soon' } },
+      { ...VIEWS['swarm.storage:add'], batch: { ...VIEWS['swarm.storage:add'].batch, batchId: 'A7'.repeat(32) } },
+    ]) {
+      expect(checkMessage(message('swarm.storage', off)).valid).toBe(false);
+    }
+  });
+
+  test('swarm.publish: a page-signed SOC names its signer when main shows one (#647)', () => {
+    const texts = (body) => body.all().map((n) => n.text);
+    const signed = render('swarm.publish', VIEWS['swarm.publish:soc']);
+    expect(texts(signed.body)).toEqual(
+      expect.arrayContaining(['Single Owner Chunk', 'Owner', OTHER])
+    );
+    expect(signed.form.choices()).toEqual({ alwaysAllow: false });
+    const { owner: _owner, ...unnamed } = VIEWS['swarm.publish:soc'];
+    expect(texts(render('swarm.publish', unnamed).body)).not.toContain('Owner');
+    const off = { ...VIEWS['swarm.publish:soc'], owner: 'ab'.repeat(20) };
+    expect(checkMessage(message('swarm.publish', off)).valid).toBe(false);
+  });
+
   test('swarm.feed: an identity main offers; a shared one never writes a raw chunk', () => {
     const { body, form } = render('swarm.feed', VIEWS['swarm.feed']);
     const radios = inputs(body, 'radio');
@@ -547,6 +728,60 @@ describe('what each template shows and sends', () => {
     expect(form.choices()).toBeNull();
     const feeds = render('swarm.feed', { ...VIEWS['swarm.feed'], method: 'swarm_createFeed', mode: 'feeds', name: 'blog', identifier: undefined });
     expect(feeds.heading).toBe('Feed Access');
+  });
+
+  test("swarm.feed: the encryption key's own copy, and the keys main's check read (#991)", () => {
+    const texts = (body) => body.all().map((n) => n.text);
+    const KEY_A = `0x02${'ab'.repeat(32)}`;
+    const { identifier: _identifier, ...signing } = VIEWS['swarm.feed'];
+    const shared = { ...signing, method: 'swarm_deriveSharedSecrets', publicKeys: [KEY_A] };
+    expect(checkMessage(message('swarm.feed', shared)).valid).toBe(true);
+    const one = render('swarm.feed', shared);
+    expect(one.heading).toBe('Encryption Key');
+    expect(texts(one.body)).toEqual(
+      expect.arrayContaining([
+        'wants to use its encryption key',
+        'Shared key with 02abab…abab',
+        'This key belongs to this site only. Using it lets the site read what others encrypted to it.',
+        'Always allow this site to sign and use its encryption key without asking',
+      ])
+    );
+    // No raw chunk, so a shared identity may be picked.
+    expect(inputs(one.body, 'radio').map((r) => r.disabled)).toEqual([false, false]);
+    expect(texts(render('swarm.feed', { ...shared, publicKeys: [KEY_A, KEY_A] }).body)).toContain(
+      'Shared keys with 2 public keys'
+    );
+    const key = render('swarm.feed', { ...signing, method: 'swarm_getEncryptionKey' });
+    expect(key.heading).toBe('Encryption Key');
+    expect(texts(key.body)).toContain('Encryption public key');
+    // A key as main's check never writes one is off the schema.
+    expect(
+      checkMessage(message('swarm.feed', { ...shared, publicKeys: [KEY_A.slice(2)] })).valid
+    ).toBe(false);
+  });
+
+  // freedom-core #676: a manifest may declare #1416's storage capability,
+  // so a sheet changes or removes all five; a sixth is off the schema.
+  test('swarm.manifest: all five capabilities, storage among them, and no more', () => {
+    const capability = (key, label) => ({ key, label, detail: `${label} detail`, why: `For ${key}` });
+    const five = [
+      capability('publish', 'Publish to Swarm'),
+      capability('feeds', 'Manage feeds'),
+      capability('signing', 'Sign Swarm content'),
+      capability('messaging', 'Send and receive messages'),
+      capability('storage', 'Provide storage'),
+    ];
+    const removed = five.map(({ key, label }) => ({ key, label }));
+    const view = { model: { ...VIEWS['swarm.manifest'].model, changed: five, removed } };
+    expect(checkMessage(message('swarm.manifest', view)).valid).toBe(true);
+    expect(render('swarm.manifest', view).body.textContent).toContain('Provide storage removed');
+    const six = [...five, capability('extra', 'Extra')];
+    for (const model of [
+      { ...view.model, changed: six },
+      { ...view.model, removed: six.map(({ key, label }) => ({ key, label })) },
+    ]) {
+      expect(checkMessage(message('swarm.manifest', { model })).valid).toBe(false);
+    }
   });
 
   test('swarm.manifest: asking each time unless the user allows all', () => {

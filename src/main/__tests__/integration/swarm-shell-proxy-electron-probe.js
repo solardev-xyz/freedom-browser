@@ -85,7 +85,16 @@ const { bodyClient, unreadParts } = require('../../../../test/helpers/swarm-uplo
 const socksSeen = [];
 // What the origin saw: each request, tagged with the call main was making.
 const originSeen = [];
-const tunnelPorts = new Set();
+// Which origin connections a SOCKS tunnel opened, settled once per
+// connection, before its first request: the tunnel's upstream socket by its
+// local port while it is open, and the origin's open connections by their
+// remote port. Whichever side sees the connection second marks the origin
+// socket `viaProxy`, and every request on it reads that mark, so a tunnel
+// closing (or reset) before its last request is parsed doesn't untag it,
+// and a later direct connection given a closed tunnel's port number isn't
+// tagged.
+const tunnelPorts = new Map();
+const originPorts = new Map();
 // The reply the origin gives the next call (not `/node`), as the scenario
 // recorded it: `{ status, headers, body }`, or `{ status: null }` for a
 // transport failure (the connection dropped). `{ status: null, then }`
@@ -108,7 +117,7 @@ function startOrigin() {
         // Which of the origin's connections, and whether it served a request before.
         conn: socket.conn,
         reused: socket.served > 0,
-        viaProxy: tunnelPorts.has(req.socket.remotePort),
+        viaProxy: socket.viaProxy,
         host: req.headers.host,
         method: req.method,
         path: req.url,
@@ -162,6 +171,15 @@ function startOrigin() {
       connections += 1;
       socket.conn = connections;
       socket.served = 0;
+      const port = socket.remotePort;
+      // A tunnel already destroyed has freed its port, even before its
+      // 'close': a connection given that port now is direct.
+      const tunnel = tunnelPorts.get(port);
+      socket.viaProxy = Boolean(tunnel && !tunnel.destroyed);
+      originPorts.set(port, socket);
+      socket.once('close', () => {
+        if (originPorts.get(port) === socket) originPorts.delete(port);
+      });
     });
     server.listen(0, '127.0.0.1', () => resolve(server.address().port));
   });
@@ -188,7 +206,13 @@ function startSocks(originPort) {
           const port = request.readUInt16BE(offset);
           socksSeen.push(`${host}:${port}`);
           const upstream = net.connect(originPort, '127.0.0.1', () => {
-            tunnelPorts.add(upstream.localPort);
+            const tunnelPort = upstream.localPort;
+            tunnelPorts.set(tunnelPort, upstream);
+            const accepted = originPorts.get(tunnelPort);
+            if (accepted) accepted.viaProxy = true;
+            upstream.once('close', () => {
+              if (tunnelPorts.get(tunnelPort) === upstream) tunnelPorts.delete(tunnelPort);
+            });
             socket.write(Buffer.from([0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]));
             socket.pipe(upstream);
             upstream.pipe(socket);
@@ -774,6 +798,11 @@ async function resendLeg(ses, backend, files, socksPort) {
     // Every request of the leg, the writes' among them, through the route,
     // and nothing else through the proxy.
     leg.via = [...new Set(originSeen.slice(from).map((e) => e.viaProxy))];
+    // A request that came the other way, named, for the test's message.
+    leg.otherRoute = originSeen
+      .slice(from)
+      .filter((e) => e.viaProxy !== (route === 'socks'))
+      .map(({ method, path: url, form }) => ({ method, url, form }));
     leg.socks = [...new Set(socksSeen.slice(socksFrom))];
     routes[route] = leg;
   }

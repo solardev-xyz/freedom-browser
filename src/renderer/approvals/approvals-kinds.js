@@ -500,6 +500,15 @@
       record({ method: oneOf('swarm_publishFiles'), kind: oneOf('files'), count: SIZE, size: SIZE, paths: list(3, text(100)) }),
       record({ method: oneOf('swarm_publishChunk'), kind: oneOf('chunk'), size: SIZE }),
       record(
+        {
+          method: oneOf('swarm_publishSingleOwnerChunk'),
+          kind: oneOf('soc'),
+          size: SIZE,
+          owner: text(42, { pattern: ADDRESS }),
+        },
+        { optional: ['owner'] }
+      ),
+      record(
         { method: oneOf('swarm_publishData'), kind: oneOf('data'), size: SIZE, contentType: text(256), name: text(256) },
         { optional: ['contentType', 'name'] }
       )
@@ -514,6 +523,10 @@
         body.append(ui.page('Files', `${view.paths.join(', ')}${more > 0 ? ` …and ${more} more` : ''}`));
       } else if (view.kind === 'chunk') {
         body.append(ui.own('Type', 'Swarm chunk'), ui.own('Size', formatBytes(view.size)));
+      } else if (view.kind === 'soc') {
+        body.append(ui.own('Type', 'Single Owner Chunk'), ui.own('Size', formatBytes(view.size)));
+        // The key the page signed it with; Freedom signs nothing.
+        if (view.owner !== undefined) body.append(ui.page('Owner', view.owner, { mono: true }));
       } else {
         body.append(
           view.contentType === undefined ? ui.own('Type', 'unknown') : ui.page('Type', view.contentType),
@@ -557,6 +570,138 @@
     },
   });
 
+  // --- An ACT share (#1187): content a publisher shared with the node -------
+  //
+  // Main's view is its own check of the page's request (describeActRequest):
+  // each value in main's canonical form (lowercase hex, the compressed
+  // publisher key), but each still one the page named, so shown as the
+  // page's. "Always allow" is per publisher and shows the rule as it stands:
+  // unticked, on Open or Reject, it removes it. The copy is main's
+  // swarm-connect.js.
+
+  const ACT_PATH_CHARS = 1024;
+  const swarmAct = Object.freeze({
+    schema: record(
+      {
+        method: oneOf('swarm_openAct'),
+        publisher: text(66, { pattern: /^0[23][0-9a-f]{64}$/ }),
+        address: text(42, { pattern: ADDRESS }),
+        granted: boolean(),
+        reference: text(128, { pattern: /^(?:[0-9a-f]{64}|[0-9a-f]{128})$/ }),
+        historyAddress: text(64, { pattern: /^[0-9a-f]{64}$/ }),
+        timestamp: integer({ min: 0 }),
+        path: text(ACT_PATH_CHARS),
+      },
+      { optional: ['timestamp', 'path'] }
+    ),
+    heading: () => 'Open Shared Content',
+    approve: () => 'Open',
+    render(view, ui, body) {
+      body.append(
+        ui.note('wants to open content this publisher shared with you'),
+        ui.page('Publisher', view.publisher, { mono: true }),
+        ui.page('Publisher address', view.address, { mono: true }),
+        ui.page('Reference', view.reference, { mono: true }),
+        ui.page('History', view.historyAddress, { mono: true })
+      );
+      // The history's state as of these unix seconds, as the page gave them.
+      if (view.timestamp !== undefined) body.append(ui.page('Timestamp', String(view.timestamp)));
+      if (view.path !== undefined) body.append(ui.page('Path', view.path || '/'));
+      body.append(
+        ui.warning(
+          'Your Swarm node decrypts this with its own key and gives the content to this site. Only content this publisher shared with you can be opened.'
+        )
+      );
+      const always = ui.checkbox('Always allow this site to open what this publisher shares with you', {
+        checked: view.granted,
+      });
+      body.append(always.element);
+      const choices = () => ({ alwaysAllow: checked(always) });
+      return { choices, rejectChoices: choices };
+    },
+  });
+
+  // --- The storage extension (#1416): a site funds storage for the node ------
+  //
+  // Three modes, main's (page-swarm.js `storageView`): the storage grant, an
+  // add of a batch the site paid for, and a sign-in with the node wallet. An
+  // add's batch is the core's own description (`swarm.describe`): what it
+  // read on Gnosis is shown as main's; the relay's host, which the page
+  // named, as the page's. A sign-in's message is the core's, built after
+  // the prompt for the page's own origin, so the prompt shows none of the
+  // page's text. The copy is main's swarm-connect.js.
+
+  const STORAGE_METHODS = ['swarm_getStorageOwner', 'swarm_addBatch', 'swarm_getStorageStatus', 'swarm_signIn'];
+  // A time as `Date.prototype.toISOString` writes it, years past 9999 too.
+  const ISO_TIME = /^(?:[+-][0-9]{6}|[0-9]{4})-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/;
+  const BYTE = integer({ min: 0, max: 255 });
+  const STORAGE_BATCH = record({
+    batchId: text(64, { pattern: /^[0-9a-f]{64}$/ }),
+    owner: text(42, { pattern: ADDRESS }),
+    depth: BYTE,
+    bucketDepth: BYTE,
+    immutable: boolean(),
+    capacityBytes: integer({ min: 0 }),
+    expiresAt: nullable(text(32, { pattern: ISO_TIME })),
+    // The page's relay as WHATWG's URL reads it, and its host: a field's
+    // bound is the whole view's, as for a paid URL.
+    relay: nullable(text(MAX_PARTED_VIEW_BYTES)),
+    relayHost: nullable(text(MAX_PARTED_VIEW_BYTES)),
+    verified: boolean(),
+    addedBefore: boolean(),
+  });
+  const STORAGE_GRANT_WARNING =
+    'The site learns your node’s wallet address, which every site that asks sees too. It can then ' +
+    'add storage it paid for to your node and sign you in with that address. Storage it adds is ' +
+    'yours: it stays with your node if you leave the site.';
+  const STORAGE_ADD_WARNING =
+    'The storage is yours and stays with your node. A relay sees what you upload through it; ' +
+    'upload private files encrypted.';
+  const STORAGE_ADD_UNVERIFIED_WARNING =
+    'Only one Gnosis source answered, so the size and date above are not verified. Your node ' +
+    'checks the owner and balance again before it uses the storage.';
+  const STORAGE_SIGN_IN_WARNING =
+    'Signing in proves to the site that you control the wallet that owns your storage. Freedom ' +
+    'writes the sign-in message; the site cannot choose what you sign.';
+  const swarmStorage = Object.freeze({
+    schema: anyOf(
+      record({ method: oneOf(...STORAGE_METHODS), grantMode: oneOf(true) }),
+      record({ method: oneOf('swarm_signIn'), grantMode: oneOf(false) }),
+      record({ method: oneOf('swarm_addBatch'), grantMode: oneOf(false), batch: STORAGE_BATCH })
+    ),
+    heading: (view) => (view.grantMode ? 'Storage Access' : view.method === 'swarm_addBatch' ? 'Add Storage' : 'Sign In'),
+    approve: () => 'Allow',
+    render(view, ui, body) {
+      if (view.grantMode) {
+        body.append(ui.note('wants to provide storage for your node'), ui.warning(STORAGE_GRANT_WARNING));
+        // The grant only grants access: a first add or sign-in still asks.
+        return { choices: () => ({}) };
+      }
+      if (view.method === 'swarm_addBatch') {
+        const { batch } = view;
+        body.append(ui.note('wants to add storage it paid for'));
+        if (batch.capacityBytes > 0) body.append(ui.own('Size', formatBytes(batch.capacityBytes)));
+        if (batch.expiresAt !== null) body.append(ui.own('Paid until', new Date(batch.expiresAt).toLocaleDateString()));
+        if (batch.relayHost !== null) body.append(ui.page('Uploads through', batch.relayHost));
+        // Whether the core's reading came from a verified source (a quorum
+        // of RPCs or a proof) or from a single RPC that could show any size
+        // and expiry. The node re-checks the owner and balance when it
+        // adopts the batch either way.
+        body.append(ui.own('Read from Gnosis', batch.verified ? 'Verified' : 'One source, not verified'));
+        body.append(
+          ui.warning(batch.verified ? STORAGE_ADD_WARNING : `${STORAGE_ADD_UNVERIFIED_WARNING} ${STORAGE_ADD_WARNING}`)
+        );
+      } else {
+        body.append(ui.note('wants you to sign in with your node’s wallet'), ui.warning(STORAGE_SIGN_IN_WARNING));
+      }
+      const always = ui.checkbox(
+        'Always allow this site to sign you in and update storage it already added without asking. New storage still asks.'
+      );
+      body.append(always.element);
+      return { choices: () => ({ alwaysAllow: checked(always) }) };
+    },
+  });
+
   const IDENTITY = record({
     id: text(128),
     mode: text(32),
@@ -571,29 +716,67 @@
     'app-scoped': 'App-scoped',
     'user-wallet': 'Ethereum wallet',
   });
+  // The site's own encryption key (#991) shares the signing grant and its
+  // rule, with wording of its own; a shared-secrets request's keys as main's
+  // check writes them.
+  const ENCRYPTION_METHODS = new Set(['swarm_getEncryptionKey', 'swarm_deriveSharedSecrets']);
+  const PUBLIC_KEY = text(132, { pattern: /^0x(?:0[23][0-9a-f]{64}|04[0-9a-f]{128})$/ });
+  const shortPublicKey = (key) => `${key.slice(2, 8)}…${key.slice(-4)}`;
   const swarmFeed = Object.freeze({
     schema: record(
       {
-        method: oneOf('swarm_createFeed', 'swarm_updateFeed', 'swarm_writeFeedEntry', 'swarm_writeSingleOwnerChunk', 'swarm_getSigningIdentity'),
+        method: oneOf(
+          'swarm_createFeed',
+          'swarm_updateFeed',
+          'swarm_writeFeedEntry',
+          'swarm_writeSingleOwnerChunk',
+          'swarm_getSigningIdentity',
+          'swarm_getEncryptionKey',
+          'swarm_deriveSharedSecrets'
+        ),
         mode: oneOf('feeds', 'signing'),
         name: text(64),
         identifier: text(64, { pattern: /^[0-9a-fA-F]{64}$/ }),
+        publicKeys: list(256, PUBLIC_KEY),
         identities: list(256, IDENTITY),
         newIdentity: IDENTITY,
         activeIdentityId: text(128),
       },
-      { optional: ['name', 'identifier'] }
+      { optional: ['name', 'identifier', 'publicKeys'] }
     ),
-    heading: (view) => (view.mode === 'feeds' ? 'Feed Access' : 'Publisher Signing'),
+    heading: (view) =>
+      view.mode === 'feeds'
+        ? 'Feed Access'
+        : ENCRYPTION_METHODS.has(view.method)
+          ? 'Encryption Key'
+          : 'Publisher Signing',
     approve: () => 'Allow',
     render(view, ui, body) {
       const feeds = view.mode === 'feeds';
       const soc = view.method === 'swarm_writeSingleOwnerChunk';
-      body.append(ui.note(feeds ? 'wants to create and manage feeds' : 'wants to use your publisher identity'));
+      const encryption = !feeds && ENCRYPTION_METHODS.has(view.method);
+      body.append(
+        ui.note(
+          feeds
+            ? 'wants to create and manage feeds'
+            : encryption
+              ? 'wants to use its encryption key'
+              : 'wants to use your publisher identity'
+        )
+      );
       if (feeds) {
         body.append(view.name === undefined ? ui.own('Feed name', 'Feed operation') : ui.page('Feed name', view.name));
       } else if (soc) {
         body.append(view.identifier === undefined ? ui.own('Request', 'Single Owner Chunk') : ui.page('Request', `Single Owner Chunk ${view.identifier}`));
+      } else if (view.method === 'swarm_getEncryptionKey') {
+        body.append(ui.own('Request', 'Encryption public key'));
+      } else if (view.method === 'swarm_deriveSharedSecrets') {
+        const keys = view.publicKeys || [];
+        body.append(
+          keys.length === 1
+            ? ui.page('Request', `Shared key with ${shortPublicKey(keys[0])}`)
+            : ui.own('Request', `Shared keys with ${keys.length} public keys`)
+        );
       } else {
         body.append(ui.own('Request', 'Signing identity'));
       }
@@ -601,7 +784,9 @@
         ui.warning(
           feeds
             ? 'Feeds provide stable URLs that this app can update over time. Uses your stamps and bandwidth.'
-            : 'Publisher signing can create Single Owner Chunks and reveal the active publisher owner for this site.'
+            : encryption
+              ? 'This key belongs to this site only. Using it lets the site read what others encrypted to it.'
+              : 'Publisher signing can create Single Owner Chunks and reveal the active publisher owner for this site.'
         )
       );
       const option = (identity, label) => ({
@@ -633,7 +818,7 @@
       const always = ui.checkbox(
         feeds
           ? 'Always allow this site to manage feeds without asking'
-          : 'Always allow this site to use this publisher identity without asking'
+          : 'Always allow this site to sign and use its encryption key without asking'
       );
       body.append(always.element);
       return {
@@ -653,8 +838,10 @@
         origin: text(2048),
         name: text(32),
         description: text(160),
-        changed: list(4, record({ key: text(32), label: text(64), detail: text(256), why: text(140) })),
-        removed: list(4, record({ key: text(32), label: text(64) })),
+        // A manifest's capabilities: publish, feeds, signing, messaging and,
+        // with #1416 (freedom-core #676), storage.
+        changed: list(5, record({ key: text(32), label: text(64), detail: text(256), why: text(140) })),
+        removed: list(5, record({ key: text(32), label: text(64) })),
         createsIdentity: boolean(),
         preservedIdentity: boolean(),
         isUpdate: boolean(),
@@ -1363,6 +1550,8 @@
     'swarm.connect': swarmConnect,
     'swarm.publish': swarmPublish,
     'swarm.messaging': swarmMessaging,
+    'swarm.act': swarmAct,
+    'swarm.storage': swarmStorage,
     'swarm.feed': swarmFeed,
     'swarm.manifest': swarmManifest,
     'radicle.connect': radicleConnect,

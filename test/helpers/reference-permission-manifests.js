@@ -3,13 +3,19 @@
 // (acd434535f64a24a6932140279870bb76e068500, the SWM-6 to SWM-9 plan's
 // reference; the same text as at dea09d2f, the commit freedom-core's
 // vectors/swarm.json records as meta.freedomBrowserCommit), verbatim but for
-// its require paths. Its feed store is the reference's
-// (reference-feed-store.js). It is how a build on the JS Swarm backend, or
-// one from before SWM-7's flip, reads and writes swarm-manifest-grants.json
-// and its projections onto the Swarm grants: for the simulated core of the
-// unit suites (simulated-swarm-stores-core.js), and for the rollback and
-// rollout tests of the files the core writes once a hello names
-// `swarm_stores` (the SWM-6 to SWM-9 plan's point 2, PR 6.5). Never main's
+// its require paths and the signing capability's detail, which main's #1153
+// changed (the core's text from freedom-core #667, whose vectors patch the
+// same line), and with main's #1160 (ffca27a57: the manifest read from
+// swarm-manifest.json first, then freedom-manifest.json, each with its own
+// schema, both fingerprinting as freedom-manifest/1), which freedom-core #672
+// took; its `discoverFile` hands on the pin's `fetchContext`, as the core's
+// vectors patch writes it. Its feed store is the reference's
+// (reference-feed-store.js). It reads and writes swarm-manifest-grants.json
+// and its projections onto the Swarm grants as the core does: for the
+// simulated core of the unit suites (simulated-swarm-stores-core.js), and as
+// the oracle of the real-core store suites' module cases. The released build
+// has neither #1153 nor #1164: the rollback and rollout tests take
+// released-permission-manifests.js, this file before them. Never main's
 // code.
 /**
  * Main-process authority for bzz-hosted Swarm permission manifests.
@@ -44,11 +50,29 @@ const TOKEN_TTL_MS = 5 * 60 * 1000;
 const MAX_PAGE_TOKENS = 64;
 const MAX_RECEIPTS = 20;
 const UNRESOLVED_BACKOFF_MS = [2_000, 10_000, 30_000, 60_000];
+// Where a site declares its manifest, newest name first. `swarm-manifest.json`
+// is the name the Swarm provider SWIP standardises (#1159);
+// `freedom-manifest.json` is Freedom's original name and stays readable, so
+// apps that ship it keep working. Each file carries its own schema.
+const MANIFEST_FILES = [
+  { path: 'swarm-manifest.json', schema: 'swarm-manifest/1' },
+  { path: 'freedom-manifest.json', schema: 'freedom-manifest/1' },
+];
+// Both schemas are the same v1 format, so the new name fingerprints as the
+// original one. The fingerprint then keeps meaning "same format, same
+// capabilities": records written before #1159 still match what they observe,
+// and a consent sheet opened from one file stays decidable if the site
+// switches to the other while it is open. (Whether to ask at all depends on
+// the capabilities, so a rename never prompts either way.)
+const FINGERPRINT_SCHEMA_ALIASES = { 'swarm-manifest/1': 'freedom-manifest/1' };
 const CAPABILITY_KEYS = ['publish', 'feeds', 'signing', 'messaging'];
 const CAPABILITY_META = {
   publish: { label: 'Publish content', detail: 'Use your postage stamps and bandwidth.' },
   feeds: { label: 'Manage feeds', detail: 'Create and update app feeds without repeated approval.' },
-  signing: { label: 'Sign Swarm content', detail: 'Use an app-scoped publisher identity.' },
+  signing: {
+    label: 'Sign Swarm content',
+    detail: 'Use an app-scoped publisher identity and this site’s encryption key.',
+  },
   messaging: { label: 'Send and receive messages', detail: 'Use PSS and GSOC messaging.' },
 };
 const PROJECTIONS = {
@@ -158,9 +182,9 @@ function assertExactKeys(value, allowed, label) {
   }
 }
 
-function validateManifest(value) {
+function validateManifest(value, schema = MANIFEST_FILES[0].schema) {
   assertExactKeys(value, ['schema', 'name', 'description', 'capabilities'], 'manifest');
-  if (value.schema !== 'freedom-manifest/1') throw new Error('unsupported manifest schema');
+  if (value.schema !== schema) throw new Error('unsupported manifest schema');
   if (hasUnsafeText(value.name, 32) || value.name.trim() === '') throw new Error('invalid manifest name');
   if (value.description !== undefined && hasUnsafeText(value.description, 160)) throw new Error('invalid manifest description');
   assertExactKeys(value.capabilities, ['swarm'], 'capabilities');
@@ -257,7 +281,7 @@ async function readLimitedJson(response) {
 // wording one manifest showed with the hash of another.
 function fingerprint(manifest) {
   return crypto.createHash('sha256').update(JSON.stringify({
-    schema: manifest.schema,
+    schema: FINGERPRINT_SCHEMA_ALIASES[manifest.schema] || manifest.schema,
     capabilities: Object.keys(manifest.capabilities).sort(),
   })).digest('hex');
 }
@@ -309,7 +333,25 @@ async function discover(committedUrl, fetchManifest = handleBzzRequest, fetchCon
   }
   if (url.protocol !== 'bzz:') return { status: 'unsupported' };
 
-  const manifestUrl = `bzz://${url.host}/freedom-manifest.json`;
+  // The first valid manifest wins. A transient failure ends the lookup, so a
+  // flaky fetch can't read the site from one file now and the other next time.
+  // An invalid `swarm-manifest.json` still lets `freedom-manifest.json` answer:
+  // Bee serves a site's error document (often its index page) with a 200 for
+  // any missing path, so on such a site a missing new file looks invalid. Both
+  // files are the site's own content, so falling back grants nothing the site
+  // doesn't declare. When neither is valid, the first file that isn't missing
+  // decides: the new file's `invalid` if it has one, else the old file's
+  // outcome (`invalid`, or `absent` when both are missing).
+  let outcome = { status: 'absent' };
+  for (const file of MANIFEST_FILES) {
+    const found = await discoverFile(`bzz://${url.host}/${file.path}`, file.schema, fetchManifest, fetchContext);
+    if (found.status === 'found' || found.status === 'unresolved') return found;
+    if (outcome.status === 'absent') outcome = found;
+  }
+  return outcome;
+}
+
+async function discoverFile(manifestUrl, schema, fetchManifest, fetchContext) {
   let response;
   try {
     response = await fetchManifest(new Request(manifestUrl), fetchContext);
@@ -320,7 +362,7 @@ async function discover(committedUrl, fetchManifest = handleBzzRequest, fetchCon
   if (!response.ok) return { status: response.status >= 400 && response.status < 500 ? 'invalid' : 'unresolved' };
   try {
     const { raw, value } = await readLimitedJson(response);
-    const manifest = validateManifest(value);
+    const manifest = validateManifest(value, schema);
     return {
       status: 'found',
       manifest,

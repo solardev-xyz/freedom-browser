@@ -525,6 +525,8 @@ describe('preload', () => {
         IPC.SWARM_REVOKE_MESSAGING,
         ['origin.eth'],
       ],
+      [exposures.swarmPermissions, 'revokeStorage', ['origin.eth'], IPC.SWARM_REVOKE_STORAGE, ['origin.eth']],
+      [exposures.swarmPermissions, 'hasStorageGrant', ['origin.eth'], IPC.SWARM_HAS_STORAGE_GRANT, ['origin.eth']],
       [exposures.swarmManifest, 'get', ['origin.eth'], IPC.SWARM_MANIFEST_GET, ['origin.eth']],
       [exposures.swarmManifest, 'useIndividual', ['origin.eth', 'feeds'], IPC.SWARM_MANIFEST_USE_INDIVIDUAL, [{ origin: 'origin.eth', capability: 'feeds' }]],
       [exposures.swarmManifest, 'disconnect', ['origin.eth'], IPC.SWARM_MANIFEST_DISCONNECT, ['origin.eth']],

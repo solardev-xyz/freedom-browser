@@ -17,6 +17,8 @@ const {
   SWARM_MESSAGING_METHODS,
   SWARM_PUBLISH_METHODS,
   SWARM_FEED_METHODS,
+  SWARM_ACT_METHODS,
+  SWARM_STORAGE_METHODS,
   SWARM_PAGE_METHODS,
   createSwarmDispatchers,
 } = require('./page-swarm');
@@ -202,13 +204,24 @@ const SWARM_KNOWN_METHODS = Object.freeze([
   'swarm_readChunk',
   'swarm_readData',
   'swarm_writeSingleOwnerChunk',
+  'swarm_publishSingleOwnerChunk',
   'swarm_readSingleOwnerChunk',
   'swarm_getSigningIdentity',
+  'swarm_getEncryptionKey',
+  'swarm_deriveSharedSecrets',
   'swarm_getMessagingIdentity',
   'swarm_subscribe',
   'swarm_unsubscribe',
   'swarm_sendPss',
   'swarm_sendGsoc',
+  // window.swarm.openAct (#1187), which the core serves from cored 0.45.0.
+  'swarm_openAct',
+  // The storage extension's four (#1416), which the core serves from cored
+  // 0.45.0 (freedom-core #680, #683, #684).
+  'swarm_getStorageOwner',
+  'swarm_addBatch',
+  'swarm_getStorageStatus',
+  'swarm_signIn',
 ]);
 
 describe('Swarm reads through main (freedom-core design 0011, PRQ-7a)', () => {
@@ -220,6 +233,8 @@ describe('Swarm reads through main (freedom-core design 0011, PRQ-7a)', () => {
       ...SWARM_MESSAGING_METHODS,
       ...SWARM_PUBLISH_METHODS,
       ...SWARM_FEED_METHODS,
+      ...SWARM_ACT_METHODS,
+      ...SWARM_STORAGE_METHODS,
     ]);
     // Every method of window.swarm is main's.
     expect([...SWARM_PAGE_METHODS].sort()).toEqual([...SWARM_KNOWN_METHODS].sort());
@@ -233,7 +248,14 @@ describe('Swarm reads through main (freedom-core design 0011, PRQ-7a)', () => {
     // Each has its row, of the class the design gives it.
     for (const method of PERMISSION_FREE) expect(methodRow('swarm', method).class).toBe(CLASS.PERMISSION_FREE);
     for (const method of UNDER_KEY) expect(methodRow('swarm', method).class).toBe(CLASS.NAME_REVALIDATED);
-    for (const method of [...SWARM_CONNECT_METHODS, ...SWARM_MESSAGING_METHODS, ...SWARM_PUBLISH_METHODS, ...SWARM_FEED_METHODS]) {
+    for (const method of [
+      ...SWARM_CONNECT_METHODS,
+      ...SWARM_MESSAGING_METHODS,
+      ...SWARM_PUBLISH_METHODS,
+      ...SWARM_FEED_METHODS,
+      ...SWARM_ACT_METHODS,
+      ...SWARM_STORAGE_METHODS,
+    ]) {
       expect({ method, class: methodRow('swarm', method).class }).toEqual({
         method,
         class: method === 'swarm_unsubscribe' ? CLASS.EXEMPT : CLASS.NAME_REVALIDATED,

@@ -35,7 +35,8 @@
  * (`eth.safe_send`), from PRQ-7b Swarm's connect, messaging and
  * permission-manifest screens (`swarm.connect`, `swarm.messaging`,
  * `swarm.manifest`), from PRQ-7c its publish screen (`swarm.publish`), from
- * PRQ-7d its feed screen (`swarm.feed`), and from PRQ-8a Radicle's consent
+ * PRQ-7d its feed screen (`swarm.feed`), with #1416 its storage screen
+ * (`swarm.storage`), and from PRQ-8a Radicle's consent
  * screen (`radicle.connect`, from PRQ-8b `radicle.node` and from PRQ-8c
  * `radicle.sign`), which register themselves
  * (`page-prompt-renderers.js`).

@@ -287,7 +287,7 @@ describe('CoreClient', () => {
     expect(error.message).toBe('Vault is locked');
   });
 
-  // freedom-core design 0012, APR-3: the pinned core (0.44.0, as every core
+  // freedom-core design 0012, APR-3: the pinned core (0.45.0, as every core
   // from 0.14.0) requires `grant_root`, the permission files' directory; APB-2
   // moves the dApp file to the core and APB-3 Swarm's and Radicle's
   // (`grant_moved`): x402's too, from X402-2.
@@ -1166,7 +1166,9 @@ describe('CoreClient', () => {
     const stores = createSwarmStores({ request: (...args) => client.request(...args) });
     const OWNERS = storeWatchdogMs('swarm.identities', 'getOriginIdentityStateWithOwners');
     const CHECK = storeWatchdogMs('swarm.manifest', 'check');
-    expect([OWNERS, CHECK]).toEqual([75_000, 195_000]);
+    // A check's five waits (#1160): a place, then each of its two files'
+    // charge and fetch.
+    expect([OWNERS, CHECK]).toEqual([75_000, 315_000]);
     const armed = (ms) => timers.filter((t) => t.ms === ms && !t.cleared).length;
 
     // Waiting for a place, answered after 20 s: the immediate bound passes
@@ -1185,7 +1187,7 @@ describe('CoreClient', () => {
     await expect(waited).resolves.toBeNull();
     expect(armed(OWNERS)).toBe(0);
 
-    // A check goes with its three waits' bound.
+    // A check goes with its five waits' bound.
     const check = stores.manifest('check', { key: 'k', url: 'bzz://a/' }).catch((e) => e);
     await tick();
     expect(armed(CHECK)).toBe(1);

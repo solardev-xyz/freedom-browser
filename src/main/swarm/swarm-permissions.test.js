@@ -29,9 +29,18 @@ const {
   grantMessaging,
   revokeMessaging,
   hasMessagingGrant,
+  grantActPublisher,
+  revokeActPublisher,
+  hasActGrant,
+  getActGrants,
+  describeActRequest,
+  hasStorageGrant,
+  grantStorage: grantStorageAs,
+  revokeStorage,
   onRevoke,
   registerSwarmPermissionsIpc,
 } = require('./swarm-permissions');
+const { grantStore } = require('../core/grants');
 
 // The identity core writes swarm-permissions.json (freedom-core design
 // 0012, APB-3): the store reads the core's records and sends each change
@@ -60,7 +69,7 @@ describe('swarm-permissions', () => {
         origin: 'myapp.eth',
         connectedAt: expect.any(Number),
         lastUsed: expect.any(Number),
-        autoApprove: { publish: false, feeds: false, signing: false, messaging: false },
+        autoApprove: { publish: false, feeds: false, signing: false, messaging: false, storage: false },
       });
     });
 
@@ -282,6 +291,107 @@ describe('swarm-permissions', () => {
     });
   });
 
+  // #1416 on the core (freedom-core #674, #675): the storage grant and its
+  // rule are a page's own decision on main's storage prompt; the chrome only
+  // narrows them, and the batches the site added stay its claims.
+  describe('the storage grant (#1416)', () => {
+    const SITE = 'https://storage.example';
+    const BATCH = 'ab'.repeat(32);
+    // What main's storage prompt writes (page-swarm.js, with the add flow).
+    const grantStorage = () => grantStore('swarm').grant({ op: 'storage' }, testPage(SITE));
+    const claimed = (relay = null) => ({ [BATCH]: { relay, addedAt: 5 } });
+
+    test('is held while grantedAt is there, a page grants it, and the chrome revokes it: the claims stay', async () => {
+      await grantPermission(SITE, page(SITE));
+      expect(hasStorageGrant(SITE)).toBe(false);
+      expect(getAutoApprove(SITE, 'storage')).toBe(false);
+      await grantStorage();
+      expect(hasStorageGrant(SITE)).toBe(true);
+      expect(await setAutoApprove(SITE, 'storage', true, page(SITE))).toBe(true);
+      expect(getAutoApprove(SITE, 'storage')).toBe(true);
+      // The core's swarm thread records a claim (swarm_addBatch).
+      core.entries.swarm[SITE].storage.batches = claimed('wss://relay.example/chunks/stream');
+
+      core.calls.length = 0;
+      expect(await revokeStorage(SITE)).toBe(true);
+      expect(core.calls).toEqual([
+        { method: 'approval.revoke', params: { store: 'swarm', key: SITE, what: 'storage' }, caller: 'chrome' },
+      ]);
+      expect(hasStorageGrant(SITE)).toBe(false);
+      expect(getAutoApprove(SITE, 'storage')).toBe(false);
+      expect(getPermission(SITE).storage).toEqual({ batches: claimed('wss://relay.example/chunks/stream') });
+      // Nothing more to revoke: nothing is sent.
+      core.calls.length = 0;
+      expect(await revokeStorage(SITE)).toBe(false);
+      expect(core.calls).toEqual([]);
+    });
+
+    // As main's revokeStorage: the revoke listeners hear it (the provider
+    // ends the site's live subscriptions); the messaging grant stays.
+    test('a storage revoke notifies the revoke listeners, and keeps the messaging grant', async () => {
+      const listener = jest.fn();
+      onRevoke(listener);
+      await grantPermission(SITE, page(SITE));
+      await grantMessaging(SITE, page(SITE));
+      await grantStorage();
+      expect(await revokeStorage(SITE)).toBe(true);
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith(SITE);
+      expect(hasMessagingGrant(SITE)).toBe(true);
+      // Nothing to revoke: nobody is told.
+      listener.mockClear();
+      expect(await revokeStorage(SITE)).toBe(false);
+      expect(listener).not.toHaveBeenCalled();
+      onRevoke(null);
+    });
+
+    // Main's own write of the grant, from the user's approval on its storage
+    // prompt (page-swarm.js): under `page` alone, for that page's key.
+    test('grantStorage is a page\'s own grant: never the chrome\'s, a manifest\'s or another page\'s', async () => {
+      expect(await grantStorageAs(SITE, page(SITE))).toBe(false);
+      await grantPermission(SITE, page(SITE));
+      await expect(grantStorageAs(SITE)).rejects.toThrow('only from its own prompt');
+      await expect(grantStorageAs(SITE, { source: 'manifest' })).rejects.toThrow('only from its own prompt');
+      await expect(grantStorageAs(SITE, page('https://other.example'))).rejects.toThrow('only its own');
+      expect(hasStorageGrant(SITE)).toBe(false);
+      core.calls.length = 0;
+      expect(await grantStorageAs(SITE, page(SITE))).toBe(true);
+      expect(core.calls).toEqual([
+        { method: 'approval.grant', params: { store: 'swarm', change: { op: 'storage' } }, caller: 'page' },
+      ]);
+      expect(hasStorageGrant(SITE)).toBe(true);
+      // The rule stays off: only its own "Always allow" turns it on.
+      expect(getAutoApprove(SITE, 'storage')).toBe(false);
+    });
+
+    test("a page revokes only its own; the rule is turned off by the chrome, on only by a page", async () => {
+      await grantPermission(SITE, page(SITE));
+      await grantStorage();
+      await expect(revokeStorage(SITE, page('https://other.example'))).rejects.toThrow('only its own');
+      expect(hasStorageGrant(SITE)).toBe(true);
+      await expect(setAutoApprove(SITE, 'storage', true)).rejects.toThrow('only from its prompt or a manifest');
+      expect(await setAutoApprove(SITE, 'storage', true, page(SITE))).toBe(true);
+      expect(await setAutoApprove(SITE, 'storage', false)).toBe(true);
+      expect(getAutoApprove(SITE, 'storage')).toBe(false);
+      expect(await revokeStorage(SITE, page(SITE))).toBe(true);
+      expect(hasStorageGrant(SITE)).toBe(false);
+    });
+
+    test('a disconnect parks the claims, and a connect brings them back without the grant', async () => {
+      await grantPermission(SITE, page(SITE));
+      await grantStorage();
+      core.entries.swarm[SITE].storage.batches = claimed();
+      expect(await revokePermission(SITE)).toBe(true);
+      expect(getPermission(SITE)).toBeNull();
+      expect(core.claims[SITE]).toEqual({ batches: claimed() });
+
+      await grantPermission(SITE, page(SITE));
+      expect(getPermission(SITE).storage).toEqual({ batches: claimed() });
+      expect(hasStorageGrant(SITE)).toBe(false);
+      expect(core.claims[SITE]).toBeUndefined();
+    });
+  });
+
   describe('IPC handlers', () => {
     beforeAll(() => {
       registerSwarmPermissionsIpc();
@@ -304,5 +414,97 @@ describe('swarm-permissions', () => {
       expect(result).not.toBeNull();
       expect(result.origin).toBe('ipc-test.eth');
     });
+
+    // #1416: the chrome reads and narrows the storage grant, never widens it;
+    // main describes a batch for its own add prompt, so the chrome has no
+    // describe channel.
+    test("the storage channels: the chrome can't grant it or turn its rule on, and revokes it", async () => {
+      const SITE = 'https://storage.example';
+      await grantPermission(SITE, page(SITE));
+      await grantStore('swarm').grant({ op: 'storage' }, testPage(SITE));
+      await grantStore('swarm').grant({ op: 'flag', flag: 'storage' }, testPage(SITE));
+      core.calls.length = 0;
+
+      expect(() => ipcHandlers['swarm:grant-storage']({}, SITE)).toThrow(
+        'Swarm storage is granted only from its own prompt'
+      );
+      expect(() => ipcHandlers['swarm:set-auto-approve']({}, SITE, 'storage', true)).toThrow(
+        'Storage auto-approve is turned on only from a storage prompt'
+      );
+      expect(ipcHandlers['swarm:describe-storage-batch']).toBeUndefined();
+      expect(core.calls).toEqual([]);
+
+      expect(ipcHandlers['swarm:has-storage-grant']({}, SITE)).toBe(true);
+      expect(await ipcHandlers['swarm:set-auto-approve']({}, SITE, 'storage', false)).toBe(true);
+      expect(getAutoApprove(SITE, 'storage')).toBe(false);
+      expect(await ipcHandlers['swarm:revoke-storage']({}, SITE)).toBe(true);
+      expect(ipcHandlers['swarm:has-storage-grant']({}, SITE)).toBe(false);
+      expect(core.calls.map(({ params, caller }) => [params.what, caller])).toEqual([
+        [{ flag: 'storage' }, 'chrome'],
+        ['storage', 'chrome'],
+      ]);
+    });
+  });
+});
+
+// #1187 on the core (freedom-core #668): a site's ACT grant per publisher,
+// a page's own from main's ACT prompt; the chrome lists and removes them.
+describe('ACT grants per publisher (#1187)', () => {
+  const SITE = 'https://app.example';
+  const KEY = '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798';
+  const WHOLE =
+    '0x0479BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8';
+
+  test("a page's own grant, under any spelling of the key, for that publisher alone; the chrome only removes", async () => {
+    expect(await grantActPublisher(SITE, KEY, page(SITE))).toBe(false);
+    await grantPermission(SITE, page(SITE));
+    await expect(grantActPublisher(SITE, KEY)).rejects.toThrow('only from its own prompt');
+    await expect(grantActPublisher(SITE, KEY, page('https://other.example'))).rejects.toThrow('only its own');
+    expect(await grantActPublisher(SITE, 'not a key', page(SITE))).toBe(false);
+    core.calls.length = 0;
+    expect(await grantActPublisher(SITE, WHOLE, page(SITE))).toBe(true);
+    expect(core.calls).toEqual([
+      { method: 'approval.grant', params: { store: 'swarm', change: { op: 'act', publisher: KEY } }, caller: 'page' },
+    ]);
+    expect(hasActGrant(SITE, `0x${KEY.toUpperCase()}`)).toBe(true);
+    expect(hasActGrant(SITE, `03${KEY.slice(2)}`)).toBe(false);
+    expect(getActGrants(SITE)).toEqual([
+      { publicKey: KEY, address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf', grantedAt: expect.any(Number) },
+    ]);
+    expect(describeActRequest(SITE, { reference: 'A1'.repeat(32), publisher: WHOLE, historyAddress: 'b2'.repeat(32) })).toEqual({
+      valid: true,
+      request: {
+        reference: 'a1'.repeat(32),
+        publisher: KEY,
+        address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf',
+        historyAddress: 'b2'.repeat(32),
+      },
+      publicKey: KEY,
+      address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf',
+      granted: true,
+    });
+    expect(describeActRequest(SITE, { reference: 'x' })).toEqual({
+      valid: false,
+      reason: 'invalid_reference',
+      message: 'reference must be a 64- or 128-character hex string',
+    });
+    core.calls.length = 0;
+    expect(await revokeActPublisher(SITE, WHOLE)).toBe(true);
+    expect(core.calls).toEqual([
+      { method: 'approval.revoke', params: { store: 'swarm', key: SITE, what: { act: KEY } }, caller: 'chrome' },
+    ]);
+    expect(hasActGrant(SITE, KEY)).toBe(false);
+    expect(getActGrants(SITE)).toEqual([]);
+    expect(await revokeActPublisher(SITE, KEY)).toBe(false);
+  });
+
+  test('the chrome may list and remove, never allow: swarm:grant-act is refused', async () => {
+    registerSwarmPermissionsIpc();
+    await grantPermission(SITE, page(SITE));
+    await grantActPublisher(SITE, KEY, page(SITE));
+    expect(() => ipcHandlers['swarm:grant-act']({}, SITE, KEY)).toThrow('only from its own prompt');
+    expect(ipcHandlers['swarm:get-act-grants']({}, SITE)).toHaveLength(1);
+    expect(await ipcHandlers['swarm:revoke-act']({}, SITE, KEY)).toBe(true);
+    expect(ipcHandlers['swarm:get-act-grants']({}, SITE)).toEqual([]);
   });
 });

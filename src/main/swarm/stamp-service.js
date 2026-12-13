@@ -12,23 +12,39 @@
  * core's `swarm.stamps` (core/swarm-own-calls.js), one `/stamps` read whose
  * batches carry the core's normalized batch fields (sizes in bytes, the
  * duration in seconds) as plain numbers and strings beside the node's own
- * `exists`, `propagating` and `batchTTL`, and normalizes each
- * (`normalizeCoreBatch`).
+ * `exists`, `propagating`, `batchTTL`, `relay` and `stampedChunks`
+ * (freedom-core #673), and normalizes each (`normalizeCoreBatch`).
+ *
+ * Each batch also says which site funds it (`fundedBy`): the origin that
+ * added it with swarm_addBatch, or null for one the node bought itself. The
+ * core answers it from its grant store and the parked claims (freedom-core
+ * design 0012, "A page's storage grant"); the Storage screen shows it
+ * (#1406), and a site's own storage status never passes it on.
  */
 
 const { ipcMain } = require('electron');
-const { isPendingStamp } = require('./swarm-service');
+const { isPendingStamp, isPropagatingStamp } = require('./swarm-service');
 const { usableBytesForDepth } = require('./batch-sizes');
 const log = require('electron-log');
+
+/** Whether the node's raw `/stamps` entry is expired or gone from the chain. */
+function isExpiredStamp(raw) {
+  // A batch the node says is on its way isn't expired, whatever else it says.
+  if (!raw || raw.usable === true || raw.propagating === true) return false;
+  if (raw.exists === false) return true;
+  const ttl = Number(raw.batchTTL);
+  return raw.batchTTL !== null && raw.batchTTL !== undefined && Number.isFinite(ttl) && ttl <= 0;
+}
 
 /**
  * One of the core's batches in the Freedom batch model: its ID a string,
  * its sizes in bytes and its duration in seconds plain numbers, anything
  * else read as none.
  * `raw` is the same batch from the node's own `/stamps` JSON, when it could
- * be read; whether a batch is still on its way is read from there (its
- * `exists`, `propagating` and `batchTTL`). Its rough expiry is left null:
- * `normalizeCoreBatch` counts it from now.
+ * be read; whether a batch is still on its way or expired is read from
+ * there (its `exists`, `propagating` and `batchTTL`), and so are its relay
+ * and stamped chunks. Its rough expiry is left null: `normalizeCoreBatch`
+ * counts it from now.
  */
 function normalizeBatch(batch, raw = null) {
   const plainNumber = (value) => (typeof value === 'number' ? value : 0);
@@ -51,26 +67,49 @@ function normalizeBatch(batch, raw = null) {
     usable: batch.usable === true,
     // A just-bought batch the network does not know yet (see isPendingStamp).
     pending: batch.usable !== true && isPendingStamp(raw),
+    // The strict form: the node says outright that the batch is on its way
+    // and takes uploads for it (Ant's `propagating`, see isPropagatingStamp).
+    propagating: batch.usable !== true && isPropagatingStamp(raw),
+    // The node reports the batch gone from the chain or out of balance, read
+    // from `raw` (its `exists` and `batchTTL`). False with no raw entry.
+    expired: isExpiredStamp(raw),
     isMutable: batch.immutableFlag === false,
     sizeBytes,
     remainingBytes,
     usagePercent: Math.round(usageRaw * 100),
     ttlSeconds,
     expiresApprox: null,
+    // The relay the node uploads this batch's chunks through (Ant's relay
+    // upload mode, freedom-hq/ant#345), or null when it pushes them itself.
+    relay: typeof raw?.relay === 'string' ? raw.relay : null,
+    // How full the fullest collision bucket is, 0 to 1 (the batch's
+    // `usage`). An immutable batch takes no new chunks at 1, so this is how
+    // close it is to full; a mutable one keeps taking them by overwriting
+    // the oldest stamps in a full bucket. It overstates what was stored, up
+    // to 2^bucketDepth times.
+    fullness: Math.min(1, Math.max(0, usageRaw)),
+    // How many chunks the node stamped with the batch, each once (Ant's
+    // `stampedChunks`, freedom-hq/pinnow#17), or null when the node
+    // doesn't say. A mutable batch undercounts once a bucket fills: the
+    // bucket starts over at zero (freedom-hq/ant#367).
+    stampedChunks:
+      Number.isSafeInteger(raw?.stampedChunks) && raw.stampedChunks >= 0 ? raw.stampedChunks : null,
   };
 }
 
 /**
  * One of the core's `swarm.stamps` batches (its normalized fields as numbers
- * and strings, with the node's `exists`, `propagating` and `batchTTL`) in
- * the Freedom batch model: the batch is its own raw `/stamps` entry, and its
- * rough expiry is `ttlSeconds` from `now`.
+ * and strings, with the node's `exists`, `propagating`, `batchTTL`, `relay`
+ * and `stampedChunks`) in the Freedom batch model: the batch is its own raw
+ * `/stamps` entry, its rough expiry is `ttlSeconds` from `now`, and
+ * `fundedBy` is the core's (the origin that added it, else null).
  */
 function normalizeCoreBatch(batch, now = Date.now()) {
   const normalized = normalizeBatch(batch, batch);
   if (normalized.ttlSeconds > 0) {
     normalized.expiresApprox = new Date(now + normalized.ttlSeconds * 1000).toISOString();
   }
+  normalized.fundedBy = typeof batch.fundedBy === 'string' ? batch.fundedBy : null;
   return normalized;
 }
 

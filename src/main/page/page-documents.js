@@ -91,6 +91,30 @@ function transportKeyOf(url) {
   return KEY_SHAPES.get(scheme).test(key) ? key : null;
 }
 
+/**
+ * Whether `name` (lowercase) is a name a tab may bind to its IPNS document
+ * (`bindName`): a DNS name, never a URL or a dweb name (ENS, Tezos), which
+ * is a transport key of its own.
+ */
+function isBindableName(name) {
+  return !name.includes('://') && !isDwebNameHost(name) && isPotentialEnsName(name);
+}
+
+/**
+ * Whether `key` is a key this module attests for a page, exactly as it
+ * gives it: a URL's transport key (`transportKeyOf`: an http(s) origin, a
+ * `bzz:`, `ipfs:`, `ipns:`, `rad:` or `web3:` origin, or a dweb name a
+ * `bzz:`, `ipfs:` or `ipns:` URL carries as its host), or a DNS name bound
+ * to an IPNS document (`bindName`), lowercase. It is what a site's grants
+ * are kept under: the core stores a page's PageContext origin as it is.
+ */
+function isPageKey(key) {
+  if (typeof key !== 'string' || !key) return false;
+  if (transportKeyOf(key) === key) return true;
+  if (['bzz', 'ipfs', 'ipns'].some((scheme) => transportKeyOf(`${scheme}://${key}`) === key)) return true;
+  return key === key.toLowerCase() && isBindableName(key);
+}
+
 /** An onchain app's own chain, from its key, or null. */
 function chainOfKey(key) {
   const match = /^web3:\/\/0x[0-9a-f]{40}(?::([1-9][0-9]*))?$/.exec(key || '');
@@ -350,7 +374,7 @@ function createPageDocuments(deps = {}) {
     if (!state) return false;
     if (typeof name !== 'string' || typeof key !== 'string') return false;
     const lower = name.toLowerCase();
-    if (lower.includes('://') || isDwebNameHost(lower) || !isPotentialEnsName(lower)) return false;
+    if (!isBindableName(lower)) return false;
     if (!/^[A-Za-z0-9]+$/.test(key)) return false;
     state.pendingBind = { name: lower, key };
     return true;
@@ -584,5 +608,6 @@ function createPageDocuments(deps = {}) {
 module.exports = {
   createPageDocuments,
   transportKeyOf,
+  isPageKey,
   chainOfKey,
 };

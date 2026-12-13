@@ -584,9 +584,30 @@ async function safeActivateFee({ app, win }) {
   await win.waitForTimeout(400);
 }
 
-// Swarm approval screens: 'connect' | 'publish' | 'messaging' | 'feed'.
+// Swarm approval screens: 'connect' | 'publish' | 'messaging' | 'feed' | 'act'
+// | 'storage' (the storage grant) | 'storage-add' | 'storage-add-unverified'
+// | 'storage-sign-in' (#1405).
 // Main's Swarm prompts (`swarm.*`, see the dApp screens above), each with the
 // view main builds for the page's request.
+const STORAGE_SITE = { key: 'https://storage.example', label: 'https://storage.example' };
+// An add's prompt view: the core's description of the batch.
+const storageAddView = (verified) => ({
+  method: 'swarm_addBatch',
+  grantMode: false,
+  batch: {
+    batchId: 'a7'.repeat(32),
+    owner: '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0',
+    depth: 22,
+    bucketDepth: 16,
+    immutable: true,
+    capacityBytes: 7_700_000_000,
+    expiresAt: '2027-12-31T00:00:00.000Z',
+    relay: 'wss://relay.storage.example/chunks/stream',
+    relayHost: 'relay.storage.example',
+    verified,
+    addedBefore: false,
+  },
+});
 const SWARM_PUBLISH_HTML = `<!doctype html><title>My app</title>${'<p>Hello Swarm.</p>'.repeat(64)}`;
 const SWARM_MESSAGE = 'Hello from myapp.eth';
 const SWARM_PROMPTS = {
@@ -648,6 +669,40 @@ const SWARM_PROMPTS = {
         },
         activeIdentityId: 'app-scoped:0',
       }),
+  ],
+  // ACT open (#648): main's own check of the request, the publisher's
+  // compressed key and its address, and no rule for it yet.
+  act: [
+    '#sidebar-swarm-act-approve',
+    () =>
+      pagePrompt('swarm.act', SWARM_SITE, {
+        method: 'swarm_openAct',
+        publisher: '034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa',
+        address: '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A',
+        granted: false,
+        reference: 'a3'.repeat(32),
+        historyAddress: 'b4'.repeat(32),
+        path: 'letters/2026-11.txt',
+      }),
+  ],
+  // Storage extension (#1405): the grant, an add showing the core's
+  // description of the batch (`swarm.describe`), and a sign-in.
+  storage: [
+    '#sidebar-swarm-storage-approve',
+    () => pagePrompt('swarm.storage', STORAGE_SITE, { method: 'swarm_getStorageOwner', grantMode: true }),
+  ],
+  'storage-add': [
+    '#sidebar-swarm-storage-approve',
+    () => pagePrompt('swarm.storage', STORAGE_SITE, storageAddView(true)),
+  ],
+  // The core read the batch from a single RPC (no quorum): the prompt says so.
+  'storage-add-unverified': [
+    '#sidebar-swarm-storage-approve',
+    () => pagePrompt('swarm.storage', STORAGE_SITE, storageAddView(false)),
+  ],
+  'storage-sign-in': [
+    '#sidebar-swarm-storage-approve',
+    () => pagePrompt('swarm.storage', STORAGE_SITE, { method: 'swarm_signIn', grantMode: false }),
   ],
 };
 

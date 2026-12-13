@@ -1,5 +1,5 @@
 const { EventEmitter } = require('events');
-const { createPageDocuments, transportKeyOf, chainOfKey } = require('./page-documents');
+const { createPageDocuments, transportKeyOf, isPageKey, chainOfKey } = require('./page-documents');
 const { ipnsMhToCidV1Base36 } = require('../../shared/cid-utils');
 
 const CHROME_URL = 'file:///app/src/renderer/index.html';
@@ -161,6 +161,54 @@ describe('transportKeyOf: the Keys table', () => {
     ['not a URL', 'name.eth/x'],
   ])('%s gets no key', (_label, url) => {
     expect(transportKeyOf(url)).toBeNull();
+  });
+
+  // isPageKey: every key the Keys table gives, and a name bound to an
+  // IPNS document, exactly as attested; nothing else (#1445's fundedBy is
+  // read with it).
+  test('isPageKey takes every key a URL keys to, and a bound name, and nothing else', () => {
+    const urls = [
+      'https://app.example/x',
+      'http://app.example:8080/x?q#f',
+      'http://localhost:8787/',
+      'bzz://name.eth/x',
+      'ipfs://name.box/x',
+      'ipns://name.tez/x',
+      `bzz://${HASH}/x`,
+      'ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi/x',
+      `ipns://${IPNS_KEY}/x`,
+      'rad://z3gqcJUoA1n9HaHKufZs5FCSGazv5/tree',
+      `web3://${ADDRESS}.eip155-1/x`,
+      `web3://${ADDRESS}:100/x`,
+      'blob:https://app.example/0c6f7e2a',
+    ];
+    for (const url of urls) expect([url, isPageKey(transportKeyOf(url))]).toEqual([url, true]);
+    // A DNS name bound to an IPNS document, lowercased as bindName keeps it.
+    expect(isPageKey('example.com')).toBe(true);
+    for (const key of [
+      '',
+      null,
+      7,
+      'not a key',
+      'Example.COM',
+      'Name.eth',
+      'https://app.example/',
+      'https://app.example/x',
+      'HTTPS://app.example',
+      'https://user@app.example',
+      'https://app.example:443',
+      'bzz://name.eth',
+      `web3://${ADDRESS}:1`,
+      `web3://${ADDRESS.toUpperCase().replace('0X', '0x')}`,
+      'rad://z3gqcJUoA1n9HaHKufZs5FCSGazv5/tree',
+      'ens://name.eth',
+      'data:,x.eth',
+      'about:blank',
+      'file:///etc/passwd',
+      'javascript:alert(1)',
+    ]) {
+      expect([key, isPageKey(key)]).toEqual([key, false]);
+    }
   });
 
   test('an onchain app carries its chain', () => {

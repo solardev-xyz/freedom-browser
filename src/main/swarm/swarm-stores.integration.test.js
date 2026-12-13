@@ -31,8 +31,10 @@
  *   core, page-swarm-core.js, against a node on loopback), grants (a feed
  *   grant, and a manifest's projections), manifest records and history rows
  *   (completed, failed, and the legacy publish-history.json the core
- *   imports at its start, D10); then the reference modules
- *   (test/helpers/reference-*.js, the released build's stores) load those
+ *   imports at its start, D10); then the released build's stores
+ *   (test/helpers/released-feed-store.js and
+ *   released-permission-manifests.js, before main's #1153 and #1164, and
+ *   reference-publish-history.js) load those
  *   files and give the core's answers (`get-all-origins`,
  *   `get-origin-identities`, manifest `get`, history `list`) and its feed's
  *   record. The other way, the core loads what the reference wrote and
@@ -69,6 +71,7 @@ const { useSimulatedGrantCore } = require('../../../test/helpers/simulated-grant
 const feedCases = require('../../../test/helpers/feed-store-cases');
 const manifestCases = require('../../../test/helpers/permission-manifest-cases');
 const historyCases = require('../../../test/helpers/publish-history-cases');
+const { sitePublisherAddress } = require('../../../test/helpers/site-publisher-keys');
 const IPC = require('../../shared/ipc-channels');
 const { id } = require('ethers');
 
@@ -135,7 +138,9 @@ function spiedDatabase() {
 
 /**
  * The reference's owners, as identity-manager.js reads them from the vault:
- * the core's addresses for the same phrase, and its messages while locked.
+ * the core's addresses for the same phrase, and its messages while locked;
+ * a site's own key (#1164) as the core's vault derives it from the phrase
+ * (site-publisher-keys.js, held to keys.json).
  */
 function ownersOf(state) {
   return {
@@ -145,6 +150,10 @@ function ownersOf(state) {
       const found = state.addresses.publishers.find((one) => one.origin_index === index);
       if (!found) throw new Error(`no address for publisher ${index} in the test`);
       return found.address;
+    },
+    getSitePublisherAddress: async (site, index) => {
+      if (!state.unlocked) throw new Error('Vault must be unlocked to derive publisher keys');
+      return sitePublisherAddress(ABANDON, site, index);
     },
     getDerivedWallets: async () => state.wallets,
   };
@@ -156,7 +165,9 @@ function ownersOf(state) {
  *   `startNamed`; their hello names `swarm_stores`), and the reference
  *   modules beside them on `userDataDir`'s Freedom root, for the module
  *   suites;
- * - `'reference'`: the reference modules alone (a build before SWM-6).
+ * - `'reference'`: the released build's modules alone (a build before
+ *   SWM-6, and before main's #1153 and #1164: released-feed-store.js and
+ *   released-permission-manifests.js), for the rollback and rollout tests.
  * A manifest's fetch answers `serving.spec` (permission-manifest-cases.js
  * `responseFor`) and is kept in `fetched`; the node's API is `nodeUrl`.
  */
@@ -226,11 +237,21 @@ function loadWorld({ userDataDir, kind = 'core', owners, nodeUrl = null }) {
     };
     mainHandlers = register(main);
   }
-  reference = {
-    feeds: require('../../../test/helpers/reference-feed-store'),
-    manifests: require('../../../test/helpers/reference-permission-manifests'),
-    history: require('../../../test/helpers/reference-publish-history'),
-  };
+  // The module cases' oracle takes #1153 and #1164 as the core does; the
+  // released build, which the rollback and rollout tests stand for, has
+  // neither.
+  reference =
+    kind === 'reference'
+      ? {
+          feeds: require('../../../test/helpers/released-feed-store'),
+          manifests: require('../../../test/helpers/released-permission-manifests'),
+          history: require('../../../test/helpers/reference-publish-history'),
+        }
+      : {
+          feeds: require('../../../test/helpers/reference-feed-store'),
+          manifests: require('../../../test/helpers/reference-permission-manifests'),
+          history: require('../../../test/helpers/reference-publish-history'),
+        };
   referenceHandlers = register(reference);
   return Object.assign(world, {
     main,
@@ -704,6 +725,26 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
   }
 
   /**
+   * The core's answers as the released build gives the same state: since
+   * main's #1164 (core #667) an identity state, and each identity in it,
+   * carries `siteKey`, null for one that isn't a site's own key; the
+   * released build's answers have no such member. A real site key stays:
+   * the released build can't show one (feed-store-core.test.js).
+   */
+  function asReleased(answers) {
+    const strip = (value) => {
+      if (Array.isArray(value)) return value.map(strip);
+      if (!value || typeof value !== 'object') return value;
+      return Object.fromEntries(
+        Object.entries(value)
+          .filter(([key, member]) => !(key === 'siteKey' && member === null))
+          .map(([key, member]) => [key, strip(member)])
+      );
+    };
+    return strip(answers);
+  }
+
+  /**
    * The Swarm grants as `core`'s grant store holds them (`approval.grants`,
    * main's read), keyed by site as swarm-permissions.json keeps them.
    */
@@ -825,26 +866,50 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
   }
 
   /**
-   * The state both directions make, through `ops`: identities (an
-   * app-scoped one made by the chrome, the Ant wallet's beside it, the
-   * first made active again; one at an index a feed prompt previewed), a
-   * feed grant, a manifest's allow (its record, its grants and its
-   * projection onto the feed store), a page's feed (its record and its
-   * history row), and history rows, one completed and one failed. Resolves
-   * the page's feed answer.
+   * The app-scoped identities both directions start from, as the released
+   * build makes them on `place`: one made by the chrome (the blog's), one at
+   * the index a feed prompt previewed (the shop's), and the manifest site's,
+   * which its allow then keeps. Counter-numbered keys, which the released
+   * build reads. The core makes a site's own key instead (#1164), which the
+   * released build can neither show nor sign with (feed-store-core.test.js's
+   * rollback case for one), so no rollback run has the core make an
+   * app-scoped identity. The history stays unopened: its legacy file is the
+   * next start's to import.
+   */
+  async function makeIdentities(place) {
+    await watch.allowed(async () => {
+      const js = referenceWorld(place.profile);
+      const call = (channel, ...args) => js.referenceHandlers.get(channel)({}, ...args);
+      const { feeds } = js.reference;
+      await call(IPC.SWARM_CREATE_APP_SCOPED_IDENTITY, BLOG, { label: 'Blog key' });
+      await pause(3);
+      const preview = await feeds.previewAppScopedIdentity(SHOP);
+      feeds.createAppScopedIdentityAt(SHOP, preview.publisherKeyIndex, {
+        activate: true,
+        source: 'user',
+      });
+      await pause(3);
+      await call(IPC.SWARM_CREATE_APP_SCOPED_IDENTITY, APP, {});
+      await pause(3);
+    });
+  }
+
+  /**
+   * The state both directions make, through `ops`, on `makeIdentities`'s:
+   * the Ant wallet's identity beside the blog's app-scoped one, which is
+   * made active again, a feed grant, a manifest's allow (its record, its
+   * grants and its projection onto the feed store), a page's feed (its
+   * record and its history row), and history rows, one completed and one
+   * failed. Resolves the page's feed answer.
    */
   async function makeState(world, handlers, ops) {
     const call = (channel, ...args) => handlers.get(channel)({}, ...args);
-    await call(IPC.SWARM_CREATE_APP_SCOPED_IDENTITY, BLOG, { label: 'Blog key' });
-    await pause(3);
     await call(IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY, BLOG, { activate: true });
     await pause(3);
     const before = await call(IPC.SWARM_GET_ORIGIN_IDENTITIES, BLOG);
     const appScoped = before.identities.find((one) => one.mode === 'app-scoped');
     await call(IPC.SWARM_ACTIVATE_FEED_IDENTITY, BLOG, appScoped.id);
     await ops.grantFeedAccess(BLOG);
-    const preview = await ops.previewAppScopedIdentity(SHOP);
-    await ops.createAppScopedIdentityAt(SHOP, preview.publisherKeyIndex);
 
     world.serving.spec = APP_MANIFEST;
     const consent = await ops.check({
@@ -888,9 +953,6 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
     const { feeds, manifests, history } = world.main;
     return {
       grantFeedAccess: (key) => feeds.coreOps.grantFeedAccess(key),
-      previewAppScopedIdentity: (key) => feeds.coreOps.previewAppScopedIdentity(key),
-      createAppScopedIdentityAt: (key, index) =>
-        feeds.coreOps.createAppScopedIdentityAt(key, index, { activate: true }),
       check: (request) => manifests.checkPageManifest(request),
       decide: (...args) => manifests.decidePageManifest(...args),
       feed: (key, name) => pageFeed(world, key, name),
@@ -904,9 +966,6 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
     const { feeds, manifests, history } = world.reference;
     return {
       grantFeedAccess: async (key) => feeds.grantFeedAccess(key, { source: 'user' }),
-      previewAppScopedIdentity: (key) => feeds.previewAppScopedIdentity(key),
-      createAppScopedIdentityAt: async (key, index) =>
-        feeds.createAppScopedIdentityAt(key, index, { activate: true, source: 'user' }),
       check: (request) => manifests.checkPageManifest(request),
       decide: (...args) => manifests.decidePageManifest(...args),
       // swarm-provider-ipc.js's handleCreateFeed: its history row, the
@@ -950,8 +1009,10 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
     test('core → reference: the reference loads what the core wrote and gives its answers', async () => {
       const place = profileIn(layout, 'core-js', LEGACY_TEXT);
 
-      // One run on the core, its swarm thread importing the legacy file
-      // at its start (D10).
+      // The released build's identities (makeIdentities), then one run on
+      // the core, its swarm thread importing the legacy file at its start
+      // (D10).
+      await makeIdentities(place);
       const node = await startNode();
       const world = loadWorld({
         userDataDir: tempDir('unused'),
@@ -1045,7 +1106,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       // The reference gives the core's answers, each row once (the legacy
       // entries' too), and the feed's record the core answered.
       const back = await nextStartOnReference(place, (modules) => modules.feeds.getFeed(APP, 'notes'));
-      expect(back.answers).toEqual(answers);
+      expect(back.answers).toEqual(asReleased(answers));
       expectNoRowTwice(back.answers.history.entries);
       expect(legacyRows(back.answers.history.entries)).toEqual(ONCE);
       expect(back.read).toMatchObject({
@@ -1060,7 +1121,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       expect(grants).toEqual({
         [APP]: expect.objectContaining({
           origin: APP,
-          autoApprove: { publish: true, feeds: true, signing: false, messaging: false },
+          autoApprove: { publish: true, feeds: true, signing: false, messaging: false, storage: false },
         }),
       });
       expect(grantsFileOf(place)).toEqual(grants);
@@ -1074,6 +1135,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       // history's first open, and its Swarm grants on the core's grant
       // store (a simulated one here, whose file the core then loads).
       let feed;
+      await makeIdentities(place);
       await watch.allowed(async () => {
         const js = referenceWorld(place.profile);
         const grantCore = await useSimulatedGrantCore();
@@ -1101,13 +1163,14 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       expect(grantsBefore).toEqual({
         [APP]: expect.objectContaining({
           origin: APP,
-          autoApprove: { publish: true, feeds: true, signing: false, messaging: false },
+          autoApprove: { publish: true, feeds: true, signing: false, messaging: false, storage: false },
         }),
       });
 
       // The core: the same answers, the page's feed answered from the
       // reference's record (no node call), then rows and an identity of
-      // its own.
+      // its own, the Ant wallet's: an app-scoped one it makes is a site's
+      // own key, which the released build can't read (makeIdentities).
       const node = await startNode();
       const world = loadWorld({
         userDataDir: tempDir('unused'),
@@ -1120,7 +1183,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       let grantsAfter;
       try {
         await importVault(core);
-        expect(await answersOf(world.mainHandlers)).toEqual(before);
+        expect(asReleased(await answersOf(world.mainHandlers))).toEqual(before);
         expect(await grantsOf(core)).toEqual(grantsBefore);
         expect(await pageFeed(world, APP, 'notes')).toEqual(feed);
         expect(node.calls).toEqual([]);
@@ -1136,7 +1199,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
           status: 'completed',
           reference: 'cd'.repeat(32),
         });
-        await world.mainHandlers.get(IPC.SWARM_CREATE_APP_SCOPED_IDENTITY)({}, SHOP, {});
+        await world.mainHandlers.get(IPC.SWARM_ENSURE_ANT_WALLET_IDENTITY)({}, SHOP, {});
         // A grant the core changes: publish taken out of the manifest's
         // hands, its rule with it.
         await world.mainHandlers.get(IPC.SWARM_MANIFEST_USE_INDIVIDUAL)(
@@ -1165,7 +1228,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       const back = await nextStartOnReference(place, (modules) =>
         modules.feeds.getFeed(APP, 'notes')
       );
-      expect(back.answers).toEqual(after);
+      expect(back.answers).toEqual(asReleased(after));
       expectNoRowTwice(back.answers.history.entries);
       expect(legacyRows(back.answers.history.entries)).toEqual(ONCE);
       expect(back.read).toEqual(record);
@@ -1255,7 +1318,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       // core's answers but for that row.
       const back = await nextStartOnReference(place);
       const { history, ...rest } = back.answers;
-      const { history: _history, ...core } = answers;
+      const { history: _history, ...core } = asReleased(answers);
       expect(rest).toEqual(core);
       expect(history.entries.map((row) => [row.id, row.status, row.name.length])).toEqual([
         [1, 'completed', name.length],
@@ -1306,7 +1369,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
         (identity) => identity.label !== 'Kept under another key'
       );
       const seeded = fs.readFileSync(file, 'utf8');
-      expect(await coreAnswers(place)).toEqual(repaired);
+      expect(asReleased(await coreAnswers(place))).toEqual(repaired);
       // The repairs are in memory only: the core's open and reads leave the
       // file exactly as it was (Codex round 2 on #1389).
       expect(fs.readFileSync(file, 'utf8')).toBe(seeded);
@@ -1318,8 +1381,11 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       const mark = watch.mark();
       try {
         await importVault(core);
+        // The site's next own key (#1164): the number its preview showed.
         const preview = await world.main.feeds.coreOps.previewAppScopedIdentity(APP);
-        await world.main.feeds.coreOps.createAppScopedIdentityAt(APP, preview.publisherKeyIndex, { activate: true });
+        await world.main.feeds.coreOps.createAppScopedIdentityAt(APP, preview.siteKey.index, {
+          activate: true,
+        });
       } finally {
         await core.stop();
         expect(mainTouchesSince(mark)).toEqual([]);
@@ -1330,7 +1396,9 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       expect(Object.keys(written.origins[SHOP].identities)).not.toContain('app-scoped:9');
       expect(written.origins[SHOP].identities[shop.activeIdentityId]).toEqual(shop.identities[shop.activeIdentityId]);
       expect(written.origins[SHOP].activeIdentityId).toBe(shop.activeIdentityId);
-      expect(Object.keys(written.origins[APP]?.identities ?? {})).toHaveLength(1);
+      expect(Object.values(written.origins[APP]?.identities ?? {})).toEqual([
+        expect.objectContaining({ siteKey: { site: APP, index: 0 } }),
+      ]);
     });
 
     test("store-shapes: a manifest record with a string revision is read from the file's .bak", async () => {
@@ -1388,7 +1456,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored (SWM-6 gates)', 
       // The core reads the .bak instead and completes its journal: its
       // answers are the same but for that record, the journal's, whose
       // revision is the number.
-      expect(await coreAnswers(place)).toEqual({
+      expect(asReleased(await coreAnswers(place))).toEqual({
         ...expected,
         manifests: { ...expected.manifests, [APP]: individual },
       });

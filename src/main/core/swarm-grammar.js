@@ -91,6 +91,35 @@ const FORMS = {
     body: null,
     reply: { stream: 'max_bytes' },
   },
+  // An ACT share (#1187, freedom-core #669): the node opens it with its own
+  // key, for the publisher and history the page named. `accept` is main's
+  // own (`MAIN_HEADERS`).
+  act_bytes: {
+    method: 'GET',
+    path: '/bytes/<r>',
+    query: [],
+    headers: [
+      ['accept', '*/*'],
+      ['swarm-act-publisher', '<k>'],
+      ['swarm-act-history-address', '<h>'],
+      ['swarm-act-timestamp', '<ts>', 'row'],
+    ],
+    body: null,
+    reply: { stream: 'max_bytes', read: 'headers' },
+  },
+  act_bzz: {
+    method: 'GET',
+    path: '/bzz/<r>/<path>',
+    query: [],
+    headers: [
+      ['accept', '*/*'],
+      ['swarm-act-publisher', '<k>'],
+      ['swarm-act-history-address', '<h>'],
+      ['swarm-act-timestamp', '<ts>', 'row'],
+    ],
+    body: null,
+    reply: { stream: 'max_bytes', read: 'headers' },
+  },
   feed_head: {
     method: 'GET',
     path: '/feeds/<o>/<t>',
@@ -98,14 +127,6 @@ const FORMS = {
     headers: [['swarm-only-root-chunk', 'true']],
     body: null,
     reply: { whole: 4201, read: 'headers' },
-  },
-  feed_latest: {
-    method: 'GET',
-    path: '/feeds/<o>/<t>',
-    query: [],
-    headers: [],
-    body: null,
-    reply: { stream: 'max_bytes' },
   },
   tag: {
     method: 'GET',
@@ -137,6 +158,25 @@ const FORMS = {
     query: [],
     headers: [],
     body: null,
+    reply: { whole: 65536, json: true },
+  },
+  // Ant-only (design 0015's D2, the storage extension of #1416): the
+  // wallet scan an add's claim check reads, and the node's adoption of a
+  // batch a site paid for, a JSON body the addBatch row binds.
+  health: {
+    method: 'GET',
+    path: '/health',
+    query: [],
+    headers: [],
+    body: null,
+    reply: { whole: 65536, json: true },
+  },
+  storage_connect: {
+    method: 'POST',
+    path: '/v0/storage/connect',
+    query: [],
+    headers: [['content-type', 'application/json']],
+    body: ['base64'],
     reply: { whole: 65536, json: true },
   },
   bzz_file: {
@@ -281,10 +321,28 @@ const ROWS = {
     ready: 'reachable',
     calls: [
       {
-        forms: ['feed_latest'],
+        forms: ['feed_head'],
         count: [1, 1],
         binds:
-          '<t> = params.topic or keccak256(utf8(key + "/" + params.name)); <o> = params.owner when given; max_bytes at most B',
+          '<t> = params.topic or keccak256(utf8(key + "/" + params.name)); <o> = params.owner when given; one <o> throughout, fixed by feed_head',
+      },
+      {
+        forms: ['chunk'],
+        count: [0, 80],
+        when: "after feed_head's 404 or 500",
+        binds: "with feed: the probe's next index",
+      },
+      {
+        forms: ['chunk'],
+        count: [1, 1],
+        when: "once the latest index is known: a 2xx feed_head's swarm-feed-index, at most 2^53 − 1, or the probe's head",
+        binds: 'with feed: the SOC address of that index',
+      },
+      {
+        forms: ['bytes'],
+        count: [0, 1],
+        when: "the size in the SOC's wrapped span is over 4,096 bytes",
+        binds: 'as for readFeedEntry_index',
       },
     ],
   },
@@ -295,6 +353,84 @@ const ROWS = {
   getMessagingIdentity: {
     ready: 'reachable',
     calls: [{ forms: ['addresses'], count: [1, 1], binds: '' }],
+  },
+  openAct: {
+    ready: 'reachable',
+    calls: [
+      {
+        forms: ['act_bytes', 'act_bzz'],
+        count: [1, 1],
+        binds:
+          'act_bytes without params.path, else act_bzz; <r> = params.reference, lowercased; <path> = params.path, each segment encoded; swarm-act-publisher = params.publisher, compressed and lowercased; swarm-act-history-address = params.historyAddress, lowercased; swarm-act-timestamp = params.timestamp when given; max_bytes = the read budget left',
+      },
+    ],
+  },
+  getStorageOwner: {
+    ready: null,
+    calls: [{ forms: ['addresses'], count: [0, 1], when: 'the vault is unlocked', binds: '' }],
+  },
+  getStorageStatus: {
+    ready: null,
+    calls: [
+      { forms: ['stamps'], count: [1, 1], binds: '' },
+      { forms: ['addresses'], count: [0, 1], when: 'the vault is unlocked', binds: '' },
+    ],
+  },
+  'swarm.describe': {
+    ready: null,
+    calls: [
+      {
+        forms: ['addresses'],
+        count: [0, 1],
+        when: 'the params are valid and the vault is unlocked',
+        binds: '',
+      },
+      {
+        forms: ['health'],
+        count: [0, 1],
+        when: "the chain answered the batch as the node wallet's and funded, and no site claims it",
+        binds: '',
+      },
+      { forms: ['stamps'], count: [0, 1], when: "the node's wallet scan is done", binds: '' },
+    ],
+  },
+  addBatch: {
+    ready: null,
+    calls: [
+      {
+        forms: ['addresses'],
+        count: [0, 1],
+        when: "the storage grant holds at the site's turn, the params are valid and the vault is unlocked",
+        binds: '',
+      },
+      { forms: ['health'], count: [0, 1], when: "as swarm.describe's", binds: '' },
+      { forms: ['stamps'], count: [0, 1], when: "as swarm.describe's", binds: '' },
+      {
+        forms: ['storage_connect'],
+        count: [0, 1],
+        when: "the description holds, the effect guard passed, the add's checks passed and the site holds the claim",
+        binds:
+          "the body = JSON.stringify({ batchId }), or ({ batchId, relay }) with a relay: the batch as 64 lowercase hex, the relay as params.relay's href",
+      },
+      { forms: ['stamps'], count: [0, 1], when: 'the node adopted the batch', binds: '' },
+      {
+        forms: ['addresses'],
+        count: [0, 1],
+        when: 'the node adopted the batch and the vault is unlocked',
+        binds: '',
+      },
+    ],
+  },
+  signIn: {
+    ready: null,
+    calls: [
+      {
+        forms: ['addresses'],
+        count: [0, 1],
+        when: 'the params are valid, the page is a web origin and the vault is unlocked',
+        binds: '',
+      },
+    ],
   },
   publishData: {
     ready: 'publish',
@@ -338,6 +474,18 @@ const ROWS = {
       },
     ],
   },
+  publishSingleOwnerChunk: {
+    ready: 'publish',
+    calls: [
+      { forms: ['stamps'], count: [1, 1], binds: '' },
+      {
+        forms: ['soc_up'],
+        count: [1, 1],
+        binds:
+          '<o> = params.owner, <id> = params.identifier, sig = params.signature, each lowercased and without 0x; the body = span ‖ the data',
+      },
+    ],
+  },
   createFeed: {
     ready: 'publish',
     calls: [
@@ -360,7 +508,7 @@ const ROWS = {
       },
       {
         forms: ['chunk'],
-        count: [0, 81],
+        count: [0, 80],
         when: "after feed_head's 404 or 500",
         binds: 'with feed: each at the SOC address of the index the head probe asks next',
       },
@@ -390,7 +538,7 @@ const ROWS = {
       },
       {
         forms: ['chunk'],
-        count: [0, 81],
+        count: [0, 80],
         when: "without index, after feed_head's 404 or 500",
         binds: "with feed: the probe's next index",
       },
@@ -432,9 +580,11 @@ const ROWS = {
     ],
   },
   subscribe: { ready: 'subscribe', calls: [] },
-  getCapabilities: { ready: 'publish', calls: [] },
+  getCapabilities: { ready: 'capabilities', calls: [] },
   requestAccess: { ready: null, calls: [] },
   getSigningIdentity: { ready: null, calls: [] },
+  getEncryptionKey: { ready: null, calls: [] },
+  deriveSharedSecrets: { ready: null, calls: [] },
   listFeeds: { ready: null, calls: [] },
   'swarm.publish:data,file': {
     ready: null,
@@ -474,7 +624,7 @@ const ROWS = {
       { forms: ['feed_head'], count: [1, 1], binds: '<t> = topic' },
       {
         forms: ['chunk'],
-        count: [0, 81],
+        count: [0, 80],
         when: "after feed_head's 404 or 500",
         binds: "the probe's next index",
       },
@@ -491,7 +641,7 @@ const ROWS = {
       { forms: ['feed_head'], count: [1, 1], binds: '<t> = topic' },
       {
         forms: ['chunk'],
-        count: [0, 81],
+        count: [0, 80],
         when: "after feed_head's 404",
         binds: "the probe's next index",
       },
@@ -520,6 +670,12 @@ const VALUES = {
   recipient: '66 lowercase hex, a compressed key (^0[23])',
   name: "the operation's file name, as URLSearchParams encodes it",
   '<s>-<e>': 'decimal byte offsets, s ≤ e',
+  '<r>': "64 or 128 lowercase hex, an ACT share's reference",
+  '<k>': "66 lowercase hex, the publisher's compressed key (^0[23])",
+  '<h>': "64 lowercase hex, the ACT history's address",
+  '<ts>': 'a decimal integer from 0 to 2^53 − 1 (unix seconds)',
+  '<path>':
+    "the share's path, empty or segments joined by /, each as encodeURIComponent encodes it",
 };
 
 /** What main adds to every call (the transport's own aside). */
@@ -557,7 +713,7 @@ const B = 5 * 1024 * 1024;
 /** `readData`'s walk: at most eight calls open at once. */
 const READ_DATA_OPEN = 8;
 /** The head probe's longest run (index 0, 41 growing reads, 39 halvings). */
-const MAX_PROBE_READS = 81;
+const MAX_PROBE_READS = 80;
 /** `MAX_PROBED_FEED_INDEX`: the highest index the head probe looks for. */
 const MAX_PROBED_INDEX = 2 ** 40;
 /** A SOC's header before the chunk it wraps: identifier and signature. */
@@ -576,6 +732,10 @@ const SYNTAX = {
   '<o>': HEX40,
   '<x>': /^(?:[0-9a-f]{4}|[0-9a-f]{6})$/,
   '<uid>': /^[1-9][0-9]{0,15}$/,
+  '<r>': /^(?:[0-9a-f]{64}|[0-9a-f]{128})$/,
+  // A share's path: its segments as encodeURIComponent writes them, or
+  // none; the row binds it to the page's own.
+  '<path>': /^(?:[A-Za-z0-9\-_.!~*'()%]+(?:\/[A-Za-z0-9\-_.!~*'()%]+)*)?$/,
 };
 const QUERY_SYNTAX = {
   sig: /^[0-9a-f]{130}$/,
@@ -738,24 +898,26 @@ class HeadProbe {
     if (this.phase === 'zero') {
       if (!found) return this.finish(null);
       this.phase = 'grow';
-      this.lo = 0;
-      this.hi = 1;
-      this.asking = 1;
-      return;
+      this.step = 1;
+      return this.grow(0);
     }
     if (this.phase === 'grow') {
       if (!found) return this.bisect(this.lo, this.hi);
-      this.lo = this.hi;
-      this.hi *= 2;
-      if (this.hi > MAX_PROBED_INDEX) {
-        this.failed = true;
-        return;
-      }
-      this.asking = this.hi;
-      return;
+      this.step *= 2;
+      return this.grow(this.hi);
     }
     if (found) this.bisect(this.asking, this.hi);
     else this.bisect(this.lo, this.asking);
+  }
+
+  grow(lo) {
+    this.lo = lo;
+    this.hi = lo + this.step;
+    if (this.hi > MAX_PROBED_INDEX) {
+      this.failed = true;
+      return;
+    }
+    this.asking = this.hi;
   }
 
   bisect(lo, hi) {
@@ -800,10 +962,20 @@ class IndexLookup {
       const index = feedIndexHex(headerText(reply.headers, 'swarm-feed-index'));
       const next = feedIndexHex(headerText(reply.headers, 'swarm-feed-index-next'));
       // feedIndexToNumber: a double.
-      if (index !== null && next !== null) this.networkNext = Number(next);
+      if (index !== null && next !== null) {
+        this.networkNext = Number(next);
+        if (index <= BigInt(Number.MAX_SAFE_INTEGER)) this.networkHead = Number(index);
+      }
       return;
     }
     if (reply && this.probeOn.includes(reply.status)) this.probe = new HeadProbe();
+  }
+
+  /** The latest entry's index, or undefined while (or where) there is none. */
+  get readIndex() {
+    if (this.probe)
+      return this.probe.done && this.probe.head !== null ? this.probe.head : undefined;
+    return this.networkHead;
   }
 
   /** Whether the head probe may read now. */
@@ -969,6 +1141,23 @@ const FEED_LOOKUP = {
   },
 };
 
+/** A feed entry's SOC at `index`; its reply gives the chunk it wraps. */
+function feedEntry(a, call, ctx, index) {
+  const refused = feedChunk(a, call, ctx, a.topic, index);
+  if (refused) return refused;
+  ctx.onReply = (reply) => {
+    if (!ok(reply) || !reply.body || reply.body.length < SOC_HEADER + 8) return;
+    const wire = reply.body.subarray(SOC_HEADER);
+    const address = wireAddress(wire);
+    if (address) a.wrapped = { address, size: decodeSpan(wire.subarray(0, 8)).size };
+  };
+  return null;
+}
+function feedJoin(a, call, ctx) {
+  if (plain(call) || chunkAt(ctx, a.wrapped.address)) return 'value';
+  return BigInt(call.max_bytes) === a.wrapped.size ? null : 'value';
+}
+
 const BINDINGS = {
   readChunk: {
     setup(a) {
@@ -1063,11 +1252,20 @@ const BINDINGS = {
     setup(a) {
       a.topic = feedTopic(a);
       a.bindOwner(feedOwner(a));
+      a.lookup = new IndexLookup({ probeOn: [404, 500] });
+      a.wrapped = null;
+    },
+    enabled(a, step) {
+      if (step === 1) return a.lookup.probing && !a.lookup.probe.done;
+      if (step === 2) return a.lookup.readIndex !== undefined;
+      if (step === 3) return a.wrapped !== null && walkable(a.wrapped.size);
+      return true;
     },
     bind(a, call, ctx) {
-      const refused = plain(call) || feedPath(a, ctx, a.topic);
-      if (refused) return refused;
-      return call.max_bytes <= B ? null : 'body';
+      if (call.form === 'feed_head') return FEED_LOOKUP.head(a, call, ctx);
+      if (ctx.step === 1) return FEED_LOOKUP.probe(a, call, ctx);
+      if (ctx.step === 2) return feedEntry(a, call, ctx, a.lookup.readIndex);
+      return feedJoin(a, call, ctx);
     },
   },
 
@@ -1079,6 +1277,66 @@ const BINDINGS = {
   },
 
   getMessagingIdentity: {
+    bind: (a, call) => plain(call),
+  },
+
+  // An ACT share (#1187): the page's request as main's own check reads it
+  // (act-request.js `validateActRequest`, the one the dispatcher's prompt
+  // shows), which a request main would refuse never passes.
+  openAct: {
+    setup(a) {
+      const checked = require('../swarm/act-request').validateActRequest(a.params);
+      a.act = checked.ok ? checked.value : null;
+    },
+    // A read with no publisher isn't an ACT read at all, whatever form it
+    // names: a plain read of the share's bytes.
+    phase: (a, call) =>
+      Array.isArray(call.headers) &&
+      call.headers.some((pair) => Array.isArray(pair) && pair[0] === 'swarm-act-publisher')
+        ? null
+        : 'form',
+    rowHeaders: (a) =>
+      a.act && a.act.timestamp !== undefined
+        ? { 'swarm-act-timestamp': String(a.act.timestamp) }
+        : {},
+    bind(a, call, ctx) {
+      const act = a.act;
+      if (plain(call) || !act) return 'value';
+      if (call.form !== (act.path === undefined ? 'act_bytes' : 'act_bzz')) return 'form';
+      if (ctx.path['<r>'] !== act.reference) return 'value';
+      if (act.path !== undefined && ctx.path['<path>'] !== actPath(act.path)) return 'value';
+      if (ctx.headers.get('swarm-act-publisher') !== act.publisher) return 'value';
+      if (ctx.headers.get('swarm-act-history-address') !== act.historyAddress) return 'value';
+      // At most the larger read budget's bytes: the core's `max_bytes` is
+      // the budget left.
+      return call.max_bytes <= B ? null : 'value';
+    },
+  },
+
+  getStorageOwner: {
+    bind: (a, call) => plain(call),
+  },
+
+  getStorageStatus: {
+    bind: (a, call) => plain(call),
+  },
+
+  'swarm.describe': {
+    bind: (a, call) => plain(call),
+  },
+
+  addBatch: {
+    setup(a) {
+      a.connectBody = storageConnectBody(a.params);
+    },
+    bind: (a, call) => plain(call),
+    body(a, call, ctx) {
+      if (call.form !== 'storage_connect') return null;
+      return a.connectBody && ctx.body.bytes.equals(a.connectBody) ? null : 'body';
+    },
+  },
+
+  signIn: {
     bind: (a, call) => plain(call),
   },
 
@@ -1141,6 +1399,28 @@ const BINDINGS = {
       if (call.form !== 'soc_up') return null;
       if (!a.fixOwner(ctx.path['<o>'])) return 'value';
       return a.identifier && ctx.path['<id>'] === a.identifier ? null : 'value';
+    },
+    body: (a, call, ctx) => (call.form === 'soc_up' ? spanBody(a.data, a.span, ctx.body) : null),
+  },
+
+  // A SOC the page signed itself (#1181): the owner, identifier and
+  // signature are the page's own, so the core can't upload another SOC here.
+  publishSingleOwnerChunk: {
+    setup(a) {
+      a.owner = ownerParam(param(a.params, 'owner'));
+      a.identifier = hexParam(param(a.params, 'identifier'), 32);
+      const signature = param(a.params, 'signature');
+      a.signature =
+        typeof signature === 'string' ? hexParam(signature.replace(/^0x/, ''), 65) : null;
+      a.data = param(a.params, 'data');
+      a.span = spanParam(param(a.params, 'span'));
+    },
+    bind(a, call, ctx) {
+      if (plain(call)) return 'value';
+      if (call.form !== 'soc_up') return null;
+      if (!a.owner || ctx.path['<o>'] !== a.owner) return 'value';
+      if (!a.identifier || ctx.path['<id>'] !== a.identifier) return 'value';
+      return a.signature && ctx.query.get('sig') === a.signature ? null : 'value';
     },
     body: (a, call, ctx) => (call.form === 'soc_up' ? spanBody(a.data, a.span, ctx.body) : null),
   },
@@ -1269,6 +1549,8 @@ const BINDINGS = {
   getCapabilities: {},
   requestAccess: {},
   getSigningIdentity: {},
+  getEncryptionKey: {},
+  deriveSharedSecrets: {},
   listFeeds: {},
 
   'swarm.publish:data,file': {
@@ -1406,6 +1688,52 @@ const BINDINGS = {
   },
 };
 
+// An ACT share's path as act-service.js `nodePath` writes it.
+const actPath = (path) => (path === '' ? '' : path.split('/').map(encodeURIComponent).join('/'));
+// A batch ID as #1416's storage-service.js takes it.
+const STORAGE_BATCH_ID = /^(0x)?[0-9a-fA-F]{64}$/;
+
+/**
+ * The only body `storage_connect` may carry for an add (design 0015's
+ * addBatch row): `JSON.stringify({ batchId })`, or `({ batchId, relay })`
+ * with a relay, as #1416's `connectBatch` sends it: the batch as 64
+ * lowercase hex, the relay as WHATWG's `href` of `params.relay`. Null for
+ * params no add takes, which no body matches. The relay is also held to
+ * #1416's own rule (`validateRelay`: `wss:`, or `ws:` on a loopback host,
+ * a `…/chunks/stream` path, no query, fragment or user info), so the node
+ * is never bound to a relay main's own reading refuses, whatever the core
+ * asks.
+ */
+function storageConnectBody(params) {
+  const batchId = param(params, 'batchId');
+  if (typeof batchId !== 'string' || !STORAGE_BATCH_ID.test(batchId)) return null;
+  const body = { batchId: batchId.replace(/^0x/, '').toLowerCase() };
+  const relay = param(params, 'relay');
+  if (!isNullish(relay)) {
+    if (typeof relay !== 'string') return null;
+    let url;
+    try {
+      url = new URL(relay);
+    } catch {
+      return null;
+    }
+    const { isLoopbackHost } = require('../siwe-auth/challenge');
+    if (url.protocol !== 'wss:' && !(url.protocol === 'ws:' && isLoopbackHost(url.hostname)))
+      return null;
+    if (
+      !url.pathname.endsWith('/chunks/stream') ||
+      url.search ||
+      url.hash ||
+      url.username ||
+      url.password
+    ) {
+      return null;
+    }
+    body.relay = url.href;
+  }
+  return Buffer.from(JSON.stringify(body), 'utf8');
+}
+
 /** A page feed's topic: `params.topic`, lowercased, else keccak256(utf8(key + "/" + name)). */
 function feedTopic(a) {
   const topic = param(a.params, 'topic');
@@ -1483,10 +1811,14 @@ function parsePath(form, path) {
   if (typeof path !== 'string') return null;
   const want = TEMPLATES[form];
   const got = path.split('/');
-  if (got.length !== want.length) return null;
+  // An ACT share's path (`<path>`, the template's last segment) takes the
+  // rest, its slashes with it.
+  const rest = want[want.length - 1] === '<path>';
+  if (rest ? got.length < want.length : got.length !== want.length) return null;
   const values = {};
   for (let i = 0; i < want.length; i++) {
-    if (isPlaceholder(want[i])) values[want[i]] = got[i];
+    if (rest && i === want.length - 1) values['<path>'] = got.slice(i).join('/');
+    else if (isPlaceholder(want[i])) values[want[i]] = got[i];
     else if (got[i] !== want[i]) return null;
   }
   return values;
@@ -1792,11 +2124,15 @@ class Admission {
     const rowHeaders = this.binding.rowHeaders?.(this, call, step) || {};
     const allowed = new Map();
     for (const [name, pattern, when] of form.headers) {
+      // A header main sends itself (an ACT read's `accept`) is never the core's.
+      if (Object.hasOwn(MAIN_HEADERS, name)) continue;
       let required = true;
       if (when === 'row') required = Object.hasOwn(rowHeaders, name);
       else if (when === 'publish')
         required = this.publish && param(this.params, 'encrypt') === true;
-      else if (when === 'soc-raw') required = this.row === 'writeSingleOwnerChunk';
+      else if (when === 'soc-raw') {
+        required = this.row === 'writeSingleOwnerChunk' || this.row === 'publishSingleOwnerChunk';
+      }
       if (required) allowed.set(name, { pattern, when });
     }
     const seen = new Map();
@@ -1852,8 +2188,9 @@ class Admission {
 /**
  * A parent's row: a page's method (`swarm_readChunk`; `readFeedEntry`'s
  * by whether `params.index` is given) or main's own (`swarm.publish` by
- * its kind, `swarm.feed` by its op, `swarm.stamps`, `swarm.upload_status`).
- * Null for a method with no row.
+ * its kind, `swarm.feed` by its op, `swarm.stamps`, `swarm.upload_status`,
+ * and `swarm.describe`, main's description of a page's `swarm_addBatch`,
+ * whose params are the add's). Null for a method with no row.
  *
  * @param {string} method
  * @param {*} params - as the Admission takes them
@@ -1869,7 +2206,8 @@ function rowFor(method, params) {
     const op = param(params, 'op');
     return op === 'create' || op === 'update' || op === 'read' ? `swarm.feed:${op}` : null;
   }
-  if (method === 'swarm.stamps' || method === 'swarm.upload_status') return method;
+  if (method === 'swarm.stamps' || method === 'swarm.upload_status' || method === 'swarm.describe')
+    return method;
   if (typeof method !== 'string' || !method.startsWith('swarm_')) return null;
   const name = method.slice('swarm_'.length);
   if (name === 'readFeedEntry') {

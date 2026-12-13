@@ -82,10 +82,11 @@ const FORMS = [
   'chunk',
   'bytes',
   'feed_head',
-  'feed_latest',
   'tag',
   'addresses',
+  'health',
   'stamps',
+  'storage_connect',
   'stamp',
   'bzz_file',
   'bzz_tar',
@@ -93,6 +94,8 @@ const FORMS = [
   'chunk_up',
   'soc_up',
   'feed_manifest',
+  'act_bytes',
+  'act_bzz',
   'pss_send',
 ];
 
@@ -229,11 +232,17 @@ describeWithElectron("main's Swarm executor on a remote node behind a session pr
         const { port } = new URL(results.remote);
         if (route === 'socks') {
           expect(leg.resolveProxy).toMatch(/^SOCKS5 127\.0\.0\.1:\d+$/);
-          expect(leg.via).toEqual([true]);
+          expect({ via: leg.via, otherRoute: leg.otherRoute }).toEqual({
+            via: [true],
+            otherRoute: [],
+          });
           expect(leg.socks).toEqual([`ant.example.test:${port}`]);
         } else {
           expect(leg.resolveProxy).toBe('DIRECT');
-          expect(leg.via).toEqual([false]);
+          expect({ via: leg.via, otherRoute: leg.otherRoute }).toEqual({
+            via: [false],
+            otherRoute: [],
+          });
           expect(leg.socks).toEqual([]);
         }
       });

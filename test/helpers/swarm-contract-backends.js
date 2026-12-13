@@ -52,6 +52,15 @@ const GUEST = 1;
 const WINDOW = 1;
 const FRAME = 1;
 const NAVIGATION = 1;
+// Whose node a case's is (its `ant`), as the generator's world tells it
+// (swarm-world.js's ANT): Freedom's own antd, another node, or one still
+// starting that Freedom manages.
+const ANT = Object.freeze({
+  own: Object.freeze({ settled: true, managed: true, bundled: true }),
+  other: Object.freeze({ settled: true, managed: false, bundled: false }),
+  starting: Object.freeze({ settled: false, managed: true, bundled: false }),
+});
+
 // Arti's SOCKS endpoint while a case says Tor is on.
 const ARTI = '127.0.0.1:19150';
 
@@ -229,7 +238,7 @@ function electronOf(world) {
  * Mocks main's boundaries for a fresh registry: Electron, the loggers, the
  * service registry (the node's URL and kind, Tor), the publish readiness,
  * the vault timer, the Freedom data directory, private windows, the
- * manifest's fetch (`handleBzzRequest`: the world's manifest, else the
+ * manifest's fetch (`handleBzzRequest`: the world's manifests, else the
  * node's 404), the chrome's windows, and identity-manager.js's lower
  * modules (for its requires only, as the generator loads it).
  */
@@ -274,11 +283,16 @@ function mockBoundaries(world) {
   mock('private/private-windows.js', () => ({ isPrivateWebContents: () => false, getPartitionForWebContents: () => null }));
   mock('swarm/bzz-protocol.js', () => ({
     ...jest.requireActual(SRC_PATH('swarm/bzz-protocol.js')),
+    // A site's two manifest files (#1160): `swarm-manifest.json`, the case's
+    // `swarm_manifest`, and `freedom-manifest.json`, its `manifest`; the
+    // node's 404 for one the case doesn't give.
     handleBzzRequest: async (request) => {
-      if (!/^bzz:\/\/[^/]+\/freedom-manifest\.json$/.test(request.url)) throw new Error(`no bzz: ${request.url} here`);
+      const file = /^bzz:\/\/[^/]+\/(swarm|freedom)-manifest\.json$/.exec(request.url)?.[1];
+      if (!file) throw new Error(`no bzz: ${request.url} here`);
       world.events.push({ manifest_fetch: request.url });
-      if (world.manifest === undefined) return new Response('Not Found', { status: 404 });
-      return new Response(JSON.stringify(world.manifest), { status: 200, headers: { 'content-type': 'application/json' } });
+      const manifest = file === 'swarm' ? world.swarmManifest : world.manifest;
+      if (manifest === undefined) return new Response('Not Found', { status: 404 });
+      return new Response(JSON.stringify(manifest), { status: 200, headers: { 'content-type': 'application/json' } });
     },
   }));
   mock('windows/mainWindow.js', () => ({
@@ -286,10 +300,16 @@ function mockBoundaries(world) {
     isMainBrowserWindow: () => false,
     getLastFocusedMainWindow: () => null,
   }));
+  // Whose node it is (the case's `ant`, swarm-world.js's ANT): the PSS
+  // mailbox (#1162) getCapabilities' `pssHistory` reports and a subscribe's
+  // `history` reads.
+  const ant = ANT[world.ant] || ANT.own;
   mock('ant-manager.js', () => ({
     restartingUrl: () => null,
-    isNodeSettled: () => true,
+    isNodeSettled: () => ant.settled,
     waitForNodeSettled: async () => true,
+    isBundledAntNode: () => ant.bundled,
+    isManagedAntNode: () => ant.managed,
   }));
   // Main's dials of a remote node go on the session's stack: here, to the
   // node the case aliases.
@@ -397,6 +417,9 @@ async function worldOf(kase, { keys, trees }) {
   if (kase.manifests !== null && kase.manifests !== undefined) {
     fs.writeFileSync(path.join(dir, 'swarm-manifest-grants.json'), kase.manifests);
   }
+  // A disconnected site's batch claims (#1416), the core's second grant
+  // file, as swarm-permissions.js's park writes it.
+  if (kase.parked) fs.writeFileSync(path.join(dir, 'swarm-storage-claims.json'), JSON.stringify(kase.parked, null, 2));
   fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ enableIdentityWallet: kase.identity_wallet !== false }));
   const session = kase.session || null;
   // A node the case places at a remote address reaches this one: main's
@@ -410,6 +433,7 @@ async function worldOf(kase, { keys, trees }) {
     nodeUrl: kase.node_stopped ? null : session?.node_url && !loopbackSession ? session.node_url : nodeUrl,
     nodeKind: session?.node_kind === 'external' ? 'external' : 'bundled',
     tor: session?.tor === true,
+    ant: kase.ant ?? 'own',
     // The session's proxy for the node's URL: a proxy the case turns on is
     // the session's; Freedom's Tor carries `.onion` names only
     // (tor-proxy.js), so a node at a normal address stays DIRECT with Tor
@@ -424,6 +448,9 @@ async function worldOf(kase, { keys, trees }) {
     grantsLoaded: kase.grants_unavailable !== true,
     nameHolds: true,
     manifest: kase.manifest,
+    swarmManifest: kase.swarm_manifest,
+    vaultMeta: kase.vault_meta,
+    accounts: kase.accounts,
     readiness: kase.readiness ?? { ok: true },
     unlocked: kase.vault !== 'locked',
     grants: structuredClone(kase.grants ?? connected(kase.origin, kase.clock)),
@@ -468,6 +495,13 @@ async function loadCore(world, { keys, binary }) {
   jest.resetModules();
   mockBoundaries(world);
   copyDir(path.join(root, 'identity'), path.join(world.dir, 'identity'));
+  // The vault's records (`vault-meta.json`, the core's: `vault_meta` is in
+  // the hello's `store_moved`) as the case's world has them, as the
+  // generator writes it (swarm-run.js); a case that lists accounts with no
+  // meta has none.
+  const metaFile = path.join(world.dir, 'identity', 'vault-meta.json');
+  if (world.vaultMeta !== undefined) fs.writeFileSync(metaFile, JSON.stringify(world.vaultMeta, null, 2));
+  else if (world.accounts !== undefined) fs.rmSync(metaFile, { force: true });
   writeGrants(world);
   let client = null;
   let swarmShell = null;
@@ -545,7 +579,13 @@ async function loadCore(world, { keys, binary }) {
       } else if (what === 'name') world.nameHolds = value !== 'moved';
       else if (what === 'rule_off') await permissions.setAutoApprove(key, value, false, { source: 'manifest' });
       else if (what === 'messaging' && value === 'revoked') await permissions.revokeMessaging(key, { source: 'manifest' });
+      else if (what === 'storage' && value === 'revoked') await permissions.revokeStorage(key, { source: 'manifest' });
       else if (what === 'connection' && value === 'revoked') await permissions.revokePermission(key, { source: 'manifest' });
+      else if (what === 'act' && value === 'revoked') {
+        // The site's ACT grants (#1187), as its permission screen removes
+        // them: the core takes an ACT revoke from the chrome or the page.
+        for (const { publicKey } of permissions.getActGrants(key)) await permissions.revokeActPublisher(key, publicKey);
+      }
       else if (what === 'feed_access' && value === 'revoked') {
         await require(SRC_PATH('core/swarm-stores.js')).identities('revoke-feed-access', { origin: key }, { caller: 'chrome' });
       } else throw new Error(`no world change ${what}`);

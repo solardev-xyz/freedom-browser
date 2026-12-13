@@ -674,7 +674,9 @@ describe("main's own swarm.feed: <o> is params.owner from the start", () => {
     a.ready('reachable');
     a.readyAnswered(true);
     const latest = (owner) =>
-      get('feed_latest', `/feeds/${owner}/${topic}`, { max_bytes: 4096, stream: true });
+      get('feed_head', `/feeds/${owner}/${topic}`, {
+        headers: [['swarm-only-root-chunk', 'true']],
+      });
     expect(a.admit(latest(OTHER)).rule).toBeUndefined();
     expect(a.owner).toBe(OTHER);
   });
@@ -728,9 +730,12 @@ describe('core-supplied values are refused by a rule, never thrown', () => {
     });
     a.ready('reachable');
     a.readyAnswered(true);
+    // The latest read's index lookup: a whole feed_head (#1170).
     return {
       admission: a,
-      call: get('feed_latest', `/feeds/${OWNER}/${topic}`, { max_bytes: 4096, stream: true }),
+      call: get('feed_head', `/feeds/${OWNER}/${topic}`, {
+        headers: [['swarm-only-root-chunk', 'true']],
+      }),
     };
   };
   const leafCall = () => ({
@@ -746,7 +751,7 @@ describe('core-supplied values are refused by a rule, never thrown', () => {
   });
 
   test('a call without its stream member, whole or streamed, is refused by form', () => {
-    for (const make of [wholeCall, streamCall, latestCall]) {
+    for (const make of [wholeCall, streamCall]) {
       const { admission, call } = make();
       delete call.stream;
       expect(admission.admit(call)).toStrictEqual({ rule: 'form' });
@@ -790,7 +795,7 @@ describe('core-supplied values are refused by a rule, never thrown', () => {
   test("a max_bytes past its bound is refused by the bound's rule", () => {
     const past = [
       [wholeCall, 4202, 'body'],
-      [latestCall, 5 * 1024 * 1024 + 1, 'body'],
+      [latestCall, 4202, 'body'],
       [streamCall, 4098, 'value'],
       [streamCall, 4096, 'value'],
       [feedStreamCall, 4098, 'value'],

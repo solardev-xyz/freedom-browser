@@ -1272,6 +1272,13 @@ contextBridge.exposeInMainWorld('swarmPermissions', {
     ipcRenderer.invoke('swarm:set-auto-approve', origin, type, enabled),
   revokeMessaging: (origin) => ipcRenderer.invoke('swarm:revoke-messaging', origin),
   hasMessagingGrant: (origin) => ipcRenderer.invoke('swarm:has-messaging-grant', origin),
+  // Storage access (#1416): only revoked here, as messaging.
+  revokeStorage: (origin) => ipcRenderer.invoke('swarm:revoke-storage', origin),
+  hasStorageGrant: (origin) => ipcRenderer.invoke('swarm:has-storage-grant', origin),
+  // ACT publishers a site may open without asking (#1187): listed and
+  // removed here; only main's ACT prompt allows one.
+  revokeAct: (origin, publisher) => ipcRenderer.invoke('swarm:revoke-act', origin, publisher),
+  getActGrants: (origin) => ipcRenderer.invoke('swarm:get-act-grants', origin),
 });
 
 // A site's manifest record, read and narrowed by the site's permission

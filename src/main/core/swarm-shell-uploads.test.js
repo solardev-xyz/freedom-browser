@@ -71,6 +71,8 @@ const {
   wholeCharge,
 } = require('./swarm-shell');
 const { SwarmIoPool } = require('./swarm-io-pool');
+const { feedUpdateAddress } = require('./swarm-grammar');
+const { spanBytes, wireAddress } = require('./swarm-tree');
 const { SwarmData } = require('./swarm-typed');
 const { antBackend } = require('../swarm/bzz-protocol');
 const {
@@ -113,6 +115,11 @@ function patterned(n, seed = 0) {
 
 const sha = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
 
+// The streamed reads' feed entry, 300 KiB at index 0 of TOPIC's feed: its
+// SOC wraps a root whose join is the read's one streamed call (#1170).
+const ENTRY_ROOT = Buffer.concat([spanBytes(300 * KIB), Buffer.alloc(64, 7)]);
+const ENTRY_SOC = feedUpdateAddress(TOPIC, OWNER, 0n);
+
 // The core's `shell.swarm_api` calls an upload makes, main's own two
 // headers left out.
 const calls = {
@@ -134,13 +141,23 @@ const calls = {
     max_bytes: 65536,
     stream: false,
   }),
-  feedLatest: (max = 5 * MIB) => ({
-    form: 'feed_latest',
+  entrySoc: () => ({
+    form: 'chunk',
     method: 'GET',
-    path: `/feeds/${OWNER}/${TOPIC}`,
+    path: `/chunks/${ENTRY_SOC}`,
     query: [],
     headers: [],
-    max_bytes: max,
+    max_bytes: 4201,
+    stream: false,
+    feed: { owner: OWNER, index: 0 },
+  }),
+  entryJoin: () => ({
+    form: 'bytes',
+    method: 'GET',
+    path: `/bytes/${wireAddress(ENTRY_ROOT)}`,
+    query: [],
+    headers: [],
+    max_bytes: 300 * KIB,
     stream: true,
   }),
   bzzFile: ({
@@ -1421,6 +1438,10 @@ describe('through the core client, over loopback HTTP: streamed uploads', () => 
           res.end('{"stamps":[]}');
           return;
         }
+        if (req.url === `/chunks/${ENTRY_SOC}`) {
+          res.end(Buffer.concat([Buffer.alloc(97), ENTRY_ROOT]));
+          return;
+        }
         if (req.method === 'GET') {
           res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
           streamBody(entry, { total: 300 * KIB });
@@ -1640,15 +1661,17 @@ describe('through the core client, over loopback HTTP: streamed uploads', () => 
     const reads = [];
     for (let i = 0; i < 2; i++) {
       const r = parentOf(harness.client, harness.shell, {
-        row: 'readFeedEntry_latest',
-        params: { topic: TOPIC, owner: OWNER },
+        row: 'readFeedEntry_index',
+        params: { topic: TOPIC, owner: OWNER, index: 0 },
         key: KEY,
         backend: antBackend(),
       });
       await until(() => r.id !== null, 'the read sent');
       const ready = core().ready(r.id, 'reachable');
       await until(() => core().reply(ready), 'its ready answer');
-      reads.push(core().api(r.id, calls.feedLatest()));
+      const soc = core().api(r.id, calls.entrySoc());
+      expect((await answered(soc)).result.status).toBe(200);
+      reads.push(core().api(r.id, calls.entryJoin()));
     }
     // From here: four uploads and two streamed reads at once.
     pool.highWater = pool.held;

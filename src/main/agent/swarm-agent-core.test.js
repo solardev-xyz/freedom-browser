@@ -271,7 +271,11 @@ describe('swarm.upload_status and swarm.stamps', () => {
     expect(options.signal.aborted).toBe(false);
   });
 
-  /** A batch as the core's `swarm.stamps` gives it (fc-swarm-provider `batch_value`). */
+  /**
+   * A batch as the core's `swarm.stamps` gives it (fc-swarm-provider
+   * `batch_value`), `fundedBy` on every one (freedom-core #685): null, no
+   * site added it.
+   */
   const coreBatch = (fields = {}) => ({
     batchID: BATCH,
     utilization: 0,
@@ -290,6 +294,7 @@ describe('swarm.upload_status and swarm.stamps', () => {
     duration: 5,
     exists: true,
     batchTTL: 5,
+    fundedBy: null,
     ...fields,
   });
 

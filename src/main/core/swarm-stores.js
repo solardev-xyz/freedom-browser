@@ -43,7 +43,7 @@
  *   and `getEthereumWalletIdentityReferences` for `accounts.remove` (D8).
  * - `swarm.history` (`ops/history.rs`): `list`, `clear` and `remove`, the
  *   chrome's and main's; `add` and `update`, main's own (core PR K1, from
- *   cored 0.33.0, so the pinned 0.44.0 too: a core before it answers
+ *   cored 0.33.0, so the pinned 0.45.0 too: a core before it answers
  *   `invalid_argument`).
  * - `swarm.manifest` (`ops/manifest.rs`): main's only (the schema's
  *   callers), the page path's `check`, `decide` and `release`, and the
@@ -57,8 +57,10 @@
  * ops that read owners, and `manifest`'s `check`; fc-swarm-provider's
  * `Call::gated`) may wait as D13 lets them, each wait 60 s at most before
  * the core answers `busy` (freedom-cored's `engine/store_ops.rs`): for a
- * place and its base, together, and, for `check`, for its fetch's charge
- * and then the fetch itself (`shell.swarm_manifest`, 60 s in all). Their
+ * place and its base, together, and, for `check`, for each fetch's charge
+ * and then the fetch itself (`shell.swarm_manifest`, 60 s in all), twice
+ * over: a check reads `swarm-manifest.json`, then, where the lookup goes on,
+ * `freedom-manifest.json` (#1160, freedom-core #672). Their
  * watchdog is those waits, in turn, plus the margin (`storeWatchdogMs`): a
  * healthy core that answers after its waits is never taken for hung.
  *
@@ -89,7 +91,9 @@ const STORE_WAIT_MS = 60_000;
 
 // The D13 waits a gated op can make, in turn.
 const OWNERS = Object.freeze(['place']);
-const CHECK = Object.freeze(['place', 'charge', 'fetch']);
+// A check's two files, one after the other: each fetch's charge, then the
+// fetch (#1160).
+const CHECK = Object.freeze(['place', 'charge', 'fetch', 'charge', 'fetch']);
 
 function op(members, callers, waits = []) {
   return Object.freeze({ members: Object.freeze(members), callers, waits });
@@ -187,7 +191,7 @@ function storeParams(method, name, members = {}, caller = 'shell') {
  * The hang watchdog of `method`'s `op`, in ms: the method's immediate one
  * for an op that takes no place in the gate, else each of its D13 waits
  * (`STORE_WAIT_MS`) in turn plus the margin: 75 s for an identity op that
- * reads owners, 195 s for `check`. Throws a TypeError for an op `OPS`
+ * reads owners, 315 s for `check`. Throws a TypeError for an op `OPS`
  * doesn't list.
  *
  * @param {string} method

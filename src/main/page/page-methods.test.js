@@ -82,13 +82,27 @@ const SWARM_KNOWN_METHODS = Object.freeze([
   'swarm_readChunk',
   'swarm_readData',
   'swarm_writeSingleOwnerChunk',
+  'swarm_publishSingleOwnerChunk',
   'swarm_readSingleOwnerChunk',
   'swarm_getSigningIdentity',
+  'swarm_getEncryptionKey',
+  'swarm_deriveSharedSecrets',
   'swarm_getMessagingIdentity',
   'swarm_subscribe',
   'swarm_unsubscribe',
   'swarm_sendPss',
   'swarm_sendGsoc',
+]);
+// window.swarm.openAct (#1187), which the core serves from cored 0.45.0;
+// main's webview preload timed it at 300 s.
+const SWARM_ACT_METHODS = Object.freeze(['swarm_openAct']);
+// The storage extension's four (#1416), which the core serves from cored
+// 0.45.0; main's webview preload timed them at 300 s.
+const SWARM_STORAGE_METHODS = Object.freeze([
+  'swarm_getStorageOwner',
+  'swarm_addBatch',
+  'swarm_getStorageStatus',
+  'swarm_signIn',
 ]);
 const RADICLE_METHOD_TIERS = [
   ...between(read('main/radicle/radicle-provider-ipc.js'), 'const METHOD_TIERS = {', '};').matchAll(
@@ -136,14 +150,14 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
         'wallet_switchEthereumChain',
       ].sort()
     );
-    expect(SWARM_KNOWN_METHODS).toHaveLength(21);
+    expect(SWARM_KNOWN_METHODS).toHaveLength(24);
     expect(RADICLE_METHOD_TIERS).toHaveLength(14);
   });
 
   test('every method in today\'s lists has exactly one row, and the table has no other', () => {
     const today = {
       ethereum: [...new Set([...READ_ONLY_METHODS, ...DISPATCHER_METHODS])],
-      swarm: SWARM_KNOWN_METHODS,
+      swarm: [...SWARM_KNOWN_METHODS, ...SWARM_ACT_METHODS, ...SWARM_STORAGE_METHODS],
       radicle: RADICLE_METHOD_TIERS,
     };
     expect(PROVIDERS).toEqual(['ethereum', 'swarm', 'radicle']);
@@ -155,13 +169,13 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
       }
       expect(namesOf(provider)).toEqual([...today[provider]].sort());
     }
-    expect(METHODS.size).toBe(25 + 7 + 21 + 14);
+    expect(METHODS.size).toBe(25 + 7 + 24 + 1 + 4 + 14);
   });
 
   test('every method a page-facing provider names has a row', () => {
     for (const method of pageMethods(SWARM_SOURCE, 'swarm')) expect(methodRow('swarm', method)).not.toBeNull();
     for (const method of pageMethods(RADICLE_SOURCE, 'radicle')) expect(methodRow('radicle', method)).not.toBeNull();
-    expect(pageMethods(SWARM_SOURCE, 'swarm')).toHaveLength(21);
+    expect(pageMethods(SWARM_SOURCE, 'swarm')).toHaveLength(25);
     expect(pageMethods(RADICLE_SOURCE, 'radicle')).toHaveLength(14);
   });
 
@@ -189,19 +203,22 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
       ['swarm_readChunk', 'swarm_readData', 'swarm_readSingleOwnerChunk'].sort()
     );
     expect(namesOf('swarm', CLASS.EXEMPT)).toEqual(['swarm_unsubscribe']);
-    expect(namesOf('swarm', CLASS.NAME_REVALIDATED)).toHaveLength(17);
+    expect(namesOf('swarm', CLASS.NAME_REVALIDATED)).toHaveLength(25);
     for (const method of [
       'swarm_requestAccess',
       'swarm_getCapabilities',
       'swarm_publishData',
       'swarm_publishFiles',
       'swarm_publishChunk',
+      'swarm_publishSingleOwnerChunk',
       'swarm_getUploadStatus',
       'swarm_createFeed',
       'swarm_updateFeed',
       'swarm_writeFeedEntry',
       'swarm_writeSingleOwnerChunk',
       'swarm_getSigningIdentity',
+      'swarm_getEncryptionKey',
+      'swarm_deriveSharedSecrets',
       // One class per method, whatever its params: by name or by topic.
       'swarm_readFeedEntry',
       'swarm_listFeeds',
@@ -209,6 +226,10 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
       'swarm_subscribe',
       'swarm_sendPss',
       'swarm_sendGsoc',
+      // It reads the site's ACT grants.
+      'swarm_openAct',
+      // Each reads or changes the site's storage grant, its rule or claims.
+      ...SWARM_STORAGE_METHODS,
     ]) {
       expect(methodRow('swarm', method).class).toBe(CLASS.NAME_REVALIDATED);
     }
@@ -229,6 +250,7 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
       'swarm_publishData',
       'swarm_publishFiles',
       'swarm_publishChunk',
+      'swarm_publishSingleOwnerChunk',
       'swarm_sendPss',
       'swarm_sendGsoc',
       'swarm_createFeed',
@@ -236,9 +258,14 @@ describe('the method table (freedom-core design 0011, "Which methods check the n
       'swarm_writeFeedEntry',
       'swarm_writeSingleOwnerChunk',
       'swarm_getSigningIdentity',
+      // They prompt like signing (#991).
+      'swarm_getEncryptionKey',
+      'swarm_deriveSharedSecrets',
       'swarm_getMessagingIdentity',
       'swarm_subscribe',
       'swarm_readData',
+      'swarm_openAct',
+      ...SWARM_STORAGE_METHODS,
     ]);
     const RADICLE_LONG = new Set([
       'radicle_requestAccess',

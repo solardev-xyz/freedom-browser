@@ -193,7 +193,10 @@ function report(origin, refusal, ended) {
  *   `beforeReconnect()` before each reconnect, and dials again only when it
  *   resolves true (`'later'`: ask again at the next try; anything else:
  *   stop for good)
- * @param {(subscription: Object, payload: Buffer) => void} config.deliver
+ * @param {(subscription: Object, payload: Buffer, options?: {backlog: boolean}) => void} config.deliver -
+ *   `backlog` for what a history subscription held while it established,
+ *   handed over at once when it is; it may close the subscription
+ *   (`cancelById`) rather than take it
  * @param {number} config.maxSubscriptionsPerOrigin
  * @param {number} [config.establishTimeoutMs]
  * @param {{nodeUrl: Function, resolveProxy: Function, torEndpoint?: Function, restartingUrl?: Function}|null} [config.route] -
@@ -225,6 +228,45 @@ function countByOrigin(origin) {
   return count;
 }
 
+// A history subscription's socket can carry backlog as soon as it opens,
+// before the subscription is established; those messages are held and
+// delivered once it is, at most this many (#1157), as main holds them (one
+// past it is dropped). They go to the deliverer as its backlog (`{ backlog:
+// true }`), which it bounds as the hold is bounded here.
+const MAX_HELD_HISTORY_MESSAGES = 256;
+// The largest message held: a chunk's payload, a conservative bound. A PSS
+// message travels in one trojan chunk; the pinned Ant (v0.5.81) decodes at
+// most 4096 - 3 * 32 = 4000 bytes of it (ant-crypto's pss.rs) and forwards
+// that payload as the socket's frame (ant-gateway's subscribe.rs), the same
+// 4000 as swarm-grammar.js's `pss_send` row. A larger frame is no PSS
+// message: the node misbehaves.
+const MAX_HELD_MESSAGE_BYTES = 4096;
+// The bytes held at most: the count of chunk-sized messages.
+const MAX_HELD_HISTORY_BYTES = MAX_HELD_HISTORY_MESSAGES * MAX_HELD_MESSAGE_BYTES;
+
+/**
+ * Hold one message a history subscription's socket brought before it was
+ * established, bounded as it arrives, before anything is retained: a
+ * message past MAX_HELD_MESSAGE_BYTES, or one that takes the hold past
+ * MAX_HELD_HISTORY_BYTES, ends the subscription at once (its subscribe()
+ * refuses, `subscription_cancelled`), as a backlog past the deliverer's
+ * bound does once it is established. Past MAX_HELD_HISTORY_MESSAGES the
+ * message is dropped, as main's hold drops it.
+ */
+function hold(sub, payload) {
+  if (payload.length > MAX_HELD_MESSAGE_BYTES) {
+    removeSubscription(sub);
+    return;
+  }
+  if (sub.held.length >= MAX_HELD_HISTORY_MESSAGES) return;
+  if (sub.heldBytes + payload.length > MAX_HELD_HISTORY_BYTES) {
+    removeSubscription(sub);
+    return;
+  }
+  sub.held.push(payload);
+  sub.heldBytes += payload.length;
+}
+
 function fanOut(socketKey, payload) {
   const socket = sockets.get(socketKey);
   if (!socket) return;
@@ -233,7 +275,11 @@ function fanOut(socketKey, payload) {
     // `pending` subscriptions have not been acknowledged to the page yet:
     // the caller is still awaiting establishment, so the page has no id to
     // correlate the message with — and may not even be on screen any more.
-    if (sub && !sub.pending) deliver(sub, payload);
+    if (!sub) continue;
+    if (!sub.pending) deliver(sub, payload);
+    // A history subscription's backlog can come before it is established:
+    // held, not dropped, within its bounds.
+    else if (sub.held) hold(sub, payload);
   }
 }
 
@@ -324,7 +370,17 @@ function staleNode(url) {
  * @throws {Error} reason 'too_many_subscriptions' | 'proxy-or-tor' | 'node_subscription_limit'
  *   | 'establish_timeout' | 'subscription_cancelled' | socket errors
  */
-async function subscribe({ origin, document, deliverTo, kind, key, nodeUrl, signal = null, opener }) {
+async function subscribe({
+  origin,
+  document,
+  deliverTo,
+  kind,
+  key,
+  nodeUrl,
+  signal = null,
+  opener,
+  history = false,
+}) {
   if (countByOrigin(origin) >= maxSubscriptionsPerOrigin) {
     throw semanticError(
       'too_many_subscriptions',
@@ -335,8 +391,13 @@ async function subscribe({ origin, document, deliverTo, kind, key, nodeUrl, sign
 
   // The node it dials, which its socket is shared on.
   const url = (nodeUrl === undefined ? route?.nodeUrl?.() : nodeUrl) || null;
-  const socketKey = url ? `${kind}:${key}@${url}` : `${kind}:${key}`;
   const subscriptionId = crypto.randomBytes(16).toString('hex');
+  // A PSS subscription with `history` (#1157) gets a socket of its own: the
+  // node sweeps its mailbox once per socket, and the backlog is this
+  // subscription's alone.
+  const withHistory = history === true && kind === 'pss';
+  const shared = url ? `${kind}:${key}@${url}` : `${kind}:${key}`;
+  const socketKey = withHistory ? `${shared}:history:${subscriptionId}` : shared;
   const subscription = {
     id: subscriptionId,
     origin,
@@ -345,7 +406,10 @@ async function subscribe({ origin, document, deliverTo, kind, key, nodeUrl, sign
     kind,
     key,
     socketKey,
+    history: withHistory,
     pending: true,
+    // What its socket brings before it is established (the backlog), held.
+    ...(withHistory ? { held: [], heldBytes: 0 } : {}),
     opener,
     attached: false,
     endedBy: null,
@@ -391,6 +455,15 @@ async function subscribe({ origin, document, deliverTo, kind, key, nodeUrl, sign
   if (!subscriptions.has(subscriptionId)) throw cancelledError();
 
   subscription.pending = false;
+  // Release what a history subscription held while it established, all of
+  // it at once and in order, as its backlog: the deliverer holds it apart
+  // from what comes live, which it can't take this fast.
+  const held = subscription.held || [];
+  delete subscription.held;
+  delete subscription.heldBytes;
+  for (const payload of held) deliver(subscription, payload, { backlog: true });
+  // A deliverer that refused the backlog closed it: no id for it.
+  if (!subscriptions.has(subscriptionId)) throw cancelledError();
   return { subscriptionId };
 }
 
@@ -403,7 +476,9 @@ function attach(subscription, url) {
     const opened = socket;
     const handlers = { onMessage: (payload) => fanOut(socketKey, payload) };
     if (route) handlers.beforeReconnect = () => mayReconnect(socketKey, opened);
-    socket.handle = openSocket(url ? { kind, key, url } : { kind, key }, handlers);
+    const target = url ? { kind, key, url } : { kind, key };
+    if (subscription.history) target.history = true;
+    socket.handle = openSocket(target, handlers);
     sockets.set(socketKey, socket);
     watchRoutes();
   }
@@ -622,5 +697,8 @@ module.exports = {
   PROXY_OR_TOR,
   PROXY_OR_TOR_MESSAGE,
   ROUTE_RECHECK_MS,
+  MAX_HELD_HISTORY_MESSAGES,
+  MAX_HELD_MESSAGE_BYTES,
+  MAX_HELD_HISTORY_BYTES,
   _reset,
 };

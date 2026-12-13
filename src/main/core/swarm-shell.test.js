@@ -48,6 +48,7 @@ const {
 } = require('./swarm-shell');
 const { SwarmIoPool } = require('./swarm-io-pool');
 const { feedUpdateAddress, pageTopic, topicOf } = require('./swarm-grammar');
+const { wireAddress } = require('./swarm-tree');
 const { SwarmData } = require('./swarm-typed');
 const { antBackend } = require('../swarm/bzz-protocol');
 const {
@@ -135,15 +136,6 @@ const calls = {
     headers: [['swarm-only-root-chunk', 'true']],
     max_bytes: 4201,
     stream: false,
-  }),
-  feedLatest: (o, t, max = 5 * MIB) => ({
-    form: 'feed_latest',
-    method: 'GET',
-    path: `/feeds/${o}/${t}`,
-    query: [],
-    headers: [],
-    max_bytes: max,
-    stream: true,
   }),
   tag: (uid) => ({
     form: 'tag',
@@ -290,6 +282,23 @@ const calls = {
     stream: false,
   }),
 };
+
+/**
+ * A feed entry of `size` bytes at index 0 of A's feed, over more than one
+ * chunk: the SOC wraps a root whose join is the read's one streamed call
+ * (#1170), `bytes` with `max_bytes` the root's span.
+ */
+function feedEntry(size = 5 * MIB) {
+  const root = Buffer.concat([span(size), Buffer.alloc(64, 7)]);
+  const address = feedUpdateAddress(A, OWNER, 0n);
+  return {
+    params: { topic: A, owner: OWNER, index: 0 },
+    soc: `/chunks/${address}`,
+    socBody: Buffer.concat([Buffer.alloc(97), root]),
+    chunk: calls.chunk(address, { feed: { owner: OWNER, index: 0 } }),
+    bytes: calls.bytes(wireAddress(root), size),
+  };
+}
 
 const b64 = (bytes) => Buffer.from(bytes).toString('base64');
 
@@ -802,7 +811,7 @@ describe("design 0015's refusal tests: each refused before any dial, and logged 
       ['GET /addresses', calls.addresses()],
       ['POST /soc', calls.socUp(OWNER, ID, SOC_X)],
       ['POST /pss/send', calls.pssSend(topicOf('chat'), 'ab12', { base64: b64('hi') })],
-      ['feed_latest', calls.feedLatest(OWNER, A)],
+      ['GET /feeds', calls.feedHead(OWNER, A)],
     ])('under readChunk: %s is form', async (_name, call) => {
       await refusedAfter({
         row: 'readChunk',
@@ -963,16 +972,17 @@ describe("design 0015's refusal tests: each refused before any dial, and logged 
       });
     });
 
-    test('an 82nd probe chunk is count', async () => {
+    test('an 81st probe chunk is count', async () => {
       const { HeadProbe } = require('./swarm-grammar');
       const probe = new HeadProbe();
       const prefix = [
         [calls.stamps()],
         [calls.feedHead(OWNER, FEED_TOPIC), new Response('', { status: 404 })],
       ];
-      for (let i = 0; i < 81; i++) {
+      // Every index up to 2^40 − 2 exists: the probe's longest run, 80 reads.
+      for (let i = 0; i < 80; i++) {
         const index = probe.nextIndex;
-        const status = index < 2 ** 40 ? 200 : 404;
+        const status = index <= 2 ** 40 - 2 ? 200 : 404;
         probe.asked();
         probe.answer(status);
         prefix.push([
@@ -1367,8 +1377,17 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
     return harness;
   }
 
+  /** The feed entry `entryRead` reads last: its SOC served ahead of the handler, unrecorded. */
+  let served = null;
+  const servedSoc = (req, res) => {
+    if (!served || req.url !== served.soc) return false;
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+    res.end(served.socBody);
+    return true;
+  };
+
   async function httpNode(handler) {
-    const node = await startFakeHttpNode({ handler });
+    const node = await startFakeHttpNode({ handler, prelude: servedSoc });
     nodes.push(node);
     mockRegistry.url = node.origin;
     return node;
@@ -1409,6 +1428,18 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
     return harness.core().reply(id);
   }
 
+  /**
+   * A readFeedEntry parent past its ready check and the SOC of an entry of
+   * `size` bytes: its `join` (the entry's streamed `bytes`) is its next call.
+   */
+  async function entryRead(size) {
+    served = feedEntry(size);
+    const p = await ready('readFeedEntry_index', served.params, 'reachable');
+    const soc = harness.core().api(p.id, served.chunk);
+    expect((await answered(soc)).result.status).toBe(200);
+    return { p, join: served.bytes };
+  }
+
   /** The pool back at 0, nothing dialling or streaming. */
   async function settledAtZero() {
     await until(() => pool.held === 0 && harness.shell.stats().calls === 0, 'the pool at 0');
@@ -1421,6 +1452,7 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
     harness = null;
     for (const node of nodes.splice(0)) await node.close();
     mockRegistry.url = null;
+    served = null;
   });
 
   describe('the forms on the wire', () => {
@@ -1515,8 +1547,8 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
         streamBody(entry, { total });
       });
       await start();
-      const p = await ready('readFeedEntry_latest', { topic: A, owner: OWNER }, 'reachable');
-      const id = harness.core().api(p.id, calls.feedLatest(OWNER, A));
+      const { p, join } = await entryRead(total);
+      const id = harness.core().api(p.id, join);
       expect((await answered(id)).result).toEqual({
         status: 200,
         status_text: 'OK',
@@ -1559,8 +1591,8 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
       // Streamed reads beside them, while they fit.
       const streams = [];
       while (pool.held + STREAM_CHARGE + wholeCharge(8192) <= 64 * MIB) {
-        const p = await ready('readFeedEntry_latest', { topic: A, owner: OWNER }, 'reachable');
-        streams.push(harness.core().api(p.id, calls.feedLatest(OWNER, A)));
+        const { p, join } = await entryRead();
+        streams.push(harness.core().api(p.id, join));
         await until(() => held.length === fit + streams.length, 'the streamed dial');
       }
       expect(streams.length).toBeGreaterThan(0);
@@ -1590,7 +1622,7 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
           res.end('{}');
           return;
         }
-        if (req.url.startsWith('/feeds/')) {
+        if (req.url.startsWith('/bytes/')) {
           res.writeHead(200);
           streamBody(entry, { total: 200 * KIB });
           return;
@@ -1603,14 +1635,14 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
       await start({ pool: new SwarmIoPool(2 * replied + STREAM_CHARGE + 100 * KIB) });
       const tags = [];
       for (const uid of [1, 2]) tags.push([await open('getUploadStatus', { tagUid: uid }), uid]);
-      const reader = await ready('readFeedEntry_latest', { topic: A, owner: OWNER }, 'reachable');
+      const { p: reader, join } = await entryRead();
       const fresh = await open('readChunk', { reference: A });
       const leaving = new AbortController();
       const cancelled = await open('readChunk', { reference: A2 }, { signal: leaving.signal });
       const core = harness.core();
       core.stuck = true;
       const asks = tags.map(([p, uid]) => core.api(p.id, calls.tag(uid)));
-      const stream = core.api(reader.id, calls.feedLatest(OWNER, A));
+      const stream = core.api(reader.id, join);
       await until(
         () => pool.held === 2 * replied + STREAM_CHARGE,
         'the pool full of waiting replies'
@@ -1674,10 +1706,10 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
       return answered(harness.core().api(p.id, calls.tag(uid)));
     }
 
-    /** One streamed `feed_latest` call of a fresh parent, at most `max`. */
-    async function latest(max) {
-      const p = await ready('readFeedEntry_latest', { topic: A, owner: OWNER }, 'reachable');
-      const id = harness.core().api(p.id, calls.feedLatest(OWNER, A, max));
+    /** One streamed `bytes` call of a fresh parent, at most `max`: a feed entry's join. */
+    async function streamCall(max) {
+      const { p, join } = await entryRead(max);
+      const id = harness.core().api(p.id, join);
       return { id, head: await answered(id) };
     }
 
@@ -1718,7 +1750,7 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
       });
       await start();
       expect((await tagCall()).result).toEqual({ failed: 'too_large' });
-      const { id, head } = await latest(100 * KIB);
+      const { id, head } = await streamCall(100 * KIB);
       expect(head.result).toEqual({
         status: 200,
         status_text: 'OK',
@@ -1734,23 +1766,25 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
 
     test('a Content-Length that lies low is a hint only: main stops at max_bytes, whole or streamed', async () => {
       // No transport carries more than its framing says, so the lie is the
-      // backend's: a declared 10 bytes over 100.
-      const node = scriptedNode((init) =>
-        init.path === '/node'
-          ? undefined
-          : new Response(Buffer.alloc(100, 0x63), { headers: { 'content-length': '10' } })
-      );
+      // backend's: a declared 10 bytes over 10,000.
+      const entry = feedEntry(5000);
+      const node = scriptedNode((init) => {
+        if (init.path === '/node') return undefined;
+        if (init.path === entry.soc) return new Response(entry.socBody);
+        return new Response(Buffer.alloc(10_000, 0x63), { headers: { 'content-length': '10' } });
+      });
       const shell = makeShell();
       const whole = parent(shell, 'getUploadStatus', { tagUid: 5 }, { node });
       expect(await whole.api({ ...calls.tag(5), max_bytes: 50 })).toEqual({
         result: { failed: 'too_large' },
       });
-      const streamed = parent(shell, 'readFeedEntry_latest', { topic: A, owner: OWNER }, { node });
+      const streamed = parent(shell, 'readFeedEntry_index', entry.params, { node });
       await streamed.ready('reachable');
-      const out = await streamed.api(calls.feedLatest(OWNER, A, 50));
+      expect(parsed((await streamed.api(entry.chunk)).result).status).toBe(200);
+      const out = await streamed.api(entry.bytes);
       expect(out.result).toBeInstanceOf(StreamedReply);
       const read = await readStream(out.result.body);
-      expect(read.bytes.length).toBeLessThanOrEqual(50);
+      expect(read.bytes.length).toBeLessThanOrEqual(5000);
       expect(read.error.abortCode).toBe('too_large');
     });
 
@@ -1763,7 +1797,7 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
       });
       await start();
       expect((await tagCall()).result).toEqual({ failed: 'error' });
-      const { id } = await latest(4096);
+      const { id } = await streamCall(8 * KIB);
       await drain(harness.core(), id);
       expect(harness.core().terminal(id)).toMatchObject({ code: 'body_stream_error' });
       await settledAtZero();
@@ -1823,7 +1857,7 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
       expect(Buffer.from(small.result.body_base64, 'base64')).toEqual(plain);
       plain = Buffer.alloc(MIB, 0);
       expect((await tagCall(6)).result).toEqual({ failed: 'too_large' });
-      const { id, head } = await latest(64 * KIB);
+      const { id, head } = await streamCall(64 * KIB);
       expect(head.result.headers).toEqual([]);
       await drain(harness.core(), id);
       expect(harness.core().terminal(id)).toMatchObject({ code: 'too_large' });
@@ -1847,7 +1881,7 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
       });
       await start({ idleMs: 200 });
       expect((await tagCall()).result).toEqual({ failed: 'error' });
-      const { id } = await latest(4096);
+      const { id } = await streamCall(8 * KIB);
       await until(() => harness.core().terminal(id), 'the stall');
       expect(harness.core().terminal(id)).toMatchObject({ code: 'stalled' });
       // Under the idle bound, until the deadline.
@@ -1882,7 +1916,7 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
       }
       // A streaming call's error status is answered whole too, never streamed.
       status = 500;
-      const { id, head } = await latest(MIB);
+      const { id, head } = await streamCall(MIB);
       expect(head.result.body_base64).toBe(b64(bodies[500]));
       expect(harness.core().terminal(id)).toBeNull();
       await settledAtZero();
@@ -1934,8 +1968,8 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
       });
       await start();
       const { id } = await (async () => {
-        const p = await ready('readFeedEntry_latest', { topic: A, owner: OWNER }, 'reachable');
-        const ask = harness.core().api(p.id, calls.feedLatest(OWNER, A, MIB));
+        const { p, join } = await entryRead(MIB);
+        const ask = harness.core().api(p.id, join);
         await answered(ask);
         return { id: ask };
       })();
@@ -2001,8 +2035,8 @@ describe('through the core client, over loopback HTTP: the pool, the bodies, the
       streamBody(entry, { total: Infinity });
     });
     await start();
-    const reader = await ready('readFeedEntry_latest', { topic: A, owner: OWNER }, 'reachable');
-    const id = harness.core().api(reader.id, calls.feedLatest(OWNER, A, MIB));
+    const { p: reader, join } = await entryRead(MIB);
+    const id = harness.core().api(reader.id, join);
     await answered(id);
     reader.handle.close();
     await until(() => harness.core().terminal(id), 'the abort');
@@ -2355,19 +2389,25 @@ describe('bodies in one-byte chunks: O(blocks) held, never O(chunks) (Codex roun
       deps: { nodeUrl: () => LOOPBACK },
     });
     try {
-      const node = scriptedNode((init) =>
-        init.path === '/node' ? undefined : new Response(oneByteChunks(total, 0x6c).stream)
-      );
+      const entry = feedEntry(total);
+      const node = scriptedNode((init) => {
+        if (init.path === '/node') return undefined;
+        if (init.path === entry.soc) return new Response(entry.socBody);
+        return new Response(oneByteChunks(total, 0x6c).stream);
+      });
       const p = parentOf(harness.client, harness.shell, {
-        row: 'readFeedEntry_latest',
-        params: { topic: A, owner: OWNER },
+        row: 'readFeedEntry_index',
+        params: entry.params,
         key: KEY,
         backend: node.backend,
       });
       await until(() => p.id !== null, 'the parent');
       const check = harness.core().ready(p.id, 'reachable');
       await until(() => harness.core().reply(check), 'the ready answer');
-      const id = harness.core().api(p.id, calls.feedLatest(OWNER, A, total));
+      const soc = harness.core().api(p.id, entry.chunk);
+      await until(() => harness.core().reply(soc), 'the SOC');
+      expect(harness.core().reply(soc).result.status).toBe(200);
+      const id = harness.core().api(p.id, entry.bytes);
       await until(() => harness.core().reply(id), 'the head');
       await drain(harness.core(), id);
       expect(harness.core().terminal(id)).toEqual({ end: true });
@@ -2564,7 +2604,10 @@ describe('shell.swarm_ready', () => {
         publishReadiness: async () => ({ ok: false, reason: 'node-not-ready' }),
       });
       const p = parent(shell, 'getCapabilities', {});
-      expect(await p.ready('publish')).toEqual({ result: { ok: false, reason: 'node-not-ready' } });
+      // getCapabilities' own check carries the mailbox's word too (#1157).
+      expect(await p.ready('capabilities')).toEqual({
+        result: { ok: false, reason: 'node-not-ready', pss_history: false },
+      });
       expect(state.waits).toEqual([]);
     });
 

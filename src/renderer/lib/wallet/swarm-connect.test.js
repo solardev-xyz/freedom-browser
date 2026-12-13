@@ -69,6 +69,8 @@ const elementIds = [
   'swarm-publish-name',
   'swarm-publish-paths-row',
   'swarm-publish-paths',
+  'swarm-publish-owner-row',
+  'swarm-publish-owner',
   'swarm-publish-reject',
   'swarm-publish-confirm',
   'swarm-publish-auto-approve',
@@ -86,6 +88,35 @@ const elementIds = [
   'swarm-messaging-auto-approve',
   'swarm-messaging-reject',
   'swarm-messaging-confirm',
+  'sidebar-swarm-storage-approve',
+  'swarm-storage-back',
+  'swarm-storage-title',
+  'swarm-storage-site',
+  'swarm-storage-wants',
+  'swarm-storage-size-row',
+  'swarm-storage-size',
+  'swarm-storage-expiry-row',
+  'swarm-storage-expiry',
+  'swarm-storage-relay-row',
+  'swarm-storage-relay',
+  'swarm-storage-check-row',
+  'swarm-storage-check',
+  'swarm-storage-warning',
+  'swarm-storage-auto-approve-label',
+  'swarm-storage-auto-approve',
+  'swarm-storage-reject',
+  'swarm-storage-confirm',
+  'sidebar-swarm-act-approve',
+  'swarm-act-back',
+  'swarm-act-site',
+  'swarm-act-publisher',
+  'swarm-act-publisher-address',
+  'swarm-act-reference',
+  'swarm-act-path-row',
+  'swarm-act-path',
+  'swarm-act-auto-approve',
+  'swarm-act-reject',
+  'swarm-act-confirm',
   'sidebar-swarm-feed-approve',
   'swarm-feed-back',
   'swarm-feed-title',
@@ -284,6 +315,105 @@ describe('swarm screens queue main\'s prompts', () => {
     expect(ctx.elements['sidebar-swarm-messaging-approve'].classList.contains('hidden')).toBe(true);
   });
 
+  // #1405: main's three storage modes; an add shows the core's description
+  // of the batch, and the rule is offered on an add and a sign-in alone.
+  test("the storage screen: the grant, an add with the core's reading, a sign-in", async () => {
+    const ctx = await loadSwarmConnect();
+    const { decide } = global.window.pagePrompts;
+    const el = (id) => ctx.elements[id];
+    const shown = (id) => !el(id).classList.contains('hidden');
+    const batch = {
+      batchId: 'a7'.repeat(32),
+      owner: '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0',
+      depth: 20,
+      bucketDepth: 16,
+      immutable: true,
+      capacityBytes: 44_700_000,
+      expiresAt: '2027-03-01T12:00:00.000Z',
+      relay: 'wss://relay.example/chunks/stream',
+      relayHost: 'relay.example',
+      verified: false,
+      addedBefore: false,
+    };
+
+    showPrompt(ctx, 'swarm.storage', 's1', { method: 'swarm_getStorageOwner', grantMode: true });
+    showPrompt(ctx, 'swarm.storage', 's2', { method: 'swarm_addBatch', grantMode: false, batch });
+    showPrompt(ctx, 'swarm.storage', 's3', { method: 'swarm_signIn', grantMode: false });
+
+    expect(el('swarm-storage-title').textContent).toBe('Storage Access');
+    expect(el('swarm-storage-wants').textContent).toBe('wants to provide storage for your node');
+    expect(el('swarm-storage-warning').textContent).toContain('The site learns your node’s wallet address');
+    for (const row of ['size', 'expiry', 'relay', 'check']) expect(shown(`swarm-storage-${row}-row`)).toBe(false);
+    expect(shown('swarm-storage-auto-approve-label')).toBe(false);
+    await armPrompt();
+    await el('swarm-storage-confirm').fire('click');
+    expect(decide.mock.calls).toEqual([['s1', true, {}]]);
+
+    expect(el('swarm-storage-title').textContent).toBe('Add Storage');
+    expect(el('swarm-storage-site').textContent).toBe('bzz://aaaa');
+    expect(el('swarm-storage-size').textContent).toBe('42.63 MB');
+    expect(el('swarm-storage-expiry').textContent).toBe(new Date(batch.expiresAt).toLocaleDateString());
+    expect(el('swarm-storage-relay').textContent).toBe('relay.example');
+    expect(el('swarm-storage-check').textContent).toBe('One source, not verified');
+    expect(el('swarm-storage-warning').textContent).toContain('Only one Gnosis source answered');
+    expect(shown('swarm-storage-auto-approve-label')).toBe(true);
+    el('swarm-storage-auto-approve').checked = true;
+    await armPrompt();
+    await el('swarm-storage-confirm').fire('click');
+    expect(decide).toHaveBeenLastCalledWith('s2', true, { alwaysAllow: true });
+
+    expect(el('swarm-storage-title').textContent).toBe('Sign In');
+    expect(el('swarm-storage-wants').textContent).toBe('wants you to sign in with your node’s wallet');
+    expect(el('swarm-storage-warning').textContent).toContain('the site cannot choose what you sign');
+    for (const row of ['size', 'expiry', 'relay', 'check']) expect(shown(`swarm-storage-${row}-row`)).toBe(false);
+    // A fresh prompt never inherits the last one's tick.
+    expect(el('swarm-storage-auto-approve').checked).toBe(false);
+    await armPrompt();
+    await el('swarm-storage-reject').fire('click');
+    expect(decide).toHaveBeenLastCalledWith('s3', false, {});
+    expect(shown('sidebar-swarm-storage-approve')).toBe(false);
+  });
+
+  // #1187: main's canonical request, and the rule as it stands, which the
+  // box carries on Open and on Reject alike.
+  test('the ACT screen: main\'s view, the rule as it stands, and the box sent either way', async () => {
+    const ctx = await loadSwarmConnect();
+    const { decide } = global.window.pagePrompts;
+    const el = (id) => ctx.elements[id];
+    const view = {
+      method: 'swarm_openAct',
+      publisher: '0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798',
+      address: '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf',
+      granted: true,
+      reference: 'a1'.repeat(32),
+      historyAddress: 'b2'.repeat(32),
+      path: '',
+    };
+    showPrompt(ctx, 'swarm.act', 'a1', view);
+    showPrompt(ctx, 'swarm.act', 'a2', { ...view, granted: false, path: undefined });
+
+    expect(el('swarm-act-site').textContent).toBe('bzz://aaaa');
+    expect(el('swarm-act-publisher').textContent).toBe(view.publisher);
+    expect(el('swarm-act-publisher-address').textContent).toBe(view.address);
+    expect(el('swarm-act-reference').textContent).toBe('a1'.repeat(32));
+    expect(el('swarm-act-path-row').classList.contains('hidden')).toBe(false);
+    expect(el('swarm-act-path').textContent).toBe('/');
+    expect(el('swarm-act-auto-approve').checked).toBe(true);
+    // Unticked and rejected: main removes the rule.
+    el('swarm-act-auto-approve').checked = false;
+    await armPrompt();
+    await el('swarm-act-reject').fire('click');
+    expect(decide.mock.calls).toEqual([['a1', false, { alwaysAllow: false }]]);
+
+    expect(el('swarm-act-path-row').classList.contains('hidden')).toBe(true);
+    expect(el('swarm-act-auto-approve').checked).toBe(false);
+    el('swarm-act-auto-approve').checked = true;
+    await armPrompt();
+    await el('swarm-act-confirm').fire('click');
+    expect(decide).toHaveBeenLastCalledWith('a2', true, { alwaysAllow: true });
+    expect(el('sidebar-swarm-act-approve').classList.contains('hidden')).toBe(true);
+  });
+
   test('concurrent publish prompts queue as well', async () => {
     const ctx = await loadSwarmConnect();
     const { decide } = global.window.pagePrompts;
@@ -451,6 +581,54 @@ describe('Single Owner Chunk prompt under a shared identity (SW-1)', () => {
       'Main Wallet is also used by other sites: they sign as the same owner address.'
     );
     expect(ctx.elements['swarm-feed-approve'].disabled).toBe(false);
+  });
+
+  test("the encryption key's prompt keeps its own warning under a shared identity (#991)", async () => {
+    for (const method of ['swarm_getEncryptionKey', 'swarm_deriveSharedSecrets']) {
+      const ctx = await showSigning(method, [
+        { id: 'bee-wallet', mode: 'bee-wallet', label: 'Ant wallet identity', shared: true },
+      ]);
+      expect(ctx.elements['swarm-feed-warning'].textContent).toBe(
+        'This key belongs to this site only. Using it lets the site read what others encrypted to it.'
+      );
+      expect(ctx.elements['swarm-feed-approve'].disabled).toBe(false);
+    }
+  });
+
+  test("the encryption key's prompt names the key and the public keys main's view gives (#991)", async () => {
+    const ctx = await loadSwarmConnect();
+    const identities = [
+      {
+        id: 'app-scoped:site:0',
+        mode: 'app-scoped',
+        label: 'App-scoped identity 1',
+        shared: false,
+      },
+    ];
+    const view = {
+      method: 'swarm_deriveSharedSecrets',
+      mode: 'signing',
+      identities,
+      activeIdentityId: identities[0].id,
+    };
+    showPrompt(ctx, 'swarm.feed', 'e1', { ...view, publicKeys: [`0x02${'ab'.repeat(32)}`] });
+    expect(ctx.elements['swarm-feed-title'].textContent).toBe('Encryption Key');
+    expect(ctx.elements['swarm-feed-wants'].textContent).toBe('wants to use its encryption key');
+    expect(ctx.elements['swarm-feed-name'].textContent).toBe('Shared key with 02abab…abab');
+    expect(ctx.elements['swarm-feed-auto-approve-label'].textContent).toBe(
+      'Always allow this site to sign and use its encryption key without asking'
+    );
+    await armPrompt();
+    await ctx.elements['swarm-feed-reject'].fire('click');
+    showPrompt(ctx, 'swarm.feed', 'e2', {
+      ...view,
+      publicKeys: [`02${'ab'.repeat(32)}`, `03${'cd'.repeat(32)}`],
+    });
+    expect(ctx.elements['swarm-feed-name'].textContent).toBe('Shared keys with 2 public keys');
+    await armPrompt();
+    await ctx.elements['swarm-feed-reject'].fire('click');
+    showPrompt(ctx, 'swarm.feed', 'e3', { ...view, method: 'swarm_getEncryptionKey' });
+    expect(ctx.elements['swarm-feed-name'].textContent).toBe('Encryption public key');
   });
 });
 
@@ -636,6 +814,52 @@ describe('main\'s Swarm prompts in the chrome', () => {
     renderer.close('p3');
     expect(ctx.elements['sidebar-swarm-publish-approve'].classList.contains('hidden')).toBe(true);
     expect(global.window.pagePrompts.decide).toHaveBeenCalledTimes(2);
+  });
+
+  test('swarm.publish: a page-signed SOC names its signer, and the next prompt hides it (#647)', async () => {
+    const ctx = await loadSwarmConnect();
+    const renderer = ctx.pagePromptRenderers.pagePromptRenderer('swarm.publish');
+    const owner = `0x${'ab'.repeat(20)}`;
+    renderer.show({
+      handle: 's1',
+      guest: 7,
+      kind: 'swarm.publish',
+      site: SITE,
+      view: { method: 'swarm_publishSingleOwnerChunk', kind: 'soc', size: 5, owner },
+    });
+    expect(ctx.elements['swarm-publish-type'].textContent).toBe('Single Owner Chunk');
+    expect(ctx.elements['swarm-publish-size'].textContent).toBe('5 B');
+    expect(ctx.elements['swarm-publish-owner'].textContent).toBe(owner);
+    expect(ctx.elements['swarm-publish-owner-row'].classList.contains('hidden')).toBe(false);
+    expect(ctx.elements['swarm-publish-name-row'].classList.contains('hidden')).toBe(true);
+    await armPrompt();
+    await ctx.elements['swarm-publish-confirm'].fire('click');
+    expect(global.window.pagePrompts.decide).toHaveBeenLastCalledWith('s1', true, {
+      alwaysAllow: false,
+    });
+
+    // Main left the owner out (not one the method accepts): no row.
+    renderer.show({
+      handle: 's2',
+      guest: 7,
+      kind: 'swarm.publish',
+      site: SITE,
+      view: { method: 'swarm_publishSingleOwnerChunk', kind: 'soc', size: 5 },
+    });
+    expect(ctx.elements['swarm-publish-type'].textContent).toBe('Single Owner Chunk');
+    expect(ctx.elements['swarm-publish-owner-row'].classList.contains('hidden')).toBe(true);
+    renderer.close('s2');
+
+    renderer.show({
+      handle: 's3',
+      guest: 7,
+      kind: 'swarm.publish',
+      site: SITE,
+      view: { method: 'swarm_publishChunk', kind: 'chunk', size: 40 },
+    });
+    expect(ctx.elements['swarm-publish-type'].textContent).toBe('Swarm chunk');
+    expect(ctx.elements['swarm-publish-owner-row'].classList.contains('hidden')).toBe(true);
+    renderer.close('s3');
   });
 
   test('swarm.feed: main\'s identities and owners show, with no unlock asked; Allow answers the handle with the pick and "always allow", writing nothing itself', async () => {
