@@ -482,33 +482,33 @@ describe("shares of the service's read pool (#948)", () => {
     expect(await drain(running)).toEqual(Array(running.length).fill(200));
   });
 
-  test('a tagged read without a tab is counted against its initiator origin (main R3-M1)', async () => {
+  test("a tagged read without a tab waits in its initiator origin's queue (main R3-M1)", async () => {
     held();
     const web = newSession();
     const url = `rad://${RID}/tree/${REV}`;
     const untabbed = (initiatorOrigin, extra) =>
       fromTab(web, sent(web, url, undefined, { initiatorOrigin }), extra);
     const greedy = [];
-    for (let i = 0; i < LIMITS.PER_REQUESTER_RUNNING + LIMITS.PER_REQUESTER; i += 1) {
+    for (let i = 0; i < LIMITS.UNTABBED_RUNNING + LIMITS.PER_REQUESTER; i += 1) {
       greedy.push(untabbed('bzz://greedy'));
     }
     await settle();
-    // Its own origin is full; a referrer can't move it to another bucket.
+    // Its own origin's queue is full; a referrer can't move it to another.
     const refused = await untabbed('bzz://greedy', { referrer: 'https://other.example/' });
     expect(refused.status).toBe(503);
     await refused.text();
-    // Another origin still runs, in the last slot. No origin at all, or an
-    // opaque one, wait in the session's bucket, apart from greedy's.
+    // Another origin still queues. No origin at all, or an opaque one, queue
+    // in the session's bucket, apart from greedy's.
     const others = [untabbed('bzz://other'), untabbed(undefined), untabbed('null')];
     await settle();
     expect(radReadStats()).toEqual({
-      running: LIMITS.IN_FLIGHT,
-      waiting: LIMITS.PER_REQUESTER + 2,
+      running: LIMITS.UNTABBED_RUNNING,
+      waiting: LIMITS.PER_REQUESTER + 3,
     });
     expect(await drain([...greedy, ...others])).toEqual(Array(greedy.length + 3).fill(200));
   });
 
-  test('a read without a token is counted against its referrer, else the session', async () => {
+  test("a read without a token waits in its referrer's queue, else the session's", async () => {
     held();
     const web = newSession();
     const url = `rad://${RID}/tree/${REV}`;
@@ -519,16 +519,61 @@ describe("shares of the service's read pool (#948)", () => {
         { webSession: web }
       );
     const reads = [];
-    for (let i = 0; i < LIMITS.PER_REQUESTER_RUNNING + 1; i += 1) {
+    for (let i = 0; i < LIMITS.UNTABBED_RUNNING + LIMITS.PER_REQUESTER; i += 1) {
       reads.push(untagged('https://page.example/app'));
     }
     await settle();
-    expect(radReadStats()).toEqual({ running: LIMITS.PER_REQUESTER_RUNNING, waiting: 1 });
+    expect(radReadStats()).toEqual({ running: 1, waiting: LIMITS.PER_REQUESTER });
+    const refused = await untagged('https://page.example/other');
+    expect(refused.status).toBe(503);
+    await refused.text();
     // A dweb page's worker has no referrer: the session's bucket.
     reads.push(untagged(''));
     await settle();
-    expect(radReadStats()).toEqual({ running: LIMITS.IN_FLIGHT, waiting: 1 });
+    expect(radReadStats()).toEqual({ running: 1, waiting: LIMITS.PER_REQUESTER + 1 });
     expect(await drain(reads)).toEqual(Array(reads.length).fill(200));
+  });
+
+  test("a page's worker can't add its reads to its tab's share (Codex rad1)", async () => {
+    held();
+    const web = newSession();
+    const url = `rad://${RID}/tree/${REV}`;
+    const worker = (referrer) =>
+      handleRadRequest(
+        { url, method: 'GET', headers: new Headers(), referrer },
+        { webSession: web }
+      );
+    // The page's tab runs its share.
+    const tab = [];
+    for (let i = 0; i < LIMITS.PER_REQUESTER_RUNNING; i += 1) {
+      tab.push(fromTab(web, sent(web, url, 131)));
+    }
+    // Its worker's reads, with its referrer or with none, wait.
+    const workers = [worker('https://page.example/app'), worker('')];
+    await settle();
+    expect(radReadStats()).toEqual({ running: LIMITS.PER_REQUESTER_RUNNING, waiting: 2 });
+    // Another page's read takes the slot left.
+    const other = fromTab(web, sent(web, url, 132));
+    await settle();
+    expect(radReadStats()).toEqual({ running: LIMITS.IN_FLIGHT, waiting: 2 });
+    expect(await drain([...tab, ...workers, other])).toEqual(Array(5).fill(200));
+  });
+
+  test("while a worker's read runs, each tab runs one", async () => {
+    held();
+    const web = newSession();
+    const url = `rad://${RID}/tree/${REV}`;
+    const workerRead = handleRadRequest(
+      { url, method: 'GET', headers: new Headers(), referrer: '' },
+      { webSession: web }
+    );
+    await settle();
+    const first = [fromTab(web, sent(web, url, 141)), fromTab(web, sent(web, url, 141))];
+    const second = fromTab(web, sent(web, url, 142));
+    await settle();
+    // The worker's, one of tab 141's and tab 142's.
+    expect(radReadStats()).toEqual({ running: LIMITS.IN_FLIGHT, waiting: 1 });
+    expect(await drain([workerRead, ...first, second])).toEqual(Array(4).fill(200));
   });
 });
 

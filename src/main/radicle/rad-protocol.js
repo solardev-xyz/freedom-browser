@@ -41,6 +41,8 @@
  *    read pool (rad-read-shares.js), a requester being its tab in its
  *    session (`requesterKey`). Tabs take turns, no tab runs more than its
  *    share, and pages never hold every one of the service's read threads.
+ *    A read without a tab (a worker's) counts against every tab's share,
+ *    so a page can't add its workers' reads to its tab's.
  *    A body that goes 60 s without a pull (BODY_PAUSED_MS) fails, so a page
  *    can't keep a thread by leaving a body unread.
  *  - Raw files (0008, "The raw endpoint"):
@@ -350,7 +352,10 @@ async function answerRadRequest(
         partition,
         signal,
         onEnd: release,
-        share: (life) => shares.acquire(key, life),
+        share: (life) =>
+          shares.acquire(key, life, {
+            untabbed: webContentsId === null || webContentsId === undefined,
+          }),
         pausedMs: BODY_PAUSED_MS,
       },
       (admitted) =>

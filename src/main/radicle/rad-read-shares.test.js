@@ -13,15 +13,16 @@ const flush = async () => {
 const SMALL = Object.freeze({
   IN_FLIGHT: 3,
   PER_REQUESTER_RUNNING: 2,
+  UNTABBED_RUNNING: 1,
   PER_REQUESTER: 3,
   QUEUE_MAX: 6,
   WAIT_MS: 1000,
 });
 
 /** `shares.acquire`, with what it settled to kept beside it. */
-function take(shares, key, signal) {
+function take(shares, key, signal, options) {
   const taken = { key, release: null, error: null };
-  taken.promise = shares.acquire(key, signal).then(
+  taken.promise = shares.acquire(key, signal, options).then(
     (release) => {
       taken.release = release;
     },
@@ -40,6 +41,7 @@ describe('rad: read shares (#948)', () => {
     expect(LIMITS).toEqual({
       IN_FLIGHT: 3,
       PER_REQUESTER_RUNNING: 2,
+      UNTABBED_RUNNING: 1,
       PER_REQUESTER: 8,
       QUEUE_MAX: 32,
       WAIT_MS: 15000,
@@ -210,6 +212,58 @@ describe('rad: read shares (#948)', () => {
     await flush();
     expect(a[2].release).toEqual(expect.any(Function));
     for (const t of [a[1], a[2], c]) t.release();
+    expect(shares.stats()).toEqual({ running: 0, waiting: 0 });
+  });
+
+  test("a read without a tab counts against every tab's share", async () => {
+    const shares = createRadReadShares({ limits: SMALL });
+    const untabbed = { untabbed: true };
+    const worker = take(shares, 'session|origin:x', null, untabbed);
+    await flush();
+    expect(worker.release).toEqual(expect.any(Function));
+    // Each tab runs one beside it.
+    const a = [take(shares, 'a'), take(shares, 'a')];
+    const b = take(shares, 'b');
+    await flush();
+    expect([Boolean(a[0].release), Boolean(a[1].release), Boolean(b.release)]).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    // The worker's read ends: a's second runs.
+    worker.release();
+    await flush();
+    expect(a[1].release).toEqual(expect.any(Function));
+    for (const t of [...a, b]) t.release();
+    expect(shares.stats()).toEqual({ running: 0, waiting: 0 });
+  });
+
+  test('reads without a tab run one at a time, and only while no tab runs its whole share', async () => {
+    const shares = createRadReadShares({ limits: SMALL });
+    const untabbed = { untabbed: true };
+    const tab = [take(shares, 'a'), take(shares, 'a')];
+    // The tab's share is full: neither its worker's read nor another's runs.
+    const workers = [
+      take(shares, 'session|origin:a', null, untabbed),
+      take(shares, 'session|', null, untabbed),
+    ];
+    await flush();
+    expect(workers.map((t) => Boolean(t.release))).toEqual([false, false]);
+    // Another tab takes the last slot: one page holds at most its share.
+    const other = take(shares, 'b');
+    await flush();
+    expect(other.release).toEqual(expect.any(Function));
+    expect(shares.stats()).toEqual({ running: 3, waiting: 2 });
+    // The tab drops to one: one worker's read runs, not two.
+    tab[0].release();
+    other.release();
+    await flush();
+    expect(workers.map((t) => Boolean(t.release))).toEqual([true, false]);
+    expect(shares.stats()).toEqual({ running: 2, waiting: 1 });
+    workers[0].release();
+    await flush();
+    expect(workers[1].release).toEqual(expect.any(Function));
+    for (const t of [tab[1], workers[1]]) t.release();
     expect(shares.stats()).toEqual({ running: 0, waiting: 0 });
   });
 

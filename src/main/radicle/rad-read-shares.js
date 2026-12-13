@@ -20,10 +20,17 @@
  *  - Each requester runs at most PER_REQUESTER_RUNNING at once, so a tab
  *    holding long reads keeps no more than its share. A requester is its
  *    tab within its session (rad-protocol.js's `requesterKey`).
+ *  - A read without a tab (a worker's: its fetch passes no webRequest
+ *    handler, so it is keyed on its origin or its session instead) can't
+ *    be told apart from its page's own. So such reads run at most
+ *    UNTABBED_RUNNING (1) at once in all, and while one runs it counts
+ *    against every tab's share; one starts only while no tab would then be
+ *    past its share. A page and its workers together run at most
+ *    PER_REQUESTER_RUNNING, and leave the other slots to other pages.
  *  - Each requester may have at most PER_REQUESTER waiting, and no more
  *    than QUEUE_MAX wait in all. Past that a read is refused at once (503).
  *  - Each requester waits in its own FIFO, and a free slot goes to the
- *    requesters in turn (round-robin), skipping any at its running cap. A
+ *    requesters in turn (round-robin), skipping any that can't run. A
  *    tab keeping its queue full gets one slot per turn, so another tab's
  *    read waits behind at most one read per requester ahead of it.
  *  - A read that waits longer than WAIT_MS for a slot is refused (503).
@@ -39,6 +46,7 @@
 const LIMITS = Object.freeze({
   IN_FLIGHT: 3,
   PER_REQUESTER_RUNNING: 2,
+  UNTABBED_RUNNING: 1,
   PER_REQUESTER: 8,
   QUEUE_MAX: 32,
   WAIT_MS: 15 * 1000,
@@ -66,17 +74,29 @@ function createRadReadShares({
 } = {}) {
   let runningTotal = 0;
   let waitingTotal = 0;
-  // key -> how many of its reads hold a slot.
-  const running = new Map();
-  // key -> FIFO of { key, start, cleanup }. Map order is the rotation: the
-  // first key not at its running cap is served next, then goes to the back
-  // if it still has reads waiting. A key skipped at its cap keeps its place.
+  // A tab's key -> how many of its reads hold a slot.
+  const tabRunning = new Map();
+  // How many reads without a tab hold a slot.
+  let untabbedRunning = 0;
+  // key -> FIFO of { key, untabbed, start, cleanup }. Map order is the
+  // rotation: the first key that can run is served next, then goes to the
+  // back if it still has reads waiting. A key skipped keeps its place.
   const queues = new Map();
 
-  const runningFor = (key) => running.get(key) || 0;
   const waitingFor = (key) => queues.get(key)?.length || 0;
-  const canRun = (key) =>
-    runningTotal < limits.IN_FLIGHT && runningFor(key) < limits.PER_REQUESTER_RUNNING;
+  const busiestTab = () => Math.max(0, ...tabRunning.values());
+  // Whether one of `key`'s reads may take a slot now. Every tab's reads and
+  // the reads without a tab together stay within PER_REQUESTER_RUNNING.
+  function canRun(key, untabbed) {
+    if (runningTotal >= limits.IN_FLIGHT) return false;
+    if (untabbed) {
+      return (
+        untabbedRunning < limits.UNTABBED_RUNNING &&
+        busiestTab() + untabbedRunning < limits.PER_REQUESTER_RUNNING
+      );
+    }
+    return (tabRunning.get(key) || 0) + untabbedRunning < limits.PER_REQUESTER_RUNNING;
+  }
 
   function enqueue(entry) {
     const queue = queues.get(entry.key);
@@ -97,10 +117,10 @@ function createRadReadShares({
   }
 
   // The next read to run: the first waiting key, in rotation order, that
-  // isn't at its running cap. Null when every waiting key is.
+  // can run. Null when none can.
   function takeNext() {
     for (const [key, queue] of queues) {
-      if (runningFor(key) >= limits.PER_REQUESTER_RUNNING) continue;
+      if (!canRun(key, queue[0].untabbed)) continue;
       const entry = queue.shift();
       queues.delete(key);
       if (queue.length) queues.set(key, queue); // back of the rotation
@@ -112,17 +132,22 @@ function createRadReadShares({
 
   // Each slot's release, once: the slot's key loses one running read, and a
   // free slot goes to the next requester in turn.
-  function hold(key) {
+  function hold(key, untabbed) {
     runningTotal += 1;
-    running.set(key, runningFor(key) + 1);
+    if (untabbed) untabbedRunning += 1;
+    else tabRunning.set(key, (tabRunning.get(key) || 0) + 1);
     let released = false;
     return () => {
       if (released) return;
       released = true;
       runningTotal -= 1;
-      const left = runningFor(key) - 1;
-      if (left > 0) running.set(key, left);
-      else running.delete(key);
+      if (untabbed) {
+        untabbedRunning -= 1;
+      } else {
+        const left = tabRunning.get(key) - 1;
+        if (left > 0) tabRunning.set(key, left);
+        else tabRunning.delete(key);
+      }
       pump();
     };
   }
@@ -141,15 +166,20 @@ function createRadReadShares({
    * @param {string} key - the requester (rad-protocol.js's `requesterKey`)
    * @param {AbortSignal|null|undefined} signal - aborts the wait: the page
    *   went away, or its session closed
+   * @param {object} [options]
+   * @param {boolean} [options.untabbed] - the read has no tab, and `key` is
+   *   its origin's or its session's; every read of a key has the same
    * @returns {Promise<() => void>} the slot's release, which the caller
    *   calls once the read is over (calling it again does nothing)
    * @throws {RadReadRefused} too many waiting, or waited too long (503)
    * @throws {RadReadAborted} `signal` aborted first
    */
-  function acquire(key, signal) {
+  function acquire(key, signal, { untabbed = false } = {}) {
     if (signal?.aborted) return Promise.reject(new RadReadAborted());
-    // Nothing of this key waits when it can run: every release pumps.
-    if (canRun(key) && waitingFor(key) === 0) return Promise.resolve(hold(key));
+    // Nothing that could run waits: every release pumps.
+    if (canRun(key, untabbed) && waitingFor(key) === 0) {
+      return Promise.resolve(hold(key, untabbed));
+    }
     if (waitingFor(key) >= limits.PER_REQUESTER || waitingTotal >= limits.QUEUE_MAX) {
       return Promise.reject(new RadReadRefused(503, 'Too many Radicle reads waiting; try again'));
     }
@@ -159,7 +189,8 @@ function createRadReadShares({
       let onAbort = null;
       const entry = {
         key,
-        start: () => resolve(hold(key)),
+        untabbed,
+        start: () => resolve(hold(key, untabbed)),
         cleanup: () => {
           clearTimer(waitTimer);
           if (onAbort) signal?.removeEventListener?.('abort', onAbort);
