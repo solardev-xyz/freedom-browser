@@ -15,6 +15,10 @@
  *   `current()` is null, nothing starts, and IPFS stays `STARTING`. Nothing
  *   falls back to `direct`.
  *
+ * - **`none`**, `{ mode: 'none' }` (`OFFLINE`): the process that serves
+ *   saved pages while IPFS is off (#30), whatever the profile's setting
+ *   says.
+ *
  * Each instance's SOCKS5 credentials are the service's own (design 0007,
  * "Stream isolation"): `ipfs.start` carries none.
  *
@@ -124,11 +128,28 @@ const DIRECT = Object.freeze({
 });
 
 /**
+ * The policy of the process that serves saved pages while IPFS is off
+ * (#30): `none` (freedom-ipfsd 0.6.5, freedom-core #670). The process opens
+ * no connection and resolves no name: each instance's network is revoked as
+ * it is built, so a provider the store remembers is dropped before it is
+ * tried, and there is no NAT64 discovery and no DNS configuration. The
+ * service takes only `offline` routing under it. Its confinement (design
+ * 0010) denies the network in the kernel too on macOS and Linux; on Windows
+ * the service's revoke is the only enforcement.
+ */
+const OFFLINE = Object.freeze({
+  current: () => ({ mode: 'none' }),
+  subscribe: () => () => {},
+});
+
+/**
  * The policy as `--network` takes it (freedom-core design 0007, "Spawn"):
- * `direct`, or `socks5:<ip>:<port>`, an IPv6 address in brackets.
+ * `direct`, `none` (freedom-ipfsd's only; `OFFLINE`), or
+ * `socks5:<ip>:<port>`, an IPv6 address in brackets.
  */
 function networkArg(policy) {
   if (policy?.mode === 'direct') return 'direct';
+  if (policy?.mode === 'none') return 'none';
   if (policy?.mode === 'socks5') {
     const host = policy.ip.includes(':') ? `[${policy.ip}]` : policy.ip;
     return `socks5:${host}:${policy.port}`;
@@ -162,12 +183,13 @@ function canonicalIp(ip) {
 /**
  * Whether `reported`, hello's `network`, is the policy `policy` the process
  * was spawned with (freedom-core design 0010, "Reporting"): the same mode,
- * and under `socks5` the same port and the same address in canonical form.
+ * `direct` and `none` with no other key, and under `socks5` the same port
+ * and the same address in canonical form.
  */
 function reportsPolicy(reported, policy) {
   if (!reported || typeof reported !== 'object' || !policy) return false;
-  if (policy.mode === 'direct') {
-    return reported.mode === 'direct' && Object.keys(reported).length === 1;
+  if (policy.mode === 'direct' || policy.mode === 'none') {
+    return reported.mode === policy.mode && Object.keys(reported).length === 1;
   }
   if (policy.mode !== 'socks5' || reported.mode !== 'socks5') return false;
   const ip = canonicalIp(reported.ip);
@@ -182,4 +204,5 @@ module.exports = {
   canonicalIp,
   reportsPolicy,
   DIRECT,
+  OFFLINE,
 };

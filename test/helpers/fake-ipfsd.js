@@ -46,8 +46,8 @@ const json = (value) => Buffer.from(JSON.stringify(value));
  * Its rules that main's params could meet: no `network` member, which is
  * the process's (`--network`, freedom-core design 0010), so an unknown one;
  * `socks5` takes only delegated or offline routing (decision D6,
- * freedom-ipfsd's params.rs); and `routing.doh_endpoint` is required
- * (decision D9).
+ * freedom-ipfsd's params.rs), and `none` only offline (0.6.5,
+ * freedom-core #670); and `routing.doh_endpoint` is required (decision D9).
  */
 function startRefusal(params, network = { mode: 'direct' }) {
   const routing = params?.routing ?? {};
@@ -56,6 +56,9 @@ function startRefusal(params, network = { mode: 'direct' }) {
   }
   if (network?.mode === 'socks5' && !['delegated', 'offline'].includes(routing.mode)) {
     return 'network mode socks5 takes routing mode delegated or offline';
+  }
+  if (network?.mode === 'none' && routing.mode !== 'offline') {
+    return 'network mode none takes routing mode offline';
   }
   if (typeof routing.doh_endpoint !== 'string') {
     return 'routing.doh_endpoint must be a string';
@@ -90,6 +93,7 @@ function networkOf(args = []) {
   const value = args[args.indexOf('--network') + 1];
   if (args.indexOf('--network') < 0 || typeof value !== 'string') return null;
   if (value === 'direct') return { mode: 'direct' };
+  if (value === 'none') return { mode: 'none' };
   const socks = /^socks5:(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(value);
   return socks ? { mode: 'socks5', ip: socks[1] ?? socks[2], port: Number(socks[3]) } : null;
 }

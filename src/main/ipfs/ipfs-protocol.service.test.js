@@ -39,15 +39,23 @@ const ENDLESS_BYTES = 8 * 1024 * 1024;
 let root;
 let service;
 let onRequest;
+let onStart;
 let stack;
+// Settings > Appearance, as the not-saved page (#30) reads it.
+let appearance = 'system';
 
 // ipfs-manager in bundled mode, the real FreedomIpfsdNode spawning the fake
 // service, and the protocol module, all in one module registry.
 async function loadServiceStack() {
   onRequest = null;
+  onStart = null;
   service = fakeIpfsd({
     request: (message, child) =>
       onRequest ? onRequest(message, child) : child.error(message.id, 'internal', 'unscripted'),
+    start: (message, child) =>
+      onStart
+        ? onStart(message, child)
+        : child.result(message.id, { instance: message.params.instance }),
   });
   const driver = createFakeDwebDriver();
   const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
@@ -84,7 +92,7 @@ async function loadServiceStack() {
       }),
       [require.resolve('../service-grant')]: () => ({ ipfsGrantRefusal: () => null }),
       [require.resolve('../settings-store')]: () => ({
-        loadSettings: () => ({}),
+        loadSettings: () => ({ theme: appearance }),
         onSettingsChanged: () => () => {},
       }),
       [require.resolve('../profile-resolver')]: () => ({ getActiveProfile: () => null }),
@@ -94,11 +102,13 @@ async function loadServiceStack() {
       [require.resolve('../core/naming')]: () => ({ namingDriver: () => driver }),
     },
   });
-  const { registerIpfsProtocol } = require('./ipfs-protocol');
+  const { registerIpfsProtocol, registerIpnsProtocol, handleRequest } = require('./ipfs-protocol');
   const handlers = new Map();
-  registerIpfsProtocol({ protocol: { handle: (scheme, fn) => handlers.set(scheme, fn) } });
+  const session = { protocol: { handle: (scheme, fn) => handlers.set(scheme, fn) } };
+  registerIpfsProtocol(session);
+  registerIpnsProtocol(session);
   await manager.startIpfs();
-  return { manager, log, ipfs: handlers.get('ipfs') };
+  return { manager, log, ipfs: handlers.get('ipfs'), ipns: handlers.get('ipns'), handleRequest };
 }
 
 const ipfs = (urlPath, init) => stack.ipfs(new Request(`ipfs://${CID}${urlPath}`, init));
@@ -313,17 +323,244 @@ describe('ipfs: on freedom-ipfsd, cancel', () => {
   });
 });
 
-describe('ipfs: on freedom-ipfsd, a node that is not serving', () => {
-  test('a stopped node answers 503 at once, and sends the service nothing', async () => {
+// IPFS off (#30): the profile's loads go to a cache-only node on the same
+// store, a second process spawned on the first request that needs it.
+describe('ipfs: IPFS off serves saved content (#30)', () => {
+  const CACHE_ONLY = 'none';
+  const networkArg = (c) => c.args[c.args.indexOf('--network') + 1];
+  const cacheChildren = () => service.children.filter((c) => networkArg(c) === CACHE_ONLY);
+  const page = (urlPath = '/') => ipfs(urlPath, { headers: { Accept: NAVIGATION_ACCEPT } });
+
+  test('switched off, nothing is spawned until a page asks', async () => {
     await stack.manager.stopIpfs();
 
-    const res = await ipfs('/index.html');
+    expect(service.children).toHaveLength(1);
+    expect(child().exited).toBe(true);
+  });
+
+  test('a page opened before loads from the store, through a cache-only node under `none` and an offline instance', async () => {
+    await stack.manager.stopIpfs();
+    onRequest = (message, svc) =>
+      serve(message, svc, { headers: { 'content-type': 'text/html' }, body: '<p>saved</p>' });
+
+    const res = await page('/index.html');
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('<p>saved</p>');
+    // The node's answer keeps the bundled node's content label.
+    expect(res.headers.get('x-freedom-content-trust')).toBe('node_asserted');
+    expect(service.children).toHaveLength(2);
+    const [cache] = cacheChildren();
+    expect(cache).toBe(service.children[1]);
+    expect(cache.args).toEqual([
+      'serve',
+      '--data-dir',
+      path.join(root, 'ipfs-data', 'freedom-ipfs'),
+      '--lock-dir',
+      path.join(root, 'locks'),
+      '--network',
+      CACHE_ONLY,
+      '--parent-pid',
+      String(process.pid),
+    ]);
+    // The whole of what is asked of the service: offline routing on the
+    // profile's store, no router, no DoH server.
+    expect(cache.sent('ipfs.start').map((message) => message.params)).toEqual([
+      {
+        instance: 'p-1',
+        store: { kind: 'disk', max_bytes: 268435456 },
+        routing: {
+          mode: 'offline',
+          delegated_routers: [],
+          dht_query_timeout_s: 3,
+          dht_max_providers: 32,
+          doh_endpoint: 'https://doh.invalid/dns-query',
+        },
+        gateway: { max_concurrent_requests: 8, request_queue_timeout_ms: 15000 },
+      },
+    ]);
+    expect(cache.sent('ipfs.request')[0].params).toMatchObject({
+      instance: 'p-1',
+      path: `/ipfs/${CID}/index.html`,
+    });
+    // The profile's process had let the store go.
+    expect(service.children[0].exited).toBe(true);
+  });
+
+  test('a page load the store cannot serve gets a page that says so; other requests get the answer as is', async () => {
+    await stack.manager.stopIpfs();
+    onRequest = (message, svc) =>
+      serve(message, svc, {
+        status: 502,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+        body: '<title>502 Bad Gateway</title>',
+      });
+
+    const res = await page('/');
+    const image = await ipfs('/logo.png', { headers: { Accept: 'image/avif,image/webp,*/*' } });
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('content-security-policy')).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'"
+    );
+    // Main's own answer: no content label.
+    expect(res.headers.get('x-freedom-content-trust')).toBeNull();
+    const html = await res.text();
+    expect(html).toContain('<title>Not saved on this device</title>');
+    expect(html).toContain('Turn IPFS on in the Nodes menu, then reload.');
+    expect(html).not.toMatch(/<script/i);
+    expect(image.status).toBe(502);
+    expect(await image.text()).toBe('<title>502 Bad Gateway</title>');
+  });
+
+  test.each(['dark', 'light'])(
+    'the not-saved page follows Settings > Appearance (%s), not the OS scheme',
+    async (theme) => {
+      appearance = theme;
+      await stack.manager.stopIpfs();
+      onRequest = (message, svc) => serve(message, svc, { status: 502, body: 'missing' });
+
+      const html = await (await page('/')).text();
+
+      expect(html).toContain(`<meta name="color-scheme" content="${theme}">`);
+      expect(html).toContain(`:root { color-scheme: ${theme}; }`);
+      appearance = 'system';
+    }
+  );
+
+  test('a name never resolved before is not saved either: an /ipns/ 404 gets the page', async () => {
+    await stack.manager.stopIpfs();
+    onRequest = (message, svc) => serve(message, svc, { status: 404, body: 'not found' });
+    const key = 'k51qzi5uqu5dlvj2baxnqndepeb86cbk3ng7n3i46uzyxzyqj2xjonzllnv0v8';
+
+    const res = await stack.ipns(
+      new Request(`ipns://${key}/`, { headers: { Accept: NAVIGATION_ACCEPT } })
+    );
+
+    expect(res.status).toBe(503);
+    expect(await res.text()).toContain('<title>Not saved on this device</title>');
+    expect(cacheChildren()[0].sent('ipfs.request')[0].params.path).toBe(`/ipns/${key}/`);
+  });
+
+  test("a path a saved name's content does not have stays a 404; an unsaved name's path gets the page", async () => {
+    await stack.manager.stopIpfs();
+    const key = 'k51qzi5uqu5dlvj2baxnqndepeb86cbk3ng7n3i46uzyxzyqj2xjonzllnv0v8';
+    let rootSaved = true;
+    // The gateway's 404 for a missing path; the name's root served from the
+    // store, or not.
+    onRequest = (message, svc) =>
+      message.params?.path === `/ipns/${key}/`
+        ? serve(message, svc, rootSaved ? { status: 200, body: '' } : { status: 404, body: 'not found' })
+        : serve(message, svc, { status: 404, headers: { 'content-type': 'text/plain' }, body: 'no link' });
+    const load = () =>
+      stack.ipns(new Request(`ipns://${key}/missing.html`, { headers: { Accept: NAVIGATION_ACCEPT } }));
+
+    const saved = await load();
+    expect(saved.status).toBe(404);
+    expect(await saved.text()).toBe('no link');
+    const asked = cacheChildren()[0].sent('ipfs.request').map((m) => [m.params.path, m.params.method]);
+    expect(asked).toEqual([
+      [`/ipns/${key}/missing.html`, 'GET'],
+      [`/ipns/${key}/`, 'HEAD'],
+    ]);
+
+    rootSaved = false;
+    const unsaved = await load();
+    expect(unsaved.status).toBe(503);
+    expect(await unsaved.text()).toContain('<title>Not saved on this device</title>');
+  });
+
+  test('a path the saved content does not have stays a 404', async () => {
+    await stack.manager.stopIpfs();
+    onRequest = (message, svc) =>
+      serve(message, svc, {
+        status: 404,
+        headers: { 'content-type': 'text/plain' },
+        body: 'no link',
+      });
+
+    const res = await page('/missing.html');
+
+    expect(res.status).toBe(404);
+    expect(await res.text()).toBe('no link');
+  });
+
+  test('a page load the store can serve is never replaced', async () => {
+    await stack.manager.stopIpfs();
+    onRequest = (message, svc) => serve(message, svc, { body: 'saved' });
+
+    const res = await page('/');
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).toBe('saved');
+  });
+
+  test('a cache-only node that cannot open the store gets a page too, not the raw 503 JSON', async () => {
+    await stack.manager.stopIpfs();
+    onStart = (message, svc) =>
+      networkArg(svc) === CACHE_ONLY
+        ? svc.error(message.id, 'storage', "the store won't open")
+        : svc.result(message.id, { instance: message.params.instance });
+
+    const res = await page('/');
+    // Inside the retry back-off: no second start, still the page.
+    const again = await page('/');
+    const image = await ipfs('/logo.png', { headers: { Accept: 'image/avif,image/webp,*/*' } });
+
+    expect(res.status).toBe(503);
+    expect(res.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(res.headers.get('content-security-policy')).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'"
+    );
+    const html = await res.text();
+    expect(html).toContain('<title>Saved pages are unavailable</title>');
+    expect(html).toContain('turn IPFS on in the Nodes menu');
+    expect(html).not.toMatch(/<script/i);
+    expect(again.status).toBe(503);
+    expect(await again.text()).toContain('<title>Saved pages are unavailable</title>');
+    expect(cacheChildren()).toHaveLength(1);
+    // A subresource keeps the plain answer.
+    expect(image.status).toBe(503);
+    expect(await image.json()).toEqual({ code: 503, message: 'freedom-ipfs node is not running' });
+  });
+
+  test('a private window gets nothing from the store: 503, and nothing is spawned', async () => {
+    await stack.manager.stopIpfs();
+
+    const res = await stack.handleRequest(
+      'ipfs',
+      new Request(`ipfs://${CID}/`, { headers: { Accept: 'application/json' } }),
+      { partition: 'private-saved', isPrivate: true }
+    );
 
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ code: 503, message: 'freedom-ipfs node is not running' });
-    expect(sentRequests()).toHaveLength(0);
+    expect(service.children).toHaveLength(1);
   });
 
+  test('switching IPFS back on shuts the cache-only process down before the profile node is spawned', async () => {
+    await stack.manager.stopIpfs();
+    onRequest = (message, svc) => serve(message, svc, { body: 'saved' });
+    await (await page('/')).text();
+    const [cache] = cacheChildren();
+    let spawnedAtExit = null;
+    cache.once('exit', () => (spawnedAtExit = service.children.length));
+
+    await stack.manager.startIpfs();
+
+    expect(service.children).toHaveLength(3);
+    expect(cache.sent('ipfs.shutdown')).toHaveLength(1);
+    // It had exited, and let the store's lock go, before the next spawn.
+    expect(spawnedAtExit).toBe(2);
+    const profile = service.children[2];
+    expect(networkArg(profile)).toBe('direct');
+    expect(profile.sent('ipfs.start')[0].params.routing.mode).toBe('auto');
+  });
+});
+
+describe('ipfs: on freedom-ipfsd, a node that is not serving', () => {
   test('a process that exits fails its in-flight body and answers 503 after', async () => {
     onRequest = endlessBody;
     const res = await ipfs('/big.bin');
