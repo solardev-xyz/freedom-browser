@@ -16,7 +16,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { keccak256, toUtf8Bytes } = require('ethers');
+const { computeAddress, keccak256, toUtf8Bytes } = require('ethers');
 const { freedomPath } = require('../test/helpers/freedom-path');
 const { test: base, expect } = require('./fixtures');
 
@@ -31,8 +31,11 @@ const NO_ADDRESS = { code: 4100, message: 'This page has no address to connect f
 
 // A site's feed record, as createFeed leaves it in the feed store: a named
 // feed's topic is the hash of `<key>/<name>`, which a read by name derives
-// again (vectors/swarm.json's feeds), its owner the record's.
-const OWNER = `0x${'ab'.repeat(20)}`;
+// again (vectors/swarm.json's feeds), its owner the record's. The owner is
+// a test key's address: the latest entry is a chunk that key signed, which
+// the core checks against the owner (cored 0.45, core #660).
+const OWNER_KEY = `0x${'5a'.repeat(32)}`;
+const OWNER = computeAddress(OWNER_KEY).toLowerCase();
 const topicOf = (key, name) => keccak256(toUtf8Bytes(`${key}/${name}`)).slice(2);
 const MANIFEST = 'e'.repeat(64);
 const CREATED_AT = 1767225560123;
@@ -47,8 +50,15 @@ const chatOf = (key) => ({
   lastUpdated: null,
   lastReference: null,
 });
-// The feed's latest entry, as the node serves `/feeds/<owner>/<topic>`.
+// The feed's latest entry: its index, from the node's `/feeds/<owner>/<topic>`
+// headers, and its payload, the entry's own chunk at that index.
 const LATEST = { payload: 'the latest', index: 7 };
+/** A feed entry's identifier: keccak256(topic ‖ index, 8 bytes big-endian). */
+const entryIdentifier = (topic, index) => {
+  const at = Buffer.alloc(8);
+  at.writeBigUInt64BE(BigInt(index));
+  return keccak256(Buffer.concat([Buffer.from(topic, 'hex'), at])).slice(2);
+};
 
 /**
  * The feed store the core opens (swarm-feeds.json, version 2): the DApp's
@@ -117,18 +127,26 @@ const page = (title) => ({
 
 /**
  * A fake Ant in main: `/node` answers, `/chunks/<ref>` serves one real
- * content-addressed chunk, and `/feeds/<owner>/<topic>` the seeded feed's
- * latest entry. Returns the chunk's reference and payload.
+ * content-addressed chunk and the seeded feed's latest entry (a single-owner
+ * chunk the owner's key signed, at keccak256(topic ‖ index) under the
+ * owner), and `/feeds/<owner>/<topic>` answers that entry's index. Returns
+ * the content chunk's reference and payload.
  */
 const startFakeAnt = (electronApp) =>
   electronApp.evaluate(async (_electron, args) => {
     const load = process.mainModule.require;
     const http = load('http');
-    const { makeContentAddressedChunk } = load(`${args.root}/node_modules/@ethersphere/core-sdk`);
+    const { makeContentAddressedChunk, makeSingleOwnerChunk } = load(`${args.root}/node_modules/@ethersphere/core-sdk`);
     const payload = 'hello from a swarm chunk';
     const chunk = makeContentAddressedChunk(new TextEncoder().encode(payload));
     const reference = chunk.address.toHex();
     const hex16 = (n) => n.toString(16).padStart(16, '0');
+    const entry = makeSingleOwnerChunk(
+      makeContentAddressedChunk(new TextEncoder().encode(args.latest.payload)),
+      args.identifier,
+      BigInt(args.ownerKey)
+    );
+    const entryAddress = entry.address.toHex();
     const requests = [];
     const server = http.createServer((req, res) => {
       const url = new URL(req.url, 'http://127.0.0.1');
@@ -140,6 +158,10 @@ const startFakeAnt = (electronApp) =>
       if (req.method === 'GET' && url.pathname === `/chunks/${reference}`) {
         res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
         return res.end(Buffer.from(chunk.data));
+      }
+      if (req.method === 'GET' && url.pathname === `/chunks/${entryAddress}`) {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+        return res.end(Buffer.from(entry.data));
       }
       if (req.method === 'GET' && url.pathname === `/feeds/${args.owner}/${args.topic}`) {
         res.writeHead(200, {
@@ -157,7 +179,14 @@ const startFakeAnt = (electronApp) =>
     globalThis.__antRequests = requests;
     load(`${args.root}/src/main/service-registry`).updateService('ant', { api: `http://127.0.0.1:${server.address().port}` });
     return { reference, payload };
-  }, { root: repoRoot, owner: OWNER.slice(2), topic: topicOf(DAPP, 'chat'), latest: LATEST });
+  }, {
+    root: repoRoot,
+    owner: OWNER.slice(2),
+    ownerKey: OWNER_KEY,
+    topic: topicOf(DAPP, 'chat'),
+    identifier: entryIdentifier(topicOf(DAPP, 'chat'), LATEST.index),
+    latest: LATEST,
+  });
 
 const stopFakeAnt = (electronApp) => electronApp.evaluate(() => globalThis.__fakeAnt?.close());
 /** The node's requests, `<method> <path><query>`, in order. */
@@ -294,8 +323,17 @@ test('Swarm\'s reads go to main, under the page\'s attested key, and the chrome\
           canPublish: false,
           reason: 'not-connected',
           publisherIdentityModes: ['app-scoped', 'bee-wallet'],
-          features: ['messaging'],
-          extensions: { publisherSigning: true },
+          storageOwnerModes: ['bee-wallet'],
+          features: ['messaging', 'encryption-key', 'storage'],
+          // `pssHistory` is the vectors' `true` only on Freedom's own antd
+          // (main's #1162); this world's node is the harness's, so false.
+          extensions: {
+            publisherSigning: true,
+            encryptionKey: true,
+            pageSignedSingleOwnerChunks: true,
+            actShares: true,
+            pssHistory: false,
+          },
           limits: {
             maxDataBytes: 10485760,
             maxFilesBytes: 52428800,
@@ -305,6 +343,8 @@ test('Swarm\'s reads go to main, under the page\'s attested key, and the chrome\
             maxMessageBytes: 4000,
             maxTargetDepth: 3,
             maxSubscriptions: 32,
+            maxSharedSecretKeys: 256,
+            maxStorageBatchesPerOrigin: 16,
           },
         },
       },

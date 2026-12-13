@@ -301,7 +301,9 @@ test('every method\'s largest legal request, in each worst form, stays within it
       .filter((row) => row.class !== 'refused')
       .map((row) => ({ provider: row.provider, method: row.method, size: pageRequestMaxBytes(row.provider, row.method) }));
   }, ROOT);
-  expect(rows).toHaveLength(66);
+  // 66 before cored 0.45; its eight new Swarm methods (core #666 to #684)
+  // take the generic 1 MiB bound, in the `other` group.
+  expect(rows).toHaveLength(74);
 
   const FORMS = ['u8', 'two-byte', 'control', 'two-byte-control', 'values'];
   const formsOf = (method) => (method === 'swarm_publishFiles' ? ['u8', 'two-byte', 'values'] : FORMS);
