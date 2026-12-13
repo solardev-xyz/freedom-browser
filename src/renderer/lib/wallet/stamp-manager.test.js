@@ -1369,6 +1369,20 @@ describe('moving uploads to another batch (#1406)', () => {
     expect(button(card, 'Move to a Batch')).toBeUndefined();
   });
 
+  test('uploads only an expired batch stamped count as not paid for, while the node still lists it', async () => {
+    // Ant keeps an expired batch, and its stamp counts, until it restarts.
+    const EXPIRED = { ...EXPIRING, usable: false, expired: true, ttlSeconds: 0 };
+    const { elements, visible } = await open({
+      state: state(),
+      stamps: [EXPIRED, LONGER],
+      node: node([upload('1', [EXPIRED]), upload('2', [EXPIRED, LONGER])]),
+    });
+    expect(visible('stamp-unpaid-uploads')).toBe(true);
+    const [card] = elements['stamp-unpaid-uploads'].children;
+    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111']);
+    expect(button(card, 'Move to a Batch')).toBeDefined();
+  });
+
   test('a node that cannot count stamps shows no offers', async () => {
     const { elements, visible } = await open({
       state: state(),

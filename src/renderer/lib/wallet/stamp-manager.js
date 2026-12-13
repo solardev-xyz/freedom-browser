@@ -827,22 +827,26 @@ function keptOnlyBy(batch) {
   );
 }
 
-// Uploads on this device that none of the node's batches pays for in full.
-// Ant forgets an expired batch's stamps (and drops the batch from the list),
-// so this is what expired batches kept. One published with a batch that is
+// Uploads on this device that none of the node's batches pays for in full:
+// what expired batches kept. Once Ant restarts it forgets an expired batch's
+// stamps (and drops the batch from the list), so their chunks read as stamped
+// by none. Until then it lists the batch as expired and still counts what it
+// stamped, which pays for nothing either. One published with a batch that is
 // still listed is left out: the node has no record of those stamps (an older
 // Ant issued them, say), and they are most likely still paid for.
 function unpaidUploads() {
   if (!pinnedUploads || !listFresh) return [];
-  const listed = new Set(
-    shownBatches.filter((b) => b.expired !== true).map((b) => batchKey(b.batchId))
-  );
-  return pinnedUploads.filter(
-    (upload) =>
-      Number.isSafeInteger(upload.chunks) &&
-      upload.unstamped > 0 &&
-      !(upload.publishedWith && listed.has(upload.publishedWith))
-  );
+  const expired = new Set();
+  const listed = new Set();
+  for (const b of shownBatches) {
+    (b.expired === true ? expired : listed).add(batchKey(b.batchId));
+  }
+  return pinnedUploads.filter((upload) => {
+    if (!Number.isSafeInteger(upload.chunks)) return false;
+    if (upload.publishedWith && listed.has(upload.publishedWith)) return false;
+    const paid = upload.batches.reduce((n, b) => (expired.has(b.batchId) ? n : n + b.chunks), 0);
+    return upload.unstamped > 0 || paid < upload.chunks;
+  });
 }
 
 // Where uploads can move, longest-lasting first: a usable batch with room

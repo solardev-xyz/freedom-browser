@@ -8,9 +8,10 @@
  * chunks, and `PUT /stewardship/{ref}` stamps them with another batch and
  * pushes them to Swarm again under the same reference.
  *
- * Ant stops loading an expired batch's stamp records, and drops the batch
- * from `/stamps`, so once a batch expires its uploads read as stamped by
- * none. The screen lists those as no longer paid for. Freedom's publish
+ * When Ant restarts it stops loading an expired batch's stamp records, and
+ * drops the batch from `/stamps`, so its uploads read as stamped by none.
+ * Until then it lists the batch as expired and still counts what it stamped.
+ * The screen lists both kinds as no longer paid for. Freedom's publish
  * history names them, and says which batch each went out with.
  *
  * One move runs at a time, one upload after another. It lives here rather
