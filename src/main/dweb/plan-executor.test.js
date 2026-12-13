@@ -1,11 +1,12 @@
 /**
  * Main executes a dweb fetch plan (freedom-core design 0006): the retry
  * loop, its cancel, the response operations, the body idle bound (deviation
- * `body-idle`), the session's stop and every terminal path, against a fake
- * backend. The real transports are in the handlers' own tests.
+ * `body-idle`), the paused bound a `rad:` page's body takes (#948), the
+ * session's stop and every terminal path, against a fake backend. The real
+ * transports are in the handlers' own tests.
  */
 
-const { executeFetch, BodyIdleError } = require('./plan-executor');
+const { executeFetch, idleBoundBody, BodyIdleError, BodyPausedError } = require('./plan-executor');
 
 const HASH = 'ab'.repeat(32);
 const CID = 'bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi';
@@ -402,6 +403,62 @@ describe('the body idle bound (deviation body-idle)', () => {
     await turn();
     await jest.advanceTimersByTimeAsync(5000);
     expect(await stalled).toBeInstanceOf(BodyIdleError);
+  });
+});
+
+describe("the paused bound (idleBoundBody's pausedMs, #948)", () => {
+  const PAUSED_MS = 60_000;
+  const paused = (body, onEnd = jest.fn()) => ({
+    stream: idleBoundBody(body.stream, 60_000, null, onEnd, { pausedMs: PAUSED_MS }),
+    onEnd,
+  });
+
+  test('a body asked for nothing for pausedMs from its start fails, and frees the upstream', async () => {
+    fakeClock();
+    const body = manualBody();
+    const { stream, onEnd } = paused(body);
+    const reader = stream.getReader();
+    await jest.advanceTimersByTimeAsync(PAUSED_MS - 1);
+    expect(body.state.cancelled).toBeNull();
+    await jest.advanceTimersByTimeAsync(1);
+    const err = await reader.read().catch((e) => e);
+    expect(err).toBeInstanceOf(BodyPausedError);
+    expect(body.state.cancelled).toBeInstanceOf(BodyPausedError);
+    expect(onEnd).toHaveBeenCalledTimes(1);
+    expect(onEnd.mock.calls[0][0]).toBeInstanceOf(BodyPausedError);
+  });
+
+  test('each answered pull starts the clock again; a pending pull stops it', async () => {
+    fakeClock();
+    const body = manualBody();
+    const { stream, onEnd } = paused(body);
+    const reader = stream.getReader();
+    for (const chunk of ['a', 'b', 'c']) {
+      await jest.advanceTimersByTimeAsync(PAUSED_MS - 1);
+      const read = reader.read();
+      await turn();
+      // Pending for longer than pausedMs, inside the idle bound: no pause.
+      await jest.advanceTimersByTimeAsync(PAUSED_MS - 1);
+      body.push(chunk);
+      expect(new TextDecoder().decode((await read).value)).toBe(chunk);
+    }
+    expect(body.state.cancelled).toBeNull();
+    body.state.controller.close();
+    body.state.pending?.();
+    expect(await reader.read()).toEqual({ done: true, value: undefined });
+    expect(onEnd).toHaveBeenCalledWith(undefined);
+    // Ended: no clock left.
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  test('a consumer cancel stops the clock', async () => {
+    fakeClock();
+    const body = manualBody();
+    const { stream, onEnd } = paused(body);
+    await stream.cancel('gone');
+    expect(jest.getTimerCount()).toBe(0);
+    expect(body.state.cancelled).toBe('gone');
+    expect(onEnd).toHaveBeenCalledTimes(1);
   });
 });
 
