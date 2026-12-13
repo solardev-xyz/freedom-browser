@@ -198,7 +198,10 @@ function parseAccount(entry) {
 function parseAccountList(text) {
   let data;
   try {
-    data = JSON.parse(text);
+    // A file edited and saved on Windows often starts with a byte-order mark
+    // (PowerShell's `Set-Content -Encoding utf8`, Notepad's "UTF-8 with BOM"),
+    // which reading as UTF-8 keeps and JSON.parse refuses (#1489).
+    data = JSON.parse(text.startsWith('\uFEFF') ? text.slice(1) : text);
   } catch {
     throw invalidAccountList();
   }
