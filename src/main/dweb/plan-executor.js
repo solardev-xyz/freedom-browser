@@ -41,6 +41,15 @@ class BodyIdleError extends Error {
   }
 }
 
+/** A body whose consumer asked for nothing for `ms` (idleBoundBody's
+ * `pausedMs`): a `rad:` page's body (#948). */
+class BodyPausedError extends Error {
+  constructor(ms) {
+    super(`response body paused for ${ms} ms`);
+    this.name = 'BodyPausedError';
+  }
+}
+
 function jsonErrorResponse(status, message) {
   return new Response(JSON.stringify({ code: status, message }), {
     status,
@@ -124,13 +133,19 @@ async function dialWithRetry({ retry, attempt, signal, onRetry }) {
  * every backend's `request()` turns into its body's failure with its own
  * text: whatever `onEnd` frees (the slot, the backend's lease) isn't held by
  * a body nobody reads. A body merely paused stays held, its bytes still
- * pulled only on demand.
+ * pulled only on demand, unless `pausedMs` is given: then a body whose
+ * consumer goes `pausedMs` without asking for anything (from its start, or
+ * since its last pull was answered) fails too (BodyPausedError). Only a
+ * `rad:` page's body takes it (#948): there, a paused body holds one of
+ * freedom-radicled's read threads.
  */
-function idleBoundBody(body, idleMs, stop, onEnd) {
+function idleBoundBody(body, idleMs, stop, onEnd, { pausedMs = null } = {}) {
   const reader = body.getReader();
   let controller = null;
   let ended = false;
   let timer = null;
+  // Runs while no pull is in flight, with `pausedMs`.
+  let pauseTimer = null;
   // A pull in flight, and an upstream that has closed: the pull that took its
   // last bytes closes the body once it has passed them on.
   let pulling = false;
@@ -154,8 +169,15 @@ function idleBoundBody(body, idleMs, stop, onEnd) {
     ended = true;
     clearTimeout(timer);
     timer = null;
+    clearTimeout(pauseTimer);
+    pauseTimer = null;
     stop?.removeEventListener('abort', onStop);
     onEnd(err);
+  };
+  // The consumer has nothing asked: it has `pausedMs` to ask again.
+  const paused = () => {
+    if (pausedMs === null || ended) return;
+    pauseTimer = setTimeout(() => fail(new BodyPausedError(pausedMs)), pausedMs);
   };
   return new ReadableStream(
     {
@@ -163,6 +185,7 @@ function idleBoundBody(body, idleMs, stop, onEnd) {
         controller = streamController;
         if (stop?.aborted) onStop();
         else stop?.addEventListener('abort', onStop, { once: true });
+        paused();
         // The upstream's end, as it happens rather than at the next pull:
         // its failure, or its close once nothing is left in it (an empty
         // body, say), read or not. Bytes still queued keep it open, and so
@@ -182,6 +205,8 @@ function idleBoundBody(body, idleMs, stop, onEnd) {
       },
       pull() {
         pulling = true;
+        clearTimeout(pauseTimer);
+        pauseTimer = null;
         return new Promise((resolve) => {
           let settled = false;
           const settle = (fn) => {
@@ -192,6 +217,7 @@ function idleBoundBody(body, idleMs, stop, onEnd) {
             timer = null;
             if (!ended) fn();
             if (upstreamClosed) closeBody();
+            paused();
             resolve();
           };
           timer = setTimeout(() => settle(() => fail(new BodyIdleError(idleMs))), idleMs);
@@ -358,6 +384,7 @@ module.exports = {
   failure,
   jsonErrorResponse,
   BodyIdleError,
+  BodyPausedError,
   NULL_BODY_STATUSES,
   UNREACHABLE_CODES,
 };
