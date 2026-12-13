@@ -40,7 +40,9 @@
  *   fenced to its session, and holds it until its body is over: read to its
  *   end, failed, cancelled, idle past 60 s with a pull waiting, or its
  *   session closed. A full admission is a 503 at once (deviation
- *   `rad-admission`). `rad:` takes it too.
+ *   `rad-admission`). `rad:` takes it too, after its requester's share of
+ *   the service's read pool (radicle/rad-read-shares.js, #948), and a
+ *   `rad:` body also ends once it has gone 60 s without a pull.
  * - **Streaming:** each endpoint is one `rad.read` (`serviceRoute`), passed
  *   through `callStream`: the response is built from its head and its body
  *   stream, so main holds one 128 KiB ring for it and nothing more. The
@@ -83,6 +85,7 @@ const embedded = require('./radicle-embedded');
 const { isDisabledForProfile } = require('./radicle-manager');
 const { acquireDwebFetch, fenceDwebSession, AdmissionFull } = require('./dweb/fetch-admission');
 const { idleBoundBody } = require('./dweb/plan-executor');
+const { RadReadRefused } = require('./radicle/rad-read-shares');
 const { registerWebRequestHandler } = require('./webrequest-dispatcher');
 const { runWithPrivateLogContext, redactForLog } = require('./private/private-log-context');
 const { internalPageFileForUrl } = require('./ipc-sender-policy');
@@ -277,9 +280,15 @@ async function serveRepoAnswer(
 
 /** How long a pull on a service body may wait for bytes before the body
  * fails as truncated (0008, Main's side: "the blob and JSON bodies are
- * 0007's pull-driven streams, with idle bounds"; 0006's body idle). A
- * paused body, which asks for nothing, is never timed out. */
+ * 0007's pull-driven streams, with idle bounds"; 0006's body idle). */
 const BODY_IDLE_MS = 60_000;
+
+/** How long a `rad:` page's body may go without a pull before it fails as
+ * truncated (#948; 0008, Main's side). A paused body keeps the service
+ * waiting for credit on one of its 4 read threads, and pages must not hold
+ * them for good. A `radapi:` body (the viewer's: the user's own downloads
+ * and media) has no such bound. */
+const BODY_PAUSED_MS = 60_000;
 
 const NO_README = 'no readme';
 const REQUEST_CANCELLED = 'request cancelled';
@@ -314,22 +323,31 @@ const SERVICE_PUBLIC_ERRORS = Object.freeze({
  * One `rad:` or `radapi:` request's admission on the service (0008, Main's
  * side: "Reads take admission and cancel"; deviation `rad-admission`).
  *
- * The request is fenced to its session, then takes a slot of main's dweb
- * admission (dweb/fetch-admission.js), the one the `bzz:`, `ipfs:` and
- * `ipns:` fetches take. `serve({ signal, stream })` then answers it:
- * `signal` aborts with the request (`signal`) or its session's close, and
- * cancels the reads it is given to; `stream(body)` hands a service body to
- * the response, bounded by BODY_IDLE_MS while a pull waits, and failed when
- * the session closes. The slot and the fence are held until the body is
- * over (read to its end, failed, cancelled, idle or stopped), or, for an
+ * The request is fenced to its session. A `rad:` page's read then takes its
+ * requester's share of the service's read pool (`share`, from
+ * radicle/rad-read-shares.js: #948), waiting there and holding nothing
+ * else. Then it takes a slot of main's dweb admission
+ * (dweb/fetch-admission.js), the one the `bzz:`, `ipfs:` and `ipns:`
+ * fetches take. `serve({ signal, stream })` then answers it: `signal`
+ * aborts with the request (`signal`) or its session's close, and cancels
+ * the reads it is given to; `stream(body)` hands a service body to the
+ * response, bounded by BODY_IDLE_MS while a pull waits, by `pausedMs` while
+ * none does (a `rad:` page's: BODY_PAUSED_MS), and failed when the session
+ * closes. The share, the slot and the fence are held until the body is over
+ * (read to its end, failed, cancelled, idle, paused or stopped), or, for an
  * answer without one, until it is made. `onEnd` runs once then.
  *
- * A full admission is `refuse(503, …)` at once; a request whose session has
- * closed, or that is aborted while it waits, `refuse(503, 'request
- * cancelled')`, for nobody.
+ * A full admission, or a share refused (too many waiting, or waited too
+ * long), is `refuse(503, …)`; a request whose session has closed, or that
+ * is aborted while it waits, `refuse(503, 'request cancelled')`, for nobody.
+ *
+ * @param {object} options
+ * @param {(signal: AbortSignal) => Promise<() => void>} [options.share] -
+ *   takes the read's share, and resolves to its release
+ * @param {number|null} [options.pausedMs] - idleBoundBody's `pausedMs`
  */
 async function serveAdmitted(
-  { partition = null, signal = null, onEnd = null } = {},
+  { partition = null, signal = null, onEnd = null, share = null, pausedMs = null } = {},
   serve,
   refuse
 ) {
@@ -341,10 +359,21 @@ async function serveAdmitted(
     return refuse(503, REQUEST_CANCELLED);
   }
   const life = signal ? AbortSignal.any([signal, fence.signal]) : fence.signal;
+  let releaseShare = () => {};
+  if (share) {
+    try {
+      releaseShare = await share(life);
+    } catch (err) {
+      fence.dispose();
+      onEnd?.();
+      return refuse(503, err instanceof RadReadRefused ? RADICLE_BUSY : REQUEST_CANCELLED);
+    }
+  }
   let slot;
   try {
     slot = await acquireDwebFetch({ partition, signal: life });
   } catch (err) {
+    releaseShare();
     fence.dispose();
     onEnd?.();
     return refuse(503, err instanceof AdmissionFull ? RADICLE_BUSY : REQUEST_CANCELLED);
@@ -354,12 +383,13 @@ async function serveAdmitted(
     if (over) return;
     over = true;
     slot.release();
+    releaseShare();
     fence.dispose();
     onEnd?.();
   };
   let streamed = null;
   const stream = (body) => {
-    streamed = idleBoundBody(body, BODY_IDLE_MS, fence.signal, () => finish());
+    streamed = idleBoundBody(body, BODY_IDLE_MS, fence.signal, () => finish(), { pausedMs });
     return streamed;
   };
   try {
@@ -1051,6 +1081,7 @@ module.exports = {
   serveAdmitted,
   serviceRoute,
   BODY_IDLE_MS,
+  BODY_PAUSED_MS,
   // The raw endpoint's.
   isRawRepoPath,
   rawAnswer,

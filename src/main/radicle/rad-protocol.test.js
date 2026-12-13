@@ -29,7 +29,9 @@ const {
   tagRadRequest,
   endRadRequest,
   HANDOFF_HEADER,
+  radReadStats,
 } = require('./rad-protocol');
+const { LIMITS } = require('./rad-read-shares');
 
 const { serveRepoApi: realServeRepoApi } = jest.requireActual('../radicle-api-protocol');
 
@@ -41,9 +43,14 @@ const newSession = () => ({});
 let nextId = 1;
 // A request as onBeforeSendHeaders tags it: its webRequest id, and the
 // headers the protocol handler's Request then carries.
-function sent(webSession, url, webContentsId, { id = nextId++, headers = {} } = {}) {
+function sent(
+  webSession,
+  url,
+  webContentsId,
+  { id = nextId++, headers = {}, initiatorOrigin } = {}
+) {
   const { requestHeaders } = tagRadRequest(
-    { id, url, webContentsId, requestHeaders: headers },
+    { id, url, webContentsId, initiatorOrigin, requestHeaders: headers },
     { session: webSession }
   );
   return { id, url, headers: new Headers(requestHeaders) };
@@ -106,8 +113,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // Every request in a test has given its admission slot back.
+  // Every request in a test has given its admission slot back, and its
+  // share.
   expect(admission.dwebFetchStats()).toEqual({ active: 0, waiting: 0 });
+  expect(radReadStats()).toEqual({ running: 0, waiting: 0 });
 });
 
 describe('buildRadReference', () => {
@@ -380,6 +389,146 @@ describe('the handoff from webRequest (R-3, #948 round 1)', () => {
     expect(embedded.callStream).toHaveBeenCalledTimes(2);
     controller.abort();
     expect((await read).status).toBe(503);
+  });
+});
+
+describe("shares of the service's read pool (#948)", () => {
+  // Each read holds one of freedom-radicled's read threads until its body is
+  // over. A requester (its tab in its session; without one, its initiator's
+  // origin; failing that, the session) runs at most its share, and tabs
+  // take turns.
+  const held = () => {
+    holding = [];
+    return holding;
+  };
+  /** Ends every held read, then each answer's body, until all are over. */
+  async function drain(reads) {
+    const statuses = [];
+    for (let i = 0; i < 40 && statuses.length < reads.length; i += 1) {
+      while (holding.length) holding.shift()();
+      await settle();
+      for (const read of reads) {
+        if (read.done) continue;
+        const answered = await Promise.race([read, null]);
+        if (!answered) continue;
+        read.done = true;
+        await answered.text();
+        statuses.push(answered.status);
+      }
+    }
+    return statuses;
+  }
+
+  test("a tab runs at most its share; another tab's read runs beside it", async () => {
+    held();
+    const web = newSession();
+    const url = `rad://${RID}/tree/${REV}`;
+    const greedy = [];
+    for (let i = 0; i < LIMITS.PER_REQUESTER_RUNNING + 1; i += 1) {
+      greedy.push(fromTab(web, sent(web, url, 101)));
+    }
+    await settle();
+    expect(embedded.callStream).toHaveBeenCalledTimes(LIMITS.PER_REQUESTER_RUNNING);
+    expect(radReadStats()).toEqual({ running: LIMITS.PER_REQUESTER_RUNNING, waiting: 1 });
+
+    const other = fromTab(web, sent(web, url, 102));
+    await settle();
+    expect(embedded.callStream).toHaveBeenCalledTimes(LIMITS.PER_REQUESTER_RUNNING + 1);
+    expect(radReadStats()).toEqual({ running: LIMITS.PER_REQUESTER_RUNNING + 1, waiting: 1 });
+
+    const statuses = await drain([...greedy, other]);
+    expect(statuses).toEqual(Array(greedy.length + 1).fill(200));
+  });
+
+  test("a share refused is rad:'s busy 503, and reads nothing", async () => {
+    held();
+    const web = newSession();
+    const url = `rad://${RID}/tree/${REV}`;
+    const greedy = [];
+    for (let i = 0; i < LIMITS.PER_REQUESTER_RUNNING + LIMITS.PER_REQUESTER; i += 1) {
+      greedy.push(fromTab(web, sent(web, url, 111)));
+    }
+    await settle();
+    const before = opsRead().length;
+    const refused = await fromTab(web, sent(web, url, 111));
+    expect(refused.status).toBe(503);
+    await expect(refused.json()).resolves.toEqual({
+      code: 503,
+      message: 'Radicle is busy; try again',
+    });
+    expect(opsRead()).toHaveLength(before);
+    expect(await drain(greedy)).toEqual(Array(greedy.length).fill(200));
+  });
+
+  test('a read whose page goes away while it waits for its share leaves, and reads nothing', async () => {
+    held();
+    const web = newSession();
+    const url = `rad://${RID}/tree/${REV}`;
+    const running = [];
+    for (let i = 0; i < LIMITS.PER_REQUESTER_RUNNING; i += 1) {
+      running.push(fromTab(web, sent(web, url, 121)));
+    }
+    const gone = sent(web, url, 121);
+    const goneRead = fromTab(web, gone);
+    await settle();
+    expect(radReadStats().waiting).toBe(1);
+    const before = opsRead().length;
+    endRadRequest({ id: gone.id, url, error: 'net::ERR_ABORTED' }, { session: web });
+    const answer = await goneRead;
+    expect(answer.status).toBe(503);
+    await expect(answer.json()).resolves.toEqual({ code: 503, message: 'request cancelled' });
+    expect(radReadStats().waiting).toBe(0);
+    expect(opsRead()).toHaveLength(before);
+    expect(await drain(running)).toEqual(Array(running.length).fill(200));
+  });
+
+  test('a tagged read without a tab is counted against its initiator origin (main R3-M1)', async () => {
+    held();
+    const web = newSession();
+    const url = `rad://${RID}/tree/${REV}`;
+    const untabbed = (initiatorOrigin, extra) =>
+      fromTab(web, sent(web, url, undefined, { initiatorOrigin }), extra);
+    const greedy = [];
+    for (let i = 0; i < LIMITS.PER_REQUESTER_RUNNING + LIMITS.PER_REQUESTER; i += 1) {
+      greedy.push(untabbed('bzz://greedy'));
+    }
+    await settle();
+    // Its own origin is full; a referrer can't move it to another bucket.
+    const refused = await untabbed('bzz://greedy', { referrer: 'https://other.example/' });
+    expect(refused.status).toBe(503);
+    await refused.text();
+    // Another origin still runs, in the last slot. No origin at all, or an
+    // opaque one, wait in the session's bucket, apart from greedy's.
+    const others = [untabbed('bzz://other'), untabbed(undefined), untabbed('null')];
+    await settle();
+    expect(radReadStats()).toEqual({
+      running: LIMITS.IN_FLIGHT,
+      waiting: LIMITS.PER_REQUESTER + 2,
+    });
+    expect(await drain([...greedy, ...others])).toEqual(Array(greedy.length + 3).fill(200));
+  });
+
+  test('a read without a token is counted against its referrer, else the session', async () => {
+    held();
+    const web = newSession();
+    const url = `rad://${RID}/tree/${REV}`;
+    // A worker's fetch: no token, so no tab and no initiator.
+    const untagged = (referrer) =>
+      handleRadRequest(
+        { url, method: 'GET', headers: new Headers(), referrer },
+        { webSession: web }
+      );
+    const reads = [];
+    for (let i = 0; i < LIMITS.PER_REQUESTER_RUNNING + 1; i += 1) {
+      reads.push(untagged('https://page.example/app'));
+    }
+    await settle();
+    expect(radReadStats()).toEqual({ running: LIMITS.PER_REQUESTER_RUNNING, waiting: 1 });
+    // A dweb page's worker has no referrer: the session's bucket.
+    reads.push(untagged(''));
+    await settle();
+    expect(radReadStats()).toEqual({ running: LIMITS.IN_FLIGHT, waiting: 1 });
+    expect(await drain(reads)).toEqual(Array(reads.length).fill(200));
   });
 });
 

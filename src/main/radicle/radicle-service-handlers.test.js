@@ -19,8 +19,11 @@
  * - cancel: the page's abort before the head and mid-body sends `cancel`;
  *   a session's close stops its reads; `HEAD` cancels the body after the
  *   head;
- * - a paused reader holds one ring and is never timed out, while a pull
- *   left unanswered for 60 s fails the body;
+ * - a paused reader holds one ring; a `rad:` page's body fails once it has
+ *   gone 60 s without a pull, a `radapi:` body is never timed out; a pull
+ *   left unanswered for 60 s fails either;
+ * - `rad:`'s shares (#948): a tab runs at most its share of the service's
+ *   read pool, and another tab still runs beside it;
  * - the service exiting mid-body;
  * - the COB pages fenced during a repair and under quarantine, the file
  *   reads not;
@@ -118,8 +121,9 @@ afterEach(async () => {
   embedded.setServiceNodeSource(null);
   for (const node of nodes) await node.stop();
   fs.rmSync(root, { recursive: true, force: true });
-  // Every request in a test has given its slot back.
+  // Every request in a test has given its slot back, and its share.
   expect(admission.dwebFetchStats()).toEqual({ active: 0, waiting: 0 });
+  expect(rad.radReadStats()).toEqual({ running: 0, waiting: 0 });
 });
 
 /**
@@ -639,11 +643,56 @@ describe('cancel', () => {
 });
 
 describe('paused and stalled bodies', () => {
-  test('a paused reader holds one ring and its slot, and is never timed out', async () => {
+  test('a paused rad: body holds one ring until it has gone 60 s without a pull: then it fails, its read is cancelled, its slot and share come back (#948)', async () => {
     const body = jsonOf(MIB);
     const { child } = await running(answers({ commit: body }));
     jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
     const res = await radGet(`/commits/${REV}`);
+    const reader = res.body.getReader();
+    expect((await reader.read()).value.byteLength).toBeGreaterThan(0);
+    await settle(60);
+    // Paused: main buffers one ring, and the service waits for credit, on
+    // one of its read threads.
+    const { streams, buffered } = embedded.streamStats();
+    expect(streams).toBe(1);
+    expect(buffered).toBeLessThanOrEqual(RING);
+    expect(child.credited).toBeLessThanOrEqual(2 * CHUNK);
+    expect(rad.radReadStats()).toEqual({ running: 1, waiting: 0 });
+    jest.advanceTimersByTime(api.BODY_PAUSED_MS - 1);
+    await settle();
+    expect(child.cancels).toEqual([]);
+    expect(admission.dwebFetchStats().active).toBe(1);
+    jest.advanceTimersByTime(1);
+    await settle();
+    await expect(reader.read()).rejects.toMatchObject({ name: 'BodyPausedError' });
+    expect(child.cancels).toEqual([readOf(child, 'commit').id]);
+    expect(admission.dwebFetchStats().active).toBe(0);
+    expect(rad.radReadStats()).toEqual({ running: 0, waiting: 0 });
+  });
+
+  test('a rad: body read in time is whole, however long it streams', async () => {
+    const body = jsonOf(MIB);
+    await running(answers({ commit: body }));
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    const res = await radGet(`/commits/${REV}`);
+    const reader = res.body.getReader();
+    let total = 0;
+    for (;;) {
+      // Each pull comes just inside the bound.
+      jest.advanceTimersByTime(api.BODY_PAUSED_MS - 1);
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+    }
+    expect(total).toBe(MIB);
+  });
+
+  test('a paused radapi: reader holds one ring and its slot, and is never timed out', async () => {
+    const body = jsonOf(MIB);
+    const { child } = await running(answers({ commit: body }));
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    const res = await radapiGet(`/api/v1/repos/${encodeURIComponent(RID)}/commits/${REV}`);
+    expect(res.status).toBe(200);
     const reader = res.body.getReader();
     let total = (await reader.read()).value.byteLength;
     await settle(60);

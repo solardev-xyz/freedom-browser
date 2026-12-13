@@ -36,6 +36,13 @@
  *    going away (the handoff token's abort, below) or its session closing
  *    sends the service `cancel`, before the head or during the body. The
  *    service bounds each read (60 s to its head, its caps).
+ *  - Shared fairly (#948; main's f513a7659 and 246312331): before its dweb
+ *    admission, a read takes its requester's share of freedom-radicled's
+ *    read pool (rad-read-shares.js), a requester being its tab in its
+ *    session (`requesterKey`). Tabs take turns, no tab runs more than its
+ *    share, and pages never hold every one of the service's read threads.
+ *    A body that goes 60 s without a pull (BODY_PAUSED_MS) fails, so a page
+ *    can't keep a thread by leaving a body unread.
  *  - Raw files (0008, "The raw endpoint"):
  *    `rad://<rid>/raw/<commit>/<path>` serves a blob's bytes, with one
  *    `bytes=` Range, under `nosniff` and `Content-Security-Policy:
@@ -58,13 +65,20 @@ const {
   serveAdmitted,
   isRawRepoPath,
   rawAnswer,
+  BODY_PAUSED_MS,
 } = require('../radicle-api-protocol');
 const { registerWebRequestHandler } = require('../webrequest-dispatcher');
+const { createRadReadShares } = require('./rad-read-shares');
+
+// Every `rad:` read's share of freedom-radicled's read pool, across every
+// session: there is one service.
+const shares = createRadReadShares();
 
 // Each request's webRequest id and tab, handed to the protocol handler.
 //
-// The handler gets neither: Electron passes it no request id, and Chromium
-// sends no referrer to a non-standard scheme. URL order can't stand in for
+// The handler gets neither: Electron passes it no request id or tab, and
+// the referrer is at most the page's origin (empty from a dweb page). URL
+// order can't stand in for
 // them, since requests for the same URL reach the handler in a different
 // order from their webRequest events (#948 round 1: 70 wrong tabs in 600
 // reads across two tabs). So onBeforeSendHeaders gives every `rad:` request
@@ -115,6 +129,7 @@ function tagRadRequest(details, { session: webSession } = {}) {
   table.byToken.set(token, {
     id: details.id,
     webContentsId: details.webContentsId ?? null,
+    initiatorOrigin: details.initiatorOrigin ?? null,
     controller: new AbortController(),
   });
   table.byId.set(details.id, token);
@@ -138,15 +153,20 @@ function endRadRequest(details, { session: webSession } = {}) {
   if (entry && details.error === 'net::ERR_ABORTED') entry.controller.abort();
 }
 
-// This read's signal, aborted when its page goes away, and its tab.
-// `ended` when its token is one this session issued and has forgotten: the
-// request ended before the handler ran, so nothing is read. A request
-// without a token (a session the tracker isn't attached to) falls back to
-// its own signal and an untabbed requester.
+// This read's signal, aborted when its page goes away, its tab and its
+// initiator's origin. `ended` when its token is one this session issued
+// and has forgotten: the request ended before the handler ran, so nothing
+// is read. A request without a token (a session the tracker isn't attached
+// to) falls back to its own signal and an untabbed requester.
 function claimRead(request, webSession) {
   const token = request.headers?.get?.(HANDOFF_HEADER);
   if (!token || !webSession) {
-    return { signal: request.signal, webContentsId: null, release: () => {} };
+    return {
+      signal: request.signal,
+      webContentsId: null,
+      initiatorOrigin: null,
+      release: () => {},
+    };
   }
   const table = handoffs.get(webSession);
   const entry = table?.byToken.get(token);
@@ -154,9 +174,41 @@ function claimRead(request, webSession) {
   return {
     signal: entry.controller.signal,
     webContentsId: entry.webContentsId,
+    initiatorOrigin: entry.initiatorOrigin,
     // The read is over: an abort can no longer matter.
     release: () => forget(table, token),
   };
+}
+
+// Who a read is counted against: its tab, within its session (each private
+// window has its own session). Without a tab, its origin; failing that, one
+// bucket for the session (fails closed: a full bucket refuses, never admits).
+//
+// What a read without a tab carries (Electron 45, probed for main's #948 R3
+// with a page, a dedicated worker, a shared worker and a service worker):
+// - a tagged read: webRequest's `initiatorOrigin`, which Chromium sets and a
+//   page can't choose. A page's own fetch always has its tab, so this only
+//   covers a request webRequest saw without one.
+// - an untagged read: a dedicated or shared worker's fetch reaches the
+//   handler without passing webRequest at all (no token, no tab, no
+//   origin), so only its Request's referrer is left. That is the page's
+//   origin for an http(s) page, which can blank it (`no-referrer`) but not
+//   name another origin; it is empty for a dweb page (bzz:, ipfs:, ...), so
+//   workers on dweb pages share the session bucket. Nothing else in the
+//   Request tells them apart (headers are Accept and User-Agent only).
+// - a service worker's `rad:` fetch fails before the handler.
+function requesterKey(request, session, { webContentsId, initiatorOrigin } = {}) {
+  if (webContentsId !== null && webContentsId !== undefined)
+    return `${session}|tab:${webContentsId}`;
+  if (initiatorOrigin && initiatorOrigin !== 'null') return `${session}|origin:${initiatorOrigin}`;
+  let origin = '';
+  try {
+    const referrer = new URL(request.referrer);
+    origin = referrer.host ? `${referrer.protocol}//${referrer.host}` : referrer.protocol;
+  } catch {
+    // No referrer
+  }
+  return origin ? `${session}|origin:${origin}` : `${session}|`;
 }
 
 // Same RID shape the request-rewriter enforces: z + base58btc.
@@ -287,12 +339,20 @@ async function answerRadRequest(
 
   const claim = claimRead(request, webSession);
   if (claim.ended) return jsonErrorResponse(503, 'request cancelled');
-  const { signal, release } = claim;
+  const { signal, webContentsId, initiatorOrigin, release } = claim;
+  const key = requesterKey(request, partition || 'default', { webContentsId, initiatorOrigin });
   // The read's abort matters until its body is over, so its token is kept
-  // until then (`onEnd`), not just until the answer is made.
+  // until then (`onEnd`), not just until the answer is made. So is its
+  // share (#948).
   try {
     return await serveAdmitted(
-      { partition, signal, onEnd: release },
+      {
+        partition,
+        signal,
+        onEnd: release,
+        share: (life) => shares.acquire(key, life),
+        pausedMs: BODY_PAUSED_MS,
+      },
       (admitted) =>
         serveRepoApi(built.rid, built.path, {
           method,
@@ -358,4 +418,6 @@ module.exports = {
   tagRadRequest,
   endRadRequest,
   HANDOFF_HEADER,
+  // For tests: the shares taken and waiting.
+  radReadStats: () => shares.stats(),
 };
