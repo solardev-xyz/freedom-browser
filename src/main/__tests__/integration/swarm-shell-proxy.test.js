@@ -84,7 +84,9 @@ const FORMS = [
   'feed_head',
   'tag',
   'addresses',
+  'health',
   'stamps',
+  'storage_connect',
   'stamp',
   'bzz_file',
   'bzz_tar',
@@ -92,6 +94,8 @@ const FORMS = [
   'chunk_up',
   'soc_up',
   'feed_manifest',
+  'act_bytes',
+  'act_bzz',
   'pss_send',
 ];
 

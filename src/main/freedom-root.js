@@ -42,6 +42,9 @@ const MOVED_ENTRIES = Object.freeze([
   'safe-pending.json',
   'dapp-permissions.json',
   'swarm-permissions.json',
+  // A late entry (0013, "Late entries"; cored 0.45.0): the core's own,
+  // which a start renames in from a moved profile's root.
+  'swarm-storage-claims.json',
   'radicle-permissions.json',
   'x402-permissions.json',
   'phone-payments.json',
