@@ -145,8 +145,10 @@ test('model picker collapses providers while keeping favorites and searchable mo
   const ollama = menu.getByRole('button', { name: /Ollama/ });
   const search = window.locator('#agent-model-menu-search');
   // #869: legible type, a single leading check, no hint line, and the menu
-  // anchored to its button without reaching the panel header: above it, or
-  // below it when the room above can't hold it (#1495).
+  // anchored above its button without reaching the panel header, unless that
+  // room can't hold it: then it opens below, inside the window (#1495). How
+  // much room the launcher leaves above depends on the window's size, so
+  // either side may be right here; each is checked for its reason.
   const layout = await window.evaluate(() => {
     const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
     const menu = rect('#agent-model-menu');
@@ -170,6 +172,9 @@ test('model picker collapses providers while keeping favorites and searchable mo
   } else {
     expect(layout.menuTop).toBeGreaterThanOrEqual(layout.buttonBottom);
     expect(layout.menuBottom).toBeLessThanOrEqual(layout.windowHeight);
+    // Below only because the whole menu would not have fit above, keeping its
+    // 6px from the button and 4px from the header (positionModelMenu).
+    expect(layout.menuBottom - layout.menuTop).toBeGreaterThan(layout.buttonTop - layout.headerBottom - 10);
   }
   expect(layout.optionFontSize).toBe('13px');
   expect(layout.firstCellText).toBe('✓');
@@ -201,7 +206,8 @@ test('model picker collapses providers while keeping favorites and searchable mo
 // #1495: the launcher's new chat puts the composer mid-panel, where the
 // header leaves the menu room for about one row above the model button while
 // most of the window lies below it. The menu opens below the button there,
-// whole, and a search that shortens the list doesn't move it back above.
+// whole. Typing in its search never moves it across the button, whichever
+// side it is on: the search field would jump under the user's typing.
 test("the launcher's model menu opens below its button when the room above is too small", async ({ electronApp, window }) => {
   await electronApp.evaluate((_electron, root) => {
     const require = process.getBuiltinModule('module').createRequire(`${root}/package.json`);
@@ -220,11 +226,9 @@ test("the launcher's model menu opens below its button when the room above is to
   await window.locator('[data-test="agent-toggle-btn"]').click();
   await expect(window.locator('body')).not.toHaveClass(/agent-floating-column/);
   const menu = window.locator('#agent-model-menu');
-  await window.locator('#agent-model-menu-button').click();
-  await expect(menu).toBeVisible();
-  // Opening the group grows the open menu past the room above.
-  await menu.getByRole('button', { name: 'OpenAI · API', exact: true }).click();
-  await expect(menu.getByRole('menuitemradio', { name: 'Model 2' })).toBeVisible();
+  const button = window.locator('#agent-model-menu-button');
+  const search = window.locator('#agent-model-menu-search');
+  const group = menu.getByRole('button', { name: 'OpenAI · API', exact: true });
   const measure = () => window.evaluate(() => {
     const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
     const menu = rect('#agent-model-menu');
@@ -234,22 +238,64 @@ test("the launcher's model menu opens below its button when the room above is to
     return {
       roomAbove: button.top - header.bottom, menuHeight: menu.height,
       menuTop: menu.top, menuBottom: menu.bottom, menuRight: menu.right,
-      buttonBottom: button.bottom, buttonRight: button.right,
+      buttonTop: button.top, buttonBottom: button.bottom, buttonRight: button.right,
+      headerBottom: header.bottom, searchTop: rect('#agent-model-menu-search').top,
       windowHeight: window.innerHeight, listScrolls: list.scrollHeight > list.clientHeight + 1,
     };
   });
-  const open = await measure();
-  expect(open.menuTop).toBeGreaterThanOrEqual(open.buttonBottom);
-  expect(open.menuBottom).toBeLessThanOrEqual(open.windowHeight);
-  expect(Math.abs(open.menuRight - open.buttonRight)).toBeLessThan(1);
-  expect(open.listScrolls).toBe(false);
-  // The case this covers: the whole menu would not have fit above.
-  expect(open.menuHeight).toBeGreaterThan(open.roomAbove);
+  const expectBelow = (layout) => {
+    expect(layout.menuTop).toBeGreaterThanOrEqual(layout.buttonBottom);
+    expect(layout.menuBottom).toBeLessThanOrEqual(layout.windowHeight);
+    expect(Math.abs(layout.menuRight - layout.buttonRight)).toBeLessThan(1);
+  };
 
-  await window.locator('#agent-model-menu-search').fill('Model 2');
+  // Collapsed, the group shows just its favorite: that fits above (#869).
+  await button.click();
+  await expect(menu).toBeVisible();
+  await expect(group).toHaveAttribute('aria-expanded', 'false');
+  const collapsed = await measure();
+  expect(collapsed.menuBottom).toBeLessThanOrEqual(collapsed.buttonTop);
+  expect(collapsed.menuTop).toBeGreaterThanOrEqual(collapsed.headerBottom);
+  // A search opens every group, so the list outgrows the room above; the menu
+  // stays above anyway (its list scrolls) rather than carrying the field the
+  // user is typing in to the far side of the button.
+  await search.fill('M');
+  await expect(menu.getByRole('menuitemradio', { name: 'Model 2' })).toBeAttached();
+  const typed = await measure();
+  expect(typed.listScrolls).toBe(true);
+  expect(typed.menuBottom).toBeLessThanOrEqual(typed.buttonTop);
+  expect(typed.menuTop).toBeGreaterThanOrEqual(typed.headerBottom);
+  expect(typed.searchTop).toBeLessThan(typed.buttonTop);
+  await search.fill('');
+  await expect(group).toHaveAttribute('aria-expanded', 'false');
+
+  // Opening the group grows the open menu past the room above: it moves below.
+  await group.click();
+  await expect(menu.getByRole('menuitemradio', { name: 'Model 2' })).toBeVisible();
+  const expanded = await measure();
+  expectBelow(expanded);
+  expect(expanded.listScrolls).toBe(false);
+  // The case this covers: the whole menu would not have fit above.
+  expect(expanded.menuHeight).toBeGreaterThan(expanded.roomAbove);
+  // A search that shortens the list leaves it there.
+  await search.fill('Model 2');
   await expect(menu.getByRole('menuitemradio', { name: 'Model 1' })).toHaveCount(0);
   const searched = await measure();
-  expect(searched.menuTop).toBeGreaterThanOrEqual(searched.buttonBottom);
+  expectBelow(searched);
+  expect(Math.abs(searched.searchTop - expanded.searchTop)).toBeLessThan(1);
+  await search.fill('');
+
+  // Reopened with the group still open, as in the report: the menu opens
+  // below straight away, decided at open time rather than by a re-render.
+  await button.click();
+  await expect(menu).toBeHidden();
+  await button.click();
+  await expect(menu).toBeVisible();
+  await expect(group).toHaveAttribute('aria-expanded', 'true');
+  const reopened = await measure();
+  expectBelow(reopened);
+  expect(reopened.listScrolls).toBe(false);
+  expect(reopened.menuHeight).toBeGreaterThan(reopened.roomAbove);
 });
 
 // #869: the model menu sits above its button and below whatever header bounds

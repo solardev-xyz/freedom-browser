@@ -655,8 +655,9 @@ function openModelMenu() {
 // shorter window moves the button up but not the header, so a room measured
 // at open time would let the menu climb over the header. It also runs after
 // the list re-renders (`rerender`), as the menu's height follows its list.
+// `keepSide` marks a re-render from typing in the menu's search field.
 let modelMenuBelow = false;
-function positionModelMenu({ rerender = false } = {}) {
+function positionModelMenu({ rerender = false, keepSide = false } = {}) {
   const { modelMenu: menu, modelMenuButton: button } = elements;
   if (menu.hidden) return;
   const container = menu.offsetParent;
@@ -684,9 +685,14 @@ function positionModelMenu({ rerender = false } = {}) {
   // Above, as #869 settled, whenever it fits there. The floating panel's new
   // chat puts the composer mid-panel, where the header leaves room for about
   // one row while most of the window lies below (#1495).
-  // A re-render may move it below, never back above: a search narrowing the
-  // list must not make the menu jump over the button under the user's typing.
-  const below = (rerender && modelMenuBelow) || (roomAbove < wanted && roomBelow > roomAbove);
+  // A re-render may move it below (a group opened), never back above. Typing
+  // in its search moves it neither way: a search lengthens the list (it opens
+  // every group) or shortens it, and either flip would move the focused
+  // search field across the button under the user's typing.
+  const below =
+    rerender && (keepSide || modelMenuBelow)
+      ? modelMenuBelow
+      : roomAbove < wanted && roomBelow > roomAbove;
   modelMenuBelow = below;
   if (below) {
     menu.style.top = `${anchor.y + button.offsetHeight + gap}px`;
@@ -5115,7 +5121,7 @@ export function initAgentUi(options = {}) {
       get view() { return agentView; },
       get privacy() { return sessionPrivacy; },
       showPrimaryView, setAgentView, focusComposer, updateSendAvailability, closeComposerPopovers,
-      positionModelMenu: () => positionModelMenu({ rerender: true }),
+      positionModelMenu: (options = {}) => positionModelMenu({ ...options, rerender: true }),
     },
   });
 
@@ -5301,7 +5307,7 @@ export function initAgentUi(options = {}) {
     setAgentView('services');
     mcpPanel.open();
   });
-  elements.modelMenuSearch.addEventListener('input', renderModelMenu);
+  elements.modelMenuSearch.addEventListener('input', () => renderModelMenu({ keepSide: true }));
   elements.run.addEventListener('click', event => submitComposer({ allowStop: !(event.detail > 1) }));
   elements.processCompactToggle.addEventListener('click', () => {
     const opening = elements.processCompactPopover.hidden;

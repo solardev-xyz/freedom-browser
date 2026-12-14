@@ -1221,7 +1221,8 @@ export function createAgentProviderUi(options = {}) {
     elements.connectedProviderList.replaceChildren(...rows);
   }
 
-  function renderModelMenu() {
+  // `keepSide`: the open menu stays on its side of the button (a search).
+  function renderModelMenu({ keepSide = false } = {}) {
     if (!elements.modelMenuList) return;
     const models = configuredModels();
     const searching = Boolean(elements.modelMenuSearch.value.trim());
@@ -1308,7 +1309,7 @@ export function createAgentProviderUi(options = {}) {
     }
     // An open menu changes height with its list (a group opened or closed, a
     // search narrowing it): place it again for its new height (#1495).
-    context.positionModelMenu?.();
+    context.positionModelMenu?.({ keepSide });
   }
 
   function renderActiveModel() {
