@@ -113,6 +113,22 @@
     'On a phone, this is saved only once the network shows the payment as the one you confirmed. ' +
     'If Freedom restarts before then, the site asks again next time.';
 
+  // Why a site's "Always allow" can't send this fee without asking, or null:
+  // a rule sends only a fee the check lets through (`autoApprove`), and the
+  // identity core asks about the rest every time (freedom-core
+  // `fc-approval` standing rules, `fee_check`). A fee above the threshold
+  // says so in its own warning. The chrome's sidebar shows the same text
+  // (lib/wallet/fee-check.js `alwaysAllowWaits`).
+  const ALWAYS_ALLOW_WAITS = Object.freeze({
+    oneSource: "Always allow still asks you while only one network source reports today's network fee.",
+    notCompared: "Always allow still asks you while this fee can't be compared with today's network fee.",
+  });
+  function alwaysAllowWaits(verdict) {
+    if (!verdict || verdict.autoApprove || verdict.above) return null;
+    if (!verdict.comparable) return ALWAYS_ALLOW_WAITS.notCompared;
+    return verdict.oneEndpoint ? ALWAYS_ALLOW_WAITS.oneSource : null;
+  }
+
   const DEVICE_NOTES = Object.freeze({
     ledger: 'You confirm this on your Ledger after you approve here.',
     remote: 'You confirm this on your phone after you approve here: its code opens here.',
@@ -427,6 +443,10 @@
       const always = view.alwaysAllow ? ui.checkbox('Always allow this site to call this function without asking') : null;
       if (always) body.append(always.element);
       if (always && view.account.type === 'remote') body.append(ui.note(PHONE_ALWAYS_ALLOW_NOTE));
+      // Only a vault account's send is ever a rule's: the core asks a
+      // device's every time, whatever the fee.
+      const waits = always && view.account.type === 'mnemonic' ? alwaysAllowWaits(verdict) : null;
+      if (waits) body.append(ui.note(waits));
       return {
         choices() {
           // No fee yet: the approval asks main for the quote again.
@@ -1721,5 +1741,6 @@
     HASH_ONLY_COPY,
     deviceHash,
     checkHashOnly,
+    alwaysAllowWaits,
   });
 });

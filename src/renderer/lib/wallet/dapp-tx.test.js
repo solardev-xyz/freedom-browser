@@ -25,6 +25,7 @@ const DAPP_TX_ELEMENT_IDS = [
   'dapp-tx-approve',
   'dapp-tx-auto-approve-row',
   'dapp-tx-auto-approve-phone-note',
+  'dapp-tx-auto-approve-fee-note',
   'dapp-tx-auto-approve',
   'dapp-tx-fee-max',
   'dapp-tx-fee-note',
@@ -58,6 +59,7 @@ async function loadDappTx() {
   // As in index.html: the prompt, and the phone's note, start hidden.
   elementsById['sidebar-dapp-tx'].classList.add('hidden');
   elementsById['dapp-tx-auto-approve-phone-note'].classList.add('hidden');
+  elementsById['dapp-tx-auto-approve-fee-note'].classList.add('hidden');
   global.document = createDocument({ elementsById });
 
   // Main quotes, checks and sends a page's transaction: the screen asks
@@ -307,6 +309,42 @@ describe("dapp-tx: main's prompt (0011 PRQ-5b)", () => {
     await flush();
     expect(env.elements['dapp-tx-auto-approve-row'].classList.contains('hidden')).toBe(false);
     expect(note()).toBe(false);
+  });
+
+  // A rule sends only a fee the check lets through: under the box, the
+  // screen says why "Always allow" still asks about this one.
+  test('"always allow" says it still asks while one source prices the fee, or none compares it', async () => {
+    const env = await loadPage();
+    const note = env.elements['dapp-tx-auto-approve-fee-note'];
+    const shown = () => !note.classList.contains('hidden');
+    const ONE = "Always allow still asks you while only one network source reports today's network fee.";
+    const NONE = "Always allow still asks you while this fee can't be compared with today's network fee.";
+    // Only a vault account's send is ever a rule's.
+    const VAULT = { index: 0, name: 'Main Wallet', address: '0xvault', type: 'mnemonic' };
+    const oneSource = { ...VERDICT, oneEndpoint: true, autoApprove: false };
+    env.show({ account: VAULT, feeCheck: oneSource }, 'h1');
+    await flush();
+    expect(shown()).toBe(true);
+    expect(note.textContent).toBe(ONE);
+    env.show({ account: VAULT, feeCheck: { ...VERDICT, comparable: false, ratio: null, autoApprove: false } }, 'h2');
+    await flush();
+    expect(note.textContent).toBe(NONE);
+    // A fee the rule can send, one above the threshold (its warning says
+    // so), the box not offered, no fee yet, or a device's send (the core
+    // asks a Ledger's or a phone's every time, whatever the fee): no note.
+    for (const [view, handle] of [
+      [{ account: VAULT }, 'h3'],
+      [{ account: VAULT, feeCheck: ABOVE }, 'h4'],
+      [{ account: VAULT, feeCheck: oneSource, alwaysAllow: false }, 'h5'],
+      [{ account: VAULT, feeCheck: oneSource, fee: null }, 'h6'],
+      [{ feeCheck: oneSource }, 'h7'],
+      [{ account: { ...ACCOUNT, index: LEDGER_INDEX + 1, type: 'remote' }, feeCheck: oneSource }, 'h8'],
+    ]) {
+      env.show(view, handle);
+      await flush();
+      expect(shown()).toBe(false);
+      expect(note.textContent).toBe('');
+    }
   });
 
   test('"always allow" goes to main as the choice, only where main offers it', async () => {

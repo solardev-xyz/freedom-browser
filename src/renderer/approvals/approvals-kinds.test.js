@@ -558,6 +558,40 @@ describe('what each template shows and sends', () => {
     }
   });
 
+  // A rule sends only a fee the check lets through: under the box, the
+  // prompt says why "Always allow" still asks about this one, in the
+  // chrome sidebar's words (lib/wallet/fee-check.js).
+  test('eth.send: "Always allow" says it still asks while one source prices the fee, or none compares it', async () => {
+    const { FEE_CHECK, alwaysAllowWaits } = await import('../lib/wallet/fee-check.js');
+    const contract = { ...VIEWS['eth.send'].tx, data: '0xa9059cbb' };
+    const verdict = VIEWS['eth.send'].feeCheck;
+    const send = (feeCheck, alwaysAllow = true) =>
+      render('eth.send', { ...VIEWS['eth.send'], tx: contract, feeCheck, alwaysAllow });
+    const one = { ...verdict, oneEndpoint: true, autoApprove: false };
+    const none = { ...verdict, comparable: false, ratio: null, basis: null, autoApprove: false };
+    for (const [feeCheck, text] of [
+      [one, FEE_CHECK.alwaysAllowOneSource],
+      [none, FEE_CHECK.alwaysAllowNotCompared],
+    ]) {
+      const texts = send(feeCheck).body.children.map((child) => child.textContent);
+      const box = texts.indexOf('Always allow this site to call this function without asking');
+      expect(texts[box + 1]).toBe(text);
+    }
+    // A fee the rule can send, one above the threshold, no box, or a
+    // device's send (the core asks a Ledger's or a phone's every time,
+    // whatever the fee): no note.
+    const above = { ...verdict, ratio: '20', above: true, autoApprove: false };
+    const device = (type) =>
+      render('eth.send', { ...VIEWS['eth.send'], account: { ...ACCOUNT, type }, tx: contract, feeCheck: one, alwaysAllow: true });
+    for (const body of [send(verdict).body, send(above).body, send(one, false).body, device('ledger').body, device('remote').body]) {
+      expect(body.textContent).not.toContain('Always allow still asks you');
+    }
+    // The same words as the chrome's sidebar, for every verdict.
+    for (const feeCheck of [verdict, one, none, above, { ...one, above: true }, null]) {
+      expect(kinds.alwaysAllowWaits(feeCheck)).toBe(alwaysAllowWaits(feeCheck));
+    }
+  });
+
   test('vault.unlock: the password, never empty; a wrong one said so', () => {
     const { body, form, approve } = render('vault.unlock', { ...VIEWS['vault.unlock'], failed: true });
     expect(approve).toBe('Unlock');

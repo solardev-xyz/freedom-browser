@@ -317,3 +317,27 @@ describe("confirming a Safe executor's fee the core stopped", () => {
     expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
   });
 });
+
+// A site's "Always allow" sends only a fee the check lets through: the
+// identity core asks about the rest (`fee_check`), and the note under the
+// box says why it still asks.
+describe('why "Always allow" still asks', () => {
+  test('one network source, or no comparison: said; a fee the rule can send, or one above: not', () => {
+    const { alwaysAllowWaits, FEE_CHECK } = feeCheck;
+    expect(alwaysAllowWaits({ ...VERDICT, oneEndpoint: true, autoApprove: false })).toBe(
+      FEE_CHECK.alwaysAllowOneSource
+    );
+    expect(
+      alwaysAllowWaits({ ...VERDICT, comparable: false, ratio: null, basis: null, autoApprove: false })
+    ).toBe(FEE_CHECK.alwaysAllowNotCompared);
+    expect(alwaysAllowWaits(VERDICT)).toBeNull();
+    expect(alwaysAllowWaits({ ...VERDICT, ratio: '20', above: true, autoApprove: false })).toBeNull();
+    expect(
+      alwaysAllowWaits({ ...VERDICT, ratio: '20', above: true, oneEndpoint: true, autoApprove: false })
+    ).toBeNull();
+    expect(alwaysAllowWaits(null)).toBeNull();
+    expect(FEE_CHECK.alwaysAllowOneSource).toBe(
+      "Always allow still asks you while only one network source reports today's network fee."
+    );
+  });
+});
