@@ -174,7 +174,7 @@
       "surface": "nodes menu",
       "theme": "light",
       "el": "span#radicle-version-text",
-      "text": "libradicle 0.7.1",
+      "text": "Unknown",
       "ratio": 3.85,
       "bar": 4.5
     },
