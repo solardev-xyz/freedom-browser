@@ -133,13 +133,11 @@ const renderSandbox = (confinement) => {
   ipfsSandboxText.title = sandboxDetail(confinement);
 };
 
-const readNativeVersion = (diagnostics = {}) => {
-  const buildInfo = parseNativeBuildInfo(diagnostics.nativeBuildInfo);
-  return (
-    (typeof buildInfo?.version === 'string' && buildInfo.version) ||
-    (typeof diagnostics.nativeVersion === 'string' && diagnostics.nativeVersion) ||
-    ''
-  );
+// The node is freedom-ipfsd: its version, as Swarm's row shows Ant's, not
+// the freedom-ipfs build it links (`version`, `nativeVersion`).
+const readServiceVersion = (diagnostics = {}) => {
+  const version = parseNativeBuildInfo(diagnostics.nativeBuildInfo)?.service?.version;
+  return typeof version === 'string' ? version : '';
 };
 
 // The native node only reports its version once it's actually running. Read it
@@ -164,9 +162,9 @@ const externalIdentityLabel = (diagnostics) => {
 
 const updateVersionFromDiagnostics = (diagnostics) => {
   if (state.ipfsVersionFetched) return;
-  const version = readNativeVersion(diagnostics);
+  const version = readServiceVersion(diagnostics);
   if (version) {
-    state.ipfsVersionValue = `Freedom IPFS ${version}`;
+    state.ipfsVersionValue = `freedom-ipfsd ${version}`;
     state.ipfsVersionFetched = true;
   }
   if (ipfsVersionText) ipfsVersionText.textContent = versionText(state.ipfsVersionValue);

@@ -81,7 +81,8 @@ const loadRadicleModule = async (options = {}) => {
                 success: true,
                 count: 5,
                 reposCount: 7,
-                version: '0.4.0',
+                version: '0.8.0',
+                service: '0.4.0',
               }
             ),
           start: jest
@@ -169,18 +170,18 @@ describe('radicle-ui', () => {
     expect(ctx.elements.radicleInfoPanel.classList.contains('visible')).toBe(true);
     expect(ctx.elements.radiclePeersCount.textContent).toBe('5');
     expect(ctx.elements.radicleReposCount.textContent).toBe('7');
-    expect(ctx.elements.radicleVersionText.textContent).toBe('libradicle 0.4.0');
+    expect(ctx.elements.radicleVersionText.textContent).toBe('freedom-radicled 0.4.0');
     expect(ctx.state.radicleVersionFetched).toBe(true);
     expect(ctx.setIntervalMock).not.toHaveBeenCalled();
 
     ctx.getStatusHandler()({
       status: 'running',
       error: null,
-      info: { success: true, count: 8, reposCount: 9, version: '0.6.1' },
+      info: { success: true, count: 8, reposCount: 9, version: '0.8.0', service: '0.4.1' },
     });
     expect(ctx.elements.radiclePeersCount.textContent).toBe('8');
     expect(ctx.elements.radicleReposCount.textContent).toBe('9');
-    expect(ctx.elements.radicleVersionText.textContent).toBe('libradicle 0.6.1');
+    expect(ctx.elements.radicleVersionText.textContent).toBe('freedom-radicled 0.4.1');
 
     ctx.mod.stopRadicleInfoUpdates();
 
@@ -189,7 +190,7 @@ describe('radicle-ui', () => {
     expect(ctx.elements.radiclePeersCount.textContent).toBe('0');
     // Counters share one empty state with the rest of the Nodes menu (#227).
     expect(ctx.elements.radicleReposCount.textContent).toBe('0');
-    expect(ctx.elements.radicleVersionText.textContent).toBe('libradicle 0.6.1');
+    expect(ctx.elements.radicleVersionText.textContent).toBe('freedom-radicled 0.4.1');
   });
 
   test("the service's confinement shows a Sandbox row; the add-on's info shows none", async () => {
@@ -211,6 +212,7 @@ describe('radicle-ui', () => {
         count: 2,
         reposCount: null,
         version: '0.8.0',
+        service: '0.4.4',
         confinement,
       },
     });
@@ -233,7 +235,7 @@ describe('radicle-ui', () => {
         'Mechanism: landlock-4+seccomp',
       ].join('\n')
     );
-    expect(ctx.elements.radicleVersionText.textContent).toBe('libradicle 0.8.0');
+    expect(ctx.elements.radicleVersionText.textContent).toBe('freedom-radicled 0.4.4');
 
     // The add-on's info carries no confinement: the row goes.
     ctx.getStatusHandler()({
@@ -270,6 +272,7 @@ describe('radicle-ui', () => {
         count: 2,
         reposCount: null,
         version: '0.8.0',
+        service: '0.4.4',
         confinement,
       },
     });
@@ -380,12 +383,20 @@ describe('radicle-ui', () => {
     });
     expect(ctx.elements.radicleVersionText.textContent).toBe('Unknown');
 
+    // The libradicle build alone is not the node's version.
     ctx.getStatusHandler()({
       status: 'running',
       error: null,
-      info: { success: true, count: 1, reposCount: 1, version: '0.7.1' },
+      info: { success: true, count: 1, reposCount: 1, version: '0.8.0' },
     });
-    expect(ctx.elements.radicleVersionText.textContent).toBe('libradicle 0.7.1');
+    expect(ctx.elements.radicleVersionText.textContent).toBe('Unknown');
+
+    ctx.getStatusHandler()({
+      status: 'running',
+      error: null,
+      info: { success: true, count: 1, reposCount: 1, version: '0.8.0', service: '0.4.4' },
+    });
+    expect(ctx.elements.radicleVersionText.textContent).toBe('freedom-radicled 0.4.4');
   });
 
   test('updates Radicle status lines, toggle state, and running transitions', async () => {

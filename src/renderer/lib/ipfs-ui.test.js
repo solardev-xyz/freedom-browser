@@ -192,6 +192,7 @@ describe('ipfs-ui', () => {
             name: 'freedom-ipfs',
             version: '0.4.1',
             release_tag: 'v0.4.1',
+            service: { name: 'freedom-ipfsd', version: '0.6.5' },
           }),
           nativeGatewayStats: JSON.stringify({
             active_native_handles: 3,
@@ -213,7 +214,7 @@ describe('ipfs-ui', () => {
     expect(ctx.ipfsApi.getStatus).toHaveBeenCalledWith({ nodeStats: true });
     expect(ctx.elements.ipfsActiveRequestsCount.textContent).toBe('3');
     expect(ctx.elements.ipfsDataRead.textContent).toBe('1.5 KB');
-    expect(ctx.elements.ipfsVersionText.textContent).toBe('Freedom IPFS 0.4.1');
+    expect(ctx.elements.ipfsVersionText.textContent).toBe('freedom-ipfsd 0.6.5');
     expect(ctx.state.ipfsVersionFetched).toBe(true);
     expect(ctx.state.ipfsInfoInterval).toBe(2);
     expect(ctx.setIntervalMock).toHaveBeenCalledWith(expect.any(Function), 1000);
@@ -225,7 +226,7 @@ describe('ipfs-ui', () => {
     expect(ctx.elements.ipfsInfoPanel.classList.contains('visible')).toBe(false);
     expect(ctx.elements.ipfsActiveRequestsCount.textContent).toBe('0');
     expect(ctx.elements.ipfsDataRead.textContent).toBe('');
-    expect(ctx.elements.ipfsVersionText.textContent).toBe('Freedom IPFS 0.4.1');
+    expect(ctx.elements.ipfsVersionText.textContent).toBe('freedom-ipfsd 0.6.5');
   });
 
   // freedom-core design 0010, "Reporting": the service's confinement, off
@@ -1111,14 +1112,28 @@ describe('ipfs-ui', () => {
     expect(ctx.elements.ipfsVersionText.textContent).toBe('Unknown');
     expect(ctx.state.ipfsVersionFetched).toBe(false);
 
-    // The node finishes starting and now reports a version; the next poll tick
-    // upgrades the label and caches it.
+    // The freedom-ipfs build alone is not the node's version.
     diagnostics = { nativeVersion: '0.4.2' };
     const statsPoll = ctx.setIntervalMock.mock.calls.find((call) => call[1] === 1000)[0];
     await statsPoll();
     await flushMicrotasks();
+    expect(ctx.elements.ipfsVersionText.textContent).toBe('Unknown');
+    expect(ctx.state.ipfsVersionFetched).toBe(false);
 
-    expect(ctx.elements.ipfsVersionText.textContent).toBe('Freedom IPFS 0.4.2');
+    // The node finishes starting and now reports a version; the next poll tick
+    // upgrades the label and caches it.
+    diagnostics = {
+      nativeVersion: '0.4.2',
+      nativeBuildInfo: JSON.stringify({
+        name: 'freedom-ipfs',
+        version: '0.4.2',
+        service: { name: 'freedom-ipfsd', version: '0.6.5' },
+      }),
+    };
+    await statsPoll();
+    await flushMicrotasks();
+
+    expect(ctx.elements.ipfsVersionText.textContent).toBe('freedom-ipfsd 0.6.5');
     expect(ctx.state.ipfsVersionFetched).toBe(true);
   });
 
