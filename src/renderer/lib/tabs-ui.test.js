@@ -2376,25 +2376,40 @@ describe('tabs ui behavior', () => {
         expect(newTab.isLoading).toBe(false);
       });
 
-      test('a name still resolving in the chrome keeps the spinner, released guards and all', async () => {
+      test('a name still resolving in the chrome keeps the spinner through the phantom stop', async () => {
         const { mod, electronHandlers, newTab } = await setupWithSettingsTab();
         // foo.eth typed in this tab, still resolving: the chrome owns the
         // spinner and the guest has nothing loading.
         const releaseResolve = mod.holdChromeLoad(newTab.id);
 
         clickBannerLink(electronHandlers, newTab);
-
+        // The cancelled click's phantom pair lands after `navigate-to-url`.
+        newTab.webview.dispatch('did-fail-load', {
+          errorCode: -3,
+          validatedURL: 'freedom://settings/ai',
+          isMainFrame: true,
+        });
+        newTab.webview.dispatch('did-stop-loading');
         expect(newTab.isLoading).toBe(true);
-        expect(newTab.suppressNextStop).toBe(false);
-        expect(newTab.pendingAbortUrl).toBeNull();
 
         // The name settles and its resolved load runs to completion.
         releaseResolve();
         releaseResolve();
-        expect(newTab.chromeLoadHolds).toBe(0);
         newTab.webview.dispatch('did-start-loading');
         newTab.webview.dispatch('did-stop-loading');
         expect(newTab.isLoading).toBe(false);
+      });
+
+      test('a hold outlived by its spinner (Stop) does not block the release', async () => {
+        const { mod, electronHandlers, newTab } = await setupWithSettingsTab();
+        mod.holdChromeLoad(newTab.id);
+        // Stop while the name resolves; the resolution settles later.
+        mod.setTabLoading(false, newTab.id);
+
+        clickBannerLink(electronHandlers, newTab);
+
+        expect(newTab.isLoading).toBe(false);
+        expect(newTab.suppressNextStop).toBe(false);
       });
 
       test("a chrome-initiated open leaves the tab's own loading state alone", async () => {

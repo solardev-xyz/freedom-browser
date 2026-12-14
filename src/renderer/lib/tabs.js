@@ -51,6 +51,7 @@ export const setTabLoading = (isLoading, tabId = null) => {
     : tabState.tabs.find((t) => t.id === tabState.activeTabId);
   if (tab) {
     tab.isLoading = isLoading;
+    if (!isLoading) clearChromeLoadHolds(tab);
     renderTabs();
   }
 };
@@ -58,19 +59,27 @@ export const setTabLoading = (isLoading, tabId = null) => {
 // Mark a tab as loading for a chrome-side reason (an ENS/Tezos name
 // resolving, a Swarm probe in flight) until the returned release runs. Its
 // guest may load nothing meanwhile, so `webview.isLoading()` can't see it;
-// `releaseRoutedAwayLoad` reads the count to leave such a spinner alone. The
-// release is idempotent, so every settle path may call it.
+// `releaseRoutedAwayLoad` reads the holds to leave such a spinner alone. The
+// release is idempotent, so every settle path may call it. Whatever ends the
+// tab's loading state (Stop, a stop that isn't swallowed) drops every hold:
+// the spinner is gone, so a resolution still settling in the background no
+// longer owns it, and must not keep a later release from ending one.
 export const holdChromeLoad = (tabId) => {
   const tab = tabState.tabs.find((t) => t.id === tabId);
   if (!tab) return () => {};
-  tab.chromeLoadHolds = (tab.chromeLoadHolds || 0) + 1;
-  let released = false;
+  const token = {};
+  if (!tab.chromeLoadHolds) tab.chromeLoadHolds = new Set();
+  tab.chromeLoadHolds.add(token);
   return () => {
-    if (released) return;
-    released = true;
-    tab.chromeLoadHolds = Math.max(0, (tab.chromeLoadHolds || 0) - 1);
+    tab.chromeLoadHolds?.delete(token);
   };
 };
+
+const clearChromeLoadHolds = (tab) => {
+  tab.chromeLoadHolds?.clear();
+};
+
+const hasChromeLoadHold = (tab) => (tab.chromeLoadHolds?.size || 0) > 0;
 
 // Update favicon for a specific tab
 export const updateTabFavicon = async (tabId, pageUrl) => {
@@ -758,6 +767,7 @@ const createWebview = (tabId, initialUrl) => {
           return;
         }
         tab.isLoading = false;
+        clearChromeLoadHolds(tab);
         tab.url = webview.getURL();
         renderTabs();
       }
@@ -809,6 +819,7 @@ const createWebview = (tabId, initialUrl) => {
           return;
         }
         tab.isLoading = false;
+        clearChromeLoadHolds(tab);
       }
       if (tabId === tabState.activeTabId && onWebviewEvent) {
         onWebviewEvent('did-fail-load', { tabId, event });
@@ -2717,15 +2728,21 @@ export const routeInternalPageNavigation = (pageName, subPath = null, currentWeb
 // must survive until then. When another tab answers the open instead, this
 // tab loads nothing, so a stop it swallowed was its last one and it spun
 // forever (#1493). Disarm both guards, and end its loading state unless its
-// guest really is loading, whose own stop then gets through, or the chrome is
-// still loading something for it (a name resolving, see `holdChromeLoad`),
-// whose settle or resolved load then ends it.
+// guest really is loading, whose own stop then gets through.
 //
 // Keyed on `pendingAbortUrl` naming this page, so only the open
 // `navigate-to-url` armed is released: a chrome-initiated open (a menu item
 // while this tab resolves a name) leaves this tab's loading state alone.
+//
+// A tab the chrome is still loading for (a name typed into it resolving, see
+// `holdChromeLoad`) is left exactly as armed: this runs inside
+// `navigate-to-url`, before the phantom fail/stop of the cancelled click
+// arrive, so disarming would let that phantom clear the spinner mid-
+// resolution. The guards swallow it and self-clear, and the resolution's
+// settle or its resolved load ends the spinner.
 const releaseRoutedAwayLoad = (tab, pageName) => {
   if (!tab || freedomInternalPageTarget(tab.pendingAbortUrl)?.pageName !== pageName) return;
+  if (hasChromeLoadHold(tab)) return;
   if (tab.pendingAbortTimer) {
     clearTimeout(tab.pendingAbortTimer);
     tab.pendingAbortTimer = null;
@@ -2736,7 +2753,7 @@ const releaseRoutedAwayLoad = (tab, pageName) => {
     tab.suppressNextStopTimer = null;
   }
   tab.suppressNextStop = false;
-  if (!tab.isLoading || tab.chromeLoadHolds > 0) return;
+  if (!tab.isLoading) return;
   let guestLoading = false;
   try {
     guestLoading = tab.webview?.isLoading?.() === true;
