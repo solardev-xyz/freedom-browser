@@ -67,7 +67,25 @@ export const FEE_CHECK = Object.freeze({
   confirmActivate: 'Confirm fee and activate',
   feeUnknown: "Couldn't get the network fee",
   retry: 'Try again',
+  alwaysAllowOneSource:
+    "Always allow still asks you while only one network source reports today's network fee.",
+  alwaysAllowNotCompared:
+    "Always allow still asks you while this fee can't be compared with today's network fee.",
 });
+
+/**
+ * Why a site's "Always allow" can't send this fee without asking, or null.
+ * A rule sends only a fee the check lets through (`autoApprove`): the
+ * identity core asks about one that couldn't be compared, or that one
+ * network source alone priced, every time (freedom-core `fc-approval`
+ * standing rules, `fee_check`), however often the box is ticked. A fee above
+ * the threshold says so in its own warning.
+ */
+export function alwaysAllowWaits(verdict) {
+  if (!verdict || verdict.autoApprove || verdict.above) return null;
+  if (!verdict.comparable) return FEE_CHECK.alwaysAllowNotCompared;
+  return verdict.oneEndpoint ? FEE_CHECK.alwaysAllowOneSource : null;
+}
 
 /**
  * A verdict in lines of text: the most the transaction can cost, then how

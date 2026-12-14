@@ -33,7 +33,7 @@ import {
   renderSafeFeePayer,
 } from './wallet-utils.js';
 import { isSafeSigningBoardOpen } from './safe-signing.js';
-import { FeeConfirmation } from './fee-check.js';
+import { FeeConfirmation, alwaysAllowWaits } from './fee-check.js';
 import { registerDappPrompt } from './dapp-prompt-guard.js';
 import { registerPagePromptRenderer, pagePromptDisplaced } from '../page-prompt-renderers.js';
 
@@ -63,6 +63,7 @@ let dappTxRejectBtn;
 let dappTxApproveBtn;
 let dappTxAutoApproveRow;
 let dappTxAutoApprovePhoneNote;
+let dappTxAutoApproveFeeNote;
 let dappTxAutoApproveCheckbox;
 
 // Local state. `dappTxPending.signing` is true while the signature and
@@ -113,6 +114,7 @@ export function initDappTx() {
   dappTxApproveBtn = document.getElementById('dapp-tx-approve');
   dappTxAutoApproveRow = document.getElementById('dapp-tx-auto-approve-row');
   dappTxAutoApprovePhoneNote = document.getElementById('dapp-tx-auto-approve-phone-note');
+  dappTxAutoApproveFeeNote = document.getElementById('dapp-tx-auto-approve-fee-note');
   dappTxAutoApproveCheckbox = document.getElementById('dapp-tx-auto-approve');
   dappTxFeeCheck = new FeeConfirmation({
     maxEl: document.getElementById('dapp-tx-fee-max'),
@@ -421,6 +423,14 @@ function renderPageSend(request, prompt, view, tx, chain, symbol) {
   // A phone send's "Always allow" is saved only once its payment's
   // transaction is checked (design 0012, "A phone payment's rule").
   dappTxAutoApprovePhoneNote?.classList.toggle('hidden', !(request.alwaysAllowOffered && request.phone));
+  // A fee the check holds back is asked about even under a site's rule:
+  // the note under the box says why "Always allow" still asks.
+  const waits =
+    request.alwaysAllowOffered && !request.safe && view.fee ? alwaysAllowWaits(view.feeCheck) : null;
+  if (dappTxAutoApproveFeeNote) {
+    dappTxAutoApproveFeeNote.textContent = waits || '';
+    dappTxAutoApproveFeeNote.classList.toggle('hidden', !waits);
+  }
   setDappTxCancelEnabled(true);
   hideDappTxError();
   if (dappTxTo) {
