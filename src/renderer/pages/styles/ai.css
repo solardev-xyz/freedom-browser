@@ -96,6 +96,12 @@
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
+/* The guide link closes the help line: it moves to a line of its own rather
+   than breaking "What can AI / see?" across two, as it did once "Restart now"
+   narrowed the row (#1498). */
+#ai-privacy-guide-settings {
+  white-space: nowrap;
+}
 :is(#ai, #providers, #voice) .agent-button,
 :is(#ai, #providers, #voice) .agent-text-button {
   padding: 8px 12px;
