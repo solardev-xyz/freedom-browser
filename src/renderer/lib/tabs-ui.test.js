@@ -1287,6 +1287,30 @@ describe('tabs ui behavior', () => {
     }
   });
 
+  test("a new tab's first did-start-loading, before its guest can be asked for a URL, still reaches the navigation side (#1499)", async () => {
+    const { mod } = await loadTabsModule();
+    const onWebviewEvent = jest.fn();
+    mod.setLoadTargetHandler(jest.fn());
+    mod.setWebviewEventHandler(onWebviewEvent);
+    await mod.initTabs();
+
+    const activeTab = mod.getActiveTab();
+    const { webview } = activeTab;
+    // Electron's <webview> until its first dom-ready.
+    webview.getURL.mockImplementation(() => {
+      throw new Error(
+        'The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called.'
+      );
+    });
+
+    expect(() => webview.dispatch('did-start-loading')).not.toThrow();
+    expect(activeTab.isLoading).toBe(true);
+    expect(onWebviewEvent).toHaveBeenCalledWith(
+      'did-start-loading',
+      expect.objectContaining({ tabId: activeTab.id, url: '' })
+    );
+  });
+
   test('fast freedom:// navigation clears the spinner inside the suppression window', async () => {
     // Regression: the proactive `suppressNextStop=true` set by the
     // navigate-to-url IPC is armed for every intercepted scheme
