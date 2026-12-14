@@ -2689,7 +2689,44 @@ export const routeInternalPageNavigation = (pageName, subPath = null, currentWeb
   // as a Ctrl/Cmd+click does (#969).
   const background = !!currentTab && currentTab.id !== tabState.activeTabId;
   openOrFocusInternalPage(pageName, subPath, { background });
+  releaseRoutedAwayLoad(currentTab, pageName);
   return true;
+};
+
+// A page's own link to an internal page (the start page's Agent banner, a
+// `freedom://settings` link) reaches `loadTarget` through `navigate-to-url`,
+// which arms the page's tab to swallow the phantom stop of the navigation
+// main cancelled: the tab is about to load the page itself, and its spinner
+// must survive until then. When another tab answers the open instead, this
+// tab loads nothing, so a stop it swallowed was its last one and it spun
+// forever (#1493). Disarm both guards, and end its loading state unless its
+// guest really is loading, whose own stop then gets through.
+//
+// Keyed on `pendingAbortUrl` naming this page, so only the open
+// `navigate-to-url` armed is released: a chrome-initiated open (a menu item
+// while this tab resolves a name) leaves this tab's loading state alone.
+const releaseRoutedAwayLoad = (tab, pageName) => {
+  if (!tab || freedomInternalPageTarget(tab.pendingAbortUrl)?.pageName !== pageName) return;
+  if (tab.pendingAbortTimer) {
+    clearTimeout(tab.pendingAbortTimer);
+    tab.pendingAbortTimer = null;
+  }
+  tab.pendingAbortUrl = null;
+  if (tab.suppressNextStopTimer) {
+    clearTimeout(tab.suppressNextStopTimer);
+    tab.suppressNextStopTimer = null;
+  }
+  tab.suppressNextStop = false;
+  if (!tab.isLoading) return;
+  let guestLoading = false;
+  try {
+    guestLoading = tab.webview?.isLoading?.() === true;
+  } catch {
+    // Guest not attached: nothing is loading in it.
+  }
+  if (guestLoading) return;
+  tab.isLoading = false;
+  renderTabs();
 };
 
 /**
