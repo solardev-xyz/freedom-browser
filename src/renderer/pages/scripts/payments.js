@@ -105,9 +105,20 @@ function siteCell(payment) {
   return el('span', 'anon', kindMeta(payment.kind).anonLabel);
 }
 
+// A payment without an asset moved the chain's own coin: its symbol is the
+// network's (`nativeSymbol`, or a custom chain's `nativeCurrency`), its
+// decimals the chain's, 18 unless the chain says otherwise.
+function nativeCoinOf(chain) {
+  const symbol = chain?.nativeCurrency?.symbol || chain?.nativeSymbol;
+  if (typeof symbol !== 'string' || !symbol) return null;
+  const decimals = Number(chain.nativeCurrency?.decimals);
+  return { symbol, decimals: Number.isInteger(decimals) && decimals >= 0 ? decimals : 18 };
+}
+
 function amountCell(payment) {
-  const tokenKey = payment.asset ? `${payment.chainId}:${payment.asset}` : null;
-  const token = tokenKey ? tokensByKey.get(tokenKey) : null;
+  const token = payment.asset
+    ? tokensByKey.get(`${payment.chainId}:${payment.asset}`)
+    : nativeCoinOf(chainsById.get(payment.chainId));
   const decimals = token?.decimals;
   const symbol = token?.symbol || (payment.asset ? 'token' : 'native');
   const pretty = formatAtomic(payment.amount, decimals);
