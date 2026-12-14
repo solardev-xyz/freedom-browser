@@ -647,6 +647,18 @@ const refreshOnchainProvenance = async (tab, url) => {
   }
 };
 
+// The guest's URL, or '' while it can't be asked: a webview's methods throw
+// ("The WebView must be attached to the DOM and the dom-ready event emitted
+// before this method can be called") until its first dom-ready, and a new
+// tab's first did-start-loading fires before that (#1499).
+const guestUrlOrEmpty = (webview) => {
+  try {
+    return webview.getURL() || '';
+  } catch {
+    return '';
+  }
+};
+
 // Create a webview element
 const createWebview = (tabId, initialUrl) => {
   const webview = document.createElement('webview');
@@ -715,7 +727,9 @@ const createWebview = (tabId, initialUrl) => {
       if (tabId === tabState.activeTabId && onWebviewEvent) {
         onWebviewEvent('did-start-loading', {
           tabId,
-          url: webview.getURL(),
+          // Before the guest's first dom-ready there is no URL to read; the
+          // navigation side falls back on the pending navigation's URL.
+          url: guestUrlOrEmpty(webview),
           pendingNavigationUrl: tab?.navigationState?.pendingNavigationUrl || '',
         });
       }
