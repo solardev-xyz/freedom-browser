@@ -301,4 +301,30 @@ test('a Tor window routes everything through Tor and keeps names and dweb out', 
      return guest.executeJavaScript('document.body.innerText');`
   );
   expect(blocked).toContain('Not available in a Tor window');
+
+  // The notice for a held load is not an empty start page: Settings opened
+  // from its tab opens a tab of its own instead of overwriting the notice and
+  // dropping the load the address bar shows (#1497).
+  await navigateTo(page, 'https://example.com/');
+  await expect
+    .poll(() => torGuest(electronApp, 'return guest.getURL();'))
+    .toMatch(/\/pages\/tor\.html\?url=https%3A%2F%2Fexample\.com%2F#offline$/);
+  await navigateTo(page, 'freedom://settings');
+  const torWindowGuests = () =>
+    electronApp.evaluate(({ webContents }) =>
+      webContents
+        .getAllWebContents()
+        .filter(
+          (wc) => wc.getType() === 'webview' && wc.hostWebContents?.getURL().includes('torWindow=1')
+        )
+        .map((wc) => wc.getURL())
+    );
+  await expect
+    .poll(torWindowGuests)
+    .toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/\/pages\/settings\.html/),
+        expect.stringMatching(/\/pages\/tor\.html\?url=https%3A%2F%2Fexample\.com%2F#offline$/),
+      ])
+    );
 });
