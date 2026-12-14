@@ -63,6 +63,8 @@ const IPC = require('../../shared/ipc-channels');
 const { normalizeOrigin } = require('../../shared/origin-utils');
 const { consumeUserGesture } = require('../external-protocol');
 const { getPartitionForWebContents } = require('../private/private-windows');
+const { internalPageFileForUrl } = require('../ipc-sender-policy');
+const internalPages = require('../../shared/internal-pages.json');
 
 const KINDS = new Set(['tab', 'window', 'screen']);
 
@@ -270,7 +272,26 @@ function pickerFor(id, senderId) {
   return entry;
 }
 
+// `freedom://<name>` by the file of each page the address bar names that way.
+const INTERNAL_PAGE_NAMES = new Map(
+  Object.entries(internalPages.routable).map(([name, file]) => [file, name])
+);
+
+// What a tab row says under its title: the site's host, as the address bar
+// shows it. Freedom's own pages are `file:` URLs, whose host is empty, so they
+// read as the address bar names them instead of "file" (#1494): an internal
+// page as `freedom://<name>`, and the error page by the address that failed.
+// Any other page of Freedom's (an interstitial) has nothing worth a line.
 function displayUrl(url) {
+  const page = internalPageFileForUrl(url);
+  if (page === 'error.html') {
+    const failed = new URL(url).searchParams.get('url');
+    return failed && !internalPageFileForUrl(failed) ? displayUrl(failed) : '';
+  }
+  if (page) {
+    const name = INTERNAL_PAGE_NAMES.get(page);
+    return name ? `freedom://${name}` : '';
+  }
   try {
     const parsed = new URL(url);
     return parsed.host || parsed.protocol.replace(/:$/, '');

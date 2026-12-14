@@ -298,6 +298,34 @@ describe('screen sharing (#951)', () => {
       });
     });
 
+    test('Freedom\'s own pages read as the address bar names them, not as "file" (#1494)', async () => {
+      load();
+      const host = makeHost();
+      const { pathToFileURL } = require('url');
+      const pagesDir = require('path').resolve(__dirname, '..', '..', 'renderer', 'pages');
+      const page = (file, rest = '') => `${pathToFileURL(`${pagesDir}/${file}`).href}${rest}`;
+      const failed = encodeURIComponent('https://gone.test/page');
+      const tab = tabFor(host, 'https://meet.example.com/room', { title: 'Meeting' });
+      tabFor(host, page('settings.html', '#ai'), { title: 'Settings' });
+      tabFor(host, page('error.html', `?error=ERR_NAME_NOT_RESOLVED&url=${failed}`), {
+        title: "Couldn't load this page",
+      });
+      tabFor(host, page('ens-unverified.html', '?name=vitalik.eth'), { title: 'Unverified' });
+      // A file of the user's own is not one of Freedom's pages: unchanged.
+      tabFor(host, 'file:///home/me/notes.md', { title: 'notes.md' });
+      ask(tab);
+      const { id } = openedPicker(host);
+
+      const result = await invoke(IPC.SCREEN_SHARE_LIST_SOURCES, host, { id, kind: 'tab' });
+      expect(result.sources.map((source) => [source.name, source.detail])).toEqual([
+        ['Meeting', 'meet.example.com'],
+        ['Settings', 'freedom://settings'],
+        ["Couldn't load this page", 'gone.test'],
+        ['Unverified', ''],
+        ['notes.md', 'file'],
+      ]);
+    });
+
     test("a private window's picker lists that window's tabs only", async () => {
       load();
       const host = makeHost();
