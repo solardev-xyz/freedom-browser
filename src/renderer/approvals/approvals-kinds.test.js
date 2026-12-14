@@ -577,9 +577,13 @@ describe('what each template shows and sends', () => {
       const box = texts.indexOf('Always allow this site to call this function without asking');
       expect(texts[box + 1]).toBe(text);
     }
-    // A fee the rule can send, one above the threshold, or no box: no note.
+    // A fee the rule can send, one above the threshold, no box, or a
+    // device's send (the core asks a Ledger's or a phone's every time,
+    // whatever the fee): no note.
     const above = { ...verdict, ratio: '20', above: true, autoApprove: false };
-    for (const body of [send(verdict).body, send(above).body, send(one, false).body]) {
+    const device = (type) =>
+      render('eth.send', { ...VIEWS['eth.send'], account: { ...ACCOUNT, type }, tx: contract, feeCheck: one, alwaysAllow: true });
+    for (const body of [send(verdict).body, send(above).body, send(one, false).body, device('ledger').body, device('remote').body]) {
       expect(body.textContent).not.toContain('Always allow still asks you');
     }
     // The same words as the chrome's sidebar, for every verdict.

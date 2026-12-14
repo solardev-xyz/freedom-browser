@@ -319,20 +319,26 @@ describe("dapp-tx: main's prompt (0011 PRQ-5b)", () => {
     const shown = () => !note.classList.contains('hidden');
     const ONE = "Always allow still asks you while only one network source reports today's network fee.";
     const NONE = "Always allow still asks you while this fee can't be compared with today's network fee.";
-    env.show({ feeCheck: { ...VERDICT, oneEndpoint: true, autoApprove: false } }, 'h1');
+    // Only a vault account's send is ever a rule's.
+    const VAULT = { index: 0, name: 'Main Wallet', address: '0xvault', type: 'mnemonic' };
+    const oneSource = { ...VERDICT, oneEndpoint: true, autoApprove: false };
+    env.show({ account: VAULT, feeCheck: oneSource }, 'h1');
     await flush();
     expect(shown()).toBe(true);
     expect(note.textContent).toBe(ONE);
-    env.show({ feeCheck: { ...VERDICT, comparable: false, ratio: null, autoApprove: false } }, 'h2');
+    env.show({ account: VAULT, feeCheck: { ...VERDICT, comparable: false, ratio: null, autoApprove: false } }, 'h2');
     await flush();
     expect(note.textContent).toBe(NONE);
     // A fee the rule can send, one above the threshold (its warning says
-    // so), the box not offered, or no fee yet: no note.
+    // so), the box not offered, no fee yet, or a device's send (the core
+    // asks a Ledger's or a phone's every time, whatever the fee): no note.
     for (const [view, handle] of [
-      [{}, 'h3'],
-      [{ feeCheck: ABOVE }, 'h4'],
-      [{ feeCheck: { ...VERDICT, oneEndpoint: true, autoApprove: false }, alwaysAllow: false }, 'h5'],
-      [{ feeCheck: { ...VERDICT, oneEndpoint: true, autoApprove: false }, fee: null }, 'h6'],
+      [{ account: VAULT }, 'h3'],
+      [{ account: VAULT, feeCheck: ABOVE }, 'h4'],
+      [{ account: VAULT, feeCheck: oneSource, alwaysAllow: false }, 'h5'],
+      [{ account: VAULT, feeCheck: oneSource, fee: null }, 'h6'],
+      [{ feeCheck: oneSource }, 'h7'],
+      [{ account: { ...ACCOUNT, index: LEDGER_INDEX + 1, type: 'remote' }, feeCheck: oneSource }, 'h8'],
     ]) {
       env.show(view, handle);
       await flush();

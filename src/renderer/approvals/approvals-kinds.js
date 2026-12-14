@@ -443,7 +443,9 @@
       const always = view.alwaysAllow ? ui.checkbox('Always allow this site to call this function without asking') : null;
       if (always) body.append(always.element);
       if (always && view.account.type === 'remote') body.append(ui.note(PHONE_ALWAYS_ALLOW_NOTE));
-      const waits = always ? alwaysAllowWaits(verdict) : null;
+      // Only a vault account's send is ever a rule's: the core asks a
+      // device's every time, whatever the fee.
+      const waits = always && view.account.type === 'mnemonic' ? alwaysAllowWaits(verdict) : null;
       if (waits) body.append(ui.note(waits));
       return {
         choices() {

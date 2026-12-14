@@ -424,9 +424,13 @@ function renderPageSend(request, prompt, view, tx, chain, symbol) {
   // transaction is checked (design 0012, "A phone payment's rule").
   dappTxAutoApprovePhoneNote?.classList.toggle('hidden', !(request.alwaysAllowOffered && request.phone));
   // A fee the check holds back is asked about even under a site's rule:
-  // the note under the box says why "Always allow" still asks.
+  // the note under the box says why "Always allow" still asks. Only a vault
+  // account's send is ever a rule's (the core asks a device's every time,
+  // whatever the fee), so only its prompt names the fee as the reason.
   const waits =
-    request.alwaysAllowOffered && !request.safe && view.fee ? alwaysAllowWaits(view.feeCheck) : null;
+    request.alwaysAllowOffered && view.account?.type === 'mnemonic' && view.fee
+      ? alwaysAllowWaits(view.feeCheck)
+      : null;
   if (dappTxAutoApproveFeeNote) {
     dappTxAutoApproveFeeNote.textContent = waits || '';
     dappTxAutoApproveFeeNote.classList.toggle('hidden', !waits);
