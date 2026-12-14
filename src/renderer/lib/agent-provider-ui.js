@@ -147,6 +147,7 @@ export function createAgentProviderUi(options = {}) {
     focusComposer() {},
     updateSendAvailability() {},
     closeComposerPopovers() {},
+    positionModelMenu() {},
   };
   let catalogGeneration = 0;
   let compatibilityCheck = null;
@@ -1305,6 +1306,9 @@ export function createAgentProviderUi(options = {}) {
         : 'Connect a provider to browse its models';
       elements.modelMenuList.appendChild(empty);
     }
+    // An open menu changes height with its list (a group opened or closed, a
+    // search narrowing it): place it again for its new height (#1495).
+    context.positionModelMenu?.();
   }
 
   function renderActiveModel() {

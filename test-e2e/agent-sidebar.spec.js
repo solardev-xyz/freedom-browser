@@ -145,7 +145,8 @@ test('model picker collapses providers while keeping favorites and searchable mo
   const ollama = menu.getByRole('button', { name: /Ollama/ });
   const search = window.locator('#agent-model-menu-search');
   // #869: legible type, a single leading check, no hint line, and the menu
-  // anchored above its button without reaching the panel header.
+  // anchored to its button without reaching the panel header: above it, or
+  // below it when the room above can't hold it (#1495).
   const layout = await window.evaluate(() => {
     const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
     const menu = rect('#agent-model-menu');
@@ -155,8 +156,8 @@ test('model picker collapses providers while keeping favorites and searchable mo
     const group = getComputedStyle(document.querySelector('#agent-model-menu .agent-model-group-label'));
     return {
       menuRight: menu.right, buttonRight: button.right,
-      menuBottom: menu.bottom, buttonTop: button.top,
-      menuTop: menu.top, headerBottom: header.bottom,
+      menuBottom: menu.bottom, buttonTop: button.top, buttonBottom: button.bottom,
+      menuTop: menu.top, headerBottom: header.bottom, windowHeight: window.innerHeight,
       optionFontSize: getComputedStyle(option).fontSize,
       firstCellText: option.children[0].textContent,
       groupFontSize: group.fontSize, groupTransform: group.textTransform,
@@ -164,8 +165,12 @@ test('model picker collapses providers while keeping favorites and searchable mo
     };
   });
   expect(Math.abs(layout.menuRight - layout.buttonRight)).toBeLessThan(1);
-  expect(layout.menuBottom).toBeLessThanOrEqual(layout.buttonTop);
-  expect(layout.menuTop).toBeGreaterThanOrEqual(layout.headerBottom);
+  if (layout.menuBottom <= layout.buttonTop) {
+    expect(layout.menuTop).toBeGreaterThanOrEqual(layout.headerBottom);
+  } else {
+    expect(layout.menuTop).toBeGreaterThanOrEqual(layout.buttonBottom);
+    expect(layout.menuBottom).toBeLessThanOrEqual(layout.windowHeight);
+  }
   expect(layout.optionFontSize).toBe('13px');
   expect(layout.firstCellText).toBe('✓');
   expect(layout.groupFontSize).toBe('12px');
@@ -191,6 +196,60 @@ test('model picker collapses providers while keeping favorites and searchable mo
     await expect(openai).toHaveAttribute('aria-expanded', 'false');
     await expect(menu.getByRole('menuitemradio', { name: 'Another model' })).toHaveCount(0);
   }
+});
+
+// #1495: the launcher's new chat puts the composer mid-panel, where the
+// header leaves the menu room for about one row above the model button while
+// most of the window lies below it. The menu opens below the button there,
+// whole, and a search that shortens the list doesn't move it back above.
+test("the launcher's model menu opens below its button when the room above is too small", async ({ electronApp, window }) => {
+  await electronApp.evaluate((_electron, root) => {
+    const require = process.getBuiltinModule('module').createRequire(`${root}/package.json`);
+    const { AgentProviderResolver } = require(root + '/src/main/agent/provider-resolver');
+    AgentProviderResolver.prototype.getStatus = () => ({
+      configured: true, providerId: 'openai', modelId: 'favorite',
+      connections: [{ kind: 'hosted', providerId: 'openai', modelId: 'favorite', favoriteModelIds: ['favorite'] }],
+    });
+    AgentProviderResolver.prototype.getCatalog = async () => [{
+      providerId: 'openai', name: 'OpenAI',
+      // Three, as in the report: more than fit above, not more than fit below.
+      models: Array.from({ length: 3 }, (_, index) => ({ id: index ? `model-${index}` : 'favorite', name: `Model ${index}` })),
+    }];
+  }, repositoryRoot);
+  await window.reload();
+  await window.locator('[data-test="agent-toggle-btn"]').click();
+  await expect(window.locator('body')).not.toHaveClass(/agent-floating-column/);
+  const menu = window.locator('#agent-model-menu');
+  await window.locator('#agent-model-menu-button').click();
+  await expect(menu).toBeVisible();
+  // Opening the group grows the open menu past the room above.
+  await menu.getByRole('button', { name: 'OpenAI · API', exact: true }).click();
+  await expect(menu.getByRole('menuitemradio', { name: 'Model 2' })).toBeVisible();
+  const measure = () => window.evaluate(() => {
+    const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
+    const menu = rect('#agent-model-menu');
+    const button = rect('#agent-model-menu-button');
+    const header = rect('.agent-sidebar-header');
+    const list = document.querySelector('#agent-model-menu-list');
+    return {
+      roomAbove: button.top - header.bottom, menuHeight: menu.height,
+      menuTop: menu.top, menuBottom: menu.bottom, menuRight: menu.right,
+      buttonBottom: button.bottom, buttonRight: button.right,
+      windowHeight: window.innerHeight, listScrolls: list.scrollHeight > list.clientHeight + 1,
+    };
+  });
+  const open = await measure();
+  expect(open.menuTop).toBeGreaterThanOrEqual(open.buttonBottom);
+  expect(open.menuBottom).toBeLessThanOrEqual(open.windowHeight);
+  expect(Math.abs(open.menuRight - open.buttonRight)).toBeLessThan(1);
+  expect(open.listScrolls).toBe(false);
+  // The case this covers: the whole menu would not have fit above.
+  expect(open.menuHeight).toBeGreaterThan(open.roomAbove);
+
+  await window.locator('#agent-model-menu-search').fill('Model 2');
+  await expect(menu.getByRole('menuitemradio', { name: 'Model 1' })).toHaveCount(0);
+  const searched = await measure();
+  expect(searched.menuTop).toBeGreaterThanOrEqual(searched.buttonBottom);
 });
 
 // #869: the model menu sits above its button and below whatever header bounds
