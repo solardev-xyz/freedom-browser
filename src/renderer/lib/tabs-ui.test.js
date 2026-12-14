@@ -2376,6 +2376,27 @@ describe('tabs ui behavior', () => {
         expect(newTab.isLoading).toBe(false);
       });
 
+      test('a name still resolving in the chrome keeps the spinner, released guards and all', async () => {
+        const { mod, electronHandlers, newTab } = await setupWithSettingsTab();
+        // foo.eth typed in this tab, still resolving: the chrome owns the
+        // spinner and the guest has nothing loading.
+        const releaseResolve = mod.holdChromeLoad(newTab.id);
+
+        clickBannerLink(electronHandlers, newTab);
+
+        expect(newTab.isLoading).toBe(true);
+        expect(newTab.suppressNextStop).toBe(false);
+        expect(newTab.pendingAbortUrl).toBeNull();
+
+        // The name settles and its resolved load runs to completion.
+        releaseResolve();
+        releaseResolve();
+        expect(newTab.chromeLoadHolds).toBe(0);
+        newTab.webview.dispatch('did-start-loading');
+        newTab.webview.dispatch('did-stop-loading');
+        expect(newTab.isLoading).toBe(false);
+      });
+
       test("a chrome-initiated open leaves the tab's own loading state alone", async () => {
         const { mod, newTab } = await setupWithSettingsTab();
         // Loading for a reason of its own (a name still resolving), and no

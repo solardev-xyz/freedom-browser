@@ -162,6 +162,7 @@ const loadNavigationModule = async (options = {}) => {
       return hostOf(a) !== '' && hostOf(a) === hostOf(b);
     }),
     setTabLoading: jest.fn(),
+    holdChromeLoad: jest.fn(() => () => {}),
     getTabs: jest.fn(() => tabsRef.list),
     getTabById: jest.fn((tabId) => {
       if (tabId === null || tabId === undefined) return null;
@@ -2295,6 +2296,26 @@ describe('navigation', () => {
       expect(ctx.activeRef.tab.navigationState.pendingSwarmProbeId).toBeNull();
     });
 
+    test('holds the tab as chrome-loading until the probe settles (#1493)', async () => {
+      const ctx = await loadNavigationModule();
+      await ctx.mod.initNavigation();
+      const release = jest.fn();
+      ctx.tabsMocks.holdChromeLoad.mockReturnValue(release);
+
+      ctx.mod.loadTarget(`bzz://${VALID_HASH}`);
+      await flushMicrotasks();
+
+      expect(ctx.tabsMocks.holdChromeLoad).toHaveBeenCalledWith(ctx.activeRef.tab.id);
+      expect(release).not.toHaveBeenCalled();
+
+      settleAwait(ctx, 'probe-1', { ok: true });
+      // The release rides the chain's `.finally`, a few hops past the load.
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(ctx.activeRef.tab.webview.loadURL).toHaveBeenCalledWith(`bzz://${VALID_HASH}/`);
+      expect(release).toHaveBeenCalled();
+    });
+
     // A background tab's own `bzz://` navigation (a page's scripted `location`
     // change, replayed with that tab's webview) records its Swarm base on that
     // tab and that guest — never on the tab the user is looking at (#969).
@@ -3458,6 +3479,34 @@ describe('navigation', () => {
       expect(secondArg).toBe(tabA.id);
       expect(ctx.tabsMocks.setTabLoading).not.toHaveBeenCalledWith(false, tabB.id);
       expect(ctx.tabsMocks.setTabLoading).not.toHaveBeenCalledWith(false, null);
+    });
+
+    // While a name resolves the tab's guest may load nothing, so the hold is
+    // what tells `releaseRoutedAwayLoad` the spinner is the chrome's (#1493).
+    test.each([
+      ['resolves', (settle) => settle.resolve({ type: 'error', reason: 'NO_CONTENTHASH' })],
+      ['rejects', (settle) => settle.reject(new Error('ipc down'))],
+    ])('ENS resolution holds its tab as chrome-loading until it %s', async (_label, finish) => {
+      const tabA = createTab(1, 'https://a.example');
+      const ctx = await setupEnsDispatch({ firstTab: tabA, tabs: [tabA], activeTab: tabA });
+      global.alert = jest.fn();
+      const release = jest.fn();
+      ctx.tabsMocks.holdChromeLoad.mockReturnValue(release);
+      const settle = {};
+      ctx.electronAPI.resolveEns.mockReturnValue(
+        new Promise((resolve, reject) => Object.assign(settle, { resolve, reject }))
+      );
+
+      ctx.mod.loadTarget('vitalik.eth', null, tabA.webview);
+      await flushMicrotasks();
+
+      expect(ctx.tabsMocks.holdChromeLoad).toHaveBeenCalledWith(tabA.id);
+      expect(release).not.toHaveBeenCalled();
+
+      finish(settle);
+      await flushMicrotasks();
+
+      expect(release).toHaveBeenCalled();
     });
 
     test('ENS resolution that settles after a tab switch does not clobber the active tab address bar', async () => {

@@ -55,6 +55,23 @@ export const setTabLoading = (isLoading, tabId = null) => {
   }
 };
 
+// Mark a tab as loading for a chrome-side reason (an ENS/Tezos name
+// resolving, a Swarm probe in flight) until the returned release runs. Its
+// guest may load nothing meanwhile, so `webview.isLoading()` can't see it;
+// `releaseRoutedAwayLoad` reads the count to leave such a spinner alone. The
+// release is idempotent, so every settle path may call it.
+export const holdChromeLoad = (tabId) => {
+  const tab = tabState.tabs.find((t) => t.id === tabId);
+  if (!tab) return () => {};
+  tab.chromeLoadHolds = (tab.chromeLoadHolds || 0) + 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    tab.chromeLoadHolds = Math.max(0, (tab.chromeLoadHolds || 0) - 1);
+  };
+};
+
 // Update favicon for a specific tab
 export const updateTabFavicon = async (tabId, pageUrl) => {
   const tab = tabState.tabs.find((t) => t.id === tabId);
@@ -2700,7 +2717,9 @@ export const routeInternalPageNavigation = (pageName, subPath = null, currentWeb
 // must survive until then. When another tab answers the open instead, this
 // tab loads nothing, so a stop it swallowed was its last one and it spun
 // forever (#1493). Disarm both guards, and end its loading state unless its
-// guest really is loading, whose own stop then gets through.
+// guest really is loading, whose own stop then gets through, or the chrome is
+// still loading something for it (a name resolving, see `holdChromeLoad`),
+// whose settle or resolved load then ends it.
 //
 // Keyed on `pendingAbortUrl` naming this page, so only the open
 // `navigate-to-url` armed is released: a chrome-initiated open (a menu item
@@ -2717,7 +2736,7 @@ const releaseRoutedAwayLoad = (tab, pageName) => {
     tab.suppressNextStopTimer = null;
   }
   tab.suppressNextStop = false;
-  if (!tab.isLoading) return;
+  if (!tab.isLoading || tab.chromeLoadHolds > 0) return;
   let guestLoading = false;
   try {
     guestLoading = tab.webview?.isLoading?.() === true;
