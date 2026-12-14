@@ -36,7 +36,7 @@ export function formatStorageSize(bytes) {
   // batch a site can add (depth 17) holds 44,700 bytes. The thresholds sit at
   // the rounding point so nothing reads "1000 KB" or "1000 B".
   if (bytes >= 999_500) return `${Math.round(bytes / 1e6)} MB`;
-  if (bytes >= 999.5) return `${Math.round(bytes / 1e3)} KB`;
+  if (bytes >= 999.5) return `${Math.round(bytes / 1e3)} kB`;
   return `${Math.round(bytes)} B`;
 }
 

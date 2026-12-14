@@ -1013,6 +1013,17 @@ describe('who pays for a batch, and its warnings (#1406)', () => {
     expect(warnings(card)).toEqual([]);
   });
 
+  test('a sub-megabyte batch spells kB the same way in its Size and Stored rows', async () => {
+    // Depth 17, the smallest batch a site can add: 44,700 usable bytes.
+    const { elements } = await load({
+      state: withWallet(ready()),
+      stamps: [{ ...SITE_BATCH, depth: 17, sizeBytes: 44_700, stampedChunks: 3 }],
+    });
+    const [card] = cards(elements);
+    expect(rowValue(card, 'Size')).toBe('45 kB');
+    expect(rowValue(card, 'Stored')).toBe('12 kB');
+  });
+
   test("the node's own batch says so and keeps its actions", async () => {
     const sized = () => ({ ...withWallet(ready()), sizes: [{ depth: 23, usableBytes: 2e10 }] });
     const { elements, emit } = await load({

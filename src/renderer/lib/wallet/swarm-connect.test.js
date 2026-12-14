@@ -501,7 +501,7 @@ describe('swarm approval prompts queue concurrent requests', () => {
     expect(add.rejected).toEqual({ code: 4001, message: 'User rejected the request' });
   });
 
-  test('an add-storage prompt sizes the smallest (depth 17) batch in KB, not "0 MB"', async () => {
+  test('an add-storage prompt sizes the smallest (depth 17) batch in kB, not "0 MB"', async () => {
     const ctx = await loadSwarmConnect();
     const add = trackedPrompt((resolve, reject) =>
       ctx.mod.showSwarmStorageApproval(
@@ -512,7 +512,7 @@ describe('swarm approval prompts queue concurrent requests', () => {
         { method: 'swarm_addBatch', grantMode: false }
       )
     );
-    expect(ctx.elements['swarm-storage-size'].textContent).toBe('45 KB');
+    expect(ctx.elements['swarm-storage-size'].textContent).toBe('45 kB');
     await armPrompt();
     await ctx.elements['swarm-storage-reject'].fire('click');
     expect(add.rejected).toEqual({ code: 4001, message: 'User rejected the request' });

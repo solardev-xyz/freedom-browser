@@ -50,15 +50,15 @@ describe('swarm-readiness view helpers', () => {
     expect(mod.formatStorageSize(0)).toBe('--');
   });
 
-  test('steps down to KB and B below a megabyte instead of reading "0 MB"', () => {
+  test('steps down to kB and B below a megabyte instead of reading "0 MB"', () => {
     // Depth 17, the smallest batch swarm_addBatch accepts.
-    expect(mod.formatStorageSize(44_700)).toBe('45 KB');
+    expect(mod.formatStorageSize(44_700)).toBe('45 kB');
     expect(mod.formatStorageSize(1_000_000)).toBe('1 MB');
-    expect(mod.formatStorageSize(999_499)).toBe('999 KB');
+    expect(mod.formatStorageSize(999_499)).toBe('999 kB');
     expect(mod.formatStorageSize(999_500)).toBe('1 MB');
-    expect(mod.formatStorageSize(1_000)).toBe('1 KB');
+    expect(mod.formatStorageSize(1_000)).toBe('1 kB');
     expect(mod.formatStorageSize(999.4)).toBe('999 B');
-    expect(mod.formatStorageSize(999.5)).toBe('1 KB');
+    expect(mod.formatStorageSize(999.5)).toBe('1 kB');
     expect(mod.formatStorageSize(1)).toBe('1 B');
   });
 
