@@ -579,10 +579,10 @@ function storedBytes(batch) {
     : null;
 }
 
-// formatStorageSize rounds to whole MB; a first upload is often kilobytes.
+// Same units as the card's Size row, so one card never spells kB two ways.
+// Stored bytes are whole chunks (4096 each), so a non-empty batch is >= 4 kB.
 function formatStoredSize(bytes) {
   if (bytes === 0) return 'Nothing yet';
-  if (bytes < 1e6) return `${Math.max(1, Math.round(bytes / 1e3))} kB`;
   return formatStorageSize(bytes);
 }
 

@@ -454,6 +454,8 @@ describe('swarm approval prompts queue concurrent requests', () => {
     expect(ctx.elements['swarm-storage-title'].textContent).toBe('Add Storage');
     expect(ctx.elements['swarm-storage-details'].classList.contains('hidden')).toBe(false);
     expect(ctx.elements['swarm-storage-size-row'].classList.contains('hidden')).toBe(false);
+    // Decimal units, as the plans and the storage screen show this batch (#1490).
+    expect(ctx.elements['swarm-storage-size'].textContent).toBe('7.7 GB');
     expect(ctx.elements['swarm-storage-relay'].textContent).toBe('relay.shop.example');
     expect(ctx.elements['swarm-storage-expiry-row'].classList.contains('hidden')).toBe(false);
     expect(ctx.elements['swarm-storage-check'].textContent).toBe('Verified');
@@ -484,6 +486,40 @@ describe('swarm approval prompts queue concurrent requests', () => {
     await armPrompt();
     await ctx.elements['swarm-storage-reject'].fire('click');
     expect(add.rejected).toMatchObject({ code: 4001 });
+  });
+
+  test('an add-storage prompt sizes a Starter batch as the plans do (#1490)', async () => {
+    const ctx = await loadSwarmConnect();
+    const add = trackedPrompt((resolve, reject) =>
+      ctx.mod.showSwarmStorageApproval(
+        'https://shop.example',
+        { capacityBytes: 687_620_000, expiresAt: '2026-12-31T00:00:00.000Z', verified: true },
+        resolve,
+        reject,
+        { method: 'swarm_addBatch', grantMode: false }
+      )
+    );
+    expect(ctx.elements['swarm-storage-size'].textContent).toBe('688 MB');
+    await armPrompt();
+    await ctx.elements['swarm-storage-reject'].fire('click');
+    expect(add.rejected).toEqual({ code: 4001, message: 'User rejected the request' });
+  });
+
+  test('an add-storage prompt sizes the smallest (depth 17) batch in kB, not "0 MB"', async () => {
+    const ctx = await loadSwarmConnect();
+    const add = trackedPrompt((resolve, reject) =>
+      ctx.mod.showSwarmStorageApproval(
+        'https://shop.example',
+        { capacityBytes: 44_700, expiresAt: '2026-12-31T00:00:00.000Z', verified: true },
+        resolve,
+        reject,
+        { method: 'swarm_addBatch', grantMode: false }
+      )
+    );
+    expect(ctx.elements['swarm-storage-size'].textContent).toBe('45 kB');
+    await armPrompt();
+    await ctx.elements['swarm-storage-reject'].fire('click');
+    expect(add.rejected).toEqual({ code: 4001, message: 'User rejected the request' });
   });
 
   test('rejecting a sign-in prompt is 4001', async () => {
