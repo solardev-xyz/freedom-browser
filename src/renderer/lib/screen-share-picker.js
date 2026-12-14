@@ -211,15 +211,28 @@ const wireOption = (option, sourceId, selectedClass) => {
   option.addEventListener('keydown', onOptionKeydown);
 };
 
+// The icon this window's tab strip shows for a tab source, when it is a
+// `data:` image. That is where an internal page's icon (Settings' gear) lives:
+// the page declares it, and it never reaches the favicon cache main reads
+// (#1494). Main names a tab source `tab:<webContents id>`; a tab of another
+// window isn't in this strip and keeps the globe.
+const ownTabIcon = (sourceId) => {
+  const guestId = Number(/^tab:(\d+)$/.exec(sourceId || '')?.[1]);
+  const webview = Number.isInteger(guestId) ? webviewOf(guestId) : null;
+  const icon = webview && getTabs().find((tab) => tab.webview === webview)?.favicon;
+  return typeof icon === 'string' && icon.startsWith('data:image/') ? icon : null;
+};
+
 const renderTabs = (sources) => {
   const list = el('div', 'screen-share-picker__tab-list');
   list.setAttribute('role', 'listbox');
   list.setAttribute('aria-label', COPY.tab.list);
   for (const source of sources) {
     const row = el('div', 'ui-list-row ui-list-row--interactive');
-    if (source.favicon) {
+    const favicon = source.favicon || ownTabIcon(source.id);
+    if (favicon) {
       const icon = el('img', 'ui-list-row__icon screen-share-picker__favicon');
-      icon.src = source.favicon;
+      icon.src = favicon;
       icon.alt = '';
       row.appendChild(icon);
     } else {
