@@ -150,6 +150,10 @@ describe('parseAccountList', () => {
     });
   });
 
+  test('reads a file saved with a UTF-8 byte-order mark', () => {
+    expect(parseAccountList(`\uFEFF${listText(valid)}`)).toEqual(valid);
+  });
+
   test('keeps only the fields import uses', () => {
     const [ledger] = parseAccountList(
       listText([
@@ -287,6 +291,17 @@ describe('the dialogs and the import session', () => {
     // No window: the options are the only argument.
     expect(mockDialog.showSaveDialog.mock.calls[0]).toHaveLength(1);
     expect(fs.readdirSync(tmpDir)).toEqual([]);
+  });
+
+  test('opens a list a Windows editor saved with a byte-order mark', async () => {
+    const accounts = [
+      { type: 'mnemonic', name: 'Renamed', address: MAIN, path: "m/44'/60'/0'/0/0" },
+    ];
+    pick(writeList('edited.json', `\uFEFF${listText(accounts)}`));
+    await expect(openAccountList(win)).resolves.toMatchObject({
+      fileName: 'edited.json',
+      count: 1,
+    });
   });
 
   test('open canceled starts no session', async () => {
