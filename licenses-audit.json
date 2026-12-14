@@ -243,10 +243,10 @@
     },
     {
       "name": "myotis",
-      "version": "v0.1.18",
+      "version": "v0.1.25",
       "type": "native-addon",
       "scope": "runtime",
-      "source": { "ecosystem": "github", "url": "https://github.com/biafra23/myotis" },
+      "source": { "ecosystem": "github", "url": "https://github.com/VesperBats/myotis" },
       "license": {
         "spdx": ["Apache-2.0"],
         "raw": "Apache-2.0",
@@ -262,6 +262,11 @@
           "kind": "notice",
           "details": "Apache-2.0 section 4(d): upstream ships a NOTICE file, so its attribution text must be reproduced in any redistribution. Copyright 2026 Dirk Jäckel.",
           "recommended_fix": "Reproduced verbatim in NOTICES; re-check the upstream NOTICE on every version bump."
+        },
+        {
+          "kind": "notice",
+          "details": "Since v0.1.21 the addon links webpki-roots 1.0.11 (Mozilla's root certificates, for myotis-net's checkpoint-sync HTTPS client, which Freedom does not call): data under CDLA-Permissive-2.0, which asks that the agreement's text be made available with the data.",
+          "recommended_fix": "NOTICES names it under Myotis with the agreement's URL; the text also ships in freedom-ipfsd's THIRD-PARTY-NOTICES, the crate freedom-core already admits by a scoped cargo-deny exception."
         }
       ]
     },
@@ -1116,7 +1121,7 @@
     {
       "priority": "required",
       "action": "Reproduce Myotis's upstream NOTICE",
-      "details": "Apache-2.0 section 4(d). Re-read https://github.com/biafra23/myotis/blob/<tag>/NOTICE on every version bump and copy any change into NOTICES."
+      "details": "Apache-2.0 section 4(d). Re-read https://github.com/VesperBats/myotis/blob/<tag>/NOTICE on every version bump and copy any change into NOTICES."
     },
     {
       "priority": "required",

@@ -148,7 +148,7 @@ Ant (antd, Swarm node)
 
 Myotis (trustless Ethereum wallet engine)
   License: Apache-2.0
-  https://github.com/biafra23/myotis
+  https://github.com/VesperBats/myotis
   Upstream NOTICE, reproduced per Apache License 2.0 section 4(d):
 
     Myotis
@@ -161,6 +161,11 @@ Myotis (trustless Ethereum wallet engine)
     You may obtain a copy of the License at
 
         http://www.apache.org/licenses/LICENSE-2.0
+
+  The addon also carries webpki-roots 1.0.11 (Mozilla's root certificates),
+  data under the Community Data License Agreement - Permissive - Version 2.0:
+  https://cdla.dev/permissive-2-0/ (the agreement's text also ships in
+  freedom-ipfsd's THIRD-PARTY-NOTICES).
 
 Arti (Tor client, macOS, Linux and Windows x64 builds)
   License: MIT OR Apache-2.0
