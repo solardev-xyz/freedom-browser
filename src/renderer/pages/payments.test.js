@@ -138,6 +138,43 @@ describe('payments internal page', () => {
   });
 });
 
+// A payment with no asset moved the chain's own coin: it shows in that
+// coin, not as "-- native".
+describe('native-coin payments', () => {
+  const NETWORKS = {
+    1: { name: 'Ethereum', shortName: 'ETH', nativeSymbol: 'ETH' },
+    100: { name: 'Gnosis Chain', shortName: 'GNO', nativeSymbol: 'xDAI' },
+    4242: {
+      name: 'Custom',
+      nativeSymbol: 'CST',
+      nativeCurrency: { name: 'Custom', symbol: 'CST', decimals: 6 },
+    },
+    5151: { name: 'No symbol' },
+  };
+
+  async function amountOf(payment) {
+    const ctx = await runPaymentsPage({ networks: NETWORKS, payments: [payment] });
+    return ctx.elements.results.querySelector('td.amount');
+  }
+
+  test.each([
+    [1, '100000000000000000', '0.1', 'ETH'],
+    [100, '1000000000000000', '0.001', 'xDAI'],
+    [4242, '2500000', '2.5', 'CST'],
+  ])('on chain %s, %s shows as %s %s', async (chainId, amount, pretty, symbol) => {
+    const td = await amountOf(createPayment({ kind: 'dapp-send', asset: null, chainId, amount }));
+    expect(td.querySelector('.amount-asset').textContent).toBe(symbol);
+    expect(td.textContent).toBe(`${pretty}${symbol}`);
+  });
+
+  test('a chain that names no coin keeps the placeholder', async () => {
+    const td = await amountOf(
+      createPayment({ kind: 'dapp-send', asset: null, chainId: 5151, amount: '1' })
+    );
+    expect(td.textContent).toBe('--native');
+  });
+});
+
 // D10: a wallet payment settled at the finalized block shows the wallet's
 // label, and "Taken" says what it means. The page script can't import
 // lib/wallet/intent-texts.js, so these tests hold its copy equal.

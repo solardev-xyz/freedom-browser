@@ -1,0 +1,1 @@
+- The Payments page shows what a payment in the chain's own coin was worth, such as `0.1 ETH` or `0.001 xDAI`, instead of `-- native`
