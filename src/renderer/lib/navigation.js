@@ -2797,6 +2797,16 @@ const retryErrorPageOrReload = (webview, hard) => {
     loadTarget(originalUrl, null, null, { keepsAddressBarEdit: true });
     return;
   }
+  // A Tor window's notice for a load held back until Tor is connected: reload
+  // asks for that load again, the address the bar shows, rather than reloading
+  // the notice itself. Main holds it back again while Tor still isn't
+  // connected, and the same notice comes back (#1497).
+  const heldUrl = getHeldUrlFromTorNotice(current);
+  if (heldUrl) {
+    pushDebug(`Retrying held load from Tor notice: ${heldUrl}`);
+    loadTarget(heldUrl, null, null, { keepsAddressBarEdit: true });
+    return;
+  }
   if (isErrorPageUrl(current)) {
     try {
       new URL(current);

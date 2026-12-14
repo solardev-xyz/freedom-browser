@@ -267,6 +267,26 @@ test('a Tor window routes everything through Tor and keeps names and dweb out', 
     .poll(() => torGuest(electronApp, 'return guest.getURL();'))
     .toMatch(/\/pages\/tor\.html\?url=https%3A%2F%2Fexample\.com%2F#offline$/);
   await expect(page.locator('[data-test="address-input"]')).toHaveValue('https://example.com/');
+  // Reload on the notice asks for the held load again, rather than reloading
+  // the notice: the gate holds it back again and the same notice comes back.
+  await torGuest(
+    electronApp,
+    `globalThis.__torReloadStarts = [];
+     guest.on('did-start-navigation', (details) => {
+       if (details.isMainFrame) globalThis.__torReloadStarts.push(details.url);
+     });
+     return true;`
+  );
+  await page.locator('#reload-btn').click();
+  await expect
+    .poll(() => torGuest(electronApp, 'return globalThis.__torReloadStarts;'))
+    .toEqual(
+      expect.arrayContaining([
+        'https://example.com/',
+        expect.stringMatching(/\/pages\/tor\.html\?url=https%3A%2F%2Fexample\.com%2F#offline$/),
+      ])
+    );
+  await expect(page.locator('[data-test="address-input"]')).toHaveValue('https://example.com/');
 
   // A bare Swarm reference opens the notice, before any probe starts.
   await navigateTo(page, 'a'.repeat(64));

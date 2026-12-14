@@ -4607,6 +4607,45 @@ describe('navigation', () => {
       expect(ctx.electronAPI.invalidateEnsContent).not.toHaveBeenCalled();
     });
 
+    // A Tor window's notice for a load held back until Tor is connected names
+    // that load, which the address bar shows (#1497). Reload asks for it
+    // again, like the error page's retry, instead of reloading the notice.
+    test.each([false, true])(
+      'reload (hard: %s) on a Tor notice asks again for the load it holds',
+      async (hard) => {
+        const ctx = await loadNavigationModule();
+        installEnsParser(ctx);
+        await ctx.mod.initNavigation();
+
+        commitDisplay(ctx, 'https://example.com/');
+        ctx.activeRef.tab.webview.getURL.mockReturnValue(
+          'file:///app/pages/tor.html?url=https%3A%2F%2Fexample.com%2F#offline'
+        );
+
+        ctx.elements.reloadBtn.dispatch('click', { shiftKey: hard });
+        await flushMicrotasks();
+
+        expect(ctx.activeRef.tab.webview.loadURL).toHaveBeenCalledWith('https://example.com/');
+        expect(ctx.activeRef.tab.webview.reload).not.toHaveBeenCalled();
+        expect(ctx.activeRef.tab.webview.reloadIgnoringCache).not.toHaveBeenCalled();
+      }
+    );
+
+    test('reload on the plain Tor start page reloads it', async () => {
+      const ctx = await loadNavigationModule();
+      installEnsParser(ctx);
+      await ctx.mod.initNavigation();
+
+      commitDisplay(ctx, '');
+      ctx.activeRef.tab.webview.getURL.mockReturnValue('file:///app/pages/tor.html');
+
+      ctx.elements.reloadBtn.dispatch('click', { shiftKey: false });
+      await flushMicrotasks();
+
+      expect(ctx.activeRef.tab.webview.reload).toHaveBeenCalled();
+      expect(ctx.activeRef.tab.webview.loadURL).not.toHaveBeenCalled();
+    });
+
     test('hard reload of a non-ENS page falls through to reloadIgnoringCache()', async () => {
       const ctx = await loadNavigationModule();
       installEnsParser(ctx);
