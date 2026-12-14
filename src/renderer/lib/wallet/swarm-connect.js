@@ -71,6 +71,7 @@ let swarmStorageBackBtn;
 let swarmStorageTitle;
 let swarmStorageSite;
 let swarmStorageWants;
+let swarmStorageDetails;
 let swarmStorageSizeRow;
 let swarmStorageSize;
 let swarmStorageExpiryRow;
@@ -296,6 +297,7 @@ export function initSwarmConnect() {
   swarmStorageTitle = document.getElementById('swarm-storage-title');
   swarmStorageSite = document.getElementById('swarm-storage-site');
   swarmStorageWants = document.getElementById('swarm-storage-wants');
+  swarmStorageDetails = document.getElementById('swarm-storage-details');
   swarmStorageSizeRow = document.getElementById('swarm-storage-size-row');
   swarmStorageSize = document.getElementById('swarm-storage-size');
   swarmStorageExpiryRow = document.getElementById('swarm-storage-expiry-row');
@@ -946,6 +948,19 @@ function presentSwarmStorageApproval({ permissionKey, details, options }) {
     swarmStorageCheckRow,
     swarmStorageCheck,
     isAdd && details ? storageCheckText(details.verified === true) : null,
+  );
+  // Only an add-storage prompt has rows to show. Without one the box is
+  // still a padded panel, and an empty one leaves a gap between the site and
+  // the warning (#1491).
+  const storageRows = [
+    swarmStorageSizeRow,
+    swarmStorageExpiryRow,
+    swarmStorageRelayRow,
+    swarmStorageCheckRow,
+  ];
+  swarmStorageDetails?.classList.toggle(
+    'hidden',
+    storageRows.every((row) => !row || row.classList.contains('hidden'))
   );
 
   if (swarmStorageWarning) {

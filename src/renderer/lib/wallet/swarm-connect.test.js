@@ -93,6 +93,7 @@ const elementIds = [
   'swarm-storage-title',
   'swarm-storage-site',
   'swarm-storage-wants',
+  'swarm-storage-details',
   'swarm-storage-size-row',
   'swarm-storage-size',
   'swarm-storage-expiry-row',
@@ -429,6 +430,8 @@ describe('swarm approval prompts queue concurrent requests', () => {
     // The grant itself is never auto-approved.
     expect(ctx.elements['swarm-storage-auto-approve-label'].classList.contains('hidden')).toBe(true);
     expect(ctx.elements['swarm-storage-size-row'].classList.contains('hidden')).toBe(true);
+    // No rows to show, so no empty details box either (#1491).
+    expect(ctx.elements['swarm-storage-details'].classList.contains('hidden')).toBe(true);
     await armPrompt();
     await ctx.elements['swarm-storage-confirm'].fire('click');
     await grant.promise;
@@ -449,6 +452,7 @@ describe('swarm approval prompts queue concurrent requests', () => {
       )
     );
     expect(ctx.elements['swarm-storage-title'].textContent).toBe('Add Storage');
+    expect(ctx.elements['swarm-storage-details'].classList.contains('hidden')).toBe(false);
     expect(ctx.elements['swarm-storage-size-row'].classList.contains('hidden')).toBe(false);
     expect(ctx.elements['swarm-storage-relay'].textContent).toBe('relay.shop.example');
     expect(ctx.elements['swarm-storage-expiry-row'].classList.contains('hidden')).toBe(false);
@@ -491,6 +495,7 @@ describe('swarm approval prompts queue concurrent requests', () => {
       })
     );
     expect(ctx.elements['swarm-storage-title'].textContent).toBe('Sign In');
+    expect(ctx.elements['swarm-storage-details'].classList.contains('hidden')).toBe(true);
     expect(ctx.elements['swarm-storage-warning'].textContent).toContain('cannot choose what you sign');
     await armPrompt();
     await ctx.elements['swarm-storage-reject'].fire('click');
