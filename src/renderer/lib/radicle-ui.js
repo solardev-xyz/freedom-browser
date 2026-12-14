@@ -47,8 +47,10 @@ const applyRadicleInfo = (info) => {
       Number.isInteger(info.reposCount) ? info.reposCount : null
     );
   }
-  if (typeof info.version === 'string' && info.version) {
-    state.radicleVersionValue = `libradicle ${info.version}`;
+  // The node is freedom-radicled: its version, as Swarm's row shows Ant's,
+  // not the libradicle build it links (`info.version`).
+  if (typeof info.service === 'string' && info.service) {
+    state.radicleVersionValue = `freedom-radicled ${info.service}`;
     state.radicleVersionFetched = true;
   }
   if (radicleVersionText) {
