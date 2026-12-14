@@ -39,6 +39,7 @@
 // page load the gate holds back, should Tor have stopped since. The tab shows
 // the Tor page's "waiting for Tor" notice meanwhile, and the page it asked
 // for opens once Tor is connected (tor-held-loads.js, with TOR_WINDOW_HOLD).
+// The notice names that page, so the address bar keeps it (#1497).
 
 const path = require('path');
 const { pathToFileURL } = require('url');
@@ -46,19 +47,49 @@ const { holdLoad, resumeHeldLoads } = require('./tor-held-loads');
 
 const TOR_BLOCKED_SCHEMES = ['bzz', 'ipfs', 'ipns', 'rad', 'radapi', 'web3'];
 
-// The Tor page with its "waiting for Tor" notice (renderer/pages/tor.html).
+// The Tor page, which shows a held-back load's notice (renderer/pages/tor.html).
 const TOR_PAGE_URL = pathToFileURL(
   path.join(__dirname, '..', 'renderer', 'pages', 'tor.html')
 ).href;
-const TOR_WAITING_PAGE_URL = `${TOR_PAGE_URL}#offline`;
 // Its notices for a Tor that can't run here at all, by
-// tor-manager.js#torWindowUnavailableReason.
-const TOR_UNAVAILABLE_PAGE_URLS = Object.freeze({
-  disabled: `${TOR_PAGE_URL}#disabled`,
-  missing: `${TOR_PAGE_URL}#missing`,
-});
-const isWaitingNotice = (url) =>
-  typeof url === 'string' && url.startsWith('file:') && url.endsWith('/pages/tor.html#offline');
+// tor-manager.js#torWindowUnavailableReason; any other notice is "waiting".
+const TOR_UNAVAILABLE_NOTICES = new Set(['disabled', 'missing']);
+
+/**
+ * The Tor page showing its notice for a held-back load of `url`: "waiting for
+ * Tor", or why Tor can't run here. The page shows the section its fragment
+ * names, with no script. `url` is for the chrome, which keeps that address in
+ * the address bar, as it does for the error page's, rather than the Tor
+ * page's empty start-page address (#1497).
+ *
+ * @param {string} url
+ * @param {string|null} [notice] 'disabled' or 'missing'; otherwise waiting
+ */
+function torNoticeUrl(url, notice = null) {
+  const page = new URL(TOR_PAGE_URL);
+  if (url) page.searchParams.set('url', url);
+  page.hash = TOR_UNAVAILABLE_NOTICES.has(notice) ? notice : 'offline';
+  return page.toString();
+}
+
+/**
+ * Whether `candidate` is the Tor page's "waiting for Tor" notice for `url`.
+ * Matched like tor-onion-gate.js#isOnionNotice, on the path's end rather than
+ * the whole file URL, which Chromium may spell differently (a drive letter).
+ */
+function isWaitingNotice(candidate, url) {
+  if (typeof candidate !== 'string' || !candidate.startsWith('file:')) return false;
+  try {
+    const page = new URL(candidate);
+    return (
+      page.pathname.endsWith('/renderer/pages/tor.html') &&
+      page.hash === '#offline' &&
+      page.searchParams.get('url') === url
+    );
+  } catch {
+    return false;
+  }
+}
 
 const TOR_WEBRTC_POLICY = 'disable_non_proxied_udp';
 
@@ -158,10 +189,10 @@ function makeTorWindowGate({ isTorSession, isRouteLive, onHeldBack = () => {} })
 const TOR_WINDOW_HOLD = Object.freeze({
   prepare: ({ promptWindow }) =>
     require('./tor-manager').ensureTorForTorWindow({ promptWindow }) || null,
-  waits: (notice) => !TOR_UNAVAILABLE_PAGE_URLS[notice],
+  waits: (notice) => !TOR_UNAVAILABLE_NOTICES.has(notice),
   isLive: (targetSession) => require('./tor-manager').isTorWindowRouteLive(targetSession),
-  noticeUrl: (_hold, notice) => TOR_UNAVAILABLE_PAGE_URLS[notice] || TOR_WAITING_PAGE_URL,
-  isNotice: (url) => isWaitingNotice(url),
+  noticeUrl: (hold, notice) => torNoticeUrl(hold.url, notice),
+  isNotice: (url, hold) => isWaitingNotice(url, hold.url),
 });
 
 /** The gate held back a Tor window tab's page load. */
@@ -212,8 +243,7 @@ async function openTorWindow(initialUrl = null) {
 module.exports = {
   openTorWindow,
   notifyHeldBack,
-  TOR_WAITING_PAGE_URL,
-  TOR_UNAVAILABLE_PAGE_URLS,
+  torNoticeUrl,
   makeTorWindowGate,
   installTorWindowGate,
   TOR_BLOCKED_SCHEMES,

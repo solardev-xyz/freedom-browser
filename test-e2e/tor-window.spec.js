@@ -247,20 +247,26 @@ test('a Tor window routes everything through Tor and keeps names and dweb out', 
   // The harness serves https from its own protocol handler, which reports a
   // request the gate cancelled as ERR_FAILED rather than the network stack's
   // ERR_BLOCKED_BY_CLIENT. With the gate open the same load succeeds (checked
-  // by hand on 2026-11-13), so a failure here is the gate.
+  // by hand on 2026-11-13), so a failure here is the gate. The gate also holds
+  // the load and shows the notice naming it (#1497), a document of its own,
+  // which can abort the load's promise first: ERR_ABORTED loading that notice
+  // is the gate too.
   expect(gated).not.toBe('loaded');
-  expect(gated).toMatch(/ERR_(BLOCKED_BY_CLIENT|FAILED)/);
+  expect(gated).toMatch(
+    /ERR_(BLOCKED_BY_CLIENT|FAILED)|ERR_ABORTED .*\/pages\/tor\.html\?url=https%3A%2F%2Fexample\.com%2F#offline/
+  );
   // A page load held back while Tor isn't running starts it again.
   await expect.poll(() => torWindowStarts(electronApp)).toBe(2);
 
   // A web address typed into the bar is not kept out: it goes to the session,
   // where the gate holds it back while Tor isn't running, and the tab shows
   // the Tor page's "waiting for Tor" notice instead of seeming to ignore the
-  // address.
+  // address. The notice names it, and the address bar keeps it (#1497).
   await navigateTo(page, 'https://example.com/');
   await expect
     .poll(() => torGuest(electronApp, 'return guest.getURL();'))
-    .toMatch(/\/pages\/tor\.html#offline$/);
+    .toMatch(/\/pages\/tor\.html\?url=https%3A%2F%2Fexample\.com%2F#offline$/);
+  await expect(page.locator('[data-test="address-input"]')).toHaveValue('https://example.com/');
 
   // A bare Swarm reference opens the notice, before any probe starts.
   await navigateTo(page, 'a'.repeat(64));

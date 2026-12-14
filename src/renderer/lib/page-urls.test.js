@@ -148,6 +148,14 @@ describe('page-urls', () => {
     expect(mod.isErrorPageUrl('file:///app/pages/error.html')).toBe(true);
     expect(mod.isErrorPageUrl('file:///app/pages/error.html?url=https%3A%2F%2Fa.test')).toBe(true);
     expect(mod.isErrorPageUrl('file:///app/pages/error.html#frag')).toBe(true);
+    // The Tor window's page, which shows the notice of a load waiting on Tor
+    // (#1497), is anchored the same way.
+    expect(mod.isTorPageUrl('file:///app/pages/tor.html?url=https%3A%2F%2Fa.test#offline')).toBe(
+      true
+    );
+    expect(mod.isTorPageUrl('https://evil.test/pages/tor.html?url=https%3A%2F%2Fa.test')).toBe(
+      false
+    );
     expect(mod.isErrorPageUrl(undefined)).toBe(false);
 
     // Same shape for the home page: `tabs.js` keys the "New Tab" title

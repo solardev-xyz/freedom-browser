@@ -13,6 +13,7 @@ import {
   extractEnsResolutionMetadata,
   getBookmarkBarState,
   getOriginalUrlFromErrorPage,
+  getHeldUrlFromTorNotice,
   getRadicleDisplayUrl,
   resolveProtocolIconType,
   resolveTrustBadge,
@@ -3001,10 +3002,24 @@ const handleNavigationEvent = (event) => {
     // own `file:///…/pages/ens-*.html` path (#235). The name is empty only if
     // the page was opened without its `name` param — an empty address bar is
     // the fail-safe there, since the on-disk path must not be shown either.
+    const torHeldUrl = getHeldUrlFromTorNotice(event.url);
     if (isInterstitialPageUrl(event.url)) {
       const blockedName = getInterstitialDisplayName(event.url) || '';
       commitAddressDisplay(blockedName, navState);
       pushDebug(`[AddressBar] Interstitial -> Blocked name: ${blockedName || '(none)'}`);
+    } else if (torHeldUrl) {
+      // A Tor window's notice for a page waiting on Tor (#1497): the address
+      // bar keeps that page, which opens in this tab once Tor is connected.
+      const display = deriveDisplayValue(
+        torHeldUrl,
+        state.bzzRoutePrefix,
+        homeUrlNormalized,
+        state.ipfsRoutePrefix,
+        state.ipnsRoutePrefix,
+        state.radicleApiPrefix
+      );
+      commitAddressDisplay(display, navState);
+      pushDebug(`[AddressBar] Tor notice -> Waiting for: ${display}`);
     } else if (isErrorPageUrl(event.url)) {
       try {
         const parsed = new URL(event.url);
