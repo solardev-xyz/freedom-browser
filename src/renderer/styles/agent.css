@@ -3833,6 +3833,7 @@ body .agent-output.rendered-markdown .agent-code-block > pre {
 
 .agent-turn-outcome-actions {
   display: flex;
+  gap: 6px;
   margin-top: 5px;
 }
 
