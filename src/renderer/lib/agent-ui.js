@@ -655,7 +655,8 @@ function openModelMenu() {
 // shorter window moves the button up but not the header, so a room measured
 // at open time would let the menu climb over the header. It also runs after
 // the list re-renders (`rerender`), as the menu's height follows its list.
-// `keepSide` marks a re-render from typing in the menu's search field.
+// `keepSide` marks a re-render from typing in the menu's search field, or any
+// re-render while a search is under way.
 let modelMenuBelow = false;
 function positionModelMenu({ rerender = false, keepSide = false } = {}) {
   const { modelMenu: menu, modelMenuButton: button } = elements;

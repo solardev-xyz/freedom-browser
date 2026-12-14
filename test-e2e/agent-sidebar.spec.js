@@ -266,6 +266,21 @@ test("the launcher's model menu opens below its button when the room above is to
   expect(typed.menuBottom).toBeLessThanOrEqual(typed.buttonTop);
   expect(typed.menuTop).toBeGreaterThanOrEqual(typed.headerBottom);
   expect(typed.searchTop).toBeLessThan(typed.buttonTop);
+  // A re-render the user didn't cause (a provider change reloads the catalog
+  // and the model status) doesn't move it mid-search either.
+  await window.evaluate(() => {
+    for (const node of document.querySelector('#agent-model-menu-list').children) node.dataset.stale = '1';
+  });
+  await electronApp.evaluate(({ BrowserWindow }) => {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('agent:provider:changed');
+  });
+  await expect(menu.locator('[data-stale]')).toHaveCount(0);
+  await window.waitForTimeout(300);
+  const refreshed = await measure();
+  expect(refreshed.menuBottom).toBeLessThanOrEqual(refreshed.buttonTop);
+  expect(refreshed.menuTop).toBeGreaterThanOrEqual(refreshed.headerBottom);
+  expect(refreshed.searchTop).toBeLessThan(refreshed.buttonTop);
+  await expect(search).toHaveValue('M');
   await search.fill('');
   await expect(group).toHaveAttribute('aria-expanded', 'false');
 

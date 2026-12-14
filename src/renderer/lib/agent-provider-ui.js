@@ -1221,7 +1221,10 @@ export function createAgentProviderUi(options = {}) {
     elements.connectedProviderList.replaceChildren(...rows);
   }
 
-  // `keepSide`: the open menu stays on its side of the button (a search).
+  // `keepSide`: the open menu stays on its side of the button (typing in its
+  // search). Any re-render during a search keeps it too, so a background one (a
+  // catalog load, a provider or privacy change) can't move the field the user
+  // is typing in across the button either.
   function renderModelMenu({ keepSide = false } = {}) {
     if (!elements.modelMenuList) return;
     const models = configuredModels();
@@ -1309,7 +1312,7 @@ export function createAgentProviderUi(options = {}) {
     }
     // An open menu changes height with its list (a group opened or closed, a
     // search narrowing it): place it again for its new height (#1495).
-    context.positionModelMenu?.({ keepSide });
+    context.positionModelMenu?.({ keepSide: keepSide || searching });
   }
 
   function renderActiveModel() {
