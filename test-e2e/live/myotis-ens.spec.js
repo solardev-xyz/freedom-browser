@@ -45,6 +45,7 @@ function readinessSummary(state) {
   const status = state?.status || {};
   return {
     ready: state?.ready === true,
+    freedomState: state?.freedomState || null,
     beaconState: status.beaconState || null,
     elReaderAvailable: status.elReaderAvailable === true,
     elHunting: status.elHunting === true,
@@ -71,9 +72,17 @@ async function waitForVerifiedRead({ label, read, satisfied }) {
       console.log(`[myotis-e2e] waiting for ${label}:`, serializedSummary);
       lastReadinessLog = serializedSummary;
     }
-    if (state?.status?.beaconState === 'STALE_ANCHOR') {
-      throw new Error(`${label} Myotis checkpoint is stale; fresh trust-anchor recovery is required. ` +
-        'This test never accepts stale-anchor risk automatically.');
+    // A release's built-in anchor passes the weak-subjectivity bound (13
+    // periods, about 14.7 days on mainnet) soon after it is cut, so a fresh
+    // profile usually starts STALE_ANCHOR. Freedom then re-anchors on a
+    // checkpoint Colibri verified (myotis-manager.js recoverCheckpoint), and
+    // its state reads `recovering`, set in the same tick as the stale status.
+    // The test waits for that as a user would. It never accepts the stale
+    // anchor itself: a stale anchor with no recovery running, or a blocked
+    // one, still fails here.
+    if (state?.status?.beaconState === 'STALE_ANCHOR' && state?.freedomState !== 'recovering') {
+      throw new Error(`${label} Myotis checkpoint is stale and Freedom's checkpoint recovery is ` +
+        `${state?.freedomState || 'not running'}. This test never accepts stale-anchor risk automatically.`);
     }
     if (satisfied(state)) return state;
 
@@ -211,7 +220,7 @@ test.describe('myotis live ENS resolution', () => {
               probe = { error: err.message };
             }
           }
-          return { ready, probe, status: m.getStatus() };
+          return { ready, probe, status: m.getStatus(), freedomState: m.publicStatus(1).state };
         }, managerPath),
       satisfied: (state) =>
         state.ready && state.probe?.status === 'ok' && state.probe.verified === true,
@@ -290,7 +299,7 @@ test.describe('myotis live ENS resolution', () => {
               probe = { error: err.message };
             }
           }
-          return { ready, probe, status: m.getStatus(100) };
+          return { ready, probe, status: m.getStatus(100), freedomState: m.publicStatus(100).state };
         }, { managerPath, address: '0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045' }),
       satisfied: (state) =>
         state.ready &&
