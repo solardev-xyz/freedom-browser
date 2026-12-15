@@ -42,6 +42,7 @@ jest.mock('./publish-history', () => ({
 
 const mockApi = {
   getPins: jest.fn(),
+  getAddresses: jest.fn(),
   getStampCoverage: jest.fn(),
   getStamps: jest.fn(),
   createTag: jest.fn(),
@@ -52,6 +53,7 @@ jest.mock('./ant-storage-api', () => {
   const actual = jest.requireActual('./ant-storage-api');
   return {
     getPins: (...args) => mockApi.getPins(...args),
+    getAddresses: (...args) => mockApi.getAddresses(...args),
     getStampCoverage: (...args) => mockApi.getStampCoverage(...args),
     getStamps: (...args) => mockApi.getStamps(...args),
     createTag: (...args) => mockApi.createTag(...args),
@@ -73,6 +75,8 @@ const REF_B = 'b'.repeat(64);
 const REF_C = 'c'.repeat(64);
 const BATCH_OLD = '1'.repeat(64);
 const BATCH_NEW = '2'.repeat(64);
+const NODE_BUNDLED = 'e'.repeat(64);
+const NODE_EXTERNAL = 'f'.repeat(64);
 
 const ok = (data, status = 200) => ({ ok: true, status, data, message: null });
 const fail = (status, message = null) => ({
@@ -99,6 +103,7 @@ beforeEach(() => {
   service._resetForTest();
   mockEntries.mockReturnValue([]);
   mockApi.getPins.mockResolvedValue(ok({ references: [REF_A, REF_B] }));
+  mockApi.getAddresses.mockResolvedValue(ok({ overlay: NODE_BUNDLED }));
   mockApi.getStamps.mockResolvedValue(
     ok({
       stamps: [
@@ -423,13 +428,138 @@ describe('moves that were not confirmed', () => {
     expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
   });
 
-  test('an unreadable record is kept aside, not written over', async () => {
+  test('an unreadable record is kept aside, not written over, each under its own name', async () => {
     coverage();
+    const asides = () =>
+      fs
+        .readdirSync(mockUserData)
+        .filter((name) => name.startsWith('swarm-unconfirmed-moves.json.corrupt-'));
     fs.writeFileSync(MARKS_FILE, '{not json');
     service._resetForTest();
     expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
-    expect(fs.readFileSync(`${MARKS_FILE}.corrupt`, 'utf-8')).toBe('{not json');
-    fs.rmSync(`${MARKS_FILE}.corrupt`);
+    expect(asides()).toHaveLength(1);
+    const first = asides()[0];
+    expect(fs.readFileSync(path.join(mockUserData, first), 'utf-8')).toBe('{not json');
+
+    // A second unreadable record doesn't replace the first copy.
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Number(first.split('-').pop()) + 1);
+    fs.writeFileSync(MARKS_FILE, '{also not json');
+    service._resetForTest();
+    await undelivered();
+    now.mockRestore();
+    const kept = asides().map((name) => fs.readFileSync(path.join(mockUserData, name), 'utf-8'));
+    expect(kept.sort()).toEqual(['{also not json', '{not json']);
+    for (const name of asides()) fs.rmSync(path.join(mockUserData, name));
+  });
+
+  test('a temp file a killed save left behind is removed on the next start', async () => {
+    coverage();
+    const leftover = `${MARKS_FILE}.4242.tmp`;
+    const unrelated = path.join(mockUserData, 'other.json.4242.tmp');
+    fs.writeFileSync(leftover, '{"version":2,"uploads":{}}');
+    fs.writeFileSync(unrelated, 'x');
+    service._resetForTest();
+    await undelivered();
+    expect(fs.existsSync(leftover)).toBe(false);
+    expect(fs.existsSync(unrelated)).toBe(true);
+    fs.rmSync(unrelated);
+  });
+
+  test('a mark from the version 1 record (no node) still shows, and no node prunes it', async () => {
+    coverage();
+    fs.writeFileSync(MARKS_FILE, JSON.stringify({ version: 1, uploads: { [REF_A]: [BATCH_NEW] } }));
+    service._resetForTest();
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_B] }));
+    expect(await undelivered()).toEqual({ [REF_B]: [] });
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_A, REF_B] }));
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+  });
+});
+
+// The record is per profile, but the profile can point at another node and
+// back: only the node a mark was stamped on speaks for it.
+describe('marks across Swarm nodes', () => {
+  const coverage = () =>
+    mockApi.getStampCoverage.mockResolvedValue(
+      ok({ chunks: 9, batches: [{ batchID: BATCH_NEW, chunks: 9 }], unstamped: 0 })
+    );
+  const undelivered = async () =>
+    Object.fromEntries(
+      (await service.listPinnedUploads()).uploads.map((u) => [u.reference, u.undelivered])
+    );
+  const partialMove = async () => {
+    mockApi.reuploadPinned.mockResolvedValueOnce(fail(500, '2 of 9 chunks not pushed'));
+    await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+    await flush();
+  };
+
+  test("another node that doesn't pin the upload leaves its mark alone", async () => {
+    coverage();
+    await partialMove();
+    // The profile now uses an external node, which pins other uploads.
+    mockApi.getAddresses.mockResolvedValue(ok({ overlay: `0x${NODE_EXTERNAL.toUpperCase()}` }));
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_C] }));
+    expect(await undelivered()).toEqual({ [REF_C]: [] });
+    service._resetForTest();
+    // Back on the bundled node, the partial move still reads undelivered.
+    mockApi.getAddresses.mockResolvedValue(ok({ overlay: NODE_BUNDLED }));
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_A, REF_B] }));
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+  });
+
+  test("another node pinning the same upload doesn't show the mark", async () => {
+    coverage();
+    await partialMove();
+    mockApi.getAddresses.mockResolvedValue(ok({ overlay: NODE_EXTERNAL }));
+    expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
+  });
+
+  test('a successful move on another node keeps the mark', async () => {
+    coverage();
+    await partialMove();
+    mockApi.getAddresses.mockResolvedValue(ok({ overlay: NODE_EXTERNAL }));
+    mockApi.reuploadPinned.mockResolvedValueOnce(ok({ code: 200, message: 'OK' }));
+    await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+    await flush();
+    mockApi.getAddresses.mockResolvedValue(ok({ overlay: NODE_BUNDLED }));
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+  });
+
+  test('the same node unpinning the upload drops its mark', async () => {
+    coverage();
+    await partialMove();
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_B] }));
+    expect(await undelivered()).toEqual({ [REF_B]: [] });
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_A, REF_B] }));
+    expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
+  });
+
+  test('when the node cannot be told, nothing is pruned', async () => {
+    coverage();
+    await partialMove();
+    mockApi.getAddresses.mockResolvedValue({ ok: false, status: 0, timedOut: true });
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_B] }));
+    expect(await undelivered()).toEqual({ [REF_B]: [] });
+    mockApi.getAddresses.mockResolvedValue(ok({ overlay: NODE_BUNDLED }));
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_A, REF_B] }));
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+  });
+
+  test('a mark made while the node could not be told shows on every node', async () => {
+    coverage();
+    mockApi.getAddresses.mockRejectedValue(new Error('boom'));
+    await partialMove();
+    // Still unread: a list without the upload doesn't drop it.
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_B] }));
+    await undelivered();
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_A, REF_B] }));
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+    mockApi.getAddresses.mockResolvedValue(ok({ overlay: NODE_EXTERNAL }));
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_B] }));
+    await undelivered();
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_A, REF_B] }));
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
   });
 });
 

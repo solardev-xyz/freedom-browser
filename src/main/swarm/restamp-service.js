@@ -27,6 +27,14 @@
  * (`undelivered`), and the screen doesn't count those batches as keeping
  * the upload, so it keeps offering the move until one succeeds. The marks
  * are kept on disk, so a restart doesn't hide them.
+ *
+ * The file is per profile, but a profile can point at another Swarm node
+ * (an external Ant or Bee) and back. Each mark records the node it was
+ * stamped on (its overlay, from `GET /addresses`), and only that node's
+ * pins prune it or show it, and only a successful move on that node clears
+ * it: another node not pinning the upload says nothing about it. A mark
+ * whose node could not be read is shown on every node, pruned by none, and
+ * cleared by the next successful move to its batch.
  */
 
 const { app, ipcMain } = require('electron');
@@ -51,13 +59,37 @@ const UNCONFIRMED_FILE = 'swarm-unconfirmed-moves.json';
 
 let job = null;
 let jobCount = 0;
-// reference -> Set of batch IDs a move stamped it with but never confirmed.
+// reference -> Map of batch ID -> Set of the overlays of the nodes a move
+// stamped it on (null for one it could not tell), for the batches it never
+// confirmed.
 let unconfirmed = null;
+const OVERLAY = /^[0-9a-f]{64}$/;
+// How long the node's overlay is read for, before a list or a move goes on
+// without it.
+const ADDRESSES_TIMEOUT_MS = 5_000;
 
 function normalizeReference(value) {
   const ref = typeof value === 'string' ? value.trim().toLowerCase() : '';
   return REFERENCE.test(ref) ? ref : null;
 }
+
+function normalizeOverlay(value) {
+  const overlay = typeof value === 'string' ? value.trim().replace(/^0x/i, '').toLowerCase() : '';
+  return OVERLAY.test(overlay) ? overlay : null;
+}
+
+/** The overlay of the node the API answers from, or null when unread. */
+async function currentNodeOverlay() {
+  try {
+    const res = await antApi.getAddresses({ timeoutMs: ADDRESSES_TIMEOUT_MS });
+    return res?.ok ? normalizeOverlay(res.data?.overlay) : null;
+  } catch {
+    return null;
+  }
+}
+
+// Whether a mark stamped on `nodes` concerns the node `node`.
+const onNode = (nodes, node) => nodes.has(null) || nodes.has(node);
 
 function unconfirmedPath() {
   try {
@@ -72,6 +104,7 @@ function loadUnconfirmed() {
   unconfirmed = new Map();
   const file = unconfirmedPath();
   if (!file) return unconfirmed;
+  sweepTempFiles(file);
   let raw;
   try {
     raw = fs.readFileSync(file, 'utf-8');
@@ -81,18 +114,26 @@ function loadUnconfirmed() {
   }
   try {
     const data = JSON.parse(raw);
-    for (const [ref, ids] of Object.entries(data?.uploads || {})) {
+    for (const [ref, marks] of Object.entries(data?.uploads || {})) {
       const reference = normalizeReference(ref);
-      const batches = (Array.isArray(ids) ? ids : [])
-        .map((id) => (typeof id === 'string' ? batchIdKey(id) : ''))
-        .filter((id) => BATCH_ID.test(id));
-      if (reference && batches.length) unconfirmed.set(reference, new Set(batches));
+      const batches = new Map();
+      for (const mark of Array.isArray(marks) ? marks : []) {
+        // Version 1 kept bare batch IDs, with no node.
+        const id = typeof mark === 'string' ? mark : mark?.batchId;
+        const batchId = typeof id === 'string' ? batchIdKey(id) : '';
+        if (!BATCH_ID.test(batchId)) continue;
+        const nodes = Array.isArray(mark?.nodes) ? mark.nodes : [null];
+        batches.set(batchId, new Set(nodes.map(normalizeOverlay)));
+      }
+      if (reference && batches.size) unconfirmed.set(reference, batches);
     }
   } catch (err) {
-    // Keep the unreadable file aside rather than writing over it.
-    log.warn('[RestampService] Unreadable', file, err.message);
+    // Keep the unreadable file aside rather than writing over it, under a
+    // name of its own so a later one doesn't replace it.
+    const aside = `${file}.corrupt-${Date.now()}`;
+    log.warn('[RestampService] Unreadable', file, err.message, '- kept as', aside);
     try {
-      fs.renameSync(file, `${file}.corrupt`);
+      fs.renameSync(file, aside);
     } catch {
       // Written over on the next change, then.
     }
@@ -100,46 +141,91 @@ function loadUnconfirmed() {
   return unconfirmed;
 }
 
+// Remove the temp files a save cut off left behind (the app killed between
+// the write and the rename). Saves are synchronous and this runs before
+// the first one, so none is in flight; another pid's is a leftover.
+function sweepTempFiles(file) {
+  const dir = path.dirname(file);
+  const prefix = `${path.basename(file)}.`;
+  let names;
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix) || !/^\d+\.tmp$/.test(name.slice(prefix.length))) continue;
+    try {
+      fs.unlinkSync(path.join(dir, name));
+    } catch (err) {
+      if (err.code !== 'ENOENT') log.warn('[RestampService] Cannot remove', name, err.message);
+    }
+  }
+}
+
 function saveUnconfirmed() {
   const file = unconfirmedPath();
   if (!file) return;
   const uploads = {};
-  for (const [ref, ids] of unconfirmed) uploads[ref] = [...ids];
+  for (const [ref, batches] of unconfirmed) {
+    uploads[ref] = [...batches].map(([batchId, nodes]) => ({ batchId, nodes: [...nodes] }));
+  }
   const temp = `${file}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(temp, JSON.stringify({ version: 1, uploads }), 'utf-8');
+    fs.writeFileSync(temp, JSON.stringify({ version: 2, uploads }), 'utf-8');
     fs.renameSync(temp, file);
   } catch (err) {
     log.warn('[RestampService] Cannot save', file, err.message);
+    try {
+      fs.unlinkSync(temp);
+    } catch {
+      // Not written, or swept on the next start.
+    }
   }
 }
 
-function markUnconfirmed(reference, batchId) {
+function markUnconfirmed(reference, batchId, node) {
   const map = loadUnconfirmed();
-  const ids = map.get(reference) || new Set();
-  if (ids.has(batchId)) return;
-  ids.add(batchId);
+  const ids = map.get(reference) || new Map();
+  const nodes = ids.get(batchId) || new Set();
+  if (nodes.has(node)) return;
+  nodes.add(node);
+  ids.set(batchId, nodes);
   map.set(reference, ids);
   saveUnconfirmed();
 }
 
-function clearUnconfirmed(reference, batchId) {
+function clearUnconfirmed(reference, batchId, node) {
   const map = loadUnconfirmed();
+  const nodes = map.get(reference)?.get(batchId);
+  if (!nodes) return;
+  // A move that succeeds on one node doesn't deliver what another stamped;
+  // it does settle a mark whose node was never told.
+  const before = nodes.size;
+  nodes.delete(node);
+  nodes.delete(null);
+  if (nodes.size === before) return;
   const ids = map.get(reference);
-  if (!ids?.delete(batchId)) return;
+  if (nodes.size === 0) ids.delete(batchId);
   if (ids.size === 0) map.delete(reference);
   saveUnconfirmed();
 }
 
-// Forget the marks of uploads that are no longer pinned.
-function pruneUnconfirmed(pinned) {
+// Forget the marks `node` holds for uploads it no longer pins. Marks made on
+// another node, or on one whose overlay was unread, stay: these pins don't
+// speak for them.
+function pruneUnconfirmed(pinned, node) {
+  if (!node) return;
   const map = loadUnconfirmed();
   let changed = false;
-  for (const ref of [...map.keys()]) {
-    if (!pinned.has(ref)) {
-      map.delete(ref);
+  for (const [ref, batches] of [...map]) {
+    if (pinned.has(ref)) continue;
+    for (const [batchId, nodes] of [...batches]) {
+      if (!nodes.delete(node)) continue;
       changed = true;
+      if (nodes.size === 0) batches.delete(batchId);
     }
+    if (batches.size === 0) map.delete(ref);
   }
   if (changed) saveUnconfirmed();
 }
@@ -187,7 +273,7 @@ async function mapLimit(items, limit, fn) {
  * don't show the chunks are on Swarm.
  */
 async function listPinnedUploads() {
-  const pins = await antApi.getPins();
+  const [pins, node] = await Promise.all([antApi.getPins(), currentNodeOverlay()]);
   if (!pins.ok) throw new Error(antApi.describeAntError(pins, 'Listing your uploads'));
   const refs = [
     ...new Set(
@@ -198,7 +284,7 @@ async function listPinnedUploads() {
   ];
   const published = publishesByReference();
   // Not while a move runs: it marks what it is about to stamp.
-  if (!job || job.finishedAt) pruneUnconfirmed(new Set(refs));
+  if (!job || job.finishedAt) pruneUnconfirmed(new Set(refs), node);
   const marks = loadUnconfirmed();
   let supported = true;
   const uploads = await mapLimit(refs, COVERAGE_CONCURRENCY, async (reference) => {
@@ -211,7 +297,9 @@ async function listPinnedUploads() {
       chunks: null,
       unstamped: null,
       batches: [],
-      undelivered: [...(marks.get(reference) || [])],
+      undelivered: [...(marks.get(reference) || [])]
+        .filter(([, nodes]) => onNode(nodes, node))
+        .map(([batchId]) => batchId),
     };
     if (!supported) return upload;
     const res = await antApi.getStampCoverage(reference);
@@ -293,7 +381,7 @@ async function runMove(current) {
     if (item.state !== 'waiting') continue;
     item.state = 'moving';
     // Before the PUT: it stamps chunks even when it fails part way.
-    markUnconfirmed(item.reference, current.batchId);
+    markUnconfirmed(item.reference, current.batchId, current.node);
     const tag = await antApi.createTag();
     current.tagUid = tag.ok && Number.isSafeInteger(tag.data?.uid) ? tag.data.uid : null;
     const res = await antApi.reuploadPinned({
@@ -303,7 +391,7 @@ async function runMove(current) {
     });
     current.tagUid = null;
     if (res.ok) {
-      clearUnconfirmed(item.reference, current.batchId);
+      clearUnconfirmed(item.reference, current.batchId, current.node);
       item.state = 'done';
       continue;
     }
@@ -340,7 +428,11 @@ async function startMove({ references, batchId } = {}) {
     return { ok: false, error: 'Nothing to move.' };
   }
 
-  const [stamps, pins] = await Promise.all([antApi.getStamps(), antApi.getPins()]);
+  const [stamps, pins, node] = await Promise.all([
+    antApi.getStamps(),
+    antApi.getPins(),
+    currentNodeOverlay(),
+  ]);
   if (!stamps.ok || !pins.ok) {
     return { ok: false, error: antApi.describeAntError(stamps.ok ? pins : stamps) };
   }
@@ -363,6 +455,7 @@ async function startMove({ references, batchId } = {}) {
   job = {
     id: ++jobCount,
     batchId: target,
+    node,
     startedAt: Date.now(),
     finishedAt: null,
     tagUid: null,
