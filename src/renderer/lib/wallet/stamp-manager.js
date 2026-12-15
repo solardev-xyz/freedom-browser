@@ -807,8 +807,19 @@ function renderUploads() {
   setActionsLive(actionsLive);
 }
 
+// The batch counts that can show an upload is kept. A move that failed part
+// way, timed out or was cut off still leaves the chunks it stamped counted on
+// its batch, though some never reached Swarm; main reports those batches as
+// `undelivered` until a move to them succeeds, so they don't count here and
+// the upload stays on offer.
+function provenBatches(upload) {
+  const undelivered = new Set(Array.isArray(upload.undelivered) ? upload.undelivered : []);
+  return upload.batches.filter((b) => !undelivered.has(b.batchId));
+}
+
 // The uploads only this batch keeps on Swarm past its expiry: it stamped
-// them, and no batch that outlives it stamped every one of their chunks.
+// them, and no batch that outlives it stamped (and delivered) every one of
+// their chunks.
 function keptOnlyBy(batch) {
   if (!pinnedUploads) return [];
   const id = batchKey(batch.batchId);
@@ -818,7 +829,7 @@ function keptOnlyBy(batch) {
   return pinnedUploads.filter(
     (upload) =>
       upload.batches.some((b) => b.batchId === id) &&
-      !upload.batches.some(
+      !provenBatches(upload).some(
         (b) =>
           b.batchId !== id &&
           b.chunks >= upload.chunks &&
@@ -834,6 +845,14 @@ function keptOnlyBy(batch) {
 // stamped, which pays for nothing either. One published with a batch that is
 // still listed is left out: the node has no record of those stamps (an older
 // Ant issued them, say), and they are most likely still paid for.
+//
+// Ant counts a chunk stamped by two batches in both, so the live counts can't
+// simply be summed: two live batches that stamped the same half would read as
+// paying for all of it. An upload is paid for when one live batch covers it;
+// or, failing that, when only live batches stamped it and between them they
+// stamped every chunk (no chunk unstamped, so none is left over). With an
+// expired or undelivered batch beside them the overlap can't be told, and
+// the upload is listed: moving it again costs space, not the content.
 function unpaidUploads() {
   if (!pinnedUploads || !listFresh) return [];
   const expired = new Set();
@@ -844,9 +863,24 @@ function unpaidUploads() {
   return pinnedUploads.filter((upload) => {
     if (!Number.isSafeInteger(upload.chunks)) return false;
     if (upload.publishedWith && listed.has(upload.publishedWith)) return false;
-    const paid = upload.batches.reduce((n, b) => (expired.has(b.batchId) ? n : n + b.chunks), 0);
-    return upload.unstamped > 0 || paid < upload.chunks;
+    if (upload.unstamped > 0) return true;
+    const proven = provenBatches(upload);
+    const live = proven.filter((b) => !expired.has(b.batchId));
+    if (live.some((b) => b.chunks >= upload.chunks)) return false;
+    if (live.length < upload.batches.length) return true;
+    return live.reduce((n, b) => n + b.chunks, 0) < upload.chunks;
   });
+}
+
+// Uploads the Not paid for card can't be sure of: no batch record at all and
+// nothing in the publish history. An older Ant, or Bee, keeps no record this
+// one can read, so a live batch may still pay for them.
+function maybePaid(upload) {
+  return (
+    !upload.publishedWith &&
+    upload.batches.length === 0 &&
+    !(Array.isArray(upload.undelivered) && upload.undelivered.length > 0)
+  );
 }
 
 // Where uploads can move, longest-lasting first: a usable batch with room
@@ -932,12 +966,14 @@ function renderUnpaidUploads() {
   unpaidContainer.classList.toggle('hidden', uploads.length === 0);
   if (uploads.length === 0) return;
 
+  const unsure = uploads.filter(maybePaid).length;
+  const allUnsure = unsure === uploads.length;
   const card = document.createElement('div');
   card.className = 'stamp-batch-card stamp-unpaid-card';
   const badge = document.createElement('div');
   badge.className = 'stamp-batch-status';
   badge.dataset.status = 'unusable';
-  badge.textContent = 'Not paid for';
+  badge.textContent = allUnsure ? 'Maybe not paid for' : 'Not paid for';
   card.appendChild(badge);
   card.appendChild(createRow('Uploads on this device', String(uploads.length)));
   card.appendChild(uploadList(uploads));
@@ -945,14 +981,34 @@ function renderUnpaidUploads() {
   const targets = moveTargets();
   const wrap = document.createElement('div');
   wrap.className = 'stamp-batch-warnings';
+  const them = uploads.length === 1 ? 'it' : 'them';
+  const first = allUnsure
+    ? `Your Swarm node has no record of storage paying for ${uploads.length === 1 ? 'this' : 'these'}, so Swarm may drop ${them}.`
+    : `No storage pays for ${uploads.length === 1 ? 'this' : 'these'} any more, so Swarm may drop ${them}.`;
   wrap.appendChild(
     warningCallout(
       targets.length > 0
-        ? 'No storage pays for these any more, so Swarm may drop them. Move them to a batch to keep them on Swarm.'
-        : 'No storage pays for these any more, so Swarm may drop them. Buy storage, then move them to it to keep them on Swarm.'
+        ? `${first} Move ${them} to a batch to keep ${them} on Swarm.`
+        : `${first} Buy storage, then move ${them} there to keep ${them} on Swarm.`
     )
   );
   card.appendChild(wrap);
+  if (unsure > 0) {
+    // Not the publish history's, and stamped before this node kept records:
+    // a batch the node still has may pay for them.
+    const note = document.createElement('div');
+    note.className = 'stamp-extend-cost';
+    note.textContent = `${
+      allUnsure
+        ? uploads.length === 1
+          ? 'It is'
+          : 'They are'
+        : `${unsure} of ${uploads.length} ${unsure === 1 ? 'is' : 'are'}`
+    } not in your publish history, so if an older Swarm node stored ${
+      unsure === 1 ? 'it' : 'them'
+    }, a batch may still pay for ${unsure === 1 ? 'it' : 'them'}.`;
+    card.appendChild(note);
+  }
 
   if (targets.length > 0) {
     const slot = document.createElement('div');

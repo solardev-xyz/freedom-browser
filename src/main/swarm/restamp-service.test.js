@@ -6,8 +6,14 @@
  * fail the rest too.
  */
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
 const ipcHandlers = {};
+const mockUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'restamp-test-'));
 jest.mock('electron', () => ({
+  app: { getPath: () => mockUserData },
   ipcMain: {
     handle: (channel, handler) => {
       ipcHandlers[channel] = handler;
@@ -80,9 +86,16 @@ const flush = async () => {
   for (let i = 0; i < 10; i++) await Promise.resolve();
 };
 
+const MARKS_FILE = path.join(mockUserData, 'swarm-unconfirmed-moves.json');
+
+afterAll(() => {
+  fs.rmSync(mockUserData, { recursive: true, force: true });
+});
+
 beforeEach(() => {
   jest.clearAllMocks();
   Object.values(mockApi).forEach((mock) => mock.mockReset());
+  fs.rmSync(MARKS_FILE, { force: true });
   service._resetForTest();
   mockEntries.mockReturnValue([]);
   mockApi.getPins.mockResolvedValue(ok({ references: [REF_A, REF_B] }));
@@ -145,6 +158,7 @@ describe('listPinnedUploads', () => {
         unstamped: 0,
         // A batch that stamps none of it is left out.
         batches: [{ batchId: BATCH_OLD, chunks: 9 }],
+        undelivered: [],
       },
       {
         reference: REF_B,
@@ -154,6 +168,7 @@ describe('listPinnedUploads', () => {
         chunks: 538,
         unstamped: 538,
         batches: [],
+        undelivered: [],
       },
     ]);
     expect(mockApi.getStampCoverage).toHaveBeenCalledTimes(2);
@@ -310,6 +325,18 @@ describe('startMove', () => {
     });
   });
 
+  test('an issuer failure (502) stops the move too', async () => {
+    mockApi.reuploadPinned.mockResolvedValue(fail(502, 'issuer failed'));
+    await service.startMove({ references: [REF_A, REF_B], batchId: BATCH_NEW });
+    await flush();
+    const status = await service.getMoveStatus();
+    expect(status.items.map((i) => [i.state, i.error])).toEqual([
+      ['failed', 'The Swarm node could not stamp with this batch. Try again in a few minutes.'],
+      ['failed', 'The Swarm node could not stamp with this batch. Try again in a few minutes.'],
+    ]);
+    expect(mockApi.reuploadPinned).toHaveBeenCalledTimes(1);
+  });
+
   test('moves without a tag when none can be made', async () => {
     mockApi.createTag.mockResolvedValue(fail(500));
     mockApi.reuploadPinned.mockResolvedValue(ok({ code: 200, message: 'OK' }));
@@ -319,6 +346,90 @@ describe('startMove', () => {
       batchId: BATCH_NEW,
       tagUid: null,
     });
+  });
+});
+
+// Ant counts a chunk a failed or partial PUT stamped on the new batch, though
+// it may never have reached Swarm: only a successful PUT proves delivery.
+describe('moves that were not confirmed', () => {
+  const coverage = () =>
+    mockApi.getStampCoverage.mockResolvedValue(
+      ok({
+        chunks: 9,
+        batches: [
+          { batchID: BATCH_OLD, chunks: 9 },
+          { batchID: BATCH_NEW, chunks: 9 },
+        ],
+        unstamped: 0,
+      })
+    );
+  const undelivered = async () =>
+    Object.fromEntries(
+      (await service.listPinnedUploads()).uploads.map((u) => [u.reference, u.undelivered])
+    );
+
+  test('a partial move marks the batch undelivered until a move to it succeeds', async () => {
+    coverage();
+    mockApi.reuploadPinned
+      .mockResolvedValueOnce(fail(500, 're-upload failed: 2 of 9 chunks not pushed'))
+      .mockResolvedValueOnce(ok({ code: 200, message: 'OK' }));
+    await service.startMove({ references: [REF_A, REF_B], batchId: BATCH_NEW });
+    await flush();
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+
+    // A move of it elsewhere that fails keeps both marks.
+    mockApi.reuploadPinned.mockResolvedValueOnce({ ok: false, status: 0, timedOut: true });
+    await service.startMove({ references: [REF_A], batchId: BATCH_OLD });
+    await flush();
+    expect((await undelivered())[REF_A].sort()).toEqual([BATCH_OLD, BATCH_NEW].sort());
+
+    // The marks survive a restart.
+    service._resetForTest();
+    expect((await undelivered())[REF_A].sort()).toEqual([BATCH_OLD, BATCH_NEW].sort());
+
+    // A successful move to a batch clears that batch's mark only.
+    mockApi.reuploadPinned.mockResolvedValueOnce(ok({ code: 200, message: 'OK' }));
+    await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+    await flush();
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_OLD], [REF_B]: [] });
+  });
+
+  test('an upload is marked before its PUT, so a move cut off keeps the mark', async () => {
+    coverage();
+    mockApi.reuploadPinned.mockImplementation(() => new Promise(() => {}));
+    await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+    await flush();
+    // The app quits here.
+    service._resetForTest();
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+  });
+
+  test('uploads stopped before their turn are not marked', async () => {
+    coverage();
+    mockApi.reuploadPinned.mockResolvedValue(fail(402, 'batch is full'));
+    await service.startMove({ references: [REF_A, REF_B], batchId: BATCH_NEW });
+    await flush();
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+  });
+
+  test('the mark of an upload no longer pinned is dropped', async () => {
+    coverage();
+    mockApi.reuploadPinned.mockResolvedValue(fail(500));
+    await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+    await flush();
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_B] }));
+    expect(await undelivered()).toEqual({ [REF_B]: [] });
+    mockApi.getPins.mockResolvedValue(ok({ references: [REF_A, REF_B] }));
+    expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
+  });
+
+  test('an unreadable record is kept aside, not written over', async () => {
+    coverage();
+    fs.writeFileSync(MARKS_FILE, '{not json');
+    service._resetForTest();
+    expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
+    expect(fs.readFileSync(`${MARKS_FILE}.corrupt`, 'utf-8')).toBe('{not json');
+    fs.rmSync(`${MARKS_FILE}.corrupt`);
   });
 });
 
@@ -334,7 +445,8 @@ describe('describeMoveError', () => {
     [fail(400, 'batch not allowed'), "The batch's relay refused it: batch not allowed"],
     [fail(422), 'The Swarm node cannot stamp with this batch.'],
     [fail(503), 'The Swarm node cannot stamp yet. Try again in a few minutes.'],
-    [fail(502), 'Some of it was not stored again (HTTP 502). Try again.'],
+    [fail(502), 'The Swarm node could not stamp with this batch. Try again in a few minutes.'],
+    [fail(500), 'Some of it was not stored again (HTTP 500). Try again.'],
   ])('%j', (res, text) => {
     expect(service.describeMoveError(res)).toBe(text);
   });

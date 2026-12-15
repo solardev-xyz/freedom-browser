@@ -1347,6 +1347,10 @@ describe('moving uploads to another batch (#1406)', () => {
     expect(texts(card, '.ui-callout__body')).toEqual([
       'No storage pays for these any more, so Swarm may drop them. Move them to a batch to keep them on Swarm.',
     ]);
+    // Upload 2 has no record anywhere: an older node may have stamped it.
+    expect(texts(card, '.stamp-extend-cost')).toEqual([
+      '1 of 2 is not in your publish history, so if an older Swarm node stored it, a batch may still pay for it.',
+    ]);
     button(card, 'Move to a Batch').listeners.click[0]();
     await button(card, 'Move').listeners.click[0]();
     expect(swarmNode.moveUploads).toHaveBeenCalledWith(
@@ -1363,10 +1367,99 @@ describe('moving uploads to another batch (#1406)', () => {
     });
     expect(visible('stamp-unpaid-uploads')).toBe(true);
     const [card] = elements['stamp-unpaid-uploads'].children;
+    // Nothing on record for it, so the card can't be sure.
+    expect(card.children[0].textContent).toBe('Maybe not paid for');
     expect(texts(card, '.ui-callout__body')).toEqual([
-      'No storage pays for these any more, so Swarm may drop them. Buy storage, then move them to it to keep them on Swarm.',
+      'Your Swarm node has no record of storage paying for this, so Swarm may drop it. Buy storage, then move it there to keep it on Swarm.',
+    ]);
+    expect(texts(card, '.stamp-extend-cost')).toEqual([
+      'It is not in your publish history, so if an older Swarm node stored it, a batch may still pay for it.',
     ]);
     expect(button(card, 'Move to a Batch')).toBeUndefined();
+  });
+
+  test('an upload with a history entry and no record still reads as not paid for', async () => {
+    const { elements } = await open({
+      state: needsStorage(),
+      stamps: [],
+      node: node([
+        upload('1', [], { publishedWith: 'd'.repeat(64) }),
+        upload('2', [], { publishedWith: 'd'.repeat(64) }),
+      ]),
+    });
+    const [card] = elements['stamp-unpaid-uploads'].children;
+    expect(card.children[0].textContent).toBe('Not paid for');
+    expect(texts(card, '.ui-callout__body')).toEqual([
+      'No storage pays for these any more, so Swarm may drop them. Buy storage, then move them there to keep them on Swarm.',
+    ]);
+    expect(texts(card, '.stamp-extend-cost')).toEqual([]);
+  });
+
+  // A move that failed part way leaves the chunks it stamped counted on its
+  // batch (Ant counts issued stamps, not delivered chunks), so the counts
+  // read as covered in full. Main reports that batch as undelivered until a
+  // move to it succeeds, and both offers keep the upload.
+  test('a failed move to a batch whose count is full stays on offer from the batch it left', async () => {
+    const swarmNode = node([
+      upload('1', [EXPIRING, LONGER], { undelivered: [LONGER.batchId] }),
+      // Delivered: kept by LONGER, not offered.
+      upload('2', [EXPIRING, LONGER], { undelivered: [] }),
+    ]);
+    const { elements, visible } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const [card] = cards(elements);
+    expect(texts(card, '.stamp-extend-cost')).toEqual([
+      'One upload is stored only with this batch. You can move it to one that lasts longer.',
+    ]);
+    button(card, 'Move Uploads').listeners.click[0]();
+    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111']);
+    // The same batch can be tried again.
+    expect(card.querySelectorAll('ui-field__control')[0].value).toBe(LONGER.batchId);
+    // Still paid for by the expiring batch: not on the Not paid for card.
+    expect(visible('stamp-unpaid-uploads')).toBe(false);
+  });
+
+  test('a failed move stays on the Not paid for card once the batch it left is gone', async () => {
+    const { elements, visible } = await open({
+      state: state(),
+      stamps: [LONGER],
+      node: node([
+        upload('1', [LONGER], { undelivered: [LONGER.batchId], publishedWith: 'd'.repeat(64) }),
+        upload('2', [LONGER]),
+      ]),
+    });
+    expect(visible('stamp-unpaid-uploads')).toBe(true);
+    const [card] = elements['stamp-unpaid-uploads'].children;
+    expect(card.children[0].textContent).toBe('Not paid for');
+    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111']);
+    expect(button(card, 'Move to a Batch')).toBeDefined();
+  });
+
+  test('two live batches that stamped the same half do not hide what an expired one kept', async () => {
+    // Ant counts a chunk stamped by both batches in both.
+    const EXPIRED = { ...EXPIRING, usable: false, expired: true, ttlSeconds: 0 };
+    const half = (b, chunks) => ({ batchId: b.batchId, chunks });
+    const { elements, visible } = await open({
+      state: state(),
+      stamps: [EXPIRED, LONGER, SITE_LONGER],
+      node: node([
+        upload('1', [], {
+          unstamped: 0,
+          batches: [half(LONGER, 5), half(SITE_LONGER, 5), half(EXPIRED, 4)],
+        }),
+        // Two live batches that stamped different halves, nothing else: paid.
+        upload('2', [], {
+          unstamped: 0,
+          batches: [half(LONGER, 5), half(SITE_LONGER, 4)],
+        }),
+      ]),
+    });
+    expect(visible('stamp-unpaid-uploads')).toBe(true);
+    const [card] = elements['stamp-unpaid-uploads'].children;
+    expect(texts(card, '.stamp-move-upload')).toEqual(['11111111…11111111']);
   });
 
   test('uploads only an expired batch stamped count as not paid for, while the node still lists it', async () => {

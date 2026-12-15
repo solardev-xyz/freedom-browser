@@ -17,9 +17,21 @@
  * One move runs at a time, one upload after another. It lives here rather
  * than in the screen, so it outlives the screen, and a window that opens the
  * screen later shows its progress.
+ *
+ * Ant's counts show that a chunk was stamped, not that it was delivered: a
+ * `PUT /stewardship` that failed part way (500 "N of M chunks not pushed",
+ * a timeout, the app quitting) still leaves every chunk it stamped counted
+ * on the new batch. Only a successful `PUT` proves delivery. So each upload
+ * is marked unconfirmed on its target batch before its `PUT`, and the mark
+ * is cleared only when that `PUT` succeeds. The list reports the marks
+ * (`undelivered`), and the screen doesn't count those batches as keeping
+ * the upload, so it keeps offering the move until one succeeds. The marks
+ * are kept on disk, so a restart doesn't hide them.
  */
 
-const { ipcMain } = require('electron');
+const { app, ipcMain } = require('electron');
+const fs = require('fs');
+const path = require('path');
 const log = require('electron-log');
 const antApi = require('./ant-storage-api');
 const { batchIdKey } = require('./swarm-service');
@@ -32,15 +44,104 @@ const BATCH_ID = /^[0-9a-f]{64}$/;
 // The most uploads one move takes.
 const MAX_MOVE = 1000;
 // Answers that mean the batch can't take the stamps, or the node can't
-// stamp at all: the uploads after this one would fail the same way.
-const STOPS_THE_MOVE = new Set([400, 402, 422, 503]);
+// stamp at all (502: its issuer failed): the uploads after this one would
+// fail the same way.
+const STOPS_THE_MOVE = new Set([400, 402, 422, 502, 503]);
+const UNCONFIRMED_FILE = 'swarm-unconfirmed-moves.json';
 
 let job = null;
 let jobCount = 0;
+// reference -> Set of batch IDs a move stamped it with but never confirmed.
+let unconfirmed = null;
 
 function normalizeReference(value) {
   const ref = typeof value === 'string' ? value.trim().toLowerCase() : '';
   return REFERENCE.test(ref) ? ref : null;
+}
+
+function unconfirmedPath() {
+  try {
+    return path.join(app.getPath('userData'), UNCONFIRMED_FILE);
+  } catch {
+    return null;
+  }
+}
+
+function loadUnconfirmed() {
+  if (unconfirmed) return unconfirmed;
+  unconfirmed = new Map();
+  const file = unconfirmedPath();
+  if (!file) return unconfirmed;
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf-8');
+  } catch (err) {
+    if (err.code !== 'ENOENT') log.warn('[RestampService] Cannot read', file, err.message);
+    return unconfirmed;
+  }
+  try {
+    const data = JSON.parse(raw);
+    for (const [ref, ids] of Object.entries(data?.uploads || {})) {
+      const reference = normalizeReference(ref);
+      const batches = (Array.isArray(ids) ? ids : [])
+        .map((id) => (typeof id === 'string' ? batchIdKey(id) : ''))
+        .filter((id) => BATCH_ID.test(id));
+      if (reference && batches.length) unconfirmed.set(reference, new Set(batches));
+    }
+  } catch (err) {
+    // Keep the unreadable file aside rather than writing over it.
+    log.warn('[RestampService] Unreadable', file, err.message);
+    try {
+      fs.renameSync(file, `${file}.corrupt`);
+    } catch {
+      // Written over on the next change, then.
+    }
+  }
+  return unconfirmed;
+}
+
+function saveUnconfirmed() {
+  const file = unconfirmedPath();
+  if (!file) return;
+  const uploads = {};
+  for (const [ref, ids] of unconfirmed) uploads[ref] = [...ids];
+  const temp = `${file}.${process.pid}.tmp`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify({ version: 1, uploads }), 'utf-8');
+    fs.renameSync(temp, file);
+  } catch (err) {
+    log.warn('[RestampService] Cannot save', file, err.message);
+  }
+}
+
+function markUnconfirmed(reference, batchId) {
+  const map = loadUnconfirmed();
+  const ids = map.get(reference) || new Set();
+  if (ids.has(batchId)) return;
+  ids.add(batchId);
+  map.set(reference, ids);
+  saveUnconfirmed();
+}
+
+function clearUnconfirmed(reference, batchId) {
+  const map = loadUnconfirmed();
+  const ids = map.get(reference);
+  if (!ids?.delete(batchId)) return;
+  if (ids.size === 0) map.delete(reference);
+  saveUnconfirmed();
+}
+
+// Forget the marks of uploads that are no longer pinned.
+function pruneUnconfirmed(pinned) {
+  const map = loadUnconfirmed();
+  let changed = false;
+  for (const ref of [...map.keys()]) {
+    if (!pinned.has(ref)) {
+      map.delete(ref);
+      changed = true;
+    }
+  }
+  if (changed) saveUnconfirmed();
 }
 
 /** Each reference's latest finished publish in the history: its name and batch. */
@@ -79,9 +180,11 @@ async function mapLimit(items, limit, fn) {
 /**
  * The node's pinned uploads, each with the batches that stamped its chunks:
  * `{ supported, uploads: [{ reference, name, publishedWith, publishedAt,
- * chunks, unstamped, batches: [{ batchId, chunks }] }] }`. `supported` is
- * false for a node without the stamp counts (Bee, Ant before v0.5.81). An
- * upload whose count failed has `chunks: null`.
+ * chunks, unstamped, batches: [{ batchId, chunks }], undelivered }] }`.
+ * `supported` is false for a node without the stamp counts (Bee, Ant before
+ * v0.5.81). An upload whose count failed has `chunks: null`. `undelivered`
+ * lists the batches a move stamped it with but never confirmed: their counts
+ * don't show the chunks are on Swarm.
  */
 async function listPinnedUploads() {
   const pins = await antApi.getPins();
@@ -94,6 +197,9 @@ async function listPinnedUploads() {
     ),
   ];
   const published = publishesByReference();
+  // Not while a move runs: it marks what it is about to stamp.
+  if (!job || job.finishedAt) pruneUnconfirmed(new Set(refs));
+  const marks = loadUnconfirmed();
   let supported = true;
   const uploads = await mapLimit(refs, COVERAGE_CONCURRENCY, async (reference) => {
     const entry = published.get(reference);
@@ -105,6 +211,7 @@ async function listPinnedUploads() {
       chunks: null,
       unstamped: null,
       batches: [],
+      undelivered: [...(marks.get(reference) || [])],
     };
     if (!supported) return upload;
     const res = await antApi.getStampCoverage(reference);
@@ -147,6 +254,8 @@ function describeMoveError(res) {
       return 'The batch is full, or its relay takes no more uploads.';
     case 422:
       return 'The Swarm node cannot stamp with this batch.';
+    case 502:
+      return 'The Swarm node could not stamp with this batch. Try again in a few minutes.';
     case 503:
       return 'The Swarm node cannot stamp yet. Try again in a few minutes.';
     default:
@@ -183,6 +292,8 @@ async function runMove(current) {
   for (const item of current.items) {
     if (item.state !== 'waiting') continue;
     item.state = 'moving';
+    // Before the PUT: it stamps chunks even when it fails part way.
+    markUnconfirmed(item.reference, current.batchId);
     const tag = await antApi.createTag();
     current.tagUid = tag.ok && Number.isSafeInteger(tag.data?.uid) ? tag.data.uid : null;
     const res = await antApi.reuploadPinned({
@@ -192,6 +303,7 @@ async function runMove(current) {
     });
     current.tagUid = null;
     if (res.ok) {
+      clearUnconfirmed(item.reference, current.batchId);
       item.state = 'done';
       continue;
     }
@@ -318,5 +430,6 @@ module.exports = {
   registerRestampIpc,
   _resetForTest: () => {
     job = null;
+    unconfirmed = null;
   },
 };
