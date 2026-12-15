@@ -475,6 +475,7 @@ const { registerScreenShareIpc } = require('./permissions/screen-share');
 const { registerExternalProtocolIpc } = require('./external-protocol');
 const { registerPopupBlockerIpc } = require('./popup-blocker');
 const { registerSwarmIpc } = require('./swarm/stamp-service');
+const { registerRestampIpc } = require('./swarm/restamp-service');
 const { registerPublishSetupIpc } = require('./swarm/publish-setup-service');
 const { registerBrowsingCreditIpc } = require('./swarm/browsing-credit-service');
 const { registerPublishIpc } = require('./swarm/publish-service');
@@ -710,6 +711,7 @@ async function bootstrap() {
   registerOnchainProvenanceIpc();
   paymentHistory.registerPaymentHistoryIpc();
   registerSwarmIpc();
+  registerRestampIpc();
   registerPublishSetupIpc();
   registerBrowsingCreditIpc();
   registerPublishIpc();
