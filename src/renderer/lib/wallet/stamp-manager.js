@@ -330,6 +330,10 @@ function clearBatchList() {
     unpaidContainer.classList.add('hidden');
   }
   renderUploadsError(null);
+  // Another wallet's uploads, or its answer still on the way, never show
+  // for this one.
+  pinnedUploads = null;
+  uploadsRequestId += 1;
   batchCount = null;
   renderedSignature = null;
   refreshing = false;

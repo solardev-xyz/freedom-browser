@@ -283,6 +283,20 @@ function readPinList(res) {
 const PIN_LIST_UNREADABLE = "The Swarm node's list of your uploads could not be read. Try again.";
 
 /**
+ * A sentence for a failed read of the node (its pins, its batches): what
+ * the transport knows, or the status. Not describeAntError's, which reads
+ * a status as the outcome of a purchase or a transaction (#1520).
+ */
+function describeReadError(res, what) {
+  if (res?.notSent) return 'The Swarm node is not running.';
+  if (res?.timedOut) return 'The Swarm node did not answer in time.';
+  if (res?.unreachable || !res?.status) return 'Cannot reach the Swarm node.';
+  return `The Swarm node did not give ${what} (HTTP ${res.status}${
+    res.message ? `: ${res.message}` : ''
+  }). Try again.`;
+}
+
+/**
  * The node's pinned uploads, each with the batches that stamped its chunks:
  * `{ supported, uploads: [{ reference, name, publishedWith, publishedAt,
  * chunks, unstamped, batches: [{ batchId, chunks }], undelivered }] }`.
@@ -297,7 +311,7 @@ async function listPinnedUploads() {
   const movesBefore = jobCount;
   const moveRunning = Boolean(job && !job.finishedAt);
   const [pins, node] = await Promise.all([antApi.getPins(), currentNodeOverlay()]);
-  if (!pins.ok) throw new Error(antApi.describeAntError(pins, 'Listing your uploads'));
+  if (!pins.ok) throw new Error(describeReadError(pins, 'the list of your uploads'));
   const list = readPinList(pins);
   if (!list) throw new Error(PIN_LIST_UNREADABLE);
   const { refs } = list;
@@ -457,7 +471,12 @@ async function startMove({ references, batchId } = {}) {
     currentNodeOverlay(),
   ]);
   if (!stamps.ok || !pins.ok) {
-    return { ok: false, error: antApi.describeAntError(stamps.ok ? pins : stamps) };
+    return {
+      ok: false,
+      error: stamps.ok
+        ? describeReadError(pins, 'the list of your uploads')
+        : describeReadError(stamps, 'its batches'),
+    };
   }
   const batch = (Array.isArray(stamps.data?.stamps) ? stamps.data.stamps : []).find(
     (entry) => batchIdKey(entry?.batchID) === target

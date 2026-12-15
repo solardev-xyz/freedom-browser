@@ -201,6 +201,26 @@ describe('listPinnedUploads', () => {
     await expect(service.listPinnedUploads()).rejects.toThrow('The Swarm node is not running.');
   });
 
+  test('a failed pin list says what the read got, not what a purchase would mean (#1520)', async () => {
+    mockApi.getPins.mockResolvedValueOnce(fail(504));
+    await expect(service.listPinnedUploads()).rejects.toThrow(
+      'The Swarm node did not give the list of your uploads (HTTP 504). Try again.'
+    );
+    mockApi.getPins.mockResolvedValueOnce(fail(501, 'not implemented'));
+    await expect(service.listPinnedUploads()).rejects.toThrow(
+      'The Swarm node did not give the list of your uploads (HTTP 501: not implemented). Try again.'
+    );
+    mockApi.getPins.mockResolvedValueOnce({ ok: false, status: 0, timedOut: true });
+    await expect(service.listPinnedUploads()).rejects.toThrow(
+      'The Swarm node did not answer in time.'
+    );
+    mockApi.getStamps.mockResolvedValueOnce(fail(503));
+    await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
+      ok: false,
+      error: 'The Swarm node did not give its batches (HTTP 503). Try again.',
+    });
+  });
+
   test('an answer that is no pin list is an error, not "nothing pinned" (#1520)', async () => {
     for (const data of [{}, null, { references: 'x' }]) {
       mockApi.getPins.mockResolvedValueOnce(ok(data));
@@ -260,9 +280,7 @@ describe('startMove', () => {
 
   test('refuses to move when the pin list cannot be read (#1520)', async () => {
     mockApi.getPins.mockResolvedValue(ok({}));
-    await expect(
-      service.startMove({ references: [REF_A], batchId: BATCH_NEW })
-    ).resolves.toEqual({
+    await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
       ok: false,
       error: "The Swarm node's list of your uploads could not be read. Try again.",
     });
@@ -468,9 +486,7 @@ describe('moves that were not confirmed', () => {
     // The old list reads the pins before REF_A is pinned, and its answer
     // comes only after a move of REF_A has failed part way.
     let answerPins;
-    mockApi.getPins.mockImplementationOnce(
-      () => new Promise((resolve) => (answerPins = resolve))
-    );
+    mockApi.getPins.mockImplementationOnce(() => new Promise((resolve) => (answerPins = resolve)));
     const oldList = service.listPinnedUploads();
     await flush();
     mockApi.reuploadPinned.mockResolvedValueOnce(
