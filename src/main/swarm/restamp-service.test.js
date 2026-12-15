@@ -201,6 +201,16 @@ describe('listPinnedUploads', () => {
     await expect(service.listPinnedUploads()).rejects.toThrow('The Swarm node is not running.');
   });
 
+  test('an answer that is no pin list is an error, not "nothing pinned" (#1520)', async () => {
+    for (const data of [{}, null, { references: 'x' }]) {
+      mockApi.getPins.mockResolvedValueOnce(ok(data));
+      await expect(service.listPinnedUploads()).rejects.toThrow(
+        "The Swarm node's list of your uploads could not be read."
+      );
+    }
+    expect(mockApi.getStampCoverage).not.toHaveBeenCalled();
+  });
+
   test('a history that cannot be read leaves the uploads unnamed', async () => {
     mockEntries.mockImplementation(() => {
       throw new Error('database locked');
@@ -246,6 +256,17 @@ describe('startMove', () => {
       ok: false,
       error: 'Some of these uploads are no longer on this device.',
     });
+  });
+
+  test('refuses to move when the pin list cannot be read (#1520)', async () => {
+    mockApi.getPins.mockResolvedValue(ok({}));
+    await expect(
+      service.startMove({ references: [REF_A], batchId: BATCH_NEW })
+    ).resolves.toEqual({
+      ok: false,
+      error: "The Swarm node's list of your uploads could not be read. Try again.",
+    });
+    expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
   });
 
   test('moves each upload in turn, with a tag that reports its progress', async () => {
@@ -426,6 +447,40 @@ describe('moves that were not confirmed', () => {
     expect(await undelivered()).toEqual({ [REF_B]: [] });
     mockApi.getPins.mockResolvedValue(ok({ references: [REF_A, REF_B] }));
     expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
+  });
+
+  test('a pin list the node did not send whole prunes nothing (#1520)', async () => {
+    coverage();
+    mockApi.reuploadPinned.mockResolvedValue(fail(500));
+    await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+    await flush();
+    // No list at all: the listing fails, and the mark stays.
+    mockApi.getPins.mockResolvedValueOnce(ok({}));
+    await expect(service.listPinnedUploads()).rejects.toThrow('could not be read');
+    // A list with an entry it can't read: the others show, the mark stays.
+    mockApi.getPins.mockResolvedValueOnce(ok({ references: [REF_B, 'not-a-ref'] }));
+    expect(await undelivered()).toEqual({ [REF_B]: [] });
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+  });
+
+  test("a list read while a move ran doesn't prune that move's marks", async () => {
+    coverage();
+    // The old list reads the pins before REF_A is pinned, and its answer
+    // comes only after a move of REF_A has failed part way.
+    let answerPins;
+    mockApi.getPins.mockImplementationOnce(
+      () => new Promise((resolve) => (answerPins = resolve))
+    );
+    const oldList = service.listPinnedUploads();
+    await flush();
+    mockApi.reuploadPinned.mockResolvedValueOnce(
+      fail(500, 're-upload failed: 1 of 9 chunks not pushed')
+    );
+    await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+    await flush();
+    answerPins(ok({ references: [REF_B] }));
+    await oldList;
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
   });
 
   test('an unreadable record is kept aside, not written over, each under its own name', async () => {
