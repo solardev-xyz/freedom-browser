@@ -55,6 +55,7 @@ import {
   updateTabFavicon,
   isSameFaviconSite,
   setTabLoading,
+  holdChromeLoad,
   getTabs,
   getTabById,
   getTabIdForWebview,
@@ -1286,6 +1287,7 @@ const startBzzNavigationWithProbe = (webview, target, navState, displayUrl, opti
   const probeTabId = getTabIdForWebview(webview);
 
   setLoading(true, probeTabId);
+  const releaseProbeHold = holdChromeLoad(probeTabId);
   navState.isWebviewLoading = true;
   if (isActiveTab(probeTabId)) {
     setReloadState('stop');
@@ -1422,7 +1424,8 @@ const startBzzNavigationWithProbe = (webview, target, navState, displayUrl, opti
           streak: continuesRetryStreak ? 1 : null,
         })
       );
-    });
+    })
+    .finally(releaseProbeHold);
 };
 
 // `freedom://<page>[/<sub-path>]` (e.g. freedom://settings/appearance), the
@@ -1752,6 +1755,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
       // promise settles.
       const capturedTabId = getTabIdForWebview(capturedWebview);
       setLoading(true, capturedTabId);
+      const releaseResolveHold = holdChromeLoad(capturedTabId);
       // Show the legacy view-source ENS placeholder while resolution is in
       // flight. Once we know the resolved transport we update the address
       // bar to the transport-aware form (e.g. `view-source:bzz://name.eth`).
@@ -1765,6 +1769,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
       );
       resolveName(ens.name)
         .then((result) => {
+          releaseResolveHold();
           setLoading(false, capturedTabId);
           if (!result || result.type !== 'ok') {
             if (isActiveTab(capturedTabId)) {
@@ -1804,6 +1809,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
           capturedWebview.loadURL(loadUrl);
         })
         .catch((err) => {
+          releaseResolveHold();
           setLoading(false, capturedTabId);
           if (isActiveTab(capturedTabId)) {
             alert(`${systemLabel} resolution error: ${err.message}`);
@@ -1932,6 +1938,9 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     // our feet.
     const assertedTransport = ens.assertedTransport;
     setLoading(true, capturedTabId);
+    // Held until the name settles: a routed-away internal-page open from
+    // this tab's page must not clear a spinner the chrome still owns (#1493).
+    const releaseResolveHold = holdChromeLoad(capturedTabId);
     // Show the user what's being loaded immediately so the address bar
     // doesn't stall on the previous URL (or stay empty in a new tab) for
     // the 100ms–1s+ ENS roundtrip. The post-resolution recursive
@@ -1954,6 +1963,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     };
     resolveName(ens.name)
       .then((result) => {
+        releaseResolveHold();
         setLoading(false, capturedTabId);
         if (!result) {
           failEnsResolution(
@@ -2098,6 +2108,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
         loadTarget(targetUri, displayOverride || transportDisplay, capturedWebview, innerOptions);
       })
       .catch((err) => {
+        releaseResolveHold();
         setLoading(false, capturedTabId);
         console.error('ENS resolution error', err);
         // Suppress the modal alert when the originating tab isn't in the
