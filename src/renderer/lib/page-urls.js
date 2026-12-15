@@ -29,6 +29,11 @@ export const errorUrlBase = internalPageUrl('error.html');
 
 export const isErrorPageUrl = (url) => matchesInternalPage(url, errorUrlBase);
 
+// The Tor window's start page, which also shows the notice for a page load
+// held back until Tor is connected (#473, #1497).
+export const torPageUrlBase = internalPageUrl('tor.html');
+export const isTorPageUrl = (url) => matchesInternalPage(url, torPageUrlBase);
+
 // True for the shell's own home page, anchored to its resolved
 // `file:///…/pages/home.html` base like every other chrome-page test above —
 // never an `endsWith('/pages/home.html')` substring, which any external site

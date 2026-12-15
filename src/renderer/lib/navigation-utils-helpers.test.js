@@ -487,4 +487,33 @@ describe('navigation-utils extracted helpers', () => {
       mod.getOriginalUrlFromErrorPage('file:///app/pages/error.html.evil?url=https%3A%2F%2Fa.test')
     ).toBeNull();
   });
+
+  // #1497: a Tor window's "waiting for Tor" notice names the page it waits
+  // for, and the address bar keeps that page, not the start page's emptiness.
+  test("a Tor window's notice stands for the page it waits for", async () => {
+    const mod = await loadNavigationUtils({ tor: 'tor.html', settings: 'settings.html' });
+    const notice = 'file:///app/pages/tor.html?url=https%3A%2F%2Fcheck.torproject.org%2F#offline';
+    expect(mod.getHeldUrlFromTorNotice(notice)).toBe('https://check.torproject.org/');
+    // The plain Tor page is the window's start page, and stands for nothing.
+    expect(mod.getHeldUrlFromTorNotice('file:///app/pages/tor.html')).toBeNull();
+    expect(mod.getHeldUrlFromTorNotice('file:///app/pages/tor.html#offline')).toBeNull();
+    // Only the shell's own Tor page counts (#235).
+    expect(
+      mod.getHeldUrlFromTorNotice('https://evil.test/pages/tor.html?url=https%3A%2F%2Fa.test')
+    ).toBeNull();
+    expect(
+      mod.getHeldUrlFromTorNotice('file:///app/pages/tor.html.evil?url=https%3A%2F%2Fa.test')
+    ).toBeNull();
+
+    const common = {
+      bzzRoutePrefix: 'http://127.0.0.1:1633/bzz/',
+      homeUrlNormalized: 'file:///app/pages/home.html',
+    };
+    // Switching back to the waiting tab restores the page it waits for.
+    expect(mod.deriveSwitchedTabDisplay({ url: notice, ...common })).toBe(
+      'https://check.torproject.org/'
+    );
+    // The start page itself still shows an empty address bar.
+    expect(mod.deriveSwitchedTabDisplay({ url: 'file:///app/pages/tor.html', ...common })).toBe('');
+  });
 });
