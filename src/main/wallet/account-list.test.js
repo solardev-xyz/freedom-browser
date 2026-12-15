@@ -120,6 +120,10 @@ describe('parseAccountList', () => {
     ...overrides,
   });
 
+  test('reads a file saved with a UTF-8 byte-order mark', () => {
+    expect(parseAccountList(`\uFEFF${listText(valid)}`)).toEqual(valid);
+  });
+
   // Each account's own rule is the core's (accounts.preview_import): main
   // sends what the file has of the members the core reads, nothing more.
   test("passes each account's known members as the file has them, and no other", () => {
@@ -204,6 +208,19 @@ describe('the dialogs and the import session', () => {
     // No window: the options are the only argument.
     expect(mockDialog.showSaveDialog.mock.calls[0]).toHaveLength(1);
     expect(fs.readdirSync(tmpDir)).toEqual([]);
+  });
+
+  test('opens a list a Windows editor saved with a byte-order mark', async () => {
+    const accounts = [
+      { type: 'mnemonic', name: 'Renamed', address: MAIN, path: "m/44'/60'/0'/0/0" },
+    ];
+    pick(writeList('edited.json', `\uFEFF${listText(accounts)}`));
+    mockIdentityManager.previewAccountListImport.mockResolvedValue([]);
+    await expect(openAccountList(win)).resolves.toMatchObject({
+      fileName: 'edited.json',
+      count: 1,
+    });
+    expect(mockIdentityManager.previewAccountListImport).toHaveBeenLastCalledWith(accounts);
   });
 
   test('open canceled starts no session', async () => {
