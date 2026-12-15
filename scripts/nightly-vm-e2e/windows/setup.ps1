@@ -57,6 +57,15 @@ Set-ItemProperty $winlogon AutoAdminLogon '1'
 Set-ItemProperty $winlogon DefaultUserName 'tester'
 Set-ItemProperty $winlogon DefaultPassword (Get-Content "$cd\password" -Raw).Trim()
 Remove-ItemProperty $winlogon AutoLogonCount -ErrorAction SilentlyContinue
+# Windows expires local passwords after 42 days by default. Auto-logon then
+# fails at boot, no session starts and every run times out (#1167).
+Set-LocalUser tester -PasswordNeverExpires $true
+# A native command's exit code is outside $ErrorActionPreference, so check it.
+# cmd merges stderr itself: PowerShell 5.1's own 2>&1 would turn it into a
+# terminating error under 'Stop'. Only warn: PasswordNeverExpires above is
+# what keeps auto-logon working.
+$out = cmd /c 'net accounts /maxpwage:unlimited 2>&1'
+if ($LASTEXITCODE -ne 0) { Write-Warning "net accounts /maxpwage:unlimited exited ${LASTEXITCODE}: $out" }
 powercfg /change monitor-timeout-ac 0
 powercfg /change standby-timeout-ac 0
 powercfg /change hibernate-timeout-ac 0
