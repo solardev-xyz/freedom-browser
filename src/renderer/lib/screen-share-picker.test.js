@@ -244,6 +244,42 @@ describe('screen-share picker', () => {
     expect(api.respond).toHaveBeenCalledTimes(1);
   });
 
+  // Main's favicon cache has no icon for an internal page (#1494): the row
+  // shows the icon this window's tab strip does, a `data:` image only.
+  test("a tab row without a cached icon shows its tab's own icon from this window", async () => {
+    const GEAR = 'data:image/svg+xml;base64,PHN2Zy8+';
+    mockTabs = [
+      { webview: { getWebContentsId: () => 7 }, favicon: GEAR },
+      { webview: { getWebContentsId: () => 8 }, favicon: 'https://site.example/favicon.ico' },
+    ];
+    api.listSources.mockImplementation(() =>
+      Promise.resolve({
+        sources: [
+          {
+            kind: 'tab',
+            id: 'tab:7',
+            name: 'Settings',
+            detail: 'freedom://settings',
+            favicon: null,
+          },
+          { kind: 'tab', id: 'tab:8', name: 'Site', detail: 'site.example', favicon: null },
+          { kind: 'tab', id: 'tab:9', name: 'Elsewhere', detail: 'other.example', favicon: null },
+        ],
+      })
+    );
+    open({ id: 1, guestId: 1, origin: 'https://a.example' });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const rows = els['screen-share-pane'].querySelectorAll('.ui-list-row');
+    expect(rows).toHaveLength(3);
+    const icons = rows.map(
+      (row) => row.querySelector('.screen-share-picker__favicon')?.src ?? null
+    );
+    // A remote URL is never shown, and a tab of another window keeps the globe.
+    expect(icons).toEqual([GEAR, null, null]);
+  });
+
   test('a picker main withdraws is dropped, held or shown, unanswered', () => {
     open({ id: 1, guestId: 1, origin: 'https://a.example' });
     open({ id: 2, guestId: 2, origin: 'https://b.example' });
