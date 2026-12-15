@@ -452,6 +452,66 @@ describe('moves that were not confirmed', () => {
     for (const name of asides()) fs.rmSync(path.join(mockUserData, name));
   });
 
+  describe('a record that cannot be saved or read (#1521)', () => {
+    const fileError = (code) => Object.assign(new Error(code), { code });
+    afterEach(() => jest.restoreAllMocks());
+
+    test('a move whose mark cannot be saved sends no PUT, and says why', async () => {
+      coverage();
+      jest.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+        throw fileError('ENOSPC');
+      });
+      await service.startMove({ references: [REF_A, REF_B], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+      const status = await service.getMoveStatus();
+      expect(status.items.map((item) => item.state)).toEqual(['failed', 'failed']);
+      expect(status.items[0].error).toContain("couldn't save a record of this move");
+      // Nothing counts as marked that the file doesn't hold.
+      expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
+
+      // The retry saves its mark before its PUT, though the failed one was
+      // once in memory.
+      mockApi.reuploadPinned.mockImplementation(async ({ reference }) => {
+        expect(JSON.parse(fs.readFileSync(MARKS_FILE, 'utf-8')).uploads[reference]).toEqual([
+          { batchId: BATCH_NEW, nodes: [NODE_BUNDLED] },
+        ]);
+        return fail(500, 're-upload failed: 1 of 9 chunks not pushed');
+      });
+      await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).toHaveBeenCalledTimes(1);
+      service._resetForTest();
+      expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+    });
+
+    test('a record that cannot be read fails the list, and is read again next time', async () => {
+      coverage();
+      mockApi.reuploadPinned.mockResolvedValue(fail(500));
+      await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+      await flush();
+      service._resetForTest();
+
+      const read = fs.readFileSync;
+      const spy = jest.spyOn(fs, 'readFileSync').mockImplementation((file, ...rest) => {
+        if (file === MARKS_FILE) throw fileError('EIO');
+        return read(file, ...rest);
+      });
+      await expect(service.listPinnedUploads()).rejects.toThrow(
+        "Freedom couldn't read its record of moves that didn't finish."
+      );
+      // A move can't record its mark either, so it starts no PUT, and the
+      // file keeps the mark it couldn't read.
+      mockApi.reuploadPinned.mockClear();
+      await service.startMove({ references: [REF_B], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+
+      spy.mockRestore();
+      expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+    });
+  });
+
   test('a temp file a killed save left behind is removed on the next start', async () => {
     coverage();
     const leftover = `${MARKS_FILE}.4242.tmp`;

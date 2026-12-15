@@ -58,6 +58,8 @@ const MAX_MOVE = 1000;
 // fail the same way.
 const STOPS_THE_MOVE = new Set([400, 402, 422, 502, 503]);
 const UNCONFIRMED_FILE = 'swarm-unconfirmed-moves.json';
+const RECORD_NOT_SAVED =
+  "Freedom couldn't save a record of this move on this device, so it didn't start it. Make sure the disk has free space, then try again.";
 
 let job = null;
 let jobCount = 0;
@@ -103,19 +105,31 @@ function unconfirmedPath() {
   }
 }
 
+// The record couldn't be read (#1521): not the same as an empty one.
+const RECORD_UNREADABLE =
+  "Freedom couldn't read its record of moves that didn't finish. Try again.";
+
+/**
+ * The marks, read from the file once and kept. Only a missing file is an
+ * empty record: another read error throws, and nothing is kept, so the next
+ * call reads the file again and no save writes over marks it never read
+ * (#1521).
+ */
 function loadUnconfirmed() {
   if (unconfirmed) return unconfirmed;
-  unconfirmed = new Map();
+  const marks = new Map();
   const file = unconfirmedPath();
-  if (!file) return unconfirmed;
+  if (!file) return (unconfirmed = marks);
   sweepTempFiles(file);
   let raw;
   try {
     raw = fs.readFileSync(file, 'utf-8');
   } catch (err) {
-    if (err.code !== 'ENOENT') log.warn('[RestampService] Cannot read', file, err.message);
-    return unconfirmed;
+    if (err.code === 'ENOENT') return (unconfirmed = marks);
+    log.warn('[RestampService] Cannot read', file, err.message);
+    throw new Error(RECORD_UNREADABLE, { cause: err });
   }
+  unconfirmed = marks;
   try {
     const data = JSON.parse(raw);
     for (const [ref, marks] of Object.entries(data?.uploads || {})) {
@@ -167,9 +181,15 @@ function sweepTempFiles(file) {
   }
 }
 
+/**
+ * Write the marks to the file; whether it took. When it didn't, the marks
+ * kept in memory are dropped, so the next call reads the file, which the
+ * failed save left as it was, and no change it didn't hold counts as made
+ * (#1521).
+ */
 function saveUnconfirmed() {
   const file = unconfirmedPath();
-  if (!file) return;
+  if (!file) return true;
   const uploads = {};
   for (const [ref, batches] of unconfirmed) {
     uploads[ref] = [...batches].map(([batchId, nodes]) => ({ batchId, nodes: [...nodes] }));
@@ -178,29 +198,44 @@ function saveUnconfirmed() {
   try {
     fs.writeFileSync(temp, JSON.stringify({ version: 2, uploads }), 'utf-8');
     fs.renameSync(temp, file);
+    return true;
   } catch (err) {
     log.warn('[RestampService] Cannot save', file, err.message);
+    unconfirmed = null;
     try {
       fs.unlinkSync(temp);
     } catch {
       // Not written, or swept on the next start.
     }
+    return false;
   }
 }
 
+/** Mark an upload unconfirmed on a batch; whether the mark is on disk. */
 function markUnconfirmed(reference, batchId, node) {
-  const map = loadUnconfirmed();
+  let map;
+  try {
+    map = loadUnconfirmed();
+  } catch {
+    return false;
+  }
   const ids = map.get(reference) || new Map();
   const nodes = ids.get(batchId) || new Set();
-  if (nodes.has(node)) return;
+  if (nodes.has(node)) return true;
   nodes.add(node);
   ids.set(batchId, nodes);
   map.set(reference, ids);
-  saveUnconfirmed();
+  return saveUnconfirmed();
 }
 
 function clearUnconfirmed(reference, batchId, node) {
-  const map = loadUnconfirmed();
+  let map;
+  try {
+    map = loadUnconfirmed();
+  } catch {
+    // The mark stays: the upload keeps its offer until a later move clears it.
+    return;
+  }
   const nodes = map.get(reference)?.get(batchId);
   if (!nodes) return;
   // A move that succeeds on one node doesn't deliver what another stamped;
@@ -384,8 +419,19 @@ async function runMove(current) {
   for (const item of current.items) {
     if (item.state !== 'waiting') continue;
     item.state = 'moving';
-    // Before the PUT: it stamps chunks even when it fails part way.
-    markUnconfirmed(item.reference, current.batchId, current.node);
+    // Before the PUT: it stamps chunks even when it fails part way. Without
+    // the mark on disk, a PUT that failed part way would read as delivered
+    // after a restart, so none goes (#1521), and the rest would fail the
+    // same way.
+    if (!markUnconfirmed(item.reference, current.batchId, current.node)) {
+      for (const rest of current.items) {
+        if (rest.state === 'waiting' || rest === item) {
+          rest.state = 'failed';
+          rest.error = RECORD_NOT_SAVED;
+        }
+      }
+      break;
+    }
     const tag = await antApi.createTag();
     current.tagUid = tag.ok && Number.isSafeInteger(tag.data?.uid) ? tag.data.uid : null;
     const res = await antApi.reuploadPinned({
