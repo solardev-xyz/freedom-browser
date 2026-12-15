@@ -1309,7 +1309,6 @@ describe('moving uploads to another batch (#1406)', () => {
     expect(button(card, 'Move Uploads').disabled).toBe(true);
   });
 
-
   test('more uploads than one move takes move in groups, the rest offered again (#1522)', async () => {
     const many = Array.from({ length: 1001 }, (_, i) => ({
       ...upload('0', [EXPIRING]),
@@ -1340,6 +1339,37 @@ describe('moving uploads to another batch (#1406)', () => {
     const [references, batchId] = swarmNode.moveUploads.mock.calls[0];
     expect(batchId).toBe(LONGER.batchId);
     expect(references).toEqual(many.slice(0, 1000).map((u) => u.reference));
+  });
+
+  test('past the limit, a form takes the uploads tried least first (#1522)', async () => {
+    const many = Array.from({ length: 1001 }, (_, i) => ({
+      ...upload('0', [EXPIRING]),
+      reference: i.toString(16).padStart(64, '0'),
+    }));
+    // Each move starts, and every upload in it fails and stays on offer.
+    const swarmNode = node(many, {
+      moveUploads: jest.fn().mockResolvedValue({ ok: true, status: null }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const move = async () => {
+      const [card] = cards(elements);
+      button(card, 'Move Uploads').listeners.click[0]();
+      await button(card, 'Move').listeners.click[0]();
+      await flush();
+      return swarmNode.moveUploads.mock.calls.at(-1)[0];
+    };
+    const first = await move();
+    expect(first).toEqual(many.slice(0, 1000).map((u) => u.reference));
+    // The one the first group left out goes first in the next, then those
+    // tried once, in the list's order.
+    const second = await move();
+    expect(second).toHaveLength(1000);
+    expect(second[0]).toBe(many[1000].reference);
+    expect(second.slice(1)).toEqual(many.slice(0, 999).map((u) => u.reference));
   });
   test('a refused move says why in the form', async () => {
     const swarmNode = node([upload('1', [EXPIRING])], {
@@ -1574,6 +1604,71 @@ describe('moving uploads to another batch (#1406)', () => {
     expect(texts(failed.elements['stamp-move-status'], '.ui-callout__body')).toEqual([
       'Moved 1 of 2 uploads to ffffffff…ffffffff. Not moved: 22222222…22222222. The batch is full, or its relay takes no more uploads.',
     ]);
+  });
+
+  test('a finished move offers nothing until the uploads are read again (#1522)', async () => {
+    jest.useFakeTimers();
+    try {
+      const running = {
+        id: 5,
+        batchId: LONGER.batchId,
+        finishedAt: null,
+        items: [{ reference: '1'.repeat(64), name: null, state: 'moving', error: null }],
+        progress: null,
+      };
+      let answerUploads;
+      const swarmNode = node([], {
+        getPinnedUploads: jest
+          .fn()
+          .mockResolvedValueOnce({
+            success: true,
+            supported: true,
+            uploads: [upload('1', [EXPIRING]), upload('2', [EXPIRING])],
+          })
+          .mockImplementationOnce(() => new Promise((resolve) => (answerUploads = resolve))),
+        getMoveStatus: jest
+          .fn()
+          .mockResolvedValueOnce({ success: true, status: running })
+          .mockResolvedValue({
+            success: true,
+            status: {
+              ...running,
+              finishedAt: Date.now(),
+              items: [{ ...running.items[0], state: 'done' }],
+            },
+          }),
+        moveUploads: jest.fn().mockResolvedValue({ ok: true, status: null }),
+      });
+      const { elements } = await open({
+        state: state(),
+        stamps: [EXPIRING, LONGER],
+        node: swarmNode,
+      });
+      expect(button(cards(elements)[0], 'Move Uploads').disabled).toBe(true);
+
+      // The move finishes; the uploads read before it are dropped, so there
+      // is no offer to open until they are read again.
+      jest.advanceTimersByTime(1500);
+      await flush();
+      await flush();
+      expect(button(cards(elements)[0], 'Move Uploads')).toBeUndefined();
+
+      // Read again: only what still needs moving is offered.
+      answerUploads({
+        success: true,
+        supported: true,
+        uploads: [upload('1', [EXPIRING, LONGER]), upload('2', [EXPIRING])],
+      });
+      await flush();
+      const [card] = cards(elements);
+      button(card, 'Move Uploads').listeners.click[0]();
+      expect(texts(card, '.stamp-extend-heading')).toEqual(['Move 1 upload to another batch']);
+      await button(card, 'Move').listeners.click[0]();
+      await flush();
+      expect(swarmNode.moveUploads).toHaveBeenCalledWith(['2'.repeat(64)], LONGER.batchId);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('when a running move finishes, the list and the uploads are read again', async () => {

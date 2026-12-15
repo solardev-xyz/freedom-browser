@@ -45,6 +45,10 @@ const LISTED_UPLOADS = 5;
 // The most uploads one move takes (restamp-service.js's MAX_MOVE). More move
 // in groups: the rest are offered again once a move is done (#1522).
 const MAX_MOVE_UPLOADS = 1000;
+// How many moves this window sent each upload in: over the limit, a form
+// takes those tried least first, so a group that keeps failing doesn't keep
+// the rest from ever being tried (#1522).
+const moveAttempts = new Map();
 
 // DOM references
 let stampManagerScreen;
@@ -1051,7 +1055,7 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
 
   const heading = document.createElement('div');
   heading.className = 'stamp-extend-heading';
-  const moving = uploads.slice(0, MAX_MOVE_UPLOADS);
+  const moving = groupToMove(uploads);
   heading.textContent =
     moving.length < uploads.length
       ? `Move ${moving.length} of ${countUploads(uploads.length)} to another batch`
@@ -1132,6 +1136,14 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
   setActionsLive(actionsLive);
 }
 
+// The uploads one move takes: all of them, or past the limit the ones tried
+// least, in the list's order among equals.
+function groupToMove(uploads) {
+  if (uploads.length <= MAX_MOVE_UPLOADS) return uploads;
+  const tries = (upload) => moveAttempts.get(upload.reference) || 0;
+  return [...uploads].sort((a, b) => tries(a) - tries(b)).slice(0, MAX_MOVE_UPLOADS);
+}
+
 // Asks main to start the move; an error to show, or null once it runs.
 async function requestMove(references, batchId) {
   let result;
@@ -1141,6 +1153,9 @@ async function requestMove(references, batchId) {
     result = { ok: false, error: err.message };
   }
   if (!result?.ok) return result?.error || 'Could not start the move.';
+  for (const reference of references) {
+    moveAttempts.set(reference, (moveAttempts.get(reference) || 0) + 1);
+  }
   moveStatus = result.status || null;
   if (isOpen) {
     renderMoveStatus();
@@ -1167,9 +1182,21 @@ async function readMoveStatus() {
     scheduleMovePoll();
   } else if (wasRunning && moveStatus?.id === runningId) {
     // Just finished: the batches' stamp counts and what each keeps changed.
+    // The uploads read before say nothing of what needs moving now, so no
+    // offer or open form works from them, nor from a list read meanwhile,
+    // until the list is read again: a form opened in between would send the
+    // group just moved (#1522).
+    pinnedUploads = null;
+    uploadsRequestId += 1;
+    closeMoveForms();
     renderUploads();
     loadBatchList();
   }
+}
+
+function closeMoveForms() {
+  for (const { slot } of moveSlots.values()) slot.dataset.formOpen = '';
+  unpaidFormOpen = false;
 }
 
 function scheduleMovePoll() {
