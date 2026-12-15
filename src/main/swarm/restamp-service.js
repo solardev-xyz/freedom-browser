@@ -428,7 +428,10 @@ async function startMove({ references, batchId } = {}) {
   const target = typeof batchId === 'string' ? batchIdKey(batchId) : '';
   if (!BATCH_ID.test(target)) return { ok: false, error: 'Pick a batch to move them to.' };
   const refs = [...new Set((Array.isArray(references) ? references : []).map(normalizeReference))];
-  if (refs.length === 0 || refs.includes(null) || refs.length > MAX_MOVE) {
+  if (refs.length > MAX_MOVE) {
+    return { ok: false, error: `A move takes at most ${MAX_MOVE} uploads.` };
+  }
+  if (refs.length === 0 || refs.includes(null)) {
     return { ok: false, error: 'Nothing to move.' };
   }
 

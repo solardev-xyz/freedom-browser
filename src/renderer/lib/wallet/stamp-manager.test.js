@@ -1309,6 +1309,38 @@ describe('moving uploads to another batch (#1406)', () => {
     expect(button(card, 'Move Uploads').disabled).toBe(true);
   });
 
+
+  test('more uploads than one move takes move in groups, the rest offered again (#1522)', async () => {
+    const many = Array.from({ length: 1001 }, (_, i) => ({
+      ...upload('0', [EXPIRING]),
+      reference: i.toString(16).padStart(64, '0'),
+    }));
+    const swarmNode = node(many, {
+      moveUploads: jest.fn().mockResolvedValue({ ok: false, error: 'stop here' }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const [card] = cards(elements);
+    expect(texts(card, '.stamp-extend-cost')).toEqual([
+      '1001 uploads are stored only with this batch. You can move them to one that lasts longer.',
+    ]);
+    button(card, 'Move Uploads').listeners.click[0]();
+    expect(texts(card, '.stamp-extend-heading')).toEqual([
+      'Move 1000 of 1001 uploads to another batch',
+    ]);
+    expect(texts(card, '.stamp-move-upload').at(-1)).toBe('and 995 more');
+    expect(texts(card, '.stamp-extend-cost').at(-1)).toContain(
+      'A move takes up to 1000 at a time; the other one is offered again once this one is done.'
+    );
+    await button(card, 'Move').listeners.click[0]();
+    await flush();
+    const [references, batchId] = swarmNode.moveUploads.mock.calls[0];
+    expect(batchId).toBe(LONGER.batchId);
+    expect(references).toEqual(many.slice(0, 1000).map((u) => u.reference));
+  });
   test('a refused move says why in the form', async () => {
     const swarmNode = node([upload('1', [EXPIRING])], {
       moveUploads: jest

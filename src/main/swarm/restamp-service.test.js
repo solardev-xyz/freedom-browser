@@ -220,6 +220,14 @@ describe('startMove', () => {
       { references: [REF_A, 'xyz'], batchId: BATCH_NEW },
       'Nothing to move.',
     ],
+    [
+      'more uploads than one move takes (#1522)',
+      {
+        references: Array.from({ length: 1001 }, (_, i) => i.toString(16).padStart(64, '0')),
+        batchId: BATCH_NEW,
+      },
+      'A move takes at most 1000 uploads.',
+    ],
   ])('refuses %s', async (_label, request, error) => {
     await expect(service.startMove(request)).resolves.toEqual({ ok: false, error });
     expect(mockApi.reuploadPinned).not.toHaveBeenCalled();

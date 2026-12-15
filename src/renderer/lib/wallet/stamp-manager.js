@@ -42,6 +42,9 @@ const MOVE_POLL_MS = 1500;
 const MOVE_RESULT_MS = 10 * 60_000;
 // Uploads a move form names before "and N more".
 const LISTED_UPLOADS = 5;
+// The most uploads one move takes (restamp-service.js's MAX_MOVE). More move
+// in groups: the rest are offered again once a move is done (#1522).
+const MAX_MOVE_UPLOADS = 1000;
 
 // DOM references
 let stampManagerScreen;
@@ -1048,9 +1051,13 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
 
   const heading = document.createElement('div');
   heading.className = 'stamp-extend-heading';
-  heading.textContent = `Move ${countUploads(uploads.length)} to another batch`;
+  const moving = uploads.slice(0, MAX_MOVE_UPLOADS);
+  heading.textContent =
+    moving.length < uploads.length
+      ? `Move ${moving.length} of ${countUploads(uploads.length)} to another batch`
+      : `Move ${countUploads(uploads.length)} to another batch`;
   form.appendChild(heading);
-  if (listUploads) form.appendChild(uploadList(uploads));
+  if (listUploads) form.appendChild(uploadList(moving));
 
   const field = document.createElement('label');
   field.className = 'ui-field ui-field--sm';
@@ -1076,6 +1083,12 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
   note.className = 'stamp-extend-cost';
   note.textContent =
     'Each is stamped with that batch and stored on Swarm again, at the same address. It takes space on that batch; there is nothing to pay.';
+  if (moving.length < uploads.length) {
+    const rest = uploads.length - moving.length;
+    note.textContent += ` A move takes up to ${MAX_MOVE_UPLOADS} at a time; ${
+      rest === 1 ? 'the other one is' : `the other ${rest} are`
+    } offered again once this one is done.`;
+  }
   form.appendChild(note);
 
   const errorEl = document.createElement('div');
@@ -1093,7 +1106,7 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
   const moveBtn = moveButton('Move', async () => {
     moveBtn.disabled = true;
     const error = await requestMove(
-      uploads.map((upload) => upload.reference),
+      moving.map((upload) => upload.reference),
       select.value
     );
     if (!form.isConnected) return;
