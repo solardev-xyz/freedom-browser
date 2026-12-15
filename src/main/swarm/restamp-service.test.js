@@ -534,6 +534,23 @@ describe('marks across Swarm nodes', () => {
     expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
   });
 
+  test('when the node cannot be told, its marks still show', async () => {
+    coverage();
+    await partialMove();
+    // /addresses times out while /pins still lists the upload: the move's
+    // retry offer must not disappear.
+    mockApi.getAddresses.mockResolvedValue({ ok: false, status: 0, timedOut: true });
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+    mockApi.getAddresses.mockRejectedValue(new Error('boom'));
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+    // A known other node doesn't show it; an unread one may be this node,
+    // so it does.
+    mockApi.getAddresses.mockResolvedValue(ok({ overlay: NODE_EXTERNAL }));
+    expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
+    mockApi.getAddresses.mockResolvedValue({ ok: false, status: 0, timedOut: true });
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+  });
+
   test('when the node cannot be told, nothing is pruned', async () => {
     coverage();
     await partialMove();

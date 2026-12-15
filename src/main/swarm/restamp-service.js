@@ -34,7 +34,9 @@
  * pins prune it or show it, and only a successful move on that node clears
  * it: another node not pinning the upload says nothing about it. A mark
  * whose node could not be read is shown on every node, pruned by none, and
- * cleared by the next successful move to its batch.
+ * cleared by the next successful move to its batch. A list that cannot read
+ * the current node's overlay shows every mark and prunes none, rather than
+ * hide a mark that may be this node's.
  */
 
 const { app, ipcMain } = require('electron');
@@ -88,8 +90,10 @@ async function currentNodeOverlay() {
   }
 }
 
-// Whether a mark stamped on `nodes` concerns the node `node`.
-const onNode = (nodes, node) => nodes.has(null) || nodes.has(node);
+// Whether a mark stamped on `nodes` concerns the node `node`. A node whose
+// overlay could not be read may be any of them, so it is shown every mark:
+// hiding one would drop a failed move's retry offer while /addresses fails.
+const onNode = (nodes, node) => node === null || nodes.has(null) || nodes.has(node);
 
 function unconfirmedPath() {
   try {
