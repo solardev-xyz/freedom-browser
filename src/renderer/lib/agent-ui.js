@@ -656,7 +656,7 @@ function openModelMenu() {
 // at open time would let the menu climb over the header. It also runs after
 // the list re-renders (`rerender`), as the menu's height follows its list.
 // `keepSide` marks a re-render from typing in the menu's search field, or any
-// re-render while a search is under way.
+// re-render or resize while a search is under way.
 let modelMenuBelow = false;
 function positionModelMenu({ rerender = false, keepSide = false } = {}) {
   const { modelMenu: menu, modelMenuButton: button } = elements;
@@ -5457,7 +5457,12 @@ export function initAgentUi(options = {}) {
     syncCompactAgentLayout();
     closeSessionContextMenu();
     setModeMenuOpen(false);
-    positionModelMenu();
+    // A resize re-measures the room but, mid-search, keeps the menu's side, as
+    // typing does: a flip would carry the focused search field across the
+    // button under the user's typing (#1495).
+    positionModelMenu(
+      elements.modelMenuSearch.value.trim() ? { rerender: true, keepSide: true } : {}
+    );
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector?.('dialog[open]')) return;

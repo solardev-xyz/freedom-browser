@@ -285,6 +285,12 @@ test("the launcher's model menu opens below its button when the room above is to
   expect(refreshed.menuBottom).toBeLessThanOrEqual(refreshed.buttonTop);
   expect(refreshed.menuTop).toBeGreaterThanOrEqual(refreshed.headerBottom);
   expect(refreshed.searchTop).toBeLessThan(refreshed.buttonTop);
+  // Nor does a window resize, which re-measures the room for the menu.
+  await window.evaluate(() => window.dispatchEvent(new Event('resize')));
+  const resized = await measure();
+  expect(resized.menuBottom).toBeLessThanOrEqual(resized.buttonTop);
+  expect(resized.menuTop).toBeGreaterThanOrEqual(resized.headerBottom);
+  expect(resized.searchTop).toBeLessThan(resized.buttonTop);
   await expect(search).toHaveValue('M');
   await search.fill('');
   await expect(group).toHaveAttribute('aria-expanded', 'false');
