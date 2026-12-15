@@ -34,38 +34,41 @@
  * is that a UA claiming Chrome is held to what Google Chrome also sends (the
  * `Google Chrome` client-hint brand, `Sec-CH-UA*` headers), which Electron
  * doesn't, while a UA admitting to Electron makes no such claim. So
- * `accounts.google.com`, and only that host, gets Electron's default UA back,
- * in the `User-Agent` header and in `navigator.userAgent` (Google's check runs
- * JavaScript). The privacy cost is close to nil: #471 is about cross-site
- * fingerprinting, and on that page the user is identifying themselves to
- * Google anyway. That holds for Tor windows too, so they get the same
- * exception. Everything else keeps the plain Chrome UA.
+ * `accounts.google.com`, and only while the tab is on it, gets Electron's
+ * default UA back, in the `User-Agent` header and, once the sign-in page has
+ * loaded, in `navigator.userAgent`. The privacy cost is close to nil: #471 is
+ * about cross-site fingerprinting, and on that page the user is identifying
+ * themselves to Google anyway. That holds for Tor windows too, so they get
+ * the same exception. Everything else keeps the plain Chrome UA, a page that
+ * embeds a sign-in host script or iframe (Google Identity Services' `gsi/
+ * client`, a One Tap iframe) included.
  *
  * How, in every session a user can sign in from (default, private, Tor; they
  * all run the shared webRequest dispatcher), probed against Electron 45.2.1
- * (2026-12-15):
- * - Header: a `google-signin-ua` onBeforeSendHeaders handler. A request to
- *   the host carries Electron's default UA, an iframe or `fetch` from another
- *   site included. A request anywhere else that carries it is set back to the
- *   plain Chrome UA: the first request of a navigation that leaves the host
- *   is built before the tab's UA below is switched back, and the sign-in
- *   page's own requests to other hosts (gstatic, …) would carry it as well.
- * - `navigator.userAgent`: `webContents.setUserAgent()` per tab, from the
- *   main-frame `did-start-navigation` — the one point Chromium lets a
- *   navigation pick up a new UA. Called anywhere else while a load is in
- *   flight, Chromium reloads the old page instead (seen from `will-redirect`),
- *   and from `did-redirect-navigation` Electron crashed. So a redirect that
- *   crosses into or out of the host (`mail.google.com` → accounts, accounts
- *   → a site's OAuth callback) is cancelled in `will-redirect` and loaded
- *   afresh, in tab guests only. The reload is a new, browser-initiated GET:
- *   no Referer (we don't invent one, which would show Google the page the
- *   tab was on), SameSite=Strict cookies sent as for a typed address, and a
- *   307/308 POST redirect into the host loses its body. A navigation that never
- *   commits (a download, a 204, Stop) would leave the tab on the wrong UA, so
- *   `did-stop-loading` sets it back from the committed URL; that changes the
- *   live document's `navigator.userAgent` without reloading it.
- * - An iframe of the host inside another site gets the header only: the JS
- *   UA is per tab, and the top-level page decides it.
+ * (2026-12-15/16):
+ * - Header: a `google-signin-ua` onBeforeSendHeaders handler. A main-frame
+ *   navigation to the host, and any request to the host from a page whose
+ *   top-level document is on the host, carries Electron's default UA. Any
+ *   other request that carries it is set back to the plain Chrome UA: the
+ *   sign-in page's own requests to other hosts (gstatic, …), and the first
+ *   request of a navigation that leaves the host.
+ * - `navigator.userAgent`: `webContents.setUserAgent()` per tab, which
+ *   changes it for every document live in the tab, so it may only hand
+ *   Electron's UA to a document on the host. A main-frame navigation start
+ *   only ever switches the tab to the plain Chrome UA, since the document
+ *   being left is still live (it could read the value and `window.stop()` the
+ *   navigation). The tab gets Electron's UA at `did-stop-loading`, once the
+ *   committed sign-in page is the only document left and nothing is loading;
+ *   see trackSignInUserAgent. The sign-in page's first scripts read the Chrome
+ *   UA, its header is Electron's throughout, and Google accepts that (a fresh
+ *   profile with no automation attached: the email step answers "Couldn't
+ *   find this account" for an unknown address, where the plain Chrome UA
+ *   lands on `/signin/rejected`).
+ * - No redirect is cancelled or reloaded: a redirect into or out of the host
+ *   is an ordinary navigation, so Referer, SameSite and `Sec-Fetch-Site` stay
+ *   what Chromium makes them.
+ * - An iframe inside the sign-in page (Google's own, e.g. accounts.youtube.com)
+ *   reads the tab's UA: the JS UA is per tab, and the top-level page decides.
  * - A sign-in popup (`window.open`, `target=_blank`) opens as a new tab
  *   (webcontents-setup.js), which is a new webContents hooked like any other.
  */
@@ -147,10 +150,26 @@ function userAgentForUrl(url) {
   return isGoogleSignInUrl(url) ? userAgents.electron : userAgents.chrome;
 }
 
+// The top-level URL a request was made for: the navigation's own URL for a
+// main-frame request, else the URL committed in the requesting frame's top
+// frame. Null when the request can't be tied to a frame (a service worker, a
+// frame already gone): such a request never gets Electron's UA.
+function topLevelUrl(details) {
+  if (details?.resourceType === 'mainFrame') return details.url;
+  try {
+    return details?.frame?.top?.url || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * onBeforeSendHeaders: Electron's default UA to the sign-in host, the plain
- * Chrome UA in its place anywhere else. Other UAs (a request that names
- * Freedom on purpose) are left alone. Returns new headers, or null.
+ * onBeforeSendHeaders: Electron's default UA to the sign-in host when the tab
+ * is on it (the main-frame navigation there, and requests from a page whose
+ * top-level document is on the host), the plain Chrome UA in its place
+ * anywhere else, a sign-in host script or iframe embedded by another site
+ * included. Other UAs (a request that names Freedom on purpose) are left
+ * alone. Returns new headers, or null.
  */
 function signInUserAgentHeaders(details) {
   if (!userAgents) return null;
@@ -158,8 +177,9 @@ function signInUserAgentHeaders(details) {
   const key = Object.keys(headers).find((name) => name.toLowerCase() === 'user-agent');
   const current = key ? headers[key] : undefined;
   let next;
-  if (isGoogleSignInUrl(details?.url)) next = userAgents.electron;
-  else if (current === userAgents.electron) next = userAgents.chrome;
+  if (isGoogleSignInUrl(details?.url) && isGoogleSignInUrl(topLevelUrl(details))) {
+    next = userAgents.electron;
+  } else if (current === userAgents.electron) next = userAgents.chrome;
   if (next === undefined || current === next) return null;
   const out = { ...headers };
   if (key) delete out[key];
@@ -174,64 +194,31 @@ function syncTabUserAgent(contents, url) {
   if (contents.getUserAgent() !== want) contents.setUserAgent(want);
 }
 
-function eventArgs(details, url, isMainFrame) {
-  return { url: details?.url ?? url, isMainFrame: details?.isMainFrame ?? isMainFrame };
-}
-
-// Load a redirect target whose hop was just cancelled. Not in the same turn:
-// loaded a microtask after will-redirect, it raced the cancelled navigation
-// and failed with ERR_FAILED in the real app (Electron 45.2.1,
-// mail.google.com → accounts, 2026-12-15); a macrotask later it went
-// through. One retry for the same race, only while nothing else has started
-// navigating the tab.
-const RELOAD_RETRY_MS = 100;
-
-function reloadAfterCancel(contents, url, navStarts, log, attempt = 0) {
-  const startsAtCancel = navStarts();
-  setTimeout(
-    () => {
-      if (contents.isDestroyed?.() || navStarts() !== startsAtCancel) return;
-      Promise.resolve()
-        .then(() => contents.loadURL(url))
-        .catch((err) => {
-          if (attempt === 0 && !contents.isDestroyed?.() && navStarts() === startsAtCancel) {
-            reloadAfterCancel(contents, url, navStarts, log, 1);
-            return;
-          }
-          log?.warn?.(`[web-user-agent] redirect reload failed: ${err?.message || err}`);
-        });
-    },
-    attempt === 0 ? 0 : RELOAD_RETRY_MS
-  );
-}
-
-/** Follow one webContents' main-frame navigations; see the header comment. */
-function trackSignInUserAgent(contents, log) {
-  // Main-frame navigation starts, so a deferred reload can tell whether
-  // anything else has navigated the tab since.
-  let navStarts = 0;
+/**
+ * Follow one webContents' main-frame navigations; see the header comment.
+ *
+ * `setUserAgent()` changes `navigator.userAgent` of every document live in
+ * the tab, so it may only hand Electron's UA to a document on the sign-in
+ * host. Probed against Electron 45.2.1 (2026-12-16):
+ * - At `did-start-navigation` the departing document is still alive (it can
+ *   read the value and `window.stop()` the navigation; its `pagehide` and
+ *   `unload` run after that too). So a start only ever switches the tab to
+ *   the plain Chrome UA, which every site sees anyway.
+ * - At `did-navigate`, with the load still in flight, Chromium answers
+ *   `setUserAgent()` by reloading the page (every sign-in page loaded twice).
+ * - At `did-stop-loading` nothing is loading and the committed document is
+ *   the only one left, so that is where a tab on the host gets Electron's UA.
+ * The sign-in page's first scripts therefore read the Chrome UA; its header
+ * is Electron's from the first request (signInUserAgentHeaders).
+ */
+function trackSignInUserAgent(contents) {
   contents.on('did-start-navigation', (details, url, isInPlace, isMainFrame) => {
-    const nav = eventArgs(details, url, isMainFrame);
-    if (!nav.isMainFrame || (details?.isSameDocument ?? isInPlace)) return;
-    navStarts += 1;
-    syncTabUserAgent(contents, nav.url);
+    const isMain = details?.isMainFrame ?? isMainFrame;
+    if (!isMain || (details?.isSameDocument ?? isInPlace)) return;
+    if (userAgents && !contents.isDestroyed?.() && contents.getUserAgent() !== userAgents.chrome) {
+      contents.setUserAgent(userAgents.chrome);
+    }
   });
-  contents.on('will-redirect', (details, url, _isInPlace, isMainFrame) => {
-    const nav = eventArgs(details, url, isMainFrame);
-    // Tab guests only: a chrome window must never be navigated from here
-    // (webcontents-setup.js#lockChromeWindow), and loadURL would bypass its
-    // will-navigate lock. Anything else gets the header and the
-    // did-stop-loading correction, not the redirect reload.
-    if (!nav.isMainFrame || contents.getType?.() !== 'webview') return;
-    const want = userAgentForUrl(nav.url);
-    if (!want || contents.getUserAgent() === want) return;
-    // Only did-start-navigation may switch the UA of a navigation, so this
-    // hop starts again as its own one. Don't call setUserAgent here: with a
-    // load in flight Chromium answers it by reloading the old page.
-    details.preventDefault();
-    reloadAfterCancel(contents, nav.url, () => navStarts, log);
-  });
-  // A navigation that started but never committed: back to the page's own UA.
   contents.on('did-stop-loading', () => {
     try {
       syncTabUserAgent(contents, contents.getURL());
@@ -246,9 +233,9 @@ function trackSignInUserAgent(contents, log) {
  * attachWebRequestDispatcher, so every session gets it) and the per-tab
  * `navigator.userAgent` switch for every webContents created from now on.
  */
-function installGoogleSignInUserAgent({ app, registerWebRequestHandler, log }) {
+function installGoogleSignInUserAgent({ app, registerWebRequestHandler }) {
   registerWebRequestHandler('onBeforeSendHeaders', 'google-signin-ua', signInUserAgentHeaders);
-  app.on('web-contents-created', (_event, contents) => trackSignInUserAgent(contents, log));
+  app.on('web-contents-created', (_event, contents) => trackSignInUserAgent(contents));
 }
 
 module.exports = {

@@ -815,7 +815,6 @@ async function bootstrap() {
   require('./web-user-agent').installGoogleSignInUserAgent({
     app,
     registerWebRequestHandler: require('./webrequest-dispatcher').registerWebRequestHandler,
-    log,
   });
   attachWebRequestDispatcher(defaultSession);
   // Per-site permission prompts (camera, mic, notifications, …) with

@@ -148,19 +148,27 @@ describe('Google sign-in exception (#1326)', () => {
   });
 
   describe('signInUserAgentHeaders', () => {
-    test('no-op before applyWebUserAgent ran', () => {
-      expect(
-        signInUserAgentHeaders({
-          url: 'https://accounts.google.com/',
-          requestHeaders: { 'User-Agent': CHROME_UA.mac },
-        })
-      ).toBeNull();
+    // A request as the dispatcher sees it: a main-frame navigation, or a
+    // request from a frame whose top-level document is at `top`.
+    const req = (url, ua, { top = url, resourceType = 'mainFrame', key = 'User-Agent' } = {}) => ({
+      url,
+      resourceType,
+      frame: resourceType === 'mainFrame' ? null : { top: { url: top } },
+      requestHeaders: { [key]: ua },
     });
 
-    test("sign-in host: the Chrome UA becomes Electron's default, other headers kept", () => {
+    test('no-op before applyWebUserAgent ran', () => {
+      expect(signInUserAgentHeaders(req('https://accounts.google.com/', CHROME_UA.mac))).toBeNull();
+    });
+
+    test("sign-in navigation: the Chrome UA becomes Electron's default, other headers kept", () => {
       setup();
       const requestHeaders = { 'User-Agent': CHROME_UA.mac, Accept: 'text/html' };
-      const out = signInUserAgentHeaders({ url: 'https://accounts.google.com/x', requestHeaders });
+      const out = signInUserAgentHeaders({
+        url: 'https://accounts.google.com/x',
+        resourceType: 'mainFrame',
+        requestHeaders,
+      });
       expect(out).toEqual({
         requestHeaders: { 'User-Agent': ELECTRON_UA.mac, Accept: 'text/html' },
       });
@@ -169,41 +177,80 @@ describe('Google sign-in exception (#1326)', () => {
 
     test('header name is matched case-insensitively and not duplicated', () => {
       setup();
-      const out = signInUserAgentHeaders({
-        url: 'https://accounts.google.com/',
-        requestHeaders: { 'user-agent': CHROME_UA.mac },
-      });
+      const out = signInUserAgentHeaders(
+        req('https://accounts.google.com/', CHROME_UA.mac, { key: 'user-agent' })
+      );
       expect(out.requestHeaders).toEqual({ 'User-Agent': ELECTRON_UA.mac });
     });
 
-    test("elsewhere, Electron's default (a tab leaving the host) goes back to Chrome", () => {
+    test("the sign-in page's own requests to the host carry Electron's UA", () => {
       setup();
-      const out = signInUserAgentHeaders({
-        url: 'https://example.com/',
+      for (const resourceType of ['xhr', 'script', 'image', 'subFrame']) {
+        const out = signInUserAgentHeaders(
+          req('https://accounts.google.com/_/lookup', CHROME_UA.mac, {
+            top: 'https://accounts.google.com/v3/signin/identifier',
+            resourceType,
+          })
+        );
+        expect(out.requestHeaders['User-Agent']).toBe(ELECTRON_UA.mac);
+      }
+    });
+
+    test('a sign-in host script, iframe or fetch embedded by another site gets plain Chrome', () => {
+      setup();
+      for (const resourceType of ['script', 'subFrame', 'xhr']) {
+        for (const ua of [CHROME_UA.mac, ELECTRON_UA.mac]) {
+          const out = signInUserAgentHeaders(
+            req('https://accounts.google.com/gsi/client', ua, {
+              top: 'https://news.example/',
+              resourceType,
+            })
+          );
+          if (ua === CHROME_UA.mac) expect(out).toBeNull();
+          else expect(out.requestHeaders['User-Agent']).toBe(CHROME_UA.mac);
+        }
+      }
+    });
+
+    test('a request no frame can be named for (service worker, gone frame) gets plain Chrome', () => {
+      setup();
+      const sw = { ...req('https://accounts.google.com/x', CHROME_UA.mac), resourceType: 'xhr' };
+      expect(signInUserAgentHeaders(sw)).toBeNull();
+      const gone = {
+        url: 'https://accounts.google.com/x',
+        resourceType: 'xhr',
+        get frame() {
+          throw new Error('Render frame was disposed');
+        },
         requestHeaders: { 'User-Agent': ELECTRON_UA.mac },
-      });
+      };
+      expect(signInUserAgentHeaders(gone).requestHeaders['User-Agent']).toBe(CHROME_UA.mac);
+    });
+
+    test("elsewhere, Electron's default (the tab's UA on the host) goes back to Chrome", () => {
+      setup();
+      const out = signInUserAgentHeaders(req('https://example.com/', ELECTRON_UA.mac));
       expect(out.requestHeaders['User-Agent']).toBe(CHROME_UA.mac);
+      const sub = signInUserAgentHeaders(
+        req('https://fonts.gstatic.com/x', ELECTRON_UA.mac, {
+          top: 'https://accounts.google.com/',
+          resourceType: 'stylesheet',
+        })
+      );
+      expect(sub.requestHeaders['User-Agent']).toBe(CHROME_UA.mac);
     });
 
     test('elsewhere, the Chrome UA and deliberate UAs are left alone', () => {
       setup();
       for (const ua of [CHROME_UA.mac, 'Freedom-Browser']) {
-        expect(
-          signInUserAgentHeaders({
-            url: 'https://example.com/',
-            requestHeaders: { 'User-Agent': ua },
-          })
-        ).toBeNull();
+        expect(signInUserAgentHeaders(req('https://example.com/', ua))).toBeNull();
       }
     });
 
     test('sign-in host already on the Electron UA: nothing to change', () => {
       setup();
       expect(
-        signInUserAgentHeaders({
-          url: 'https://accounts.google.com/',
-          requestHeaders: { 'User-Agent': ELECTRON_UA.mac },
-        })
+        signInUserAgentHeaders(req('https://accounts.google.com/', ELECTRON_UA.mac))
       ).toBeNull();
     });
   });
@@ -219,155 +266,93 @@ describe('Google sign-in exception (#1326)', () => {
       });
       c.getURL = () => c.url;
       c.isDestroyed = () => false;
-      c.loadURL = jest.fn(() => Promise.resolve());
-      c.getType = () => 'webview';
       return c;
     };
     const start = (c, url, extra = {}) =>
       c.emit('did-start-navigation', { url, isMainFrame: true, isSameDocument: false, ...extra });
-    const flush = (ms = 5) => new Promise((r) => setTimeout(r, ms));
-    const redirect = (c, url, isMainFrame = true) => {
-      const details = { url, isMainFrame, preventDefault: jest.fn() };
-      c.emit('will-redirect', details);
-      return details;
+    const stop = (c, url) => {
+      c.url = url;
+      c.emit('did-stop-loading');
     };
 
-    test('main-frame navigation into and out of the host switches the UA', () => {
+    test('a navigation to the host never hands Electron to the page being left', () => {
+      setup();
+      const c = fakeContents('https://evil.example/');
+      trackSignInUserAgent(c);
+      start(c, 'https://accounts.google.com/');
+      expect(c.ua).toBe(CHROME_UA.mac);
+      // window.stop() / a 204: the page stays, still on Chrome.
+      stop(c, 'https://evil.example/');
+      expect(c.ua).toBe(CHROME_UA.mac);
+      expect(c.setUserAgent).not.toHaveBeenCalled();
+    });
+
+    test('the tab gets Electron once a sign-in page has loaded, Chrome again on leaving', () => {
       setup();
       const c = fakeContents();
       trackSignInUserAgent(c);
       start(c, 'https://accounts.google.com/signin');
+      stop(c, 'https://accounts.google.com/signin');
       expect(c.ua).toBe(ELECTRON_UA.mac);
-      start(c, 'https://example.com/');
+      start(c, 'https://example.com/'); // Google's page is the one being left
+      expect(c.ua).toBe(CHROME_UA.mac);
+      stop(c, 'https://example.com/');
       expect(c.ua).toBe(CHROME_UA.mac);
       expect(c.setUserAgent).toHaveBeenCalledTimes(2);
     });
 
-    test('subframe and same-document navigations do not', () => {
-      setup();
-      const c = fakeContents();
-      trackSignInUserAgent(c);
-      start(c, 'https://accounts.google.com/gsi/button', { isMainFrame: false });
-      start(c, 'https://accounts.google.com/#x', { isSameDocument: true });
-      expect(c.setUserAgent).not.toHaveBeenCalled();
-    });
-
-    test('a redirect into the host is cancelled and loaded afresh, UA untouched there', async () => {
-      setup();
-      const c = fakeContents('https://example.com/page');
-      trackSignInUserAgent(c);
-      const details = redirect(c, 'https://accounts.google.com/ServiceLogin');
-      expect(details.preventDefault).toHaveBeenCalled();
-      expect(c.setUserAgent).not.toHaveBeenCalled();
-      expect(c.loadURL).not.toHaveBeenCalled(); // not in the same turn as the cancel
-      await flush();
-      // No invented referrer: the page the tab was on is not sent to Google.
-      expect(c.loadURL).toHaveBeenCalledWith('https://accounts.google.com/ServiceLogin');
-    });
-
-    test('a redirect out of the host (OAuth callback) is reloaded too', async () => {
+    test('a redirect out of the host lands on Chrome: the start already switched', () => {
       setup();
       const c = fakeContents('https://accounts.google.com/x');
       trackSignInUserAgent(c);
-      start(c, 'https://accounts.google.com/o/oauth2/approve');
-      const details = redirect(c, 'https://app.example/cb?code=1');
-      expect(details.preventDefault).toHaveBeenCalled();
-      await flush();
-      expect(c.loadURL).toHaveBeenCalledWith('https://app.example/cb?code=1');
+      stop(c, 'https://accounts.google.com/x');
+      start(c, 'https://accounts.google.com/o/oauth2/approve'); // 302s to app.example
+      expect(c.ua).toBe(CHROME_UA.mac);
+      stop(c, 'https://app.example/cb?code=1');
+      expect(c.ua).toBe(CHROME_UA.mac);
     });
 
-    test('a redirect that keeps the UA, or in a subframe, is left alone', () => {
-      setup();
-      const c = fakeContents();
-      trackSignInUserAgent(c);
-      expect(redirect(c, 'https://example.org/').preventDefault).not.toHaveBeenCalled();
-      expect(
-        redirect(c, 'https://accounts.google.com/', false).preventDefault
-      ).not.toHaveBeenCalled();
-      start(c, 'https://accounts.google.com/');
-      expect(redirect(c, 'https://accounts.google.com/v3/').preventDefault).not.toHaveBeenCalled();
-      expect(c.loadURL).not.toHaveBeenCalled();
-    });
-
-    test('a non-guest webContents (chrome or page window) is never reloaded', async () => {
-      setup();
-      const c = fakeContents();
-      c.getType = () => 'window';
-      trackSignInUserAgent(c);
-      expect(redirect(c, 'https://accounts.google.com/').preventDefault).not.toHaveBeenCalled();
-      await flush();
-      expect(c.loadURL).not.toHaveBeenCalled();
-      start(c, 'https://accounts.google.com/');
-      expect(c.ua).toBe(ELECTRON_UA.mac);
-    });
-
-    test('a reload that fails before starting is retried once, then logged', async () => {
-      setup();
-      const c = fakeContents();
-      c.loadURL = jest.fn(() => Promise.reject(new Error('ERR_FAILED (-2)')));
-      const log = { warn: jest.fn() };
-      trackSignInUserAgent(c, log);
-      redirect(c, 'https://accounts.google.com/');
-      await flush(200);
-      expect(c.loadURL).toHaveBeenCalledTimes(2);
-      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('ERR_FAILED'));
-    });
-
-    test('a retry that succeeds logs nothing', async () => {
-      setup();
-      const c = fakeContents();
-      c.loadURL = jest
-        .fn()
-        .mockImplementationOnce(() => Promise.reject(new Error('ERR_FAILED (-2)')))
-        .mockImplementation(() => Promise.resolve());
-      const log = { warn: jest.fn() };
-      trackSignInUserAgent(c, log);
-      redirect(c, 'https://accounts.google.com/');
-      await flush(200);
-      expect(c.loadURL).toHaveBeenCalledTimes(2);
-      expect(log.warn).not.toHaveBeenCalled();
-    });
-
-    test('no reload once something else has started navigating the tab', async () => {
-      setup();
-      const c = fakeContents();
-      trackSignInUserAgent(c);
-      redirect(c, 'https://accounts.google.com/');
-      start(c, 'https://example.org/'); // the user typed an address meanwhile
-      await flush();
-      expect(c.loadURL).not.toHaveBeenCalled();
-    });
-
-    test('no retry once something else has started navigating the tab', async () => {
-      setup();
-      const c = fakeContents();
-      c.loadURL = jest.fn(() => {
-        start(c, 'https://example.org/');
-        return Promise.reject(new Error('ERR_ABORTED (-3)'));
-      });
-      trackSignInUserAgent(c, { warn: jest.fn() });
-      redirect(c, 'https://accounts.google.com/');
-      await flush(200);
-      expect(c.loadURL).toHaveBeenCalledTimes(1);
-    });
-
-    test('a navigation that never commits: did-stop-loading restores the page UA', () => {
+    test('subframe and same-document navigations do not switch', () => {
       setup();
       const c = fakeContents('https://accounts.google.com/');
       trackSignInUserAgent(c);
-      start(c, 'https://accounts.google.com/');
+      stop(c, 'https://accounts.google.com/');
+      c.setUserAgent.mockClear();
+      start(c, 'https://example.com/frame', { isMainFrame: false });
+      start(c, 'https://accounts.google.com/#x', { isSameDocument: true });
+      expect(c.setUserAgent).not.toHaveBeenCalled();
+      expect(c.ua).toBe(ELECTRON_UA.mac);
+    });
+
+    test('a navigation that never commits away from the host: did-stop-loading restores', () => {
+      setup();
+      const c = fakeContents('https://accounts.google.com/');
+      trackSignInUserAgent(c);
+      stop(c, 'https://accounts.google.com/');
       start(c, 'https://example.com/file.zip'); // a download: the page stays
       expect(c.ua).toBe(CHROME_UA.mac);
-      c.emit('did-stop-loading');
+      stop(c, 'https://accounts.google.com/');
       expect(c.ua).toBe(ELECTRON_UA.mac);
     });
 
     test('Electron 45 positional arguments are understood too', () => {
       setup();
       const c = fakeContents();
+      c.ua = ELECTRON_UA.mac;
       trackSignInUserAgent(c);
-      c.emit('did-start-navigation', {}, 'https://accounts.google.com/', false, true);
-      expect(c.ua).toBe(ELECTRON_UA.mac);
+      c.emit('did-start-navigation', {}, 'https://example.com/', false, false);
+      expect(c.ua).toBe(ELECTRON_UA.mac); // a subframe: left alone
+      c.emit('did-start-navigation', {}, 'https://example.com/', false, true);
+      expect(c.ua).toBe(CHROME_UA.mac);
+    });
+
+    test('a destroyed webContents is left alone', () => {
+      setup();
+      const c = fakeContents('https://accounts.google.com/');
+      c.isDestroyed = () => true;
+      trackSignInUserAgent(c);
+      c.emit('did-stop-loading');
+      expect(c.setUserAgent).not.toHaveBeenCalled();
     });
   });
 
@@ -385,7 +370,7 @@ describe('Google sign-in exception (#1326)', () => {
       const c = new EventEmitter();
       app.emit('web-contents-created', {}, c);
       expect(c.listenerCount('did-start-navigation')).toBe(1);
-      expect(c.listenerCount('will-redirect')).toBe(1);
+      expect(c.listenerCount('will-redirect')).toBe(0);
       expect(c.listenerCount('did-stop-loading')).toBe(1);
     });
 
