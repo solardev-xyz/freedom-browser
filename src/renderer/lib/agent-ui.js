@@ -670,16 +670,23 @@ function positionModelMenu({ rerender = false, keepSide = false } = {}) {
     Math.max(0, container.clientWidth - menu.offsetWidth)
   );
   menu.style.right = `${right}px`;
-  const buttonRect = button.getBoundingClientRect();
+  // Measure the button where layout puts it, as `anchor` does, not where it is
+  // drawn: leaving the launcher, the composer flies to the column under a
+  // transform (animateFloatingPresentation) while the menu, outside it, is
+  // placed at the button's settled spot. A rect taken mid-flight saw the
+  // button still mid-panel and opened the menu below it, off the window.
+  const containerRect = container.getBoundingClientRect();
+  const buttonTop = containerRect.top + container.clientTop + anchor.y;
+  const buttonBottom = buttonTop + button.offsetHeight;
   let ceiling = 0;
   for (const header of [panelHeader, elements.agentFirstTitlebar]) {
     const rect = header?.getBoundingClientRect?.();
     if (rect && rect.height > 0) ceiling = Math.max(ceiling, rect.bottom);
   }
-  const roomAbove = Math.max(0, buttonRect.top - gap - ceiling - 4);
+  const roomAbove = Math.max(0, buttonTop - gap - ceiling - 4);
   // Below the button only the window's edge limits it: nothing it can cover
   // there holds the panel's controls.
-  const roomBelow = Math.max(0, window.innerHeight - buttonRect.bottom - gap - 8);
+  const roomBelow = Math.max(0, window.innerHeight - buttonBottom - gap - 8);
   // The height the menu takes when nothing limits it but its own cap (agent.css).
   menu.style.removeProperty('--agent-model-menu-room');
   const wanted = menu.offsetHeight;

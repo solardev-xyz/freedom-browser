@@ -371,6 +371,30 @@ test('model menu stays between its button and the header in every layout', async
   });
   await expect(window.locator('body')).toHaveClass(/agent-floating-column/);
   await expect(button).toBeEnabled();
+  // Leaving the launcher, the composer flies from mid-panel to the column
+  // under a transform. Opened during that flight, the menu belongs where the
+  // button lands, above it, not below where the button is drawn (#1495's side
+  // choice once read the drawn spot and sent the menu off the window's edge).
+  // Once the real flight has landed, hold the composer near the header, as
+  // early in a flight, and open the menu.
+  await window.evaluate(() => Promise.all(
+    document.querySelector('#agent-composer').getAnimations().map((animation) => animation.finished)
+  ));
+  await window.evaluate(() => {
+    const composer = document.querySelector('#agent-composer');
+    const button = document.querySelector('#agent-model-menu-button');
+    const header = document.querySelector('.agent-sidebar-header');
+    const lift = button.getBoundingClientRect().top - header.getBoundingClientRect().bottom - 40;
+    const flight = composer.animate(
+      [{ transform: `translateY(${-lift}px)` }, { transform: `translateY(${-lift}px)` }],
+      { duration: 10000 }
+    );
+    flight.pause();
+    button.click();
+    flight.cancel();
+  });
+  await expect(menu).toBeVisible();
+  expectBetween(await measure('.agent-sidebar-header'));
   await openExpanded();
   expectBetween(await measure('.agent-sidebar-header'));
   await window.screenshot({ animations: 'disabled', path: testInfo.outputPath('model-menu-column.png') });
