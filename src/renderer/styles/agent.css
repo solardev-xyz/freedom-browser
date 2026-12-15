@@ -2589,7 +2589,8 @@ body.agent-first-mode .agent-empty-state {
   width: min(270px, calc(100% - 72px));
   /* agent-ui.js anchors the menu above the model button and sets the room
      left between that button and the panel header, so it never covers the
-     header's expand/close buttons. */
+     header's expand/close buttons; where that room is too small and more lies
+     below the button, it anchors the menu below it, down to the window's edge. */
   max-height: min(360px, var(--agent-model-menu-room, calc(100vh - 120px)));
   display: flex;
   flex-direction: column;

@@ -1,0 +1,1 @@
+- The model menu in a new chat in the floating Agent panel now opens below its button, instead of showing about one model at a time ([#1495](https://github.com/solardev-xyz/freedom-browser/issues/1495))
