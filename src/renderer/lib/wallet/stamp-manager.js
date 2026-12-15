@@ -45,12 +45,12 @@ const LISTED_UPLOADS = 5;
 // The most uploads one move takes (restamp-service.js's MAX_MOVE). More move
 // in groups: the rest are offered again once a move is done (#1522).
 const MAX_MOVE_UPLOADS = 1000;
-// How many moves this window sent each upload in: over the limit, a form
-// takes those tried least first, so a group that keeps failing doesn't keep
-// the rest from ever being tried (#1522).
+// How many moves this window sent each upload in, by node wallet
+// (`wallet|reference`): past the limit, a form takes those tried least
+// first, so a group that keeps failing doesn't keep the rest from ever
+// being tried (#1522). Kept to the uploads each wallet's last list had.
 const moveAttempts = new Map();
-// The wallet the attempts were counted for.
-let attemptsWallet = null;
+const attemptKey = (wallet, reference) => `${wallet}|${reference}`;
 
 // DOM references
 let stampManagerScreen;
@@ -120,6 +120,8 @@ let pinnedUploads = null;
 // A move sends it, and main refuses the move if another started since
 // (#1522).
 let uploadsMove = null;
+// The latest read of the uploads with main's last move (readUploads).
+let uploadsReadId = 0;
 let uploadsRequestId = 0;
 // The batches the cards on screen show, which the move offers read.
 let shownBatches = [];
@@ -805,30 +807,52 @@ function uploadLabel(upload) {
 
 // The uploads, and the last move main had started before they were read,
 // which a move from them sends (`uploadsMove`, #1522).
+// A later read, a finished move or an out-of-date list drops an earlier one,
+// so its answer never replaces a newer one.
 async function readUploads() {
-  const seen = await lastMoveSeen();
-  if (!isOpen) return;
+  const readId = ++uploadsReadId;
+  const before = walletKey();
+  const seen = await lastMoveSeen(readId);
+  // Another wallet since (a list read before any state named the wallet is
+  // this one's, as the batch list is).
+  if (!isOpen || readId !== uploadsReadId || (before !== null && walletKey() !== before)) return;
   const reading = loadUploads();
   const requestId = uploadsRequestId;
   await reading;
-  if (requestId === uploadsRequestId) uploadsMove = pinnedUploads ? seen : null;
+  if (requestId !== uploadsRequestId || readId !== uploadsReadId) return;
+  uploadsMove = pinnedUploads ? seen : null;
+  // The tries counted for uploads this wallet no longer has go.
+  const wallet = walletKey();
+  if (pinnedUploads && wallet !== null) {
+    const listed = new Set(pinnedUploads.map((upload) => attemptKey(wallet, upload.reference)));
+    for (const key of moveAttempts.keys()) {
+      if (key.startsWith(`${wallet}|`) && !listed.has(key)) moveAttempts.delete(key);
+    }
+  }
 }
 
 // Main's last move: its number once it has ended, 0 for none, -1 while one
-// runs, null when unread. A move running that this window didn't start
-// shows here as its own does, and is followed until it ends.
-async function lastMoveSeen() {
+// runs or when the answer can't be read (a move from that list is then
+// refused as out of date). A move running that this window didn't start
+// shows here as its own does, and is followed until it ends. An answer
+// older than what this window knows (a later move, or this one ended)
+// changes nothing.
+async function lastMoveSeen(readId) {
   let result;
   try {
     result = await window.swarmNode?.getMoveStatus?.();
   } catch {
-    return null;
+    return -1;
   }
-  if (!result?.success) return null;
+  if (!result?.success) return -1;
   const status = result.status || null;
   if (!status) return 0;
+  const known = moveStatus;
+  if (known && (known.id > status.id || (known.id === status.id && known.finishedAt))) {
+    return known.finishedAt ? known.id : -1;
+  }
   if (status.finishedAt) return status.id;
-  if (isOpen && !moveRunning()) {
+  if (isOpen && readId === uploadsReadId && !moveRunning()) {
     moveStatus = status;
     renderMoveStatus();
     setActionsLive(actionsLive);
@@ -1093,6 +1117,9 @@ function targetLabel(batch) {
 
 // Pick the batch and start the move. `done` puts the slot back as it was.
 function showMoveForm(slot, uploads, targets, { listUploads, done }) {
+  // The last move main had started when these uploads were read: the form
+  // sends it with its own group, however the list changes while it is open.
+  const seenMove = uploadsMove;
   slot.dataset.formOpen = 'true';
   slot.innerHTML = '';
   const form = document.createElement('div');
@@ -1156,7 +1183,8 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
     moveBtn.disabled = true;
     const refused = await requestMove(
       moving.map((upload) => upload.reference),
-      select.value
+      select.value,
+      seenMove
     );
     if (!form.isConnected) return;
     if (refused) {
@@ -1188,39 +1216,41 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
 // least, in the list's order among equals.
 function groupToMove(uploads) {
   if (uploads.length <= MAX_MOVE_UPLOADS) return uploads;
-  // Counted for this wallet, and only for uploads it still has.
   const wallet = walletKey();
-  if (wallet !== attemptsWallet) {
-    moveAttempts.clear();
-    attemptsWallet = wallet;
-  }
-  const listed = new Set(uploads.map((upload) => upload.reference));
-  for (const reference of moveAttempts.keys()) {
-    if (!listed.has(reference)) moveAttempts.delete(reference);
-  }
-  const tries = (upload) => moveAttempts.get(upload.reference) || 0;
+  const tries = (upload) => moveAttempts.get(attemptKey(wallet, upload.reference)) || 0;
   return [...uploads].sort((a, b) => tries(a) - tries(b)).slice(0, MAX_MOVE_UPLOADS);
 }
 
-// Asks main to start the move; `{ error, stale }` to show, or null once it
-// runs. A list main says is out of date is read again.
-async function requestMove(references, batchId) {
+// Asks main to start the move, with the last move main had started when
+// the form's uploads were read (-1 when unknown, which main refuses);
+// `{ error, stale }` to show, or null once it runs. A list main says is out
+// of date is dropped at once, offers and all, and read again.
+async function requestMove(references, batchId, seenMove) {
+  const wallet = walletKey();
   let result;
   try {
     result = await window.swarmNode?.moveUploads(
       references,
       batchId,
-      uploadsMove === null ? undefined : uploadsMove
+      Number.isSafeInteger(seenMove) ? seenMove : -1
     );
   } catch (err) {
     result = { ok: false, error: err.message };
   }
   if (!result?.ok) {
-    if (result?.stale && isOpen) void readUploads();
+    if (result?.stale && isOpen) {
+      pinnedUploads = null;
+      uploadsMove = null;
+      uploadsRequestId += 1;
+      uploadsReadId += 1;
+      renderUploads();
+      void readUploads();
+    }
     return { error: result?.error || 'Could not start the move.', stale: result?.stale === true };
   }
   for (const reference of references) {
-    moveAttempts.set(reference, (moveAttempts.get(reference) || 0) + 1);
+    const key = attemptKey(wallet, reference);
+    moveAttempts.set(key, (moveAttempts.get(key) || 0) + 1);
   }
   moveStatus = result.status || null;
   if (isOpen) {
@@ -1255,6 +1285,7 @@ async function readMoveStatus() {
     pinnedUploads = null;
     uploadsMove = null;
     uploadsRequestId += 1;
+    uploadsReadId += 1;
     closeMoveForms();
     renderUploads();
     loadBatchList();

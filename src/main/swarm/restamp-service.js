@@ -423,8 +423,7 @@ async function runMove(current) {
  * usable batches). Resolves at once with `{ ok, status }`, or `{ ok: false,
  * error }` when another move is running or the request doesn't hold.
  */
-const STALE_LIST =
-  'Some uploads were moved since this list was read. Cancel, then move what is still offered.';
+const STALE_LIST = 'This list is out of date. Cancel to see which uploads still need moving.';
 
 async function startMove({ references, batchId, seenMove } = {}) {
   if (job && !job.finishedAt) return { ok: false, error: 'Another move is still running.' };
@@ -514,7 +513,10 @@ function registerRestampIpc() {
 
   ipcMain.handle('swarm:move-uploads', async (_event, request) => {
     try {
-      return await startMove(request || {});
+      // The screen always says which move its list was read after; a
+      // request that doesn't counts as out of date (#1522).
+      const seenMove = Number.isSafeInteger(request?.seenMove) ? request.seenMove : -1;
+      return await startMove({ ...(request || {}), seenMove });
     } catch (err) {
       log.error('[RestampService] Failed to start a move:', err.message);
       return { ok: false, error: err.message };
@@ -540,6 +542,7 @@ module.exports = {
   registerRestampIpc,
   _resetForTest: () => {
     job = null;
+    jobCount = 0;
     unconfirmed = null;
   },
 };

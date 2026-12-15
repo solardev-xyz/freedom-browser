@@ -245,8 +245,7 @@ describe('startMove', () => {
     ).resolves.toEqual({
       ok: false,
       stale: true,
-      error:
-        'Some uploads were moved since this list was read. Cancel, then move what is still offered.',
+      error: 'This list is out of date. Cancel to see which uploads still need moving.',
     });
     // Read while a move ran: -1 never matches.
     await expect(
@@ -650,5 +649,18 @@ describe('IPC', () => {
       ok: false,
       error: 'Pick a batch to move them to.',
     });
+  });
+
+  test("a move over IPC that doesn't say which move its list was read after is out of date (#1522)", async () => {
+    service.registerRestampIpc();
+    await expect(
+      ipcHandlers['swarm:move-uploads']({}, { references: [REF_A], batchId: BATCH_NEW })
+    ).resolves.toMatchObject({ ok: false, stale: true });
+    await expect(
+      ipcHandlers['swarm:move-uploads'](
+        {},
+        { references: [REF_A], batchId: BATCH_NEW, seenMove: 0 }
+      )
+    ).resolves.toMatchObject({ ok: true });
   });
 });
