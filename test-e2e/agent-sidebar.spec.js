@@ -1,6 +1,6 @@
 const { configureOllamaAgent, openProviderSettings, closeProviderSettings } = require('./agent-provider-fixture');
 const { test: baseTest, expect } = require('./fixtures');
-const { useWideAgentViewport } = require('./agent-viewport');
+const { useWideAgentViewport, useAgentViewportOfAtLeast } = require('./agent-viewport');
 const { _electron: electron } = require('@playwright/test');
 const path = require('path');
 const http = require('http');
@@ -208,6 +208,10 @@ test('model picker collapses providers while keeping favorites and searchable mo
 // most of the window lies below it. The menu opens below the button there,
 // whole. Typing in its search never moves it across the button, whichever
 // side it is on: the search field would jump under the user's typing.
+// The test runs in the report's 1200×800 window (in CSS pixels, see
+// agent-viewport.js): in a shorter one, such as CI's macOS runner's ~700px,
+// even the collapsed menu no longer fits above and rightly opens below, which
+// would leave the keep-side-while-searching steps nothing to check.
 test("the launcher's model menu opens below its button when the room above is too small", async ({ electronApp, window }) => {
   await electronApp.evaluate((_electron, root) => {
     const require = process.getBuiltinModule('module').createRequire(`${root}/package.json`);
@@ -223,6 +227,7 @@ test("the launcher's model menu opens below its button when the room above is to
     }];
   }, repositoryRoot);
   await window.reload();
+  await useAgentViewportOfAtLeast(electronApp, window, 1200, 800);
   await window.locator('[data-test="agent-toggle-btn"]').click();
   await expect(window.locator('body')).not.toHaveClass(/agent-floating-column/);
   const menu = window.locator('#agent-model-menu');

@@ -17,4 +17,25 @@ async function useWideAgentViewport(app, page) {
   await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeGreaterThan(1100);
 }
 
-module.exports = { WIDE_AGENT_VIEWPORT, useWideAgentViewport };
+// The same zoom-out for a test whose geometry needs a window at least this
+// tall too: CI's macOS screen also caps the default 800px-tall window at
+// about 700px, which moves everything placed relative to the window's middle.
+async function useAgentViewportOfAtLeast(app, page, width, height) {
+  await app.evaluate(
+    ({ BrowserWindow }, size) => {
+      const win = BrowserWindow.getAllWindows().find((candidate) => !candidate.isDestroyed());
+      const bounds = win.getContentBounds();
+      win.webContents.setZoomFactor(
+        Math.min(1, bounds.width / size.width, bounds.height / size.height)
+      );
+    },
+    { width, height }
+  );
+  // The zoom factor rounds a CSS pixel either way.
+  await expect.poll(() => page.evaluate(() => window.innerWidth)).toBeGreaterThanOrEqual(width - 1);
+  await expect
+    .poll(() => page.evaluate(() => window.innerHeight))
+    .toBeGreaterThanOrEqual(height - 1);
+}
+
+module.exports = { WIDE_AGENT_VIEWPORT, useWideAgentViewport, useAgentViewportOfAtLeast };
