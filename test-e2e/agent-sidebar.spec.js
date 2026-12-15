@@ -1,6 +1,6 @@
 const { configureOllamaAgent, openProviderSettings, closeProviderSettings } = require('./agent-provider-fixture');
 const { test: baseTest, expect } = require('./fixtures');
-const { useWideAgentViewport } = require('./agent-viewport');
+const { useWideAgentViewport, useAgentViewportOfAtLeast } = require('./agent-viewport');
 const { _electron: electron } = require('@playwright/test');
 const path = require('path');
 const http = require('http');
@@ -145,7 +145,10 @@ test('model picker collapses providers while keeping favorites and searchable mo
   const ollama = menu.getByRole('button', { name: /Ollama/ });
   const search = window.locator('#agent-model-menu-search');
   // #869: legible type, a single leading check, no hint line, and the menu
-  // anchored above its button without reaching the panel header.
+  // anchored above its button without reaching the panel header, unless that
+  // room can't hold it: then it opens below, inside the window (#1495). How
+  // much room the launcher leaves above depends on the window's size, so
+  // either side may be right here; each is checked for its reason.
   const layout = await window.evaluate(() => {
     const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
     const menu = rect('#agent-model-menu');
@@ -155,8 +158,8 @@ test('model picker collapses providers while keeping favorites and searchable mo
     const group = getComputedStyle(document.querySelector('#agent-model-menu .agent-model-group-label'));
     return {
       menuRight: menu.right, buttonRight: button.right,
-      menuBottom: menu.bottom, buttonTop: button.top,
-      menuTop: menu.top, headerBottom: header.bottom,
+      menuBottom: menu.bottom, buttonTop: button.top, buttonBottom: button.bottom,
+      menuTop: menu.top, headerBottom: header.bottom, windowHeight: window.innerHeight,
       optionFontSize: getComputedStyle(option).fontSize,
       firstCellText: option.children[0].textContent,
       groupFontSize: group.fontSize, groupTransform: group.textTransform,
@@ -164,8 +167,15 @@ test('model picker collapses providers while keeping favorites and searchable mo
     };
   });
   expect(Math.abs(layout.menuRight - layout.buttonRight)).toBeLessThan(1);
-  expect(layout.menuBottom).toBeLessThanOrEqual(layout.buttonTop);
-  expect(layout.menuTop).toBeGreaterThanOrEqual(layout.headerBottom);
+  if (layout.menuBottom <= layout.buttonTop) {
+    expect(layout.menuTop).toBeGreaterThanOrEqual(layout.headerBottom);
+  } else {
+    expect(layout.menuTop).toBeGreaterThanOrEqual(layout.buttonBottom);
+    expect(layout.menuBottom).toBeLessThanOrEqual(layout.windowHeight);
+    // Below only because the whole menu would not have fit above, keeping its
+    // 6px from the button and 4px from the header (positionModelMenu).
+    expect(layout.menuBottom - layout.menuTop).toBeGreaterThan(layout.buttonTop - layout.headerBottom - 10);
+  }
   expect(layout.optionFontSize).toBe('13px');
   expect(layout.firstCellText).toBe('✓');
   expect(layout.groupFontSize).toBe('12px');
@@ -191,6 +201,174 @@ test('model picker collapses providers while keeping favorites and searchable mo
     await expect(openai).toHaveAttribute('aria-expanded', 'false');
     await expect(menu.getByRole('menuitemradio', { name: 'Another model' })).toHaveCount(0);
   }
+});
+
+// #1495: the launcher's new chat puts the composer mid-panel, where the
+// header leaves the menu room for about one row above the model button while
+// most of the window lies below it. The menu opens below the button there,
+// whole. Typing in its search never moves it across the button, whichever
+// side it is on: the search field would jump under the user's typing.
+// The test runs in the report's 1200×800 window (in CSS pixels, see
+// agent-viewport.js): in a shorter one, such as CI's macOS runner's ~700px,
+// even the collapsed menu no longer fits above and rightly opens below, which
+// would leave the keep-side-while-searching steps nothing to check.
+test("the launcher's model menu opens below its button when the room above is too small", async ({ electronApp, window }) => {
+  await electronApp.evaluate((_electron, root) => {
+    const require = process.getBuiltinModule('module').createRequire(`${root}/package.json`);
+    const { AgentProviderResolver } = require(root + '/src/main/agent/provider-resolver');
+    AgentProviderResolver.prototype.getStatus = () => ({
+      configured: true, providerId: 'openai', modelId: 'favorite',
+      connections: [{ kind: 'hosted', providerId: 'openai', modelId: 'favorite', favoriteModelIds: ['favorite'] }],
+    });
+    AgentProviderResolver.prototype.getCatalog = async () => [{
+      providerId: 'openai', name: 'OpenAI',
+      // Three, as in the report: more than fit above, not more than fit below.
+      models: Array.from({ length: 3 }, (_, index) => ({ id: index ? `model-${index}` : 'favorite', name: `Model ${index}` })),
+    }];
+  }, repositoryRoot);
+  await window.reload();
+  await useAgentViewportOfAtLeast(electronApp, window, 1200, 800);
+  await window.locator('[data-test="agent-toggle-btn"]').click();
+  await expect(window.locator('body')).not.toHaveClass(/agent-floating-column/);
+  const menu = window.locator('#agent-model-menu');
+  const button = window.locator('#agent-model-menu-button');
+  const search = window.locator('#agent-model-menu-search');
+  const group = menu.getByRole('button', { name: 'OpenAI · API', exact: true });
+  const measure = () => window.evaluate(() => {
+    const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
+    const menu = rect('#agent-model-menu');
+    const button = rect('#agent-model-menu-button');
+    const header = rect('.agent-sidebar-header');
+    const list = document.querySelector('#agent-model-menu-list');
+    return {
+      roomAbove: button.top - header.bottom, menuHeight: menu.height,
+      menuTop: menu.top, menuBottom: menu.bottom, menuRight: menu.right,
+      buttonTop: button.top, buttonBottom: button.bottom, buttonRight: button.right,
+      headerBottom: header.bottom, searchTop: rect('#agent-model-menu-search').top,
+      windowHeight: window.innerHeight, listScrolls: list.scrollHeight > list.clientHeight + 1,
+    };
+  });
+  const expectBelow = (layout) => {
+    expect(layout.menuTop).toBeGreaterThanOrEqual(layout.buttonBottom);
+    expect(layout.menuBottom).toBeLessThanOrEqual(layout.windowHeight);
+    expect(Math.abs(layout.menuRight - layout.buttonRight)).toBeLessThan(1);
+  };
+
+  // Collapsed, the group shows just its favorite: that fits above (#869).
+  await button.click();
+  await expect(menu).toBeVisible();
+  await expect(group).toHaveAttribute('aria-expanded', 'false');
+  const collapsed = await measure();
+  expect(collapsed.menuBottom).toBeLessThanOrEqual(collapsed.buttonTop);
+  expect(collapsed.menuTop).toBeGreaterThanOrEqual(collapsed.headerBottom);
+  // A search opens every group, so the list outgrows the room above; the menu
+  // stays above anyway (its list scrolls) rather than carrying the field the
+  // user is typing in to the far side of the button.
+  await search.fill('M');
+  await expect(menu.getByRole('menuitemradio', { name: 'Model 2' })).toBeAttached();
+  const typed = await measure();
+  expect(typed.listScrolls).toBe(true);
+  expect(typed.menuBottom).toBeLessThanOrEqual(typed.buttonTop);
+  expect(typed.menuTop).toBeGreaterThanOrEqual(typed.headerBottom);
+  expect(typed.searchTop).toBeLessThan(typed.buttonTop);
+  // A re-render the user didn't cause (a provider change reloads the catalog
+  // and the model status) doesn't move it mid-search either.
+  await window.evaluate(() => {
+    for (const node of document.querySelector('#agent-model-menu-list').children) node.dataset.stale = '1';
+  });
+  await electronApp.evaluate(({ BrowserWindow }) => {
+    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('agent:provider:changed');
+  });
+  await expect(menu.locator('[data-stale]')).toHaveCount(0);
+  await window.waitForTimeout(300);
+  const refreshed = await measure();
+  expect(refreshed.menuBottom).toBeLessThanOrEqual(refreshed.buttonTop);
+  expect(refreshed.menuTop).toBeGreaterThanOrEqual(refreshed.headerBottom);
+  expect(refreshed.searchTop).toBeLessThan(refreshed.buttonTop);
+  // Nor does a window resize, which re-measures the room for the menu.
+  await window.evaluate(() => window.dispatchEvent(new Event('resize')));
+  const resized = await measure();
+  expect(resized.menuBottom).toBeLessThanOrEqual(resized.buttonTop);
+  expect(resized.menuTop).toBeGreaterThanOrEqual(resized.headerBottom);
+  expect(resized.searchTop).toBeLessThan(resized.buttonTop);
+  await expect(search).toHaveValue('M');
+  await search.fill('');
+  await expect(group).toHaveAttribute('aria-expanded', 'false');
+
+  // Opening the group grows the open menu past the room above: it moves below.
+  await group.click();
+  await expect(menu.getByRole('menuitemradio', { name: 'Model 2' })).toBeVisible();
+  const expanded = await measure();
+  expectBelow(expanded);
+  expect(expanded.listScrolls).toBe(false);
+  // The case this covers: the whole menu would not have fit above.
+  expect(expanded.menuHeight).toBeGreaterThan(expanded.roomAbove);
+  // A search that shortens the list leaves it there.
+  await search.fill('Model 2');
+  await expect(menu.getByRole('menuitemradio', { name: 'Model 1' })).toHaveCount(0);
+  const searched = await measure();
+  expectBelow(searched);
+  expect(Math.abs(searched.searchTop - expanded.searchTop)).toBeLessThan(1);
+  // A resize mid-search keeps the side too, while the menu still has room for
+  // its search field there (its list shrinks)...
+  const restoreHeight = await electronApp.evaluate(({ BrowserWindow }) => {
+    const target = BrowserWindow.getAllWindows().find(item => !item.isDestroyed());
+    target.setMinimumSize(1, 1);
+    return target.getContentBounds().height;
+  });
+  // Heights here are CSS pixels, like every measurement above, but the window
+  // is sized in device pixels: on a host whose screen made
+  // useAgentViewportOfAtLeast zoom the chrome out, convert through that zoom.
+  const setDeviceHeight = (height) => electronApp.evaluate(({ BrowserWindow }, height) => {
+    const target = BrowserWindow.getAllWindows().find(item => !item.isDestroyed());
+    target.setContentSize(target.getContentBounds().width, height);
+  }, height);
+  const setHeight = async (height) => {
+    const zoom = await electronApp.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().find(item => !item.isDestroyed()).webContents.getZoomFactor());
+    await setDeviceHeight(Math.round(height * zoom));
+    // The zoom factor rounds a CSS pixel either way.
+    await expect.poll(async () =>
+      Math.abs((await window.evaluate(() => window.innerHeight)) - height)).toBeLessThanOrEqual(1);
+  };
+  const floor = await window.evaluate(() =>
+    document.querySelector('#agent-model-menu').offsetHeight -
+    document.querySelector('#agent-model-menu-list').offsetHeight);
+  // The panel recentres as the window shrinks, then settles: measure the
+  // button there before choosing the heights that leave it the room wanted.
+  await setHeight(600);
+  const settled = await measure();
+  expectBelow(settled);
+  await setHeight(Math.ceil(settled.buttonBottom + 14 + floor + 10));
+  await expect.poll(async () => (await measure()).menuHeight).toBeLessThan(searched.menuHeight);
+  expectBelow(await measure());
+  // ...but not once a shorter window leaves too little room below for even
+  // the search field while more lies above: then the menu moves above rather
+  // than shrink to a sliver under the user's typing (#1495, R2-M1).
+  await setHeight(Math.floor(settled.buttonBottom + 14 + floor * 0.75));
+  await expect.poll(async () => {
+    const layout = await measure();
+    return layout.menuBottom <= layout.buttonTop;
+  }).toBe(true);
+  const starved = await measure();
+  expect(starved.menuTop).toBeGreaterThanOrEqual(starved.headerBottom);
+  expect(starved.menuHeight).toBeGreaterThanOrEqual(floor);
+  await expect(search).toHaveValue('Model 2');
+  await setDeviceHeight(restoreHeight);
+  await expect.poll(() => window.evaluate(() => window.innerHeight)).toBe(searched.windowHeight);
+  await search.fill('');
+
+  // Reopened with the group still open, as in the report: the menu opens
+  // below straight away, decided at open time rather than by a re-render.
+  await button.click();
+  await expect(menu).toBeHidden();
+  await button.click();
+  await expect(menu).toBeVisible();
+  await expect(group).toHaveAttribute('aria-expanded', 'true');
+  const reopened = await measure();
+  expectBelow(reopened);
+  expect(reopened.listScrolls).toBe(false);
+  expect(reopened.menuHeight).toBeGreaterThan(reopened.roomAbove);
 });
 
 // #869: the model menu sits above its button and below whatever header bounds
@@ -246,6 +424,30 @@ test('model menu stays between its button and the header in every layout', async
   });
   await expect(window.locator('body')).toHaveClass(/agent-floating-column/);
   await expect(button).toBeEnabled();
+  // Leaving the launcher, the composer flies from mid-panel to the column
+  // under a transform. Opened during that flight, the menu belongs where the
+  // button lands, above it, not below where the button is drawn (#1495's side
+  // choice once read the drawn spot and sent the menu off the window's edge).
+  // Once the real flight has landed, hold the composer near the header, as
+  // early in a flight, and open the menu.
+  await window.evaluate(() => Promise.all(
+    document.querySelector('#agent-composer').getAnimations().map((animation) => animation.finished)
+  ));
+  await window.evaluate(() => {
+    const composer = document.querySelector('#agent-composer');
+    const button = document.querySelector('#agent-model-menu-button');
+    const header = document.querySelector('.agent-sidebar-header');
+    const lift = button.getBoundingClientRect().top - header.getBoundingClientRect().bottom - 40;
+    const flight = composer.animate(
+      [{ transform: `translateY(${-lift}px)` }, { transform: `translateY(${-lift}px)` }],
+      { duration: 10000 }
+    );
+    flight.pause();
+    button.click();
+    flight.cancel();
+  });
+  await expect(menu).toBeVisible();
+  expectBetween(await measure('.agent-sidebar-header'));
   await openExpanded();
   expectBetween(await measure('.agent-sidebar-header'));
   await window.screenshot({ animations: 'disabled', path: testInfo.outputPath('model-menu-column.png') });
