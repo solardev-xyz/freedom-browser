@@ -204,6 +204,8 @@ function syncTabUserAgent(contents, url) {
  *   read the value and `window.stop()` the navigation; its `pagehide` and
  *   `unload` run after that too). So a start only ever switches the tab to
  *   the plain Chrome UA, which every site sees anyway.
+ *   Switching there is safe while a subframe is still loading too: one
+ *   start, one commit, no reload, for a GET and a form POST alike.
  * - At `did-navigate`, with the load still in flight, Chromium answers
  *   `setUserAgent()` by reloading the page (every sign-in page loaded twice).
  * - At `did-stop-loading` nothing is loading and the committed document is
