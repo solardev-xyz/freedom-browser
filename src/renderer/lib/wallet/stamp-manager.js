@@ -1218,17 +1218,26 @@ function renderMoveStatus() {
     group.push(item);
     byReason.set(item.error, group);
   }
-  const notMoved = [...byReason]
-    .map(([reason, items]) => {
-      const names = items
-        .slice(0, LISTED_UPLOADS)
-        .map((i) => uploadLabel(i))
-        .join(', ');
-      const more =
-        items.length > LISTED_UPLOADS ? ` and ${items.length - LISTED_UPLOADS} more` : '';
-      return `Not moved: ${names}${more}.${reason ? ` ${reason}` : ''}`;
-    })
-    .join(' ');
+  // Past a few reasons, the first and the last (the one that stopped the
+  // move, if any) are named, and the others counted, so the stop stays in
+  // sight.
+  let groups = [...byReason];
+  let others = '';
+  if (groups.length > 3) {
+    const middle = groups.slice(1, -1).reduce((n, [, items]) => n + items.length, 0);
+    others = `${middle} more not moved, for other reasons.`;
+    groups = [groups[0], groups.at(-1)];
+  }
+  const parts = groups.map(([reason, items]) => {
+    const names = items
+      .slice(0, LISTED_UPLOADS)
+      .map((i) => uploadLabel(i))
+      .join(', ');
+    const more = items.length > LISTED_UPLOADS ? ` and ${items.length - LISTED_UPLOADS} more` : '';
+    return `Not moved: ${names}${more}.${reason ? ` ${reason}` : ''}`;
+  });
+  if (others) parts.splice(1, 0, others);
+  const notMoved = parts.join(' ');
   const moved = total - failed.length;
   moveStatusEl.appendChild(
     warningCallout(

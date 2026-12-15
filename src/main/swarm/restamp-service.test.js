@@ -492,6 +492,25 @@ describe('moves that were not confirmed', () => {
       expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
     });
 
+    test('a retry saves its mark again, though it is kept, before its PUT', async () => {
+      coverage();
+      mockApi.reuploadPinned.mockResolvedValue(fail(500));
+      await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+      await flush();
+      // The file goes while the mark is kept, and can't be written again.
+      fs.rmSync(MARKS_FILE);
+      jest.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+        throw fileError('ENOSPC');
+      });
+      mockApi.reuploadPinned.mockClear();
+      await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+      expect((await service.getMoveStatus()).items[0].error).toContain(
+        "couldn't save a record of this move"
+      );
+    });
+
     test('a profile folder that cannot be found is no record, and no save', async () => {
       coverage();
       mockApi.reuploadPinned.mockResolvedValue(fail(500));

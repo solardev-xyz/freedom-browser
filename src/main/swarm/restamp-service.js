@@ -238,10 +238,11 @@ function markUnconfirmed(reference, batchId, node) {
   }
   const ids = map.get(reference) || new Map();
   const nodes = ids.get(batchId) || new Set();
-  if (nodes.has(node)) return true;
   nodes.add(node);
   ids.set(batchId, nodes);
   map.set(reference, ids);
+  // Saved even when the mark was already kept: the file is what survives a
+  // restart, and it may have gone since it was read.
   return saveUnconfirmed();
 }
 
