@@ -316,17 +316,27 @@ test("the launcher's model menu opens below its button when the room above is to
     target.setMinimumSize(1, 1);
     return target.getContentBounds().height;
   });
-  const setHeight = (height) => electronApp.evaluate(({ BrowserWindow }, height) => {
+  // Heights here are CSS pixels, like every measurement above, but the window
+  // is sized in device pixels: on a host whose screen made
+  // useAgentViewportOfAtLeast zoom the chrome out, convert through that zoom.
+  const setDeviceHeight = (height) => electronApp.evaluate(({ BrowserWindow }, height) => {
     const target = BrowserWindow.getAllWindows().find(item => !item.isDestroyed());
     target.setContentSize(target.getContentBounds().width, height);
   }, height);
+  const setHeight = async (height) => {
+    const zoom = await electronApp.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().find(item => !item.isDestroyed()).webContents.getZoomFactor());
+    await setDeviceHeight(Math.round(height * zoom));
+    // The zoom factor rounds a CSS pixel either way.
+    await expect.poll(async () =>
+      Math.abs((await window.evaluate(() => window.innerHeight)) - height)).toBeLessThanOrEqual(1);
+  };
   const floor = await window.evaluate(() =>
     document.querySelector('#agent-model-menu').offsetHeight -
     document.querySelector('#agent-model-menu-list').offsetHeight);
   // The panel recentres as the window shrinks, then settles: measure the
   // button there before choosing the heights that leave it the room wanted.
   await setHeight(600);
-  await expect.poll(() => window.evaluate(() => window.innerHeight)).toBe(600);
   const settled = await measure();
   expectBelow(settled);
   await setHeight(Math.ceil(settled.buttonBottom + 14 + floor + 10));
@@ -344,7 +354,7 @@ test("the launcher's model menu opens below its button when the room above is to
   expect(starved.menuTop).toBeGreaterThanOrEqual(starved.headerBottom);
   expect(starved.menuHeight).toBeGreaterThanOrEqual(floor);
   await expect(search).toHaveValue('Model 2');
-  await setHeight(restoreHeight);
+  await setDeviceHeight(restoreHeight);
   await expect.poll(() => window.evaluate(() => window.innerHeight)).toBe(searched.windowHeight);
   await search.fill('');
 
