@@ -59,6 +59,7 @@ let depositWarning;
 let depositTopUpBtn;
 let moveStatusEl;
 let unpaidContainer;
+let uploadsError;
 
 let isOpen = false;
 let setupState = null;
@@ -133,6 +134,7 @@ export function initStampManager() {
   depositTopUpBtn = document.getElementById('stamp-deposit-topup');
   moveStatusEl = document.getElementById('stamp-move-status');
   unpaidContainer = document.getElementById('stamp-unpaid-uploads');
+  uploadsError = document.getElementById('stamp-uploads-error');
 
   registerScreenHider(() => closeStampManager());
 
@@ -327,6 +329,7 @@ function clearBatchList() {
     unpaidContainer.innerHTML = '';
     unpaidContainer.classList.add('hidden');
   }
+  renderUploadsError(null);
   batchCount = null;
   renderedSignature = null;
   refreshing = false;
@@ -787,18 +790,33 @@ function uploadLabel(upload) {
 
 async function loadUploads() {
   const requestId = ++uploadsRequestId;
-  let result = null;
+  let result;
   try {
     result = await window.swarmNode?.getPinnedUploads?.();
-  } catch {
-    // No offers then; the cards show as they did.
+  } catch (err) {
+    // No offers then; the cards show as they did, and the notice says why.
+    result = { success: false, error: err?.message };
   }
   if (!isOpen || requestId !== uploadsRequestId) return;
   pinnedUploads =
     result?.success && result.supported !== false && Array.isArray(result.uploads)
       ? result.uploads
       : null;
+  // A list that failed says so, rather than read as one with nothing to
+  // move (#1520). An empty list, or a node without the stamp counts, is
+  // quiet.
+  renderUploadsError(
+    result && !result.success ? result.error || 'Open this screen again to retry.' : null
+  );
   renderUploads();
+}
+
+function renderUploadsError(message) {
+  if (!uploadsError) return;
+  uploadsError.textContent = message
+    ? `Couldn't check which of your uploads need moving. ${message}`
+    : '';
+  uploadsError.classList.toggle('hidden', !message);
 }
 
 function renderUploads() {

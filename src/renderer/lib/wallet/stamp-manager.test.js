@@ -1254,6 +1254,42 @@ describe('moving uploads to another batch (#1406)', () => {
   const button = (root, text) =>
     root.querySelectorAll('.stamp-batch-action-btn').find((btn) => btn.textContent === text);
 
+  test('an upload list that failed says so, and keeps the batch cards (#1520)', async () => {
+    const swarmNode = node([], {
+      getPinnedUploads: jest.fn().mockResolvedValue({
+        success: false,
+        error: "The Swarm node's list of your uploads could not be read. Try again.",
+      }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const notice = elements['stamp-uploads-error'];
+    expect(notice.classList.contains('hidden')).toBe(false);
+    expect(notice.textContent).toBe(
+      "Couldn't check which of your uploads need moving. The Swarm node's list of your uploads could not be read. Try again."
+    );
+    expect(cards(elements)).toHaveLength(2);
+  });
+
+  test('an empty upload list, or a node without the stamp counts, is quiet (#1520)', async () => {
+    for (const answer of [
+      { success: true, supported: true, uploads: [] },
+      { success: true, supported: false, uploads: [] },
+    ]) {
+      const swarmNode = node([], { getPinnedUploads: jest.fn().mockResolvedValue(answer) });
+      const { elements } = await open({
+        state: state(),
+        stamps: [EXPIRING, LONGER],
+        node: swarmNode,
+      });
+      expect(elements['stamp-uploads-error'].classList.contains('hidden')).toBe(true);
+      screen.mod.closeStampManager();
+    }
+  });
+
   test('an expiring batch offers to move what only it keeps to a batch that lasts longer', async () => {
     const uploads = [
       upload('1', [EXPIRING], { name: 'my-site' }),
