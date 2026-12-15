@@ -93,6 +93,7 @@ const elementIds = [
   'swarm-storage-title',
   'swarm-storage-site',
   'swarm-storage-wants',
+  'swarm-storage-details',
   'swarm-storage-size-row',
   'swarm-storage-size',
   'swarm-storage-expiry-row',
@@ -345,6 +346,8 @@ describe('swarm screens queue main\'s prompts', () => {
     expect(el('swarm-storage-warning').textContent).toContain('The site learns your node’s wallet address');
     for (const row of ['size', 'expiry', 'relay', 'check']) expect(shown(`swarm-storage-${row}-row`)).toBe(false);
     expect(shown('swarm-storage-auto-approve-label')).toBe(false);
+    // No rows to show, so no empty details box either (#1491).
+    expect(shown('swarm-storage-details')).toBe(false);
     await armPrompt();
     await el('swarm-storage-confirm').fire('click');
     expect(decide.mock.calls).toEqual([['s1', true, {}]]);
@@ -352,6 +355,7 @@ describe('swarm screens queue main\'s prompts', () => {
     expect(el('swarm-storage-title').textContent).toBe('Add Storage');
     expect(el('swarm-storage-site').textContent).toBe('bzz://aaaa');
     expect(el('swarm-storage-size').textContent).toBe('42.63 MB');
+    expect(shown('swarm-storage-details')).toBe(true);
     expect(el('swarm-storage-expiry').textContent).toBe(new Date(batch.expiresAt).toLocaleDateString());
     expect(el('swarm-storage-relay').textContent).toBe('relay.example');
     expect(el('swarm-storage-check').textContent).toBe('One source, not verified');
@@ -363,6 +367,7 @@ describe('swarm screens queue main\'s prompts', () => {
     expect(decide).toHaveBeenLastCalledWith('s2', true, { alwaysAllow: true });
 
     expect(el('swarm-storage-title').textContent).toBe('Sign In');
+    expect(shown('swarm-storage-details')).toBe(false);
     expect(el('swarm-storage-wants').textContent).toBe('wants you to sign in with your node’s wallet');
     expect(el('swarm-storage-warning').textContent).toContain('the site cannot choose what you sign');
     for (const row of ['size', 'expiry', 'relay', 'check']) expect(shown(`swarm-storage-${row}-row`)).toBe(false);
