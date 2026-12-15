@@ -354,7 +354,8 @@ describe('swarm screens queue main\'s prompts', () => {
 
     expect(el('swarm-storage-title').textContent).toBe('Add Storage');
     expect(el('swarm-storage-site').textContent).toBe('bzz://aaaa');
-    expect(el('swarm-storage-size').textContent).toBe('42.63 MB');
+    // Decimal units, as the plans and the storage screen show this batch (#1490).
+    expect(el('swarm-storage-size').textContent).toBe('45 MB');
     expect(shown('swarm-storage-details')).toBe(true);
     expect(el('swarm-storage-expiry').textContent).toBe(new Date(batch.expiresAt).toLocaleDateString());
     expect(el('swarm-storage-relay').textContent).toBe('relay.example');
@@ -417,6 +418,21 @@ describe('swarm screens queue main\'s prompts', () => {
     await el('swarm-act-confirm').fire('click');
     expect(decide).toHaveBeenLastCalledWith('a2', true, { alwaysAllow: true });
     expect(el('sidebar-swarm-act-approve').classList.contains('hidden')).toBe(true);
+  });
+
+  // #1490: the plans' decimal units, down to the smallest (depth 17) batch.
+  test.each([
+    ['a Starter batch as the plans do', 687_620_000, '688 MB'],
+    ['the smallest (depth 17) batch in kB, not "0 MB"', 44_700, '45 kB'],
+  ])('an add-storage prompt sizes %s', async (_name, capacityBytes, size) => {
+    const ctx = await loadSwarmConnect();
+    const { decide } = global.window.pagePrompts;
+    const batch = { capacityBytes, expiresAt: '2026-12-31T00:00:00.000Z', verified: true };
+    showPrompt(ctx, 'swarm.storage', 's1', { method: 'swarm_addBatch', grantMode: false, batch });
+    expect(ctx.elements['swarm-storage-size'].textContent).toBe(size);
+    await armPrompt();
+    await ctx.elements['swarm-storage-reject'].fire('click');
+    expect(decide).toHaveBeenLastCalledWith('s1', false, {});
   });
 
   test('concurrent publish prompts queue as well', async () => {

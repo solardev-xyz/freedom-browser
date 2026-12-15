@@ -8,6 +8,7 @@
 
 import { walletState, registerScreenHider, hideAllSubscreens } from './wallet-state.js';
 import { formatBytes } from './wallet-utils.js';
+import { formatStorageSize } from './swarm-readiness.js';
 import { open as openSidebarPanel, isVisible as isSidebarVisible } from '../sidebar.js';
 import { getPermissionKey } from '../origin-utils.js';
 import { getActivePageUrl } from '../dapp-provider.js';
@@ -917,7 +918,8 @@ function presentSwarmStorageApproval({ permissionKey, details, options }) {
   setStorageRow(
     swarmStorageSizeRow,
     swarmStorageSize,
-    isAdd && details?.capacityBytes ? formatBytes(details.capacityBytes) : null
+    // Decimal, as the plans and the storage screen word the same batch (#1490).
+    isAdd && details?.capacityBytes ? formatStorageSize(details.capacityBytes) : null
   );
   setStorageRow(
     swarmStorageExpiryRow,

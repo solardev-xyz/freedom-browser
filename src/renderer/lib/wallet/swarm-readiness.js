@@ -32,7 +32,12 @@ export function formatStorageSize(bytes) {
   if (bytes >= 1e12) return `${Number((bytes / 1e12).toFixed(1))} TB`;
   if (bytes >= 1e11) return `${Math.round(bytes / 1e9)} GB`;
   if (bytes >= 1e9) return `${Number((bytes / 1e9).toFixed(1))} GB`;
-  return `${Math.round(bytes / 1e6)} MB`;
+  // Below a megabyte, step down rather than round to "0 MB": the smallest
+  // batch a site can add (depth 17) holds 44,700 bytes. The thresholds sit at
+  // the rounding point so nothing reads "1000 kB" or "1000 B".
+  if (bytes >= 999_500) return `${Math.round(bytes / 1e6)} MB`;
+  if (bytes >= 999.5) return `${Math.round(bytes / 1e3)} kB`;
+  return `${Math.round(bytes)} B`;
 }
 
 export function formatDays(days) {
