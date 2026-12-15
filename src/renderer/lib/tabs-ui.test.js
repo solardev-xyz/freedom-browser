@@ -2344,6 +2344,110 @@ describe('tabs ui behavior', () => {
       expect(onLoadTarget).toHaveBeenCalledWith('freedom://settings/rpc', null, settingsTab.webview);
     });
 
+    // A page's own `freedom://settings` link (the start page's Agent banner)
+    // arrives through `navigate-to-url`, which arms its tab to swallow the
+    // phantom stop of the cancelled navigation. When the open is answered by
+    // the Settings tab instead, the page's tab loads nothing: it must not be
+    // left spinning (#1493).
+    describe('a page-initiated open answered by another tab (#1493)', () => {
+      const setupWithSettingsTab = async () => {
+        jest.useFakeTimers();
+        const { mod, electronHandlers } = await loadTabsModule({
+          internalPages: { settings: SETTINGS_URL, home: HOME_URL },
+        });
+        // Routes like loadTarget's internal-page branch does.
+        mod.setLoadTargetHandler((url, _display, webview) => {
+          const [, pageName, subPath = null] = /^freedom:\/\/([a-z-]+)(?:\/(.+))?$/.exec(url);
+          mod.routeInternalPageNavigation(pageName, subPath, webview);
+        });
+        mod.setWebviewEventHandler(jest.fn());
+        await mod.initTabs();
+        const settingsTab = mod.createTab('freedom://settings');
+        settingsTab.url = SETTINGS_URL;
+        const newTab = mod.createTab();
+        expect(mod.getActiveTab().id).toBe(newTab.id);
+        return { mod, electronHandlers, settingsTab, newTab };
+      };
+
+      const clickBannerLink = (electronHandlers, tab) => {
+        tab.webview.dispatch('did-start-loading');
+        expect(tab.isLoading).toBe(true);
+        electronHandlers.navigateToUrl('freedom://settings/ai', tab.webview.getWebContentsId());
+      };
+
+      test('the page tab stops loading, and its phantom stop is not swallowed', async () => {
+        const { mod, electronHandlers, settingsTab, newTab } = await setupWithSettingsTab();
+
+        clickBannerLink(electronHandlers, newTab);
+
+        expect(mod.getActiveTab().id).toBe(settingsTab.id);
+        expect(newTab.isLoading).toBe(false);
+        expect(newTab.suppressNextStop).toBe(false);
+        expect(newTab.suppressNextStopTimer).toBeNull();
+        expect(newTab.pendingAbortUrl).toBeNull();
+        newTab.webview.dispatch('did-stop-loading');
+        expect(newTab.isLoading).toBe(false);
+      });
+
+      test('a guest still loading keeps the spinner until its own stop, which gets through', async () => {
+        const { electronHandlers, newTab } = await setupWithSettingsTab();
+        newTab.webview.isLoading = jest.fn(() => true);
+
+        clickBannerLink(electronHandlers, newTab);
+
+        expect(newTab.isLoading).toBe(true);
+        expect(newTab.suppressNextStop).toBe(false);
+        newTab.webview.dispatch('did-stop-loading');
+        expect(newTab.isLoading).toBe(false);
+      });
+
+      test('a name still resolving in the chrome keeps the spinner through the phantom stop', async () => {
+        const { mod, electronHandlers, newTab } = await setupWithSettingsTab();
+        // foo.eth typed in this tab, still resolving: the chrome owns the
+        // spinner and the guest has nothing loading.
+        const releaseResolve = mod.holdChromeLoad(newTab.id);
+
+        clickBannerLink(electronHandlers, newTab);
+        // The cancelled click's phantom pair lands after `navigate-to-url`.
+        newTab.webview.dispatch('did-fail-load', {
+          errorCode: -3,
+          validatedURL: 'freedom://settings/ai',
+          isMainFrame: true,
+        });
+        newTab.webview.dispatch('did-stop-loading');
+        expect(newTab.isLoading).toBe(true);
+
+        // The name settles and its resolved load runs to completion.
+        releaseResolve();
+        releaseResolve();
+        newTab.webview.dispatch('did-start-loading');
+        newTab.webview.dispatch('did-stop-loading');
+        expect(newTab.isLoading).toBe(false);
+      });
+
+      test('a hold outlived by its spinner (Stop) does not block the release', async () => {
+        const { mod, electronHandlers, newTab } = await setupWithSettingsTab();
+        mod.holdChromeLoad(newTab.id);
+        // Stop while the name resolves; the resolution settles later.
+        mod.setTabLoading(false, newTab.id);
+
+        clickBannerLink(electronHandlers, newTab);
+
+        expect(newTab.isLoading).toBe(false);
+        expect(newTab.suppressNextStop).toBe(false);
+      });
+
+      test("a chrome-initiated open leaves the tab's own loading state alone", async () => {
+        const { mod, newTab } = await setupWithSettingsTab();
+        // Loading for a reason of its own (a name still resolving), and no
+        // page navigation armed.
+        newTab.isLoading = true;
+
+        expect(mod.routeInternalPageNavigation('settings', null, newTab.webview)).toBe(true);
+        expect(newTab.isLoading).toBe(true);
+      });
+    });
+
     // A new-tab page is not a singleton: `freedom://home` typed in the address
     // bar (or clicked in links.html) navigates the tab you are on, as it did
     // before the singleton rule reached `loadTarget` — it must not strand that
