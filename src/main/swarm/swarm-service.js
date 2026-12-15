@@ -62,7 +62,20 @@ function isFullImmutableStamp(batch) {
   return utilization >= 2 ** (depth - bucketDepth);
 }
 
+/**
+ * The key a batch ID is compared by: lower-case hex without a `0x` prefix.
+ * The node's raw JSON may carry either form, so every comparison of batch
+ * IDs from different answers goes through this (restamp-service.js).
+ */
+function batchIdKey(value) {
+  return String(value ?? '')
+    .trim()
+    .replace(/^0x/i, '')
+    .toLowerCase();
+}
+
 module.exports = {
+  batchIdKey,
   isUsableStamp,
   isPendingStamp,
   isPropagatingStamp,
