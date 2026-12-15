@@ -70,6 +70,7 @@ const loadNavigationModule = async (options = {}) => {
   const historyUrl = 'file:///app/pages/history.html';
   const privateUrl = 'file:///app/pages/private.html';
   const errorUrlBase = 'file:///app/pages/error.html';
+  const torUrlBase = 'file:///app/pages/tor.html';
   // Mirrors `page-urls.js`: chrome pages are matched on the shell's own
   // resolved `pages/<file>` base, never a `/<file>.html` substring, so a
   // remote look-alike path can't impersonate an internal page (#235).
@@ -223,6 +224,16 @@ const loadNavigationModule = async (options = {}) => {
       if (!matchesInternalPage(url, errorUrlBase)) return null;
       try {
         return new URL(url).searchParams.get('url');
+      } catch {
+        return null;
+      }
+    }),
+    // Mirrors the real helper: our own Tor page's `url`, the page its notice
+    // waits for (#1497).
+    getHeldUrlFromTorNotice: jest.fn((url) => {
+      if (!matchesInternalPage(url, torUrlBase)) return null;
+      try {
+        return new URL(url).searchParams.get('url') || null;
       } catch {
         return null;
       }
@@ -1473,6 +1484,28 @@ describe('navigation', () => {
       });
       await flushMicrotasks();
     };
+
+    // #1497: in a Tor window, main shows the Tor page's "waiting for Tor"
+    // notice in place of a load it holds back, naming that load. The address
+    // bar keeps the page that will open, not the start page's emptiness; a
+    // remote page at a look-alike path is ordinary content.
+    test("a Tor window's waiting notice keeps the page it waits for in the address bar", async () => {
+      const ctx = await loadNavigationModule();
+      await ctx.mod.initNavigation();
+      await flushMicrotasks();
+
+      await navigateTo(
+        ctx,
+        'file:///app/pages/tor.html?url=https%3A%2F%2Fcheck.torproject.org%2F#offline'
+      );
+      expect(ctx.elements.addressInput.value).toBe('display:https://check.torproject.org/');
+
+      // A remote page at a look-alike path shows its own address, not the one
+      // its query names.
+      const lookAlike = 'https://evil.test/pages/tor.html?url=https%3A%2F%2Fbank.example%2F';
+      await navigateTo(ctx, lookAlike);
+      expect(ctx.elements.addressInput.value).toBe(`display:${lookAlike}`);
+    });
 
     test('a revisit fetches its own reported icon, not the previous visit’s leftover', async () => {
       const ctx = await loadNavigationModule();
@@ -4850,6 +4883,45 @@ describe('navigation', () => {
       expect(ctx.activeRef.tab.webview.reloadIgnoringCache).not.toHaveBeenCalled();
       expect(ctx.electronAPI.resolveEns).not.toHaveBeenCalled();
       expect(ctx.electronAPI.invalidateEnsContent).not.toHaveBeenCalled();
+    });
+
+    // A Tor window's notice for a load held back until Tor is connected names
+    // that load, which the address bar shows (#1497). Reload asks for it
+    // again, like the error page's retry, instead of reloading the notice.
+    test.each([false, true])(
+      'reload (hard: %s) on a Tor notice asks again for the load it holds',
+      async (hard) => {
+        const ctx = await loadNavigationModule();
+        installEnsParser(ctx);
+        await ctx.mod.initNavigation();
+
+        commitDisplay(ctx, 'https://example.com/');
+        ctx.activeRef.tab.webview.getURL.mockReturnValue(
+          'file:///app/pages/tor.html?url=https%3A%2F%2Fexample.com%2F#offline'
+        );
+
+        ctx.elements.reloadBtn.dispatch('click', { shiftKey: hard });
+        await flushMicrotasks();
+
+        expect(ctx.activeRef.tab.webview.loadURL).toHaveBeenCalledWith('https://example.com/');
+        expect(ctx.activeRef.tab.webview.reload).not.toHaveBeenCalled();
+        expect(ctx.activeRef.tab.webview.reloadIgnoringCache).not.toHaveBeenCalled();
+      }
+    );
+
+    test('reload on the plain Tor start page reloads it', async () => {
+      const ctx = await loadNavigationModule();
+      installEnsParser(ctx);
+      await ctx.mod.initNavigation();
+
+      commitDisplay(ctx, '');
+      ctx.activeRef.tab.webview.getURL.mockReturnValue('file:///app/pages/tor.html');
+
+      ctx.elements.reloadBtn.dispatch('click', { shiftKey: false });
+      await flushMicrotasks();
+
+      expect(ctx.activeRef.tab.webview.reload).toHaveBeenCalled();
+      expect(ctx.activeRef.tab.webview.loadURL).not.toHaveBeenCalled();
     });
 
     test('hard reload of a non-ENS page falls through to reloadIgnoringCache()', async () => {

@@ -13,6 +13,7 @@ import {
   extractEnsResolutionMetadata,
   getBookmarkBarState,
   getOriginalUrlFromErrorPage,
+  getHeldUrlFromTorNotice,
   getRadicleDisplayUrl,
   resolveProtocolIconType,
   resolveTrustBadge,
@@ -2836,6 +2837,16 @@ const retryErrorPageOrReload = (webview, hard) => {
     loadTarget(originalUrl, null, null, { keepsAddressBarEdit: true });
     return;
   }
+  // A Tor window's notice for a load held back until Tor is connected: reload
+  // asks for that load again, the address the bar shows, rather than reloading
+  // the notice itself. Main holds it back again while Tor still isn't
+  // connected, and the same notice comes back (#1497).
+  const heldUrl = getHeldUrlFromTorNotice(current);
+  if (heldUrl) {
+    pushDebug(`Retrying held load from Tor notice: ${heldUrl}`);
+    loadTarget(heldUrl, null, null, { keepsAddressBarEdit: true });
+    return;
+  }
   if (isErrorPageUrl(current)) {
     try {
       new URL(current);
@@ -3041,10 +3052,24 @@ const handleNavigationEvent = (event) => {
     // own `file:///…/pages/ens-*.html` path (#235). The name is empty only if
     // the page was opened without its `name` param — an empty address bar is
     // the fail-safe there, since the on-disk path must not be shown either.
+    const torHeldUrl = getHeldUrlFromTorNotice(event.url);
     if (isInterstitialPageUrl(event.url)) {
       const blockedName = getInterstitialDisplayName(event.url) || '';
       commitAddressDisplay(blockedName, navState);
       pushDebug(`[AddressBar] Interstitial -> Blocked name: ${blockedName || '(none)'}`);
+    } else if (torHeldUrl) {
+      // A Tor window's notice for a page waiting on Tor (#1497): the address
+      // bar keeps that page, which opens in this tab once Tor is connected.
+      const display = deriveDisplayValue(
+        torHeldUrl,
+        state.bzzRoutePrefix,
+        homeUrlNormalized,
+        state.ipfsRoutePrefix,
+        state.ipnsRoutePrefix,
+        state.radicleApiPrefix
+      );
+      commitAddressDisplay(display, navState);
+      pushDebug(`[AddressBar] Tor notice -> Waiting for: ${display}`);
     } else if (isErrorPageUrl(event.url)) {
       try {
         const parsed = new URL(event.url);
