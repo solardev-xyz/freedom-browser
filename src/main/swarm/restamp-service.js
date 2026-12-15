@@ -111,15 +111,19 @@ const RECORD_UNREADABLE =
 
 /**
  * The marks, read from the file once and kept. Only a missing file is an
- * empty record: another read error throws, and nothing is kept, so the next
- * call reads the file again and no save writes over marks it never read
- * (#1521).
+ * empty record: another read error, a profile folder that can't be found,
+ * or an unreadable file that can't be set aside throws, and nothing is kept,
+ * so the next call reads the file again and no save writes over marks it
+ * never read (#1521).
  */
 function loadUnconfirmed() {
   if (unconfirmed) return unconfirmed;
   const marks = new Map();
   const file = unconfirmedPath();
-  if (!file) return (unconfirmed = marks);
+  if (!file) {
+    log.warn('[RestampService] Cannot find the profile folder for', UNCONFIRMED_FILE);
+    throw new Error(RECORD_UNREADABLE);
+  }
   sweepTempFiles(file);
   let raw;
   try {
@@ -129,13 +133,12 @@ function loadUnconfirmed() {
     log.warn('[RestampService] Cannot read', file, err.message);
     throw new Error(RECORD_UNREADABLE, { cause: err });
   }
-  unconfirmed = marks;
   try {
     const data = JSON.parse(raw);
-    for (const [ref, marks] of Object.entries(data?.uploads || {})) {
+    for (const [ref, entries] of Object.entries(data?.uploads || {})) {
       const reference = normalizeReference(ref);
       const batches = new Map();
-      for (const mark of Array.isArray(marks) ? marks : []) {
+      for (const mark of Array.isArray(entries) ? entries : []) {
         // Version 1 kept bare batch IDs, with no node.
         const id = typeof mark === 'string' ? mark : mark?.batchId;
         const batchId = typeof id === 'string' ? batchIdKey(id) : '';
@@ -143,19 +146,29 @@ function loadUnconfirmed() {
         const nodes = Array.isArray(mark?.nodes) ? mark.nodes : [null];
         batches.set(batchId, new Set(nodes.map(normalizeOverlay)));
       }
-      if (reference && batches.size) unconfirmed.set(reference, batches);
+      if (reference && batches.size) marks.set(reference, batches);
     }
   } catch (err) {
     // Keep the unreadable file aside rather than writing over it, under a
-    // name of its own so a later one doesn't replace it.
+    // name of its own so a later one doesn't replace it. Until it is aside,
+    // nothing is kept: a save would write over it.
+    marks.clear();
     const aside = `${file}.corrupt-${Date.now()}`;
-    log.warn('[RestampService] Unreadable', file, err.message, '- kept as', aside);
     try {
       fs.renameSync(file, aside);
-    } catch {
-      // Written over on the next change, then.
+    } catch (renameErr) {
+      log.warn(
+        '[RestampService] Unreadable',
+        file,
+        err.message,
+        '- and it could not be set aside:',
+        renameErr.message
+      );
+      throw new Error(RECORD_UNREADABLE, { cause: renameErr });
     }
+    log.warn('[RestampService] Unreadable', file, err.message, '- kept as', aside);
   }
+  unconfirmed = marks;
   return unconfirmed;
 }
 
@@ -189,7 +202,11 @@ function sweepTempFiles(file) {
  */
 function saveUnconfirmed() {
   const file = unconfirmedPath();
-  if (!file) return true;
+  if (!file) {
+    log.warn('[RestampService] Cannot find the profile folder for', UNCONFIRMED_FILE);
+    unconfirmed = null;
+    return false;
+  }
   const uploads = {};
   for (const [ref, batches] of unconfirmed) {
     uploads[ref] = [...batches].map(([batchId, nodes]) => ({ batchId, nodes: [...nodes] }));

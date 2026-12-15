@@ -1210,15 +1210,29 @@ function renderMoveStatus() {
     );
     return;
   }
-  const names = failed
-    .slice(0, LISTED_UPLOADS)
-    .map((i) => uploadLabel(i))
-    .join(', ');
-  const more = failed.length > LISTED_UPLOADS ? ` and ${failed.length - LISTED_UPLOADS} more` : '';
+  // The failed uploads by why: a move can fail one upload's PUT, then stop
+  // the rest for another reason (its record not saved, #1521).
+  const byReason = new Map();
+  for (const item of failed) {
+    const group = byReason.get(item.error) || [];
+    group.push(item);
+    byReason.set(item.error, group);
+  }
+  const notMoved = [...byReason]
+    .map(([reason, items]) => {
+      const names = items
+        .slice(0, LISTED_UPLOADS)
+        .map((i) => uploadLabel(i))
+        .join(', ');
+      const more =
+        items.length > LISTED_UPLOADS ? ` and ${items.length - LISTED_UPLOADS} more` : '';
+      return `Not moved: ${names}${more}.${reason ? ` ${reason}` : ''}`;
+    })
+    .join(' ');
   const moved = total - failed.length;
   moveStatusEl.appendChild(
     warningCallout(
-      `${moved > 0 ? `Moved ${moved} of ${countUploads(total)} to ${to}. ` : ''}Not moved: ${names}${more}. ${failed[0].error}`
+      `${moved > 0 ? `Moved ${moved} of ${countUploads(total)} to ${to}. ` : ''}${notMoved}`
     )
   );
 }

@@ -12,8 +12,10 @@ const path = require('path');
 
 const ipcHandlers = {};
 const mockUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'restamp-test-'));
+// The profile folder; a test makes the lookup fail.
+const mockGetPath = jest.fn(() => mockUserData);
 jest.mock('electron', () => ({
-  app: { getPath: () => mockUserData },
+  app: { getPath: (...args) => mockGetPath(...args) },
   ipcMain: {
     handle: (channel, handler) => {
       ipcHandlers[channel] = handler;
@@ -101,6 +103,7 @@ beforeEach(() => {
   Object.values(mockApi).forEach((mock) => mock.mockReset());
   fs.rmSync(MARKS_FILE, { force: true });
   service._resetForTest();
+  mockGetPath.mockImplementation(() => mockUserData);
   mockEntries.mockReturnValue([]);
   mockApi.getPins.mockResolvedValue(ok({ references: [REF_A, REF_B] }));
   mockApi.getAddresses.mockResolvedValue(ok({ overlay: NODE_BUNDLED }));
@@ -471,18 +474,85 @@ describe('moves that were not confirmed', () => {
       expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
 
       // The retry saves its mark before its PUT, though the failed one was
-      // once in memory.
+      // once in memory: the record as the PUT went out.
+      let atPut = null;
       mockApi.reuploadPinned.mockImplementation(async ({ reference }) => {
-        expect(JSON.parse(fs.readFileSync(MARKS_FILE, 'utf-8')).uploads[reference]).toEqual([
-          { batchId: BATCH_NEW, nodes: [NODE_BUNDLED] },
-        ]);
+        try {
+          atPut = JSON.parse(fs.readFileSync(MARKS_FILE, 'utf-8')).uploads[reference];
+        } catch (err) {
+          atPut = err;
+        }
         return fail(500, 're-upload failed: 1 of 9 chunks not pushed');
       });
       await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
       await flush();
       expect(mockApi.reuploadPinned).toHaveBeenCalledTimes(1);
+      expect(atPut).toEqual([{ batchId: BATCH_NEW, nodes: [NODE_BUNDLED] }]);
       service._resetForTest();
       expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+    });
+
+    test('a profile folder that cannot be found is no record, and no save', async () => {
+      coverage();
+      mockApi.reuploadPinned.mockResolvedValue(fail(500));
+      await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+      await flush();
+      service._resetForTest();
+      const lost = () => {
+        throw fileError('ENOTDIR');
+      };
+
+      // Not found when the record is read: the list fails, a move sends
+      // no PUT.
+      mockGetPath.mockImplementation(lost);
+      await expect(service.listPinnedUploads()).rejects.toThrow(
+        "Freedom couldn't read its record of moves that didn't finish."
+      );
+      mockApi.reuploadPinned.mockClear();
+      await service.startMove({ references: [REF_B], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+
+      // Found for the read, not for the save: no PUT, and the file keeps
+      // only what it had.
+      mockGetPath.mockReset();
+      mockGetPath.mockImplementationOnce(() => mockUserData).mockImplementation(lost);
+      await service.startMove({ references: [REF_B], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+      expect(Object.keys(JSON.parse(fs.readFileSync(MARKS_FILE, 'utf-8')).uploads)).toEqual([
+        REF_A,
+      ]);
+
+      mockGetPath.mockImplementation(() => mockUserData);
+      expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+    });
+
+    test('an unreadable record that cannot be set aside is kept, not written over', async () => {
+      coverage();
+      fs.writeFileSync(MARKS_FILE, '{not json');
+      service._resetForTest();
+      const rename = fs.renameSync;
+      const spy = jest.spyOn(fs, 'renameSync').mockImplementation((from, to, ...rest) => {
+        if (String(to).includes('.corrupt-')) throw fileError('EACCES');
+        return rename(from, to, ...rest);
+      });
+      await expect(service.listPinnedUploads()).rejects.toThrow(
+        "Freedom couldn't read its record of moves that didn't finish."
+      );
+      await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+      expect(fs.readFileSync(MARKS_FILE, 'utf-8')).toBe('{not json');
+
+      // Once it can be, it is, and the record starts empty.
+      spy.mockRestore();
+      expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
+      const asides = fs
+        .readdirSync(mockUserData)
+        .filter((name) => name.startsWith('swarm-unconfirmed-moves.json.corrupt-'));
+      expect(asides).toHaveLength(1);
+      for (const name of asides) fs.rmSync(path.join(mockUserData, name));
     });
 
     test('a record that cannot be read fails the list, and is read again next time', async () => {

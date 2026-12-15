@@ -1544,6 +1544,36 @@ describe('moving uploads to another batch (#1406)', () => {
     ]);
   });
 
+  test('a move stopped for another reason after a failed upload says both (#1521)', async () => {
+    const notPushed =
+      'Some of it was not stored again: re-upload failed: 1 of 9 chunks not pushed. Try again.';
+    const notSaved =
+      "Freedom couldn't save a record of this move on this device, so it didn't start it. Make sure the disk has free space, then try again.";
+    const { elements } = await open({
+      state: state(),
+      stamps: [LONGER],
+      node: node([], {
+        getMoveStatus: jest.fn().mockResolvedValue({
+          success: true,
+          status: {
+            id: 4,
+            batchId: LONGER.batchId,
+            finishedAt: Date.now(),
+            progress: null,
+            items: [
+              { reference: '1'.repeat(64), name: 'a', state: 'failed', error: notPushed },
+              { reference: '2'.repeat(64), name: 'b', state: 'failed', error: notSaved },
+              { reference: '3'.repeat(64), name: 'c', state: 'failed', error: notSaved },
+            ],
+          },
+        }),
+      }),
+    });
+    expect(texts(elements['stamp-move-status'], '.ui-callout__body')).toEqual([
+      `Not moved: a. ${notPushed} Not moved: b, c. ${notSaved}`,
+    ]);
+  });
+
   test('when a running move finishes, the list and the uploads are read again', async () => {
     jest.useFakeTimers();
     try {
