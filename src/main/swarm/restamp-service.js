@@ -423,7 +423,10 @@ async function runMove(current) {
  * usable batches). Resolves at once with `{ ok, status }`, or `{ ok: false,
  * error }` when another move is running or the request doesn't hold.
  */
-async function startMove({ references, batchId } = {}) {
+const STALE_LIST =
+  'Some uploads were moved since this list was read. Cancel, then move what is still offered.';
+
+async function startMove({ references, batchId, seenMove } = {}) {
   if (job && !job.finishedAt) return { ok: false, error: 'Another move is still running.' };
   const target = typeof batchId === 'string' ? batchIdKey(batchId) : '';
   if (!BATCH_ID.test(target)) return { ok: false, error: 'Pick a batch to move them to.' };
@@ -457,6 +460,13 @@ async function startMove({ references, batchId } = {}) {
   }
   // Checked again: another call may have started one while this one read.
   if (job && !job.finishedAt) return { ok: false, error: 'Another move is still running.' };
+  // `seenMove` is the last move the screen knew of when it read its
+  // uploads. One started since (in another window, say) may have moved some
+  // of these already, so the screen reads them again rather than send them
+  // twice (#1522).
+  if (seenMove !== undefined && seenMove !== jobCount) {
+    return { ok: false, stale: true, error: STALE_LIST };
+  }
 
   const published = publishesByReference();
   job = {

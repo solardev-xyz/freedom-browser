@@ -233,6 +233,33 @@ describe('startMove', () => {
     expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
   });
 
+  test('refuses a move from a list read before another move started (#1522)', async () => {
+    mockApi.reuploadPinned.mockResolvedValue(ok({ code: 200, message: 'OK' }));
+    // Read before any move: 0. Then move 1 runs (in another window, say).
+    await expect(
+      service.startMove({ references: [REF_A], batchId: BATCH_NEW, seenMove: 0 })
+    ).resolves.toMatchObject({ ok: true });
+    await flush();
+    await expect(
+      service.startMove({ references: [REF_B], batchId: BATCH_NEW, seenMove: 0 })
+    ).resolves.toEqual({
+      ok: false,
+      stale: true,
+      error:
+        'Some uploads were moved since this list was read. Cancel, then move what is still offered.',
+    });
+    // Read while a move ran: -1 never matches.
+    await expect(
+      service.startMove({ references: [REF_B], batchId: BATCH_NEW, seenMove: -1 })
+    ).resolves.toMatchObject({ ok: false, stale: true });
+    // Read after move 1: it goes.
+    await expect(
+      service.startMove({ references: [REF_B], batchId: BATCH_NEW, seenMove: 1 })
+    ).resolves.toMatchObject({ ok: true });
+    await flush();
+    expect(mockApi.reuploadPinned).toHaveBeenCalledTimes(2);
+  });
+
   test('refuses a batch that is not usable, or not the node’s', async () => {
     mockApi.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_NEW, usable: false }] }));
     await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
