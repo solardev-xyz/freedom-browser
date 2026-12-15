@@ -690,15 +690,24 @@ function positionModelMenu({ rerender = false, keepSide = false } = {}) {
   // The height the menu takes when nothing limits it but its own cap (agent.css).
   menu.style.removeProperty('--agent-model-menu-room');
   const wanted = menu.offsetHeight;
+  // The list is the only part that shrinks (agent.css), so the rest is what
+  // the menu needs to keep its search field and Manage models usable.
+  const floor = wanted - (elements.modelMenuList?.offsetHeight || 0);
   // Above, as #869 settled, whenever it fits there. The floating panel's new
   // chat puts the composer mid-panel, where the header leaves room for about
   // one row while most of the window lies below (#1495).
   // A re-render may move it below (a group opened), never back above. Typing
   // in its search moves it neither way: a search lengthens the list (it opens
   // every group) or shortens it, and either flip would move the focused
-  // search field across the button under the user's typing.
+  // search field across the button under the user's typing. Unless a resize
+  // has left the kept side too little room for even the search field while
+  // the other side has more: then the menu moves rather than shrink to a
+  // sliver under the user's typing.
+  const keptRoom = modelMenuBelow ? roomBelow : roomAbove;
+  const otherRoom = modelMenuBelow ? roomAbove : roomBelow;
+  const sideStarved = keptRoom < floor && otherRoom > keptRoom;
   const below =
-    rerender && (keepSide || modelMenuBelow)
+    rerender && (keepSide || modelMenuBelow) && !sideStarved
       ? modelMenuBelow
       : roomAbove < wanted && roomBelow > roomAbove;
   modelMenuBelow = below;
@@ -5459,7 +5468,8 @@ export function initAgentUi(options = {}) {
     setModeMenuOpen(false);
     // A resize re-measures the room but, mid-search, keeps the menu's side, as
     // typing does: a flip would carry the focused search field across the
-    // button under the user's typing (#1495).
+    // button under the user's typing (#1495), unless the window got so short
+    // that its side no longer holds even the search field (positionModelMenu).
     positionModelMenu(
       elements.modelMenuSearch.value.trim() ? { rerender: true, keepSide: true } : {}
     );

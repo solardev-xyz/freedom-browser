@@ -309,6 +309,43 @@ test("the launcher's model menu opens below its button when the room above is to
   const searched = await measure();
   expectBelow(searched);
   expect(Math.abs(searched.searchTop - expanded.searchTop)).toBeLessThan(1);
+  // A resize mid-search keeps the side too, while the menu still has room for
+  // its search field there (its list shrinks)...
+  const restoreHeight = await electronApp.evaluate(({ BrowserWindow }) => {
+    const target = BrowserWindow.getAllWindows().find(item => !item.isDestroyed());
+    target.setMinimumSize(1, 1);
+    return target.getContentBounds().height;
+  });
+  const setHeight = (height) => electronApp.evaluate(({ BrowserWindow }, height) => {
+    const target = BrowserWindow.getAllWindows().find(item => !item.isDestroyed());
+    target.setContentSize(target.getContentBounds().width, height);
+  }, height);
+  const floor = await window.evaluate(() =>
+    document.querySelector('#agent-model-menu').offsetHeight -
+    document.querySelector('#agent-model-menu-list').offsetHeight);
+  // The panel recentres as the window shrinks, then settles: measure the
+  // button there before choosing the heights that leave it the room wanted.
+  await setHeight(600);
+  await expect.poll(() => window.evaluate(() => window.innerHeight)).toBe(600);
+  const settled = await measure();
+  expectBelow(settled);
+  await setHeight(Math.ceil(settled.buttonBottom + 14 + floor + 10));
+  await expect.poll(async () => (await measure()).menuHeight).toBeLessThan(searched.menuHeight);
+  expectBelow(await measure());
+  // ...but not once a shorter window leaves too little room below for even
+  // the search field while more lies above: then the menu moves above rather
+  // than shrink to a sliver under the user's typing (#1495, R2-M1).
+  await setHeight(Math.floor(settled.buttonBottom + 14 + floor * 0.75));
+  await expect.poll(async () => {
+    const layout = await measure();
+    return layout.menuBottom <= layout.buttonTop;
+  }).toBe(true);
+  const starved = await measure();
+  expect(starved.menuTop).toBeGreaterThanOrEqual(starved.headerBottom);
+  expect(starved.menuHeight).toBeGreaterThanOrEqual(floor);
+  await expect(search).toHaveValue('Model 2');
+  await setHeight(restoreHeight);
+  await expect.poll(() => window.evaluate(() => window.innerHeight)).toBe(searched.windowHeight);
   await search.fill('');
 
   // Reopened with the group still open, as in the report: the menu opens
