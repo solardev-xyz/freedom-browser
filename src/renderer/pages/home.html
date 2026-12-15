@@ -153,10 +153,14 @@
         margin: 2px 0 0;
         color: var(--text-muted);
       }
+      /* The "What can AI see?" guide link closes the byline: it moves to a
+         line of its own rather than breaking across two, like its Settings >
+         AI twin (#1498). */
       .setup-banner-byline a {
         color: var(--text);
         text-decoration: underline;
         text-underline-offset: 2px;
+        white-space: nowrap;
       }
       .setup-banner-actions {
         display: flex;
