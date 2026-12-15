@@ -1,6 +1,7 @@
 // Navigation, webview, and address bar handling
 import { state, isRadicleDisabledForProfile } from './state.js';
 import { pushDebug } from './debug.js';
+import { loadWebviewUrl } from './webview-load.js';
 import { updateBookmarkButtonVisibility } from './bookmarks-ui.js';
 import { updateGithubBridgeIcon } from './github-bridge-ui.js';
 import {
@@ -1265,7 +1266,7 @@ const startBzzNavigationWithProbe = (webview, target, navState, displayUrl, opti
   // typed text. Ordinary web addresses come through here too and load on.
   if (hash && isTorWindow()) {
     pushDebug('[TorWindow] Not opening Swarm content in a Tor window');
-    webview.loadURL(torBlockedPageUrl());
+    loadWebviewUrl(webview, torBlockedPageUrl());
     return;
   }
   // Probe the same in-manifest path the navigation will load. The gateway
@@ -1306,7 +1307,7 @@ const startBzzNavigationWithProbe = (webview, target, navState, displayUrl, opti
   if (!hash || !electronAPI?.startSwarmProbe) {
     // No hash or no probe support — fall back to the pre-existing behaviour.
     const fallbackLoadUrl = target.bzzLoadUrl || gatewayUrl;
-    webview.loadURL(fallbackLoadUrl);
+    loadWebviewUrl(webview, fallbackLoadUrl);
     pushDebug(`Loading ${target.displayValue} via ${fallbackLoadUrl} (no probe)`);
     return;
   }
@@ -1399,7 +1400,8 @@ const startBzzNavigationWithProbe = (webview, target, navState, displayUrl, opti
         const message = awaitResult?.error?.message || 'failed to await probe';
         pushDebug(`[Swarm] Probe await failed: ${message}`);
         invalidateOnContentFailure();
-        webview.loadURL(
+        loadWebviewUrl(
+          webview,
           buildErrorPageUrl('swarm_content_not_found', errorDisplayUrl, {
             ...errorExtras,
             reason: 'probe_failed',
@@ -1419,7 +1421,7 @@ const startBzzNavigationWithProbe = (webview, target, navState, displayUrl, opti
         // is `bzz://<name>` rather than `bzz://<hash>`.
         const bzzUrl = target.bzzLoadUrl || gatewayUrlToBzzUrl(gatewayUrl);
         pushDebug(`[Swarm] Probe ok — loading ${bzzUrl}`);
-        webview.loadURL(bzzUrl);
+        loadWebviewUrl(webview, bzzUrl);
         return;
       }
 
@@ -1431,13 +1433,17 @@ const startBzzNavigationWithProbe = (webview, target, navState, displayUrl, opti
 
       if (outcome.reason === 'bee_unreachable') {
         pushDebug('[Swarm] Probe: Bee unreachable');
-        webview.loadURL(buildErrorPageUrl('ERR_CONNECTION_REFUSED', errorDisplayUrl, errorExtras));
+        loadWebviewUrl(
+          webview,
+          buildErrorPageUrl('ERR_CONNECTION_REFUSED', errorDisplayUrl, errorExtras)
+        );
         return;
       }
 
       pushDebug(`[Swarm] Probe failed (${outcome.reason}) — showing error page`);
       invalidateOnContentFailure();
-      webview.loadURL(
+      loadWebviewUrl(
+        webview,
         buildErrorPageUrl('swarm_content_not_found', errorDisplayUrl, {
           ...errorExtras,
           reason: outcome.reason,
@@ -1453,7 +1459,8 @@ const startBzzNavigationWithProbe = (webview, target, navState, displayUrl, opti
       // their actual destination.
       if (navState.swarmProbeVersion !== myVersion) return;
       navState.pendingSwarmProbeId = null;
-      webview.loadURL(
+      loadWebviewUrl(
+        webview,
         buildErrorPageUrl('swarm_content_not_found', errorDisplayUrl, {
           protocol: 'swarm',
           retry: bzzRetryUrl,
@@ -1573,7 +1580,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
   // notice instead, before anything is looked up (tor-window.js).
   if (isTorWindow() && isTorBlockedTarget(value)) {
     pushDebug('[TorWindow] Not opening a name or dweb address in a Tor window');
-    webview.loadURL(torBlockedPageUrl());
+    loadWebviewUrl(webview, torBlockedPageUrl());
     return;
   }
   // An `.onion` address the user asked for (#1248): typed, picked from the
@@ -1843,7 +1850,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
             }
             return;
           }
-          capturedWebview.loadURL(loadUrl);
+          loadWebviewUrl(capturedWebview, loadUrl);
         })
         .catch((err) => {
           releaseResolveHold();
@@ -1867,7 +1874,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     setAddressDisplayForTab(viewSourceNavigation.addressValue, targetTabId, {
       isViewingSourceForTab: true,
     });
-    webview.loadURL(viewSourceNavigation.loadUrl);
+    loadWebviewUrl(webview, viewSourceNavigation.loadUrl);
     return;
   }
 
@@ -1904,7 +1911,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
       // new-tab/background link activation, `tab:new-with-url`) keep their own
       // singleton branch in `openInNewTabWithTarget`. See #325.
       const targetUrl = subPath ? `${pageUrl}#${subPath}` : pageUrl;
-      webview.loadURL(targetUrl);
+      loadWebviewUrl(webview, targetUrl);
       pushDebug(`Loading internal page: ${pageName}${subPath ? `/${subPath}` : ''}`);
     } else {
       pushDebug(`Unknown internal page: ${pageName}`);
@@ -1926,7 +1933,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     navState.pendingTitleForUrl = onchainAppUrl;
     navState.pendingNavigationUrl = onchainAppUrl;
     navState.hasNavigatedDuringCurrentLoad = false;
-    webview.loadURL(onchainAppUrl);
+    loadWebviewUrl(webview, onchainAppUrl);
     pushDebug(`[Onchain App] Loading ${onchainAppUrl}`);
     syncTargetBzzBase(null);
     return;
@@ -2020,7 +2027,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
           pushDebug(
             `${systemLabel} conflict for ${ens.name}: ${conflictPage.groups.length} groups`
           );
-          capturedWebview.loadURL(conflictPage.url);
+          loadWebviewUrl(capturedWebview, conflictPage.url);
           return;
         }
 
@@ -2051,7 +2058,10 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
             state.blockUnverifiedEns &&
             !options.allowUnverifiedOnce
           ) {
-            capturedWebview.loadURL(buildNameUnverifiedPageUrl(ens.name, targetUri, result.trust));
+            loadWebviewUrl(
+              capturedWebview,
+              buildNameUnverifiedPageUrl(ens.name, targetUri, result.trust)
+            );
             return;
           }
           pushDebug(`${systemLabel} resolved: ${ens.name} -> ${targetUri}`);
@@ -2098,7 +2108,10 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
           !options.allowUnverifiedOnce
         ) {
           pushDebug(`${systemLabel} unverified for ${ens.name} → interstitial`);
-          capturedWebview.loadURL(buildNameUnverifiedPageUrl(ens.name, targetUri, result.trust));
+          loadWebviewUrl(
+            capturedWebview,
+            buildNameUnverifiedPageUrl(ens.name, targetUri, result.trust)
+          );
           return;
         }
 
@@ -2175,7 +2188,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
       setAddressDisplayForTab(value.trim(), targetTabId);
       navState.pendingNavigationUrl = disabledUrl;
       navState.hasNavigatedDuringCurrentLoad = false;
-      webview.loadURL(disabledUrl);
+      loadWebviewUrl(webview, disabledUrl);
       syncTargetBzzBase(null);
       return;
     }
@@ -2191,9 +2204,9 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
       if (state.currentRadicleStatus === 'stopped' || state.currentRadicleStatus === 'error') {
         const offlineUrl = new URL(radicleTarget.targetUrl);
         offlineUrl.searchParams.set('status', 'offline');
-        webview.loadURL(offlineUrl.toString());
+        loadWebviewUrl(webview, offlineUrl.toString());
       } else {
-        webview.loadURL(radicleTarget.targetUrl);
+        loadWebviewUrl(webview, radicleTarget.targetUrl);
       }
       pushDebug(`Loading ${radicleTarget.displayValue} via ${radicleTarget.targetUrl}`);
       // rad-browser.html handles its own API calls, no base sync needed
@@ -2212,7 +2225,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     setAddressDisplayForTab(value.trim(), targetTabId);
     navState.pendingNavigationUrl = errorUrl.toString();
     navState.hasNavigatedDuringCurrentLoad = false;
-    webview.loadURL(errorUrl.toString());
+    loadWebviewUrl(webview, errorUrl.toString());
     syncTargetBzzBase(null);
     return;
   }
@@ -2268,7 +2281,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
       });
       navState.pendingNavigationUrl = errorUrl;
       navState.hasNavigatedDuringCurrentLoad = false;
-      webview.loadURL(errorUrl);
+      loadWebviewUrl(webview, errorUrl);
       syncTargetBzzBase(null);
       return;
     }
@@ -2291,7 +2304,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     // A DNS name over IPNS: main keys the page on the name too, once it has
     // checked it (freedom-core design 0011, "Names over IPNS").
     bindPageNameForLoad(webview, ipfsLoadUrl);
-    webview.loadURL(ipfsLoadUrl);
+    loadWebviewUrl(webview, ipfsLoadUrl);
     pushDebug(`Loading ${ipfsTarget.displayValue} via ${ipfsLoadUrl}`);
     syncTargetBzzBase(null);
     return;
@@ -2325,7 +2338,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     });
     navState.pendingNavigationUrl = errorUrl;
     navState.hasNavigatedDuringCurrentLoad = false;
-    webview.loadURL(errorUrl);
+    loadWebviewUrl(webview, errorUrl);
     syncTargetBzzBase(null);
     return;
   }
@@ -2338,7 +2351,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     const errorUrl = buildErrorPageUrl(errorCode, displayValue);
     navState.pendingNavigationUrl = errorUrl;
     navState.hasNavigatedDuringCurrentLoad = false;
-    webview.loadURL(errorUrl);
+    loadWebviewUrl(webview, errorUrl);
     syncTargetBzzBase(null);
   };
 
@@ -2398,7 +2411,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     navState.pendingTitleForUrl = value;
     navState.pendingNavigationUrl = value;
     navState.hasNavigatedDuringCurrentLoad = false;
-    webview.loadURL(value);
+    loadWebviewUrl(webview, value);
     syncTargetBzzBase(null);
     return;
   }
@@ -2411,7 +2424,7 @@ export const loadTarget = (value, displayOverride = null, targetWebview = null, 
     navState.pendingTitleForUrl = value;
     navState.pendingNavigationUrl = value;
     navState.hasNavigatedDuringCurrentLoad = false;
-    webview.loadURL(value);
+    loadWebviewUrl(webview, value);
     pushDebug(`Loading ${value}`);
     syncTargetBzzBase(null);
     return;
@@ -2502,7 +2515,7 @@ export const loadHomePage = () => {
   updateProtocolIcon();
   navState.pendingNavigationUrl = homeUrlNormalized;
   navState.hasNavigatedDuringCurrentLoad = false;
-  webview.loadURL(homeUrl);
+  loadWebviewUrl(webview, homeUrl);
   updateActiveTabTitle('New Tab');
   electronAPI?.setWindowTitle?.('');
   // Clear favicon for home page
@@ -2699,7 +2712,8 @@ const refreshNameTrustAfterTraversal = (tabId, previousUrl = '') => {
       return;
     }
     pushDebug(logLine);
-    getTabById(tabId)?.webview?.loadURL(url);
+    const tabWebview = getTabById(tabId)?.webview;
+    if (tabWebview) loadWebviewUrl(tabWebview, url);
   };
   pushDebug(`History traversal re-verifying ${systemLabel} name: ${ens.name}`);
   resolveName(ens.name)
@@ -3594,7 +3608,7 @@ export const initNavigation = () => {
           const errorUrl = new URL('pages/error.html', window.location.href);
           errorUrl.searchParams.set('error', data.event.errorDescription || data.event.errorCode);
           errorUrl.searchParams.set('url', data.event.validatedURL || data.event.url || '');
-          webview.loadURL(errorUrl.toString());
+          loadWebviewUrl(webview, errorUrl.toString());
         }
 
         pushDebug(
@@ -3695,7 +3709,7 @@ export const initNavigation = () => {
           if (target && /^[A-Za-z0-9_-]{43}$/.test(token)) {
             const displayUrl = formatOnchainAppDisplayUrl(target);
             if (displayUrl) setAddressDisplayForTab(displayUrl, data.tabId);
-            webview.loadURL(target, {
+            loadWebviewUrl(webview, target, {
               extraHeaders: `X-Freedom-Onchain-App-Approval: ${token}`,
             });
           }
