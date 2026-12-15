@@ -87,5 +87,6 @@ To remove a timer completely, run `sudo systemctl disable --now freedom-nightly-
 ## Maintenance
 
 - **The Windows evaluation licence lasts 90 days from install.** After that, Windows shuts itself down every hour. Re-run `provision-windows.sh` about every 80 days. It rebuilds from scratch, and the newest evaluation ISO also picks up Windows updates.
+- **The `tester` password never expires.** `setup.ps1` turns expiry off. An image built before that stopped logging in after 42 days (2026-11-17), so every Windows run timed out (#1167). Rebuild such an image.
 - **Refresh the Ubuntu golden image** (`provision-ubuntu.sh`) every month or two. Automatic updates are off inside the guests, so a run never fights apt or Windows Update for the machine.
 - After changing anything in this directory, re-run `install-timer.sh`. The timer runs a copy in `/var/lib/freedom-nightly-e2e/bin`, not a working checkout.

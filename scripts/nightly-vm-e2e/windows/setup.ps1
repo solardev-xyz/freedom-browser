@@ -57,6 +57,10 @@ Set-ItemProperty $winlogon AutoAdminLogon '1'
 Set-ItemProperty $winlogon DefaultUserName 'tester'
 Set-ItemProperty $winlogon DefaultPassword (Get-Content "$cd\password" -Raw).Trim()
 Remove-ItemProperty $winlogon AutoLogonCount -ErrorAction SilentlyContinue
+# Windows expires local passwords after 42 days by default. Auto-logon then
+# fails at boot, no session starts and every run times out (#1167).
+Set-LocalUser tester -PasswordNeverExpires $true
+net accounts /maxpwage:unlimited | Out-Null
 powercfg /change monitor-timeout-ac 0
 powercfg /change standby-timeout-ac 0
 powercfg /change hibernate-timeout-ac 0
