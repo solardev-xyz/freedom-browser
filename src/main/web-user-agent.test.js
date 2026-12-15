@@ -220,10 +220,12 @@ describe('Google sign-in exception (#1326)', () => {
       c.getURL = () => c.url;
       c.isDestroyed = () => false;
       c.loadURL = jest.fn(() => Promise.resolve());
+      c.getType = () => 'webview';
       return c;
     };
     const start = (c, url, extra = {}) =>
       c.emit('did-start-navigation', { url, isMainFrame: true, isSameDocument: false, ...extra });
+    const flush = (ms = 5) => new Promise((r) => setTimeout(r, ms));
     const redirect = (c, url, isMainFrame = true) => {
       const details = { url, isMainFrame, preventDefault: jest.fn() };
       c.emit('will-redirect', details);
@@ -257,13 +259,10 @@ describe('Google sign-in exception (#1326)', () => {
       const details = redirect(c, 'https://accounts.google.com/ServiceLogin');
       expect(details.preventDefault).toHaveBeenCalled();
       expect(c.setUserAgent).not.toHaveBeenCalled();
-      await Promise.resolve();
-      expect(c.loadURL).toHaveBeenCalledWith('https://accounts.google.com/ServiceLogin', {
-        httpReferrer: {
-          url: 'https://example.com/page',
-          policy: 'strict-origin-when-cross-origin',
-        },
-      });
+      expect(c.loadURL).not.toHaveBeenCalled(); // not in the same turn as the cancel
+      await flush();
+      // No invented referrer: the page the tab was on is not sent to Google.
+      expect(c.loadURL).toHaveBeenCalledWith('https://accounts.google.com/ServiceLogin');
     });
 
     test('a redirect out of the host (OAuth callback) is reloaded too', async () => {
@@ -273,8 +272,8 @@ describe('Google sign-in exception (#1326)', () => {
       start(c, 'https://accounts.google.com/o/oauth2/approve');
       const details = redirect(c, 'https://app.example/cb?code=1');
       expect(details.preventDefault).toHaveBeenCalled();
-      await Promise.resolve();
-      expect(c.loadURL).toHaveBeenCalledWith('https://app.example/cb?code=1', expect.any(Object));
+      await flush();
+      expect(c.loadURL).toHaveBeenCalledWith('https://app.example/cb?code=1');
     });
 
     test('a redirect that keeps the UA, or in a subframe, is left alone', () => {
@@ -290,15 +289,66 @@ describe('Google sign-in exception (#1326)', () => {
       expect(c.loadURL).not.toHaveBeenCalled();
     });
 
-    test('a failed reload is logged, not thrown', async () => {
+    test('a non-guest webContents (chrome or page window) is never reloaded', async () => {
       setup();
       const c = fakeContents();
-      c.loadURL = jest.fn(() => Promise.reject(new Error('ERR_ABORTED')));
+      c.getType = () => 'window';
+      trackSignInUserAgent(c);
+      expect(redirect(c, 'https://accounts.google.com/').preventDefault).not.toHaveBeenCalled();
+      await flush();
+      expect(c.loadURL).not.toHaveBeenCalled();
+      start(c, 'https://accounts.google.com/');
+      expect(c.ua).toBe(ELECTRON_UA.mac);
+    });
+
+    test('a reload that fails before starting is retried once, then logged', async () => {
+      setup();
+      const c = fakeContents();
+      c.loadURL = jest.fn(() => Promise.reject(new Error('ERR_FAILED (-2)')));
       const log = { warn: jest.fn() };
       trackSignInUserAgent(c, log);
       redirect(c, 'https://accounts.google.com/');
-      await new Promise((r) => setImmediate(r));
-      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('ERR_ABORTED'));
+      await flush(200);
+      expect(c.loadURL).toHaveBeenCalledTimes(2);
+      expect(log.warn).toHaveBeenCalledWith(expect.stringContaining('ERR_FAILED'));
+    });
+
+    test('a retry that succeeds logs nothing', async () => {
+      setup();
+      const c = fakeContents();
+      c.loadURL = jest
+        .fn()
+        .mockImplementationOnce(() => Promise.reject(new Error('ERR_FAILED (-2)')))
+        .mockImplementation(() => Promise.resolve());
+      const log = { warn: jest.fn() };
+      trackSignInUserAgent(c, log);
+      redirect(c, 'https://accounts.google.com/');
+      await flush(200);
+      expect(c.loadURL).toHaveBeenCalledTimes(2);
+      expect(log.warn).not.toHaveBeenCalled();
+    });
+
+    test('no reload once something else has started navigating the tab', async () => {
+      setup();
+      const c = fakeContents();
+      trackSignInUserAgent(c);
+      redirect(c, 'https://accounts.google.com/');
+      start(c, 'https://example.org/'); // the user typed an address meanwhile
+      await flush();
+      expect(c.loadURL).not.toHaveBeenCalled();
+    });
+
+    test('no retry once something else has started navigating the tab', async () => {
+      setup();
+      const c = fakeContents();
+      c.loadURL = jest.fn(() => {
+        start(c, 'https://example.org/');
+        return Promise.reject(new Error('ERR_ABORTED (-3)'));
+      });
+      trackSignInUserAgent(c, { warn: jest.fn() });
+      redirect(c, 'https://accounts.google.com/');
+      await flush(200);
+      expect(c.loadURL).toHaveBeenCalledTimes(1);
     });
 
     test('a navigation that never commits: did-stop-loading restores the page UA', () => {

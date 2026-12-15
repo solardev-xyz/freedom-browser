@@ -57,8 +57,10 @@
  *   and from `did-redirect-navigation` Electron crashed. So a redirect that
  *   crosses into or out of the host (`mail.google.com` → accounts, accounts
  *   → a site's OAuth callback) is cancelled in `will-redirect` and loaded
- *   afresh, as a GET with the page it came from as referrer; a 307/308 POST
- *   redirect into the host loses its body that way. A navigation that never
+ *   afresh, in tab guests only. The reload is a new, browser-initiated GET:
+ *   no Referer (we don't invent one, which would show Google the page the
+ *   tab was on), SameSite=Strict cookies sent as for a typed address, and a
+ *   307/308 POST redirect into the host loses its body. A navigation that never
  *   commits (a download, a 204, Stop) would leave the tab on the wrong UA, so
  *   `did-stop-loading` sets it back from the committed URL; that changes the
  *   live document's `navigator.userAgent` without reloading it.
@@ -176,36 +178,58 @@ function eventArgs(details, url, isMainFrame) {
   return { url: details?.url ?? url, isMainFrame: details?.isMainFrame ?? isMainFrame };
 }
 
+// Load a redirect target whose hop was just cancelled. Not in the same turn:
+// loaded a microtask after will-redirect, it raced the cancelled navigation
+// and failed with ERR_FAILED in the real app (Electron 45.2.1,
+// mail.google.com → accounts, 2026-12-15); a macrotask later it went
+// through. One retry for the same race, only while nothing else has started
+// navigating the tab.
+const RELOAD_RETRY_MS = 100;
+
+function reloadAfterCancel(contents, url, navStarts, log, attempt = 0) {
+  const startsAtCancel = navStarts();
+  setTimeout(
+    () => {
+      if (contents.isDestroyed?.() || navStarts() !== startsAtCancel) return;
+      Promise.resolve()
+        .then(() => contents.loadURL(url))
+        .catch((err) => {
+          if (attempt === 0 && !contents.isDestroyed?.() && navStarts() === startsAtCancel) {
+            reloadAfterCancel(contents, url, navStarts, log, 1);
+            return;
+          }
+          log?.warn?.(`[web-user-agent] redirect reload failed: ${err?.message || err}`);
+        });
+    },
+    attempt === 0 ? 0 : RELOAD_RETRY_MS
+  );
+}
+
 /** Follow one webContents' main-frame navigations; see the header comment. */
 function trackSignInUserAgent(contents, log) {
+  // Main-frame navigation starts, so a deferred reload can tell whether
+  // anything else has navigated the tab since.
+  let navStarts = 0;
   contents.on('did-start-navigation', (details, url, isInPlace, isMainFrame) => {
     const nav = eventArgs(details, url, isMainFrame);
     if (!nav.isMainFrame || (details?.isSameDocument ?? isInPlace)) return;
+    navStarts += 1;
     syncTabUserAgent(contents, nav.url);
   });
   contents.on('will-redirect', (details, url, _isInPlace, isMainFrame) => {
     const nav = eventArgs(details, url, isMainFrame);
-    if (!nav.isMainFrame) return;
+    // Tab guests only: a chrome window must never be navigated from here
+    // (webcontents-setup.js#lockChromeWindow), and loadURL would bypass its
+    // will-navigate lock. Anything else gets the header and the
+    // did-stop-loading correction, not the redirect reload.
+    if (!nav.isMainFrame || contents.getType?.() !== 'webview') return;
     const want = userAgentForUrl(nav.url);
     if (!want || contents.getUserAgent() === want) return;
     // Only did-start-navigation may switch the UA of a navigation, so this
     // hop starts again as its own one. Don't call setUserAgent here: with a
     // load in flight Chromium answers it by reloading the old page.
     details.preventDefault();
-    let referrer = '';
-    try {
-      referrer = contents.getURL();
-    } catch {
-      // A guest not attached yet has no URL; load without a referrer.
-    }
-    const options = /^https?:/.test(referrer)
-      ? { httpReferrer: { url: referrer, policy: 'strict-origin-when-cross-origin' } }
-      : {};
-    Promise.resolve()
-      .then(() => contents.loadURL(nav.url, options))
-      .catch((err) =>
-        log?.warn?.(`[web-user-agent] redirect reload failed: ${err?.message || err}`)
-      );
+    reloadAfterCancel(contents, nav.url, () => navStarts, log);
   });
   // A navigation that started but never committed: back to the page's own UA.
   contents.on('did-stop-loading', () => {
