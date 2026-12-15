@@ -687,7 +687,8 @@ describe('what each template shows and sends', () => {
       expect.arrayContaining([
         'wants to add storage it paid for',
         'Size',
-        '42.63 MB',
+        // The plans' decimal units, as the Storage screen shows it (#1490).
+        '45 MB',
         'Paid until',
         new Date('2027-03-01T12:00:00.000Z').toLocaleDateString(),
         'Uploads through',
@@ -733,6 +734,25 @@ describe('what each template shows and sends', () => {
       { ...VIEWS['swarm.storage:add'], batch: { ...VIEWS['swarm.storage:add'].batch, batchId: 'A7'.repeat(32) } },
     ]) {
       expect(checkMessage(message('swarm.storage', off)).valid).toBe(false);
+    }
+  });
+
+  // #1490: the plans' decimal units, down to the smallest (depth 17) batch,
+  // the same words as the Storage screen and the sidebar's prompt
+  // (swarm-readiness.js's formatStorageSize, which this classic script copies).
+  test('swarm.storage: an add sizes its batch as the storage plans do', async () => {
+    const { formatStorageSize } = await import('../lib/wallet/swarm-readiness.js');
+    for (const [capacityBytes, size] of [
+      [687_620_000, '688 MB'],
+      [44_700, '45 kB'],
+      [7_730_000_000, '7.7 GB'],
+    ]) {
+      const batch = { ...VIEWS['swarm.storage:add'].batch, capacityBytes };
+      const add = render('swarm.storage', { ...VIEWS['swarm.storage:add'], batch });
+      expect(add.body.all().map((n) => n.text)).toContain(size);
+    }
+    for (const bytes of [0, 1, 999, 999.5, 44_700, 999_499, 999_500, 1e9, 1.234e11, 2.5e12, NaN]) {
+      expect(kinds.formatStorageSize(bytes)).toBe(formatStorageSize(bytes));
     }
   });
 

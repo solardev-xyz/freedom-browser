@@ -278,7 +278,15 @@ async function mapLimit(items, limit, fn) {
  * don't show the chunks are on Swarm.
  */
 async function listPinnedUploads() {
-  const [pins, node] = await Promise.all([antApi.getPins(), currentNodeOverlay()]);
+  // A move that runs while this list is read marks uploads this list may
+  // not show: only a list read with no move running or started prunes.
+  const movesBefore = jobCount;
+  const moveRunning = Boolean(job && !job.finishedAt);
+  const [pins, node, published] = await Promise.all([
+    antApi.getPins(),
+    currentNodeOverlay(),
+    publishesByReference(),
+  ]);
   if (!pins.ok) throw new Error(antApi.describeAntError(pins, 'Listing your uploads'));
   const refs = [
     ...new Set(
@@ -287,9 +295,9 @@ async function listPinnedUploads() {
         .filter(Boolean)
     ),
   ];
-  const published = await publishesByReference();
-  // Not while a move runs: it marks what it is about to stamp.
-  if (!job || job.finishedAt) pruneUnconfirmed(new Set(refs), node);
+  // Not while a move runs, or ran since the pins were read: it marks what
+  // it is about to stamp.
+  if (!moveRunning && jobCount === movesBefore) pruneUnconfirmed(new Set(refs), node);
   const marks = loadUnconfirmed();
   let supported = true;
   const uploads = await mapLimit(refs, COVERAGE_CONCURRENCY, async (reference) => {

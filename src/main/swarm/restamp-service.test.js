@@ -421,6 +421,26 @@ describe('moves that were not confirmed', () => {
     expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
   });
 
+  test("a list read while a move ran doesn't prune that move's marks", async () => {
+    coverage();
+    // The old list reads the pins before REF_A is pinned, and its answer
+    // comes only after a move of REF_A has failed part way.
+    let answerPins;
+    mockApi.getPins.mockImplementationOnce(
+      () => new Promise((resolve) => (answerPins = resolve))
+    );
+    const oldList = service.listPinnedUploads();
+    await flush();
+    mockApi.reuploadPinned.mockResolvedValueOnce(
+      fail(500, 're-upload failed: 1 of 9 chunks not pushed')
+    );
+    await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+    await flush();
+    answerPins(ok({ references: [REF_B] }));
+    await oldList;
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+  });
+
   test('an unreadable record is kept aside, not written over, each under its own name', async () => {
     coverage();
     const asides = () =>
