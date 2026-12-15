@@ -151,38 +151,45 @@ describe('a held-back page load (#473)', () => {
       navigate,
       heldBack,
       loads,
-      NOTICE: mod.TOR_WAITING_PAGE_URL,
+      // The notice for a load names it, so the address bar keeps it (#1497).
+      notice: (url) => mod.torNoticeUrl(url),
     };
   };
 
-  test('the notice is the Tor page, from main', () => {
-    const { NOTICE } = setup();
-    expect(NOTICE).toMatch(/^file:\/\/.*\/src\/renderer\/pages\/tor\.html#offline$/);
+  test('the notice is the Tor page, from main, naming the page it waits for (#1497)', () => {
+    const { notice } = setup();
+    expect(notice('https://a.example/')).toMatch(
+      /^file:\/\/.*\/src\/renderer\/pages\/tor\.html\?url=https%3A%2F%2Fa\.example%2F#offline$/
+    );
+    expect(new URL(notice('https://a.example/?q=1#top')).searchParams.get('url')).toBe(
+      'https://a.example/?q=1#top'
+    );
   });
 
   test("starts Tor, and shows the notice while it's the tab's latest navigation", async () => {
-    const { window, tor, navigate, heldBack, loads, NOTICE } = setup();
+    const { window, tor, navigate, heldBack, loads, notice } = setup();
 
     heldBack('https://a.example/');
     await tick();
     expect(tor.ensureTorForTorWindow).toHaveBeenCalledWith({ promptWindow: window });
-    expect(loads()).toEqual([NOTICE]);
+    expect(loads()).toEqual([notice('https://a.example/')]);
 
     // The user moved on before the notice went up: none.
     heldBack('https://b.example/');
     navigate('https://c.example/');
     await tick();
-    expect(loads()).toEqual([NOTICE]);
+    expect(loads()).toEqual([notice('https://a.example/')]);
 
     // A subframe navigation is not the tab's.
     heldBack('https://d.example/');
     navigate('https://ad.example/', false);
     await tick();
-    expect(loads()).toEqual([NOTICE, NOTICE]);
+    expect(loads()).toEqual([notice('https://a.example/'), notice('https://d.example/')]);
   });
 
   test('opens once Tor is connected, in a tab still waiting for it, once', async () => {
-    const { resume, tor, navigate, heldBack, loads, NOTICE } = setup();
+    const { resume, tor, navigate, heldBack, loads, notice } = setup();
+    const NOTICE = notice('https://a.example/');
     heldBack('https://a.example/');
     await tick();
     navigate(NOTICE);
@@ -209,34 +216,36 @@ describe('a held-back page load (#473)', () => {
   });
 
   test('Tor up just after the notice was asked for: the page opens over it', async () => {
-    const { resume, tor, heldBack, loads, NOTICE } = setup();
+    const { resume, tor, heldBack, loads, notice } = setup();
     heldBack('https://a.example/');
     await tick();
     // The notice's navigation hasn't started yet when Tor comes up.
     tor.live = true;
     resume();
-    expect(loads()).toEqual([NOTICE, 'https://a.example/']);
+    expect(loads()).toEqual([notice('https://a.example/'), 'https://a.example/']);
   });
 
   test('a form held after a page replaces it, and neither is sent again by itself', async () => {
-    const { resume, tor, navigate, heldBack, loads, NOTICE } = setup();
+    const { resume, tor, navigate, heldBack, loads, notice } = setup();
     heldBack('https://a.example/');
     await tick();
-    navigate(NOTICE);
+    navigate(notice('https://a.example/'));
     // Back to a cached form, sent while Tor is still connecting.
     navigate('https://form.example/');
     heldBack('https://form.example/submit', 'POST');
     await tick();
-    navigate(NOTICE);
-    expect(loads()).toEqual([NOTICE, NOTICE]);
+    navigate(notice('https://form.example/submit'));
+    const shown = [notice('https://a.example/'), notice('https://form.example/submit')];
+    expect(loads()).toEqual(shown);
 
     tor.live = true;
     resume();
-    expect(loads()).toEqual([NOTICE, NOTICE]);
+    expect(loads()).toEqual(shown);
   });
 
   test('a gated redirect hop is held as its navigation, not dropped (R1-M3)', async () => {
-    const { mod, tor, navigate, loads, resume, NOTICE } = setup();
+    const { mod, tor, navigate, loads, resume, notice } = setup();
+    const NOTICE = notice('https://b.example/');
     // http://a started while Tor was live; Tor stopped, and the gate cancels
     // the redirect to https://b, a URL no did-start-navigation named.
     navigate('http://a.example/');
@@ -260,8 +269,8 @@ describe('a held-back page load (#473)', () => {
   });
 
   test.each([
-    ['disabled', /tor\.html#disabled$/],
-    ['missing', /tor\.html#missing$/],
+    ['disabled', /tor\.html\?url=https%3A%2F%2Fa\.example%2F#disabled$/],
+    ['missing', /tor\.html\?url=https%3A%2F%2Fa\.example%2F#missing$/],
   ])(
     'Tor that cannot run here (%s): the tab says why, and nothing waits (R1-M1)',
     async (reason, page) => {
@@ -271,7 +280,7 @@ describe('a held-back page load (#473)', () => {
       await tick();
       expect(loads()).toHaveLength(1);
       expect(loads()[0]).toMatch(page);
-      expect(loads()[0]).toBe(mod.TOR_UNAVAILABLE_PAGE_URLS[reason]);
+      expect(loads()[0]).toBe(mod.torNoticeUrl('https://a.example/', reason));
 
       // Nothing is held, so a later live route opens nothing by itself.
       tor.live = true;
@@ -281,7 +290,8 @@ describe('a held-back page load (#473)', () => {
   );
 
   test('a tab sent elsewhere since keeps its page', async () => {
-    const { resume, tor, navigate, heldBack, loads, NOTICE } = setup();
+    const { resume, tor, navigate, heldBack, loads, notice } = setup();
+    const NOTICE = notice('https://a.example/');
     heldBack('https://a.example/');
     await tick();
     navigate(NOTICE);

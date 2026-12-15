@@ -625,9 +625,11 @@ function closeComposerPopovers() {
 
 // The model menu opens above its button, right edges aligned, and never grows
 // past the panel header: otherwise a long model list covers the header's
-// expand and close buttons (#869). Offsets, unlike client rects, ignore the
-// transforms the launcher animates with; the composer's width, which its
-// flight to the column animates too, is followed by observeModelMenuAnchor.
+// expand and close buttons (#869). Where that leaves too little room for it
+// and there is more below the button, it opens below instead (#1495).
+// Offsets, unlike client rects, ignore the transforms the launcher animates
+// with; the composer's width, which its flight to the column animates too, is
+// followed by observeModelMenuAnchor.
 function offsetWithin(node, ancestor) {
   let x = 0;
   let y = 0;
@@ -653,8 +655,12 @@ function openModelMenu() {
 
 // Runs on open and again on every window resize while the menu is open: a
 // shorter window moves the button up but not the header, so a room measured
-// at open time would let the menu climb over the header.
-function positionModelMenu() {
+// at open time would let the menu climb over the header. It also runs after
+// the list re-renders (`rerender`), as the menu's height follows its list.
+// `keepSide` marks a re-render from typing in the menu's search field, or any
+// re-render or resize while a search is under way.
+let modelMenuBelow = false;
+function positionModelMenu({ rerender = false, keepSide = false } = {}) {
   const { modelMenu: menu, modelMenuButton: button } = elements;
   if (menu.hidden) return;
   const container = menu.offsetParent;
@@ -666,17 +672,65 @@ function positionModelMenu() {
     Math.max(0, container.clientWidth - menu.offsetWidth)
   );
   menu.style.right = `${right}px`;
-  menu.style.bottom = `${container.clientHeight - anchor.y + gap}px`;
-  const buttonTop = button.getBoundingClientRect().top;
+  // Measure the button where layout puts it, as `anchor` does, not where it is
+  // drawn: leaving the launcher, the composer flies to the column under a
+  // transform (animateFloatingPresentation) while the menu, outside it, is
+  // placed at the button's settled spot. A rect taken mid-flight saw the
+  // button still mid-panel and opened the menu below it, off the window.
+  const containerRect = container.getBoundingClientRect();
+  const buttonTop = containerRect.top + container.clientTop + anchor.y;
+  const buttonBottom = buttonTop + button.offsetHeight;
   let ceiling = 0;
   for (const header of [panelHeader, elements.agentFirstTitlebar]) {
     const rect = header?.getBoundingClientRect?.();
     if (rect && rect.height > 0) ceiling = Math.max(ceiling, rect.bottom);
   }
+  const roomAbove = Math.max(0, buttonTop - gap - ceiling - 4);
+  // Below the button only the window's edge limits it: nothing it can cover
+  // there holds the panel's controls.
+  const roomBelow = Math.max(0, window.innerHeight - buttonBottom - gap - 8);
+  // The height the menu takes when nothing limits it but its own cap (agent.css).
+  menu.style.removeProperty('--agent-model-menu-room');
+  const wanted = menu.offsetHeight;
+  // The list is the only part that shrinks (agent.css), so the rest is what
+  // the menu needs to keep its search field and Manage models usable.
+  const floor = wanted - (elements.modelMenuList?.offsetHeight || 0);
+  // Above, as #869 settled, whenever it fits there. The floating panel's new
+  // chat puts the composer mid-panel, where the header leaves room for about
+  // one row while most of the window lies below (#1495).
+  // A re-render may move it below (a group opened), never back above. Typing
+  // in its search moves it neither way: a search lengthens the list (it opens
+  // every group) or shortens it, and either flip would move the focused
+  // search field across the button under the user's typing. Unless a resize
+  // has left the kept side too little room for even the search field while
+  // the other side has more: then the menu moves rather than shrink to a
+  // sliver under the user's typing.
+  const keptRoom = modelMenuBelow ? roomBelow : roomAbove;
+  const otherRoom = modelMenuBelow ? roomAbove : roomBelow;
+  const sideStarved = keptRoom < floor && otherRoom > keptRoom;
+  const below =
+    rerender && (keepSide || modelMenuBelow) && !sideStarved
+      ? modelMenuBelow
+      : roomAbove < wanted && roomBelow > roomAbove;
+  modelMenuBelow = below;
+  if (below) {
+    menu.style.top = `${anchor.y + button.offsetHeight + gap}px`;
+    menu.style.bottom = 'auto';
+  } else {
+    menu.style.top = '';
+    menu.style.bottom = `${container.clientHeight - anchor.y + gap}px`;
+  }
   // No minimum height: in a very short window a cramped menu (its list scrolls)
   // is better than one that covers the header's expand and close buttons.
-  const room = Math.max(0, buttonTop - gap - ceiling - 4);
-  menu.style.setProperty('--agent-model-menu-room', `${room}px`);
+  menu.style.setProperty('--agent-model-menu-room', `${below ? roomBelow : roomAbove}px`);
+}
+
+// A resize, of the window or the composer, re-measures the room but,
+// mid-search, keeps the menu's side, as typing does (positionModelMenu).
+function positionModelMenuAfterResize() {
+  positionModelMenu(
+    elements.modelMenuSearch?.value.trim() ? { rerender: true, keepSide: true } : {}
+  );
 }
 
 // The launcher-to-column flight animates the composer's width as well as its
@@ -688,7 +742,7 @@ function positionModelMenu() {
 function observeModelMenuAnchor() {
   modelMenuAnchorObserver?.disconnect();
   if (typeof ResizeObserver !== 'function' || !elements.composer) return;
-  modelMenuAnchorObserver = new ResizeObserver(() => positionModelMenu());
+  modelMenuAnchorObserver = new ResizeObserver(() => positionModelMenuAfterResize());
   modelMenuAnchorObserver.observe(elements.composer);
 }
 
@@ -5110,6 +5164,7 @@ export function initAgentUi(options = {}) {
       get view() { return agentView; },
       get privacy() { return sessionPrivacy; },
       showPrimaryView, setAgentView, focusComposer, updateSendAvailability, closeComposerPopovers,
+      positionModelMenu: (options = {}) => positionModelMenu({ ...options, rerender: true }),
     },
   });
 
@@ -5295,7 +5350,7 @@ export function initAgentUi(options = {}) {
     setAgentView('services');
     mcpPanel.open();
   });
-  elements.modelMenuSearch.addEventListener('input', renderModelMenu);
+  elements.modelMenuSearch.addEventListener('input', () => renderModelMenu({ keepSide: true }));
   elements.run.addEventListener('click', event => submitComposer({ allowStop: !(event.detail > 1) }));
   elements.processCompactToggle.addEventListener('click', () => {
     const opening = elements.processCompactPopover.hidden;
@@ -5437,7 +5492,11 @@ export function initAgentUi(options = {}) {
     syncCompactAgentLayout();
     closeSessionContextMenu();
     setModeMenuOpen(false);
-    positionModelMenu();
+    // A resize re-measures the room but, mid-search, keeps the menu's side, as
+    // typing does: a flip would carry the focused search field across the
+    // button under the user's typing (#1495), unless the window got so short
+    // that its side no longer holds even the search field (positionModelMenu).
+    positionModelMenuAfterResize();
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector?.('dialog[open]')) return;

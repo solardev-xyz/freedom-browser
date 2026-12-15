@@ -63,6 +63,8 @@ const IPC = require('../../shared/ipc-channels');
 const { normalizeOrigin } = require('../../shared/origin-utils');
 const { consumeUserGesture } = require('../external-protocol');
 const { getPartitionForWebContents } = require('../private/private-windows');
+const { internalPageFileForUrl } = require('../ipc-sender-policy');
+const internalPages = require('../../shared/internal-pages.json');
 
 const KINDS = new Set(['tab', 'window', 'screen']);
 
@@ -270,7 +272,41 @@ function pickerFor(id, senderId) {
   return entry;
 }
 
+// `freedom://<name>` by the file of each page the address bar names that way.
+const INTERNAL_PAGE_NAMES = new Map(
+  Object.entries(internalPages.routable).map(([name, file]) => [file, name])
+);
+
+// A Radicle repository id, the shape the rad: protocol accepts: z + base58btc.
+const RADICLE_RID_RE = /^z[1-9A-HJ-NP-Za-km-z]{20,60}$/;
+
+// The name-resolution interstitials, which stand for the name in `?name=`.
+const NAME_INTERSTITIALS = new Set(['ens-unverified.html', 'ens-conflict.html']);
+
+// What a tab row says under its title: the site's host, as the address bar
+// shows it. Freedom's own pages are `file:` URLs, whose host is empty, so they
+// read as the address bar names them instead of "file" (#1494): an internal
+// page as `freedom://<name>`, the error page by the address that failed, the
+// Radicle viewer as `rad://<rid>` and an ENS interstitial by the name it
+// blocks. The onchain trust gate gets no line: its URL carries a single-use
+// token, and nothing else in it names the app.
 function displayUrl(url) {
+  const page = internalPageFileForUrl(url);
+  if (page === 'error.html') {
+    const failed = new URL(url).searchParams.get('url');
+    return failed && !internalPageFileForUrl(failed) ? displayUrl(failed) : '';
+  }
+  if (page === 'rad-browser.html') {
+    const rid = new URL(url).searchParams.get('rid');
+    return rid && RADICLE_RID_RE.test(rid) ? `rad://${rid}` : '';
+  }
+  if (NAME_INTERSTITIALS.has(page)) {
+    return new URL(url).searchParams.get('name') || '';
+  }
+  if (page) {
+    const name = INTERNAL_PAGE_NAMES.get(page);
+    return name ? `freedom://${name}` : '';
+  }
   try {
     const parsed = new URL(url);
     return parsed.host || parsed.protocol.replace(/:$/, '');

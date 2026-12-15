@@ -200,7 +200,11 @@ test('node config: a Tor window on a Tor-disabled profile says why pages do not 
         );
       return guest ? guest.getURL() : null;
     });
-  await expect.poll(guestUrl).toMatch(/\/pages\/tor\.html#disabled$/);
+  // The notice names the page, and the address bar keeps it (#1497).
+  await expect
+    .poll(guestUrl)
+    .toMatch(/\/pages\/tor\.html\?url=https%3A%2F%2Fexample\.com%2F#disabled$/);
+  await expect(input).toHaveValue('https://example.com/');
   await tor.screenshot({ path: test.info().outputPath('tor-window-disabled-profile.png') });
   expect(await torEnabled()).not.toBe(true);
 });

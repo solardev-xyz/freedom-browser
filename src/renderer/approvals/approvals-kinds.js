@@ -105,6 +105,20 @@
     return `${parseFloat((bytes / 1024 ** i).toFixed(2))} ${sizes[i]}`;
   }
 
+  // A batch's size in the storage plans' decimal units (1 GB = 1e9 bytes), as
+  // the Storage screen and the sidebar's prompt word the same batch (#1490):
+  // swarm-readiness.js's formatStorageSize, which this classic script can't
+  // import; approvals-kinds.test.js checks the two agree.
+  function formatStorageSize(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '--';
+    if (bytes >= 1e12) return `${Number((bytes / 1e12).toFixed(1))} TB`;
+    if (bytes >= 1e11) return `${Math.round(bytes / 1e9)} GB`;
+    if (bytes >= 1e9) return `${Number((bytes / 1e9).toFixed(1))} GB`;
+    if (bytes >= 999_500) return `${Math.round(bytes / 1e6)} MB`;
+    if (bytes >= 999.5) return `${Math.round(bytes / 1e3)} kB`;
+    return `${Math.round(bytes)} B`;
+  }
+
   // A phone send's "Always allow" is written only once the payment's
   // transaction shows on the network as the one confirmed (design 0012,
   // "A phone payment's rule"), and is dropped by a restart before then.
@@ -700,7 +714,7 @@
       if (view.method === 'swarm_addBatch') {
         const { batch } = view;
         body.append(ui.note('wants to add storage it paid for'));
-        if (batch.capacityBytes > 0) body.append(ui.own('Size', formatBytes(batch.capacityBytes)));
+        if (batch.capacityBytes > 0) body.append(ui.own('Size', formatStorageSize(batch.capacityBytes)));
         if (batch.expiresAt !== null) body.append(ui.own('Paid until', new Date(batch.expiresAt).toLocaleDateString()));
         if (batch.relayHost !== null) body.append(ui.page('Uploads through', batch.relayHost));
         // Whether the core's reading came from a verified source (a quorum
@@ -1742,5 +1756,6 @@
     deviceHash,
     checkHashOnly,
     alwaysAllowWaits,
+    formatStorageSize,
   });
 });

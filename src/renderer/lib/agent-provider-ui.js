@@ -147,6 +147,7 @@ export function createAgentProviderUi(options = {}) {
     focusComposer() {},
     updateSendAvailability() {},
     closeComposerPopovers() {},
+    positionModelMenu() {},
   };
   let catalogGeneration = 0;
   let compatibilityCheck = null;
@@ -1220,7 +1221,11 @@ export function createAgentProviderUi(options = {}) {
     elements.connectedProviderList.replaceChildren(...rows);
   }
 
-  function renderModelMenu() {
+  // `keepSide`: the open menu stays on its side of the button (typing in its
+  // search). Any re-render during a search keeps it too, so a background one (a
+  // catalog load, a provider or privacy change) can't move the field the user
+  // is typing in across the button either.
+  function renderModelMenu({ keepSide = false } = {}) {
     if (!elements.modelMenuList) return;
     const models = configuredModels();
     const searching = Boolean(elements.modelMenuSearch.value.trim());
@@ -1305,6 +1310,9 @@ export function createAgentProviderUi(options = {}) {
         : 'Connect a provider to browse its models';
       elements.modelMenuList.appendChild(empty);
     }
+    // An open menu changes height with its list (a group opened or closed, a
+    // search narrowing it): place it again for its new height (#1495).
+    context.positionModelMenu?.({ keepSide: keepSide || searching });
   }
 
   function renderActiveModel() {

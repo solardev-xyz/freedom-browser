@@ -12,6 +12,7 @@ import {
   isInterstitialPageUrl,
   isNewTabPageUrl,
   isOnchainInterstitialPageUrl,
+  isTorPageUrl,
   parseEnsInput,
 } from './page-urls.js';
 import { isDwebNameHost } from './origin-utils.js';
@@ -803,8 +804,10 @@ export const deriveSwitchedTabDisplay = ({
   // friendly original target (e.g. `ipfs://vitalik.eth`), not the raw
   // `file://.../error.html?...` URL Chromium actually committed. Mirrors the
   // active-tab did-navigate handler, which derives the address bar from the
-  // error page's `url` param.
-  const urlToDerive = getOriginalUrlFromErrorPage(strippedUrl) || strippedUrl;
+  // error page's `url` param. A Tor window's notice for a page waiting on Tor
+  // restores that page the same way (#1497).
+  const urlToDerive =
+    getOriginalUrlFromErrorPage(strippedUrl) || getHeldUrlFromTorNotice(strippedUrl) || strippedUrl;
   // New-tab pages (home, and the private window's start page) show an empty
   // address bar rather than their `freedom://<page>` name — see #312 and
   // `isNewTabPageUrl`. `home` reached the same empty result by falling through
@@ -863,6 +866,21 @@ export const getOriginalUrlFromErrorPage = (url) => {
 
   try {
     return new URL(url).searchParams.get('url');
+  } catch {
+    return null;
+  }
+};
+
+// The page a Tor window's notice stands for: main shows the Tor page's notice
+// in place of a load it holds back until Tor is connected, and names that load
+// in its `url` (tor-window.js#torNoticeUrl). The address bar keeps showing it,
+// as it does the error page's, rather than the Tor page's empty start-page
+// address (#1497). Null for anything else, the plain Tor page included.
+// Anchored to our own Tor page, like the error page above.
+export const getHeldUrlFromTorNotice = (url) => {
+  if (!isTorPageUrl(url)) return null;
+  try {
+    return new URL(url).searchParams.get('url') || null;
   } catch {
     return null;
   }
