@@ -1348,15 +1348,38 @@ function renderMoveStatus() {
     );
     return;
   }
-  const names = failed
-    .slice(0, LISTED_UPLOADS)
-    .map((i) => uploadLabel(i))
-    .join(', ');
-  const more = failed.length > LISTED_UPLOADS ? ` and ${failed.length - LISTED_UPLOADS} more` : '';
+  // The failed uploads by why: a move can fail one upload's PUT, then stop
+  // the rest for another reason (its record not saved, #1521).
+  const byReason = new Map();
+  for (const item of failed) {
+    const group = byReason.get(item.error) || [];
+    group.push(item);
+    byReason.set(item.error, group);
+  }
+  // Past a few reasons, the first and the last (the one that stopped the
+  // move, if any) are named, and the others counted, so the stop stays in
+  // sight.
+  let groups = [...byReason];
+  let others = '';
+  if (groups.length > 3) {
+    const middle = groups.slice(1, -1).reduce((n, [, items]) => n + items.length, 0);
+    others = `${middle} more not moved, for other reasons.`;
+    groups = [groups[0], groups.at(-1)];
+  }
+  const parts = groups.map(([reason, items]) => {
+    const names = items
+      .slice(0, LISTED_UPLOADS)
+      .map((i) => uploadLabel(i))
+      .join(', ');
+    const more = items.length > LISTED_UPLOADS ? ` and ${items.length - LISTED_UPLOADS} more` : '';
+    return `Not moved: ${names}${more}.${reason ? ` ${reason}` : ''}`;
+  });
+  if (others) parts.splice(1, 0, others);
+  const notMoved = parts.join(' ');
   const moved = total - failed.length;
   moveStatusEl.appendChild(
     warningCallout(
-      `${moved > 0 ? `Moved ${moved} of ${countUploads(total)} to ${to}. ` : ''}Not moved: ${names}${more}. ${failed[0].error}`
+      `${moved > 0 ? `Moved ${moved} of ${countUploads(total)} to ${to}. ` : ''}${notMoved}`
     )
   );
 }

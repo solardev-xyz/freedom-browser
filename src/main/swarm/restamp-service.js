@@ -58,6 +58,14 @@ const MAX_MOVE = 1000;
 // fail the same way.
 const STOPS_THE_MOVE = new Set([400, 402, 422, 502, 503]);
 const UNCONFIRMED_FILE = 'swarm-unconfirmed-moves.json';
+// Why a move didn't start: its mark couldn't go on disk (#1521). Each
+// names what failed, so the advice fits it.
+const RECORD_NOT_SAVED =
+  "Freedom couldn't save a record of this move on this device, so it didn't start it. Make sure the disk has free space, then try again.";
+const RECORD_NOT_READ_FOR_MOVE =
+  "Freedom couldn't read its record of moves that didn't finish, so it didn't start this one. Try again.";
+const RECORD_NO_FOLDER =
+  "Freedom couldn't find the profile folder to keep a record of this move in, so it didn't start it. Try again.";
 
 let job = null;
 let jobCount = 0;
@@ -103,25 +111,40 @@ function unconfirmedPath() {
   }
 }
 
+// The record couldn't be read (#1521): not the same as an empty one.
+const RECORD_UNREADABLE =
+  "Freedom couldn't read its record of moves that didn't finish. Try again.";
+
+/**
+ * The marks, read from the file once and kept. Only a missing file is an
+ * empty record: another read error, a profile folder that can't be found,
+ * or an unreadable file that can't be set aside throws, and nothing is kept,
+ * so the next call reads the file again and no save writes over marks it
+ * never read (#1521).
+ */
 function loadUnconfirmed() {
   if (unconfirmed) return unconfirmed;
-  unconfirmed = new Map();
+  const marks = new Map();
   const file = unconfirmedPath();
-  if (!file) return unconfirmed;
+  if (!file) {
+    log.warn('[RestampService] Cannot find the profile folder for', UNCONFIRMED_FILE);
+    throw new Error(RECORD_UNREADABLE);
+  }
   sweepTempFiles(file);
   let raw;
   try {
     raw = fs.readFileSync(file, 'utf-8');
   } catch (err) {
-    if (err.code !== 'ENOENT') log.warn('[RestampService] Cannot read', file, err.message);
-    return unconfirmed;
+    if (err.code === 'ENOENT') return (unconfirmed = marks);
+    log.warn('[RestampService] Cannot read', file, err.message);
+    throw new Error(RECORD_UNREADABLE, { cause: err });
   }
   try {
     const data = JSON.parse(raw);
-    for (const [ref, marks] of Object.entries(data?.uploads || {})) {
+    for (const [ref, entries] of Object.entries(data?.uploads || {})) {
       const reference = normalizeReference(ref);
       const batches = new Map();
-      for (const mark of Array.isArray(marks) ? marks : []) {
+      for (const mark of Array.isArray(entries) ? entries : []) {
         // Version 1 kept bare batch IDs, with no node.
         const id = typeof mark === 'string' ? mark : mark?.batchId;
         const batchId = typeof id === 'string' ? batchIdKey(id) : '';
@@ -129,19 +152,29 @@ function loadUnconfirmed() {
         const nodes = Array.isArray(mark?.nodes) ? mark.nodes : [null];
         batches.set(batchId, new Set(nodes.map(normalizeOverlay)));
       }
-      if (reference && batches.size) unconfirmed.set(reference, batches);
+      if (reference && batches.size) marks.set(reference, batches);
     }
   } catch (err) {
     // Keep the unreadable file aside rather than writing over it, under a
-    // name of its own so a later one doesn't replace it.
+    // name of its own so a later one doesn't replace it. Until it is aside,
+    // nothing is kept: a save would write over it.
+    marks.clear();
     const aside = `${file}.corrupt-${Date.now()}`;
-    log.warn('[RestampService] Unreadable', file, err.message, '- kept as', aside);
     try {
       fs.renameSync(file, aside);
-    } catch {
-      // Written over on the next change, then.
+    } catch (renameErr) {
+      log.warn(
+        '[RestampService] Unreadable',
+        file,
+        err.message,
+        '- and it could not be set aside:',
+        renameErr.message
+      );
+      throw new Error(RECORD_UNREADABLE, { cause: renameErr });
     }
+    log.warn('[RestampService] Unreadable', file, err.message, '- kept as', aside);
   }
+  unconfirmed = marks;
   return unconfirmed;
 }
 
@@ -167,9 +200,19 @@ function sweepTempFiles(file) {
   }
 }
 
+/**
+ * Write the marks to the file; null when it took, else why it didn't, as a
+ * message for the user. When it didn't, the marks kept in memory are
+ * dropped, so the next call reads the file, which the failed save left as
+ * it was, and no change it didn't hold counts as made (#1521).
+ */
 function saveUnconfirmed() {
   const file = unconfirmedPath();
-  if (!file) return;
+  if (!file) {
+    log.warn('[RestampService] Cannot find the profile folder for', UNCONFIRMED_FILE);
+    unconfirmed = null;
+    return RECORD_NO_FOLDER;
+  }
   const uploads = {};
   for (const [ref, batches] of unconfirmed) {
     uploads[ref] = [...batches].map(([batchId, nodes]) => ({ batchId, nodes: [...nodes] }));
@@ -178,29 +221,48 @@ function saveUnconfirmed() {
   try {
     fs.writeFileSync(temp, JSON.stringify({ version: 2, uploads }), 'utf-8');
     fs.renameSync(temp, file);
+    return null;
   } catch (err) {
     log.warn('[RestampService] Cannot save', file, err.message);
+    unconfirmed = null;
     try {
       fs.unlinkSync(temp);
     } catch {
       // Not written, or swept on the next start.
     }
+    return RECORD_NOT_SAVED;
   }
 }
 
+/**
+ * Mark an upload unconfirmed on a batch. Null once the mark is on disk,
+ * else why it isn't: the record couldn't be read, or couldn't be saved.
+ */
 function markUnconfirmed(reference, batchId, node) {
-  const map = loadUnconfirmed();
+  let map;
+  try {
+    map = loadUnconfirmed();
+  } catch {
+    return RECORD_NOT_READ_FOR_MOVE;
+  }
   const ids = map.get(reference) || new Map();
   const nodes = ids.get(batchId) || new Set();
-  if (nodes.has(node)) return;
   nodes.add(node);
   ids.set(batchId, nodes);
   map.set(reference, ids);
-  saveUnconfirmed();
+  // Saved even when the mark was already kept: the file is what survives a
+  // restart, and it may have gone since it was read.
+  return saveUnconfirmed();
 }
 
 function clearUnconfirmed(reference, batchId, node) {
-  const map = loadUnconfirmed();
+  let map;
+  try {
+    map = loadUnconfirmed();
+  } catch {
+    // The mark stays: the upload keeps its offer until a later move clears it.
+    return;
+  }
   const nodes = map.get(reference)?.get(batchId);
   if (!nodes) return;
   // A move that succeeds on one node doesn't deliver what another stamped;
@@ -384,8 +446,20 @@ async function runMove(current) {
   for (const item of current.items) {
     if (item.state !== 'waiting') continue;
     item.state = 'moving';
-    // Before the PUT: it stamps chunks even when it fails part way.
-    markUnconfirmed(item.reference, current.batchId, current.node);
+    // Before the PUT: it stamps chunks even when it fails part way. Without
+    // the mark on disk, a PUT that failed part way would read as delivered
+    // after a restart, so none goes (#1521), and the rest would fail the
+    // same way.
+    const notMarked = markUnconfirmed(item.reference, current.batchId, current.node);
+    if (notMarked) {
+      for (const rest of current.items) {
+        if (rest.state === 'waiting' || rest === item) {
+          rest.state = 'failed';
+          rest.error = notMarked;
+        }
+      }
+      break;
+    }
     const tag = await antApi.createTag();
     current.tagUid = tag.ok && Number.isSafeInteger(tag.data?.uid) ? tag.data.uid : null;
     const res = await antApi.reuploadPinned({
