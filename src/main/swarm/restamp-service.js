@@ -423,12 +423,17 @@ async function runMove(current) {
  * usable batches). Resolves at once with `{ ok, status }`, or `{ ok: false,
  * error }` when another move is running or the request doesn't hold.
  */
-async function startMove({ references, batchId } = {}) {
+const STALE_LIST = 'This list is out of date. Cancel to see which uploads still need moving.';
+
+async function startMove({ references, batchId, seenMove } = {}) {
   if (job && !job.finishedAt) return { ok: false, error: 'Another move is still running.' };
   const target = typeof batchId === 'string' ? batchIdKey(batchId) : '';
   if (!BATCH_ID.test(target)) return { ok: false, error: 'Pick a batch to move them to.' };
   const refs = [...new Set((Array.isArray(references) ? references : []).map(normalizeReference))];
-  if (refs.length === 0 || refs.includes(null) || refs.length > MAX_MOVE) {
+  if (refs.length > MAX_MOVE) {
+    return { ok: false, error: `A move takes at most ${MAX_MOVE} uploads.` };
+  }
+  if (refs.length === 0 || refs.includes(null)) {
     return { ok: false, error: 'Nothing to move.' };
   }
 
@@ -454,6 +459,13 @@ async function startMove({ references, batchId } = {}) {
   }
   // Checked again: another call may have started one while this one read.
   if (job && !job.finishedAt) return { ok: false, error: 'Another move is still running.' };
+  // `seenMove` is the last move the screen knew of when it read its
+  // uploads. One started since (in another window, say) may have moved some
+  // of these already, so the screen reads them again rather than send them
+  // twice (#1522).
+  if (seenMove !== undefined && seenMove !== jobCount) {
+    return { ok: false, stale: true, error: STALE_LIST };
+  }
 
   const published = publishesByReference();
   job = {
@@ -501,7 +513,10 @@ function registerRestampIpc() {
 
   ipcMain.handle('swarm:move-uploads', async (_event, request) => {
     try {
-      return await startMove(request || {});
+      // The screen always says which move its list was read after; a
+      // request that doesn't counts as out of date (#1522).
+      const seenMove = Number.isSafeInteger(request?.seenMove) ? request.seenMove : -1;
+      return await startMove({ ...(request || {}), seenMove });
     } catch (err) {
       log.error('[RestampService] Failed to start a move:', err.message);
       return { ok: false, error: err.message };
@@ -527,6 +542,7 @@ module.exports = {
   registerRestampIpc,
   _resetForTest: () => {
     job = null;
+    jobCount = 0;
     unconfirmed = null;
   },
 };

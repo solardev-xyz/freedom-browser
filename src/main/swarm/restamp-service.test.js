@@ -220,9 +220,43 @@ describe('startMove', () => {
       { references: [REF_A, 'xyz'], batchId: BATCH_NEW },
       'Nothing to move.',
     ],
+    [
+      'more uploads than one move takes (#1522)',
+      {
+        references: Array.from({ length: 1001 }, (_, i) => i.toString(16).padStart(64, '0')),
+        batchId: BATCH_NEW,
+      },
+      'A move takes at most 1000 uploads.',
+    ],
   ])('refuses %s', async (_label, request, error) => {
     await expect(service.startMove(request)).resolves.toEqual({ ok: false, error });
     expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+  });
+
+  test('refuses a move from a list read before another move started (#1522)', async () => {
+    mockApi.reuploadPinned.mockResolvedValue(ok({ code: 200, message: 'OK' }));
+    // Read before any move: 0. Then move 1 runs (in another window, say).
+    await expect(
+      service.startMove({ references: [REF_A], batchId: BATCH_NEW, seenMove: 0 })
+    ).resolves.toMatchObject({ ok: true });
+    await flush();
+    await expect(
+      service.startMove({ references: [REF_B], batchId: BATCH_NEW, seenMove: 0 })
+    ).resolves.toEqual({
+      ok: false,
+      stale: true,
+      error: 'This list is out of date. Cancel to see which uploads still need moving.',
+    });
+    // Read while a move ran: -1 never matches.
+    await expect(
+      service.startMove({ references: [REF_B], batchId: BATCH_NEW, seenMove: -1 })
+    ).resolves.toMatchObject({ ok: false, stale: true });
+    // Read after move 1: it goes.
+    await expect(
+      service.startMove({ references: [REF_B], batchId: BATCH_NEW, seenMove: 1 })
+    ).resolves.toMatchObject({ ok: true });
+    await flush();
+    expect(mockApi.reuploadPinned).toHaveBeenCalledTimes(2);
   });
 
   test('refuses a batch that is not usable, or not the node’s', async () => {
@@ -615,5 +649,18 @@ describe('IPC', () => {
       ok: false,
       error: 'Pick a batch to move them to.',
     });
+  });
+
+  test("a move over IPC that doesn't say which move its list was read after is out of date (#1522)", async () => {
+    service.registerRestampIpc();
+    await expect(
+      ipcHandlers['swarm:move-uploads']({}, { references: [REF_A], batchId: BATCH_NEW })
+    ).resolves.toMatchObject({ ok: false, stale: true });
+    await expect(
+      ipcHandlers['swarm:move-uploads'](
+        {},
+        { references: [REF_A], batchId: BATCH_NEW, seenMove: 0 }
+      )
+    ).resolves.toMatchObject({ ok: true });
   });
 });
