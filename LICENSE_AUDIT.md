@@ -194,7 +194,7 @@ This is met by construction, and deliberately so. `scripts/bundle-openlv.js` emi
 
 ## Electron Framework
 
-- **Version:** 45.2.1 (lockfile-resolved)
+- **Version:** 45.8.0 (lockfile-resolved)
 - **License:** MIT
 - **Risk:** Yellow (requires notice)
 - **Notes:** Electron bundles Chromium, which contains hundreds of third-party components under various permissive licenses.
@@ -223,7 +223,7 @@ Electron's dist also carries its MIT `LICENSE` beside the executable. electron-b
 
 ### better-sqlite3
 
-- **Version:** 13.0.3
+- **Version:** 13.2.0
 - **License:** MIT
 - **Bundled Component:** SQLite (public domain)
 - **Risk:** Green
