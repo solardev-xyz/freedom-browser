@@ -1254,6 +1254,86 @@ describe('moving uploads to another batch (#1406)', () => {
   const button = (root, text) =>
     root.querySelectorAll('.stamp-batch-action-btn').find((btn) => btn.textContent === text);
 
+  test('an upload list that failed says so, and keeps the batch cards (#1520)', async () => {
+    const swarmNode = node([], {
+      getPinnedUploads: jest.fn().mockResolvedValue({
+        success: false,
+        error: "The Swarm node's list of your uploads could not be read. Try again.",
+      }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const notice = elements['stamp-uploads-error'];
+    expect(notice.classList.contains('hidden')).toBe(false);
+    expect(notice.textContent).toBe(
+      "Couldn't check which of your uploads need moving. The Swarm node's list of your uploads could not be read. Try again."
+    );
+    expect(cards(elements)).toHaveLength(2);
+  });
+
+  test("another wallet's late upload list never shows for this one (#1520)", async () => {
+    const OTHER = '0x' + '2'.repeat(40);
+    for (const late of [
+      {
+        success: false,
+        error: "The Swarm node's list of your uploads could not be read. Try again.",
+      },
+      {
+        success: true,
+        supported: true,
+        uploads: [upload('1', [], { name: 'from-the-other-wallet' })],
+      },
+    ]) {
+      let answerFirst;
+      let answerStamps;
+      const swarmNode = node([], {
+        getPinnedUploads: jest
+          .fn()
+          .mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)))
+          .mockImplementation(() => new Promise(() => {})),
+        getStamps: jest
+          .fn()
+          .mockResolvedValueOnce({ success: true, stamps: [LONGER] })
+          .mockImplementationOnce(() => new Promise((resolve) => (answerStamps = resolve))),
+      });
+      const { elements, emit, visible } = await open({
+        state: state(),
+        stamps: [LONGER],
+        node: swarmNode,
+      });
+      // Another wallet; its batches are still loading when the first
+      // wallet's upload list answers.
+      await emit({ ...state(), account: { walletAddress: OTHER, chequebook: null } });
+      answerFirst(late);
+      await flush();
+      expect(visible('stamp-uploads-error')).toBe(false);
+      answerStamps({ success: true, stamps: [LONGER] });
+      await flush();
+      expect(visible('stamp-uploads-error')).toBe(false);
+      expect(elements['stamp-unpaid-uploads'].children).toHaveLength(0);
+      screen.mod.closeStampManager();
+    }
+  });
+
+  test('an empty upload list, or a node without the stamp counts, is quiet (#1520)', async () => {
+    for (const answer of [
+      { success: true, supported: true, uploads: [] },
+      { success: true, supported: false, uploads: [] },
+    ]) {
+      const swarmNode = node([], { getPinnedUploads: jest.fn().mockResolvedValue(answer) });
+      const { elements } = await open({
+        state: state(),
+        stamps: [EXPIRING, LONGER],
+        node: swarmNode,
+      });
+      expect(elements['stamp-uploads-error'].classList.contains('hidden')).toBe(true);
+      screen.mod.closeStampManager();
+    }
+  });
+
   test('an expiring batch offers to move what only it keeps to a batch that lasts longer', async () => {
     const uploads = [
       upload('1', [EXPIRING], { name: 'my-site' }),
