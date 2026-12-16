@@ -531,6 +531,10 @@ describe('moves that were not confirmed', () => {
       await service.startMove({ references: [REF_B], batchId: BATCH_NEW });
       await flush();
       expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+      // It says the record couldn't be read, not that the disk is full.
+      const unread = (await service.getMoveStatus()).items[0].error;
+      expect(unread).toContain("couldn't read its record of moves that didn't finish");
+      expect(unread).not.toContain('free space');
 
       // Found for the read, not for the save: no PUT, and the file keeps
       // only what it had.
@@ -539,6 +543,9 @@ describe('moves that were not confirmed', () => {
       await service.startMove({ references: [REF_B], batchId: BATCH_NEW });
       await flush();
       expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+      const noFolder = (await service.getMoveStatus()).items[0].error;
+      expect(noFolder).toContain("couldn't find the profile folder");
+      expect(noFolder).not.toContain('free space');
       expect(Object.keys(JSON.parse(fs.readFileSync(MARKS_FILE, 'utf-8')).uploads)).toEqual([
         REF_A,
       ]);
@@ -595,6 +602,9 @@ describe('moves that were not confirmed', () => {
       await service.startMove({ references: [REF_B], batchId: BATCH_NEW });
       await flush();
       expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+      const error = (await service.getMoveStatus()).items[0].error;
+      expect(error).toContain("couldn't read its record of moves that didn't finish");
+      expect(error).not.toContain('free space');
 
       spy.mockRestore();
       expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });

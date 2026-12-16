@@ -58,8 +58,14 @@ const MAX_MOVE = 1000;
 // fail the same way.
 const STOPS_THE_MOVE = new Set([400, 402, 422, 502, 503]);
 const UNCONFIRMED_FILE = 'swarm-unconfirmed-moves.json';
+// Why a move didn't start: its mark couldn't go on disk (#1521). Each
+// names what failed, so the advice fits it.
 const RECORD_NOT_SAVED =
   "Freedom couldn't save a record of this move on this device, so it didn't start it. Make sure the disk has free space, then try again.";
+const RECORD_NOT_READ_FOR_MOVE =
+  "Freedom couldn't read its record of moves that didn't finish, so it didn't start this one. Try again.";
+const RECORD_NO_FOLDER =
+  "Freedom couldn't find the profile folder to keep a record of this move in, so it didn't start it. Try again.";
 
 let job = null;
 let jobCount = 0;
@@ -195,17 +201,17 @@ function sweepTempFiles(file) {
 }
 
 /**
- * Write the marks to the file; whether it took. When it didn't, the marks
- * kept in memory are dropped, so the next call reads the file, which the
- * failed save left as it was, and no change it didn't hold counts as made
- * (#1521).
+ * Write the marks to the file; null when it took, else why it didn't, as a
+ * message for the user. When it didn't, the marks kept in memory are
+ * dropped, so the next call reads the file, which the failed save left as
+ * it was, and no change it didn't hold counts as made (#1521).
  */
 function saveUnconfirmed() {
   const file = unconfirmedPath();
   if (!file) {
     log.warn('[RestampService] Cannot find the profile folder for', UNCONFIRMED_FILE);
     unconfirmed = null;
-    return false;
+    return RECORD_NO_FOLDER;
   }
   const uploads = {};
   for (const [ref, batches] of unconfirmed) {
@@ -215,7 +221,7 @@ function saveUnconfirmed() {
   try {
     fs.writeFileSync(temp, JSON.stringify({ version: 2, uploads }), 'utf-8');
     fs.renameSync(temp, file);
-    return true;
+    return null;
   } catch (err) {
     log.warn('[RestampService] Cannot save', file, err.message);
     unconfirmed = null;
@@ -224,17 +230,20 @@ function saveUnconfirmed() {
     } catch {
       // Not written, or swept on the next start.
     }
-    return false;
+    return RECORD_NOT_SAVED;
   }
 }
 
-/** Mark an upload unconfirmed on a batch; whether the mark is on disk. */
+/**
+ * Mark an upload unconfirmed on a batch. Null once the mark is on disk,
+ * else why it isn't: the record couldn't be read, or couldn't be saved.
+ */
 function markUnconfirmed(reference, batchId, node) {
   let map;
   try {
     map = loadUnconfirmed();
   } catch {
-    return false;
+    return RECORD_NOT_READ_FOR_MOVE;
   }
   const ids = map.get(reference) || new Map();
   const nodes = ids.get(batchId) || new Set();
@@ -441,11 +450,12 @@ async function runMove(current) {
     // the mark on disk, a PUT that failed part way would read as delivered
     // after a restart, so none goes (#1521), and the rest would fail the
     // same way.
-    if (!markUnconfirmed(item.reference, current.batchId, current.node)) {
+    const notMarked = markUnconfirmed(item.reference, current.batchId, current.node);
+    if (notMarked) {
       for (const rest of current.items) {
         if (rest.state === 'waiting' || rest === item) {
           rest.state = 'failed';
-          rest.error = RECORD_NOT_SAVED;
+          rest.error = notMarked;
         }
       }
       break;
