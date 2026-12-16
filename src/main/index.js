@@ -809,6 +809,13 @@ async function bootstrap() {
   installX402Interception();
   // Sign-In with Ethereum over HTTP auth (#1152): asks, never signs alone.
   installSiweInterception();
+  // Google sign-in sees Electron's default UA, header and navigator.userAgent
+  // alike; everything else keeps the plain Chrome one (#1326). Private and
+  // Tor sessions get it too: its name passes their dispatcher `exclude`.
+  require('./web-user-agent').installGoogleSignInUserAgent({
+    app,
+    registerWebRequestHandler: require('./webrequest-dispatcher').registerWebRequestHandler,
+  });
   attachWebRequestDispatcher(defaultSession);
   // Per-site permission prompts (camera, mic, notifications, …) with
   // deny-by-default for everything unhandled. Webviews don't set a
