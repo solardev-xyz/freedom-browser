@@ -137,10 +137,10 @@
     },
     {
       "name": "myotis",
-      "version": "v0.1.18",
+      "version": "v0.1.25",
       "type": "native-addon",
       "scope": "runtime",
-      "source": { "ecosystem": "github", "url": "https://github.com/biafra23/myotis" },
+      "source": { "ecosystem": "github", "url": "https://github.com/VesperBats/myotis" },
       "license": {
         "spdx": ["Apache-2.0"],
         "raw": "Apache-2.0",
@@ -1129,7 +1129,7 @@
     {
       "priority": "required",
       "action": "Reproduce Myotis's upstream NOTICE",
-      "details": "Apache-2.0 section 4(d). Re-read https://github.com/biafra23/myotis/blob/<tag>/NOTICE on every version bump and copy any change into NOTICES."
+      "details": "Apache-2.0 section 4(d). Re-read https://github.com/VesperBats/myotis/blob/<tag>/NOTICE on every version bump and copy any change into NOTICES."
     },
     {
       "priority": "required",

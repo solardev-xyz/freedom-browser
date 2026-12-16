@@ -64,7 +64,9 @@ libradicle
 
 Myotis (trustless Ethereum wallet engine)
   License: Apache-2.0
-  https://github.com/biafra23/myotis
+  https://github.com/VesperBats/myotis
+  Links webpki-roots (Mozilla's CA root store, data), licensed under
+  CDLA-Permissive-2.0: https://cdla.dev/permissive-2-0/
   Upstream NOTICE, reproduced per Apache License 2.0 section 4(d):
 
     Myotis
