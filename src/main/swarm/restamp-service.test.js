@@ -210,6 +210,10 @@ describe('listPinnedUploads', () => {
     await expect(service.listPinnedUploads()).rejects.toThrow(
       'The Swarm node did not give the list of your uploads (HTTP 501: not implemented). Try again.'
     );
+    mockApi.getPins.mockResolvedValueOnce(fail(500, 'Internal error.'));
+    await expect(service.listPinnedUploads()).rejects.toThrow(
+      'The Swarm node did not give the list of your uploads (HTTP 500: Internal error). Try again.'
+    );
     mockApi.getPins.mockResolvedValueOnce({ ok: false, status: 0, timedOut: true });
     await expect(service.listPinnedUploads()).rejects.toThrow(
       'The Swarm node did not answer in time.'
@@ -496,6 +500,19 @@ describe('moves that were not confirmed', () => {
     await flush();
     answerPins(ok({ references: [REF_B] }));
     await oldList;
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+  });
+
+  test("a list read from start to answer inside one move doesn't prune its marks", async () => {
+    coverage();
+    // The move of REF_A has marked it and its PUT is still out when the list
+    // is asked for and when it answers: no move started in between, so only
+    // the move still running keeps the list from pruning REF_A's mark.
+    mockApi.reuploadPinned.mockImplementation(() => new Promise(() => {}));
+    await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+    await flush();
+    mockApi.getPins.mockResolvedValueOnce(ok({ references: [REF_B] }));
+    expect(await undelivered()).toEqual({ [REF_B]: [] });
     expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
   });
 

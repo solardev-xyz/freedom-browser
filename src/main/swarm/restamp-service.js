@@ -291,8 +291,11 @@ function describeReadError(res, what) {
   if (res?.notSent) return 'The Swarm node is not running.';
   if (res?.timedOut) return 'The Swarm node did not answer in time.';
   if (res?.unreachable || !res?.status) return 'Cannot reach the Swarm node.';
+  // The node's own message may end in a stop of its own: drop it, so the
+  // sentence doesn't read "(HTTP 500: Internal error.)."
+  const message = typeof res.message === 'string' ? res.message.trim().replace(/[.!?]+$/, '') : '';
   return `The Swarm node did not give ${what} (HTTP ${res.status}${
-    res.message ? `: ${res.message}` : ''
+    message ? `: ${message}` : ''
   }). Try again.`;
 }
 
