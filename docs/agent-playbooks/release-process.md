@@ -493,13 +493,13 @@ A manual nightly never skips: ticking the box is someone asking for this exact b
 
 ### The version, the tag and the release
 
-The version is the `package.json` version with any pre-release suffix dropped, plus the date and the short commit:
+The version is the `package.json` version with any pre-release suffix dropped, plus the UTC date and time and the short commit:
 
 ```
-0.8.6-dev  →  0.8.6-nightly.20260914.abc1234
+0.8.6-dev  →  0.8.6-nightly.20260914220712.abc1234
 ```
 
-Valid semver that sorts **below** `0.8.6`, so a nightly never looks newer than the stable build of the same version, and each night's build sorts above the previous one. The `plan` job computes it; each build job stamps it with `npm version --no-git-tag-version` before packaging. `main`'s committed version is never changed.
+Valid semver that sorts **below** `0.8.6`, so a nightly never looks newer than the stable build of the same version, and each build sorts above the previous one, including a second build on the same day (with the date alone, same-day builds were ordered by their commit hash and could sort backwards). Date and time are one numeric identifier because semver forbids leading zeros, which a separate `0705` would have. The `plan` job computes it; each build job stamps it with `npm version --no-git-tag-version` before packaging. `main`'s committed version is never changed.
 
 There is one nightly tag and one nightly release, both called `nightly`, both rolling: the `nightly` job force-moves the tag to the built commit, then deletes the previous release object and creates a fresh one on it with the new assets and notes (the version, the `commit: <sha>` line the next run's skip check reads, and the merge commits since the previous nightly). Recreating rather than editing is what keeps the release page's "released this <date>" current — GitHub sets that once at first publish and never on edit. The page is empty for the minute or two the upload takes; an updater check in that window gets a 404 and retries on its next interval.
 

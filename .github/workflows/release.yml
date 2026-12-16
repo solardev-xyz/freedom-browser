@@ -30,7 +30,7 @@ run-name: >-
 #     unless `nightly` + `publish_nightly` are ticked (see below).
 #   - schedule (22:07 UTC daily): a nightly build of `main` for internal
 #     testers. The `plan` job stamps a
-#     `<version>-nightly.<date>.<sha>` version, every build job is signed
+#     `<version>-nightly.<date+time>.<sha>` version, every build job is signed
 #     and bundles Tor exactly like a tag push, the artifacts publish to the
 #     rolling `nightly` pre-release, and they update from the `nightly`
 #     channel — never from the stable `latest` one on freedom.baby. A
@@ -89,7 +89,7 @@ on:
       nightly:
         description: >-
           Build as a nightly: stamp a nightly version
-          (<version>-nightly.<date>.<sha>) and publish to the `nightly`
+          (<version>-nightly.<date+time>.<sha>) and publish to the `nightly`
           update channel instead of the stable `latest` one.
         type: boolean
         default: false
@@ -184,10 +184,16 @@ jobs:
           version="$(node -p "require('./package.json').version")"
           if [ "$nightly" = 'true' ]; then
             # Drop any prerelease suffix (`-dev` on main, `-rc.N` on a release
-            # branch) and stamp date + short sha. The result is valid semver
-            # and sorts *below* the release it leads up to, so a nightly never
-            # looks newer than the stable build of the same version.
-            version="${version%%-*}-nightly.$(date -u +%Y%m%d).${GITHUB_SHA:0:7}"
+            # branch) and stamp UTC date + time + short sha. The result is
+            # valid semver and sorts *below* the release it leads up to, so a
+            # nightly never looks newer than the stable build of the same
+            # version. The time is part of the one numeric identifier: with
+            # the date alone, two nightlies on one day were ordered by their
+            # sha as text, so the later one could sort lower and installed
+            # nightlies would never update to it. One number, not separate
+            # date and time identifiers, because semver forbids the leading
+            # zero an early-morning `0705` would have.
+            version="${version%%-*}-nightly.$(date -u +%Y%m%d%H%M%S).${GITHUB_SHA:0:7}"
           fi
 
           # Nothing merged since the last nightly? Then the scheduled run would
