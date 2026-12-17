@@ -1,0 +1,2 @@
+- Signing in to a Google account no longer ends on "This browser or app may not be secure" ([#1326](https://github.com/solardev-xyz/freedom-browser/issues/1326))
+  - Google's sign-in page alone sees Freedom's own browser identity, in normal, private and Tor windows; every other site still sees plain Chrome
