@@ -8,6 +8,7 @@ const {
   awaitFirstPaint,
 } = require('./web-contents-page-adapter');
 const { ERROR_CODES } = require('../contract/errors');
+const { getSwipeNavigationState } = require('../../swipe-navigation');
 
 // Drives a fake page: `apply(at)` is what the page does with one wheel.
 function harness({ apply, before = { x: 0, y: 0 } }) {
@@ -335,6 +336,35 @@ describe('WebContentsPageAdapter.scroll first paint', () => {
       code: ERROR_CODES.STALE_ELEMENT_REFERENCE,
     });
     expect(webContents.sendInputEvent).not.toHaveBeenCalled();
+  });
+});
+
+describe('WebContentsPageAdapter.scroll and swipes between pages', () => {
+  // A host window whose two-finger swipes are on, as the chrome would ask.
+  const swipes = () =>
+    getSwipeNavigationState({ platform: 'darwin', getUserDefault: () => '', host: { id: 1 } });
+
+  test("the tab's window takes no swipe while its wheel is in flight, and does again after", async () => {
+    const { webContents, adapter } = pageAdapter({ wheelReceived: true });
+    webContents.hostWebContents = { id: 1 };
+    const during = [];
+    webContents.sendInputEvent.mockImplementation(() => during.push(swipes()));
+    await adapter.snapshot();
+    await run(adapter.scroll('ref_viewport', { direction: 'down' }));
+    expect(during.length).toBeGreaterThan(0);
+    expect(during).toEqual(during.map(() => ({ twoFinger: false })));
+    expect(swipes()).toEqual({ twoFinger: true });
+  });
+
+  test('a scroll that fails still lets the window take swipes again', async () => {
+    const { webContents, adapter } = pageAdapter({ wheelReceived: false });
+    webContents.hostWebContents = { id: 1 };
+    await adapter.snapshot();
+    webContents.sendInputEvent.mockImplementationOnce(() => (webContents.zoom = 1.25));
+    await expect(run(adapter.scroll('ref_viewport', { direction: 'down' }))).rejects.toMatchObject({
+      code: ERROR_CODES.STALE_ELEMENT_REFERENCE,
+    });
+    expect(swipes()).toEqual({ twoFinger: true });
   });
 });
 

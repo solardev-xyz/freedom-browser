@@ -836,7 +836,10 @@ function registerBaseIpcHandlers(callbacks = {}) {
 
   // Asked at the start of each two-finger swipe past a page's edge (#980),
   // so a change to "Swipe between pages" applies without a restart.
-  ipcMain.handle(IPC.WINDOW_GET_SWIPE_NAVIGATION, () => getSwipeNavigationState());
+  // Not while Agent automation is scrolling one of the window's tabs (#1531).
+  ipcMain.handle(IPC.WINDOW_GET_SWIPE_NAVIGATION, (event) =>
+    getSwipeNavigationState({ host: event?.sender })
+  );
 
   // After a two-finger swipe navigates, the chrome waits for that tab's scroll
   // to be over before it takes another swipe from it. Only for a tab of the

@@ -8,6 +8,7 @@ const {
   attachThreeFingerSwipe,
   awaitScrollEnd,
   getSwipeNavigationState,
+  holdSwipesForAutomation,
   isTwoFingerSwipeEnabled,
 } = require('./swipe-navigation');
 
@@ -52,6 +53,45 @@ describe('two-finger swipe setting (#980)', () => {
     expect(getSwipeNavigationState({ platform: 'darwin', getUserDefault: reading('') })).toEqual({
       twoFinger: true,
     });
+  });
+});
+
+describe('no swipe from Agent automation scrolls (#1531)', () => {
+  const enabled = { platform: 'darwin', getUserDefault: () => '' };
+  const tabOf = (hostId) => ({ hostWebContents: { id: hostId } });
+  const state = (hostId) => getSwipeNavigationState({ ...enabled, host: { id: hostId } });
+
+  test('a window takes no swipe while automation scrolls one of its tabs, and does again after', () => {
+    const release = holdSwipesForAutomation(tabOf(1));
+    expect(state(1)).toEqual({ twoFinger: false });
+    expect(state(2)).toEqual({ twoFinger: true });
+    expect(getSwipeNavigationState(enabled)).toEqual({ twoFinger: true });
+    release();
+    expect(state(1)).toEqual({ twoFinger: true });
+  });
+
+  test('overlapping scrolls of one tab hold until the last ends; a second release is a no-op', () => {
+    const tab = tabOf(1);
+    const first = holdSwipesForAutomation(tab);
+    const second = holdSwipesForAutomation(tab);
+    first();
+    first();
+    expect(state(1)).toEqual({ twoFinger: false });
+    second();
+    expect(state(1)).toEqual({ twoFinger: true });
+  });
+
+  test('a destroyed tab holds no window', () => {
+    const release = holdSwipesForAutomation({
+      get hostWebContents() {
+        throw new Error('Object has been destroyed');
+      },
+    });
+    try {
+      expect(state(1)).toEqual({ twoFinger: true });
+    } finally {
+      release();
+    }
   });
 });
 

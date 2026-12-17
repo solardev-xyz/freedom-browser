@@ -8,6 +8,7 @@ const { NativeDialogs } = require('./native-dialogs');
 const { VisualTargets } = require('./visual-targets');
 const { PageTools } = require('./page-tools');
 const { readPageMarkdown, markdownLinks } = require('./page-markdown');
+const { holdSwipesForAutomation } = require('../../swipe-navigation');
 
 const AUTOMATION_WORLD_ID = 1001;
 const MAX_PAGE_TEXT_LENGTH = 12_000;
@@ -1899,38 +1900,47 @@ class WebContentsPageAdapter extends EventEmitter {
       Math.floor(Math.min(remaining, pages * (horizontal ? start.width : start.height)))
     );
     const delta = (forward ? -1 : 1) * distance;
-    const { after, settled, attempts, delivered } = await wheelScroll({
-      before: start,
-      point: confirmed.point,
-      observable: !confirmed.childFrame,
-      send: (at) =>
-        this.webContents.sendInputEvent({
-          type: 'mouseWheel',
-          ...at,
-          deltaX: horizontal ? delta : 0,
-          deltaY: horizontal ? 0 : delta,
-          hasPreciseScrollingDeltas: true,
-          canScroll: true,
-        }),
-      readScroll: async () => (await inspect(false)).scroll,
-      probe: async (action) => {
-        const result = await this.#execute(wheelProbe, [ref, action], false);
-        if (action !== 'disarm') {
-          this.#assertActionResult(result);
-          if (navigationId !== this.navigationId) throw this.#staleReferenceError();
-        }
-        return result;
-      },
-      // Same checks as before the first wheel: the reference and document are
-      // still current, the zoom is unchanged, and a fresh point still hits it.
-      recheck: async () => {
-        this.#requireReference(ref, true);
-        const again = await inspect(true);
-        if (again.boundary || again.childFrame) return null;
-        if ((this.webContents.getZoomFactor?.() || 1) !== zoom) throw this.#staleReferenceError();
-        return again.point;
-      },
-    });
+    // A wheel that ends at a container's edge must not read as a swipe
+    // between pages in a desktop tab (see holdSwipesForAutomation).
+    const releaseSwipes = holdSwipesForAutomation(this.webContents);
+    let scrolled;
+    try {
+      scrolled = await wheelScroll({
+        before: start,
+        point: confirmed.point,
+        observable: !confirmed.childFrame,
+        send: (at) =>
+          this.webContents.sendInputEvent({
+            type: 'mouseWheel',
+            ...at,
+            deltaX: horizontal ? delta : 0,
+            deltaY: horizontal ? 0 : delta,
+            hasPreciseScrollingDeltas: true,
+            canScroll: true,
+          }),
+        readScroll: async () => (await inspect(false)).scroll,
+        probe: async (action) => {
+          const result = await this.#execute(wheelProbe, [ref, action], false);
+          if (action !== 'disarm') {
+            this.#assertActionResult(result);
+            if (navigationId !== this.navigationId) throw this.#staleReferenceError();
+          }
+          return result;
+        },
+        // Same checks as before the first wheel: the reference and document are
+        // still current, the zoom is unchanged, and a fresh point still hits it.
+        recheck: async () => {
+          this.#requireReference(ref, true);
+          const again = await inspect(true);
+          if (again.boundary || again.childFrame) return null;
+          if ((this.webContents.getZoomFactor?.() || 1) !== zoom) throw this.#staleReferenceError();
+          return again.point;
+        },
+      });
+    } finally {
+      releaseSwipes();
+    }
+    const { after, settled, attempts, delivered } = scrolled;
     const moved = after.x !== start.x || after.y !== start.y;
     return {
       ref,

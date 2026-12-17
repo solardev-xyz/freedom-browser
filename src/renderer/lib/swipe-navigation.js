@@ -29,7 +29,9 @@
 // A swipe navigates only when all of these hold:
 // - "Swipe between pages" with two fingers is on in System Settings (asked of
 //   the main process at the start of each swipe, so a change applies to the
-//   next one);
+//   next one), and Agent automation is not scrolling a tab of this window
+//   (the same answer: its wheels look like a trackpad's to the preload,
+//   #1531);
 // - the tab has an entry in that direction;
 // - the Agent does not hold the tab (the toolbar buttons' gate).
 // The navigation itself is the toolbar buttons' history traversal.

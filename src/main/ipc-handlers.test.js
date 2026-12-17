@@ -508,6 +508,21 @@ describe('ipc-handlers', () => {
     expect(hostWebContents.send).toHaveBeenLastCalledWith(IPC.SIDEBAR_OPEN_PUBLISH_SETUP, 'setup');
   });
 
+  test('takes no swipe in a window while Agent automation scrolls one of its tabs (#1531)', async () => {
+    const ctx = loadIpcHandlersModule();
+    ctx.mod.registerBaseIpcHandlers();
+    const { holdSwipesForAutomation } = require('./swipe-navigation');
+    const ask = (sender) => ctx.ipcMain.handlers.get(IPC.WINDOW_GET_SWIPE_NAVIGATION)({ sender });
+    const release = holdSwipesForAutomation({ hostWebContents: { id: 1 } });
+    try {
+      expect(ask({ id: 1 })).toEqual({ twoFinger: false });
+      expect(ask({ id: 2 })).toEqual({ twoFinger: process.platform === 'darwin' });
+    } finally {
+      release();
+    }
+    expect(ask({ id: 1 })).toEqual({ twoFinger: process.platform === 'darwin' });
+  });
+
   describe('waiting for the scroll of a swipe that navigated (#980)', () => {
     const { EventEmitter } = require('events');
 
