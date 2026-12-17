@@ -145,10 +145,11 @@ function resetPoisonedRuntime(runtime, err) {
 // configured prover builds each proof and this process only verifies it. But
 // when that first prover request fails (an HTTP error, every prover down),
 // 3.2.4's RPC context proves the read itself instead
-// (`rpc_handle_remote_proof`, `src/api/colibri_common.c:766-773`; `c4w.wasm`
-// links the prover). Its prover asks the package's built-in public beacon API
-// and RPC hosts, which the user never configured, for the read's account and
-// block data, and the proving runs in Colibri's worker. The answer is still
+// (`rpc_handle_remote_proof`, `src/api/colibri_common.c:589-596` at upstream's
+// `v3.2.4` tag; `c4w.wasm` links the prover). Its prover asks the package's
+// built-in public beacon API and RPC hosts, which the user never configured,
+// for the read's account and block data, and the proving runs in Colibri's
+// worker. The answer is still
 // verified; what changes is who learns what the user reads, and where the work
 // runs.
 //

@@ -229,7 +229,7 @@ reach Freedom's reads (re-read in the upstream source between `v3.0.3` and
   with `VERIFY_FLAG_ACCEPT_ZK_PROOF` and is always anchored against
   checkpointz, not only beyond the weak subjectivity period.
 - Unchanged and re-checked: the remote-proof error still falls back to local
-  proving (`colibri_common.c:766-773`, still stopped by `refuseLocalProving`),
+  proving (`colibri_common.c:589-596` at `v3.2.4`, still stopped by `refuseLocalProving`),
   unproofable methods and tags still go to a public RPC, the PAP `eth_call`
   still runs code fetched without a code-hash check (#1076 stands), the PAP
   receipt lookup still does not compare the transaction hash, and
