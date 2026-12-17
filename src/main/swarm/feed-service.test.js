@@ -269,7 +269,7 @@ describe('feed-service', () => {
 
   describe('createFeed', () => {
     test('calls feed.createManifest with correct args', async () => {
-      mockCreateFeedManifest.mockResolvedValue(new MockReference(MOCK_MANIFEST_REF));
+      mockCreateFeedManifest.mockResolvedValue({ reference: new MockReference(MOCK_MANIFEST_REF), tagUid: 0 });
       mockBatchForAutoSelect();
 
       await createFeed(TEST_PRIVATE_KEY, 'myapp.eth/blog');
@@ -282,7 +282,7 @@ describe('feed-service', () => {
     });
 
     test('returns normalized result', async () => {
-      mockCreateFeedManifest.mockResolvedValue(new MockReference(MOCK_MANIFEST_REF));
+      mockCreateFeedManifest.mockResolvedValue({ reference: new MockReference(MOCK_MANIFEST_REF), tagUid: 0 });
       mockBatchForAutoSelect();
 
       const result = await createFeed(TEST_PRIVATE_KEY, 'myapp.eth/blog');
@@ -294,7 +294,7 @@ describe('feed-service', () => {
     });
 
     test('uses explicit batchId when provided', async () => {
-      mockCreateFeedManifest.mockResolvedValue(new MockReference(MOCK_MANIFEST_REF));
+      mockCreateFeedManifest.mockResolvedValue({ reference: new MockReference(MOCK_MANIFEST_REF), tagUid: 0 });
 
       await createFeed(TEST_PRIVATE_KEY, 'myapp.eth/blog', 'explicit_batch');
 
@@ -304,7 +304,7 @@ describe('feed-service', () => {
     });
 
     test('auto-selects batch when none provided', async () => {
-      mockCreateFeedManifest.mockResolvedValue(new MockReference(MOCK_MANIFEST_REF));
+      mockCreateFeedManifest.mockResolvedValue({ reference: new MockReference(MOCK_MANIFEST_REF), tagUid: 0 });
       mockBatchForAutoSelect();
 
       await createFeed(TEST_PRIVATE_KEY, 'myapp.eth/blog');
@@ -320,7 +320,7 @@ describe('feed-service', () => {
     });
 
     test('same key produces same owner', async () => {
-      mockCreateFeedManifest.mockResolvedValue(new MockReference(MOCK_MANIFEST_REF));
+      mockCreateFeedManifest.mockResolvedValue({ reference: new MockReference(MOCK_MANIFEST_REF), tagUid: 0 });
       mockBatchForAutoSelect();
 
       const result1 = await createFeed(TEST_PRIVATE_KEY, 'myapp.eth/blog');
@@ -338,7 +338,7 @@ describe('feed-service', () => {
     });
 
     test('different topics produce different topic hashes', async () => {
-      mockCreateFeedManifest.mockResolvedValue(new MockReference(MOCK_MANIFEST_REF));
+      mockCreateFeedManifest.mockResolvedValue({ reference: new MockReference(MOCK_MANIFEST_REF), tagUid: 0 });
       mockBatchForAutoSelect();
 
       const result1 = await createFeed(TEST_PRIVATE_KEY, 'myapp.eth/blog');
