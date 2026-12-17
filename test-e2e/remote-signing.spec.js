@@ -140,12 +140,15 @@ test('connect a phone account and sign a message through the bridge page', async
   // a user does: a harness-served bzz:// page connects, sends personal_sign,
   // the user presses Sign, and the phone answers in the signing panel.
 
-  await electronApp.evaluate((_electron, { url }) => {
-    globalThis.__FREEDOM_TEST_HARNESS__.setContentFixture(url, {
-      contentType: 'text/html; charset=utf-8',
-      body: '<!doctype html><title>e2e dapp</title><h1>e2e dapp</h1>',
-    });
-  }, { url: DAPP_URL });
+  await electronApp.evaluate(
+    (_electron, { url }) => {
+      globalThis.__FREEDOM_TEST_HARNESS__.setContentFixture(url, {
+        contentType: 'text/html; charset=utf-8',
+        body: '<!doctype html><title>e2e dapp</title><h1>e2e dapp</h1>',
+      });
+    },
+    { url: DAPP_URL }
+  );
 
   const address = win.locator('[data-test="address-input"]');
   await address.click();
@@ -158,13 +161,16 @@ test('connect a phone account and sign a message through the bridge page', async
     })
     .toBe(true);
 
-  await inWebview(win, `
+  await inWebview(
+    win,
+    `
     window.__acc = null; window.__accErr = null;
     window.ethereum.request({ method: 'eth_requestAccounts' })
       .then((a) => { window.__acc = a; })
       .catch((e) => { window.__accErr = String(e?.message || e); });
     true
-  `);
+  `
+  );
   await expect(win.locator('#sidebar-dapp-connect')).toBeVisible({ timeout: 30_000 });
   // The phone account just added is the active one, so it is the default.
   await expect(win.locator('#dapp-connect-wallet-name')).toHaveText('E2E Phone');
@@ -177,13 +183,16 @@ test('connect a phone account and sign a message through the bridge page', async
 
   const message = 'freedom remote-signing e2e';
   const messageHex = '0x' + Buffer.from(message, 'utf8').toString('hex');
-  await inWebview(win, `
+  await inWebview(
+    win,
+    `
     window.__sig = null; window.__sigErr = null;
     window.ethereum.request({ method: 'personal_sign', params: ['${messageHex}', '${phoneWallet.address}'] })
       .then((s) => { window.__sig = s; })
       .catch((e) => { window.__sigErr = String(e?.message || e); });
     true
-  `);
+  `
+  );
   await expect(win.locator('#sidebar-dapp-sign')).toBeVisible({ timeout: 30_000 });
   await expect(win.locator('#dapp-sign-message')).toHaveText(message);
   // A phone account has no vault gate: Sign is live with the vault locked.
