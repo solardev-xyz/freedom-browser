@@ -133,8 +133,9 @@ jobs:
   # paid, so a `pull_request` run (which can carry a fork's code) keeps its
   # GitHub runners, by the same allowlist and with the same caveat as the
   # Linux runners above. `native-addons (mac-x64)` stays on `macos-15-intel`:
-  # Blacksmith has no Intel Macs. `release.yml` stays on GitHub too, since its
-  # macOS job holds the signing secrets.
+  # Blacksmith has no Intel Macs. `release.yml`'s `mac-arm64` build stays on
+  # GitHub, since it holds the signing secrets; only its `smoke-mac-arm64`
+  # job, which holds none, goes to Blacksmith, with a watchdog of its own.
   #
   # The fallback is automatic. Attempt 2 or later of a run resolves every one
   # of these lines to its GitHub label, and `auto-retry.yml` re-runs a failed
