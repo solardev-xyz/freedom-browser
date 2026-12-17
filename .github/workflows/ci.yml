@@ -101,8 +101,9 @@ jobs:
   # the `main` ruleset requires no approving review. So a queued pull
   # request's code runs on these runners whether or not anyone reviewed it.
   #
-  # The `native-addons` matrix switches only its `ubuntu-latest` entry the
-  # same way; every other entry keeps `matrix.os`. These Linux jobs stay on
+  # The `native-addons` matrix switches its `ubuntu-latest` entry the same
+  # way, and its `macos-15` (mac-arm64) entry to Blacksmith (below); every
+  # other entry keeps `matrix.os`. These Linux jobs stay on
   # GitHub-hosted runners on every event: `e2e-agent-linux` (its
   # linux-agent-sandbox action loads an AppArmor profile into the host
   # kernel), `e2e-desktop` (the preview-network-isolation qualification needs
@@ -115,6 +116,40 @@ jobs:
   # hosted snapshots would not restore). Move it once a `myotis_live`
   # dispatch passes on the self-hosted runners.
   # `scripts/ci/ci-gate.test.js` pins all of this.
+  #
+  # Where the macOS jobs run. On the same three events, and only on a run's
+  # first attempt, `e2e-agent`, `e2e-automation`, the macOS leg of
+  # `e2e-desktop` and `native-addons (mac-arm64)` run on Blacksmith's macOS
+  # runners (`blacksmith-6vcpu-macos-26`, Apple Silicon, macOS 26 like
+  # GitHub's `macos-latest`) instead of GitHub's:
+  #
+  #   runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
+  #
+  # GitHub's macOS fleet was the queue's bottleneck: in the 2026-12-14 to 16
+  # batch 36 macOS jobs never got a runner and were cancelled after 15
+  # minutes, while the 2026-12-16/17 Blacksmith trial picked every job up in
+  # under 40 s and ran `e2e-agent` in about 9 minutes instead of 17-23
+  # (https://github.com/solardev-xyz/freedom-org/issues/28). The account is
+  # paid, so a `pull_request` run (which can carry a fork's code) keeps its
+  # GitHub runners, by the same allowlist and with the same caveat as the
+  # Linux runners above. `native-addons (mac-x64)` stays on `macos-15-intel`:
+  # Blacksmith has no Intel Macs. `release.yml`'s `mac-arm64` build stays on
+  # GitHub, since it holds the signing secrets; only its `smoke-mac-arm64`
+  # job, which holds none, goes to Blacksmith, with a watchdog of its own.
+  #
+  # The fallback is automatic. Attempt 2 or later of a run resolves every one
+  # of these lines to its GitHub label, and `auto-retry.yml` re-runs a failed
+  # or cancelled attempt 1 once, so a job that failed on Blacksmith is retried
+  # on GitHub without anyone pressing anything. A Blacksmith outage does not
+  # fail a job, though: like a self-hosted label, a label no machine answers
+  # leaves the job queued for up to 24 hours. `blacksmith-watchdog` turns that
+  # into a cancel after 10 minutes, which auto-retry then picks up.
+  #
+  # The manual switch is the repository variable `MACOS_RUNNER` (Settings →
+  # Secrets and variables → Actions → Variables). `github` puts every one of
+  # these jobs back on GitHub's runners, on every event and attempt, and turns
+  # the watchdog off; unset or `blacksmith` leaves the routing above. Use it
+  # for a Blacksmith outage that outlasts one retry, or to compare the two.
   #
   # Is there anything in this pull request that the *gated* suites below could
   # possibly be testing? A changelog fragment, a playbook or a doc cannot
@@ -379,7 +414,7 @@ jobs:
             myotis: win32-x64
             myotis_addon: myotis-bin/win-x64/myotis-node.node
     name: native-addons (${{ matrix.target }})
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || matrix.os == 'macos-15' && contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
     timeout-minutes: 45
 
     steps:
@@ -528,7 +563,10 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.code-changed.outputs.full_matrix == 'false' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
-    runs-on: ${{ matrix.os }}
+    # The macOS leg runs on Blacksmith on attempt 1 of a trusted event; the
+    # matrix value stays `macos-latest`, so the job is still named
+    # `e2e-desktop (macos-latest)`. See "Where the macOS jobs run" above.
+    runs-on: ${{ matrix.os == 'macos-latest' && contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
     timeout-minutes: 45
 
     steps:
@@ -1446,7 +1484,8 @@ jobs:
   e2e-agent:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.full_matrix != 'false' }}
-    runs-on: macos-latest
+    # Blacksmith on attempt 1 of a trusted event; see "Where the macOS jobs run".
+    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
     timeout-minutes: 30
     steps:
       - name: Check out repository
@@ -1508,7 +1547,8 @@ jobs:
   e2e-automation:
     needs: code-changed
     if: ${{ !cancelled() && needs.code-changed.outputs.full_matrix != 'false' }}
-    runs-on: macos-latest
+    # Blacksmith on attempt 1 of a trusted event; see "Where the macOS jobs run".
+    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
     timeout-minutes: 40
     permissions:
       contents: read
@@ -1986,6 +2026,69 @@ jobs:
           advanced-security: false
           annotations: true
 
+  # Turns a Blacksmith outage into a retry on GitHub (see "Where the macOS
+  # jobs run" at the top of `jobs:`). A Blacksmith label no machine answers
+  # leaves its job queued for up to 24 hours instead of failing it, so this
+  # polls the run's own jobs and, if a watched job is still queued with no
+  # runner 10 minutes after it was queued, cancels the run; `auto-retry.yml`
+  # then re-runs the cancelled jobs as attempt 2, which every Blacksmith
+  # `runs-on` line resolves to its GitHub label. It exits as soon as every
+  # watched job has a runner, and never cancels a run whose watched jobs have
+  # all started. It runs only where Blacksmith can be in use: attempt 1 of a
+  # trusted event with `MACOS_RUNNER` not set to `github`.
+  #
+  # It has no `needs`, so it starts with the run and is watching before the
+  # macOS jobs are even queued. It must not turn `ci-ok` red on a healthy run:
+  # the script never exits non-zero (API errors are logged and retried, each
+  # request gives up after 15 s), stops watching at a 16-minute deadline and
+  # exits by itself at 19 minutes whatever is in flight, and every step,
+  # checkout and setup-node included, is `continue-on-error` with a timeout
+  # that adds up to less than the job's. `WATCH_JOBS` is pinned by
+  # `scripts/ci/ci-gate.test.js` to the jobs whose `runs-on` can name
+  # Blacksmith; the decision table is in `scripts/ci/blacksmith-watchdog.test.js`.
+  blacksmith-watchdog:
+    if: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' }}
+    runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
+    # Every step is bounded and `continue-on-error`, so neither a failed
+    # checkout/setup on the self-hosted container nor a stalled API call can
+    # leave this job failed or timed out (cancelled), which `ci-ok` would read
+    # as red on a healthy run. Steps: 3 + 3 + 21 min, under the job's 30.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # List this run's jobs and cancel the run.
+      actions: write
+    steps:
+      - name: Check out the watchdog script
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci/blacksmith-watchdog.js
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set up Node.js
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Cancel the run if a Blacksmith job gets no runner
+        continue-on-error: true
+        # The script exits by itself at HARD_STOP_MS (19 min), after its
+        # slowest path to a force-cancel (18.5 min).
+        timeout-minutes: 21
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          WATCH_JOBS: |
+            e2e-agent
+            e2e-automation
+            e2e-desktop (macos-latest)
+            native-addons (mac-arm64)
+        run: node scripts/ci/blacksmith-watchdog.js
+
   # The single check branch protection should require. A skipped job does not
   # leave a required context pending — it reports Success — which is exactly
   # why naming the individual contexts is the weaker arrangement: on a
@@ -1998,6 +2101,7 @@ jobs:
     if: always()
     needs:
       [
+        blacksmith-watchdog,
         code-changed,
         e2e-agent,
         e2e-agent-linux,
