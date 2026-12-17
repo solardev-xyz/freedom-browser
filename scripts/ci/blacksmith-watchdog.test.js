@@ -13,6 +13,10 @@ const {
   main,
   armHardStop,
   STUCK_AFTER_MS,
+  MAX_WAIT_MS,
+  CANCEL_GRACE_MS,
+  REQUEST_TIMEOUT_MS,
+  SLOWEST_FORCE_CANCEL_MS,
   HARD_STOP_MS,
 } = require('./blacksmith-watchdog');
 
@@ -164,6 +168,59 @@ describe('watch', () => {
       'POST actions/runs/42/cancel',
       'POST actions/runs/42/force-cancel',
     ]);
+  });
+
+  // R2-M1: the hard stop must not land before the force-cancel is asked for.
+  // Every request takes its full timeout, bar the first list and the first
+  // re-list after the cancel: each takes anywhere from 0 to 15 s, which shifts the poll phase
+  // against the deadline and the re-list phase against the grace. The job is
+  // queued at every 5 s from 5 to 7 minutes into the watch (so it turns stuck
+  // around the deadline), and a plain cancel never moves it.
+  it('asks for the force-cancel before the hard stop, however slow the API', async () => {
+    let latest = 0;
+    const phases = [];
+    for (let ms = 0; ms <= REQUEST_TIMEOUT_MS; ms += 1000) phases.push(ms);
+    for (const [phase, relistPhase] of phases.flatMap((a) => phases.map((b) => [a, b]))) {
+      for (let queuedAt = 5 * MIN; queuedAt <= 7 * MIN; queuedAt += 5000) {
+        let t = T0;
+        let first = true;
+        let relists = -1; // -1 until the cancel, then the re-lists so far
+        let forceAt = null;
+        const api = async (method, route) => {
+          if (relists >= 0 && method === 'GET') relists++;
+          t += first ? phase : relists === 1 ? relistPhase : REQUEST_TIMEOUT_MS;
+          first = false;
+          if (route.endsWith('/cancel')) relists = 0;
+          if (route.endsWith('/force-cancel')) forceAt = t - T0;
+          if (method !== 'GET') return null;
+          return {
+            jobs:
+              t - T0 < queuedAt
+                ? []
+                : [job('e2e-agent', { created_at: new Date(T0 + queuedAt).toISOString() })],
+          };
+        };
+        const result = await watch({
+          api,
+          runId: '42',
+          attempt: '1',
+          watched: ['e2e-agent'],
+          now: () => t,
+          sleep: async (ms) => {
+            t += ms;
+          },
+        });
+        if (result.outcome !== 'cancelled') continue;
+        expect(forceAt).not.toBeNull();
+        latest = Math.max(latest, forceAt);
+      }
+    }
+    // The sweep gets within a second of the slowest path the constant
+    // describes, never past it, and the hard stop comes after it.
+    expect(SLOWEST_FORCE_CANCEL_MS).toBe(MAX_WAIT_MS + CANCEL_GRACE_MS + 4 * REQUEST_TIMEOUT_MS);
+    expect(latest).toBeLessThanOrEqual(SLOWEST_FORCE_CANCEL_MS);
+    expect(latest).toBeGreaterThanOrEqual(SLOWEST_FORCE_CANCEL_MS - 1000);
+    expect(latest).toBeLessThan(HARD_STOP_MS);
   });
 
   it('never cancels a run whose watched jobs all started, even a slow one', async () => {

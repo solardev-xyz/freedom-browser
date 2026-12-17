@@ -987,9 +987,10 @@ describe('the self-hosted Linux runners', () => {
         });
         expect(stepTimeouts.reduce((a, b) => a + b, 0)).toBeLessThan(jobTimeout);
         // The script stops itself before its step's timeout, whatever the API
-        // does, and its hard stop covers the watch plus the force-cancel grace.
-        const { MAX_WAIT_MS, CANCEL_GRACE_MS, HARD_STOP_MS } = require('./blacksmith-watchdog');
-        expect(HARD_STOP_MS).toBeGreaterThan(MAX_WAIT_MS + CANCEL_GRACE_MS);
+        // does, and its hard stop comes after its slowest path to a
+        // force-cancel (pinned in blacksmith-watchdog.test.js).
+        const { SLOWEST_FORCE_CANCEL_MS, HARD_STOP_MS } = require('./blacksmith-watchdog');
+        expect(HARD_STOP_MS).toBeGreaterThan(SLOWEST_FORCE_CANCEL_MS);
         expect(HARD_STOP_MS).toBeLessThan(stepTimeouts[2] * 60 * 1000);
       });
     });

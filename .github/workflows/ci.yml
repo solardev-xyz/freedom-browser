@@ -2003,7 +2003,7 @@ jobs:
   # macOS jobs are even queued. It must not turn `ci-ok` red on a healthy run:
   # the script never exits non-zero (API errors are logged and retried, each
   # request gives up after 15 s), stops watching at a 16-minute deadline and
-  # exits by itself at 18.5 minutes whatever is in flight, and every step,
+  # exits by itself at 19 minutes whatever is in flight, and every step,
   # checkout and setup-node included, is `continue-on-error` with a timeout
   # that adds up to less than the job's. `WATCH_JOBS` is pinned by
   # `scripts/ci/ci-gate.test.js` to the jobs whose `runs-on` can name
@@ -2014,7 +2014,7 @@ jobs:
     # Every step is bounded and `continue-on-error`, so neither a failed
     # checkout/setup on the self-hosted container nor a stalled API call can
     # leave this job failed or timed out (cancelled), which `ci-ok` would read
-    # as red on a healthy run. Steps: 3 + 3 + 19 min, under the job's 30.
+    # as red on a healthy run. Steps: 3 + 3 + 21 min, under the job's 30.
     timeout-minutes: 30
     permissions:
       contents: read
@@ -2039,8 +2039,9 @@ jobs:
 
       - name: Cancel the run if a Blacksmith job gets no runner
         continue-on-error: true
-        # The script exits by itself at HARD_STOP_MS (18.5 min).
-        timeout-minutes: 19
+        # The script exits by itself at HARD_STOP_MS (19 min), after its
+        # slowest path to a force-cancel (18.5 min).
+        timeout-minutes: 21
         env:
           GITHUB_TOKEN: ${{ github.token }}
           WATCH_JOBS: |

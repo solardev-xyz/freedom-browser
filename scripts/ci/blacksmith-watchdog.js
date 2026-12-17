@@ -47,10 +47,17 @@ const POLL_MS = 30 * 1000;
 const CANCEL_GRACE_MS = 90 * 1000;
 // One API request, headers and body, before it counts as an API error.
 const REQUEST_TIMEOUT_MS = 15 * 1000;
-// The latest the process may still be running, however the API behaves: the
-// watch, a cancel with its grace, and a few slow requests on top: 18.5 min.
-// `ci.yml`'s step timeout (19 min) and job timeout (30 min) sit above this.
-const HARD_STOP_MS = MAX_WAIT_MS + CANCEL_GRACE_MS + 4 * REQUEST_TIMEOUT_MS;
+// The latest the process may still be running, however the API behaves. The
+// slowest path to a force-cancel, with every request taking its full timeout
+// (a run lists well under 100 jobs, so one page per listing): the last poll
+// starts just before the deadline (both sleeps are clamped so neither can
+// carry the watch past its deadline or grace) and finds a job stuck, then the
+// cancel POST, the grace, the re-list that starts just before the grace ends,
+// and the force-cancel POST. That is MAX_WAIT_MS + CANCEL_GRACE_MS +
+// 4 * REQUEST_TIMEOUT_MS = 18.5 min; another 30 s of slack on top: 19 min.
+// `ci.yml`'s step timeout (21 min) and job timeout (30 min) sit above this.
+const SLOWEST_FORCE_CANCEL_MS = MAX_WAIT_MS + CANCEL_GRACE_MS + 4 * REQUEST_TIMEOUT_MS;
+const HARD_STOP_MS = SLOWEST_FORCE_CANCEL_MS + 30 * 1000;
 const BLACKSMITH_LABEL = /^blacksmith-/;
 
 const log = (message) => console.log(`blacksmith-watchdog: ${message}`);
@@ -195,7 +202,8 @@ async function watch({
       );
       return { outcome: 'deadline' };
     }
-    await sleep(pollMs);
+    // Never sleep past the deadline: the last poll starts no later than it.
+    await sleep(Math.min(pollMs, deadline - now()));
   }
 }
 
@@ -209,7 +217,8 @@ async function cancel(api, runId, attempt, stuck, { now, sleep, pollMs, cancelGr
   }
   const until = now() + cancelGraceMs;
   while (now() < until) {
-    await sleep(Math.min(pollMs, cancelGraceMs));
+    // Never sleep past the grace: the last re-list starts no later than it.
+    await sleep(Math.min(pollMs, until - now()));
     try {
       const jobs = await listJobs(api, runId, attempt);
       const still = jobs.filter(
@@ -301,6 +310,7 @@ module.exports = {
   CANCEL_GRACE_MS,
   MAX_WAIT_MS,
   REQUEST_TIMEOUT_MS,
+  SLOWEST_FORCE_CANCEL_MS,
   HARD_STOP_MS,
   armHardStop,
   assess,
