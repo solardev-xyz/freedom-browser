@@ -11,7 +11,9 @@ const {
   makeApi,
   watch,
   main,
+  armHardStop,
   STUCK_AFTER_MS,
+  HARD_STOP_MS,
 } = require('./blacksmith-watchdog');
 
 const MIN = 60 * 1000;
@@ -219,5 +221,66 @@ describe('main', () => {
       fetchImpl: async () => ({ ok: false, status: 502 }),
     });
     await expect(api('GET', 'actions/runs/1/attempts/1/jobs')).rejects.toThrow('HTTP 502');
+  });
+
+  // A request that never answers would otherwise hold the watch past its job
+  // timeout (undici waits 300 s for headers), and a timed-out job reports
+  // `cancelled`, which ci-ok reads as red.
+  const hangingFetch = (_url, { signal }) =>
+    new Promise((_resolve, reject) => {
+      // No signal: hang for good, as a real stalled request would.
+      if (signal) signal.addEventListener('abort', () => reject(signal.reason));
+    });
+
+  it('gives up on a request whose headers never arrive', async () => {
+    const api = makeApi({ token: 't', repo: 'o/r', fetchImpl: hangingFetch, timeoutMs: 50 });
+    await expect(api('GET', 'actions/runs/1/attempts/1/jobs')).rejects.toThrow();
+  });
+
+  it('gives up on a response body that never finishes, as an API error', async () => {
+    const api = makeApi({
+      token: 't',
+      repo: 'o/r',
+      timeoutMs: 50,
+      fetchImpl: async (_url, { signal }) => ({
+        ok: true,
+        status: 200,
+        json: () => hangingFetch(_url, { signal }),
+      }),
+    });
+    await expect(api('GET', 'actions/runs/1/attempts/1/jobs')).rejects.toThrow('timed out');
+  });
+
+  it('lets watch() carry on past a hung request to its deadline', async () => {
+    const api = makeApi({ token: 't', repo: 'o/r', fetchImpl: hangingFetch, timeoutMs: 20 });
+    const result = await watch({
+      api,
+      runId: '1',
+      attempt: '1',
+      watched: ['e2e-agent'],
+      maxWaitMs: 0,
+      sleep: async () => {},
+    });
+    expect(result).toEqual({ outcome: 'deadline' });
+  });
+
+  it('arms a hard stop that exits with 0 and does not keep the process alive', () => {
+    const exit = jest.fn();
+    let fire;
+    let delay;
+    const unref = jest.fn();
+    armHardStop({
+      exit,
+      setTimer: (fn, ms) => {
+        fire = fn;
+        delay = ms;
+        return { unref };
+      },
+    });
+    expect(delay).toBe(HARD_STOP_MS);
+    expect(unref).toHaveBeenCalled();
+    expect(exit).not.toHaveBeenCalled();
+    fire();
+    expect(exit).toHaveBeenCalledWith(0);
   });
 });

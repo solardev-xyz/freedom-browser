@@ -25,9 +25,12 @@
 //   - Exit as soon as every watched job has started (or finished, or was
 //     skipped). Never cancel a run whose watched jobs have all started.
 //   - Never fail. An API error is logged and the next poll tries again; the
-//     deadline (MAX_WAIT_MS, under the job's 20-minute timeout) ends the watch
-//     quietly. A failed or timed-out watchdog would turn `ci-ok` red on a
-//     healthy run, which is worse than the outage it guards against.
+//     deadline (MAX_WAIT_MS) ends the watch quietly. A failed or timed-out
+//     watchdog would turn `ci-ok` red on a healthy run, which is worse than the
+//     outage it guards against. So every API request gives up after
+//     REQUEST_TIMEOUT_MS (undici's own defaults wait 300 s for headers and
+//     300 s between body chunks), and HARD_STOP_MS exits the process with 0 whatever
+//     is still in flight, inside the step's and the job's `timeout-minutes`.
 //
 // Env: GITHUB_TOKEN (`actions: write`), GITHUB_REPOSITORY, GITHUB_RUN_ID,
 // GITHUB_RUN_ATTEMPT, WATCH_JOBS (one job name per line), and optionally
@@ -42,6 +45,12 @@ const POLL_MS = 30 * 1000;
 // asking for a force-cancel. The watchdog is normally cancelled with the run
 // long before this runs out.
 const CANCEL_GRACE_MS = 90 * 1000;
+// One API request, headers and body, before it counts as an API error.
+const REQUEST_TIMEOUT_MS = 15 * 1000;
+// The latest the process may still be running, however the API behaves: the
+// watch, a cancel with its grace, and a few slow requests on top: 18.5 min.
+// `ci.yml`'s step timeout (19 min) and job timeout (30 min) sit above this.
+const HARD_STOP_MS = MAX_WAIT_MS + CANCEL_GRACE_MS + 4 * REQUEST_TIMEOUT_MS;
 const BLACKSMITH_LABEL = /^blacksmith-/;
 
 const log = (message) => console.log(`blacksmith-watchdog: ${message}`);
@@ -82,10 +91,20 @@ function assess(jobs, watched, now, stuckAfterMs = STUCK_AFTER_MS) {
   return result;
 }
 
-function makeApi({ token, repo, apiUrl = 'https://api.github.com', fetchImpl = fetch }) {
+function makeApi({
+  token,
+  repo,
+  apiUrl = 'https://api.github.com',
+  fetchImpl = fetch,
+  timeoutMs = REQUEST_TIMEOUT_MS,
+}) {
   return async (method, route) => {
+    // The signal covers the body read too, so a stalled response body cannot
+    // hang the watch either.
+    const signal = AbortSignal.timeout(timeoutMs);
     const response = await fetchImpl(`${apiUrl}/repos/${repo}/${route}`, {
       method,
+      signal,
       headers: {
         accept: 'application/vnd.github+json',
         authorization: `Bearer ${token}`,
@@ -93,7 +112,16 @@ function makeApi({ token, repo, apiUrl = 'https://api.github.com', fetchImpl = f
       },
     });
     if (!response.ok) throw new Error(`${method} ${route}: HTTP ${response.status}`);
-    return response.status === 204 ? null : response.json().catch(() => null);
+    if (response.status === 204) return null;
+    try {
+      return await response.json();
+    } catch (error) {
+      // A timed-out body is an API error (the poll tries again); a body that
+      // is merely not JSON, on a cancel, is not.
+      if (signal.aborted)
+        throw new Error(`${method} ${route}: timed out reading the body`, { cause: error });
+      return null;
+    }
   };
 }
 
@@ -245,7 +273,26 @@ async function main(env = process.env) {
   }
 }
 
+/**
+ * Exit with 0 after `ms` whatever is still running, so a stalled request or a
+ * slow cancel can never outlive the step and turn into a timed-out (cancelled)
+ * job. Unref'd: it does not keep a finished watch alive.
+ */
+function armHardStop({
+  ms = HARD_STOP_MS,
+  exit = (code) => process.exit(code),
+  setTimer = setTimeout,
+} = {}) {
+  const timer = setTimer(() => {
+    log(`hard stop after ${Math.round(ms / 1000)} s; exiting without waiting further`);
+    exit(0);
+  }, ms);
+  if (timer && typeof timer.unref === 'function') timer.unref();
+  return timer;
+}
+
 if (require.main === module) {
+  armHardStop();
   main().then(() => process.exit(0));
 }
 
@@ -253,6 +300,9 @@ module.exports = {
   STUCK_AFTER_MS,
   CANCEL_GRACE_MS,
   MAX_WAIT_MS,
+  REQUEST_TIMEOUT_MS,
+  HARD_STOP_MS,
+  armHardStop,
   assess,
   parseWatchList,
   makeApi,

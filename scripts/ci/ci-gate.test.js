@@ -970,15 +970,27 @@ describe('the self-hosted Linux runners', () => {
         // and no gate can skip it.
         expect(needsOf(block())).toEqual([]);
         expect(block()).not.toMatch(/^ {4}outputs:/m);
-        expect(block()).toMatch(/^ {4}timeout-minutes: 20$/m);
         expect(block()).toMatch(/^ {6}actions: write$/m);
-        expect(block()).toMatch(/^ {8}continue-on-error: true$/m);
         expect(block()).toMatch(/^ {8}run: node scripts\/ci\/blacksmith-watchdog\.js$/m);
-        // Its own deadline plus the force-cancel grace fit inside the job
-        // timeout: a timed-out watchdog reports `cancelled`, and ci-ok goes red
-        // on that.
-        const { MAX_WAIT_MS, CANCEL_GRACE_MS } = require('./blacksmith-watchdog');
-        expect(MAX_WAIT_MS + CANCEL_GRACE_MS + 2 * 60 * 1000).toBeLessThan(20 * 60 * 1000);
+        // A failed step would make the job `failure` and a timed-out one
+        // `cancelled`; ci-ok goes red on either. So every step, checkout and
+        // setup-node included, is `continue-on-error` with its own timeout,
+        // and the step timeouts add up to less than the job's.
+        const jobTimeout = Number(block().match(/^ {4}timeout-minutes: (\d+)$/m)[1]);
+        const steps = block()
+          .split(/^ {6}- /m)
+          .slice(1);
+        expect(steps).toHaveLength(3);
+        const stepTimeouts = steps.map((step) => {
+          expect(step).toMatch(/^ {8}continue-on-error: true$/m);
+          return Number(step.match(/^ {8}timeout-minutes: (\d+)$/m)[1]);
+        });
+        expect(stepTimeouts.reduce((a, b) => a + b, 0)).toBeLessThan(jobTimeout);
+        // The script stops itself before its step's timeout, whatever the API
+        // does, and its hard stop covers the watch plus the force-cancel grace.
+        const { MAX_WAIT_MS, CANCEL_GRACE_MS, HARD_STOP_MS } = require('./blacksmith-watchdog');
+        expect(HARD_STOP_MS).toBeGreaterThan(MAX_WAIT_MS + CANCEL_GRACE_MS);
+        expect(HARD_STOP_MS).toBeLessThan(stepTimeouts[2] * 60 * 1000);
       });
     });
   });

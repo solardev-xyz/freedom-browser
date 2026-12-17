@@ -2001,21 +2001,29 @@ jobs:
   #
   # It has no `needs`, so it starts with the run and is watching before the
   # macOS jobs are even queued. It must not turn `ci-ok` red on a healthy run:
-  # the script never exits non-zero (API errors are logged and retried) and
-  # stops at a 16-minute deadline, under the job's 20-minute timeout, and the
-  # step is `continue-on-error` besides. `WATCH_JOBS` is pinned by
+  # the script never exits non-zero (API errors are logged and retried, each
+  # request gives up after 15 s), stops watching at a 16-minute deadline and
+  # exits by itself at 18.5 minutes whatever is in flight, and every step,
+  # checkout and setup-node included, is `continue-on-error` with a timeout
+  # that adds up to less than the job's. `WATCH_JOBS` is pinned by
   # `scripts/ci/ci-gate.test.js` to the jobs whose `runs-on` can name
   # Blacksmith; the decision table is in `scripts/ci/blacksmith-watchdog.test.js`.
   blacksmith-watchdog:
     if: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' }}
     runs-on: ${{ contains(fromJSON('["merge_group","push","workflow_dispatch"]'), github.event_name) && fromJSON('["self-hosted","freedom-linux"]') || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    # Every step is bounded and `continue-on-error`, so neither a failed
+    # checkout/setup on the self-hosted container nor a stalled API call can
+    # leave this job failed or timed out (cancelled), which `ci-ok` would read
+    # as red on a healthy run. Steps: 3 + 3 + 19 min, under the job's 30.
+    timeout-minutes: 30
     permissions:
       contents: read
       # List this run's jobs and cancel the run.
       actions: write
     steps:
       - name: Check out the watchdog script
+        continue-on-error: true
+        timeout-minutes: 3
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: scripts/ci/blacksmith-watchdog.js
@@ -2023,12 +2031,16 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
+        continue-on-error: true
+        timeout-minutes: 3
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
       - name: Cancel the run if a Blacksmith job gets no runner
         continue-on-error: true
+        # The script exits by itself at HARD_STOP_MS (18.5 min).
+        timeout-minutes: 19
         env:
           GITHUB_TOKEN: ${{ github.token }}
           WATCH_JOBS: |
