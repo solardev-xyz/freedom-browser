@@ -131,6 +131,7 @@ describe('WebContentsPageAdapter', () => {
     snapshot.frames[0].viewport = { ref: 'ref_viewport' };
     webContents.executeJavaScriptInIsolatedWorld
       .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce({ ok: true, painted: true, age: 100 })
       .mockResolvedValueOnce({ ok: true, point: { x: 0, y: 0 }, scroll: { y: 0 } })
       .mockResolvedValueOnce({ ok: false, reason: 'changed' });
     const adapter = new WebContentsPageAdapter(webContents);
@@ -143,6 +144,7 @@ describe('WebContentsPageAdapter', () => {
     const webContents = new FakeWebContents();
     webContents.executeJavaScriptInIsolatedWorld
       .mockResolvedValueOnce(snapshotResult())
+      .mockResolvedValueOnce({ ok: true, painted: true, age: 100 })
       .mockResolvedValueOnce({ ok: true, boundary: true, scroll: { x: 0, y: 0 } });
     const adapter = new WebContentsPageAdapter(webContents);
     await adapter.snapshot();

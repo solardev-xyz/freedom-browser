@@ -59,8 +59,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openUrlInNewWindow: (url) => ipcRenderer.send('window:new-with-url', url),
   showAbout: () => ipcRenderer.send('app:show-about'),
   getPlatform: () => ipcRenderer.invoke('window:get-platform'),
-  // { twoFinger } — whether a two-finger swipe past a page's edge navigates (#980).
-  getSwipeNavigation: () => ipcRenderer.invoke('window:get-swipe-navigation'),
+  // { twoFinger } — whether a two-finger swipe past a page's edge navigates
+  // (#980), in the tab with that webContents id (#1531).
+  getSwipeNavigation: (webContentsId) =>
+    ipcRenderer.invoke('window:get-swipe-navigation', webContentsId),
   awaitSwipeScrollEnd: (webContentsId) =>
     ipcRenderer.invoke('window:await-swipe-scroll-end', webContentsId),
   // Synchronous copy of process.platform for renderer/platform-init.js, which
