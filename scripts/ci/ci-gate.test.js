@@ -828,6 +828,16 @@ describe('the self-hosted Linux runners', () => {
         const runs = line.match(/^\s*runs-on: (.*)$/);
         if (runs) {
           const value = runs[1].trim();
+          // `release.yml`'s `smoke-mac-arm64` may go to Blacksmith's macOS
+          // runner (never the project's Linux runners); that one line is
+          // pinned, event by event, in `scripts/ci/release-blacksmith.test.js`.
+          if (
+            file === 'release.yml' &&
+            value.includes("&& 'blacksmith-6vcpu-macos-15' || 'macos-15' }}") &&
+            !/self-hosted|freedom-linux/.test(value)
+          ) {
+            continue;
+          }
           if (value.startsWith('${{')) {
             expect([file, value]).toEqual([
               file,
