@@ -341,8 +341,11 @@ usb (node-usb, used by the Ledger hardware-wallet transport)
   every platform's does). The addon loader tries `build/Release/`
   first, then `prebuilds/`. To exercise your LGPL rights, build node-usb
   2.9.0 (https://github.com/node-usb/node-usb/tree/v2.9.0) against a
-  modified libusb and either replace the prebuild for your platform or
-  place the rebuilt addon in `build/Release/`.
+  modified libusb and place the rebuilt addon at
+  `build/Release/usb_bindings.node`, replacing the shipped one where the
+  package carries it. Replacing only the prebuild for your platform
+  takes effect only in a package with no `build/Release/` addon, since
+  the loader uses that one first.
 
 node-hid (used by the Ledger hardware-wallet transport)
   License: MIT OR X11
