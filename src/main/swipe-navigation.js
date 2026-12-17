@@ -48,13 +48,50 @@ function isTwoFingerSwipeEnabled({ platform = process.platform, getUserDefault }
   }
 }
 
+// Tabs being scrolled by Agent automation right now, with how many of its
+// scrolls are under way in each.
+const automationScrolls = new Map();
+
+/**
+ * Keep `contents`' wheel input from being taken as a two-finger swipe while
+ * Agent automation scrolls it (#1531), until the returned release is called.
+ *
+ * The Agent scrolls with a trusted wheel the tab preload cannot tell from a
+ * trackpad's. A wheel that took a list exactly to its left edge sent the tab
+ * back to the page before (measured on the GitHub macOS runner, Dec 2026: 2
+ * of 60 runs, the navigation 8 ms after the wheel). Presumably the event
+ * reached the page after the list had already moved, so the preload saw
+ * nothing left to scroll and took it for a swipe. An Agent conversation's
+ * own tabs are already refused swipes by the chrome while they are held;
+ * this covers automation of a tab outside that custody (the `freedom` CLI's
+ * runtime, the e2e harness). The chrome asks getSwipeNavigationState at the
+ * start of every swipe in a tab, so it is answered there, for that tab only.
+ *
+ * @param {import('electron').WebContents} contents - the scrolled tab
+ * @returns {() => void} release, safe to call more than once
+ */
+function holdSwipesForAutomation(contents) {
+  automationScrolls.set(contents, (automationScrolls.get(contents) || 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const left = automationScrolls.get(contents) - 1;
+    if (left > 0) automationScrolls.set(contents, left);
+    else automationScrolls.delete(contents);
+  };
+}
+
 /**
  * The swipe-navigation state the chrome asks for at the start of each swipe,
  * so a change in System Settings applies to the next swipe.
  *
+ * @param {object} [deps] - see isTwoFingerSwipeEnabled
+ * @param {import('electron').WebContents} [deps.tab] - the tab swiped in
  * @returns {{ twoFinger: boolean }}
  */
-function getSwipeNavigationState(deps) {
+function getSwipeNavigationState(deps = {}) {
+  if (deps.tab && automationScrolls.has(deps.tab)) return { twoFinger: false };
   return { twoFinger: isTwoFingerSwipeEnabled(deps) };
 }
 
@@ -131,5 +168,6 @@ module.exports = {
   attachThreeFingerSwipe,
   awaitScrollEnd,
   getSwipeNavigationState,
+  holdSwipesForAutomation,
   isTwoFingerSwipeEnabled,
 };
