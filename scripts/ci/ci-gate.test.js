@@ -643,6 +643,7 @@ describe('the self-hosted Linux runners', () => {
   // contributors; see the top of `jobs:` in ci.yml and
   // https://github.com/solardev-xyz/freedom-browser/issues/1332.
   const SELF_HOSTED_JOBS = [
+    'blacksmith-watchdog',
     'code-changed',
     'ci-ok',
     'e2e-browser',
@@ -659,6 +660,8 @@ describe('the self-hosted Linux runners', () => {
   // install. `e2e-live`'s Bee and IPFS nodes need the real network, which the
   // containers' isolated network (no inbound connections) does not give them.
   // `myotis-native-e2e` has not been qualified on the self-hosted runners yet.
+  // (`e2e-desktop`'s macOS leg may go to Blacksmith, below; that is not these
+  // runners.)
   const HOSTED_ONLY_JOBS = [
     'e2e-agent-linux',
     'e2e-desktop',
@@ -676,6 +679,11 @@ describe('the self-hosted Linux runners', () => {
   // a check that only looked for the word `self-hosted`.
   const isGitHubHosted = (label) =>
     typeof label === 'string' && /^(ubuntu|macos|windows)-[a-z0-9.-]+$/.test(label);
+  // Blacksmith's macOS runners, pinned in their own block below. Kept apart
+  // from the project's own Linux runners, so neither list can absorb the other.
+  const isBlacksmith = (label) =>
+    typeof label === 'string' && /^blacksmith-[a-z0-9-]+$/.test(label);
+  const isSelfHostedLinux = (label) => !isGitHubHosted(label) && !isBlacksmith(label);
 
   const runsOn = (name) => {
     const block = jobs().get(name);
@@ -697,38 +705,59 @@ describe('the self-hosted Linux runners', () => {
     );
 
   // Evaluates the small subset of the Actions expression language the
-  // runs-on lines use (`contains`, `fromJSON`, `&&`, `||`, `==`, string
-  // literals, `github.event_name`, `matrix.os`), so the test checks what each
-  // line resolves to rather than only its text. Anything outside the subset
-  // throws instead of evaluating to something plausible.
-  const resolve = (value, { event, os }) => {
+  // runs-on lines use (`contains`, `fromJSON`, `&&`, `||`, `==`, `!=`, string
+  // and integer literals, `github.event_name`, `github.run_attempt`,
+  // `matrix.os`, `vars.MACOS_RUNNER`), so the test checks what each line
+  // resolves to rather than only its text. Anything outside the subset throws
+  // instead of evaluating to something plausible. An unset repository variable
+  // reads as '' in Actions, which is what `macosRunner` defaults to.
+  const resolve = (value, { event, os, attempt = 1, macosRunner = '' }) => {
     const expr = value.match(/^\$\{\{ (.*) \}\}$/);
     if (!expr) return value;
     const js = expr[1]
       .replace(/\bfromJSON\(('[^']*')\)/g, 'JSON.parse($1)')
       .replace(/\bcontains\(/g, 'contains(')
       .replace(/\bgithub\.event_name\b/g, 'event')
+      .replace(/\bgithub\.run_attempt\b/g, 'attempt')
+      .replace(/\bvars\.MACOS_RUNNER\b/g, 'macosRunner')
       .replace(/\bmatrix\.os\b/g, 'os');
     const leftover = js
       .replace(/'[^']*'/g, '')
-      .replace(/\b(JSON\.parse|contains|event|os)\b/g, '')
-      .replace(/&&|\|\||==|[(),\s]/g, '');
+      .replace(/\b(JSON\.parse|contains|event|attempt|macosRunner|os|\d+)\b/g, '')
+      .replace(/&&|\|\||==|!=|[(),\s]/g, '');
     if (leftover) throw new Error(`unsupported expression: ${expr[1]}`);
     const contains = (list, item) => Array.isArray(list) && list.includes(item);
-    return new Function('contains', 'event', 'os', `return (${js});`)(contains, event, os);
+    return new Function('contains', 'event', 'os', 'attempt', 'macosRunner', `return (${js});`)(
+      contains,
+      event,
+      os,
+      attempt,
+      macosRunner
+    );
   };
 
   const EVENTS = [...ROUTED, 'pull_request', 'pull_request_target', 'schedule', 'workflow_run'];
+  // Run attempts and `MACOS_RUNNER` values every routing check walks, so a
+  // re-run or the manual switch can't route a job somewhere new either.
+  const ATTEMPTS = [1, 2, 3];
+  const MACOS_RUNNERS = ['', 'blacksmith', 'github'];
 
-  // Every label a job can resolve to on `event`, one per matrix os.
+  // Every label a job can resolve to on `event`, one per matrix os, attempt
+  // and `MACOS_RUNNER` value.
   const labelsOn = (name, event) => {
     const oses = matrixOses(name);
-    return (oses.length ? oses : [undefined]).map((os) => resolve(runsOn(name), { event, os }));
+    return (oses.length ? oses : [undefined]).flatMap((os) =>
+      ATTEMPTS.flatMap((attempt) =>
+        MACOS_RUNNERS.map((macosRunner) =>
+          resolve(runsOn(name), { event, os, attempt, macosRunner })
+        )
+      )
+    );
   };
 
   it('are reached by exactly the jobs the containers were qualified for', () => {
     const reaching = [...jobs().keys()].filter((name) =>
-      EVENTS.some((event) => labelsOn(name, event).some((label) => !isGitHubHosted(label)))
+      EVENTS.some((event) => labelsOn(name, event).some(isSelfHostedLinux))
     );
     expect(reaching.sort()).toEqual([...SELF_HOSTED_JOBS, ...SELF_HOSTED_MATRIX_JOBS].sort());
     const named = [...jobs().keys()].filter((name) =>
@@ -752,22 +781,27 @@ describe('the self-hosted Linux runners', () => {
       expect(oses).toContain('ubuntu-latest');
       for (const os of oses) {
         for (const event of EVENTS) {
-          const label = resolve(runsOn(name), { event, os });
-          if (os === 'ubuntu-latest' && ROUTED.includes(event)) {
-            expect(label).toEqual(['self-hosted', 'freedom-linux']);
-          } else {
-            expect(label).toBe(os);
+          for (const attempt of ATTEMPTS) {
+            for (const macosRunner of MACOS_RUNNERS) {
+              const label = resolve(runsOn(name), { event, os, attempt, macosRunner });
+              if (os === 'ubuntu-latest' && ROUTED.includes(event)) {
+                expect(label).toEqual(['self-hosted', 'freedom-linux']);
+              } else if (!isBlacksmith(label)) {
+                // A Blacksmith entry is pinned in its own block below.
+                expect(label).toBe(os);
+              }
+            }
           }
         }
       }
     }
   );
 
-  it.each(HOSTED_ONLY_JOBS)('%s stays on GitHub-hosted runners', (name) => {
+  it.each(HOSTED_ONLY_JOBS)('%s stays off the self-hosted Linux runners', (name) => {
     expect(runsOn(name)).not.toMatch(/self-hosted|freedom-linux/);
     for (const event of EVENTS) {
       for (const label of labelsOn(name, event)) {
-        expect([event, label, isGitHubHosted(label)]).toEqual([event, label, true]);
+        expect([event, label, isSelfHostedLinux(label)]).toEqual([event, label, false]);
       }
     }
   });
@@ -817,5 +851,148 @@ describe('the self-hosted Linux runners', () => {
         }
       }
     }
+  });
+
+  // Blacksmith's macOS runners (paid, https://github.com/solardev-xyz/freedom-org/issues/28)
+  // share these helpers, so they live in this block. The rule: the four macOS
+  // jobs below go to Blacksmith on the routed events only, on attempt 1 only
+  // (auto-retry's attempt 2 is the automatic fallback to GitHub), and never
+  // when `MACOS_RUNNER` is `github`; everything else keeps its GitHub label.
+  describe('and the Blacksmith macOS runners', () => {
+    const BLACKSMITH_LABEL = 'blacksmith-6vcpu-macos-26';
+    // Job, matrix os (if any), the GitHub label it falls back to, and the
+    // name the jobs API reports. `native-addons (mac-x64)` is absent on
+    // purpose: Blacksmith has no Intel Macs.
+    const BLACKSMITH_JOBS = [
+      { job: 'e2e-agent', os: undefined, github: 'macos-latest', name: 'e2e-agent' },
+      { job: 'e2e-automation', os: undefined, github: 'macos-latest', name: 'e2e-automation' },
+      {
+        job: 'e2e-desktop',
+        os: 'macos-latest',
+        github: 'macos-latest',
+        name: 'e2e-desktop (macos-latest)',
+      },
+      {
+        job: 'native-addons',
+        os: 'macos-15',
+        github: 'macos-15',
+        name: 'native-addons (mac-arm64)',
+      },
+    ];
+    const key = ({ job, os }) => `${job}|${os ?? ''}`;
+
+    it('are reached by exactly the four macOS jobs, and only by their macOS entry', () => {
+      const reaching = new Set();
+      for (const job of jobs().keys()) {
+        const oses = matrixOses(job);
+        for (const os of oses.length ? oses : [undefined]) {
+          for (const event of EVENTS) {
+            for (const attempt of ATTEMPTS) {
+              for (const macosRunner of MACOS_RUNNERS) {
+                const label = resolve(runsOn(job), { event, os, attempt, macosRunner });
+                if (isBlacksmith(label)) {
+                  expect(label).toBe(BLACKSMITH_LABEL);
+                  reaching.add(key({ job, os }));
+                }
+              }
+            }
+          }
+        }
+      }
+      expect([...reaching].sort()).toEqual(BLACKSMITH_JOBS.map(key).sort());
+    });
+
+    it.each(BLACKSMITH_JOBS.map((entry) => [entry.name, entry]))(
+      '%s: Blacksmith on attempt 1 of a routed event, its GitHub label otherwise',
+      (_name, { job, os, github }) => {
+        for (const event of EVENTS) {
+          for (const attempt of ATTEMPTS) {
+            for (const macosRunner of MACOS_RUNNERS) {
+              const label = resolve(runsOn(job), { event, os, attempt, macosRunner });
+              const blacksmith =
+                ROUTED.includes(event) && attempt === 1 && macosRunner !== 'github';
+              expect([event, attempt, macosRunner, label]).toEqual([
+                event,
+                attempt,
+                macosRunner,
+                blacksmith ? BLACKSMITH_LABEL : github,
+              ]);
+            }
+          }
+        }
+      }
+    );
+
+    it('keep the job names required checks and ci-ok read', () => {
+      // e2e-desktop switches in runs-on, not in the matrix value its name
+      // carries; native-addons names its legs by target.
+      expect(matrixOses('e2e-desktop')).toContain('macos-latest');
+      expect(jobs().get('native-addons')).toMatch(
+        /- target: mac-arm64\n {12}os: macos-15\n[\s\S]*- target: mac-x64\n {12}os: macos-15-intel\n/
+      );
+      expect(jobs().get('native-addons')).toMatch(
+        /^ {4}name: native-addons \(\$\{\{ matrix\.target \}\}\)$/m
+      );
+    });
+
+    describe('the blacksmith-watchdog job', () => {
+      const block = () => jobs().get('blacksmith-watchdog');
+      const condition = () => block().match(/^ {4}if: (.*)$/m)[1];
+
+      it('runs exactly where a Blacksmith job can be queued', () => {
+        for (const event of EVENTS) {
+          for (const attempt of ATTEMPTS) {
+            for (const macosRunner of MACOS_RUNNERS) {
+              const runs = resolve(condition(), { event, attempt, macosRunner });
+              expect([event, attempt, macosRunner, runs]).toEqual([
+                event,
+                attempt,
+                macosRunner,
+                ROUTED.includes(event) && attempt === 1 && macosRunner !== 'github',
+              ]);
+            }
+          }
+        }
+      });
+
+      it('watches every job that can run on Blacksmith, by its API name', () => {
+        const list = block().match(/^ {10}WATCH_JOBS: \|\n((?: {12}.*\n)+)/m);
+        expect(list).toBeTruthy();
+        const watched = list[1]
+          .split('\n')
+          .map((line) => line.trim())
+          .filter(Boolean);
+        expect(watched.sort()).toEqual(BLACKSMITH_JOBS.map((entry) => entry.name).sort());
+      });
+
+      it('starts with the run and cannot turn ci-ok red on a healthy run', () => {
+        // No `needs`: it is watching before the macOS jobs are even queued,
+        // and no gate can skip it.
+        expect(needsOf(block())).toEqual([]);
+        expect(block()).not.toMatch(/^ {4}outputs:/m);
+        expect(block()).toMatch(/^ {6}actions: write$/m);
+        expect(block()).toMatch(/^ {8}run: node scripts\/ci\/blacksmith-watchdog\.js$/m);
+        // A failed step would make the job `failure` and a timed-out one
+        // `cancelled`; ci-ok goes red on either. So every step, checkout and
+        // setup-node included, is `continue-on-error` with its own timeout,
+        // and the step timeouts add up to less than the job's.
+        const jobTimeout = Number(block().match(/^ {4}timeout-minutes: (\d+)$/m)[1]);
+        const steps = block()
+          .split(/^ {6}- /m)
+          .slice(1);
+        expect(steps).toHaveLength(3);
+        const stepTimeouts = steps.map((step) => {
+          expect(step).toMatch(/^ {8}continue-on-error: true$/m);
+          return Number(step.match(/^ {8}timeout-minutes: (\d+)$/m)[1]);
+        });
+        expect(stepTimeouts.reduce((a, b) => a + b, 0)).toBeLessThan(jobTimeout);
+        // The script stops itself before its step's timeout, whatever the API
+        // does, and its hard stop comes after its slowest path to a
+        // force-cancel (pinned in blacksmith-watchdog.test.js).
+        const { SLOWEST_FORCE_CANCEL_MS, HARD_STOP_MS } = require('./blacksmith-watchdog');
+        expect(HARD_STOP_MS).toBeGreaterThan(SLOWEST_FORCE_CANCEL_MS);
+        expect(HARD_STOP_MS).toBeLessThan(stepTimeouts[2] * 60 * 1000);
+      });
+    });
   });
 });
