@@ -1,5 +1,6 @@
 - Updated runtime dependencies:
   - Electron 45.2.1 to 45.8.1 (Chromium 156.0.8078.75 to 156.0.8078.157, Node 24.22.1 to 24.24.0)
+  - `@corpus-core/colibri-stateless` 3.0.3 to 3.2.4
   - `@ensdomains/content-hash` 3.1.1 to 3.2.0
   - `@ethersphere/bee-js` 13.2.0 to 14.0.0
   - `@ledgerhq/hw-app-eth` 7.11.1 to 7.15.0

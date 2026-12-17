@@ -200,3 +200,79 @@ Checks:
   Electron 45.1.0.
 - Linux x64, Node 24.22.1. The native path (`C4_DISABLE_NATIVE` unset) and the
   macOS native Myotis recovery campaigns were not re-run.
+
+## 3.2.4 re-validation — 17 December 2026
+
+Freedom now pins 3.2.4. `c4w.wasm` is `799475c7…`, 1454971 bytes (3.0.3:
+`3244888b…`, 1372803). The registry tarball's sha512 matches the lockfile,
+its `gitHead` is upstream's `v3.2.4` tag (`1c5aad13`), it was published by
+the same maintainer as 3.0.3 (`scorpus`) without npm provenance (as before),
+and it has no dependencies and no install script. The `package.json` exports,
+the `node` conditional export, `prebuilds/` for the same five platforms and
+`runtime_node.js`'s `C4_DISABLE_NATIVE` check are unchanged, so
+`colibri-runtime.js` keeps disabling native. `LICENSE` is byte-identical MIT.
+The JS adds a chain-config hook (`configureChain`), L1/L2 RPC routing in
+`http.js` and default endpoints for L2s Freedom does not configure, and now
+sets `VERIFY_FLAG_ACCEPT_ZK_PROOF` from `zk_proof`. Verifier changes that
+reach Freedom's reads (re-read in the upstream source between `v3.0.3` and
+`v3.2.4`):
+
+- 3.1.1: account reads, `eth_call` and block receipts compare the requested
+  block number or hash with the proven header (`eth_check_requested_block`);
+  a missing block, `pending` and `earliest` are rejected. The router still
+  asks for account reads only at `latest` (appending it when absent).
+- 3.2.1: `safe` and `finalized` need a finality proof (`c4_verify_block`).
+  `eth_blockNumber` has no block parameter in `eth_block_tag_index`, so its
+  args[0] is still matched with any proven block; the router keeps asking it
+  only without params. `check_hex` no longer passes `0X10` or `1x10`.
+- 3.2.3 (corpus-core/colibri-stateless#463): ZK sync data is accepted only
+  with `VERIFY_FLAG_ACCEPT_ZK_PROOF` and is always anchored against
+  checkpointz, not only beyond the weak subjectivity period.
+- Unchanged and re-checked: the remote-proof error still falls back to local
+  proving (`colibri_common.c:589-596` at `v3.2.4`, still stopped by `refuseLocalProving`),
+  unproofable methods and tags still go to a public RPC, the PAP `eth_call`
+  still runs code fetched without a code-hash check (#1076 stands), the PAP
+  receipt lookup still does not compare the transaction hash, and
+  `eth_maxPriorityFeePerGas` is still a hard-coded 1 gwei.
+
+Checks:
+
+- `_c4w_get_current_version_number()` on the shipped 3.2.4 WASM returns 197124
+  (3.0.3: 196611), which is what `colibri-runtime.js` encodes.
+- The offline fixtures above, captured on 3.0.0, still verify on 3.2.4, and
+  every rejection control still rejects (`checkpoint-verifier-worker.test.js`
+  and `colibri-runtime.test.js`, 83 tests; `src/main/ens`, `src/main/myotis`
+  and `src/main/networks`, 1807 tests). `colibri-runtime.test.js` passed with
+  `FREEDOM_COLIBRI_TRAP_PROBE_REQUIRED=1` under Electron 45.8.1 (runtime
+  `wasm`).
+- **`capture.cjs` failed on both chains, on 3.2.4 and on 3.0.3 alike**
+  (`CHECKPOINT_MISMATCH`). The hosted provers report
+  `v3.2.4-52-ge214dd4b`, which includes corpus-core commit `9401bc54`
+  (2026-12-16): ZK sync data goes only to clients from 3.2.5 on. For the
+  worker's request (empty client, `zk_proof: true`, version 197124 or 196611)
+  `mainnet1` and `gnosis` now return a proof without `sync_data`, so the
+  verifier bootstraps itself and first asks checkpointz for
+  `/eth/v1/beacon/states/head/finality_checkpoints`. The worker admits only
+  the quorum-checked `/eth/v1/beacon/blocks/<slot>/root` and refuses it.
+  Myotis checkpoint recovery is therefore unavailable against the hosted
+  provers on any shipped Freedom until the worker gains a quorum-checked
+  bootstrap path or a 3.2.5 client is pinned; the bump neither causes nor
+  fixes this.
+- The colibri worker's own service and client config, with fresh in-memory
+  storage, verified every read the router sends to Colibri on mainnet and
+  Gnosis against the hosted provers: `eth_blockNumber`,
+  `eth_getBlockByNumber` at `latest` (with and without transactions) and at
+  a number, `eth_getBlockByHash`, `eth_getTransactionByHash`,
+  `eth_getTransactionReceipt`, `eth_getBalance`, `eth_getTransactionCount`
+  and `eth_getCode`. 3.0.3 answered the same set. Those reads bootstrap from
+  the package's default checkpointz, which this worker does not restrict.
+- The live `test-e2e/live/eth-sites.spec.js` cold start (ENS, WNS and GNS
+  sites rendered in the real Electron main process, native addon still
+  disabled) passed on Electron 45.8.1.
+- The real ENS suite (`ENS_COLIBRI_E2E=1`) passed all six scenarios once in
+  four runs; the other runs failed one to three quorum-labelled lookups as
+  `unverified`. Two runs on 3.0.3 failed the same way. Names never reach
+  Colibri (#1076), so this is public-RPC quorum flakiness, not the verifier.
+- Linux x64, Node 24.24.0. The native path (`C4_DISABLE_NATIVE` unset), the
+  macOS native Myotis recovery campaigns and the Electron recovery harness
+  were not re-run.

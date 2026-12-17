@@ -92,7 +92,7 @@ READ_METHODS.add('web3_sha3');
 // worker thread since #495, where a wide range used to freeze the main
 // process for 20-30 s.)
 //
-// Colibri doesn't prove every answer either (#1046). Colibri 3.0.3 classes
+// Colibri doesn't prove every answer either (#1046). Colibri 3.2.4 classes
 // some requests as unproofable (src/chains/eth/verifier/eth_verify.c), sends
 // those to one of its `eth_rpc` servers and returns that server's `result`
 // as a success, even under Strategy.VerifiedOnly (rpc_handle_unproofable,
@@ -114,14 +114,18 @@ READ_METHODS.add('web3_sha3');
 // accepted (verify_call.c's verify_call_result_and_finish). So a call's
 // answer can be one public RPC's code, run locally with no proof behind it:
 // both are `unsupported` below.
-// Nor does it serve eth_maxPriorityFeePerGas: Colibri 3.0.3 answers it with a
+// Nor does it serve eth_maxPriorityFeePerGas: Colibri 3.2.4 answers it with a
 // hard-coded 1 gwei (verify_block.c's eth_set_block_data), attached to a
 // proven header but not derived from it, so the "verified" tip says nothing
 // about the market. `unsupported` below.
 // Nor does it answer a read whose proof isn't tied to the requested block
-// (#1060). Colibri proves such an answer from *some* authenticated block, so
-// a lying prover could answer from another one, and it would be labelled
-// verified. requestColibri refuses those too, and asks Colibri only for:
+// (#1060). Up to 3.0.3 Colibri proved an account read from *some*
+// authenticated block, so a lying prover could answer from another one, and
+// it would be labelled verified. 3.1.1 compares the requested number or hash
+// with the proven header for account reads too (eth_check_requested_block in
+// eth_verify.c), and 3.2.1 authenticates `safe` and `finalized` with a
+// finality proof (c4_verify_block); the router has not widened its scope to
+// match. requestColibri refuses those reads, and asks Colibri only for:
 // - an account read (eth_getBalance, eth_getCode, eth_getTransactionCount,
 //   eth_getStorageAt) at `latest`, given or appended, whose proof must be at
 //   most a minute old;
@@ -129,8 +133,9 @@ READ_METHODS.add('web3_sha3');
 //   compares with the proven block, or without a block (`latest`);
 // - eth_getBlockByHash at a 32-byte hash, compared the same way.
 // A block that isn't a string (an EIP-1898 object), `safe`, `finalized` and
-// `justified` go elsewhere for every method: Colibri ties none of them to its
-// proof.
+// `justified` go elsewhere for every method: Colibri 3.0.3 tied none of them
+// to its proof, 3.2.4 still has no witness for `justified` (eth_verify.h),
+// and nothing here relies on 3.2.4's `safe`/`finalized` proofs yet.
 const COST = Object.freeze({
   SERIALIZED: 'serialized',
   PROOF: 'proof',
@@ -182,8 +187,8 @@ function sourceServesMethod(source, method) {
 }
 
 // Where each read method Colibri serves takes its block parameter, as
-// Colibri 3.0.3 reads it (`eth_block_tag_index` in eth_verify.c, which
-// mirrors its prover modules). Methods not listed take none.
+// Colibri 3.2.4 reads it (`eth_block_tag_index`, moved to eth_verify.h,
+// which mirrors its prover modules). Methods not listed take none.
 const COLIBRI_BLOCK_PARAM = new Map([
   ['eth_getBalance', 1],
   ['eth_getCode', 1],
@@ -191,16 +196,16 @@ const COLIBRI_BLOCK_PARAM = new Map([
   ['eth_getStorageAt', 2],
   ['eth_getBlockByNumber', 0],
 ]);
-// The account reads, which Colibri 3.0.3 ties to the requested block only at
-// `latest` (#1060). verify_account_proof.c proves the account against the
-// header in the proof and compares no requested number or hash with that
-// header. No tag but `latest` is gated (eth_verify.h), so `safe`,
-// `finalized` or `justified` would pass unchecked. At `latest` each proof
-// must be at most a minute old: Colibri's freshness gate
-// (eth_check_latest_freshness, with the worker's max_latest_age_seconds).
-// The verifier reads the block as the account read's last param
-// (account_block_tag) and gates it only when that is the string `latest`,
-// so the block must be last.
+// The account reads, which Colibri is asked only at `latest` (#1060).
+// Colibri 3.0.3 compared no requested number or hash with the proven header,
+// so any other block passed unchecked. 3.2.4's verify_account_proof.c does
+// compare (eth_check_requested_block), rejects a missing block, `pending`
+// and `earliest`, and requires exactly the method's params; keeping these
+// reads at `latest` is now the router's narrower policy, not a verifier gap.
+// At `latest` each proof must be at most a minute old: Colibri's freshness
+// gate (eth_check_latest_freshness, with the worker's
+// max_latest_age_seconds). The verifier reads the block as the account
+// read's last param (account_block_tag), so the block must be last.
 const COLIBRI_LATEST_ONLY = new Set([
   'eth_getBalance',
   'eth_getCode',
@@ -213,11 +218,13 @@ const COLIBRI_LATEST_ONLY = new Set([
 // c4_eth_matches_blocknumber). Every other string goes elsewhere:
 // - `pending` and `earliest`, which Colibri answers from a public RPC
 //   (`eth_json_is_unproofable_tag`);
-// - `safe`, `finalized`, and any other string its validator lets through,
-//   which it matches with any proven block: it compares only a string that
-//   starts with `0x`, and its validator (json_validate.c's check_hex) also
-//   passes `0X10` or `1x10`;
-// - `justified`, a tag Colibri names but doesn't gate (eth_verify.h).
+// - `safe` and `finalized`, which c4_eth_matches_blocknumber matches with
+//   any proven block. 3.2.4's c4_verify_block also demands a finality proof
+//   for them; Colibri 3.0.3 did not, and the router keeps refusing them;
+// - any other string: 3.0.3's validator (json_validate.c's check_hex) also
+//   passed `0X10` or `1x10`, which then matched any proven block; 3.2.4's
+//   check_hex rejects them, and `justified`, a tag Colibri names but doesn't
+//   gate (eth_verify.h), fails its block validator.
 // A number is `0x` and at most 16 hex digits without a leading zero,
 // which Colibri compares as a 64-bit number (json_as_uint64); a hash is `0x`
 // and 64 hex digits, which it compares as 32 bytes.
@@ -245,9 +252,11 @@ const COLIBRI_NOT_A_STRING = 'at a block that isn\'t a string';
 function colibriRequestParams(method, params) {
   if (method === 'eth_blockNumber') {
     // eth_blockNumber takes no params, and every RPC answers the head.
-    // Colibri 3.0.3 holds its proven header to the freshness gate only when
+    // Colibri 3.2.4 holds its proven header to the freshness gate only when
     // args are empty or args[0] is `latest`, and matches any other args[0]
-    // (`finalized`, say) with any proven block (verify_block.c:260-261), so
+    // (`finalized`, say) with any proven block (verify_block.c:312-313; its
+    // finality proof is keyed to a method's block param, and eth_blockNumber
+    // has none in eth_block_tag_index), so
     // a lying prover's stale number would be labelled verified. Colibri is
     // asked only with no params (null, which it reads as `[]`, included).
     if (params == null || (Array.isArray(params) && params.length === 0)) return { params };
@@ -309,7 +318,7 @@ const MAX_COLIBRI_IN_FLIGHT_PER_ROUTE = 2;
 // txLookupNeedsProof and request()).
 const TX_LOOKUP_METHODS = new Set(['eth_getTransactionReceipt', 'eth_getTransactionByHash']);
 // The field of a transaction lookup's answer that names its transaction.
-// Colibri 3.0.3's privacy-mode receipt lookup (verify_pap_tx.c,
+// Colibri 3.2.4's privacy-mode receipt lookup (verify_pap_tx.c,
 // pap_tx_receipt) takes the block and index from the prover's tx_cache, which
 // nothing authenticates, and proves the receipt at that index without
 // comparing its transaction hash with the requested one (#1060). A lying
@@ -2375,7 +2384,7 @@ async function request(
         !txLookupNeedsProof(method, result)
       ) {
         // Colibri reports the transaction unknown or pending. Nothing proves
-        // an absence (Colibri 3.0.3's verify_pap_tx.c answers success with
+        // an absence (Colibri 3.2.4's verify_pap_tx.c answers success with
         // no data for a hash its prover holds as pending): asked to prove a
         // transaction a source reported as mined, the mined answer in hand
         // stands, labelled as its source's. With none in hand (every later

@@ -144,11 +144,12 @@ function resetPoisonedRuntime(runtime, err) {
 // freedom-core's design 0014). Freedom runs Colibri in remote-prover mode: the
 // configured prover builds each proof and this process only verifies it. But
 // when that first prover request fails (an HTTP error, every prover down),
-// 3.0.3's RPC context proves the read itself instead
-// (`rpc_handle_remote_proof`, `src/api/colibri_common.c:504-511`; `c4w.wasm`
-// links the prover). Its prover asks the package's built-in public beacon API
-// and RPC hosts, which the user never configured, for the read's account and
-// block data, and the proving runs in Colibri's worker. The answer is still
+// 3.2.4's RPC context proves the read itself instead
+// (`rpc_handle_remote_proof`, `src/api/colibri_common.c:589-596` at upstream's
+// `v3.2.4` tag; `c4w.wasm` links the prover). Its prover asks the package's
+// built-in public beacon API and RPC hosts, which the user never configured,
+// for the read's account and block data, and the proving runs in Colibri's
+// worker. The answer is still
 // verified; what changes is who learns what the user reads, and where the work
 // runs.
 //
@@ -297,9 +298,9 @@ upstreamRuntime.setRuntimeProvider(provideRuntime);
 // Manual proof requests must advertise the installed verifier's version, too.
 // Upstream packs that number as three single-byte fields
 // (major << 16 | minor << 8 | patch): the installed build's own
-// `_c4w_get_current_version_number()` returns 196611 for 3.0.3 (verified
-// 2026-10-30 by calling that export on the shipped `c4w.wasm`; 3.0.2 gave
-// 196610), which is what the encoding below produces. A version outside that shape — a pre-release
+// `_c4w_get_current_version_number()` returns 197124 for 3.2.4 (verified
+// 2026-12-17 by calling that export on the shipped `c4w.wasm`; 3.0.3 gave
+// 196611), which is what the encoding below produces. A version outside that shape — a pre-release
 // tag, a part >= 256, a 2- or 4-part version — has no representation here, and
 // guessing one would hand the prover a wrong but plausible integer that passes
 // the worker's `Number.isSafeInteger` guard. Refuse instead: `null` fails that
