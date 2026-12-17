@@ -969,9 +969,9 @@
     }
   ],
   "production_license_distribution": {
-    "unique_packages": 383,
+    "unique_packages": 381,
     "counts": {
-      "MIT": 248,
+      "MIT": 247,
       "Apache-2.0": 59,
       "ISC": 25,
       "BSD-3-Clause": 17,
@@ -985,10 +985,9 @@
       "(MIT OR WTFPL)": 1,
       "(BSD-2-Clause OR MIT OR Apache-2.0)": 1,
       "(Zlib OR MIT OR Apache-2.0)": 1,
-      "Python-2.0": 1,
-      "Unlicense": 1
+      "Python-2.0": 1
     },
-    "method": "walk of package.json `dependencies` and `optionalDependencies` plus their transitive `dependencies`, `optionalDependencies` and `peerDependencies` in the installed tree, deduplicated by name@version. npm installs optional and auto-installed peer dependencies on a production install, so they ship in app.asar too: eight packages (@peculiar/*, asn1js, pvtsutils, pvutils, webcrypto-core, reached through gun's optional @peculiar/webcrypto) appear in no `dependencies` chain at all. Counted on a Linux x64 install, leaving out @napi-rs/canvas and its platform package, which npm installs but build.files excludes. Counts follow each package's declared licence field, so files a package bundles under another licence (pdfjs-dist's fonts, libusb in usb's addon, hidapi in node-hid's) are recorded on its dependencies entry instead. Re-derived for 0.8.9-rc.1 from an npm ci with Node 24.24.0 and npm 11.21.3; the same walk over a v0.8.8 install gives 388, the count 0.8.8 recorded"
+    "method": "walk of package.json `dependencies` and `optionalDependencies` plus their transitive `dependencies`, `optionalDependencies` and `peerDependencies` in the installed tree, deduplicated by name@version. npm installs optional and auto-installed peer dependencies on a production install, so they ship in app.asar too: eight packages (@peculiar/*, asn1js, pvtsutils, pvutils, webcrypto-core, reached through gun's optional @peculiar/webcrypto) appear in no `dependencies` chain at all. Counted on a Linux x64 install, leaving out @napi-rs/canvas and its platform package, which npm installs but build.files excludes. Counts follow each package's declared licence field, so files a package bundles under another licence (pdfjs-dist's fonts, libusb in usb's addon, hidapi in node-hid's) are recorded on its dependencies entry instead. Re-derived for 0.8.9-rc.1 from an npm ci with Node 24.24.0 and npm 11.21.3; the same walk over a v0.8.8 install gives 388, the count 0.8.8 recorded. That walk gave 383 on the rc.1 tree; the Pi 1.10.0 move takes it to 381 (fast-sha256, the only Unlicense package, and @stablelib/base64 leave; grok-mermaid becomes lovely-mermaid)"
   },
   "dev_dependencies_summary": {
     "risk_assessment": "Dev dependencies are not shipped with the application and do not affect the license of the distributed product. Notable: caniuse-lite is CC-BY-4.0 but is never distributed.",
