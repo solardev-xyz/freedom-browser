@@ -854,7 +854,7 @@
     },
     {
       "name": "@phala/dcap-qvl",
-      "version": "0.6.5",
+      "version": "0.7.5",
       "type": "direct",
       "scope": "runtime",
       "source": {

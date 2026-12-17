@@ -32,6 +32,13 @@ The **optional local dictation notices** in
 CLI. Selecting local dictation downloads only the checksum-pinned multilingual
 Whisper Base model (MIT), with the same notices. No npm dependency was added.
 
+## DCAP 0.7.5 addendum (2026-12-17)
+
+`@phala/dcap-qvl` 0.7.1 → 0.7.5 keeps Apache-2.0 in `package.json` and still
+ships no licence or NOTICE file. It drops `node-fetch` 2.7.0 and with it
+`whatwg-url` 5.0.0, `tr46` 0.0.3 and `webidl-conversions` 3.0.1
+(BSD-2-Clause), which no other package in the tree pulls in.
+
 ## Agent pin upgrade addendum (2026-11-09, #831)
 
 The scoped Pi 1.5.0, DCAP 0.7.1 and PDF.js 6.5.438 upgrade adds

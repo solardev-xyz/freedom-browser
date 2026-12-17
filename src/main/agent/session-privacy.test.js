@@ -168,9 +168,9 @@ test('counts encrypted answering and the subsequent native tool request separate
 test.each(['TDRelaunchAdvised', 'TDRelaunchAdvisedConfigurationNeeded'])(
   'persists the current verifier and %s without upgrading its advisory', tcb => {
     const saved = normalizePrivacy({ version: 1, routes: [{ hardware: {
-      status: 'advisory', verifier: 'dcap-qvl/0.7.1', reports: [{ status: 'advisory', tcb }],
+      status: 'advisory', verifier: 'dcap-qvl/0.7.5', reports: [{ status: 'advisory', tcb }],
     } }] });
-    expect(saved.routes[0].hardware).toMatchObject({ status: 'advisory', verifier: 'dcap-qvl/0.7.1',
+    expect(saved.routes[0].hardware).toMatchObject({ status: 'advisory', verifier: 'dcap-qvl/0.7.5',
       reports: [{ status: 'advisory', tcb }] });
   }
 );

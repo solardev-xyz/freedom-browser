@@ -20,7 +20,7 @@ function normalizeHardware(value) {
   return {
     status: value.status,
     checkedAt: Number.isFinite(value.checkedAt) ? value.checkedAt : null,
-    verifier: ['dcap-qvl/0.6.5', 'dcap-qvl/0.7.1'].includes(value.verifier) ? value.verifier : null,
+    verifier: ['dcap-qvl/0.6.5', 'dcap-qvl/0.7.1', 'dcap-qvl/0.7.5'].includes(value.verifier) ? value.verifier : null,
     reports: (Array.isArray(value.reports) ? value.reports : []).slice(0, 16).map(report => ({
       status: report.status === 'checked' ? 'checked' : 'advisory',
       tcb: ['UpToDate', 'SWHardeningNeeded', 'ConfigurationNeeded', 'ConfigurationAndSWHardeningNeeded',
