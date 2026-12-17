@@ -42,6 +42,15 @@ const MOVE_POLL_MS = 1500;
 const MOVE_RESULT_MS = 10 * 60_000;
 // Uploads a move form names before "and N more".
 const LISTED_UPLOADS = 5;
+// The most uploads one move takes (restamp-service.js's MAX_MOVE). More move
+// in groups: the rest are offered again once a move is done (#1522).
+const MAX_MOVE_UPLOADS = 1000;
+// How many moves this window sent each upload in, by node wallet
+// (`wallet|reference`): past the limit, a form takes those tried least
+// first, so a group that keeps failing doesn't keep the rest from ever
+// being tried (#1522). Kept to the uploads each wallet's last list had.
+const moveAttempts = new Map();
+const attemptKey = (wallet, reference) => `${wallet}|${reference}`;
 
 // DOM references
 let stampManagerScreen;
@@ -59,6 +68,7 @@ let depositWarning;
 let depositTopUpBtn;
 let moveStatusEl;
 let unpaidContainer;
+let uploadsError;
 
 let isOpen = false;
 let setupState = null;
@@ -106,6 +116,13 @@ let knownWallet = null;
 // (restamp-service.js): null until this visit has read them, or when the node
 // can't say (Bee, Ant before v0.5.81).
 let pinnedUploads = null;
+// The last move main had started when `pinnedUploads` was read: 0 for none,
+// -1 when one was running then (the list may be out of date when it ends).
+// A move sends it, and main refuses the move if another started since
+// (#1522).
+let uploadsMove = null;
+// The latest read of the uploads with main's last move (readUploads).
+let uploadsReadId = 0;
 let uploadsRequestId = 0;
 // The batches the cards on screen show, which the move offers read.
 let shownBatches = [];
@@ -133,6 +150,7 @@ export function initStampManager() {
   depositTopUpBtn = document.getElementById('stamp-deposit-topup');
   moveStatusEl = document.getElementById('stamp-move-status');
   unpaidContainer = document.getElementById('stamp-unpaid-uploads');
+  uploadsError = document.getElementById('stamp-uploads-error');
 
   registerScreenHider(() => closeStampManager());
 
@@ -327,6 +345,11 @@ function clearBatchList() {
     unpaidContainer.innerHTML = '';
     unpaidContainer.classList.add('hidden');
   }
+  renderUploadsError(null);
+  // Another wallet's uploads, or its answer still on the way, never show
+  // for this one.
+  pinnedUploads = null;
+  uploadsRequestId += 1;
   batchCount = null;
   renderedSignature = null;
   refreshing = false;
@@ -386,7 +409,7 @@ async function loadBatchList() {
   if (stamps) {
     renderBatchList(stamps);
     // What each batch keeps is read against this list, never a cached one.
-    void loadUploads();
+    void readUploads();
     return;
   }
   const cached = cachedStampsForWallet();
@@ -721,12 +744,16 @@ function setActionsLive(live) {
   operations.forEach((btn) => {
     // A move offer's buttons also wait for a running move to finish.
     const moving = btn.dataset.move === 'true' && moveRunning();
-    btn.disabled = !live || moving;
-    btn.title = !live
-      ? 'Available once your storage list is up to date.'
-      : moving
-        ? 'Available once the current move is done.'
-        : '';
+    // A move form from an out-of-date list stays off (#1522).
+    const stale = btn.dataset.stale === 'true';
+    btn.disabled = !live || moving || stale;
+    btn.title = stale
+      ? 'This list is out of date: cancel to see what is still offered.'
+      : !live
+        ? 'Available once your storage list is up to date.'
+        : moving
+          ? 'Available once the current move is done.'
+          : '';
   });
   batchListContainer?.querySelectorAll('.stamp-extend-preset-btn').forEach((btn) => {
     btn.disabled = !live || btn.dataset.quoted !== 'true';
@@ -785,20 +812,91 @@ function uploadLabel(upload) {
   return upload.name || `${upload.reference.slice(0, 8)}…${upload.reference.slice(-8)}`;
 }
 
+// The uploads, and the last move main had started before they were read,
+// which a move from them sends (`uploadsMove`, #1522).
+// A later read, a finished move or an out-of-date list drops an earlier one,
+// so its answer never replaces a newer one.
+async function readUploads() {
+  const readId = ++uploadsReadId;
+  const before = walletKey();
+  const seen = await lastMoveSeen(readId);
+  // Another wallet since (a list read before any state named the wallet is
+  // this one's, as the batch list is).
+  if (!isOpen || readId !== uploadsReadId || (before !== null && walletKey() !== before)) return;
+  const reading = loadUploads();
+  const requestId = uploadsRequestId;
+  await reading;
+  if (requestId !== uploadsRequestId || readId !== uploadsReadId) return;
+  uploadsMove = pinnedUploads ? seen : null;
+  // The tries counted for uploads this wallet no longer has go.
+  const wallet = walletKey();
+  if (pinnedUploads && wallet !== null) {
+    const listed = new Set(pinnedUploads.map((upload) => attemptKey(wallet, upload.reference)));
+    for (const key of moveAttempts.keys()) {
+      if (key.startsWith(`${wallet}|`) && !listed.has(key)) moveAttempts.delete(key);
+    }
+  }
+}
+
+// Main's last move: its number once it has ended, 0 for none, -1 while one
+// runs or when the answer can't be read (a move from that list is then
+// refused as out of date). A move running that this window didn't start
+// shows here as its own does, and is followed until it ends. An answer
+// older than what this window knows (a later move, or this one ended)
+// changes nothing.
+async function lastMoveSeen(readId) {
+  let result;
+  try {
+    result = await window.swarmNode?.getMoveStatus?.();
+  } catch {
+    return -1;
+  }
+  if (!result?.success) return -1;
+  const status = result.status || null;
+  if (!status) return 0;
+  const known = moveStatus;
+  if (known && (known.id > status.id || (known.id === status.id && known.finishedAt))) {
+    return known.finishedAt ? known.id : -1;
+  }
+  if (status.finishedAt) return status.id;
+  if (isOpen && readId === uploadsReadId && !moveRunning()) {
+    moveStatus = status;
+    renderMoveStatus();
+    setActionsLive(actionsLive);
+    scheduleMovePoll();
+  }
+  return -1;
+}
+
 async function loadUploads() {
   const requestId = ++uploadsRequestId;
-  let result = null;
+  let result;
   try {
     result = await window.swarmNode?.getPinnedUploads?.();
-  } catch {
-    // No offers then; the cards show as they did.
+  } catch (err) {
+    // No offers then; the cards show as they did, and the notice says why.
+    result = { success: false, error: err?.message };
   }
   if (!isOpen || requestId !== uploadsRequestId) return;
   pinnedUploads =
     result?.success && result.supported !== false && Array.isArray(result.uploads)
       ? result.uploads
       : null;
+  // A list that failed says so, rather than read as one with nothing to
+  // move (#1520). An empty list, or a node without the stamp counts, is
+  // quiet.
+  renderUploadsError(
+    result && !result.success ? result.error || 'Open this screen again to retry.' : null
+  );
   renderUploads();
+}
+
+function renderUploadsError(message) {
+  if (!uploadsError) return;
+  uploadsError.textContent = message
+    ? `Couldn't check which of your uploads need moving. ${message}`
+    : '';
+  uploadsError.classList.toggle('hidden', !message);
 }
 
 function renderUploads() {
@@ -1041,6 +1139,9 @@ function targetLabel(batch) {
 
 // Pick the batch and start the move. `done` puts the slot back as it was.
 function showMoveForm(slot, uploads, targets, { listUploads, done }) {
+  // The last move main had started when these uploads were read: the form
+  // sends it with its own group, however the list changes while it is open.
+  const seenMove = uploadsMove;
   slot.dataset.formOpen = 'true';
   slot.innerHTML = '';
   const form = document.createElement('div');
@@ -1048,9 +1149,13 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
 
   const heading = document.createElement('div');
   heading.className = 'stamp-extend-heading';
-  heading.textContent = `Move ${countUploads(uploads.length)} to another batch`;
+  const moving = groupToMove(uploads);
+  heading.textContent =
+    moving.length < uploads.length
+      ? `Move ${moving.length} of ${countUploads(uploads.length)} to another batch`
+      : `Move ${countUploads(uploads.length)} to another batch`;
   form.appendChild(heading);
-  if (listUploads) form.appendChild(uploadList(uploads));
+  if (listUploads) form.appendChild(uploadList(moving));
 
   const field = document.createElement('label');
   field.className = 'ui-field ui-field--sm';
@@ -1076,6 +1181,12 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
   note.className = 'stamp-extend-cost';
   note.textContent =
     'Each is stamped with that batch and stored on Swarm again, at the same address. It takes space on that batch; there is nothing to pay.';
+  if (moving.length < uploads.length) {
+    const rest = uploads.length - moving.length;
+    note.textContent += ` A move takes up to ${MAX_MOVE_UPLOADS} at a time; ${
+      rest === 1 ? 'the other one is' : `the other ${rest} are`
+    } offered again once this one is done.`;
+  }
   form.appendChild(note);
 
   const errorEl = document.createElement('div');
@@ -1092,15 +1203,19 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
   };
   const moveBtn = moveButton('Move', async () => {
     moveBtn.disabled = true;
-    const error = await requestMove(
-      uploads.map((upload) => upload.reference),
-      select.value
+    const refused = await requestMove(
+      moving.map((upload) => upload.reference),
+      select.value,
+      seenMove
     );
     if (!form.isConnected) return;
-    if (error) {
-      errorEl.textContent = error;
+    if (refused) {
+      errorEl.textContent = refused.error;
       errorEl.classList.remove('hidden');
-      moveBtn.disabled = !actionsLive || moveRunning();
+      // A form from an out-of-date list never sends again: Cancel shows
+      // what is still offered.
+      if (refused.stale) moveBtn.dataset.stale = 'true';
+      moveBtn.disabled = refused.stale || !actionsLive || moveRunning();
       return;
     }
     close();
@@ -1119,15 +1234,46 @@ function showMoveForm(slot, uploads, targets, { listUploads, done }) {
   setActionsLive(actionsLive);
 }
 
-// Asks main to start the move; an error to show, or null once it runs.
-async function requestMove(references, batchId) {
+// The uploads one move takes: all of them, or past the limit the ones tried
+// least, in the list's order among equals.
+function groupToMove(uploads) {
+  if (uploads.length <= MAX_MOVE_UPLOADS) return uploads;
+  const wallet = walletKey();
+  const tries = (upload) => moveAttempts.get(attemptKey(wallet, upload.reference)) || 0;
+  return [...uploads].sort((a, b) => tries(a) - tries(b)).slice(0, MAX_MOVE_UPLOADS);
+}
+
+// Asks main to start the move, with the last move main had started when
+// the form's uploads were read (-1 when unknown, which main refuses);
+// `{ error, stale }` to show, or null once it runs. A list main says is out
+// of date is dropped at once, offers and all, and read again.
+async function requestMove(references, batchId, seenMove) {
+  const wallet = walletKey();
   let result;
   try {
-    result = await window.swarmNode?.moveUploads(references, batchId);
+    result = await window.swarmNode?.moveUploads(
+      references,
+      batchId,
+      Number.isSafeInteger(seenMove) ? seenMove : -1
+    );
   } catch (err) {
     result = { ok: false, error: err.message };
   }
-  if (!result?.ok) return result?.error || 'Could not start the move.';
+  if (!result?.ok) {
+    if (result?.stale && isOpen) {
+      pinnedUploads = null;
+      uploadsMove = null;
+      uploadsRequestId += 1;
+      uploadsReadId += 1;
+      renderUploads();
+      void readUploads();
+    }
+    return { error: result?.error || 'Could not start the move.', stale: result?.stale === true };
+  }
+  for (const reference of references) {
+    const key = attemptKey(wallet, reference);
+    moveAttempts.set(key, (moveAttempts.get(key) || 0) + 1);
+  }
   moveStatus = result.status || null;
   if (isOpen) {
     renderMoveStatus();
@@ -1145,18 +1291,32 @@ async function readMoveStatus() {
   }
   if (!isOpen) return;
   const wasRunning = moveRunning();
-  const runningId = moveStatus?.id;
   if (result?.success) moveStatus = result.status || null;
   renderMoveStatus();
   // The move offers wait while one runs.
   setActionsLive(actionsLive);
   if (moveRunning()) {
     scheduleMovePoll();
-  } else if (wasRunning && moveStatus?.id === runningId) {
-    // Just finished: the batches' stamp counts and what each keeps changed.
+  } else if (wasRunning) {
+    // Just finished, this move or (another window's) a later one: the
+    // batches' stamp counts and what each keeps changed.
+    // The uploads read before say nothing of what needs moving now, so no
+    // offer or open form works from them, nor from a list read meanwhile,
+    // until the list is read again: a form opened in between would send the
+    // group just moved (#1522).
+    pinnedUploads = null;
+    uploadsMove = null;
+    uploadsRequestId += 1;
+    uploadsReadId += 1;
+    closeMoveForms();
     renderUploads();
     loadBatchList();
   }
+}
+
+function closeMoveForms() {
+  for (const { slot } of moveSlots.values()) slot.dataset.formOpen = '';
+  unpaidFormOpen = false;
 }
 
 function scheduleMovePoll() {
@@ -1210,15 +1370,38 @@ function renderMoveStatus() {
     );
     return;
   }
-  const names = failed
-    .slice(0, LISTED_UPLOADS)
-    .map((i) => uploadLabel(i))
-    .join(', ');
-  const more = failed.length > LISTED_UPLOADS ? ` and ${failed.length - LISTED_UPLOADS} more` : '';
+  // The failed uploads by why: a move can fail one upload's PUT, then stop
+  // the rest for another reason (its record not saved, #1521).
+  const byReason = new Map();
+  for (const item of failed) {
+    const group = byReason.get(item.error) || [];
+    group.push(item);
+    byReason.set(item.error, group);
+  }
+  // Past a few reasons, the first and the last (the one that stopped the
+  // move, if any) are named, and the others counted, so the stop stays in
+  // sight.
+  let groups = [...byReason];
+  let others = '';
+  if (groups.length > 3) {
+    const middle = groups.slice(1, -1).reduce((n, [, items]) => n + items.length, 0);
+    others = `${middle} more not moved, for other reasons.`;
+    groups = [groups[0], groups.at(-1)];
+  }
+  const parts = groups.map(([reason, items]) => {
+    const names = items
+      .slice(0, LISTED_UPLOADS)
+      .map((i) => uploadLabel(i))
+      .join(', ');
+    const more = items.length > LISTED_UPLOADS ? ` and ${items.length - LISTED_UPLOADS} more` : '';
+    return `Not moved: ${names}${more}.${reason ? ` ${reason}` : ''}`;
+  });
+  if (others) parts.splice(1, 0, others);
+  const notMoved = parts.join(' ');
   const moved = total - failed.length;
   moveStatusEl.appendChild(
     warningCallout(
-      `${moved > 0 ? `Moved ${moved} of ${countUploads(total)} to ${to}. ` : ''}Not moved: ${names}${more}. ${failed[0].error}`
+      `${moved > 0 ? `Moved ${moved} of ${countUploads(total)} to ${to}. ` : ''}${notMoved}`
     )
   );
 }

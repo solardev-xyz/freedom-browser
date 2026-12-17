@@ -1254,6 +1254,86 @@ describe('moving uploads to another batch (#1406)', () => {
   const button = (root, text) =>
     root.querySelectorAll('.stamp-batch-action-btn').find((btn) => btn.textContent === text);
 
+  test('an upload list that failed says so, and keeps the batch cards (#1520)', async () => {
+    const swarmNode = node([], {
+      getPinnedUploads: jest.fn().mockResolvedValue({
+        success: false,
+        error: "The Swarm node's list of your uploads could not be read. Try again.",
+      }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const notice = elements['stamp-uploads-error'];
+    expect(notice.classList.contains('hidden')).toBe(false);
+    expect(notice.textContent).toBe(
+      "Couldn't check which of your uploads need moving. The Swarm node's list of your uploads could not be read. Try again."
+    );
+    expect(cards(elements)).toHaveLength(2);
+  });
+
+  test("another wallet's late upload list never shows for this one (#1520)", async () => {
+    const OTHER = '0x' + '2'.repeat(40);
+    for (const late of [
+      {
+        success: false,
+        error: "The Swarm node's list of your uploads could not be read. Try again.",
+      },
+      {
+        success: true,
+        supported: true,
+        uploads: [upload('1', [], { name: 'from-the-other-wallet' })],
+      },
+    ]) {
+      let answerFirst;
+      let answerStamps;
+      const swarmNode = node([], {
+        getPinnedUploads: jest
+          .fn()
+          .mockImplementationOnce(() => new Promise((resolve) => (answerFirst = resolve)))
+          .mockImplementation(() => new Promise(() => {})),
+        getStamps: jest
+          .fn()
+          .mockResolvedValueOnce({ success: true, stamps: [LONGER] })
+          .mockImplementationOnce(() => new Promise((resolve) => (answerStamps = resolve))),
+      });
+      const { elements, emit, visible } = await open({
+        state: state(),
+        stamps: [LONGER],
+        node: swarmNode,
+      });
+      // Another wallet; its batches are still loading when the first
+      // wallet's upload list answers.
+      await emit({ ...state(), account: { walletAddress: OTHER, chequebook: null } });
+      answerFirst(late);
+      await flush();
+      expect(visible('stamp-uploads-error')).toBe(false);
+      answerStamps({ success: true, stamps: [LONGER] });
+      await flush();
+      expect(visible('stamp-uploads-error')).toBe(false);
+      expect(elements['stamp-unpaid-uploads'].children).toHaveLength(0);
+      screen.mod.closeStampManager();
+    }
+  });
+
+  test('an empty upload list, or a node without the stamp counts, is quiet (#1520)', async () => {
+    for (const answer of [
+      { success: true, supported: true, uploads: [] },
+      { success: true, supported: false, uploads: [] },
+    ]) {
+      const swarmNode = node([], { getPinnedUploads: jest.fn().mockResolvedValue(answer) });
+      const { elements } = await open({
+        state: state(),
+        stamps: [EXPIRING, LONGER],
+        node: swarmNode,
+      });
+      expect(elements['stamp-uploads-error'].classList.contains('hidden')).toBe(true);
+      screen.mod.closeStampManager();
+    }
+  });
+
   test('an expiring batch offers to move what only it keeps to a batch that lasts longer', async () => {
     const uploads = [
       upload('1', [EXPIRING], { name: 'my-site' }),
@@ -1299,7 +1379,8 @@ describe('moving uploads to another batch (#1406)', () => {
 
     await button(card, 'Move').listeners.click[0]();
     await flush();
-    expect(swarmNode.moveUploads).toHaveBeenCalledWith(['1'.repeat(64)], LONGER.batchId);
+    // With the last move main had started when the uploads were read: none.
+    expect(swarmNode.moveUploads).toHaveBeenCalledWith(['1'.repeat(64)], LONGER.batchId, 0);
     expect(elements['stamp-move-status'].classList.contains('hidden')).toBe(false);
     expect(progress(elements)).toBe(
       'Moving 1 upload to ffffffff…ffffffff: 4 of 9 chunks stored again…'
@@ -1309,6 +1390,389 @@ describe('moving uploads to another batch (#1406)', () => {
     expect(button(card, 'Move Uploads').disabled).toBe(true);
   });
 
+  test('more uploads than one move takes move in groups, the rest offered again (#1522)', async () => {
+    const many = Array.from({ length: 1001 }, (_, i) => ({
+      ...upload('0', [EXPIRING]),
+      reference: i.toString(16).padStart(64, '0'),
+    }));
+    const swarmNode = node(many, {
+      moveUploads: jest.fn().mockResolvedValue({ ok: false, error: 'stop here' }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const [card] = cards(elements);
+    expect(texts(card, '.stamp-extend-cost')).toEqual([
+      '1001 uploads are stored only with this batch. You can move them to one that lasts longer.',
+    ]);
+    button(card, 'Move Uploads').listeners.click[0]();
+    expect(texts(card, '.stamp-extend-heading')).toEqual([
+      'Move 1000 of 1001 uploads to another batch',
+    ]);
+    expect(texts(card, '.stamp-move-upload').at(-1)).toBe('and 995 more');
+    expect(texts(card, '.stamp-extend-cost').at(-1)).toContain(
+      'A move takes up to 1000 at a time; the other one is offered again once this one is done.'
+    );
+    await button(card, 'Move').listeners.click[0]();
+    await flush();
+    const [references, batchId] = swarmNode.moveUploads.mock.calls[0];
+    expect(batchId).toBe(LONGER.batchId);
+    expect(references).toEqual(many.slice(0, 1000).map((u) => u.reference));
+  });
+
+  test('past the limit, a form takes the uploads tried least first (#1522)', async () => {
+    const many = Array.from({ length: 1001 }, (_, i) => ({
+      ...upload('0', [EXPIRING]),
+      reference: i.toString(16).padStart(64, '0'),
+    }));
+    // Each move starts, and every upload in it fails and stays on offer.
+    const swarmNode = node(many, {
+      moveUploads: jest.fn().mockResolvedValue({ ok: true, status: null }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const move = async () => {
+      const [card] = cards(elements);
+      button(card, 'Move Uploads').listeners.click[0]();
+      await button(card, 'Move').listeners.click[0]();
+      await flush();
+      return swarmNode.moveUploads.mock.calls.at(-1)[0];
+    };
+    const first = await move();
+    expect(first).toEqual(many.slice(0, 1000).map((u) => u.reference));
+    // The one the first group left out goes first in the next, then those
+    // tried once, in the list's order.
+    const second = await move();
+    expect(second).toHaveLength(1000);
+    expect(second[0]).toBe(many[1000].reference);
+    expect(second.slice(1)).toEqual(many.slice(0, 999).map((u) => u.reference));
+  });
+
+  test("another wallet's tries don't order this one's groups (#1522)", async () => {
+    const many = Array.from({ length: 1001 }, (_, i) => ({
+      ...upload('0', [EXPIRING]),
+      reference: i.toString(16).padStart(64, '0'),
+    }));
+    const swarmNode = node(many, {
+      moveUploads: jest.fn().mockResolvedValue({ ok: true, status: null }),
+    });
+    const { elements, emit } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const move = async () => {
+      const [card] = cards(elements);
+      button(card, 'Move Uploads').listeners.click[0]();
+      await button(card, 'Move').listeners.click[0]();
+      await flush();
+      return swarmNode.moveUploads.mock.calls.at(-1)[0];
+    };
+    await move();
+    await emit({ ...state(), account: { walletAddress: '0x' + '2'.repeat(40), chequebook: null } });
+    expect(await move()).toEqual(many.slice(0, 1000).map((u) => u.reference));
+  });
+
+  test('an out-of-date form offers nothing until the uploads are read again, then sends the new number (#1522)', async () => {
+    let answerUploads;
+    const swarmNode = node([], {
+      getPinnedUploads: jest
+        .fn()
+        .mockResolvedValueOnce({
+          success: true,
+          supported: true,
+          uploads: [upload('1', [EXPIRING]), upload('2', [EXPIRING])],
+        })
+        .mockImplementationOnce(() => new Promise((resolve) => (answerUploads = resolve))),
+      getMoveStatus: jest
+        .fn()
+        .mockResolvedValueOnce({ success: true, status: null })
+        .mockResolvedValueOnce({ success: true, status: null })
+        // Another window's move 1 has ended by the time the list is read again.
+        .mockResolvedValue({
+          success: true,
+          status: {
+            id: 1,
+            batchId: LONGER.batchId,
+            finishedAt: Date.now(),
+            items: [],
+            progress: null,
+          },
+        }),
+      moveUploads: jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          stale: true,
+          error: 'This list is out of date. Cancel to see which uploads still need moving.',
+        })
+        .mockResolvedValue({ ok: true, status: null }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    let [card] = cards(elements);
+    button(card, 'Move Uploads').listeners.click[0]();
+    await button(card, 'Move').listeners.click[0]();
+    await flush();
+    expect(swarmNode.moveUploads.mock.calls[0][2]).toBe(0);
+    // Cancel before the list comes back: nothing to open.
+    card.querySelectorAll('.stamp-extend-cancel-btn')[0].listeners.click[0]();
+    expect(button(card, 'Move Uploads')).toBeUndefined();
+    // The list comes back, read after move 1: only what still needs moving,
+    // sent with that number.
+    answerUploads({
+      success: true,
+      supported: true,
+      uploads: [upload('1', [EXPIRING, LONGER]), upload('2', [EXPIRING])],
+    });
+    await flush();
+    [card] = cards(elements);
+    button(card, 'Move Uploads').listeners.click[0]();
+    await button(card, 'Move').listeners.click[0]();
+    await flush();
+    expect(swarmNode.moveUploads).toHaveBeenLastCalledWith(['2'.repeat(64)], LONGER.batchId, 1);
+  });
+
+  test('an open form keeps the number its uploads were read with, though the list is read again (#1522)', async () => {
+    const swarmNode = node([upload('1', [EXPIRING])], {
+      getMoveStatus: jest
+        .fn()
+        .mockResolvedValueOnce({ success: true, status: null })
+        .mockResolvedValueOnce({ success: true, status: null })
+        .mockResolvedValue({
+          success: true,
+          status: {
+            id: 3,
+            batchId: LONGER.batchId,
+            finishedAt: Date.now(),
+            items: [],
+            progress: null,
+          },
+        }),
+      moveUploads: jest.fn().mockResolvedValue({ ok: true, status: null }),
+    });
+    const { elements, emit } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const [card] = cards(elements);
+    button(card, 'Move Uploads').listeners.click[0]();
+    // The same wallet's state again: the list is read again, after move 3.
+    await emit(state());
+    await button(card, 'Move').listeners.click[0]();
+    await flush();
+    expect(swarmNode.moveUploads).toHaveBeenLastCalledWith(['1'.repeat(64)], LONGER.batchId, 0);
+  });
+
+  test('a move status older than the one this window knows changes nothing (#1522)', async () => {
+    const finished = {
+      id: 2,
+      batchId: LONGER.batchId,
+      finishedAt: Date.now(),
+      items: [],
+      progress: null,
+    };
+    const swarmNode = node([upload('1', [EXPIRING])], {
+      getMoveStatus: jest
+        .fn()
+        .mockResolvedValueOnce({ success: true, status: finished })
+        // A slow answer from before move 2 ended: move 1, still running.
+        .mockResolvedValueOnce({
+          success: true,
+          status: { id: 1, batchId: LONGER.batchId, finishedAt: null, items: [], progress: null },
+        })
+        .mockResolvedValue({ success: true, status: finished }),
+      moveUploads: jest.fn().mockResolvedValue({ ok: true, status: null }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    // Not followed as a running move.
+    expect(progress(elements) || '').not.toContain('Moving');
+    const [card] = cards(elements);
+    button(card, 'Move Uploads').listeners.click[0]();
+    await button(card, 'Move').listeners.click[0]();
+    await flush();
+    expect(swarmNode.moveUploads).toHaveBeenLastCalledWith(['1'.repeat(64)], LONGER.batchId, 2);
+  });
+
+  test("opening another card's form keeps the tries (#1522)", async () => {
+    const hex = (prefix, i) => prefix + i.toString(16).padStart(63, '0');
+    const expiring = Array.from({ length: 1001 }, (_, i) => ({
+      ...upload('0', [EXPIRING]),
+      reference: hex('a', i),
+    }));
+    const unpaid = Array.from({ length: 1001 }, (_, i) => ({
+      ...upload('0', []),
+      reference: hex('b', i),
+    }));
+    const swarmNode = node([...expiring, ...unpaid], {
+      moveUploads: jest.fn().mockResolvedValue({ ok: true, status: null }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const moveExpiring = async () => {
+      const [card] = cards(elements);
+      button(card, 'Move Uploads').listeners.click[0]();
+      await button(card, 'Move').listeners.click[0]();
+      await flush();
+      return swarmNode.moveUploads.mock.calls.at(-1)[0];
+    };
+    await moveExpiring();
+    // Open the unpaid uploads' form, and cancel it.
+    const [unpaidCard] = elements['stamp-unpaid-uploads'].children;
+    button(unpaidCard, 'Move to a Batch').listeners.click[0]();
+    unpaidCard.querySelectorAll('.stamp-extend-cancel-btn')[0].listeners.click[0]();
+    const second = await moveExpiring();
+    expect(second[0]).toBe(expiring[1000].reference);
+  });
+
+  test('a move status that cannot be read sends -1, which main refuses (#1522)', async () => {
+    const swarmNode = node([upload('1', [EXPIRING])], {
+      getMoveStatus: jest.fn().mockResolvedValue({ success: false, error: 'no' }),
+      moveUploads: jest.fn().mockResolvedValue({ ok: true, status: null }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const [card] = cards(elements);
+    button(card, 'Move Uploads').listeners.click[0]();
+    await button(card, 'Move').listeners.click[0]();
+    await flush();
+    expect(swarmNode.moveUploads).toHaveBeenLastCalledWith(['1'.repeat(64)], LONGER.batchId, -1);
+  });
+
+  test('a form from a list read before another move is refused, and the list read again (#1522)', async () => {
+    const swarmNode = node([upload('1', [EXPIRING])], {
+      moveUploads: jest.fn().mockResolvedValue({
+        ok: false,
+        stale: true,
+        error: 'This list is out of date. Cancel to see which uploads still need moving.',
+      }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    const reads = swarmNode.getPinnedUploads.mock.calls.length;
+    const [card] = cards(elements);
+    button(card, 'Move Uploads').listeners.click[0]();
+    await button(card, 'Move').listeners.click[0]();
+    await flush();
+    expect(texts(card, '.stamp-extend-custom-error')).toEqual([
+      'This list is out of date. Cancel to see which uploads still need moving.',
+    ]);
+    // That form never sends again; the uploads are read again.
+    expect(button(card, 'Move').disabled).toBe(true);
+    expect(swarmNode.getPinnedUploads.mock.calls.length).toBe(reads + 1);
+  });
+
+  test("a list read while another window's move runs follows it, and counts as out of date (#1522)", async () => {
+    const running = {
+      id: 7,
+      batchId: LONGER.batchId,
+      finishedAt: null,
+      items: [{ reference: '9'.repeat(64), name: null, state: 'moving', error: null }],
+      progress: null,
+    };
+    const swarmNode = node([upload('1', [EXPIRING])], {
+      // Nothing running when the screen opens; then another window's move.
+      getMoveStatus: jest
+        .fn()
+        .mockResolvedValueOnce({ success: true, status: null })
+        .mockResolvedValue({ success: true, status: running }),
+    });
+    const { elements } = await open({
+      state: state(),
+      stamps: [EXPIRING, LONGER],
+      node: swarmNode,
+    });
+    expect(progress(elements)).toBe('Moving 1 upload to ffffffff…ffffffff…');
+    expect(button(cards(elements)[0], 'Move Uploads').disabled).toBe(true);
+  });
+
+  test('a finished move offers nothing until the uploads are read again (#1522)', async () => {
+    jest.useFakeTimers();
+    try {
+      const running = {
+        id: 5,
+        batchId: LONGER.batchId,
+        finishedAt: null,
+        items: [{ reference: '1'.repeat(64), name: null, state: 'moving', error: null }],
+        progress: null,
+      };
+      let answerUploads;
+      const swarmNode = node([], {
+        getPinnedUploads: jest
+          .fn()
+          .mockResolvedValueOnce({
+            success: true,
+            supported: true,
+            uploads: [upload('1', [EXPIRING]), upload('2', [EXPIRING])],
+          })
+          .mockImplementationOnce(() => new Promise((resolve) => (answerUploads = resolve))),
+        getMoveStatus: jest
+          .fn()
+          .mockResolvedValueOnce({ success: true, status: running })
+          .mockResolvedValue({
+            success: true,
+            status: {
+              ...running,
+              finishedAt: Date.now(),
+              items: [{ ...running.items[0], state: 'done' }],
+            },
+          }),
+        moveUploads: jest.fn().mockResolvedValue({ ok: true, status: null }),
+      });
+      const { elements } = await open({
+        state: state(),
+        stamps: [EXPIRING, LONGER],
+        node: swarmNode,
+      });
+      expect(button(cards(elements)[0], 'Move Uploads').disabled).toBe(true);
+
+      // The move finishes; the uploads read before it are dropped, so there
+      // is no offer to open until they are read again.
+      jest.advanceTimersByTime(1500);
+      await flush();
+      await flush();
+      expect(button(cards(elements)[0], 'Move Uploads')).toBeUndefined();
+
+      // Read again: only what still needs moving is offered.
+      answerUploads({
+        success: true,
+        supported: true,
+        uploads: [upload('1', [EXPIRING, LONGER]), upload('2', [EXPIRING])],
+      });
+      await flush();
+      const [card] = cards(elements);
+      button(card, 'Move Uploads').listeners.click[0]();
+      expect(texts(card, '.stamp-extend-heading')).toEqual(['Move 1 upload to another batch']);
+      await button(card, 'Move').listeners.click[0]();
+      await flush();
+      // Read after move 5 ended.
+      expect(swarmNode.moveUploads).toHaveBeenCalledWith(['2'.repeat(64)], LONGER.batchId, 5);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
   test('a refused move says why in the form', async () => {
     const swarmNode = node([upload('1', [EXPIRING])], {
       moveUploads: jest
@@ -1366,7 +1830,8 @@ describe('moving uploads to another batch (#1406)', () => {
     await button(card, 'Move').listeners.click[0]();
     expect(swarmNode.moveUploads).toHaveBeenCalledWith(
       ['1'.repeat(64), '2'.repeat(64)],
-      LONGER.batchId
+      LONGER.batchId,
+      0
     );
   });
 
@@ -1541,6 +2006,73 @@ describe('moving uploads to another batch (#1406)', () => {
     });
     expect(texts(failed.elements['stamp-move-status'], '.ui-callout__body')).toEqual([
       'Moved 1 of 2 uploads to ffffffff…ffffffff. Not moved: 22222222…22222222. The batch is full, or its relay takes no more uploads.',
+    ]);
+  });
+
+  test('a move with many reasons names the first and the stop, and counts the rest (#1521)', async () => {
+    const item = (n, name, error) => ({
+      reference: String(n).repeat(64),
+      name,
+      state: 'failed',
+      error,
+    });
+    const stop =
+      "Freedom couldn't save a record of this move on this device, so it didn't start it. Make sure the disk has free space, then try again.";
+    const { elements } = await open({
+      state: state(),
+      stamps: [LONGER],
+      node: node([], {
+        getMoveStatus: jest.fn().mockResolvedValue({
+          success: true,
+          status: {
+            id: 5,
+            batchId: LONGER.batchId,
+            finishedAt: Date.now(),
+            progress: null,
+            items: [
+              item(1, 'a', 'Error one.'),
+              item(2, 'b', 'Error two.'),
+              item(3, 'c', 'Error three.'),
+              item(4, 'd', 'Error four.'),
+              item(5, 'e', stop),
+              item(6, 'f', stop),
+            ],
+          },
+        }),
+      }),
+    });
+    expect(texts(elements['stamp-move-status'], '.ui-callout__body')).toEqual([
+      `Not moved: a. Error one. 3 more not moved, for other reasons. Not moved: e, f. ${stop}`,
+    ]);
+  });
+
+  test('a move stopped for another reason after a failed upload says both (#1521)', async () => {
+    const notPushed =
+      'Some of it was not stored again: re-upload failed: 1 of 9 chunks not pushed. Try again.';
+    const notSaved =
+      "Freedom couldn't save a record of this move on this device, so it didn't start it. Make sure the disk has free space, then try again.";
+    const { elements } = await open({
+      state: state(),
+      stamps: [LONGER],
+      node: node([], {
+        getMoveStatus: jest.fn().mockResolvedValue({
+          success: true,
+          status: {
+            id: 4,
+            batchId: LONGER.batchId,
+            finishedAt: Date.now(),
+            progress: null,
+            items: [
+              { reference: '1'.repeat(64), name: 'a', state: 'failed', error: notPushed },
+              { reference: '2'.repeat(64), name: 'b', state: 'failed', error: notSaved },
+              { reference: '3'.repeat(64), name: 'c', state: 'failed', error: notSaved },
+            ],
+          },
+        }),
+      }),
+    });
+    expect(texts(elements['stamp-move-status'], '.ui-callout__body')).toEqual([
+      `Not moved: a. ${notPushed} Not moved: b, c. ${notSaved}`,
     ]);
   });
 

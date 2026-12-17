@@ -3960,12 +3960,23 @@ export const initNavigation = () => {
 
   // Two-finger swipe past a page's edge (#980): the same traversal and the
   // same Agent gate. Three-finger swipes arrive as History > Back / Forward.
+  // The swiped tab's id lets the main process refuse a swipe that is really
+  // an Agent automation scroll (#1531); a guest throws until its first
+  // dom-ready, and then no id is sent.
+  const activeWebContentsIdOrNull = () => {
+    try {
+      return getActiveWebview()?.getWebContentsId?.() ?? null;
+    } catch {
+      return null;
+    }
+  };
   initSwipeNavigation({
     getActiveWebview,
     isNavigationBlocked: isActiveTabAgentOwned,
     goBack: goBackInHistory,
     goForward: goForwardInHistory,
-    getSwipeSettings: () => electronAPI?.getSwipeNavigation?.() ?? { twoFinger: false },
+    getSwipeSettings: () =>
+      electronAPI?.getSwipeNavigation?.(activeWebContentsIdOrNull()) ?? { twoFinger: false },
     awaitScrollEnd: (webview) => electronAPI?.awaitSwipeScrollEnd?.(webview.getWebContentsId()),
   });
 

@@ -12,8 +12,10 @@ const path = require('path');
 
 const ipcHandlers = {};
 const mockUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'restamp-test-'));
+// The profile folder; a test makes the lookup fail.
+const mockGetPath = jest.fn(() => mockUserData);
 jest.mock('electron', () => ({
-  app: { getPath: () => mockUserData },
+  app: { getPath: (...args) => mockGetPath(...args) },
   ipcMain: {
     handle: (channel, handler) => {
       ipcHandlers[channel] = handler;
@@ -94,6 +96,7 @@ beforeEach(() => {
   Object.values(mockApi).forEach((mock) => mock.mockReset());
   fs.rmSync(MARKS_FILE, { force: true });
   service._resetForTest();
+  mockGetPath.mockImplementation(() => mockUserData);
   mockEntries.mockReturnValue([]);
   mockApi.getPins.mockResolvedValue(ok({ references: [REF_A, REF_B] }));
   mockApi.getAddresses.mockResolvedValue(ok({ overlay: NODE_BUNDLED }));
@@ -194,6 +197,40 @@ describe('listPinnedUploads', () => {
     await expect(service.listPinnedUploads()).rejects.toThrow('The Swarm node is not running.');
   });
 
+  test('a failed pin list says what the read got, not what a purchase would mean (#1520)', async () => {
+    mockApi.getPins.mockResolvedValueOnce(fail(504));
+    await expect(service.listPinnedUploads()).rejects.toThrow(
+      'The Swarm node did not give the list of your uploads (HTTP 504). Try again.'
+    );
+    mockApi.getPins.mockResolvedValueOnce(fail(501, 'not implemented'));
+    await expect(service.listPinnedUploads()).rejects.toThrow(
+      'The Swarm node did not give the list of your uploads (HTTP 501: not implemented). Try again.'
+    );
+    mockApi.getPins.mockResolvedValueOnce(fail(500, 'Internal error.'));
+    await expect(service.listPinnedUploads()).rejects.toThrow(
+      'The Swarm node did not give the list of your uploads (HTTP 500: Internal error). Try again.'
+    );
+    mockApi.getPins.mockResolvedValueOnce({ ok: false, status: 0, timedOut: true });
+    await expect(service.listPinnedUploads()).rejects.toThrow(
+      'The Swarm node did not answer in time.'
+    );
+    mockApi.getStamps.mockResolvedValueOnce(fail(503));
+    await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
+      ok: false,
+      error: 'The Swarm node did not give its batches (HTTP 503). Try again.',
+    });
+  });
+
+  test('an answer that is no pin list is an error, not "nothing pinned" (#1520)', async () => {
+    for (const data of [{}, null, { references: 'x' }]) {
+      mockApi.getPins.mockResolvedValueOnce(ok(data));
+      await expect(service.listPinnedUploads()).rejects.toThrow(
+        "The Swarm node's list of your uploads could not be read."
+      );
+    }
+    expect(mockApi.getStampCoverage).not.toHaveBeenCalled();
+  });
+
   test('a history that cannot be read leaves the uploads unnamed', async () => {
     mockEntries.mockImplementation(() => {
       throw new Error('database locked');
@@ -213,9 +250,43 @@ describe('startMove', () => {
       { references: [REF_A, 'xyz'], batchId: BATCH_NEW },
       'Nothing to move.',
     ],
+    [
+      'more uploads than one move takes (#1522)',
+      {
+        references: Array.from({ length: 1001 }, (_, i) => i.toString(16).padStart(64, '0')),
+        batchId: BATCH_NEW,
+      },
+      'A move takes at most 1000 uploads.',
+    ],
   ])('refuses %s', async (_label, request, error) => {
     await expect(service.startMove(request)).resolves.toEqual({ ok: false, error });
     expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+  });
+
+  test('refuses a move from a list read before another move started (#1522)', async () => {
+    mockApi.reuploadPinned.mockResolvedValue(ok({ code: 200, message: 'OK' }));
+    // Read before any move: 0. Then move 1 runs (in another window, say).
+    await expect(
+      service.startMove({ references: [REF_A], batchId: BATCH_NEW, seenMove: 0 })
+    ).resolves.toMatchObject({ ok: true });
+    await flush();
+    await expect(
+      service.startMove({ references: [REF_B], batchId: BATCH_NEW, seenMove: 0 })
+    ).resolves.toEqual({
+      ok: false,
+      stale: true,
+      error: 'This list is out of date. Cancel to see which uploads still need moving.',
+    });
+    // Read while a move ran: -1 never matches.
+    await expect(
+      service.startMove({ references: [REF_B], batchId: BATCH_NEW, seenMove: -1 })
+    ).resolves.toMatchObject({ ok: false, stale: true });
+    // Read after move 1: it goes.
+    await expect(
+      service.startMove({ references: [REF_B], batchId: BATCH_NEW, seenMove: 1 })
+    ).resolves.toMatchObject({ ok: true });
+    await flush();
+    expect(mockApi.reuploadPinned).toHaveBeenCalledTimes(2);
   });
 
   test('refuses a batch that is not usable, or not the node’s', async () => {
@@ -239,6 +310,15 @@ describe('startMove', () => {
       ok: false,
       error: 'Some of these uploads are no longer on this device.',
     });
+  });
+
+  test('refuses to move when the pin list cannot be read (#1520)', async () => {
+    mockApi.getPins.mockResolvedValue(ok({}));
+    await expect(service.startMove({ references: [REF_A], batchId: BATCH_NEW })).resolves.toEqual({
+      ok: false,
+      error: "The Swarm node's list of your uploads could not be read. Try again.",
+    });
+    expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
   });
 
   test('moves each upload in turn, with a tag that reports its progress', async () => {
@@ -421,14 +501,26 @@ describe('moves that were not confirmed', () => {
     expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
   });
 
+  test('a pin list the node did not send whole prunes nothing (#1520)', async () => {
+    coverage();
+    mockApi.reuploadPinned.mockResolvedValue(fail(500));
+    await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+    await flush();
+    // No list at all: the listing fails, and the mark stays.
+    mockApi.getPins.mockResolvedValueOnce(ok({}));
+    await expect(service.listPinnedUploads()).rejects.toThrow('could not be read');
+    // A list with an entry it can't read: the others show, the mark stays.
+    mockApi.getPins.mockResolvedValueOnce(ok({ references: [REF_B, 'not-a-ref'] }));
+    expect(await undelivered()).toEqual({ [REF_B]: [] });
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+  });
+
   test("a list read while a move ran doesn't prune that move's marks", async () => {
     coverage();
     // The old list reads the pins before REF_A is pinned, and its answer
     // comes only after a move of REF_A has failed part way.
     let answerPins;
-    mockApi.getPins.mockImplementationOnce(
-      () => new Promise((resolve) => (answerPins = resolve))
-    );
+    mockApi.getPins.mockImplementationOnce(() => new Promise((resolve) => (answerPins = resolve)));
     const oldList = service.listPinnedUploads();
     await flush();
     mockApi.reuploadPinned.mockResolvedValueOnce(
@@ -438,6 +530,19 @@ describe('moves that were not confirmed', () => {
     await flush();
     answerPins(ok({ references: [REF_B] }));
     await oldList;
+    expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+  });
+
+  test("a list read from start to answer inside one move doesn't prune its marks", async () => {
+    coverage();
+    // The move of REF_A has marked it and its PUT is still out when the list
+    // is asked for and when it answers: no move started in between, so only
+    // the move still running keeps the list from pruning REF_A's mark.
+    mockApi.reuploadPinned.mockImplementation(() => new Promise(() => {}));
+    await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+    await flush();
+    mockApi.getPins.mockResolvedValueOnce(ok({ references: [REF_B] }));
+    expect(await undelivered()).toEqual({ [REF_B]: [] });
     expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
   });
 
@@ -463,6 +568,162 @@ describe('moves that were not confirmed', () => {
     const kept = asides().map((name) => fs.readFileSync(path.join(mockUserData, name), 'utf-8'));
     expect(kept.sort()).toEqual(['{also not json', '{not json']);
     for (const name of asides()) fs.rmSync(path.join(mockUserData, name));
+  });
+
+  describe('a record that cannot be saved or read (#1521)', () => {
+    const fileError = (code) => Object.assign(new Error(code), { code });
+    afterEach(() => jest.restoreAllMocks());
+
+    test('a move whose mark cannot be saved sends no PUT, and says why', async () => {
+      coverage();
+      jest.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+        throw fileError('ENOSPC');
+      });
+      await service.startMove({ references: [REF_A, REF_B], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+      const status = await service.getMoveStatus();
+      expect(status.items.map((item) => item.state)).toEqual(['failed', 'failed']);
+      expect(status.items[0].error).toContain("couldn't save a record of this move");
+      // Nothing counts as marked that the file doesn't hold.
+      expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
+
+      // The retry saves its mark before its PUT, though the failed one was
+      // once in memory: the record as the PUT went out.
+      let atPut = null;
+      mockApi.reuploadPinned.mockImplementation(async ({ reference }) => {
+        try {
+          atPut = JSON.parse(fs.readFileSync(MARKS_FILE, 'utf-8')).uploads[reference];
+        } catch (err) {
+          atPut = err;
+        }
+        return fail(500, 're-upload failed: 1 of 9 chunks not pushed');
+      });
+      await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).toHaveBeenCalledTimes(1);
+      expect(atPut).toEqual([{ batchId: BATCH_NEW, nodes: [NODE_BUNDLED] }]);
+      service._resetForTest();
+      expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+    });
+
+    test('a retry saves its mark again, though it is kept, before its PUT', async () => {
+      coverage();
+      mockApi.reuploadPinned.mockResolvedValue(fail(500));
+      await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+      await flush();
+      // The file goes while the mark is kept, and can't be written again.
+      fs.rmSync(MARKS_FILE);
+      jest.spyOn(fs, 'writeFileSync').mockImplementationOnce(() => {
+        throw fileError('ENOSPC');
+      });
+      mockApi.reuploadPinned.mockClear();
+      await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+      expect((await service.getMoveStatus()).items[0].error).toContain(
+        "couldn't save a record of this move"
+      );
+    });
+
+    test('a profile folder that cannot be found is no record, and no save', async () => {
+      coverage();
+      mockApi.reuploadPinned.mockResolvedValue(fail(500));
+      await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+      await flush();
+      service._resetForTest();
+      const lost = () => {
+        throw fileError('ENOTDIR');
+      };
+
+      // Not found when the record is read: the list fails, a move sends
+      // no PUT.
+      mockGetPath.mockImplementation(lost);
+      await expect(service.listPinnedUploads()).rejects.toThrow(
+        "Freedom couldn't read its record of moves that didn't finish."
+      );
+      mockApi.reuploadPinned.mockClear();
+      await service.startMove({ references: [REF_B], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+      // It says the record couldn't be read, not that the disk is full.
+      const unread = (await service.getMoveStatus()).items[0].error;
+      expect(unread).toContain("couldn't read its record of moves that didn't finish");
+      expect(unread).not.toContain('free space');
+
+      // Found for the read, not for the save: no PUT, and the file keeps
+      // only what it had.
+      mockGetPath.mockReset();
+      mockGetPath.mockImplementationOnce(() => mockUserData).mockImplementation(lost);
+      await service.startMove({ references: [REF_B], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+      const noFolder = (await service.getMoveStatus()).items[0].error;
+      expect(noFolder).toContain("couldn't find the profile folder");
+      expect(noFolder).not.toContain('free space');
+      expect(Object.keys(JSON.parse(fs.readFileSync(MARKS_FILE, 'utf-8')).uploads)).toEqual([
+        REF_A,
+      ]);
+
+      mockGetPath.mockImplementation(() => mockUserData);
+      expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+    });
+
+    test('an unreadable record that cannot be set aside is kept, not written over', async () => {
+      coverage();
+      fs.writeFileSync(MARKS_FILE, '{not json');
+      service._resetForTest();
+      const rename = fs.renameSync;
+      const spy = jest.spyOn(fs, 'renameSync').mockImplementation((from, to, ...rest) => {
+        if (String(to).includes('.corrupt-')) throw fileError('EACCES');
+        return rename(from, to, ...rest);
+      });
+      await expect(service.listPinnedUploads()).rejects.toThrow(
+        "Freedom couldn't read its record of moves that didn't finish."
+      );
+      await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+      expect(fs.readFileSync(MARKS_FILE, 'utf-8')).toBe('{not json');
+
+      // Once it can be, it is, and the record starts empty.
+      spy.mockRestore();
+      expect(await undelivered()).toEqual({ [REF_A]: [], [REF_B]: [] });
+      const asides = fs
+        .readdirSync(mockUserData)
+        .filter((name) => name.startsWith('swarm-unconfirmed-moves.json.corrupt-'));
+      expect(asides).toHaveLength(1);
+      for (const name of asides) fs.rmSync(path.join(mockUserData, name));
+    });
+
+    test('a record that cannot be read fails the list, and is read again next time', async () => {
+      coverage();
+      mockApi.reuploadPinned.mockResolvedValue(fail(500));
+      await service.startMove({ references: [REF_A], batchId: BATCH_NEW });
+      await flush();
+      service._resetForTest();
+
+      const read = fs.readFileSync;
+      const spy = jest.spyOn(fs, 'readFileSync').mockImplementation((file, ...rest) => {
+        if (file === MARKS_FILE) throw fileError('EIO');
+        return read(file, ...rest);
+      });
+      await expect(service.listPinnedUploads()).rejects.toThrow(
+        "Freedom couldn't read its record of moves that didn't finish."
+      );
+      // A move can't record its mark either, so it starts no PUT, and the
+      // file keeps the mark it couldn't read.
+      mockApi.reuploadPinned.mockClear();
+      await service.startMove({ references: [REF_B], batchId: BATCH_NEW });
+      await flush();
+      expect(mockApi.reuploadPinned).not.toHaveBeenCalled();
+      const error = (await service.getMoveStatus()).items[0].error;
+      expect(error).toContain("couldn't read its record of moves that didn't finish");
+      expect(error).not.toContain('free space');
+
+      spy.mockRestore();
+      expect(await undelivered()).toEqual({ [REF_A]: [BATCH_NEW], [REF_B]: [] });
+    });
   });
 
   test('a temp file a killed save left behind is removed on the next start', async () => {
@@ -628,5 +889,18 @@ describe('IPC', () => {
       ok: false,
       error: 'Pick a batch to move them to.',
     });
+  });
+
+  test("a move over IPC that doesn't say which move its list was read after is out of date (#1522)", async () => {
+    service.registerRestampIpc();
+    await expect(
+      ipcHandlers['swarm:move-uploads']({}, { references: [REF_A], batchId: BATCH_NEW })
+    ).resolves.toMatchObject({ ok: false, stale: true });
+    await expect(
+      ipcHandlers['swarm:move-uploads'](
+        {},
+        { references: [REF_A], batchId: BATCH_NEW, seenMove: 0 }
+      )
+    ).resolves.toMatchObject({ ok: true });
   });
 });
