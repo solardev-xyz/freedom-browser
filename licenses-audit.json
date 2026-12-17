@@ -826,7 +826,7 @@
     },
     {
       "name": "@earendil-works/pi-coding-agent",
-      "version": "1.0.2",
+      "version": "1.10.0",
       "type": "direct",
       "scope": "runtime",
       "source": {
@@ -847,7 +847,7 @@
       "issues": [
         {
           "kind": "note",
-          "details": "Exact pin at the qualified version. The package ships no licence file of its own; its package.json declares MIT, as do its @earendil-works/* siblings (pi-agent-core, pi-ai, pi-codemode, pi-mcp, pi-telemetry, pi-tui, chord), all 1.0.2. It pulls in the model provider SDKs openai and @google/genai (Apache-2.0), @anthropic-ai/sdk (MIT) and @aws-sdk/client-bedrock-runtime with its @aws-sdk/* and @smithy/* helpers (Apache-2.0); none ships a NOTICE file. package.json overrides its exact undici pin to ^8.12.3.",
+          "details": "Exact pin at the qualified version. The package ships no licence file of its own; its package.json declares MIT, as do its @earendil-works/* siblings (pi-agent-core, pi-ai, pi-codemode, pi-mcp, pi-schema, pi-telemetry, pi-tui), all 1.10.0; pi-mcp and pi-schema carry the MIT texts of the code they vendor in THIRD_PARTY_NOTICES/. It pulls in the model provider SDKs openai and @google/genai (Apache-2.0), @anthropic-ai/sdk (MIT) and @aws-sdk/client-bedrock-runtime with its @aws-sdk/* and @smithy/* helpers (Apache-2.0), and the terminal Mermaid renderer lovely-mermaid (Apache-2.0); none ships a NOTICE file. package.json overrides its exact minimatch pin to ^11.0.13.",
           "recommended_fix": null
         }
       ]

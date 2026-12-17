@@ -32,6 +32,23 @@ The **optional local dictation notices** in
 CLI. Selecting local dictation downloads only the checksum-pinned multilingual
 Whisper Base model (MIT), with the same notices. No npm dependency was added.
 
+## Pi 1.10.0 addendum (2026-12-17)
+
+`@earendil-works/pi-coding-agent` 1.5.0 → 1.10.0 moves its `@earendil-works/*`
+siblings with it (pi-agent-core, pi-ai, pi-codemode, pi-mcp, pi-schema,
+pi-telemetry, pi-tui), all still MIT. pi-mcp and pi-schema rename their
+bundled `LICENSES/` folder to `THIRD_PARTY_NOTICES/`; the MCP TypeScript SDK
+and TypeBox MIT texts in it are unchanged. Pi's terminal Mermaid renderer
+`grok-mermaid` 0.2.3 is replaced by `lovely-mermaid` 0.3.3 from the same
+author, Apache-2.0 with the same LICENSE and copyright lines and no NOTICE file.
+`@google/genai` 2.21.0 → 3.6.1 and `openai` 7.19.0 → 7.59.0 stay Apache-2.0
+without NOTICE files. `standardwebhooks` 1.4.2 (MIT) bundles its own base64 and
+SHA-256 code, so `fast-sha256` 1.3.0 (`Unlicense`) and `@stablelib/base64`
+1.0.1 (MIT) leave the tree. The remaining moves are patch releases of
+`@aws-sdk/*`/`@smithy/*` (Apache-2.0), `cross-spawn` 7.1.2, `bowser` and
+`@babel/runtime` (MIT). This is a scoped addendum, not a re-derivation of the
+release-wide counts below.
+
 ## DCAP 0.7.5 addendum (2026-12-17)
 
 `@phala/dcap-qvl` 0.7.1 → 0.7.5 keeps Apache-2.0 in `package.json` and still
