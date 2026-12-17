@@ -109,15 +109,34 @@ const waitForPeers = (locator, label) =>
     })
     .toBeGreaterThan(PEER_TARGET);
 
+// Diagnostics read after a failure (the ENS outcome lines below, the IPFS
+// evidence in afterEach) are bounded: if the app is wedged, which is one way
+// a navigation stalls, the read gives up instead of hanging until the test's
+// overall timeout and losing the original assertion error with it.
+const EVIDENCE_TIMEOUT_MS = 10_000;
+
+const withTimeout = (promise, label) => {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out`)), EVIDENCE_TIMEOUT_MS);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+};
+
 // When a name never reaches its transport, say what the resolver decided, so
-// a failure reads as "the public RPC quorum disagreed or timed out" (the
-// browser failing closed on upstream evidence, #1543) or as "the resolver
-// answered and navigation still failed" (a Freedom bug) without opening the
-// trace. The outcome lines are main.log's `[ens] method=<m> name=<name> ...
-// outcome=<O>`; nothing here changes what the assertion accepts.
+// a failure reads as "the public RPC quorum disagreed or every method failed"
+// or as "the resolver answered and navigation still failed" without opening
+// the trace. The outcome lines are main.log's `[ens] method=<m> name=<name>
+// ... outcome=<O>`; nothing here changes what the assertion accepts.
 const ensOutcomeLines = async (electronApp, name) => {
   try {
-    const userData = await electronApp.evaluate(() => process.env.FREEDOM_TEST_USER_DATA);
+    const userData = await withTimeout(
+      electronApp.evaluate(() => process.env.FREEDOM_TEST_USER_DATA),
+      'reading FREEDOM_TEST_USER_DATA'
+    );
+    // logger.js appends info lines off the main thread; give the last ones
+    // a moment to land before reading (same wait as collectIpfsEvidence).
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
     const mainLog = fs.readFileSync(path.join(userData, 'logs', 'main.log'), 'utf8');
     const needle = ` name=${name} `;
     return mainLog
@@ -140,7 +159,9 @@ const expectNameResolved = async (electronApp, input, name, pattern) => {
     if (!last) verdict = 'the resolver logged no outcome for this name';
     else if (last === 'CONFLICT')
       verdict =
-        'the public RPC quorum disagreed, so the browser failed closed (upstream, not a resolver bug)';
+        'the RPC quorum disagreed, so the browser failed closed. Check main.log (attached) ' +
+        'for which endpoints answered what: either they really gave different answers, or the ' +
+        'classifier counted an endpoint refusal or error as a vote (the #1543 cause, a resolver bug)';
     else if (last === 'ERROR') verdict = 'every resolution method failed (no usable RPC answer)';
     else
       verdict = `the resolver answered (${last}) yet the address bar never reached the transport`;
@@ -219,16 +240,7 @@ const waitForWebviewCondition = (window, snippet, message) =>
 //   - main.log: the whole main-process log, for anything the filter misses.
 // Every read is best-effort and bounded, so collecting evidence can neither
 // hang the teardown nor replace the test's own failure.
-const EVIDENCE_TIMEOUT_MS = 10_000;
 const IPFS_LOG_LINE = /\bipfs\b|\bipns\b|freedom-ipfs/i;
-
-const withTimeout = (promise, label) => {
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${label} timed out`)), EVIDENCE_TIMEOUT_MS);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-};
 
 const collectIpfsEvidence = async ({ electronApp, window }, testInfo) => {
   const problems = [];
