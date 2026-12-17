@@ -1,7 +1,7 @@
 # Codemode and connected MCP services
 
 Developed on `experiment/agent-codemode-mcp`, integrated into
-`feature/freedom-automation-kernel`, and qualified with Pi 1.5.0. These are capabilities of the
+`feature/freedom-automation-kernel`, qualified with Pi 1.5.0 and requalified with Pi 1.10.0. These are capabilities of the
 embedded Freedom Agent runtime, without another model-provider requirement.
 
 ## Using it
@@ -72,6 +72,20 @@ only session-owned tool lookup and custom-entry storage. It does not enable Pi's
 filesystem resource loader. The QuickJS worker has no Node, filesystem or network
 APIs. `models` globals are disabled; all external work goes through the same
 Freedom tools available outside codemode.
+
+Since Pi 1.10 the tools scripts can call are listed in a `codemode` system
+prompt section, which Pi's codemode extension writes from a `before_agent_start`
+hook, rather than in the codemode tool's description. Freedom runs no Pi
+extensions, so `pi-codemode.js` gives the extension a host that captures that
+hook and calls it once per session: Freedom fixes a session's tools when it
+creates it and registers no pending namespaces, so the section cannot change
+afterwards. Pi sessions get the section in their system prompt; the Claude CLI,
+which receives Freedom's tools over MCP, gets it appended to the codemode tool's
+description. The host refuses any other Pi hook, so a future Pi that adds one
+fails qualification instead of silently changing what the model sees. Freedom
+keeps Pi 1.5's 3,000-token budget for declarations in the section (Pi 1.10
+defaults to names only) and drops the line pointing at Pi's documentation by
+its install path, which the agent cannot read.
 
 A per-session queue allows known project/attachment readers to overlap, while
 preserving ordering of browser calls and writes even inside `Promise.all`. Writes

@@ -446,7 +446,7 @@
   "dependencies": {
     "@adraffy/ens-normalize": "^1.11.1",
     "@corpus-core/colibri-stateless": "3.0.3",
-    "@earendil-works/pi-coding-agent": "1.5.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "@ensdomains/content-hash": "^3.0.0",
     "@ethersphere/bee-js": "^14.0.0",
     "@ghostery/adblocker": "^2.18.1",
@@ -471,12 +471,7 @@
   },
   "overrides": {
     "@earendil-works/pi-coding-agent": {
-      "cross-spawn": "^7.1.2",
-      "minimatch": "^11.0.13",
-      "undici": "^8.12.3"
-    },
-    "@earendil-works/pi-mcp": {
-      "cross-spawn": "^7.1.2"
+      "minimatch": "^11.0.13"
     },
     "@ledgerhq/domain-service": {
       "axios": "^1.20.0"

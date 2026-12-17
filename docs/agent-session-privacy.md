@@ -76,6 +76,15 @@ retention or training terms. Models from those labs routed through OpenRouter
 still show the applicable routing protection.
 Refresh existing catalogs to obtain newly exposed provider capability metadata.
 
+Freedom keeps conversation state on the device for direct Anthropic API
+connections. Pi 1.10 asks `api.anthropic.com` to hold each conversation in a
+server-side message thread and send later turns as continuations. Freedom turns
+that off for every Pi request it makes (main agent, helpers and classifiers),
+so each request carries the whole visible conversation and no `thread` field,
+as with Pi 1.5. This does not change Anthropic's API data policy, which still
+governs what it retains. The Claude subscription path runs the Claude CLI,
+which manages its own requests.
+
 ### Request-bound checks (2026-10-06)
 
 NEAR chat completions now obtain fresh CPU evidence **before each inference
