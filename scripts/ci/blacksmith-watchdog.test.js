@@ -18,6 +18,10 @@ const {
   REQUEST_TIMEOUT_MS,
   SLOWEST_FORCE_CANCEL_MS,
   HARD_STOP_MS,
+  hardStopFor,
+  parseMaxWait,
+  slowestForceCancelFor,
+  unfinished,
 } = require('./blacksmith-watchdog');
 
 const MIN = 60 * 1000;
@@ -256,6 +260,154 @@ describe('watch', () => {
     await expect(run(h, { maxWaitMs: 16 * MIN })).resolves.toEqual({ outcome: 'deadline' });
     expect(cancels(h)).toEqual([]);
     expect(h.now() - T0).toBeLessThanOrEqual(16 * MIN + 30 * 1000);
+  });
+});
+
+// release.yml's watchdog: `smoke-mac-arm64` may be stuck, but the run also
+// builds and signs every other platform, so a cancel waits until the jobs
+// named in WAIT_FOR_JOBS have all completed.
+describe('watch with WAIT_FOR_JOBS', () => {
+  const SMOKE = 'smoke-mac-arm64';
+  const WAIT_FOR = ['linux', 'windows-x64', 'smoke-windows-x64'];
+  const smoke = (overrides) => job(SMOKE, { labels: ['blacksmith-6vcpu-macos-15'], ...overrides });
+  const done = (name) => job(name, { status: 'completed', runner_name: 'gh', labels: [] });
+  const busy = (name) => job(name, { status: 'in_progress', runner_name: 'gh', labels: [] });
+  const releaseRun = (h, opts = {}) =>
+    run(h, { watched: [SMOKE], waitFor: WAIT_FOR, maxWaitMs: 240 * MIN, ...opts });
+
+  it('matches a job by name or as a matrix leg, and counts an unlisted one as unfinished', () => {
+    expect(unfinished([done('linux-x64'), done('linux-arm64')], ['linux'])).toEqual([]);
+    expect(unfinished([done('linux-x64'), busy('linux-arm64')], ['linux'])).toEqual(['linux']);
+    // `windows-x64` is not a leg of `linux`, and `smoke-windows-x64-…` is not
+    // a leg of `windows-x64`'s prefix match the other way round.
+    expect(unfinished([done('windows-x64')], ['windows-x64', 'smoke-windows-x64'])).toEqual([
+      'smoke-windows-x64',
+    ]);
+    expect(unfinished([busy('smoke-windows-x64-installer')], ['windows-x64'])).toEqual([
+      'windows-x64',
+    ]);
+    // A matrix job skipped before it expanded keeps its bare prefix.
+    expect(
+      unfinished([done('smoke-windows-x64-'), done('windows-x64')], ['smoke-windows-x64'])
+    ).toEqual([]);
+    expect(unfinished([], ['mac-arm64'])).toEqual(['mac-arm64']);
+    expect(unfinished([done('smoke-mac-arm64')], ['mac-arm64'])).toEqual(['mac-arm64']);
+  });
+
+  it('keeps a stuck job queued while other builds run, then cancels once they finish', async () => {
+    // Stuck from minute 10; Linux done at 30, Windows at 70, its smoke
+    // jobs listed at 71 (after their `needs`) and done at 110.
+    const h = harness((t) => [
+      smoke(),
+      t < 30 * MIN ? busy('linux-x64') : done('linux-x64'),
+      t < 30 * MIN ? busy('linux-arm64') : done('linux-arm64'),
+      t < 70 * MIN ? busy('windows-x64') : done('windows-x64'),
+      ...(t < 71 * MIN
+        ? []
+        : t < 110 * MIN
+          ? [busy('smoke-windows-x64-installer'), busy('smoke-windows-x64-portable')]
+          : [done('smoke-windows-x64-installer'), done('smoke-windows-x64-portable')]),
+    ]);
+    let cancelledAt = null;
+    const api = h.api;
+    h.api = jest.fn(async (method, route) => {
+      if (method === 'POST' && cancelledAt === null) cancelledAt = h.now() - T0;
+      return api(method, route);
+    });
+    await expect(releaseRun(h)).resolves.toEqual({ outcome: 'cancelled', stuck: [SMOKE] });
+    // Not while anything ran, and on the second poll that found it all done.
+    expect(cancelledAt).toBeGreaterThanOrEqual(110 * MIN + 30 * 1000);
+    expect(cancelledAt).toBeLessThan(112 * MIN);
+    expect(cancels(h)[0]).toBe('POST actions/runs/42/cancel');
+  });
+
+  it('does not cancel on the gap between a build finishing and its smoke job being listed', async () => {
+    // Windows finishes at 20 min; its smoke jobs only appear at 20.5 min.
+    // A single poll in between sees every listed job complete, but
+    // `smoke-windows-x64` is not listed yet, so it is still unfinished.
+    const h = harness((t) => [
+      smoke(),
+      done('linux-x64'),
+      t < 20 * MIN ? busy('windows-x64') : done('windows-x64'),
+      ...(t < 20.5 * MIN ? [] : [busy('smoke-windows-x64-installer')]),
+    ]);
+    await expect(releaseRun(h, { maxWaitMs: 60 * MIN })).resolves.toEqual({
+      outcome: 'deadline',
+    });
+    expect(cancels(h)).toEqual([]);
+  });
+
+  it('cancels at once, as before, when the other jobs were already done', async () => {
+    const h = harness(() => [
+      smoke(),
+      done('linux-x64'),
+      done('windows-x64'),
+      done('smoke-windows-x64-installer'),
+    ]);
+    await expect(releaseRun(h)).resolves.toEqual({ outcome: 'cancelled', stuck: [SMOKE] });
+    // Stuck at 10 min; the others had settled long before.
+    expect(h.now() - T0).toBeLessThan(10 * MIN + 30 * 1000 + CANCEL_GRACE_MS + 1);
+  });
+
+  it('exits without cancelling when the stuck job gets a runner while others run', async () => {
+    const h = harness((t) => [
+      t < 25 * MIN ? smoke() : smoke({ status: 'in_progress', runner_name: 'blacksmith-1' }),
+      busy('linux-x64'),
+      busy('windows-x64'),
+    ]);
+    await expect(releaseRun(h)).resolves.toEqual({ outcome: 'all-started' });
+    expect(cancels(h)).toEqual([]);
+    expect(h.now() - T0).toBeLessThan(26 * MIN);
+  });
+
+  it('exits at once on a healthy run, whatever else is still building', async () => {
+    const h = harness(() => [
+      smoke({ status: 'in_progress', runner_name: 'blacksmith-1' }),
+      busy('linux-x64'),
+      busy('windows-x64'),
+    ]);
+    await expect(releaseRun(h)).resolves.toEqual({ outcome: 'all-started' });
+    expect(cancels(h)).toEqual([]);
+    expect(h.now()).toBe(T0);
+  });
+
+  it('gives up quietly at its deadline when another job never finishes', async () => {
+    const h = harness(() => [smoke(), busy('linux-x64'), done('windows-x64')]);
+    await expect(releaseRun(h)).resolves.toEqual({ outcome: 'deadline' });
+    expect(cancels(h)).toEqual([]);
+    expect(h.now() - T0).toBeLessThanOrEqual(240 * MIN);
+  });
+
+  it('needs two good listings in a row: an API error in between starts the count again', async () => {
+    let calls = 0;
+    const h = harness(() => {
+      calls += 1;
+      // Every second listing fails, so two good ones are never adjacent.
+      if (calls % 2 === 0) throw new Error('HTTP 502');
+      return [smoke(), done('linux-x64'), done('windows-x64'), done('smoke-windows-x64-a')];
+    });
+    await expect(releaseRun(h, { maxWaitMs: 30 * MIN })).resolves.toEqual({
+      outcome: 'deadline',
+    });
+    expect(cancels(h)).toEqual([]);
+  });
+});
+
+describe('MAX_WAIT_MINUTES', () => {
+  it('reads a positive number of minutes and keeps the default otherwise', () => {
+    expect(parseMaxWait('240')).toBe(240 * MIN);
+    expect(parseMaxWait(' 30 ')).toBe(30 * MIN);
+    for (const bad of [undefined, '', '0', '-5', 'soon', 'NaN']) {
+      expect([bad, parseMaxWait(bad)]).toEqual([bad, MAX_WAIT_MS]);
+    }
+  });
+
+  it('moves the slowest force-cancel and the hard stop with it', () => {
+    expect(slowestForceCancelFor(MAX_WAIT_MS)).toBe(SLOWEST_FORCE_CANCEL_MS);
+    expect(hardStopFor(MAX_WAIT_MS)).toBe(HARD_STOP_MS);
+    const long = 240 * MIN;
+    expect(slowestForceCancelFor(long)).toBe(long + CANCEL_GRACE_MS + 4 * REQUEST_TIMEOUT_MS);
+    expect(hardStopFor(long)).toBeGreaterThan(slowestForceCancelFor(long));
   });
 });
 
