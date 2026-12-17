@@ -1,7 +1,7 @@
 {
   "project_license": "MPL-2.0",
-  "generated_at": "2026-10-31T00:00:00.000Z",
-  "audit_baseline": "0.8.8",
+  "generated_at": "2026-12-17T00:00:00.000Z",
+  "audit_baseline": "0.8.9-rc.1",
   "notes": "Regenerated for the 0.8.5 release. The 2026-08-19 revision of this file described a pre-0.8.5 tree (electron 39.2.7, ant v0.5.21, libradicle 0.3.0, no Myotis, no Arti) and reported zero copyleft dependencies, which was already untrue. Bundled-component inventory is derived from package.json build.extraResources and src/renderer/vendor/; licenses-audit.test.js fails if this file drifts from either.",
   "distribution_model": {
     "packaging": "electron-builder",
@@ -12,7 +12,9 @@
       "better-sqlite3",
       "freedom_ipfs_native.node",
       "libradicle.node",
-      "myotis-node.node"
+      "myotis-node.node",
+      "usb_bindings.node (usb, statically links LGPL-2.1-or-later libusb 1.0.26)",
+      "HID.node, HID_hidraw.node (node-hid, compiles in hidapi under its BSD arm)"
     ],
     "external_binaries": ["antd", "arti", "myotis-supervisor", "whisper-cli"],
     "vendored_renderer_bundles": [
@@ -474,7 +476,7 @@
     },
     {
       "name": "@ensdomains/content-hash",
-      "version": "3.1.1",
+      "version": "3.2.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/ensdomains/content-hash" },
@@ -508,7 +510,7 @@
     },
     {
       "name": "@ethersphere/bee-js",
-      "version": "13.2.0",
+      "version": "14.0.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/ethersphere/bee-js" },
@@ -525,7 +527,7 @@
     },
     {
       "name": "@ledgerhq/hw-app-eth",
-      "version": "7.11.1",
+      "version": "7.15.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/LedgerHQ/ledger-live" },
@@ -576,7 +578,7 @@
     },
     {
       "name": "@safe-global/protocol-kit",
-      "version": "8.0.11",
+      "version": "8.0.13",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/safe-global/safe-core-sdk" },
@@ -593,7 +595,7 @@
     },
     {
       "name": "@scure/bip39",
-      "version": "2.4.0",
+      "version": "2.5.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/paulmillr/scure-bip39" },
@@ -610,41 +612,53 @@
     },
     {
       "name": "@x402/core",
-      "version": "2.29.0",
+      "version": "2.34.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/x402-foundation/x402" },
       "license": {
         "spdx": ["Apache-2.0"],
         "raw": "Apache-2.0",
-        "license_files": ["LICENSE"],
+        "license_files": ["LICENSE", "NOTICE"],
         "notice_required": true
       },
       "bundled_with_app": true,
       "linking_or_integration": "js-import",
-      "risk": "green",
-      "issues": []
+      "risk": "yellow",
+      "issues": [
+        {
+          "kind": "notice",
+          "details": "Ships a NOTICE file (Copyright 2026 x402 Foundation), as it already did at 2.29.0, the version 0.8.8 shipped. Apache-2.0 section 4(d) requires reproducing it; NOTICES does since the 0.8.9-rc.1 re-derivation, which found the gap. The file is packed into app.asar unchanged. Re-read it on every bump.",
+          "recommended_fix": null
+        }
+      ]
     },
     {
       "name": "@x402/evm",
-      "version": "2.29.0",
+      "version": "2.34.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/x402-foundation/x402" },
       "license": {
         "spdx": ["Apache-2.0"],
         "raw": "Apache-2.0",
-        "license_files": ["LICENSE"],
+        "license_files": ["LICENSE", "NOTICE"],
         "notice_required": true
       },
       "bundled_with_app": true,
       "linking_or_integration": "js-import",
-      "risk": "green",
-      "issues": []
+      "risk": "yellow",
+      "issues": [
+        {
+          "kind": "notice",
+          "details": "Ships a NOTICE file, unchanged since 2.29.0: the x402 Foundation copyright plus a section crediting the x402r team for the auth-capture scheme and stating that it incorporates code from @agentokratia/x402-escrow (MIT). Apache-2.0 section 4(d) requires reproducing it; NOTICES does since the 0.8.9-rc.1 re-derivation, which found the gap. Re-read it on every bump.",
+          "recommended_fix": null
+        }
+      ]
     },
     {
       "name": "micro-key-producer",
-      "version": "0.10.2",
+      "version": "0.11.0",
       "type": "direct",
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/paulmillr/micro-key-producer" },
@@ -814,19 +828,48 @@
       "scope": "runtime",
       "source": { "ecosystem": "npm", "url": "https://github.com/node-hid/node-hid" },
       "license": {
-        "spdx": ["MIT", "X11"],
-        "raw": "(MIT OR X11)",
-        "license_files": ["LICENSE.md"],
+        "spdx": ["MIT", "X11", "BSD-3-Clause"],
+        "raw": "(MIT OR X11); HID.node and HID_hidraw.node compile in hidapi, offered under GPL-3.0, BSD-3-Clause or the original HIDAPI licence, used under BSD-3-Clause",
+        "license_files": ["LICENSE.md", "hidapi/LICENSE-bsd.txt"],
         "notice_required": false
       },
       "bundled_with_app": true,
       "linking_or_integration": "native-addon",
       "risk": "green",
-      "issues": []
+      "issues": [
+        {
+          "kind": "note",
+          "details": "hidapi's licence choice is upstream's (hidapi/LICENSE.txt); Freedom takes the BSD arm, whose text ships in app.asar.unpacked/node_modules/node-hid/hidapi/LICENSE-bsd.txt. On Linux HID.node links the system libusb dynamically, so no libusb ships through node-hid.",
+          "recommended_fix": null
+        }
+      ]
+    },
+    {
+      "name": "usb",
+      "version": "2.9.0",
+      "type": "transitive",
+      "scope": "runtime",
+      "source": { "ecosystem": "npm", "url": "https://github.com/node-usb/node-usb" },
+      "license": {
+        "spdx": ["MIT", "LGPL-2.1-or-later"],
+        "raw": "MIT (binding, Copyright (c) 2012 Nonolith Labs, LLC); the native addon statically links libusb 1.0.26 (LGPL-2.1-or-later), built from the copy in node_modules/usb/libusb/",
+        "license_files": ["LICENSE", "libusb/COPYING"],
+        "notice_required": true
+      },
+      "bundled_with_app": true,
+      "linking_or_integration": "native-addon",
+      "risk": "orange",
+      "issues": [
+        {
+          "kind": "copyleft",
+          "details": "Reached through @ledgerhq/hw-transport-node-hid (its listenDevices hotplug watcher) and in the tree since at least v0.8.5, but unrecorded until the 0.8.9-rc.1 re-derivation: the licence field says MIT and licenses-audit.test.js does not read inside packages. binding.gyp builds libusb.gypi's static_library unless use_system_libusb is set, and every shipped prebuild carries it: Linux x64 and arm64 have no dynamic libusb dependency, darwin-x64+arm64 links only IOKit and system libraries, and win32-x64 embeds libusb's core.c/io.c and imports no libusb DLL. electron-builder's smart unpack moves the whole usb package out of app.asar because it holds .node files, so the addon is a separate file in app.asar.unpacked/node_modules/usb/ (build/Release/usb_bindings.node and prebuilds/) and the complete libusb source and COPYING ship beside it under app.asar.unpacked/node_modules/usb/libusb/, and the binding source is public at https://github.com/node-usb/node-usb/tree/v2.9.0, so a user can rebuild the addon against a modified libusb and replace that one file. NOTICES names libusb, its licence and that route.",
+          "recommended_fix": "Maintainer to confirm that this meets LGPL-2.1 section 6, as decided for the AppImage runtime's libfuse, or stop shipping libusb statically. use_system_libusb does that only on Linux; the macOS and Windows prebuilds still link libusb statically and need their own decision (for example dropping usb there if the Ledger transport can do without its hotplug watcher)."
+        }
+      ]
     },
     {
       "name": "@earendil-works/pi-coding-agent",
-      "version": "1.0.2",
+      "version": "1.5.0",
       "type": "direct",
       "scope": "runtime",
       "source": {
@@ -847,7 +890,7 @@
       "issues": [
         {
           "kind": "note",
-          "details": "Exact pin at the qualified version. The package ships no licence file of its own; its package.json declares MIT, as do its @earendil-works/* siblings (pi-agent-core, pi-ai, pi-codemode, pi-mcp, pi-telemetry, pi-tui, chord), all 1.0.2. It pulls in the model provider SDKs openai and @google/genai (Apache-2.0), @anthropic-ai/sdk (MIT) and @aws-sdk/client-bedrock-runtime with its @aws-sdk/* and @smithy/* helpers (Apache-2.0); none ships a NOTICE file. package.json overrides its exact undici pin to ^8.12.3.",
+          "details": "Exact pin at the qualified version. The package ships no licence file of its own; its package.json declares MIT, as do its @earendil-works/* siblings (pi-agent-core, pi-ai, pi-codemode, pi-mcp, pi-schema, pi-telemetry, pi-tui), all 1.5.0; chord left the tree with 1.5.0. pi-schema vendors TypeBox and ships its MIT licence (LICENSES/typebox-LICENSE). dist/core/export-html/vendor/ carries highlight.js 11.9.0 (BSD-3-Clause), marked 18.0.11 and marked-cjk-friendly 0.1.2 (MIT), each with its licence banner. examples/, which holds a doomgeneric WebAssembly build, is a top-level example directory electron-builder never packs. It pulls in the model provider SDKs openai and @google/genai (Apache-2.0), @anthropic-ai/sdk (MIT) and @aws-sdk/client-bedrock-runtime with its @aws-sdk/* and @smithy/* helpers (Apache-2.0); none ships a NOTICE file. package.json overrides its undici pin to ^8.12.3, and its cross-spawn and minimatch to ^7.1.2 and ^11.0.13 (pi-mcp's cross-spawn too).",
           "recommended_fix": null
         }
       ]
@@ -882,7 +925,7 @@
     },
     {
       "name": "pdfjs-dist",
-      "version": "6.3.289",
+      "version": "6.5.438",
       "type": "direct",
       "scope": "runtime",
       "source": {
@@ -897,12 +940,17 @@
           "MIT",
           "CC0-1.0"
         ],
-        "raw": "Apache-2.0 (PDF.js); bundles PDFium's JBIG2 decoder (BSD-3-Clause), OpenJPEG (BSD-2-Clause), qcms and QuickJS (MIT), Adobe CMaps (BSD-3-Clause) and ICC profiles (CC0-1.0)",
+        "raw": "Apache-2.0 (PDF.js); bundles PDFium's JBIG2 decoder (BSD-3-Clause), OpenJPEG (BSD-2-Clause), qcms and QuickJS (MIT), Adobe CMaps (BSD-3-Clause) and ICC profiles (CC0-1.0); PDF.js's WebAssembly wrappers carry their own licence files (wasm/LICENSE_PDFJS_*)",
         "license_files": [
           "LICENSE",
           "wasm/LICENSE_JBIG2",
           "wasm/LICENSE_OPENJPEG",
           "wasm/LICENSE_QCMS",
+          "wasm/LICENSE_QUICKJS",
+          "wasm/LICENSE_PDFJS_JBIG2",
+          "wasm/LICENSE_PDFJS_OPENJPEG",
+          "wasm/LICENSE_PDFJS_QCMS",
+          "wasm/LICENSE_PDFJS_QUICKJS",
           "cmaps/LICENSE",
           "iccs/LICENSE"
         ],
@@ -921,27 +969,26 @@
     }
   ],
   "production_license_distribution": {
-    "unique_packages": 388,
+    "unique_packages": 383,
     "counts": {
-      "MIT": 254,
+      "MIT": 248,
       "Apache-2.0": 59,
-      "ISC": 24,
+      "ISC": 25,
       "BSD-3-Clause": 17,
       "MPL-2.0": 13,
       "LGPL-3.0-only": 4,
       "LGPL-3.0": 1,
       "Apache-2.0 OR MIT": 3,
-      "BlueOak-1.0.0": 3,
+      "BlueOak-1.0.0": 4,
       "0BSD": 3,
       "(MIT OR X11)": 1,
       "(MIT OR WTFPL)": 1,
       "(BSD-2-Clause OR MIT OR Apache-2.0)": 1,
       "(Zlib OR MIT OR Apache-2.0)": 1,
-      "BSD-2-Clause": 1,
       "Python-2.0": 1,
       "Unlicense": 1
     },
-    "method": "walk of package.json `dependencies` and `optionalDependencies` plus their transitive `dependencies`, `optionalDependencies` and `peerDependencies` in the installed tree, deduplicated by name@version. npm installs optional and auto-installed peer dependencies on a production install, so they ship in app.asar too: eight packages (@peculiar/*, asn1js, pvtsutils, pvutils, webcrypto-core, reached through gun's optional @peculiar/webcrypto) appear in no `dependencies` chain at all. Counted on a Linux x64 install, leaving out @napi-rs/canvas and its platform package, which npm installs but build.files excludes. Counts follow each package's declared licence field, so files a package bundles under another licence (pdfjs-dist's fonts) are recorded on its dependencies entry instead"
+    "method": "walk of package.json `dependencies` and `optionalDependencies` plus their transitive `dependencies`, `optionalDependencies` and `peerDependencies` in the installed tree, deduplicated by name@version. npm installs optional and auto-installed peer dependencies on a production install, so they ship in app.asar too: eight packages (@peculiar/*, asn1js, pvtsutils, pvutils, webcrypto-core, reached through gun's optional @peculiar/webcrypto) appear in no `dependencies` chain at all. Counted on a Linux x64 install, leaving out @napi-rs/canvas and its platform package, which npm installs but build.files excludes. Counts follow each package's declared licence field, so files a package bundles under another licence (pdfjs-dist's fonts, libusb in usb's addon, hidapi in node-hid's) are recorded on its dependencies entry instead. Re-derived for 0.8.9-rc.1 from an npm ci with Node 24.24.0 and npm 11.21.3; the same walk over a v0.8.8 install gives 388, the count 0.8.8 recorded"
   },
   "dev_dependencies_summary": {
     "risk_assessment": "Dev dependencies are not shipped with the application and do not affect the license of the distributed product. Notable: caniuse-lite is CC-BY-4.0 but is never distributed.",
@@ -1095,9 +1142,9 @@
     }
   ],
   "summary": {
-    "green": 381,
-    "yellow": 3,
-    "orange": 5,
+    "green": 373,
+    "yellow": 5,
+    "orange": 6,
     "red": 0,
     "unknown": 0
   },
@@ -1114,11 +1161,17 @@
       "component": "Liberation Sans 1.x (pdfjs-dist 6.3.289, standard_fonts/LiberationSans-*.ttf)",
       "details": "GPL-2.0 font files with Red Hat's font exception, which does not cover redistributing the fonts, came into app.asar with the agent's PDF processor, and the processor loaded them. pdfjs-dist's optional @napi-rs/canvas also packaged an unused Skia addon of about 37 MB per platform with unattributed native libraries.",
       "resolution": "Maintainer decision in #962: build.files leaves out pdfjs-dist's standard_fonts/ and node_modules/@napi-rs/, scripts/check-asar-contents.js fails a build that packs either, and the processor's standardFontDataUrl points at src/renderer/assets/pdf-fonts/, which carries unmodified Liberation Sans 2.1.5 (OFL-1.1) plus the two Foxit fonts it fetches."
+    },
+    {
+      "kind": "notice",
+      "component": "@x402/core and @x402/evm NOTICE files (2.29.0 in 0.8.8, 2.34.0 now)",
+      "details": "Both packages ship an Apache-2.0 NOTICE file, packed into app.asar, that NOTICES never reproduced. The 0.8.8 re-derivation looked for NOTICE files only in packages new to that release, and x402 was not.",
+      "resolution": "NOTICES reproduces both texts since the 0.8.9-rc.1 re-derivation, which read every production package directory for NOTICE files; these two are the only ones."
     }
   ],
   "verdict": {
     "status": "OK_TO_SHIP",
-    "message": "Compatible with distributing Freedom under MPL-2.0, provided NOTICES stays as written. No GPL/AGPL code ships: the unreferenced qrious bundle was removed in 0.8.5, and pdfjs-dist's GPL-2.0 Liberation Sans 1.x fonts are left out of the package in favour of OFL-licensed Liberation Sans 2.1.5 (#962). The weak copyleft that does ship is handled: MPL-2.0 packages are consumed unmodified and MPL-2.0 is Freedom's own license; the LGPL-3.0 OpenLV stack ships as one standalone, regenerable vendor bundle containing no Freedom code, which is what makes LGPL section 4 relinking possible."
+    "message": "Compatible with distributing Freedom under MPL-2.0, provided NOTICES stays as written. No GPL/AGPL code ships: the unreferenced qrious bundle was removed in 0.8.5, and pdfjs-dist's GPL-2.0 Liberation Sans 1.x fonts are left out of the package in favour of OFL-licensed Liberation Sans 2.1.5 (#962). The weak copyleft that does ship is handled: MPL-2.0 packages are consumed unmodified and MPL-2.0 is Freedom's own license; the LGPL-3.0 OpenLV stack ships as one standalone, regenerable vendor bundle containing no Freedom code, which is what makes LGPL section 4 relinking possible. LGPL-2.1 code ships in two places, each attributed in NOTICES with its source: libfuse in the Linux AppImage runtime (section 6 decided by the maintainer) and libusb in usb's native addon, a separately replaceable file whose libusb source ships in app.asar.unpacked (section 6 position open for the maintainer, see required_actions)."
   },
   "required_actions": [
     {
@@ -1130,6 +1183,16 @@
       "priority": "required",
       "action": "Reproduce Myotis's upstream NOTICE",
       "details": "Apache-2.0 section 4(d). Re-read https://github.com/VesperBats/myotis/blob/<tag>/NOTICE on every version bump and copy any change into NOTICES."
+    },
+    {
+      "priority": "required",
+      "action": "Reproduce the @x402/core and @x402/evm NOTICE files",
+      "details": "Apache-2.0 section 4(d). Re-read node_modules/@x402/{core,evm}/NOTICE on every @x402/* bump and copy any change into NOTICES; licenses-audit.test.js does not compare them."
+    },
+    {
+      "priority": "required",
+      "action": "Decide the LGPL-2.1 position for libusb in usb's native addon",
+      "details": "usb 2.9.0 (via @ledgerhq/hw-transport-node-hid) statically links libusb 1.0.26. The addon is a separate, replaceable file, the libusb source ships beside it in app.asar.unpacked and NOTICES names the route to rebuild it. Confirm that meets LGPL-2.1 section 6, as decided for the AppImage runtime's libfuse, or stop shipping libusb statically: use_system_libusb does that only on Linux, while the macOS and Windows prebuilds still link it statically and need their own decision. Re-check on every usb bump."
     },
     {
       "priority": "required",
