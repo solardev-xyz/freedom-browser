@@ -335,11 +335,14 @@ usb (node-usb, used by the Ledger hardware-wallet transport)
   The whole usb package ships unpacked, beside the application's
   `app.asar` in `app.asar.unpacked/node_modules/usb/`: the complete libusb
   source the addon is built from, with its licence text (COPYING), under
-  `libusb/`, and the addon itself as a separate file
-  (`build/Release/usb_bindings.node` and `prebuilds/`). To exercise your
-  LGPL rights, build node-usb 2.9.0
-  (https://github.com/node-usb/node-usb/tree/v2.9.0) against a modified
-  libusb and replace that file.
+  `libusb/`, and the addon itself as a separate file: the per-platform
+  prebuild under `prebuilds/<platform>-<arch>/`, plus
+  `build/Release/usb_bindings.node` in packages that carry one (not
+  every platform's does). The addon loader tries `build/Release/`
+  first, then `prebuilds/`. To exercise your LGPL rights, build node-usb
+  2.9.0 (https://github.com/node-usb/node-usb/tree/v2.9.0) against a
+  modified libusb and either replace the prebuild for your platform or
+  place the rebuilt addon in `build/Release/`.
 
 node-hid (used by the Ledger hardware-wallet transport)
   License: MIT OR X11

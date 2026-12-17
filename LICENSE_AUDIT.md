@@ -80,19 +80,19 @@ place; the new PDF renderer is unused by Freedom.
 
 ### Key Findings
 
-| Category                                                    | Count       | Status                                                             |
-| ----------------------------------------------------------- | ----------- | ------------------------------------------------------------------ |
-| Production npm packages (unique name@version)               | 381         | See distribution below                                             |
-| Dev npm dependencies                                        | not bundled | Do not affect the distributed product                              |
-| External binaries / native addons shipped in `resources/`   | 7           | Ant, freedom-ipfs, libradicle, Myotis, Arti, Codex Windows sandbox, whisper.cpp                        |
-| Vendored renderer bundles in `src/renderer/vendor/`         | 4           | OpenLV, highlight.js, marked, DOMPurify                            |
-| Strong copyleft (GPL/AGPL)                                  | 0           | Two found and removed — see below and #962                         |
-| GPL-3.0 ad-blocking data and scriptlets (`assets/adblock/`) | 2 files     | Shipped alongside, not combined — **decided** (Brave parity, #410) |
-| Weak copyleft (MPL-2.0)                                     | 13 packages | Compatible; MPL-2.0 is our own license                             |
-| Weak copyleft (LGPL-3.0)                                    | 5 packages  | Compatible via the isolated OpenLV bundle                          |
-| Weak copyleft (LGPL-2.1) in the Linux AppImage runtime      | 1 library   | Separate program, upstream source — **decided** (see below)        |
-| Weak copyleft (LGPL-2.1) linked into `usb`'s native addon   | 1 library   | Source ships in `app.asar.unpacked`, addon replaceable — **open** (below) |
-| Apache-2.0 `NOTICE` files reproduced in `NOTICES`           | 3 sources   | Myotis, `@x402/core`, `@x402/evm`                                  |
+| Category                                                    | Count       | Status                                                                           |
+| ----------------------------------------------------------- | ----------- | -------------------------------------------------------------------------------- |
+| Production npm packages (unique name@version)               | 381         | See distribution below                                                           |
+| Dev npm dependencies                                        | not bundled | Do not affect the distributed product                                            |
+| External binaries / native addons shipped in `resources/`   | 7           | Ant, freedom-ipfs, libradicle, Myotis, Arti, Codex Windows sandbox, whisper.cpp  |
+| Vendored renderer bundles in `src/renderer/vendor/`         | 4           | OpenLV, highlight.js, marked, DOMPurify                                          |
+| Strong copyleft (GPL/AGPL)                                  | 0           | Two found and removed — see below and #962                                       |
+| GPL-3.0 ad-blocking data and scriptlets (`assets/adblock/`) | 2 files     | Shipped alongside, not combined — **decided** (Brave parity, #410)               |
+| Weak copyleft (MPL-2.0)                                     | 13 packages | Compatible; MPL-2.0 is our own license                                           |
+| Weak copyleft (LGPL-3.0)                                    | 5 packages  | Compatible via the isolated OpenLV bundle                                        |
+| Weak copyleft (LGPL-2.1) in the Linux AppImage runtime      | 1 library   | Separate program, upstream source — **decided** (see below)                      |
+| Weak copyleft (LGPL-2.1) linked into `usb`'s native addon   | 1 library   | Source ships in `app.asar.unpacked`, addon replaceable — **decided** (see below) |
+| Apache-2.0 `NOTICE` files reproduced in `NOTICES`           | 3 sources   | Myotis, `@x402/core`, `@x402/evm`                                                |
 
 ### Resolved during this audit: a GPL-3.0 library was shipping
 
