@@ -260,7 +260,7 @@ MPL-2.0 in `LICENSE`.
 npm dependencies
   See package.json for the full list.
   Most use permissive licenses (MIT, ISC, BSD, Apache-2.0, 0BSD,
-  BlueOak-1.0.0, Python-2.0, Unlicense). The weak-copyleft ones are:
+  BlueOak-1.0.0, Python-2.0). The weak-copyleft ones are:
     MPL-2.0        @ghostery/adblocker and its @remusao/* helpers,
                    @ethereumjs/{rlp,tx,util}
     LGPL-3.0-only  @openlv/*, websocket-mqtt (both entries above)
