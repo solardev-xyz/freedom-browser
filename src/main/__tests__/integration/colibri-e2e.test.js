@@ -1,7 +1,7 @@
 /**
  * End-to-end battery for ENS resolution with Colibri in the shipped order.
  *
- * Colibri answers no name lookup (#1076): Colibri 3.0.3 runs a lookup's
+ * Colibri answers no name lookup (#1076): Colibri 3.2.4 runs a lookup's
  * `eth_call` on contract code from a public RPC, unchecked against the
  * proven code hash, so the shipped order (Myotis, Colibri, quorum) skips it
  * and the quorum answers, labelled as itself. This battery pins that against

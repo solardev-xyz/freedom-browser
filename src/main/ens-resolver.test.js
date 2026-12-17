@@ -3581,7 +3581,7 @@ describe('ens-resolver', () => {
     });
   });
 
-  // Colibri answers no name lookup (#1076). Colibri 3.0.3 runs a lookup's
+  // Colibri answers no name lookup (#1076). Colibri 3.2.4 runs a lookup's
   // `eth_call` on contract code from one of its public RPCs, unchecked
   // against the proven code hash, and proves nothing for a call that reads
   // no storage, so that RPC could choose the answer. An order that names

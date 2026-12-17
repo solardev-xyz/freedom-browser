@@ -100,11 +100,15 @@ Proofs still come from `mainnet1.colibri-proof.tech` and
 `gnosis.colibri-proof.tech`, respectively, and Colibri proof verification is
 mandatory. There is no reduced-threshold fallback to any prover or RPC server.
 
-Freedom pins Colibri 3.0.3 and advertises the installed verifier's encoded client
+Freedom pins Colibri 3.2.4 and advertises the installed verifier's encoded client
 version when requesting proofs. Its v3 proof format is incompatible with the
 older v2 format. [V3 fixtures and qualification](audits/evidence/colibri-v3-2026-09/README.md)
 cover both chains (captured on 3.0.0, re-validated on 3.0.1, 3.0.2 and 3.0.3); the WASM runtime
-remains mandatory.
+remains mandatory. On 3.2.4 the offline fixtures still verify, but a live
+recovery currently fails on 3.0.3 and 3.2.4 alike: the hosted provers now
+send a fresh client below 3.2.5 no sync data (upstream commit 9401bc54,
+2026-12-16), and the worker refuses the checkpointz bootstrap Colibri then
+asks for instead (see the evidence's 3.2.4 section).
 
 Each provider gets one vote for the exact requested slot/root only after an
 explicit finality endorsement. If its latest checkpoint has advanced, the
