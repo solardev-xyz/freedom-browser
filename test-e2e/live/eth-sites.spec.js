@@ -128,7 +128,9 @@ const withTimeout = (promise, label) => {
 // a failure reads as "the public RPC quorum disagreed or every method failed"
 // or as "the resolver answered and navigation still failed" without opening
 // the trace. The outcome lines are main.log's `[ens] method=<m> name=<name>
-// ... outcome=<O>`; nothing here changes what the assertion accepts.
+// ... outcome=<O>`; nothing here changes what the assertion accepts. Where
+// freedom-cored's naming core resolves names, it logs no names, so main.log
+// has no such lines and the verdict says to read the outcome elsewhere.
 const ensOutcomeLines = async (electronApp, name) => {
   try {
     const userData = await withTimeout(
@@ -157,7 +159,10 @@ const expectNameResolved = async (electronApp, input, name, pattern) => {
     const outcomes = lines.map((line) => / outcome=(\S+)/.exec(line)?.[1]).filter(Boolean);
     const last = outcomes[outcomes.length - 1];
     let verdict;
-    if (!last) verdict = 'the resolver logged no outcome for this name';
+    if (!last)
+      verdict =
+        'main.log has no outcome line for this name (the naming core resolves names and logs ' +
+        'none): see the error page in the trace for what the lookup answered';
     else if (last === 'CONFLICT')
       verdict =
         'the RPC quorum disagreed, so the browser failed closed. Check main.log (attached) ' +
