@@ -219,9 +219,22 @@ Unit tests assert what reaches the model on both paths.
 The full unit suite, the agent harness end-to-end specs including the native
 Electron codemode/MCP and ASAR worker round-trip (`agent-mcp.spec.js`), and lint
 passed on Linux. No live paid provider requests, macOS or Windows runs, or
-packaged smoke were performed. On `api.anthropic.com`, Pi 1.10 now uses
-Anthropic message threads by default for API-key sessions: the server holds a
-thread for a few minutes and later requests can continue it. Requests still go
-to Anthropic under its API data policy; this was not exercised live. These
-checks reduce risk; they cannot establish that every upstream line or release
-workflow is free of malicious code.
+packaged smoke were performed. These checks reduce risk; they cannot establish
+that every upstream line or release workflow is free of malicious code.
+
+## Anthropic message threads
+
+Pi 1.10 turns on Anthropic message threads for every model whose base URL is
+`api.anthropic.com` (`compat.supportsMessageThreads` defaults to true there):
+requests carry `thread: { type: "create" }` or a `continue` with the previous
+reply's ID and the `message-threads-2026-08-12` beta, and Anthropic holds the
+thread for a few minutes. By the releaser's decision Freedom turns them off.
+`provider-resolver.js` already wraps every `stream`, `streamSimple`, `complete`
+and `completeSimple` call of each runtime it hands out, so the main agent, its
+helpers and the classifiers all pass through it; there it sets
+`compat.supportsMessageThreads: false` on any `anthropic-messages` model. Each
+request then carries the whole conversation and neither the `thread` field nor
+the beta, as with Pi 1.5. A unit test runs a real Pi session against a fake
+Anthropic endpoint and asserts both: without Freedom's runtime wrapper Pi sends
+`thread: { type: "create" }` and the beta, and with it neither appears. The
+Claude subscription path runs the Claude CLI and makes no Pi request.
