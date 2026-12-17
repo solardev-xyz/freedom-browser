@@ -70,23 +70,25 @@ async function settleScroll(readScroll, before, limit = SCROLL_SETTLE_LIMIT_MS) 
 // Waits, before a scroll's first wheel, until the scroll target's document
 // has presented its first frame.
 //
-// A wheel that arrives before that is dispatched to the page as a DOM event
-// but scrolls nothing: the compositor has no committed scroll tree yet to
-// apply it to. The wheel probe then (rightly) reports it delivered, so it is
-// not resent, and the scroll ends as `no_movement`. Measured on macOS CI
-// (Dec 2026, Electron 45.2.1, #1531): the adapter sent its first wheel about
-// 60 ms after a hidden page's navigation started and first paint came at
-// 80-90 ms; on a Blacksmith M-series runner a nested iframe's scroll failed 8
-// of 12 times like this, and the e2e scroll tests 19 of 30, against 1 of 30 on
-// the slower GitHub runner that rarely got there first. Every wheel sent
-// after first paint (60 across both runners) scrolled.
+// A wheel that arrives before that can be dispatched to the page as a DOM
+// event and still scroll nothing (presumably the compositor has nothing
+// committed to scroll yet). The wheel probe then (rightly) reports it
+// delivered, so it is not resent, and the scroll ends as `no_movement`.
+// Measured on macOS CI (Dec 2026, Electron 45.2.1, #1531): the adapter sent
+// its first wheel about 60 ms after a hidden page's navigation started, and
+// first paint came at 80-90 ms. On a Blacksmith M-series runner a nested
+// iframe's scroll failed 8 of 12 times like this, and the e2e scroll tests 19
+// of 30, against 1 of 30 on the slower GitHub runner. Most wheels sent before
+// first paint still scrolled, but every one that did not was sent before it,
+// and every wheel sent after it (60 across both runners) scrolled.
 //
 // `read()` returns the target document's `painted` (a `paint` performance
 // entry exists) and `age` (its performance.now()). Some documents never
 // report a paint: a hidden window under Linux xvfb has none even after
 // seconds, and still scrolls. So the wait ends at whichever comes first:
 // first paint, the document being SCROLL_FIRST_PAINT_WAIT_MS old (an
-// already-old document never waits), or `deadline`.
+// already-old document never waits), or `deadline`. The slowest first paint
+// measured on a cold app start was 788 ms (Blacksmith) and 632 ms (GitHub).
 async function awaitFirstPaint(read, deadline = Infinity) {
   for (;;) {
     const state = await read();
