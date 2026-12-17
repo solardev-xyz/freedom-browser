@@ -229,6 +229,9 @@ describe("release.yml's blacksmith-watchdog", () => {
     // the watchdog would wait until its deadline instead of cancelling.
     for (const job of envList(WATCHDOG, 'WAIT_FOR_JOBS')) {
       const name = field(job, 'name');
+      // A matrix job with no `name:` is listed as `job (leg)`, which no entry
+      // matches: the watchdog would wait to its deadline instead of cancelling.
+      if (/^ {4}strategy:/m.test(jobs.get(job))) expect([job, name]).not.toEqual([job, null]);
       if (name !== null) expect([job, name.startsWith(`${job}-`)]).toEqual([job, true]);
     }
   });
