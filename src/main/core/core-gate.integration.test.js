@@ -65,6 +65,12 @@ function core(identityDir, lockDir) {
   });
 }
 
+// Jest's default 5 s is also its hooks' limit: an afterEach that stops the
+// case's core (a 3 s grace, then a kill it waits on) can pass it on a loaded
+// Windows runner, and the rest of it would run on into the next case. The
+// tests keep their own, longer limits.
+jest.setTimeout(30_000);
+
 describeIfBinary("profile delete and the real freedom-cored's gate", () => {
   let root;
   const running = [];
@@ -74,8 +80,11 @@ describeIfBinary("profile delete and the real freedom-cored's gate", () => {
   });
 
   afterEach(async () => {
+    // What this case owns, taken before the first await: past the hook's limit
+    // the rest runs on after the next case's beforeEach has replaced them.
+    const caseRoot = root;
     for (const client of running.splice(0)) await client.stop();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    fs.rmSync(caseRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
   async function started(identityDir, lockDir) {
