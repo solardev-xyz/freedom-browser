@@ -54,6 +54,9 @@ const sourceBinary = (() => {
   return bin;
 })();
 const describeIfBinary = sourceBinary ? describe : describe.skip;
+// Each test starts and stops a real core on real timers; on a loaded
+// Windows runner that took past Jest's default 5 s (2026-12-12, 2026-12-17).
+jest.setTimeout(60_000);
 const quietLog = { info() {}, warn() {}, error() {}, debug() {} };
 const HELD_LAUNCH = path.join(__dirname, '..', '..', 'test', 'helpers', 'profile-held-launch.js');
 const OVERRIDES = [

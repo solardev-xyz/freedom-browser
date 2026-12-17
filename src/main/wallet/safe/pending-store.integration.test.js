@@ -39,6 +39,9 @@ const { current, previous } = coredBinaries();
 const describeIfCurrent = current && fs.existsSync(current) ? describe : describe.skip;
 const describeIfPrevious =
   current && previous && fs.existsSync(previous) ? describe : describe.skip;
+// Each describe starts and stops a real core on real timers; on a loaded
+// Windows runner that took past Jest's default 5 s (2026-12-12, 2026-12-17).
+jest.setTimeout(60_000);
 
 // The profile's directory (the Freedom root, and the core's grant root) and
 // the client main's modules reach, set by each describe.
@@ -157,7 +160,7 @@ describeIfCurrent('safe-pending.json through the pinned freedom-cored (T1, T2)',
   afterAll(async () => {
     await core?.stop();
     mockClient = null;
-    if (p) fs.rmSync(p.root, { recursive: true, force: true });
+    if (p) fs.rmSync(p.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
   beforeEach(() => {
@@ -244,7 +247,7 @@ describeIfCurrent(
 
     afterAll(async () => {
       await core?.stop();
-      if (p) fs.rmSync(p.root, { recursive: true, force: true });
+      if (p) fs.rmSync(p.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     });
 
     afterEach(() => {
@@ -319,7 +322,7 @@ describeIfPrevious("this step's pending store on the previous freedom-cored rele
   afterAll(async () => {
     await core?.stop();
     mockClient = null;
-    if (p) fs.rmSync(p.root, { recursive: true, force: true });
+    if (p) fs.rmSync(p.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
   beforeEach(() => {

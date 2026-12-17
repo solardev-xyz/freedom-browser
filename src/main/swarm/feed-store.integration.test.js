@@ -24,7 +24,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { loadMainModule } = require('../../../test/helpers/main-process-test-utils');
-const { coredBinaries, startCore, watchWrites } = require('../../../test/helpers/store-handover');
+const {
+  coredBinaries,
+  oneAtATime,
+  startCore,
+  watchWrites,
+} = require('../../../test/helpers/store-handover');
 const {
   FEED_STORE_CASES,
   mainOpArgs,
@@ -35,6 +40,9 @@ const { sitePublisherAddress } = require('../../../test/helpers/site-publisher-k
 
 const { current } = coredBinaries();
 const describeIfCurrent = current && fs.existsSync(current) ? describe : describe.skip;
+// Each case starts and stops a real core on real timers; on a loaded
+// Windows runner that took past Jest's default 5 s (2026-12-12, 2026-12-17).
+jest.setTimeout(30_000);
 
 const FEEDS_FILE = 'swarm-feeds.json';
 const PASSWORD = 'feed-store-core-pass-1';
@@ -94,14 +102,17 @@ describeIfCurrent(
   "feed-store.js's store cases on the pinned freedom-cored (a hello naming swarm_stores)",
   () => {
     const dirs = [];
+    const cases = oneAtATime();
     let chosen;
 
     beforeAll(() => {
       ({ STORE_MOVED: chosen } = jest.requireActual('../core/core-client'));
     });
 
-    afterAll(() => {
-      for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+    afterAll(async () => {
+      await cases.settled();
+      for (const dir of dirs)
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     });
 
     const tempDir = (name) => {
@@ -110,115 +121,118 @@ describeIfCurrent(
       return dir;
     };
 
-    test.each(FEED_STORE_CASES.map((kase) => [kase.name, kase]))('%s', async (_name, kase) => {
-      const root = tempDir('core');
-      const referenceDir = tempDir('reference');
-      if (kase.seed) {
-        // Before the core starts: its swarm thread loads the store then.
-        fs.writeFileSync(path.join(root, FEEDS_FILE), kase.seed);
-        fs.writeFileSync(path.join(referenceDir, FEEDS_FILE), kase.seed);
-      }
-      const state = { unlocked: true, addresses: null, wallets: [] };
-      let modules;
-      const core = await startCore({
-        binary: current,
-        root,
-        storeMoved: chosen,
-        beforeStart: (client) => {
-          modules = loadModules(client, referenceDir, ownersOf(state));
-        },
-      });
-      try {
-        expect(core.hello.store_moved).toEqual([...chosen]);
-        await core.request(
-          'vault.import',
-          {
-            password_b64: b64(PASSWORD),
-            mnemonic_b64: b64(ABANDON),
-            overwrite: false,
-            user_knows_password: true,
+    test.each(FEED_STORE_CASES.map((kase) => [kase.name, kase]))(
+      '%s',
+      cases.run(async (_name, kase) => {
+        const root = tempDir('core');
+        const referenceDir = tempDir('reference');
+        if (kase.seed) {
+          // Before the core starts: its swarm thread loads the store then.
+          fs.writeFileSync(path.join(root, FEEDS_FILE), kase.seed);
+          fs.writeFileSync(path.join(referenceDir, FEEDS_FILE), kase.seed);
+        }
+        const state = { unlocked: true, addresses: null, wallets: [] };
+        let modules;
+        const core = await startCore({
+          binary: current,
+          root,
+          storeMoved: chosen,
+          beforeStart: (client) => {
+            modules = loadModules(client, referenceDir, ownersOf(state));
           },
-          shell
-        );
-        state.addresses = await core.request(
-          'keys.addresses',
-          { accounts: [], publishers: PUBLISHERS },
-          shell
-        );
-        state.wallets = (await core.request('accounts.list', {}, shell)).wallets;
-        if (kase.vault === 'locked') await core.request('vault.lock', {}, shell);
-
-        const mainSide = {
-          chrome: (channel, args) => modules.mainHandlers.get(channel)({}, ...args),
-          main: (op, args) => modules.feeds.coreOps[op](...mainOpArgs(op, args)[0]),
-          vault: (to) =>
-            to === 'unlock'
-              ? core.request('vault.unlock', { password_b64: b64(PASSWORD) }, shell)
-              : core.request('vault.lock', {}, shell),
-        };
-        const referenceSide = {
-          chrome: (channel, args) => modules.referenceHandlers.get(channel)({}, ...args),
-          main: (op, args) => modules.reference[op](...mainOpArgs(op, args)[1]),
-          vault: (to) => {
-            state.unlocked = to === 'unlock';
-          },
-        };
-
-        // Main's run, watched: the core is another process, so any touch of
-        // a feed-store file in this one is main's.
-        const watch = watchWrites(/swarm-feeds/, { forbidReads: true });
-        const exists = jest.spyOn(fs, 'existsSync');
-        let mainTouches;
-        let played;
+        });
         try {
-          played = await playFeedStoreCase(kase, {
-            main: mainSide,
-            reference: referenceSide,
-            between: () => {
-              mainTouches = [
-                ...watch.offending().map(({ name, args }) => [name, String(args[0])]),
-                ...exists.mock.calls
-                  .filter(([target]) => String(target).includes('swarm-feeds'))
-                  .map(([target]) => ['existsSync', String(target)]),
-              ];
-              watch.restore();
-              exists.mockRestore();
-              // The reference's run starts from the case's vault.
-              state.unlocked = kase.vault !== 'locked';
+          expect(core.hello.store_moved).toEqual([...chosen]);
+          await core.request(
+            'vault.import',
+            {
+              password_b64: b64(PASSWORD),
+              mnemonic_b64: b64(ABANDON),
+              overwrite: false,
+              user_knows_password: true,
             },
-          });
+            shell
+          );
+          state.addresses = await core.request(
+            'keys.addresses',
+            { accounts: [], publishers: PUBLISHERS },
+            shell
+          );
+          state.wallets = (await core.request('accounts.list', {}, shell)).wallets;
+          if (kase.vault === 'locked') await core.request('vault.lock', {}, shell);
+
+          const mainSide = {
+            chrome: (channel, args) => modules.mainHandlers.get(channel)({}, ...args),
+            main: (op, args) => modules.feeds.coreOps[op](...mainOpArgs(op, args)[0]),
+            vault: (to) =>
+              to === 'unlock'
+                ? core.request('vault.unlock', { password_b64: b64(PASSWORD) }, shell)
+                : core.request('vault.lock', {}, shell),
+          };
+          const referenceSide = {
+            chrome: (channel, args) => modules.referenceHandlers.get(channel)({}, ...args),
+            main: (op, args) => modules.reference[op](...mainOpArgs(op, args)[1]),
+            vault: (to) => {
+              state.unlocked = to === 'unlock';
+            },
+          };
+
+          // Main's run, watched: the core is another process, so any touch of
+          // a feed-store file in this one is main's.
+          const watch = watchWrites(/swarm-feeds/, { forbidReads: true });
+          const exists = jest.spyOn(fs, 'existsSync');
+          let mainTouches;
+          let played;
+          try {
+            played = await playFeedStoreCase(kase, {
+              main: mainSide,
+              reference: referenceSide,
+              between: () => {
+                mainTouches = [
+                  ...watch.offending().map(({ name, args }) => [name, String(args[0])]),
+                  ...exists.mock.calls
+                    .filter(([target]) => String(target).includes('swarm-feeds'))
+                    .map(([target]) => ['existsSync', String(target)]),
+                ];
+                watch.restore();
+                exists.mockRestore();
+                // The reference's run starts from the case's vault.
+                state.unlocked = kase.vault !== 'locked';
+              },
+            });
+          } finally {
+            watch.restore();
+            exists.mockRestore();
+          }
+
+          expect(mainTouches).toEqual([]);
+          // Each answer is the reference's, step by step.
+          expect(played.map(({ step, main }) => [step, main])).toEqual(
+            played.map(({ step, reference }) => [step, reference])
+          );
+          // The core's file ends as the reference's.
+          const read = (dir) =>
+            normalized(JSON.parse(fs.readFileSync(path.join(dir, FEEDS_FILE), 'utf8')));
+          if (fs.existsSync(path.join(referenceDir, FEEDS_FILE))) {
+            expect(read(root)).toEqual(read(referenceDir));
+          } else {
+            expect(fs.existsSync(path.join(root, FEEDS_FILE))).toBe(false);
+          }
+
+          if (kase.name.includes('D8')) {
+            // ICU root collation: `_` before `-` before `.` before letters, the
+            // active identities first; a code-unit sort puts `-` first and `_`
+            // after `.`.
+            const [{ main }] = played;
+            const origins = main.result.map(({ origin }) => origin);
+            expect(origins).toEqual(['a_b.eth', 'a-b.eth', 'a.b.eth', 'ab.eth', 'aa.eth']);
+            const codeUnits = [...origins.slice(0, 4)].sort();
+            expect(codeUnits).toEqual(['a-b.eth', 'a.b.eth', 'a_b.eth', 'ab.eth']);
+          }
         } finally {
-          watch.restore();
-          exists.mockRestore();
+          await core.stop();
         }
-
-        expect(mainTouches).toEqual([]);
-        // Each answer is the reference's, step by step.
-        expect(played.map(({ step, main }) => [step, main])).toEqual(
-          played.map(({ step, reference }) => [step, reference])
-        );
-        // The core's file ends as the reference's.
-        const read = (dir) =>
-          normalized(JSON.parse(fs.readFileSync(path.join(dir, FEEDS_FILE), 'utf8')));
-        if (fs.existsSync(path.join(referenceDir, FEEDS_FILE))) {
-          expect(read(root)).toEqual(read(referenceDir));
-        } else {
-          expect(fs.existsSync(path.join(root, FEEDS_FILE))).toBe(false);
-        }
-
-        if (kase.name.includes('D8')) {
-          // ICU root collation: `_` before `-` before `.` before letters, the
-          // active identities first; a code-unit sort puts `-` first and `_`
-          // after `.`.
-          const [{ main }] = played;
-          const origins = main.result.map(({ origin }) => origin);
-          expect(origins).toEqual(['a_b.eth', 'a-b.eth', 'a.b.eth', 'ab.eth', 'aa.eth']);
-          const codeUnits = [...origins.slice(0, 4)].sort();
-          expect(codeUnits).toEqual(['a-b.eth', 'a.b.eth', 'a_b.eth', 'ab.eth']);
-        }
-      } finally {
-        await core.stop();
-      }
-    });
+      })
+    );
   }
 );

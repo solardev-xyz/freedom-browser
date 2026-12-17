@@ -26,6 +26,9 @@ if (required && !fs.existsSync(binary)) {
   throw new Error('FREEDOM_CORED_APPROVALS_TEST=1 needs freedom-cored: run npm run core:download');
 }
 const describeIfBinary = binary ? describe : describe.skip;
+// Each describe starts and stops a real core on real timers; on a loaded
+// Windows runner that took past Jest's default 5 s (2026-12-12, 2026-12-17).
+jest.setTimeout(30_000);
 const quietLog = { info() {}, warn() {}, error() {} };
 
 const CHROME_URL = 'file:///app/src/renderer/index.html';
@@ -161,7 +164,7 @@ describeIfBinary('page requests through the real freedom-cored\'s eip1193.reques
 
   afterAll(async () => {
     await core.stop();
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
   beforeEach(() => {

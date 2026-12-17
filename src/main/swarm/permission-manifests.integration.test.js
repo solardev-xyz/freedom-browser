@@ -63,7 +63,12 @@ jest.mock('./bzz-protocol', () => ({ handleBzzRequest: jest.fn() }));
 const mockMove = { client: null };
 jest.mock('../core/core-process', () => ({ getCoreClient: () => mockMove.client }));
 
-const { coredBinaries, startCore, watchWrites } = require('../../../test/helpers/store-handover');
+const {
+  coredBinaries,
+  oneAtATime,
+  startCore,
+  watchWrites,
+} = require('../../../test/helpers/store-handover');
 const { useSimulatedGrantCore } = require('../../../test/helpers/simulated-grant-core');
 const {
   PERMISSION_MANIFEST_CASES,
@@ -74,6 +79,9 @@ const {
 
 const { current } = coredBinaries();
 const describeIfCurrent = current && fs.existsSync(current) ? describe : describe.skip;
+// Each case starts and stops a real core on real timers; on a loaded
+// Windows runner that took past Jest's default 5 s (2026-12-12, 2026-12-17).
+jest.setTimeout(30_000);
 
 const STORE_FILE = 'swarm-manifest-grants.json';
 const FILES = [STORE_FILE, 'swarm-permissions.json', 'swarm-feeds.json'];
@@ -96,6 +104,7 @@ describeIfCurrent(
     const serving = { spec: undefined };
     const fetched = [];
     const dirs = [];
+    const cases = oneAtATime();
     const mainHandlers = {};
     const referenceHandlers = {};
 
@@ -114,7 +123,9 @@ describeIfCurrent(
       mockIpc.handlers = {};
     });
 
-    beforeEach(() => {
+    // Each case's fresh fetch log and Bzz handler, once the case before it
+    // has ended (`cases.run`), so a late one can't write into them.
+    const freshFetches = () => {
       handleBzzRequest.mockReset();
       handleBzzRequest.mockImplementation(async (request) => {
         fetched.push(request.url);
@@ -123,10 +134,12 @@ describeIfCurrent(
         return response;
       });
       fetched.length = 0;
-    });
+    };
 
-    afterAll(() => {
-      for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+    afterAll(async () => {
+      await cases.settled();
+      for (const dir of dirs)
+        fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     });
 
     const liveGuest = () => ({ isDestroyed: () => false });
@@ -161,7 +174,8 @@ describeIfCurrent(
 
     test.each(PERMISSION_MANIFEST_CASES.map((kase) => [kase.name, kase]))(
       '%s',
-      async (_name, kase) => {
+      cases.run(async (_name, kase) => {
+        freshFetches();
         const root = tempDir('core');
         const referenceDir = tempDir('reference');
         // Before the core starts: its swarm thread loads the stores then, and
@@ -246,7 +260,7 @@ describeIfCurrent(
             file === 'swarm-permissions.json' && expected && Object.keys(expected).length === 0;
           expect([file, fileOf(root, file) ?? (empty ? {} : null)]).toEqual([file, expected]);
         }
-      }
+      })
     );
   }
 );

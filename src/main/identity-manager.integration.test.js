@@ -50,6 +50,9 @@ if (current && process.env.FREEDOM_KEYSTORE_REQUIRE_KEYCHAIN === '1' && !keychai
   throw new Error('FREEDOM_KEYSTORE_REQUIRE_KEYCHAIN=1 needs FREEDOM_TEST_KEYCHAIN');
 }
 const describeIfKeychain = current && fs.existsSync(current) && keychain ? describe : describe.skip;
+// Each describe starts and stops a real core on real timers; on a loaded
+// Windows runner that took past Jest's default 5 s (2026-12-12, 2026-12-17).
+jest.setTimeout(60_000);
 
 // What an older build, or the test, writes: the spy on main's `fs` doesn't
 // see it (writeFileSync opens through the exported openSync, which it spies).
@@ -274,7 +277,7 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
 
   afterAll(async () => {
     await core?.stop();
-    if (p) fs.rmSync(p.root, { recursive: true, force: true });
+    if (p) fs.rmSync(p.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     if (envBefore === undefined) delete process.env.FREEDOM_IDENTITY_DATA;
     else process.env.FREEDOM_IDENTITY_DATA = envBefore;
   });
@@ -638,7 +641,7 @@ describeIfKeychain('Quick Setup with vault_meta moved (macOS, the temporary keyc
       // Nothing enrolled.
     }
     await core?.stop();
-    if (p) fs.rmSync(p.root, { recursive: true, force: true });
+    if (p) fs.rmSync(p.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     if (envBefore === undefined) delete process.env.FREEDOM_IDENTITY_DATA;
     else process.env.FREEDOM_IDENTITY_DATA = envBefore;
   });
@@ -703,7 +706,7 @@ describeIfCurrent(
 
     afterAll(async () => {
       await core?.stop();
-      if (p) fs.rmSync(p.root, { recursive: true, force: true });
+      if (p) fs.rmSync(p.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
       if (envBefore === undefined) delete process.env.FREEDOM_IDENTITY_DATA;
       else process.env.FREEDOM_IDENTITY_DATA = envBefore;
     });
@@ -810,7 +813,7 @@ describeIfPrevious(
 
     afterAll(async () => {
       await core?.stop();
-      if (p) fs.rmSync(p.root, { recursive: true, force: true });
+      if (p) fs.rmSync(p.root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
       if (envBefore === undefined) delete process.env.FREEDOM_IDENTITY_DATA;
       else process.env.FREEDOM_IDENTITY_DATA = envBefore;
     });
