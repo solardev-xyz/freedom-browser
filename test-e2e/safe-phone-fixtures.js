@@ -15,7 +15,7 @@ const { Wallet } = require('ethers');
 
 const repoRoot = path.resolve(__dirname, '..');
 const identity = require(path.join(repoRoot, 'src', 'main', 'identity'));
-const { createBridgeServer } = require(path.join(repoRoot, 'scripts', 'serve-bridge.js'));
+const { createBridgeServer, bridgeE2eAvailable } = require(path.join(repoRoot, 'scripts', 'serve-bridge.js'));
 const { startLocalMqttBroker } = require(path.join(repoRoot, 'test', 'helpers', 'local-mqtt-broker.js'));
 const { WEBRTC_LOCAL_SWITCH } = require('../test/helpers/webrtc');
 const { closeApp } = require('./close-app');
@@ -41,8 +41,19 @@ const DEAD_PHONE_ADDRESS = '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC';
 
 const BUILTIN_GNOSIS_SOURCES = ['gno-gnosischain', 'gno-publicnode', 'gno-drpc-public'];
 
+/**
+ * The bridge checkout, anvil and a fork RPC are all there. As in
+ * safe-fixtures.js, CI's FREEDOM_SAFE_E2E_REQUIRED=1 (fork) and
+ * FREEDOM_BRIDGE_E2E_REQUIRED=1 (bridge, serve-bridge.js) turn a missing
+ * prerequisite into a failure instead of a green skip.
+ */
 function safePhoneE2eAvailable() {
-  return !gnosisForkUnavailableReason();
+  if (!bridgeE2eAvailable()) return false;
+  const missing = gnosisForkUnavailableReason();
+  if (missing && process.env.FREEDOM_SAFE_E2E_REQUIRED === '1') {
+    throw new Error(`Safe phone E2E required but ${missing}`);
+  }
+  return !missing;
 }
 
 const test = base.extend({

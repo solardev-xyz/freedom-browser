@@ -927,8 +927,6 @@ jobs:
   # e2e-not-in-ci: agent-ollama-live.spec.js — requires an explicitly configured local Ollama model; exercised manually
   # e2e-not-in-ci: claude-subscription.spec.js — opt-in qualification with a locally authenticated Claude subscription
   # e2e-not-in-ci: claude-subscription-spike.spec.js — opt-in experiment using an authenticated local Claude subscription; no account credentials in CI
-  # e2e-not-in-ci: safe-phone.spec.js — the freedom-bridge page it pairs through still speaks openlv 0.0.3, so the co-signature never arrives, #452
-  # e2e-not-in-ci: remote-signing.spec.js — the freedom-bridge page it pairs through still speaks openlv 0.0.3, so the handshake never completes, #452
 
   # Grouped job; see the note above `native-addons`.
   #
@@ -1059,7 +1057,8 @@ jobs:
       # proxy that moves a stalled or failed read on to another provider
       # (test-e2e/gnosis-fork.js, #536), and attaches anvil-fork.log to a failed
       # test. FREEDOM_SAFE_E2E_REQUIRED=1 turns an outage of every provider into
-      # a failure rather than a green skip. `safe-phone.spec.js` stays on the not-in-CI list for #452.
+      # a failure rather than a green skip. `safe-phone.spec.js` runs in the
+      # phone signing step below, as it also needs the bridge page.
       #
       # The fixtures read Gnosis from the fork only (a proof source verifies the
       # live chain), so the specs no longer pass through Colibri on chain 100; the
@@ -1105,6 +1104,37 @@ jobs:
           xvfb-run -a npm run test:e2e -- --output=test-results/e2e-safe \
             test-e2e/safe-accounts.spec.js \
             test-e2e/safe-dapp.spec.js
+
+      # Phone (remote) accounts over the real openlv stack (#452): the "phone"
+      # is the freedom-bridge page, served from a checkout of its own repo and
+      # signing with a test key in a plain Chromium, paired with Freedom
+      # through a local MQTT relay and real WebRTC. `remote-signing.spec.js`
+      # connects a phone account and signs a dApp's personal_sign through the
+      # sign screen; `safe-phone.spec.js` has a phone owner co-sign a Safe send
+      # on the anvil fork above. The bridge is pinned to a commit (the merge of
+      # https://github.com/solardev-xyz/freedom-bridge/pull/3, openlv 0.2.0),
+      # so a bridge change reaches CI only by bumping the ref here.
+      # FREEDOM_BRIDGE_E2E_REQUIRED=1 makes a missing checkout a failure rather
+      # than a green skip, as FREEDOM_SAFE_E2E_REQUIRED does for the fork.
+      - name: Check out the freedom-bridge page
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: solardev-xyz/freedom-bridge
+          ref: 259eab1f28d8876dfb8aec9649db6fa08aa206f8
+          path: freedom-bridge
+          persist-credentials: false
+
+      - name: Run phone signing E2E
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        env:
+          FREEDOM_BRIDGE_DIR: ${{ github.workspace }}/freedom-bridge
+          FREEDOM_BRIDGE_E2E_REQUIRED: '1'
+          FREEDOM_SAFE_E2E_REQUIRED: '1'
+        run: |
+          xvfb-run -a npm run test:e2e -- --output=test-results/e2e-phone \
+            test-e2e/remote-signing.spec.js \
+            test-e2e/safe-phone.spec.js
 
       # ── was the `e2e-settings` job ──
       # Settings navigation, persistence, and chain policy are shipped control
