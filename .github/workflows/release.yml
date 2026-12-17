@@ -12,8 +12,9 @@ run-name: >-
 # Linux x64/arm64 (AppImage + deb + pacman) and Windows x64 (NSIS installer +
 # portable zip, unsigned) — on GitHub-hosted runners and attaches them all to
 # one GitHub Release for the pushed tag. (The macOS smoke test, which holds no
-# secret, runs on Blacksmith's macOS runner first; see `smoke-mac-arm64`.) Windows arm64 is deliberately not built
-# (never shipped on freedom.baby; no Myotis addon for it).
+# secret, runs on Blacksmith's macOS runner on attempt 1; see
+# `smoke-mac-arm64`.) Windows arm64 is deliberately not built (never shipped
+# on freedom.baby; no Myotis addon for it).
 #
 # Triggers:
 #   - push of a `v*` tag: all platforms build in parallel; once every job
@@ -1242,6 +1243,10 @@ jobs:
   # (60 min) then windows-x64 (90) then smoke-windows-x64 (45) after plan
   # (10): MAX_WAIT_MINUTES (240) covers it, the script exits by itself just
   # after (hard stop 243 min) and the step and job timeouts sit above that.
+  # If the deadline comes while the smoke job is still stuck (a GitHub queue
+  # held another job back that long), it cancels anyway: left queued, the
+  # smoke job would hold `release`/`nightly` for up to 24 hours, and
+  # auto-retry re-runs every job the cancel stopped.
   #
   # Nothing waits on it, so it cannot hold up `release` or `nightly`, and it
   # must not turn the run red on a healthy run: the script never exits

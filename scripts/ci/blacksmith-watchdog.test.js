@@ -331,10 +331,20 @@ describe('watch with WAIT_FOR_JOBS', () => {
       t < 20 * MIN ? busy('windows-x64') : done('windows-x64'),
       ...(t < 20.5 * MIN ? [] : [busy('smoke-windows-x64-installer')]),
     ]);
-    await expect(releaseRun(h, { maxWaitMs: 60 * MIN })).resolves.toEqual({
-      outcome: 'deadline',
+    let cancelledAt = null;
+    const api = h.api;
+    h.api = jest.fn(async (method, route) => {
+      if (method === 'POST' && cancelledAt === null) cancelledAt = h.now() - T0;
+      return api(method, route);
     });
-    expect(cancels(h)).toEqual([]);
+    // No cancel in the gap; only the deadline's own cancel, with the
+    // Windows smoke job still running.
+    await expect(releaseRun(h, { maxWaitMs: 60 * MIN })).resolves.toEqual({
+      outcome: 'cancelled-at-deadline',
+      stuck: [SMOKE],
+      busy: ['smoke-windows-x64'],
+    });
+    expect(cancelledAt).toBe(60 * MIN);
   });
 
   it('cancels at once, as before, when the other jobs were already done', async () => {
@@ -371,11 +381,41 @@ describe('watch with WAIT_FOR_JOBS', () => {
     expect(h.now()).toBe(T0);
   });
 
-  it('gives up quietly at its deadline when another job never finishes', async () => {
+  it('cancels anyway at its deadline when another job never finishes', async () => {
+    // Left alone, the smoke job would sit queued for up to 24 hours and hold
+    // `release`/`nightly` behind it; a cancel hands it to auto-retry.
     const h = harness(() => [smoke(), busy('linux-x64'), done('windows-x64')]);
+    let cancelledAt = null;
+    const api = h.api;
+    h.api = jest.fn(async (method, route) => {
+      if (method === 'POST' && cancelledAt === null) cancelledAt = h.now() - T0;
+      return api(method, route);
+    });
+    const result = await releaseRun(h);
+    expect(result).toMatchObject({ outcome: 'cancelled-at-deadline', stuck: [SMOKE] });
+    expect(result.busy).toContain('linux');
+    // Not one poll before the deadline.
+    expect(cancelledAt).toBe(240 * MIN);
+    expect(cancels(h)[0]).toBe('POST actions/runs/42/cancel');
+  });
+
+  it('exits quietly at its deadline when the watched job is waiting, not stuck', async () => {
+    // Listed (queued) only from 235 min: under the 10-minute threshold at 240.
+    const h = harness((t) => [
+      ...(t < 235 * MIN ? [] : [smoke({ created_at: new Date(T0 + 235 * MIN).toISOString() })]),
+      busy('linux-x64'),
+    ]);
     await expect(releaseRun(h)).resolves.toEqual({ outcome: 'deadline' });
     expect(cancels(h)).toEqual([]);
-    expect(h.now() - T0).toBeLessThanOrEqual(240 * MIN);
+  });
+
+  it('does not cancel at the deadline on a stale listing when the last poll failed', async () => {
+    const h = harness((t) => {
+      if (t >= 239 * MIN) throw new Error('HTTP 502');
+      return [smoke(), busy('linux-x64')];
+    });
+    await expect(releaseRun(h)).resolves.toEqual({ outcome: 'deadline' });
+    expect(cancels(h)).toEqual([]);
   });
 
   it('needs two good listings in a row: an API error in between starts the count again', async () => {
@@ -386,10 +426,20 @@ describe('watch with WAIT_FOR_JOBS', () => {
       if (calls % 2 === 0) throw new Error('HTTP 502');
       return [smoke(), done('linux-x64'), done('windows-x64'), done('smoke-windows-x64-a')];
     });
-    await expect(releaseRun(h, { maxWaitMs: 30 * MIN })).resolves.toEqual({
-      outcome: 'deadline',
+    // Every 30 s poll from minute 10 to the deadline, never a cancel before it.
+    let cancelledAt = null;
+    const api = h.api;
+    h.api = jest.fn(async (method, route) => {
+      if (method === 'POST' && cancelledAt === null) cancelledAt = h.now() - T0;
+      return api(method, route);
     });
-    expect(cancels(h)).toEqual([]);
+    // 61 polls (0 to 30 min); the 61st, at the deadline, is a good one.
+    await expect(releaseRun(h, { maxWaitMs: 30 * MIN })).resolves.toEqual({
+      outcome: 'cancelled-at-deadline',
+      stuck: [SMOKE],
+      busy: [],
+    });
+    expect(cancelledAt).toBe(30 * MIN);
   });
 });
 
@@ -417,6 +467,29 @@ describe('main', () => {
       'e2e-agent',
       'e2e-desktop (macos-latest)',
     ]);
+  });
+
+  it('writes a step summary on an unexpected error too', async () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'watchdog-'));
+    const file = path.join(dir, 'summary.md');
+    const before = process.env.GITHUB_STEP_SUMMARY;
+    process.env.GITHUB_STEP_SUMMARY = file;
+    try {
+      const env = {
+        get WATCH_JOBS() {
+          throw new Error('boom');
+        },
+      };
+      await expect(main(env)).resolves.toEqual({ outcome: 'error' });
+      expect(fs.readFileSync(file, 'utf8')).toContain('Stopped on an unexpected error');
+    } finally {
+      if (before === undefined) delete process.env.GITHUB_STEP_SUMMARY;
+      else process.env.GITHUB_STEP_SUMMARY = before;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('has nothing to do with an empty watch list', async () => {

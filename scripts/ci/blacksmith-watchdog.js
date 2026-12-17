@@ -30,11 +30,14 @@
 //     row. An entry matches the job of that name and its matrix legs
 //     (`linux` matches `linux-x64`); an entry the run does not list yet (a job
 //     still waiting on `needs`) has not completed. A watched job that gets a
-//     runner in the meantime ends the watch as usual, with no cancel.
+//     runner in the meantime ends the watch as usual, with no cancel. If the
+//     deadline comes first, a job still stuck on that last poll cancels the
+//     run anyway: queued for up to 24 hours, it would hold the release (or
+//     nightly) back far longer than re-running the cancelled jobs takes.
 //   - Exit as soon as every watched job has started (or finished, or was
 //     skipped). Never cancel a run whose watched jobs have all started.
 //   - Never fail. An API error is logged and the next poll tries again; the
-//     deadline (MAX_WAIT_MS) ends the watch quietly. A failed or timed-out
+//     deadline (MAX_WAIT_MS) ends the watch quietly when nothing is stuck. A failed or timed-out
 //     watchdog would turn `ci-ok` red on a healthy run, which is worse than the
 //     outage it guards against. So every API request gives up after
 //     REQUEST_TIMEOUT_MS (undici's own defaults wait 300 s for headers and
@@ -227,7 +230,12 @@ async function watch({
       // `needs` completed between two polls is listed (and running) on the
       // second one.
       const othersSettled = waitFor.length === 0 || othersDone >= 2;
-      if (state.stuck.length > 0 && !othersSettled) {
+      // At the deadline a stuck job is cancelled even with others still
+      // running: left alone it would sit queued for up to 24 hours and hold
+      // `release`/`nightly` behind it, while a cancel lets auto-retry re-run
+      // it, and every cancelled job, on GitHub.
+      const atDeadline = now() >= deadline;
+      if (state.stuck.length > 0 && !othersSettled && !atDeadline) {
         const key = busy.join(' | ');
         if (key !== lastBusy) {
           log(
@@ -244,9 +252,17 @@ async function watch({
         );
         for (const job of stuckJobs)
           log(`no runner after ${stuckAfterMs / 60000} min: ${describe(job)}`);
+        const overdue = !othersSettled;
+        if (overdue)
+          log(
+            `deadline (${maxWaitMs / 60000} min) reached while these still run: ` +
+              `${busy.join(' | ') || '-'}; cancelling anyway, auto-retry re-runs them too`
+          );
         log('cancelling the run so auto-retry re-runs these jobs on GitHub-hosted runners');
         await cancel(api, runId, attempt, state.stuck, { now, sleep, pollMs, cancelGraceMs });
-        return { outcome: 'cancelled', stuck: state.stuck };
+        return overdue
+          ? { outcome: 'cancelled-at-deadline', stuck: state.stuck, busy }
+          : { outcome: 'cancelled', stuck: state.stuck };
       } else if (state.pending.length === 0 && state.waiting.length === 0) {
         log(`every watched job has a runner or did not need one: ${state.done.join(' | ')}`);
         return { outcome: 'all-started' };
@@ -307,6 +323,7 @@ function summarise(result) {
   const lines = {
     'all-started': 'Every Blacksmith job got a runner; nothing to do.',
     cancelled: `No Blacksmith runner for ${(result.stuck || []).join(', ')} after 10 minutes: cancelled the run so auto-retry re-runs it on GitHub-hosted runners.`,
+    'cancelled-at-deadline': `No Blacksmith runner for ${(result.stuck || []).join(', ')}, and the watch deadline came while ${(result.busy || []).join(', ') || 'other jobs'} still ran: cancelled the run anyway so auto-retry re-runs every cancelled job on GitHub-hosted runners, instead of leaving the smoke job queued for up to 24 hours.`,
     deadline: 'Stopped watching at the deadline without cancelling anything.',
     error: 'Stopped on an unexpected error without cancelling anything.',
     'nothing-to-watch': 'No jobs to watch.',
@@ -340,7 +357,9 @@ async function main(env = process.env) {
     return result;
   } catch (error) {
     log(`unexpected error, exiting without cancelling: ${error && error.stack}`);
-    return { outcome: 'error' };
+    const result = { outcome: 'error' };
+    summarise(result);
+    return result;
   }
 }
 
