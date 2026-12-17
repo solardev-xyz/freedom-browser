@@ -57,13 +57,15 @@ const automationScrolls = new Map();
  * Agent automation scrolls it (#1531), until the returned release is called.
  *
  * The Agent scrolls with a trusted wheel the tab preload cannot tell from a
- * trackpad's. One that takes a container exactly to its left edge can reach
- * the page after the container has already moved, so the preload sees
- * nothing left to scroll and reports a swipe back, and the tab went back to
- * the page before (measured on the GitHub macOS runner, Dec 2026: 2 of 60
- * runs, the navigation 8 ms after the wheel). The chrome asks
- * getSwipeNavigationState at the start of every swipe, so it is answered
- * there.
+ * trackpad's. A wheel that took a list exactly to its left edge sent the tab
+ * back to the page before (measured on the GitHub macOS runner, Dec 2026: 2
+ * of 60 runs, the navigation 8 ms after the wheel). Presumably the event
+ * reached the page after the list had already moved, so the preload saw
+ * nothing left to scroll and took it for a swipe. An Agent conversation's
+ * own tabs are already refused swipes by the chrome while they are held;
+ * this covers automation of a tab outside that custody (the `freedom` CLI's
+ * runtime, the e2e harness). The chrome asks getSwipeNavigationState at the
+ * start of every swipe in a tab, so it is answered there, for that tab only.
  *
  * @param {import('electron').WebContents} contents - the scrolled tab
  * @returns {() => void} release, safe to call more than once
@@ -80,32 +82,16 @@ function holdSwipesForAutomation(contents) {
   };
 }
 
-// Whether automation is scrolling a tab of the chrome window `host`. The
-// chrome does not say which tab a swipe is in, so this holds every tab of
-// the window: a person's swipe in another tab during an Agent scroll (at
-// most a few seconds) does not navigate either.
-function automationScrollsIn(host) {
-  if (!host) return false;
-  for (const contents of automationScrolls.keys()) {
-    try {
-      if (contents.hostWebContents?.id === host.id) return true;
-    } catch {
-      /* A destroyed tab no longer belongs to any window. */
-    }
-  }
-  return false;
-}
-
 /**
  * The swipe-navigation state the chrome asks for at the start of each swipe,
  * so a change in System Settings applies to the next swipe.
  *
  * @param {object} [deps] - see isTwoFingerSwipeEnabled
- * @param {{ id: number }} [deps.host] - the asking chrome window's webContents
+ * @param {import('electron').WebContents} [deps.tab] - the tab swiped in
  * @returns {{ twoFinger: boolean }}
  */
 function getSwipeNavigationState(deps = {}) {
-  if (automationScrollsIn(deps.host)) return { twoFinger: false };
+  if (deps.tab && automationScrolls.has(deps.tab)) return { twoFinger: false };
   return { twoFinger: isTwoFingerSwipeEnabled(deps) };
 }
 

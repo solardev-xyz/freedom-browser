@@ -340,31 +340,29 @@ describe('WebContentsPageAdapter.scroll first paint', () => {
 });
 
 describe('WebContentsPageAdapter.scroll and swipes between pages', () => {
-  // A host window whose two-finger swipes are on, as the chrome would ask.
-  const swipes = () =>
-    getSwipeNavigationState({ platform: 'darwin', getUserDefault: () => '', host: { id: 1 } });
+  // Whether a two-finger swipe in the tab may navigate, as the chrome asks.
+  const swipesIn = (tab) =>
+    getSwipeNavigationState({ platform: 'darwin', getUserDefault: () => '', tab });
 
-  test("the tab's window takes no swipe while its wheel is in flight, and does again after", async () => {
+  test('the tab takes no swipe while its wheel is in flight, and does again after', async () => {
     const { webContents, adapter } = pageAdapter({ wheelReceived: true });
-    webContents.hostWebContents = { id: 1 };
     const during = [];
-    webContents.sendInputEvent.mockImplementation(() => during.push(swipes()));
+    webContents.sendInputEvent.mockImplementation(() => during.push(swipesIn(webContents)));
     await adapter.snapshot();
     await run(adapter.scroll('ref_viewport', { direction: 'down' }));
     expect(during.length).toBeGreaterThan(0);
     expect(during).toEqual(during.map(() => ({ twoFinger: false })));
-    expect(swipes()).toEqual({ twoFinger: true });
+    expect(swipesIn(webContents)).toEqual({ twoFinger: true });
   });
 
-  test('a scroll that fails still lets the window take swipes again', async () => {
+  test('a scroll that fails still lets the tab take swipes again', async () => {
     const { webContents, adapter } = pageAdapter({ wheelReceived: false });
-    webContents.hostWebContents = { id: 1 };
     await adapter.snapshot();
     webContents.sendInputEvent.mockImplementationOnce(() => (webContents.zoom = 1.25));
     await expect(run(adapter.scroll('ref_viewport', { direction: 'down' }))).rejects.toMatchObject({
       code: ERROR_CODES.STALE_ELEMENT_REFERENCE,
     });
-    expect(swipes()).toEqual({ twoFinger: true });
+    expect(swipesIn(webContents)).toEqual({ twoFinger: true });
   });
 });
 
@@ -488,10 +486,20 @@ function frameAdapter({ wheelReceived = false, childFrameAt = () => false, paint
       )
     );
   const wheels = () => session.mouse.mock.calls.filter(([event]) => event.type === 'mouseWheel');
-  return { scroll, wheels, events };
+  return { scroll, wheels, events, session };
 }
 
 describe('WebContentsPageAdapter.frameAction browser_scroll wheel resend', () => {
+  test('a stale frame reference while waiting for first paint sends nothing', async () => {
+    const { scroll, wheels, session } = frameAdapter({ paintAt: 200 });
+    const evaluate = session.evaluate.getMockImplementation();
+    session.evaluate.mockImplementation(async (name, args) =>
+      name === 'firstPaint' ? { ok: false, reason: 'changed' } : evaluate(name, args)
+    );
+    await expect(scroll()).rejects.toMatchObject({ code: ERROR_CODES.STALE_ELEMENT_REFERENCE });
+    expect(wheels()).toHaveLength(0);
+  });
+
   test('the first wheel waits until the frame document has presented a frame', async () => {
     const { scroll, wheels, events } = frameAdapter({ wheelReceived: true, paintAt: 200 });
     await expect(scroll()).resolves.toMatchObject({ attempts: 1, delivered: true });
