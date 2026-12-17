@@ -1125,6 +1125,13 @@ jobs:
           path: freedom-bridge
           persist-credentials: false
 
+      # The "phone" runs in Playwright's own headless Chromium, which no other
+      # job needs (the rest drive Electron), so only this step fetches it: the
+      # headless shell alone, at the build the locked @playwright/test names.
+      - name: Install Playwright's headless Chromium for the phone page
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        run: npx playwright install --only-shell chromium
+
       - name: Run phone signing E2E
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         env:
