@@ -117,6 +117,23 @@ An update covers all three, not only npm:
   still review every family entry in the lockfile rather than assuming this. Pass `npm update` the package
   names to update with the pinned family left out, and confirm the lockfile
   diff has no `@earendil-works/` version change.
+- **A Pi bump is a port, not a lockfile change.** Freedom builds Pi's codemode
+  tool outside Pi's extension system (`createFreedomCodemode()` in
+  `src/main/agent/pi-codemode.js` hands the extension a minimal host object),
+  so a release whose notes look harmless can still break it. 1.10.0 calls
+  host methods that object does not have (`pi.on is not a function`), moved
+  the codemode tool catalogue from `prepareLoadout()` into a
+  `before_agent_start` system-prompt section that Freedom's sessions never
+  load, and changed how delegated children call their tools. Before proposing
+  a Pi bump, install it in a scratch worktree and run
+  `src/main/agent/pi-codemode.test.js`, `claude-session.test.js`,
+  `pi-session-factory.test.js`, `pi-subagent-tools.test.js`,
+  `mcp-codemode.test.js` and `pi-sdk.test.js`, which drive the real
+  package. Diff the host calls the codemode extension makes against the
+  old release. The extension ships in `@earendil-works/pi-coding-agent`, not
+  in `@earendil-works/pi-codemode`, so run
+  `grep -o 'pi\.[a-zA-Z]*' node_modules/@earendil-works/pi-coding-agent/dist/extensions/codemode/index.js | sort -u`
+  in each tree; no output means a wrong path, not an unchanged host API.
 - **A transitive advisory under an exact pin takes an override.** When the
   pinned package itself pins the vulnerable version (Pi pins `undici`
   exactly), upgrading the parent does not help; add an `overrides` entry
