@@ -36,8 +36,10 @@ difference, not just a merge difference.
 That routing lives in the workflow file, and a pull request's run uses the pull
 request's own copy of it. Before clicking **Approve and run** on an outside
 contributor's pull request, read its `.github/` diff: any `runs-on` change, or
-any mention of `self-hosted` or `freedom-linux`, would put that code on the
-project's runners. Don't approve such a run. Queueing a pull request also runs
+any mention of `self-hosted`, `freedom-linux` or `blacksmith`, would put that
+code on the project's runners (Blacksmith's macOS runners are a paid account
+the same way). A queue run puts the macOS jobs on Blacksmith, so a macOS
+failure seen only in the queue can be a machine difference too. Don't approve such a run. Queueing a pull request also runs
 its code on those runners, reviewed or not, so queue only pull requests you
 have read. Runner-side enforcement is tracked in
 https://github.com/solardev-xyz/freedom-browser/issues/1332.

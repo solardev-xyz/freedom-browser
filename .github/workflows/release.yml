@@ -233,6 +233,9 @@ jobs:
   mac-arm64:
     needs: [plan]
     if: needs.plan.outputs.skip != 'true'
+    # Stays on GitHub's runner, unlike ci.yml's macOS jobs (which run on
+    # Blacksmith on trusted events): this job holds the Apple signing and
+    # notarization secrets, and they stay on GitHub-hosted machines.
     runs-on: macos-15
     timeout-minutes: 120
     # The signing and notarization secrets live in the `release-signing`
