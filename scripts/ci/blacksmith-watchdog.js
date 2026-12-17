@@ -18,9 +18,10 @@
 //     `blacksmith-` runner. A watched job that is not listed yet (it waits on
 //     `needs`, or its matrix has not expanded) is pending, not started: its
 //     clock has not started either, since it was not queued yet.
-//   - Stuck = still `queued`, no runner assigned, and queued for STUCK_AFTER_MS
-//     (10 minutes) by its own `created_at`. Blacksmith picked jobs up in 21-37 s
-//     in the 2026-12-16 trial, so 10 minutes is far outside a healthy wait.
+//   - Stuck = still `queued`, no runner assigned, and queued for
+//     STUCK_AFTER_MS (10 minutes) by its own `created_at`. Blacksmith picked
+//     jobs up in 21-37 s in the 2026-12-16 trial, so 10 minutes is far outside
+//     a healthy wait.
 //   - One stuck job cancels the whole run. GitHub has no API to cancel a single
 //     job, and auto-retry re-runs every cancelled job anyway, on GitHub.
 //   - Unless WAIT_FOR_JOBS names jobs to let finish first (`release.yml`, whose
@@ -39,10 +40,11 @@
 //   - Never fail. An API error is logged and the next poll tries again; the
 //     deadline (MAX_WAIT_MS) ends the watch quietly when nothing is stuck. A
 //     failed or timed-out watchdog would turn `ci-ok` red on a healthy run,
-//     which is worse than the outage it guards against. So every API request gives up after
-//     REQUEST_TIMEOUT_MS (undici's own defaults wait 300 s for headers and
-//     300 s between body chunks), and HARD_STOP_MS exits the process with 0 whatever
-//     is still in flight, inside the step's and the job's `timeout-minutes`.
+//     which is worse than the outage it guards against. So every API request
+//     gives up after REQUEST_TIMEOUT_MS (undici's own defaults wait 300 s for
+//     headers and 300 s between body chunks), and HARD_STOP_MS exits the
+//     process with 0 whatever is still in flight, inside the step's and the
+//     job's `timeout-minutes`.
 //
 // Env: GITHUB_TOKEN (`actions: write`), GITHUB_REPOSITORY, GITHUB_RUN_ID,
 // GITHUB_RUN_ATTEMPT, WATCH_JOBS (one job name per line), and optionally
@@ -71,7 +73,8 @@ const REQUEST_TIMEOUT_MS = 15 * 1000;
 // 4 * REQUEST_TIMEOUT_MS = 18.5 min; another 30 s of slack on top: 19 min.
 // `ci.yml`'s step timeout (21 min) and job timeout (30 min) sit above this.
 // A longer MAX_WAIT_MINUTES (release.yml's) moves both by the same amount:
-// waiting for WAIT_FOR_JOBS adds polls before the cancel, not requests after it.
+// waiting for WAIT_FOR_JOBS adds polls before the cancel, not requests after
+// it.
 const slowestForceCancelFor = (maxWaitMs) => maxWaitMs + CANCEL_GRACE_MS + 4 * REQUEST_TIMEOUT_MS;
 const hardStopFor = (maxWaitMs) => slowestForceCancelFor(maxWaitMs) + 30 * 1000;
 const SLOWEST_FORCE_CANCEL_MS = slowestForceCancelFor(MAX_WAIT_MS);

@@ -176,10 +176,11 @@ describe('watch', () => {
 
   // R2-M1: the hard stop must not land before the force-cancel is asked for.
   // Every request takes its full timeout, bar the first list and the first
-  // re-list after the cancel: each takes anywhere from 0 to 15 s, which shifts the poll phase
-  // against the deadline and the re-list phase against the grace. The job is
-  // queued at every 5 s from 5 to 7 minutes into the watch (so it turns stuck
-  // around the deadline), and a plain cancel never moves it.
+  // re-list after the cancel: each takes anywhere from 0 to 15 s, which shifts
+  // the poll phase against the deadline and the re-list phase against the
+  // grace. The job is queued at every 5 s from 5 to 7 minutes into the watch
+  // (so it turns stuck around the deadline), and a plain cancel never moves
+  // it.
   it('asks for the force-cancel before the hard stop, however slow the API', async () => {
     let latest = 0;
     const phases = [];
