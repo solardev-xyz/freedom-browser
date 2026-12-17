@@ -1,5 +1,5 @@
 - Updated runtime dependencies:
-  - Electron 45.2.1 to 45.8.0 (Chromium 156.0.8078.75 to 156.0.8078.149, Node 24.22.1 to 24.24.0)
+  - Electron 45.2.1 to 45.8.1 (Chromium 156.0.8078.75 to 156.0.8078.157, Node 24.22.1 to 24.24.0)
   - `@ensdomains/content-hash` 3.1.1 to 3.2.0
   - `@ledgerhq/hw-app-eth` 7.11.1 to 7.15.0
   - `@safe-global/protocol-kit` 8.0.11 to 8.0.13
