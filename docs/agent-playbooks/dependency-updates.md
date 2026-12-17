@@ -129,9 +129,11 @@ An update covers all three, not only npm:
   `src/main/agent/pi-codemode.test.js`, `claude-session.test.js`,
   `pi-session-factory.test.js`, `pi-subagent-tools.test.js`,
   `mcp-codemode.test.js` and `pi-sdk.test.js`, which drive the real
-  package. Diff the host calls the codemode extension makes
-  (`grep -o 'pi\.[a-zA-Z]*' dist/extensions/codemode/index.js`) against
-  the old release.
+  package. Diff the host calls the codemode extension makes against the
+  old release. The extension ships in `@earendil-works/pi-coding-agent`, not
+  in `@earendil-works/pi-codemode`, so run
+  `grep -o 'pi\.[a-zA-Z]*' node_modules/@earendil-works/pi-coding-agent/dist/extensions/codemode/index.js | sort -u`
+  in each tree; no output means a wrong path, not an unchanged host API.
 - **A transitive advisory under an exact pin takes an override.** When the
   pinned package itself pins the vulnerable version (Pi pins `undici`
   exactly), upgrading the parent does not help; add an `overrides` entry
