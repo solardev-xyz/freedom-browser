@@ -79,6 +79,8 @@ Why semver pre-release identifiers and not a separate branch or tag scheme: they
 
 On the release branch, before finalizing the changelog, bring npm packages and bundled binaries to their current stable versions. Per `AGENTS.md` rule 9, **this requires explicit releaser approval per bump** — agents working through this step should triage and propose, not unilaterally upgrade.
 
+**Land the refresh through a pull request into the release branch, not a direct push.** Branch off `release/<version>` (for example `chore/deps-<version>`), make the approved commits there, and open the pull request against `release/<version>`, so the work is reviewed before it lands and still stays out of `main`. Its description follows `dependency-updates.md` § Pull request format. The 0.8.9 refresh was pushed straight to the release branch, and its review ([#1535](https://github.com/solardev-xyz/freedom-browser/pull/1535)) could only come after the fact, between two snapshot branches.
+
 ### npm dependencies
 
 Run `npm outdated --json` and triage:
@@ -97,6 +99,8 @@ Run `npm outdated --json` and triage:
 A patch or minor bump can add a **native addon** to a dependency that had none — and `install-app-deps` will not tell you, because a Node-API prebuild is never rebuilt (same blind spot as better-sqlite3 above, arrived at from the other direction). Watch for a new `prebuilds/` directory or a new `node` condition in the package's `exports` map in the diff of `npm outdated`'s candidates, and validate the affected feature at _runtime under Electron_, not just under `node`: an addon that is clean in a plain `node` process can still crash Electron's main process, which links a different allocator and a differently-configured V8. See "Known regressions and in-repo workarounds" below for the one case we carry.
 
 Apply approved bumps with `npm update` (matches `0.7.1`'s `chore(deps): refresh in-range bumps` commit). This updates `package-lock.json` to the resolved versions without touching the declared `^` ranges in `package.json`, because the ranges already permit those versions. Use `npm install <pkg>@<version>` only when you need to widen a `^` range or pin an exact version. Re-run `npm ci && npm run lint && npm test` before committing to catch regressions.
+
+**Re-run `npm outdated` after `npm update` and before committing.** Every approved in-range package must now show `current == wanted == latest`. `npm update` leaves a package where a peer range holds it and says nothing: in the 0.8.9 refresh `@babel/core` stayed at 8.0.10 under `@babel/preset-env`'s peer while the commit body listed it as 8.1.8. Such a package needs its range floor raised with `npm install <pkg>@^<version>`. Write the commit body from the lockfile diff, not from the approved list.
 
 **Start from a tree that matches the lockfile, and resolve with the npm CI uses.** Two ways this step has produced a wrong answer, both of which survive a clean local run:
 
