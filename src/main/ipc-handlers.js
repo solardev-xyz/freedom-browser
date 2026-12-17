@@ -872,14 +872,8 @@ function registerBaseIpcHandlers(callbacks = {}) {
     return process.platform;
   });
 
-  // Asked at the start of each two-finger swipe past a page's edge (#980),
-  // so a change to "Swipe between pages" applies without a restart.
-  ipcMain.handle(IPC.WINDOW_GET_SWIPE_NAVIGATION, () => getSwipeNavigationState());
-
-  // After a two-finger swipe navigates, the chrome waits for that tab's scroll
-  // to be over before it takes another swipe from it. Only for a tab of the
-  // asking window: a page could otherwise keep listeners on other tabs.
-  ipcMain.handle(IPC.WINDOW_AWAIT_SWIPE_SCROLL_END, (event, webContentsId) => {
+  // The tab `webContentsId` names, when it is a live tab of the asking window.
+  const swipeTabOf = (event, webContentsId) => {
     if (!validateWebContentsId(webContentsId)) return null;
     let contents;
     try {
@@ -891,7 +885,23 @@ function registerBaseIpcHandlers(callbacks = {}) {
     if (!Number.isInteger(event?.sender?.id) || contents.hostWebContents?.id !== event.sender.id) {
       return null;
     }
-    return awaitScrollEnd(contents);
+    return contents;
+  };
+
+  // Asked at the start of each two-finger swipe past a page's edge (#980),
+  // so a change to "Swipe between pages" applies without a restart.
+  // Not in a tab Agent automation is scrolling (#1531); only a tab of the
+  // asking window is looked up, as for the scroll's end below.
+  ipcMain.handle(IPC.WINDOW_GET_SWIPE_NAVIGATION, (event, webContentsId) =>
+    getSwipeNavigationState({ tab: swipeTabOf(event, webContentsId) })
+  );
+
+  // After a two-finger swipe navigates, the chrome waits for that tab's scroll
+  // to be over before it takes another swipe from it. Only for a tab of the
+  // asking window: a page could otherwise keep listeners on other tabs.
+  ipcMain.handle(IPC.WINDOW_AWAIT_SWIPE_SCROLL_END, (event, webContentsId) => {
+    const contents = swipeTabOf(event, webContentsId);
+    return contents ? awaitScrollEnd(contents) : null;
   });
 
   // Which window-manager buttons the desktop expects (GNOME defaults to

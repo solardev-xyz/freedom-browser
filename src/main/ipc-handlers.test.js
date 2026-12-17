@@ -566,6 +566,36 @@ describe('ipc-handlers', () => {
       jest.useRealTimers();
     });
 
+    test('refuses a swipe in a tab Agent automation is scrolling, only for that tab (#1531)', () => {
+      const scrolled = guestTab({ id: 7 });
+      const other = guestTab({ id: 8 });
+      const foreign = guestTab({ id: 9, hostId: 2 });
+      const ctx = loadIpcHandlersModule({
+        webContents: {
+          getAllWebContents: jest.fn(() => []),
+          fromId: jest.fn((id) => [scrolled, other, foreign].find((tab) => tab.id === id) ?? null),
+        },
+      });
+      ctx.mod.registerBaseIpcHandlers();
+      const { holdSwipesForAutomation } = require('./swipe-navigation');
+      const ask = (sender, id) =>
+        ctx.ipcMain.handlers.get(IPC.WINDOW_GET_SWIPE_NAVIGATION)({ sender }, id);
+      const setting = { twoFinger: process.platform === 'darwin' };
+      const release = holdSwipesForAutomation(scrolled);
+      try {
+        expect(ask({ id: 1 }, 7)).toEqual({ twoFinger: false });
+        expect(ask({ id: 1 }, 8)).toEqual(setting);
+        expect(ask({ id: 1 }, undefined)).toEqual(setting);
+        const releaseForeign = holdSwipesForAutomation(foreign);
+        // Another window's tab is not looked up for the asking window.
+        expect(ask({ id: 1 }, 9)).toEqual(setting);
+        releaseForeign();
+      } finally {
+        release();
+      }
+      expect(ask({ id: 1 }, 7)).toEqual(setting);
+    });
+
     test('answers for a tab of the asking window once its wheel input is quiet', async () => {
       jest.useFakeTimers();
       const guest = guestTab();
