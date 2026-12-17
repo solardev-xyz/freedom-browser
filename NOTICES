@@ -332,11 +332,12 @@ usb (node-usb, used by the Ledger hardware-wallet transport)
   Its native addon statically links libusb 1.0.26:
   - libusb: LGPL-2.1-or-later, Copyright (C) the libusb authors listed in
     its AUTHORS file, https://github.com/libusb/libusb
-  The complete libusb source the addon is built from, with its licence
-  text (COPYING), ships inside the application's `app.asar` under
-  `node_modules/usb/libusb/`. The addon itself is a separate file under
-  `app.asar.unpacked/node_modules/usb/` (`build/Release/usb_bindings.node`
-  and `prebuilds/`). To exercise your LGPL rights, build node-usb 2.9.0
+  The whole usb package ships unpacked, beside the application's
+  `app.asar` in `app.asar.unpacked/node_modules/usb/`: the complete libusb
+  source the addon is built from, with its licence text (COPYING), under
+  `libusb/`, and the addon itself as a separate file
+  (`build/Release/usb_bindings.node` and `prebuilds/`). To exercise your
+  LGPL rights, build node-usb 2.9.0
   (https://github.com/node-usb/node-usb/tree/v2.9.0) against a modified
   libusb and replace that file.
 
