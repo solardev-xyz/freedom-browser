@@ -8,5 +8,6 @@
   - `@x402/core` 2.29.0 to 2.34.0
   - `@x402/evm` 2.29.0 to 2.34.0
   - `better-sqlite3` 13.0.3 to 13.2.0
+  - `micro-key-producer` 0.10.2 to 0.11.0
   - `ws` 8.22.0 to 8.23.3
   - `cross-spawn` 7.0.6 to 7.1.2 in the AI agent
