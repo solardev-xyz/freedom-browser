@@ -109,35 +109,79 @@ const waitForPeers = (locator, label) =>
     })
     .toBeGreaterThan(PEER_TARGET);
 
+// When a name never reaches its transport, say what the resolver decided, so
+// a failure reads as "the public RPC quorum disagreed or timed out" (the
+// browser failing closed on upstream evidence, #1543) or as "the resolver
+// answered and navigation still failed" (a Freedom bug) without opening the
+// trace. The outcome lines are main.log's `[ens] method=<m> name=<name> ...
+// outcome=<O>`; nothing here changes what the assertion accepts.
+const ensOutcomeLines = async (electronApp, name) => {
+  try {
+    const userData = await electronApp.evaluate(() => process.env.FREEDOM_TEST_USER_DATA);
+    const mainLog = fs.readFileSync(path.join(userData, 'logs', 'main.log'), 'utf8');
+    const needle = ` name=${name} `;
+    return mainLog
+      .split('\n')
+      .filter((line) => line.includes('[ens] method=') && line.includes(needle))
+      .map((line) => line.replace(/^.*?\[ens\] /, ''));
+  } catch (err) {
+    return [`(main.log unreadable: ${err.message})`];
+  }
+};
+
+const expectNameResolved = async (electronApp, input, name, pattern) => {
+  try {
+    await expect(input).toHaveValue(pattern, { timeout: NAVIGATION_TIMEOUT_MS });
+  } catch (err) {
+    const lines = await ensOutcomeLines(electronApp, name);
+    const outcomes = lines.map((line) => / outcome=(\S+)/.exec(line)?.[1]).filter(Boolean);
+    const last = outcomes[outcomes.length - 1];
+    let verdict;
+    if (!last) verdict = 'the resolver logged no outcome for this name';
+    else if (last === 'CONFLICT')
+      verdict =
+        'the public RPC quorum disagreed, so the browser failed closed (upstream, not a resolver bug)';
+    else if (last === 'ERROR') verdict = 'every resolution method failed (no usable RPC answer)';
+    else
+      verdict = `the resolver answered (${last}) yet the address bar never reached the transport`;
+    err.message += `\n\nENS resolution of ${name}: ${verdict}.\n${lines.join('\n') || '(no [ens] method lines)'}`;
+    throw err;
+  }
+};
+
 // Drive the address bar the way a user would: focus, fill, Enter.
 // Returns once the address bar has normalised to `<scheme>://<ensName>`,
 // optionally with a trailing slash or path. The scheme assertion is
 // strict: it pins the expected transport (bzz vs ipfs vs ipns) so a
 // regression in ENS contenthash dispatch can't silently land us on the
 // wrong gateway.
-const navigateTo = async (window, ensName, expectedScheme) => {
+const navigateTo = async (electronApp, window, ensName, expectedScheme) => {
   const input = window.locator('[data-test="address-input"]');
   await input.click();
   await input.fill(ensName);
   await input.press('Enter');
 
   const escapedHost = ensName.replace(/\./g, '\\.');
-  await expect(input).toHaveValue(
-    new RegExp(`^${expectedScheme}://${escapedHost}(/.*)?$`),
-    { timeout: NAVIGATION_TIMEOUT_MS }
+  await expectNameResolved(
+    electronApp,
+    input,
+    ensName,
+    new RegExp(`^${expectedScheme}://${escapedHost}(/.*)?$`)
   );
 };
 
-const navigateToAnyNameTransport = async (window, name) => {
+const navigateToAnyNameTransport = async (electronApp, window, name) => {
   const input = window.locator('[data-test="address-input"]');
   await input.click();
   await input.fill(name);
   await input.press('Enter');
 
   const escapedHost = name.replace(/\./g, '\\.');
-  await expect(input).toHaveValue(
-    new RegExp(`^(?:bzz|ipfs|ipns)://${escapedHost}(/.*)?$`),
-    { timeout: NAVIGATION_TIMEOUT_MS }
+  await expectNameResolved(
+    electronApp,
+    input,
+    name,
+    new RegExp(`^(?:bzz|ipfs|ipns)://${escapedHost}(/.*)?$`)
   );
 };
 
@@ -265,6 +309,7 @@ test.describe('live cold-start sites', () => {
   });
 
   test('cold-start: Bee reaches peers, native IPFS starts, ENS, WNS, and GNS sites render', async ({
+    electronApp,
     window,
   }) => {
     const beeMenuButton = window.locator('#bee-menu-button');
@@ -291,7 +336,7 @@ test.describe('live cold-start sites', () => {
     await expect(beeDropdown).not.toHaveClass(/open/);
 
     // (4) meinhard.eth — Swarm-hosted; address bar must end up on bzz://.
-    await navigateTo(window, 'meinhard.eth', 'bzz');
+    await navigateTo(electronApp, window, 'meinhard.eth', 'bzz');
     await waitForWebviewCondition(
       window,
       PLAY_BUTTON_SNIFFER,
@@ -302,7 +347,7 @@ test.describe('live cold-start sites', () => {
     // ipfs://. The page is content-heavy so the H1 is a stable
     // structural marker that the page actually rendered (vs an error
     // page).
-    await navigateTo(window, 'vitalik.eth', 'ipfs');
+    await navigateTo(electronApp, window, 'vitalik.eth', 'ipfs');
     await waitForWebviewCondition(
       window,
       VITALIK_H1_SNIFFER,
@@ -318,7 +363,7 @@ test.describe('live cold-start sites', () => {
     // advertised via IPNI alone, which a DHT-only node can never retrieve
     // (see freedom-browser#174 / freedom-ipfs#18). Revert to an
     // IPFS-hosted .wei site once delegated routing ships.
-    await navigateTo(window, 'meinhard.wei', 'bzz');
+    await navigateTo(electronApp, window, 'meinhard.wei', 'bzz');
     await waitForWebviewCondition(
       window,
       PLAY_BUTTON_SNIFFER,
@@ -329,7 +374,7 @@ test.describe('live cold-start sites', () => {
     // points at an IPFS-hosted portfolio, so assert any supported transport
     // first and then verify page content that should only appear after the
     // name has resolved and the site has rendered.
-    await navigateToAnyNameTransport(window, 'apoorv.gwei');
+    await navigateToAnyNameTransport(electronApp, window, 'apoorv.gwei');
     await waitForWebviewCondition(
       window,
       GNS_GWEI_PAGE_SNIFFER,
