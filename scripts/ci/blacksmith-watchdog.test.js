@@ -433,13 +433,37 @@ describe('watch with WAIT_FOR_JOBS', () => {
       if (method === 'POST' && cancelledAt === null) cancelledAt = h.now() - T0;
       return api(method, route);
     });
-    // 61 polls (0 to 30 min); the 61st, at the deadline, is a good one.
+    // 61 polls (0 to 30 min); the 61st, at the deadline, is a good one. It
+    // finds nothing else running, so this is a plain cancel, not one made
+    // over running jobs.
     await expect(releaseRun(h, { maxWaitMs: 30 * MIN })).resolves.toEqual({
-      outcome: 'cancelled-at-deadline',
+      outcome: 'cancelled',
       stuck: [SMOKE],
-      busy: [],
     });
     expect(cancelledAt).toBe(30 * MIN);
+  });
+
+  it('reports a plain cancel when the last other job completes on the deadline poll', async () => {
+    // Linux runs until the deadline poll itself lists it completed: one good
+    // listing with nothing busy, cut short of its confirming second poll.
+    const h = harness((t) => [
+      smoke(),
+      t < 60 * MIN ? busy('linux-x64') : done('linux-x64'),
+      done('windows-x64'),
+      done('smoke-windows-x64-installer'),
+    ]);
+    const lines = [];
+    const spy = jest.spyOn(console, 'log').mockImplementation((line) => lines.push(line));
+    try {
+      await expect(releaseRun(h, { maxWaitMs: 60 * MIN })).resolves.toEqual({
+        outcome: 'cancelled',
+        stuck: [SMOKE],
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(lines.join('\n')).not.toMatch(/still run/);
+    expect(cancels(h)[0]).toBe('POST actions/runs/42/cancel');
   });
 });
 

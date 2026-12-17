@@ -37,9 +37,9 @@
 //   - Exit as soon as every watched job has started (or finished, or was
 //     skipped). Never cancel a run whose watched jobs have all started.
 //   - Never fail. An API error is logged and the next poll tries again; the
-//     deadline (MAX_WAIT_MS) ends the watch quietly when nothing is stuck. A failed or timed-out
-//     watchdog would turn `ci-ok` red on a healthy run, which is worse than the
-//     outage it guards against. So every API request gives up after
+//     deadline (MAX_WAIT_MS) ends the watch quietly when nothing is stuck. A
+//     failed or timed-out watchdog would turn `ci-ok` red on a healthy run,
+//     which is worse than the outage it guards against. So every API request gives up after
 //     REQUEST_TIMEOUT_MS (undici's own defaults wait 300 s for headers and
 //     300 s between body chunks), and HARD_STOP_MS exits the process with 0 whatever
 //     is still in flight, inside the step's and the job's `timeout-minutes`.
@@ -252,11 +252,15 @@ async function watch({
         );
         for (const job of stuckJobs)
           log(`no runner after ${stuckAfterMs / 60000} min: ${describe(job)}`);
-        const overdue = !othersSettled;
+        // Overdue only when something named in WAIT_FOR_JOBS is really still
+        // running. When the last of them completed on this very poll (the
+        // deadline cut the second, confirming poll short), nothing else runs:
+        // that is an ordinary cancel, not one made over running jobs.
+        const overdue = busy.length > 0;
         if (overdue)
           log(
             `deadline (${maxWaitMs / 60000} min) reached while these still run: ` +
-              `${busy.join(' | ') || '-'}; cancelling anyway, auto-retry re-runs them too`
+              `${busy.join(' | ')}; cancelling anyway, auto-retry re-runs them too`
           );
         log('cancelling the run so auto-retry re-runs these jobs on GitHub-hosted runners');
         await cancel(api, runId, attempt, state.stuck, { now, sleep, pollMs, cancelGraceMs });
