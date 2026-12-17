@@ -264,10 +264,90 @@ npm dependencies
     MPL-2.0        @ghostery/adblocker and its @remusao/* helpers,
                    @ethereumjs/{rlp,tx,util}
     LGPL-3.0-only  @openlv/*, websocket-mqtt (both entries above)
+    LGPL-2.1+      libusb, compiled into usb's native addon (entry below)
   Neither MPL-2.0 nor LGPL-3.0 is combined into Freedom's own sources: the
   MPL packages are consumed unmodified from npm, and the LGPL ones ship as
   the separate, replaceable `openlv.esm.js` bundle described above.
   better-sqlite3 (MIT) embeds SQLite, which is in the public domain.
+
+x402 (@x402/core, @x402/evm, the x402 payment client)
+  License: Apache-2.0
+  Copyright 2026 x402 Foundation
+  https://github.com/x402-foundation/x402
+  Upstream NOTICE files, reproduced per Apache License 2.0 section 4(d).
+
+  @x402/core:
+
+    Apache-2.0 License
+
+    Copyright 2026 x402 Foundation
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+
+  @x402/evm:
+
+    Apache-2.0 License
+
+    Copyright 2026 x402 Foundation
+
+    Licensed under the Apache License, Version 2.0 (the "License");
+    you may not use this file except in compliance with the License.
+    You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+    Unless required by applicable law or agreed to in writing, software
+    distributed under the License is distributed on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+    See the License for the specific language governing permissions and
+    limitations under the License.
+
+    auth-capture scheme:
+
+    The auth-capture payment scheme v1.0 and the client portion of its TypeScript
+    implementation in @x402/evm were contributed by the x402r team. See
+    proposal issue #1011 and specification PR #1425. The implementation was
+    developed in https://github.com/BackTrackCo/x402r-scheme prior to
+    upstreaming.
+
+    The implementation originated from the "x402-escrow" proposal by
+    Agentokratia in issue #834, published as @agentokratia/x402-escrow
+    on npm under the MIT License, and incorporates code from that
+    package.
+
+usb (node-usb, used by the Ledger hardware-wallet transport)
+  License: MIT
+  Copyright (c) 2012 Nonolith Labs, LLC
+  https://github.com/node-usb/node-usb
+  Its native addon statically links libusb 1.0.26:
+  - libusb: LGPL-2.1-or-later, Copyright (C) the libusb authors listed in
+    its AUTHORS file, https://github.com/libusb/libusb
+  The complete libusb source the addon is built from, with its licence
+  text (COPYING), ships inside the application's `app.asar` under
+  `node_modules/usb/libusb/`. The addon itself is a separate file under
+  `app.asar.unpacked/node_modules/usb/` (`build/Release/usb_bindings.node`
+  and `prebuilds/`). To exercise your LGPL rights, build node-usb 2.9.0
+  (https://github.com/node-usb/node-usb/tree/v2.9.0) against a modified
+  libusb and replace that file.
+
+node-hid (used by the Ledger hardware-wallet transport)
+  License: MIT OR X11
+  https://github.com/node-hid/node-hid
+  Its native addons compile in hidapi (https://github.com/libusb/hidapi),
+  which upstream offers under GPL-3.0, BSD-3-Clause or the original HIDAPI
+  licence. Freedom uses it under BSD-3-Clause, Copyright (c) 2010, Alan
+  Ott, Signal 11 Software; the text ships as
+  `app.asar.unpacked/node_modules/node-hid/hidapi/LICENSE-bsd.txt`.
 
 PDF.js (pdfjs-dist, the agent's PDF processor)
   License: Apache-2.0
