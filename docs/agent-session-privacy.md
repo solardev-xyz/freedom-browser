@@ -29,7 +29,7 @@ proof that the server is offline or cannot forward requests.
 
 ## Implemented in this branch
 
-- Exact-pinned `@phala/dcap-qvl@0.7.1` (upgrade approved in #831, qualified 2026-11-09).
+- Exact-pinned `@phala/dcap-qvl@0.7.5` (0.7.1 approved in #831 and qualified 2026-11-09; 0.7.5 reviewed 2026-12-17, `docs/agent-dependency-security-review.md`).
 - CPU quote checks in a bounded main-process-owned worker: Intel production trust
   chain and collateral, default rejection of debug enclaves, TCB/advisory results,
   fresh client nonce and ECDSA signing-address binding from authenticated report data.
@@ -202,8 +202,8 @@ and packaged-worker qualification remain open.
 
 Do not implement Intel quote cryptography from scratch or trust a provider's
 `verified` boolean. The approved dependency is an exact pin of
-`@phala/dcap-qvl@0.7.1`. Public npm metadata reports Apache-2.0, about
-146 KB unpacked for the package itself, plus eight direct dependencies. It is a
+`@phala/dcap-qvl@0.7.5`. Public npm metadata reports Apache-2.0 and seven
+direct dependencies (0.7.5 dropped `node-fetch` for Node's own `fetch`). It is a
 JavaScript verifier suitable for a main-process-owned worker, avoiding UI stalls.
 The new `TDRelaunchAdvised` statuses remain advisories, never up-to-date checks.
 For TD 1.5, `TDRelaunchAdvised` replaces an `OutOfDate` result when the current

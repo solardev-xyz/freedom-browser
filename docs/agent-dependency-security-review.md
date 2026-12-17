@@ -76,3 +76,39 @@ PDF extraction/rendering passed. Claude independently reviewed Freedom’s chang
 upstream modules and the compatibility fixes. No live paid provider requests or packaged Windows/Linux
 smoke were performed. These checks reduce risk; they cannot establish that every
 upstream line or release workflow is free of malicious code.
+
+# DCAP 0.7.1 → 0.7.5 review — 2026-12-17
+
+Reviewed before installation: both tarballs were fetched with lifecycle
+scripts disabled and compared file by file, and the lockfile was resolved with
+`--package-lock-only --ignore-scripts`. Every release from 0.7.2 to 0.7.5 is
+published by GitHub Actions with SLSA provenance; 0.7.5 is `v0.7.5` /
+`221d346b280e1a9a05e5e53fd944973538e6ec4c`, published 2026-12-12. None has an
+install script.
+
+What changed in the shipped JavaScript (`src/verify.js`, `collateral.js`,
+`tcb_info.js`, `utils.js`, `index.d.ts`):
+
+- **GHSA-hm75-537v-xx2c** (high, fixed in 0.7.4): `verify()` checked the
+  signature over one collateral value and parsed the policy from another when
+  a field was not a string. 0.7.5 verifies and parses the same string and
+  refuses non-string JSON fields. Freedom was not exposed (its collateral
+  always comes from `getCollateral()`), but the fix is now in the pin.
+- Hardening aligned with the Rust verifier: RFC 3339 date parsing for the
+  TCB Info and QE Identity windows, an Intel QE vendor ID check, a PEM count
+  check, at most four intermediate certificates, and TCB levels ordered the
+  way Intel's QVL orders them before matching.
+- Collateral fetching drops `node-fetch` for Node's own `fetch`, adds one
+  30-second deadline per `getCollateral*` call and an optional
+  signal/deadline argument. The library now resolves `fetch` at call time, so
+  Freedom's guarded `globalThis.fetch` in `privacy-attestation-worker.js`
+  (destination allowlist, no redirects, 10-second and 2 MB bounds) still
+  sees every request. The only new URL, the Intel SGX root CA on
+  `certificates.trustedservices.intel.com`, is already on that allowlist.
+
+The calls Freedom makes (`getCollateral(PHALA_PCCS_URL, quote)`,
+`QuoteVerifier.newProd().verify(quote, collateral, now)`, `asTd10()`,
+`status`, `advisory_ids`) keep their signatures; the new options argument is
+optional. The worker now reports `dcap-qvl/0.7.5`, and stored sessions keep
+their 0.6.5 and 0.7.1 verifier labels. The unit suite passed; no live
+attestation against a provider was run in this review.

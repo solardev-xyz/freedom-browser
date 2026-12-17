@@ -501,8 +501,9 @@ async function createFeed(signerPrivateKey, topicString, batchId) {
     throw noUsableBatchError();
   }
 
-  const manifest = await bee.feed.createManifest(resolvedBatchId, topic, owner);
-  const manifestReference = toHex(manifest);
+  // bee-js 14 resolves to an UploadResult; the manifest is its `reference`.
+  const { reference } = await bee.feed.createManifest(resolvedBatchId, topic, owner);
+  const manifestReference = toHex(reference);
 
   log.info(`[FeedService] Feed created: topic=${topicString}, owner=${owner.toHex()}`);
 

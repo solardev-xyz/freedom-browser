@@ -9,6 +9,8 @@
 
 > **What changed in this revision.** Re-derived for the 0.8.8-rc.1 cut against the installed tree. The production walk below went from 273 to 388 unique `name@version` entries. The same walk over a v0.8.7 install counts 113 package names that are new in 0.8.8, almost all of them the agent's npm stack: `@earendil-works/pi-coding-agent` 1.0.2 and its siblings (MIT), the model provider SDKs `openai`, `@google/genai` and `@aws-sdk/client-bedrock-runtime` with its `@aws-sdk/*`/`@smithy/*` helpers (Apache-2.0) and `@anthropic-ai/sdk` (MIT), `@phala/dcap-qvl` 0.6.5 (Apache-2.0), `protobufjs` (BSD-3-Clause) and `pdfjs-dist` 6.3.289. Every one declares a licence; none is GPL or AGPL by its licence field, the new licence families are `Unlicense` (`fast-sha256`) and `BSD-2-Clause` (`webidl-conversions`), and no new Apache-2.0 package ships a `NOTICE` file. Reading inside the packages found what the licence fields hide: `pdfjs-dist` shipped **GPL-2.0 Liberation Sans 1.x fonts**, and its optional dependency `@napi-rs/canvas` packaged a Skia addon Freedom never loads. Per the maintainer's decision in [#962](https://github.com/solardev-xyz/freedom-browser/issues/962) both are now left out of the package (_pdfjs-dist_ below), Liberation Sans 2.1.5 (OFL-1.1) ships in `src/renderer/assets/pdf-fonts/` instead, and `NOTICES` attributes pdfjs-dist's remaining bundled parts. Shipped components that moved since 0.8.7, each licence re-read at the version being shipped: npm `electron` 44.7.0 → 45.2.1 (MIT), `@ghostery/adblocker` 2.18.2 → 2.20.3 (MPL-2.0), `@ethersphere/bee-js` 13.1.0 → 13.2.0 (BSD-3-Clause), `@ledgerhq/hw-app-eth` 7.10.0 → 7.11.1 (Apache-2.0), `@safe-global/protocol-kit` 8.0.7 → 8.0.11 (MIT), `@x402/core` and `@x402/evm` 2.28.0 → 2.29.0 (Apache-2.0), `electron-updater` 6.8.9 → 6.8.11 (MIT), `@corpus-core/colibri-stateless` 3.0.2 → 3.0.3 (MIT; up to 3.0.2 its WASM compiled in an `op_zstd` wrapper marked PolyForm-Noncommercial, which 3.0.3 relicenses to MIT, corpus-core/colibri-stateless#403); bundled Ant v0.5.61 → v0.5.77 and freedom-ipfs v0.4.5 → v0.4.6 (`MIT OR Apache-2.0`, license files unchanged across the range), Myotis v0.1.14 → v0.1.18 (see the dated updates below). Arti 2.7.0 and libradicle 0.8.0 did not move. whisper.cpp and the Codex Windows sandbox are new in this cycle and were recorded when they landed.
 >
+> **2026-12-17 update (v0.1.25):** Myotis is now pinned to v0.1.25, and the upstream repository moved to `VesperBats/myotis` in v0.1.21 (the old URLs redirect). `LICENSE` and `NOTICE` are byte-identical to v0.1.18 (`NOTICE` sha256 still `ee84afd3…`), so the existing attribution still applies. The addon is built with `cargo build -p myotis-node` and no features, so the optional Swarm reader (the embedded Ant node) and Tor routing are not linked. Its Rust dependency tree moves 106 crate versions; 21 crate names are new, all under licences already in the tree except one: `webpki-roots` 1.0.11, Mozilla's CA root store as data, under **CDLA-Permissive-2.0**, which `myotis-net` now links for TLS to the checkpoint-sync servers. CDLA-Permissive-2.0 asks that the agreement's text or a link to it travel with the data; `NOTICES` links it under Myotis. The other new names are MIT, Apache-2.0 or `Unlicense OR MIT` (`jiff`).
+>
 > **2026-10-25 update (v0.1.18):** Myotis is now pinned to v0.1.18. `LICENSE` and `NOTICE` are byte-identical to v0.1.16 (`git diff v0.1.16 v0.1.18 -- LICENSE NOTICE` is empty; `NOTICE` sha256 still `ee84afd3…`), so the existing attribution still applies. The addon's Rust lockfile changes only upstream's own crate versions (0.1.16 to 0.1.18) and gives `myotis-engine` a direct dependency on `libc`, already in the lock; no crate is added or removed.
 >
 > **2026-10-16 update (v0.1.16):** Myotis is now pinned to v0.1.16. `LICENSE` and `NOTICE` are byte-identical to v0.1.15 (`git diff v0.1.15 v0.1.16 -- LICENSE NOTICE` is empty; `NOTICE` sha256 still `ee84afd3…`), so the existing attribution still applies. The addon's Rust lockfile changes only upstream's own crate versions (0.1.15 to 0.1.16); no crate is added or removed.
@@ -29,6 +31,13 @@ The **optional local dictation notices** in
 `src/main/agent/dictation-local-notices.txt` ship in `app.asar` and alongside the
 CLI. Selecting local dictation downloads only the checksum-pinned multilingual
 Whisper Base model (MIT), with the same notices. No npm dependency was added.
+
+## DCAP 0.7.5 addendum (2026-12-17)
+
+`@phala/dcap-qvl` 0.7.1 → 0.7.5 keeps Apache-2.0 in `package.json` and still
+ships no licence or NOTICE file. It drops `node-fetch` 2.7.0 and with it
+`whatwg-url` 5.0.0, `tr46` 0.0.3 and `webidl-conversions` 3.0.1
+(BSD-2-Clause), which no other package in the tree pulls in.
 
 ## Agent pin upgrade addendum (2026-11-09, #831)
 
@@ -137,17 +146,17 @@ Versions here are the pinned values in the repo, not observed downloads; each ro
 
 ### Myotis (Native Wallet-Engine Addon) — _new in 0.8.5_
 
-- **Source:** https://github.com/biafra23/myotis
-- **Version:** `v0.1.18` (pin: `scripts/myotis-release.json` `releaseTag`)
+- **Source:** https://github.com/VesperBats/myotis
+- **Version:** `v0.1.25` (pin: `scripts/myotis-release.json` `releaseTag`)
 - **License:** **Apache-2.0** (single-licensed, not dual)
 - **Risk:** **Yellow**
 - **Integration:** Native addon (`myotis-node.node`), run out-of-process under Freedom's own supervisor
-- **Action Required:** Apache-2.0 **section 4(d)** — upstream ships a `NOTICE` file, so its attribution text must be reproduced verbatim in any redistribution. Copyright 2026 Dirk Jäckel. Reproduced in `NOTICES` ✔. **Re-read the upstream `NOTICE` on every version bump.** Checked at v0.1.18 (sha256 `ee84afd3b5c6a7c9d1bd9f1c22c915f86a8b42886e3eea8c7cad283603de53e1`, byte-identical to v0.1.10, v0.1.12, v0.1.13, v0.1.14, v0.1.15 and v0.1.16): unchanged; the existing attribution still matches.
+- **Action Required:** Apache-2.0 **section 4(d)** — upstream ships a `NOTICE` file, so its attribution text must be reproduced verbatim in any redistribution. Copyright 2026 Dirk Jäckel. Reproduced in `NOTICES` ✔. **Re-read the upstream `NOTICE` on every version bump.** Checked at v0.1.25 (sha256 `ee84afd3b5c6a7c9d1bd9f1c22c915f86a8b42886e3eea8c7cad283603de53e1`, byte-identical to v0.1.10, v0.1.12, v0.1.13, v0.1.14, v0.1.15, v0.1.16 and v0.1.18): unchanged; the existing attribution still matches.
 
 ### Arti (Tor Client) — _new in 0.8.5_
 
 - **Source:** https://gitlab.torproject.org/tpo/core/arti (crates.io crate `arti`)
-- **Version:** `2.8.0` (pin: `scripts/fetch-arti.js` `PINNED_ARTI_VERSION`)
+- **Version:** `2.9.0` (pin: `scripts/fetch-arti.js` `PINNED_ARTI_VERSION`)
 - **License:** MIT OR Apache-2.0 (crate `license` field; `LICENSE-MIT` reads _Copyright 2019-2025, The Tor Project, Inc._)
 - **Risk:** Green
 - **Platforms:** macOS, Linux and Windows x64 (no Windows ARM64 package is built)
@@ -194,7 +203,7 @@ This is met by construction, and deliberately so. `scripts/bundle-openlv.js` emi
 
 ## Electron Framework
 
-- **Version:** 45.2.1 (lockfile-resolved)
+- **Version:** 45.8.1 (lockfile-resolved)
 - **License:** MIT
 - **Risk:** Yellow (requires notice)
 - **Notes:** Electron bundles Chromium, which contains hundreds of third-party components under various permissive licenses.
@@ -223,7 +232,7 @@ Electron's dist also carries its MIT `LICENSE` beside the executable. electron-b
 
 ### better-sqlite3
 
-- **Version:** 13.0.3
+- **Version:** 13.2.0
 - **License:** MIT
 - **Bundled Component:** SQLite (public domain)
 - **Risk:** Green
