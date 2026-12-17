@@ -331,6 +331,38 @@ async function mapLimit(items, limit, fn) {
 }
 
 /**
+ * The node's pin list from `GET /pins`: `{ refs, whole }`, `refs` the
+ * references it reads, once each, `whole` false when an entry wasn't one.
+ * Null when the answer isn't a pin list at all (no `references` array, or
+ * no JSON): that is no answer, not "nothing pinned" (#1520).
+ */
+function readPinList(res) {
+  const entries = res?.data?.references;
+  if (!Array.isArray(entries)) return null;
+  const refs = entries.map(normalizeReference);
+  return { refs: [...new Set(refs.filter(Boolean))], whole: !refs.includes(null) };
+}
+
+const PIN_LIST_UNREADABLE = "The Swarm node's list of your uploads could not be read. Try again.";
+
+/**
+ * A sentence for a failed read of the node (its pins, its batches): what
+ * the transport knows, or the status. Not describeAntError's, which reads
+ * a status as the outcome of a purchase or a transaction (#1520).
+ */
+function describeReadError(res, what) {
+  if (res?.notSent) return 'The Swarm node is not running.';
+  if (res?.timedOut) return 'The Swarm node did not answer in time.';
+  if (res?.unreachable || !res?.status) return 'Cannot reach the Swarm node.';
+  // The node's own message may end in a stop of its own: drop it, so the
+  // sentence doesn't read "(HTTP 500: Internal error.)."
+  const message = typeof res.message === 'string' ? res.message.trim().replace(/[.!?]+$/, '') : '';
+  return `The Swarm node did not give ${what} (HTTP ${res.status}${
+    message ? `: ${message}` : ''
+  }). Try again.`;
+}
+
+/**
  * The node's pinned uploads, each with the batches that stamped its chunks:
  * `{ supported, uploads: [{ reference, name, publishedWith, publishedAt,
  * chunks, unstamped, batches: [{ batchId, chunks }], undelivered }] }`.
@@ -340,7 +372,7 @@ async function mapLimit(items, limit, fn) {
  * don't show the chunks are on Swarm.
  */
 async function listPinnedUploads() {
-  // A move that runs while this list is read marks uploads this list may
+  // A move that runs while the pins are read marks uploads this list may
   // not show: only a list read with no move running or started prunes.
   const movesBefore = jobCount;
   const moveRunning = Boolean(job && !job.finishedAt);
@@ -349,17 +381,16 @@ async function listPinnedUploads() {
     currentNodeOverlay(),
     publishesByReference(),
   ]);
-  if (!pins.ok) throw new Error(antApi.describeAntError(pins, 'Listing your uploads'));
-  const refs = [
-    ...new Set(
-      (Array.isArray(pins.data?.references) ? pins.data.references : [])
-        .map(normalizeReference)
-        .filter(Boolean)
-    ),
-  ];
+  if (!pins.ok) throw new Error(describeReadError(pins, 'the list of your uploads'));
+  const list = readPinList(pins);
+  if (!list) throw new Error(PIN_LIST_UNREADABLE);
+  const { refs } = list;
   // Not while a move runs, or ran since the pins were read: it marks what
-  // it is about to stamp.
-  if (!moveRunning && jobCount === movesBefore) pruneUnconfirmed(new Set(refs), node);
+  // it is about to stamp. Nor from a list with an entry it couldn't read:
+  // that entry may be an upload a mark is for.
+  if (!moveRunning && jobCount === movesBefore && list.whole) {
+    pruneUnconfirmed(new Set(refs), node);
+  }
   const marks = loadUnconfirmed();
   let supported = true;
   const uploads = await mapLimit(refs, COVERAGE_CONCURRENCY, async (reference) => {
@@ -529,7 +560,12 @@ async function startMove({ references, batchId, seenMove } = {}) {
     publishesByReference(),
   ]);
   if (!stamps.ok || !pins.ok) {
-    return { ok: false, error: antApi.describeAntError(stamps.ok ? pins : stamps) };
+    return {
+      ok: false,
+      error: stamps.ok
+        ? describeReadError(pins, 'the list of your uploads')
+        : describeReadError(stamps, 'its batches'),
+    };
   }
   const batch = (Array.isArray(stamps.data?.stamps) ? stamps.data.stamps : []).find(
     (entry) => batchIdKey(entry?.batchID) === target
@@ -537,9 +573,9 @@ async function startMove({ references, batchId, seenMove } = {}) {
   if (!batch || batch.usable !== true) {
     return { ok: false, error: 'That batch is not usable. Pick another one.' };
   }
-  const pinned = new Set(
-    (Array.isArray(pins.data?.references) ? pins.data.references : []).map(normalizeReference)
-  );
+  const list = readPinList(pins);
+  if (!list) return { ok: false, error: PIN_LIST_UNREADABLE };
+  const pinned = new Set(list.refs);
   if (!refs.every((ref) => pinned.has(ref))) {
     return { ok: false, error: 'Some of these uploads are no longer on this device.' };
   }
