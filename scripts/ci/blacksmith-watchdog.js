@@ -1,0 +1,261 @@
+#!/usr/bin/env node
+//
+// Cancel this CI run when a Blacksmith macOS job never gets a runner, so
+// `auto-retry.yml` re-runs it on GitHub's own macOS runners.
+//
+// Blacksmith runner labels (`blacksmith-6vcpu-macos-26`) behave like
+// self-hosted labels: when no Blacksmith machine picks a job up, GitHub does
+// not fail it, it leaves it queued for up to 24 hours. The `runs-on` lines in
+// `ci.yml` already fall back to the GitHub label on attempt 2 or later, and
+// `auto-retry.yml` already re-runs a cancelled attempt 1 once, so all this has
+// to do is turn "queued forever" into "cancelled". The `blacksmith-watchdog`
+// job in `ci.yml` runs it on attempt 1 of a run that routes jobs to Blacksmith.
+//
+// The rules:
+//
+//   - Only the jobs named in WATCH_JOBS, and only while their labels name a
+//     `blacksmith-` runner. A watched job that is not listed yet (it waits on
+//     `needs`, or its matrix has not expanded) is pending, not started: its
+//     clock has not started either, since it was not queued yet.
+//   - Stuck = still `queued`, no runner assigned, and queued for STUCK_AFTER_MS
+//     (10 minutes) by its own `created_at`. Blacksmith picked jobs up in 21-37 s
+//     in the 2026-12-16 trial, so 10 minutes is far outside a healthy wait.
+//   - One stuck job cancels the whole run. GitHub has no API to cancel a single
+//     job, and auto-retry re-runs every cancelled job anyway, on GitHub.
+//   - Exit as soon as every watched job has started (or finished, or was
+//     skipped). Never cancel a run whose watched jobs have all started.
+//   - Never fail. An API error is logged and the next poll tries again; the
+//     deadline (MAX_WAIT_MS, under the job's 20-minute timeout) ends the watch
+//     quietly. A failed or timed-out watchdog would turn `ci-ok` red on a
+//     healthy run, which is worse than the outage it guards against.
+//
+// Env: GITHUB_TOKEN (`actions: write`), GITHUB_REPOSITORY, GITHUB_RUN_ID,
+// GITHUB_RUN_ATTEMPT, WATCH_JOBS (one job name per line), and optionally
+// GITHUB_API_URL and GITHUB_STEP_SUMMARY.
+
+const fs = require('fs');
+
+const STUCK_AFTER_MS = 10 * 60 * 1000;
+const MAX_WAIT_MS = 16 * 60 * 1000;
+const POLL_MS = 30 * 1000;
+// After a cancel, how long to wait for the stuck jobs to leave `queued` before
+// asking for a force-cancel. The watchdog is normally cancelled with the run
+// long before this runs out.
+const CANCEL_GRACE_MS = 90 * 1000;
+const BLACKSMITH_LABEL = /^blacksmith-/;
+
+const log = (message) => console.log(`blacksmith-watchdog: ${message}`);
+
+const parseWatchList = (text) =>
+  String(text || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+const onBlacksmith = (job) => (job.labels || []).some((label) => BLACKSMITH_LABEL.test(label));
+
+/**
+ * Sort the watched jobs into pending (not listed yet), waiting (queued on a
+ * Blacksmith label, under the threshold), stuck (queued past it) and done
+ * (started, finished, skipped, or not on Blacksmith at all).
+ */
+function assess(jobs, watched, now, stuckAfterMs = STUCK_AFTER_MS) {
+  const result = { pending: [], waiting: [], stuck: [], done: [] };
+  for (const name of watched) {
+    const matches = jobs.filter((job) => job.name === name);
+    if (matches.length === 0) {
+      result.pending.push(name);
+      continue;
+    }
+    for (const job of matches) {
+      const queued =
+        job.status === 'queued' || job.status === 'waiting' || job.status === 'pending';
+      if (!queued || job.runner_name || !onBlacksmith(job)) {
+        result.done.push(name);
+        continue;
+      }
+      const created = Date.parse(job.created_at);
+      const age = Number.isFinite(created) ? now - created : 0;
+      (age >= stuckAfterMs ? result.stuck : result.waiting).push(name);
+    }
+  }
+  return result;
+}
+
+function makeApi({ token, repo, apiUrl = 'https://api.github.com', fetchImpl = fetch }) {
+  return async (method, route) => {
+    const response = await fetchImpl(`${apiUrl}/repos/${repo}/${route}`, {
+      method,
+      headers: {
+        accept: 'application/vnd.github+json',
+        authorization: `Bearer ${token}`,
+        'x-github-api-version': '2022-11-28',
+      },
+    });
+    if (!response.ok) throw new Error(`${method} ${route}: HTTP ${response.status}`);
+    return response.status === 204 ? null : response.json().catch(() => null);
+  };
+}
+
+async function listJobs(api, runId, attempt) {
+  const jobs = [];
+  for (let page = 1; page <= 10; page++) {
+    const body = await api(
+      'GET',
+      `actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`
+    );
+    const batch = (body && body.jobs) || [];
+    jobs.push(...batch);
+    if (batch.length < 100) break;
+  }
+  return jobs;
+}
+
+const describe = (job) =>
+  `${job.name} [${(job.labels || []).join(', ')}] queued since ${job.created_at}`;
+
+async function watch({
+  api,
+  runId,
+  attempt,
+  watched,
+  now = () => Date.now(),
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  stuckAfterMs = STUCK_AFTER_MS,
+  maxWaitMs = MAX_WAIT_MS,
+  pollMs = POLL_MS,
+  cancelGraceMs = CANCEL_GRACE_MS,
+}) {
+  if (watched.length === 0) {
+    log('no jobs to watch');
+    return { outcome: 'nothing-to-watch' };
+  }
+  const deadline = now() + maxWaitMs;
+  log(`watching ${watched.join(' | ')} on run ${runId} attempt ${attempt}`);
+  let last = null;
+  for (;;) {
+    let jobs = null;
+    try {
+      jobs = await listJobs(api, runId, attempt);
+    } catch (error) {
+      log(`could not list jobs (${error.message}); trying again`);
+    }
+    if (jobs) {
+      const state = assess(jobs, watched, now(), stuckAfterMs);
+      last = state;
+      if (state.stuck.length > 0) {
+        const stuckJobs = jobs.filter(
+          (job) => state.stuck.includes(job.name) && job.status !== 'completed' && !job.runner_name
+        );
+        for (const job of stuckJobs)
+          log(`no runner after ${stuckAfterMs / 60000} min: ${describe(job)}`);
+        log('cancelling the run so auto-retry re-runs these jobs on GitHub-hosted runners');
+        await cancel(api, runId, attempt, state.stuck, { now, sleep, pollMs, cancelGraceMs });
+        return { outcome: 'cancelled', stuck: state.stuck };
+      }
+      if (state.pending.length === 0 && state.waiting.length === 0) {
+        log(`every watched job has a runner or did not need one: ${state.done.join(' | ')}`);
+        return { outcome: 'all-started' };
+      }
+    }
+    if (now() >= deadline) {
+      log(
+        `giving up after ${maxWaitMs / 60000} min without cancelling` +
+          (last
+            ? ` (pending: ${last.pending.join(' | ') || '-'}; waiting: ${last.waiting.join(' | ') || '-'})`
+            : '')
+      );
+      return { outcome: 'deadline' };
+    }
+    await sleep(pollMs);
+  }
+}
+
+async function cancel(api, runId, attempt, stuck, { now, sleep, pollMs, cancelGraceMs }) {
+  try {
+    await api('POST', `actions/runs/${runId}/cancel`);
+    log(`cancel requested for run ${runId}`);
+  } catch (error) {
+    log(`cancel failed (${error.message}); asking for a force-cancel`);
+    return forceCancel(api, runId);
+  }
+  const until = now() + cancelGraceMs;
+  while (now() < until) {
+    await sleep(Math.min(pollMs, cancelGraceMs));
+    try {
+      const jobs = await listJobs(api, runId, attempt);
+      const still = jobs.filter(
+        (job) => stuck.includes(job.name) && job.status !== 'completed' && !job.runner_name
+      );
+      if (still.length === 0) return;
+    } catch (error) {
+      log(`could not re-list jobs after cancel (${error.message})`);
+    }
+  }
+  log('stuck jobs still queued after the cancel; asking for a force-cancel');
+  return forceCancel(api, runId);
+}
+
+async function forceCancel(api, runId) {
+  try {
+    await api('POST', `actions/runs/${runId}/force-cancel`);
+    log(`force-cancel requested for run ${runId}`);
+  } catch (error) {
+    log(`force-cancel failed (${error.message})`);
+  }
+}
+
+function summarise(result) {
+  const file = process.env.GITHUB_STEP_SUMMARY;
+  if (!file) return;
+  const lines = {
+    'all-started': 'Every Blacksmith job got a runner; nothing to do.',
+    cancelled: `No Blacksmith runner for ${(result.stuck || []).join(', ')} after 10 minutes: cancelled the run so auto-retry re-runs it on GitHub-hosted runners.`,
+    deadline: 'Stopped watching at the deadline without cancelling anything.',
+    'nothing-to-watch': 'No jobs to watch.',
+  };
+  try {
+    fs.appendFileSync(
+      file,
+      `### Blacksmith watchdog\n\n${lines[result.outcome] || result.outcome}\n`
+    );
+  } catch {
+    // A summary is a nicety; never let it fail the job.
+  }
+}
+
+async function main(env = process.env) {
+  try {
+    const api = makeApi({
+      token: env.GITHUB_TOKEN,
+      repo: env.GITHUB_REPOSITORY,
+      apiUrl: env.GITHUB_API_URL || undefined,
+    });
+    const result = await watch({
+      api,
+      runId: env.GITHUB_RUN_ID,
+      attempt: env.GITHUB_RUN_ATTEMPT || '1',
+      watched: parseWatchList(env.WATCH_JOBS),
+    });
+    summarise(result);
+    return result;
+  } catch (error) {
+    log(`unexpected error, exiting without cancelling: ${error && error.stack}`);
+    return { outcome: 'error' };
+  }
+}
+
+if (require.main === module) {
+  main().then(() => process.exit(0));
+}
+
+module.exports = {
+  STUCK_AFTER_MS,
+  CANCEL_GRACE_MS,
+  MAX_WAIT_MS,
+  assess,
+  parseWatchList,
+  makeApi,
+  watch,
+  main,
+};

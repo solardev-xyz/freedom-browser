@@ -235,7 +235,15 @@ describe('the e2e-automation job (formerly agent-macos-jest)', () => {
 
   it('runs this checker on macOS', () => {
     expect(block).toBeTruthy();
-    expect(block).toMatch(/^ {4}runs-on: macos-latest$/m);
+    // Blacksmith's macOS runner on attempt 1 of a trusted event, GitHub's
+    // `macos-latest` otherwise; every label it can pick is a macOS one.
+    const runsOn = block.match(/^ {4}runs-on: (.*)$/m);
+    expect(runsOn).toBeTruthy();
+    // Every quoted string but the event list and the `MACOS_RUNNER` value.
+    const labels = [...runsOn[1].matchAll(/'([^']*)'/g)]
+      .map((m) => m[1])
+      .filter((label) => label !== 'github' && !label.startsWith('['));
+    expect(labels).toEqual(['blacksmith-6vcpu-macos-26', 'macos-latest']);
     expect(block).toMatch(/^ {8}run: node scripts\/ci\/macos-security-tests\.js\b/m);
   });
 
