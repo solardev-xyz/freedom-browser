@@ -29,6 +29,11 @@ const SCROLL_SETTLE_LIMIT_MS = 2_500;
 const SCROLL_RESEND_MIN_SETTLE_MS = 1_000;
 // Kept free of a frame action's connection budget for the checks around the wheel.
 const FRAME_SCROLL_BUDGET_MARGIN_MS = 750;
+// How old (by its own performance.now()) a document may get before a scroll
+// stops waiting for its first paint, and how often the wait looks. See
+// awaitFirstPaint.
+const SCROLL_FIRST_PAINT_WAIT_MS = 1_500;
+const SCROLL_FIRST_PAINT_POLL_MS = 25;
 // How long a trusted key press or click waits for its last event to reach the
 // page before it reports, and how often it looks. See inputProbe.
 const INPUT_DELIVERY_LIMIT_MS = 2_000;
@@ -60,6 +65,53 @@ async function settleScroll(readScroll, before, limit = SCROLL_SETTLE_LIMIT_MS) 
     }
   }
   return { after, settled: false };
+}
+
+// Waits, before a scroll's first wheel, until the scroll target's document
+// has presented its first frame.
+//
+// A wheel that arrives before that is dispatched to the page as a DOM event
+// but scrolls nothing: the compositor has no committed scroll tree yet to
+// apply it to. The wheel probe then (rightly) reports it delivered, so it is
+// not resent, and the scroll ends as `no_movement`. Measured on macOS CI
+// (Dec 2026, Electron 45.2.1, #1531): the adapter sent its first wheel about
+// 60 ms after a hidden page's navigation started and first paint came at
+// 80-90 ms; on a Blacksmith M-series runner a nested iframe's scroll failed 8
+// of 12 times like this, and the e2e scroll tests 19 of 30, against 1 of 30 on
+// the slower GitHub runner that rarely got there first. Every wheel sent
+// after first paint (60 across both runners) scrolled.
+//
+// `read()` returns the target document's `painted` (a `paint` performance
+// entry exists) and `age` (its performance.now()). Some documents never
+// report a paint: a hidden window under Linux xvfb has none even after
+// seconds, and still scrolls. So the wait ends at whichever comes first:
+// first paint, the document being SCROLL_FIRST_PAINT_WAIT_MS old (an
+// already-old document never waits), or `deadline`.
+async function awaitFirstPaint(read, deadline = Infinity) {
+  for (;;) {
+    const state = await read();
+    if (state.painted || state.age >= SCROLL_FIRST_PAINT_WAIT_MS) return state;
+    const wait = Math.min(SCROLL_FIRST_PAINT_POLL_MS, SCROLL_FIRST_PAINT_WAIT_MS - state.age);
+    if (Date.now() + wait > deadline) return state;
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+}
+
+// Runs in the automation world. Whether the scroll reference's document has
+// presented a frame yet, and how old it is (see awaitFirstPaint).
+function firstPaintState(ref) {
+  const reference = globalThis.__FREEDOM_AUTOMATION_ELEMENT_REFERENCES__?.refs?.get(ref);
+  const target = reference?.frameWindow;
+  if (!target) return { ok: false, reason: 'changed' };
+  try {
+    return {
+      ok: true,
+      painted: target.performance.getEntriesByType('paint').length > 0,
+      age: target.performance.now(),
+    };
+  } catch {
+    return { ok: false, reason: 'changed' };
+  }
 }
 
 // Sends one wheel and settles it, and sends it once more only when the first
@@ -1366,6 +1418,7 @@ class WebContentsPageAdapter extends EventEmitter {
           ),
         viewport: () => buildInvocation(frameViewport, []),
         wheelProbe: (ref, action) => buildInvocation(wheelProbe, [ref, action]),
+        firstPaint: (ref) => buildInvocation(firstPaintState, [ref]),
         select: (ref, value) => buildInvocation(selectOptionByValue, [ref, value], [inspectReferencedElement]),
       },
       this.nativeDialogs
@@ -1575,6 +1628,15 @@ class WebContentsPageAdapter extends EventEmitter {
           this.#assertActionResult(state);
           return state;
         };
+        // Before any point is checked, so the checks stay next to the input.
+        await awaitFirstPaint(
+          async () => {
+            const result = await session.evaluate('firstPaint');
+            this.#assertActionResult(result);
+            return result;
+          },
+          (session.deadline ?? Infinity) - FRAME_SCROLL_BUDGET_MARGIN_MS - SCROLL_SETTLE_LIMIT_MS
+        );
         let state = await read(true);
         if (state.boundary)
           return {
@@ -1801,6 +1863,13 @@ class WebContentsPageAdapter extends EventEmitter {
       if (navigationId !== this.navigationId) throw this.#staleReferenceError();
       return result;
     };
+    // Before any point is checked, so the checks stay next to the input.
+    await awaitFirstPaint(async () => {
+      const result = await this.#execute(firstPaintState, [ref], false);
+      this.#assertActionResult(result);
+      if (navigationId !== this.navigationId) throw this.#staleReferenceError();
+      return result;
+    });
     const prepared = await inspect(true);
     const before = prepared.scroll;
     if (prepared.boundary)
@@ -2489,5 +2558,6 @@ module.exports = {
   AUTOMATION_WORLD_ID,
   wheelScroll,
   settleScroll,
+  awaitFirstPaint,
   WebContentsPageAdapter,
 };
