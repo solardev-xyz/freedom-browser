@@ -1,3 +1,2 @@
 - The Agent's scrolls on a page that has only just loaded now move the page on fast Macs, instead of reporting that nothing moved ([#1531](https://github.com/solardev-xyz/freedom-browser/issues/1531))
   - A scroll now waits until the page has drawn its first frame before sending the wheel, since a wheel that arrives earlier can reach the page and scroll nothing
-  - An automation scroll in a desktop tab (for example from the `freedom` command line) that ends at a list's left edge no longer counts as a two-finger swipe back to the previous page
