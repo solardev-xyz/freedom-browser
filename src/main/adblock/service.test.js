@@ -719,7 +719,8 @@ describe('scriptlets', () => {
   let dir;
   let cacheDir;
   // Set while a test runs with a fake clock and gated builds: afterEach
-  // calls it too, because a test Jest timed out never reaches its finally.
+  // calls it too, because Jest does not unwind a test it timed out, so its
+  // finally runs late or never.
   let pendingCleanup = null;
 
   const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
@@ -1059,6 +1060,9 @@ describe('scriptlets', () => {
       registerAdblockIpc();
       installAdblockInterception({ artifactsDir: dir, cacheDir: null });
       await first;
+      // Here and below: a body Jest timed out can still resume after
+      // cleanup ran; it must not then start a build or hold a request.
+      if (cleaning) return;
       const firstHeld = adblockRequestForDispatch(
         makeDetails({ url: 'https://telemetry.test/t.js', webContentsId: 9 })
       );
@@ -1084,8 +1088,10 @@ describe('scriptlets', () => {
       // Idle time between builds does not spend the budget (R1-M1): after
       // another 150 ms, 80 ms of it are still left.
       await jest.advanceTimersByTimeAsync(150);
+      if (cleaning) return;
       rebuilt = refreshEngine();
       await second;
+      if (cleaning) return;
       const held = adblockRequestForDispatch(
         makeDetails({ url: 'https://telemetry.test/t.js', webContentsId: 9 })
       );
