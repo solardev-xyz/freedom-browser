@@ -718,6 +718,9 @@ describe('scriptlets', () => {
 
   let dir;
   let cacheDir;
+  // Set while a test runs with a fake clock and gated builds: afterEach
+  // calls it too, because a test Jest timed out never reaches its finally.
+  let pendingCleanup = null;
 
   const sha256 = (text) => crypto.createHash('sha256').update(text).digest('hex');
 
@@ -774,7 +777,8 @@ describe('scriptlets', () => {
     navigateTab(9, 'https://video.test/watch');
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await pendingCleanup?.();
     fs.rmSync(dir, { recursive: true, force: true });
     if (cacheDir) fs.rmSync(cacheDir, { recursive: true, force: true });
     cacheDir = null;
@@ -1024,6 +1028,26 @@ describe('scriptlets', () => {
     const warn = jest.spyOn(log, 'warn').mockImplementation(() => {});
     const info = jest.spyOn(log, 'info').mockImplementation(() => {});
     let rebuilt = null;
+    // Runs once, from the finally below or from afterEach: let the builds
+    // this test started end before the clock and the spies go, so the next
+    // test cannot meet them (the started rebuild, or else one queued behind
+    // install's).
+    let cleaning = null;
+    const cleanUp = () =>
+      (cleaning ??= (async () => {
+        try {
+          openFirst();
+          openSecond();
+          await (rebuilt ?? refreshEngine()).catch(() => {});
+        } finally {
+          jest.useRealTimers();
+          spy.mockRestore();
+          warn.mockRestore();
+          info.mockRestore();
+          if (pendingCleanup === cleanUp) pendingCleanup = null;
+        }
+      })());
+    pendingCleanup = cleanUp;
     try {
       // The budget is timed on a fake clock (#1518): measured in real time,
       // a busy runner's late timers read as a long hold although the code
@@ -1083,19 +1107,7 @@ describe('scriptlets', () => {
       openSecond();
       await rebuilt;
     } finally {
-      try {
-        // On a failed assertion too, let the builds this test started end
-        // before the clock and the spies go, so the next test cannot meet
-        // them: the started rebuild, or else one queued behind install's.
-        openFirst();
-        openSecond();
-        await (rebuilt ?? refreshEngine()).catch(() => {});
-      } finally {
-        jest.useRealTimers();
-        spy.mockRestore();
-        warn.mockRestore();
-        info.mockRestore();
-      }
+      await cleanUp();
     }
   });
 
