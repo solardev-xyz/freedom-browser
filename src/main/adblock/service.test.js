@@ -997,7 +997,6 @@ describe('scriptlets', () => {
   });
 
   test('a later engine-less build only holds for what is left of the budget', async () => {
-    const realBuild = engineBuildHost.buildEngine;
     let calls = 0;
     let openFirst;
     const firstGate = new Promise((resolve) => (openFirst = resolve));
@@ -1007,22 +1006,24 @@ describe('scriptlets', () => {
     const secondGate = new Promise((resolve) => (openSecond = resolve));
     let secondStarted;
     const second = new Promise((resolve) => (secondStarted = resolve));
-    const spy = jest.spyOn(engineBuildHost, 'buildEngine').mockImplementation(async (job) => {
+    const spy = jest.spyOn(engineBuildHost, 'buildEngine').mockImplementation(async () => {
       calls += 1;
       if (calls === 1) {
         // The first build holds a request for 120 ms, then finds nothing
         // to compile (no engine, no timeout).
         firstStarted();
         await firstGate;
-        return { bytes: null, warnings: [], inWorker: true };
+      } else {
+        // The second runs past what is left of the budget, then finds
+        // nothing either: no real worker build that could outlive the test.
+        secondStarted();
+        await secondGate;
       }
-      secondStarted();
-      const result = await realBuild(job);
-      await secondGate;
-      return result;
+      return { bytes: null, warnings: [], inWorker: true };
     });
     const warn = jest.spyOn(log, 'warn').mockImplementation(() => {});
     const info = jest.spyOn(log, 'info').mockImplementation(() => {});
+    let rebuilt = null;
     try {
       // The budget is timed on a fake clock (#1518): measured in real time,
       // a busy runner's late timers read as a long hold although the code
@@ -1059,7 +1060,7 @@ describe('scriptlets', () => {
       // Idle time between builds does not spend the budget (R1-M1): after
       // another 150 ms, 80 ms of it are still left.
       await jest.advanceTimersByTimeAsync(150);
-      const rebuilt = refreshEngine();
+      rebuilt = refreshEngine();
       await second;
       const held = adblockRequestForDispatch(
         makeDetails({ url: 'https://telemetry.test/t.js', webContentsId: 9 })
@@ -1082,12 +1083,19 @@ describe('scriptlets', () => {
       openSecond();
       await rebuilt;
     } finally {
-      jest.useRealTimers();
-      openFirst();
-      openSecond();
-      spy.mockRestore();
-      warn.mockRestore();
-      info.mockRestore();
+      try {
+        // On a failed assertion too, let the builds this test started end
+        // before the clock and the spies go, so the next test cannot meet
+        // them: the started rebuild, or else one queued behind install's.
+        openFirst();
+        openSecond();
+        await (rebuilt ?? refreshEngine()).catch(() => {});
+      } finally {
+        jest.useRealTimers();
+        spy.mockRestore();
+        warn.mockRestore();
+        info.mockRestore();
+      }
     }
   });
 
