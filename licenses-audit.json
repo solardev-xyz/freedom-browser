@@ -13,7 +13,7 @@
       "freedom_ipfs_native.node",
       "libradicle.node",
       "myotis-node.node",
-      "usb_bindings.node (usb, statically links LGPL-2.1-or-later libusb 1.0.26)",
+      "usb's addon: prebuilds/<platform>-<arch>/*.node, plus build/Release/usb_bindings.node where the package carries one (statically links LGPL-2.1-or-later libusb 1.0.26)",
       "HID.node, HID_hidraw.node (node-hid, compiles in hidapi under its BSD arm)"
     ],
     "external_binaries": ["antd", "arti", "myotis-supervisor", "whisper-cli"],
@@ -862,8 +862,8 @@
       "issues": [
         {
           "kind": "copyleft",
-          "details": "Reached through @ledgerhq/hw-transport-node-hid (its listenDevices hotplug watcher) and in the tree since at least v0.8.5, but unrecorded until the 0.8.9-rc.1 re-derivation: the licence field says MIT and licenses-audit.test.js does not read inside packages. binding.gyp builds libusb.gypi's static_library unless use_system_libusb is set, and every shipped prebuild carries it: Linux x64 and arm64 have no dynamic libusb dependency, darwin-x64+arm64 links only IOKit and system libraries, and win32-x64 embeds libusb's core.c/io.c and imports no libusb DLL. electron-builder's smart unpack moves the whole usb package out of app.asar because it holds .node files, so the addon is a separate file in app.asar.unpacked/node_modules/usb/ (build/Release/usb_bindings.node and prebuilds/) and the complete libusb source and COPYING ship beside it under app.asar.unpacked/node_modules/usb/libusb/, and the binding source is public at https://github.com/node-usb/node-usb/tree/v2.9.0, so a user can rebuild the addon against a modified libusb and replace that one file. NOTICES names libusb, its licence and that route.",
-          "recommended_fix": "Maintainer to confirm that this meets LGPL-2.1 section 6, as decided for the AppImage runtime's libfuse, or stop shipping libusb statically. use_system_libusb does that only on Linux; the macOS and Windows prebuilds still link libusb statically and need their own decision (for example dropping usb there if the Ledger transport can do without its hotplug watcher)."
+          "details": "Reached through @ledgerhq/hw-transport-node-hid (its listenDevices hotplug watcher) and in the tree since at least v0.8.5, but unrecorded until the 0.8.9-rc.1 re-derivation: the licence field says MIT and licenses-audit.test.js does not read inside packages. binding.gyp builds libusb.gypi's static_library unless use_system_libusb is set, and every shipped prebuild carries it: Linux x64 and arm64 have no dynamic libusb dependency, darwin-x64+arm64 links only IOKit and system libraries, and win32-x64 embeds libusb's core.c/io.c and imports no libusb DLL. electron-builder's smart unpack moves the whole usb package out of app.asar because it holds .node files, so the addon is a separate file in app.asar.unpacked/node_modules/usb/ (the per-platform prebuilds/<platform>-<arch>/ file, plus build/Release/usb_bindings.node where the package carries one; the Windows nightly has none, and node-gyp-build tries build/Release before prebuilds/) and the complete libusb source and COPYING ship beside it under app.asar.unpacked/node_modules/usb/libusb/, and the binding source is public at https://github.com/node-usb/node-usb/tree/v2.9.0, so a user can rebuild the addon against a modified libusb and overwrite the addon file the package ships with it: build/Release/usb_bindings.node where the package carries one (node-gyp-build loads that first), otherwise the platform's prebuild under prebuilds/<platform>-<arch>/, keeping its file name. It has to overwrite a shipped file, because node-gyp-build lists those directories through app.asar's header, which names only the files packed at build time, so a file added beside them (such as a build/Release/ addon on the Windows nightly, which ships none) is never loaded. NOTICES names libusb, its licence and that route.",
+          "recommended_fix": "Decided by the maintainer (2026-12-17): what ships meets LGPL-2.1 section 6, as for the AppImage runtime's libfuse. The addon is a separate, replaceable file, the complete libusb source and COPYING ship beside it in app.asar.unpacked, the binding source is public and NOTICES names the route to rebuild and replace it. Dropping usb (the Ledger transport uses it only for hotplug events Freedom does not listen to) is tracked in #1549."
         }
       ]
     },
@@ -1170,7 +1170,7 @@
   ],
   "verdict": {
     "status": "OK_TO_SHIP",
-    "message": "Compatible with distributing Freedom under MPL-2.0, provided NOTICES stays as written. No GPL/AGPL code ships: the unreferenced qrious bundle was removed in 0.8.5, and pdfjs-dist's GPL-2.0 Liberation Sans 1.x fonts are left out of the package in favour of OFL-licensed Liberation Sans 2.1.5 (#962). The weak copyleft that does ship is handled: MPL-2.0 packages are consumed unmodified and MPL-2.0 is Freedom's own license; the LGPL-3.0 OpenLV stack ships as one standalone, regenerable vendor bundle containing no Freedom code, which is what makes LGPL section 4 relinking possible. LGPL-2.1 code ships in two places, each attributed in NOTICES with its source: libfuse in the Linux AppImage runtime (section 6 decided by the maintainer) and libusb in usb's native addon, a separately replaceable file whose libusb source ships in app.asar.unpacked (section 6 position open for the maintainer, see required_actions)."
+    "message": "Compatible with distributing Freedom under MPL-2.0, provided NOTICES stays as written. No GPL/AGPL code ships: the unreferenced qrious bundle was removed in 0.8.5, and pdfjs-dist's GPL-2.0 Liberation Sans 1.x fonts are left out of the package in favour of OFL-licensed Liberation Sans 2.1.5 (#962). The weak copyleft that does ship is handled: MPL-2.0 packages are consumed unmodified and MPL-2.0 is Freedom's own license; the LGPL-3.0 OpenLV stack ships as one standalone, regenerable vendor bundle containing no Freedom code, which is what makes LGPL section 4 relinking possible. LGPL-2.1 code ships in two places, each attributed in NOTICES with its source: libfuse in the Linux AppImage runtime (section 6 decided by the maintainer) and libusb in usb's native addon, a separately replaceable file whose libusb source ships in app.asar.unpacked (section 6 decided by the maintainer, see required_actions)."
   },
   "required_actions": [
     {
@@ -1190,8 +1190,8 @@
     },
     {
       "priority": "required",
-      "action": "Decide the LGPL-2.1 position for libusb in usb's native addon",
-      "details": "usb 2.9.0 (via @ledgerhq/hw-transport-node-hid) statically links libusb 1.0.26. The addon is a separate, replaceable file, the libusb source ships beside it in app.asar.unpacked and NOTICES names the route to rebuild it. Confirm that meets LGPL-2.1 section 6, as decided for the AppImage runtime's libfuse, or stop shipping libusb statically: use_system_libusb does that only on Linux, while the macOS and Windows prebuilds still link it statically and need their own decision. Re-check on every usb bump."
+      "action": "Keep libusb's source and the replacement route shipping with usb's native addon",
+      "details": "usb 2.9.0 (via @ledgerhq/hw-transport-node-hid) statically links libusb 1.0.26. The maintainer decided (2026-12-17) that what ships meets LGPL-2.1 section 6: the addon is a separate, replaceable file, the libusb source and COPYING ship beside it in app.asar.unpacked and NOTICES names the route to rebuild it. On every usb or electron-builder bump, check that the libusb source still ships unpacked and NOTICES still matches. Dropping usb is tracked in #1549."
     },
     {
       "priority": "required",
