@@ -518,8 +518,41 @@ const SET_A_WRITES = Object.freeze(
   ].map(([store, method, params]) => Object.freeze({ store, method, params }))
 );
 
+/**
+ * Cases that each start a core and share a suite's mocks and `fs` spies,
+ * run strictly one after another. A case past its Jest timeout runs on in
+ * the background, its core still up: Jest starts the next case anyway, and
+ * the late one's fetches, spies and `finally` then land in it (Windows,
+ * 2026-12-12 and 2026-12-17). `run(fn)` wraps a case so it starts only once
+ * the one before it has ended, timed out or not; `settled()` is the end of
+ * the last one, for an `afterAll` to await before it removes directories a
+ * core may still hold.
+ */
+function oneAtATime() {
+  let previous = Promise.resolve();
+  return {
+    run:
+      (fn) =>
+      async (...args) => {
+        const prior = previous;
+        let done;
+        previous = new Promise((resolve) => {
+          done = resolve;
+        });
+        try {
+          await prior;
+          return await fn(...args);
+        } finally {
+          done();
+        }
+      },
+    settled: () => previous,
+  };
+}
+
 module.exports = {
   coredBinaries,
+  oneAtATime,
   startCore,
   takePreviousHello,
   watchWrites,

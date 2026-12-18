@@ -189,6 +189,12 @@ function recordedItems(appRoot) {
   return file.deleted.flatMap((record) => record.items.map((item) => item.item));
 }
 
+// Jest's default 5 s is also its hooks' limit: an afterEach that stops the
+// case's core (a 3 s grace, then a kill it waits on) can pass it on a loaded
+// Windows runner, and the rest of it would run on into the next case. The
+// tests keep their own, longer limits.
+jest.setTimeout(60_000);
+
 describeIfBinary('the key store through main, with the real freedom-cored (0013, PRF-2)', () => {
   let root;
   let appRoot;
@@ -207,6 +213,10 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
   });
 
   afterEach(async () => {
+    // What this case owns, taken before the first await: past the hook's limit
+    // the rest runs on after the next case's beforeEach has replaced them.
+    const caseRoot = root;
+    const caseClients = clients.splice(0);
     for (const child of children.splice(0)) child.kill('SIGKILL');
     for (const pid of pids.splice(0)) {
       try {
@@ -215,8 +225,8 @@ describeIfBinary('the key store through main, with the real freedom-cored (0013,
         // Gone.
       }
     }
-    for (const client of clients.splice(0)) await client.stop().catch(() => {});
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    for (const client of caseClients) await client.stop().catch(() => {});
+    fs.rmSync(caseRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
   /** `profile open` for `id`, as a launch of it makes it. */

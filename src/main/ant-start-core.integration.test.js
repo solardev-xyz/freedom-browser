@@ -146,6 +146,12 @@ async function waitFor(predicate, timeoutMs, label) {
   }
 }
 
+// Jest's default 5 s is also its hooks' limit: an afterEach that stops the
+// case's core (a 3 s grace, then a kill it waits on) can pass it on a loaded
+// Windows runner, and the rest of it would run on into the next case. The
+// tests keep their own, longer limits.
+jest.setTimeout(60_000);
+
 describeIfBinary("Ant's start through the real freedom-cored (0013, PRF-7k)", () => {
   let root;
   let identity;
@@ -161,9 +167,18 @@ describeIfBinary("Ant's start through the real freedom-cored (0013, PRF-7k)", ()
     'FREEDOM_IPFS_DATA',
     'FREEDOM_RADICLE_DATA',
   ];
+  // The suite's own environment, taken once: a case that ran late can't
+  // hand the next one its directories as the environment to go back to.
   const envBefore = {};
+  // Which case is the latest: only it puts the environment back.
+  let caseNumber = 0;
+
+  beforeAll(() => {
+    for (const key of envKeys) envBefore[key] = process.env[key];
+  });
 
   beforeEach(() => {
+    caseNumber += 1;
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ant-start-core-')));
     fs.chmodSync(root, 0o700);
     identity = path.join(root, 'identity');
@@ -172,7 +187,6 @@ describeIfBinary("Ant's start through the real freedom-cored (0013, PRF-7k)", ()
     locks = path.join(root, 'locks');
     fs.mkdirSync(locks, { mode: 0o700 });
     fs.mkdirSync(path.join(antData, 'keys'), { recursive: true, mode: 0o700 });
-    for (const key of envKeys) envBefore[key] = process.env[key];
     process.env.FREEDOM_IDENTITY_DATA = identity;
     process.env.FREEDOM_ANT_DATA = antData;
     process.env.FREEDOM_IPFS_DATA = path.join(root, 'ipfs-data');
@@ -182,17 +196,27 @@ describeIfBinary("Ant's start through the real freedom-cored (0013, PRF-7k)", ()
   });
 
   afterEach(async () => {
-    if (world) {
-      await world.ant.stopAnt().catch(() => {});
-      await world.ant.settleHandoffs().catch(() => {});
-    }
+    // What this case owns, taken before the first await: past the hook's limit
+    // the rest runs on after the next case's beforeEach has replaced them.
+    const caseRoot = root;
+    const caseWorld = world;
+    const caseClients = clients.splice(0);
+    const caseOwn = caseNumber;
     world = null;
-    for (const client of clients.splice(0)) await client.stop().catch(() => {});
-    for (const key of envKeys) {
-      if (envBefore[key] === undefined) delete process.env[key];
-      else process.env[key] = envBefore[key];
+    if (caseWorld) {
+      await caseWorld.ant.stopAnt().catch(() => {});
+      await caseWorld.ant.settleHandoffs().catch(() => {});
     }
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    for (const client of caseClients) await client.stop().catch(() => {});
+    // Its Ant hand-off settled and its cores stopped on this case's
+    // environment; once a later case has set its own, that one's stays.
+    if (caseOwn === caseNumber) {
+      for (const key of envKeys) {
+        if (envBefore[key] === undefined) delete process.env[key];
+        else process.env[key] = envBefore[key];
+      }
+    }
+    fs.rmSync(caseRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
   /**

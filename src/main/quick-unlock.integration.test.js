@@ -221,6 +221,12 @@ function inKeychain(item) {
   );
 }
 
+// Jest's default 5 s is also its hooks' limit: an afterEach that stops the
+// case's core (a 3 s grace, then a kill it waits on) can pass it on a loaded
+// Windows runner, and the rest of it would run on into the next case. The
+// tests keep their own, longer limits.
+jest.setTimeout(60_000);
+
 describeIfBinary('quick unlock through the real freedom-cored (0013, PRF-2b, PRF-2d)', () => {
   let root;
   let identity;
@@ -247,6 +253,10 @@ describeIfBinary('quick unlock through the real freedom-cored (0013, PRF-2b, PRF
   });
 
   afterEach(async () => {
+    // What this case owns, taken before the first await: past the hook's limit
+    // the rest runs on after the next case's beforeEach has replaced them.
+    const caseRoot = root;
+    const caseClients = clients.splice(0);
     Object.defineProperty(process, 'platform', originalPlatform);
     if (envBefore === undefined) delete process.env.FREEDOM_IDENTITY_DATA;
     else process.env.FREEDOM_IDENTITY_DATA = envBefore;
@@ -258,8 +268,8 @@ describeIfBinary('quick unlock through the real freedom-cored (0013, PRF-2b, PRF
         // Gone.
       }
     }
-    for (const client of clients.splice(0)) await client.stop().catch(() => {});
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    for (const client of caseClients) await client.stop().catch(() => {});
+    fs.rmSync(caseRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
   /** The profile's core, with main's executor running `helper` for it. */

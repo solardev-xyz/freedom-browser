@@ -46,6 +46,9 @@ const { current, previous } = coredBinaries();
 const describeIfCurrent = current && fs.existsSync(current) ? describe : describe.skip;
 const describeIfPrevious =
   current && previous && fs.existsSync(previous) ? describe : describe.skip;
+// Each describe (and several tests) starts and stops a real core on real timers; on a loaded
+// Windows runner that took past Jest's default 5 s (2026-12-12, 2026-12-17).
+jest.setTimeout(60_000);
 
 const STORE_READS = [
   ['accounts.list', {}],
@@ -104,7 +107,7 @@ test("the helpers' write spy and snapshot see a store file's write, and its read
     expect(Object.keys(snapshot(dir)).sort()).toEqual(['other.json', 'safe-pending.json']);
     expect(snapshot(dir)).not.toEqual(before);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -123,7 +126,7 @@ describeIfCurrent('the set-A stores before any moves, on the pinned freedom-core
 
   afterAll(async () => {
     await core?.stop();
-    if (root) fs.rmSync(root, { recursive: true, force: true });
+    if (root) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
   // The confinement the pinned core got, for the run's log, on absolute
@@ -158,7 +161,7 @@ describeIfCurrent('the set-A stores before any moves, on the pinned freedom-core
       expect(built.hello.store_moved).toEqual([...STORE_MOVED]);
     } finally {
       await built?.stop();
-      fs.rmSync(other, { recursive: true, force: true });
+      fs.rmSync(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
     expect(core.service.helloParams(core).store_moved).toEqual([]);
     expect(core.hello.store_moved).toEqual([]);
@@ -174,7 +177,7 @@ describeIfCurrent('the set-A stores before any moves, on the pinned freedom-core
       expect(named.hello.store_moved).toEqual([...SET_A_STORES]);
     } finally {
       await named?.stop();
-      fs.rmSync(other, { recursive: true, force: true });
+      fs.rmSync(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
@@ -272,7 +275,7 @@ describeIfCurrent('the set-A stores before any moves, on the pinned freedom-core
       expect(fs.existsSync(`${legacy}.migrated`)).toBe(false);
     } finally {
       await moved?.stop();
-      fs.rmSync(userData, { recursive: true, force: true });
+      fs.rmSync(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
@@ -297,7 +300,7 @@ describeIfCurrent('the set-A stores before any moves, on the pinned freedom-core
       expect(fs.existsSync(path.join(freedom, 'x402-receipts.json.migrated'))).toBe(false);
     } finally {
       await moved?.stop();
-      fs.rmSync(userData, { recursive: true, force: true });
+      fs.rmSync(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 
@@ -349,7 +352,7 @@ describeIfPrevious('the set-A stores on the previous freedom-cored release', () 
 
   afterAll(async () => {
     await core?.stop();
-    if (root) fs.rmSync(root, { recursive: true, force: true });
+    if (root) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
   test("a hello naming all five, and the profile's directory, is taken, and echoes none", () => {
@@ -400,7 +403,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored', () => {
 
   afterAll(async () => {
     await core?.stop();
-    if (root) fs.rmSync(root, { recursive: true, force: true });
+    if (root) fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
   test('a hello naming no swarm_stores: every call fails requirement_unmet, unsent', async () => {
@@ -474,7 +477,7 @@ describeIfCurrent('the Swarm stores on the pinned freedom-cored', () => {
       }
     } finally {
       await named?.stop();
-      fs.rmSync(other, { recursive: true, force: true });
+      fs.rmSync(other, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }
   });
 });
