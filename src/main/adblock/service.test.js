@@ -1010,7 +1010,7 @@ describe('scriptlets', () => {
     const spy = jest.spyOn(engineBuildHost, 'buildEngine').mockImplementation(async (job) => {
       calls += 1;
       if (calls === 1) {
-        // The first build holds a request for ~120 ms, then finds nothing
+        // The first build holds a request for 120 ms, then finds nothing
         // to compile (no engine, no timeout).
         firstStarted();
         await firstGate;
@@ -1024,6 +1024,11 @@ describe('scriptlets', () => {
     const warn = jest.spyOn(log, 'warn').mockImplementation(() => {});
     const info = jest.spyOn(log, 'info').mockImplementation(() => {});
     try {
+      // The budget is timed on a fake clock (#1518): measured in real time,
+      // a busy runner's late timers read as a long hold although the code
+      // held for the right time, and early ones could hide a wrong hold.
+      // Promise and I/O scheduling stays real; only the clock is ours.
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
       _resetAdblockForTests();
       _setFirstEngineHoldForTests(200);
       registerAdblockIpc();
@@ -1033,40 +1038,51 @@ describe('scriptlets', () => {
         makeDetails({ url: 'https://telemetry.test/t.js', webContentsId: 9 })
       );
       expect(typeof firstHeld?.then).toBe('function');
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      await jest.advanceTimersByTimeAsync(120);
       openFirst();
       await expect(firstHeld).resolves.toBe(null);
       // Let install's own build settle (its release is logged synchronously).
       const holdLogged = () =>
         [...warn.mock.calls, ...info.mock.calls].some(([line]) => /first-engine hold/.test(line));
       for (let i = 0; i < 400 && !holdLogged(); i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 5));
+        await new Promise((resolve) => setImmediate(resolve));
       }
       // The build ended without an engine: say so, not "released" as if the
       // engine had landed (R1-M2).
       expect(warn).toHaveBeenCalledWith(
         expect.stringMatching(
-          /first-engine hold ended after \d+ ms with no engine built; 1 request\(s\)\/lookup\(s\) held released unfiltered/
+          /first-engine hold ended after 120 ms with no engine built; 1 request\(s\)\/lookup\(s\) held released unfiltered/
         )
       );
       expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/first-engine hold released/));
 
       // Idle time between builds does not spend the budget (R1-M1): after
-      // another 150 ms, ~80 ms of it are still left.
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      // another 150 ms, 80 ms of it are still left.
+      await jest.advanceTimersByTimeAsync(150);
       const rebuilt = refreshEngine();
       await second;
-      const startedWaiting = Date.now();
       const held = adblockRequestForDispatch(
         makeDetails({ url: 'https://telemetry.test/t.js', webContentsId: 9 })
       );
       expect(typeof held?.then).toBe('function');
+      let heldReleased = false;
+      held.then(() => (heldReleased = true));
+      // 80 ms left of 200, not a fresh 200: still held at 79 ms...
+      await jest.advanceTimersByTimeAsync(79);
+      expect(heldReleased).toBe(false);
+      // ...and let go at 80.
+      await jest.advanceTimersByTimeAsync(1);
+      expect(heldReleased).toBe(true);
       await expect(held).resolves.toBe(null);
-      // ~80 ms left of 200, not a fresh 200.
-      expect(Date.now() - startedWaiting).toBeLessThan(150);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /filter engine not ready after 80 ms; 1 request\(s\)\/lookup\(s\) held released unfiltered/
+        )
+      );
       openSecond();
       await rebuilt;
     } finally {
+      jest.useRealTimers();
       openFirst();
       openSecond();
       spy.mockRestore();
