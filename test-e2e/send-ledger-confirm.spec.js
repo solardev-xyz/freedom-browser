@@ -219,7 +219,7 @@ test.describe('with the Ledger account in main\'s wallet list', () => {
   // device wait, though, the panel shows beside it: covering it would hide
   // "Confirm on your Ledger" and its Cancel behind a prompt whose Reject
   // answers only the page.
-  test('a page\'s prompt shows beside the sidebar while a Ledger send waits, so its Cancel stays in reach', async ({
+  test('any other prompt shows beside the sidebar while a Ledger send waits, so its Cancel stays in reach', async ({
     electronApp,
     window,
     harness,
@@ -281,11 +281,51 @@ test.describe('with the Ledger account in main\'s wallet list', () => {
     await expect(window.locator('#send-pending-cancel')).toBeEnabled();
     expect(await sidebarInert()).toBe(false);
 
-    // The page's prompt answered, the room goes; the device answers, and the
-    // send reports success on its own screen.
+    // The page's prompt answered, the panel and the room go.
     await decideInPanel(electronApp, { approve: false, panel });
     await expect.poll(() => inGuest(electronApp, guest, 'window.__asked.p1')).toEqual({ code: 4001 });
     await expect(space).not.toHaveClass(/open/);
+
+    // Another of the wallet's own prompts while the device waits (as a Safe
+    // execution's fee is asked, `guest: null`): not this send's, so it too
+    // shows beside the sidebar, and Cancel still reaches main while it is up.
+    await electronApp.evaluate(({ ipcMain }) => {
+      globalThis.__cancels = 0;
+      ipcMain.removeHandler('wallet:cancel-send');
+      ipcMain.handle('wallet:cancel-send', () => {
+        globalThis.__cancels += 1;
+        return { success: true };
+      });
+    });
+    await window.evaluate(() => {
+      window.wallet
+        .confirmSigning('wallet-send', null, {
+          chainId: 100,
+          to: '0x2222222222222222222222222222222222222222',
+          value: '1000000000000000',
+          data: '0x',
+          gasLimit: '21000',
+          gasPrice: '1000000000',
+        })
+        .catch(() => {});
+    });
+    await expect(panel.locator('#heading')).toHaveText('Confirm Send');
+    await expect(space).toHaveClass(/open/);
+    await expect
+      .poll(async () => {
+        const box = await window.locator('#send-pending-cancel').boundingBox();
+        return box ? Math.round(box.x + box.width) <= bounds.x : false;
+      })
+      .toBe(true);
+    expect(await sidebarInert()).toBe(false);
+    // Not inert, so the click lands on the button itself.
+    await window.click('#send-pending-cancel');
+    await expect.poll(() => electronApp.evaluate(() => globalThis.__cancels)).toBe(1);
+    await decideInPanel(electronApp, { approve: false, panel });
+    await expect(space).not.toHaveClass(/open/);
+
+    // The device's request ends: the hold goes with it, and a prompt covers
+    // the sidebar again.
     await electronApp.evaluate(() => {
       globalThis.__resolveLedgerSend({
         success: true,
@@ -294,7 +334,13 @@ test.describe('with the Ledger account in main\'s wallet list', () => {
         recorded: true,
       });
     });
-    await expect(window.locator('#send-success-view')).toBeVisible();
+    await expect(window.locator('#send-pending-view')).toBeHidden();
+    await inGuest(electronApp, guest, `window.__ask('p2', ${JSON.stringify({ title: 'p2', message: 'About p2', rows: [] })})`);
+    await expect(panel.locator('#body .field-value').first()).toHaveText('p2');
+    await expect(space).not.toHaveClass(/open/);
+    await expect.poll(sidebarInert).toBe(true);
+    await decideInPanel(electronApp, { approve: false, panel });
+    await expect.poll(sidebarInert).toBe(false);
   });
 });
 

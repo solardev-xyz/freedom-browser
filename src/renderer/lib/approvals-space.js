@@ -10,12 +10,15 @@
  * concealed in full screen, or hidden by Agent-first mode), the page makes
  * room for the panel instead.
  *
- * One exception keeps the sidebar in view beside the panel: a device wait
- * the sidebar holds (a signature in flight whose own prompt has been
- * decided: a Ledger send's "Confirm on your Ledger" and its Cancel). A page's
- * prompt then shows beside it, so the user can still see and cancel what the
- * device is asked to sign. While the wallet's own prompt is still open, it
- * is that flight's own confirmation, and it covers the sidebar as any other.
+ * Main says when its views at that place show (`page:panel-visible`: the
+ * approvals document, and the phone panel, which shares its bounds), so the
+ * layout follows what is on screen, not which prompts are open: a decided
+ * prompt that waits on a device, and the notice after a cancel, keep the
+ * panel up with no prompt open.
+ *
+ * One exception keeps the sidebar in view beside the panel: a screen that
+ * holds it (wallet/sidebar-hold.js), a Ledger send waiting on the device
+ * with its Cancel. Whatever the panel shows meanwhile then goes beside it.
  *
  * Only the layout follows this; which prompt shows, and its decision, are
  * main's.
@@ -23,18 +26,15 @@
 
 /**
  * @param {object} state
- * @param {boolean} state.ownPrompts the window's own (the wallet's) prompts are open
- * @param {boolean} state.guestPrompts the tab in front has an open prompt
+ * @param {boolean} state.panelVisible one of main's views shows at the panel's place
  * @param {boolean} state.chromePromptShown main shows this window's prompt in the chrome
  * @param {boolean} state.sidebarInView the wallet sidebar is open and laid out
- * @param {boolean} state.signatureInFlight a device signature holds the sidebar
+ * @param {boolean} state.sidebarHeld a sidebar screen must stay in view and in reach
  * @returns {{ room: boolean, coverSidebar: boolean }} whether the page makes
  *   room for the panel, and whether the panel covers the sidebar
  */
-export function approvalsLayout({ ownPrompts, guestPrompts, chromePromptShown, sidebarInView, signatureInFlight }) {
-  const showing = !chromePromptShown && (ownPrompts === true || guestPrompts === true);
-  if (!showing) return { room: false, coverSidebar: false };
-  if (!sidebarInView) return { room: true, coverSidebar: false };
-  const deviceWait = signatureInFlight === true && ownPrompts !== true;
-  return deviceWait ? { room: true, coverSidebar: false } : { room: false, coverSidebar: true };
+export function approvalsLayout({ panelVisible, chromePromptShown, sidebarInView, sidebarHeld }) {
+  if (panelVisible !== true || chromePromptShown === true) return { room: false, coverSidebar: false };
+  if (!sidebarInView || sidebarHeld === true) return { room: true, coverSidebar: false };
+  return { room: false, coverSidebar: true };
 }

@@ -13,6 +13,7 @@ import {
 import { escapeHtml, accountType, walletRecord, bypassUnlockGateForDevice, renderSafeFeePayer, isSafeDeployed, safeSetupUnsettled, GNOSIS_CHAIN_ID } from './wallet-utils.js';
 import { openSafeSigningBoard } from './safe-signing.js';
 import { confirmSigning } from './signing-confirmation.js';
+import { holdSidebar, releaseSidebar } from './sidebar-hold.js';
 import { FeeConfirmation } from './fee-check.js';
 import { refreshBalances, getTokensWithBalance, getChainsWithBalance, sortTokens } from './balance-display.js';
 import {
@@ -1751,6 +1752,8 @@ async function handleSendConfirm() {
   // to replace this screen; it therefore does not take the device-flight
   // lock here.
   const flight = safe ? null : {};
+  // This send's hold on the sidebar, taken once its device step starts.
+  const sendHold = {};
   sendFlight = flight;
   if (flight) beginSignatureFlight(flight);
   if (sendBackBtn) sendBackBtn.disabled = true;
@@ -1830,11 +1833,12 @@ async function handleSendConfirm() {
     }
 
     // The user pressed Confirm on the review of exactly these fields.
-    const result = await window.wallet.sendTransaction(
-      txParams,
-      display,
-      await confirmSigning('wallet-send', null, txParams, sendFeeCheck?.options())
-    );
+    const authorization = await confirmSigning('wallet-send', null, txParams, sendFeeCheck?.options());
+    // Approved: a Ledger's device step comes next, on this screen, with its
+    // Cancel. Keep it in view and in reach until the send settles: any other
+    // prompt the panel shows meanwhile goes beside the sidebar, not over it.
+    if (ledgerSendCancels()) holdSidebar(sendHold);
+    const result = await window.wallet.sendTransaction(txParams, display, authorization);
 
     if (!result.success) {
       throw Object.assign(new Error(result.error || 'Transaction failed'), {
@@ -1879,6 +1883,7 @@ async function handleSendConfirm() {
     // cannot release a lock a later send holds.
     if (flight && sendFlight === flight) sendFlight = null;
     if (flight) endSignatureFlight(flight);
+    releaseSidebar(sendHold);
     if (sendBackBtn) sendBackBtn.disabled = false;
   }
 }

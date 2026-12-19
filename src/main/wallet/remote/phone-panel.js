@@ -102,6 +102,9 @@ const DOCUMENT_CHANNELS = Object.freeze([CHANNELS.READY, CHANNELS.REQUEST_SENT, 
 // The chrome's report of where its content area starts, shared with the
 // approvals document (approvals-document.js), which clamps it the same way.
 const ANCHOR = 'page:approvals-anchor';
+// main -> the chrome: the panel shows or hides, for the chrome's layout
+// (as the approvals document's, approvals-document.js PANEL_VISIBLE).
+const PANEL_VISIBLE = 'page:panel-visible';
 
 // Pinned, so a default change or a stray option can't weaken the renderer
 // that holds the phone's sessions.
@@ -317,6 +320,16 @@ function createPhonePanels({
     safely(() => record.view.setBounds(bounds));
   }
 
+  // The chrome lays out around the panel's place (tabs.js): it learns only
+  // whether this panel is on screen, at each show and hide.
+  function tellChrome(record) {
+    safely(() => {
+      if (!record.window.isDestroyed()) {
+        record.window.webContents.send(PANEL_VISIBLE, { panel: 'phone', visible: record.visible });
+      }
+    });
+  }
+
   function show(record) {
     layout(record);
     // Added again: the topmost view, above the chrome's and the approvals
@@ -325,6 +338,7 @@ function createPhonePanels({
     if (!record.visible) {
       record.visible = true;
       safely(() => record.view.setVisible(true));
+      tellChrome(record);
     }
   }
 
@@ -334,6 +348,7 @@ function createPhonePanels({
     // Focus goes back to the chrome rather than to a view nobody sees.
     if (safely(() => record.contents.isFocused(), false)) safely(() => record.window.webContents.focus());
     safely(() => record.view.setVisible(false));
+    tellChrome(record);
   }
 
   function deliver(record, channel, payload) {
@@ -375,6 +390,11 @@ function createPhonePanels({
     if (byWindow.get(record.windowId) === record) byWindow.delete(record.windowId);
     if (byContents.get(record.contentsId) === record) byContents.delete(record.contentsId);
     safely(() => record.window.contentView.removeChildView(record.view));
+    // Off screen now: the chrome gives back the room it made for it.
+    if (record.visible) {
+      record.visible = false;
+      tellChrome(record);
+    }
     safely(() => {
       if (!record.contents.isDestroyed()) record.contents.close();
     });
@@ -485,7 +505,10 @@ function createPhonePanels({
     if (!Number.isInteger(windowId) || typeof payload?.top !== 'number') return false;
     tops.set(windowId, clampTop(payload.top));
     const record = byWindow.get(windowId);
-    if (record && !record.gone) layout(record);
+    if (record && !record.gone) {
+      layout(record);
+      tellChrome(record);
+    }
     return true;
   }
 

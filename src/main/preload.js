@@ -1242,6 +1242,10 @@ contextBridge.exposeInMainWorld('pagePrompts', {
   // A decided prompt now waits on a Ledger the user can still reject from
   // the screen (core Ledger backend; `cancel` then answers the page).
   onWaiting: onPagePrompt('page:prompt-waiting'),
+  // Main's approvals panel or phone panel shows or hides at the panel's
+  // place: { panel: 'approvals' | 'phone', visible }. Layout only: the
+  // chrome makes room for it, or lets it cover the sidebar (0011 APS-2).
+  onPanelVisible: onPagePrompt('page:panel-visible'),
   decide: (handle, approve, choices) => ipcRenderer.invoke('page:decide', { handle, approve, choices }),
   // Reject while the Ledger waits: main cancels the device's request and
   // answers the page rejected -> { ok, notice } | { ok: false, reason }.

@@ -143,10 +143,24 @@ class FakeWindow extends EventEmitter {
     this.size = size;
     this.children = [];
     this.contentView = { addChildView: (view) => this.children.push(view) };
-    this.webContents = { id: 500 + id, focused: false, focus() { this.focused = true; } };
+    this.webContents = {
+      id: 500 + id,
+      focused: false,
+      sent: [],
+      focus() {
+        this.focused = true;
+      },
+      send(channel, payload) {
+        this.sent.push([channel, payload]);
+      },
+    };
     this.minimum = [0, 0];
     this.shows = true;
     this.minimized = false;
+  }
+
+  isDestroyed() {
+    return false;
   }
 
   isVisible() {
@@ -696,6 +710,29 @@ describe('main\'s own input delay', () => {
 });
 
 describe('main\'s prompts in the document', () => {
+  test('the chrome learns when the panel shows and hides, and again when it reports its anchor', () => {
+    const env = setup();
+    const { window } = attached(env);
+    const visibility = () =>
+      window.webContents.sent.filter(([channel]) => channel === CHANNELS.PANEL_VISIBLE).map(([, payload]) => payload);
+    env.docs.send(1, CHANNELS.PROMPT, prompt());
+    expect(visibility()).toEqual([{ panel: 'approvals', visible: true }]);
+    // The same prompt again: already on screen, nothing new to say.
+    env.docs.send(1, CHANNELS.PROMPT, prompt());
+    expect(visibility()).toHaveLength(1);
+    env.docs.send(1, CHANNELS.HIDDEN, { handle: HANDLE });
+    expect(visibility().at(-1)).toEqual({ panel: 'approvals', visible: false });
+    // A chrome that starts (or moves) reports its anchor, and hears the state.
+    env.docs.anchor({ sender: { id: 501 } }, { top: 90 });
+    expect(visibility()).toEqual([
+      { panel: 'approvals', visible: true },
+      { panel: 'approvals', visible: false },
+      { panel: 'approvals', visible: false },
+    ]);
+    // Only the layout's fact: nothing of the prompt goes to the chrome.
+    expect(window.webContents.sent.every(([channel]) => channel === CHANNELS.PANEL_VISIBLE)).toBe(true);
+  });
+
   test('a prompt shows the panel and takes focus; hidden or closed, the panel goes and focus returns to the chrome', () => {
     const env = setup();
     const { window, contents, view } = attached(env);
