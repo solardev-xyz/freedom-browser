@@ -1,2 +1,1 @@
-- When the checkpoint service sends a proof without the sync data needed to check it, Ethereum and Gnosis sync recovery now says so and keeps retrying in the background, instead of reporting that the checkpoint could not be verified and waiting for you ([#1541](https://github.com/solardev-xyz/freedom-browser/issues/1541))
-  - The incomplete proof is still never accepted
+- Ethereum and Gnosis sync recovery now explains when a checkpoint proof is incomplete and keeps retrying in the background ([#1541](https://github.com/solardev-xyz/freedom-browser/issues/1541))
