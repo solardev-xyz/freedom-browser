@@ -40,14 +40,27 @@ const {
 const { colibriVectors, colibriVectorsRequired } = require('../../../test/helpers/colibri-vectors');
 const RECORDED = require('../../../test/fixtures/colibri/reference-outages.json');
 const { COLIBRI_CLIENT_VERSION } = require('./colibri-fetch-contract');
-const { colibriServiceRefusal } = require('./colibri-served');
 
-/** A service text with its payload's client version as the 3.0.3
- * recording has it (deviation `client-version`). */
-const asRecorded = (text) =>
-  typeof text === 'string'
-    ? text.split(`"version":${COLIBRI_CLIENT_VERSION}`).join('"version":196611')
-    : text;
+/** A recorded text with its payload's client version the service's
+ * (deviation `client-version`: the recording is the 3.0.3 worker's). The
+ * recorded version must be there exactly where a payload is. */
+function withServiceVersion(text, payloads) {
+  const recorded = '"version":196611';
+  expect(text.split(recorded).length - 1).toBe(payloads);
+  return text.split(recorded).join(`"version":${COLIBRI_CLIENT_VERSION}`);
+}
+
+/** The forms freedom-core #655 took out of what the service serves: refused
+ * before the prover is asked, with the service's text, where the 3.0.3
+ * recording asked it. */
+const UNSERVED = {
+  eth_maxPriorityFeePerGas: { code: 4200, why: 'Method eth_maxPriorityFeePerGas is not supported' },
+  eth_blockNumber: { code: -32603, why: 'Colibri cannot prove eth_blockNumber with params' },
+};
+const unserved = ({ method, params }) =>
+  method === 'eth_maxPriorityFeePerGas' || (method === 'eth_blockNumber' && params.length > 0)
+    ? UNSERVED[method]
+    : null;
 
 /** The service asked the prover once, with `body`. */
 function expectOneProverRequest(service, prover, body) {
@@ -114,25 +127,27 @@ describe('a prover outage', () => {
     async (name, read) => {
       const service = await proverOutage(read);
       expect(service.error).not.toBeNull();
-      // A form the service no longer serves (freedom-core #655:
-      // eth_maxPriorityFeePerGas, eth_blockNumber with params) is refused
-      // before the prover is asked; the 3.0.3 recording asked it.
-      const refusal = colibriServiceRefusal(read.method, JSON.stringify(read.params));
-      if (refusal !== null) {
+      const refused = unserved(read);
+      if (refused) {
         expect(service.fetched).toEqual([]);
-        expect(outcomeOf(service.error).message).toContain(refusal);
+        expect(outcomeOf(service.error)).toEqual({
+          data: undefined,
+          name: 'ProviderRpcError',
+          code: refused.code,
+          message: `Error in rpc call ${read.method}${JSON.stringify(read.params)} : ${refused.why}`,
+        });
         return;
       }
       expect(deviation('client-version')).toEqual(expect.any(String));
-      const outcome = outcomeOf(service.error);
-      expect({ ...outcome, message: asRecorded(outcome.message) }).toEqual({
+      const recorded = RECORDED[name];
+      // A transport error's text carries the payload; an HTTP error's doesn't.
+      const inMessage = read.failure.transport ? 1 : 0;
+      expect(outcomeOf(service.error)).toEqual({
         data: undefined,
-        ...RECORDED[name].outcome,
+        ...recorded.outcome,
+        message: withServiceVersion(recorded.outcome.message, inMessage),
       });
-      expect(service.fetched.map(({ url, method }) => [url.replace(/\/$/, ''), method])).toEqual([
-        [read.prover, 'POST'],
-      ]);
-      expect(asRecorded(service.fetched[0].body)).toBe(RECORDED[name].prover_body);
+      expectOneProverRequest(service, read.prover, withServiceVersion(recorded.prover_body, 1));
     },
     30_000
   );

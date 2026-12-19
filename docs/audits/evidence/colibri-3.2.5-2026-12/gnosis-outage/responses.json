@@ -1,18 +1,18 @@
 {
-  "https://checkpoint-sync-gnosis.dappnode.net/eth/v1/beacon/blocks/31741840/root": {
-    "status": 200,
-    "body": "{\"data\":{\"root\":\"6f05b3526153c1c4d33572df0d14e87669c91c27a3ce3261b450516bbaf22bee\"}}"
-  },
   "https://checkpoint-sync-gnosis.dappnode.net/eth/v1/beacon/states/head/finality_checkpoints": {
     "status": 200,
-    "body": "{\"data\":{\"finalized\":{\"epoch\":\"1983865\",\"root\":\"0x6f05b3526153c1c4d33572df0d14e87669c91c27a3ce3261b450516bbaf22bee\"},\"current_justified\":{\"epoch\":\"1983866\",\"root\":\"0x46a822ace77fa264e36d1a951efb769aa0eabe770a229438a57a94e00f879241\"},\"previous_justified\":{\"epoch\":\"1983865\",\"root\":\"0x6f05b3526153c1c4d33572df0d14e87669c91c27a3ce3261b450516bbaf22bee\"}}}"
+    "body": "{\"data\":{\"finalized\":{\"epoch\":\"1983874\",\"root\":\"0xceb13f4f1ca08eb910fcf3914a493ef643adaa6269fe9d4108866fbbf1ce11bd\"},\"current_justified\":{\"epoch\":\"1983875\",\"root\":\"0x1cd7ba782c940d9642a018c574e9135ac398a69eaf11bc22c658fe5e3df9e94c\"},\"previous_justified\":{\"epoch\":\"1983874\",\"root\":\"0xceb13f4f1ca08eb910fcf3914a493ef643adaa6269fe9d4108866fbbf1ce11bd\"}}}"
   },
-  "https://gnosis-beacon-api.publicnode.com/eth/v1/beacon/blocks/31741840/root": {
+  "https://gnosis-beacon-api.publicnode.com/eth/v1/beacon/blocks/31741984/root": {
     "status": 200,
-    "body": "{\"data\":{\"root\":\"0x6f05b3526153c1c4d33572df0d14e87669c91c27a3ce3261b450516bbaf22bee\"},\"execution_optimistic\":false,\"finalized\":true}"
+    "body": "{\"data\":{\"root\":\"0xceb13f4f1ca08eb910fcf3914a493ef643adaa6269fe9d4108866fbbf1ce11bd\"},\"execution_optimistic\":false,\"finalized\":true}"
+  },
+  "https://checkpoint-sync-gnosis.dappnode.net/eth/v1/beacon/blocks/31741984/root": {
+    "status": 200,
+    "body": "{\"data\":{\"root\":\"ceb13f4f1ca08eb910fcf3914a493ef643adaa6269fe9d4108866fbbf1ce11bd\"}}"
   },
   "https://gnosis-beacon-api.publicnode.com/eth/v1/beacon/states/head/finality_checkpoints": {
     "status": 200,
-    "body": "{\"execution_optimistic\":false,\"finalized\":false,\"data\":{\"previous_justified\":{\"epoch\":\"1983865\",\"root\":\"0x6f05b3526153c1c4d33572df0d14e87669c91c27a3ce3261b450516bbaf22bee\"},\"current_justified\":{\"epoch\":\"1983866\",\"root\":\"0x46a822ace77fa264e36d1a951efb769aa0eabe770a229438a57a94e00f879241\"},\"finalized\":{\"epoch\":\"1983865\",\"root\":\"0x6f05b3526153c1c4d33572df0d14e87669c91c27a3ce3261b450516bbaf22bee\"}}}"
+    "body": "{\"execution_optimistic\":false,\"finalized\":false,\"data\":{\"previous_justified\":{\"epoch\":\"1983874\",\"root\":\"0xceb13f4f1ca08eb910fcf3914a493ef643adaa6269fe9d4108866fbbf1ce11bd\"},\"current_justified\":{\"epoch\":\"1983875\",\"root\":\"0x1cd7ba782c940d9642a018c574e9135ac398a69eaf11bc22c658fe5e3df9e94c\"},\"finalized\":{\"epoch\":\"1983874\",\"root\":\"0xceb13f4f1ca08eb910fcf3914a493ef643adaa6269fe9d4108866fbbf1ce11bd\"}}}"
   }
 }

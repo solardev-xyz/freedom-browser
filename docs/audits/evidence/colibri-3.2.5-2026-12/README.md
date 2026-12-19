@@ -17,7 +17,9 @@ that code (upstream `dev` at `717b724d8` with freedom-core's fork commits).
 Each holds the prover's `proof.ssz`, every quorum answer by URL
 (`responses.json`), the checkpoint the check verified
 (`verified-checkpoint.json`), and `capture.json` (when, which source was off,
-the release, the proof request and its SHA-256, the diagnostics).
+the release and its binary's SHA-256, the proof request and its SHA-256, the
+diagnostics). A body past the check's own bound would be recorded by size
+alone.
 
 `capture.cjs` makes them through the production check
 (`src/main/myotis/checkpoint-colibrid.js`) and the binary in

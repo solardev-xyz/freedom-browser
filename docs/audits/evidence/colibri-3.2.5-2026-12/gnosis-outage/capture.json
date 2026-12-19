@@ -1,9 +1,10 @@
 {
-  "startedAt": "2026-12-19T17:52:08.690Z",
-  "elapsedMs": 215,
+  "startedAt": "2026-12-19T18:04:44.829Z",
+  "elapsedMs": 276,
   "offline": "https://checkpoint.gnosischain.com",
   "colibriVersion": "3.2.5-dev.717b724",
   "colibrid": "0.2.2",
+  "colibridSha256": "350287aa96aa1a4788ada750ec4a53642f4030eb464b1183c233a26b59cd76cd",
   "proofRequest": {
     "method": "eth_getBlockByNumber",
     "params": [
@@ -13,12 +14,12 @@
     "version": 197125,
     "zk_proof": true
   },
-  "proofSha256": "657eb4857bf6ac0c838d8ecec5be7221b17c6a6484234ad0b0b4b5672710f257",
+  "proofSha256": "53f4b04ff26f8413000b7c5c0121aaa6cd4f4e9f2f6cb11f9149312feae3ddd0",
   "diagnostics": [
     {
       "chainId": 100,
       "source": "https://checkpoint.gnosischain.com",
-      "slot": 31741840,
+      "slot": 31741984,
       "outcome": "CHECKPOINT_UNAVAILABLE",
       "elapsedMs": 2,
       "stage": "block-root",
@@ -27,16 +28,16 @@
     {
       "chainId": 100,
       "source": "https://checkpoint-sync-gnosis.dappnode.net",
-      "slot": 31741840,
+      "slot": 31741984,
       "outcome": "vote",
-      "elapsedMs": 67
+      "elapsedMs": 78
     },
     {
       "chainId": 100,
       "source": "https://gnosis-beacon-api.publicnode.com",
-      "slot": 31741840,
+      "slot": 31741984,
       "outcome": "vote",
-      "elapsedMs": 74
+      "elapsedMs": 86
     }
   ]
 }

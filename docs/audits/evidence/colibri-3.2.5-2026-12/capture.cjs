@@ -8,7 +8,10 @@
 //
 // The optional index (0, 1 or 2) injects a transport failure for that source
 // of the chain's quorum, as gnosis-recovery-2026-09's did. The binary is
-// freedom-colibrid-bin/'s (npm run colibrid:download), or FREEDOM_COLIBRID_PATH.
+// freedom-colibrid-bin/'s (npm run colibrid:download), or FREEDOM_COLIBRID_PATH,
+// which capture.json then records as an override, with its SHA-256. A body
+// past the check's own bound (64 KiB for metadata, 4 MiB for the proof) is
+// recorded by size alone.
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -48,6 +51,29 @@ const responses = {};
 const diagnostics = [];
 let proof;
 const quiet = { info() {}, warn() {}, error() {}, debug() {} };
+const KIB = 1024;
+const METADATA_MAX = 64 * KIB;
+const PROOF_MAX = 4 * KIB * KIB;
+
+/** A response's bytes, read no further than `max` (and one chunk more, to know). */
+async function readCapped(response, max) {
+  const reader = response.body?.getReader();
+  const chunks = [];
+  let size = 0;
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > max) {
+        await reader.cancel();
+        return { over: true, size };
+      }
+      chunks.push(value);
+    }
+  }
+  return { over: false, bytes: Buffer.concat(chunks) };
+}
 acquireColibridCheckpoint(
   chainId,
   { onDiagnostic: (value) => diagnostics.push(value) },
@@ -62,14 +88,19 @@ acquireColibridCheckpoint(
       if (offline !== null && new URL(url).origin === config.sources[offline])
         throw new Error('Injected provider outage');
       const response = await fetch(url, init);
-      responses[url] = { status: response.status, body: await response.clone().text() };
+      const read = await readCapped(response.clone(), METADATA_MAX);
+      responses[url] = read.over
+        ? { status: response.status, over_bound: true, bytes_at_least: read.size }
+        : { status: response.status, body: read.bytes.toString('utf8') };
       return response;
     },
     // The proof's POST to the prover.
     hop: makeHop({
       fetch: async (url, init) => {
         const response = await fetch(url, init);
-        proof = Buffer.from(await response.clone().arrayBuffer());
+        const read = await readCapped(response.clone(), PROOF_MAX);
+        if (read.over) throw new Error(`the proof passed ${PROOF_MAX} bytes`);
+        proof = read.bytes;
         return response;
       },
     }),
@@ -90,7 +121,11 @@ acquireColibridCheckpoint(
           elapsedMs: Date.now() - started,
           offline: offline === null ? null : config.sources[offline],
           colibriVersion: COLIBRI_VERSION,
-          colibrid: PINNED_COLIBRID_VERSION,
+          colibrid: process.env.FREEDOM_COLIBRID_PATH ? 'override' : PINNED_COLIBRID_VERSION,
+          colibridSha256: crypto
+            .createHash('sha256')
+            .update(fs.readFileSync(command))
+            .digest('hex'),
           proofRequest: JSON.parse(CHECKPOINT_PROOF_PAYLOAD),
           proofSha256: crypto.createHash('sha256').update(proof).digest('hex'),
           diagnostics,

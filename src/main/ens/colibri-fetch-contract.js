@@ -375,7 +375,6 @@ function allowedBy(op) {
     case 'eth_getCode':
       return allow({ variant: 'code', method, params: args });
     case 'eth_blockNumber':
-    case 'eth_maxPriorityFeePerGas':
     case 'eth_getBlockByNumber':
     case 'eth_getBlockByHash':
       return allow({ variant: 'block', method, params: args });
