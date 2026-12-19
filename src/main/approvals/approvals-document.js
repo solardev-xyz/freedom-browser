@@ -210,7 +210,10 @@ const NOTICE_MS = 6000;
 const INPUT_DELAY_MS = 500;
 
 // The panel: the wallet sidebar's width, at the right edge of the content
-// area, from the top of the content area to the bottom of the window.
+// area, from the top of the content area to the bottom of the window. That
+// is the sidebar's own column while it is open, so the panel covers it; the
+// chrome makes room only while the sidebar is shut (tabs.js
+// renderApprovalsSpace).
 const PANEL_WIDTH = 320;
 // Before the chrome's first report: the tab strip and the toolbar.
 const DEFAULT_TOP = 85;

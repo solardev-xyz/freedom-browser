@@ -163,9 +163,21 @@ const reportForeground = (tab) => {
 
 // With the approvals document on (freedom-core design 0011, APS-2), main
 // shows the oldest prompt of the guest this window last reported in front,
-// in a panel at the right of the content area: the page makes room for it
-// while that guest has an open prompt, as it does for the sidebar. Only the
-// layout follows this; which prompt shows, and its decision, are main's.
+// in a panel at the right of the content area. While the wallet sidebar is
+// in view, that is the sidebar's own column: the panel covers the sidebar
+// until the prompt is answered, so the window shows one column, not two.
+// While the sidebar is out of view (closed, or concealed in full screen),
+// the page makes room for the panel instead. Only the layout follows this;
+// which prompt shows, and its decision, are main's.
+const sidebarInView = () => {
+  const sidebar = document.getElementById('sidebar');
+  return (
+    Boolean(sidebar) &&
+    !sidebar.classList.contains('collapsed') &&
+    !sidebar.classList.contains('fullscreen-concealed')
+  );
+};
+
 const renderApprovalsSpace = () => {
   if (window.pagePrompts?.approvalsDocument !== true) return;
   const space = document.getElementById('approvals-space');
@@ -173,8 +185,21 @@ const renderApprovalsSpace = () => {
   // whichever tab is in front.
   const ownPrompts = (walletPromptCounts.get(null) || 0) > 0;
   const guestPrompts = frontGuest !== null && (walletPromptCounts.get(frontGuest) || 0) > 0;
-  const open = !chromePromptShown && (ownPrompts || guestPrompts);
+  const open = !chromePromptShown && !sidebarInView() && (ownPrompts || guestPrompts);
   space?.classList.toggle('open', open);
+};
+
+// The sidebar opens, closes, and is concealed in full screen by its class
+// alone (sidebar.js): follow it, so the page gives the panel's column back
+// to the sidebar, or takes it, as the sidebar comes and goes.
+const watchSidebarForApprovals = () => {
+  if (window.pagePrompts?.approvalsDocument !== true) return;
+  const sidebar = document.getElementById('sidebar');
+  if (!sidebar || typeof MutationObserver !== 'function') return;
+  new MutationObserver(renderApprovalsSpace).observe(sidebar, {
+    attributes: true,
+    attributeFilter: ['class'],
+  });
 };
 
 /** A prompt main shows in the chrome itself (a Safe board) is up, or down. */
@@ -2948,6 +2973,7 @@ export const initTabs = async () => {
   newTabBtn = document.getElementById('new-tab-btn');
   webviewContainer = document.getElementById('webview-container');
   tabContextMenu = document.getElementById('tab-context-menu');
+  watchSidebarForApprovals();
 
   // Context menu event handlers
   if (tabContextMenu) {

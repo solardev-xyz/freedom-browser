@@ -30,9 +30,14 @@
   transition: width 0.2s ease, border-width 0.2s ease;
 }
 
+/* Room for the approvals panel while the sidebar is out of view; while it is
+   in view the panel covers it (tabs.js renderApprovalsSpace). The same
+   transition as the sidebar's, so as one opens and the other closes under
+   the panel, their widths add up to the panel's and the page holds still. */
 .approvals-space {
   width: 0;
   flex-shrink: 0;
+  transition: width 0.2s ease;
 }
 
 /* The approvals panel's width (src/main/approvals/approvals-document.js). */

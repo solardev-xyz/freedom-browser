@@ -80,6 +80,29 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
   // The page makes room for it, whichever tab is in front, and badges no tab.
   await expect(win.locator('[data-test="approvals-space"]')).toHaveClass(/open/);
   await expect(win.locator('[data-test="tab"].has-wallet-prompt')).toHaveCount(0);
+  // The wallet sidebar opened meanwhile: the panel covers the sidebar's
+  // column, where it already is, and the page gives back the room it made,
+  // so one column shows beside the page, not two. Shut again, the page
+  // makes room for the panel once more.
+  const panelBox = (await approvalsState(electronApp))[windowId].bounds;
+  const toggleSidebar = () => win.evaluate(async () => (await import('./lib/sidebar.js')).toggle());
+  const sidebarBox = () => win.locator('#sidebar').boundingBox();
+  await toggleSidebar();
+  await expect(win.locator('#sidebar')).not.toHaveClass(/collapsed/);
+  await expect(win.locator('[data-test="approvals-space"]')).not.toHaveClass(/open/);
+  await expect
+    .poll(async () => {
+      const box = await sidebarBox();
+      return box ? Math.round(box.x + box.width) : null;
+    })
+    .toBe(panelBox.x + panelBox.width);
+  // The sidebar's 1px left border shows as the panel's edge.
+  expect(Math.abs(Math.round((await sidebarBox()).x) - panelBox.x)).toBeLessThanOrEqual(1);
+  expect((await approvalsState(electronApp))[windowId].bounds).toEqual(panelBox);
+  await toggleSidebar();
+  await expect(win.locator('#sidebar')).toHaveClass(/collapsed/);
+  await expect(win.locator('[data-test="approvals-space"]')).toHaveClass(/open/);
+  await sleep(PAST_DELAY_MS);
   // The chrome can't decide it, and has no token yet.
   expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, {}), handle)).toEqual({ ok: false, reason: 'approvals-document' });
   expect(await answer('send')).toEqual({ pending: true });
@@ -204,6 +227,14 @@ test('the send form\'s fee above the threshold is asked about once, in the panel
   // One press reaches the panel: its first prompt, then its own second press.
   await nextReport(electronApp, windowId, after);
   await expect(docPage.locator('#heading')).toHaveText('Confirm Send');
+  // The send form's sidebar is open: the panel covers it, and the page makes
+  // no room beside it, so one column shows, not two.
+  await expect(win.locator('#sidebar')).not.toHaveClass(/collapsed/);
+  await expect(win.locator('[data-test="approvals-space"]')).not.toHaveClass(/open/);
+  const panelBox = (await approvalsState(electronApp))[windowId].bounds;
+  const sidebarBox = await win.locator('#sidebar').boundingBox();
+  expect(panelBox.x + panelBox.width).toBe(Math.round(sidebarBox.x + sidebarBox.width));
+  expect(Math.abs(Math.round(sidebarBox.x) - panelBox.x)).toBeLessThanOrEqual(1);
   await expect(docPage.locator('#body')).toContainText("This network fee is 10× today's network fee.");
   await expect(docPage.locator('#approve')).toHaveText('Send');
   await expect(win.locator('#send-confirm-btn')).not.toHaveText('Send anyway');
