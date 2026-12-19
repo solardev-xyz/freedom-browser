@@ -56,6 +56,12 @@
   border: 0;
   visibility: hidden;
   transition: visibility 0s linear 300ms;
+  /* The collapsed column slides 28px right from its 10px inset, so it would
+     reach 18px past the window: clipped across, it adds nothing the chrome
+     could be scrolled sideways by (a focused field did, and left a strip of
+     the wallet sidebar beside the approvals panel). Up and down stay as
+     they were. */
+  overflow-x: clip;
 }
 
 .agent-floating .agent-sidebar-inner {

@@ -733,6 +733,15 @@ describe('main\'s prompts in the document', () => {
     expect(window.webContents.sent.every(([channel]) => channel === CHANNELS.PANEL_VISIBLE)).toBe(true);
   });
 
+  test('a shown panel whose view is destroyed, its window still open, is reported hidden', () => {
+    const env = setup();
+    const { window, contents } = attached(env);
+    env.docs.send(1, CHANNELS.PROMPT, prompt());
+    contents.emit('destroyed');
+    const reports = window.webContents.sent.filter(([channel]) => channel === CHANNELS.PANEL_VISIBLE);
+    expect(reports.at(-1)).toEqual([CHANNELS.PANEL_VISIBLE, { panel: 'approvals', visible: false }]);
+  });
+
   test('a prompt shows the panel and takes focus; hidden or closed, the panel goes and focus returns to the chrome', () => {
     const env = setup();
     const { window, contents, view } = attached(env);

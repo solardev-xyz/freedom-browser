@@ -226,6 +226,10 @@ describe('the panel', () => {
     const window = new FakeWindow(1);
     const visibility = () =>
       window.webContents.sent.filter(([channel]) => channel === 'page:panel-visible').map(([, payload]) => payload);
+    // Before it has a panel, the chrome's anchor hears the same as after one.
+    env.panels.anchor({ sender: window.webContents }, { top: 90 });
+    expect(visibility()).toEqual([{ panel: 'phone', visible: false }]);
+    window.webContents.sent.length = 0;
     const record = env.panels.panelFor(window);
     expect(visibility()).toEqual([]);
     env.panels.setShown(record, 'job-1');
@@ -242,6 +246,9 @@ describe('the panel', () => {
       { panel: 'phone', visible: true },
       { panel: 'phone', visible: false },
     ]);
+    // And once it has gone, the anchor's answer is the same as before it had one.
+    env.panels.anchor({ sender: window.webContents }, { top: 90 });
+    expect(visibility().at(-1)).toEqual({ panel: 'phone', visible: false });
     // Only the layout's fact goes to the chrome.
     expect(window.webContents.sent.every(([channel]) => channel === 'page:panel-visible')).toBe(true);
   });

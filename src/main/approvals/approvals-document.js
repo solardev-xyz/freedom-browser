@@ -651,6 +651,12 @@ function createApprovalsDocuments({
   function forget(record) {
     if (byWindow.get(record.windowId) === record) byWindow.delete(record.windowId);
     if (byContents.get(record.contentsId) === record) byContents.delete(record.contentsId);
+    // Its view gone with its window still open: off screen, so the chrome
+    // gives back the room it made, and the sidebar its input.
+    if (record.visible) {
+      record.visible = false;
+      tellChrome(record);
+    }
   }
 
   /** The window's approvals document: created with the window, hidden. */

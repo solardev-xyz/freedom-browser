@@ -505,10 +505,11 @@ function createPhonePanels({
     if (!Number.isInteger(windowId) || typeof payload?.top !== 'number') return false;
     tops.set(windowId, clampTop(payload.top));
     const record = byWindow.get(windowId);
-    if (record && !record.gone) {
-      layout(record);
-      tellChrome(record);
-    }
+    if (record && !record.gone) layout(record);
+    // The chrome hears whether the panel shows now, the same way whether or
+    // not this window has had one.
+    const visible = Boolean(record && !record.gone && record.visible);
+    safely(() => event.sender.send(PANEL_VISIBLE, { panel: 'phone', visible }));
     return true;
   }
 

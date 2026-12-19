@@ -29,12 +29,6 @@ html {
 body {
   display: flex;
   flex-direction: column;
-  /* Clipped, not just hidden: a hidden body is still a scroll container, so
-     focusing a field could scroll the whole chrome sideways, by the 18px the
-     collapsed floating Agent column reaches past the window, and leave the
-     wallet sidebar beside the approvals panel instead of under it. A clipped
-     body can't be scrolled at all. */
-  overflow: clip;
 }
 
 /* The user-agent sheet gives these the bare generic `monospace`, which

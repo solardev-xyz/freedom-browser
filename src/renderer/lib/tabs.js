@@ -185,14 +185,34 @@ export const setPanelVisible = (panel, visible) => {
 const sidebarInView = (sidebar) =>
   Boolean(sidebar) && !sidebar.classList.contains('collapsed') && sidebar.getClientRects().length > 0;
 
-// The room slides, with the sidebar's own transition, while the sidebar
-// itself opens or closes under the panel (its collapsed state flipped within
-// that transition's time), so their widths add up to the panel's and the
-// page holds still; anything else (a panel showing, full screen, Agent-first
-// mode) swaps it at once, as those swap the sidebar.
+// While the sidebar itself opens or closes under the panel (its collapsed
+// state flipped within its transition's time, and it is still laid out), the
+// room slides from the gap the sidebar leaves now to where it ends, in the
+// time the sidebar has left, so their widths add up to the panel's and the
+// page holds still, however late in the sidebar's move the panel came or
+// went. Anything else (a panel shown on a settled sidebar, full screen,
+// Agent-first mode) swaps it at once, as those swap the sidebar.
 const SIDEBAR_TRANSITION_MS = 200;
+const PANEL_WIDTH = 320;
 let sidebarWasCollapsed = null;
 let sidebarFlippedAt = -Infinity;
+
+const setRoom = (space, sidebar, room, now) => {
+  const left = SIDEBAR_TRANSITION_MS - (now - sidebarFlippedAt);
+  const sliding = left > 0 && Boolean(sidebar) && sidebar.getClientRects().length > 0;
+  space.classList.remove('animate');
+  space.style.transitionDuration = '';
+  if (sliding) {
+    // From the gap the moving sidebar leaves, at once, then on with it.
+    const sidebarWidth = sidebar.getBoundingClientRect().width;
+    space.style.width = `${Math.max(0, Math.min(PANEL_WIDTH, PANEL_WIDTH - sidebarWidth))}px`;
+    void space.offsetWidth;
+    space.style.transitionDuration = `${Math.round(left)}ms`;
+    space.classList.add('animate');
+  }
+  space.style.width = '';
+  space.classList.toggle('open', room);
+};
 
 const renderApprovalsSpace = () => {
   if (window.pagePrompts?.approvalsDocument !== true) return;
@@ -208,10 +228,7 @@ const renderApprovalsSpace = () => {
   const now = typeof performance === 'object' ? performance.now() : Date.now();
   if (sidebarWasCollapsed !== null && collapsed !== sidebarWasCollapsed) sidebarFlippedAt = now;
   sidebarWasCollapsed = collapsed;
-  if (space && space.classList.contains('open') !== room) {
-    space.classList.toggle('animate', now - sidebarFlippedAt < SIDEBAR_TRANSITION_MS);
-    space.classList.toggle('open', room);
-  }
+  if (space && space.classList.contains('open') !== room) setRoom(space, sidebar, room, now);
   // A covered sidebar takes no input: its controls can't be reached by the
   // keyboard while the panel hides them. Its screens keep their state.
   if (sidebar) sidebar.inert = coverSidebar;

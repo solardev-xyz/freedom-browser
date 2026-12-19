@@ -430,6 +430,9 @@ async function loadSendScreen({
   chains = [{ chainId: 100, name: 'Gnosis' }],
   reverseLookup = null,
   accountType = 'ledger',
+  // Main's account for the send: the window's own, unless another window
+  // switched the active account since.
+  mainAccountType = accountType,
   cancelSend = async () => ({ success: true }),
 } = {}) {
   jest.resetModules();
@@ -458,7 +461,13 @@ async function loadSendScreen({
     electronAPI: reverseLookup ? { resolveEnsReverse: reverseLookup } : {},
     wallet: {
       parseAmount: jest.fn().mockResolvedValue({ success: true, value: '1000' }),
-      confirmSigning: jest.fn().mockResolvedValue({ success: true, token: 'confirm-token' }),
+      // Main says with the token whether its account for the send is a
+      // Ledger's, as it does (wallet-ipc.js), and `mainAccountType` is it.
+      confirmSigning: jest.fn(async (kind) => ({
+        success: true,
+        token: 'confirm-token',
+        ...(kind === 'wallet-send' && mainAccountType === 'ledger' ? { cancellable: true } : {}),
+      })),
       sendTransaction: jest.fn(() => send.promise),
       estimateGas: jest.fn().mockResolvedValue({ success: true, gasLimit: '21000' }),
       getGasPrice: jest.fn().mockResolvedValue({ success: true, type: 'legacy', gasPrice: '1' }),
@@ -570,6 +579,29 @@ describe('send screen sidebar ownership', () => {
     send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
     await flush();
     expect(elements['send-success-view'].classList.contains('hidden')).toBe(false);
+  });
+
+  test("main's account decides Cancel and the hold, not this window's out-of-date one", async () => {
+    // This window still thinks a software account is active; another window
+    // switched to a Ledger, which main confirms and signs with.
+    const stale = await loadSendScreen({ accountType: 'mnemonic', mainAccountType: 'ledger' });
+    const { isSidebarHeld } = await import('./sidebar-hold.js');
+    await confirmFromReview(stale.mod, stale.elements);
+    await flush();
+    expect(stale.elements['send-pending-cancel'].classList.contains('hidden')).toBe(false);
+    expect(isSidebarHeld()).toBe(true);
+    stale.send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
+    await flush();
+    expect(isSidebarHeld()).toBe(false);
+    // And the other way: this window thinks Ledger, main signs with software.
+    const other = await loadSendScreen({ accountType: 'ledger', mainAccountType: 'mnemonic' });
+    const fresh = await import('./sidebar-hold.js');
+    await confirmFromReview(other.mod, other.elements);
+    await flush();
+    expect(other.elements['send-pending-cancel'].classList.contains('hidden')).toBe(true);
+    expect(fresh.isSidebarHeld()).toBe(false);
+    other.send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
+    await flush();
   });
 
   test("a phone's wait offers no Cancel: nothing in main could stop it", async () => {

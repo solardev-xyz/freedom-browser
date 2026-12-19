@@ -502,11 +502,15 @@ function showSendPendingView() {
   const text = sendPendingView?.querySelector('.send-pending-text');
   if (title) title.textContent = pendingCopy.title;
   if (text) text.textContent = pendingCopy.text;
-  if (sendPendingCancelBtn) {
-    sendPendingCancelBtn.classList.toggle('hidden', !ledgerSendCancels());
-    sendPendingCancelBtn.disabled = false;
-    sendPendingCancelBtn.textContent = 'Cancel';
-  }
+  showSendPendingCancel(ledgerSendCancels());
+}
+
+/** The pending view's Cancel, shown (and ready) or hidden. */
+function showSendPendingCancel(shown) {
+  if (!sendPendingCancelBtn) return;
+  sendPendingCancelBtn.classList.toggle('hidden', !shown);
+  sendPendingCancelBtn.disabled = false;
+  sendPendingCancelBtn.textContent = 'Cancel';
 }
 
 /**
@@ -1833,12 +1837,16 @@ async function handleSendConfirm() {
     }
 
     // The user pressed Confirm on the review of exactly these fields.
-    const authorization = await confirmSigning('wallet-send', null, txParams, sendFeeCheck?.options());
+    const { confirmation, cancellable } = await confirmSigning('wallet-send', null, txParams, sendFeeCheck?.options());
     // Approved: a Ledger's device step comes next, on this screen, with its
-    // Cancel. Keep it in view and in reach until the send settles: any other
-    // prompt the panel shows meanwhile goes beside the sidebar, not over it.
-    if (ledgerSendCancels()) holdSidebar(sendHold);
-    const result = await window.wallet.sendTransaction(txParams, display, authorization);
+    // Cancel. Main says whether this send's account is a Ledger's, as it
+    // signs with it, whatever this window last heard of the active account
+    // (another window can switch it). Keep the screen in view and in reach
+    // until the send settles: any other prompt the panel shows meanwhile
+    // goes beside the sidebar, not over it.
+    showSendPendingCancel(cancellable === true);
+    if (cancellable === true) holdSidebar(sendHold);
+    const result = await window.wallet.sendTransaction(txParams, display, { confirmation });
 
     if (!result.success) {
       throw Object.assign(new Error(result.error || 'Transaction failed'), {

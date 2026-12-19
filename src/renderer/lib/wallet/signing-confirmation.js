@@ -38,5 +38,7 @@ export async function confirmSigning(kind, accountIndex, payload, options) {
     if (result?.prepared) error.prepared = result.prepared;
     throw error;
   }
-  return { confirmation: result.token };
+  // A wallet send's: whether main's account for it is a Ledger's, whose
+  // device step the send screen can cancel. Not part of the authorization.
+  return result.cancellable === true ? { confirmation: result.token, cancellable: true } : { confirmation: result.token };
 }
