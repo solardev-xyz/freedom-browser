@@ -56,12 +56,12 @@
   border: 0;
   visibility: hidden;
   transition: visibility 0s linear 300ms;
-  /* The collapsed column slides 28px right from its 10px inset, so it would
-     reach 18px past the window: clipped across, it adds nothing the chrome
-     could be scrolled sideways by (a focused field did, and left a strip of
-     the wallet sidebar beside the approvals panel). Up and down stay as
-     they were. */
-  overflow-x: clip;
+  /* Closed, its surfaces slide out past their insets (the column 28px right
+     from 10px, the narrow window's sheet 28px down from 8px), so they would
+     reach past the window: clipped, they add nothing the chrome could be
+     scrolled by (a focused field did, and left a strip of the wallet sidebar
+     beside the approvals panel). An open sheet or column is not clipped. */
+  overflow: clip;
 }
 
 .agent-floating .agent-sidebar-inner {
