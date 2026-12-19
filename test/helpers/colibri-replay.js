@@ -89,8 +89,11 @@ const DEVIATING = Object.freeze([
   '1-gas-price',
   '1-balance-pending',
   '1-call-scripted-code',
-  '1-unbound-balance-safe',
-  '1-unbound-block-finalized',
+  // Colibri 3.2.5 itself refuses the other unbound forms (safe, finalized,
+  // justified, tags it doesn't read, EIP-1898 objects); a number or hash the
+  // proof names is still answered.
+  '1-unbound-balance-number',
+  '1-unbound-balance-hash',
 ]);
 
 const REPLAYED = Object.freeze([

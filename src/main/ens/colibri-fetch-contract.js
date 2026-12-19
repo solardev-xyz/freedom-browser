@@ -6,7 +6,8 @@
  * The WASM worker fetched whatever request its instance returned, until
  * COL-6 removed it. Main checks each of the service's data requests against
  * the variants its operation allows and refuses anything else. The grammar is the source-level
- * table of 3.0.3's verifier-only build, which freedom-core's COL-1 recording
+ * table of the verifier-only build (3.0.3's, unchanged in 3.2.5's code but
+ * for the client version), which freedom-core's COL-1 recording
  * (`vectors/colibri.json`) checks from both sides:
  * - sync, admitted for every operation the service serves: `lc_updates`,
  *   `lc_bootstrap` (`beacon_api`), `finality`, `block_root` (`checkpointz`);
@@ -29,7 +30,7 @@
  *   and that interception is the reference.
  *
  * Every prover POST ends with the props enrichment adds, and nothing else:
- * `version` 196611, an optional `c4` (the client state, at most 41 bytes), an
+ * `version` 197125, an optional `c4` (the client state, at most 41 bytes), an
  * optional `zk_proof: true` (a ZK client only), an optional
  * `last_block_hash` (32 bytes), in that order. Fields the process chooses
  * (block numbers, periods, slots, roots) are bounded; every other field is
@@ -45,8 +46,9 @@
 const { colibriServiceRefusal, isBlockNumber } = require('./colibri-served');
 const { colibriServers } = require('./colibri-servers');
 
-/** `c4_get_current_version_number()` of the pinned Colibri (3.0.3). */
-const COLIBRI_CLIENT_VERSION = 196611;
+/** `c4_get_current_version_number()` of the pinned Colibri (3.2.5's code,
+ * freedom-browser #1541: the provers send the ZK sync proof only from it). */
+const COLIBRI_CLIENT_VERSION = 197125;
 
 const KIB = 1024;
 const MIB = 1024 * KIB;
@@ -507,7 +509,7 @@ function fieldRule(name, fields, op) {
       return fields.max_blocks === '256' ? null : 'derived';
     case 'tx_receipts':
     case 'tx_block':
-      // `proof/<m>/<B>/196611/<std|zk>/0x<client state>`, no query
+      // `proof/<m>/<B>/197125/<std|zk>/0x<client state>`, no query
       // (`prover_cache_url.c:29–45`); `B` is the block the tx cache named,
       // `0x%lx`.
       if (!isBlockNumber(fields.block) || !isClientState(fields.state, 0)) return 'field';

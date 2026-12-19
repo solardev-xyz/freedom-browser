@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 2,
+  "chainId": 1,
+  "network": "mainnet",
+  "root": "0x8ca14da86f073e3eb7aec3539f1c25bfa8c48c324e0629752d8bdb85c1c12926",
+  "slot": 15906464,
+  "verifiedAt": 1797702728114,
+  "sources": [
+    "https://mainnet.checkpoint.sigp.io",
+    "https://beaconstate.ethstaker.cc",
+    "https://beaconstate-mainnet.chainsafe.io"
+  ],
+  "finalizedEpoch": 497077
+}

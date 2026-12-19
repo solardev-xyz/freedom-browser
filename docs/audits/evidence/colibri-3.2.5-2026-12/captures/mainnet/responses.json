@@ -1,0 +1,26 @@
+{
+  "https://beaconstate-mainnet.chainsafe.io/eth/v1/beacon/states/head/finality_checkpoints": {
+    "status": 200,
+    "body": "{\"data\":{\"finalized\":{\"epoch\":\"497077\",\"root\":\"0x8ca14da86f073e3eb7aec3539f1c25bfa8c48c324e0629752d8bdb85c1c12926\"},\"current_justified\":{\"epoch\":\"497078\",\"root\":\"0xfed413d8468cb908b89251c5752dc906c7e9a5061d9ae359d723fd850ec12642\"},\"previous_justified\":{\"epoch\":\"497077\",\"root\":\"0x8ca14da86f073e3eb7aec3539f1c25bfa8c48c324e0629752d8bdb85c1c12926\"}}}"
+  },
+  "https://beaconstate-mainnet.chainsafe.io/eth/v1/beacon/blocks/15906464/root": {
+    "status": 200,
+    "body": "{\"data\":{\"root\":\"8ca14da86f073e3eb7aec3539f1c25bfa8c48c324e0629752d8bdb85c1c12926\"}}"
+  },
+  "https://beaconstate.ethstaker.cc/eth/v1/beacon/blocks/15906464/root": {
+    "status": 200,
+    "body": "{\"data\":{\"root\":\"8ca14da86f073e3eb7aec3539f1c25bfa8c48c324e0629752d8bdb85c1c12926\"}}"
+  },
+  "https://beaconstate.ethstaker.cc/eth/v1/beacon/states/head/finality_checkpoints": {
+    "status": 200,
+    "body": "{\"data\":{\"finalized\":{\"epoch\":\"497077\",\"root\":\"0x8ca14da86f073e3eb7aec3539f1c25bfa8c48c324e0629752d8bdb85c1c12926\"},\"current_justified\":{\"epoch\":\"497078\",\"root\":\"0xfed413d8468cb908b89251c5752dc906c7e9a5061d9ae359d723fd850ec12642\"},\"previous_justified\":{\"epoch\":\"497077\",\"root\":\"0x8ca14da86f073e3eb7aec3539f1c25bfa8c48c324e0629752d8bdb85c1c12926\"}}}"
+  },
+  "https://mainnet.checkpoint.sigp.io/eth/v1/beacon/blocks/15906464/root": {
+    "status": 200,
+    "body": "{\"data\":{\"root\":\"8ca14da86f073e3eb7aec3539f1c25bfa8c48c324e0629752d8bdb85c1c12926\"}}"
+  },
+  "https://mainnet.checkpoint.sigp.io/eth/v1/beacon/states/head/finality_checkpoints": {
+    "status": 200,
+    "body": "{\"data\":{\"finalized\":{\"epoch\":\"497077\",\"root\":\"0x8ca14da86f073e3eb7aec3539f1c25bfa8c48c324e0629752d8bdb85c1c12926\"},\"current_justified\":{\"epoch\":\"497078\",\"root\":\"0xfed413d8468cb908b89251c5752dc906c7e9a5061d9ae359d723fd850ec12642\"},\"previous_justified\":{\"epoch\":\"497077\",\"root\":\"0x8ca14da86f073e3eb7aec3539f1c25bfa8c48c324e0629752d8bdb85c1c12926\"}}}"
+  }
+}

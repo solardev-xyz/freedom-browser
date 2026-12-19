@@ -305,8 +305,8 @@ describe('the process', () => {
     await expect(client.start()).resolves.toEqual({
       protocol: 1,
       service_version: '0.2.1',
-      colibri_version: '3.0.3',
-      client_version: 196611,
+      colibri_version: '3.2.5-dev.717b724',
+      client_version: 197125,
       chain_id: 100,
       build: { op: false, zk: true, prover: false, verify_flags: 2 },
       network: 'offline',
@@ -333,7 +333,7 @@ describe('the process', () => {
       ['another Colibri', { colibri_version: '3.0.4' }],
       ['no Colibri version', { colibri_version: undefined }],
       ['another client version', { client_version: 196612 }],
-      ['the client version as text', { client_version: '196611' }],
+      ['the client version as text', { client_version: '197125' }],
       ['another chain', { chain_id: 1 }],
       ['the chain as text', { chain_id: '100' }],
       ['a network', { network: 'direct' }],
@@ -1275,7 +1275,7 @@ describe('fetches', () => {
           type: 'prover',
           method: 'post',
           path: '',
-          payload: { method: 'eth_blockNumber', params: [], version: 196611 },
+          payload: { method: 'eth_blockNumber', params: [], version: 197125 },
           accept: 'ssz',
         });
         fetches.push(fetch);
@@ -1295,7 +1295,7 @@ describe('fetches', () => {
       {
         url: PROVER,
         method: 'POST',
-        body: JSON.stringify({ method: 'eth_blockNumber', params: [], version: 196611 }),
+        body: JSON.stringify({ method: 'eth_blockNumber', params: [], version: 197125 }),
       },
     ]);
     expect(op).toMatchObject({
@@ -1357,7 +1357,7 @@ describe('fetches', () => {
       type: 'prover',
       method: 'post',
       path: '',
-      payload: { method: 'eth_blockNumber', params: [], version: 196611 },
+      payload: { method: 'eth_blockNumber', params: [], version: 197125 },
       accept: 'ssz',
     });
     await expect(fetch.done).resolves.toEqual({ error: 'Colibri fetch refused' });

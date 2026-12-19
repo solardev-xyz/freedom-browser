@@ -19,8 +19,8 @@
  * binary's hello reports another Colibri.
  */
 
-const PINNED_COLIBRID_VERSION = '0.2.1';
-const COLIBRI_VERSION = '3.0.3';
-const CLIENT_VERSION = 196611;
+const PINNED_COLIBRID_VERSION = '0.2.2';
+const COLIBRI_VERSION = '3.2.5-dev.717b724';
+const CLIENT_VERSION = 197125;
 
 module.exports = { PINNED_COLIBRID_VERSION, COLIBRI_VERSION, CLIENT_VERSION };

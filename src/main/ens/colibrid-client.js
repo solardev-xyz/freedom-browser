@@ -20,7 +20,7 @@
  * - **The handshake** is `colibri.hello`: protocol 1, the shell's version
  *   and `frames: ["stream"]`, within 10 s. A valid result names the release
  *   main expects (`serviceVersion`, the pin's; null takes any, for a
- *   developer's own binary), Colibri 3.0.3 (client version 196611), the
+ *   developer's own binary), the pinned Colibri (colibrid-pin.js), the
  *   chain main spawned it for, no network (`offline`), a build without a
  *   prover, and the confinement it got (design 0010). Any other is a fault.
  * - **The connection** carries streams both ways (`SERVICE_DUPLEX`): the
@@ -100,7 +100,7 @@ const { ColibriMarkers, deathRecord } = require('./colibri-markers');
 
 const PROTOCOL_VERSION = 1;
 /** The Colibri release the service links (design 0014, COL-2's pin). */
-const COLIBRI_VERSION = '3.0.3';
+const COLIBRI_VERSION = '3.2.5-dev.717b724';
 const VERSION = /^[0-9A-Za-z.+-]{1,64}$/;
 const KINDS = new Set(['persistent', 'private', 'checkpoint']);
 // A service's requests are main's own: no caller context reaches it.

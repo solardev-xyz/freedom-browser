@@ -55,7 +55,7 @@ describeService('the Colibri contract on freedom-colibrid', () => {
    * version, with ZK. */
   const BALANCE_PROOF =
     `{"method":"eth_getProof","params":["${ACCOUNT}",[],"latest"],` +
-    '"version":196611,"zk_proof":true}';
+    '"version":197125,"zk_proof":true}';
   /** createError's message for a failed remote proof (#1059, #1080). */
   const failedProof = ({ method, params }, text) =>
     `Error in rpc call ${method}${JSON.stringify(params)} : ` +

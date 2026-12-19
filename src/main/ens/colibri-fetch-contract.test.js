@@ -134,7 +134,7 @@ const cached = (
   method,
   block = '0x193f4e6',
   { proof = op.zk ? 'zk' : 'std', state = '' } = {}
-) => get(op, 'prover', `proof/${method}/${block}/196611/${proof}/0x${state}`);
+) => get(op, 'prover', `proof/${method}/${block}/197125/${proof}/0x${state}`);
 const proofRequest = (op) => ({
   request: op.id,
   type: 'checkpoint_proof',
@@ -151,7 +151,6 @@ const OPERATIONS = {
   storage: (o) => request('eth_getStorageAt', [OTHER_ADDRESS, SLOT, 'latest'], o),
   code: (o) => request('eth_getCode', [OTHER_ADDRESS, 'latest'], o),
   blockNumber: (o) => request('eth_blockNumber', [], o),
-  priorityFee: (o) => request('eth_maxPriorityFeePerGas', [], o),
   blockLatest: (o) => request('eth_getBlockByNumber', ['latest', false], o),
   blockNumbered: (o) => request('eth_getBlockByNumber', ['0x193f4e6', false], o),
   blockHashed: (o) => request('eth_getBlockByNumber', [BLOCK_HASH, false], o),
@@ -172,7 +171,6 @@ const ACCEPTED = [
   ['pap_storage', 'storage', (op) => post(op, 'eth_getProof', [OTHER_ADDRESS, [SLOT], 'latest'])],
   ['code', 'code', (op) => post(op, 'eth_getCode', [OTHER_ADDRESS, 'latest'])],
   ['block', 'blockNumber', (op) => post(op, 'eth_blockNumber', [])],
-  ['block', 'priorityFee', (op) => post(op, 'eth_maxPriorityFeePerGas', [])],
   ['block', 'blockLatest', (op) => post(op, 'eth_getBlockByNumber', ['latest', false])],
   ['block', 'blockNumbered', (op) => post(op, 'eth_getBlockByNumber', ['0x193f4e6', false])],
   ['block', 'blockHashed', (op) => post(op, 'eth_getBlockByNumber', [BLOCK_HASH, false])],
@@ -266,7 +264,7 @@ describe('each variant is admitted with its derived fields', () => {
     expect(JSON.parse(CHECKPOINT_PROOF_PAYLOAD)).toEqual({
       method: 'eth_getBlockByNumber',
       params: ['latest', false],
-      version: 196611,
+      version: 197125,
       zk_proof: true,
     });
   });
@@ -293,19 +291,19 @@ describe('each variant is admitted with its derived fields', () => {
     const op = OPERATIONS.blockNumber({ zk: true });
     const lastBlockHash = `0x${'93'.repeat(32)}`;
     for (const payload of [
-      { method: 'eth_blockNumber', params: [], version: 196611 },
-      { method: 'eth_blockNumber', params: [], version: 196611, c4: C4[1] },
+      { method: 'eth_blockNumber', params: [], version: 197125 },
+      { method: 'eth_blockNumber', params: [], version: 197125, c4: C4[1] },
       {
         method: 'eth_blockNumber',
         params: [],
-        version: 196611,
+        version: 197125,
         c4: C4[1],
         last_block_hash: lastBlockHash,
       },
       {
         method: 'eth_blockNumber',
         params: [],
-        version: 196611,
+        version: 197125,
         c4: `0x${'ab'.repeat(41)}`,
         zk_proof: true,
         last_block_hash: lastBlockHash,
@@ -363,12 +361,16 @@ describe('each variant is admitted with its derived fields', () => {
     ).toBe('lc_bootstrap');
   });
 
+  // A block read takes params past its block as sent, so it reaches the cap
+  // (eth_blockNumber takes none since freedom-core #655).
   test('a payload of exactly 64 KiB is admitted', () => {
-    const op = request('eth_blockNumber', ['']);
-    const base = JSON.stringify(post(op, 'eth_blockNumber', ['']).payload).length;
+    const op = request('eth_getBlockByNumber', ['latest', false, '']);
+    const base = JSON.stringify(
+      post(op, 'eth_getBlockByNumber', ['latest', false, '']).payload
+    ).length;
     const fill = 'a'.repeat(PAYLOAD_CAP - base);
-    const full = request('eth_blockNumber', [fill]);
-    const fetch = post(full, 'eth_blockNumber', [fill]);
+    const full = request('eth_getBlockByNumber', ['latest', false, fill]);
+    const fetch = post(full, 'eth_getBlockByNumber', ['latest', false, fill]);
     expect(Buffer.byteLength(JSON.stringify(fetch.payload))).toBe(PAYLOAD_CAP);
     expect(admit(full, fetch).variant).toBe('block');
   });
@@ -651,15 +653,17 @@ describe('refusals: one test per rule', () => {
   });
 
   test('payload: over 64 KiB, on a variant without one, or not an object', () => {
-    const op = request('eth_blockNumber', ['']);
-    const base = JSON.stringify(post(op, 'eth_blockNumber', ['']).payload).length;
+    const op = request('eth_getBlockByNumber', ['latest', false, '']);
+    const base = JSON.stringify(
+      post(op, 'eth_getBlockByNumber', ['latest', false, '']).payload
+    ).length;
     const fill = 'a'.repeat(PAYLOAD_CAP - base + 1);
-    const over = request('eth_blockNumber', [fill]);
-    expectRefused(over, post(over, 'eth_blockNumber', [fill]), 'payload');
+    const over = request('eth_getBlockByNumber', ['latest', false, fill]);
+    expectRefused(over, post(over, 'eth_getBlockByNumber', ['latest', false, fill]), 'payload');
     // Counted in bytes: two-byte characters.
     const wide = 'é'.repeat(Math.floor((PAYLOAD_CAP - base) / 2) + 1);
-    const wideOp = request('eth_blockNumber', [wide]);
-    expectRefused(wideOp, post(wideOp, 'eth_blockNumber', [wide]), 'payload');
+    const wideOp = request('eth_getBlockByNumber', ['latest', false, wide]);
+    expectRefused(wideOp, post(wideOp, 'eth_getBlockByNumber', ['latest', false, wide]), 'payload');
     expectRefused(tx, { ...txCache(tx), payload: { method: 'x' } }, 'payload');
     expectRefused(balance, { ...SYNC.finality(balance), payload: null }, 'payload');
     const cp = checkpoint();
@@ -722,7 +726,7 @@ describe('refusals: one test per rule', () => {
       const op = make({});
       expectRefused(
         op,
-        get(op, 'prover', 'proof/eth_getBlockHeader/latest/196611/zk/0x', { maxAge: 6 }),
+        get(op, 'prover', 'proof/eth_getBlockHeader/latest/197125/zk/0x', { maxAge: 6 }),
         'variant'
       );
     }
@@ -851,7 +855,7 @@ describe('refusals: one test per rule', () => {
     // A cached GET with another version or proof kind; tx_cache with
     // another max_blocks.
     expectRefused(tx, get(tx, 'prover', 'proof/eth_getBlockByNumber/0x1/196610/zk/0x'), 'derived');
-    expectRefused(tx, get(tx, 'prover', 'proof/eth_getBlockByNumber/0x1/196611/ZK/0x'), 'derived');
+    expectRefused(tx, get(tx, 'prover', 'proof/eth_getBlockByNumber/0x1/197125/ZK/0x'), 'derived');
     expectRefused(tx, { ...txCache(tx), path: 'tx_cache?max_blocks=257' }, 'derived');
     expectRefused(
       tx,
@@ -866,25 +870,25 @@ describe('refusals: one test per rule', () => {
     const { method, params } = base.payload;
     for (const payload of [
       { method, params, version: 196610 },
-      { method, params, version: '196611' },
+      { method, params, version: '197125' },
       { method, params },
-      { method, params, version: 196611, c4: `0x${'ab'.repeat(42)}` },
-      { method, params, version: 196611, c4: '0x' },
-      { method, params, version: 196611, c4: '0xabc' },
-      { method, params, version: 196611, c4: 'ab' },
-      { method, params, version: 196611, zk_proof: false },
-      { method, params, version: 196611, last_block_hash: `0x${'ab'.repeat(31)}` },
+      { method, params, version: 197125, c4: `0x${'ab'.repeat(42)}` },
+      { method, params, version: 197125, c4: '0x' },
+      { method, params, version: 197125, c4: '0xabc' },
+      { method, params, version: 197125, c4: 'ab' },
+      { method, params, version: 197125, zk_proof: false },
+      { method, params, version: 197125, last_block_hash: `0x${'ab'.repeat(31)}` },
       // Out of order.
-      { method, version: 196611, params },
-      { params, method, version: 196611 },
-      { method, params, version: 196611, zk_proof: true, c4: C4[1] },
+      { method, version: 197125, params },
+      { params, method, version: 197125 },
+      { method, params, version: 197125, zk_proof: true, c4: C4[1] },
       // Options the configuration doesn't set.
-      { method, params, version: 196611, include_code: true },
-      { method, params, version: 196611, logs_completeness: true },
-      { method, params, version: 196611, signers: `0x${'ab'.repeat(20)}` },
-      { method, params, version: 196611, rpc: 'https://rpc.example' },
-      { method, params, version: 196611, beacon: 'https://beacon.example' },
-      { jsonrpc: '2.0', id: 1, method, params, version: 196611 },
+      { method, params, version: 197125, include_code: true },
+      { method, params, version: 197125, logs_completeness: true },
+      { method, params, version: 197125, signers: `0x${'ab'.repeat(20)}` },
+      { method, params, version: 197125, rpc: 'https://rpc.example' },
+      { method, params, version: 197125, beacon: 'https://beacon.example' },
+      { jsonrpc: '2.0', id: 1, method, params, version: 197125 },
     ]) {
       expectRefused(balance, withPayload(payload), 'props');
     }
@@ -894,7 +898,7 @@ describe('refusals: one test per rule', () => {
       plain,
       {
         ...post(plain, 'eth_getProof', [ADDRESS, [], 'latest']),
-        payload: { method, params, version: 196611, zk_proof: true },
+        payload: { method, params, version: 197125, zk_proof: true },
       },
       'props'
     );
@@ -1052,7 +1056,7 @@ describe('sameVariant: a redirect stays the fetch it redirects', () => {
     expect(
       same(post(op, 'eth_getTransactionReceipt', [TX]), {
         ...post(op, 'eth_getTransactionReceipt', [TX]),
-        payload: { method: 'eth_getTransactionReceipt', params: [TX], version: 196611 },
+        payload: { method: 'eth_getTransactionReceipt', params: [TX], version: 197125 },
       })
     ).toBe(false);
   });

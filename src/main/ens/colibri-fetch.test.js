@@ -56,7 +56,7 @@ const TX = '0x0c13128da2c6f7cb51c325950d65aabd14dd6b556746a9cdf3be566566bf7699';
 const ROOT = '0x29a83bd86e77b1cae82c5928dd781ae3a387166d6c574999679ed1aedafe27b2';
 const OTHER_ROOT = `0x${'11'.repeat(32)}`;
 const FINALITY = 'eth/v1/beacon/states/head/finality_checkpoints';
-const BLOCK_NUMBER = Object.freeze({ method: 'eth_blockNumber', params: [], version: 196611 });
+const BLOCK_NUMBER = Object.freeze({ method: 'eth_blockNumber', params: [], version: 197125 });
 /** A chain outside the package's lists: every type's servers are the
  * prover alone. */
 const LONE = 7777;
@@ -372,7 +372,7 @@ describe('refusals', () => {
     const answers = [
       await call({
         ...blockNumber(op),
-        payload: { method: 'eth_chainId', params: [], version: 196611 },
+        payload: { method: 'eth_chainId', params: [], version: 197125 },
       }),
       await call({ ...finality(op), path: `${FINALITY}?secret=1` }),
       await call({ ...finality(op), type: 'eth_rpc', path: 'rpc' }),
@@ -602,7 +602,7 @@ describe("a checkpoint's fetches", () => {
     expect(JSON.parse(upstream.seen[0].body)).toEqual({
       method: 'eth_getBlockByNumber',
       params: ['latest', false],
-      version: 196611,
+      version: 197125,
       zk_proof: true,
     });
     await expect(call(proof(op))).resolves.toEqual({ error: 'Colibri fetch refused' });

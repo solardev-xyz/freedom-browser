@@ -1,10 +1,11 @@
 /**
- * What Colibri 3.0.3 proves, as the browser asks it (freedom-core designs
+ * What Colibri proves, as the browser asks it (freedom-core designs
  * 0005, "Colibri", and 0014, "What the service serves"): the read methods it
  * serves, and for each the block forms it ties to the requested block.
  *
  * This is freedom-core's `fc-colibri` (`colibri_request_params`, #279, which
- * is freedom-browser #1048's rule), ported, with `freedom-colibrid`'s own
+ * is freedom-browser #1048's rule, with what #1048 took after that: freedom-
+ * core #655), ported, with `freedom-colibrid`'s own
  * check on top (`served.rs`). The core's router applies the rule before
  * Colibri is asked and the Colibri service applies it again to what main
  * sends it; main applies it a third time to the operation a
@@ -32,20 +33,22 @@ const COLIBRI_SERVED_METHODS = Object.freeze([
   'eth_getBlockByHash',
   'eth_getTransactionByHash',
   'eth_getTransactionReceipt',
-  'eth_maxPriorityFeePerGas',
 ]);
 
 /**
  * The read methods Colibri never serves (#1046): `eth_gasPrice` and
- * `eth_feeHistory`, which 3.0.3 answers from a public RPC host (F-1), and
+ * `eth_feeHistory`, which it answers from a public RPC host (F-1),
  * `eth_call` and `eth_estimateGas`, which it runs on unchecked code in
- * privacy mode (F-11).
+ * privacy mode (F-11), and `eth_maxPriorityFeePerGas`, which it answers with
+ * a hard-coded 1 gwei, attached to a proven header but not derived from it
+ * (#1060; freedom-core #655).
  */
 const COLIBRI_UNPROVEN_METHODS = Object.freeze([
   'eth_gasPrice',
   'eth_feeHistory',
   'eth_call',
   'eth_estimateGas',
+  'eth_maxPriorityFeePerGas',
 ]);
 
 /**
@@ -111,6 +114,21 @@ function isBlockHash(value) {
  *   completes `Colibri cannot prove <method> `.
  */
 function colibriRequestParams(method, params) {
+  // eth_blockNumber takes none, and Colibri holds its proven header to the
+  // freshness gate only with none (or `latest`), matching any other first
+  // param with any proven block, so it is asked with none alone (`null`
+  // included); params that don't parse are refused too (freedom-core #655).
+  if (method === 'eth_blockNumber') {
+    let root;
+    try {
+      root = JSON.parse(params);
+    } catch {
+      return refused('with params');
+    }
+    return root === null || (Array.isArray(root) && root.length === 0)
+      ? AS_SENT
+      : refused('with params');
+  }
   let position = blockParam(method);
   if (position === undefined && method === 'eth_getBlockByHash') position = 0;
   if (position === undefined) return AS_SENT;

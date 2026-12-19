@@ -244,7 +244,7 @@ async function main() {
       type: 'prover',
       method: 'post',
       path: '',
-      payload: { method: 'eth_blockNumber', params: [], version: 196611 },
+      payload: { method: 'eth_blockNumber', params: [], version: 197125 },
       accept: 'ssz',
       exclude_mask: 0,
     }),

@@ -7,7 +7,9 @@
  *   at most 8; everything else refused, nothing sent), every outcome's
  *   class, the bound of two checks, the 90 s deadline, an abort that
  *   settles once the process has exited, the diagnostics;
- * - the captured proofs (docs/audits/evidence/colibri-v3-2026-09/captures)
+ * - the captured proofs (docs/audits/evidence/colibri-3.2.5-2026-12/: 3.0.3's
+ *   in colibri-v3-2026-09/ carry the retired guest's ZK sync proofs, which the
+ *   pinned Colibri refuses)
  *   through the real binary at each capture's clock, when there is one
  *   (`FREEDOM_COLIBRID_PATH`, or `npm run colibrid:download`'s
  *   freedom-colibrid-bin/; skipped otherwise): the recorded checkpoint, a
@@ -167,7 +169,7 @@ describe('the one-shot process and its call', () => {
     expect(JSON.parse(init.body)).toEqual({
       method: 'eth_getBlockByNumber',
       params: ['latest', false],
-      version: 196611,
+      version: 197125,
       zk_proof: true,
     });
     expect(init.headers).toEqual({
@@ -302,7 +304,7 @@ describe("main's fetches for the check", () => {
                   type: 'prover',
                   method: 'post',
                   path: '',
-                  payload: { method: 'eth_blockNumber', params: [], version: 196611 },
+                  payload: { method: 'eth_blockNumber', params: [], version: 197125 },
                   accept: 'ssz',
                 },
                 { type: 'eth_rpc', method: 'post', path: '', accept: 'json' },
@@ -708,7 +710,7 @@ describe('checkpoint proof/finality policy', () => {
         method: 'eth_getBlockByNumber',
         params: ['latest', false],
         // The service's pinned version (3.0.3).
-        version: 196611,
+        version: 197125,
         zk_proof: true,
       });
       expect(f.fetch).toHaveBeenCalledTimes(1 + 2 * f.config.participants);
@@ -1160,7 +1162,7 @@ const describeReal = fs.existsSync(realBinary) ? describe : describe.skip;
 
 describeReal('captured proofs through the real freedom-colibrid', () => {
   const capture = (network) =>
-    path.resolve(__dirname, '../../../docs/audits/evidence/colibri-v3-2026-09/captures', network);
+    path.resolve(__dirname, '../../../docs/audits/evidence/colibri-3.2.5-2026-12/captures', network);
   const legacyProof = (network) =>
     fs.readFileSync(
       path.resolve(
@@ -1204,7 +1206,7 @@ describeReal('captured proofs through the real freedom-colibrid', () => {
   }
 
   test('the Gnosis recovery capture needs PublicNode\'s finality with Gnosis Checkpointz offline; a flipped proof is a mismatch', async () => {
-    const dir = path.resolve(__dirname, '../../../docs/audits/evidence/gnosis-recovery-2026-09/capture');
+    const dir = path.resolve(__dirname, '../../../docs/audits/evidence/colibri-3.2.5-2026-12/gnosis-outage');
     const original = JSON.parse(fs.readFileSync(path.join(dir, 'verified-checkpoint.json')));
     const proof = fs.readFileSync(path.join(dir, 'proof.ssz'));
     const responses = JSON.parse(fs.readFileSync(path.join(dir, 'responses.json')));

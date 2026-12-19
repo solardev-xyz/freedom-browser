@@ -81,7 +81,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: solardev-xyz/freedom-core
-          ref: 00141d3b7c21d7ed5d9d029e0cd3e464aac5e33f
+          ref: 9e52b7df41176a607b5df8576facccd1a727acc1
           path: .freedom-core-colibri
           persist-credentials: false
           sparse-checkout: |
