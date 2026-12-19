@@ -15,6 +15,7 @@ const {
   CHECKPOINT_PROOF_PAYLOAD,
   MAX_PAYLOAD_BYTES,
   admit,
+  checkpointPathVariant,
   sameVariant,
   joinPath,
 } = require('./colibri-fetch-contract');
@@ -1072,5 +1073,46 @@ describe('joinPath', () => {
     expect(joinPath('https://a.example/public/mainnet', 'eth/v1')).toBe(
       'https://a.example/public/mainnet/eth/v1'
     );
+  });
+});
+
+describe('checkpointPathVariant: names a refused fetch, admits nothing', () => {
+  test.each([
+    ['checkpointz', 'eth/v1/beacon/states/head/finality_checkpoints', 'finality'],
+    ['checkpointz', 'eth/v1/beacon/blocks/123/root', 'checkpoint_root'],
+    ['beacon_api', `eth/v1/beacon/light_client/bootstrap/${ROOT}`, 'lc_bootstrap'],
+    ['beacon_api', 'eth/v1/beacon/light_client/updates?start_period=1&count=1', 'lc_updates'],
+    ['checkpoint_proof', '', 'checkpoint_proof'],
+  ])('%s %s → %s', (type, path, variant) => {
+    expect(checkpointPathVariant(type, path)).toBe(variant);
+  });
+
+  test.each([
+    ['checkpointz', 'eth/v1/beacon/states/head/fork'],
+    ['checkpointz', '/eth/v1/beacon/states/head/finality_checkpoints'],
+    ['checkpointz', 'eth/v1/beacon/states/head/finality_checkpoints?x=1'],
+    ['checkpointz', 'eth/v1/beacon/states/head/../head/finality_checkpoints'],
+    ['checkpointz', 'https://evil.example/eth/v1/beacon/states/head/finality_checkpoints'],
+    ['prover', 'eth/v1/beacon/states/head/finality_checkpoints'],
+    ['eth_rpc', ''],
+    [undefined, 'eth/v1/beacon/states/head/finality_checkpoints'],
+    ['checkpointz', undefined],
+    ['checkpointz', 7],
+  ])('%s %s → null', (type, path) => {
+    expect(checkpointPathVariant(type, path)).toBeNull();
+  });
+
+  test("the head finality stays refused for a checkpoint check, whatever it's named", () => {
+    const op = { kind: 'checkpoint', id: 1, chain: 1, taken: {} };
+    expect(
+      admit(op, {
+        request: 1,
+        type: 'checkpointz',
+        method: 'get',
+        path: 'eth/v1/beacon/states/head/finality_checkpoints',
+        accept: 'json',
+        exclude_mask: 0,
+      })
+    ).toEqual({ refused: 'variant' });
   });
 });

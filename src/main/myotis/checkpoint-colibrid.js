@@ -25,8 +25,11 @@
  *   (`fetchBytes`), and are cut short when the check ends. Everything else
  *   the process asks for is refused. A lookup that fails keeps its reason
  *   (the worker's "transport error"); so does a checkpointz fetch the
- *   contract refuses: a ninth root lookup is `CHECKPOINT_UNAVAILABLE`, any
- *   other `CHECKPOINT_MISMATCH`, as the worker's interception recorded them.
+ *   contract refuses: a ninth root lookup is `CHECKPOINT_UNAVAILABLE`, the
+ *   head finality `CHECKPOINT_NO_SYNC_PROOF` (Colibri asks for it only when
+ *   the proof carried no sync data, so it has nothing to verify against;
+ *   #1541), any other `CHECKPOINT_MISMATCH`, as the worker's interception
+ *   recorded them.
  * - **The outcome,** as the worker mapped its own:
  *   - `{ decoded, result }`: the proof verified; a recorded transport error
  *     still decides, then the evidence checks (checkpoint-evidence.js's
@@ -251,11 +254,19 @@ function acquireColibridCheckpoint(chainId, { signal, onDiagnostic } = {}, depen
       }
     };
     // A checkpointz fetch the contract refused: the worker's interception
-    // records a ninth lookup as unavailable, anything else as a mismatch.
-    const onRefused = (rule, type) => {
+    // records a ninth lookup as unavailable, anything else as a mismatch,
+    // but for the head finality (`finality`). Colibri asks for that only to
+    // bootstrap a client the proof brought no sync data for (the prover
+    // sends none to clients below 3.2.5, freedom-browser #1541): an
+    // incomplete proof, not conflicting evidence. It stays refused.
+    const onRefused = (rule, type, variant) => {
       if (type !== 'checkpointz') return;
       transportError ||= checkpointError(
-        rule === 'count' ? 'CHECKPOINT_UNAVAILABLE' : 'CHECKPOINT_MISMATCH'
+        rule === 'count'
+          ? 'CHECKPOINT_UNAVAILABLE'
+          : rule === 'variant' && variant === 'finality'
+            ? 'CHECKPOINT_NO_SYNC_PROOF'
+            : 'CHECKPOINT_MISMATCH'
       );
     };
 

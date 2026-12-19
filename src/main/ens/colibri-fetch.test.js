@@ -492,7 +492,7 @@ describe("a checkpoint's fetches", () => {
     expect(transport.dialled).toEqual([]);
   });
 
-  test('at most 8 roots; each refusal is told to the operation (onRefused) with its rule and type', async () => {
+  test('at most 8 roots; each refusal is told to the operation (onRefused) with its rule, type and, for a variant refusal, the variant its path names', async () => {
     const onRefused = jest.fn();
     const op = checkpointOp({ answerRoot: async () => ROOT, onRefused });
     for (let i = 0; i < 8; i++) {
@@ -506,11 +506,15 @@ describe("a checkpoint's fetches", () => {
     await expect(call({ ...proof(op), method: 'get' })).resolves.toEqual({
       error: 'Colibri fetch refused',
     });
+    await expect(call({ ...root(op), path: 'eth/v1/beacon/states/head/fork' })).resolves.toEqual({
+      error: 'Colibri fetch refused',
+    });
     expect(onRefused.mock.calls).toEqual([
-      ['count', 'checkpointz'],
-      ['variant', 'checkpointz'],
-      ['variant', 'beacon_api'],
-      ['verb', 'checkpoint_proof'],
+      ['count', 'checkpointz', null],
+      ['variant', 'checkpointz', 'finality'],
+      ['variant', 'beacon_api', 'lc_bootstrap'],
+      ['verb', 'checkpoint_proof', null],
+      ['variant', 'checkpointz', null],
     ]);
     // A hook that throws changes nothing for the service.
     const throwing = checkpointOp({

@@ -24,7 +24,9 @@
  *   gives no root is `Colibri checkpoint root unavailable`, its reason
  *   kept by the check. An operation without `answerRoot` has them refused,
  *   logged with the rule `local`. Each fetch refused for an operation
- *   that asks (`onRefused`) is told to it, with the rule and the type.
+ *   that asks (`onRefused`) is told to it, with the rule, the type and, for
+ *   a `variant` refusal, the variant its path names (`finality`, …) or
+ *   `null`.
  * - **A checkpoint's proof** (`checkpoint_proof`), main's own request to
  *   the chain's prover, as the WASM path's checkpoint worker made it
  *   (`fetchBytes`): it succeeds on HTTP 200 alone, any other status failing
@@ -87,7 +89,7 @@ const { MAX_DATA } = require('../core/frame');
 const { ShellError, StreamedReply } = require('../core/service-client');
 const { isOk, makeHop, unlessAborted, withDeadline } = require('../core/naming-shell');
 const { validateRpcUrl } = require('../networks/network-registry');
-const { admit, joinPath, sameVariant } = require('./colibri-fetch-contract');
+const { admit, checkpointPathVariant, joinPath, sameVariant } = require('./colibri-fetch-contract');
 const { colibriFetchPool } = require('./colibri-fetch-pool');
 const { REQUEST_MS } = require('../myotis/checkpoint-evidence');
 
@@ -450,7 +452,9 @@ function openOperation(operations, request, generation, now) {
  *   `deadlineAt`, the time (`now()`) its deadline passes, and the same
  *   object for its life: each admitted fetch is counted in its `taken`. A
  *   checkpoint's may have `answerRoot(slot, { signal })`, main's quorum
- *   for its roots, and `onRefused(rule, type)`, told of each refusal
+ *   for its roots, and `onRefused(rule, type, variant)`, told of each
+ *   refusal (`variant` as `checkpointPathVariant` names a `variant`
+ *   refusal's path, else `null`)
  * @param {import('./colibri-fetch-pool').ColibriFetchPool} [options.pool] - the browser's by default
  * @param {Function} [options.hop] - `makeHop()` over the session by default
  * @param {object} [options.log]
@@ -471,10 +475,13 @@ function colibriFetchHandler({
   const refuse = (generation, op, params, rule) => {
     const type = LOGGED_TYPES.has(params?.type) ? params.type : 'other';
     logRefusal(generation, { chain: op?.chain ?? null, type, rule });
-    // The open operation hears of it, if it asks (a checkpoint's check).
+    // The open operation hears of it, if it asks (a checkpoint's check),
+    // with the variant a `variant` refusal's path names, so it can tell a
+    // proof without sync data (`finality`) from anything else.
     if (op && !op.ended && typeof op.onRefused === 'function') {
+      const variant = rule === 'variant' ? checkpointPathVariant(params?.type, params?.path) : null;
       try {
-        op.onRefused(rule, type);
+        op.onRefused(rule, type, variant);
       } catch (err) {
         log.warn('[Colibri] refusal hook failed', { code: err?.code || err?.name || 'error' });
       }

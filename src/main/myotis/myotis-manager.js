@@ -487,9 +487,9 @@ function recoverCheckpoint(instance, { resetAttempts = false } = {}) {
         CHECKPOINT_QUORUM_CONFLICT: 'quorum-conflict',
         CHECKPOINT_MISMATCH: 'mismatch', CHECKPOINT_CLOCK: 'clock',
         CHECKPOINT_STORAGE: 'storage', CHECKPOINT_STORAGE_IO: 'storage-io', CHECKPOINT_REBOOT_REQUIRED: 'reboot-required', CHECKPOINT_OWNERSHIP: 'ownership', CHECKPOINT_STALE: 'stale',
-        CHECKPOINT_INCOMPATIBLE: 'unsupported',
+        CHECKPOINT_INCOMPATIBLE: 'unsupported', CHECKPOINT_NO_SYNC_PROOF: 'no-sync-proof',
       };
-      const retry = ['CHECKPOINT_UNAVAILABLE', 'CHECKPOINT_QUORUM_UNAVAILABLE', 'CHECKPOINT_RACE', 'CHECKPOINT_STALE'].includes(error.code);
+      const retry = ['CHECKPOINT_UNAVAILABLE', 'CHECKPOINT_QUORUM_UNAVAILABLE', 'CHECKPOINT_RACE', 'CHECKPOINT_STALE', 'CHECKPOINT_NO_SYNC_PROOF'].includes(error.code);
       failRecovery(instance, reasons[error.code] || 'unavailable', retry, { background: retry });
       return false;
     }

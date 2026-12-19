@@ -47,6 +47,7 @@ const ERROR_MESSAGES = Object.freeze({
   CHECKPOINT_QUORUM_UNAVAILABLE: 'Not enough checkpoint sources could confirm a recent checkpoint. Try again.',
   CHECKPOINT_QUORUM_CONFLICT: 'Checkpoint sources disagree. Sync is paused.',
   CHECKPOINT_UNAVAILABLE: 'The checkpoint service could not complete verification. Try again.',
+  CHECKPOINT_NO_SYNC_PROOF: 'The checkpoint proof came without the sync data needed to verify it. Try again later.',
   CHECKPOINT_INCOMPATIBLE: 'This checkpoint verifier is incompatible. Update Freedom to try again.',
   CHECKPOINT_MISMATCH: 'The checkpoint evidence did not pass verification.',
   CHECKPOINT_STALE: 'The checkpoint is too old. Try again for a recent checkpoint.',
