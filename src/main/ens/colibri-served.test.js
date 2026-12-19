@@ -155,8 +155,18 @@ describe("#279's block forms (fc-colibri block_forms)", () => {
   });
 
   test('methods that take no block parameter Colibri reads are asked as sent', () => {
-    for (const method of ['eth_getTransactionReceipt', 'eth_blockNumber', 'eth_getLogs']) {
+    for (const method of ['eth_getTransactionReceipt', 'eth_getLogs']) {
       expect(ask(method, '["pending","pending","pending"]')).toEqual(AS_SENT);
+    }
+  });
+
+  // freedom-core #655 (fc-colibri): eth_blockNumber takes none, so it is
+  // asked with none alone, `null` included.
+  test('eth_blockNumber is asked with no params alone', () => {
+    expect(ask('eth_blockNumber', '[]')).toEqual(AS_SENT);
+    expect(ask('eth_blockNumber', 'null')).toEqual(AS_SENT);
+    for (const params of ['["finalized"]', '["latest"]', '["0x10"]', '{}', '"latest"', '[', '']) {
+      expect(ask('eth_blockNumber', params)).toEqual({ kind: 'refused', why: 'with params' });
     }
   });
 

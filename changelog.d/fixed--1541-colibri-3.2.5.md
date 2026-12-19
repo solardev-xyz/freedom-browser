@@ -1,0 +1,1 @@
+- Ethereum and Gnosis sync recovers a stale checkpoint through Colibri again: Freedom's Colibri service runs Colibri 3.2.5's code, to which the proof servers send the sync proof again ([#1541](https://github.com/solardev-xyz/freedom-browser/issues/1541))

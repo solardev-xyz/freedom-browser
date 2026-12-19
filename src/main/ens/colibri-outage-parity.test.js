@@ -3,7 +3,9 @@
  * remote proof): an HTTP error and a transport error give the reference's
  * adapter outcomes (name, code, message, data) byte for byte, the transport
  * error's URL apart (deviation `fetch-error-text`), including the cases
- * whose completed message crosses the 2,000-unit cut. The reference is the
+ * whose completed message crosses the 2,000-unit cut, and the payload's
+ * client version apart (deviation `client-version`: the recording is the
+ * 3.0.3 worker's, the service 3.2.5's code). The reference is the
  * WASM verifier with #1081, which COL-6 removed: its outcomes for this
  * suite's table were recorded before it went
  * (test/fixtures/colibri/reference-outages.json), and freedom-core's vectors
@@ -37,6 +39,28 @@ const {
 } = require('../../../test/helpers/colibri-prover-outage');
 const { colibriVectors, colibriVectorsRequired } = require('../../../test/helpers/colibri-vectors');
 const RECORDED = require('../../../test/fixtures/colibri/reference-outages.json');
+const { COLIBRI_CLIENT_VERSION } = require('./colibri-fetch-contract');
+
+/** A recorded text with its payload's client version the service's
+ * (deviation `client-version`: the recording is the 3.0.3 worker's). The
+ * recorded version must be there exactly where a payload is. */
+function withServiceVersion(text, payloads) {
+  const recorded = '"version":196611';
+  expect(text.split(recorded).length - 1).toBe(payloads);
+  return text.split(recorded).join(`"version":${COLIBRI_CLIENT_VERSION}`);
+}
+
+/** The forms freedom-core #655 took out of what the service serves: refused
+ * before the prover is asked, with the service's text, where the 3.0.3
+ * recording asked it. */
+const UNSERVED = {
+  eth_maxPriorityFeePerGas: { code: 4200, why: 'Method eth_maxPriorityFeePerGas is not supported' },
+  eth_blockNumber: { code: -32603, why: 'Colibri cannot prove eth_blockNumber with params' },
+};
+const unserved = ({ method, params }) =>
+  method === 'eth_maxPriorityFeePerGas' || (method === 'eth_blockNumber' && params.length > 0)
+    ? UNSERVED[method]
+    : null;
 
 /** The service asked the prover once, with `body`. */
 function expectOneProverRequest(service, prover, body) {
@@ -103,8 +127,27 @@ describe('a prover outage', () => {
     async (name, read) => {
       const service = await proverOutage(read);
       expect(service.error).not.toBeNull();
-      expect(outcomeOf(service.error)).toEqual({ data: undefined, ...RECORDED[name].outcome });
-      expectOneProverRequest(service, read.prover, RECORDED[name].prover_body);
+      const refused = unserved(read);
+      if (refused) {
+        expect(service.fetched).toEqual([]);
+        expect(outcomeOf(service.error)).toEqual({
+          data: undefined,
+          name: 'ProviderRpcError',
+          code: refused.code,
+          message: `Error in rpc call ${read.method}${JSON.stringify(read.params)} : ${refused.why}`,
+        });
+        return;
+      }
+      expect(deviation('client-version')).toEqual(expect.any(String));
+      const recorded = RECORDED[name];
+      // A transport error's text carries the payload; an HTTP error's doesn't.
+      const inMessage = read.failure.transport ? 1 : 0;
+      expect(outcomeOf(service.error)).toEqual({
+        data: undefined,
+        ...recorded.outcome,
+        message: withServiceVersion(recorded.outcome.message, inMessage),
+      });
+      expectOneProverRequest(service, read.prover, withServiceVersion(recorded.prover_body, 1));
     },
     30_000
   );
@@ -133,7 +176,9 @@ describe('a prover outage', () => {
     const ids = cases.map(({ id }) => id);
     for (const chain of [1, 100]) {
       for (const failure of ['http', 'transport']) {
-        expect(ids.filter((id) => id.startsWith(`${chain}-f9-${failure}-`)).length).toBe(8);
+        // Each proofable method the service serves: seven since freedom-core
+        // #655 took eth_maxPriorityFeePerGas out.
+        expect(ids.filter((id) => id.startsWith(`${chain}-f9-${failure}-`)).length).toBe(7);
       }
     }
     expect(ids).toEqual(

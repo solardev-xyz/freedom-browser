@@ -728,11 +728,14 @@ describe('copyleft', () => {
       'radicled-v0.4.4': [['colored', '2.2.0']],
     },
     // None: every crate colibrid-v0.1.1's notices list is permissive, and
-    // colibrid-v0.2.0's and colibrid-v0.2.1's notices are byte-identical.
+    // colibrid-v0.2.0's and colibrid-v0.2.1's notices are byte-identical;
+    // colibrid-v0.2.2's move colibri-stateless, serde, serde_core and
+    // serde_json only.
     'freedom-colibrid-bin/${os}-${arch}/': {
       'colibrid-v0.1.1': [],
       'colibrid-v0.2.0': [],
       'colibrid-v0.2.1': [],
+      'colibrid-v0.2.2': [],
     },
   };
 

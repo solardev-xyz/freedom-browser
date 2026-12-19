@@ -1,0 +1,41 @@
+{
+  "startedAt": "2026-12-19T18:04:43.294Z",
+  "elapsedMs": 1210,
+  "offline": null,
+  "colibriVersion": "3.2.5-dev.717b724",
+  "colibrid": "0.2.2",
+  "colibridSha256": "350287aa96aa1a4788ada750ec4a53642f4030eb464b1183c233a26b59cd76cd",
+  "proofRequest": {
+    "method": "eth_getBlockByNumber",
+    "params": [
+      "latest",
+      false
+    ],
+    "version": 197125,
+    "zk_proof": true
+  },
+  "proofSha256": "c95f1e3e4778e801196b406ec36307d423482569c5dbb25af3d65f08561c2cbd",
+  "diagnostics": [
+    {
+      "chainId": 1,
+      "source": "https://beaconstate-mainnet.chainsafe.io",
+      "slot": 15906528,
+      "outcome": "vote",
+      "elapsedMs": 276
+    },
+    {
+      "chainId": 1,
+      "source": "https://beaconstate.ethstaker.cc",
+      "slot": 15906528,
+      "outcome": "vote",
+      "elapsedMs": 411
+    },
+    {
+      "chainId": 1,
+      "source": "https://mainnet.checkpoint.sigp.io",
+      "slot": 15906528,
+      "outcome": "vote",
+      "elapsedMs": 946
+    }
+  ]
+}

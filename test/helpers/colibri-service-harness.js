@@ -62,6 +62,12 @@ const DEVIATIONS = Object.freeze({
     'the service runs none',
   'fetch-error-text':
     "main's fetch errors name URLs as `<url>`; the WASM fetch's named them",
+  // The outcomes test/fixtures/colibri/ recorded from the 3.0.3 WASM worker
+  // before COL-6; freedom-core's vectors were recorded again from 3.2.5's.
+  'client-version':
+    "the service's C core is 3.2.5's code (freedom-browser #1541), so each prover " +
+    'payload carries `"version":197125`; the 3.0.3 WASM worker\'s recorded ones carry ' +
+    '`"version":196611`, the only text that differs',
   'storage-per-chain':
     "a service process keeps its chain's store in `<userData>/colibri/<chain>/`, and a " +
     'refused or unmakeable chain directory stops the lane (`Colibri service ' +

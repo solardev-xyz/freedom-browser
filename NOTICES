@@ -102,11 +102,11 @@ freedom-colibrid (Colibri service)
   https://github.com/solardev-xyz/freedom-core
   License: Mozilla Public License 2.0, since colibrid-v0.2.1 (its text is
   resources/LICENSE, the same as Freedom's). Its source is
-  https://github.com/solardev-xyz/freedom-core at the tag colibrid-v0.2.1.
+  https://github.com/solardev-xyz/freedom-core at the tag colibrid-v0.2.2.
   Ships in every packaged build, and runs Colibri's verification of chain
   reads and Myotis's checkpoint check.
   Statically links third-party Rust crates, among them colibri-stateless's
-  (MIT); the C and C++ libraries it bundles: Colibri 3.0.3's C core and
+  (MIT); the C and C++ libraries it bundles: Colibri 3.2.5-dev.717b724's C core and
   trezor-crypto (MIT), Mbed TLS's RIPEMD-160 (Apache-2.0), blst 0.3.13,
   evmone 0.23.0 with EVMC, and intx 0.15.0 (Apache-2.0); and the Rust
   toolchain's runtime. On Linux it is dynamically linked against the

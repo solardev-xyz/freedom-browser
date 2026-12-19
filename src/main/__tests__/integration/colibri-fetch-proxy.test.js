@@ -43,7 +43,7 @@ const describeWithElectron = ELECTRON_PATH ? describe : describe.skip;
 
 const PROBE = path.join(__dirname, 'colibri-fetch-proxy-electron-probe.js');
 const PROBE_TIMEOUT_MS = 120_000;
-const PAYLOAD = JSON.stringify({ method: 'eth_blockNumber', params: [], version: 196611 });
+const PAYLOAD = JSON.stringify({ method: 'eth_blockNumber', params: [], version: 197125 });
 const PROOF = { head: { node: 0, bytes: 11 }, length: 11 };
 
 function runProbe() {

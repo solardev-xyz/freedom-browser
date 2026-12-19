@@ -58,7 +58,7 @@ function headersOf(admitted) {
 
   test('the recording is the pinned Colibri, and names a variant or none for every request', () => {
     expect(colibriVectors.reference.client_version).toBe(COLIBRI_CLIENT_VERSION);
-    expect(colibriVectors.reference.colibri_version).toBe('3.0.3');
+    expect(colibriVectors.reference.colibri_version).toBe('3.2.5');
     expect(fetches.length).toBeGreaterThan(0);
     for (const { operation, req, variant } of fetches) {
       expect([operation.case.id, req, variant === undefined]).toEqual([
