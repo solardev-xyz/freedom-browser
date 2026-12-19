@@ -4,7 +4,8 @@
  * Main signs nothing without a single-use token it issued for exactly the
  * request being signed. Approval screens call this at the moment the user
  * confirms, with the same request they are about to hand to the signing
- * call, and pass the returned `authorization` along with it.
+ * call, and pass `{ confirmation }` along with it as its authorization:
+ * only the token, never the rest of what this returns.
  *
  * @param {string} kind - 'wallet-send' | 'dapp-send' | 'sign-message' |
  *   'sign-typed-data' | 'safe-send' | 'safe-message' | 'intent-resend'
@@ -24,7 +25,10 @@
  *   (fee-check.js). Without it, main may mint nothing and answer
  *   FEE_CHECK_ASK_AGAIN: the error then carries that `code` and main's
  *   verdict as `feeCheck`, and the screen asks again.
- * @returns {Promise<{confirmation: string}>}
+ * @returns {Promise<{confirmation: string, cancellable?: true}>} the token,
+ *   and for a 'wallet-send' whose account (main's, which signs) is a
+ *   Ledger's, `cancellable`: its device step can be cancelled from the send
+ *   screen. Not part of the authorization.
  */
 export async function confirmSigning(kind, accountIndex, payload, options) {
   const result = await (options === undefined

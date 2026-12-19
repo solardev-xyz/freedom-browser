@@ -112,6 +112,29 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
     .toEqual([panelBox.x, panelBox.width]);
   expect((await approvalsState(electronApp))[windowId].bounds).toEqual(panelBox);
   expect(await win.locator('#sidebar').evaluate((el) => el.inert)).toBe(false);
+  // Opened and reversed 50ms later, under the panel: the page holds still
+  // all the while, read every frame (the sidebar's 1px border aside).
+  const pageWidths = await win.evaluate(async () => {
+    const { toggle } = await import('./lib/sidebar.js');
+    const content = document.querySelector('main.content');
+    const seen = [];
+    let sampling = true;
+    const sample = () => {
+      seen.push(Math.round(content.getBoundingClientRect().width));
+      if (sampling) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    toggle();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    toggle();
+    await new Promise((resolve) => setTimeout(resolve, 450));
+    sampling = false;
+    return seen;
+  });
+  expect(pageWidths.length).toBeGreaterThan(5);
+  expect(Math.max(...pageWidths) - Math.min(...pageWidths)).toBeLessThanOrEqual(2);
+  await expect(win.locator('#sidebar')).toHaveClass(/collapsed/);
+  await expect(win.locator('[data-test="approvals-space"]')).toHaveClass(/open/);
   await sleep(PAST_DELAY_MS);
   // The chrome can't decide it, and has no token yet.
   expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, {}), handle)).toEqual({ ok: false, reason: 'approvals-document' });

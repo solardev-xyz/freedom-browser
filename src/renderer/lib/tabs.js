@@ -185,34 +185,19 @@ export const setPanelVisible = (panel, visible) => {
 const sidebarInView = (sidebar) =>
   Boolean(sidebar) && !sidebar.classList.contains('collapsed') && sidebar.getClientRects().length > 0;
 
-// While the sidebar itself opens or closes under the panel (its collapsed
-// state flipped within its transition's time, and it is still laid out), the
-// room slides from the gap the sidebar leaves now to where it ends, in the
-// time the sidebar has left, so their widths add up to the panel's and the
-// page holds still, however late in the sidebar's move the panel came or
-// went. Anything else (a panel shown on a settled sidebar, full screen,
-// Agent-first mode) swaps it at once, as those swap the sidebar.
+// While the sidebar itself opens or closes under a panel that covers it,
+// the room fills exactly the gap the moving sidebar leaves, read each frame,
+// so their widths add up to the panel's and the page holds still: however
+// late in the sidebar's move the panel comes or goes, and when the sidebar
+// reverses. Anything else (a panel shown on a settled sidebar, full screen,
+// Agent-first mode) swaps the room at once, as those swap the sidebar.
 const SIDEBAR_TRANSITION_MS = 200;
+// A frame or two past the sidebar's transition, so the last one is read.
+const SIDEBAR_SETTLE_MS = 50;
 const PANEL_WIDTH = 320;
 let sidebarWasCollapsed = null;
 let sidebarFlippedAt = -Infinity;
-
-const setRoom = (space, sidebar, room, now) => {
-  const left = SIDEBAR_TRANSITION_MS - (now - sidebarFlippedAt);
-  const sliding = left > 0 && Boolean(sidebar) && sidebar.getClientRects().length > 0;
-  space.classList.remove('animate');
-  space.style.transitionDuration = '';
-  if (sliding) {
-    // From the gap the moving sidebar leaves, at once, then on with it.
-    const sidebarWidth = sidebar.getBoundingClientRect().width;
-    space.style.width = `${Math.max(0, Math.min(PANEL_WIDTH, PANEL_WIDTH - sidebarWidth))}px`;
-    void space.offsetWidth;
-    space.style.transitionDuration = `${Math.round(left)}ms`;
-    space.classList.add('animate');
-  }
-  space.style.width = '';
-  space.classList.toggle('open', room);
-};
+let followFrame = 0;
 
 const renderApprovalsSpace = () => {
   if (window.pagePrompts?.approvalsDocument !== true) return;
@@ -228,7 +213,30 @@ const renderApprovalsSpace = () => {
   const now = typeof performance === 'object' ? performance.now() : Date.now();
   if (sidebarWasCollapsed !== null && collapsed !== sidebarWasCollapsed) sidebarFlippedAt = now;
   sidebarWasCollapsed = collapsed;
-  if (space && space.classList.contains('open') !== room) setRoom(space, sidebar, room, now);
+  // The sidebar moving under a panel that covers it, or will once it is in
+  // view (a held sidebar keeps its own column beside the panel).
+  const moving =
+    (panelsVisible.approvals || panelsVisible.phone) &&
+    !chromePromptShown &&
+    !isSidebarHeld() &&
+    Boolean(sidebar) &&
+    sidebar.getClientRects().length > 0 &&
+    now - sidebarFlippedAt < SIDEBAR_TRANSITION_MS + SIDEBAR_SETTLE_MS;
+  if (space) {
+    space.classList.toggle('open', room);
+    if (moving) {
+      const gap = PANEL_WIDTH - sidebar.getBoundingClientRect().width;
+      space.style.width = `${Math.max(0, Math.min(PANEL_WIDTH, gap))}px`;
+      if (!followFrame && typeof requestAnimationFrame === 'function') {
+        followFrame = requestAnimationFrame(() => {
+          followFrame = 0;
+          renderApprovalsSpace();
+        });
+      }
+    } else {
+      space.style.width = '';
+    }
+  }
   // A covered sidebar takes no input: its controls can't be reached by the
   // keyboard while the panel hides them. Its screens keep their state.
   if (sidebar) sidebar.inert = coverSidebar;
