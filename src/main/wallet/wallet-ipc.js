@@ -629,6 +629,12 @@ function registerWalletIpc() {
       // A phone account's send: the phone picks its fee, so the core's fee
       // check at minting skips it, as main's does.
       const phone = kind === CONFIRM_KINDS.WALLET_SEND && phoneSigner(index);
+      // A Ledger account's send: its device step can be cancelled from the
+      // send screen (`cancellableSend`). Said with the token, from main's
+      // account for this send: the window's own idea of the active account
+      // can be out of date when another window switched it.
+      const sendCancels = kind === CONFIRM_KINDS.WALLET_SEND && getWalletRecord(index)?.type === WALLET_TYPES.LEDGER;
+      const confirmed = (token, expiresAt) => ({ success: true, token, expiresAt, ...(sendCancels ? { cancellable: true } : {}) });
       // With the approvals document on (design 0011, APS-3), the wallet's own
       // kinds are minted only on the user's approval in the window's
       // approvals document, which shows main's view of exactly the request
@@ -655,7 +661,7 @@ function registerWalletIpc() {
           ({ feeAcknowledged } = {}) => issueConfirmation(kind, index, payload, { feeAcknowledged, phone })
         );
         if (!outcome.approved) return { success: false, error: outcome.error, code: outcome.code };
-        return { success: true, token: outcome.token, expiresAt: outcome.expiresAt };
+        return confirmed(outcome.token, outcome.expiresAt);
       }
       if (FEE_CHECKED_KINDS.has(kind) && !phoneSigner(index)) {
         const verdict = await checkAtApproval(payload, {
@@ -674,7 +680,7 @@ function registerWalletIpc() {
         feeAcknowledged: options?.feeAcknowledged === true,
         phone,
       });
-      return { success: true, token, expiresAt };
+      return confirmed(token, expiresAt);
     } catch (err) {
       if (err?.code === FEE_CHECK_ASK_AGAIN) {
         return { success: false, error: err.message, code: err.code, feeCheck: err.feeCheck };

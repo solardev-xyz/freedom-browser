@@ -14,6 +14,8 @@ import {
   isNewTabPageUrl,
 } from './page-urls.js';
 import { getPrivatePartition, isPrivateWindow, isTorWindow } from './private-mode.js';
+import { approvalsLayout } from './approvals-space.js';
+import { isSidebarHeld, onSidebarHoldChange } from './wallet/sidebar-hold.js';
 import { setActiveWebview } from './dapp-provider.js';
 import {
   notifyFindBarNavigated,
@@ -158,23 +160,93 @@ const reportForeground = (tab) => {
   } catch {
     // Main keeps the last report.
   }
-  renderApprovalsSpace();
 };
 
 // With the approvals document on (freedom-core design 0011, APS-2), main
-// shows the oldest prompt of the guest this window last reported in front,
-// in a panel at the right of the content area: the page makes room for it
-// while that guest has an open prompt, as it does for the sidebar. Only the
-// layout follows this; which prompt shows, and its decision, are main's.
+// shows its approvals panel, and the phone panel, at the right of the
+// content area: over the wallet sidebar while it is in view, and in room the
+// page makes otherwise (approvals-space.js gives the rule, and its one
+// exception, a sidebar screen that holds the sidebar in view). Main says
+// when each view shows and hides (`page:panel-visible`), so the layout
+// follows what is on screen. Only the layout follows this; which prompt
+// shows, and its decision, are main's.
+const panelsVisible = { approvals: false, phone: false };
+
+/** Main's `page:panel-visible { panel, visible }` (page-prompts.js). */
+export const setPanelVisible = (panel, visible) => {
+  if (!Object.prototype.hasOwnProperty.call(panelsVisible, panel)) return;
+  panelsVisible[panel] = visible === true;
+  renderApprovalsSpace();
+};
+
+// The wallet sidebar is in view: open, and laid out. Full screen's
+// concealment and Agent-first mode both take an open sidebar out of the
+// layout (display: none) without collapsing it.
+const sidebarInView = (sidebar) =>
+  Boolean(sidebar) && !sidebar.classList.contains('collapsed') && sidebar.getClientRects().length > 0;
+
+// While the sidebar itself opens or closes under the panel (its collapsed
+// state flipped within its transition's time, and it is still laid out), the
+// room slides from the gap the sidebar leaves now to where it ends, in the
+// time the sidebar has left, so their widths add up to the panel's and the
+// page holds still, however late in the sidebar's move the panel came or
+// went. Anything else (a panel shown on a settled sidebar, full screen,
+// Agent-first mode) swaps it at once, as those swap the sidebar.
+const SIDEBAR_TRANSITION_MS = 200;
+const PANEL_WIDTH = 320;
+let sidebarWasCollapsed = null;
+let sidebarFlippedAt = -Infinity;
+
+const setRoom = (space, sidebar, room, now) => {
+  const left = SIDEBAR_TRANSITION_MS - (now - sidebarFlippedAt);
+  const sliding = left > 0 && Boolean(sidebar) && sidebar.getClientRects().length > 0;
+  space.classList.remove('animate');
+  space.style.transitionDuration = '';
+  if (sliding) {
+    // From the gap the moving sidebar leaves, at once, then on with it.
+    const sidebarWidth = sidebar.getBoundingClientRect().width;
+    space.style.width = `${Math.max(0, Math.min(PANEL_WIDTH, PANEL_WIDTH - sidebarWidth))}px`;
+    void space.offsetWidth;
+    space.style.transitionDuration = `${Math.round(left)}ms`;
+    space.classList.add('animate');
+  }
+  space.style.width = '';
+  space.classList.toggle('open', room);
+};
+
 const renderApprovalsSpace = () => {
   if (window.pagePrompts?.approvalsDocument !== true) return;
   const space = document.getElementById('approvals-space');
-  // The window's own prompts (the wallet's) count under `null` and show
-  // whichever tab is in front.
-  const ownPrompts = (walletPromptCounts.get(null) || 0) > 0;
-  const guestPrompts = frontGuest !== null && (walletPromptCounts.get(frontGuest) || 0) > 0;
-  const open = !chromePromptShown && (ownPrompts || guestPrompts);
-  space?.classList.toggle('open', open);
+  const sidebar = document.getElementById('sidebar');
+  const { room, coverSidebar } = approvalsLayout({
+    panelVisible: panelsVisible.approvals || panelsVisible.phone,
+    chromePromptShown,
+    sidebarInView: sidebarInView(sidebar),
+    sidebarHeld: isSidebarHeld(),
+  });
+  const collapsed = sidebar ? sidebar.classList.contains('collapsed') : null;
+  const now = typeof performance === 'object' ? performance.now() : Date.now();
+  if (sidebarWasCollapsed !== null && collapsed !== sidebarWasCollapsed) sidebarFlippedAt = now;
+  sidebarWasCollapsed = collapsed;
+  if (space && space.classList.contains('open') !== room) setRoom(space, sidebar, room, now);
+  // A covered sidebar takes no input: its controls can't be reached by the
+  // keyboard while the panel hides them. Its screens keep their state.
+  if (sidebar) sidebar.inert = coverSidebar;
+};
+
+// The sidebar opens, closes and is concealed by its own class, Agent-first
+// mode and full screen by the body's, and a screen holds it in view through
+// sidebar-hold.js: follow them all.
+const watchSidebarForApprovals = () => {
+  if (window.pagePrompts?.approvalsDocument !== true) return;
+  const sidebar = document.getElementById('sidebar');
+  if (typeof MutationObserver === 'function') {
+    const observer = new MutationObserver(renderApprovalsSpace);
+    const classes = { attributes: true, attributeFilter: ['class'] };
+    if (sidebar) observer.observe(sidebar, classes);
+    if (document.body) observer.observe(document.body, classes);
+  }
+  onSidebarHoldChange(renderApprovalsSpace);
 };
 
 /** A prompt main shows in the chrome itself (a Safe board) is up, or down. */
@@ -475,7 +547,6 @@ export const getTabIdForWebview = (webview) => {
 export const setWalletPromptCounts = (counts) => {
   walletPromptCounts = counts instanceof Map ? new Map(counts) : new Map();
   renderTabs();
-  renderApprovalsSpace();
 };
 
 // The tab whose webview is guest webContents `guestId`, or null. Main names
@@ -2948,6 +3019,7 @@ export const initTabs = async () => {
   newTabBtn = document.getElementById('new-tab-btn');
   webviewContainer = document.getElementById('webview-container');
   tabContextMenu = document.getElementById('tab-context-menu');
+  watchSidebarForApprovals();
 
   // Context menu event handlers
   if (tabContextMenu) {

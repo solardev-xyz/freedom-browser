@@ -19,7 +19,13 @@ jest.mock('./tx-recorder', () => ({
 jest.mock('../identity-manager', () => ({
   getActiveWalletIndex: jest.fn(() => 0),
   // Safe 7, whose address a safe-send token binds.
-  getWalletRecord: (index) => (index === 7 ? { index, type: 'safe', address: '0x' + '77'.repeat(20) } : null),
+  getWalletRecord: (index) => {
+    if (index === 7) return { index, type: 'safe', address: '0x' + '77'.repeat(20) };
+    // Ledger 11, whose send's device step the send screen can cancel.
+    if (index === 11) return { index, type: 'ledger', address: '0x' + '11'.repeat(20) };
+    return null;
+  },
+  WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 jest.mock('./rpc-manager', () => ({ retiredApiKeys: () => [] }));
 // No stored key; a redactor that can't list them fails closed (rpc-errors.js).
@@ -279,6 +285,17 @@ describe('signing handlers require a main-side confirmation', () => {
       const result = await handlers['wallet:send-transaction']({}, TX, {}, { confirmation });
       expect(result).toMatchObject({ success: false, code: 'SIGNING_NOT_CONFIRMED' });
       expect(signedTxs).toEqual([]);
+    });
+
+    test("main says with the token whether the send's account is a Ledger's, whose device step can be cancelled", async () => {
+      // The renderer's index is ignored: main's active account decides.
+      getActiveWalletIndex.mockReturnValue(11);
+      const ledger = await handlers['wallet:confirm-signing']({}, 'wallet-send', 0, TX);
+      expect(ledger).toMatchObject({ success: true, cancellable: true });
+      getActiveWalletIndex.mockReturnValue(0);
+      const software = await handlers['wallet:confirm-signing']({}, 'wallet-send', 11, TX);
+      expect(software.success).toBe(true);
+      expect(software).not.toHaveProperty('cancellable');
     });
 
     test('main binds the active account, whatever index the renderer names', async () => {

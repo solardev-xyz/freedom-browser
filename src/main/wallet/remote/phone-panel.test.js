@@ -105,7 +105,17 @@ class FakeWindow extends EventEmitter {
         this.children = this.children.filter((child) => child !== view);
       },
     };
-    this.webContents = { id: 500 + id, focused: false, focus() { this.focused = true; } };
+    this.webContents = {
+      id: 500 + id,
+      focused: false,
+      sent: [],
+      focus() {
+        this.focused = true;
+      },
+      send(channel, payload) {
+        this.sent.push([channel, payload]);
+      },
+    };
   }
   isDestroyed() {
     return this.destroyed;
@@ -209,6 +219,38 @@ describe('the panel', () => {
     expect(record.view.visible).toBe(true);
     env.panels.setShown(record, null);
     expect(record.view.visible).toBe(false);
+  });
+
+  test('the chrome learns when it shows and hides, at its anchor, and when its renderer goes', () => {
+    const env = setup();
+    const window = new FakeWindow(1);
+    const visibility = () =>
+      window.webContents.sent.filter(([channel]) => channel === 'page:panel-visible').map(([, payload]) => payload);
+    // Before it has a panel, the chrome's anchor hears the same as after one.
+    env.panels.anchor({ sender: window.webContents }, { top: 90 });
+    expect(visibility()).toEqual([{ panel: 'phone', visible: false }]);
+    window.webContents.sent.length = 0;
+    const record = env.panels.panelFor(window);
+    expect(visibility()).toEqual([]);
+    env.panels.setShown(record, 'job-1');
+    env.panels.setShown(record, 'job-2');
+    expect(visibility()).toEqual([{ panel: 'phone', visible: true }]);
+    env.panels.anchor({ sender: window.webContents }, { top: 90 });
+    expect(visibility().at(-1)).toEqual({ panel: 'phone', visible: true });
+    env.panels.setShown(record, null);
+    expect(visibility().at(-1)).toEqual({ panel: 'phone', visible: false });
+    // Shown again, then its renderer goes: off screen, the chrome hears so.
+    env.panels.setShown(record, 'job-3');
+    record.contents.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(visibility().slice(-2)).toEqual([
+      { panel: 'phone', visible: true },
+      { panel: 'phone', visible: false },
+    ]);
+    // And once it has gone, the anchor's answer is the same as before it had one.
+    env.panels.anchor({ sender: window.webContents }, { top: 90 });
+    expect(visibility().at(-1)).toEqual({ panel: 'phone', visible: false });
+    // Only the layout's fact goes to the chrome.
+    expect(window.webContents.sent.every(([channel]) => channel === 'page:panel-visible')).toBe(true);
   });
 
   test("at the approvals panel's place, from the chrome's anchor, clamped", () => {

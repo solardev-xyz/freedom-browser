@@ -54,7 +54,7 @@ import {
 } from './wallet/dapp-connect.js';
 import { refreshRadicleConnection } from './wallet/radicle-connection.js';
 import { updateSwarmConnectionBanner } from './wallet/swarm-connect.js';
-import { setWalletPromptCounts, setChromePromptShown } from './tabs.js';
+import { setWalletPromptCounts, setChromePromptShown, setPanelVisible } from './tabs.js';
 import { pagePromptRenderer, onPagePromptDisplaced } from './page-prompt-renderers.js';
 
 // How often a prompt that couldn't show yet looks again.
@@ -168,6 +168,12 @@ export function initPagePrompts() {
   const api = window.pagePrompts;
   if (!api) return;
   countEl = document.getElementById('wallet-prompt-count');
+  // Which of main's views show at the panel's place, for the layout only
+  // (tabs.js): sent at each show and hide, and again at each anchor report.
+  api.onPanelVisible?.((message) => {
+    if (typeof message?.panel !== 'string' || typeof message.visible !== 'boolean') return;
+    setPanelVisible(message.panel, message.visible);
+  });
   reportAnchor(api);
   api.onPending?.((message) => {
     // A guest's prompt, or the window's own (the wallet's, `guest: null`,

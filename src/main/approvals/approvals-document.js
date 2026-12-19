@@ -187,6 +187,8 @@ const CHANNELS = Object.freeze({
   HASH_ONLY: 'approvals:hash-only',
   HASH_ONLY_SHOWN: 'approvals:hash-only-shown',
   ANCHOR: 'page:approvals-anchor',
+  // main -> the chrome: the panel shows or hides, for the chrome's layout.
+  PANEL_VISIBLE: 'page:panel-visible',
 });
 
 // The channels a renderer sends main here. The sender policy gives these to
@@ -210,7 +212,10 @@ const NOTICE_MS = 6000;
 const INPUT_DELAY_MS = 500;
 
 // The panel: the wallet sidebar's width, at the right edge of the content
-// area, from the top of the content area to the bottom of the window.
+// area, from the top of the content area to the bottom of the window. That
+// is the sidebar's own column while it is open, so the panel covers it; the
+// chrome makes room only while the sidebar is shut (tabs.js
+// renderApprovalsSpace).
 const PANEL_WIDTH = 320;
 // Before the chrome's first report: the tab strip and the toolbar.
 const DEFAULT_TOP = 85;
@@ -610,11 +615,23 @@ function createApprovalsDocuments({
     });
   }
 
+  // The chrome lays out around the panel (tabs.js, approvals-space.js): it
+  // makes room for it, or lets it cover the wallet sidebar. It learns only
+  // whether the panel is on screen, at each show and hide.
+  function tellChrome(record) {
+    safely(() => {
+      if (!record.window.isDestroyed()) {
+        record.window.webContents.send(CHANNELS.PANEL_VISIBLE, { panel: 'approvals', visible: record.visible });
+      }
+    });
+  }
+
   function show(record) {
     layout(record);
     if (!record.visible) {
       record.visible = true;
       safely(() => record.view.setVisible(true));
+      tellChrome(record);
     }
     arm(record);
     // The panel takes focus when it shows.
@@ -628,11 +645,18 @@ function createApprovalsDocuments({
     // Focus goes back to the chrome rather than to a view nobody sees.
     if (safely(() => record.contents.isFocused(), false)) safely(() => record.window.webContents.focus());
     safely(() => record.view.setVisible(false));
+    tellChrome(record);
   }
 
   function forget(record) {
     if (byWindow.get(record.windowId) === record) byWindow.delete(record.windowId);
     if (byContents.get(record.contentsId) === record) byContents.delete(record.contentsId);
+    // Its view gone with its window still open: off screen, so the chrome
+    // gives back the room it made, and the sidebar its input.
+    if (record.visible) {
+      record.visible = false;
+      tellChrome(record);
+    }
   }
 
   /** The window's approvals document: created with the window, hidden. */
@@ -1093,6 +1117,9 @@ function createApprovalsDocuments({
     if (!record || !isPlainObject(payload) || typeof payload.top !== 'number') return false;
     record.top = clampTop(payload.top);
     layout(record);
+    // A chrome that reports its anchor has just started (or moved): it
+    // learns whether the panel shows now.
+    tellChrome(record);
     return true;
   }
 
