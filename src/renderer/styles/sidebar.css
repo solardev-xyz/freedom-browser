@@ -31,12 +31,16 @@
 }
 
 /* Room for the approvals panel while the sidebar is out of view; while it is
-   in view the panel covers it (tabs.js renderApprovalsSpace). The same
-   transition as the sidebar's, so as one opens and the other closes under
-   the panel, their widths add up to the panel's and the page holds still. */
+   in view the panel covers it (approvals-space.js). As the sidebar itself
+   opens or closes under the panel, the room slides with the sidebar's own
+   transition (`.animate`), so their widths add up to the panel's and the page
+   holds still; anything else swaps it at once. */
 .approvals-space {
   width: 0;
   flex-shrink: 0;
+}
+
+.approvals-space.animate {
   transition: width 0.2s ease;
 }
 

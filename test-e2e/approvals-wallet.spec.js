@@ -99,9 +99,19 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
   // The sidebar's 1px left border shows as the panel's edge.
   expect(Math.abs(Math.round((await sidebarBox()).x) - panelBox.x)).toBeLessThanOrEqual(1);
   expect((await approvalsState(electronApp))[windowId].bounds).toEqual(panelBox);
+  // Covered, its controls take no keyboard input.
+  expect(await win.locator('#sidebar').evaluate((el) => el.inert)).toBe(true);
   await toggleSidebar();
   await expect(win.locator('#sidebar')).toHaveClass(/collapsed/);
   await expect(win.locator('[data-test="approvals-space"]')).toHaveClass(/open/);
+  await expect
+    .poll(async () => {
+      const box = await win.locator('[data-test="approvals-space"]').boundingBox();
+      return box ? [Math.round(box.x), Math.round(box.width)] : null;
+    })
+    .toEqual([panelBox.x, panelBox.width]);
+  expect((await approvalsState(electronApp))[windowId].bounds).toEqual(panelBox);
+  expect(await win.locator('#sidebar').evaluate((el) => el.inert)).toBe(false);
   await sleep(PAST_DELAY_MS);
   // The chrome can't decide it, and has no token yet.
   expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, {}), handle)).toEqual({ ok: false, reason: 'approvals-document' });
@@ -208,6 +218,10 @@ async function openSend(win, account) {
     send.openSend({ recipient, chainId: 100 });
   }, { account, recipient: RECIPIENT });
   await expect(win.locator('#sidebar-send')).toBeVisible();
+  // The sidebar has finished opening before its form is used.
+  await expect
+    .poll(async () => Math.round((await win.locator('#sidebar').boundingBox())?.width ?? 0))
+    .toBeGreaterThanOrEqual(320);
   await win.fill('#send-amount', '0.001');
   await win.click('#send-continue-btn');
   await expect(win.locator('#send-review-view')).toBeVisible();
@@ -235,6 +249,7 @@ test('the send form\'s fee above the threshold is asked about once, in the panel
   const sidebarBox = await win.locator('#sidebar').boundingBox();
   expect(panelBox.x + panelBox.width).toBe(Math.round(sidebarBox.x + sidebarBox.width));
   expect(Math.abs(Math.round(sidebarBox.x) - panelBox.x)).toBeLessThanOrEqual(1);
+  expect(await win.locator('#sidebar').evaluate((el) => el.inert)).toBe(true);
   await expect(docPage.locator('#body')).toContainText("This network fee is 10× today's network fee.");
   await expect(docPage.locator('#approve')).toHaveText('Send');
   await expect(win.locator('#send-confirm-btn')).not.toHaveText('Send anyway');

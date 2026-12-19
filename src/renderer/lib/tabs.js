@@ -14,6 +14,8 @@ import {
   isNewTabPageUrl,
 } from './page-urls.js';
 import { getPrivatePartition, isPrivateWindow, isTorWindow } from './private-mode.js';
+import { approvalsLayout } from './approvals-space.js';
+import { isSignatureInFlight, onSignatureFlightChange } from './wallet/signature-flight.js';
 import { setActiveWebview } from './dapp-provider.js';
 import {
   notifyFindBarNavigated,
@@ -163,43 +165,62 @@ const reportForeground = (tab) => {
 
 // With the approvals document on (freedom-core design 0011, APS-2), main
 // shows the oldest prompt of the guest this window last reported in front,
-// in a panel at the right of the content area. While the wallet sidebar is
-// in view, that is the sidebar's own column: the panel covers the sidebar
-// until the prompt is answered, so the window shows one column, not two.
-// While the sidebar is out of view (closed, or concealed in full screen),
-// the page makes room for the panel instead. Only the layout follows this;
-// which prompt shows, and its decision, are main's.
-const sidebarInView = () => {
-  const sidebar = document.getElementById('sidebar');
-  return (
-    Boolean(sidebar) &&
-    !sidebar.classList.contains('collapsed') &&
-    !sidebar.classList.contains('fullscreen-concealed')
-  );
-};
+// in a panel at the right of the content area: over the wallet sidebar while
+// it is in view, and in room the page makes otherwise (approvals-space.js
+// gives the rule, and its one exception, a device wait the sidebar holds).
+// Only the layout follows this; which prompt shows, and its decision, are
+// main's.
+
+// The wallet sidebar is in view: open, and laid out. Full screen's
+// concealment and Agent-first mode both take an open sidebar out of the
+// layout (display: none) without collapsing it.
+const sidebarInView = (sidebar) =>
+  Boolean(sidebar) && !sidebar.classList.contains('collapsed') && sidebar.getClientRects().length > 0;
+
+// Whether the sidebar was collapsed at the last render. The room slides only
+// as the sidebar itself opens or closes under the panel, with the sidebar's
+// own transition, so their widths add up to the panel's and the page holds
+// still; anything else (a prompt, full screen, Agent-first mode) swaps it at
+// once, as those swap the sidebar.
+let sidebarWasCollapsed = null;
 
 const renderApprovalsSpace = () => {
   if (window.pagePrompts?.approvalsDocument !== true) return;
   const space = document.getElementById('approvals-space');
+  const sidebar = document.getElementById('sidebar');
   // The window's own prompts (the wallet's) count under `null` and show
   // whichever tab is in front.
-  const ownPrompts = (walletPromptCounts.get(null) || 0) > 0;
-  const guestPrompts = frontGuest !== null && (walletPromptCounts.get(frontGuest) || 0) > 0;
-  const open = !chromePromptShown && !sidebarInView() && (ownPrompts || guestPrompts);
-  space?.classList.toggle('open', open);
+  const { room, coverSidebar } = approvalsLayout({
+    ownPrompts: (walletPromptCounts.get(null) || 0) > 0,
+    guestPrompts: frontGuest !== null && (walletPromptCounts.get(frontGuest) || 0) > 0,
+    chromePromptShown,
+    sidebarInView: sidebarInView(sidebar),
+    signatureInFlight: isSignatureInFlight(),
+  });
+  const collapsed = sidebar ? sidebar.classList.contains('collapsed') : null;
+  if (space && space.classList.contains('open') !== room) {
+    space.classList.toggle('animate', sidebarWasCollapsed !== null && collapsed !== sidebarWasCollapsed);
+    space.classList.toggle('open', room);
+  }
+  sidebarWasCollapsed = collapsed;
+  // A covered sidebar takes no input: its controls can't be reached by the
+  // keyboard while the panel hides them. Its screens keep their state.
+  if (sidebar) sidebar.inert = coverSidebar;
 };
 
-// The sidebar opens, closes, and is concealed in full screen by its class
-// alone (sidebar.js): follow it, so the page gives the panel's column back
-// to the sidebar, or takes it, as the sidebar comes and goes.
+// The sidebar opens, closes and is concealed by its own class, Agent-first
+// mode and full screen by the body's, and a device signature starts and ends
+// in signature-flight.js: follow them all.
 const watchSidebarForApprovals = () => {
   if (window.pagePrompts?.approvalsDocument !== true) return;
   const sidebar = document.getElementById('sidebar');
-  if (!sidebar || typeof MutationObserver !== 'function') return;
-  new MutationObserver(renderApprovalsSpace).observe(sidebar, {
-    attributes: true,
-    attributeFilter: ['class'],
-  });
+  if (typeof MutationObserver === 'function') {
+    const observer = new MutationObserver(renderApprovalsSpace);
+    const classes = { attributes: true, attributeFilter: ['class'] };
+    if (sidebar) observer.observe(sidebar, classes);
+    if (document.body) observer.observe(document.body, classes);
+  }
+  onSignatureFlightChange(renderApprovalsSpace);
 };
 
 /** A prompt main shows in the chrome itself (a Safe board) is up, or down. */
