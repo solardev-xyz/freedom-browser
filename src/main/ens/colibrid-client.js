@@ -429,7 +429,9 @@ class ColibridClient extends ServiceClient {
    * answers its `checkpoint_root` lookups, `(slot, { signal })` → a promise
    * of the root (`slot` as the path names it, a decimal), from main's quorum
    * (checkpoint-colibrid.js); without it they are refused. `params.onRefused`
-   * hears of each fetch of it the executor refuses, `(rule, type)`.
+   * hears of each fetch of it the executor refuses, `(rule, type, variant)`:
+   * `variant` is the variant a `variant` refusal's path names
+   * (`checkpointPathVariant`, e.g. `finality`), otherwise `null`.
    */
   checkpoint({ minLatestBlockTs, answerRoot, onRefused } = {}, { deadlineMs } = {}) {
     if (this.kind !== 'checkpoint') {

@@ -480,6 +480,23 @@ function classify(op, allowed, type, path) {
   return refuse(otherType ? 'type' : 'variant');
 }
 
+/**
+ * The variant a checkpoint check's fetch names by its type and path, or
+ * `null` for one that names none: classification only, never an admission.
+ * It lets a refusal's hook (colibri-fetch.js, `onRefused`) tell which
+ * request it refused: `finality` is Colibri asking for the head finality to
+ * bootstrap from, which it does when the proof carries no sync data
+ * (checkpoint-colibrid.js). `admit` still refuses it.
+ * @param {string} type
+ * @param {string} path
+ * @returns {string|null}
+ */
+function checkpointPathVariant(type, path) {
+  if (typeof type !== 'string' || typeof path !== 'string' || pathRule(path)) return null;
+  const shape = classify({ kind: 'checkpoint' }, { post: null }, type, path);
+  return shape.refused ? null : shape.variant;
+}
+
 /** The rule a variant's path fields break, or `null`. */
 function fieldRule(name, fields, op) {
   switch (name) {
@@ -689,6 +706,7 @@ module.exports = {
   CHECKPOINT_PROOF_PAYLOAD,
   MAX_PAYLOAD_BYTES,
   admit,
+  checkpointPathVariant,
   sameVariant,
   joinPath,
 };

@@ -322,11 +322,14 @@ describe("main's fetches for the check", () => {
     expect(f.fetch.mock.calls.filter(([url]) => url === f.config.prover)).toHaveLength(1);
   });
 
-  test("a checkpointz fetch the contract refuses is the check's mismatch, even if the service then claims success", async () => {
+  test.each([
+    ['another checkpointz path', 'eth/v1/beacon/states/head/fork'],
+    ['a root lookup with a query', `eth/v1/beacon/blocks/1/root?slot=1`],
+  ])("a checkpointz fetch the contract refuses (%s) is the check's mismatch, even if the service then claims success", async (_what, path) => {
     const f = checkpointFixture();
     const { promise, fake } = start(f, {
       script: verifying(f, async (lookup) => {
-        await lookup('eth/v1/beacon/states/head/finality_checkpoints').catch(() => {});
+        await lookup(path).catch(() => {});
         await lookup(f.verifier.rootPath);
         return { number: '0x1' };
       }),
@@ -336,6 +339,37 @@ describe("main's fetches for the check", () => {
     expect(refused.outcome).toEqual({ error: 'Colibri fetch refused' });
     // Nothing was sent for it: the proof and the quorum alone.
     expect(f.fetch).toHaveBeenCalledTimes(1 + 2 * f.config.participants);
+  });
+
+  test.each([
+    ['the service then claims success', async () => ({ number: '0x1' })],
+    ['the verification then fails', async () => { throw new Error('No RPC quorum'); }],
+  ])("the head finality (a proof without sync data) stays refused and is the check's no-sync-proof when %s", async (_what, then) => {
+    const f = checkpointFixture();
+    const { promise, fake } = start(f, {
+      script: verifying(f, async (lookup) => {
+        await lookup('eth/v1/beacon/states/head/finality_checkpoints').catch(() => {});
+        await lookup(f.verifier.rootPath);
+        return then();
+      }),
+    });
+    await expect(promise).rejects.toMatchObject({ code: 'CHECKPOINT_NO_SYNC_PROOF' });
+    const [refused] = fake.children[0].fetches.filter((ask) => ask.params.type === 'checkpointz');
+    expect(refused.outcome).toEqual({ error: 'Colibri fetch refused' });
+    // Nothing was sent for it: the proof and the quorum alone.
+    expect(f.fetch).toHaveBeenCalledTimes(1 + 2 * f.config.participants);
+  });
+
+  test('a refusal before the head finality keeps its own class: the first refused checkpointz fetch decides', async () => {
+    const f = checkpointFixture();
+    const { promise } = start(f, {
+      script: verifying(f, async (lookup) => {
+        await lookup('eth/v1/beacon/states/head/fork').catch(() => {});
+        await lookup('eth/v1/beacon/states/head/finality_checkpoints').catch(() => {});
+        return { number: '0x1' };
+      }),
+    });
+    await expect(promise).rejects.toMatchObject({ code: 'CHECKPOINT_MISMATCH' });
   });
 
   test('at most 8 root lookups: a ninth is refused, and the check is unavailable whatever the service says', async () => {
@@ -778,9 +812,18 @@ describe('checkpoint proof/finality policy', () => {
     const f = checkpointFixture();
     // The interception admits the root path alone; the service's contract,
     // the `checkpoint_root` variant alone.
-    f.verifier.rootPath = 'eth/v1/beacon/states/head/finality_checkpoints';
+    f.verifier.rootPath = 'eth/v1/beacon/states/head/fork';
     await expect(check(f, 1)).rejects.toMatchObject({
       code: 'CHECKPOINT_MISMATCH',
+    });
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('the head finality is never sent either, and is a proof without sync data', async () => {
+    const f = checkpointFixture();
+    f.verifier.rootPath = 'eth/v1/beacon/states/head/finality_checkpoints';
+    await expect(check(f, 1)).rejects.toMatchObject({
+      code: 'CHECKPOINT_NO_SYNC_PROOF',
     });
     expect(f.fetch).toHaveBeenCalledTimes(1);
   });

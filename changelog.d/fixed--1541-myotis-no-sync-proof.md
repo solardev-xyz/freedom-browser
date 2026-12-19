@@ -1,0 +1,1 @@
+- Ethereum and Gnosis sync recovery now explains when a checkpoint proof is incomplete and keeps retrying in the background ([#1541](https://github.com/solardev-xyz/freedom-browser/issues/1541))
