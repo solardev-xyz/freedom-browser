@@ -9,9 +9,9 @@ All notable changes to Freedom will be documented in this file.
 - Tor windows: private windows that send every page through the bundled Tor client ([#473](https://github.com/solardev-xyz/freedom-browser/issues/473)):
   - File > New Tor Window, or `Cmd+Option+N` (`Alt+Shift+N` on Windows and Linux)
   - Pages don't load while Tor is disconnected, rather than going direct
-  - Swarm, IPFS, Radicle and ENS names don't open there, as they would bypass Tor
+  - Swarm, IPFS, Radicle and ENS names don't open there, as they'd bypass Tor
 - Secure DNS ([#472](https://github.com/solardev-xyz/freedom-browser/issues/472)):
-  - On by default with Quad9, under Settings > Privacy and security
+  - On by default with Quad9, falling back to your network's DNS
 - Third-party cookie blocking ([#474](https://github.com/solardev-xyz/freedom-browser/issues/474)):
   - On by default, under Settings > Privacy and security > Cookies
 - Passkeys with Touch ID on macOS ([#1417](https://github.com/solardev-xyz/freedom-browser/pull/1417)):
@@ -33,21 +33,19 @@ All notable changes to Freedom will be documented in this file.
   - A storage provider adds storage it paid for, after asking you
 - Batch overview on the storage screen ([#1406](https://github.com/solardev-xyz/freedom-browser/issues/1406)):
   - Who pays for each batch, with a warning before one expires
-  - Moves uploads off an expiring batch
 - Saved IPFS pages load with IPFS switched off ([#30](https://github.com/solardev-xyz/freedom-browser/issues/30))
 - Trackpad swipe back and forward on macOS, as in Safari and Chrome ([#980](https://github.com/solardev-xyz/freedom-browser/issues/980))
 - Hide Toolbars ([#1418](https://github.com/solardev-xyz/freedom-browser/pull/1418)):
   - Keeps the page in a normal window, for recordings and streams
 - Shared Swarm content with access control (ACT) ([#648](https://github.com/solardev-xyz/freedom-browser/issues/648)):
   - Sites open it with your consent for each publisher
-  - Your node's ACT public key in the Nodes menu
 - `window.swarm.publishSingleOwnerChunk` for chunks a site signed itself ([#647](https://github.com/solardev-xyz/freedom-browser/issues/647))
 - A per-site encryption key in `window.swarm`, restored with your recovery phrase ([#991](https://github.com/solardev-xyz/freedom-browser/issues/991))
 - Missed PSS messages for Swarm apps, with `history: true` ([#1157](https://github.com/solardev-xyz/freedom-browser/issues/1157))
 - `swarm-manifest.json`, the Swarm provider standard's manifest name ([#1159](https://github.com/solardev-xyz/freedom-browser/issues/1159))
 - Freedom Agent reads a site's own Markdown and llms.txt where offered ([#1128](https://github.com/solardev-xyz/freedom-browser/issues/1128))
 - Claude Team and Enterprise subscriptions in Freedom Agent ([#986](https://github.com/solardev-xyz/freedom-browser/issues/986)):
-  - Existing Claude connections reconnect once
+  - Existing Claude connections need one reconnect
 - "What can AI see?" guide, linked from Settings > AI ([#985](https://github.com/solardev-xyz/freedom-browser/issues/985))
 
 ### Changed
@@ -67,7 +65,6 @@ All notable changes to Freedom will be documented in this file.
 - Signing in to Google no longer ends on "This browser or app may not be secure" ([#1326](https://github.com/solardev-xyz/freedom-browser/issues/1326))
 - ENS names no longer fail with "RPC servers disagreed" when one public RPC can't answer ([#1543](https://github.com/solardev-xyz/freedom-browser/issues/1543))
 - Finding your existing Swarm storage takes seconds again, not most of an hour ([#596](https://github.com/solardev-xyz/freedom-browser/issues/596)):
-  - Blockscout, which now blocks automated clients, is no longer used
   - The full history comes from one Gnosis Chain server, unverified
 - Buying or extending storage survives a dropped Gnosis Chain connection ([#992](https://github.com/solardev-xyz/freedom-browser/issues/992))
 - Keep Longer no longer runs out of gas ([#1462](https://github.com/solardev-xyz/freedom-browser/pull/1462))
@@ -109,7 +106,6 @@ All notable changes to Freedom will be documented in this file.
 - Repeated wrong vault passwords pause further attempts, for up to a minute ([#960](https://github.com/solardev-xyz/freedom-browser/issues/960))
 - The vault file is replaced safely and readable only by your account ([#937](https://github.com/solardev-xyz/freedom-browser/issues/937))
 - Node keys and the Touch ID credential are readable only by your account on macOS and Linux ([#942](https://github.com/solardev-xyz/freedom-browser/issues/942)):
-  - Symbolic links planted in their place are refused
   - The Swarm node's keystore password moves to the system keychain
   - Going back to 0.8.8 or earlier then stops its Swarm node from starting
 - RPC provider API keys are saved readable only by your account ([#944](https://github.com/solardev-xyz/freedom-browser/issues/944))
@@ -122,12 +118,11 @@ All notable changes to Freedom will be documented in this file.
 - dApp transactions and signatures use the network the page was told ([#935](https://github.com/solardev-xyz/freedom-browser/issues/935))
 - Automatic x402 payments need fresh approval once Agent takes over the tab ([#1044](https://github.com/solardev-xyz/freedom-browser/issues/1044))
 - Chain reads Colibri didn't prove are no longer marked verified ([#1048](https://github.com/solardev-xyz/freedom-browser/pull/1048)):
-  - Gas prices, contract calls and past-block reads go to your RPC servers
-  - A receipt must be for the transaction asked about
+  - Gas prices, contract calls and past-block reads use your RPC servers
 - Reads no longer fall back to Colibri's built-in public servers when its prover is down ([#1059](https://github.com/solardev-xyz/freedom-browser/issues/1059))
 - Private windows leave no record on disk of the contracts their pages read ([#1058](https://github.com/solardev-xyz/freedom-browser/issues/1058))
 - RPC answers count as verified only when distinct providers agree ([#1094](https://github.com/solardev-xyz/freedom-browser/issues/1094)):
-  - One provider under two URLs, or one URL listed twice, counts once
+  - Two hostnames still count as two, even for one operator
 - A public server can't forge a verified ENS, WNS or GNS address or primary name ([#1076](https://github.com/solardev-xyz/freedom-browser/issues/1076))
 - A crafted name can't make Freedom drop honest ENS endpoints ([#811](https://github.com/solardev-xyz/freedom-browser/issues/811))
 - ENS answers are verified only when enough sources agree, even after some fail ([#813](https://github.com/solardev-xyz/freedom-browser/issues/813))
