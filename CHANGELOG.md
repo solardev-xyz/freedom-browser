@@ -122,7 +122,7 @@ All notable changes to Freedom will be documented in this file.
 - Reads no longer fall back to Colibri's built-in public servers when its prover is down ([#1059](https://github.com/solardev-xyz/freedom-browser/issues/1059))
 - Private windows leave no record on disk of the contracts their pages read ([#1058](https://github.com/solardev-xyz/freedom-browser/issues/1058))
 - RPC answers count as verified only when distinct providers agree ([#1094](https://github.com/solardev-xyz/freedom-browser/issues/1094)):
-  - Two hostnames still count as two, even for one operator
+  - Two hostnames for one remote node still count as two
 - A public server can't forge a verified ENS, WNS or GNS address or primary name ([#1076](https://github.com/solardev-xyz/freedom-browser/issues/1076))
 - A crafted name can't make Freedom drop honest ENS endpoints ([#811](https://github.com/solardev-xyz/freedom-browser/issues/811))
 - ENS answers are verified only when enough sources agree, even after some fail ([#813](https://github.com/solardev-xyz/freedom-browser/issues/813))
