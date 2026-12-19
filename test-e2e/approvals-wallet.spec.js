@@ -124,19 +124,22 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
     const initial = Math.round(content.getBoundingClientRect().width);
     const widths = [];
     let reversed = false;
+    let reversedAt = null;
     let observer = null;
     let fallback = 0;
     let deadline = 0;
     return new Promise((resolve) => {
-      const finish = () => {
+      const finish = (settled) => {
         observer.disconnect();
         clearTimeout(fallback);
         clearTimeout(deadline);
-        resolve({ initial, widths, reversed });
+        resolve({ initial, widths, reversedAt, settled });
       };
       const reverse = () => {
         if (reversed) return;
         reversed = true;
+        // How far open the sidebar was when it turned back.
+        reversedAt = sidebar.getBoundingClientRect().width;
         toggle();
       };
       observer = new ResizeObserver(() => {
@@ -149,15 +152,17 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
           sidebarWidth === 0 &&
           sidebar.classList.contains('collapsed') &&
           Math.round(space.getBoundingClientRect().width) === 320;
-        if (settled) finish();
+        if (settled) finish(true);
       });
       for (const el of [content, sidebar, space]) observer.observe(el);
       fallback = setTimeout(reverse, 120);
-      deadline = setTimeout(finish, 3000);
+      // Never settled: the test fails on it, not on what it read so far.
+      deadline = setTimeout(() => finish(false), 3000);
       toggle();
     });
   });
-  expect(reversal.reversed).toBe(true);
+  expect(reversal.settled).toBe(true);
+  expect(reversal.reversedAt).not.toBeNull();
   expect(reversal.widths.length).toBeGreaterThan(1);
   for (const width of reversal.widths) expect(Math.abs(width - reversal.initial)).toBeLessThanOrEqual(2);
   await expect(win.locator('#sidebar')).toHaveClass(/collapsed/);
