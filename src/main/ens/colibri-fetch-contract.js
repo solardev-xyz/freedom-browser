@@ -13,7 +13,7 @@
  *   `lc_bootstrap` (`beacon_api`), `finality`, `block_root` (`checkpointz`);
  * - account reads at `latest`: the PAP rewrite, `pap_account` and
  *   `pap_storage` (prover POST `eth_getProof`), and `code` for `eth_getCode`;
- * - block reads, `eth_blockNumber` and `eth_maxPriorityFeePerGas`: `block`
+ * - block reads and `eth_blockNumber`: `block`
  *   (prover POST `{ method: M, params: P }`);
  * - transaction lookups, `P` = `[h]`: `tx_cache`, `tx_cache_incremental`
  *   (prover GET, `max_age` 2 on Gnosis chains and 6 elsewhere),

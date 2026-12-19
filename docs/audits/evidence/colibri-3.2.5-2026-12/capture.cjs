@@ -66,7 +66,9 @@ async function readCapped(response, max) {
       if (done) break;
       size += value.length;
       if (size > max) {
-        await reader.cancel();
+        // Not awaited: a tee's branch can't finish cancelling while the
+        // other, the production reader's, waits for this wrapper to return.
+        reader.cancel().catch(() => {});
         return { over: true, size };
       }
       chunks.push(value);
@@ -99,7 +101,10 @@ acquireColibridCheckpoint(
       fetch: async (url, init) => {
         const response = await fetch(url, init);
         const read = await readCapped(response.clone(), PROOF_MAX);
-        if (read.over) throw new Error(`the proof passed ${PROOF_MAX} bytes`);
+        if (read.over) {
+          response.body?.cancel().catch(() => {});
+          throw new Error(`the proof passed ${PROOF_MAX} bytes`);
+        }
         proof = read.bytes;
         return response;
       },
