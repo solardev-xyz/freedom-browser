@@ -112,27 +112,54 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
     .toEqual([panelBox.x, panelBox.width]);
   expect((await approvalsState(electronApp))[windowId].bounds).toEqual(panelBox);
   expect(await win.locator('#sidebar').evaluate((el) => el.inert)).toBe(false);
-  // Opened and reversed 50ms later, under the panel: the page holds still
-  // all the while, read every frame (the sidebar's 1px border aside).
-  const pageWidths = await win.evaluate(async () => {
+  // Opened, and reversed while it is still opening, under the panel: the
+  // page holds still all the while. Read after layout (ResizeObserver), so
+  // no reading mixes one frame's sidebar with another's room; the sidebar's
+  // 1px border aside.
+  const reversal = await win.evaluate(async () => {
     const { toggle } = await import('./lib/sidebar.js');
     const content = document.querySelector('main.content');
-    const seen = [];
-    let sampling = true;
-    const sample = () => {
-      seen.push(Math.round(content.getBoundingClientRect().width));
-      if (sampling) requestAnimationFrame(sample);
-    };
-    requestAnimationFrame(sample);
-    toggle();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    toggle();
-    await new Promise((resolve) => setTimeout(resolve, 450));
-    sampling = false;
-    return seen;
+    const sidebar = document.getElementById('sidebar');
+    const space = document.getElementById('approvals-space');
+    const initial = Math.round(content.getBoundingClientRect().width);
+    const widths = [];
+    let reversed = false;
+    let observer = null;
+    let fallback = 0;
+    let deadline = 0;
+    return new Promise((resolve) => {
+      const finish = () => {
+        observer.disconnect();
+        clearTimeout(fallback);
+        clearTimeout(deadline);
+        resolve({ initial, widths, reversed });
+      };
+      const reverse = () => {
+        if (reversed) return;
+        reversed = true;
+        toggle();
+      };
+      observer = new ResizeObserver(() => {
+        widths.push(Math.round(content.getBoundingClientRect().width));
+        const sidebarWidth = sidebar.getBoundingClientRect().width;
+        // Reversed on its first width on the way open.
+        if (!reversed && sidebarWidth > 0) reverse();
+        const settled =
+          reversed &&
+          sidebarWidth === 0 &&
+          sidebar.classList.contains('collapsed') &&
+          Math.round(space.getBoundingClientRect().width) === 320;
+        if (settled) finish();
+      });
+      for (const el of [content, sidebar, space]) observer.observe(el);
+      fallback = setTimeout(reverse, 120);
+      deadline = setTimeout(finish, 3000);
+      toggle();
+    });
   });
-  expect(pageWidths.length).toBeGreaterThan(5);
-  expect(Math.max(...pageWidths) - Math.min(...pageWidths)).toBeLessThanOrEqual(2);
+  expect(reversal.reversed).toBe(true);
+  expect(reversal.widths.length).toBeGreaterThan(1);
+  for (const width of reversal.widths) expect(Math.abs(width - reversal.initial)).toBeLessThanOrEqual(2);
   await expect(win.locator('#sidebar')).toHaveClass(/collapsed/);
   await expect(win.locator('[data-test="approvals-space"]')).toHaveClass(/open/);
   await sleep(PAST_DELAY_MS);
