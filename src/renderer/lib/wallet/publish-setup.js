@@ -76,6 +76,7 @@ let payCancelBtn;
 let executingView;
 let executingTitle;
 let executingText;
+let executingCancelBtn;
 let doneView;
 let doneText;
 let doneManageBtn;
@@ -174,6 +175,7 @@ export function initPublishSetup() {
   executingView = document.getElementById('publish-setup-executing');
   executingTitle = document.getElementById('publish-executing-title');
   executingText = document.getElementById('publish-executing-text');
+  executingCancelBtn = document.getElementById('publish-executing-cancel');
   doneView = document.getElementById('publish-setup-done');
   doneText = document.getElementById('publish-done-text');
   doneManageBtn = document.getElementById('publish-done-manage');
@@ -208,6 +210,9 @@ export function initPublishSetup() {
   payCopyBtn?.addEventListener('click', () => copyPaymentAddress());
   fundLinkBtn?.addEventListener('click', () => openFundLink());
   payCancelBtn?.addEventListener('click', () => cancelOperation());
+  // While the approvals panel asks, from any window: by the operation's id,
+  // so a newer purchase armed meanwhile is never the one cancelled.
+  executingCancelBtn?.addEventListener('click', () => cancelOperation(visibleOperation(setupState)?.id ?? null));
   doneManageBtn?.addEventListener('click', () => {
     void dismissOperation();
     openStorage();
@@ -220,8 +225,17 @@ export function initPublishSetup() {
   // first: retrying at once could pay for a second batch.
   failedRetryBtn?.addEventListener('click', () => {
     if (setupState?.operation?.uncertain) {
+      // A top-up is checked on the chequebook's deposit; a purchase or an
+      // extension on the batch list.
+      const deposit = setupState.operation.request?.kind === 'deposit';
       void dismissOperation();
-      openStorage();
+      if (deposit) {
+        // One screen at a time: this one closes before the deposit opens.
+        closePublishSetup();
+        void import('./chequebook-deposit.js').then((module) => module.openChequebookDeposit());
+      } else {
+        openStorage();
+      }
     } else {
       retryOperation();
     }
@@ -345,7 +359,9 @@ function isRoomShortfall(state) {
 function currentView(state) {
   const op = visibleOperation(state);
   if (op) {
-    if (op.phase === 'executing' || op.phase === 'confirming') return 'executing';
+    // Asking the approvals panel (main's): nothing to pay here; Cancel withdraws the ask.
+    if (op.phase === 'approving' || op.phase === 'executing' || op.phase === 'confirming')
+      return 'executing';
     if (op.phase === 'done') return 'done';
     if (op.phase === 'failed') return 'failed';
     return 'pay';
@@ -408,6 +424,10 @@ function render() {
     if (executingTitle) executingTitle.textContent = copy.title;
     if (executingText) executingText.textContent = copy.text;
   }
+  // One sidebar (#1561): in the window that chose it, the panel covers this
+  // screen and its own Reject cancels the purchase. Cancel serves where the
+  // panel isn't over it: another window, a lost panel, a sidebar out of view.
+  show(executingCancelBtn, view === 'executing' && op?.phase === 'approving');
   if (view === 'done' && doneText) doneText.textContent = describeDone(op);
   if (view === 'failed') {
     const uncertain = op.uncertain === true;
@@ -416,7 +436,9 @@ function render() {
     show(failedText, !uncertain);
     if (failedUncertainText) failedUncertainText.textContent = message;
     if (failedText) failedText.textContent = message;
-    if (failedRetryBtn) failedRetryBtn.textContent = uncertain ? 'Check Storage' : 'Try Again';
+    if (failedRetryBtn) {
+      failedRetryBtn.textContent = uncertain ? (op.request?.kind === 'deposit' ? 'Check Deposit' : 'Check Storage') : 'Try Again';
+    }
     if (failedCancelBtn) failedCancelBtn.textContent = uncertain ? 'Try Again' : 'Cancel';
   }
 }
@@ -650,8 +672,24 @@ async function loadPlans() {
   render();
 }
 
+/**
+ * Whether the node wallet is waiting for xDAI now: only then is there a
+ * payment to make. While main gets a new price (`quoting`, also right after
+ * an approval), the last quote's figure may already be paid or stale, so no
+ * payment is offered for it.
+ */
+function payableQuote(op) {
+  const quote = op?.quote;
+  if (op?.phase !== 'awaiting-funds' || !quote || quote.sufficientFunds !== false) return null;
+  try {
+    return BigInt(quote.xdaiToSendWei) > 0n ? quote : null;
+  } catch {
+    return null;
+  }
+}
+
 function renderPay(state, op) {
-  const quote = op.quote;
+  const quote = payableQuote(op);
   if (payLabel) payLabel.textContent = describeOperationTarget(op, state);
   if (payAmount) payAmount.textContent = quote ? `${quote.send.display} xDAI` : 'Getting a price…';
   if (payBalance) {
@@ -691,7 +729,7 @@ function describePayStatus(op) {
   if (op.notice) return op.notice;
   if (tx?.status === 'pending') return 'Payment sent. Waiting for Gnosis Chain to confirm it…';
   if (tx?.status === 'confirmed') return 'Payment confirmed. Waiting for your node to see it…';
-  if (!op.quote) return 'Getting a price from your Swarm node…';
+  if (!payableQuote(op)) return 'Getting a price from your Swarm node…';
   return 'Waiting for payment… Your node starts as soon as it arrives.';
 }
 
@@ -714,9 +752,9 @@ async function armOperation(request) {
   render();
 }
 
-async function cancelOperation() {
+async function cancelOperation(opId = null) {
   startError = null;
-  const result = await window.publishSetup?.cancel();
+  const result = await window.publishSetup?.cancel(opId);
   if (result?.state) setupState = result.state;
   render();
 }
@@ -751,7 +789,7 @@ async function restartNode() {
  * can each sign it.
  */
 async function payFromWallet() {
-  const quote = setupState?.operation?.quote;
+  const quote = payableQuote(setupState?.operation);
   if (!quote) return;
   show(payWalletError, false);
 
@@ -833,7 +871,7 @@ async function copyPaymentAddress() {
 }
 
 function openFundLink() {
-  const quote = setupState?.operation?.quote;
+  const quote = payableQuote(setupState?.operation);
   if (!quote) return;
   createTab(buildFundUrl(quote.walletAddress, quote.send.display));
 }

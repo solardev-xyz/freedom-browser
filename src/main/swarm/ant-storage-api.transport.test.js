@@ -680,6 +680,46 @@ describe('a write whose deadline passes before it was dialled', () => {
     expect(mockChromium.events.filter((e) => e.startsWith('dial'))).toEqual([]);
   });
 
+  test('a caller stopped while queued for a write session gets "not sent", and no ninth request goes (round 5 on #1565)', async () => {
+    const dials = playChromium({ answer: () => null });
+    const holders = await holdEveryWriteSession(dials);
+    try {
+      const owner = new AbortController();
+      const queued = api.extendStorage({ batchId: 'ab'.repeat(32), amountPerChunk: '1', maxXdaiWei: '1' }, { signal: owner.signal });
+      await new Promise(setImmediate);
+      owner.abort();
+      const res = await queued;
+      expect(res).toMatchObject({ ok: false, refused: true });
+      await new Promise(setImmediate);
+      expect(dials).toHaveLength(MAX_WRITE_SESSIONS);
+    } finally {
+      await endHolders(holders);
+    }
+  });
+
+  test("a caller's stop before the remote dial sends nothing; after the request is made, the answer still comes (round 4 on #1565)", async () => {
+    // Stopped while the write session is prepared: no request at all.
+    const dials = playChromium();
+    let lookedUp = null;
+    mockDefaultSession.resolveProxy.mockImplementationOnce(() => new Promise((resolve) => (lookedUp = resolve)));
+    const before = new AbortController();
+    const stopped = api.extendStorage({ batchId: 'ab'.repeat(32), amountPerChunk: '1', maxXdaiWei: '1' }, { signal: before.signal });
+    await waitFor(() => lookedUp !== null);
+    before.abort();
+    lookedUp(SOCKS);
+    const first = await stopped;
+    expect(first.ok).toBe(false);
+    await new Promise(setImmediate);
+    expect(dials).toEqual([]);
+
+    // Stopped after the request was made: the node's answer is still read.
+    const after = new AbortController();
+    const made = playChromium({ during: async () => after.abort() });
+    const res = await api.extendStorage({ batchId: 'ab'.repeat(32), amountPerChunk: '1', maxXdaiWei: '1' }, { signal: after.signal });
+    expect(made).toHaveLength(1);
+    expect(res.ok).toBe(true);
+  });
+
   test('the publish setup fails such a buy as certain, never "may still go through"', async () => {
     const { createPublishSetupService } = require('./publish-setup-service');
     const dials = playChromium({ answer: () => null });
@@ -689,7 +729,7 @@ describe('a write whose deadline passes before it was dialled', () => {
     // The node's reads, as the publish setup's own suite answers them; the
     // buy is the real call, on the node's transport.
     const setupApi = {
-      getHealth: jest.fn().mockResolvedValue(ok({ status: 'ok', chainReady: true })),
+      getHealth: jest.fn().mockResolvedValue(ok({ status: 'ok', chainReady: true, version: 'antd/0.5.81' })),
       getNode: jest.fn().mockResolvedValue(ok({ beeMode: 'light' })),
       getReadiness: jest.fn().mockResolvedValue(ok({})),
       getStamps: jest.fn().mockResolvedValue(ok({ stamps: [] })),
@@ -701,13 +741,13 @@ describe('a write whose deadline passes before it was dialled', () => {
         ok({
           depth: 20,
           days: 30,
-          amountPerChunk: '65676000',
-          planCostPlur: '68866000000000',
+          amountPerChunk: '65318400',
+          planCostPlur: '68491306598400',
           settlementDepositPlur: '10000000000000',
           walletAddress: wallet,
           walletBzzPlur: '0',
           walletXdaiWei: '447000000000000000',
-          bzzToAcquirePlur: '78866000000000',
+          bzzToAcquirePlur: '78491306598400',
           swapInputWei: '432000000000000000',
           gasReserveWei: '15000000000000000',
           xdaiRequiredWei: '447000000000000000',
@@ -715,7 +755,8 @@ describe('a write whose deadline passes before it was dialled', () => {
           sufficientFunds: true,
         })
       ),
-      buyStorage: jest.fn((params) => api.buyStorage(params)),
+      // The setup's options (the owner's stop, the node it checked) reach the real call.
+      buyStorage: jest.fn((params, opts) => api.buyStorage(params, opts)),
       extendStorage: jest.fn(),
       getSettlementDeposit: jest.fn().mockResolvedValue(ok({ needsTopUp: false })),
       topUpSettlementDeposit: jest.fn(),
@@ -727,6 +768,8 @@ describe('a write whose deadline passes before it was dialled', () => {
       restartNode: jest.fn(),
       getTransactionStatus: jest.fn(),
       getNodeStartedAt: () => null,
+      // The approvals panel approved the purchase (publish-setup-service.js).
+      askSpend: async () => ({ approved: true }),
     });
     try {
       service.arm({ kind: 'buy', planId: 'starter' });

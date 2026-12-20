@@ -75,6 +75,8 @@ function payState() {
       quote: {
         walletAddress: NODE_WALLET,
         send: { wei: '450000000000000000', display: '0.45' },
+        xdaiToSendWei: '447000000000000000',
+        sufficientFunds: false,
       },
     },
   };
@@ -110,6 +112,8 @@ async function load({ state, openSendResult = { opened: true } }) {
   jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn() }));
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false }));
   jest.doMock('./send.js', () => ({ openSend }));
+  const openChequebookDeposit = jest.fn();
+  jest.doMock('./chequebook-deposit.js', () => ({ openChequebookDeposit }));
   jest.doMock('./receive.js', () => ({ generateThemedQr: jest.fn().mockResolvedValue(null) }));
   jest.doMock('./stamp-manager.js', () => ({ openStampManager: jest.fn() }));
   jest.doMock('./funding-actions.js', () => ({
@@ -123,7 +127,7 @@ async function load({ state, openSendResult = { opened: true } }) {
   mod.initPublishSetup();
   const visible = (id) => !elements[id].classList.contains('hidden');
   const emit = (type, detail) => (windowListeners[type] || []).forEach((fn) => fn({ detail }));
-  return { mod, elements, identityView, openSend, visible, emit };
+  return { mod, elements, identityView, openSend, openChequebookDeposit, visible, emit };
 }
 
 afterEach(() => {
@@ -216,6 +220,65 @@ describe('views', () => {
       expect(visible('publish-setup-plans')).toBe(false);
     }
   );
+});
+
+describe('the pay step offers a payment only while the wallet is short now', () => {
+  test.each([
+    ['quoting', { phase: 'quoting' }],
+    ['a quote whose wallet holds enough', { quote: { ...payState().operation.quote, sufficientFunds: true, xdaiToSendWei: '0' } }],
+    ['nothing left to send', { quote: { ...payState().operation.quote, xdaiToSendWei: '0' } }],
+  ])('%s: no amount, no QR, no way to pay', async (_name, change) => {
+    const state = payState();
+    state.operation = { ...state.operation, ...change };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.visible('publish-setup-pay')).toBe(true);
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('Getting a price…');
+    expect(ctx.elements['publish-pay-wallet'].disabled).toBe(true);
+    expect(ctx.elements['publish-pay-copy'].disabled).toBe(true);
+    expect(ctx.elements['publish-pay-fund-link'].disabled).toBe(true);
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    expect(ctx.openSend).not.toHaveBeenCalled();
+  });
+
+  test('awaiting funds with a shortfall: the amount and the ways to pay', async () => {
+    const ctx = await load({ state: payState() });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.45 xDAI');
+    expect(ctx.elements['publish-pay-wallet'].disabled).toBe(false);
+  });
+});
+
+describe('while the approvals panel asks (#1561, one sidebar)', () => {
+  test('the sidebar is not held: the panel covers it, and Cancel stays for windows the panel is not over', async () => {
+    const state = payState();
+    state.operation = { ...state.operation, id: 3, phase: 'approving' };
+    const ctx = await load({ state });
+    const held = await import('./sidebar-hold.js');
+    await ctx.mod.openPublishSetup();
+    expect(ctx.visible('publish-executing-cancel')).toBe(true);
+    expect(held.isSidebarHeld()).toBe(false);
+  });
+});
+
+describe('an unconfirmed top-up (round 6 on #1565)', () => {
+  test('Check Deposit closes this screen, then opens the chequebook deposit: one screen at a time', async () => {
+    const state = payState();
+    state.operation = { id: 9, phase: 'failed', uncertain: true, error: "Freedom couldn't confirm the top-up", request: { kind: 'deposit', amountPlur: '1000000000000000' }, quote: null };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    ctx.elements['publish-failed-retry'].dispatch('click');
+    await flush();
+    await flush();
+    expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+    expect(ctx.openChequebookDeposit).toHaveBeenCalledTimes(1);
+    // Closed (its watch dropped) before the deposit opened.
+    const unwatched = window.publishSetup.watch.mock.calls.findIndex(([surface, on]) => surface === 'publish-setup' && on === false);
+    expect(unwatched).toBeGreaterThanOrEqual(0);
+    expect(window.publishSetup.watch.mock.invocationCallOrder[unwatched]).toBeLessThan(ctx.openChequebookDeposit.mock.invocationCallOrder[0]);
+  });
 });
 
 describe('paying from the Freedom wallet', () => {

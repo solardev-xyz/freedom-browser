@@ -1724,8 +1724,9 @@ describe('ant-manager', () => {
     expect(ctx.spawnedProcesses).toHaveLength(1);
     expect(ctx.spawnedProcesses[0].binary).toBe(ctx.antBinPath);
     // One mode: the node can always publish, so it always gets the bridge
-    // as its write RPC, and the bridge always forwards its transactions.
-    expect(ctx.startBridge).toHaveBeenCalledWith({ allowBroadcast: true });
+    // as its write RPC, and the bridge forwards the transactions the user approved.
+    // Every broadcast is screened against what the user approved (node-spend-policy.js).
+    expect(ctx.startBridge).toHaveBeenCalledWith({ allowBroadcast: true, screenBroadcast: expect.any(Function) });
     expect(ctx.spawnedProcesses[0].args).toEqual([
       `--config=${ctx.configPath}`,
       '--no-control-socket',
@@ -1790,7 +1791,8 @@ describe('ant-manager', () => {
     await flushMicrotasks();
 
     const configContent = ctx.fsMock.writeFileSync.mock.calls[0][1];
-    expect(ctx.startBridge).toHaveBeenCalledWith({ allowBroadcast: true });
+    // Every broadcast is screened against what the user approved (node-spend-policy.js).
+    expect(ctx.startBridge).toHaveBeenCalledWith({ allowBroadcast: true, screenBroadcast: expect.any(Function) });
     expect(ctx.spawnedProcesses[0].args).toContain(`--gnosis-rpc-url=${ctx.bridge.url}`);
     expect(configContent).not.toContain(ctx.bridge.url);
     expect(configContent).not.toContain('rpc.gnosischain.com');
@@ -2283,7 +2285,8 @@ describe('ant-manager', () => {
     await ctx.mod.startAnt();
     await flushMicrotasks();
 
-    expect(ctx.startBridge).toHaveBeenCalledWith({ allowBroadcast: true });
+    // Every broadcast is screened against what the user approved (node-spend-policy.js).
+    expect(ctx.startBridge).toHaveBeenCalledWith({ allowBroadcast: true, screenBroadcast: expect.any(Function) });
     expect(ctx.spawn).toHaveBeenCalledTimes(1);
     expect(ctx.log.error).not.toHaveBeenCalledWith(
       '[Ant] Failed to prepare config:',

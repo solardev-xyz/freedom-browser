@@ -41,6 +41,8 @@ class AutomationController {
     if (options.diagnosticsController) this.setDiagnosticsController(options.diagnosticsController);
     this.publicationController = null;
     if (options.publicationController) this.setPublicationController(options.publicationController);
+    this.storageController = null;
+    if (options.storageController) this.setStorageController(options.storageController);
   }
 
   setPageLifecycle(pageLifecycle) {
@@ -160,6 +162,17 @@ class AutomationController {
       throw new TypeError('Automation publication controller requires publish() and status()');
     }
     this.publicationController = publicationController;
+  }
+
+  setStorageController(storageController) {
+    if (storageController === null) {
+      this.storageController = null;
+      return;
+    }
+    if (!storageController || typeof storageController.request !== 'function') {
+      throw new TypeError('Automation storage controller requires request()');
+    }
+    this.storageController = storageController;
   }
 
   registerPage(adapter, metadata) {
@@ -505,6 +518,11 @@ class AutomationController {
         return this.#requirePublicationController().status(input, {
           conversationId: execution?.conversationId,
         });
+      case OPERATIONS.SWARM_STORAGE:
+        return this.#requireStorageController().request(input, {
+          signal: execution?.signal,
+          conversationId: execution?.conversationId,
+        });
       case OPERATIONS.LIST_DOWNLOADS:
         return { artifacts: this.#requireDownloadController().list(execution?.conversationId) };
       case OPERATIONS.SCREENSHOT:
@@ -612,6 +630,16 @@ class AutomationController {
       );
     }
     return this.diagnosticsController;
+  }
+
+  #requireStorageController() {
+    if (!this.storageController) {
+      throw new AutomationError(
+        ERROR_CODES.CAPABILITY_UNAVAILABLE,
+        'Swarm storage purchases are unavailable in this runtime'
+      );
+    }
+    return this.storageController;
   }
 
   #requirePublicationController() {

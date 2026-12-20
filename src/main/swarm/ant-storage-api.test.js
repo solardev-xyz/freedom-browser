@@ -463,3 +463,27 @@ describe('pinned uploads (#1406, freedom-hq/ant#348)', () => {
     });
   });
 });
+
+describe("a write's stop signal (round 3 on #1565)", () => {
+  test('on the loopback node a request already made is never cut off: its answer is read', async () => {
+    const controller = new AbortController();
+    let seenSignal;
+    const fetchImpl = jest.fn(async (_url, init) => {
+      seenSignal = init.signal;
+      controller.abort();
+      return new Response(JSON.stringify({ batchID: 'ab'.repeat(32) }), { status: 201 });
+    });
+    const res = await api.buyStorage({ depth: 20, amountPerChunk: '1', immutable: true, maxXdaiWei: '1' }, { fetchImpl, signal: controller.signal });
+    expect(res.ok).toBe(true);
+    expect(seenSignal.aborted).toBe(false);
+  });
+
+  test('a stop before it goes sends nothing', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const fetchImpl = jest.fn();
+    const res = await api.buyStorage({ depth: 20, amountPerChunk: '1', immutable: true, maxXdaiWei: '1' }, { fetchImpl, signal: controller.signal });
+    expect(res).toMatchObject({ ok: false, notSent: true });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});

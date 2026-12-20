@@ -22,6 +22,7 @@ const { ConversationAttachmentStore } = require('./conversation-attachment-store
 const { SwarmPublicationStore } = require('./swarm-publication-store');
 const { SwarmPostageReadiness } = require('./swarm-postage-readiness');
 const { SwarmPublicationController } = require('./swarm-publication-controller');
+const { SwarmStorageController } = require('./swarm-storage-controller');
 const { PdfProcessor } = require('./pdf-processor');
 const { AgentManagedWorkspaceStore } = require('./managed-workspace-store');
 const { ManagedWorkspaceController } = require('./managed-workspace-controller');
@@ -124,11 +125,24 @@ function createFreedomAgentRuntime(options = {}) {
     nodeStatusController: nodeController,
     ...options.nodeDiagnosticsControllerOptions,
   });
+  // Batches bought through swarm_storage, by conversation, for an hour:
+  // publishing uses the one just bought while it propagates.
+  const storagePurchases = new Map();
+  const storageController = new SwarmStorageController({
+    recordPurchase: (ownerId, batchId) => storagePurchases.set(ownerId, { batchId, at: Date.now() }),
+    ...options.swarmStorageControllerOptions,
+  });
   const publicationController = new SwarmPublicationController({
     attachmentStore,
     workspaceSourceReader,
     store: publicationStore,
-    postageReadiness: new SwarmPostageReadiness({ operationStore: nodeOperationStore }),
+    postageReadiness: new SwarmPostageReadiness({
+      operationStore: nodeOperationStore,
+      recentPurchase: (ownerId) => {
+        const bought = storagePurchases.get(ownerId);
+        return bought && Date.now() - bought.at < 60 * 60 * 1000 ? bought.batchId : null;
+      },
+    }),
     ...options.swarmPublicationControllerOptions,
   });
   let domainService;
@@ -150,6 +164,7 @@ function createFreedomAgentRuntime(options = {}) {
   options.controller.setNodeLifecycleController(nodeLifecycleController);
   options.controller.setDiagnosticsController(diagnosticsController);
   options.controller.setPublicationController(publicationController);
+  options.controller.setStorageController(storageController);
   const mcpConnections = new McpConnectionManager({ dataDir: options.dataDir,
     safeStorage: options.safeStorage, openExternal: options.openExternal, fetch: guardedFetch,
     assertEnabled, featureSignal: () => featureController.signal });
@@ -258,6 +273,7 @@ function createFreedomAgentRuntime(options = {}) {
       nodeOperationStore.close();
       workspaceStore.close();
       options.controller.setWalletTransferController(null);
+      options.controller.setStorageController(null);
       options.controller.setNodeController(null);
       options.controller.setNodeRequestController(null);
       options.controller.setNodeLifecycleController(null);

@@ -6,3 +6,6 @@
   - An account isn't removed while Freedom can't read the wallet's accounts
   - After a failed send, pending multi-owner payments wait for Try again, even across restarts
   - The send form, the payment card and waiting payments stay in the sidebar
+  - Buying, extending or growing Swarm storage and topping up the chequebook deposit ask there too, before the node's wallet pays anything, and the bundled node can't spend more than you approved
+  - The Swarm node no longer tops up its chequebook by itself unless you set a weekly limit under **Automatic refills** in the Nodes tab; raising the limit, and turning **Pay peers from the chequebook** back on, ask in the panel
+  - The AI agent buys Swarm storage only through the panel, and can't make node requests that spend from the node's wallet

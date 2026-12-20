@@ -9,6 +9,7 @@
 
 const { test, expect } = require('./fixtures');
 const { WALLET, startFakeAnt, wireRealService } = require('./publish-setup-fixtures');
+const { approvalsPage, decideInPanel } = require('./approvals-fixtures');
 
 async function openPublishPage(window, electronApp) {
   const input = window.locator('[data-test="address-input"]');
@@ -142,6 +143,49 @@ test.describe('freedom://publish Set Up Publishing (#719)', () => {
     await expect(window.locator('#sidebar-publish-setup')).toBeVisible();
     // No storage: the screen offers the plans.
     await expect(window.locator('#publish-setup-plans')).toBeVisible();
+  });
+
+  // The sidebar only chooses the plan: the node wallet pays once the user
+  // approves it in the approvals panel (publish-setup-service.js).
+  test('a plan is bought only once the approvals panel approves it', async ({ electronApp, window }) => {
+    await startFakeAnt(electronApp);
+    await electronApp.evaluate(() => {
+      globalThis.__fakeAnt.state.funded = true;
+    });
+    await wireRealService(electronApp);
+    await completeIdentity(electronApp, window);
+    await expect(window.locator('.sidebar-tabs')).toBeAttached();
+    const page = await openPublishPage(window, electronApp);
+    await publishTextAndClickSetup(page);
+    const starter = window.locator('#publish-plan-list .stamp-preset-btn').first();
+    await expect(starter).toBeEnabled();
+
+    // Rejected: nothing bought, back to the plans.
+    await starter.click();
+    const panel = await approvalsPage(electronApp);
+    await expect(panel.locator('#heading')).toHaveText('Buy Storage', { timeout: 15_000 });
+    await expect(panel.locator('#body')).toContainText('30 days');
+    await expect(panel.locator('#body')).toContainText('Price');
+    await expect(panel.locator('#body')).toContainText('0.00684913065984 xBZZ');
+    await expect(panel.locator('#body')).toContainText('Up to 0.432 xDAI');
+    await expect(panel.locator('#body')).toContainText('Set aside for network fees');
+    await expect(panel.locator('#body')).toContainText('0.015 xDAI');
+    await expect(panel.locator('#body')).toContainText(WALLET);
+    await expect(window.locator('#publish-executing-title')).toHaveText('Approve the Purchase');
+    await decideInPanel(electronApp, { heading: 'Buy Storage', approve: false, panel });
+    await expect(window.locator('#publish-setup-plans')).toBeVisible();
+    expect(await electronApp.evaluate(() => globalThis.__fakeAnt.state.buys)).toEqual([]);
+
+    // Approved: bought once, at the quoted price per chunk and its swap cap.
+    await starter.click();
+    await decideInPanel(electronApp, { heading: 'Buy Storage', panel });
+    await expect(window.locator('#publish-done-text')).toHaveText(
+      'Your storage is ready. You can publish on Swarm now.',
+      { timeout: 15_000 }
+    );
+    expect(await electronApp.evaluate(() => globalThis.__fakeAnt.state.buys)).toEqual([
+      { depth: '20', amountPerChunk: '65318400', maxXdaiWei: '432000000000000000', immutable: 'true' },
+    ]);
   });
 });
 

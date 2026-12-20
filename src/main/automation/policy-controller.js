@@ -37,6 +37,7 @@ const OPERATION_CLASSES = Object.freeze({
   [OPERATIONS.APP_DIAGNOSTICS]: 'observe',
   [OPERATIONS.SWARM_PUBLISH]: 'privileged',
   [OPERATIONS.SWARM_PUBLICATION_STATUS]: 'observe',
+  [OPERATIONS.SWARM_STORAGE]: 'privileged',
   [OPERATIONS.LIST_DOWNLOADS]: 'observe',
   [OPERATIONS.STOP_LOADING]: 'control',
 });

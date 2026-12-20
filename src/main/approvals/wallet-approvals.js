@@ -50,6 +50,12 @@
  * (`confirmAccountRemoval`), from main's record of it: what adds it back,
  * and what of it the journal still holds; the chrome's own confirmation
  * decides nothing (identity-manager.js `deleteDerivedWallet`).
+ *
+ * What the Swarm node's own wallet spends on storage asks here too, as
+ * `wallet.swarm_storage` (`confirmStorage`): a batch bought or extended, or
+ * the chequebook deposit topped up (swarm/publish-setup-service.js). The
+ * sidebar's storage screens choose it; the view is main's record of the
+ * purchase, and the node is told to pay only on the approval here.
  */
 
 // The kinds `confirm` asks, each with its prompt's kind. A `safe-send` is
@@ -68,6 +74,9 @@ const PROMPT_KINDS = Object.freeze({
 const CORE_FEE_PROMPT_KIND = 'wallet.executor_send';
 const ACTIVATE_PROMPT_KIND = 'wallet.safe_activate';
 const REMOVE_PROMPT_KIND = 'wallet.account_remove';
+const STORAGE_PROMPT_KIND = 'wallet.swarm_storage';
+const CREDIT_PROMPT_KIND = 'wallet.swarm_credit';
+const STORAGE_ACTIONS = new Set(['buy', 'extend', 'deposit']);
 
 const REJECTED = Object.freeze({ approved: false, error: 'User rejected the request', code: 'USER_REJECTED' });
 const NO_WINDOW = Object.freeze({ approved: false, error: 'This window has no approvals document', code: 'NO_WINDOW' });
@@ -814,7 +823,126 @@ function createWalletApprovals({
     }
   }
 
-  return { confirm, confirmCoreFee, confirmActivation, confirmAccountRemoval, viewOf };
+  /**
+   * A Swarm storage purchase the node's wallet pays for, asked in the panel
+   * of the window that chose it (`sender`, or `windowId`) as
+   * `wallet.swarm_storage` (publish-setup-service.js). Everything shown is
+   * main's: the action (`buy`, `extend` or `deposit`), the node wallet that
+   * pays (`wallet`), the chain, the most xDAI it may swap for xBZZ (`cost`,
+   * wei), what it sets aside for network fees (`reserve`, wei), the xDAI still to send
+   * to it (`toSend`), and what it buys: the storage's price in xBZZ
+   * (`price`, PLUR), a size in bytes (`size`), days (`days`), whether the
+   * batch is immutable (`immutable`), the batch extended (`batch`), and the
+   * xBZZ deposited in the chequebook (`deposit`, PLUR). `signal`
+   * withdraws the prompt. Resolves `{ approved: true }` only on the
+   * approval; a rejection, a withdrawn prompt and a window that closed are
+   * all `REJECTED`.
+   *
+   * @param {object} request
+   */
+  async function confirmStorage({
+    sender,
+    windowId: inWindow,
+    signal,
+    action,
+    wallet,
+    chainId,
+    cost,
+    reserve,
+    toSend = null,
+    price = null,
+    size = null,
+    days = null,
+    immutable = null,
+    batch = null,
+    deposit = null,
+  }) {
+    if (!STORAGE_ACTIONS.has(action)) throw new Error(`wallet-approvals: not a storage action: ${action}`);
+    if (typeof wallet !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(wallet)) {
+      throw new Error('wallet-approvals: no node wallet for a storage purchase');
+    }
+    if (!Number.isSafeInteger(chainId) || chainId <= 0) throw new Error('wallet-approvals: no chain for a storage purchase');
+    const costWei = decimal(cost);
+    if (costWei === null) throw new Error('wallet-approvals: no cost for a storage purchase');
+    const reserveWei = decimal(reserve);
+    if (reserveWei === null) throw new Error('wallet-approvals: no gas reserve for a storage purchase');
+    const optional = (value, ok) => (value === null || value === undefined ? null : ok(value) ? value : undefined);
+    const fields = {
+      toSend: toSend === null || toSend === undefined ? null : decimal(toSend) ?? undefined,
+      price: price === null || price === undefined ? null : decimal(price) ?? undefined,
+      size: optional(size, (v) => Number.isSafeInteger(v) && v > 0),
+      days: optional(days, (v) => Number.isSafeInteger(v) && v > 0),
+      immutable: optional(immutable, (v) => typeof v === 'boolean'),
+      batch: optional(batch, (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)),
+      deposit: deposit === null || deposit === undefined ? null : decimal(deposit) ?? undefined,
+    };
+    const bad = Object.keys(fields).find((name) => fields[name] === undefined);
+    if (bad) throw new Error(`wallet-approvals: a storage purchase's ${bad} is malformed`);
+    let windowId = Number.isInteger(inWindow) ? inWindow : null;
+    if (windowId === null) {
+      try {
+        windowId = chromeWindowOf(sender);
+      } catch {
+        windowId = null;
+      }
+    }
+    if (!Number.isInteger(windowId)) return NO_WINDOW;
+    const view = {
+      action,
+      wallet,
+      chain: chainOf(chainId),
+      cost: costWei,
+      reserve: reserveWei,
+      ...fields,
+    };
+    const decision = await walletPrompt(windowId, {
+      kind: STORAGE_PROMPT_KIND,
+      view,
+      choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
+      signal,
+    });
+    if (decision?.error) return LIMITED;
+    if (decision?.approve !== true) return REJECTED;
+    return { approved: true };
+  }
+
+  /**
+   * A standing permission for the Swarm node's chequebook, asked in the
+   * panel of the asking chrome's window as `wallet.swarm_credit`: a cap on
+   * Ant's own refills of its chequebook (`refill-cap`, `capPlur` PLUR per
+   * `windowSeconds`, swarm/refill-cap.js), or paying peers from it again
+   * (`pay-peers`, browsing-credit-service.js). `wallet` is the node wallet,
+   * or null when main doesn't know it yet.
+   */
+  async function confirmCredit({ sender, windowId: inWindow, action, capPlur = null, windowSeconds = null, wallet = null }) {
+    if (action !== 'refill-cap' && action !== 'pay-peers') throw new Error(`wallet-approvals: not a credit action: ${action}`);
+    const cap = action === 'refill-cap' ? decimal(capPlur) : null;
+    if (action === 'refill-cap' && (cap === null || cap === '0' || !Number.isSafeInteger(windowSeconds) || windowSeconds <= 0)) {
+      throw new Error('wallet-approvals: a refill cap needs an amount and a window');
+    }
+    if (wallet !== null && (typeof wallet !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(wallet))) {
+      throw new Error('wallet-approvals: not a node wallet');
+    }
+    let windowId = Number.isInteger(inWindow) ? inWindow : null;
+    if (windowId === null) {
+      try {
+        windowId = chromeWindowOf(sender);
+      } catch {
+        windowId = null;
+      }
+    }
+    if (!Number.isInteger(windowId)) return NO_WINDOW;
+    const decision = await walletPrompt(windowId, {
+      kind: CREDIT_PROMPT_KIND,
+      view: { action, capPlur: cap, windowSeconds: action === 'refill-cap' ? windowSeconds : null, wallet },
+      choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
+    });
+    if (decision?.error) return LIMITED;
+    if (decision?.approve !== true) return REJECTED;
+    return { approved: true };
+  }
+
+  return { confirm, confirmCoreFee, confirmActivation, confirmAccountRemoval, confirmStorage, confirmCredit, viewOf };
 }
 
 let shared = null;

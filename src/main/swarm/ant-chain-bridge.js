@@ -17,8 +17,11 @@ const MAX_RESPONSE = 16 * 1024 * 1024;
 const MAX_ACTIVE = 8;
 const MAX_LOG_LINE = 64 * 1024;
 const MAX_ERROR_MESSAGE = 500;
-// Ant's reply to a broadcast that may have been sent: it reconciles the signed
-// transaction itself, and nothing is sent again here.
+// The reply to a broadcast that may have been sent. Ant v0.5.81 takes this
+// JSON-RPC error as `RpcError::Rpc` and skips its receipt polling (tx.rs), so
+// its gateway answers the write with a 502 carrying this text; the publish
+// setup service reads that as sent but unconfirmed, never as a definite
+// failure. Nothing is sent again here.
 const BROADCAST_UNCERTAIN = 'Broadcast outcome uncertain; reconcile the signed transaction';
 
 // Ant v0.5.80 `is_range_limit_error` (crates/ant-chain/src/discover.rs): its
@@ -252,6 +255,10 @@ function receiptFailureIsPermanent(error) {
 // is generated per start, passed only to our child, and never persisted.
 async function startAntChainBridge({
   allowBroadcast = false,
+  // Whether a signed transaction may go out (node-spend-policy.js `screen`):
+  // `{ ok: true }`, or `{ ok: false, message }` and nothing is sent. With
+  // broadcasts allowed and no screen, none goes out.
+  screenBroadcast = null,
   router = require('../networks/chain-data'),
   log = require('../logger'),
   timeoutMs = 120000,
@@ -340,6 +347,8 @@ async function startAntChainBridge({
     active.add(controller);
     let id = null;
     let receiptHash = null;
+    // The spend policy's admission of a broadcast, given back if it fails.
+    let admitted = null;
     let receiptWait = null;
     let method;
     const fail = (code, message, data) =>
@@ -405,38 +414,74 @@ async function startAntChainBridge({
         return;
       }
       if (method === 'eth_sendRawTransaction') {
+        let transaction;
         try {
           if (request.params.length !== 1 || typeof request.params[0] !== 'string')
             throw new Error();
-          const transaction = Transaction.from(request.params[0]);
+          transaction = Transaction.from(request.params[0]);
           if (!transaction.isSigned() || transaction.chainId !== BigInt(CHAIN_ID))
             throw new Error();
         } catch {
           fail(-32602, 'Expected a signed Gnosis transaction');
           return;
         }
+        // Only what the user approved spends the node wallet: refused here,
+        // it is never sent, and Ant reports the refusal as an RPC error.
+        // Admitted, it counts at once; a broadcast refused, or one that sent
+        // nothing, gives it back (`verdict.release`).
+        let verdict;
+        try {
+          verdict = screenBroadcast ? await screenBroadcast(transaction) : null;
+        } catch {
+          verdict = null;
+        }
+        if (verdict?.ok !== true) {
+          const reason = typeof verdict?.message === 'string' ? verdict.message : 'Not approved';
+          log.warn(`[Ant chain] eth_sendRawTransaction refused: ${reason}`);
+          fail(-32003, `Freedom refused the transaction: ${reason}`);
+          return;
+        }
+        admitted = verdict;
       }
       if (method === 'eth_getTransactionReceipt' && typeof request.params[0] === 'string') {
         receiptHash = request.params[0].toLowerCase();
         receiptWait = receiptAskedAt(receiptHash);
       }
+      let answer;
+      if (method === 'eth_sendRawTransaction') {
+        try {
+          controller.signal.throwIfAborted();
+          answer = await router.broadcastRawTransaction(CHAIN_ID, request.params[0], {
+            signal: controller.signal,
+          });
+        } catch (err) {
+          // Refused by the chain, or never sent: nothing of it went out.
+          try {
+            admitted?.release?.();
+          } catch {
+            // The record keeps it: counting too much never spends more.
+          }
+          throw err;
+        }
+      }
       controller.signal.throwIfAborted();
-      const answer =
-        method === 'eth_sendRawTransaction'
-          ? await router.broadcastRawTransaction(CHAIN_ID, request.params[0], {
-              signal: controller.signal,
-            })
-          : await router.request(CHAIN_ID, method, request.params, {
+      if (method !== 'eth_sendRawTransaction') answer = await router.request(CHAIN_ID, method, request.params, {
               signal: controller.signal,
               // Ant's polling must not queue ahead of wallet/app reads.
               background: true,
               ...(method === 'eth_getLogs' ? { profile: LOG_SCAN_PROFILE } : {}),
             });
       controller.signal.throwIfAborted();
-      // Sent, but unconfirmed (a lost reply, an ambiguous node error): Ant
-      // reconciles the signed transaction, as after Myotis's uncertain
-      // outcome. A refusal or a broadcast that sent nothing throws below.
+      // Sent, but unconfirmed (a lost reply, an ambiguous node error): its
+      // admission stays counted and is marked uncertain; Ant reports the
+      // write as failed with this reply's text, which the setup service
+      // takes as uncertain. A refusal or a broadcast that sent nothing throws below.
       if (method === 'eth_sendRawTransaction' && answer.outcome === 'uncertain') {
+        try {
+          admitted?.markUncertain?.();
+        } catch {
+          // Unmarked, it's still counted; only its confirmation is affected.
+        }
         fail(-32002, BROADCAST_UNCERTAIN);
         log.warn('[Ant chain] eth_sendRawTransaction outcome uncertain');
         return;

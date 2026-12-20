@@ -1459,6 +1459,13 @@ app.on('before-quit', async (event) => {
 
   event.preventDefault();
   isQuitting = true;
+  // At once, before any await: a Swarm purchase quoted, asked or about to be
+  // sent stops here, and nothing more goes out while the app winds down.
+  try {
+    require('./swarm/publish-setup-service').disposePublishSetupService();
+  } catch (err) {
+    log.warn('[App] Could not stop the Swarm purchase:', err?.message || err);
+  }
 
   const watchdog = setTimeout(() => {
     log.warn('[App] Shutdown watchdog fired; quitting with the wind-down unfinished');

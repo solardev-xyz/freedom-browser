@@ -106,9 +106,9 @@ change. **Top Up Credit** passes the chosen amount as
 `POST /v0/settlement/deposit?amount=<PLUR>` (priced first by
 `GET /v0/settlement/deposit?amount=<PLUR>`, whose `swapInputWei` the write
 sends as `maxXdaiWei`: Ant v0.5.80+, freedom-hq/ant#332, refuses a buy, extend
-or deposit without that cap); an older node would ignore
-`amount` and top up to its target, so the publish setup service checks `/node`'s
-`settlement` before sending one. On the pin bump to a release with #126, check
+or deposit without that cap); the publish setup service asks and writes only on
+Ant v0.5.80 or newer, read from `/health` before it asks and again right before
+the write. On the pin bump to a release with #126, check
 that the Nodes tab's switch stops saying "Not supported by this node version",
 flips without the node restarting, and that the deposit screen offers amounts.
 

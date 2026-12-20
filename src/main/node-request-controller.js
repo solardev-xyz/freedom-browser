@@ -34,6 +34,21 @@ const SERVICE_PROTOCOLS = Object.freeze({
   ipfs: Object.freeze({ transport: 'gateway', wireProtocol: 'Freedom IPFS native gateway' }),
 });
 
+// Ant writes that spend from the node's wallet: a postage batch's purchase,
+// top-up or dilution, staking, the chequebook, the wallet, a transaction's
+// resend or cancel, and antd's own storage and settlement routes. The Agent
+// never sends these through the generic request: the node pays only for what
+// the user approved in the approvals panel (Freedom's storage setup, which the
+// chain bridge also holds the node to), and an Agent sheet's approval is not
+// that.
+const WALLET_SPENDING_ROUTE =
+  /^\/(?:(?:stamps|stake|chequebook|wallet|transactions)|v0\/(?:storage\/(?:buy|extend)|settlement))(?:\/|$)/i;
+
+function isWalletSpendingWrite(service, request) {
+  if (service !== 'ant' || ['GET', 'HEAD'].includes(request.method)) return false;
+  return WALLET_SPENDING_ROUTE.test(String(request.path).split('?')[0]);
+}
+
 function minimumEffectForMethod(method) {
   if (method === 'GET' || method === 'HEAD') return EFFECTS.READ;
   if (method === 'DELETE') return EFFECTS.DESTRUCTIVE;
@@ -261,6 +276,12 @@ class NodeRequestController {
       );
     }
     if (input.service !== 'ipfs') this.#httpEndpointFor(input.service);
+    if (isWalletSpendingWrite(input.service, input.request)) {
+      throw new AutomationError(
+        ERROR_CODES.POLICY_DENIED,
+        "Ant writes that spend from the node's wallet are unavailable to node_request. Storage purchases, extensions and deposit top-ups go through swarm_storage, which the user approves in Freedom's approvals panel."
+      );
+    }
     const classification =
       typeof context.classifyEffect === 'function'
         ? await context.classifyEffect({
@@ -280,9 +301,7 @@ class NodeRequestController {
           })
         : unknownClassification('classifier_unavailable');
     const policy = decideEffectPolicy(classification, {
-      minimumEffect: input.service === 'ant' && !['GET', 'HEAD'].includes(input.request.method) &&
-        /^\/(?:stamps|stake|chequebook|wallet|transactions)(?:\/|$)/i.test(input.request.path.split('?')[0])
-        ? EFFECTS.FINANCIAL : minimumEffectForMethod(input.request.method),
+      minimumEffect: minimumEffectForMethod(input.request.method),
     });
     if (policy.decision === 'approval') {
       if (typeof context.requestApproval !== 'function') {

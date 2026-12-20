@@ -118,6 +118,14 @@ export function describeOperationTitle(operation) {
 }
 
 export function describeExecuting(operation) {
+  // Main asks the approvals panel before the node pays for anything
+  // (publish-setup-service.js): the decision is there, not here.
+  if (operation?.phase === 'approving') {
+    return {
+      title: 'Approve the Purchase',
+      text: 'Approve it in the approvals panel of the window where you chose it. Your Swarm node pays nothing until you do; rejecting it there, or Cancel here, cancels it.',
+    };
+  }
   if (operation?.phase === 'confirming') {
     return {
       title: 'Almost Ready',
@@ -199,11 +207,15 @@ export function describePublishCta(state, credit = null) {
     target,
   });
   const op = state.operation;
+  if (op?.phase === 'approving')
+    return cta('Approve the Purchase', 'Waiting for you in the approvals panel');
   if (op?.phase === 'executing') return cta('Buying Storage…', 'This takes about a minute');
   if (op?.phase === 'confirming') {
     return cta('Confirming Storage…', 'The network is confirming your storage');
   }
-  if (op?.phase === 'awaiting-funds' && op.quote) {
+  // The same rule as the pay step (publish-setup.js `payableQuote`): only a
+  // current quote the wallet is short of.
+  if (op?.phase === 'awaiting-funds' && op.quote?.sufficientFunds === false && /^[1-9]\d*$/.test(String(op.quote.xdaiToSendWei ?? ''))) {
     return cta('Waiting for Payment', `Send ${op.quote.send.display} xDAI to your node`);
   }
   // Storage that works outranks an earlier attempt that did not finish.

@@ -487,6 +487,27 @@ const TOOL_SPECS = Object.freeze([
     cancellable: true,
   },
   {
+    operation: OPERATIONS.SWARM_STORAGE,
+    label: 'Buy Swarm storage',
+    description:
+      "Buy, extend, or top up the Swarm storage Freedom's Ant node pays for, or check that purchase. Freedom quotes it and the user approves the exact amounts in Freedom's approvals panel before the node's wallet pays anything; a decline or cancel spends nothing. buy takes a planId (starter, advanced, plus) or a depth (19-28) and days; extend takes a batchId of the node's own batch and days and/or a larger depth; deposit takes amountPlur (1e16 PLUR = 1 xBZZ). status reports the current purchase. awaiting_funds means the node wallet needs xDAI first: tell the user. node_request cannot make these writes.",
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['buy', 'extend', 'deposit', 'status'] },
+        planId: { type: 'string', enum: ['starter', 'advanced', 'plus'] },
+        depth: { type: 'integer', minimum: 19, maximum: 28 },
+        days: { type: 'integer', minimum: 0, maximum: 3650 },
+        batchId: { type: 'string', pattern: '^(0x)?[a-fA-F0-9]{64}$' },
+        amountPlur: { type: 'string', pattern: '^[1-9][0-9]{0,30}$' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    tabMode: 'none',
+    cancellable: true,
+  },
+  {
     operation: OPERATIONS.SWARM_PUBLICATION_STATUS,
     label: 'Check Swarm publication',
     description:
@@ -686,7 +707,8 @@ async function executeCancellable(controller, operation, input, signal, executio
     operation === OPERATIONS.WALLET_TRANSFER ||
     operation === OPERATIONS.NODE_REQUEST ||
     operation === OPERATIONS.NODE_LIFECYCLE ||
-    operation === OPERATIONS.SWARM_PUBLISH
+    operation === OPERATIONS.SWARM_PUBLISH ||
+    operation === OPERATIONS.SWARM_STORAGE
   ) {
     return controller.execute(operation, input, { ...execution, signal });
   }

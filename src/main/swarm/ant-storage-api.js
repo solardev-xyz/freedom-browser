@@ -121,6 +121,15 @@ function nodeBackend(transport) {
   return require('./bzz-protocol').antBackend(transport);
 }
 
+/** The URL of the node a call would go to now, or null (a write binds to it: `expectUrl`). */
+function currentNodeUrl() {
+  try {
+    return hasNodeUrl() ? nodeBackend({}).url || null : null;
+  } catch {
+    return null;
+  }
+}
+
 /** `endpoint` with `query`'s set members, the path `request()` joins to the node's root. */
 function buildPath(endpoint, query) {
   const params = new URLSearchParams();
@@ -285,22 +294,34 @@ async function antGet(endpoint, { headers, signal } = {}) {
 async function antRequest(
   method,
   endpoint,
-  { query, body, headers, timeoutMs = READ_TIMEOUT_MS, fetchImpl } = {}
+  { query, body, headers, timeoutMs = READ_TIMEOUT_MS, fetchImpl, signal: callerSignal, expectUrl } = {}
 ) {
   const notSent = { ok: false, status: 0, data: null, message: null, notSent: true };
   if (!hasNodeUrl()) return notSent;
+  // Stopped by its caller before it went (the window that chose a purchase
+  // closed): nothing is sent.
+  if (callerSignal?.aborted) return notSent;
 
   const signal = AbortSignal.timeout(timeoutMs);
   let response;
   let text;
   try {
     const backend = nodeBackend(fetchImpl ? { fetchImpl } : {});
-    // The node went away since: nothing goes.
+    // The node went away since, or another one answers now than the caller
+    // checked (`expectUrl`): nothing goes.
     if (!backend.url) return notSent;
+    if (expectUrl !== undefined && backend.url !== expectUrl) return notSent;
+    if (callerSignal?.aborted) return notSent;
+    // The caller's stop reaches the transport as `beforeDial`: it stops a
+    // remote write while its session is prepared, and nothing after its
+    // request is made (bzz-protocol.js dialWrite). A request already made,
+    // on any node, runs to its answer: the node goes on with it (a buy's
+    // swap, then its batch), and its answer is still read.
     response = await backend.request({
       path: buildPath(endpoint, query),
       method,
       signal,
+      ...(callerSignal && { beforeDial: callerSignal }),
       // The call's timeout bounds it; the transport sets no deadline of its own.
       headersTimeoutMs: null,
       ...(body === undefined
@@ -348,6 +369,9 @@ const getHealth = (opts) => antRequest('GET', '/health', opts);
 const getNode = (opts) => antRequest('GET', '/node', opts);
 const getReadiness = (opts) => antRequest('GET', '/readiness', opts);
 const getStamps = (opts) => antRequest('GET', '/stamps', opts);
+// A batch as the chain has it (Bee's `/batches/{id}`): its depth there, which
+// the node's own list may not show yet after an unconfirmed resize.
+const getChainBatch = (batchId, opts) => antRequest('GET', `/batches/${batchId}`, opts);
 const getAddresses = (opts) => antRequest('GET', '/addresses', opts);
 const getWallet = (opts) => antRequest('GET', '/wallet', opts);
 const getChequebookAddress = (opts) => antRequest('GET', '/chequebook/address', opts);
@@ -411,9 +435,9 @@ function getSettlementDeposit({ amountPlur, ...opts } = {}) {
 
 /**
  * Top the chequebook deposit up to the node's target, or, with `amountPlur`
- * (a PLUR integer string), deposit that much more whatever the target. Only
- * Ant releases with freedom-hq/ant#126 read `amount`; an older one ignores it
- * and tops up to its target, so callers check `/node`'s `settlement` first.
+ * (a PLUR integer string), deposit that much more whatever the target,
+ * swapping no more than `maxXdaiWei`. The publish setup service sends it only
+ * to Ant v0.5.80 or newer (freedom-hq/ant#332), which reads both.
  */
 function topUpSettlementDeposit({ amountPlur, maxXdaiWei } = {}, opts = {}) {
   return antRequest('POST', '/v0/settlement/deposit', {
@@ -567,12 +591,14 @@ function describeAntError(res, action = 'The request') {
 
 module.exports = {
   antRequest,
+  currentNodeUrl,
   antGet,
   readBody,
   getHealth,
   getNode,
   getReadiness,
   getStamps,
+  getChainBatch,
   getAddresses,
   getWallet,
   getChequebookAddress,

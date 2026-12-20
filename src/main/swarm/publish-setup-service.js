@@ -22,6 +22,13 @@
  *     first quote with `sufficientFunds` fires the write route exactly once.
  *     It lives here rather than in a window, so closing the screen does not
  *     drop it.
+ *   - The approval of what it spends. The sidebar only chooses the
+ *     operation: the node is told to pay only once the user approves it in
+ *     the approvals panel of the window that chose it (freedom-core design
+ *     0011; wallet-approvals.js `confirmStorage`), with main's record of
+ *     the purchase from the node's first price. A later price that would
+ *     take more xDAI or xBZZ than was approved asks again; a rejection drops
+ *     the operation, and nothing is spent.
  *   - The node restart the user can ask for to recover a failed or stuck
  *     node: one restart, from main, instead of one per chrome window.
  *
@@ -128,11 +135,75 @@ const REDISCOVERY_SLOW_MS = 2 * 60_000;
 const SCAN_STALL_MAX_MS = 30 * 60_000;
 
 const QUOTING_PHASES = new Set(['quoting', 'awaiting-funds']);
+// While the approvals panel asks the user to approve what the next write
+// spends: no quotes run, and nothing is written.
+const APPROVING_PHASE = 'approving';
+// The phases a payment from the Freedom wallet can be followed in.
+const TRACKING_PHASES = new Set([...QUOTING_PHASES, APPROVING_PHASE]);
 // The surface name the chrome's setup screen watches under (publish-setup.js).
 const SETUP_SCREEN_SURFACE = 'publish-setup';
 
+// An RPC's refusal of a send, before anything went out.
+const SEND_REFUSED = /insufficient funds|nonce too low|replacement transaction underpriced|already known|intrinsic gas too low|gas required exceeds|exceeds block gas limit/i;
+const RESIZE_FAILED_AFTER_TOPUP_MESSAGE =
+  "The top-up went through, but making the storage bigger failed, so its size didn't change. Check the batch in Storage before paying again.";
+const RESIZE_UNCONFIRMED_MESSAGE =
+  "The top-up went through. Making the storage bigger may still go through, but it wasn't confirmed. Storage may show the old size for a while, even after a restart: check the batch again later before paying again.";
+const REGISTRATION_FAILED_MESSAGE =
+  "The payment went through, but your Swarm node couldn't save the new storage. Restart the node and let it find your storage before you buy again.";
 const UNCERTAIN_MESSAGE =
-  'Gnosis Chain did not confirm the transaction in time. It may still go through, so check your storage in a minute before you try again.';
+  "Gnosis Chain didn't confirm the payment, so it may still go through. Your Swarm node may not list it by itself, and an empty list while it is pending proves nothing: restart the node and let it finish looking for your storage before you buy again.";
+
+const APPROVAL_LIMITED_MESSAGE =
+  'Too many approvals are waiting in the approvals panel. Answer them, then try again.';
+const APPROVAL_FAILED_MESSAGE = 'Freedom could not ask you to approve this purchase. Try again.';
+const NOT_APPROVED_MESSAGE = 'Freedom has no approval for this purchase. Try again.';
+const UNREADABLE_PRICE_MESSAGE = 'The Swarm node returned a price Freedom could not read.';
+const OWNER_GONE_MESSAGE =
+  'The window where you chose this purchase closed before Freedom sent it. Nothing was spent.';
+const OWNER_GONE_AFTER_WRITE_MESSAGE =
+  'The window where you chose this purchase closed while Freedom was trying it again, so it stopped. The first attempt may already have swapped xDAI for xBZZ or paid network fees: check your Swarm node wallet before buying again.';
+/** Why a purchase stopped when its window closed: nothing sent, or a retry stopped after a write. */
+function ownerGoneMessage(op) {
+  return op?.dispatched ? OWNER_GONE_AFTER_WRITE_MESSAGE : OWNER_GONE_MESSAGE;
+}
+const BRIDGE_UNCERTAIN = /Broadcast outcome uncertain; reconcile the signed transaction/;
+const BRIDGE_UNCERTAIN_STORAGE_MESSAGE =
+  "The payment may have gone through, but it wasn't confirmed, and your Swarm node doesn't list storage from an unconfirmed payment by itself. Restart the node and let it finish looking for your storage before you buy again.";
+const DEPOSIT_UNCONFIRMED_MESSAGE =
+  "Freedom couldn't confirm the top-up: a transfer of that amount may have reached your chequebook. Check its deposit before topping up again.";
+const BATCH_CHANGED_MESSAGE =
+  "This storage is no longer one of your Swarm node's batches as it was, so Freedom didn't pay for it.";
+const LIST_UNREADABLE_MESSAGE =
+  "Freedom couldn't read your Swarm node's storage right before paying, so it didn't pay.";
+/** `message`, and what an earlier attempt of the same purchase may have spent, or that nothing was. */
+function withEarlierAttempt(op, message) {
+  return op?.dispatched
+    ? `${message} An earlier attempt may already have swapped xDAI for xBZZ or paid network fees: check your Swarm node wallet before buying again.`
+    : `${message} Nothing was spent.`;
+}
+const LEGACY_NODE_MESSAGE =
+  "This Swarm node can't hold a purchase to the price you approve. Freedom buys storage and tops up the deposit only on Ant 0.5.80 or newer.";
+const PAYER_CHANGED_MESSAGE =
+  'The Swarm node or its wallet changed since you approved this purchase, so Freedom stopped it.';
+const VERSION_UNREADABLE_MESSAGE =
+  "Freedom couldn't reach your Swarm node right before sending, so it stopped.";
+const PAYER_UNREADABLE_MESSAGE =
+  "Freedom couldn't confirm which wallet would pay right before sending, so it stopped.";
+
+/** Whether a node's `/health` version holds a write to the swap cap Freedom passes (Ant v0.5.80+, freedom-hq/ant#332). */
+function supportsCappedSpends(version) {
+  const match = typeof version === 'string' ? /^antd\/v?(\d+)\.(\d+)\.(\d+)/.exec(version.trim()) : null;
+  if (!match) return false;
+  const [major, minor, patch] = match.slice(1).map(Number);
+  return major > 0 || minor > 5 || (minor === 5 && patch >= 80);
+}
+
+function noWindowMessage(priceRose) {
+  return priceRose
+    ? 'The price went up, and the window you chose this purchase in has closed, so nobody can approve the new price. Choose it again.'
+    : 'The window you chose this purchase in has closed, so nobody can approve it. Choose it again.';
+}
 
 const REJECTED_BATCH_MESSAGE =
   'Your storage was bought, but the Swarm network did not accept it, so it cannot be used to publish. Restarting the node can help; otherwise pick a plan again.';
@@ -141,14 +212,22 @@ const REJECTED_BATCH_MESSAGE =
 // moves value was sent is tried again on its own (#992), up to this often,
 // this long apart.
 const TRANSIENT_RETRY_MS = 15_000;
+// How long a finished buy's approved deposit stays open to Ant's settlement,
+// which it schedules apart from the buy's answer.
+const SETTLEMENT_GRACE_MS = 120_000;
+// How long before a top-up was chosen a refill of Ant's own may still be on
+// its way (its receipt wait), and so explain the deposit's growth.
+const RECENT_REFILL_MS = 10 * 60_000;
 const MAX_TRANSIENT_RETRIES = 2;
 
 // antd names the funding step that failed, then why: `<step>: <cause>`
 // (freedom-hq/ant crates/ant-chain/src/funding.rs, and ant-gateway's
 // chainreader.rs for `read batch`). These are the steps each operation runs
 // before anything that moves value is sent, as of Ant v0.5.80: reads, and
-// the approval, which only sets an allowance, so sending it again is
-// harmless. A read can also come after the payment: a deposit reads its
+// the approval, which only sets an allowance. The approval comes after the
+// swap, though: on the bundled node the chain bridge counts a swap already
+// sent against the same budget, so a retry can't swap twice; an external
+// node isn't seen, so a drop at the approval there is not retried. A read can also come after the payment: a deposit reads its
 // chequebook and the swap price again once it has transferred, so neither
 // is listed for it. `check the capped swap` (freedom-hq/ant#332, v0.5.80) is
 // the dry run of a swap capped at the quote, after the swap helper's deploy
@@ -212,6 +291,10 @@ const SWAP_STEPS = Object.freeze(['prepare swap', 'swap xDAI for xBZZ']);
 // antd sent the transaction but cannot say it was mined (ant-chain's
 // TxError): it may still go through.
 const SENT_NOT_CONFIRMED = Object.freeze([
+  // Freedom's chain bridge: a broadcast that may have been sent
+  // (ant-chain-bridge.js BROADCAST_UNCERTAIN), which Ant v0.5.81 passes on
+  // in a 502 without polling for its receipt.
+  /Broadcast outcome uncertain; reconcile the signed transaction/,
   // TxError::Timeout up to Ant v0.5.79.
   /^(?:rpc: )?transaction never mined\b/,
   // TxError::Timeout since v0.5.80 (freedom-hq/ant#343), which also counts a
@@ -275,11 +358,7 @@ const PLUR_PER_BZZ = 10n ** 16n;
 const MIN_DEPOSIT_AMOUNT_PLUR = PLUR_PER_BZZ / 1000n;
 const MAX_DEPOSIT_AMOUNT_PLUR = 10n * PLUR_PER_BZZ;
 
-const WALLET_GREW_MESSAGE =
-  'Your node wallet now holds more xDAI than when you chose this top-up, and the node pays from it first. Choose the amount again to go ahead.';
 
-const OLD_NODE_DEPOSIT_AMOUNT_MESSAGE =
-  'This Swarm node can only top its deposit up to its default target. A newer Ant adds any amount.';
 
 function toBigInt(value) {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'bigint') {
@@ -347,7 +426,7 @@ function normalizeSwarmMode(mode) {
  * user is asked to pay, `price` the all-in cost at the node's current
  * balances; both rounded up to the cent. Returns null for a malformed body.
  */
-function normalizeQuote(data, kind) {
+function normalizeQuote(data, kind, { depositPlur: chosenDepositPlur = null } = {}) {
   if (!data || typeof data !== 'object' || typeof data.sufficientFunds !== 'boolean') return null;
   if (!isAddress(data.walletAddress)) return null;
   const send = roundUpToCent(data.xdaiToSendWei);
@@ -362,9 +441,23 @@ function normalizeQuote(data, kind) {
   // The write's `maxXdaiWei` (freedom-hq/ant#332, Ant v0.5.80+): the most
   // xDAI the node may swap for this quote. A release without the cap sends
   // none and ignores it on the write.
+  // Every figure the approval binds, read strictly: missing is not zero,
+  // and the swap plus the gas reserve must make the total.
   const swapInputWei = readSwapInputWei(data);
-  if (swapInputWei === undefined) return null;
-  const depositPlur = kind === 'deposit' ? data.shortfallPlur : data.settlementDepositPlur;
+  if (swapInputWei === undefined || swapInputWei === null) return null;
+  const amount = (value) => (typeof value === 'string' && /^\d{1,78}$/.test(value) ? value : null);
+  const gasReserveWei = amount(data.gasReserveWei);
+  const xdaiRequiredWei = amount(data.xdaiRequiredWei);
+  if (gasReserveWei === null || xdaiRequiredWei === null) return null;
+  if (BigInt(swapInputWei) + BigInt(gasReserveWei) !== BigInt(xdaiRequiredWei)) return null;
+  // A chosen-amount deposit (freedom-hq/ant#126, priced for that amount by
+  // Ant v0.5.80+'s `?amount=` read) deposits the amount chosen; a target
+  // top-up deposits the node's shortfall.
+  const depositPlur =
+    chosenDepositPlur ?? amount(kind === 'deposit' ? data.shortfallPlur : data.settlementDepositPlur);
+  if (depositPlur === null) return null;
+  const planCostPlur = kind === 'deposit' ? null : amount(data.planCostPlur);
+  if (kind !== 'deposit' && (planCostPlur === null || BigInt(planCostPlur) === 0n)) return null;
   return {
     depth: Number.isInteger(data.depth) ? data.depth : null,
     days: Number.isInteger(data.days) ? data.days : null,
@@ -376,6 +469,14 @@ function normalizeQuote(data, kind) {
     send,
     price,
     depositXbzz: toBigInt(depositPlur) > 0n ? formatUnits(depositPlur, 16) : null,
+    // Raw, for the approval's record and the chain bridge's budget: what the
+    // storage itself costs in xBZZ (Ant's `planCostPlur`), the chequebook
+    // deposit it adds, the swap's cap and the gas reserve (their sum is
+    // `xdaiRequiredWei`).
+    planCostPlur,
+    depositPlur,
+    gasReserveWei,
+    xdaiRequiredWei,
     sufficientFunds: data.sufficientFunds,
   };
 }
@@ -388,26 +489,6 @@ function readSwapInputWei(data) {
   if (data?.swapInputWei === undefined) return null;
   const value = data.swapInputWei;
   return typeof value === 'string' && /^\d{1,78}$/.test(value) ? value : undefined;
-}
-
-/**
- * The pay step's quote for an amount deposit, from the shortfall the node
- * reported (parseXdaiShortfall) and the wallet the last deposit read saw.
- */
-function amountQuote(op, shortWei) {
-  return {
-    depth: null,
-    days: null,
-    amountPerChunk: null,
-    walletAddress: op.walletAddress,
-    walletXdai: formatUnits(op.walletXdaiWei ?? 0n, 18),
-    xdaiToSendWei: shortWei.toString(),
-    swapInputWei: null,
-    send: roundUpToCent(shortWei),
-    price: null,
-    depositXbzz: formatUnits(op.params.amountPlur, 16),
-    sufficientFunds: false,
-  };
 }
 
 /**
@@ -570,18 +651,6 @@ function isShortOfXdai(res) {
   return res?.status === 400 && /(not enough|insufficient) xDAI/i.test(res.message || '');
 }
 
-/**
- * The xDAI (wei) a refused write says the node wallet is short of: antd's
- * `not enough xDAI: send 0.1201 more xDAI to your account, then try again`,
- * rounded up to 4 places by the node. Null when the message has no figure.
- */
-function parseXdaiShortfall(message) {
-  const match = /send (\d+)(?:\.(\d{1,18}))? more xDAI/i.exec(message || '');
-  if (!match) return null;
-  const wei = BigInt(match[1]) * 10n ** 18n + BigInt((match[2] || '').padEnd(18, '0') || '0');
-  return wei > 0n ? wei : null;
-}
-
 /** A deposit amount from the renderer: a PLUR integer string within range. */
 function parseDepositAmount(value) {
   if (typeof value !== 'string' || !/^[1-9]\d{0,30}$/.test(value)) return null;
@@ -610,8 +679,10 @@ function parseRequest(request) {
       return { error: 'Invalid duration.' };
     }
     const depth = request.depth == null ? null : request.depth;
-    if (depth !== null && (!Number.isInteger(depth) || depth < 17 || depth > 255)) {
-      return { error: 'Invalid size.' };
+    // A resize only to a size Freedom offers (SIZES), so the panel can say
+    // what it becomes.
+    if (depth !== null && !SIZES.some((size) => size.depth === depth)) {
+      return { error: 'Choose a size from the list.' };
     }
     if (days === 0 && depth === null) return { error: 'Choose how long or how big to make it.' };
     return { kind, request: { kind, batchId, days, depth }, params: { batchId, days, depth } };
@@ -620,17 +691,7 @@ function parseRequest(request) {
     if (request.amountPlur == null) return { kind, request: { kind }, params: {} };
     const amountPlur = parseDepositAmount(request.amountPlur);
     if (!amountPlur) return { error: 'Choose an amount between 0.001 and 10 xBZZ.' };
-    // The node wallet's xDAI the deposit screen showed when the user chose
-    // this: the most the node may swap before Freedom has a price for it.
-    const spend = request.walletXdaiWei == null ? '0' : request.walletXdaiWei;
-    if (typeof spend !== 'string' || !/^(0|[1-9]\d{0,40})$/.test(spend)) {
-      return { error: 'Invalid wallet balance.' };
-    }
-    return {
-      kind,
-      request: { kind, amountPlur, walletXdaiWei: spend },
-      params: { amountPlur, walletSpendCapWei: BigInt(spend) },
-    };
+    return { kind, request: { kind, amountPlur }, params: { amountPlur } };
   }
   return { error: 'Unknown operation.' };
 }
@@ -662,6 +723,14 @@ function createPublishSetupService({
   getNodeStartedAt = null,
   publish = () => {},
   now = () => Date.now(),
+  // Asks the approvals panel to approve what a write spends
+  // (wallet-approvals.js `confirmStorage`): `{ approved: true }` only on
+  // the user's approval there.
+  askSpend = (request) =>
+    require('../approvals/wallet-approvals').getWalletApprovals().confirmStorage(request),
+  // The chain bridge's budgets (node-spend-policy.js): what an approved
+  // operation may broadcast from the bundled node's wallet.
+  spendPolicy = { open: () => {}, pause: () => {}, close: () => {} },
 } = {}) {
   let node = readNode();
   let runningSince = node.status === 'running' ? now() : null;
@@ -1215,6 +1284,19 @@ function createPublishSetupService({
   function handleNodeStatus() {
     const previous = node.status;
     node = readNode();
+    // Spending is approved for the node process that approved it: when that
+    // process goes (stopped, exited, replaced), its spending ends whatever the
+    // phase (writing, confirming, settling). A missed health check on the
+    // same process changes nothing: its purchase and counters carry on.
+    const spawn = currentSpawn();
+    if (spawn !== lastSpawn) {
+      lastSpawn = spawn;
+      retireSettlements();
+      if (operation && ['executing', 'confirming'].includes(operation.phase)) {
+        operation.settled = true;
+        spendPolicy.close(operation.id);
+      }
+    }
     if (node.status === 'running' && previous !== 'running') {
       runningSince = now();
       nodeRun += 1;
@@ -1267,13 +1349,10 @@ function createPublishSetupService({
     return api.getStorageQuote({ depth: op.params.depth, days: op.params.days });
   }
 
-  function writeOperation(op) {
-    // An amount deposit is priced by its own deposit read (amountSwapInputWei,
-    // requoteAmountDeposit), not by the pay step's quote.
-    const maxXdaiWei =
-      (op.params.amountPlur ? op.amountSwapInputWei : op.quote?.swapInputWei) ?? undefined;
+  function writeOperation(op, opts = {}) {
+    const maxXdaiWei = op.quote?.swapInputWei ?? undefined;
     if (op.kind === 'deposit') {
-      return api.topUpSettlementDeposit({ amountPlur: op.params.amountPlur, maxXdaiWei });
+      return api.topUpSettlementDeposit({ amountPlur: op.params.amountPlur, maxXdaiWei }, opts);
     }
     if (op.kind === 'extend') {
       return api.extendStorage({
@@ -1281,14 +1360,14 @@ function createPublishSetupService({
         amountPerChunk: op.quote.amountPerChunk,
         depth: op.params.depth ?? undefined,
         maxXdaiWei,
-      });
+      }, opts);
     }
     return api.buyStorage({
       depth: op.params.depth,
       amountPerChunk: op.quote.amountPerChunk,
       immutable: op.params.immutable,
       maxXdaiWei,
-    });
+    }, opts);
   }
 
   function isPermanentQuoteFailure(res) {
@@ -1300,7 +1379,45 @@ function createPublishSetupService({
     );
   }
 
+  // How each recent operation ended, by id, for a caller that polls it
+  // (agent/swarm-storage-controller.js): a result dismissed from the screen,
+  // or replaced by another purchase, is not mistaken for a rejection.
+  const outcomes = new Map();
+  const endListeners = new Set();
+  function recordOutcome(op, phase = op.phase) {
+    const ended = { ...publicOperation(op), phase };
+    outcomes.set(op.id, ended);
+    while (outcomes.size > 16) outcomes.delete(outcomes.keys().next().value);
+    for (const listener of endListeners) {
+      try {
+        listener({ ...ended });
+      } catch (err) {
+        log.warn(`[PublishSetup] an operation's end listener failed: ${err?.message || err}`);
+      }
+    }
+  }
+
+  /** Call `listener(outcome)` as each operation ends (done, failed, cancelled). */
+  function onOperationEnd(listener) {
+    endListeners.add(listener);
+    return () => endListeners.delete(listener);
+  }
+
+  /** How operation `opId` ended (done, failed or cancelled), or null. */
+  function outcomeOf(opId) {
+    const ended = outcomes.get(opId);
+    return ended ? { ...ended } : null;
+  }
+
   function finishOperation(current, result) {
+    // The operation's budget ends here. A buy's chequebook deposit is settled
+    // by Ant apart from its answer (antd schedules settlement), so only what
+    // is left of the approved deposit and fees stays approved, for this node
+    // run and its chequebook, until it settles, expires, the node stops or
+    // restarts, or Freedom shuts down (openSettlement); dismissing the result
+    // or arming another purchase doesn't retire it.
+    if (current.kind === 'buy') toSettlement(current);
+    else spendPolicy.close(current.id);
     clearQuoteTimer();
     stopTxPoll();
     stopConfirmPoll();
@@ -1308,11 +1425,70 @@ function createPublishSetupService({
     current.result = result;
     current.notice = null;
     current.error = null;
+    recordOutcome(current);
     emit();
     void refresh({ withAccount: true });
   }
 
+  // The node process the bridge serves now: its spawn time, or, with no
+  // spawn reported (an external node, a test), the node's running state.
+  function currentSpawn() {
+    const spawned = getNodeStartedAt?.() ?? null;
+    if (spawned !== null) return spawned;
+    // Up through a missed health check ('error'); gone when stopped.
+    return node.status === 'running' || node.status === 'error' ? 'up' : null;
+  }
+  // The process the node ran as when this service started.
+  let lastSpawn = currentSpawn();
+
+  // Finished buys' settlement budgets, by id: retired on settlement (the
+  // policy), expiry, a node stop or restart, and shutdown.
+  const settlements = new Map();
+
+  /**
+   * A buy's write budget ends; what is left of its deposit and fees becomes
+   * a settlement budget, once, and only for the node run that approved it
+   * and while Freedom runs.
+   */
+  function toSettlement(op) {
+    if (op.settled) return;
+    op.settled = true;
+    const spentSoFar = spendPolicy.spent?.(op.id) ?? null;
+    spendPolicy.close(op.id);
+    if (disposed || !op.approval || op.approval.depositPlur <= 0n) return;
+    // Only for the process that approved it.
+    if (op.approvalSpawn !== currentSpawn()) return;
+    openSettlement(op, spentSoFar);
+  }
+
+  function openSettlement(op, spentSoFar) {
+    if (typeof spendPolicy.openSettlement !== 'function' || !spentSoFar) return;
+    const remainingDeposit = op.approval.depositPlur - (spentSoFar?.depositPlur ?? 0n);
+    const remainingGas = op.approval.gasWei - (spentSoFar?.gasWei ?? 0n);
+    if (remainingDeposit <= 0n || remainingGas <= 0n) return;
+    const id = `settle:${op.id}`;
+    const chequebook = account?.chequebook?.address && isAddress(account.chequebook.address) ? account.chequebook.address : null;
+    spendPolicy.openSettlement(id, { wallet: op.approval.wallet, chequebook, depositPlur: remainingDeposit, gasWei: remainingGas });
+    const timer = setTimeout(() => retireSettlement(id), SETTLEMENT_GRACE_MS);
+    timer.unref?.();
+    settlements.set(id, { timer, run: nodeRun });
+  }
+
+  function retireSettlement(id) {
+    const entry = settlements.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    settlements.delete(id);
+    spendPolicy.close(id);
+  }
+
+  /** The node stopped or restarted, or Freedom is shutting down: no settlement is approved any more. */
+  function retireSettlements() {
+    for (const id of [...settlements.keys()]) retireSettlement(id);
+  }
+
   function failOperation(current, message, { uncertain = false } = {}) {
+    spendPolicy.close(current.id);
     clearQuoteTimer();
     stopTxPoll();
     stopConfirmPoll();
@@ -1320,6 +1496,7 @@ function createPublishSetupService({
     current.error = message;
     current.notice = null;
     current.uncertain = uncertain;
+    recordOutcome(current);
     emit();
     void refresh({ withAccount: true });
   }
@@ -1374,13 +1551,240 @@ function createPublishSetupService({
     void pollConfirm(current, now() + CONFIRM_TIMEOUT_MS);
   }
 
+  // ---------------------------------------------------------------------------
+  // The approval of what a write spends
+  // ---------------------------------------------------------------------------
+
+  /**
+   * What the operation's next write may spend, from main's last price, as
+   * separate ceilings the approval binds and the chain bridge enforces
+   * (node-spend-policy.js): the swap's xDAI cap (`swapXdaiWei`), the gas
+   * reserve (`gasWei`), the storage's xBZZ (`storagePlur`), the deposit's
+   * xBZZ (`depositPlur`) and, for a batch, the per-chunk balance; `xdaiWei`
+   * is the swap plus the reserve, as shown. It names who pays and where:
+   * the node wallet, the chain, the node run and registry, the chequebook.
+   * Raw wei and PLUR throughout. Null while main has no full price.
+   */
+  function spendRecord(op) {
+    const identity = { chainId: GNOSIS_CHAIN_ID, nodeRun, registryMode: node.registryMode };
+    const quote = op.quote;
+    if (!quote || quote.xdaiRequiredWei == null || quote.gasReserveWei == null || !isAddress(quote.walletAddress)) return null;
+    return {
+      ...identity,
+      wallet: quote.walletAddress.toLowerCase(),
+      chequebook: op.kind === 'deposit' ? (op.chequebook ?? null) : null,
+      xdaiWei: BigInt(quote.xdaiRequiredWei),
+      swapXdaiWei: BigInt(quote.swapInputWei),
+      gasWei: BigInt(quote.gasReserveWei),
+      storagePlur: quote.planCostPlur == null ? 0n : BigInt(quote.planCostPlur),
+      depositPlur: BigInt(quote.depositPlur),
+      amountPerChunk: quote.amountPerChunk == null ? null : BigInt(quote.amountPerChunk),
+    };
+  }
+
+  const CEILINGS = ['swapXdaiWei', 'gasWei', 'storagePlur', 'depositPlur'];
+  const IDENTITY = ['wallet', 'chainId', 'nodeRun', 'registryMode', 'chequebook'];
+
+  /**
+   * Whether `approval` covers `record`: the same payer, chain, node run and
+   * destination, and no component above its own approved ceiling.
+   */
+  function covers(approval, record) {
+    if (!approval || !record) return false;
+    if (IDENTITY.some((name) => approval[name] !== record[name])) return false;
+    if (CEILINGS.some((name) => record[name] > approval[name])) return false;
+    if (record.amountPerChunk !== null) {
+      if (approval.amountPerChunk === null || record.amountPerChunk > approval.amountPerChunk) return false;
+    }
+    return true;
+  }
+
+  /** The chain bridge's budget for an approved record (node-spend-policy.js `open`). */
+  function budgetOf(op, record) {
+    const batch =
+      op.kind === 'buy'
+        ? { action: 'buy', depth: op.params.depth, newDepth: null, perChunk: record.amountPerChunk, batchId: null, immutable: op.params.immutable }
+        : op.kind === 'extend'
+          ? {
+              action: 'extend',
+              depth: op.batchDepth,
+              newDepth: op.params.depth ?? null,
+              perChunk: record.amountPerChunk,
+              batchId: op.params.batchId,
+              immutable: null,
+            }
+          : null;
+    const { wallet, chequebook, swapXdaiWei, gasWei, storagePlur, depositPlur } = record;
+    // A chosen amount is deposited as one transfer of exactly that amount
+    // (Ant adds it whatever the target): the bridge lets no other transfer
+    // take that budget, Ant's own refill of a different amount included. A
+    // refill of the same amount can't be told apart; the outcome then needs
+    // the deposit's own growth to count as added.
+    const exactDeposit = op.kind === 'deposit' && Boolean(op.params.amountPlur);
+    return { wallet, chequebook, swapXdaiWei, gasWei, storagePlur, depositPlur, batch, exactDeposit };
+  }
+
+  /** A batch's usable size at `depth`, in bytes, or null. */
+  function sizeOf(depth) {
+    if (depth == null) return null;
+    const bytes = usableBytesForDepth(depth);
+    return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null;
+  }
+
+  /** The approval's view, wallet-approvals.js `confirmStorage`'s request. */
+  function spendRequest(op, record) {
+    const { kind, params, quote } = op;
+    let toSend = null;
+    // A payment on its way isn't money still needed.
+    if (op.fundingTx?.status !== 'pending' && quote && !quote.sufficientFunds && toBigInt(quote.xdaiToSendWei) > 0n) {
+      toSend = toBigInt(quote.xdaiToSendWei).toString();
+    }
+    const depth = kind === 'buy' ? params.depth : kind === 'extend' ? params.depth : null;
+    return {
+      action: kind,
+      wallet: quote.walletAddress,
+      chainId: GNOSIS_CHAIN_ID,
+      cost: record.swapXdaiWei.toString(),
+      reserve: record.gasWei.toString(),
+      toSend,
+      price: kind === 'deposit' ? null : (quote?.planCostPlur ?? null),
+      deposit: record.depositPlur > 0n ? record.depositPlur.toString() : null,
+      size: sizeOf(depth),
+      days: kind === 'deposit' || !params.days ? null : params.days,
+      immutable: kind === 'buy' ? params.immutable : null,
+      batch: kind === 'extend' ? params.batchId : null,
+    };
+  }
+
+  /** The panel's ask for `op`, if one is open, withdrawn. */
+  function withdrawAsk(op) {
+    if (!op?.asking) return;
+    op.asking.abort();
+    op.asking = null;
+  }
+
+  /**
+   * Ask the approvals panel of the window that chose the operation to
+   * approve `record`, what its next write may spend, and on the approval
+   * go on with `next`. Nothing is quoted or written while it asks. A
+   * rejection drops the operation; a window that has closed, a full panel
+   * or a failure to ask fail it. Nothing is spent either way.
+   */
+  /**
+   * The node's `/health` version: the last probe's, or read now. `fresh`
+   * always reads it now (right before a write: the node may have changed
+   * release since the probe), and a failed read is no version.
+   */
+  async function nodeVersion({ fresh = false } = {}) {
+    if (!fresh && typeof probe?.version === 'string') return probe.version;
+    const res = await api.getHealth({ timeoutMs: PROBE_TIMEOUT_MS });
+    return res?.ok && typeof res?.data?.version === 'string' ? res.data.version : null;
+  }
+
+  async function askApproval(current, record, next) {
+    // Which node this is before anything is asked: one that holds the cap.
+    const epoch = current.fundingEpoch;
+    const version = await nodeVersion();
+    if (disposed || operation !== current || current.revoked) return;
+    // A payment confirmed while the version was read: this ask's price is
+    // superseded; the read the confirmation started asks instead.
+    if (current.fundingEpoch !== epoch || !QUOTING_PHASES.has(current.phase)) return;
+    if (!supportsCappedSpends(version)) {
+      failOperation(current, LEGACY_NODE_MESSAGE);
+      return;
+    }
+    if (current.revoked) return;
+    clearQuoteTimer();
+    const controller = new AbortController();
+    current.asking = controller;
+    current.phase = APPROVING_PHASE;
+    current.notice = null;
+    emit();
+    let answer = null;
+    try {
+      answer = await askSpend({
+        sender: current.sender,
+        signal: controller.signal,
+        ...spendRequest(current, record),
+      });
+    } catch (err) {
+      log.warn(
+        `[PublishSetup] could not ask to approve ${actionLabel(current.kind).toLowerCase()}: ${err?.message || err}`
+      );
+    } finally {
+      if (current.asking === controller) current.asking = null;
+    }
+    if (disposed || operation !== current || controller.signal.aborted || current.revoked) return;
+    if (answer?.approved === true) {
+      const priceRose = Boolean(current.approval);
+      // The chain bridge's budget opens only for the write itself (execute),
+      // so nothing Ant does on its own while this waits can spend it.
+      current.approval = record;
+      current.approvalSpawn = currentSpawn();
+      log.info(
+        `[PublishSetup] ${actionLabel(current.kind)} approved${priceRose ? ' at a higher price' : ''}`
+      );
+      next();
+      return;
+    }
+    if (answer?.code === 'USER_REJECTED') {
+      log.info(`[PublishSetup] ${actionLabel(current.kind)} rejected in the approvals panel`);
+      cancel(current.id);
+      return;
+    }
+    if (answer?.code === 'NO_WINDOW') {
+      failOperation(current, noWindowMessage(Boolean(current.approval)));
+      return;
+    }
+    failOperation(
+      current,
+      answer?.code === 'LIMIT_EXCEEDED' ? APPROVAL_LIMITED_MESSAGE : APPROVAL_FAILED_MESSAGE
+    );
+  }
+
+  /** Quote again at once, after an approval: the price shown may have aged while the user read it. */
+  function quoteAgain(current) {
+    current.phase = 'quoting';
+    emit();
+    void requote(current);
+  }
+
+  /**
+   * Whether the approval covers what the next write may spend now. When it
+   * doesn't, asks (askApproval, then `next`) and answers false; so does a
+   * price main can't read, which is quoted again.
+   */
+  async function approvedNow(current, next) {
+    const record = spendRecord(current);
+    if (covers(current.approval, record)) return true;
+    if (!record) {
+      current.notice = UNREADABLE_PRICE_MESSAGE;
+      emit();
+      scheduleQuote(current);
+      return false;
+    }
+    await askApproval(current, record, next);
+    return false;
+  }
+
   async function execute(current) {
     // Exactly once per quote that said the funds are there: a second quote
     // landing while this one runs finds `executed` set and leaves.
     if (current.executed) return;
+    // Never without the panel's approval of what this write spends. The
+    // paths here ask first (approvedNow), so this only refuses a bug.
+    if (!covers(current.approval, spendRecord(current))) {
+      failOperation(current, NOT_APPROVED_MESSAGE);
+      return;
+    }
     current.executed = true;
+    // The node this write is checked against, and must go to: a node
+    // switched or restarted during the reads below gets nothing.
+    const checkedRun = nodeRun;
+    const checkedUrl = typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : undefined;
+    // A payment still being tracked stays tracked: if this write goes back
+    // to a new price (a 409), its confirmation still reveals what is missing.
     clearQuoteTimer();
-    stopTxPoll();
     current.phase = 'executing';
     current.notice = null;
     current.error = null;
@@ -1390,52 +1794,241 @@ function createPublishSetupService({
     const before = current.kind === 'buy' ? await stampIds() : null;
     // Shutting down while the stamps were read: send nothing.
     if (disposed || operation !== current) return;
+    // Right before the write: the node that will pay is the one approved,
+    // and its wallet the approved payer, on a node that holds the cap.
+    const payer = await api.getAddresses({ timeoutMs: PROBE_TIMEOUT_MS });
+    const version = await nodeVersion({ fresh: true });
+    if (disposed || operation !== current) return;
+    if (current.revoked) {
+      failOperation(current, ownerGoneMessage(current));
+      return;
+    }
+    const payerWallet =
+      typeof payer?.data?.ethereum === 'string' ? payer.data.ethereum.toLowerCase() : null;
+    // A node that didn't answer is not an old release: each says what it
+    // is, and what an earlier attempt of the purchase may have spent.
+    if (version === null) {
+      failOperation(current, withEarlierAttempt(current, VERSION_UNREADABLE_MESSAGE));
+      return;
+    }
+    if (!supportsCappedSpends(version)) {
+      failOperation(current, current.dispatched ? withEarlierAttempt(current, LEGACY_NODE_MESSAGE) : LEGACY_NODE_MESSAGE);
+      return;
+    }
+    // A failed read is not a changed payer; either way, what an earlier
+    // attempt of this purchase may have spent is said, never "nothing".
+    if (!payer?.ok || !payerWallet) {
+      failOperation(current, withEarlierAttempt(current, PAYER_UNREADABLE_MESSAGE));
+      return;
+    }
+    if (payerWallet !== current.approval.wallet || !covers(current.approval, spendRecord(current))) {
+      failOperation(current, withEarlierAttempt(current, PAYER_CHANGED_MESSAGE));
+      return;
+    }
+    // An extension pays only for the batch the paying node lists now, at the
+    // depth the bridge checks it at.
+    if (current.kind === 'extend') {
+      const listed = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
+      if (disposed || operation !== current) return;
+      const batch = Array.isArray(listed?.data?.stamps)
+        ? listed.data.stamps.find((stamp) => normalizeBatchId(stamp?.batchID) === current.params.batchId)
+        : null;
+      if (current.revoked) {
+        failOperation(current, ownerGoneMessage(current));
+        return;
+      }
+      if (!listed?.ok) {
+        failOperation(current, withEarlierAttempt(current, LIST_UNREADABLE_MESSAGE));
+        return;
+      }
+      if (!batch || batch.depth !== current.batchDepth) {
+        failOperation(current, withEarlierAttempt(current, BATCH_CHANGED_MESSAGE));
+        return;
+      }
+    }
+    if (current.revoked) {
+      failOperation(current, ownerGoneMessage(current));
+      return;
+    }
+    if (nodeRun !== checkedRun || (checkedUrl !== undefined && api.currentNodeUrl() !== checkedUrl)) {
+      failOperation(current, withEarlierAttempt(current, PAYER_CHANGED_MESSAGE));
+      return;
+    }
+    spendPolicy.open(current.id, budgetOf(current, current.approval));
+    // A write reopened after a late 409 or 503 settles afresh.
+    current.settled = false;
     log.info(`[PublishSetup] ${actionLabel(current.kind)} (${JSON.stringify(current.request)})`);
-    const res = await writeOperation(current);
+    const res = await writeOperation(current, {
+      signal: current.ownerStop.signal,
+      ...(checkedUrl !== undefined ? { expectUrl: checkedUrl } : {}),
+    });
     if (operation !== current) return;
+    // Stopped before it reached the node: its window closed (a remote write
+    // the transport didn't dial says `refused`), or another node answers.
+    if (res?.notSent || (res?.refused === true && current.revoked)) {
+      // Stopped before it reached the node: its window closed, or another
+      // node answers now than the one checked.
+      spendPolicy.pause(current.id);
+      failOperation(current, current.revoked ? ownerGoneMessage(current) : withEarlierAttempt(current, PAYER_CHANGED_MESSAGE));
+      return;
+    }
+    current.dispatched = true;
 
     if (res.ok) {
       const batchId = normalizeBatchId(res.data?.batchID);
       log.info(
         `[PublishSetup] ${actionLabel(current.kind)} succeeded${batchId ? `: batch ${batchId}` : ''}`
       );
-      if (current.kind === 'buy' && batchId) confirmBatch(current, batchId);
-      else finishOperation(current, current.kind === 'deposit' ? { deposit: true } : { batchId });
+      if (current.kind === 'buy' && batchId) {
+        // Answered: the full write budget goes, and only what is left of its
+        // deposit and fees stays, for this node run, while the batch
+        // propagates and Ant settles.
+        toSettlement(current);
+        confirmBatch(current, batchId);
+      } else {
+        finishOperation(current, current.kind === 'deposit' ? { deposit: true } : { batchId });
+      }
       return;
     }
 
     const label = actionLabel(current.kind);
-    // An amount deposit's pay figure comes from the node's refusal when asked
-    // to pay: it refuses before sending anything when its wallet is short,
-    // naming what it lacks (see requoteAmountDeposit).
-    if (current.params.amountPlur && isShortOfXdai(res)) {
-      const short = parseXdaiShortfall(res.message);
-      if (short === null) {
+    // A chosen amount whose one transfer landed though the write failed: Ant's
+    // own refill of the same amount, admitted first while this write waited
+    // for the node's lock, took the approved budget, and the write's own
+    // transfer was refused. The chequebook holds the amount either way: say
+    // so, instead of a failure a retry would deposit again.
+    // Only a confirmed outcome says it was added: the deposit read again
+    // has grown by the amount since the price was read. A transfer that
+    // went out but can't be confirmed is reported as unknown, never as done
+    // and never retried blindly. (The bridge counts only a transfer that
+    // wasn't refused or left unsent.)
+    if (current.kind === 'deposit' && current.params.amountPlur && spendPolicy.spent?.(current.id)?.depositPlur === BigInt(current.params.amountPlur)) {
+      // Mined and reverted (or out of gas): the transfer itself failed,
+      // whatever the balance says now. Its gas stays counted.
+      if (/deposit transfer: (?:rpc: )?transaction (?:reverted|ran out of gas)\b/i.test(res.message || '')) {
         failOperation(current, antStorageApi.describeAntError(res, label));
         return;
       }
-      current.executed = false;
-      current.xdaiNeededWei = (current.walletXdaiWei ?? 0n) + short;
-      current.quote = amountQuote(current, short);
-      current.phase = 'awaiting-funds';
-      current.notice = null;
-      emit();
-      scheduleQuote(current);
+      const amount = BigInt(current.params.amountPlur);
+      const readRun = nodeRun;
+      const readUrl = typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : undefined;
+      const after = await api.getSettlementDeposit({ amountPlur: current.params.amountPlur });
+      if (disposed || operation !== current) return;
+      // The read must be the same node's, as it ran.
+      const sameNode = nodeRun === readRun && (readUrl === undefined || api.currentNodeUrl() === readUrl);
+      // Growth counts only from the approved wallet's approved chequebook,
+      // read as a number, with no refill of Ant's own admitted since the
+      // purchase was chosen (one could explain the growth instead).
+      const data = after?.ok ? after.data : null;
+      const matched =
+        sameNode &&
+        data &&
+        typeof data.walletAddress === 'string' &&
+        data.walletAddress.toLowerCase() === current.approval?.wallet &&
+        typeof data.chequebook === 'string' &&
+        data.chequebook.toLowerCase() === current.chequebook;
+      const nowPlur = matched ? toBigInt(data.depositPlur) : null;
+      // A refill of Ant's own still on its way when it was chosen counts too:
+      // admitted up to a while before, it may have landed since.
+      // A record that can't be read is unknown, not empty.
+      const refilled = typeof spendPolicy.refilledSince === 'function' ? spendPolicy.refilledSince(current.armedAt - RECENT_REFILL_MS) : 0n;
+      // A transfer that went out only uncertainly is never confirmed by a
+      // balance: another transfer could explain it.
+      const uncertainSend = spendPolicy.depositUncertain?.(current.id) === true;
+      const grown = nowPlur !== null && current.depositBefore != null ? nowPlur - current.depositBefore : null;
+      if (!uncertainSend && grown !== null && grown >= amount && refilled === 0n && refilled !== null) {
+        log.warn(`[PublishSetup] ${label}: the write failed, but the chequebook holds the chosen amount more: ${res.message}`);
+        finishOperation(current, { deposit: true });
+        return;
+      }
+      log.warn(`[PublishSetup] ${label}: a transfer of the chosen amount went out, unconfirmed: ${res.message}`);
+      failOperation(current, DEPOSIT_UNCONFIRMED_MESSAGE, { uncertain: true });
       return;
     }
-
+    // Paid already, whatever the status says: the bridge let this purchase's
+    // batch payment out (its storage debit stands), or Ant failed to register
+    // a batch it paid for (its node loop stopped or dropped the request).
+    // Never a new price or another POST: the payment warning.
+    const storagePaid = (spendPolicy.spent?.(current.id)?.storagePlur ?? 0n) > 0n;
+    // Ant failed to save a batch it paid for: its node loop stopped or
+    // dropped the request, or writing the batch failed (an external node's
+    // full disk, say). The payment stands either way.
+    const registrationLost = /node loop (?:is no longer accepting commands|dropped the batch registration request)|batch registration failed/.test(res.message || '');
+    // Make Bigger: Ant resizes only after the top-up is confirmed, so a
+    // failure at "resize storage" means the top-up was paid, on any node,
+    // with or without a debit here. Mined and reverted (or out of gas): the
+    // size didn't change. Otherwise (no receipt, an uncertain send) the new
+    // size is unconfirmed and may still come.
+    if (current.kind === 'extend' && current.params.depth != null && /(?:^|: )resize storage: /.test(res.message || '')) {
+      const resizeFailed = /resize storage: (?:rpc: )?transaction (?:reverted|ran out of gas)\b/i.test(res.message || '');
+      if (!resizeFailed && typeof api.getChainBatch === 'function') {
+        // The chain says whether the resize landed; the node's list may lag.
+        const onChain = await api.getChainBatch(current.params.batchId, { timeoutMs: PROBE_TIMEOUT_MS });
+        if (disposed || operation !== current) return;
+        if (onChain?.ok && Number.isInteger(onChain.data?.depth) && onChain.data.depth >= current.params.depth) {
+          finishOperation(current, { batchId: current.params.batchId });
+          return;
+        }
+      }
+      failOperation(current, resizeFailed ? RESIZE_FAILED_AFTER_TOPUP_MESSAGE : RESIZE_UNCONFIRMED_MESSAGE, { uncertain: true });
+      return;
+    }
+    if ((current.kind === 'buy' || current.kind === 'extend') && (registrationLost || (storagePaid && (res.status === 409 || res.status === 503)))) {
+      if (current.kind === 'buy') toSettlement(current);
+      failOperation(current, registrationLost ? REGISTRATION_FAILED_MESSAGE : UNCERTAIN_MESSAGE, { uncertain: true });
+      return;
+    }
     // 409 (another node transaction runs), 503 (chain init) and a funds race
     // leave nothing on chain: go back to quoting and try again.
     if (res.status === 409 || res.status === 503 || isShortOfXdai(res)) {
+      spendPolicy.pause(current.id);
       current.executed = false;
-      current.phase = isShortOfXdai(res) ? 'awaiting-funds' : 'quoting';
+      // The next price says what is missing; the funded quote that led
+      // here offers nothing to pay.
+      current.phase = 'quoting';
       current.notice = antStorageApi.describeAntError(res, label);
       emit();
       scheduleQuote(current);
       return;
     }
 
-    const chainFailure = classifyChainFailure(res, current.kind);
+    let chainFailure = classifyChainFailure(res, current.kind);
+    // An external node's own chain errors: no bridge record here says what
+    // went out. An RPC error at a payment step, or at the deposit read that
+    // follows a transfer, proves nothing failed (the payment may have mined);
+    // only a mined failure or a send the RPC refused is definite.
+    if (
+      chainFailure === 'failed' &&
+      node.registryMode !== 'bundled' &&
+      /(?:^|: )rpc: /.test(res.message || '') &&
+      !/transaction (?:reverted|ran out of gas)\b/i.test(res.message || '') &&
+      !SEND_REFUSED.test(res.message || '')
+    ) {
+      chainFailure = 'unmined';
+    }
+    // The bridge let this purchase's batch payment out (its storage debit
+    // stands, so it wasn't refused or left unsent): unless it was mined and
+    // reverted, it may have been paid, whatever Ant's error says.
+    if (
+      (current.kind === 'buy' || current.kind === 'extend') &&
+      chainFailure === 'failed' &&
+      (spendPolicy.spent?.(current.id)?.storagePlur ?? 0n) > 0n &&
+      !(/transaction (?:reverted|ran out of gas)\b/i.test(res.message || '') && !/(?:^|: )resize storage: /.test(res.message || ''))
+    ) {
+      chainFailure = 'unmined';
+    }
+    // The allowance is set after the swap: on a node whose transactions the
+    // chain bridge doesn't see (external), a swap that already went out
+    // can't be counted, so a retry could swap again under the same cap.
+    if (
+      chainFailure === 'retry' &&
+      node.registryMode !== 'bundled' &&
+      (/(?:^|: )authorise payment: /.test(res.message) || /^deposit into chequebook: /.test(res.message))
+    ) {
+      log.warn(`[PublishSetup] ${label}: lost Gnosis Chain after a possible swap on an external node: ${res.message}`);
+      failOperation(current, swapMayLandMessage(label));
+      return;
+    }
     if (chainFailure === 'retry') {
       log.warn(`[PublishSetup] ${label}: lost Gnosis Chain before paying: ${res.message}`);
       scheduleTransientRetry(current, label);
@@ -1456,18 +2049,40 @@ function createPublishSetupService({
       log.warn(
         `[PublishSetup] ${label}: outcome unknown (status ${res.status}${res.message ? `: ${res.message}` : ''})`
       );
+      // Freedom's bridge said the payment may have gone out: Ant then
+      // registers no batch for it, so a new batch counts as this one only if
+      // it is linked to this payment (its depth and per-chunk balance).
+      const bridgeUncertain = BRIDGE_UNCERTAIN.test(res.message || '');
       if (before) {
-        const after = await stampIds();
+        const listed = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
         if (operation !== current) return;
-        const added = after ? [...after].find((id) => !before.has(id)) : null;
+        const stamps = listed?.ok && Array.isArray(listed.data?.stamps) ? listed.data.stamps : [];
+        // A new batch is this payment's only if it matches it: its depth and
+        // per-chunk balance (another one, discovered meanwhile, isn't).
+        const added = stamps.find((stamp) => {
+          const id = normalizeBatchId(stamp?.batchID);
+          if (!id || before.has(id)) return false;
+          return stamp.depth === current.params.depth && String(stamp.amount ?? '') === String(current.quote?.amountPerChunk ?? '');
+        });
         if (added) {
-          confirmBatch(current, added);
+          toSettlement(current);
+          confirmBatch(current, normalizeBatchId(added.batchID));
           return;
         }
       }
+      // A buy whose payment may have gone through keeps only its settlement,
+      // for this process, so Ant can still fund the chequebook it paid for.
+      if (current.kind === 'buy' && (spendPolicy.spent?.(current.id)?.storagePlur ?? 0n) > 0n) toSettlement(current);
       failOperation(
         current,
-        chainFailure === 'uncertain' ? droppedAfterPaymentMessage(current.kind) : UNCERTAIN_MESSAGE,
+        // A top-up has its own advice: check the chequebook's deposit.
+        current.kind === 'deposit'
+          ? droppedAfterPaymentMessage('deposit')
+          : bridgeUncertain
+            ? BRIDGE_UNCERTAIN_STORAGE_MESSAGE
+            : chainFailure === 'uncertain'
+              ? droppedAfterPaymentMessage(current.kind)
+              : UNCERTAIN_MESSAGE,
         { uncertain: true }
       );
       return;
@@ -1489,54 +2104,64 @@ function createPublishSetupService({
     // it too.
     current.transientRetries += 1;
     current.executed = false;
+    spendPolicy.pause(current.id);
     clearQuoteTimer();
     quoteTimer = setTimeout(() => {
       quoteTimer = null;
       if (!disposed && operation === current && current.phase === 'executing') {
-        void retryWrite(current, label);
+        // Within what was approved: the chain bridge counts what the first
+        // write already spent against the same budget (node-spend-policy.js).
+        void execute(current);
       }
     }, TRANSIENT_RETRY_MS);
   }
 
   /**
-   * The write again, after a dropped connection stopped it before paying. A
-   * chosen-amount deposit with no xDAI figure yet is still on its first write,
-   * the one that may spend only the xDAI the deposit screen showed
-   * (requoteAmountDeposit): read the wallet again and hold it to that cap, so
-   * xDAI that arrived during the wait is not swapped unseen.
+   * An extension pays only for one of the node's own batches: anyone can top
+   * up any batch on chain, so a batch id alone could pay for someone else's
+   * storage. Its current depth is what the chain bridge checks the top-up
+   * against (budgetOf), and a resize must make it bigger. False when the
+   * operation ended or waits for the next try.
    */
-  async function retryWrite(current, label) {
-    if (current.params.amountPlur && current.xdaiNeededWei == null) {
-      const res = await fetchQuote(current);
-      if (disposed || operation !== current || current.phase !== 'executing') return;
-      const wallet = res.ok ? toBigInt(res.data?.walletXdaiWei) : null;
-      if (wallet === null || wallet < 0n) {
-        log.warn(
-          `[PublishSetup] ${label}: could not read the node wallet before trying again: ${res.status ?? ''} ${res.message || ''}`
-        );
-        scheduleTransientRetry(current, label);
-        return;
-      }
-      if (wallet > current.params.walletSpendCapWei) {
-        failOperation(current, WALLET_GREW_MESSAGE);
-        return;
-      }
-      const swapInputWei = readSwapInputWei(res.data);
-      if (swapInputWei === undefined) {
-        scheduleTransientRetry(current, label);
-        return;
-      }
-      current.walletXdaiWei = wallet;
-      current.amountSwapInputWei = swapInputWei;
+  async function knowExtendedBatch(current) {
+    // Read again on another node run: another node's list says nothing of this one.
+    if (current.kind !== 'extend' || (current.batchDepth != null && current.batchRun === nodeRun)) return true;
+    const res = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
+    if (operation !== current || !QUOTING_PHASES.has(current.phase)) return false;
+    if (!res.ok || !Array.isArray(res.data?.stamps)) {
+      current.notice = antStorageApi.describeAntError(res, 'Reading your storage');
+      emit();
+      scheduleQuote(current);
+      return false;
     }
-    await execute(current);
+    const batch = res.data.stamps.find((s) => normalizeBatchId(s?.batchID) === current.params.batchId);
+    if (!batch || !Number.isInteger(batch.depth)) {
+      failOperation(current, "This storage isn't one of your Swarm node's batches, so Freedom won't pay for it.");
+      return false;
+    }
+    if (current.params.depth != null && current.params.depth <= batch.depth) {
+      failOperation(current, 'Choose a larger size than this storage has now.');
+      return false;
+    }
+    current.batchDepth = batch.depth;
+    current.batchRun = nodeRun;
+    return true;
   }
 
   async function requote(current) {
     quoteTimer = null;
     if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
+    if (current.revoked) {
+      failOperation(current, ownerGoneMessage(current));
+      return;
+    }
+    if (!(await knowExtendedBatch(current))) return;
+    const readEpoch = current.fundingEpoch;
     const res = await fetchQuote(current);
     if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
+    // Started before a payment confirmed: superseded, never shown or asked
+    // about. The read the confirmation started answers instead.
+    if (readEpoch !== current.fundingEpoch) return;
 
     if (!res.ok) {
       if (antStorageApi.isStorageRouteMissing(res) && account) account.storage = 'missing';
@@ -1558,6 +2183,10 @@ function createPublishSetupService({
         );
         return;
       }
+      // The deposit's destination, bound by the approval and the chain bridge.
+      current.chequebook = isAddress(res.data.chequebook) ? res.data.chequebook.toLowerCase() : null;
+      // What it held when priced: a top-up is confirmed by its growth.
+      current.depositBefore = toBigInt(res.data.depositPlur);
       if (res.data.managed === false) {
         failOperation(
           current,
@@ -1565,27 +2194,39 @@ function createPublishSetupService({
         );
         return;
       }
-      if (current.params.amountPlur) {
-        await requoteAmountDeposit(current, res.data);
-        return;
-      }
-      if (res.data.needsTopUp !== true) {
+      // A full deposit is no reason to skip an amount the user asked for.
+      if (!current.params.amountPlur && res.data.needsTopUp !== true) {
         finishOperation(current, { deposit: true, alreadyFull: true });
         return;
       }
     }
 
-    const quote = normalizeQuote(res.data, current.kind);
+    const quote = normalizeQuote(
+      res.data,
+      current.kind,
+      current.params.amountPlur ? { depositPlur: current.params.amountPlur } : {}
+    );
     if (!quote) {
-      current.notice = 'The Swarm node returned a price Freedom could not read.';
+      current.notice = UNREADABLE_PRICE_MESSAGE;
       emit();
       scheduleQuote(current);
       return;
     }
     current.quote = quote;
     current.notice = current.fundingTx?.status === 'failed' ? current.notice : null;
+    // Asked on the first price, and again on one above what was approved.
+    if (!(await approvedNow(current, () => quoteAgain(current)))) return;
     if (quote.sufficientFunds) {
       await execute(current);
+      return;
+    }
+    // A payment still on its way, or a price read before it confirmed, asks
+    // for nothing: the figure may already be paid. The next read after the
+    // confirmation says what is missing.
+    if (current.fundingTx?.status === 'pending') {
+      current.phase = 'quoting';
+      emit();
+      scheduleQuote(current);
       return;
     }
     current.phase = 'awaiting-funds';
@@ -1594,80 +2235,10 @@ function createPublishSetupService({
   }
 
   /**
-   * A deposit of an amount the user picked (freedom-hq/ant#126). Its pay
-   * step's figure comes from asking the node to pay it: the first quote goes
-   * straight to the write, which either deposits (the wallet had the xDAI, as
-   * a target top-up with `sufficientFunds` does) or is refused before
-   * anything is sent, naming the xDAI the wallet lacks. That becomes the pay
-   * step's figure, and the write is tried again once the wallet holds that
-   * much more.
-   *
-   * Each deposit read asks for the amount (`?amount=`): Ant v0.5.80+
-   * (freedom-hq/ant#332) prices it there, and its `swapInputWei` caps the
-   * next write's swap (`amountSwapInputWei`, the write's `maxXdaiWei`). An
-   * older release ignores `amount` and prices the target top-up; it ignores
-   * the cap too. That first write may also spend only the xDAI the deposit
-   * screen showed the user as at stake (`walletSpendCapWei`, from the
-   * request). A wallet that has grown since fails the operation instead of
-   * spending xDAI nobody agreed to.
-   *
-   * An Ant release from before #126 ignores `?amount=` and would top up to its
-   * target instead, so the node must report `/node`'s `settlement` first.
+   * Start the operation `request` names, chosen in the chrome window
+   * `sender`: its approvals panel is asked to approve what it spends.
    */
-  async function requoteAmountDeposit(current, data) {
-    if (!current.amountChecked) {
-      const info = await api.getNode({ timeoutMs: PROBE_TIMEOUT_MS });
-      if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
-      if (!info.ok) {
-        current.notice = antStorageApi.describeAntError(info, 'Getting a price');
-        emit();
-        scheduleQuote(current);
-        return;
-      }
-      const settlement = info.data?.settlement;
-      if (!settlement || typeof settlement !== 'object') {
-        failOperation(current, OLD_NODE_DEPOSIT_AMOUNT_MESSAGE);
-        return;
-      }
-      current.amountChecked = true;
-    }
-    const wallet = toBigInt(data.walletXdaiWei);
-    if (!isAddress(data.walletAddress) || wallet === null || wallet < 0n) {
-      current.notice = 'The Swarm node returned a price Freedom could not read.';
-      emit();
-      scheduleQuote(current);
-      return;
-    }
-    const swapInputWei = readSwapInputWei(data);
-    if (swapInputWei === undefined) {
-      current.notice = 'The Swarm node returned a price Freedom could not read.';
-      emit();
-      scheduleQuote(current);
-      return;
-    }
-    current.walletAddress = data.walletAddress.toLowerCase();
-    current.walletXdaiWei = wallet;
-    current.amountSwapInputWei = swapInputWei;
-    if (current.xdaiNeededWei == null) {
-      if (wallet > current.params.walletSpendCapWei) {
-        failOperation(current, WALLET_GREW_MESSAGE);
-        return;
-      }
-      await execute(current);
-      return;
-    }
-    if (wallet >= current.xdaiNeededWei) {
-      await execute(current);
-      return;
-    }
-    current.quote = amountQuote(current, current.xdaiNeededWei - wallet);
-    current.notice = current.fundingTx?.status === 'failed' ? current.notice : null;
-    current.phase = 'awaiting-funds';
-    emit();
-    scheduleQuote(current);
-  }
-
-  function arm(request) {
+  function arm(request, { sender = null } = {}) {
     if (disposed) return { ok: false, error: 'Freedom is shutting down.' };
     if (operation?.phase === 'executing') {
       return { ok: false, error: 'Freedom is already buying storage. Wait for it to finish.' };
@@ -1685,12 +2256,36 @@ function createPublishSetupService({
     if (parsed.error) return { ok: false, error: parsed.error };
     clearQuoteTimer();
     stopTxPoll();
+    withdrawAsk(operation);
+    if (operation) spendPolicy.close(operation.id);
+    // Replaced before it ended: nothing of it was sent.
+    if (operation && !['done', 'failed'].includes(operation.phase)) recordOutcome(operation, 'cancelled');
     operation = {
       id: ++opSeq,
       kind: parsed.kind,
       request: parsed.request,
       params: parsed.params,
+      // The chrome that chose it: its window's approvals panel asks.
+      sender,
+      // What the user approved it to spend (spendRecord), and the panel's
+      // ask while one is open.
+      approval: null,
+      asking: null,
+      // Its window closed before anything was sent: nothing more is asked or sent.
+      revoked: false,
+      // Aborted with its window: a write still on its way to the node goes no further.
+      ownerStop: new AbortController(),
+      // A write of it reached the node (a retry's window closing may then
+      // leave a swap or fees behind).
+      dispatched: false,
+      // Counts confirmed payments: a price read before the latest one asks
+      // for nothing.
+      fundingEpoch: 0,
+      // An extension's batch depth now, from the node's own list (knowExtendedBatch).
+      batchDepth: null,
       phase: 'quoting',
+      // When it was chosen: refills of Ant's own since then can't confirm it.
+      armedAt: now(),
       quote: null,
       notice: null,
       error: null,
@@ -1700,13 +2295,18 @@ function createPublishSetupService({
       executed: false,
       // Writes tried again after a dropped connection (classifyChainFailure).
       transientRetries: 0,
-      // An amount deposit's pricing (requoteAmountDeposit).
-      amountChecked: false,
-      walletAddress: null,
-      walletXdaiWei: null,
-      xdaiNeededWei: null,
-      amountSwapInputWei: null,
     };
+    const armed = operation;
+    // The window that chose it closing revokes what it has not sent yet.
+    // At every stage: what it has not sent stops (execute and its retry
+    // check it right before each write); a write already sent is still
+    // seen through.
+    sender?.once?.('destroyed', () => {
+      if (operation !== armed || ['confirming', 'done', 'failed'].includes(armed.phase)) return;
+      armed.revoked = true;
+      armed.ownerStop.abort();
+      if (armed.phase !== 'executing') cancel(armed.id);
+    });
     emit();
     void requote(operation);
     return { ok: true, state: getState() };
@@ -1724,6 +2324,10 @@ function createPublishSetupService({
     if (operation.phase === 'executing') {
       return { ok: false, error: 'The purchase is already on its way and cannot be cancelled.' };
     }
+    withdrawAsk(operation);
+    spendPolicy.close(operation.id);
+    // Cancelled or rejected before anything was sent; a finished one keeps its outcome.
+    if (!['done', 'failed'].includes(operation.phase)) recordOutcome(operation, 'cancelled');
     operation = null;
     clearQuoteTimer();
     stopTxPoll();
@@ -1787,6 +2391,10 @@ function createPublishSetupService({
     if (operation !== current || current.fundingTx !== tx) return;
     if (status?.status === 'confirmed') {
       tx.status = 'confirmed';
+      // The old figure is paid: withdraw it before anyone sees it again, and
+      // let no read started before this ask for it.
+      current.fundingEpoch += 1;
+      if (current.phase === 'awaiting-funds') current.phase = 'quoting';
       emit();
       if (QUOTING_PHASES.has(current.phase)) {
         clearQuoteTimer();
@@ -1814,7 +2422,7 @@ function createPublishSetupService({
    * reverted transaction sends nothing, and only its receipt says so.
    */
   function trackFundingTx(hash) {
-    if (!operation || !QUOTING_PHASES.has(operation.phase)) return { ok: false };
+    if (!operation || !TRACKING_PHASES.has(operation.phase)) return { ok: false };
     if (typeof hash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(hash)) {
       return { ok: false, error: 'Invalid transaction hash.' };
     }
@@ -1822,6 +2430,9 @@ function createPublishSetupService({
     const tx = { hash: hash.toLowerCase(), status: 'pending' };
     operation.fundingTx = tx;
     operation.notice = null;
+    // A payment is on its way: the old figure is no longer one to pay.
+    // The next price says what, if anything, is still missing.
+    if (operation.phase === 'awaiting-funds') operation.phase = 'quoting';
     emit();
     void pollFundingTx(operation, tx, now() + FUNDING_TX_TIMEOUT_MS);
     return { ok: true };
@@ -1915,6 +2526,9 @@ function createPublishSetupService({
 
   function dispose() {
     disposed = true;
+    retireSettlements();
+    withdrawAsk(operation);
+    if (operation) spendPolicy.close(operation.id);
     clearTimeout(watchTimer);
     watchTimer = null;
     clearQuoteTimer();
@@ -1925,6 +2539,8 @@ function createPublishSetupService({
 
   return {
     getState,
+    outcomeOf,
+    onOperationEnd,
     ensureFresh,
     refresh,
     watch,
@@ -1990,10 +2606,16 @@ function getPublishSetupService() {
         return count === null || count < 0n ? null : Number(count);
       },
       publish: broadcastState,
+      spendPolicy: require('./node-spend-policy').getNodeSpendPolicy(),
     });
     antManager.onStatusChange(() => service.handleNodeStatus());
   }
   return service;
+}
+
+/** On quit, at once: nothing more is quoted, asked or sent. */
+function disposePublishSetupService() {
+  service?.dispose();
 }
 
 /** The swarm provider's pre-flight: `{ ok, reason, message }`. */
@@ -2031,7 +2653,11 @@ function registerPublishSetupIpc() {
     svc.getExtendOptions(batchId, depth)
   );
   ipcMain.handle(IPC.SWARM_SETUP_QUOTE, (_event, request) => svc.quote(request));
-  ipcMain.handle(IPC.SWARM_SETUP_ARM, (_event, request) => svc.arm(request));
+  // The window that chose the operation approves what it spends, in its
+  // approvals panel.
+  ipcMain.handle(IPC.SWARM_SETUP_ARM, (event, request) =>
+    svc.arm(request, { sender: event.sender })
+  );
   // `{ dismiss: true }`: the screen is leaving a finished result it showed,
   // which another window may still have up (dismiss() above).
   ipcMain.handle(IPC.SWARM_SETUP_CANCEL, (event, opId, options) => {
@@ -2055,10 +2681,11 @@ module.exports = {
   roundUpToCent,
   formatUnits,
   normalizeSwarmMode,
-  parseXdaiShortfall,
   parseDepositAmount,
   classifyChainFailure,
   getPublishSetupService,
+  disposePublishSetupService,
+  supportsCappedSpends,
   getPublishReadiness,
   registerPublishSetupIpc,
   PLANS,

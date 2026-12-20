@@ -100,28 +100,70 @@ describe('NodeRequestController', () => {
     });
     const input = requestInput({
       method: 'POST',
-      path: '/stamps/100/20',
+      path: '/pins/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       headers: { 'content-type': 'application/json' },
-      body: '{"immutable":false}',
+      body: '{"recursive":true}',
     });
 
     await expect(controller.request(input, { classifyEffect, requestApproval })).resolves.toMatchObject({
-      effect: EFFECTS.FINANCIAL,
+      effect: EFFECTS.PERSISTENT_CHANGE,
       response: { status: 201 },
     });
     expect(requestApproval).toHaveBeenCalledWith({
       action: 'node_request',
       operation: 'node_request',
-      label: 'POST /stamps/100/20',
+      label: 'POST /pins/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       nodeRequest: {
         service: 'ant',
         transport: 'http',
         request: input.request,
-        effect: EFFECTS.FINANCIAL,
+        effect: EFFECTS.PERSISTENT_CHANGE,
         classification: classification(EFFECTS.PERSISTENT_CHANGE),
       },
     });
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['POST', '/stamps/100/20'],
+    ['PATCH', '/stamps/topup/' + 'b'.repeat(64) + '/100'],
+    ['PATCH', '/stamps/dilute/' + 'b'.repeat(64) + '/22'],
+    ['POST', '/stake/1000'],
+    ['DELETE', '/stake'],
+    ['POST', '/chequebook/deposit?amount=1000'],
+    ['POST', '/chequebook/withdraw?amount=1000'],
+    ['POST', '/chequebook/cashout/' + 'c'.repeat(64)],
+    ['POST', '/wallet/withdraw/nativetoken?amount=1&address=0x' + '1'.repeat(40)],
+    ['POST', '/transactions/0x' + 'd'.repeat(64)],
+    ['DELETE', '/transactions/0x' + 'd'.repeat(64)],
+    ['POST', '/v0/storage/buy'],
+    ['POST', '/v0/storage/extend'],
+    ['POST', '/v0/settlement/deposit'],
+    ['PUT', '/v0/settlement/swap'],
+    ['POST', '/STAMPS/100/20'],
+  ])('refuses %s %s, a write that spends from the node wallet, before classification, approval or dispatch', async (method, path) => {
+    const fetch = jest.fn();
+    const classifyEffect = jest.fn();
+    const requestApproval = jest.fn(async () => 'approved');
+    const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
+    await expect(controller.request(requestInput({ method, path }), { classifyEffect, requestApproval }))
+      .rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('swarm_storage') });
+    expect(classifyEffect).not.toHaveBeenCalled();
+    expect(requestApproval).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test('still reads the wallet, stamps and settlement routes', async () => {
+    const fetch = jest.fn(async () => new Response('{}', { status: 200 }));
+    const controller = new NodeRequestController({ getAntApiUrl: () => 'http://127.0.0.1:1633', fetch });
+    for (const path of ['/stamps', '/wallet', '/chequebook/balance', '/v0/settlement/deposit', '/v0/storage/quote?depth=20&days=30']) {
+      await expect(controller.request(requestInput({ method: 'GET', path }), {
+        classifyEffect: async () => classification(EFFECTS.READ),
+      })).resolves.toMatchObject({
+        response: { status: 200 },
+      });
+    }
+    expect(fetch).toHaveBeenCalledTimes(5);
   });
 
   test('rejects embedded Radicle raw requests before classification, approval, or dispatch', async () => {
@@ -246,7 +288,7 @@ describe('NodeRequestController', () => {
     };
 
     const pending = await controller.request(
-      requestInput({ method: 'POST', path: '/stamps/100/20' }),
+      requestInput({ method: 'POST', path: '/pins/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }),
       context
     );
     expect(pending).toMatchObject({
@@ -259,7 +301,7 @@ describe('NodeRequestController', () => {
     });
     expect(fetch.mock.calls[0][1].signal.aborted).toBe(false);
 
-    release(new Response('{"batchID":"batch-1"}', { status: 201 }));
+    release(new Response('{"pinned":true}', { status: 201 }));
     await new Promise((resolve) => setImmediate(resolve));
     await expect(
       controller.status(
@@ -268,7 +310,7 @@ describe('NodeRequestController', () => {
       )
     ).resolves.toMatchObject({
       operation: { state: 'responded', retrySafety: 'unsafe' },
-      response: { status: 201, body: '{"batchID":"batch-1"}' },
+      response: { status: 201, body: '{"pinned":true}' },
     });
   });
 

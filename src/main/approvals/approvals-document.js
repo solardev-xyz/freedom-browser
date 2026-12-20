@@ -451,6 +451,9 @@ function createApprovalsDocuments({
   themeSetting = () => 'system',
   onThemeChange = () => {},
   onTrace = () => {},
+  // A window's panel is gone while the window stays (page-requests.js
+  // `panelGone`): its prompts close, and none opens there again.
+  onLost = () => {},
   windowShows = defaultWindowShows,
   log = console,
 } = {}) {
@@ -693,7 +696,10 @@ function createApprovalsDocuments({
     contents.on('focus', releaseFocus);
     contents.on('did-finish-load', releaseFocus);
     window.on('focus', releaseFocus);
-    contents.once('destroyed', () => forget(record));
+    contents.once('destroyed', () => {
+      forget(record);
+      if (!safely(() => window.isDestroyed(), true)) safely(() => onLost(windowId));
+    });
     window.once('closed', () => {
       forget(record);
       safely(() => {
@@ -702,6 +708,8 @@ function createApprovalsDocuments({
     });
     contents.loadFile(APPROVALS_HTML).catch((err) => {
       log.warn?.(`[approvals] the approvals document did not load: ${err?.message || err}`);
+      // A panel that never loads answers nothing: its window's prompts close.
+      if (!safely(() => window.isDestroyed(), true)) safely(() => onLost(windowId));
     });
     trace({ kind: 'attached', window: windowId, contents: record.contentsId });
     return record;
@@ -1177,6 +1185,7 @@ function getApprovalsDocuments() {
           ? Promise.resolve({ ok: false, reason: 'held' })
           : require('../page/page-requests').getPageRequests().decideInWindow(windowId, payload),
       cancel: (windowId, payload) => require('../page/page-requests').getPageRequests().cancelInWindow(windowId, payload),
+      onLost: (windowId) => require('../page/page-requests').getPageRequests().panelGone(windowId),
       themeSetting: () => settings.loadSettings().theme,
       onThemeChange: (listener) =>
         settings.onSettingsChanged((merged, previous) => {

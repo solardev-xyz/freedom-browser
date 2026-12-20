@@ -449,9 +449,34 @@ test('preserves revert code and hex data', async () => {
   });
 });
 
+// node-spend-policy.js's verdict, as when the user approved what is sent.
+const approveAll = async () => ({ ok: true });
+
+test('a transaction the spend policy refuses, or one with no policy to ask, is never sent', async () => {
+  const wallet = Wallet.createRandom();
+  const raw = await wallet.signTransaction({ to: wallet.address, value: 0, nonce: 0, gasLimit: 21000, gasPrice: 1, chainId: 100 });
+  for (const screenBroadcast of [async () => ({ ok: false, message: 'No purchase was approved' }), null, async () => {
+    throw new Error('policy failed');
+  }]) {
+    await bridge.close();
+    bridge = await startAntChainBridge({ router, log, allowBroadcast: true, screenBroadcast });
+    const { error } = (await post(bridge.url, rpc('eth_sendRawTransaction', [raw]))).body;
+    expect(error.code).toBe(-32003);
+    expect(error.message).toMatch(/^Freedom refused the transaction: /);
+  }
+  expect(router.broadcastRawTransaction).not.toHaveBeenCalled();
+  // The screen sees the decoded transaction, sender included.
+  const seen = jest.fn(async () => ({ ok: true }));
+  await bridge.close();
+  bridge = await startAntChainBridge({ router, log, allowBroadcast: true, screenBroadcast: seen });
+  await post(bridge.url, rpc('eth_sendRawTransaction', [raw]));
+  expect(seen.mock.calls[0][0].from).toBe(wallet.address);
+  expect(router.broadcastRawTransaction).toHaveBeenCalledTimes(1);
+});
+
 test('light mode only broadcasts signed Gnosis transactions, once', async () => {
   await bridge.close();
-  bridge = await startAntChainBridge({ router, log, allowBroadcast: true });
+  bridge = await startAntChainBridge({ router, log, allowBroadcast: true, screenBroadcast: approveAll });
   const wallet = Wallet.createRandom();
   const base = { to: wallet.address, value: 0, nonce: 0, gasLimit: 21000, gasPrice: 1 };
   for (const chainId of [1, 0]) {
@@ -786,7 +811,7 @@ test('a receipt lookup that can never succeed passes its error at once (#614)', 
 // `rejected` today's error, the node's code and all. Neither is retried.
 test('a broadcast the core calls uncertain gets the reconcile reply; a rejection its error', async () => {
   await bridge.close();
-  bridge = await startAntChainBridge({ router, log, allowBroadcast: true });
+  bridge = await startAntChainBridge({ router, log, allowBroadcast: true, screenBroadcast: approveAll });
   const wallet = Wallet.createRandom();
   const raw = await wallet.signTransaction({
     to: wallet.address,

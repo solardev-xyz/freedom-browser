@@ -832,3 +832,85 @@ describe("a held payment's resend view", () => {
     expect(env.prompts[0].view).toMatchObject({ safe: null, fee: expect.objectContaining({ gasLimit: '300000' }) });
   });
 });
+
+describe("Swarm storage the node's wallet pays for (publish-setup-service.js)", () => {
+  const NODE_WALLET = '0x4444444444444444444444444444444444444444';
+  const BATCH = 'ab'.repeat(32);
+  const request = (overrides = {}) => ({
+    sender: chrome,
+    action: 'buy',
+    wallet: NODE_WALLET,
+    chainId: 100,
+    cost: '420000000000000000',
+    reserve: '15000000000000000',
+    toSend: null,
+    price: '2500000000000000',
+    size: 688_000_000,
+    days: 30,
+    immutable: true,
+    ...overrides,
+  });
+
+  test("main's record, fitting the template, in the window that chose it; approved only on the approval", async () => {
+    const env = setup();
+    const controller = new AbortController();
+    expect(await env.approvals.confirmStorage({ ...request(), signal: controller.signal })).toEqual({ approved: true });
+    expect(env.prompts).toHaveLength(1);
+    const [prompt] = env.prompts;
+    expect(prompt.windowId).toBe(1);
+    expect(prompt.kind).toBe('wallet.swarm_storage');
+    expect(prompt.signal).toBe(controller.signal);
+    expect(prompt.view).toEqual({
+      action: 'buy',
+      wallet: NODE_WALLET,
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
+      cost: '420000000000000000',
+      reserve: '15000000000000000',
+      toSend: null,
+      price: '2500000000000000',
+      size: 688_000_000,
+      days: 30,
+      immutable: true,
+      batch: null,
+      deposit: null,
+    });
+    expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
+    expect(prompt.choices({})).toEqual({});
+    expect(prompt.choices({ alwaysAllow: true })).toBeNull();
+
+    // An extension and a deposit fit the template too.
+    await env.approvals.confirmStorage(request({ action: 'extend', batch: BATCH, size: null, days: 90, immutable: null }));
+    await env.approvals.confirmStorage(
+      request({ action: 'deposit', price: null, size: null, days: null, immutable: null, deposit: '5000000000000000', reserve: '15000000000000000', toSend: '10000000000000000' })
+    );
+    for (const prompt of env.prompts.slice(1)) {
+      expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
+    }
+    expect(env.prompts[2].view).toMatchObject({ action: 'deposit', deposit: '5000000000000000', reserve: '15000000000000000', toSend: '10000000000000000' });
+  });
+
+  test('rejected, withdrawn or its window closed: REJECTED; the budget full: LIMITED; no window: nothing asked', async () => {
+    const env = setup();
+    env.decisions.push({ approve: false, choices: {} }, { closed: 'cancelled' }, { closed: 'closed' }, { error: { code: -32005 } });
+    expect(await env.approvals.confirmStorage(request())).toEqual(REJECTED);
+    expect(await env.approvals.confirmStorage(request())).toEqual(REJECTED);
+    expect(await env.approvals.confirmStorage(request())).toEqual(REJECTED);
+    expect((await env.approvals.confirmStorage(request())).code).toBe('LIMIT_EXCEEDED');
+    const asked = env.prompts.length;
+    expect((await env.approvals.confirmStorage(request({ sender: { id: 7 } }))).code).toBe('NO_WINDOW');
+    expect(env.prompts).toHaveLength(asked);
+  });
+
+  test('a malformed record is a bug in main: thrown, nothing asked', async () => {
+    const env = setup();
+    await expect(env.approvals.confirmStorage(request({ action: 'swap' }))).rejects.toThrow('not a storage action');
+    await expect(env.approvals.confirmStorage(request({ wallet: 'node' }))).rejects.toThrow('no node wallet');
+    await expect(env.approvals.confirmStorage(request({ chainId: 0 }))).rejects.toThrow('no chain');
+    await expect(env.approvals.confirmStorage(request({ cost: '-1' }))).rejects.toThrow('no cost');
+    await expect(env.approvals.confirmStorage(request({ size: 1.5 }))).rejects.toThrow("size is malformed");
+    await expect(env.approvals.confirmStorage(request({ batch: 'not-a-batch' }))).rejects.toThrow("batch is malformed");
+    await expect(env.approvals.confirmStorage(request({ deposit: 'lots' }))).rejects.toThrow("deposit is malformed");
+    await expect(env.approvals.confirmStorage(request({ price: '0.25' }))).rejects.toThrow('price is malformed');
+    expect(env.prompts).toEqual([]);
+  });
+});

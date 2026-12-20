@@ -33,6 +33,7 @@ const OPERATIONS = Object.freeze({
   APP_DIAGNOSTICS: 'app_diagnostics',
   SWARM_PUBLISH: 'swarm_publish',
   SWARM_PUBLICATION_STATUS: 'swarm_publication_status',
+  SWARM_STORAGE: 'swarm_storage',
   LIST_DOWNLOADS: 'browser_list_downloads',
   SCREENSHOT: 'browser_screenshot',
   WAIT: 'browser_wait',

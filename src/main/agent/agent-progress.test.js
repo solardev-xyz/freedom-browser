@@ -1714,3 +1714,52 @@ test('Markdown activity is an observation and names the source origin', () => {
   expect(JSON.stringify(progress)).toContain('Markdown');
   expect(JSON.stringify(progress)).toContain('docs.example.test');
 });
+
+describe('swarm_storage (Codex on #1565)', () => {
+  const { activityProgress, createToolReceipt } = require('./agent-progress');
+  test('a status check is an observation, not a purchase; a buy is a change', () => {
+    const status = activityProgress('swarm_storage', { storage: { action: 'status' } });
+    expect(status).toMatchObject({ effect: 'observed', intent: 'Checking a Swarm storage purchase', label: 'Checked a Swarm storage purchase' });
+    const receipt = createToolReceipt('swarm_storage', { envelope: { result: { action: 'status', state: 'none' } } });
+    expect(receipt.storage).toEqual({ action: 'status', state: 'none' });
+    expect(activityProgress('swarm_storage', receipt).effect).toBe('observed');
+    expect(activityProgress('swarm_storage', { storage: { action: 'buy' } }).effect).toBe('changed');
+  });
+});
+
+describe('swarm_storage in a whole turn (round 3 on #1565)', () => {
+  const { buildAgentOutcome } = require('./agent-progress');
+  test('a buy then a status check is not a result checked in the browser', () => {
+    const outcome = buildAgentOutcome(
+      [
+        { operation: 'swarm_storage', status: 'succeeded', effect: 'changed', storage: { action: 'buy', state: 'awaiting_funds' } },
+        { operation: 'swarm_storage', status: 'succeeded', effect: 'observed', storage: { action: 'status', state: 'awaiting_funds' } },
+      ],
+      'completed'
+    );
+    expect(outcome.headline).not.toBe('Result checked in the browser');
+  });
+
+  test('a status-only turn ends as an observation, not a browser change', () => {
+    const outcome = buildAgentOutcome(
+      [{ operation: 'swarm_storage', status: 'succeeded', effect: 'observed', storage: { action: 'status', state: 'none' } }],
+      'completed'
+    );
+    expect(outcome.headline).not.toMatch(/Browser actions recorded|checked in the browser/);
+  });
+});
+
+describe('a storage change between browser calls (round 4 on #1565)', () => {
+  const { buildAgentOutcome } = require('./agent-progress');
+  test('typing on tab 1, a storage buy, then a snapshot of tab 2 is not a checked result', () => {
+    const outcome = buildAgentOutcome(
+      [
+        { operation: 'browser_type', status: 'succeeded', effect: 'changed', pageId: 'tab_1' },
+        { operation: 'swarm_storage', status: 'succeeded', effect: 'changed', storage: { action: 'buy', state: 'awaiting_funds' } },
+        { operation: 'browser_snapshot', status: 'succeeded', effect: 'observed', pageId: 'tab_2' },
+      ],
+      'completed'
+    );
+    expect(outcome.headline).not.toBe('Result checked in the browser');
+  });
+});

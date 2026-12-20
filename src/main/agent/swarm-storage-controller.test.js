@@ -1,0 +1,191 @@
+'use strict';
+
+const { SwarmStorageController, setupRequestFor } = require('./swarm-storage-controller');
+const { validateOperationInput, OPERATIONS } = require('../automation/contract/operations');
+
+function fakeSetup({ phases = [], armResult, account = { walletAddress: '0x' + '1'.repeat(40) }, outcomes = {} } = {}) {
+  let operation = null;
+  let step = 0;
+  const svc = {
+    armed: [],
+    outcomeOf: jest.fn((id) => outcomes[id] ?? null),
+    getState: jest.fn(() => {
+      if (operation && step < phases.length) {
+        const next = phases[step++];
+        operation = next === null ? null : { ...operation, ...next };
+      }
+      return { operation, account };
+    }),
+    arm: jest.fn((request, { sender }) => {
+      svc.armed.push({ request, sender });
+      if (armResult) return armResult;
+      operation = { id: 7, kind: request.kind, phase: 'quoting' };
+      return { ok: true, state: { operation } };
+    }),
+    seed(op) {
+      operation = op;
+    },
+  };
+  return svc;
+}
+
+function controllerWith(svc, { chrome = { id: 'chrome-1' }, windowId = 3, recordPurchase } = {}) {
+  return new SwarmStorageController({
+    recordPurchase,
+    getSetupService: () => svc,
+    chromeOf: (id) => (id === 3 ? chrome : null),
+    windowIdOf: () => windowId,
+    pollMs: 1,
+    waitMs: 1_000,
+  });
+}
+
+describe('swarm_storage', () => {
+  test('a buy arms Freedom\'s storage setup in the conversation window\'s chrome, which asks in its panel', async () => {
+    const svc = fakeSetup({
+      phases: [{ phase: 'quoting' }, { phase: 'approving' }, { phase: 'executing' }, { phase: 'done', result: { batchId: 'b'.repeat(64) } }],
+    });
+    const result = await controllerWith(svc).request({ action: 'buy', planId: 'starter' });
+    expect(svc.armed).toEqual([{ request: { kind: 'buy', planId: 'starter' }, sender: { id: 'chrome-1' } }]);
+    expect(result).toEqual({
+      action: 'buy',
+      operationId: 7,
+      kind: 'buy',
+      phase: 'done',
+      state: 'done',
+      result: { batchId: 'b'.repeat(64) },
+    });
+  });
+
+  test("a node wallet short of xDAI: the approved quote's payer and shortfall, not the sidebar's balance read", async () => {
+    const QUOTED = '0x' + '2'.repeat(40);
+    const quote = { walletAddress: QUOTED, sufficientFunds: false, xdaiToSendWei: '100000000000000000', send: { display: '0.1', wei: '100000000000000000' } };
+    // No sidebar read yet, then a stale one naming another wallet: the quote's wallet either way.
+    for (const account of [null, { walletAddress: '0x' + '1'.repeat(40) }]) {
+      const svc = fakeSetup({ account, phases: [{ phase: 'awaiting-funds', quote }] });
+      await expect(controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 })).resolves.toMatchObject({
+        state: 'awaiting_funds',
+        walletAddress: QUOTED,
+        sendXdai: '0.1',
+        sendWei: '100000000000000000',
+      });
+    }
+    const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', quote }] });
+    await controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 });
+    expect(svc.armed[0].request).toEqual({ kind: 'buy', depth: 20, days: 30 });
+  });
+
+  test('a rejection in the panel, which drops the operation, is a cancellation: nothing was spent', async () => {
+    const svc = fakeSetup({ phases: [{ phase: 'approving' }, null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled' } } });
+    await expect(controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({
+      code: 'USER_CANCELLED',
+    });
+  });
+
+  test('a result dismissed from the screen between two polls is still that result, never "nothing was spent"', async () => {
+    const done = { id: 7, kind: 'buy', phase: 'done', result: { batchId: 'e'.repeat(64) } };
+    const svc = fakeSetup({ phases: [{ phase: 'executing' }, null], outcomes: { 7: done } });
+    await expect(controllerWith(svc).request({ action: 'buy', planId: 'starter' })).resolves.toMatchObject({
+      state: 'done',
+      result: { batchId: 'e'.repeat(64) },
+    });
+    // No record of how it ended: unknown, and the Agent is told to check before buying again.
+    const unknown = fakeSetup({ phases: [{ phase: 'executing' }, null] });
+    await expect(controllerWith(unknown).request({ action: 'buy', planId: 'starter' })).resolves.toMatchObject({
+      state: 'unknown',
+      message: expect.stringContaining('before buying again'),
+    });
+  });
+
+  test('a failure is reported as failed, with its error', async () => {
+    const svc = fakeSetup({ phases: [{ phase: 'failed', error: 'Not enough xBZZ.', uncertain: false }] });
+    await expect(controllerWith(svc).request({ action: 'extend', batchId: 'c'.repeat(64), days: 30 })).resolves.toMatchObject({
+      state: 'failed',
+      error: 'Not enough xBZZ.',
+    });
+    expect(svc.armed[0].request).toEqual({ kind: 'extend', batchId: 'c'.repeat(64), days: 30, depth: null });
+  });
+
+  test('never replaces a purchase already under way, which the user may be deciding', async () => {
+    const svc = fakeSetup();
+    svc.seed({ id: 2, kind: 'buy', phase: 'approving' });
+    await expect(controllerWith(svc).request({ action: 'buy', planId: 'plus' })).rejects.toMatchObject({
+      code: 'POLICY_DENIED',
+    });
+    expect(svc.arm).not.toHaveBeenCalled();
+  });
+
+  test('with no window of the conversation to ask in, nothing is armed', async () => {
+    const svc = fakeSetup();
+    await expect(controllerWith(svc, { windowId: null }).request({ action: 'buy', planId: 'plus' })).rejects.toMatchObject({
+      code: 'CAPABILITY_UNAVAILABLE',
+    });
+    expect(svc.arm).not.toHaveBeenCalled();
+  });
+
+  test('a request the setup refuses is an invalid argument', async () => {
+    const svc = fakeSetup({ armResult: { ok: false, error: 'Choose a size from the list.' } });
+    await expect(controllerWith(svc).request({ action: 'buy', depth: 40, days: 30 })).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: 'Choose a size from the list.',
+    });
+  });
+
+  test('status reports the current purchase without arming anything', async () => {
+    const svc = fakeSetup();
+    svc.seed({ id: 4, kind: 'deposit', phase: 'executing' });
+    await expect(controllerWith(svc).request({ action: 'status' })).resolves.toEqual({
+      action: 'status',
+      operationId: 4,
+      kind: 'deposit',
+      phase: 'executing',
+      state: 'in_progress',
+    });
+    expect(svc.arm).not.toHaveBeenCalled();
+  });
+
+  test('setupRequestFor maps each action to the setup service\'s request', () => {
+    expect(setupRequestFor({ action: 'extend', batchId: 'a', depth: 22 })).toEqual({
+      kind: 'extend',
+      batchId: 'a',
+      days: 0,
+      depth: 22,
+    });
+    expect(setupRequestFor({ action: 'deposit', amountPlur: '5' })).toEqual({ kind: 'deposit', amountPlur: '5' });
+  });
+
+  test('the contract checks the shape before anything runs', () => {
+    expect(validateOperationInput(OPERATIONS.SWARM_STORAGE, { action: 'buy', depth: 20, days: 30 })).toEqual({
+      action: 'buy',
+      depth: 20,
+      days: 30,
+    });
+    expect(() => validateOperationInput(OPERATIONS.SWARM_STORAGE, { action: 'buy' })).toThrow(/planId, or a depth and days/);
+    expect(() => validateOperationInput(OPERATIONS.SWARM_STORAGE, { action: 'spend' })).toThrow(/action must be one of/);
+    expect(() => validateOperationInput(OPERATIONS.SWARM_STORAGE, { action: 'deposit', amountPlur: '-1' })).toThrow(/amountPlur/);
+    expect(() => validateOperationInput(OPERATIONS.SWARM_STORAGE, { action: 'extend', days: 30 })).toThrow(/batchId/);
+  });
+});
+
+describe('swarm_storage hands a bought batch to publishing (Codex on #1565)', () => {
+  test('a buy is recorded for the conversation that armed it when it ends, even after the call returned; a status read records nothing', async () => {
+    const recordPurchase = jest.fn();
+    let ended;
+    const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', quote: null }] });
+    svc.onOperationEnd = (listener) => {
+      ended = listener;
+    };
+    const controller = controllerWith(svc, { recordPurchase });
+    await controller.request({ action: 'buy', planId: 'starter' }, { conversationId: 'conversation_one' });
+    expect(recordPurchase).not.toHaveBeenCalled();
+    // Another conversation reads status: nothing recorded for it.
+    await controller.request({ action: 'status' }, { conversationId: 'conversation_two' });
+    // Funded later, finished and dismissed with no call watching: still recorded for its own conversation.
+    ended({ id: 7, kind: 'buy', phase: 'done', result: { batchId: 'C'.repeat(64) } });
+    expect(recordPurchase).toHaveBeenCalledTimes(1);
+    expect(recordPurchase).toHaveBeenCalledWith('conversation_one', 'c'.repeat(64));
+    // An operation nobody armed through the Agent (the sidebar's) is no conversation's.
+    ended({ id: 99, kind: 'buy', phase: 'done', result: { batchId: 'D'.repeat(64) } });
+    expect(recordPurchase).toHaveBeenCalledTimes(1);
+  });
+});

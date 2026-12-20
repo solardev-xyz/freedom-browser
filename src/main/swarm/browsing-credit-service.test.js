@@ -276,6 +276,9 @@ function makeService(overrides = {}) {
       return intervals.length;
     }),
     clearIntervalFn: jest.fn(),
+    // The approvals panel: approves turning payments back on unless a test says otherwise.
+    confirmPayPeers: overrides.confirmPayPeers ?? jest.fn(async () => ({ approved: true })),
+    readRefillCap: overrides.readRefillCap ?? (() => null),
   };
   const svc = createBrowsingCreditService(deps);
   return {
@@ -296,6 +299,55 @@ function makeService(overrides = {}) {
 }
 
 describe('createBrowsingCreditService', () => {
+  test('an approval for one node changes nothing when another node answers by then (round 3)', async () => {
+    let approve;
+    const confirmPayPeers = jest.fn(() => new Promise((resolve) => (approve = resolve)));
+    const { svc, api, deps } = makeService({ swapEnable: false, confirmPayPeers });
+    let url = 'http://127.0.0.1:1633';
+    api.currentNodeUrl = () => url;
+    const pending = svc.setSwapEnable(true);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(confirmPayPeers).toHaveBeenCalledTimes(1);
+    // An external node takes over while the panel asks.
+    url = 'http://external.example:1633';
+    approve({ approved: true });
+    const result = await pending;
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('changed while you approved') });
+    expect(deps.setSwapEnabled).not.toHaveBeenCalled();
+    expect(api.setSwapEnabled).not.toHaveBeenCalled();
+  });
+
+  test('with nothing read yet, a fresh read that finds the node off asks before any PUT (round 2)', async () => {
+    const confirmPayPeers = jest.fn(async () => ({ approved: false, code: 'USER_REJECTED' }));
+    const { svc, api } = makeService({ swapEnable: true, confirmPayPeers });
+    api.getNode.mockResolvedValue({ ok: true, status: 200, data: { beeMode: 'light', settlement: { supported: true, swapSwitch: true, swapEnabled: false, paying: false, chequebook: CHEQUEBOOK } } });
+    const result = await svc.setSwapEnable(true);
+    expect(confirmPayPeers).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    expect(api.setSwapEnabled).not.toHaveBeenCalled();
+  });
+
+  test('turning paying on asks the panel when the running node is off, even with the setting still on (Codex on #1565)', async () => {
+    const confirmPayPeers = jest.fn(async () => ({ approved: false, code: 'USER_REJECTED' }));
+    const { svc, api } = makeService({ swapEnable: true, confirmPayPeers });
+    // The node reports its live switch off while the saved setting says on.
+    api.getNode.mockResolvedValue({ ok: true, status: 200, data: { beeMode: 'light', settlement: { supported: true, swapSwitch: true, swapEnabled: false, paying: false, chequebook: CHEQUEBOOK } } });
+    await svc.getState();
+    const result = await svc.setSwapEnable(true);
+    expect(confirmPayPeers).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    expect(api.setSwapEnabled).not.toHaveBeenCalled();
+  });
+
+  test('the state says the weekly refill cap, or none', async () => {
+    const none = makeService();
+    expect((await none.svc.getState()).refillCap).toBeNull();
+    const capped = makeService({
+      readRefillCap: () => ({ capPlur: 100000000000000n, windowSeconds: 604800 }),
+    });
+    expect((await capped.svc.getState()).refillCap).toEqual({ capPlur: '100000000000000', windowSeconds: 604800 });
+  });
+
   test('reports the chequebook, its spendable balance and the spend', async () => {
     let sent = '0';
     const ctx = makeService({ rows: () => [{ peer: 'aa', sent }] });
@@ -458,6 +510,23 @@ describe('createBrowsingCreditService', () => {
       });
 
       expect((await ctx.svc.setSwapEnable(true)).state).toMatchObject({ swapEnable: true, paying: true });
+      expect(ctx.swap()).toBe(true);
+    });
+
+    test('turning it back on asks the approvals panel of the window that asked; rejected, nothing changes', async () => {
+      const confirmPayPeers = jest.fn(async () => ({ approved: false, code: 'USER_REJECTED' }));
+      const ctx = makeService({ confirmPayPeers });
+      await ctx.svc.setSwapEnable(false);
+      // Turning it off asked nothing.
+      expect(confirmPayPeers).not.toHaveBeenCalled();
+      ctx.api.setSwapEnabled.mockClear();
+      const sender = { id: 501 };
+      expect(await ctx.svc.setSwapEnable(true, { sender })).toEqual({ ok: false, error: null });
+      expect(confirmPayPeers).toHaveBeenCalledWith({ sender });
+      expect(ctx.api.setSwapEnabled).not.toHaveBeenCalled();
+      expect(ctx.swap()).toBe(false);
+      confirmPayPeers.mockResolvedValue({ approved: true });
+      expect((await ctx.svc.setSwapEnable(true, { sender })).ok).toBe(true);
       expect(ctx.swap()).toBe(true);
     });
 

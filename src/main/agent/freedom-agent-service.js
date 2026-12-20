@@ -402,6 +402,7 @@ function normalizePiEvent(event, toolOutcome, provider = {}) {
       : '';
     const progress = activityProgress(String(event.toolName), {
       helperAction: event.toolName === 'helper_task' ? event.args?.action : undefined,
+      storage: event.toolName === 'swarm_storage' ? { action: event.args?.action } : undefined,
       title: event.toolName === SUBAGENT_TOOL_NAME ? (Array.isArray(event.args?.tasks) ? 'Two read-only tasks' : event.args?.title) : undefined,
       origin:
         event.toolName === 'browser_create_tab' || event.toolName === 'browser_navigate'
@@ -3028,6 +3029,10 @@ class FreedomAgentService {
       ...(normalizeDiagnosticReceipt(outcome.diagnostic) && {
         diagnostic: normalizeDiagnosticReceipt(outcome.diagnostic),
       }),
+      // swarm_storage's action and state (agent-progress.js createToolReceipt).
+      ...(['buy', 'extend', 'deposit', 'status'].includes(outcome.storage?.action) && {
+        storage: { action: outcome.storage.action, state: typeof outcome.storage.state === 'string' ? outcome.storage.state.slice(0, 40) : null },
+      }),
       ...(normalizePublicationReceipt(outcome.publication) && {
         publication: normalizePublicationReceipt(outcome.publication),
       }),
@@ -3051,6 +3056,7 @@ class FreedomAgentService {
         nodeLifecycle: outcome.nodeLifecycle,
         diagnostic: outcome.diagnostic,
         publication: outcome.publication,
+        storage: outcome.storage,
         workspace: outcome.workspace,
         subagent: outcome.subagent,
         subagents: outcome.subagents,

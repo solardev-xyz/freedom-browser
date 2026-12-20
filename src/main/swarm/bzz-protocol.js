@@ -115,6 +115,17 @@ async function dialAnt(url, init, { session, fetchImpl }) {
   // `[name, value]` pairs (swarm-shell.js's, in the row's order) as the
   // Headers the other transports take, which undici sends in that order.
   if (Array.isArray(init.headers)) init = { ...init, headers: new Headers(init.headers) };
+  if (init.beforeDial) {
+    // Only a remote write session waits before it dials; elsewhere the
+    // request goes at once, and nothing cuts it off once made.
+    if (init.beforeDial.aborted && (isLoopbackGatewayUrl(url) || init.method === 'GET' || init.method === 'HEAD')) {
+      throw new AntNotDialled('stopped before it was dialled: not dialled');
+    }
+    if (isLoopbackGatewayUrl(url) || init.method === 'GET' || init.method === 'HEAD') {
+      const { beforeDial: _beforeDial, ...rest } = init;
+      init = rest;
+    }
+  }
   if (isLoopbackGatewayUrl(url)) return fetchImpl(url, init);
   if (abandonedDials >= MAX_ABANDONED_DIALS) {
     const err = new AntNotDialled('too many abandoned Ant dials');
@@ -164,16 +175,22 @@ async function dialAnt(url, init, { session, fetchImpl }) {
  * cancelled when no session could be prepared, since nothing will pull it.
  * `stage.dialled` is set as the transport makes its request.
  */
-async function dialWrite(url, init, source, stage) {
+async function dialWrite(url, rawInit, source, stage) {
+  const { beforeDial = null, ...init } = rawInit;
   let lease;
   try {
-    lease = await leaseWriteSession(source, url, init.method, init.signal);
+    lease = await leaseWriteSession(source, url, init.method, beforeDial ? AbortSignal.any([init.signal, beforeDial]) : init.signal);
   } catch (err) {
-    if (isStreamBody(init.body)) init.body.cancel(err).catch(() => {});
-    throw err;
+    // Stopped by its caller while it waited for a session: no request was
+    // made, and none will be.
+    const stopped = beforeDial?.aborted && !(err instanceof AntNotDialled)
+      ? new AntNotDialled('stopped while it waited for a write session: not dialled', { cause: err })
+      : err;
+    if (isStreamBody(init.body)) init.body.cancel(stopped).catch(() => {});
+    throw stopped;
   }
   // Ended while its session was prepared: given back, and never dialled.
-  if (init.signal.aborted) {
+  if (init.signal.aborted || beforeDial?.aborted) {
     lease.release();
     const err = new AntNotDialled('a write ended before it was dialled: not dialled', {
       cause: init.signal.reason,
@@ -281,7 +298,7 @@ function endingWith(response, end) {
  */
 async function fetchOnce(
   url,
-  { method = 'GET', headers, body = null, signal, headersTimeoutMs = null },
+  { method = 'GET', headers, body = null, signal, headersTimeoutMs = null, beforeDial = null },
   transport
 ) {
   checkBody(method, body);
@@ -308,6 +325,9 @@ async function fetchOnce(
         ...(body !== null && { body }),
         signal: attemptCtl.signal,
         redirect: 'manual',
+        // Stops a remote write until its request is made, never after
+        // (dialWrite): a request already made runs to its answer.
+        ...(beforeDial && { beforeDial }),
       },
       transport
     );

@@ -678,6 +678,43 @@ function validateOperationInput(operation, rawInput) {
     }
   }
 
+  if (operation === OPERATIONS.SWARM_STORAGE) {
+    // The shape only; Freedom's storage setup checks the values (plans,
+    // sizes, durations, a known batch, the deposit range) before it asks.
+    const ACTIONS = ['buy', 'extend', 'deposit', 'status'];
+    if (!ACTIONS.includes(input.action)) {
+      throw invalidArgument(`action must be one of: ${ACTIONS.join(', ')}`, { field: 'action' });
+    }
+    normalized.action = input.action;
+    const integer = (field) => {
+      if (input[field] === undefined) return;
+      if (!Number.isSafeInteger(input[field]) || input[field] < 0) {
+        throw invalidArgument(`${field} must be a non-negative integer`, { field });
+      }
+      normalized[field] = input[field];
+    };
+    if (input.action === 'buy') {
+      if (input.planId !== undefined) {
+        normalized.planId = requireString(input.planId, 'planId').trim();
+      } else {
+        integer('depth');
+        integer('days');
+        if (normalized.depth === undefined || normalized.days === undefined) {
+          throw invalidArgument('A buy needs a planId, or a depth and days', { field: 'planId' });
+        }
+      }
+    } else if (input.action === 'extend') {
+      normalized.batchId = requireString(input.batchId, 'batchId').trim();
+      integer('days');
+      integer('depth');
+    } else if (input.action === 'deposit') {
+      normalized.amountPlur = requireString(input.amountPlur, 'amountPlur').trim();
+      if (!/^[1-9]\d{0,30}$/.test(normalized.amountPlur)) {
+        throw invalidArgument('amountPlur must be a positive PLUR integer string', { field: 'amountPlur' });
+      }
+    }
+  }
+
   if (operation === OPERATIONS.SWARM_PUBLICATION_STATUS && input.publicationId !== undefined) {
     normalized.publicationId = requireString(input.publicationId, 'publicationId').trim();
     if (!/^swarm_pub_[a-f0-9]{24}$/.test(normalized.publicationId)) {

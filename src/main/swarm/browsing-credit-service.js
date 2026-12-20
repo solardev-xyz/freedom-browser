@@ -297,6 +297,13 @@ function createBrowsingCreditService({
   now = () => Date.now(),
   setIntervalFn = setInterval,
   clearIntervalFn = clearInterval,
+  // Turning payments to peers back on asks the approvals panel of the
+  // window that asked (wallet-approvals.js `confirmCredit`), so an opt-out
+  // holds against the chrome; turning them off asks nothing.
+  confirmPayPeers = (request) =>
+    require('../approvals/wallet-approvals').getWalletApprovals().confirmCredit({ ...request, action: 'pay-peers' }),
+  // The weekly cap on the node's own chequebook refills (refill-cap.js), or null.
+  readRefillCap = () => require('./refill-cap').readRefillCap(),
 }) {
   let chequebook = null; // { at, address, totalPlur, availablePlur, availableExact } | { at, address: null }
   let settlementsAt = 0;
@@ -481,23 +488,62 @@ function createBrowsingCreditService({
       // undefined: not read yet; null: the node has no chequebook.
       chequebook: status === 'running' ? publicChequebook() : undefined,
       spend: publicSpend(),
+      refillCap: publicRefillCap(),
     };
+  }
+
+  /** The refill cap as the screen shows it: PLUR a week as a string, or null. */
+  function publicRefillCap() {
+    try {
+      const cap = readRefillCap();
+      return cap ? { capPlur: String(cap.capPlur), windowSeconds: cap.windowSeconds } : null;
+    } catch {
+      return null;
+    }
   }
 
   /**
    * Flip `swap-enable`: live on the running node, and in the setting that
    * ant-manager writes into config.yaml, so the next start matches. With the
-   * node stopped only the setting changes.
+   * node stopped only the setting changes. Turning it on from off asks the
+   * approvals panel of chrome `sender`'s window first.
    */
-  async function setSwapEnable(enabled) {
+  async function setSwapEnable(enabled, { sender = null } = {}) {
     if (typeof enabled !== 'boolean') return { ok: false, error: 'Invalid setting.' };
     if (toggle.inProgress) return { ok: false, error: 'The switch is already changing.' };
     if (!isManaged()) {
       return { ok: false, error: 'Freedom does not manage this Swarm node.' };
     }
+    // Paying starting again asks the panel first (askToPay below), decided
+    // on the same read that justifies the change.
+    // The approval is for the node asked about: the one Freedom runs, at the
+    // URL it answered from. Another node answering by the approval (an
+    // external one switched in meanwhile) gets neither the setting nor the
+    // switch.
+    const nodeUrl = () => (typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : null);
+    const askedUrl = nodeUrl();
+    const askToPay = async () => {
+      let answer = null;
+      try {
+        answer = await confirmPayPeers({ sender });
+      } catch (err) {
+        log.warn(`[BrowsingCredit] could not ask to pay peers again: ${err?.message || err}`);
+      }
+      if (answer?.approved !== true) {
+        return { ok: false, error: answer?.code === 'USER_REJECTED' ? null : 'Approve it in the approvals panel to pay peers again.' };
+      }
+      if (!isManaged() || nodeUrl() !== askedUrl) {
+        return { ok: false, error: 'The Swarm node changed while you approved, so nothing was changed. Try again.' };
+      }
+      return null;
+    };
     const previous = isSwapEnabled();
     const status = nodeStatus();
     if (status === 'stopped' || status === 'error') {
+      if (enabled && previous === false) {
+        const refused = await askToPay();
+        if (refused) return refused;
+      }
       // Nothing runs to flip: the next start writes it into config.yaml.
       if (previous !== enabled && !setSwapEnabled(enabled)) {
         return { ok: false, error: 'Could not save the setting.' };
@@ -524,6 +570,13 @@ function createBrowsingCreditService({
     if (previous === enabled && nodeInfo.settlement.swapEnabled === enabled) {
       toggle = { inProgress: false, error: null };
       return { ok: true, state: await getState() };
+    }
+    // Asked when the saved preference or the node as just read is off: its
+    // live switch can differ from the setting (a timed-out flip, or one
+    // changed outside Freedom).
+    if (enabled && (previous === false || nodeInfo.settlement.swapEnabled === false)) {
+      const refused = await askToPay();
+      if (refused) return refused;
     }
     if (previous !== enabled && !setSwapEnabled(enabled)) {
       return { ok: false, error: 'Could not save the setting.' };
@@ -608,7 +661,25 @@ function getBrowsingCreditService() {
 function registerBrowsingCreditIpc() {
   const svc = getBrowsingCreditService();
   ipcMain.handle(IPC.SWARM_CREDIT_GET_STATE, () => svc.getState());
-  ipcMain.handle(IPC.SWARM_CREDIT_SET_SWAP_ENABLE, (_event, enabled) => svc.setSwapEnable(enabled));
+  ipcMain.handle(IPC.SWARM_CREDIT_SET_SWAP_ENABLE, (event, enabled) => svc.setSwapEnable(enabled, { sender: event.sender }));
+  // The cap on the node's own chequebook refills: raising it asks the panel.
+  ipcMain.handle(IPC.SWARM_CREDIT_SET_REFILL_CAP, async (event, capPlur) => {
+    // The limit holds the bundled node at the chain bridge; an external or
+    // reused node's refills never pass it, so none is set while one runs.
+    if (!require('../ant-manager').isManagedAntNode()) {
+      return { ok: false, error: 'Automatic refills apply only to the Swarm node Freedom runs.', cap: null };
+    }
+    const result = await require('./refill-cap').setRefillCap(
+      { sender: event.sender, capPlur: capPlur ?? null },
+      {
+        nodeWallet: () => {
+          const address = require('./publish-setup-service').getPublishSetupService().getState()?.account?.walletAddress;
+          return typeof address === 'string' && /^0x[0-9a-fA-F]{40}$/.test(address) ? address : null;
+        },
+      }
+    );
+    return { ...result, cap: result.cap ? { capPlur: String(result.cap.capPlur), windowSeconds: result.cap.windowSeconds } : null };
+  });
   log.info('[BrowsingCredit] IPC handlers registered');
 }
 
