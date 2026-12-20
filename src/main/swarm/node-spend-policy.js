@@ -39,7 +39,7 @@
  * panel's approval is all main can ask for.
  */
 
-const { id: keccakId, AbiCoder, getAddress } = require('ethers');
+const { id: keccakId, AbiCoder, getAddress, getCreate2Address, keccak256 } = require('ethers');
 
 const CONTRACTS = Object.freeze({
   // ant-chain lib.rs and chequebook.rs, v0.5.81.
@@ -97,7 +97,9 @@ function classify(tx) {
     return { kind: 'swap', xdaiWei: value, recipient: lower(args[0]) };
   }
   if (value !== 0n) return { kind: 'unknown' };
-  if (to === CONTRACTS.CREATE2_DEPLOYER) return { kind: 'helper-deploy' };
+  if (to === CONTRACTS.CREATE2_DEPLOYER) {
+    return isSwapHelperDeploy(data) ? { kind: 'helper-deploy' } : { kind: 'unknown' };
+  }
   if (to === CONTRACTS.CHEQUEBOOK_FACTORY && sel === SELECTORS.deployChequebook) return { kind: 'chequebook-deploy' };
   if (to === CONTRACTS.BZZ && sel === SELECTORS.approve) {
     const args = decodeArgs(['address', 'uint256'], data);
@@ -123,6 +125,24 @@ function classify(tx) {
   if (sel === SELECTORS.cashCheque) return { kind: 'cash-cheque' };
   if (sel === SELECTORS.withdraw && data.length === 10 + 64) return { kind: 'withdraw' };
   return { kind: 'unknown' };
+}
+
+/**
+ * Whether `data`, a call to the CREATE2 deployer, deploys exactly Ant's
+ * BzzSwapHelper: tx.rs `create2_deploy_calldata` is `salt(32) ‖ initcode`,
+ * and the address CREATE2 gives that salt and initcode must be the pinned
+ * helper's (tx.rs `swap_helper_address`). That binds the initcode by its
+ * hash without carrying its bytes, so no other contract deploys this way.
+ */
+function isSwapHelperDeploy(data) {
+  if (typeof data !== 'string' || !/^0x[0-9a-f]*$/.test(data) || data.length <= 2 + 64 || data.length % 2 !== 0) return false;
+  try {
+    const salt = `0x${data.slice(2, 66)}`;
+    const initcode = `0x${data.slice(66)}`;
+    return lower(getCreate2Address(CONTRACTS.CREATE2_DEPLOYER, salt, keccak256(initcode))) === CONTRACTS.SWAP_HELPER;
+  } catch {
+    return false;
+  }
 }
 
 /** A transaction's most network fee, in wei. */

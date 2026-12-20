@@ -217,4 +217,22 @@ describe('the decoder', () => {
     });
     expect(classify(await signed({ to: CONTRACTS.POSTAGE, data: '0x12345678' }))).toEqual({ kind: 'unknown' });
   });
+
+  // Ant v0.5.81's BzzSwapHelper initcode (contracts/BzzSwapHelper.bin) and
+  // zero salt: tx.rs `create2_deploy_calldata`.
+  const HELPER_INITCODE = require('fs')
+    .readFileSync(require('path').join(__dirname, '../../../test/fixtures/ant-swap-helper/BzzSwapHelper-v0.5.81.bin'), 'utf8')
+    .trim();
+  const deployCall = (initcode, salt = '00'.repeat(32)) => `0x${salt}${initcode}`;
+
+  test('a CREATE2 deploy is the swap helper only when its salt and initcode give the pinned address', async () => {
+    expect(classify(await signed({ to: CONTRACTS.CREATE2_DEPLOYER, data: deployCall(HELPER_INITCODE), gasLimit: 600_000n }))).toEqual({
+      kind: 'helper-deploy',
+    });
+    // Another contract, the same contract under another salt, or no initcode at all: not the helper.
+    const tampered = `${HELPER_INITCODE.slice(0, -2)}00`;
+    for (const data of [deployCall(tampered), deployCall(HELPER_INITCODE, '01'.repeat(32)), deployCall(''), '0x']) {
+      expect(classify(await signed({ to: CONTRACTS.CREATE2_DEPLOYER, data, gasLimit: 600_000n }))).toEqual({ kind: 'unknown' });
+    }
+  });
 });
