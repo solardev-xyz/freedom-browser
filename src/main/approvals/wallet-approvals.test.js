@@ -73,7 +73,15 @@ const echoEntry = async (intentId, payload) => ({
   fields: { gasLimit: '21000', gasPrice: '1000000000' },
 });
 
-function setup({ verdict = BELOW, atPress = [], wallets = async () => WALLETS, now = () => 0, heldIntent = echoEntry } = {}) {
+// Main's own metadata, read strictly: by default it lists no such address.
+function setup({
+  verdict = BELOW,
+  atPress = [],
+  wallets = async () => WALLETS,
+  now = () => 0,
+  heldIntent = echoEntry,
+  localAccountByAddress = () => null,
+} = {}) {
   const prompts = [];
   const decisions = [];
   const answers = [...atPress];
@@ -92,6 +100,7 @@ function setup({ verdict = BELOW, atPress = [], wallets = async () => WALLETS, n
     checkFees: jest.fn(async () => verdict),
     checkAtApproval,
     heldIntent,
+    localAccountByAddress,
     now: () => now(),
   });
   return { approvals, prompts, decisions, checkAtApproval };
@@ -236,16 +245,51 @@ describe('an index-bound kind whose account main can\'t show asks nothing', () =
     expect(NO_ACCOUNT).toMatchObject({ approved: false, code: 'ACCOUNT_UNKNOWN' });
   });
 
-  test('an intent\'s sender may have left the wallet: its address shows, as not in this wallet', async () => {
-    const env = setup({
-      wallets: async () => {
-        throw new Error('vault meta unreadable');
-      },
-    });
+  // Codex round 8 on #1563: a list the core couldn't give is no answer.
+  // Main's own metadata, read strictly, says whether the sender is an
+  // account (labelled), has left the wallet (its address alone), or can't
+  // be read (nothing asked).
+  const rejected = async () => {
+    throw new Error('the core is not running');
+  };
+  const MAIN_RECORD = { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' };
+
+  test("an intent's sender that has left the wallet: its metadata read and listing none, its address shows, as not in this wallet", async () => {
+    const env = setup({ wallets: rejected, localAccountByAddress: () => null });
     const [, payload] = PAYLOADS['intent-close'];
     expect(await env.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload })).toEqual({ approved: true });
     expect(env.prompts[0].view.account).toEqual({ index: null, name: '', address: ACTIVE, type: 'unknown' });
     expect(kinds.checkMessage(message('wallet.intent_close', env.prompts[0].view)).valid).toBe(true);
+  });
+
+  test.each([
+    ['Send again', 'intent-resend'],
+    ['Raise the fee', 'intent-replace'],
+    ['Close payment', 'intent-close'],
+  ])('%s with the core\'s list refused: the sender labelled from main\'s own metadata', async (_label, kind) => {
+    const env = setup({ wallets: rejected, localAccountByAddress: (address) => (address.toLowerCase() === ACTIVE.toLowerCase() ? MAIN_RECORD : null) });
+    const [, payload] = PAYLOADS[kind];
+    await env.approvals.confirm({ sender: chrome, kind, index: null, payload, feeChecked: false }, () => ({}));
+    expect(env.prompts[0].view.account).toEqual(MAIN_RECORD);
+  });
+
+  test.each([
+    ['Send again', 'intent-resend'],
+    ['Raise the fee', 'intent-replace'],
+  ])("%s with the core's list refused and metadata main can't read: nothing asked", async (_label, kind) => {
+    const env = setup({
+      wallets: rejected,
+      localAccountByAddress: () => {
+        throw new Error('vault-meta.json is torn');
+      },
+    });
+    const [, payload] = PAYLOADS[kind];
+    const onApproved = jest.fn();
+    await expect(env.approvals.confirm({ sender: chrome, kind, index: null, payload, feeChecked: false }, onApproved)).rejects.toThrow(
+      "Freedom couldn't read the wallet's accounts right now"
+    );
+    expect(env.prompts).toEqual([]);
+    expect(onApproved).not.toHaveBeenCalled();
   });
 });
 

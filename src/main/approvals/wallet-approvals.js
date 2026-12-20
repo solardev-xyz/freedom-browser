@@ -238,17 +238,12 @@ function createWalletApprovals({
     return store.get(intentId);
   },
   now = () => Date.now(),
-  // Whether main can read the wallet's account list now (identity-manager.js
-  // `readVaultMetaStrict`); true where nothing tells otherwise.
-  accountsReadable = () => {
-    const read = require('../identity-manager').readVaultMetaStrict;
-    if (typeof read !== 'function') return true;
-    try {
-      read();
-      return true;
-    } catch {
-      return false;
-    }
+  // The account with this address in main's own metadata, read strictly
+  // (identity-manager.js `findWalletRecordByAddressStrict`): null when the
+  // metadata was read and lists none; throws when it can't be read.
+  localAccountByAddress = (address) => {
+    const find = require('../identity-manager').findWalletRecordByAddressStrict;
+    return typeof find === 'function' ? find(address) : null;
   },
 }) {
   // A held payment's last approved resend, by intent id: the hash it bound.
@@ -275,9 +270,20 @@ function createWalletApprovals({
     while (resends.size > RESEND_MEMORY_MAX) resends.delete(resends.keys().next().value);
   }
 
+  const labelOf = (wallet) => ({
+    index: wallet.index,
+    name: typeof wallet.name === 'string' ? wallet.name : '',
+    address: typeof wallet.address === 'string' ? wallet.address : null,
+    type: typeof wallet.type === 'string' ? wallet.type : 'mnemonic',
+  });
+
   // The account as main's wallet list has it. By index (the account a
   // token signs with): null unless the list is read and has it. By address
-  // (an intent's sender): the address alone, `unknown`, when it isn't.
+  // (an intent's sender): the core's list, else main's own metadata, read
+  // strictly (Codex rounds 7 and 8 on #1563): a list the core couldn't give,
+  // or an empty one it answered for metadata it moved aside, is no answer.
+  // The address alone, `unknown`, only once the metadata was read and lists
+  // no such account; metadata that can't be read asks nothing.
   async function accountOf({ index = null, address = null } = {}) {
     const byIndex = index !== null;
     if (byIndex && !Number.isSafeInteger(index)) return null;
@@ -287,32 +293,25 @@ function createWalletApprovals({
     } catch {
       wallets = null;
     }
-    if (!Array.isArray(wallets)) {
-      if (byIndex) return null;
-      wallets = [];
+    if (byIndex) {
+      const wallet = Array.isArray(wallets) ? wallets.find((candidate) => candidate?.index === index) : null;
+      return wallet ? labelOf(wallet) : null;
     }
     const wanted = typeof address === 'string' ? address.toLowerCase() : null;
-    const wallet = wallets.find((candidate) =>
-      byIndex ? candidate?.index === index : wanted !== null && String(candidate?.address).toLowerCase() === wanted
-    );
-    if (!wallet && byIndex) return null;
-    if (!wallet) {
-      // An address in no listed account: only once the list was read (Codex
-      // round 7 on #1563). An empty list the core answered for metadata it
-      // moved aside is no answer, and nothing is asked.
-      if (!accountsReadable()) {
-        throw Object.assign(new Error("Freedom couldn't read the wallet's accounts right now, so nothing was asked. Try again."), {
-          code: 'ACCOUNT_UNKNOWN',
-        });
-      }
-      return { index: null, name: '', address: typeof address === 'string' ? address : null, type: 'unknown' };
+    const listed = Array.isArray(wallets)
+      ? wallets.find((candidate) => wanted !== null && String(candidate?.address).toLowerCase() === wanted)
+      : null;
+    if (listed) return labelOf(listed);
+    let local;
+    try {
+      local = wanted === null ? null : localAccountByAddress(address);
+    } catch {
+      throw Object.assign(new Error("Freedom couldn't read the wallet's accounts right now, so nothing was asked. Try again."), {
+        code: 'ACCOUNT_UNKNOWN',
+      });
     }
-    return {
-      index: wallet.index,
-      name: typeof wallet.name === 'string' ? wallet.name : '',
-      address: typeof wallet.address === 'string' ? wallet.address : null,
-      type: typeof wallet.type === 'string' ? wallet.type : 'mnemonic',
-    };
+    if (local && Number.isSafeInteger(local.index)) return labelOf(local);
+    return { index: null, name: '', address: typeof address === 'string' ? address : null, type: 'unknown' };
   }
 
   function chainOf(chainId) {
