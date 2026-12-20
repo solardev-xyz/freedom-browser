@@ -51,6 +51,7 @@ function backends({ threshold = 2 } = {}) {
     confirmedWith: [], // [owner, token]: a signature with a new confirmation
     executeFails: [], // errors, in turn
     executed: [],
+    executeHold: null, // a deferred the next execution waits on, once
     cancelled: [],
     swept: 0,
     signs: [],
@@ -106,6 +107,11 @@ function backends({ threshold = 2 } = {}) {
     execute: jest.fn(async (safeIndex, options) => {
       named(options?.safeTxHash);
       state.executed.push(options);
+      if (state.executeHold) {
+        const hold = state.executeHold;
+        state.executeHold = null;
+        await hold.promise;
+      }
       const failure = state.executeFails.shift();
       if (failure) throw failure;
       if (state.superseded) return snapshot();
@@ -797,10 +803,21 @@ describe('a Safe send\'s board, a page\'s or the wallet\'s own', () => {
     const first = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
     await flush();
     await env.panel.decide(true, { action: 'sign', owner: 5 });
-    // The retry's own failure can't be saved: the first failure's mark,
-    // kept through "Try again", still holds (Codex round 5 on #1563).
+    // "Try again", its execution under way; only then the retry's own
+    // failure can't be saved. The first failure's mark, kept through "Try
+    // again", still holds; the old code cleared it at "Try again" (Codex
+    // rounds 5 and 6 on #1563).
+    const hold = deferred();
+    env.state.executeHold = hold;
+    const retrying = env.panel.decide(true, { action: 'retry' });
+    await flush();
+    expect(JSON.parse(env.disk.file)).toEqual({
+      [`${SAFE_INDEX}:${HASH_A}`]: { safeTxHash: HASH_A, code: 'failed', message: 'Transaction not sent' },
+    });
     env.disk.saveFails = true;
-    await env.panel.decide(true, { action: 'retry' });
+    hold.resolve();
+    await retrying;
+    await flush();
     expect(env.sends.execute).toHaveBeenCalledTimes(2);
     await env.panel.decide(false);
     await first;

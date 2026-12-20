@@ -179,7 +179,9 @@ async function currentResendBinding(payload) {
     const asked = String(payload?.hash).toLowerCase();
     // Replaced: the hash asked about is one this payment was signed as
     // before, and the journal now holds another. Any other hash isn't.
-    const earlier = Array.isArray(view?.hashes) && view.hashes.some((hash) => String(hash).toLowerCase() === asked);
+    // Each of `hashes` is a signed copy, `{ hash, raw, via }` (intent-store.js).
+    const earlier =
+      Array.isArray(view?.hashes) && view.hashes.some((signed) => String(signed?.hash ?? signed).toLowerCase() === asked);
     if (view && view.state === 'held' && typeof view.hash === 'string' && String(view.hash).toLowerCase() !== asked && earlier) {
       return require('./intent-ipc').resendBinding(view);
     }

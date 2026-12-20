@@ -2127,6 +2127,39 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
     ...FEES,
   });
 
+  // Codex round 6 on #1563: listed, then replaced in another window from 1
+  // to 1.1 gwei before "Send again" on the first copy: one prompt, with the
+  // current transaction, its fee and its Safe, and the resend sends the
+  // replacement. An unrelated hash asks nothing.
+  test('replaced in another window before Send again: one prompt with the current one; another hash, none', async () => {
+    const running = startHeld();
+    const listed = await heldExecution(running);
+    const minted = await running.confirm('intent-replace', null, replaceBindingOf(listed));
+    await expect(running.replace(listed.intentId, FEES, { confirmation: minted.token })).resolves.toMatchObject({ success: true });
+    const current = await running.store.get(listed.intentId);
+    expect(current.hash.toLowerCase()).not.toBe(listed.hash.toLowerCase());
+    const { approvalsState } = require('./../approvals/wallet-approvals');
+    approvalsState.prompts.length = 0;
+
+    const asked = await running.confirm('intent-resend', null, resendBindingOf(listed));
+    expect(asked.success).toBe(true);
+    expect(approvalsState.prompts).toHaveLength(1);
+    expect(approvalsState.prompts[0].view).toMatchObject({
+      hash: current.hash,
+      fee: expect.objectContaining({ gasPrice: '1100000000' }),
+      safe: expect.stringMatching(new RegExp(`^${SAFE}$`, 'i')),
+    });
+    await expect(running.resend(listed.intentId, { confirmation: asked.token })).resolves.toMatchObject({
+      success: true,
+      hash: current.hash,
+    });
+
+    approvalsState.prompts.length = 0;
+    const stranger = await running.confirm('intent-resend', null, { ...resendBindingOf(listed), hash: `0x${'11'.repeat(32)}` });
+    expect(stranger.success).toBe(false);
+    expect(approvalsState.prompts).toEqual([]);
+  });
+
   // Each action, confirmed by the user as it is asked.
   const ACTIONS = {
     resend: async (running, view) => {
