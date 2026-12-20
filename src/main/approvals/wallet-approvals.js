@@ -141,6 +141,17 @@ function feeOf(payload) {
   return Object.values(fee).every(isQuantity) ? fee : null;
 }
 
+/**
+ * The Safe a held payment is for, by its journal key: a deployment's
+ * (`safe-deploy:<chain>:<address>`, safe/core-accounts.js) or an
+ * execution's (`safe-exec:…`, whose transaction calls the Safe); else null.
+ */
+function heldSafeOf(held) {
+  const key = typeof held?.context?.key === 'string' ? held.context.key : '';
+  const address = key.startsWith('safe-deploy:') ? key.split(':')[2] : key.startsWith('safe-exec:') ? held.fields?.to : null;
+  return typeof address === 'string' && /^0x[0-9a-fA-F]{40}$/.test(address) ? address : null;
+}
+
 function txOf(source) {
   return {
     to: typeof source?.to === 'string' ? source.to : '',
@@ -197,6 +208,13 @@ function createWalletApprovals({
   tokenOf = () => null,
   x402Tuple = () => null,
   x402Origin = () => null,
+  // A held payment as the journal holds it (intent-store.js), for its
+  // resend's view: the Safe it activates or executes for, and its fee.
+  heldIntent = async (intentId) => {
+    const store = require('../wallet/intent-store').getIntentStore();
+    await store.ready;
+    return store.get(intentId);
+  },
   now = () => Date.now(),
 }) {
   // A held payment's last approved resend, by intent id: the hash it bound.
@@ -354,14 +372,23 @@ function createWalletApprovals({
           safeTx: builtSafeTxView(safeTx),
         };
       }
-      case 'intent-resend':
+      case 'intent-resend': {
+        // The journal's entry for exactly the hash the token binds: a Safe's
+        // activation or execution names its Safe, and every entry its fee.
+        const held = await Promise.resolve()
+          .then(() => heldIntent(payload.intentId))
+          .catch(() => null);
+        const bound = held && typeof held.hash === 'string' && typeof payload.hash === 'string' && held.hash.toLowerCase() === payload.hash.toLowerCase() ? held : null;
         return {
           account: await accountOf({ address: payload.sender }),
           chain: chainOf(payload.chainId),
           nonce: payload.nonce,
           hash: payload.hash,
           replaced,
+          safe: bound ? heldSafeOf(bound) : null,
+          fee: bound ? feeOf(bound.fields) : null,
         };
+      }
       case 'intent-replace': {
         const tx = txOf(payload);
         return {

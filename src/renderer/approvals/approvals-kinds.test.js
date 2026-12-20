@@ -990,7 +990,7 @@ describe('the wallet\'s own kinds', () => {
   const WALLET = {
     'wallet.send': { account: ACCOUNT, chain: GNOSIS, tx: { to: TO, value: '0', data: hostileData }, transfer: null, fee: FEE, feeCheck: VERDICT, feeAskAgain: false },
     'wallet.safe_send': { account: { index: 1000, name: 'Team Safe', address: SAFE, type: 'safe' }, chain: GNOSIS, tx: { to: TO, value: '5', data: '0x' }, transfer: null },
-    'wallet.intent_resend': { account: ACCOUNT, chain: GNOSIS, nonce: 7, hash: HASH, replaced: null },
+    'wallet.intent_resend': { account: ACCOUNT, chain: GNOSIS, nonce: 7, hash: HASH, replaced: null, safe: null, fee: null },
     'wallet.intent_replace': { account: { ...ACCOUNT, type: 'ledger' }, chain: GNOSIS, nonce: 7, tx: { to: TO, value: '0', data: '0x' }, transfer: null, fee: { gasLimit: '21000', gasPrice: '3' }, feeCheck: null, feeAskAgain: false },
     'wallet.intent_close': { account: { index: null, name: '', address: TO, type: 'unknown' }, chain: GNOSIS, nonce: 7, hashes: [HASH, HASH] },
     'wallet.executor_send': { account: ACCOUNT, chain: GNOSIS, tx: { to: SAFE, value: '0', data: '0x6a761202' }, fee: { gasLimit: '90000', gasPrice: '2000000000' }, feeCheck: VERDICT, feeAskAgain: true },
@@ -1058,6 +1058,21 @@ describe('the wallet\'s own kinds', () => {
     expect(again.body.textContent).toContain(before);
     expect(again.body.textContent).toContain(HASH);
     expect(again.approve).toBe('Send again');
+  });
+
+  // Codex round 3 on #1563: a held activation's (or execution's) resend
+  // names the multi-owner account it is for and the most its signed
+  // transaction can cost, from the journal's entry for that hash.
+  test("a held activation's resend names its Safe and its fee; neither is required", () => {
+    const view = { ...WALLET['wallet.intent_resend'], safe: SAFE, fee: { gasLimit: '300000', maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000' } };
+    expect(checkMessage(message('wallet.intent_resend', view)).valid).toBe(true);
+    const shown = render('wallet.intent_resend', view).body.textContent;
+    expect(shown).toContain(SAFE);
+    expect(shown).toContain('Up to 0.0006 xDAI');
+    const plain = render('wallet.intent_resend', WALLET['wallet.intent_resend']).body.textContent;
+    expect(plain).not.toContain('Multi-owner account');
+    expect(plain).not.toContain('Network fee');
+    expect(checkMessage(message('wallet.intent_resend', { ...view, safe: 'Team Safe' })).valid).toBe(false);
   });
 
   // Codex, #1210: the wallet's own decision is answered once its token is

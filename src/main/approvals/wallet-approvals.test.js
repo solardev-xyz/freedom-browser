@@ -62,7 +62,7 @@ const X402_DEPS = {
   x402Origin: (url) => new URL(url).origin,
 };
 
-function setup({ verdict = BELOW, atPress = [], wallets = async () => WALLETS, now = () => 0 } = {}) {
+function setup({ verdict = BELOW, atPress = [], wallets = async () => WALLETS, now = () => 0, heldIntent = async () => null } = {}) {
   const prompts = [];
   const decisions = [];
   const answers = [...atPress];
@@ -80,6 +80,7 @@ function setup({ verdict = BELOW, atPress = [], wallets = async () => WALLETS, n
     ...X402_DEPS,
     checkFees: jest.fn(async () => verdict),
     checkAtApproval,
+    heldIntent,
     now: () => now(),
   });
   return { approvals, prompts, decisions, checkAtApproval };
@@ -593,5 +594,45 @@ describe('a Safe activation (SAFE-3)', () => {
     await expect(env.approvals.confirmActivation(request({ safe: 'Team Safe' }), none)).rejects.toThrow('no Safe address');
     expect(env.prompts).toEqual([]);
     expect(none).not.toHaveBeenCalled();
+  });
+});
+
+// Codex round 3 on #1563: a held payment's resend names, from the journal's
+// entry for the very hash it binds, the Safe it activates or executes for
+// and the most its signed transaction can cost.
+describe("a held payment's resend view", () => {
+  const SAFE_ADDRESS = '0x41ad4887971f90bb3fe4d83eca65177281283261';
+  const HASH = `0x${'cd'.repeat(32)}`;
+  const binding = { intentId: 'deploy-1', chainId: 100, sender: ACTIVE, nonce: 7, hash: HASH };
+  const deployment = {
+    intentId: 'deploy-1',
+    hash: HASH,
+    context: { key: `safe-deploy:100:${SAFE_ADDRESS}` },
+    fields: { to: '0x' + '4e'.repeat(20), gasLimit: '300000', maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000' },
+  };
+
+  test("a held activation: its Safe and its fee, fitting the template", async () => {
+    const env = setup({ heldIntent: async (id) => (id === 'deploy-1' ? deployment : null) });
+    await env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: binding }, () => ({}));
+    const [prompt] = env.prompts;
+    expect(prompt.view).toMatchObject({
+      safe: SAFE_ADDRESS,
+      fee: { gasLimit: '300000', maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000' },
+      nonce: 7,
+      hash: HASH,
+    });
+    expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
+  });
+
+  test('another hash than the entry holds, an ordinary payment, or no entry: no Safe, and no fee for another hash', async () => {
+    for (const [held, safe, fee] of [
+      [{ ...deployment, hash: `0x${'ef'.repeat(32)}` }, null, null],
+      [{ ...deployment, context: { key: 'wallet-send:1' } }, null, expect.objectContaining({ gasLimit: '300000' })],
+      [null, null, null],
+    ]) {
+      const env = setup({ heldIntent: async () => held });
+      await env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: binding }, () => ({}));
+      expect(env.prompts[0].view).toMatchObject({ safe, fee });
+    }
   });
 });

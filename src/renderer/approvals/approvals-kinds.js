@@ -1164,8 +1164,19 @@
   const HASH_TEXT = text(66, { pattern: HASH });
   // `replaced`, main's own: the transaction a resend of this payment was
   // approved for moments ago, before the payment was replaced (APS-4).
+  // `safe` and `fee`, main's from the journal's entry for that very hash: the
+  // multi-owner account a held activation or execution is for, and the most
+  // its signed transaction can cost (Codex round 3 on #1563).
   const walletIntentResend = Object.freeze({
-    schema: record({ account: WALLET_ACCOUNT, chain: SEND_CHAIN, nonce: NONCE, hash: HASH_TEXT, replaced: nullable(HASH_TEXT) }),
+    schema: record({
+      account: WALLET_ACCOUNT,
+      chain: SEND_CHAIN,
+      nonce: NONCE,
+      hash: HASH_TEXT,
+      replaced: nullable(HASH_TEXT),
+      safe: nullable(text(42, { pattern: ADDRESS })),
+      fee: WALLET_FEE,
+    }),
     heading: () => 'Send again',
     approve: () => 'Send again',
     render(view, ui, body) {
@@ -1183,6 +1194,8 @@
         ui.own('Nonce', String(view.nonce)),
         ui.own('Transaction', view.hash)
       );
+      if (view.safe) body.append(ui.own('Multi-owner account', view.safe));
+      if (view.fee) feeLines(ui, body, { ...view, feeCheck: null });
       if (view.replaced) body.append(ui.own('Approved before', view.replaced));
       return { choices: noChoices };
     },
