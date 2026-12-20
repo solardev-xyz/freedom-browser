@@ -87,6 +87,7 @@ const EXPECTED_TOOL_NAMES = Object.freeze([
   'node_diagnostics',
   'app_diagnostics',
   'swarm_publish',
+  'swarm_storage',
   'swarm_publication_status',
   'domain_inspect',
   'domain_prepare',
@@ -606,7 +607,7 @@ async function handleCompletion(request, response) {
       observedSkillRead = contentText(toolResults.at(-1)?.content);
       emitFinal(
         response,
-        observedSkillRead.includes('node_operation_status')
+        observedSkillRead.includes('action: "status"')
           ? 'Loaded the bundled Swarm postage procedure, including safe recovery for long-running purchases.'
           : 'The bundled Swarm postage procedure was unavailable.'
       );
@@ -2318,7 +2319,9 @@ test('native skills: Pi progressively loads only the bundled Swarm postage proce
   );
   expect(result.advertisedTools).toEqual([...EXPECTED_TOOL_NAMES].sort());
   expect(result.skillLoaded).toBe(true);
-  expect(observedSkillRead).toContain('node_operation_status');
+  // Purchases and their recovery go through swarm_storage, approved in the panel.
+  expect(observedSkillRead).toContain('swarm_storage');
+  expect(observedSkillRead).toContain('action: "status"');
   expect(observedSkillRead).toContain('10^16');
   expect(result.assistantOutput).toContain('Loaded the bundled Swarm postage procedure');
   await expect(window.locator('.agent-turn-outcome').last()).toBeHidden();
