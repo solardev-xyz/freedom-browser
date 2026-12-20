@@ -679,6 +679,7 @@ describe('identity-manager and the core (freedom-browser#651 review)', () => {
 describe('identity-manager wallet deletion', () => {
   let tmpDir;
   let envSnapshot;
+  let deletionPanel;
   let mockGetEthereumWalletIdentityReferences;
   let identityManager;
   let backend;
@@ -689,10 +690,24 @@ describe('identity-manager wallet deletion', () => {
     process.env.FREEDOM_IDENTITY_DATA = tmpDir;
     mockGetEthereumWalletIdentityReferences = jest.fn(() => []);
     backend = makeVaultBackendMock();
+    deletionPanel = { asked: [], answer: { approved: true }, held: [] };
     identityManager = loadMainModule(require.resolve('./identity-manager'), {
       userDataDir: tmpDir,
       extraMocks: {
         ...vaultBackendMocks(backend),
+        // The panel's answers to a removal, and the journal's held intents.
+        [require.resolve('./approvals/wallet-approvals')]: () => ({
+          getWalletApprovals: () => ({
+            confirmAccountRemoval: async (request) => {
+              deletionPanel.asked.push(request);
+              return deletionPanel.answer;
+            },
+          }),
+        }),
+        [require.resolve('./wallet/intent-store')]: () => ({
+          ...jest.requireActual('./wallet/intent-store'),
+          getIntentStore: () => ({ ready: Promise.resolve(), held: async () => deletionPanel.held }),
+        }),
         // The feed store is the core's (every hello names swarm_stores):
         // its shell op answers.
         [require.resolve('./swarm/feed-store')]: () => ({
@@ -975,6 +990,19 @@ describe('identity-manager wallet deletion', () => {
       success: false,
       error: 'Cannot delete the main wallet (index 0)',
     });
+    // The main wallet is the core's to refuse: nothing asked.
+    expect(deletionPanel.asked).toEqual([]);
+    // Any other account is the panel's to decide, from main's record of it.
+    deletionPanel.answer = { approved: false, error: 'User rejected the request', code: 'USER_REJECTED' };
+    await expect(ipcMain.handlers.get('wallet:delete-wallet')({ sender: 'chrome' }, 2)).resolves.toEqual({
+      success: false,
+      error: 'User rejected the request',
+      code: 'USER_REJECTED',
+    });
+    expect(deletionPanel.asked).toEqual([
+      { sender: 'chrome', index: 2, account: { type: 'mnemonic', address: '0x2', path: null }, held: { payments: 0, activation: false, executions: 0 } },
+    ]);
+    deletionPanel.answer = { approved: true };
     await expect(ipcMain.handlers.get('wallet:delete-wallet')({}, 2)).resolves.toEqual({
       success: true,
     });
@@ -983,6 +1011,44 @@ describe('identity-manager wallet deletion', () => {
       ['accounts.remove', 'chrome'],
     ]);
     expect(readVaultMeta().derivedWallets.map((wallet) => wallet.index)).toEqual([0]);
+  });
+
+  // Codex round 4 on #1563: the payments an account signed that haven't
+  // gone through are said in the panel; they don't block the removal.
+  test("an account's held payments are counted for the panel, by its address", async () => {
+    writeVaultMeta({
+      derivedWallets: [
+        { index: 0, name: 'Main Wallet', address: '0x0' },
+        { index: 2, name: 'Trading Wallet', address: '0xAbC0000000000000000000000000000000000002', path: "m/44'/60'/0'/0/9" },
+      ],
+    });
+    deletionPanel.held = [
+      { sender: '0xabc0000000000000000000000000000000000002', context: { kind: 'wallet-send' } },
+      { sender: '0xabc0000000000000000000000000000000000002', context: { kind: 'dapp-send' } },
+      { sender: '0x0000000000000000000000000000000000000009', context: { kind: 'wallet-send' } },
+    ];
+    await identityManager.deleteDerivedWallet(2, 'chrome', { sender: 'chrome' });
+    expect(deletionPanel.asked[0]).toMatchObject({
+      account: { type: 'mnemonic', path: "m/44'/60'/0'/0/9" },
+      held: { payments: 2, activation: false, executions: 0 },
+    });
+  });
+
+  // Codex round 4 on #1563: one identity, read once: metadata main can't
+  // read, or an account it doesn't have, never reaches the core's removal.
+  test("metadata main can't read, or an account not in it, refuses with nothing removed", async () => {
+    writeVaultMeta({ derivedWallets: [{ index: 0, name: 'Main Wallet', address: '0x0' }, { index: 2, name: 'Spare', address: '0x2' }] });
+    const metaPath = path.join(tmpDir, 'vault-meta.json');
+    const good = fs.readFileSync(metaPath, 'utf8');
+    fs.writeFileSync(metaPath, '{ torn');
+    await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
+    fs.writeFileSync(metaPath, good);
+    await expect(identityManager.deleteDerivedWallet(7, 'chrome')).rejects.toMatchObject({
+      code: 'ACCOUNT_UNKNOWN',
+      message: "This account isn't in your wallet.",
+    });
+    expect(backend.sim.calls.filter(([method]) => method === 'accounts.remove')).toEqual([]);
+    expect(deletionPanel.asked).toEqual([]);
   });
 });
 
@@ -1742,9 +1808,19 @@ describe('identity-manager safe accounts', () => {
         }),
         [require.resolve('./approvals/wallet-approvals')]: () => ({
           getWalletApprovals: () => ({
-            confirmSafeRemoval: async (request) => {
+            confirmAccountRemoval: async (request) => {
               removals.asked.push(request);
               return removals.answer;
+            },
+          }),
+        }),
+        [require.resolve('./wallet/intent-store')]: () => ({
+          ...jest.requireActual('./wallet/intent-store'),
+          getIntentStore: () => ({
+            ready: Promise.resolve(),
+            held: async () => {
+              if (journal.fails) throw new Error('the journal is not ready');
+              return [...journal.held].map((key) => ({ context: { key }, sender: '0x0000000000000000000000000000000000000001', fields: { to: journal.to?.[key] ?? null } }));
             },
           }),
         }),
@@ -2159,37 +2235,38 @@ describe('identity-manager safe accounts', () => {
     safeApprovals.endStep(safe.index);
   });
 
-  // Codex round 3 on #1563, finding 4: a Safe whose activation is held in
-  // the journal (sent, or tried, and not yet through) keeps its record, so
-  // its speed-up isn't lost; one in flight, from its prompt to its
-  // broadcast, holds the deletion off; a journal that can't answer refuses.
-  test("a Safe's held or in-flight activation: not removed; once it is through, it is", async () => {
+  // Codex rounds 3 and 4 on #1563: an activation in flight, from its
+  // prompt to its broadcast, holds the deletion off. One held in the journal
+  // doesn't block it (waiting can't always resolve it): the panel says it
+  // may still go through, and Held payments keeps it. A journal that can't
+  // answer refuses the chrome's removal.
+  test("a Safe's in-flight activation holds its removal off; a held one is said in the panel, not a block", async () => {
     await seedOwners();
     const safe = await addSafe();
     const safeApprovals = require('./wallet/safe/safe-approvals');
     safeApprovals._reset();
-    const key = `safe-deploy:100:${SAFE_ADDRESS.toLowerCase()}`;
+    const deploy = `safe-deploy:100:${SAFE_ADDRESS.toLowerCase()}`;
+    const exec = `safe-exec:100:0x${'ee'.repeat(32)}`;
 
-    journal.held.add(key);
-    await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({
-      code: 'SAFE_PENDING_WORK',
-      message: "This account's activation hasn't gone through yet. Speed it up or wait for it first.",
-    });
-    journal.held.delete(key);
+    const activation = safeApprovals.beginActivation(safe.index);
+    await expect(identityManager.deleteDerivedWallet(safe.index, 'chrome', { sender: {} })).rejects.toMatchObject({ code: 'SAFE_BUSY' });
+    activation.release();
+    activation.release();
+    expect(removals.asked).toEqual([]);
+
     journal.fails = true;
-    await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({
+    await expect(identityManager.deleteDerivedWallet(safe.index, 'chrome', { sender: {} })).rejects.toMatchObject({
       code: 'SAFE_PENDING_WORK',
       message: expect.stringContaining("couldn't check"),
     });
     journal.fails = false;
-
-    const activation = safeApprovals.beginActivation(safe.index);
-    await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({ code: 'SAFE_BUSY' });
-    activation.release();
-    activation.release();
     expect(readVaultMeta().derivedWallets.map((w) => w.index)).toContain(safe.index);
 
-    await identityManager.deleteDerivedWallet(safe.index);
+    journal.held.add(deploy);
+    journal.held.add(exec);
+    journal.to = { [exec]: SAFE_ADDRESS };
+    await identityManager.deleteDerivedWallet(safe.index, 'chrome', { sender: {} });
+    expect(removals.asked[0].held).toEqual({ payments: 0, activation: true, executions: 1 });
     expect(readVaultMeta().derivedWallets.map((w) => w.index)).not.toContain(safe.index);
   });
 
@@ -2222,28 +2299,27 @@ describe('identity-manager safe accounts', () => {
       {
         sender,
         index: safe.index,
+        account: { type: 'safe', address: SAFE_ADDRESS, path: null },
         chainId: 100,
         safe: { address: SAFE_ADDRESS, owners: ownerIndexes, threshold: 1 },
+        held: { payments: 0, activation: false, executions: 0 },
       },
     ]);
     expect(readVaultMeta().derivedWallets.map((w) => w.index)).toContain(safe.index);
 
-    // Refused work is said before anything is asked.
-    journal.held.add(`safe-deploy:100:${SAFE_ADDRESS.toLowerCase()}`);
-    await expect(identityManager.deleteDerivedWallet(safe.index, 'chrome', { sender })).rejects.toMatchObject({
-      code: 'SAFE_PENDING_WORK',
-    });
+    // A Safe's owner is the core's to refuse: nothing asked.
+    await expect(identityManager.deleteDerivedWallet(ownerIndexes[1], 'chrome', { sender })).rejects.toThrow(/owner of "Joint"/);
     expect(removals.asked).toHaveLength(1);
-    journal.held.clear();
 
     removals.answer = { approved: true };
     await identityManager.deleteDerivedWallet(safe.index, 'chrome', { sender });
     expect(removals.asked).toHaveLength(2);
     expect(readVaultMeta().derivedWallets.map((w) => w.index)).not.toContain(safe.index);
 
-    // An owner, no longer one: the chrome's removal of it asks no panel.
+    // An owner no longer: its removal is asked too, as a Ledger's.
     await identityManager.deleteDerivedWallet(ownerIndexes[1], 'chrome', { sender });
-    expect(removals.asked).toHaveLength(2);
+    expect(removals.asked).toHaveLength(3);
+    expect(removals.asked[2].account).toEqual({ type: 'ledger', address: LEDGER_ADDRESS, path: "44'/60'/0'/0/0" });
   });
 
   test("a Safe's failed deletion releases its exclusion", async () => {

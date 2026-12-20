@@ -597,57 +597,76 @@ describe('a Safe activation (SAFE-3)', () => {
   });
 });
 
-// Codex round 3 on #1563, finding 4: a Safe account's removal is asked in
-// the asking chrome's window (`wallet.safe_remove`), from main's record of
-// the Safe, with main's names for it and its owners.
-describe("a Safe account's removal", () => {
-  const request = (overrides = {}) => ({
+// Codex rounds 3 and 4 on #1563: an account's removal is asked in the
+// asking chrome's window (`wallet.account_remove`), from main's record of
+// it: what adds it back, by its kind, and what the journal still holds.
+describe("an account's removal", () => {
+  const NONE = { payments: 0, activation: false, executions: 0 };
+  const safeRequest = (overrides = {}) => ({
     sender: chrome,
     index: 1000,
+    account: { type: 'safe', address: SAFE, path: null },
     chainId: 100,
     safe: { address: SAFE, owners: [0, 1], threshold: 2 },
+    held: NONE,
     ...overrides,
   });
 
-  test("shown from main's record, fitting the template; approved, it says so", async () => {
+  test("a Safe: shown from main's record, fitting the template; approved, it says so", async () => {
     const env = setup();
-    expect(await env.approvals.confirmSafeRemoval(request())).toEqual({ approved: true });
-    expect(env.prompts).toHaveLength(1);
+    expect(await env.approvals.confirmAccountRemoval(safeRequest({ held: { payments: 0, activation: true, executions: 2 } }))).toEqual({ approved: true });
     const [prompt] = env.prompts;
     expect(prompt.windowId).toBe(1);
-    expect(prompt.kind).toBe('wallet.safe_remove');
+    expect(prompt.kind).toBe('wallet.account_remove');
     expect(prompt.view).toEqual({
-      safe: { index: 1000, name: 'Team Safe', address: SAFE, type: 'safe' },
-      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
-      owners: [
-        { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' },
-        { index: 1, name: 'Ledger', address: TO, type: 'ledger' },
-      ],
-      threshold: 2,
+      account: { index: 1000, name: 'Team Safe', address: SAFE, type: 'safe' },
+      recovery: 'safe',
+      path: null,
+      safe: {
+        chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
+        owners: [
+          { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' },
+          { index: 1, name: 'Ledger', address: TO, type: 'ledger' },
+        ],
+        threshold: 2,
+      },
+      held: { payments: 0, activation: true, executions: 2 },
     });
     expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
     expect(prompt.choices({})).toEqual({});
     expect(prompt.choices({ force: true })).toBeNull();
   });
 
-  test('rejected: no; no window, or a record that isn\'t the listed account: nothing asked', async () => {
+  test.each([
+    ['a phrase account', { type: 'mnemonic', address: ACTIVE, path: null }, 0, 'phrase', null],
+    ['one at its own path', { type: 'mnemonic', address: ACTIVE, path: "m/44'/60'/0'/0/9" }, 0, 'path', "m/44'/60'/0'/0/9"],
+    ['a Ledger account', { type: 'ledger', address: TO, path: "44'/60'/0'/0/0" }, 1, 'ledger', null],
+  ])('%s: what adds it back, and its held payments', async (_label, account, index, recovery, path) => {
+    const env = setup();
+    await env.approvals.confirmAccountRemoval({ sender: chrome, index, account, held: { payments: 3, activation: false, executions: 0 } });
+    expect(env.prompts[0].view).toMatchObject({ recovery, path, safe: null, held: { payments: 3 } });
+    expect(kinds.checkMessage(message('wallet.account_remove', env.prompts[0].view)).valid).toBe(true);
+  });
+
+  test("rejected: no; no window, or a record that isn't the listed account: nothing asked", async () => {
     const rejected = setup();
     rejected.decisions.push({ approve: false, choices: {} });
-    expect(await rejected.approvals.confirmSafeRemoval(request())).toEqual(REJECTED);
+    expect(await rejected.approvals.confirmAccountRemoval(safeRequest())).toEqual(REJECTED);
 
     const env = setup();
-    expect((await env.approvals.confirmSafeRemoval(request({ sender: { id: 7 } }))).code).toBe('NO_WINDOW');
-    expect(await env.approvals.confirmSafeRemoval(request({ index: 7 }))).toEqual(NO_ACCOUNT);
-    expect(await env.approvals.confirmSafeRemoval(request({ safe: { address: ACTIVE, owners: [0], threshold: 1 } }))).toEqual(NO_ACCOUNT);
-    await expect(env.approvals.confirmSafeRemoval(request({ safe: { address: 'Team Safe' } }))).rejects.toThrow('no Safe address');
+    expect((await env.approvals.confirmAccountRemoval(safeRequest({ sender: { id: 7 } }))).code).toBe('NO_WINDOW');
+    expect(await env.approvals.confirmAccountRemoval(safeRequest({ index: 7 }))).toEqual(NO_ACCOUNT);
+    expect(await env.approvals.confirmAccountRemoval(safeRequest({ safe: { address: ACTIVE, owners: [0], threshold: 1 } }))).toEqual(NO_ACCOUNT);
+    expect(await env.approvals.confirmAccountRemoval({ sender: chrome, index: 0, account: { type: 'mnemonic', address: TO }, held: NONE })).toEqual(NO_ACCOUNT);
+    await expect(env.approvals.confirmAccountRemoval(safeRequest({ safe: { address: 'Team Safe' } }))).rejects.toThrow('no Safe address');
     expect(env.prompts).toEqual([]);
   });
 
   test('an owner main no longer lists shows as one not in this wallet', async () => {
     const env = setup();
-    await env.approvals.confirmSafeRemoval(request({ safe: { address: SAFE, owners: [0, 9], threshold: 1 } }));
-    expect(env.prompts[0].view.owners[1]).toEqual({ index: null, name: '', address: null, type: 'unknown' });
-    expect(kinds.checkMessage(message('wallet.safe_remove', env.prompts[0].view)).valid).toBe(true);
+    await env.approvals.confirmAccountRemoval(safeRequest({ safe: { address: SAFE, owners: [0, 9], threshold: 1 } }));
+    expect(env.prompts[0].view.safe.owners[1]).toEqual({ index: null, name: '', address: null, type: 'unknown' });
+    expect(kinds.checkMessage(message('wallet.account_remove', env.prompts[0].view)).valid).toBe(true);
   });
 });
 

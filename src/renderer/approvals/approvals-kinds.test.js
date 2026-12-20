@@ -354,7 +354,7 @@ describe('every view main builds fits its kind\'s schema', () => {
         'vault.unlock',
         'wallet.executor_send',
         'wallet.safe_activate',
-        'wallet.safe_remove',
+        'wallet.account_remove',
         'wallet.intent_close',
         'wallet.intent_replace',
         'wallet.intent_resend',
@@ -996,11 +996,12 @@ describe('the wallet\'s own kinds', () => {
     'wallet.intent_close': { account: { index: null, name: '', address: TO, type: 'unknown' }, chain: GNOSIS, nonce: 7, hashes: [HASH, HASH] },
     'wallet.executor_send': { account: ACCOUNT, chain: GNOSIS, tx: { to: SAFE, value: '0', data: '0x6a761202' }, fee: { gasLimit: '90000', gasPrice: '2000000000' }, feeCheck: VERDICT, feeAskAgain: true },
     'wallet.safe_activate': { account: ACCOUNT, chain: GNOSIS, safe: SAFE, fee: { gasLimit: '300000', gasPrice: '2000000000' }, feeCheck: null, feeAskAgain: false, speedUp: false },
-    'wallet.safe_remove': {
-      safe: { index: 1000, name: 'Team Safe', address: SAFE, type: 'safe' },
-      chain: GNOSIS,
-      owners: [ACCOUNT, { index: null, name: '', address: null, type: 'unknown' }],
-      threshold: 2,
+    'wallet.account_remove': {
+      account: { index: 1000, name: 'Team Safe', address: SAFE, type: 'safe' },
+      recovery: 'safe',
+      path: null,
+      safe: { chain: GNOSIS, owners: [ACCOUNT, { index: null, name: '', address: null, type: 'unknown' }], threshold: 2 },
+      held: { payments: 0, activation: false, executions: 0 },
     },
   };
 
@@ -1044,10 +1045,10 @@ describe('the wallet\'s own kinds', () => {
     expect(checkMessage(message('wallet.safe_activate', { ...WALLET['wallet.safe_activate'], tx: { to: SAFE } })).valid).toBe(false);
   });
 
-  // Codex round 3 on #1563: a Safe's removal says the recovery phrase alone
-  // doesn't bring it back, from main's record of it.
+  // Codex rounds 3 and 4 on #1563: a removal says what adds the account
+  // back, by its kind, and what of it is still held in Held payments.
   test("a Safe's removal shows the account, its owners and how many sign, and says what the phrase can't restore", () => {
-    const shown = render('wallet.safe_remove', WALLET['wallet.safe_remove']);
+    const shown = render('wallet.account_remove', WALLET['wallet.account_remove']);
     expect([shown.heading, shown.approve]).toEqual(['Remove multi-owner account?', 'Remove']);
     const text = shown.body.textContent;
     expect(text).toContain(SAFE);
@@ -1055,8 +1056,27 @@ describe('the wallet\'s own kinds', () => {
     expect(text).toContain('An account not in this wallet');
     expect(text).toContain("Your recovery phrase alone can't add this account back");
     expect(text).toContain('export your account list first');
-    expect(checkMessage(message('wallet.safe_remove', { ...WALLET['wallet.safe_remove'], threshold: 0 })).valid).toBe(false);
-    expect(checkMessage(message('wallet.safe_remove', { ...WALLET['wallet.safe_remove'], salt: '1' })).valid).toBe(false);
+    expect(text).not.toContain('Held payments');
+    const held = render('wallet.account_remove', { ...WALLET['wallet.account_remove'], held: { payments: 0, activation: true, executions: 2 } }).body.textContent;
+    expect(held).toContain("This account's activation was sent and may still go through");
+    expect(held).toContain('2 transactions of this account were sent and may still go through');
+    expect(checkMessage(message('wallet.account_remove', { ...WALLET['wallet.account_remove'], safe: { ...WALLET['wallet.account_remove'].safe, threshold: 0 } })).valid).toBe(false);
+    expect(checkMessage(message('wallet.account_remove', { ...WALLET['wallet.account_remove'], salt: '1' })).valid).toBe(false);
+  });
+
+  test.each([
+    ['phrase', null, 'from your recovery phrase. Its name'],
+    ['path', "m/44'/60'/0'/0/9", "at the derivation path m/44'/60'/0'/0/9"],
+    ['ledger', null, 'from your Ledger'],
+    ['phone', null, 'by connecting your phone'],
+  ])('a %s account says what adds it back; its held payments are said', (recovery, path, says) => {
+    const view = { account: ACCOUNT, recovery, path, safe: null, held: { payments: 1, activation: false, executions: 0 } };
+    expect(checkMessage(message('wallet.account_remove', view)).valid).toBe(true);
+    const shown = render('wallet.account_remove', view);
+    expect(shown.heading).toBe('Remove account?');
+    expect(shown.body.textContent).toContain(says);
+    expect(shown.body.textContent).toContain("A payment from this account hasn't gone through yet");
+    expect(shown.body.textContent).not.toMatch(/mnemonic/i);
   });
 
   test('a token transfer is read from the data; an account not in the wallet says so; a device says where to confirm', () => {

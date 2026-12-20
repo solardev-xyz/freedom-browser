@@ -1,5 +1,5 @@
 - Approvals ask in a panel beside the page instead of in the wallet sidebar: site requests, the wallet's own sends, multi-owner signatures and x402 payments ([#1221](https://github.com/solardev-xyz/freedom-browser/pull/1221))
   - The panel takes the wallet sidebar's place while the sidebar is open, and the page makes room for it otherwise
   - Approve waits half a second after a prompt appears, and Enter never approves
-  - A multi-owner account's activation, its speed-up and its removal ask there too
+  - A multi-owner account's activation and its speed-up ask there too, and so does removing any account, which says what adds it back
   - The send form, the payment card and waiting payments stay in the sidebar

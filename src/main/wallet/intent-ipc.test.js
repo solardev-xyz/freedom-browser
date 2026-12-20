@@ -85,12 +85,16 @@ jest.mock('./signers', () => ({
 }));
 // The Safe a held Safe execution calls, while it is in the wallet list.
 let mockSafeRecord = null;
+// The wallet's accounts as main's records list them (index -> record).
+let mockRecords = {};
 jest.mock('../identity-manager', () => ({
-  getWalletRecord: () => null,
-  findWalletRecordByAddress: (address) =>
-    mockSafeRecord && typeof address === 'string' && address.toLowerCase() === mockSafeRecord.address.toLowerCase()
-      ? mockSafeRecord
-      : null,
+  getWalletRecord: (index) => mockRecords[index] ?? null,
+  findWalletRecordByAddress: (address) => {
+    if (typeof address !== 'string') return null;
+    const wanted = address.toLowerCase();
+    if (mockSafeRecord && wanted === mockSafeRecord.address.toLowerCase()) return mockSafeRecord;
+    return Object.values(mockRecords).find((record) => record.address.toLowerCase() === wanted) ?? null;
+  },
   getActiveWalletIndex: () => mockActiveIndex,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
@@ -116,6 +120,10 @@ const broadcasts = () => mockBroadcast.mock.calls.map(([, raw]) => Transaction.f
 beforeEach(() => {
   mockUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'intent-ipc-'));
   mockSigners = { 0: signerFor(ALICE), 1: signerFor(BOB) };
+  mockRecords = {
+    0: { index: 0, type: 'mnemonic', address: ALICE.address },
+    1: { index: 1, type: 'mnemonic', address: BOB.address },
+  };
   mockApprovals.reset();
   mockActiveIndex = 0;
   mockSafeRecord = null;
@@ -1095,8 +1103,13 @@ describe('replacement at the same nonce (9)', () => {
     expect(funds.replacement).toBeNull();
   });
 
-  test("an intent whose account isn't recorded can't be replaced", async () => {
+  // Codex round 4 on #1563: the account that signs a replacement is found
+  // by the payment's sender address, so a payment with no recorded index,
+  // or one whose account was removed and added again at another index, can
+  // still be replaced; with no account of that address, it can't.
+  test("an intent whose account isn't recorded is replaced by its sender's account; with none in the wallet, it can't be", async () => {
     const running = startReplacing();
+    delete mockRecords[0];
     // Committed by a caller that records no wallet index (as #706's sends did).
     const raw = await ALICE.signTransaction({
       type: 0,
@@ -1129,6 +1142,17 @@ describe('replacement at the same nonce (9)', () => {
     ).resolves.toMatchObject({
       success: false,
       code: 'INTENT_SIGNER_UNKNOWN',
+    });
+    // Nothing signed by main's signer (the original was ALICE's own).
+    expect(mockSigners[0].signTransaction).not.toHaveBeenCalled();
+
+    // Added again, at another index: found by its address, and replaced.
+    mockRecords[5] = { index: 5, type: 'mnemonic', address: ALICE.address };
+    mockSigners[5] = mockSigners[0];
+    const again = await running.confirm('intent-replace', null, replacementOf(intents[0], fees));
+    await expect(running.replace(view.intentId, fees, { confirmation: again.token })).resolves.toMatchObject({
+      success: true,
+      replaced: true,
     });
   });
 });
@@ -2113,7 +2137,10 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
   };
 
   describe.each(Object.keys(ACTIONS))('%s', (action) => {
-    test('while its Safe is being deleted: refused (SAFE_BUSY), and once deleted (SAFE_DELETED); nothing sent', async () => {
+    // Codex round 4 on #1563: once its Safe is removed, nothing of the Safe
+    // runs to exclude, and its execution, whose bytes the journal holds,
+    // still goes again: the removal doesn't strand it.
+    test('while its Safe is being deleted: refused (SAFE_BUSY), and once removed it goes again with no step', async () => {
       const running = startHeld();
       const view = await heldExecution(running);
       const before = mockBroadcast.mock.calls.length;
@@ -2126,17 +2153,13 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
         code: 'SAFE_BUSY',
         intent: { intentId: view.intentId, state: 'held' },
       });
-      // The record goes, then the exclusion.
+      expect(mockBroadcast).toHaveBeenCalledTimes(before);
+      expect((await running.store.get(view.intentId)).hashes).toEqual(view.hashes);
+      // The record goes, then the exclusion: it goes again.
       mockSafeRecord = null;
       deletion.release();
-      await expect(ACTIONS[action](running, view)).resolves.toMatchObject({
-        success: false,
-        code: 'SAFE_DELETED',
-        intent: { intentId: view.intentId, state: 'held' },
-      });
-      expect(mockBroadcast).toHaveBeenCalledTimes(before);
-      expect(mockSigners[0].signTransaction).toHaveBeenCalledTimes(1);
-      expect((await running.store.get(view.intentId)).hashes).toEqual(view.hashes);
+      await expect(ACTIONS[action](running, view)).resolves.toMatchObject({ success: true });
+      expect(mockBroadcast.mock.calls.length).toBeGreaterThan(before);
       // Nothing of it holds the Safe's step.
       expect(running.safeApprovals.stepRunning(SAFE_INDEX)).toBe(false);
     });

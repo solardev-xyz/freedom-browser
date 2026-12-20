@@ -155,21 +155,6 @@ export function closeWalletSettings() {
 const PENDING_SAFE_TX =
   'This account has a multi-owner transaction waiting for signatures. Finish or discard it first.';
 
-/**
- * What deleting the account loses, by its kind: each can be added again
- * from what made it, and only its name is lost. A Safe isn't asked here:
- * main asks in the approvals panel, which says what its recovery needs.
- */
-export function deleteConfirmText(wallet) {
-  const name = `Delete "${wallet.name}"?`;
-  if (wallet.type === 'ledger') return `${name}\n\nYou can add it again from your Ledger, but its name will be lost.`;
-  if (wallet.type === 'remote') return `${name}\n\nYou can add it again by connecting your phone, but its name will be lost.`;
-  if (wallet.path) {
-    return `${name}\n\nYou can add it again from your recovery phrase at the same derivation path (${wallet.path}), but its name will be lost.`;
-  }
-  return `${name}\n\nYou can add it again from your recovery phrase, but its name will be lost.`;
-}
-
 // Main's codes for a deletion the user stopped, or the panel couldn't ask:
 // nothing more to say.
 const QUIET_DELETE_CODES = new Set(['USER_REJECTED']);
@@ -191,11 +176,8 @@ async function handleWalletSettingsDelete() {
     }
   }
 
-  // A Safe's removal is asked in the approvals panel, by main.
-  if (activeWallet.type !== 'safe' && !confirm(deleteConfirmText(activeWallet))) {
-    return;
-  }
-
+  // Main asks in the approvals panel, with what adds the account back and
+  // what of it the journal still holds: nothing is confirmed here.
   try {
     const result = await window.wallet.deleteWallet(activeWallet.index);
     if (!result.success && QUIET_DELETE_CODES.has(result.code)) return;

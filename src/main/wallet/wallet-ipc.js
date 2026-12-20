@@ -170,8 +170,9 @@ function phoneSigner(walletIndex) {
 async function intentAccount(intentId) {
   try {
     const view = typeof intentId === 'string' ? await require('./intent-store').getIntentStore().get(intentId) : null;
-    const walletIndex = view?.context?.walletIndex;
-    return Number.isSafeInteger(walletIndex) && walletIndex >= 0 ? walletIndex : null;
+    // The account that sent it, found again by its address once removed and
+    // added again (intent-ipc.js `signerIndexOf`): the one `wallet:intent-replace` signs with.
+    return view ? require('./intent-ipc').signerIndexOf(view) : null;
   } catch {
     return null;
   }

@@ -45,11 +45,11 @@
  * minted by main. A Safe's activation, and its speed-up, are asked here
  * every time, as `wallet.safe_activate` (`confirmActivation`): the fee the
  * core's check passed on its own, or its verdict, asked again above the
- * threshold; main signs the core's deployment only on the approval. A Safe
- * account's removal is asked here too, as `wallet.safe_remove`
- * (`confirmSafeRemoval`), from main's record of the Safe: the recovery
- * phrase alone doesn't bring a Safe back, so the chrome's own confirmation
- * doesn't decide it (identity-manager.js `deleteDerivedWallet`).
+ * threshold; main signs the core's deployment only on the approval. An
+ * account's removal is asked here too, as `wallet.account_remove`
+ * (`confirmAccountRemoval`), from main's record of it: what adds it back,
+ * and what of it the journal still holds; the chrome's own confirmation
+ * decides nothing (identity-manager.js `deleteDerivedWallet`).
  */
 
 // The kinds `confirm` asks, each with its prompt's kind. A `safe-send` is
@@ -67,7 +67,7 @@ const PROMPT_KINDS = Object.freeze({
 });
 const CORE_FEE_PROMPT_KIND = 'wallet.executor_send';
 const ACTIVATE_PROMPT_KIND = 'wallet.safe_activate';
-const REMOVE_PROMPT_KIND = 'wallet.safe_remove';
+const REMOVE_PROMPT_KIND = 'wallet.account_remove';
 
 const REJECTED = Object.freeze({ approved: false, error: 'User rejected the request', code: 'USER_REJECTED' });
 const NO_WINDOW = Object.freeze({ approved: false, error: 'This window has no approvals document', code: 'NO_WINDOW' });
@@ -674,17 +674,22 @@ function createWalletApprovals({
   }
 
   /**
-   * A Safe account's removal, asked in the panel of the asking chrome's
-   * window (`sender`) as `wallet.safe_remove`, from main's own record of the
-   * Safe (`safe`: its address, its owners' indexes and its threshold, as
-   * identity-manager holds them): the Safe and its owners with main's names
-   * for them, its chain and how many owners sign. Resolves `{ approved: true
-   * }` on the approval, or `confirm`'s refusals.
+   * An account's removal, asked in the panel of the asking chrome's window
+   * (`sender`) as `wallet.account_remove`, from main's own record of it
+   * (identity-manager.js): the account, what adds it back (`recovery`: the
+   * recovery phrase, at its own derivation path, the Ledger, the phone; a
+   * Safe's setup only from an exported account list, with its owners, chain
+   * and threshold), and what the intent journal still holds of it (`held`:
+   * payments it signed, a Safe's activation and executions), which the
+   * removal leaves in Held payments. Resolves `{ approved: true }`, or
+   * `confirm`'s refusals.
    *
-   * @param {object} request `{ sender | windowId, index, chainId, safe: { address, owners, threshold } }`
+   * @param {object} request `{ sender | windowId, index, account: { type, address, path },
+   *   chainId?, safe?: { address, owners, threshold }, held: { payments, activation, executions } }`
    */
-  async function confirmSafeRemoval({ sender, windowId: inWindow, index, chainId, safe }) {
-    if (typeof safe?.address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(safe.address)) {
+  async function confirmAccountRemoval({ sender, windowId: inWindow, index, account: record, chainId = null, safe = null, held = {} }) {
+    const isSafe = record?.type === 'safe';
+    if (isSafe && (typeof safe?.address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(safe.address))) {
       throw new Error('wallet-approvals: no Safe address for its removal');
     }
     let windowId = Number.isInteger(inWindow) ? inWindow : null;
@@ -697,17 +702,37 @@ function createWalletApprovals({
     }
     if (!Number.isInteger(windowId)) return NO_WINDOW;
     const account = Number.isSafeInteger(index) ? await accountOf({ index }) : null;
-    if (!account || String(account.address).toLowerCase() !== safe.address.toLowerCase()) return NO_ACCOUNT;
-    const owners = [];
-    for (const owner of Array.isArray(safe.owners) ? safe.owners : []) {
-      const known = Number.isSafeInteger(owner) ? await accountOf({ index: owner }) : null;
-      owners.push(known ? { index: known.index, name: known.name, address: known.address, type: known.type } : { index: null, name: '', address: null, type: 'unknown' });
+    const address = isSafe ? safe.address : record?.address;
+    if (!account || (typeof address === 'string' && String(account.address).toLowerCase() !== address.toLowerCase())) return NO_ACCOUNT;
+    const recovery = isSafe
+      ? 'safe'
+      : record?.type === 'ledger'
+        ? 'ledger'
+        : record?.type === 'remote'
+          ? 'phone'
+          : typeof record?.path === 'string' && record.path
+            ? 'path'
+            : 'phrase';
+    let setup = null;
+    if (isSafe) {
+      const owners = [];
+      for (const owner of Array.isArray(safe.owners) ? safe.owners : []) {
+        const known = Number.isSafeInteger(owner) ? await accountOf({ index: owner }) : null;
+        owners.push(known ? { index: known.index, name: known.name, address: known.address, type: known.type } : { index: null, name: '', address: null, type: 'unknown' });
+      }
+      setup = {
+        chain: chainOf(chainId),
+        owners,
+        threshold: Number.isSafeInteger(safe.threshold) && safe.threshold > 0 ? safe.threshold : 1,
+      };
     }
+    const count = (value) => (Number.isSafeInteger(value) && value > 0 ? Math.min(value, 1000) : 0);
     const view = {
-      safe: account,
-      chain: chainOf(chainId),
-      owners,
-      threshold: Number.isSafeInteger(safe.threshold) && safe.threshold > 0 ? safe.threshold : 1,
+      account,
+      recovery,
+      path: recovery === 'path' ? String(record.path).slice(0, 64) : null,
+      safe: setup,
+      held: { payments: count(held?.payments), activation: held?.activation === true, executions: count(held?.executions) },
     };
     let release;
     const released = new Promise((resolve) => {
@@ -719,7 +744,7 @@ function createWalletApprovals({
         view,
         choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
         released,
-        holds: { safe: safe.address, index },
+        holds: { index, address: address ?? null },
       });
       if (decision?.error) return LIMITED;
       if (decision?.approve !== true) return REJECTED;
@@ -729,7 +754,7 @@ function createWalletApprovals({
     }
   }
 
-  return { confirm, confirmCoreFee, confirmActivation, confirmSafeRemoval, viewOf };
+  return { confirm, confirmCoreFee, confirmActivation, confirmAccountRemoval, viewOf };
 }
 
 let shared = null;

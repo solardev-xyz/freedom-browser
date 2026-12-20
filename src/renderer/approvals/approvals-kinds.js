@@ -1301,32 +1301,71 @@
     },
   });
 
-  // A Safe account's removal (identity-manager.js `deleteDerivedWallet`),
-  // from main's record of the Safe: the recovery phrase alone doesn't bring
-  // it back, since its setup (owners, threshold and salt) is only in the
-  // wallet and an exported account list.
-  const walletSafeRemove = Object.freeze({
+  // An account's removal (identity-manager.js `deleteDerivedWallet`), from
+  // main's record of it: what adds it back, by its kind (a Safe's setup is
+  // only in the wallet and an exported account list), and what of it the
+  // journal still holds, which stays in Held payments.
+  const RECOVERY_COPY = Object.freeze({
+    phrase: 'You can add it again from your recovery phrase. Its name will be lost.',
+    ledger: 'You can add it again from your Ledger. Its name will be lost.',
+    phone: 'You can add it again by connecting your phone. Its name will be lost.',
+  });
+  const walletAccountRemove = Object.freeze({
     schema: record({
-      safe: WALLET_ACCOUNT,
-      chain: SEND_CHAIN,
-      owners: list(64, WALLET_ACCOUNT),
-      threshold: integer({ min: 1, max: 256 }),
+      account: WALLET_ACCOUNT,
+      recovery: oneOf('phrase', 'path', 'ledger', 'phone', 'safe'),
+      path: nullable(text(64)),
+      safe: nullable(record({ chain: SEND_CHAIN, owners: list(64, WALLET_ACCOUNT), threshold: integer({ min: 1, max: 256 }) })),
+      held: record({ payments: integer({ min: 0, max: 1000 }), activation: boolean(), executions: integer({ min: 0, max: 1000 }) }),
     }),
-    heading: () => 'Remove multi-owner account?',
+    heading: (view) => (view.recovery === 'safe' ? 'Remove multi-owner account?' : 'Remove account?'),
     approve: () => 'Remove',
     render(view, ui, body) {
-      body.append(
-        ui.own('Multi-owner account', walletAccountText(view.safe)),
-        ui.own('Network', chainText(view.chain)),
-        ui.own('Signatures needed', `${view.threshold} of ${view.owners.length}`)
-      );
-      for (const owner of view.owners) body.append(ui.own('Owner', walletAccountText(owner)));
-      body.append(
-        ui.warning(
-          "Your recovery phrase alone can't add this account back. To add it again later, export your account list first: it keeps this account's setup."
-        ),
-        ui.note('Its funds stay at its address. Removing it only takes it out of this wallet.')
-      );
+      if (view.recovery === 'safe' && view.safe) {
+        body.append(
+          ui.own('Multi-owner account', walletAccountText(view.account)),
+          ui.own('Network', chainText(view.safe.chain)),
+          ui.own('Signatures needed', `${view.safe.threshold} of ${view.safe.owners.length}`)
+        );
+        for (const owner of view.safe.owners) body.append(ui.own('Owner', walletAccountText(owner)));
+        body.append(
+          ui.warning(
+            "Your recovery phrase alone can't add this account back. To add it again later, export your account list first: it keeps this account's setup."
+          ),
+          ui.note('Its funds stay at its address. Removing it only takes it out of this wallet.')
+        );
+      } else {
+        body.append(ui.own('Account', walletAccountText(view.account)));
+        body.append(
+          ui.note(
+            view.recovery === 'path'
+              ? `You can add it again from your recovery phrase, at the derivation path ${view.path || ''}. Its name will be lost.`
+              : RECOVERY_COPY[view.recovery] || RECOVERY_COPY.phrase
+          )
+        );
+      }
+      const { payments, activation, executions } = view.held;
+      if (payments > 0) {
+        body.append(
+          ui.warning(
+            `${payments === 1 ? "A payment from this account hasn't" : `${payments} payments from this account haven't`} gone through yet. Held payments can still send ${payments === 1 ? 'it' : 'them'} again; to replace one, add this account again first.`
+          )
+        );
+      }
+      if (activation) {
+        body.append(
+          ui.warning(
+            "This account's activation was sent and may still go through. Held payments can still send it again; to speed it up, add this account again first."
+          )
+        );
+      }
+      if (executions > 0) {
+        body.append(
+          ui.warning(
+            `${executions === 1 ? 'A transaction' : `${executions} transactions`} of this account ${executions === 1 ? 'was' : 'were'} sent and may still go through. Held payments can still send ${executions === 1 ? 'it' : 'them'} again.`
+          )
+        );
+      }
       return { choices: noChoices };
     },
   });
@@ -1673,7 +1712,7 @@
     'wallet.intent_close': walletIntentClose,
     'wallet.executor_send': walletExecutorSend,
     'wallet.safe_activate': walletSafeActivate,
-    'wallet.safe_remove': walletSafeRemove,
+    'wallet.account_remove': walletAccountRemove,
     'wallet.x402_payment': walletX402Payment,
     'wallet.sign_in': walletSignIn,
     // The Safe signing boards (APS-3b), and the vault unlock a wallet board's
