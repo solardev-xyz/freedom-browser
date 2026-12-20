@@ -123,12 +123,22 @@ describe('no module but this one takes dialog from Electron', () => {
     }
     return out;
   }
-  // `{ …, dialog, … } = require('electron')` (or `= electron`, its module
-  // object), `require('electron').dialog`, `electron.dialog`.
-  const takesDialog = (source) =>
-    [...source.matchAll(/\{([^{}]*)\}\s*=\s*(?:require\(\s*['"]electron['"]\s*\)|electron)\s*[;,\n]/g)].some(([, names]) =>
-      /(^|[\s,])dialog\s*(?:[,:}]|$)/m.test(names)
-    ) || /require\(\s*['"]electron['"]\s*\)\s*\.\s*dialog\b|\belectron\s*\.\s*dialog\b/.test(source);
+  // `{ …, dialog, … } = require('electron')`, or from any name the module
+  // gives Electron (`const e = require('electron')`: `= e`, `e.dialog`),
+  // and `require('electron').dialog`.
+  const takesDialog = (source) => {
+    const aliases = new Set(['electron']);
+    for (const [, name] of source.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(\s*['"]electron['"]\s*\)\s*[;,\n]/g)) {
+      aliases.add(name);
+    }
+    const from = ['require\\(\\s*[\'"]electron[\'"]\\s*\\)', ...[...aliases].map((name) => name.replace(/\$/g, '\\$'))].join('|');
+    const destructured = new RegExp(`\\{([^{}]*)\\}\\s*=\\s*(?:${from})\\s*[;,\\n]`, 'g');
+    const member = new RegExp(`(?:${from.split('|').map((one) => (one.startsWith('require') ? one : `\\b${one}`)).join('|')})\\s*\\.\\s*dialog\\b`);
+    return (
+      [...source.matchAll(destructured)].some(([, names]) => /(^|[\s,])dialog\s*(?:[,:}]|$)/m.test(names)) ||
+      member.test(source)
+    );
+  };
 
   test('the rule itself: each way of taking it is caught', () => {
     for (const source of [
@@ -137,6 +147,8 @@ describe('no module but this one takes dialog from Electron', () => {
       'const { BrowserWindow, dialog } = electron;\n',
       "await require('electron').dialog.showMessageBox(win, {});",
       'electron.dialog.showErrorBox(a, b);',
+      "const e = require('electron');\nawait e.dialog.showOpenDialog(win, {});",
+      "const shell = require('electron');\nconst { dialog: d } = shell;\n",
     ]) {
       expect([source, takesDialog(source)]).toEqual([source, true]);
     }

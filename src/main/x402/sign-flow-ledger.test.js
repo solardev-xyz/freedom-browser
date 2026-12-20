@@ -308,7 +308,14 @@ beforeEach(async () => {
       this.sent.push([channel, payload]);
     },
   };
-  mockState.window = { id: 1, webContents: mockState.chrome, isDestroyed: () => false, isVisible: () => true, isMinimized: () => false };
+  mockState.window = {
+    id: 1,
+    webContents: mockState.chrome,
+    isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
+    isFocused: () => true,
+  };
   require('./intercept').clearAllHostSenders?.();
   capHolds._resetForTests();
   setPendingPayment.mockClear();

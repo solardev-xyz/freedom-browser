@@ -468,6 +468,9 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
         documents: () => null,
         chromeOf: () => chrome,
         windowShows: () => shows,
+        // In front: focused, no native dialog over it.
+        windowFocused: () => shows,
+        onWindowFocus: () => () => {},
         focusedWindowId: () => 1,
         windowOfSender: (sender) => (sender === chrome ? 1 : null),
         log,

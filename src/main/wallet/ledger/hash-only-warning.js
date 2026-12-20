@@ -37,14 +37,20 @@
  * `requestAnimationFrame`s, with its document visible and the warning's
  * parts whole in view and on top there, and main counts a report only from
  * that window's own document or chrome, for the warning it sent last,
- * while the window is visible and not minimized, and while no native
- * dialog Freedom opened covers it (windows/native-dialogs.js), which the
- * page can't see. A warning for a window a dialog covers waits to be put
- * up until it closes; a report that comes while one covers it is turned
- * down, and once the last one closes main sends the warning again, under
- * a new id, for a fresh report: the surface stops looking once it has
- * reported, so it would never send another. All within the relay's wait:
- * when that ends, nothing is put up or counted.
+ * while the window is visible, not minimized and **in front**: focused,
+ * with no native dialog Freedom opened over it (windows/native-dialogs.js).
+ * The page can see neither: a native window over it, Freedom's own (a
+ * picker, Print's settings, a page's `confirm`, the About box) or another
+ * application's, takes the focus from it, and the tracker counts the
+ * dialogs main opens even where the platform leaves the focus alone. A
+ * warning for a window that isn't in front waits to be put up until it is;
+ * a report that comes while it isn't is turned down; and each time the
+ * window comes back in front (focused again, or the last dialog over it
+ * closed) main sends every warning there still waiting again, under a new
+ * id, for a fresh report: the surface stops looking once it has reported,
+ * so it would never send another, and a report measured before is no
+ * longer the one that counts. All within the relay's wait: when that ends,
+ * nothing is put up or counted.
  *
  * **The target** is read where the request starts, as `request-window.js`
  * reads the window: each entry point runs its work inside
@@ -84,6 +90,8 @@ const CHANNELS = Object.freeze({
 
 /** A hash as main's binding gives it (core/ledger-relay.js `hashText`). */
 const HASH = /^0x[0-9a-f]{64}$/;
+/** How often main looks whether a window is back in front, while something waits on it. */
+const FRONT_POLL_MS = 250;
 /** A notice's id: 16 random bytes, as 32 lowercase hex digits. */
 const NOTICE_ID = /^[0-9a-f]{32}$/;
 /** The members that name one approval (the approvals document's `waitsFor`). */
@@ -157,6 +165,19 @@ function defaultWindowShows(windowId) {
   return Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized());
 }
 
+function defaultWindowFocused(windowId) {
+  const { BrowserWindow } = require('electron');
+  const win = BrowserWindow.fromId(windowId);
+  return Boolean(win && !win.isDestroyed() && win.isFocused());
+}
+
+function defaultOnWindowFocus(listener) {
+  const { app } = require('electron');
+  const handler = (_event, win) => listener(Number.isInteger(win?.id) ? win.id : null);
+  app.on('browser-window-focus', handler);
+  return () => app.off('browser-window-focus', handler);
+}
+
 function defaultFocusedWindowId() {
   const { BrowserWindow } = require('electron');
   const win = BrowserWindow.getFocusedWindow();
@@ -173,7 +194,12 @@ function defaultFocusedWindowId() {
  * @param {(contents: object) => number|null} [deps.windowOfSender] a chrome sender's window
  * @param {() => string} [deps.randomId] a notice's id
  * @param {object} [deps.dialogs] the native dialogs Freedom has open
- *   (windows/native-dialogs.js: `covered`, `whenUncovered`, `onUncovered`)
+ *   (windows/native-dialogs.js: `covered`, `onUncovered`)
+ * @param {(windowId: number) => boolean} [deps.windowFocused] the window has the focus
+ * @param {(listener: (windowId: number|null) => void) => Function} [deps.onWindowFocus]
+ *   each time a window gets the focus
+ * @param {(fn: Function, ms: number) => object} [deps.every] a repeating timer
+ * @param {(timer: object) => void} [deps.stopEvery]
  */
 function createHashOnlyWarnings({
   documents = () => require('../../approvals/approvals-document').getApprovalsDocuments(),
@@ -183,13 +209,48 @@ function createHashOnlyWarnings({
   windowOfSender = chromeWindowIdOf,
   randomId = () => crypto.randomBytes(16).toString('hex'),
   dialogs = require('../../windows/native-dialogs'),
+  windowFocused = defaultWindowFocused,
+  onWindowFocus = defaultOnWindowFocus,
+  every = (fn, ms) => {
+    const timer = setInterval(fn, ms);
+    timer.unref?.();
+    return timer;
+  },
+  stopEvery = (timer) => clearInterval(timer),
   log = console,
 } = {}) {
   // The notices up, by id: one per operation (the core's device lane runs
   // one at a time).
   const notices = new Map();
+  // Presentations waiting for their window to come in front.
+  const waiters = new Set();
+  // Notices whose report main turned down, the window out of front.
+  const turnedDown = new Set();
+  // Not every way back in front says so: a sheet over a macOS window takes
+  // its focus and gives it back with no focus event. While anything waits
+  // on its window, main also looks, every `FRONT_POLL_MS`.
+  let poll = null;
+  function lookWhileWaiting() {
+    if (poll || (waiters.size === 0 && turnedDown.size === 0)) return;
+    poll = every(() => {
+      for (const waiter of [...waiters]) waiter(null);
+      for (const notice of [...turnedDown]) {
+        if (!notice.settle) turnedDown.delete(notice);
+        else if (inFront(notice.windowId)) notice.again();
+      }
+      if (waiters.size === 0 && turnedDown.size === 0) {
+        stopEvery(poll);
+        poll = null;
+      }
+    }, FRONT_POLL_MS);
+  }
 
-  const dialogCovers = (windowId) => safely(() => dialogs.covered(windowId), true);
+  // In front: the window shows (visible, not minimized), has the focus,
+  // and no native dialog Freedom opened covers it.
+  const inFront = (windowId) =>
+    safely(() => windowShows(windowId), false) === true &&
+    !safely(() => dialogs.covered(windowId), true) &&
+    safely(() => windowFocused(windowId), false) === true;
 
   function send(contents, payload) {
     try {
@@ -211,9 +272,6 @@ function createHashOnlyWarnings({
         message: { site: target.site ?? null, domainSeparator, structHash },
         cancel: typeof cancel === 'function' ? cancel : null,
         reported: false,
-        // A report main turned down because a native dialog covered the
-        // window: put up again, under a new id, once none does.
-        refused: false,
         settle: resolve,
       };
       const settle = (value) => {
@@ -226,9 +284,9 @@ function createHashOnlyWarnings({
         settle(true);
       };
       notice.again = () => {
+        turnedDown.delete(notice);
         notices.delete(notice.id);
         notice.id = randomId();
-        notice.refused = false;
         notices.set(notice.id, notice);
         send(contents, { id: notice.id, ...notice.message });
       };
@@ -240,6 +298,7 @@ function createHashOnlyWarnings({
         'abort',
         () => {
           notices.delete(notice.id);
+          turnedDown.delete(notice);
           send(contents, { id: notice.id, closed: true });
           settle(false);
         },
@@ -248,19 +307,41 @@ function createHashOnlyWarnings({
     });
   }
 
-  // The last native dialog over a window closed (`windowId`, or null for a
-  // free-standing one, over any): each notice there whose report was turned
-  // down is put up again, for a fresh report.
-  safely(() =>
-    dialogs.onUncovered((windowId) => {
-      for (const notice of [...notices.values()]) {
-        if (!notice.refused || !notice.settle) continue;
-        if (windowId !== null && notice.windowId !== windowId) continue;
-        if (dialogCovers(notice.windowId)) continue;
-        notice.again();
-      }
-    })
-  );
+  // A window may be back in front (`windowId`, or null: any): it got the
+  // focus, or the last native dialog over it closed (or a free-standing
+  // one did). Each notice there still waiting for its report is put up
+  // again, for a fresh one; each presentation waiting for it goes on.
+  function backInFront(windowId) {
+    for (const notice of [...notices.values()]) {
+      if (!notice.settle) continue;
+      if (windowId !== null && notice.windowId !== windowId) continue;
+      if (!inFront(notice.windowId)) continue;
+      notice.again();
+    }
+    for (const waiter of [...waiters]) waiter(windowId);
+  }
+  safely(() => dialogs.onUncovered(backInFront));
+  safely(() => onWindowFocus(backInFront));
+
+  /** Resolves true once window `windowId` is in front; false if `signal` aborts first. */
+  function whenInFront(windowId, signal) {
+    if (inFront(windowId)) return Promise.resolve(true);
+    if (signal.aborted) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const done = (value) => {
+        waiters.delete(check);
+        signal.removeEventListener('abort', aborted);
+        resolve(value);
+      };
+      const check = (changed) => {
+        if ((changed === null || changed === windowId) && inFront(windowId)) done(true);
+      };
+      const aborted = () => done(false);
+      waiters.add(check);
+      signal.addEventListener('abort', aborted, { once: true });
+      lookWhileWaiting();
+    });
+  }
 
   /**
    * The relay's hook for `target`: the warning up for one request, its two
@@ -278,11 +359,12 @@ function createHashOnlyWarnings({
       return false;
     }
     const hashes = { domainSeparator, structHash };
-    // A native dialog over the window: nothing is put up until it closes
-    // (within the relay's wait).
-    if (dialogCovers(windowId)) {
-      log.info?.('[Ledger] the hash-only warning waits for a dialog over its window to close');
-      if (!(await safely(() => dialogs.whenUncovered(windowId, signal), Promise.resolve(false)))) return false;
+    // A window not in front (another window or a native dialog has the
+    // focus, or a dialog Freedom opened covers it): nothing is put up until
+    // it is (within the relay's wait).
+    if (!inFront(windowId)) {
+      log.info?.('[Ledger] the hash-only warning waits for its window to come in front');
+      if (!(await whenInFront(windowId, signal))) return false;
       if (signal.aborted) return false;
     }
     // Only a target naming its approval's handle can be shown in that
@@ -311,9 +393,10 @@ function createHashOnlyWarnings({
   function noticeShown(event, payload) {
     const notice = noticeOf(event, payload);
     if (!notice) return false;
-    if (!safely(() => windowShows(notice.windowId), false)) return false;
-    if (dialogCovers(notice.windowId)) {
-      notice.refused = true;
+    if (!inFront(notice.windowId)) {
+      // Put up again, for a fresh report, once the window is back in front.
+      turnedDown.add(notice);
+      lookWhileWaiting();
       return false;
     }
     notice.report();

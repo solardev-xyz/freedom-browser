@@ -23,12 +23,18 @@ const DOMAIN = '0x' + '1a'.repeat(31) + 'ef';
 const STRUCT = '0x' + '2b'.repeat(31) + 'cd';
 const SITE = 'https://dapp.example';
 
-/** Main puts the notice up in the chrome's window, as the relay's hook would. */
-function present(app) {
+/**
+ * Main puts the notice up in the chrome's window, as the relay's hook
+ * would. The window is brought in front first, as it is when the user acts
+ * in it (main puts the warning up and counts it only in a focused window),
+ * unless `focus` is false or the window is hidden.
+ */
+function present(app, { focus = true } = {}) {
   return app.evaluate(
-    ({ BrowserWindow }, { domainSeparator, structHash, site }) => {
+    ({ BrowserWindow }, { domainSeparator, structHash, site, focus }) => {
       const { getHashOnlyWarnings } = process.mainModule.require('./src/main/wallet/ledger/hash-only-warning');
       const win = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('/renderer/index.html'));
+      if (focus && win.isVisible()) win.focus();
       const life = new AbortController();
       const state = { shown: null, cancelled: false, end: () => life.abort() };
       globalThis.__hashOnly = state;
@@ -50,7 +56,7 @@ function present(app) {
         });
       return win.id;
     },
-    { domainSeparator: DOMAIN, structHash: STRUCT, site: SITE }
+    { domainSeparator: DOMAIN, structHash: STRUCT, site: SITE, focus }
   );
 }
 
@@ -267,6 +273,107 @@ test("with a live download card at the smallest window: the shelf's footer lies 
   await expect.poll(() => outcome(electronApp).then((o) => o.cancelled)).toBe(true);
 });
 
+test("its window without the focus (any native window over it, Freedom's own or another application's, takes it): nothing put up or counted; the focus back, one fresh report within the relay's 10 s, and Cancel works", async ({
+  electronApp,
+  window,
+}) => {
+  test.setTimeout(90_000);
+  await window.locator('#address-input').waitFor();
+  const windowId = await chromeWindowId(electronApp);
+  await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).blur(), windowId);
+  await expect.poll(() => electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).isFocused(), windowId)).toBe(false);
+  // Visible all along: only the focus is gone.
+  expect(await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).isVisible(), windowId)).toBe(true);
+  await recordChromeAtReport(electronApp);
+  await countReports(electronApp);
+  const started = Date.now();
+  await present(electronApp, { focus: false });
+  const notice = window.locator('[data-test="ledger-hash-only-notice"]');
+  await window.waitForTimeout(1500);
+  await expect(notice).toBeHidden();
+  expect((await outcome(electronApp)).shown).toBeNull();
+  expect(await electronApp.evaluate(() => globalThis.__reports)).toEqual([]);
+  // Focused again: the notice goes up, and its one report counts.
+  await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).focus(), windowId);
+  await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 - (Date.now() - started) }).toBe(true);
+  expect(Date.now() - started).toBeLessThan(10_000);
+  expect(await electronApp.evaluate(() => globalThis.__reports)).toHaveLength(1);
+  const at = await electronApp.evaluate(() => globalThis.__chromeAtReport);
+  expect(at.texts).toEqual([CAUTION, ...DEVICE_HASHES]);
+  expect(at.hits).toEqual([true, true, true, true]);
+  await window.locator('[data-test="ledger-hash-only-cancel"]').click();
+  await expect.poll(() => outcome(electronApp).then((o) => o.cancelled)).toBe(true);
+  await expect(notice).toBeHidden();
+});
+
+test("the focus lost while it is up, before it reports: that report is turned down; the focus back, the notice goes up again and only its fresh report counts", async ({
+  electronApp,
+  window,
+  harness,
+}) => {
+  test.setTimeout(90_000);
+  const site = `bzz://${'a'.repeat(64)}`;
+  await harness.setContentFixture(`${site}/`, SIGN_PAGE);
+  await openTab(electronApp, window, `${site}/`);
+  const windowId = await chromeWindowId(electronApp);
+  // The bookmark dialog first, so the notice, once up, can't report yet.
+  await window.locator('[data-test="add-bookmark-btn"]').click();
+  await window.waitForSelector('#add-bookmark-modal[open]');
+  await countReports(electronApp);
+  const started = Date.now();
+  await present(electronApp);
+  await expect(window.locator('[data-test="ledger-hash-only-notice"]')).toBeVisible();
+  // The focus goes, and the bookmark dialog closes: the notice reports, and
+  // main turns that report down.
+  await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).blur(), windowId);
+  await expect.poll(() => electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).isFocused(), windowId)).toBe(false);
+  await window.evaluate(() => document.getElementById('add-bookmark-modal').close());
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__reports.length)).toBe(1);
+  await window.waitForTimeout(1000);
+  expect((await outcome(electronApp)).shown).toBeNull();
+  await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).focus(), windowId);
+  await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 - (Date.now() - started) }).toBe(true);
+  const reports = await electronApp.evaluate(() => globalThis.__reports);
+  expect(reports).toHaveLength(2);
+  expect(reports[1]).not.toBe(reports[0]);
+  await window.locator('[data-test="ledger-hash-only-cancel"]').click();
+  await expect.poll(() => outcome(electronApp).then((o) => o.cancelled)).toBe(true);
+});
+
+test("a real native message box over the window, one main doesn't track (as a page's confirm() or Print's settings are): it takes the focus, so nothing is put up until it closes", async ({
+  electronApp,
+  window,
+}) => {
+  test.setTimeout(90_000);
+  await window.locator('#address-input').waitFor();
+  const windowId = await chromeWindowId(electronApp);
+  // Electron's own dialog, straight, not through windows/native-dialogs.js:
+  // the tracker never hears of it. Closed by its AbortSignal.
+  await electronApp.evaluate(({ dialog, BrowserWindow }, id) => {
+    globalThis.__box = new AbortController();
+    dialog.showMessageBox(BrowserWindow.fromId(id), {
+      message: 'Clear all downloads?',
+      buttons: ['OK', 'Cancel'],
+      signal: globalThis.__box.signal,
+    });
+  }, windowId);
+  await expect.poll(() => electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).isFocused(), windowId)).toBe(false);
+  expect(
+    await electronApp.evaluate((_electron, id) => process.mainModule.require('./src/main/windows/native-dialogs').covered(id), windowId)
+  ).toBe(false);
+  await countReports(electronApp);
+  const started = Date.now();
+  await present(electronApp, { focus: false });
+  await window.waitForTimeout(1500);
+  await expect(window.locator('[data-test="ledger-hash-only-notice"]')).toBeHidden();
+  expect((await outcome(electronApp)).shown).toBeNull();
+  await electronApp.evaluate(() => globalThis.__box.abort());
+  await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 - (Date.now() - started) }).toBe(true);
+  expect(await electronApp.evaluate(() => globalThis.__reports)).toHaveLength(1);
+  await window.locator('[data-test="ledger-hash-only-cancel"]').click();
+  await expect.poll(() => outcome(electronApp).then((o) => o.cancelled)).toBe(true);
+});
+
 /**
  * Freedom's own Save Image As… picker over the chrome's window, through the
  * real handler (`context-menu:save-image`): Electron's `dialog` replaced as
@@ -454,7 +561,7 @@ test("while the approvals panel shows a prompt, the chrome's notice keeps left o
   await expect(window.locator('[data-test="ledger-hash-only-notice"]')).toBeHidden();
 });
 
-test("at the smallest window with a prompt in the approvals panel: the notice keeps to the 160 px left of the panel's column, and is reported only if its caution, hashes and Cancel all fit there; else main's wait ends false", async ({
+test("at the smallest window with a prompt in the approvals panel: the notice keeps to the 160 px left of the panel's column, and is reported only if its caution, hashes and Cancel all fit there; else not until the window grows, and then the same request is", async ({
   electronApp,
   window,
   harness,
@@ -501,11 +608,15 @@ test("at the smallest window with a prompt in the approvals panel: the notice ke
     const at = await electronApp.evaluate(() => globalThis.__chromeAtReport);
     expect(at.hits).toEqual([true, true, true, true]);
   } else {
-    // No room for all of it at once: nothing reported, and main's wait,
-    // the relay's, ends false, so the device never shows the hashes.
+    // No room for all of it at once: nothing reported (were the relay's
+    // wait to end now, the device would never show the hashes). The window
+    // grows, still waiting: the same request is reported, all on top.
     expect(shown).toBeNull();
-    await electronApp.evaluate(() => globalThis.__hashOnly.end());
-    await expect.poll(() => outcome(electronApp).then((o) => o.shown)).toBe(false);
+    await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).setSize(820, 600), windowId);
+    await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 }).toBe(true);
+    const at = await electronApp.evaluate(() => globalThis.__chromeAtReport);
+    expect(at.hits).toEqual([true, true, true, true]);
+    expect(at.notice.right).toBeLessThanOrEqual(at.width - 320 + 0.5);
   }
   test.info().annotations.push({ type: 'fits beside the panel at 480 px', description: String(placed.fits) });
 });
@@ -535,10 +646,12 @@ test("a Ledger approval's waiting state in the approvals document: the warning, 
   const handle = await decideInPanel(electronApp, { heading: 'Sign Message', windowId, panel: doc });
   await expect(doc.locator('#waiting')).toHaveText('Confirm on your Ledger…');
 
-  // Main presents the warning for that approval, as the relay's hook does.
+  // Main presents the warning for that approval, as the relay's hook does,
+  // its window in front.
   await electronApp.evaluate(
-    (_electron, args) => {
+    ({ BrowserWindow }, args) => {
       const { getApprovalsDocuments } = process.mainModule.require('./src/main/approvals/approvals-document');
+      BrowserWindow.fromId(args.windowId).focus();
       const life = new AbortController();
       const state = { shown: null, end: () => life.abort() };
       globalThis.__docHashOnly = state;
@@ -691,8 +804,10 @@ async function typedDataWaiting({ electronApp, window, harness, windowId }) {
 /** Main presents the warning for that approval, as the relay's hook does. */
 async function presentWarning(electronApp, windowId, handle) {
   await electronApp.evaluate(
-    (_electron, args) => {
+    ({ BrowserWindow }, args) => {
       const { getApprovalsDocuments } = process.mainModule.require('./src/main/approvals/approvals-document');
+      // Its window in front, as it is when the user approves there.
+      BrowserWindow.fromId(args.windowId).focus();
       const life = new AbortController();
       const state = { shown: null, at: Date.now(), reportedAfterMs: null, end: () => life.abort() };
       globalThis.__docHashOnly = state;

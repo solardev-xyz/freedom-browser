@@ -196,21 +196,49 @@ const hashesOf = (data) => ({
 // Unit: where the warning shows, and the notice's reports
 
 describe('where the warning shows', () => {
-  function env({ waiting = null, visible = true } = {}) {
+  function env({ waiting = null, visible = true, focused = true } = {}) {
     const sent = [];
     const chrome = { isDestroyed: () => false, send: (channel, message) => sent.push([channel, message]) };
     const documents = { presentHashOnly: jest.fn(() => waiting) };
     let next = 0;
+    // The window's focus, and `focus(windowId)`: it gets it, as Electron's
+    // `browser-window-focus` says.
+    const focus = { on: focused, listeners: [] };
+    const view = { visible };
+    const timers = [];
     const warnings = createHashOnlyWarnings({
       documents: () => documents,
       chromeOf: (windowId) => (windowId === 1 ? chrome : null),
-      windowShows: () => visible,
+      windowShows: () => view.visible,
+      windowFocused: () => focus.on,
+      onWindowFocus: (listener) => focus.listeners.push(listener),
+      // Main's look every 250 ms while something waits on the window, run by the test (`look`).
+      every: (fn, ms) => {
+        const timer = { fn, ms, stopped: false };
+        timers.push(timer);
+        return timer;
+      },
+      stopEvery: (timer) => {
+        timer.stopped = true;
+      },
       focusedWindowId: () => null,
       windowOfSender: (contents) => (contents === chrome ? 1 : null),
       randomId: () => (next++).toString(16).padStart(32, '0'),
       log: { warn: () => {} },
     });
-    return { warnings, sent, chrome, documents };
+    // `quiet`: the focus back with no event.
+    const setFocus = (on, windowId = 1, { quiet = false } = {}) => {
+      focus.on = on;
+      if (on && !quiet) for (const listener of focus.listeners) listener(windowId);
+    };
+    const setVisible = (on) => {
+      view.visible = on;
+    };
+    const look = () => {
+      for (const timer of timers.filter((t) => !t.stopped)) timer.fn();
+    };
+    const looking = () => timers.filter((t) => !t.stopped && t.ms === 250).length;
+    return { warnings, sent, chrome, documents, setFocus, setVisible, look, looking };
   }
   const notices = (sent) => sent.filter(([channel]) => channel === CHANNELS.NOTICE).map(([, m]) => m);
 
@@ -264,14 +292,23 @@ describe('where the warning shows', () => {
     expect(warnings.noticeShown({ sender: chrome }, { id })).toBe(false);
   });
 
-  test('a hidden or minimized window: the report counts for nothing', async () => {
-    const { warnings, sent, chrome } = env({ visible: false });
+  test('a hidden or minimized window: nothing is put up; one hidden once it is up: its report counts for nothing', async () => {
+    const hidden = env({ visible: false });
     const life = new AbortController();
-    const pending = warnings.present({ windowId: 1 }, { domainSeparator: DOMAIN, structHash: STRUCT, signal: life.signal });
-    const [{ id }] = notices(sent);
-    expect(warnings.noticeShown({ sender: chrome }, { id })).toBe(false);
+    const pending = hidden.warnings.present({ windowId: 1 }, { domainSeparator: DOMAIN, structHash: STRUCT, signal: life.signal });
+    await flush();
+    expect(notices(hidden.sent)).toEqual([]);
     life.abort();
     await expect(pending).resolves.toBe(false);
+
+    const { warnings, sent, chrome, setVisible } = env();
+    const life2 = new AbortController();
+    const pending2 = warnings.present({ windowId: 1 }, { domainSeparator: DOMAIN, structHash: STRUCT, signal: life2.signal });
+    const [{ id }] = notices(sent);
+    setVisible(false);
+    expect(warnings.noticeShown({ sender: chrome }, { id })).toBe(false);
+    life2.abort();
+    await expect(pending2).resolves.toBe(false);
   });
 
   test("its Cancel (point 19) is main's own cancel, from the window's own chrome only", async () => {
@@ -392,6 +429,117 @@ describe('where the warning shows', () => {
         { id, closed: true },
       ]);
       expect(late.warnings.noticeShown({ sender: late.chrome }, { id })).toBe(false);
+    });
+  });
+
+  describe("its window in front: focused (a native window over it, Freedom's own or another application's, takes the focus)", () => {
+    beforeEach(() => nativeDialogs.resetForTests());
+    const args = (life) => ({ domainSeparator: DOMAIN, structHash: STRUCT, signal: life.signal });
+
+    test('without the focus: nothing is put up until it gets it; then the notice, and its report counts', async () => {
+      const { warnings, sent, chrome, setFocus } = env({ focused: false });
+      const life = new AbortController();
+      const pending = warnings.present({ windowId: 1, guest: TAB, site: SITE }, args(life));
+      await flush();
+      expect(notices(sent)).toEqual([]);
+      // Another window getting it changes nothing.
+      setFocus(false, 2);
+      await flush();
+      expect(notices(sent)).toEqual([]);
+      setFocus(true);
+      await flush();
+      const [message] = notices(sent);
+      expect(message).toEqual({ id: '0'.repeat(32), site: SITE, domainSeparator: DOMAIN, structHash: STRUCT });
+      expect(warnings.noticeShown({ sender: chrome }, { id: message.id })).toBe(true);
+      await expect(pending).resolves.toBe(true);
+    });
+
+    test('the focus lost once it is up: its report is turned down; the focus back, the notice goes up again under a new id, and only that report counts', async () => {
+      const { warnings, sent, chrome, setFocus } = env();
+      const life = new AbortController();
+      let settled = null;
+      warnings.present({ windowId: 1, guest: TAB, site: SITE }, args(life)).then((value) => (settled = value));
+      const [{ id: first }] = notices(sent);
+      setFocus(false);
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      await flush();
+      expect(settled).toBeNull();
+      setFocus(true);
+      const again = notices(sent).at(-1);
+      expect(again.id).not.toBe(first);
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      expect(warnings.noticeShown({ sender: chrome }, { id: again.id })).toBe(true);
+      await flush();
+      expect(settled).toBe(true);
+      life.abort();
+    });
+
+    test('a report measured while a dialog was over it, arriving after the dialog closed, no longer counts: only the fresh one', async () => {
+      const { warnings, sent, chrome } = env();
+      const life = new AbortController();
+      const pending = warnings.present({ windowId: 1, guest: TAB }, args(life));
+      const [{ id: first }] = notices(sent);
+      const release = nativeDialogs.cover(1);
+      release();
+      const again = notices(sent).at(-1);
+      expect(again.id).not.toBe(first);
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      expect(warnings.noticeShown({ sender: chrome }, { id: again.id })).toBe(true);
+      await expect(pending).resolves.toBe(true);
+    });
+
+    test('a report that comes while the window is hidden is not lost: the window back with the focus, the notice goes up again, and the fresh report counts', async () => {
+      const { warnings, sent, chrome, setFocus, setVisible } = env();
+      const life = new AbortController();
+      const pending = warnings.present({ windowId: 1, guest: TAB }, args(life));
+      const [{ id: first }] = notices(sent);
+      setVisible(false);
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      setVisible(true);
+      setFocus(true);
+      const again = notices(sent).at(-1);
+      expect(again.id).not.toBe(first);
+      expect(warnings.noticeShown({ sender: chrome }, { id: again.id })).toBe(true);
+      await expect(pending).resolves.toBe(true);
+    });
+
+    test('the focus back with no event (a sheet over a macOS window gives none): main looks every 250 ms while something waits, and goes on', async () => {
+      const { warnings, sent, chrome, setFocus, look, looking } = env({ focused: false });
+      const life = new AbortController();
+      const pending = warnings.present({ windowId: 1, guest: TAB }, args(life));
+      await flush();
+      expect(notices(sent)).toEqual([]);
+      expect(looking()).toBe(1);
+      look();
+      await flush();
+      expect(notices(sent)).toEqual([]);
+      setFocus(true, 1, { quiet: true });
+      look();
+      await flush();
+      const [{ id: first }] = notices(sent);
+      expect(looking()).toBe(0);
+      // Its report turned down as the focus goes again, silently; back, silently: put up again.
+      setFocus(false, 1, { quiet: true });
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      expect(looking()).toBe(1);
+      setFocus(true, 1, { quiet: true });
+      look();
+      const again = notices(sent).at(-1);
+      expect(again.id).not.toBe(first);
+      expect(looking()).toBe(0);
+      expect(warnings.noticeShown({ sender: chrome }, { id: again.id })).toBe(true);
+      await expect(pending).resolves.toBe(true);
+    });
+
+    test("the relay's wait over before it gets the focus: false, and the focus after puts nothing up", async () => {
+      const { warnings, sent, setFocus } = env({ focused: false });
+      const life = new AbortController();
+      const pending = warnings.present({ windowId: 1, guest: TAB }, args(life));
+      life.abort();
+      await expect(pending).resolves.toBe(false);
+      setFocus(true);
+      await flush();
+      expect(notices(sent)).toEqual([]);
     });
   });
 
@@ -571,9 +719,13 @@ class FakeWindow extends EventEmitter {
     this.contentView = { addChildView: () => {} };
     this.shows = true;
     this.minimized = false;
+    this.focused = true;
   }
   isDestroyed() {
     return false;
+  }
+  isFocused() {
+    return this.focused;
   }
   isVisible() {
     return this.shows;
@@ -1023,15 +1175,28 @@ describe('the hash-only warning comes first', () => {
     expect(await pickedB.decided).toEqual({ ok: true });
   });
 
-  test('a hidden window: its report counts for nothing, LEDGER_UNKNOWN, nothing signed', async () => {
+  test('a hidden window: nothing is put up, LEDGER_UNKNOWN, nothing signed; a window that loses the focus once it is up: its report counts for nothing, the same', async () => {
     await startCore(realTimers(300));
     const win = openWindow();
     win.window.shows = false;
     const signed = asPageRequest(() =>
       getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 }).signTypedData(MAIL)
     );
+    await expect(signed).rejects.toMatchObject({ code: 'LEDGER_UNKNOWN' });
+    expect(chromeNotices(win)).toEqual([]);
+    expect(mockRuntime.started.core().raw(lane.sixD).result).toEqual({ answer: '6d00' });
+    expect(signingReached()).toBe(false);
+  });
+
+  test('a window that loses the focus once the notice is up: its report counts for nothing, LEDGER_UNKNOWN, nothing signed', async () => {
+    await startCore(realTimers(300));
+    const win = openWindow();
+    const signed = asPageRequest(() =>
+      getSigner(LEDGER_INDEX, { page: PAGE, standing: { paused: false }, chainId: 1 }).signTypedData(MAIL)
+    );
     await until(() => chromeNotices(win).some((m) => !m.closed), 'the notice up');
     const [notice] = chromeNotices(win);
+    win.window.focused = false;
     expect(reportNotice(win, notice)).toBe(false);
     await expect(signed).rejects.toMatchObject({ code: 'LEDGER_UNKNOWN' });
     expect(mockRuntime.started.core().raw(lane.sixD).result).toEqual({ answer: '6d00' });

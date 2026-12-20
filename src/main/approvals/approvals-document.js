@@ -222,6 +222,9 @@ const DOCUMENT_CHANNELS = Object.freeze([
 // How long the panel keeps a cancel's notice (point 18) once the request
 // it cancelled is answered, unless another prompt shows first.
 const NOTICE_MS = 6000;
+// While a hash-only warning's report waits for the panel to come back in
+// front, how often main looks.
+const FRONT_POLL_MS = 250;
 
 // Clicks and keys do nothing for this long after a prompt appears, its
 // content changes, or the panel is shown again or moves; main refuses an
@@ -418,6 +421,13 @@ const waitsFor = (waiting, target) => {
 const HASH = /^0x[0-9a-f]{64}$/;
 
 // Whether a window shows: visible, not minimized.
+function defaultOnWindowFocus(listener) {
+  const { app } = require('electron');
+  const handler = (_event, win) => listener(Number.isInteger(win?.id) ? win.id : null);
+  app.on('browser-window-focus', handler);
+  return () => app.off('browser-window-focus', handler);
+}
+
 function defaultWindowShows(window) {
   return Boolean(window && !window.isDestroyed?.() && window.isVisible() && !window.isMinimized());
 }
@@ -468,6 +478,10 @@ function defaultChromeWindowOf(contents) {
  *   window is visible and not minimized (the hash-only warning's report).
  * @param {object} [options.dialogs] the native dialogs Freedom has open
  *   (windows/native-dialogs.js: `covered`, `onUncovered`).
+ * @param {(window: object) => boolean} [options.windowFocused] whether a
+ *   window has the focus.
+ * @param {(listener: (windowId: number|null) => void) => Function} [options.onWindowFocus]
+ *   each time a window gets the focus.
  */
 function createApprovalsDocuments({
   WebContentsView = () => require('electron').WebContentsView,
@@ -488,6 +502,8 @@ function createApprovalsDocuments({
   onLost = () => {},
   windowShows = defaultWindowShows,
   dialogs = require('../windows/native-dialogs'),
+  windowFocused = (window) => window.isFocused(),
+  onWindowFocus = defaultOnWindowFocus,
   log = console,
 } = {}) {
   const byWindow = new Map(); // window id -> record
@@ -1178,9 +1194,8 @@ function createApprovalsDocuments({
       target: Object.freeze({ handle: target.handle, ...owner }),
       warning: lastWarning,
       hashes: Object.freeze({ domainSeparator, structHash }),
-      // A report main turned down because something covered the panel:
-      // asked for again, as a new warning, once nothing does.
-      refused: false,
+      // Main looking whether the panel is back in front (`waitForFront`).
+      poll: null,
       settle: null,
     };
     const shown = new Promise((resolve) => {
@@ -1207,32 +1222,57 @@ function createApprovalsDocuments({
     return shown;
   }
 
-  // Something over the panel: the phone panel at its place, or a native
-  // dialog over its window (windows/native-dialogs.js), which the panel's
-  // own page can't see.
+  // The panel out of front, which its own page can't see: the phone panel
+  // at its place, a native dialog Freedom opened over its window
+  // (windows/native-dialogs.js), or its window without the focus (any
+  // native window over it, Freedom's own or another application's, takes it).
   const panelCovered = (record) =>
-    record.phoneCovers === true || safely(() => dialogs.covered(record.windowId), true);
+    record.phoneCovers === true ||
+    safely(() => dialogs.covered(record.windowId), true) ||
+    safely(() => windowFocused(record.window), false) !== true;
+  const panelInFront = (record) =>
+    record.visible && safely(() => windowShows(record.window), false) && !panelCovered(record);
 
-  // A warning whose report main turned down while the panel was covered:
-  // once nothing covers it, sent again as a new warning, so the panel looks
-  // again (it stops looking once it has reported).
+  // A report turned down: not every way back in front says so (a sheet over
+  // a macOS window takes its focus and gives it back with no focus event),
+  // so main also looks, every `FRONT_POLL_MS`, until the panel is back in
+  // front, then sends the warning again.
+  function waitForFront(record, entry) {
+    if (entry.poll || !entry.settle) return;
+    const tick = () => {
+      entry.poll = null;
+      if (!entry.settle || record.hashOnly !== entry) return;
+      if (panelInFront(record)) lookAgainAtHashOnly(record);
+      else entry.poll = setTimer(tick, FRONT_POLL_MS);
+    };
+    entry.poll = setTimer(tick, FRONT_POLL_MS);
+  }
+
+  // The panel back in front (the phone panel went, the last dialog over
+  // its window closed, its window got the focus): a warning still waiting
+  // for its report is sent again, as a new warning, so the panel looks
+  // again (it stops looking once it has reported) and a report measured
+  // before no longer counts.
   function lookAgainAtHashOnly(record) {
     const entry = record.hashOnly;
-    if (!entry?.refused || !entry.settle || panelCovered(record)) return;
-    entry.refused = false;
+    if (!entry?.settle || !panelInFront(record)) return;
+    if (entry.poll) {
+      clearTimer(entry.poll);
+      entry.poll = null;
+    }
     lastWarning += 1;
     entry.warning = lastWarning;
     trace({ kind: 'hash-only-again', window: record.windowId, handle: entry.handle, warning: entry.warning });
     deliver(record, CHANNELS.HASH_ONLY, { handle: entry.handle, warning: entry.warning, ...entry.hashes });
   }
 
-  safely(() =>
-    dialogs.onUncovered((windowId) => {
-      for (const record of byWindow.values()) {
-        if (windowId === null || record.windowId === windowId) lookAgainAtHashOnly(record);
-      }
-    })
-  );
+  const backInFront = (windowId) => {
+    for (const record of byWindow.values()) {
+      if (windowId === null || record.windowId === windowId) lookAgainAtHashOnly(record);
+    }
+  };
+  safely(() => dialogs.onUncovered(backInFront));
+  safely(() => onWindowFocus(backInFront));
 
   // The warning up, taken down: its approval stopped waiting, another took
   // over, or its operation ended.
@@ -1240,6 +1280,10 @@ function createApprovalsDocuments({
     const entry = record.hashOnly;
     if (!entry) return;
     record.hashOnly = null;
+    if (entry.poll) {
+      clearTimer(entry.poll);
+      entry.poll = null;
+    }
     entry.end();
     trace({ kind: 'hash-only-ended', window: record.windowId, handle: entry.handle, warning: entry.warning });
     deliver(record, CHANNELS.HASH_ONLY, { handle: entry.handle, warning: null });
@@ -1249,8 +1293,9 @@ function createApprovalsDocuments({
    * `approvals:hash-only-shown { handle, warning }` from a window's own
    * document: the warning main sent last is on screen, while the approval
    * it was sent for still waits (`waitsFor`, every identity its target
-   * named), the panel and its window show, and nothing covers the panel
-   * (`panelCovered`: such a report is turned down, and asked for again).
+   * named), the panel and its window show, and the panel is in front
+   * (`panelCovered`: such a report is turned down, and asked for again once
+   * it is).
    */
   function hashOnlyShown(event, payload) {
     const { record, reason } = senderOf(event);
@@ -1269,11 +1314,12 @@ function createApprovalsDocuments({
     }
     if (!record.visible || !safely(() => windowShows(record.window), false)) {
       trace({ kind: 'hash-only-hidden', window: record.windowId, handle: entry.handle });
+      waitForFront(record, entry);
       return { ok: false, reason: 'hidden' };
     }
     if (panelCovered(record)) {
-      entry.refused = true;
       trace({ kind: 'hash-only-covered', window: record.windowId, handle: entry.handle });
+      waitForFront(record, entry);
       return { ok: false, reason: 'covered' };
     }
     trace({ kind: 'hash-only-shown', window: record.windowId, handle: entry.handle, warning: entry.warning });
