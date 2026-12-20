@@ -102,7 +102,11 @@
        popover (agent.css) also use this tier, one above the other popovers,
        so moving it moves those panels too;
      - the title-bar strip holds the profile menu, which has to cover the
-       toolbar's own lifted menu buttons.
+       toolbar's own lifted menu buttons;
+     - a Ledger's hash-only warning (ledger-hash-only.css) is above all of
+       these while it is up: the device waits until it is on screen, and
+       its Cancel must take the click (ledger-hash-only-notice.js checks
+       both before it says so).
      Every other z-index stays a plain number below the tier, in its own
      sheet: the chrome <dialog> modals (modal.css, 100; shown with
      showModal(), so the top layer is what actually puts them over
@@ -117,6 +121,7 @@
   --z-over-backdrop: 10001;
   --z-over-popover: 10001;
   --z-title-bar: 10002;
+  --z-device-warning: 10003;
 }
 
 /* Light theme */

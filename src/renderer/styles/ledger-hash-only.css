@@ -11,8 +11,10 @@
   top: 8px;
   left: 50%;
   transform: translateX(-50%);
-  /* Above the sidebar's own layers (its modal screens and menus). */
-  z-index: 300;
+  /* Above the sidebar's own layers and every floating one of the chrome's
+     (menus, popovers, the downloads shelf); a modal dialog, in the top
+     layer, is still above it, and the report waits for it to close. */
+  z-index: var(--z-device-warning);
   display: flex;
   flex-direction: column;
   width: min(460px, calc(100% - 16px));

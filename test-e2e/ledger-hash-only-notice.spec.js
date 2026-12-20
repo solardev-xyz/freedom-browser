@@ -111,7 +111,12 @@ const MEASURE_CHROME = `(() => {
   const byId = (id) => document.getElementById(id);
   const parts = ['ledger-hash-only-caution', 'ledger-hash-only-domain', 'ledger-hash-only-message'].map(byId);
   const sidebar = byId('sidebar');
+  // What the window hits at each one's centre is that one's own.
+  const hits = (el) => { const b = el.getBoundingClientRect(); return el.contains(document.elementFromPoint((b.left + b.right) / 2, (b.top + b.bottom) / 2)); };
+  const footer = document.querySelector('#download-shelf .download-shelf-footer');
   return {
+    hits: [...parts, byId('ledger-hash-only-cancel')].map(hits),
+    footer: footer && footer.getClientRects().length ? box(footer) : null,
     width: window.innerWidth,
     height: window.innerHeight,
     sidebarOpen: !sidebar.classList.contains('collapsed'),
@@ -156,21 +161,11 @@ async function recordChromeAtReport(electronApp) {
 
 const DEVICE_HASHES = ['0x' + '1A'.repeat(31) + 'EF', '0x' + '2B'.repeat(31) + 'CD'];
 
-test("at the smallest window with the wallet sidebar open: the notice's caution and both hashes in view when reported, within the relay's 10 s; its Cancel in reach", async ({
-  electronApp,
-  window,
-}) => {
-  test.setTimeout(90_000);
-  await window.locator('#address-input').waitFor();
-  await smallestWithSidebar(electronApp, window);
-  await recordChromeAtReport(electronApp);
-  const started = Date.now();
-  await present(electronApp);
-  // Main hears the notice shown, with no scroll or click from the user.
-  await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 }).toBe(true);
-  expect(Date.now() - started).toBeLessThan(10_000);
-  await expect.poll(() => electronApp.evaluate(() => globalThis.__chromeAtReport)).not.toBeNull();
-  const at = await electronApp.evaluate(() => globalThis.__chromeAtReport);
+const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+/** The report as main heard it: the window, the sidebar and what the notice shows, all in view and on top. */
+function expectChromePlaced(at) {
+  expect(at).not.toBeNull();
   // The smallest window, its sidebar open: the notice stands over it too.
   expect(at.width).toBe(480);
   expect(at.height).toBeLessThanOrEqual(360);
@@ -192,10 +187,84 @@ test("at the smallest window with the wallet sidebar open: the notice's caution 
   expect(at.cancel.height).toBeGreaterThan(0);
   expect(at.cancel.bottom).toBeLessThanOrEqual(at.height + 0.5);
   expect(at.cancel.right).toBeLessThanOrEqual(at.width + 0.5);
+  // Nothing over any of them: at each centre the window hits the notice's own.
+  expect(at.hits).toEqual([true, true, true, true]);
+}
+
+test("at the smallest window with the wallet sidebar open: no report while the bookmark dialog is over the notice; once it closes, reported within the relay's 10 s, all in view and on top; its Cancel", async ({
+  electronApp,
+  window,
+  harness,
+}) => {
+  test.setTimeout(90_000);
+  const site = `bzz://${'f'.repeat(64)}`;
+  await harness.setContentFixture(`${site}/`, SIGN_PAGE);
+  await openTab(electronApp, window, `${site}/`);
+  await smallestWithSidebar(electronApp, window);
+  // The real Add Bookmark dialog, open before the warning: modal, in the
+  // top layer, everything else inert.
+  await window.locator('[data-test="add-bookmark-btn"]').click();
+  await window.waitForSelector('#add-bookmark-modal[open]');
+  await recordChromeAtReport(electronApp);
+  const started = Date.now();
+  await present(electronApp);
+  const notice = window.locator('[data-test="ledger-hash-only-notice"]');
+  await expect(notice).toBeVisible();
+  // The dialog covers the hashes: what the window hits there isn't the notice's.
+  const covered = await window.evaluate(() => {
+    const dialog = document.getElementById('add-bookmark-modal').getBoundingClientRect();
+    const value = document.getElementById('ledger-hash-only-message').getBoundingClientRect();
+    const hit = document.elementFromPoint((value.left + value.right) / 2, (value.top + value.bottom) / 2);
+    const overlap = dialog.left < value.right && value.left < dialog.right && dialog.top < value.bottom && value.top < dialog.bottom;
+    return { overlap, onNotice: document.getElementById('ledger-hash-only-notice').contains(hit) };
+  });
+  expect(covered).toEqual({ overlap: true, onNotice: false });
+  await window.waitForTimeout(1500);
+  expect((await outcome(electronApp)).shown).toBeNull();
+  expect(await electronApp.evaluate(() => globalThis.__chromeAtReport)).toBeNull();
+  // The dialog closes: the notice is reported, within the relay's budget
+  // counted from the warning, with no scroll or click from the user.
+  await window.keyboard.press('Escape');
+  await expect(window.locator('#add-bookmark-modal')).not.toHaveAttribute('open', '');
+  await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 - (Date.now() - started) }).toBe(true);
+  expect(Date.now() - started).toBeLessThan(10_000);
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__chromeAtReport)).not.toBeNull();
+  expectChromePlaced(await electronApp.evaluate(() => globalThis.__chromeAtReport));
   await window.screenshot({ path: test.info().outputPath('hash-only-notice-smallest-with-sidebar.png') });
   await window.locator('[data-test="ledger-hash-only-cancel"]').click();
   await expect.poll(() => outcome(electronApp).then((o) => o.cancelled)).toBe(true);
-  await expect(window.locator('[data-test="ledger-hash-only-notice"]')).toBeHidden();
+  await expect(notice).toBeHidden();
+});
+
+test("with a live download card at the smallest window: the shelf's footer lies over Cancel's box, yet at the report Cancel's centre hits the notice's button", async ({
+  electronApp,
+  window,
+}) => {
+  test.setTimeout(90_000);
+  await window.locator('#address-input').waitFor();
+  await smallestWithSidebar(electronApp, window);
+  // A download in progress, through the real shelf, as main's
+  // `downloads:updated` would (downloads.spec.js).
+  await window.evaluate(async (payload) => {
+    const mod = await import('./lib/downloads-ui.js');
+    mod.handleDownloadUpdate(payload);
+  }, { id: 4343, filename: 'big.iso', state: 'progressing', received_bytes: 1_000, total_bytes: 100_000 });
+  await expect(window.locator('#download-shelf .download-card')).toHaveCount(1);
+  await expect(window.locator('#download-shelf .download-shelf-footer')).toBeVisible();
+  await recordChromeAtReport(electronApp);
+  const started = Date.now();
+  await present(electronApp);
+  await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 }).toBe(true);
+  expect(Date.now() - started).toBeLessThan(10_000);
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__chromeAtReport)).not.toBeNull();
+  const at = await electronApp.evaluate(() => globalThis.__chromeAtReport);
+  // The footer's box does lie over Cancel's: the notice is the one on top.
+  expect(at.footer).not.toBeNull();
+  expect(overlaps(at.footer, at.cancel)).toBe(true);
+  expectChromePlaced(at);
+  await window.screenshot({ path: test.info().outputPath('hash-only-notice-over-download-shelf.png') });
+  await window.locator('[data-test="ledger-hash-only-cancel"]').click();
+  await expect.poll(() => outcome(electronApp).then((o) => o.cancelled)).toBe(true);
 });
 
 test("the chrome's notice with a hash cut off by its row is never reported, though every box sits in the window", async ({

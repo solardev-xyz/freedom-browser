@@ -20,11 +20,22 @@
  * where main's approvals or phone panel shows (`approvals-panel-shown` on
  * `.app-body`, tabs.js), a view above the chrome that would hide it.
  *
+ * It stands above the chrome's floating layers too (`--z-device-warning`:
+ * its menus, popovers and the downloads shelf), though not above the top
+ * layer: a modal dialog, which also leaves everything else inert, or a
+ * `popover` element. Over those the report waits until they go: the
+ * dialog is something the user is in the middle of, and the device asks
+ * only once its warning can be read and its Cancel clicked.
+ *
  * It is reported on screen two animation frames after it shows, with the
- * window visible, and only once the caution and both hashes are each whole
- * in view: inside the window, clear of that column, and not cut off by
- * anything around them that clips. Until then, a resize, a scroll of the
- * notice and the panel coming or going look again. `{ id, closed: true }`
+ * window visible, and only once the caution, both hashes and Cancel are
+ * each whole in view and on top: inside the window, clear of that column,
+ * not cut off by anything around them that clips, and, at the centre and
+ * near each corner, what the window would hit there is the notice's own
+ * (`elementFromPoint`: nothing paints over it, and nothing inert). Until
+ * then, a resize, a scroll of the notice, the window showing, and any
+ * change in the chrome (an overlay, a dialog or a popover coming or going,
+ * the panel's column, a transition ending) look again. `{ id, closed: true }`
  * takes it down when the operation ends. Its Cancel (point 19, the
  * recommended option of a decision still open; remove the button, its
  * handler and the preload's `cancelHashOnlyNotice` to drop it) cancels the
@@ -82,11 +93,16 @@ function stopFrames() {
   frame = null;
 }
 
+// What else, in the chrome, can change whether the notice is on top: a
+// dialog closing, a popover toggling, a transition or animation ending.
+const CHROME_EVENTS = ['close', 'toggle', 'transitionend', 'animationend'];
+
 function stopWatching() {
   if (!watch) return;
   window.removeEventListener('resize', watch.check);
   els.content.removeEventListener('scroll', watch.check);
   document.removeEventListener('visibilitychange', watch.check);
+  for (const type of CHROME_EVENTS) document.removeEventListener(type, watch.check, true);
   watch.observer?.disconnect();
   watch = null;
 }
@@ -118,10 +134,31 @@ function wholeInView(node) {
   return box.top >= top - SLACK && box.bottom <= bottom + SLACK && box.left >= left - SLACK && box.right <= right + SLACK;
 }
 
-/** The caution and both hashes, each whole in view, in a visible window. */
+/**
+ * On top: at its centre and just inside each corner, the element the window
+ * would hit is the node or inside it. Something painted over it, or the
+ * node made inert (a modal dialog open), and it isn't.
+ */
+function onTop(node) {
+  const box = node.getBoundingClientRect();
+  const inset = Math.min(3, box.width / 4, box.height / 4);
+  const points = [
+    [(box.left + box.right) / 2, (box.top + box.bottom) / 2],
+    [box.left + inset, box.top + inset],
+    [box.right - inset, box.top + inset],
+    [box.left + inset, box.bottom - inset],
+    [box.right - inset, box.bottom - inset],
+  ];
+  return points.every(([x, y]) => {
+    const hit = document.elementFromPoint(x, y);
+    return Boolean(hit) && node.contains(hit);
+  });
+}
+
+/** The caution, both hashes and Cancel, each whole in view and on top, in a visible window. */
 function inView() {
   if (document.visibilityState !== 'visible' || !laidOut(els.notice)) return false;
-  return [els.caution, els.domain, els.message].every((node) => wholeInView(node));
+  return [els.caution, els.domain, els.message, els.cancel].every((node) => wholeInView(node) && onTop(node));
 }
 
 function hide() {
@@ -158,20 +195,24 @@ function show(notice, api) {
     frame = window.requestAnimationFrame(() => {
       frame = null;
       if (shownId !== id || report()) return;
-      // Not yet whole in view (a hidden window, or no room): each resize,
-      // scroll of the notice, the window showing, or the panel coming or
-      // going looks again.
+      // Not yet whole in view and on top (a hidden window, no room, or
+      // something over it): each resize, scroll of the notice, the window
+      // showing, and any change in the chrome looks again.
       const check = () => {
         report();
       };
-      const appBody = document.querySelector('.app-body');
-      const observer =
-        appBody && typeof window.MutationObserver === 'function' ? new window.MutationObserver(check) : null;
-      observer?.observe(appBody, { attributes: true, attributeFilter: ['class'] });
+      const observer = typeof window.MutationObserver === 'function' ? new window.MutationObserver(check) : null;
+      observer?.observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['class', 'hidden', 'open', 'style', 'inert', 'popover'],
+      });
       watch = { check, observer };
       window.addEventListener('resize', check);
       els.content.addEventListener('scroll', check, { passive: true });
       document.addEventListener('visibilitychange', check);
+      for (const type of CHROME_EVENTS) document.addEventListener(type, check, true);
     });
   });
 }

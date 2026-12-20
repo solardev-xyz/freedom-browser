@@ -37,6 +37,7 @@ const MENU_TIER = 9999;
 describe('menu-tier stacking order (#66)', () => {
   test('the scale is declared in variables.css', () => {
     expect(Object.keys(TOKENS).sort()).toEqual([
+      '--z-device-warning',
       '--z-menu-backdrop',
       '--z-over-backdrop',
       '--z-over-popover',
@@ -55,6 +56,10 @@ describe('menu-tier stacking order (#66)', () => {
     expect(TOKENS['--z-over-popover']).toBeGreaterThan(TOKENS['--z-popover']);
     // The title-bar strip's profile menu covers the toolbar's lifted buttons.
     expect(TOKENS['--z-title-bar']).toBeGreaterThan(TOKENS['--z-over-backdrop']);
+    // A Ledger's hash-only warning is above every one of them: the device
+    // waits until it is on screen, and its Cancel takes the click.
+    const others = Object.entries(TOKENS).filter(([name]) => name !== '--z-device-warning');
+    for (const [, value] of others) expect(TOKENS['--z-device-warning']).toBeGreaterThan(value);
   });
 
   test('the surfaces the gesture involves paint from the scale', () => {
@@ -81,6 +86,9 @@ describe('menu-tier stacking order (#66)', () => {
     // over-popover tier; keep the comment and the sheet in step.
     expect(ruleBody(sheet('github-bridge.css'), '.github-bridge-panel')).toMatch(
       /z-index:\s*var\(--z-over-popover\)/
+    );
+    expect(ruleBody(sheet('ledger-hash-only.css'), '.ledger-hash-only-notice')).toMatch(
+      /z-index:\s*var\(--z-device-warning\)/
     );
   });
 

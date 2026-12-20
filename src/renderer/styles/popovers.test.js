@@ -103,6 +103,8 @@ const NOT_POPOVERS = {
   'trust-shield': 'an address-bar button lifted over the backdrop, not a surface',
   'trust-popover-tooltip': 'a pointer-following hint, pointer-events: none, one line tall',
   'hover-tooltip': 'the same hint, generalised (lib/hover-tooltip.js)',
+  'ledger-hash-only-notice':
+    "a Ledger's warning over every floating layer while the device waits, laid out in the window's body, never anchored",
 };
 
 /**

@@ -87,6 +87,26 @@ async function load() {
   els['ledger-hash-only-caution'].parentElement = content;
   els['ledger-hash-only-domain'].box = rect(55, 26, 22, 436);
   els['ledger-hash-only-message'].box = rect(100, 26, 22, 436);
+  const cancel = els['ledger-hash-only-cancel'];
+  cancel.parentElement = notice;
+  cancel.box = rect(205, 26, 390, 60);
+  // What the window hits at a point: the topmost of the notice's parts
+  // there, unless the test lays something over it (`cover`).
+  let cover = null;
+  const PARTS = ['ledger-hash-only-cancel', 'ledger-hash-only-caution', 'ledger-hash-only-domain', 'ledger-hash-only-message'];
+  const within = (box, x, y) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+  const elementFromPoint = (x, y) => {
+    const over = cover?.(x, y);
+    if (over) return over;
+    const part = PARTS.map((id) => els[id]).find((node) => within(node.box, x, y));
+    return part ?? (within(notice.box, x, y) ? notice : body);
+  };
+  for (const node of [...Object.values(els), body, appBody]) {
+    node.contains = function contains(other) {
+      for (let at = other; at; at = at.parentElement) if (at === this) return true;
+      return false;
+    };
+  }
   const frames = [];
   let listener = null;
   const winListeners = {};
@@ -103,6 +123,7 @@ async function load() {
     querySelector: (selector) => (selector === '.app-body' ? appBody : null),
     body,
     visibilityState: 'visible',
+    elementFromPoint,
     addEventListener: (type, fn) => {
       docListeners[type] = fn;
     },
@@ -143,6 +164,9 @@ async function load() {
     paint,
     send: (message) => listener(message),
     panel: (shown) => (shown ? classes.add('approvals-panel-shown') : classes.delete('approvals-panel-shown')),
+    cover: (fn) => {
+      cover = fn;
+    },
     winListeners,
     docListeners,
   };
@@ -233,10 +257,51 @@ describe('the notice over a tab', () => {
       const box = narrow.els[id].box;
       narrow.els[id].box = rect(box.top, box.height, 12, 136);
     }
+    narrow.els['ledger-hash-only-cancel'].box = rect(205, 26, 88, 60);
     narrow.send(NOTICE);
     narrow.paint();
     narrow.paint();
     expect(narrow.api.hashOnlyNoticeShown).toHaveBeenCalledWith(ID);
+  });
+
+  test('something over a hash or over Cancel, or a modal dialog that leaves the notice inert: no report until it goes', async () => {
+    const { els, api, paint, send, cover, docListeners } = await load();
+    const dialog = element();
+    // A dialog across the middle of the window, over the hashes.
+    cover((x, y) => (y > 50 && y < 150 ? dialog : null));
+    send(NOTICE);
+    paint();
+    paint();
+    expect(api.hashOnlyNoticeShown).not.toHaveBeenCalled();
+    // The dialog closes: its close event (caught on the way down) looks again.
+    cover(null);
+    expect(typeof docListeners.close).toBe('function');
+    docListeners.close();
+    expect(api.hashOnlyNoticeShown).toHaveBeenCalledWith(ID);
+    expect(docListeners.close).toBeUndefined();
+
+    // Over Cancel alone, near one corner: still no report.
+    const shelf = await load();
+    const footer = element();
+    const box = shelf.els['ledger-hash-only-cancel'].box;
+    shelf.cover((x, y) => (x > box.right - 5 && y > box.bottom - 5 ? footer : null));
+    shelf.send(NOTICE);
+    shelf.paint();
+    shelf.paint();
+    expect(shelf.api.hashOnlyNoticeShown).not.toHaveBeenCalled();
+    // A transition that ends with it gone looks again.
+    shelf.cover(null);
+    shelf.docListeners.transitionend();
+    expect(shelf.api.hashOnlyNoticeShown).toHaveBeenCalledWith(ID);
+  });
+
+  test('Cancel out of the window is not reported', async () => {
+    const { els, api, paint, send } = await load();
+    els['ledger-hash-only-cancel'].box = rect(262, 26, 390, 60);
+    send(NOTICE);
+    paint();
+    paint();
+    expect(api.hashOnlyNoticeShown).not.toHaveBeenCalled();
   });
 
   test('a hidden window looks again when it shows; a notice taken down stops looking', async () => {
