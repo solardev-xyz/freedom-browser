@@ -269,11 +269,12 @@ const sendCancels = new Map(); // chrome webContents id -> its send's AbortContr
 
 /**
  * A send's Cancel, for the chrome `event` came from, sending from wallet
- * `walletIndex`: `{ signal, signed, release }`, or null (an account other
- * than a Ledger, which nothing here could stop). `signed()`
+ * `walletIndex`: `{ signal, signed, release, whenSigned }`, or null (an
+ * account other than a Ledger, which nothing here could stop). `signed()`
  * is the send's commit boundary: true, and from then on the Cancel reaches
  * nothing; false once the Cancel came, and nothing may be committed.
- * `release()` ends it with the send.
+ * `release()` ends it with the send. `whenSigned(fn)` runs `fn` at that
+ * boundary, once the device has signed: the device wait is over.
  */
 function cancellableSend(event, walletIndex) {
   const id = event?.sender?.id;
@@ -285,14 +286,23 @@ function cancellableSend(event, walletIndex) {
   const release = () => {
     if (sendCancels.get(id) === controller) sendCancels.delete(id);
   };
+  let onSigned = null;
   return {
     signal: controller.signal,
     signed: () => {
       if (controller.signal.aborted) return false;
       release();
+      try {
+        onSigned?.();
+      } catch {
+        // The device wait's end is the panel's; the send goes on.
+      }
       return true;
     },
     release,
+    whenSigned: (fn) => {
+      onSigned = typeof fn === 'function' ? fn : null;
+    },
   };
 }
 
@@ -635,10 +645,19 @@ function registerWalletIpc() {
   handle('wallet:send-transaction', async (event, params, context, authorization) => {
     const walletIndex = getActiveWalletIndex();
     const cancel = cancellableSend(event, walletIndex);
+    // A Ledger's device wait holds its window's panel (approvals-document.js
+    // `holdForDeviceWait`): a prompt that comes meanwhile shows once the
+    // device has signed, or the send has ended, so the send screen's
+    // "Confirm on your Ledger" and its Cancel are never covered.
+    const releasePanel = cancel
+      ? require('../approvals/approvals-document').holdApprovalsForDeviceWait(event.sender)
+      : null;
+    cancel?.whenSigned(releasePanel);
     try {
       return await handleSendTransaction(walletIndex, params, context, authorization, cancel);
     } finally {
       cancel?.release();
+      releasePanel?.();
     }
   });
 

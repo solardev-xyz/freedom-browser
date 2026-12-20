@@ -16,9 +16,9 @@
  * prompt that waits on a device, and the notice after a cancel, keep the
  * panel up with no prompt open.
  *
- * One exception keeps the sidebar in view beside the panel: a screen that
- * holds it (wallet/sidebar-hold.js), a Ledger send waiting on the device
- * with its Cancel. Whatever the panel shows meanwhile then goes beside it.
+ * The panel never stands beside the sidebar. While a wallet send waits on
+ * a Ledger, main shows no prompt at all (approvals-document.js
+ * `holdForDeviceWait`), so the send screen's Cancel is never covered.
  *
  * Only the layout follows this; which prompt shows, and its decision, are
  * main's.
@@ -28,12 +28,11 @@
  * @param {object} state
  * @param {boolean} state.panelVisible one of main's views shows at the panel's place
  * @param {boolean} state.sidebarInView the wallet sidebar is open and laid out
- * @param {boolean} state.sidebarHeld a sidebar screen must stay in view and in reach
  * @returns {{ room: boolean, coverSidebar: boolean }} whether the page makes
  *   room for the panel, and whether the panel covers the sidebar
  */
-export function approvalsLayout({ panelVisible, sidebarInView, sidebarHeld }) {
+export function approvalsLayout({ panelVisible, sidebarInView }) {
   if (panelVisible !== true) return { room: false, coverSidebar: false };
-  if (!sidebarInView || sidebarHeld === true) return { room: true, coverSidebar: false };
+  if (!sidebarInView) return { room: true, coverSidebar: false };
   return { room: false, coverSidebar: true };
 }

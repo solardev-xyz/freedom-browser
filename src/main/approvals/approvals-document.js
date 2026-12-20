@@ -100,6 +100,17 @@
  * document last reported the prompt shown, or after main last showed or
  * moved the panel.
  *
+ * A wallet send waiting on a Ledger (`wallet:send-transaction` for a
+ * Ledger account, wallet/wallet-ipc.js) holds its window's panel for the
+ * device wait (`holdForDeviceWait`): a prompt that comes for that window
+ * meanwhile, or the one it already showed, waits off screen and shows
+ * once the wait is over, the user's Ledger confirmed, cancelled or failed.
+ * The send screen's "Confirm on your Ledger" and its Cancel stay in view,
+ * the panel never covers them, and two things never ask at once. The
+ * prompt stays open meanwhile: it counts on its tab's badge and in the
+ * window's count, has no deadline (`page-requests.js` `markShown`), and
+ * nothing decides it, since only a prompt on screen can be decided.
+ *
  * The panel stays whole and actionable: the chrome's anchor never pushes
  * it below its minimum height, the window keeps a minimum size, and a
  * prompt that still has no room for the panel (a screen smaller than that
@@ -652,6 +663,12 @@ function createApprovalsDocuments({
       waiting: null,
       // `{ handle, timer }`: a cancel's notice the panel keeps a moment.
       notice: null,
+      // The device waits holding the panel (`holdForDeviceWait`), and the
+      // prompt message that waits off screen until the last ends.
+      deviceWaits: new Set(),
+      queued: null,
+      // The `page:prompt` message the shown prompt came in, to queue it again.
+      shownPayload: null,
       // The hash-only warning up in the waiting state: `{ handle, target,
       // warning, report }`, `target` the approval it is for (LDG-3's PR 11).
       hashOnly: null,
@@ -724,10 +741,22 @@ function createApprovalsDocuments({
     const record = byWindow.get(windowId);
     if (!record) return;
     const handle = payload?.handle;
+    if (channel === CHANNELS.PROMPT && record.deviceWaits.size > 0) {
+      // A device wait holds the panel: the prompt waits off screen.
+      record.queued = payload;
+      trace({ kind: 'prompt-queued', window: windowId, handle });
+      return;
+    }
+    if (record.queued?.handle === handle && (channel === CHANNELS.HIDDEN || channel === CHANNELS.CLOSED)) {
+      record.queued = null;
+      trace({ kind: 'queued-dropped', window: windowId, handle, channel });
+      if (channel === CHANNELS.HIDDEN) return;
+    }
     if (channel === CHANNELS.PROMPT) {
       lastRevision += 1;
       const { message, view, parts } = promptDelivery(payload, lastRevision);
       record.shown = message;
+      record.shownPayload = payload;
       record.shownView = view;
       record.parts = parts;
       record.revision = lastRevision;
@@ -741,6 +770,7 @@ function createApprovalsDocuments({
     } else if (channel === CHANNELS.HIDDEN) {
       if (record.shown?.handle !== handle) return;
       record.shown = null;
+      record.shownPayload = null;
       record.shownView = null;
       record.parts = null;
       record.report = null;
@@ -750,6 +780,7 @@ function createApprovalsDocuments({
     } else if (channel === CHANNELS.CLOSED) {
       if (record.shown?.handle === handle) {
         record.shown = null;
+        record.shownPayload = null;
         record.shownView = null;
         record.parts = null;
         record.report = null;
@@ -766,6 +797,46 @@ function createApprovalsDocuments({
       trace({ kind: 'waiting', window: windowId, handle });
       deliver(record, CHANNELS.WAITING, { handle });
     }
+  }
+
+  /**
+   * A wallet send's device wait in the chrome window `contents` belongs to
+   * (wallet/wallet-ipc.js, for a Ledger account): until the returned
+   * release is called, that window's panel shows no prompt. The prompt it
+   * shows now, if any, goes back off screen with it; one that comes
+   * meanwhile waits there too. When the last wait is released, the prompt
+   * that waits shows, as any prompt shows (a revision of its own, main's
+   * input delay started afresh). The release is idempotent, and a no-op
+   * once the window has gone.
+   */
+  function holdForDeviceWait(contents) {
+    const windowId = safely(() => chromeWindowOf(contents), null);
+    const record = Number.isInteger(windowId) ? byWindow.get(windowId) : null;
+    if (!record) return () => {};
+    const token = {};
+    record.deviceWaits.add(token);
+    trace({ kind: 'device-wait', window: windowId, on: true });
+    if (record.shown) {
+      const handle = record.shown.handle;
+      record.queued = record.shownPayload;
+      record.shown = null;
+      record.shownPayload = null;
+      record.shownView = null;
+      record.parts = null;
+      record.report = null;
+      trace({ kind: 'prompt-queued', window: windowId, handle });
+      deliver(record, CHANNELS.HIDDEN, { handle });
+      if (!record.waiting && !record.notice) hide(record);
+    }
+    return () => {
+      if (!record.deviceWaits.delete(token)) return;
+      trace({ kind: 'device-wait', window: windowId, on: false });
+      if (record.deviceWaits.size > 0 || !record.queued) return;
+      if (byWindow.get(windowId) !== record) return;
+      const queued = record.queued;
+      record.queued = null;
+      send(windowId, CHANNELS.PROMPT, queued);
+    };
   }
 
   function dropNotice(record) {
@@ -1145,6 +1216,8 @@ function createApprovalsDocuments({
         cancellable: record.waiting?.cancellable === true,
         notice: record.notice ? record.notice.handle : null,
         hashOnly: record.hashOnly ? record.hashOnly.warning : null,
+        deviceWaits: record.deviceWaits.size,
+        queued: record.queued ? record.queued.handle : null,
       };
     }
     return out;
@@ -1165,6 +1238,7 @@ function createApprovalsDocuments({
     serve,
     presentHashOnly,
     hashOnlyShown,
+    holdForDeviceWait,
   };
 }
 
@@ -1201,6 +1275,19 @@ function getApprovalsDocuments() {
 /** The window's approvals document (mainWindow.js). */
 function attachApprovalsDocument(window) {
   return getApprovalsDocuments().attach(window);
+}
+
+/**
+ * A wallet send's device wait in the chrome window of `contents`: that
+ * window's panel shows no prompt until the returned release is called
+ * (`holdForDeviceWait`).
+ */
+function holdApprovalsForDeviceWait(contents) {
+  try {
+    return getApprovalsDocuments().holdForDeviceWait(contents);
+  } catch {
+    return () => {};
+  }
 }
 
 /** The `approvals:*` handlers and the chrome's anchor. */
@@ -1262,5 +1349,6 @@ module.exports = {
   getApprovalsDocuments,
   attachApprovalsDocument,
   registerApprovalsIpc,
+  holdApprovalsForDeviceWait,
   enableApprovalsTestHooks,
 };

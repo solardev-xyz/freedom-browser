@@ -2242,3 +2242,141 @@ describe("the hash-only warning in a Ledger's waiting state (Q23, LDG-3's PR 11)
     expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning })).toEqual({ ok: false, reason: 'not-shown' });
   });
 });
+
+// A wallet send waiting on a Ledger (wallet-ipc.js) holds its window's
+// panel: no prompt covers the send screen's "Confirm on your Ledger" and its
+// Cancel, and the panel never stands beside the sidebar. What comes
+// meanwhile shows once the wait is over.
+describe("a wallet send's Ledger wait holds the panel (holdForDeviceWait)", () => {
+  const chromeOf = (window) => window.webContents;
+  const prompts = (contents) => contents.sent.filter(([channel]) => channel === CHANNELS.PROMPT);
+
+  test('a prompt that comes during the wait waits off screen, undecidable, and shows after it with the delay afresh', async () => {
+    const env = setup();
+    const { window, contents, view } = attached(env);
+    const release = env.docs.holdForDeviceWait(chromeOf(window));
+    expect(env.docs.state()[1].deviceWaits).toBe(1);
+    env.docs.send(1, CHANNELS.PROMPT, prompt());
+    expect(prompts(contents)).toEqual([]);
+    expect(view.visible).toBe(false);
+    expect(env.docs.state()[1]).toMatchObject({ queued: HANDLE, shown: null, visible: false });
+    // Nothing decides it while it waits, approve or reject.
+    expect(await env.docs.decide(eventFrom(contents), { handle: HANDLE, approve: false })).toEqual({ ok: false, reason: 'not-shown' });
+    expect(env.decide).not.toHaveBeenCalled();
+    expect(env.trace).toContainEqual({ kind: 'prompt-queued', window: 1, handle: HANDLE });
+
+    env.advance(INPUT_DELAY_MS * 10);
+    release();
+    expect(prompts(contents)).toHaveLength(1);
+    expect(view.visible).toBe(true);
+    expect(env.docs.state()[1]).toMatchObject({ queued: null, shown: HANDLE, visible: true, deviceWaits: 0 });
+    // The time it waited counts for nothing: main's delay starts when it shows.
+    env.docs.shown(eventFrom(contents), { handle: HANDLE, revision: sentRevision(contents) });
+    expect(await env.docs.decide(eventFrom(contents), { handle: HANDLE, approve: true })).toEqual({ ok: false, reason: 'too-soon' });
+    env.advance(INPUT_DELAY_MS);
+    expect(await env.docs.decide(eventFrom(contents), { handle: HANDLE, approve: true })).toEqual({ ok: true });
+  });
+
+  test('the prompt already on screen goes back off screen for the wait, and its old report counts for nothing', async () => {
+    const env = setup();
+    const { window, contents, view } = attached(env);
+    env.docs.send(1, CHANNELS.PROMPT, prompt());
+    const first = sentRevision(contents);
+    env.docs.shown(eventFrom(contents), { handle: HANDLE, revision: first });
+    env.advance(INPUT_DELAY_MS);
+    const release = env.docs.holdForDeviceWait(chromeOf(window));
+    expect(contents.sent.at(-1)).toEqual([CHANNELS.HIDDEN, { handle: HANDLE }]);
+    expect(view.visible).toBe(false);
+    expect(window.webContents.sent.at(-1)).toEqual([CHANNELS.PANEL_VISIBLE, { panel: 'approvals', visible: false }]);
+    expect(env.docs.state()[1]).toMatchObject({ queued: HANDLE, shown: null, reported: null });
+    expect(await env.docs.decide(eventFrom(contents), { handle: HANDLE, approve: true })).toEqual({ ok: false, reason: 'not-shown' });
+
+    release();
+    expect(sentRevision(contents)).toBeGreaterThan(first);
+    expect(view.visible).toBe(true);
+    // A report for the revision before the wait counts for nothing.
+    expect(env.docs.shown(eventFrom(contents), { handle: HANDLE, revision: first })).toEqual({ ok: false, reason: 'not-shown' });
+    expect(await env.docs.decide(eventFrom(contents), { handle: HANDLE, approve: true })).toEqual({ ok: false, reason: 'not-reported' });
+  });
+
+  test('main hiding or closing the waiting prompt drops it; a newer one takes its place', () => {
+    const env = setup();
+    const { window, contents, view } = attached(env);
+    let release = env.docs.holdForDeviceWait(chromeOf(window));
+    env.docs.send(1, CHANNELS.PROMPT, prompt());
+    env.docs.send(1, CHANNELS.HIDDEN, { handle: HANDLE });
+    expect(env.docs.state()[1].queued).toBeNull();
+    env.docs.send(1, CHANNELS.PROMPT, prompt(OTHER_HANDLE));
+    expect(env.docs.state()[1].queued).toBe(OTHER_HANDLE);
+    env.docs.send(1, CHANNELS.CLOSED, { handle: OTHER_HANDLE, reason: 'cancelled' });
+    expect(env.docs.state()[1].queued).toBeNull();
+    release();
+    expect(prompts(contents)).toEqual([]);
+    expect(view.visible).toBe(false);
+
+    // Hidden for another guest, then a newer one: the newer one shows after.
+    release = env.docs.holdForDeviceWait(chromeOf(window));
+    env.docs.send(1, CHANNELS.PROMPT, prompt());
+    env.docs.send(1, CHANNELS.HIDDEN, { handle: HANDLE });
+    env.docs.send(1, CHANNELS.PROMPT, prompt(OTHER_HANDLE));
+    release();
+    expect(prompts(contents).map(([, p]) => p.handle)).toEqual([OTHER_HANDLE]);
+  });
+
+  test('every wait must end before the prompt shows; a release is idempotent', () => {
+    const env = setup();
+    const { window, contents } = attached(env);
+    const a = env.docs.holdForDeviceWait(chromeOf(window));
+    const b = env.docs.holdForDeviceWait(chromeOf(window));
+    env.docs.send(1, CHANNELS.PROMPT, prompt());
+    a();
+    a();
+    expect(prompts(contents)).toEqual([]);
+    expect(env.docs.state()[1].deviceWaits).toBe(1);
+    b();
+    expect(prompts(contents)).toHaveLength(1);
+    b();
+    expect(prompts(contents)).toHaveLength(1);
+  });
+
+  test("only the waiting window's panel is held, and a window that has gone, or a sender that is no chrome, holds nothing", () => {
+    const env = setup();
+    const one = attached(env, 1);
+    const two = attached(env, 2);
+    const release = env.docs.holdForDeviceWait(chromeOf(one.window));
+    env.docs.send(2, CHANNELS.PROMPT, prompt());
+    expect(two.view.visible).toBe(true);
+    expect(env.docs.state()[2].deviceWaits).toBe(0);
+
+    env.docs.send(1, CHANNELS.PROMPT, prompt(OTHER_HANDLE));
+    one.window.emit('closed');
+    expect(() => release()).not.toThrow();
+    expect(prompts(one.contents)).toEqual([]);
+
+    const none = env.docs.holdForDeviceWait({ id: 42 });
+    expect(typeof none).toBe('function');
+    expect(() => none()).not.toThrow();
+  });
+
+  test("with page-requests: the page's prompt counts on its badge, is shown to main (no deadline) and waits; Reject only once it shows", async () => {
+    const env = withPageRequests();
+    const { window, contents, view } = attached(env);
+    const release = env.docs.holdForDeviceWait(chromeOf(window));
+    const answer = env.tab().ask(VIEW);
+    await flush();
+    // The chrome's badge and count hear of it; the panel shows nothing.
+    expect(env.chromeChannels()).toEqual(['page:prompt-pending']);
+    expect(prompts(contents)).toEqual([]);
+    expect(view.visible).toBe(false);
+    // Main counts it shown, so its deadline no longer runs while it waits.
+    const handle = env.requests.promptState()[1].shown;
+    expect(handle).toMatch(/^[0-9a-f]{64}$/);
+    expect(env.docs.state()[1].queued).toBe(handle);
+
+    release();
+    expect(prompts(contents).map(([, p]) => p.handle)).toEqual([handle]);
+    expect(view.visible).toBe(true);
+    expect(await env.docs.decide(eventFrom(contents), { handle, approve: false })).toEqual({ ok: true });
+    expect(await answer).toEqual({ error: { code: 4001, message: 'User rejected the request' } });
+  });
+});

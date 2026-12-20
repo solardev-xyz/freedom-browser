@@ -524,25 +524,20 @@ describe('send screen sidebar ownership', () => {
     expect(elements['send-success-view'].classList.contains('hidden')).toBe(false);
   });
 
-  test("main's account decides Cancel and the hold, not this window's out-of-date one", async () => {
+  test("main's account decides Cancel, not this window's out-of-date one", async () => {
     // This window still thinks a software account is active; another window
     // switched to a Ledger, which main confirms and signs with.
     const stale = await loadSendScreen({ accountType: 'mnemonic', mainAccountType: 'ledger' });
-    const { isSidebarHeld } = await import('./sidebar-hold.js');
     await confirmFromReview(stale.mod, stale.elements);
     await flush();
     expect(stale.elements['send-pending-cancel'].classList.contains('hidden')).toBe(false);
-    expect(isSidebarHeld()).toBe(true);
     stale.send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
     await flush();
-    expect(isSidebarHeld()).toBe(false);
     // And the other way: this window thinks Ledger, main signs with software.
     const other = await loadSendScreen({ accountType: 'ledger', mainAccountType: 'mnemonic' });
-    const fresh = await import('./sidebar-hold.js');
     await confirmFromReview(other.mod, other.elements);
     await flush();
     expect(other.elements['send-pending-cancel'].classList.contains('hidden')).toBe(true);
-    expect(fresh.isSidebarHeld()).toBe(false);
     other.send.resolve({ success: true, hash: '0xfeedface', explorerUrl: 'https://ex/0xfeedface' });
     await flush();
   });

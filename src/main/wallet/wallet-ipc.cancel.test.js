@@ -27,6 +27,11 @@
  * Cancel after the device signed but before the commit still wins, and
  * nothing is committed or sent; once the signed bytes are being committed,
  * a Cancel reaches nothing and the send goes out.
+ *
+ * The device wait holds the window's approvals panel
+ * (approvals-document.js `holdForDeviceWait`): from the send's start until
+ * the device has signed, or the send has ended, so no prompt covers the
+ * send screen's Cancel.
  */
 
 jest.mock('electron', () => ({
@@ -69,6 +74,18 @@ jest.mock('../identity-manager', () => ({
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
+// The window's approvals panel: each hold a send takes, with its chrome and
+// whether it was released.
+const mockPanel = { holds: [] };
+jest.mock('../approvals/approvals-document', () => ({
+  holdApprovalsForDeviceWait: (contents) => {
+    const hold = { contents, released: 0 };
+    mockPanel.holds.push(hold);
+    return () => {
+      hold.released += 1;
+    };
+  },
+}));
 jest.mock('./remote/signer', () => ({
   createRemoteBackend: () => {
     throw new Error('No phone here');
@@ -234,6 +251,7 @@ beforeAll(() => {
 });
 
 beforeEach(async () => {
+  mockPanel.holds = [];
   mockActive.index = LEDGER_INDEX;
   mockChain.pending = 5n;
   mockChain.reads = 0;
@@ -315,6 +333,15 @@ test('the parent cancelled, the device let go at once, the nonce released, nothi
   expect(mockStore.commit).not.toHaveBeenCalled();
 });
 
+test("the device wait holds its window's panel; the Cancel ends the send and the hold with it", async () => {
+  const pending = send(event(41));
+  await until(() => devices().held.length === 1, 'the Ledger waiting for the user');
+  expect(mockPanel.holds).toEqual([{ contents: { id: 41 }, released: 0 }]);
+  expect(await cancel(event(41))).toEqual({ success: true });
+  expect(await pending).toMatchObject({ success: false, code: 'LEDGER_CANCELLED' });
+  expect(mockPanel.holds[0].released).toBeGreaterThan(0);
+});
+
 test("one window's Cancel never reaches another window's send", async () => {
   const pending = send(event(41));
   await until(() => devices().held.length === 1, 'the Ledger waiting for the user');
@@ -336,6 +363,8 @@ test("a phone's send has no Cancel here: nothing in main could stop it", async (
   expect(await cancel()).toEqual(NOT_WAITING);
   expect(await pending).toMatchObject({ success: false, error: 'No phone here' });
   expect(signs()).toEqual([]);
+  // No Ledger wait: the panel is never held for it.
+  expect(mockPanel.holds).toEqual([]);
 });
 
 // The commit boundary: in the same run as the commit of the signed bytes,
@@ -358,6 +387,10 @@ describe('the commit boundary: exactly one of the signature and the Cancel wins'
     // The user approves on the device: the core replies the signature.
     devices().release(SIGNED);
     await until(() => mockStore.commit.mock.calls.length === 1, 'the commit');
+    // The device has signed: its wait is over, and the panel free again,
+    // while the commit is still pending.
+    expect(mockPanel.holds).toHaveLength(1);
+    expect(mockPanel.holds[0].released).toBeGreaterThan(0);
     const [{ nonce, hash, raw }] = mockStore.commit.mock.calls[0];
     expect(nonce).toBe(5);
     expect(Transaction.from(raw).from).toBe(deviceWallet.address);
