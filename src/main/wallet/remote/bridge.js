@@ -52,10 +52,8 @@
  * higher tier is open; starting, replacing, refusing or ending a lower
  * tier's job never hides, settles or reorders a higher one, and a new job
  * never moves an older one of its tier. Per window: one account check
- * (another is refused REMOTE_BUSY at once, nothing started), one connect job
- * (a second call ends the first), and one Safe owner's phone step that the
- * chrome started (`withChromeSafeStep`; another is refused REMOTE_BUSY at
- * once, nothing opened and no Safe held).
+ * (another is refused REMOTE_BUSY at once, nothing started) and one connect
+ * job (a second call ends the first).
  *
  * A payment that reached the phone may have been sent: the phone signs and
  * broadcasts it itself. Once its request was allowed, its lost answer
@@ -129,9 +127,6 @@ const TIER = Object.freeze({ CORE: 1, CHECK: 2, CONNECT: 3 });
  */
 const pendingJobs = new Map();
 let lastSeq = 0;
-
-// Window ids with a Safe owner's phone step the chrome started.
-const chromeSafeSteps = new Set();
 
 /**
  * windowId -> { accounts, at, adding }: the phone's answer to the window's
@@ -454,24 +449,6 @@ function chromeWindowOf(sender) {
     return win && !win.isDestroyed() && win.webContents === sender ? win : null;
   } catch {
     return null;
-  }
-}
-
-/**
- * A Safe owner's phone step the chrome started (`wallet:safe-sign`,
- * `wallet:safe-message-sign`; design 0012, tier 1's "One per window"): at
- * most one open per window, across its Safes and both calls. Another while
- * it runs is refused at once, REMOTE_BUSY, before `fn` runs, so nothing is
- * opened and no Safe held.
- */
-async function withChromeSafeStep(windowId, fn) {
-  const key = Number.isInteger(windowId) ? windowId : 'none';
-  if (chromeSafeSteps.has(key)) throw markDelivery(createRemoteError(REMOTE_ERROR_CODES.BUSY));
-  chromeSafeSteps.add(key);
-  try {
-    return await fn();
-  } finally {
-    chromeSafeSteps.delete(key);
   }
 }
 
@@ -910,5 +887,4 @@ module.exports = {
   requestAccountCheck,
   requestConnect,
   requestPhoneJob,
-  withChromeSafeStep,
 };

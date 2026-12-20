@@ -942,33 +942,17 @@ contextBridge.exposeInMainWorld('wallet', {
   // and `options.speedUp`: a held activation re-signed at its nonce at the
   // core's quote (held-payments.js), instead of sent again as it was.
   activateSafe: (index, options) => ipcRenderer.invoke('wallet:activate-safe', index, options),
-  // Safe sends (the signing board): every call returns {success, state}
-  // where state is the board's render model (null when nothing pending).
+  // A Safe send's proposal; returns {success, state} where state is the
+  // board's render model (null when nothing pending).
   safeSend: (safeIndex, tx, display, chainId, authorization) =>
     ipcRenderer.invoke('wallet:safe-send', safeIndex, tx, display, chainId, authorization),
-  // `authorization`: none (a token is refused: the SafeTx's proposal
-  // authorized its owners). `safeTxHash` (and `options.safeTxHash`): the
-  // SafeTx the board shows, which each step names (required, SAFE-3).
-  safeSign: (safeIndex, ownerIndex, authorization, safeTxHash) =>
-    ipcRenderer.invoke('wallet:safe-sign', safeIndex, ownerIndex, authorization ?? null, safeTxHash ?? null),
-  safeExecute: (safeIndex, options) =>
-    ipcRenderer.invoke('wallet:safe-execute', safeIndex, options),
+  // Read only: the Safe's pending SafeTx, and every Safe's.
   safeState: (safeIndex) => ipcRenderer.invoke('wallet:safe-state', safeIndex),
-  safeCancelPending: (index, safeTxHash) =>
-    ipcRenderer.invoke('wallet:safe-cancel-pending', index, safeTxHash ?? null),
   safePendingList: () => ipcRenderer.invoke('wallet:safe-pending-list'),
-  // With the approvals document on (0011 APS-3b): main runs the Safe's board
-  // in the window's panel; resolves with how it ended.
+  // Main runs the Safe's board in the window's approvals panel (0011
+  // APS-3b): every owner's signature, the execution and a discard are
+  // decided there; resolves with how it ended.
   safeBoard: (safeIndex) => ipcRenderer.invoke('wallet:safe-board', safeIndex),
-  // SafeMessage sessions (dApp message signing via EIP-1271). Main opens
-  // one for a page's request and completes it (freedom-core design 0011);
-  // the board collects its owners' signatures with the session's token.
-  safeMessageSign: (safeIndex, ownerIndex, token) =>
-    ipcRenderer.invoke('wallet:safe-message-sign', safeIndex, ownerIndex, token),
-  safeMessageState: (safeIndex, token) =>
-    ipcRenderer.invoke('wallet:safe-message-state', safeIndex, token),
-  safeMessageCancel: (safeIndex, token) =>
-    ipcRenderer.invoke('wallet:safe-message-cancel', safeIndex, token),
 });
 
 contextBridge.exposeInMainWorld('ledger', {

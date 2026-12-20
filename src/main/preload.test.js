@@ -1078,6 +1078,14 @@ describe('preload', () => {
         'requestChain',
         'safeMessageStart',
         'safeMessageComplete',
+        // A Safe's steps are decided on the panel's board (APS-3b): the
+        // chrome signs, executes and discards nothing itself.
+        'safeSign',
+        'safeExecute',
+        'safeCancelPending',
+        'safeMessageSign',
+        'safeMessageState',
+        'safeMessageCancel',
       ],
       dappPermissions: ['grantPermission', 'updateLastUsed', 'isTransactionAutoApproved'],
       swarmPermissions: ['grantPermission', 'grantMessaging', 'updateLastUsed', 'getAutoApprove'],

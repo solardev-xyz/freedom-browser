@@ -40,7 +40,6 @@ jest.mock('./dapp-permissions', () => ({
 jest.mock('./safe/safe-transactions', () => ({
   confirmSafeSend: jest.fn(async () => ({ approved: true, token: 'safe-send-token', expiresAt: 1 })),
   proposeSafeSend: jest.fn(async () => ({ safeTxHash: '0xsafetx' })),
-  executeChromeSafeSend: jest.fn(async () => ({ status: 'executed' })),
   signSafePending: jest.fn(async () => ({ collected: 2 })),
   getSafeSendState: jest.fn(() => null),
 }));

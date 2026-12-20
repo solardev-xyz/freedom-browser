@@ -2,10 +2,9 @@
  * wallet-ipc's Safe-send handlers (freedom-core design 0016, SAFE-3's PR
  * 4a): the chrome's confirmation of its own Safe send is the core's
  * (prepared, approved, minted: `confirmSafeSend`) and its send a proposal
- * (`proposeSafeSend`); no owner is confirmed again; its execution names
- * the board's SafeTx, the executor's fee acknowledged
- * (`executeChromeSafeSend`, SAFE-3's PR 4b); the legacy safe-send and an
- * executor-send are never minted. What the core's path does is
+ * (`proposeSafeSend`); every later step is the panel's board, with no
+ * route of the chrome's own; the legacy safe-send and an executor-send are
+ * never minted. What the core's path does is
  * safe/core-sends.test.js's.
  */
 
@@ -35,7 +34,6 @@ jest.mock('../identity-manager', () => ({
         : null,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
-jest.mock('./safe/core-messages', () => ({ sign: jest.fn(), state: jest.fn(), cancel: jest.fn() }));
 jest.mock('./rpc-manager', () => ({ retiredApiKeys: () => [] }));
 jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => String(text) }));
 jest.mock('./signers', () => ({ getSigner: jest.fn() }));
@@ -56,7 +54,6 @@ jest.mock('./safe/safe-transactions', () => ({
   getSafeSendState: jest.fn(() => null),
   getAllSafeSendStates: jest.fn(() => []),
   getPendingSetAside: jest.fn(() => null),
-  executeChromeSafeSend: jest.fn(async () => ({ status: 'executed' })),
 }));
 // The window's approvals document (wallet-approvals.js): each test's own.
 let mockWalletApprovals = { confirm: jest.fn() };
@@ -154,78 +151,23 @@ describe('on the core', () => {
     });
   });
 
-  test('no owner is confirmed again: a confirmation is burnt and refused, nothing signed', async () => {
-    const result = await handlers['wallet:safe-sign']({}, 7, 1, { confirmation: 'tok' });
-    expect(result).toMatchObject({ success: false, code: 'SIGNING_NOT_CONFIRMED' });
-    expect(transactions.signSafePending).not.toHaveBeenCalled();
-    expect(mockApprovals.calls.map((call) => [call.method, call.params])).toEqual([['approval.discard', { token: 'tok' }]]);
-    // Without one, the owner signs (the core's `safe.sign_owner`), naming the SafeTx shown.
-    expect(await handlers['wallet:safe-sign']({}, 7, 1, null, SHOWN)).toEqual({ success: true, state: { collected: 2 } });
-    expect(transactions.signSafePending).toHaveBeenCalledWith(7, 1, { safeTxHash: SHOWN });
-  });
-
-  test("each step of the chrome's board names the SafeTx it shows: passed on, and one naming none refused unsent", async () => {
-    // The sweep, an owner, the execution and the discard, with the SafeTx shown.
-    await handlers['wallet:safe-sign']({}, 7, undefined, null, SHOWN);
-    await handlers['wallet:safe-sign']({}, 7, 1, null, SHOWN);
-    await handlers['wallet:safe-execute']({}, 7, { safeTxHash: SHOWN });
-    await handlers['wallet:safe-cancel-pending']({}, 7, SHOWN);
-    expect(transactions.signSafePending.mock.calls).toEqual([
-      [7, undefined, { safeTxHash: SHOWN }],
-      [7, 1, { safeTxHash: SHOWN }],
-    ]);
-    expect(transactions.executeChromeSafeSend).toHaveBeenCalledWith({
-      sender: undefined,
-      safeIndex: 7,
-      safeTxHash: SHOWN,
-      feeConfirmation: null,
-      approvals: mockWalletApprovals,
-    });
-    expect(transactions.cancelSafeSend).toHaveBeenCalledWith(7, { safeTxHash: SHOWN });
-    for (const fn of Object.values(transactions)) fn.mockClear();
-    // Naming none, or not a SafeTx hash: refused, nothing asked of the core.
-    for (const result of [
-      await handlers['wallet:safe-sign']({}, 7, undefined),
-      await handlers['wallet:safe-sign']({}, 7, 1, null, 'nope'),
-      await handlers['wallet:safe-execute']({}, 7),
-      await handlers['wallet:safe-execute']({}, 7, { feeConfirmation: { confirmation: 'x' } }),
-      await handlers['wallet:safe-cancel-pending']({}, 7),
+  // Every step after the proposal (an owner's signature, the execution, a
+  // discard) is decided on the board in the window's approvals panel
+  // (`wallet:safe-board`, approvals/safe-boards.js): the chrome has no
+  // route of its own to any of them, for a SafeTx or a SafeMessage.
+  test('the chrome signs, executes and discards no SafeTx or SafeMessage itself: only the board does', () => {
+    for (const channel of [
+      'wallet:safe-sign',
+      'wallet:safe-execute',
+      'wallet:safe-cancel-pending',
+      'wallet:safe-message-sign',
+      'wallet:safe-message-state',
+      'wallet:safe-message-cancel',
     ]) {
-      expect(result).toMatchObject({ success: false, code: 'SAFE_DISCARDED' });
+      expect(handlers).not.toHaveProperty([channel]);
     }
-    expect(transactions.signSafePending).not.toHaveBeenCalled();
-    expect(transactions.executeSafePending).not.toHaveBeenCalled();
-    expect(transactions.executeChromeSafeSend).not.toHaveBeenCalled();
-    expect(transactions.cancelSafeSend).not.toHaveBeenCalled();
-  });
-
-  test("the execution names the board's SafeTx, and its fee confirmation, the ask main showed, goes to the core's route with the asking chrome", async () => {
-    mockWalletApprovals = { confirm: jest.fn() };
-    const options = { safeTxHash: BOARD.safeTxHash, feeConfirmation: { feeAskId: 'ask-1' } };
-    expect(await handlers['wallet:safe-execute']({ sender: CHROME }, 7, options)).toEqual({ success: true, state: { status: 'executed' } });
-    expect(transactions.executeChromeSafeSend).toHaveBeenCalledWith({
-      sender: CHROME,
-      safeIndex: 7,
-      safeTxHash: BOARD.safeTxHash,
-      feeConfirmation: { feeAskId: 'ask-1' },
-      approvals: mockWalletApprovals,
-    });
-    expect(transactions.executeSafePending).not.toHaveBeenCalled();
-    // The fee asked: its verdict and the core's offer reach the chrome.
-    const offer = { feeAskId: 'ask-2', feeAskAgain: false, safeIndex: 7, executorIndex: 0, chainId: 100, to: '0x' + '77'.repeat(20), value: '0' };
-    transactions.executeChromeSafeSend.mockRejectedValueOnce(
-      Object.assign(new Error('fee'), { code: 'FEE_CHECK_NEEDS_CONFIRMATION', feeCheck: { above: true }, offer })
-    );
-    expect(await handlers['wallet:safe-execute']({ sender: CHROME }, 7, { safeTxHash: BOARD.safeTxHash })).toEqual({
-      success: false,
-      error: 'fee',
-      code: 'FEE_CHECK_NEEDS_CONFIRMATION',
-      feeCheck: { above: true },
-      offer,
-    });
-    expect(transactions.executeChromeSafeSend).toHaveBeenLastCalledWith(
-      expect.objectContaining({ safeTxHash: BOARD.safeTxHash, feeConfirmation: null })
-    );
+    const safeChannels = Object.keys(handlers).filter((channel) => channel.startsWith('wallet:safe-')).sort();
+    expect(safeChannels).toEqual(['wallet:safe-board', 'wallet:safe-pending-list', 'wallet:safe-send', 'wallet:safe-state']);
   });
 
   test("an executor's fee is never minted by main (SAFE-3's PR 7: the core mints executor-send itself)", async () => {
@@ -265,55 +207,5 @@ describe('the legacy safe-send is gone', () => {
 
   test('the built form binds the SafeTx the core built, never a call alone', () => {
     expect(() => confirmations.bindingFor('safe-send', 7, PAYLOAD)).toThrow();
-  });
-});
-
-// A Safe owner's phone step the chrome starts (freedom-core design 0012, "The
-// phone panel (PHN-3)", tier 1's "One per window"): one open per window,
-// across its Safes and both calls; another refused REMOTE_BUSY at once,
-// nothing asked of the core.
-describe("one Safe owner's phone step the chrome started, per window", () => {
-  const PHONE_OWNER = 6;
-  const chromeOf = (windowId) => ({ sender: { id: 40 + windowId, windowId } });
-  let release;
-
-  beforeEach(() => {
-    const coreMessages = require('./safe/core-messages');
-    coreMessages.sign.mockReset();
-    transactions.signSafePending.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          release = () => resolve({ collected: 2 });
-        })
-    );
-  });
-
-  test('a second step for another Safe, through either call, is refused while the first is open', async () => {
-    const coreMessages = require('./safe/core-messages');
-    const first = handlers['wallet:safe-sign'](chromeOf(1), 7, PHONE_OWNER, null, SHOWN);
-    await Promise.resolve();
-    expect(transactions.signSafePending).toHaveBeenCalledTimes(1);
-    // Another Safe's SafeTx, and a page's SafeMessage: refused, nothing asked.
-    expect(await handlers['wallet:safe-sign'](chromeOf(1), 8, PHONE_OWNER, null, SHOWN)).toMatchObject({
-      success: false,
-      code: 'REMOTE_BUSY',
-    });
-    expect(await handlers['wallet:safe-message-sign'](chromeOf(1), 7, PHONE_OWNER, 'token')).toMatchObject({
-      success: false,
-      code: 'REMOTE_BUSY',
-    });
-    expect(transactions.signSafePending).toHaveBeenCalledTimes(1);
-    expect(coreMessages.sign).not.toHaveBeenCalled();
-    // A vault owner's step isn't a phone's: not counted.
-    transactions.signSafePending.mockResolvedValueOnce({ collected: 1 });
-    expect(await handlers['wallet:safe-sign'](chromeOf(1), 7, undefined, null, SHOWN)).toMatchObject({ success: true });
-    // Another window's chrome starts its own.
-    coreMessages.sign.mockResolvedValueOnce({ collected: 1 });
-    expect(await handlers['wallet:safe-message-sign'](chromeOf(2), 7, PHONE_OWNER, 'token')).toMatchObject({ success: true });
-    // Once the first ends, the window may start one again.
-    release();
-    expect(await first).toEqual({ success: true, state: { collected: 2 } });
-    coreMessages.sign.mockResolvedValueOnce({ collected: 2 });
-    expect(await handlers['wallet:safe-message-sign'](chromeOf(1), 7, PHONE_OWNER, 'token')).toMatchObject({ success: true });
   });
 });

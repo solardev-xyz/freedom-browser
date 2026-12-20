@@ -28,11 +28,7 @@ const deferred = () => {
 const loadBoard = async () => {
   jest.resetModules();
 
-  const walletMocks = {
-    safeMessageState: jest.fn(async () => ({ success: false, error: 'no session' })),
-    safeMessageSign: jest.fn(async () => ({ success: false, error: 'no session' })),
-    safeMessageCancel: jest.fn(async () => ({ success: true })),
-  };
+  const walletMocks = {};
 
   const identityView = createElement('div');
   global.window = {
@@ -95,20 +91,19 @@ describe('safe signing board — main runs it in the approvals panel (0011 APS-3
     Object.assign(env.walletMocks, {
       safeBoard: jest.fn(() => reply.promise),
       safeState: jest.fn(),
-      safeSign: jest.fn(),
-      safeExecute: jest.fn(),
-      safeCancelPending: jest.fn(),
     });
     return { ...env, reply, answer };
   }
 
   const events = () => global.window.dispatchEvent.mock.calls.map(([event]) => [event.type, event.detail]);
 
-  test('the opener asks main and goes on at once; the chrome signs, executes and discards nothing itself', async () => {
+  // The chrome has no route to sign, execute or discard (preload.test.js):
+  // it only opens main's board, and reads nothing first.
+  test('the opener asks main and goes on at once', async () => {
     const env = await loadPanelBoard();
     await env.mod.openSafeSigningBoard(5);
     expect(env.walletMocks.safeBoard).toHaveBeenCalledWith(5);
-    for (const call of ['safeState', 'safeSign', 'safeExecute', 'safeCancelPending']) expect(env.walletMocks[call]).not.toHaveBeenCalled();
+    expect(env.walletMocks.safeState).not.toHaveBeenCalled();
     expect(env.screen.classList.contains('hidden')).toBe(true);
     // Left in the panel: the listeners hear the board is closed.
     env.reply.resolve({ success: true, outcome: { outcome: 'parked' } });

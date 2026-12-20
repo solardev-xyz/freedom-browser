@@ -193,16 +193,6 @@ async function confirmCoreSafeSend(sender, safeIndex, payload) {
   }
 }
 
-/**
- * The SafeTx a step of the chrome's Safe board names, the one it shows:
- * required, or the step is refused unsent
- * (SAFE_DISCARDED), as for one that was replaced.
- */
-function shownSafeTx(safeTxHash) {
-  if (typeof safeTxHash === 'string' && /^0x[0-9a-fA-F]{64}$/.test(safeTxHash)) return safeTxHash;
-  throw Object.assign(new Error('This transaction was discarded or replaced'), { code: 'SAFE_DISCARDED' });
-}
-
 /** Whether `walletIndex` is a phone account, which signs and pays itself. */
 function phoneSigner(walletIndex) {
   if (!Number.isInteger(walletIndex)) return false;
@@ -782,23 +772,12 @@ function registerWalletIpc() {
     accountListHandler((_win, token) => require('./account-list').importAccountList(token))
   );
 
-  // Safe sends — the signing board's granular API, the core's
-  // (safe/core-sends.js): prepare and propose (+ the vault owners' silent
-  // signatures), sign one owner per user action, execute as its own
-  // idempotent step, render from state. Half-signed transactions are the
-  // core's (safe-pending.json); signature failures never destroy them.
-  // A Safe owner's phone step the chrome starts (freedom-core design 0012,
-  // "The phone panel (PHN-3)", tier 1's "One per window"): at most one open
-  // per window, across its Safes and both calls; another is refused
-  // REMOTE_BUSY at once, before anything is opened or any Safe held. A step
-  // the approvals document's board starts doesn't pass here.
-  const chromeStep = (ownerIndex, fn) => {
-    const owner = ownerIndex ?? undefined;
-    if (owner === undefined || !require('./safe/phone-owners').isPhoneOwner(owner)) return fn();
-    const { requestWindowId } = require('../windows/request-window');
-    return require('./remote/bridge').withChromeSafeStep(requestWindowId(), fn);
-  };
-
+  // Safe sends, the core's (safe/core-sends.js): the chrome proposes (+ the
+  // vault owners' silent signatures) and reads state; every later step (an
+  // owner's signature, the execution, a discard) is decided on the board in
+  // the window's approvals panel (`wallet:safe-board`, approvals/safe-boards.js).
+  // Half-signed transactions are the core's (safe-pending.json); signature
+  // failures never destroy them.
   const safeStateHandler = (fn) => async (_event, ...args) => {
     try {
       const state = await fn(...args);
@@ -817,9 +796,8 @@ function registerWalletIpc() {
     'wallet:safe-send',
     safeStateHandler(async (safeIndex, tx, display, chainId, authorization) => {
       // Proposing the SafeTx is the confirmation point: the core signs with
-      // the vault owners, and every later board step (safe-sign,
-      // safe-execute) only acts on this SafeTx. There is no auto-approve
-      // for Safe sends.
+      // the vault owners, and every later step on the panel's board only
+      // acts on this SafeTx. There is no auto-approve for Safe sends.
       const site = display?.site ?? undefined;
       if (site !== undefined) {
         // A site's Safe send is a page's, confirmed for its page by the
@@ -835,55 +813,11 @@ function registerWalletIpc() {
     })
   );
 
-  // Each step of the chrome's board names the SafeTx it shows (`safeTxHash`,
-  // from its state), its sweep included: required, so that a step never acts
-  // on one that replaced it (the core refuses another, SAFE_DISCARDED). No
-  // owner is confirmed again with a token: its proposal authorized them, and
-  // a token presented here is burnt and refused.
-  handle(
-    'wallet:safe-sign',
-    safeStateHandler(async (safeIndex, ownerIndex, authorization, shownHash) => {
-      const { signSafePending } = require('./safe/safe-transactions');
-      if (authorization?.confirmation) {
-        discardConfirmation(authorization.confirmation);
-        throw notAuthorized('this transaction needs no new confirmation');
-      }
-      return chromeStep(ownerIndex, () =>
-        signSafePending(safeIndex, ownerIndex ?? undefined, { safeTxHash: shownSafeTx(shownHash) })
-      );
-    })
-  );
-
-  // The SafeTx the board shows (required, before anything is asked),
-  // executed by the core's prepared send; the executor's fee confirmed by
-  // the ask main showed this chrome, asked in the window's approvals
-  // document (safe/core-sends.js).
-  handle('wallet:safe-execute', (event, safeIndex, options) =>
-    safeStateHandler((index, given) => {
-      const { executeChromeSafeSend } = require('./safe/safe-transactions');
-      return executeChromeSafeSend({
-        sender: event?.sender,
-        safeIndex: index,
-        safeTxHash: shownSafeTx(given?.safeTxHash),
-        feeConfirmation: given?.feeConfirmation ?? null,
-        approvals: require('../approvals/wallet-approvals').getWalletApprovals(),
-      });
-    })(event, safeIndex, options)
-  );
-
   handle(
     'wallet:safe-state',
     safeStateHandler((safeIndex) => {
       const { getSafeSendState } = require('./safe/safe-transactions');
       return getSafeSendState(safeIndex);
-    })
-  );
-
-  handle(
-    'wallet:safe-cancel-pending',
-    safeStateHandler(async (safeIndex, safeTxHash) => {
-      const { cancelSafeSend } = require('./safe/safe-transactions');
-      await cancelSafeSend(safeIndex, { safeTxHash: shownSafeTx(safeTxHash) });
     })
   );
 
@@ -918,37 +852,6 @@ function registerWalletIpc() {
       return { success: false, error: err.message, ...(unreadable ? { code: SAFE_PENDING_UNREADABLE } : {}) };
     }
   });
-
-  // SafeMessage sessions — dApp message signing via EIP-1271, the core's
-  // (safe/core-messages.js). Same granular board API as sends. A page's Safe
-  // message is main's (page/page-devices.js): main opens its session on the
-  // user's decision or the site's rule, and completes it once the board has
-  // collected its owners' signatures. Each session is bound to its
-  // requesting page and guarded by main's per-session token that every call
-  // here must present.
-  handle(
-    'wallet:safe-message-sign',
-    safeStateHandler((safeIndex, ownerIndex, token) => {
-      const { sign } = require('./safe/core-messages');
-      return chromeStep(ownerIndex, () => sign(safeIndex, ownerIndex, token));
-    })
-  );
-
-  handle(
-    'wallet:safe-message-state',
-    safeStateHandler((safeIndex, token) => {
-      const { state } = require('./safe/core-messages');
-      return state(safeIndex, token);
-    })
-  );
-
-  handle(
-    'wallet:safe-message-cancel',
-    safeStateHandler(async (safeIndex, token) => {
-      const { cancel } = require('./safe/core-messages');
-      await cancel(safeIndex, token);
-    })
-  );
 
   // Legacy endpoint-specific proxy retained for existing internal callers.
   handle('wallet:proxy-rpc', async (_event, { rpcUrl, method, params }) => {

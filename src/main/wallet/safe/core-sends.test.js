@@ -873,13 +873,16 @@ describe('the execution: safe.execute (PR 4b)', () => {
     dropped.mockRestore();
   });
 
-  // The approvals document's panel (`panel`), approving unless a test gives
-  // its own, and the chrome's board: its execution through
-  // wallet:safe-execute's route.
-  const WINDOW_A = { id: 501 };
-  const WINDOW_B = { id: 502 };
-  const chromeExecute = (sender, feeConfirmation = null, approvals = panel().approvals) =>
-    transactions.executeChromeSafeSend({ sender, safeIndex: 5, safeTxHash: SAFE_TX_HASH, feeConfirmation, approvals });
+  // The board's execution (approvals/safe-boards.js `confirmExecutorFee`):
+  // a fee ask confirmed in window 1's panel (`panel`, approving unless a
+  // test gives its own), then executed with that confirmation; with no ask,
+  // a fresh execution.
+  const boardExecute = async (askId = null, approvals = panel().approvals) => {
+    if (askId === null) return execute();
+    const outcome = await coreSends.confirmOfferedFee({ approvals, windowId: 1, safeIndex: 5, askId });
+    if (!outcome.approved) throw Object.assign(new Error(outcome.error), { code: outcome.code });
+    return execute({ feeConfirmation: outcome.feeConfirmation });
+  };
   // A fee the core's check stops without being above the threshold: one press.
   const ONE_SOURCE = Object.freeze({ ...VERDICT, ratio: '1', above: false, oneEndpoint: true, askAgain: false });
   const acked = () => fake.sent('safe.execute').filter((m) => m.params.fee_ack === true).length;
@@ -948,11 +951,11 @@ describe('the execution: safe.execute (PR 4b)', () => {
       code: 'USER_REJECTED',
     });
     expect(steps()).toEqual(['safe.pending', 'safe.execute']);
-    // The chrome's confirmation is asked in the panel: declined, nothing sent.
-    const chromeAsk = await failure(() => chromeExecute(WINDOW_A, null, panel().approvals));
-    await expect(
-      chromeExecute(WINDOW_A, { feeAskId: chromeAsk.offer.feeAskId }, panel([{ approve: false, choices: {} }]).approvals)
-    ).rejects.toMatchObject({ code: 'USER_REJECTED' });
+    // The board's execution after the decline: nothing sent.
+    const boardAsk = await failure(() => boardExecute());
+    await expect(boardExecute(boardAsk.offer.feeAskId, panel([{ approve: false, choices: {} }]).approvals)).rejects.toMatchObject({
+      code: 'USER_REJECTED',
+    });
     expect(acked()).toBe(0);
     // A bare acknowledgement, an ID main doesn't hold, a token: refused unsent (the token burnt).
     const sentBefore = fake.sent('safe.execute').length;
@@ -965,20 +968,25 @@ describe('the execution: safe.execute (PR 4b)', () => {
     expect(fake.sent('sign.transaction')).toEqual([]);
   });
 
-  test('another window can\'t confirm the fee one window was shown', async () => {
+  test('only a window\'s panel confirms the fee: none named is refused, nothing asked or sent', async () => {
     await setup({
       'safe.pending': { states: [READY] },
       'safe.execute': (message) => (message.params.fee_ack === true ? prepared() : { fee_check: ONE_SOURCE }),
     });
-    const { offer } = await failure(() => chromeExecute(WINDOW_A));
-    // Window B, which was shown nothing: neither A's ask nor a bare acknowledgement.
-    await expect(chromeExecute(WINDOW_B, { feeAskId: offer.feeAskId })).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    await expect(chromeExecute(WINDOW_B, { feeAck: true })).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
+    const { offer } = await failure(() => boardExecute());
+    // No window: refused before the panel is asked; and a bare acknowledgement.
+    const { approvals, prompts } = panel();
+    expect(await coreSends.confirmOfferedFee({ approvals, windowId: null, safeIndex: 5, askId: offer.feeAskId })).toMatchObject({
+      approved: false,
+      code: 'SIGNING_NOT_CONFIRMED',
+    });
+    expect(prompts).toEqual([]);
+    await expect(execute({ feeConfirmation: { feeAck: true } })).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
     expect(acked()).toBe(0);
     expect(fake.sent('safe.execute')).toHaveLength(1);
-    // A's own confirmation of what A was shown: asked once in A's panel,
-    // fee_ack, executed.
-    expect((await chromeExecute(WINDOW_A, { feeAskId: offer.feeAskId })).status).toBe('executed');
+    // The board's own confirmation of what it was shown: asked once in its
+    // panel, fee_ack, executed.
+    expect((await boardExecute(offer.feeAskId)).status).toBe('executed');
     expect(acked()).toBe(1);
   });
 
@@ -995,7 +1003,7 @@ describe('the execution: safe.execute (PR 4b)', () => {
     expect(approvedO1.approved).toBe(true);
     // Before A's execution, B's (another window) replaces the core's offer with O2.
     next = O2;
-    const second = await failure(() => chromeExecute(WINDOW_B, null, panel().approvals));
+    const second = await failure(() => boardExecute());
     expect(second.feeCheck).toEqual(O2);
     // A's approval of O1 confirms nothing now: refused, no fee_ack, nothing signed.
     await expect(execute({ feeConfirmation: approvedO1.feeConfirmation })).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
@@ -1005,7 +1013,7 @@ describe('the execution: safe.execute (PR 4b)', () => {
     const third = await failure(execute);
     const racing = createWalletApprovals({
       walletPrompt: async () => {
-        await failure(() => chromeExecute(WINDOW_B, null, panel().approvals));
+        await failure(() => boardExecute());
         return { approve: true, choices: {} };
       },
       chromeWindowOf: () => 1,
@@ -1022,15 +1030,15 @@ describe('the execution: safe.execute (PR 4b)', () => {
 
   test("the SafeTx's asks are counted across round trips: past three, the execution stops and the last ID is dead", async () => {
     await setup({ 'safe.pending': { states: [READY] }, 'safe.execute': () => ({ fee_check: ONE_SOURCE }) });
-    let ask = await failure(() => chromeExecute(WINDOW_A));
+    let ask = await failure(() => boardExecute());
     for (let n = 2; n <= 3; n += 1) {
-      ask = await failure(() => chromeExecute(WINDOW_A, { feeAskId: ask.offer.feeAskId }));
+      ask = await failure(() => boardExecute(ask.offer.feeAskId));
       expect(ask.code).toBe('FEE_CHECK_NEEDS_CONFIRMATION');
     }
-    const stopped = await failure(() => chromeExecute(WINDOW_A, { feeAskId: ask.offer.feeAskId }));
+    const stopped = await failure(() => boardExecute(ask.offer.feeAskId));
     expect(stopped.message).toMatch('kept changing');
     expect(acked()).toBe(3);
-    await expect(chromeExecute(WINDOW_A, { feeAskId: ask.offer.feeAskId })).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
+    await expect(boardExecute(ask.offer.feeAskId)).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
     expect(acked()).toBe(3);
   });
 

@@ -118,12 +118,11 @@ async function coreJob(win = win1, request = {}) {
   return { jobId: lastJobId(win), promise, state };
 }
 
-/** A Safe owner's step the chrome started: the core's job, opened through the cap. */
-function chromeSafeStep(win, label, life = 300_000) {
+/** A Safe owner's step on the approvals panel's board: the core's job, relayed to the window's phone panel. */
+function boardSafeStep(win, label, life = 300_000) {
   const opened = { job: `safe-${label}`, expires_in_ms: life, request: { method: 'eth_signTypedData_v4', params: ['0xabc', '{}'] } };
-  const ran = jest.fn(() => bridge.relayPhoneJob(opened, { panel: panelOf(win), walletIndex: 6, address: '0xabc' }));
-  const promise = bridge.withChromeSafeStep(win.id, ran);
-  return { jobId: opened.job, ran, promise, state: settled(promise) };
+  const promise = bridge.relayPhoneJob(opened, { panel: panelOf(win), walletIndex: 6, address: '0xabc' });
+  return { jobId: opened.job, promise, state: settled(promise) };
 }
 
 describe('which job shows: three tiers, first in, first out', () => {
@@ -163,56 +162,29 @@ describe('which job shows: three tiers, first in, first out', () => {
 });
 
 describe("Safe owner's steps across Safes and windows", () => {
-  test("one window's second step, for another Safe, is refused at once; a page's job waits behind the first alone", async () => {
-    const a = chromeSafeStep(win1, 'A');
+  test("a window's step for another Safe waits behind the first; a page's job behind both, first in, first out", async () => {
+    const a = boardSafeStep(win1, 'A');
+    const b = boardSafeStep(win1, 'B');
     await tick();
-    expect(a.ran).toHaveBeenCalledTimes(1);
-    const b = chromeSafeStep(win1, 'B');
-    await tick();
-    // Refused before anything ran: no job opened, no Safe held.
-    expect(b.state.error).toMatchObject({ code: REMOTE_ERROR_CODES.BUSY, requestDelivered: false });
-    expect(b.ran).not.toHaveBeenCalled();
-    expect(sentTo(win1, 'phone:job').map((job) => job.jobId)).toEqual(['safe-A']);
-
+    expect(sentTo(win1, 'phone:job').map((job) => job.jobId)).toEqual(['safe-A', 'safe-B']);
     const page = await coreJob(win1);
     expect(shown(win1)).toBe('safe-A');
     respond(win1, { jobId: 'safe-A', result: '0xsig' });
     await tick();
-    expect(a.state.done).toBe(true);
-    expect(shown(win1)).toBe(page.jobId);
-    // The window may start a step again once its first has ended.
-    const c = chromeSafeStep(win1, 'C');
+    expect(a.state.value).toBe('0xsig');
+    expect(shown(win1)).toBe('safe-B');
+    respond(win1, { jobId: 'safe-B', result: '0xsig' });
     await tick();
-    expect(c.ran).toHaveBeenCalledTimes(1);
-    // ...which waits behind the page's job.
+    expect(b.state.value).toBe('0xsig');
     expect(shown(win1)).toBe(page.jobId);
   });
 
   test("a second window's step opens in its own panel while the first window's is open", async () => {
-    const a = chromeSafeStep(win1, 'A');
-    const other = chromeSafeStep(win2, 'B');
+    boardSafeStep(win1, 'A');
+    boardSafeStep(win2, 'B');
     await tick();
-    expect(a.ran).toHaveBeenCalled();
-    expect(other.ran).toHaveBeenCalled();
     expect(shown(win1)).toBe('safe-A');
     expect(shown(win2)).toBe('safe-B');
-  });
-
-  test("a step the user starts on the approvals document's board isn't refused because of the chrome's", async () => {
-    chromeSafeStep(win1, 'A');
-    await tick();
-    // The board's step goes straight to the relay, not through the chrome's cap.
-    const board = settled(
-      bridge.relayPhoneJob(
-        { job: 'board-1', expires_in_ms: 300_000, request: { method: 'eth_signTypedData_v4', params: [] } },
-        { panel: panelOf(win1) }
-      )
-    );
-    await tick();
-    expect(board.done).toBe(false);
-    expect(sentTo(win1, 'phone:job').map((job) => job.jobId)).toEqual(['safe-A', 'board-1']);
-    // First in, first out.
-    expect(shown(win1)).toBe('safe-A');
   });
 });
 
@@ -222,13 +194,9 @@ describe("Safe owner's retries against a page's job", () => {
     const page = await coreJob(win1);
     // The step's job lives a minute (the core's `expires_in_ms`), so main's
     // backstop ends it well before the page's.
-    const step = chromeSafeStep(win1, 'retry-1', 60_000);
+    const step = boardSafeStep(win1, 'retry-1', 60_000);
     await tick();
     expect(shown(win1)).toBe(page.jobId);
-    // A further retry while it is open: refused.
-    const busy = chromeSafeStep(win1, 'retry-x');
-    await tick();
-    expect(busy.state.error).toMatchObject({ code: REMOTE_ERROR_CODES.BUSY });
 
     // Main's backstop ends the waiting step alone.
     jest.advanceTimersByTime(60_000);
@@ -243,9 +211,9 @@ describe("Safe owner's retries against a page's job", () => {
     expect(sentTo(win1, 'phone:abort')).toEqual([{ jobId: 'safe-retry-1' }]);
 
     // The window opens one new step, which again waits behind the page job.
-    const again = chromeSafeStep(win1, 'retry-2');
+    const again = boardSafeStep(win1, 'retry-2');
     await tick();
-    expect(again.ran).toHaveBeenCalled();
+    expect(sentTo(win1, 'phone:job').map((job) => job.jobId)).toContain('safe-retry-2');
     expect(shown(win1)).toBe(page.jobId);
 
     respond(win1, { jobId: page.jobId, result: '0xsig' });
@@ -272,7 +240,7 @@ describe('account checks against a core job', () => {
   ])('repeated checks while %s is open: one starts, the rest refused at once; the core job stays shown', async (_, kind) => {
     let core;
     if (kind === 'safe') {
-      const step = chromeSafeStep(win1, 'owner');
+      const step = boardSafeStep(win1, 'owner');
       await tick();
       core = { jobId: step.jobId, state: step.state };
     } else {

@@ -158,7 +158,7 @@ const SETUP_NAMES = new Set(['singleton', 'owners', 'threshold', 'guard', 'handl
 const MAX_FEE_ASKS = 3;
 
 // The executor's fee ask main holds for each Safe (`safe.execute`'s `{
-// fee_check }`), by its index (`holdAsk`): { id, asker, safeTxHash, verdict,
+// fee_check }`), by its index (`holdAsk`): { id, safeTxHash, verdict,
 // executorIndex, safeAddress, chainId, count, approved }. As
 // core-accounts.js holds an activation's: one per Safe, so a newer ask, or
 // a fresh execution of the Safe from any window, replaces it, and its ID
@@ -842,20 +842,14 @@ function notShown() {
   );
 }
 
-/** The asking chrome's webContents id, which an ask is bound to; null for main's own board. */
-function askerOf(sender) {
-  return Number.isSafeInteger(sender?.id) ? sender.id : null;
-}
-
 /**
  * The core's fee verdict for the SafeTx `safeTxHash` of Safe `safeIndex`,
- * held as the ask main shows (`asks`): a new ID, the asking chrome
- * (`asker`, null for main's own board), the verdict and the executor that
- * pays. It replaces the Safe's earlier ask, whose ID no longer confirms
+ * held as the ask main shows on the board (`asks`): a new ID, the verdict
+ * and the executor that pays. It replaces the Safe's earlier ask, whose ID no longer confirms
  * anything, and counts one more of the SafeTx's asks: past MAX_FEE_ASKS
  * the execution stops, nothing sent.
  */
-function holdAsk(safeIndex, { safeTxHash, verdict, asker, executorIndex, safeAddress, chainId }) {
+function holdAsk(safeIndex, { safeTxHash, verdict, executorIndex, safeAddress, chainId }) {
   const earlier = asks.get(safeIndex);
   const count = (earlier?.safeTxHash === safeTxHash ? earlier.count : 0) + 1;
   if (count > MAX_FEE_ASKS) {
@@ -864,7 +858,6 @@ function holdAsk(safeIndex, { safeTxHash, verdict, asker, executorIndex, safeAdd
   }
   const ask = {
     id: crypto.randomUUID(),
-    asker,
     safeIndex,
     safeTxHash,
     verdict,
@@ -899,24 +892,22 @@ function feeAsk(ask) {
 
 /**
  * The user's confirmation of ask `askId` for Safe `safeIndex` in the
- * window's approvals document (`approvals`, wallet-approvals.js
- * `confirmCoreFee`): main's own board's (`windowId`), or the chrome's
- * (`sender`), the one the ask was shown to. `wallet.executor_send` with
+ * approvals document of window `windowId`, whose board the ask was shown
+ * on (`approvals`, wallet-approvals.js `confirmCoreFee`). `wallet.executor_send` with
  * the core's verdict, asked again above the threshold, nothing minted. On
  * the approval, while that ask is still the one main holds (another
  * window's execution meanwhile replaces it), it is approved. Resolves `{
  * approved: true, feeConfirmation: { feeAskId } }`, or a refusal.
  */
-async function confirmOfferedFee({ approvals, windowId = null, sender = null, safeIndex, askId }) {
+async function confirmOfferedFee({ approvals, windowId, safeIndex, askId }) {
   const ask = asks.get(safeIndex);
-  const asker = sender ? askerOf(sender) : null;
   const refused = (err) => ({ approved: false, error: err.message, code: err.code });
-  if (!ask || typeof askId !== 'string' || ask.id !== askId || ask.asker !== asker) return refused(notShown());
+  if (!ask || typeof askId !== 'string' || ask.id !== askId || !Number.isInteger(windowId)) return refused(notShown());
   let outcome;
   try {
     outcome = await approvals.confirmCoreFee(
       {
-        ...(Number.isInteger(windowId) ? { windowId } : { sender }),
+        windowId,
         index: ask.executorIndex,
         safe: ask.safeAddress,
         chainId: ask.chainId,
@@ -993,9 +984,7 @@ async function finishExecuted(safeIndex, done) {
  * the user's confirmation of the ask main holds for that SafeTx
  * (`confirmOfferedFee` in the approvals document), taken as `safe.execute { fee_ack: true }` is sent (`takeAsk`);
  * any other is refused, nothing sent, and a token burnt. Without one, the
- * execution is a fresh one: the Safe's ask is dropped. `asker`: the
- * chrome that asks (its webContents), which a new ask is bound to; none
- * for main's own board.
+ * execution is a fresh one: the Safe's ask is dropped.
  *
  * In order, holding main's step exclusion for the Safe from `safe.execute`
  * to `safe.executed`, as the reference's `acquire` spans its signature and
@@ -1020,7 +1009,7 @@ async function finishExecuted(safeIndex, done) {
  * (SAFE_SITE_WITHDRAWN). The token is burnt however it ends. A failed
  * signature or broadcast leaves the SafeTx pending for "Try again".
  */
-async function execute(safeIndex, { feeConfirmation = null, safeTxHash = null, asker = null } = {}) {
+async function execute(safeIndex, { feeConfirmation = null, safeTxHash = null } = {}) {
   if (feeConfirmation !== null && typeof feeConfirmation?.feeAskId !== 'string') {
     if (typeof feeConfirmation?.confirmation === 'string') signing().discardConfirmation(feeConfirmation.confirmation);
     throw notShown();
@@ -1068,7 +1057,7 @@ async function execute(safeIndex, { feeConfirmation = null, safeTxHash = null, a
     // the wallet's own.
     const site = siteOf(state);
     const attempt = (guard) =>
-      executeOnce(safeIndex, { state, record, named, chainId, intentKey, confirmed, site, guard, asker, setToken: (t) => (token = t) });
+      executeOnce(safeIndex, { state, record, named, chainId, intentKey, confirmed, site, guard, setToken: (t) => (token = t) });
     const outcome = site === null ? await attempt(null) : await underSiteGuard(state, intentKey, attempt);
     if (outcome.superseded) return outcome.superseded;
     const { durable: _durable, ...shown } = state;
@@ -1146,7 +1135,7 @@ async function withdrawSite(state, intentKey) {
  * (D12), the payment is recorded under the
  * site, and `guard` runs again before the commit.
  */
-async function executeOnce(safeIndex, { state, record, named, chainId, intentKey, confirmed, site, guard, asker, setToken }) {
+async function executeOnce(safeIndex, { state, record, named, chainId, intentKey, confirmed, site, guard, setToken }) {
   const { heldIntentFor } = require('../transaction-service');
   const held = await heldIntentFor(intentKey);
   let answer;
@@ -1180,7 +1169,6 @@ async function executeOnce(safeIndex, { state, record, named, chainId, intentKey
         holdAsk(safeIndex, {
           safeTxHash: named,
           verdict: answer.fee_check,
-          asker: askerOf(asker),
           executorIndex,
           safeAddress: record.address,
           chainId,
