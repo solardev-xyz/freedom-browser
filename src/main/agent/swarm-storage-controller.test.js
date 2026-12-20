@@ -3,17 +3,18 @@
 const { SwarmStorageController, setupRequestFor } = require('./swarm-storage-controller');
 const { validateOperationInput, OPERATIONS } = require('../automation/contract/operations');
 
-function fakeSetup({ phases = [], armResult } = {}) {
+function fakeSetup({ phases = [], armResult, account = { walletAddress: '0x' + '1'.repeat(40) }, outcomes = {} } = {}) {
   let operation = null;
   let step = 0;
   const svc = {
     armed: [],
+    outcomeOf: jest.fn((id) => outcomes[id] ?? null),
     getState: jest.fn(() => {
       if (operation && step < phases.length) {
         const next = phases[step++];
         operation = next === null ? null : { ...operation, ...next };
       }
-      return { operation, account: { walletAddress: '0x' + '1'.repeat(40) } };
+      return { operation, account };
     }),
     arm: jest.fn((request, { sender }) => {
       svc.armed.push({ request, sender });
@@ -46,6 +47,7 @@ describe('swarm_storage', () => {
     const result = await controllerWith(svc).request({ action: 'buy', planId: 'starter' });
     expect(svc.armed).toEqual([{ request: { kind: 'buy', planId: 'starter' }, sender: { id: 'chrome-1' } }]);
     expect(result).toEqual({
+      action: 'buy',
       operationId: 7,
       kind: 'buy',
       phase: 'done',
@@ -54,19 +56,43 @@ describe('swarm_storage', () => {
     });
   });
 
-  test('a node wallet short of xDAI comes back as awaiting_funds with the wallet to fund', async () => {
-    const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', notice: 'Send 0.1 xDAI' }] });
-    await expect(controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 })).resolves.toMatchObject({
-      state: 'awaiting_funds',
-      walletAddress: '0x' + '1'.repeat(40),
-    });
+  test("a node wallet short of xDAI: the approved quote's payer and shortfall, not the sidebar's balance read", async () => {
+    const QUOTED = '0x' + '2'.repeat(40);
+    const quote = { walletAddress: QUOTED, sufficientFunds: false, xdaiToSendWei: '100000000000000000', send: { display: '0.1', wei: '100000000000000000' } };
+    // No sidebar read yet, then a stale one naming another wallet: the quote's wallet either way.
+    for (const account of [null, { walletAddress: '0x' + '1'.repeat(40) }]) {
+      const svc = fakeSetup({ account, phases: [{ phase: 'awaiting-funds', quote }] });
+      await expect(controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 })).resolves.toMatchObject({
+        state: 'awaiting_funds',
+        walletAddress: QUOTED,
+        sendXdai: '0.1',
+        sendWei: '100000000000000000',
+      });
+    }
+    const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', quote }] });
+    await controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 });
     expect(svc.armed[0].request).toEqual({ kind: 'buy', depth: 20, days: 30 });
   });
 
   test('a rejection in the panel, which drops the operation, is a cancellation: nothing was spent', async () => {
-    const svc = fakeSetup({ phases: [{ phase: 'approving' }, null] });
+    const svc = fakeSetup({ phases: [{ phase: 'approving' }, null], outcomes: { 7: { id: 7, kind: 'deposit', phase: 'cancelled' } } });
     await expect(controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({
       code: 'USER_CANCELLED',
+    });
+  });
+
+  test('a result dismissed from the screen between two polls is still that result, never "nothing was spent"', async () => {
+    const done = { id: 7, kind: 'buy', phase: 'done', result: { batchId: 'e'.repeat(64) } };
+    const svc = fakeSetup({ phases: [{ phase: 'executing' }, null], outcomes: { 7: done } });
+    await expect(controllerWith(svc).request({ action: 'buy', planId: 'starter' })).resolves.toMatchObject({
+      state: 'done',
+      result: { batchId: 'e'.repeat(64) },
+    });
+    // No record of how it ended: unknown, and the Agent is told to check before buying again.
+    const unknown = fakeSetup({ phases: [{ phase: 'executing' }, null] });
+    await expect(controllerWith(unknown).request({ action: 'buy', planId: 'starter' })).resolves.toMatchObject({
+      state: 'unknown',
+      message: expect.stringContaining('before buying again'),
     });
   });
 
@@ -108,6 +134,7 @@ describe('swarm_storage', () => {
     const svc = fakeSetup();
     svc.seed({ id: 4, kind: 'deposit', phase: 'executing' });
     await expect(controllerWith(svc).request({ action: 'status' })).resolves.toEqual({
+      action: 'status',
       operationId: 4,
       kind: 'deposit',
       phase: 'executing',

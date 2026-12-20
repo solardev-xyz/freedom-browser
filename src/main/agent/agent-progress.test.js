@@ -1714,3 +1714,15 @@ test('Markdown activity is an observation and names the source origin', () => {
   expect(JSON.stringify(progress)).toContain('Markdown');
   expect(JSON.stringify(progress)).toContain('docs.example.test');
 });
+
+describe('swarm_storage (Codex on #1565)', () => {
+  const { activityProgress, createToolReceipt } = require('./agent-progress');
+  test('a status check is an observation, not a purchase; a buy is a change', () => {
+    const status = activityProgress('swarm_storage', { storage: { action: 'status' } });
+    expect(status).toMatchObject({ effect: 'observed', intent: 'Checking a Swarm storage purchase', label: 'Checked a Swarm storage purchase' });
+    const receipt = createToolReceipt('swarm_storage', { envelope: { result: { action: 'status', state: 'none' } } });
+    expect(receipt.storage).toEqual({ action: 'status', state: 'none' });
+    expect(activityProgress('swarm_storage', receipt).effect).toBe('observed');
+    expect(activityProgress('swarm_storage', { storage: { action: 'buy' } }).effect).toBe('changed');
+  });
+});

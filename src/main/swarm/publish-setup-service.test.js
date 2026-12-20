@@ -3031,6 +3031,31 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(api.buyStorage).not.toHaveBeenCalled();
   });
 
+  test('how each operation ended stays readable by id: done after its dismissal, cancelled when rejected or replaced', async () => {
+    const panel = deferredPanel();
+    const { service, api } = setup({ askSpend: panel.askSpend });
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    listBoughtBatchAsUsable(api);
+    const first = service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME }).state.operation.id;
+    await settle();
+    panel.asks[0].resolve({ approved: true });
+    await settle();
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(service.outcomeOf(first)).toMatchObject({ phase: 'done' });
+    service.dismiss(first);
+    expect(service.getState().operation).toBeNull();
+    expect(service.outcomeOf(first)).toMatchObject({ phase: 'done' });
+
+    const second = service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME }).state.operation.id;
+    await settle();
+    panel.asks[1].resolve({ approved: false, code: 'USER_REJECTED' });
+    await settle();
+    expect(service.outcomeOf(second)).toMatchObject({ phase: 'cancelled' });
+    const third = service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME }).state.operation.id;
+    service.arm({ kind: 'buy', planId: 'plus' }, { sender: CHROME });
+    expect(service.outcomeOf(third)).toMatchObject({ phase: 'cancelled' });
+  });
+
   test('on an external node, a connection lost at "authorise payment", after a possible swap, is not tried again', async () => {
     const { service, api } = setup({ registryMode: 'external' });
     api.getStorageQuote.mockResolvedValue(ok(funded()));

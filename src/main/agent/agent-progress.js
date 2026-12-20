@@ -863,6 +863,12 @@ function activityProgress(operation, receipt = {}) {
     Number.isSafeInteger(receipt.pageCount) && receipt.pageCount >= 0 ? receipt.pageCount : null;
   let intent = copy.intent;
   let label = copy.completed;
+  // A storage purchase's status is a read, not a purchase.
+  const storageStatus = operation === OPERATIONS.SWARM_STORAGE && receipt.storage?.action === 'status';
+  if (storageStatus) {
+    intent = 'Checking a Swarm storage purchase';
+    label = 'Checked a Swarm storage purchase';
+  }
   if (pageTool && operation === OPERATIONS.CALL_PAGE_TOOL) {
     const outcome = {
       completed: 'Website tool returned',
@@ -1081,7 +1087,7 @@ function activityProgress(operation, receipt = {}) {
     if (receipt.scrollOutcome === 'no_movement') label = 'Scroll did not move the page or container';
   }
   const effect =
-    operation === OPERATIONS.SCROLL && receipt.scrollOutcome === 'boundary'
+    (operation === OPERATIONS.SCROLL && receipt.scrollOutcome === 'boundary') || storageStatus
       ? ACTIVITY_EFFECTS.OBSERVED
       : (operation === OPERATIONS.NODE_REQUEST || operation === OPERATIONS.NODE_OPERATION_STATUS) &&
           nodeRequest
@@ -1149,6 +1155,11 @@ function createToolReceipt(operation, options = {}) {
       result?.summary?.publications?.[0] ||
       result?.publications?.[0]
   );
+  // swarm_storage's own answer names its action (swarm-storage-controller.js).
+  const storage =
+    operation === OPERATIONS.SWARM_STORAGE && ['buy', 'extend', 'deposit', 'status'].includes(result?.action)
+      ? { action: result.action, state: boundedString(result.state, 40) }
+      : null;
   const artifacts = Array.isArray(result?.artifacts)
     ? result.artifacts.map(normalizeArtifact).filter(Boolean).slice(0, 100)
     : [];
@@ -1170,6 +1181,7 @@ function createToolReceipt(operation, options = {}) {
     ...(nodeLifecycle && { nodeLifecycle }),
     ...(diagnostic && { diagnostic }),
     ...(publication && { publication }),
+    ...(storage && { storage }),
     ...(artifacts.length && { artifacts }),
   });
 }
@@ -1356,6 +1368,7 @@ function buildAgentOutcomeFromReceipts(activity, status, error, options = {}) {
     OPERATIONS.APP_DIAGNOSTICS,
     OPERATIONS.SWARM_PUBLISH,
     OPERATIONS.SWARM_PUBLICATION_STATUS,
+    OPERATIONS.SWARM_STORAGE,
     ATTACHMENT_OPERATIONS.LIST,
     ATTACHMENT_OPERATIONS.READ,
     ATTACHMENT_OPERATIONS.RENDER_PAGE,

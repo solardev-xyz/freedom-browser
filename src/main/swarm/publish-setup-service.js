@@ -1323,6 +1323,21 @@ function createPublishSetupService({
     );
   }
 
+  // How each recent operation ended, by id, for a caller that polls it
+  // (agent/swarm-storage-controller.js): a result dismissed from the screen,
+  // or replaced by another purchase, is not mistaken for a rejection.
+  const outcomes = new Map();
+  function recordOutcome(op, phase = op.phase) {
+    outcomes.set(op.id, { ...publicOperation(op), phase });
+    while (outcomes.size > 16) outcomes.delete(outcomes.keys().next().value);
+  }
+
+  /** How operation `opId` ended (done, failed or cancelled), or null. */
+  function outcomeOf(opId) {
+    const ended = outcomes.get(opId);
+    return ended ? { ...ended } : null;
+  }
+
   function finishOperation(current, result) {
     spendPolicy.close(current.id);
     clearQuoteTimer();
@@ -1332,6 +1347,7 @@ function createPublishSetupService({
     current.result = result;
     current.notice = null;
     current.error = null;
+    recordOutcome(current);
     emit();
     void refresh({ withAccount: true });
   }
@@ -1345,6 +1361,7 @@ function createPublishSetupService({
     current.error = message;
     current.notice = null;
     current.uncertain = uncertain;
+    recordOutcome(current);
     emit();
     void refresh({ withAccount: true });
   }
@@ -1894,6 +1911,8 @@ function createPublishSetupService({
     stopTxPoll();
     withdrawAsk(operation);
     if (operation) spendPolicy.close(operation.id);
+    // Replaced before it ended: nothing of it was sent.
+    if (operation && !['done', 'failed'].includes(operation.phase)) recordOutcome(operation, 'cancelled');
     operation = {
       id: ++opSeq,
       kind: parsed.kind,
@@ -1949,6 +1968,8 @@ function createPublishSetupService({
     }
     withdrawAsk(operation);
     spendPolicy.close(operation.id);
+    // Cancelled or rejected before anything was sent; a finished one keeps its outcome.
+    if (!['done', 'failed'].includes(operation.phase)) recordOutcome(operation, 'cancelled');
     operation = null;
     clearQuoteTimer();
     stopTxPoll();
@@ -2152,6 +2173,7 @@ function createPublishSetupService({
 
   return {
     getState,
+    outcomeOf,
     ensureFresh,
     refresh,
     watch,

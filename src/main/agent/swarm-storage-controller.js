@@ -64,10 +64,16 @@ function summary(op, account) {
     return { ...base, state: 'failed', error: op.error ?? null, uncertain: op.uncertain === true };
   }
   if (op.phase === 'awaiting-funds') {
+    // The approved quote's own payer and shortfall, not the sidebar's
+    // separate balance read, which may be missing or another node's.
+    const quote = op.quote;
+    const payable = quote && quote.sufficientFunds === false && /^[1-9]\d*$/.test(String(quote.xdaiToSendWei ?? ''));
     return {
       ...base,
       state: 'awaiting_funds',
-      walletAddress: account?.walletAddress ?? null,
+      walletAddress: quote?.walletAddress ?? null,
+      sendXdai: payable ? (quote.send?.display ?? null) : null,
+      sendWei: payable ? (quote.send?.wei ?? null) : null,
       notice: op.notice ?? null,
     };
   }
@@ -90,7 +96,13 @@ class SwarmStorageController {
     this.pollMs = pollMs;
   }
 
-  async request(input, { signal } = {}) {
+  async request(input, context = {}) {
+    const answer = await this.#request(input, context);
+    // Each answer names its action, so a status read isn't counted as a purchase.
+    return { action: input.action, ...answer };
+  }
+
+  async #request(input, { signal } = {}) {
     const svc = this.getSetupService();
     if (input.action === 'status') {
       const state = svc.getState();
@@ -125,10 +137,20 @@ class SwarmStorageController {
       const state = svc.getState();
       const op = state.operation;
       if (!op || op.id !== opId) {
-        throw new AutomationError(
-          ERROR_CODES.USER_CANCELLED,
-          'The purchase was rejected or cancelled; nothing was spent by it.'
-        );
+        // Gone from the screen: how it ended, as the setup service recorded it.
+        const ended = svc.outcomeOf?.(opId) ?? null;
+        if (ended?.phase === 'cancelled') {
+          throw new AutomationError(
+            ERROR_CODES.USER_CANCELLED,
+            'The purchase was rejected or cancelled before anything was sent; nothing was spent by it.'
+          );
+        }
+        if (ended) return summary(ended, state.account);
+        return {
+          operationId: opId,
+          state: 'unknown',
+          message: "Freedom no longer shows how this purchase ended. Check the node's batches (GET /stamps) before buying again.",
+        };
       }
       if (op.phase === 'done' || op.phase === 'failed' || op.phase === 'awaiting-funds') {
         return summary(op, state.account);

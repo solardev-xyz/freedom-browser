@@ -402,6 +402,7 @@ function normalizePiEvent(event, toolOutcome, provider = {}) {
       : '';
     const progress = activityProgress(String(event.toolName), {
       helperAction: event.toolName === 'helper_task' ? event.args?.action : undefined,
+      storage: event.toolName === 'swarm_storage' ? { action: event.args?.action } : undefined,
       title: event.toolName === SUBAGENT_TOOL_NAME ? (Array.isArray(event.args?.tasks) ? 'Two read-only tasks' : event.args?.title) : undefined,
       origin:
         event.toolName === 'browser_create_tab' || event.toolName === 'browser_navigate'
