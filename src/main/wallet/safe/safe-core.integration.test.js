@@ -862,6 +862,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         // The user closes the QR in the phone panel: the owner's step ends,
         // and the board shows again with the phone owner unsigned.
         const shownBefore = env.prompts().length;
+        const cancelsBefore = callsOf('safe.message_cancel').length;
         panel.respond(request.jobId, { error: { code: 'REMOTE_USER_CANCELLED' } });
         await until(() => env.prompts().length > shownBefore, 'the board shown again');
         const again = env.prompts()[shownBefore];
@@ -872,8 +873,36 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         expect(await env.decide(again.handle, false, {})).toEqual({ ok: true });
         expect((await asked.answer).error).toMatchObject({ code: 4001 });
         await within(decided);
-        expect(callsOf('safe.message_cancel')).not.toHaveLength(0);
+        // This case's own cancel, of its own session.
+        expect(callsOf('safe.message_cancel').slice(cancelsBefore)).toHaveLength(1);
         expect(messages.getSession(safeC.index)).toBeFalsy();
+        const late = phoneSignature(PHONE, request);
+        panel.respond(request.jobId, { result: late });
+        expect(await panel.markSent(request.jobId)).toEqual({ allowed: false });
+        await expect(vaultBackend.phone.result({ job: request.jobId, sender: panel.id, result: late })).rejects.toThrow();
+        // Free: the next send proposes and the vault owner signs it.
+        const next = await propose(safeC, '3000');
+        expect(next).toMatchObject({ collected: 1, proposed: true });
+        await transactions.cancelSafeSend(safeC.index, { safeTxHash: next.safeTxHash });
+      });
+
+      // Codex round 2 on #1563: the page's tab closed while the phone
+      // waits ends that job (the QR closed) and cancels that session, and
+      // the phone's late answer is kept by no one.
+      test("the page's tab closed while the phone waits: that job aborted, that session cancelled, the late answer kept by no one, the Safe free", async () => {
+        const own = env.tab(`${PHONE_SITE}/app`);
+        const { asked, signing, session, request } = await asking('freedom phone owner, tab closed', { on: own });
+        await panel.markSent(request.jobId);
+        const cancelsBefore = callsOf('safe.message_cancel').length;
+        own.guest.destroy();
+        await until(() => panel.aborts().includes(request.jobId), "the phone's job aborted");
+        await until(() => !messages.getSession(safeC.index), 'the session dropped');
+        // This case's own cancel, of this session.
+        const cancels = callsOf('safe.message_cancel').slice(cancelsBefore);
+        expect(cancels).toHaveLength(1);
+        expect(cancels[0].params).toEqual({ safe: safeC.index, session: session.session });
+        await within(signing.catch(() => null));
+        await within(asked.answer.then(() => null, () => null));
         const late = phoneSignature(PHONE, request);
         panel.respond(request.jobId, { result: late });
         expect(await panel.markSent(request.jobId)).toEqual({ allowed: false });

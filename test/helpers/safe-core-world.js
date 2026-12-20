@@ -461,6 +461,13 @@ class Guest extends EventEmitter {
     this.mainFrame = this.frame(url);
     this.emit('did-frame-navigate', {}, url, 200, 'OK', true, 1, this.mainFrame.routingId);
   }
+
+  /** The tab closed: its webContents destroyed, as Electron says it. */
+  destroy() {
+    this.destroyed = true;
+    this.mainFrame.detached = true;
+    this.emit('destroyed');
+  }
 }
 
 /**

@@ -63,7 +63,7 @@ function approvingPanel() {
     asked.push(request);
     return { ...(await onApproved({ feeAcknowledged: false })), approved: true };
   };
-  return { asked, confirm: approve, confirmCoreFee: approve };
+  return { asked, confirm: approve, confirmCoreFee: approve, confirmActivation: approve };
 }
 
 module.exports = { approvingWalletApprovalsModule, approvingPanel };
