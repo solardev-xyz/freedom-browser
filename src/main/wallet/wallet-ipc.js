@@ -21,7 +21,6 @@ const {
 const { signAndRecord, KINDS: PAYMENT_KINDS } = require('./tx-recorder');
 const { intentFailure } = require('./intent-ipc');
 const { getActiveWalletIndex, getWalletRecord, WALLET_TYPES } = require('../identity-manager');
-const { getEffectiveRpcUrls } = require('./rpc-manager');
 const { redactedHandler } = require('./rpc-errors');
 const { forSenderWindow } = require('../windows/request-window');
 const { getSigner } = require('./signers');
@@ -43,32 +42,6 @@ const {
   feeNotShownError,
 } = require('./fee-check');
 const { guestHostedBy } = require('./agent-tab-custody');
-
-/**
- * Validate that an RPC URL is a known, trusted endpoint.
- * Builds an allowlist from all chain configs + configured provider URLs.
- */
-function isAllowedRpcUrl(rpcUrl) {
-  try {
-    const parsed = new URL(rpcUrl);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return false;
-    }
-  } catch {
-    return false;
-  }
-
-  // Allowlist = the registry's resolved rpc pool for every known chain.
-  const chains = getAllChains();
-  for (const chain of Object.values(chains)) {
-    const providerUrls = getEffectiveRpcUrls(chain.chainId);
-    for (const url of providerUrls) {
-      if (url === rpcUrl) return true;
-    }
-  }
-
-  return false;
-}
 
 // The renderer's context is display data for the history row. An intent
 // key in it would name a held intent to send again, outside this request's
@@ -831,40 +804,6 @@ function registerWalletIpc() {
       // The file can't be read now: nothing was changed (the core's own text).
       const unreadable = err?.code === 'storage' && err?.data?.store === 'safe_pending';
       return { success: false, error: err.message, ...(unreadable ? { code: SAFE_PENDING_UNREADABLE } : {}) };
-    }
-  });
-
-  // Legacy endpoint-specific proxy retained for existing internal callers.
-  handle('wallet:proxy-rpc', async (_event, { rpcUrl, method, params }) => {
-    try {
-      if (!isAllowedRpcUrl(rpcUrl)) {
-        return { success: false, error: { code: -32603, message: 'RPC URL not in allowlist' } };
-      }
-
-      const response = await fetch(rpcUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: Date.now(),
-          method,
-          params: params || [],
-        }),
-      });
-      const text = await response.text();
-      let data;
-      try {
-        data = JSON.parse(text);
-      } catch {
-        // Non-JSON response (e.g. "GNOSIS_MAINNET not enabled")
-        return { success: false, error: { code: -32603, message: text.slice(0, 200) } };
-      }
-      if (data.error) {
-        return { success: false, error: data.error };
-      }
-      return { success: true, result: data.result };
-    } catch (err) {
-      return { success: false, error: { code: -32603, message: err.message } };
     }
   });
 

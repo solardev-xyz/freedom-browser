@@ -341,6 +341,7 @@ describe('signing handlers require a main-side confirmation', () => {
       'wallet:safe-message-start',
       'wallet:safe-message-complete',
       'wallet:chain-request',
+      'wallet:proxy-rpc',
     ]) {
       expect(Object.keys(handlers)).not.toContain(channel);
     }

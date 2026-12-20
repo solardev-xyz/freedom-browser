@@ -11,11 +11,13 @@
  * - activation is `safe.deploy`, then `sign.transaction` presenting `{
  *   token, kind: "executor-send" }` for exactly the core's transaction and
  *   a nonce, then the journal under `deployIntentKey`, then the broadcast,
- *   then the receipt and `safe.deployed`; the fee the core's check stopped
- *   shown on the card first, its confirmation (the ask's ID, bound to its
- *   chrome) then asked in the approvals document before
- *   `safe.deploy { fee_ack: true }`; a held deployment sent again; a failed
- *   broadcast, a failed receipt and an unverified deployment;
+ *   then the receipt and `safe.deployed`, always after the approvals
+ *   panel's `wallet.safe_activate` prompt: with the transaction's own fee
+ *   when the core's check passed it, or with the core's verdict (twice
+ *   above the threshold) before `safe.deploy { fee_ack: true }` when it
+ *   stopped it; a held deployment sent again only on the `intent-resend`
+ *   prompt; a failed broadcast, a failed receipt and an unverified
+ *   deployment;
  * - main reads no chain, computes no address and sends no
  *   `accounts.add_safe` or `accounts.mark_safe_deployed` (main's JS path is
  *   gone), and the hello always declares `safe3` (SAFE-3's PR 7: the

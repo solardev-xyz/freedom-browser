@@ -140,10 +140,6 @@ const ask = (win, url, method, params = []) =>
   );
 
 /**
- * What the chrome's own path answers a read with, by its own code: its
- * proxyRpcCall over the same IPC it always used.
- */
-/**
  * The window's chain, as the chain switcher reports a pick to main
  * (`wallet:select-chain`), from a switcher that has shown every selection
  * main made for the window. Here a chain the switcher can't offer, one with

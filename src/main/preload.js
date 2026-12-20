@@ -928,10 +928,6 @@ contextBridge.exposeInMainWorld('wallet', {
   waitForTransaction: (txHash, chainId, confirmations) =>
     ipcRenderer.invoke('wallet:wait-for-transaction', txHash, chainId, confirmations),
 
-  // RPC proxy (renderer CSP blocks direct fetch to external endpoints)
-  proxyRpc: (rpcUrl, method, params) =>
-    ipcRenderer.invoke('wallet:proxy-rpc', { rpcUrl, method, params }),
-
   // Safe multisig accounts
   createSafe: (name, ownerIndexes, threshold) =>
     ipcRenderer.invoke('wallet:create-safe', name, ownerIndexes, threshold),

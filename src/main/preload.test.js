@@ -1086,6 +1086,9 @@ describe('preload', () => {
         'safeMessageSign',
         'safeMessageState',
         'safeMessageCancel',
+        // The legacy RPC proxy: an endpoint check alone let the chrome send
+        // any signed bytes again.
+        'proxyRpc',
       ],
       dappPermissions: ['grantPermission', 'updateLastUsed', 'isTransactionAutoApproved'],
       swarmPermissions: ['grantPermission', 'grantMessaging', 'updateLastUsed', 'getAutoApprove'],
