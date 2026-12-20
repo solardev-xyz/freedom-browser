@@ -847,6 +847,39 @@ describe("payments waiting: a Safe's held activation on the core", () => {
     expect(markup(elements)).not.toContain('Vault is locked');
   });
 
+  // Codex round 4 on #1563: the unlock takes the sidebar as vault-unlock.js
+  // does (the real screen hiders, then the identity view on its close): the
+  // list comes back after it, showing how the speed-up went. An account
+  // already activated says so, not "replaced".
+  test('after the unlock the list comes back with the outcome; an account already activated says so', async () => {
+    const payment = activation();
+    const { mod, elements } = await load([payment]);
+    const state = await import('./wallet-state.js');
+    global.__heldVaultUnlock.showVaultUnlock.mockImplementationOnce(async () => {
+      state.hideAllSubscreens();
+      state.walletState.identityView.classList.add('hidden');
+      // Unlocked: the unlock screen closes onto the identity view.
+      state.walletState.identityView.classList.remove('hidden');
+    });
+    window.wallet.activateSafe = jest
+      .fn()
+      .mockResolvedValueOnce({ success: false, code: 'VAULT_LOCKED', error: 'Vault is locked' })
+      .mockResolvedValueOnce({ success: false, code: 'INTENT_FEE_TOO_LOW', error: 'too low' });
+    await mod.openHeldPayments();
+    await mod.handleAction('replace', payment);
+    await mod.handleAction('confirm-activation', payment);
+    expect(window.wallet.activateSafe).toHaveBeenCalledTimes(2);
+    expect(elements['sidebar-held-payments'].classList.contains('hidden')).toBe(false);
+    expect(state.walletState.identityView.classList.contains('hidden')).toBe(true);
+    expect(markup(elements)).toContain("isn't high enough yet to speed this activation up");
+
+    window.wallet.activateSafe = jest.fn().mockResolvedValue({ success: true, safeAddress: TOKEN, alreadyDeployed: true });
+    await mod.handleAction('replace', payment);
+    await mod.handleAction('confirm-activation', payment);
+    expect(markup(elements)).toContain('This account is already activated: nothing was sent.');
+    expect(markup(elements)).not.toContain('Replaced with a higher fee');
+  });
+
   test("a fee not high enough yet says so; nothing else is offered in its place", async () => {
     const payment = activation();
     const { mod, elements } = await load([payment]);

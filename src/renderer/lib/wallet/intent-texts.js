@@ -233,6 +233,7 @@ export const REPLACE = Object.freeze({
   activationNote:
     "The same activation, signed again at today's network fee in its place in the queue. Only one of the two can go through.",
   activationTooLow: "Today's network fee isn't high enough yet to speed this activation up. Try again later.",
+  alreadyActivated: 'This account is already activated: nothing was sent.',
 });
 
 /**

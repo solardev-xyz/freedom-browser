@@ -500,18 +500,29 @@ async function speedUpActivation(payment, { unlocked = false } = {}) {
   // speed-up again (asked in the approvals panel), as the other wallet
   // flows do.
   if (result && !result.success && result.code === 'VAULT_LOCKED' && !unlocked) {
+    // The unlock takes the sidebar (its screen hider hides this list); once
+    // it's done, the list comes back if nothing else took the sidebar since
+    // (Codex round 4 on #1563), and shows how the speed-up went.
+    const before = openRequest;
+    const takeBack = () => {
+      if (openRequest !== before + 1 || walletState.identityView?.classList.contains('hidden')) return;
+      walletState.identityView?.classList.add('hidden');
+      screen?.classList.remove('hidden');
+    };
     try {
       await showVaultUnlock('Speed up your account activation');
-      return speedUpActivation(payment, { unlocked: true });
     } catch {
       // Cancelled: the list again, with nothing said.
+      takeBack();
       active = null;
       return refreshHeldPayments();
     }
+    takeBack();
+    return speedUpActivation(payment, { unlocked: true });
   }
   if (result && !note) {
     note = result.success
-      ? { kind: 'info', text: REPLACE.replaced }
+      ? { kind: 'info', text: result.alreadyDeployed === true ? REPLACE.alreadyActivated : REPLACE.replaced }
       : result.code === 'USER_REJECTED'
         ? null
         : {
