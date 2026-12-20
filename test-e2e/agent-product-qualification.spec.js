@@ -108,6 +108,7 @@ let observedWalletReceipts = [];
 let observedDirectWalletReceipt = null;
 let observedNodeStatus = null;
 let observedNodeRequest = null;
+let observedNodeRequestRefusal = null;
 let observedNodeLifecycle = null;
 let observedNodeDiagnostics = null;
 let observedAppDiagnostics = null;
@@ -872,9 +873,15 @@ async function handleCompletion(request, response) {
         toolEnvelopes(messages)
           .filter((envelope) => envelope?.result?.service === 'ant')
           .at(-1)?.result || null;
+      // A typed tool failure is the tool message's text, not an envelope.
+      observedNodeRequestRefusal = observedNodeRequest
+        ? null
+        : contentText([...messages].reverse().find((message) => message?.role === 'tool')?.content);
       emitFinal(
         response,
-        `Ant returned HTTP ${observedNodeRequest?.response?.status || 0} for ${observedNodeRequest?.request?.method || ''} ${observedNodeRequest?.request?.path || ''}.`
+        observedNodeRequest
+          ? `Ant returned HTTP ${observedNodeRequest.response?.status || 0} for ${observedNodeRequest.request?.method || ''} ${observedNodeRequest.request?.path || ''}.`
+          : `Freedom refused the node request: ${observedNodeRequestRefusal}`
       );
     }
     return;
@@ -969,6 +976,7 @@ test.beforeEach(() => {
   observedDirectWalletReceipt = null;
   observedNodeStatus = null;
   observedNodeRequest = null;
+  observedNodeRequestRefusal = null;
   observedNodeLifecycle = null;
   observedNodeDiagnostics = null;
   observedAppDiagnostics = null;
@@ -2342,7 +2350,7 @@ test('node request classifier: confidently reads the registry-selected Ant API w
   expect(operations).toEqual(['node_request']);
 });
 
-test('node request classifier: keeps postage purchases financial and shows the exact request', async ({
+test('node request: a postage purchase is refused before any approval and never reaches the node', async ({
   window,
 }) => {
   await configureFixtureProvider(window);
@@ -2351,32 +2359,21 @@ test('node request classifier: keeps postage purchases financial and shows the e
     .locator('#agent-prompt')
     .fill('PRODUCT_NODE_REQUEST_CHANGE: create the deterministic Ant postage batch.');
   await window.locator('#agent-run').click();
-  await expect(window.locator('#agent-approval-action')).toHaveText(
-    'Allow this Ant node request?'
-  );
-  await expect(window.locator('#agent-node-request-summary')).toContainText(
-    'POST /stamps/100/20'
-  );
-  await expect(window.locator('#agent-node-request-summary')).toContainText('Financial action');
-  await expect(window.locator('#agent-node-request-summary')).toContainText(
-    'Creates a durable Ant postage batch.'
-  );
-  await window.locator('#agent-approval-approve').click();
   await expect(window.locator('#agent-run-status')).toHaveText('Complete', { timeout: 15_000 });
+  // No Agent sheet: an Agent sheet's approval cannot buy storage. The node's
+  // wallet pays only for what the user approves in the approvals panel.
+  await expect(window.locator('#agent-approval-action')).toBeHidden();
 
   const result = await recordQualification(
     window,
     'agent-node-request-change',
     CLASSIFICATION.PASS,
-    { nodeRequest: observedNodeRequest }
+    { nodeRequest: observedNodeRequest, refusal: observedNodeRequestRefusal }
   );
-  expect(result.nodeRequest).toMatchObject({
-    service: 'ant',
-    effect: 'financial',
-    request: { method: 'POST', path: '/stamps/100/20' },
-    response: { status: 201, body: '{"batchID":"test-postage-batch"}' },
-  });
-  expect(result.assistantOutput).toContain('Ant returned HTTP 201');
+  expect(result.nodeRequest).toBeNull();
+  expect(result.refusal).toContain("spend from the node's wallet");
+  expect(result.refusal).toContain('swarm_storage');
+  expect(result.assistantOutput).toContain('Freedom refused the node request');
   expect(operations).toEqual(['node_request']);
 });
 

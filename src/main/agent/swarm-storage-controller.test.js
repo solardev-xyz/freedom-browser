@@ -1,0 +1,140 @@
+'use strict';
+
+const { SwarmStorageController, setupRequestFor } = require('./swarm-storage-controller');
+const { validateOperationInput, OPERATIONS } = require('../automation/contract/operations');
+
+function fakeSetup({ phases = [], armResult } = {}) {
+  let operation = null;
+  let step = 0;
+  const svc = {
+    armed: [],
+    getState: jest.fn(() => {
+      if (operation && step < phases.length) {
+        const next = phases[step++];
+        operation = next === null ? null : { ...operation, ...next };
+      }
+      return { operation, account: { walletAddress: '0x' + '1'.repeat(40) } };
+    }),
+    arm: jest.fn((request, { sender }) => {
+      svc.armed.push({ request, sender });
+      if (armResult) return armResult;
+      operation = { id: 7, kind: request.kind, phase: 'quoting' };
+      return { ok: true, state: { operation } };
+    }),
+    seed(op) {
+      operation = op;
+    },
+  };
+  return svc;
+}
+
+function controllerWith(svc, { chrome = { id: 'chrome-1' }, windowId = 3 } = {}) {
+  return new SwarmStorageController({
+    getSetupService: () => svc,
+    chromeOf: (id) => (id === 3 ? chrome : null),
+    windowIdOf: () => windowId,
+    pollMs: 1,
+    waitMs: 1_000,
+  });
+}
+
+describe('swarm_storage', () => {
+  test('a buy arms Freedom\'s storage setup in the conversation window\'s chrome, which asks in its panel', async () => {
+    const svc = fakeSetup({
+      phases: [{ phase: 'quoting' }, { phase: 'approving' }, { phase: 'executing' }, { phase: 'done', result: { batchId: 'b'.repeat(64) } }],
+    });
+    const result = await controllerWith(svc).request({ action: 'buy', planId: 'starter' });
+    expect(svc.armed).toEqual([{ request: { kind: 'buy', planId: 'starter' }, sender: { id: 'chrome-1' } }]);
+    expect(result).toEqual({
+      operationId: 7,
+      kind: 'buy',
+      phase: 'done',
+      state: 'done',
+      result: { batchId: 'b'.repeat(64) },
+    });
+  });
+
+  test('a node wallet short of xDAI comes back as awaiting_funds with the wallet to fund', async () => {
+    const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', notice: 'Send 0.1 xDAI' }] });
+    await expect(controllerWith(svc).request({ action: 'buy', depth: 20, days: 30 })).resolves.toMatchObject({
+      state: 'awaiting_funds',
+      walletAddress: '0x' + '1'.repeat(40),
+    });
+    expect(svc.armed[0].request).toEqual({ kind: 'buy', depth: 20, days: 30 });
+  });
+
+  test('a rejection in the panel, which drops the operation, is a cancellation: nothing was spent', async () => {
+    const svc = fakeSetup({ phases: [{ phase: 'approving' }, null] });
+    await expect(controllerWith(svc).request({ action: 'deposit', amountPlur: '10000000000000000' })).rejects.toMatchObject({
+      code: 'USER_CANCELLED',
+    });
+  });
+
+  test('a failure is reported as failed, with its error', async () => {
+    const svc = fakeSetup({ phases: [{ phase: 'failed', error: 'Not enough xBZZ.', uncertain: false }] });
+    await expect(controllerWith(svc).request({ action: 'extend', batchId: 'c'.repeat(64), days: 30 })).resolves.toMatchObject({
+      state: 'failed',
+      error: 'Not enough xBZZ.',
+    });
+    expect(svc.armed[0].request).toEqual({ kind: 'extend', batchId: 'c'.repeat(64), days: 30, depth: null });
+  });
+
+  test('never replaces a purchase already under way, which the user may be deciding', async () => {
+    const svc = fakeSetup();
+    svc.seed({ id: 2, kind: 'buy', phase: 'approving' });
+    await expect(controllerWith(svc).request({ action: 'buy', planId: 'plus' })).rejects.toMatchObject({
+      code: 'POLICY_DENIED',
+    });
+    expect(svc.arm).not.toHaveBeenCalled();
+  });
+
+  test('with no window of the conversation to ask in, nothing is armed', async () => {
+    const svc = fakeSetup();
+    await expect(controllerWith(svc, { windowId: null }).request({ action: 'buy', planId: 'plus' })).rejects.toMatchObject({
+      code: 'CAPABILITY_UNAVAILABLE',
+    });
+    expect(svc.arm).not.toHaveBeenCalled();
+  });
+
+  test('a request the setup refuses is an invalid argument', async () => {
+    const svc = fakeSetup({ armResult: { ok: false, error: 'Choose a size from the list.' } });
+    await expect(controllerWith(svc).request({ action: 'buy', depth: 40, days: 30 })).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: 'Choose a size from the list.',
+    });
+  });
+
+  test('status reports the current purchase without arming anything', async () => {
+    const svc = fakeSetup();
+    svc.seed({ id: 4, kind: 'deposit', phase: 'executing' });
+    await expect(controllerWith(svc).request({ action: 'status' })).resolves.toEqual({
+      operationId: 4,
+      kind: 'deposit',
+      phase: 'executing',
+      state: 'in_progress',
+    });
+    expect(svc.arm).not.toHaveBeenCalled();
+  });
+
+  test('setupRequestFor maps each action to the setup service\'s request', () => {
+    expect(setupRequestFor({ action: 'extend', batchId: 'a', depth: 22 })).toEqual({
+      kind: 'extend',
+      batchId: 'a',
+      days: 0,
+      depth: 22,
+    });
+    expect(setupRequestFor({ action: 'deposit', amountPlur: '5' })).toEqual({ kind: 'deposit', amountPlur: '5' });
+  });
+
+  test('the contract checks the shape before anything runs', () => {
+    expect(validateOperationInput(OPERATIONS.SWARM_STORAGE, { action: 'buy', depth: 20, days: 30 })).toEqual({
+      action: 'buy',
+      depth: 20,
+      days: 30,
+    });
+    expect(() => validateOperationInput(OPERATIONS.SWARM_STORAGE, { action: 'buy' })).toThrow(/planId, or a depth and days/);
+    expect(() => validateOperationInput(OPERATIONS.SWARM_STORAGE, { action: 'spend' })).toThrow(/action must be one of/);
+    expect(() => validateOperationInput(OPERATIONS.SWARM_STORAGE, { action: 'deposit', amountPlur: '-1' })).toThrow(/amountPlur/);
+    expect(() => validateOperationInput(OPERATIONS.SWARM_STORAGE, { action: 'extend', days: 30 })).toThrow(/batchId/);
+  });
+});

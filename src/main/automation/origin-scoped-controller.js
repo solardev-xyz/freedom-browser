@@ -47,6 +47,7 @@ const ORIGIN_SCOPED_OPERATIONS = new Set([
   OPERATIONS.APP_DIAGNOSTICS,
   OPERATIONS.SWARM_PUBLISH,
   OPERATIONS.SWARM_PUBLICATION_STATUS,
+  OPERATIONS.SWARM_STORAGE,
   OPERATIONS.LIST_DOWNLOADS,
   OPERATIONS.WAIT,
   OPERATIONS.STOP_LOADING,
@@ -517,6 +518,10 @@ class OriginScopedAutomationController {
       });
     }
     if (operation === OPERATIONS.SWARM_PUBLICATION_STATUS) {
+      return this.#executeController(operation, input, execution);
+    }
+    // The approvals panel decides a storage purchase; no Agent sheet is asked.
+    if (operation === OPERATIONS.SWARM_STORAGE) {
       return this.#executeController(operation, input, execution);
     }
     if (operation === OPERATIONS.NODE_LIFECYCLE) {

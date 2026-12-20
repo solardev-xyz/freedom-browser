@@ -2745,8 +2745,8 @@ describe('FreedomAgentService', () => {
       classify: jest.fn(async () => ({
         effect: 'persistent_change',
         confidence: 0.96,
-        summary: 'Creates a durable postage batch.',
-        resources: ['postage batch'],
+        summary: 'Pins the content on the node.',
+        resources: ['pinned content'],
         uncertainties: [],
       })),
     };
@@ -2764,7 +2764,7 @@ describe('FreedomAgentService', () => {
       domain: 'node',
       action: {
         service: 'ant',
-        request: { method: 'POST', path: '/stamps/100/20' },
+        request: { method: 'POST', path: '/pins/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
       },
     };
     await expect(classifyEffect(proposed)).resolves.toMatchObject({
@@ -2780,13 +2780,13 @@ describe('FreedomAgentService', () => {
     const decision = requestApproval({
       action: 'node_request',
       operation: OPERATIONS.NODE_REQUEST,
-      label: 'POST /stamps/100/20',
+      label: 'POST /pins/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       nodeRequest: {
         service: 'ant',
         transport: 'http',
         request: {
           method: 'POST',
-          path: '/stamps/100/20',
+          path: '/pins/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
           headers: { 'content-type': 'application/json' },
           body: '{"immutable":false}',
         },
@@ -2805,13 +2805,13 @@ describe('FreedomAgentService', () => {
         transport: 'http',
         request: {
           method: 'POST',
-          path: '/stamps/100/20',
+          path: '/pins/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
           headers: { 'content-type': 'application/json' },
           body: '{"immutable":false}',
         },
         effect: 'persistent_change',
         classification: {
-          summary: 'Creates a durable postage batch.',
+          summary: 'Pins the content on the node.',
           confidence: 0.96,
           uncertainties: [],
         },

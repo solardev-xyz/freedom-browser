@@ -50,7 +50,11 @@ describe('Freedom built-in Agent skills', () => {
     const content = await operations.readFile(skillPath);
     expect(content).toBeInstanceOf(Buffer);
     expect(content.toString('utf8')).toContain('# Swarm postage batches');
-    expect(content.toString('utf8')).toContain('node_operation_status');
+    // Purchases go through swarm_storage and the approvals panel; node_request
+    // cannot make writes that spend from the node's wallet.
+    expect(content.toString('utf8')).toContain('swarm_storage');
+    expect(content.toString('utf8')).toContain('approvals panel');
+    expect(content.toString('utf8')).toContain('`node_request` refuses those writes');
   });
 
   test.each([

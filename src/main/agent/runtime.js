@@ -22,6 +22,7 @@ const { ConversationAttachmentStore } = require('./conversation-attachment-store
 const { SwarmPublicationStore } = require('./swarm-publication-store');
 const { SwarmPostageReadiness } = require('./swarm-postage-readiness');
 const { SwarmPublicationController } = require('./swarm-publication-controller');
+const { SwarmStorageController } = require('./swarm-storage-controller');
 const { PdfProcessor } = require('./pdf-processor');
 const { AgentManagedWorkspaceStore } = require('./managed-workspace-store');
 const { ManagedWorkspaceController } = require('./managed-workspace-controller');
@@ -124,6 +125,7 @@ function createFreedomAgentRuntime(options = {}) {
     nodeStatusController: nodeController,
     ...options.nodeDiagnosticsControllerOptions,
   });
+  const storageController = new SwarmStorageController(options.swarmStorageControllerOptions);
   const publicationController = new SwarmPublicationController({
     attachmentStore,
     workspaceSourceReader,
@@ -150,6 +152,7 @@ function createFreedomAgentRuntime(options = {}) {
   options.controller.setNodeLifecycleController(nodeLifecycleController);
   options.controller.setDiagnosticsController(diagnosticsController);
   options.controller.setPublicationController(publicationController);
+  options.controller.setStorageController(storageController);
   const mcpConnections = new McpConnectionManager({ dataDir: options.dataDir,
     safeStorage: options.safeStorage, openExternal: options.openExternal, fetch: guardedFetch,
     assertEnabled, featureSignal: () => featureController.signal });
@@ -258,6 +261,7 @@ function createFreedomAgentRuntime(options = {}) {
       nodeOperationStore.close();
       workspaceStore.close();
       options.controller.setWalletTransferController(null);
+      options.controller.setStorageController(null);
       options.controller.setNodeController(null);
       options.controller.setNodeRequestController(null);
       options.controller.setNodeLifecycleController(null);

@@ -1,0 +1,145 @@
+'use strict';
+
+/**
+ * The Agent's typed way to buy, extend or top up Swarm storage
+ * (`swarm_storage`).
+ *
+ * The generic `node_request` never sends an Ant write that spends from the
+ * node's wallet (node-request-controller.js). A purchase the Agent wants runs
+ * through Freedom's own storage setup instead (publish-setup-service.js): the
+ * same quote, the same approval in the approvals panel of the window whose
+ * chrome owns the conversation, showing main's record of what will be spent,
+ * and the same per-component budget the chain bridge holds the node to
+ * (node-spend-policy.js). The Agent's sheet decides nothing here; the user
+ * does, in the panel.
+ */
+
+const { AutomationError, ERROR_CODES } = require('../automation/contract/errors');
+const { requestWindowId } = require('../windows/request-window');
+
+const DEFAULT_WAIT_MS = 300_000;
+const DEFAULT_POLL_MS = 500;
+const BUSY_PHASES = new Set(['quoting', 'approving', 'awaiting-funds', 'executing', 'confirming']);
+
+function defaultSetupService() {
+  return require('../swarm/publish-setup-service').getPublishSetupService();
+}
+
+function defaultChromeOf(windowId) {
+  if (!Number.isInteger(windowId)) return null;
+  try {
+    const { BrowserWindow } = require('electron');
+    const win = BrowserWindow.fromId(windowId);
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return null;
+    return win.webContents;
+  } catch {
+    return null;
+  }
+}
+
+/** The setup service's request for a `swarm_storage` input. */
+function setupRequestFor(input) {
+  if (input.action === 'buy') {
+    return input.planId !== undefined
+      ? { kind: 'buy', planId: input.planId }
+      : { kind: 'buy', depth: input.depth, days: input.days };
+  }
+  if (input.action === 'extend') {
+    return {
+      kind: 'extend',
+      batchId: input.batchId,
+      days: input.days ?? 0,
+      depth: input.depth ?? null,
+    };
+  }
+  return { kind: 'deposit', amountPlur: input.amountPlur };
+}
+
+/** What the Agent may know of an operation: no window, no panel internals. */
+function summary(op, account) {
+  if (!op) return { state: 'none' };
+  const base = { operationId: op.id, kind: op.kind, phase: op.phase };
+  if (op.phase === 'done') return { ...base, state: 'done', result: op.result ?? null };
+  if (op.phase === 'failed') {
+    return { ...base, state: 'failed', error: op.error ?? null, uncertain: op.uncertain === true };
+  }
+  if (op.phase === 'awaiting-funds') {
+    return {
+      ...base,
+      state: 'awaiting_funds',
+      walletAddress: account?.walletAddress ?? null,
+      notice: op.notice ?? null,
+    };
+  }
+  if (op.phase === 'approving') return { ...base, state: 'awaiting_approval' };
+  return { ...base, state: 'in_progress' };
+}
+
+class SwarmStorageController {
+  constructor({
+    getSetupService = defaultSetupService,
+    chromeOf = defaultChromeOf,
+    windowIdOf = requestWindowId,
+    waitMs = DEFAULT_WAIT_MS,
+    pollMs = DEFAULT_POLL_MS,
+  } = {}) {
+    this.getSetupService = getSetupService;
+    this.chromeOf = chromeOf;
+    this.windowIdOf = windowIdOf;
+    this.waitMs = waitMs;
+    this.pollMs = pollMs;
+  }
+
+  async request(input, { signal } = {}) {
+    const svc = this.getSetupService();
+    if (input.action === 'status') {
+      const state = svc.getState();
+      return summary(state.operation, state.account);
+    }
+    const before = svc.getState();
+    if (before.operation && BUSY_PHASES.has(before.operation.phase)) {
+      throw new AutomationError(
+        ERROR_CODES.POLICY_DENIED,
+        'Freedom is already working on a storage purchase. Check it with swarm_storage action status instead of starting another.'
+      );
+    }
+    // The panel that asks is the one beside the conversation's own chrome.
+    const sender = this.chromeOf(this.windowIdOf());
+    if (!sender) {
+      throw new AutomationError(
+        ERROR_CODES.CAPABILITY_UNAVAILABLE,
+        'No Freedom window is open to ask the user in.'
+      );
+    }
+    const armed = svc.arm(setupRequestFor(input), { sender });
+    if (!armed?.ok) {
+      throw new AutomationError(ERROR_CODES.INVALID_ARGUMENT, armed?.error || 'Freedom could not start this purchase.');
+    }
+    const opId = armed.state.operation?.id;
+    const deadline = Date.now() + this.waitMs;
+    for (;;) {
+      if (signal?.aborted) {
+        // Stopping the Agent stops waiting; the user still decides in the panel.
+        return summary(svc.getState().operation, svc.getState().account);
+      }
+      const state = svc.getState();
+      const op = state.operation;
+      if (!op || op.id !== opId) {
+        throw new AutomationError(
+          ERROR_CODES.USER_CANCELLED,
+          'The purchase was rejected or cancelled; nothing was spent by it.'
+        );
+      }
+      if (op.phase === 'done' || op.phase === 'failed' || op.phase === 'awaiting-funds') {
+        return summary(op, state.account);
+      }
+      if (Date.now() >= deadline) return summary(op, state.account);
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, this.pollMs);
+        timer.unref?.();
+      });
+    }
+  }
+}
+
+module.exports = { SwarmStorageController, setupRequestFor, summary };

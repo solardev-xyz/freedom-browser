@@ -1,11 +1,11 @@
 ---
 name: swarm-postage
-description: Plan, price, purchase, monitor, and verify Swarm postage stamp batches through Freedom's Ant node tools.
+description: Plan, price, purchase, monitor, and verify Swarm postage stamp batches through Freedom's swarm_storage and Ant node tools.
 ---
 
 # Swarm postage batches
 
-Use this skill when the user wants to inspect, price, buy, top up, dilute, or troubleshoot a Swarm postage stamp batch. Ant exposes the Bee-compatible HTTP API through Freedom's `node_request` tool. This skill provides procedure only: it does not expand the tool's authority, bypass Freedom's effect classification, or bypass user approval.
+Use this skill when the user wants to inspect, price, buy, extend, or troubleshoot a Swarm postage stamp batch, or top up the node's deposit. Reads go through `node_request` (Ant's Bee-compatible HTTP API). Every write that spends from the node's wallet goes through `swarm_storage`: Freedom quotes it and the user approves the exact amounts in Freedom's approvals panel before the node pays. `node_request` refuses those writes (buying, topping up or diluting a batch, staking, the chequebook, the wallet, transactions). This skill provides procedure only: it does not expand any tool's authority or bypass user approval.
 
 ## Safety and precision
 
@@ -28,21 +28,17 @@ Use this skill when the user wants to inspect, price, buy, top up, dilute, or tr
 
 ## Purchase
 
-1. Restate the exact proposed depth, amount in PLUR, nominal xBZZ cost, effective capacity and its source, expected lifetime, and why the choice fits the request.
-2. After the user accepts those values, call `node_request` with:
-   - `service: "ant"`
-   - `transport: "http"`
-   - `request.method: "POST"`
-   - `request.path: "/stamps/<amount>/<depth>?label=<percent-encoded-label>"`
-3. Do not add a request body. Use only optional headers supported by the Bee API when the user actually requested those options.
-4. Freedom will classify the exact request and obtain any required approval. Never retry by changing the path or disguising the same purchase after a decline.
+1. Restate the proposed plan or size (depth) and duration in days, its effective capacity and source, and why the choice fits the request. Freedom's sizes are depth 19 to 28; its plans are `starter` (depth 20, 30 days), `advanced` (depth 21, 180 days) and `plus` (depth 22, 365 days).
+2. After the user accepts those values, call `swarm_storage` with `action: "buy"` and either `planId`, or `depth` and `days`.
+3. To keep an existing batch longer or make it bigger, call `swarm_storage` with `action: "extend"`, the node's own `batchId`, and `days` and/or a larger `depth`.
+4. To top up the node's deposit (browsing credit), call `swarm_storage` with `action: "deposit"` and `amountPlur`.
+5. Freedom quotes the purchase and asks the user in its approvals panel, showing the exact xBZZ and xDAI it may spend. Never retry by changing the values or disguising the same purchase after a decline or cancellation.
 
 ## Long-running and uncertain results
 
-- A purchase can remain in progress while the blockchain transaction is mined. If `node_request` returns `in_flight`, keep the `operationId` and call `node_operation_status` for that operation. Do not issue the POST again.
-- If the model connection fails or the conversation resumes, call `node_operation_status` without an ID to discover recent operations, then inspect the relevant operation ID.
-- If a receipt reports `delivery_uncertain` and retry safety is unsafe, do not repeat the purchase. Reconcile with `GET /stamps`, the operation journal, and—when needed—bounded diagnostics.
-- A successful purchase response contains a `batchID`; Ant currently does not return a transaction hash for this endpoint. Do not invent one or treat its absence as a failure. Verify the batch with `GET /stamps/<batchID>` and `GET /batches/<batchID>`.
+- `swarm_storage` returns `awaiting_approval` or `in_progress` while the user decides or the transaction is mined, and `awaiting_funds` when the node wallet needs xDAI first: tell the user. Check again with `swarm_storage` `action: "status"`; do not start another purchase.
+- If the result is `failed` with `uncertain: true`, do not repeat the purchase. Reconcile with `GET /stamps` and—when needed—bounded diagnostics.
+- A completed buy reports the new batch. Do not invent a transaction hash. Verify the batch with `GET /stamps/<batchID>` and `GET /batches/<batchID>`.
 - Ant can report `usable: true` before peers recognize a new batch; its creation-block fields can be zero placeholders. On-chain existence and local usability do not guarantee peer readiness. For deployment, continue with `swarm_publish`: Freedom checks the selected batch on-chain and waits for additional blocks before uploading. Do not make test uploads or buy another batch to test readiness. A newly purchased batch may take time to propagate. Distinguish “transaction submitted,” “batch visible locally,” and “batch usable”; do not collapse them into one claim.
 
 ## Completion report

@@ -4851,13 +4851,13 @@ describe('Agent UI', () => {
         transport: 'http',
         request: {
           method: 'POST',
-          path: '/stamps/100/20',
+          path: '/pins/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
           headers: { 'content-type': 'application/json' },
           body: '{"immutable":false}',
         },
         effect: 'persistent_change',
         classification: {
-          summary: 'Creates a durable postage batch.',
+          summary: 'Pins the content on the node.',
           confidence: 0.96,
           uncertainties: [],
         },
@@ -4875,11 +4875,11 @@ describe('Agent UI', () => {
       ctx.elements['agent-node-request-summary'].children.map((child) => child.textContent)
     ).toEqual([
       'Request',
-      'POST /stamps/100/20',
+      'POST /pins/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       'Effect',
       'Persistent change',
       'Classifier',
-      'Creates a durable postage batch.',
+      'Pins the content on the node.',
       'Headers',
       'content-type: application/json',
       'Body',

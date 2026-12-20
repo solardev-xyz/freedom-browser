@@ -215,6 +215,11 @@ const OPERATION_PROGRESS = Object.freeze({
     intent: 'Checking a Swarm publication',
     completed: 'Checked a Swarm publication',
   },
+  [OPERATIONS.SWARM_STORAGE]: {
+    effect: ACTIVITY_EFFECTS.CHANGED,
+    intent: 'Asking to buy Swarm storage',
+    completed: 'Asked about Swarm storage',
+  },
   [OPERATIONS.LIST_DOWNLOADS]: {
     effect: ACTIVITY_EFFECTS.OBSERVED,
     intent: 'Checking task downloads',

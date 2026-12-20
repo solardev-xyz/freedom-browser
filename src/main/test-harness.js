@@ -663,12 +663,6 @@ function createAgentNodeRequestTestOptions() {
           headers: { 'content-type': 'application/json' },
         });
       }
-      if (options.method === 'POST' && target.pathname === '/stamps/100/20') {
-        return new Response('{"batchID":"test-postage-batch"}', {
-          status: 201,
-          headers: { 'content-type': 'application/json' },
-        });
-      }
       if (options.method === 'POST' && target.pathname === '/test/slow-write') {
         await new Promise((resolve) => setTimeout(resolve, 150));
         return new Response('{"operation":"settled"}', {
