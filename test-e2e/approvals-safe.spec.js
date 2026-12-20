@@ -15,7 +15,7 @@
 
 const { Wallet, parseEther, hashMessage, Interface } = require('ethers');
 const { test, expect, safeE2eAvailable, VAULT_PASSWORD } = require('./safe-fixtures');
-const { PAST_DELAY_MS, sleep, approvalsState, chromeWindowId, approvalsPage, reportCount, nextReport } = require('./approvals-fixtures');
+const { PAST_DELAY_MS, sleep, approvalsState, chromeWindowId, approvalsPage, approveActivation, reportCount, nextReport } = require('./approvals-fixtures');
 
 test.skip(!safeE2eAvailable(), 'anvil (foundry) or the Gnosis fork RPC not available — Safe E2E needs both');
 
@@ -107,6 +107,8 @@ test('a page\'s Safe message and Safe send: their boards in the panel, driven by
   await expect(activateBtn).toBeVisible({ timeout: 60_000 });
   expect((await win.evaluate((pw) => window.identity.unlock(pw), VAULT_PASSWORD)).success).toBe(true);
   await win.click('#safe-status-activate');
+  // Asked in the panel every time (SAFE-3).
+  await approveActivation(electronApp);
   await expect(win.locator('#wallet-send-btn')).toBeEnabled({ timeout: 90_000 });
 
   // --- The dApp page, connected to the Safe in the panel -------------------

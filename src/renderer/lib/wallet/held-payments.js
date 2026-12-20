@@ -25,9 +25,8 @@
  * user's press. A Safe's held activation on the identity core's Safe
  * backend (`safeActivation`, freedom-core design 0016, C1) is sped up as
  * the activation itself (`activateSafe` with `speedUp`): the core's
- * deployment at its own quote, signed at the held nonce, its fee asked as
- * the activation's is (in the approvals panel, or here, twice above the
- * threshold, with `feeAskId`).
+ * deployment at its own quote, signed at the held nonce, asked in the
+ * approvals panel as the activation is (twice above the threshold).
  *
  * `waitingPaymentBehind(chainId, sender)` serves the send review's warning
  * (D11).

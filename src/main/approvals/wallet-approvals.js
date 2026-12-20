@@ -38,10 +38,14 @@
  * nothing here: the pane lowers a cap through the core's narrowing, and
  * `wallet:confirm-signing` refuses `x402-cap-update` (X402-2).
  *
- * A Safe activation's executor fee that the core's own check stopped
- * (freedom-core design 0016, SAFE-3) is asked here too, as `wallet.executor_send` (`confirmCoreFee`): the core's
- * verdict shown, and the core's `fee_ack` on the approval, nothing minted
- * by main.
+ * A Safe execution's executor fee that the core's own check stopped
+ * (freedom-core design 0016, SAFE-3) is asked here too, as
+ * `wallet.executor_send` (`confirmCoreFee`, from the board's window): the
+ * core's verdict shown, and the core's `fee_ack` on the approval, nothing
+ * minted by main. A Safe's activation, and its speed-up, are asked here
+ * every time, as `wallet.safe_activate` (`confirmActivation`): the fee the
+ * core's check passed on its own, or its verdict, asked again above the
+ * threshold; main signs the core's deployment only on the approval.
  */
 
 // The kinds `confirm` asks, each with its prompt's kind. A `safe-send` is
@@ -58,6 +62,7 @@ const PROMPT_KINDS = Object.freeze({
   'sign-in': 'wallet.sign_in',
 });
 const CORE_FEE_PROMPT_KIND = 'wallet.executor_send';
+const ACTIVATE_PROMPT_KIND = 'wallet.safe_activate';
 
 const REJECTED = Object.freeze({ approved: false, error: 'User rejected the request', code: 'USER_REJECTED' });
 const NO_WINDOW = Object.freeze({ approved: false, error: 'This window has no approvals document', code: 'NO_WINDOW' });
@@ -490,36 +495,29 @@ function createWalletApprovals({
   }
 
   /**
-   * A Safe's executor fee the core's own check stopped (freedom-core design
-   * 0016, SAFE-3; the SAFE-3 plan's point 8): `safe.deploy`'s `{ fee_check
-   * }`, asked as `wallet.executor_send` in the window's panel. The core
+   * A Safe execution's executor fee the core's own check stopped
+   * (freedom-core design 0016, SAFE-3; the SAFE-3 plan's point 8):
+   * `safe.execute`'s `{ fee_check }`, asked as `wallet.executor_send` in
+   * window `windowId`'s panel, the board's. The core
    * keeps the offer and mints its token itself on `fee_ack`, so nothing is
    * minted here and main runs no fee check of its own: the panel shows the
    * core's verdict (`verdict`), the Safe (`safe`, the multi-owner account
-   * the send activates) and the account that pays (`index`, the core's
+   * the execution is for) and the account that pays (`index`, the core's
    * executor), and a fee above the threshold is confirmed by a second
    * press, as `confirm` asks. `onApproved` (the core's `fee_ack`) runs on
    * the approval, before the prompt is released, told whether the user
    * confirmed a fee above the threshold again; what it returns joins the
    * answer. Refused, with nothing asked, as `confirm` refuses.
    *
-   * @param {object} request `{ sender | windowId, index, safe, chainId, verdict }`
+   * @param {object} request `{ windowId, index, safe, chainId, verdict }`
    * @param {(fee: {feeAcknowledged: boolean}) => object} [onApproved]
    */
-  async function confirmCoreFee({ sender, windowId: inWindow, index, safe, chainId, verdict: given }, onApproved = () => ({})) {
+  async function confirmCoreFee({ windowId, index, safe, chainId, verdict: given }, onApproved = () => ({})) {
     if (given === null || typeof given !== 'object' || Array.isArray(given)) {
       throw new Error('wallet-approvals: the core gave no fee verdict');
     }
     if (typeof safe !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(safe)) {
       throw new Error('wallet-approvals: no Safe address for its executor fee');
-    }
-    let windowId = Number.isInteger(inWindow) ? inWindow : null;
-    if (windowId === null) {
-      try {
-        windowId = chromeWindowOf(sender);
-      } catch {
-        windowId = null;
-      }
     }
     if (!Number.isInteger(windowId)) return NO_WINDOW;
     const account = Number.isSafeInteger(index) ? await accountOf({ index }) : null;
@@ -567,7 +565,83 @@ function createWalletApprovals({
     }
   }
 
-  return { confirm, confirmCoreFee, viewOf };
+  /**
+   * A Safe's activation, or its speed-up (`speedUp`), asked in the panel of
+   * the asking chrome's window (`sender`) as `wallet.safe_activate`, every
+   * time (freedom-core design 0016, SAFE-3): the Safe (`safe`), the account
+   * that pays (`index`, the core's executor) and the fee, the core's verdict
+   * on a fee its check stopped (`verdict`, confirmed by a second press above
+   * the threshold) or, when its check passed the fee on its own, its
+   * transaction's fee fields (`fee`). `onApproved` (the core's `fee_ack`,
+   * or nothing) runs on the approval, before the prompt is released; what
+   * it returns joins the answer. Refused, with nothing asked, as `confirm`
+   * refuses.
+   *
+   * @param {object} request `{ sender | windowId, index, safe, chainId, verdict, fee, speedUp }`
+   * @param {() => object} [onApproved]
+   */
+  async function confirmActivation(
+    { sender, windowId: inWindow, index, safe, chainId, verdict: given = null, fee = null, speedUp = false },
+    onApproved = () => ({})
+  ) {
+    const hasVerdict = given !== null && typeof given === 'object' && !Array.isArray(given);
+    const fields = hasVerdict ? null : feeOf(fee);
+    if (!hasVerdict && fields === null) throw new Error('wallet-approvals: an activation with no fee to show');
+    if (typeof safe !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(safe)) {
+      throw new Error('wallet-approvals: no Safe address for its activation');
+    }
+    let windowId = Number.isInteger(inWindow) ? inWindow : null;
+    if (windowId === null) {
+      try {
+        windowId = chromeWindowOf(sender);
+      } catch {
+        windowId = null;
+      }
+    }
+    if (!Number.isInteger(windowId)) return NO_WINDOW;
+    const account = Number.isSafeInteger(index) ? await accountOf({ index }) : null;
+    if (!account) return NO_ACCOUNT;
+    const verdict = hasVerdict
+      ? Object.fromEntries(VERDICT_FIELDS.filter((name) => Object.hasOwn(given, name)).map((name) => [name, given[name]]))
+      : null;
+    let askAgain = false;
+    for (;;) {
+      const view = {
+        account,
+        chain: chainOf(chainId),
+        safe,
+        fee: fields,
+        feeCheck: verdict,
+        feeAskAgain: askAgain,
+        speedUp: speedUp === true,
+      };
+      let release;
+      const released = new Promise((resolve) => {
+        release = resolve;
+      });
+      try {
+        const decision = await walletPrompt(windowId, {
+          kind: ACTIVATE_PROMPT_KIND,
+          view,
+          choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
+          released,
+          holds: { safe, chainId, verdict, fee: fields },
+        });
+        if (decision?.error) return LIMITED;
+        if (decision?.approve !== true) return REJECTED;
+        if (verdict?.above === true && !askAgain) {
+          askAgain = true;
+          continue;
+        }
+        const answered = await onApproved();
+        return { ...answered, approved: true };
+      } finally {
+        release();
+      }
+    }
+  }
+
+  return { confirm, confirmCoreFee, confirmActivation, viewOf };
 }
 
 let shared = null;

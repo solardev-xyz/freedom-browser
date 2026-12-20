@@ -312,90 +312,6 @@ async function dappPermissions({ win }, origin = 'https://swap.example') {
   await win.waitForTimeout(400);
 }
 
-// A Safe's own transactions, stopped by the fee check (design 0005, A): the
-// executor's fee waits on the screen for the user's confirmation. A browser
-// owner (the executor) and the Ledger above own a 2-of-2 Safe on Gnosis.
-const SAFE_OWNER = {
-  index: 0,
-  name: 'Main Wallet',
-  address: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
-  type: 'mnemonic',
-};
-const SAFE = {
-  index: 7,
-  name: 'Team Safe',
-  address: '0x41aD4887971f90BB3fE4d83eCa65177281283261',
-  type: 'safe',
-  owners: [SAFE_OWNER.index, LEDGER.index],
-  threshold: 2,
-  deployed: {},
-};
-// A fee the identity core's check stopped (freedom-core design 0016,
-// SAFE-3): its verdict, and the ID of the ask main holds for it. An
-// execution's comes as the board's offer (safe/core-sends.js), an
-// activation's on the card's answer itself (safe/core-accounts.js).
-const verdictOf = (feeCheck) => ({ maxCost: '310000000000000', oneEndpoint: false, autoApprove: false, ...feeCheck });
-const activationFeeStop = (feeCheck) => ({
-  success: false,
-  code: 'FEE_CHECK_NEEDS_CONFIRMATION',
-  error: "This payment's network fee needs your confirmation.",
-  feeCheck: verdictOf(feeCheck),
-  feeAskId: 'ask-1',
-});
-
-// The account card's activation: its fee couldn't be compared with today's
-// network fee.
-async function safeActivateFee({ app, win }) {
-  const stop = activationFeeStop({
-    comparable: false,
-    ratio: null,
-    above: false,
-  });
-  await app.evaluate(
-    ({ ipcMain }, { stop, executorAddress }) => {
-      const replace = (ch, h) => {
-        ipcMain.removeHandler(ch);
-        ipcMain.handle(ch, h);
-      };
-      replace('wallet:get-safe-status', () => ({
-        success: true,
-        status: {
-          deployed: false,
-          chainId: 100,
-          executorIndex: 0,
-          executorAddress,
-          executorBalance: '1000000000000000000',
-          estimatedCost: '310000000000000',
-          needsFunds: false,
-        },
-      }));
-      replace('wallet:activate-safe', () => stop);
-      // No site is connected in this tab (stubWalletIpc connects every one).
-      replace('dapp:get-permission', () => null);
-    },
-    { stop, executorAddress: SAFE_OWNER.address }
-  );
-  await win.evaluate(
-    async ({ wallets, safe }) => {
-      const { walletState, hideAllSubscreens } = await import('./lib/wallet/wallet-state.js');
-      const selector = await import('./lib/wallet/wallet-selector.js');
-      const connect = await import('./lib/wallet/dapp-connect.js');
-      walletState.derivedWallets = wallets;
-      walletState.activeWalletIndex = safe.index;
-      hideAllSubscreens();
-      walletState.identityView?.classList.remove('hidden');
-      await connect.updateConnectionBanner();
-      // The Safe as the active account: its name, and its status card.
-      selector.updateWalletSelectorDisplay(safe);
-    },
-    { wallets: [SAFE_OWNER, LEDGER, SAFE], safe: SAFE }
-  );
-  await win.waitForSelector('#safe-status-activate', { state: 'visible' });
-  await win.click('#safe-status-activate');
-  await win.waitForSelector('#safe-status-confirm-fee', { state: 'visible' });
-  await win.waitForTimeout(400);
-}
-
 // Verified onchain app with a trust header; leaves the page loaded.
 async function onchainApp({ app, win }) {
   const { PROVENANCE_HEADER, encodeOnchainProvenance } = require(
@@ -505,7 +421,6 @@ module.exports = {
   stubWalletIpc,
   sendForm,
   dappPermissions,
-  safeActivateFee,
   onchainApp,
   trustPopover,
   tezInterstitial,

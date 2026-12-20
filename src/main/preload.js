@@ -936,11 +936,10 @@ contextBridge.exposeInMainWorld('wallet', {
   createSafe: (name, ownerIndexes, threshold) =>
     ipcRenderer.invoke('wallet:create-safe', name, ownerIndexes, threshold),
   getSafeStatus: (index) => ipcRenderer.invoke('wallet:get-safe-status', index),
-  // `options.feeAskId`: the card confirmed the core's fee main asked under
-  // that ID (freedom-core design 0016), which the approvals document then
-  // asks; no token;
-  // and `options.speedUp`: a held activation re-signed at its nonce at the
-  // core's quote (held-payments.js), instead of sent again as it was.
+  // Asked in the window's approvals panel every time (freedom-core design
+  // 0016, SAFE-3). `options.speedUp`: a held activation re-signed at its
+  // nonce at the core's quote (held-payments.js), instead of sent again as
+  // it was.
   activateSafe: (index, options) => ipcRenderer.invoke('wallet:activate-safe', index, options),
   // A Safe send's proposal; returns {success, state} where state is the
   // board's render model (null when nothing pending).

@@ -378,6 +378,33 @@ describe('held payments over IPC (4b)', () => {
     return running.resend(intent.intentId, { confirmation: token });
   }
 
+  // Main's own resend of a held payment (a held Safe activation retried,
+  // safe/core-accounts.js): the same `intent-resend` prompt and
+  // confirmation the list asks for, in the asking chrome's window.
+  test("main's own resend asks the intent-resend prompt first, and sends only on its approval", async () => {
+    const running = startIntents();
+    const { intent } = await refusedSend(running);
+    const { approvalsState } = require('./../approvals/wallet-approvals');
+    approvalsState.prompts.length = 0;
+    const { resendWithApproval } = require('./intent-ipc');
+
+    // Rejected: nothing goes, and the payment stays held.
+    approvalsState.decide = async () => ({ approve: false });
+    const broadcasts = mockBroadcast.mock.calls.length;
+    await expect(resendWithApproval(intent.intentId, { sender: { id: 41 } })).rejects.toMatchObject({ code: 'USER_REJECTED' });
+    expect(mockBroadcast.mock.calls).toHaveLength(broadcasts);
+    expect(approvalsState.prompts.map((prompt) => [prompt.kind, prompt.view.nonce, prompt.view.hash])).toEqual([
+      ['wallet.intent_resend', 7, intent.hash],
+    ]);
+
+    // Approved: the same signed bytes again, at its nonce.
+    approvalsState.decide = null;
+    const sent = await resendWithApproval(intent.intentId, { sender: { id: 41 } });
+    expect(sent).toMatchObject({ resent: true, nonce: 7, hash: intent.hash });
+    expect(mockBroadcast.mock.calls).toHaveLength(broadcasts + 1);
+    expect(approvalsState.prompts).toHaveLength(2);
+  });
+
   test('refused for funds, topped up, sent again at its nonce, mined: the next send is not stuck', async () => {
     const running = startIntents();
     const refused = await refusedSend(running);

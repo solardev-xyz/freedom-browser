@@ -20,7 +20,7 @@
 
 const { Wallet, parseEther, hashMessage, Interface } = require('ethers');
 const { test, expect, safeE2eAvailable, VAULT_PASSWORD } = require('./safe-fixtures');
-const { approvalsPage, approvalsState, chromeWindowId, decideInPanel } = require('./approvals-fixtures');
+const { approvalsPage, approvalsState, approveActivation, chromeWindowId, decideInPanel } = require('./approvals-fixtures');
 
 test.skip(
   !safeE2eAvailable(),
@@ -78,6 +78,8 @@ test('a dApp connects a Safe, gets an EIP-1271 signature, and sends through the 
   const unlock = await win.evaluate((pw) => window.identity.unlock(pw), VAULT_PASSWORD);
   expect(unlock.success).toBe(true);
   await win.click('#safe-status-activate');
+  // Asked in the panel every time (SAFE-3).
+  await approveActivation(electronApp);
   await expect(win.locator('#wallet-send-btn')).toBeEnabled({ timeout: 90_000 });
 
   // --- Load the dApp page (harness-served bzz fixture) ---------------------

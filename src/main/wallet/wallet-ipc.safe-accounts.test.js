@@ -1,10 +1,9 @@
 /**
  * wallet-ipc's Safe account handlers (freedom-core design 0016, SAFE-3's PR
- * 3; safe/core-accounts.js): activation takes the asking window (for its
- * approvals document, and the ask main binds to it) and the card's
- * `feeAskId`, and a fee the core stopped reaches the card as the core's
- * verdict with the ask's ID. What the core's path does is
- * safe/core-accounts.test.js's.
+ * 3; safe/core-accounts.js): activation takes the asking window, whose
+ * approvals panel asks every time, and whether it is a speed-up; nothing
+ * the chrome says of the fee or the deployment reaches it. What the core's
+ * path does is safe/core-accounts.test.js's.
  */
 
 jest.mock('electron', () => ({
@@ -44,19 +43,8 @@ jest.mock('../core/vault-backend', () => ({ vaultBackend: {} }));
 const { ipcMain } = require('electron');
 const { registerWalletIpc } = require('./wallet-ipc');
 const service = require('./safe/core-accounts');
-const { FEE_CHECK_NEEDS_CONFIRMATION, feeCheckError } = require('./fee-check');
 
 const CHROME = { id: 41 };
-const VERDICT = {
-  maxCost: '600000000000000',
-  comparable: false,
-  ratio: null,
-  above: false,
-  oneEndpoint: false,
-  basis: null,
-  autoApprove: false,
-};
-const FEE_CONFIRMATION = { confirmation: 'token', gasLimit: '300000', fees: { gasPrice: '1' } };
 let handlers;
 
 beforeEach(() => {
@@ -68,64 +56,37 @@ beforeEach(() => {
 });
 
 describe('wallet:activate-safe', () => {
-  test("on the core: the asking window, the card's ask ID and the chrome's confirmation (burnt there)", async () => {
+  test("the asking window and the speed-up alone: the chrome's fee word, ask ID or token reaches nothing", async () => {
     service.activateSafe.mockResolvedValue({ safeAddress: '0xsafe', hash: '0xhash' });
     await expect(handlers['wallet:activate-safe']({ sender: CHROME }, 7)).resolves.toEqual({
       success: true,
       safeAddress: '0xsafe',
       hash: '0xhash',
     });
-    expect(service.activateSafe).toHaveBeenLastCalledWith(7, {
-      feeAskId: null,
-      sender: CHROME,
-      feeConfirmation: undefined,
-      speedUp: false,
-    });
-    await handlers['wallet:activate-safe']({ sender: CHROME }, 7, {
-      feeAskId: 'ask-1',
-      feeConfirmation: FEE_CONFIRMATION,
-      speedUp: false,
-    });
-    expect(service.activateSafe).toHaveBeenLastCalledWith(7, {
-      feeAskId: 'ask-1',
-      sender: CHROME,
-      feeConfirmation: FEE_CONFIRMATION,
-      speedUp: false,
-    });
-    // Only a string is an ask's ID; a bare acknowledgement is nothing.
-    await handlers['wallet:activate-safe']({ sender: CHROME }, 7, { feeAskId: 7 });
-    expect(service.activateSafe.mock.calls.at(-1)[1].feeAskId).toBeNull();
-    await handlers['wallet:activate-safe']({ sender: CHROME }, 7, { feeAcknowledged: true });
-    expect(service.activateSafe.mock.calls.at(-1)[1]).toEqual({
-      feeAskId: null,
-      sender: CHROME,
-      feeConfirmation: undefined,
-      speedUp: false,
-    });
+    expect(service.activateSafe).toHaveBeenLastCalledWith(7, { sender: CHROME, speedUp: false });
+    for (const options of [
+      { feeAskId: 'ask-1', feeConfirmation: { confirmation: 'token' } },
+      { feeAcknowledged: true },
+      { feeCheck: { above: false, autoApprove: true } },
+    ]) {
+      await handlers['wallet:activate-safe']({ sender: CHROME }, 7, options);
+      expect(service.activateSafe.mock.calls.at(-1)[1]).toEqual({ sender: CHROME, speedUp: false });
+    }
     // A held activation's speed-up (SAFE-3's PR 7): only `true` asks for it.
     await handlers['wallet:activate-safe']({ sender: CHROME }, 7, { speedUp: true, feeAskId: 'ask-3' });
-    expect(service.activateSafe.mock.calls.at(-1)[1]).toEqual({
-      feeAskId: 'ask-3',
-      sender: CHROME,
-      feeConfirmation: undefined,
-      speedUp: true,
-    });
+    expect(service.activateSafe.mock.calls.at(-1)[1]).toEqual({ sender: CHROME, speedUp: true });
     await handlers['wallet:activate-safe']({ sender: CHROME }, 7, { speedUp: 'yes' });
     expect(service.activateSafe.mock.calls.at(-1)[1].speedUp).toBe(false);
   });
 
-  test("on the core: the core's fee reaches the card as its verdict and the ask's ID, with no offer", async () => {
+  test("a rejection in the panel and the core's codes pass through; a locked vault is VAULT_LOCKED", async () => {
     service.activateSafe.mockRejectedValueOnce(
-      Object.assign(feeCheckError(FEE_CHECK_NEEDS_CONFIRMATION, VERDICT), {
-        feeAskId: 'ask-2',
-      })
+      Object.assign(new Error('User rejected the request'), { code: 'USER_REJECTED' })
     );
     await expect(handlers['wallet:activate-safe']({ sender: CHROME }, 7)).resolves.toEqual({
       success: false,
-      code: FEE_CHECK_NEEDS_CONFIRMATION,
-      error: "This payment's network fee needs your confirmation.",
-      feeCheck: VERDICT,
-      feeAskId: 'ask-2',
+      code: 'USER_REJECTED',
+      error: 'User rejected the request',
     });
     // The core's codes pass through; a locked vault is VAULT_LOCKED.
     service.activateSafe.mockRejectedValueOnce(

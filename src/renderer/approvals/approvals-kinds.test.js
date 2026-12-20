@@ -353,6 +353,7 @@ describe('every view main builds fits its kind\'s schema', () => {
         'test.prompt',
         'vault.unlock',
         'wallet.executor_send',
+        'wallet.safe_activate',
         'wallet.intent_close',
         'wallet.intent_replace',
         'wallet.intent_resend',
@@ -984,6 +985,7 @@ describe('the wallet\'s own kinds', () => {
     'wallet.intent_replace': { account: { ...ACCOUNT, type: 'ledger' }, chain: GNOSIS, nonce: 7, tx: { to: TO, value: '0', data: '0x' }, transfer: null, fee: { gasLimit: '21000', gasPrice: '3' }, feeCheck: null, feeAskAgain: false },
     'wallet.intent_close': { account: { index: null, name: '', address: TO, type: 'unknown' }, chain: GNOSIS, nonce: 7, hashes: [HASH, HASH] },
     'wallet.executor_send': { account: ACCOUNT, chain: GNOSIS, tx: { to: SAFE, value: '0', data: '0x6a761202' }, fee: { gasLimit: '90000', gasPrice: '2000000000' }, feeCheck: VERDICT, feeAskAgain: true },
+    'wallet.safe_activate': { account: ACCOUNT, chain: GNOSIS, safe: SAFE, fee: { gasLimit: '300000', gasPrice: '2000000000' }, feeCheck: null, feeAskAgain: false, speedUp: false },
   };
 
   test.each(Object.keys(WALLET))('%s fits its schema, and its page-free fields render as text', (kind) => {
@@ -1003,6 +1005,27 @@ describe('the wallet\'s own kinds', () => {
     expect(render('wallet.send', { ...WALLET['wallet.send'], feeAskAgain: true }).approve).toBe('Send anyway');
     expect(render('wallet.executor_send', WALLET['wallet.executor_send']).approve).toBe('Send anyway');
     expect(render('wallet.executor_send', { ...WALLET['wallet.executor_send'], feeAskAgain: false }).approve).toBe('Confirm fee and execute');
+  });
+
+  // SAFE-3: a Safe's activation asks every time, its fee the transaction's
+  // own when the core's check passed it, or the core's verdict, asked again
+  // above the threshold; a speed-up says it replaces the one sent.
+  test('an activation shows who pays, the account it activates and its fee; a speed-up and a second press say so', () => {
+    const plain = render('wallet.safe_activate', WALLET['wallet.safe_activate']);
+    expect([plain.heading, plain.approve]).toEqual(['Activate account', 'Activate']);
+    expect(plain.body.textContent).toContain(SAFE);
+    expect(plain.body.textContent).toContain('Up to 0.0006 xDAI');
+    expect(plain.body.textContent).not.toContain('today');
+    const asked = { ...WALLET['wallet.safe_activate'], fee: null, feeCheck: VERDICT };
+    expect(checkMessage(message('wallet.safe_activate', asked)).valid).toBe(true);
+    expect(render('wallet.safe_activate', asked).body.textContent).toContain("This network fee is 4.5× today's network fee.");
+    expect(render('wallet.safe_activate', { ...asked, feeAskAgain: true }).approve).toBe('Send anyway');
+    const faster = render('wallet.safe_activate', { ...WALLET['wallet.safe_activate'], speedUp: true });
+    expect([faster.heading, faster.approve]).toEqual(['Speed up activation', 'Speed up']);
+    expect(faster.body.textContent).toContain('Only one of the two can go through');
+    // Not an address, or a field it doesn't have: off its schema.
+    expect(checkMessage(message('wallet.safe_activate', { ...WALLET['wallet.safe_activate'], safe: 'Team Safe' })).valid).toBe(false);
+    expect(checkMessage(message('wallet.safe_activate', { ...WALLET['wallet.safe_activate'], tx: { to: SAFE } })).valid).toBe(false);
   });
 
   test('a token transfer is read from the data; an account not in the wallet says so; a device says where to confirm', () => {

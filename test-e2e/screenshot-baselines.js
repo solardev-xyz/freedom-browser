@@ -61,9 +61,6 @@ const SURFACES = {
     '14-send-pending',
     '15-send-success',
     '23-dapp-permissions',
-    // A Safe's activation, stopped for the executor's fee (design 0005, A):
-    // couldn't compare.
-    '29-safe-activate-fee',
   ],
   'internal pages and interstitials': [
     '25-tez-unverified',

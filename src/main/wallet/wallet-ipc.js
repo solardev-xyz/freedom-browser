@@ -85,20 +85,6 @@ function buildTxRecordContext(kind, context = {}) {
   return { ...display, kind };
 }
 
-/** What a Safe board needs to ask for its executor's fee the core's check
- * stopped (safe/core-sends.js): the core's verdict and the offer, which
- * carries the ID of the ask main holds. */
-function feeAsk(err) {
-  return err?.feeCheck && err?.offer ? { feeCheck: err.feeCheck, offer: err.offer } : {};
-}
-
-/** The same for a Safe's activation (safe/core-accounts.js): the core's
- * verdict, and the ID of the ask main holds for it, which the card's
- * confirmation returns for the approvals document to ask, never a token. */
-function coreFeeAsk(err) {
-  return err?.feeCheck && typeof err?.feeAskId === 'string' ? { feeCheck: err.feeCheck, feeAskId: err.feeAskId } : {};
-}
-
 // The page kinds, whose methods main serves (freedom-core design 0011,
 // "Approval tokens"; PRQ-5): `personal_sign` and `eth_signTypedData_v4`
 // (PRQ-5a) and `eth_sendTransaction` (PRQ-5b), from a Safe account too. The
@@ -576,8 +562,8 @@ function registerWalletIpc() {
       }
       // A Safe executor's token is the core's, minted at `safe.execute` and
       // `safe.deploy` (design 0016, C1: under the hello's `safe3` the core
-      // mints none on `approval.issue`), and its fee is confirmed by the ask
-      // main holds (`feeAskId`): never minted here.
+      // mints none on `approval.issue`), and its fee is confirmed in the
+      // approvals panel by main's own steps: never minted here.
       if (kind === CONFIRM_KINDS.EXECUTOR_SEND) {
         return { success: false, error: EXECUTOR_FEE_ON_CORE, code: NOT_CONFIRMED };
       }
@@ -712,19 +698,14 @@ function registerWalletIpc() {
   });
 
   // The core judges the activation's fee and mints the executor's token
-  // itself (freedom-core design 0016, SAFE-3): the fee is shown on the card,
-  // whose confirmation returns the ask's ID, `options.feeAskId`, which main
-  // checks against the ask it holds for this Safe and this window
-  // (`sender`), then asked in this window's approvals document while it is
-  // on (safe/core-accounts.js). A token of the chrome's
-  // (`options.feeConfirmation`) is burnt unused.
+  // itself (freedom-core design 0016, SAFE-3). A Safe's activation, its speed-up, or a held activation's resend: asked
+  // in this window's approvals panel every time (safe/core-accounts.js);
+  // the chrome's word on the fee or the deployment counts for nothing.
   handle('wallet:activate-safe', async (event, index, options) => {
     try {
       const { activateSafe } = require('./safe/core-accounts');
       const result = await activateSafe(index, {
-        feeAskId: typeof options?.feeAskId === 'string' ? options.feeAskId : null,
         sender: event?.sender ?? null,
-        feeConfirmation: options?.feeConfirmation,
         // A held deployment's speed-up (SAFE-3's PR 7): `safe.deploy`'s
         // send signed at its nonce (safe/core-accounts.js).
         speedUp: options?.speedUp === true,
@@ -736,7 +717,7 @@ function registerWalletIpc() {
       const code = isVaultLockedError(err) ? 'VAULT_LOCKED' : err.code;
       // `hash`: the deployment was sent, but isn't verified (SAFE_UNVERIFIED).
       const sent = typeof err.hash === 'string' ? { hash: err.hash } : {};
-      return { success: false, error: err.message, code, ...sent, ...feeAsk(err), ...coreFeeAsk(err) };
+      return { success: false, error: err.message, code, ...sent };
     }
   });
 
@@ -788,7 +769,7 @@ function registerWalletIpc() {
       // The identity core's errors carry their own code (`vault_locked`);
       // the renderer's contract is VAULT_LOCKED.
       const code = isVaultLockedError(err) ? 'VAULT_LOCKED' : err.code;
-      return { success: false, error: err.message, code, ...feeAsk(err) };
+      return { success: false, error: err.message, code };
     }
   };
 

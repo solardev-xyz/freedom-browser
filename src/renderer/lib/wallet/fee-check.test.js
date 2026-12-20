@@ -205,49 +205,6 @@ test('an answer for an earlier transaction is dropped, and reset clears everythi
   expect(Object.values(elements).filter(shown)).toEqual([]);
 });
 
-test('a verdict in lines: the most it can cost, then how it compares', () => {
-  expect(feeCheck.describeFeeCheck(VERDICT, 'xDAI')).toEqual([
-    'Up to 0.001050001 xDAI',
-    "About 1.2× today's network fee",
-  ]);
-  expect(feeCheck.describeFeeCheck({ ...VERDICT, comparable: false, ratio: null }, 'xDAI')).toEqual(
-    ['Up to 0.001050001 xDAI', "Couldn't compare this fee with today's network fee"]
-  );
-  expect(feeCheck.describeFeeCheck({ ...VERDICT, ratio: '20', above: true }, 'xDAI')).toEqual([
-    'Up to 0.001050001 xDAI',
-    "This network fee is 20× today's network fee",
-  ]);
-  expect(feeCheck.describeFeeCheck(null)).toEqual([]);
-});
-
-// A Safe's execution or activation that main stopped for its fee: the user
-// confirms exactly the transaction main offered, and main takes back that
-// fee with the confirmation.
-describe("confirming a Safe executor's fee the core stopped", () => {
-  const TO = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
-
-  beforeEach(() => {
-    window.wallet.confirmSigning = jest.fn(async () => ({ success: true, token: 'token-1' }));
-  });
-
-  // freedom-core design 0016, SAFE-3 (the plan's point 8): the identity
-  // core's offer is the ask main holds; the press answers that ask's ID,
-  // and main asks the fee in the approvals panel (twice above the
-  // threshold) before it sends `fee_ack`. Nothing is minted for it.
-  test("the core's offer is confirmed by its ask's ID: no executor-send token minted", async () => {
-    const offer = { feeAskId: 'ask-1', safeIndex: 5, executorIndex: 0, chainId: 100, to: TO, value: '0' };
-    await expect(feeCheck.confirmOfferedFee(offer, { ...VERDICT, above: true })).resolves.toEqual({ feeAskId: 'ask-1' });
-    expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
-  });
-
-  test('an offer without an ask is refused, nothing minted: the executor-send token is the core\'s alone', async () => {
-    const legacy = { executorIndex: 0, chainId: 100, to: TO, value: '0', data: '0x6a761202', gasLimit: '150000', gasPrice: '5' };
-    await expect(feeCheck.confirmOfferedFee(legacy, VERDICT)).rejects.toThrow('This fee was not offered for confirmation');
-    await expect(feeCheck.confirmOfferedFee({ ...legacy, feeAck: true }, VERDICT)).rejects.toThrow();
-    expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
-  });
-});
-
 // A site's "Always allow" sends only a fee the check lets through: the
 // identity core asks about the rest (`fee_check`), and the note under the
 // box says why it still asks.

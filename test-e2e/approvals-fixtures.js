@@ -130,6 +130,31 @@ async function approvalsPage(electronApp) {
   return found;
 }
 
+/**
+ * A Safe's activation (or speed-up) asked in the panel (freedom-core design
+ * 0016, SAFE-3, `wallet.safe_activate`): approved, and approved again while
+ * main asks again for a fee above the threshold, until it no longer shows.
+ */
+async function approveActivation(electronApp, { heading = 'Activate account', timeout = 60_000 } = {}) {
+  const id = await chromeWindowId(electronApp);
+  const panel = await approvalsPage(electronApp);
+  await expect(panel.locator('#heading')).toHaveText(heading, { timeout });
+  for (let i = 0; i < 3; i += 1) {
+    const handle = await decideInPanel(electronApp, { panel, windowId: id });
+    // Asked again (a fee above the threshold) under a new handle; or gone.
+    const next = await expect
+      .poll(async () => {
+        const shown = (await approvalsState(electronApp))[id]?.shown ?? null;
+        return shown !== handle;
+      }, { timeout: 15_000 })
+      .toBe(true)
+      .then(() => true, () => false);
+    if (!next) return;
+    const shown = (await approvalsState(electronApp))[id]?.shown ?? null;
+    if (!shown || (await panel.locator('#heading').textContent()) !== heading) return;
+  }
+}
+
 /** Open a new tab on `url` and wait until `ready` holds in it; returns its guest id. */
 async function openTab(electronApp, win, url, ready = 'window.__ready === true') {
   const before = await activeGuestId(win);
@@ -353,6 +378,7 @@ module.exports = {
   pageTrace,
   chromeWindowId,
   approvalsPage,
+  approveActivation,
   openTab,
   reportCount,
   nextReport,

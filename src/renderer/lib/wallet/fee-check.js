@@ -17,9 +17,8 @@
  * fee main answers FEE_CHECK_ASK_AGAIN for shows its new verdict.
  *
  * A Safe's execution or activation that the identity core stopped for its
- * executor's fee (FEE_CHECK_NEEDS_CONFIRMATION) is shown on the signing
- * board or the account card (describeFeeCheck), and its confirmation, the
- * ask's ID (confirmOfferedFee), is asked in the approvals panel.
+ * executor's fee is asked in the approvals panel by main, with the core's
+ * verdict.
  */
 
 /** Main's answer when a fee is newly above the threshold at the press. */
@@ -27,10 +26,6 @@ export const FEE_CHECK_ASK_AGAIN = 'FEE_CHECK_ASK_AGAIN';
 
 /** Main's answer when an auto-approved send's fee needs the user. */
 export const FEE_CHECK_NOT_AUTO_APPROVED = 'FEE_CHECK_NOT_AUTO_APPROVED';
-
-/** Main's answer when a transaction it sends on its own (a Safe's
- * execution or activation) needs the user to confirm its fee. */
-export const FEE_CHECK_NEEDS_CONFIRMATION = 'FEE_CHECK_NEEDS_CONFIRMATION';
 
 /** Main's answer to a send whose fee wasn't shown: nothing was signed. */
 export const FEE_NOT_SHOWN = 'FEE_NOT_SHOWN';
@@ -44,9 +39,6 @@ export const FEE_CHECK = Object.freeze({
       : `About ${ratio}× today's network fee`,
   notCompared: "Couldn't compare this fee with today's network fee",
   above: (ratio) => `This network fee is ${ratio}× today's network fee.`,
-  confirmFee: 'Confirm the network fee',
-  confirmExecute: 'Confirm fee and execute',
-  confirmActivate: 'Confirm fee and activate',
   feeUnknown: "Couldn't get the network fee",
   retry: 'Try again',
   alwaysAllowOneSource:
@@ -67,35 +59,6 @@ export function alwaysAllowWaits(verdict) {
   if (!verdict || verdict.autoApprove || verdict.above) return null;
   if (!verdict.comparable) return FEE_CHECK.alwaysAllowNotCompared;
   return verdict.oneEndpoint ? FEE_CHECK.alwaysAllowOneSource : null;
-}
-
-/**
- * A verdict in lines of text: the most the transaction can cost, then how
- * its fee compares with today's network fee (or that it couldn't be
- * compared, or the warning above the threshold).
- */
-export function describeFeeCheck(verdict, symbol = 'ETH') {
-  if (!verdict) return [];
-  const lines = [];
-  if (verdict.maxCost) lines.push(FEE_CHECK.upTo(formatMaxCost(verdict.maxCost), symbol));
-  if (!verdict.comparable) lines.push(FEE_CHECK.notCompared);
-  else if (verdict.above) lines.push(FEE_CHECK.above(verdict.ratio).replace(/\.$/, ''));
-  else lines.push(FEE_CHECK.compared(verdict.ratio, verdict.oneEndpoint));
-  return lines;
-}
-
-/**
- * The user's confirmation of a Safe executor's fee the identity core's check
- * stopped (FEE_CHECK_NEEDS_CONFIRMATION; freedom-core design 0016, SAFE-3):
- * the offer is the core's, held by main as an ask (`feeAskId`), confirmed by
- * that ask's ID, `{ feeAskId }`, which main takes only for the ask it holds,
- * shown on this screen, and then asks in the approvals panel, twice for a
- * fee above the threshold. No token is minted for it. Throws for an offer
- * without an ask.
- */
-export async function confirmOfferedFee(offer) {
-  if (typeof offer?.feeAskId !== 'string') throw new Error('This fee was not offered for confirmation');
-  return { feeAskId: offer.feeAskId };
 }
 
 /** An amount of wei in whole units, rounded up at 9 decimals (a gwei):

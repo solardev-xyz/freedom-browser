@@ -1256,6 +1256,38 @@
   });
 
 
+  // A Safe's activation, or its speed-up, asked every time (SAFE-3): the
+  // account that pays, the multi-owner account it activates, and the fee,
+  // the core's verdict (`feeCheck`, asked again above the threshold) or its
+  // transaction's own (`fee`).
+  const walletSafeActivate = Object.freeze({
+    schema: record({
+      account: WALLET_ACCOUNT,
+      chain: SEND_CHAIN,
+      safe: text(42, { pattern: ADDRESS }),
+      fee: WALLET_FEE,
+      feeCheck: nullable(FEE_CHECK),
+      feeAskAgain: boolean(),
+      speedUp: boolean(),
+    }),
+    heading: (view) => (view.speedUp ? 'Speed up activation' : 'Activate account'),
+    approve: (view) => (view.feeAskAgain ? 'Send anyway' : view.speedUp ? 'Speed up' : 'Activate'),
+    render(view, ui, body) {
+      body.append(
+        ui.note(
+          view.speedUp
+            ? 'The activation signed again with a higher fee. Only one of the two can go through.'
+            : 'An owner account pays the network fee to activate your multi-owner account'
+        ),
+        ui.own('Paid by', walletAccountText(view.account)),
+        ui.own('Multi-owner account', view.safe),
+        ui.own('Network', chainText(view.chain))
+      );
+      feeLines(ui, body, view);
+      return { choices: noChoices };
+    },
+  });
+
   // --- x402 (APS-5): a 402's payment, as main holds it. The seller's entry
   // (its scheme, network, asset, amount and recipient) and the paid URL are
   // the server's choice, shown as a page's; the site key, the chain and the
@@ -1597,6 +1629,7 @@
     'wallet.intent_replace': walletIntentReplace,
     'wallet.intent_close': walletIntentClose,
     'wallet.executor_send': walletExecutorSend,
+    'wallet.safe_activate': walletSafeActivate,
     'wallet.x402_payment': walletX402Payment,
     'wallet.sign_in': walletSignIn,
     // The Safe signing boards (APS-3b), and the vault unlock a wallet board's

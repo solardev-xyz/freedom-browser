@@ -24,10 +24,9 @@
  * its owners can change elsewhere: only an unchanged setup keeps its card
  * away and Send available; anything else (a failed check too) shows why,
  * with Try again, and blocks Send (wallet-utils.js `setSafeSetupUnsettled`)
- * until a check finds it unchanged. The core judges the activation's fee
- * itself: main's answer carries the ID of the ask main holds (`feeAskId`),
- * which the card's confirmation returns, with no token, and the approvals
- * document then asks it, twice for a fee above the threshold.
+ * until a check finds it unchanged. Activate asks main, which asks in the
+ * window's approvals panel every time: the core judges the activation's
+ * fee, and the panel shows it, twice for a fee above the threshold.
  */
 
 import { walletState } from './wallet-state.js';
@@ -42,12 +41,6 @@ import {
 } from './wallet-utils.js';
 import { updateSendAvailability } from './send.js';
 import { showVaultUnlock } from './vault-unlock.js';
-import {
-  FEE_CHECK,
-  FEE_CHECK_NEEDS_CONFIRMATION,
-  confirmOfferedFee,
-  describeFeeCheck,
-} from './fee-check.js';
 
 /** The core's activation check that no verified source confirmed (design
  * 0016, Chain reads: `isDeployedOnChain`'s text). */
@@ -315,57 +308,7 @@ function renderStatus(status, index) {
     ?.addEventListener('click', () => handleActivate());
 }
 
-/**
- * The executor's activation fee, stopped by the fee check (design 0005,
- * A): shown, and signed only once the user confirms it here and in the
- * approvals panel.
- */
-function renderFeeAsk(walletIndex, ask) {
-  const lines = describeFeeCheck(ask.feeCheck, 'xDAI');
-  const confirm = FEE_CHECK.confirmActivate;
-  render(`
-    <div class="safe-status-text">
-      <strong>${escapeHtml(FEE_CHECK.confirmFee)}.</strong>
-      ${lines.map((line) => `${escapeHtml(line)}.`).join(' ')}
-    </div>
-    <button type="button" class="safe-status-btn primary" id="safe-status-confirm-fee">${escapeHtml(confirm)}</button>
-    <button type="button" class="safe-status-btn" id="safe-status-cancel-fee">Cancel</button>
-    <div class="unlock-error hidden" id="safe-status-error"></div>
-  `);
-  document
-    .getElementById('safe-status-confirm-fee')
-    ?.addEventListener('click', () => confirmActivationFee(walletIndex, ask));
-  document
-    .getElementById('safe-status-cancel-fee')
-    ?.addEventListener('click', () => refreshSafeStatusCard());
-}
-
-async function confirmActivationFee(walletIndex, ask) {
-  // Another account since the fee was shown: its card is shown instead.
-  if (walletRecord()?.index !== walletIndex) return refreshSafeStatusCard();
-  const button = document.getElementById('safe-status-confirm-fee');
-  if (button) {
-    button.disabled = true;
-    button.textContent = 'Activating…';
-  }
-  // The core's fee: the ID of the ask main holds goes back, and main checks
-  // it before the core sends the transaction it offered.
-  let confirmed;
-  try {
-    confirmed = await confirmOfferedFee(ask);
-  } catch (err) {
-    await refreshSafeStatusCard();
-    showInlineError(document.getElementById('safe-status-error'), err?.message);
-    return;
-  }
-  return handleActivate(confirmed);
-}
-
-/**
- * `options`: `{ feeAskId }`, the ask whose fee the card confirmed
- * (confirmActivationFee).
- */
-async function handleActivate(options) {
+async function handleActivate() {
   const wallet = walletRecord();
   if (!wallet) return;
 
@@ -375,20 +318,9 @@ async function handleActivate(options) {
     button.textContent = 'Activating…';
   }
 
-  const result = await (options
-    ? window.wallet.activateSafe(wallet.index, options)
-    : window.wallet.activateSafe(wallet.index));
-
-  // The core's fee: the card shows it, and its confirmation goes on to the
-  // approvals panel. Nothing signed yet.
-  if (
-    !result.success &&
-    result.code === FEE_CHECK_NEEDS_CONFIRMATION &&
-    typeof result.feeAskId === 'string'
-  ) {
-    renderFeeAsk(wallet.index, { feeCheck: result.feeCheck, feeAskId: result.feeAskId });
-    return;
-  }
+  // Main asks in the approvals panel: the activation and its fee are
+  // decided there.
+  const result = await window.wallet.activateSafe(wallet.index);
 
   // Deployment is signed by the executor's vault key: a locked vault is
   // a step in the flow, not a failure — walk the user through the
@@ -419,6 +351,8 @@ async function handleActivate(options) {
   await refreshSafeStatusCard(); // re-render first, then surface errors on it
   // Every card state of a not-deployed Safe has the error slot. An account
   // switch meanwhile shows another account's card: this error isn't its.
+  // Rejected in the panel: the user's own choice, nothing to say.
+  if (!result.success && result.code === 'USER_REJECTED') return;
   if (!result.success && result.code !== 'VAULT_LOCKED' && walletRecord()?.index === wallet.index) {
     console.error('[SafeStatus] Activation failed:', result.error);
     // NEEDS_FUNDS that re-rendered as the fund card already says it; any

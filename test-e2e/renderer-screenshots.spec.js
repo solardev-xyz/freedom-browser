@@ -430,10 +430,6 @@ test.describe('renderer screenshots', () => {
 
         await recipes.dappPermissions(ctx);
         await shot('23-dapp-permissions');
-        // A Safe's activation, stopped for its fee (design 0005, A): the
-        // card shows it, and the approvals panel asks.
-        await recipes.safeActivateFee(ctx);
-        await shot('29-safe-activate-fee');
         surfaces.tookEverySurface();
       });
 

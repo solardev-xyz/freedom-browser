@@ -157,7 +157,7 @@ const FOREGROUND_KEYS = new Set(['guest']);
 const PASSWORD_KEYS = new Set(['password']);
 // The wallet's own prompts (APS-3): the window's, not a page's. From
 // APS-3b, its Safe board and the vault unlock a board's step needs; from
-// APS-5, x402's payment.
+// APS-5, x402's payment; and a Safe's activation (SAFE-3).
 const WALLET_PROMPT_KINDS = new Set([
   'wallet.send',
   'wallet.safe_send',
@@ -165,6 +165,7 @@ const WALLET_PROMPT_KINDS = new Set([
   'wallet.intent_replace',
   'wallet.intent_close',
   'wallet.executor_send',
+  'wallet.safe_activate',
   'wallet.safe_board',
   'wallet.vault_unlock',
   'wallet.x402_payment',

@@ -347,6 +347,28 @@ async function resendHeldIntent(intentId, authorization) {
   }
 }
 
+/**
+ * A held payment sent again on main's own step (a held Safe activation
+ * retried, safe/core-accounts.js): the same `intent-resend` prompt and
+ * confirmation the held-payments list asks for, in the approvals panel of
+ * the asking chrome's window (`sender`), the token minted on its approval
+ * and spent as the resend goes (`resendHeldIntent`). A rejection throws,
+ * its code kept, and nothing is sent.
+ */
+async function resendWithApproval(intentId, { sender = null } = {}) {
+  const store = getIntentStore();
+  await store.ready;
+  const payload = resendBinding(await heldView(store, intentId));
+  const { issueConfirmation } = require('./signing-confirmation');
+  const outcome = await require('../approvals/wallet-approvals')
+    .getWalletApprovals()
+    .confirm({ sender, kind: CONFIRM_KINDS.INTENT_RESEND, index: null, payload, feeChecked: false }, () =>
+      issueConfirmation(CONFIRM_KINDS.INTENT_RESEND, null, payload)
+    );
+  if (!outcome?.approved) throw codedError(outcome?.error ?? 'User rejected the request', outcome?.code);
+  return resendHeldIntent(intentId, { confirmation: outcome.token });
+}
+
 // What an intent-replace confirmation binds: the payment from main's
 // record, the fees as submitted.
 function replaceBinding(view, fees) {
@@ -552,5 +574,6 @@ module.exports = {
   replaceBinding,
   replacementOffer,
   resendBinding,
+  resendWithApproval,
   waitingIntents,
 };
