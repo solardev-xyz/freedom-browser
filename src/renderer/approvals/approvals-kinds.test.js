@@ -353,6 +353,8 @@ describe('every view main builds fits its kind\'s schema', () => {
         'test.prompt',
         'vault.unlock',
         'wallet.executor_send',
+        'wallet.safe_activate',
+        'wallet.account_remove',
         'wallet.intent_close',
         'wallet.intent_replace',
         'wallet.intent_resend',
@@ -466,6 +468,111 @@ describe('what each template shows and sends', () => {
     expect(text).toContain("The site also sent this field, which isn't signed");
     expect(text).toContain('This data is for chain 100, but the site is on Ethereum (chain 1).');
     expect(text).toContain('This data names no chain.');
+  });
+
+  // The panel turns main's hex back into what it shows (freedom-core #88):
+  // text only when the bytes are well-formed UTF-8, hex otherwise; hex that
+  // isn't whole bytes is off the schema.
+  test('eth.sign: a message is text only when its bytes are well-formed UTF-8; its hex must be whole bytes', () => {
+    const personal = (hex) => ({ ...VIEWS['eth.sign:personal'], message: { hex, rawHash: false } });
+    expect(render('eth.sign', personal('0x68c3a9')).body.textContent).toContain('hé');
+    // An empty message: valid, shown as (empty) text, not as bytes.
+    expect(checkMessage(message('eth.sign', personal('0x'))).valid).toBe(true);
+    const empty = render('eth.sign', personal('0x')).body.textContent;
+    expect(empty).toContain('Text');
+    expect(empty).not.toContain('Bytes');
+    for (const hex of ['0xfffefd00', '0xc3']) {
+      const shown = render('eth.sign', personal(hex)).body.textContent;
+      expect(shown).toContain(hex);
+      expect(shown).toContain('Bytes');
+    }
+    for (const bad of ['0x0', '0x41zz42', 'ab']) {
+      expect(checkMessage(message('eth.sign', personal(bad))).valid).toBe(false);
+    }
+    expect(checkMessage(message('eth.sign', personal('0xABcd'))).valid).toBe(true);
+  });
+
+  // Every value of the core's view whole: structs and arrays nested, empty
+  // ones said so, the domain first and its chainId in decimal.
+  test('eth.sign: typed data nests arrays and structs, says what is empty, and shows a chainId past 2^53 exactly', () => {
+    const typedOf = (view, warnings = []) => ({
+      ...VIEWS['eth.sign:typed'],
+      typedData: { ...VIEWS['eth.sign:typed'].typedData, view, warnings },
+    });
+    const nested = {
+      types: {
+        EIP712Domain: [
+          { name: 'name', type: 'string' },
+          { name: 'chainId', type: 'uint256' },
+          { name: 'salt', type: 'bytes32' },
+        ],
+        Item: [{ name: 'id', type: 'uint32' }, { name: 'tags', type: 'string[]' }],
+        E: [],
+        M: [
+          { name: 'items', type: 'Item[]' },
+          { name: 'nested', type: 'uint256[][]' },
+          { name: 'none', type: 'address[]' },
+          { name: 'empty', type: 'E' },
+          { name: 'flag', type: 'bool' },
+          { name: 'raw', type: 'bytes' },
+        ],
+      },
+      domain: { name: 'Arr', chainId: '0x20000000000000', salt: '0x' + '11'.repeat(32) },
+      primary_type: 'M',
+      message: {
+        items: [{ id: '1', tags: ['a', 'b'] }, { id: '2', tags: [] }],
+        nested: [['1'], [], ['2', '3']],
+        none: [],
+        empty: {},
+        flag: false,
+        raw: '0xabcd',
+      },
+      ignored: [],
+      named_type: 'match',
+      chain: 'match',
+    };
+    expect(render('eth.sign', typedOf(nested)).body.textContent).toContain(
+      [
+        'Domain:',
+        '  name: Arr',
+        '  chainId: 9007199254740992',
+        `  salt: 0x${'11'.repeat(32)}`,
+        '',
+        'M:',
+        '  items (Item[]):',
+        '    [0]:',
+        '      id: 1',
+        '      tags (string[]):',
+        '        [0]: a',
+        '        [1]: b',
+        '    [1]:',
+        '      id: 2',
+        '      tags (string[]): (empty)',
+        '  nested (uint256[][]):',
+        '    [0]:',
+        '      [0]: 1',
+        '    [1]: (empty)',
+        '    [2]:',
+        '      [0]: 2',
+        '      [1]: 3',
+        '  none (address[]): (empty)',
+        '  empty (E):',
+        '    (no fields)',
+        '  flag: false',
+        '  raw: 0xabcd',
+      ].join('\n')
+    );
+    // 2^53 + 1, which a Number can't hold: its exact digits, never 2^53.
+    const past = render('eth.sign', typedOf({ ...nested, domain: { ...nested.domain, chainId: '0x20000000000001' } })).body.textContent;
+    expect(past).toContain('  chainId: 9007199254740993\n');
+    expect(past).not.toContain('9007199254740992');
+    // An empty domain and a struct with no fields.
+    const bare = { ...nested, types: { EIP712Domain: [], M: [] }, domain: {}, message: {} };
+    expect(render('eth.sign', typedOf(bare)).body.textContent).toContain('Domain:\n  (empty)\n\nM:\n  (no fields)');
+    // A warning the panel doesn't know shows nothing; a chain with no name is its id.
+    const unnamed = render('eth.sign', { ...typedOf({ ...nested, domain: { chainId: '0x9' } }, ['chain-mismatch', 'unknown']), chains: {} });
+    expect(unnamed.body.textContent).toContain(`This data is for chain 9, but the site is on`);
+    expect(unnamed.body.textContent).not.toContain('unknown');
   });
 
   // A named primaryType is the type signed, or refused (cored 0.40.0,
@@ -884,10 +991,18 @@ describe('the wallet\'s own kinds', () => {
   const WALLET = {
     'wallet.send': { account: ACCOUNT, chain: GNOSIS, tx: { to: TO, value: '0', data: hostileData }, transfer: null, fee: FEE, feeCheck: VERDICT, feeAskAgain: false },
     'wallet.safe_send': { account: { index: 1000, name: 'Team Safe', address: SAFE, type: 'safe' }, chain: GNOSIS, tx: { to: TO, value: '5', data: '0x' }, transfer: null },
-    'wallet.intent_resend': { account: ACCOUNT, chain: GNOSIS, nonce: 7, hash: HASH, replaced: null },
+    'wallet.intent_resend': { account: ACCOUNT, chain: GNOSIS, nonce: 7, hash: HASH, replaced: null, safe: null, fee: null },
     'wallet.intent_replace': { account: { ...ACCOUNT, type: 'ledger' }, chain: GNOSIS, nonce: 7, tx: { to: TO, value: '0', data: '0x' }, transfer: null, fee: { gasLimit: '21000', gasPrice: '3' }, feeCheck: null, feeAskAgain: false },
     'wallet.intent_close': { account: { index: null, name: '', address: TO, type: 'unknown' }, chain: GNOSIS, nonce: 7, hashes: [HASH, HASH] },
     'wallet.executor_send': { account: ACCOUNT, chain: GNOSIS, tx: { to: SAFE, value: '0', data: '0x6a761202' }, fee: { gasLimit: '90000', gasPrice: '2000000000' }, feeCheck: VERDICT, feeAskAgain: true },
+    'wallet.safe_activate': { account: ACCOUNT, chain: GNOSIS, safe: SAFE, fee: { gasLimit: '300000', gasPrice: '2000000000' }, feeCheck: null, feeAskAgain: false, speedUp: false },
+    'wallet.account_remove': {
+      account: { index: 1000, name: 'Team Safe', address: SAFE, type: 'safe' },
+      recovery: 'safe',
+      path: null,
+      safe: { chain: GNOSIS, owners: [ACCOUNT, { index: null, name: '', address: null, type: 'unknown' }], threshold: 2 },
+      held: { payments: 0, activation: false, executions: 0 },
+    },
   };
 
   test.each(Object.keys(WALLET))('%s fits its schema, and its page-free fields render as text', (kind) => {
@@ -907,6 +1022,63 @@ describe('the wallet\'s own kinds', () => {
     expect(render('wallet.send', { ...WALLET['wallet.send'], feeAskAgain: true }).approve).toBe('Send anyway');
     expect(render('wallet.executor_send', WALLET['wallet.executor_send']).approve).toBe('Send anyway');
     expect(render('wallet.executor_send', { ...WALLET['wallet.executor_send'], feeAskAgain: false }).approve).toBe('Confirm fee and execute');
+  });
+
+  // SAFE-3: a Safe's activation asks every time, its fee the transaction's
+  // own when the core's check passed it, or the core's verdict, asked again
+  // above the threshold; a speed-up says it replaces the one sent.
+  test('an activation shows who pays, the account it activates and its fee; a speed-up and a second press say so', () => {
+    const plain = render('wallet.safe_activate', WALLET['wallet.safe_activate']);
+    expect([plain.heading, plain.approve]).toEqual(['Activate account', 'Activate']);
+    expect(plain.body.textContent).toContain(SAFE);
+    expect(plain.body.textContent).toContain('Up to 0.0006 xDAI');
+    expect(plain.body.textContent).not.toContain('today');
+    const asked = { ...WALLET['wallet.safe_activate'], fee: null, feeCheck: VERDICT };
+    expect(checkMessage(message('wallet.safe_activate', asked)).valid).toBe(true);
+    expect(render('wallet.safe_activate', asked).body.textContent).toContain("This network fee is 4.5× today's network fee.");
+    expect(render('wallet.safe_activate', { ...asked, feeAskAgain: true }).approve).toBe('Send anyway');
+    const faster = render('wallet.safe_activate', { ...WALLET['wallet.safe_activate'], speedUp: true });
+    expect([faster.heading, faster.approve]).toEqual(['Speed up activation', 'Speed up']);
+    expect(faster.body.textContent).toContain('Only one of the two can go through');
+    // Not an address, or a field it doesn't have: off its schema.
+    expect(checkMessage(message('wallet.safe_activate', { ...WALLET['wallet.safe_activate'], safe: 'Team Safe' })).valid).toBe(false);
+    expect(checkMessage(message('wallet.safe_activate', { ...WALLET['wallet.safe_activate'], tx: { to: SAFE } })).valid).toBe(false);
+  });
+
+  // Codex rounds 3 and 4 on #1563: a removal says what adds the account
+  // back, by its kind, and what of it is still held in Held payments.
+  test("a Safe's removal shows the account, its owners and how many sign, and says what the phrase can't restore", () => {
+    const shown = render('wallet.account_remove', WALLET['wallet.account_remove']);
+    expect([shown.heading, shown.approve]).toEqual(['Remove multi-owner account?', 'Remove']);
+    const text = shown.body.textContent;
+    expect(text).toContain(SAFE);
+    expect(text).toContain('2 of 2');
+    expect(text).toContain('An account not in this wallet');
+    expect(text).toContain("Your recovery phrase alone can't add this account back");
+    expect(text).toContain('export your account list first');
+    expect(text).not.toContain('Held payments');
+    const held = render('wallet.account_remove', { ...WALLET['wallet.account_remove'], held: { payments: 0, activation: true, executions: 2 } }).body.textContent;
+    // Recorded, sent or not: never "was sent" (Codex round 5 on #1563).
+    expect(held).toContain("This account's activation is still recorded in Payments waiting. Removing the account doesn't cancel it");
+    expect(held).toContain('2 transactions of this account are still recorded in Payments waiting');
+    expect(held).not.toMatch(/was sent|were sent/);
+    expect(checkMessage(message('wallet.account_remove', { ...WALLET['wallet.account_remove'], safe: { ...WALLET['wallet.account_remove'].safe, threshold: 0 } })).valid).toBe(false);
+    expect(checkMessage(message('wallet.account_remove', { ...WALLET['wallet.account_remove'], salt: '1' })).valid).toBe(false);
+  });
+
+  test.each([
+    ['phrase', null, 'from your recovery phrase. Its name'],
+    ['path', "m/44'/60'/0'/0/9", "at the derivation path m/44'/60'/0'/0/9"],
+    ['ledger', null, 'from your Ledger'],
+    ['phone', null, 'by connecting your phone'],
+  ])('a %s account says what adds it back; its held payments are said', (recovery, path, says) => {
+    const view = { account: ACCOUNT, recovery, path, safe: null, held: { payments: 1, activation: false, executions: 0 } };
+    expect(checkMessage(message('wallet.account_remove', view)).valid).toBe(true);
+    const shown = render('wallet.account_remove', view);
+    expect(shown.heading).toBe('Remove account?');
+    expect(shown.body.textContent).toContain(says);
+    expect(shown.body.textContent).toContain("A payment from this account is still in Payments waiting. Removing the account doesn't cancel it");
+    expect(shown.body.textContent).not.toMatch(/mnemonic/i);
   });
 
   test('a token transfer is read from the data; an account not in the wallet says so; a device says where to confirm', () => {
@@ -930,6 +1102,21 @@ describe('the wallet\'s own kinds', () => {
     expect(again.body.textContent).toContain(before);
     expect(again.body.textContent).toContain(HASH);
     expect(again.approve).toBe('Send again');
+  });
+
+  // Codex round 3 on #1563: a held activation's (or execution's) resend
+  // names the multi-owner account it is for and the most its signed
+  // transaction can cost, from the journal's entry for that hash.
+  test("a held activation's resend names its Safe and its fee; neither is required", () => {
+    const view = { ...WALLET['wallet.intent_resend'], safe: SAFE, fee: { gasLimit: '300000', maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000' } };
+    expect(checkMessage(message('wallet.intent_resend', view)).valid).toBe(true);
+    const shown = render('wallet.intent_resend', view).body.textContent;
+    expect(shown).toContain(SAFE);
+    expect(shown).toContain('Up to 0.0006 xDAI');
+    const plain = render('wallet.intent_resend', WALLET['wallet.intent_resend']).body.textContent;
+    expect(plain).not.toContain('Multi-owner account');
+    expect(plain).not.toContain('Network fee');
+    expect(checkMessage(message('wallet.intent_resend', { ...view, safe: 'Team Safe' })).valid).toBe(false);
   });
 
   // Codex, #1210: the wallet's own decision is answered once its token is

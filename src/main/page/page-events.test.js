@@ -5,6 +5,7 @@
 // name-keyed document an accountsChanged only once its name answers its
 // IPNS key again.
 
+const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const { EventEmitter } = require('events');
 const { createPageDocuments } = require('./page-documents');
 const { createPageRequests } = require('./page-requests');
@@ -143,6 +144,7 @@ function setup() {
     clearTimer: () => {},
     chromeWindowOf: (contents) => (contents?.id >= 500 ? contents.id - 500 : null),
     sendToWindow: () => {},
+    approvals: pageApprovals(() => {}),
     watchWindow: () => {},
   });
   const wallets = [

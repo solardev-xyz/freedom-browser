@@ -57,21 +57,20 @@
  * a guest it hosts.
  *
  * A dispatcher that needs the user opens a prompt (`context.prompt`, PRQ-4):
- * a handle main issues, held and shown per window by `page-prompts.js`,
- * which the chrome renders and answers with `page:decide`. The chrome
- * reports the guest in front with `page:foreground`. One wallet prompt is
+ * a handle main issues, held and shown per window by `page-prompts.js`, in
+ * the window's approvals document, which answers it (`decideInWindow`). The
+ * chrome reports the guest in front with `page:foreground`. One wallet prompt is
  * pending per document at a time; a second request gets `-32002`. The
  * prompt carries main's `site`, the request's attested key, and whatever the
  * user decides, the dispatcher acts on its own record.
  *
- * With the approvals document on (APS-1, APS-2; the default, `FREEDOM_APPROVALS_DOCUMENT=0` its rollback,
- * `approvals/approvals-document.js`), `page:prompt`, `page:prompt-hidden`
- * and `page:prompt-closed` go to the window's approvals document instead,
- * the chrome keeps `page:prompt-pending` and `page:prompt-closed` for its
- * badges and count, and the chrome's `page:decide` is refused: a decision
- * counts only from the window's own approvals document (`decideInWindow`),
- * the Safe signing boards' too, which main runs there (APS-3b,
- * `approvals/safe-boards.js`).
+ * The approvals document (APS-1, APS-2, `approvals/approvals-document.js`)
+ * gets `page:prompt`, `page:prompt-hidden`, `page:prompt-closed` and
+ * `page:prompt-waiting`; the chrome gets `page:prompt-pending` and
+ * `page:prompt-closed` for its badges and count, and decides nothing: a
+ * decision counts only from the window's own approvals document
+ * (`decideInWindow`), the Safe signing boards' too, which main runs there
+ * (APS-3b, `approvals/safe-boards.js`).
  *
  * A record prompts one prompt at a time, and may prompt again once its
  * prompt is decided (PRQ-5: a vault unlock and then the signature, a Safe's
@@ -96,10 +95,9 @@
  * Ledger backend, the device step of an approved request (a page's
  * signature or send from a Ledger account, `page-devices.js`,
  * `page-core-sends.js`) says so (`context.deviceWait()`) as it starts; main
- * then tells the surface that decided it (`page:prompt-waiting { handle }`,
- * the window's approvals document, or with it off the chrome) that Reject
- * still reaches it. The surface's Reject (`page:cancel { handle }`, or the
- * document's `approvals:cancel`, `cancelInWindow`) answers the request
+ * then tells the window's approvals document, which decided it
+ * (`page:prompt-waiting { handle }`), that Reject still reaches it. Its
+ * Reject (`approvals:cancel`, `cancelInWindow`) answers the request
  * rejected (4001) at once, which aborts the record's `signal`, the device
  * step's: main cancels the core's `sign.*` and the relay lets go of the
  * device. Before the step says so, nothing is cancellable and the surface
@@ -159,7 +157,7 @@ const FOREGROUND_KEYS = new Set(['guest']);
 const PASSWORD_KEYS = new Set(['password']);
 // The wallet's own prompts (APS-3): the window's, not a page's. From
 // APS-3b, its Safe board and the vault unlock a board's step needs; from
-// APS-5, x402's payment.
+// APS-5, x402's payment; a Safe's activation (SAFE-3); and an account's removal.
 const WALLET_PROMPT_KINDS = new Set([
   'wallet.send',
   'wallet.safe_send',
@@ -167,6 +165,8 @@ const WALLET_PROMPT_KINDS = new Set([
   'wallet.intent_replace',
   'wallet.intent_close',
   'wallet.executor_send',
+  'wallet.safe_activate',
+  'wallet.account_remove',
   'wallet.safe_board',
   'wallet.vault_unlock',
   'wallet.x402_payment',
@@ -325,10 +325,8 @@ function defaultWatchWindow(windowId, onClosed) {
  *   chrome window a sender is the chrome of.
  * @param {(windowId: number, channel: string, payload: object) => void} [options.sendToWindow]
  *   to a window's chrome.
- * @param {{send: (windowId: number, channel: string, payload: object) => void}|null} [options.approvals]
- *   the approvals documents (APS-1), when their flag is on: they get the
- *   prompts the chrome otherwise renders, and the chrome's decisions are
- *   refused.
+ * @param {{send: (windowId: number, channel: string, payload: object) => void}} options.approvals
+ *   the approvals documents (APS-1): they get the prompts and decide them.
  * @param {(password: string) => Promise<void>} [options.unlockVault] main's
  *   own unlock, for a `vault.unlock` decided in the approvals document
  *   (APS-2), which carries the password; throws when it is wrong.
@@ -353,7 +351,7 @@ function createPageRequests({
   chromeWindowOf = defaultChromeWindowOf,
   sendToWindow = defaultSendToWindow,
   watchWindow = defaultWatchWindow,
-  approvals = null,
+  approvals,
   unlockVault = async () => {
     throw new Error('no vault');
   },
@@ -363,6 +361,7 @@ function createPageRequests({
 } = {}) {
   let lastId = 0;
   const records = new Map(); // id -> record
+  if (typeof approvals?.send !== 'function') throw new Error('page-requests: the approvals documents are required');
   const byDocument = new Map(); // `${guest}:${navigation}` -> Set<record>
   const handles = new Map(); // handle -> record
   // A decided handle -> its record, while the record's device step can be
@@ -379,9 +378,8 @@ function createPageRequests({
     }
   };
 
-  // Where a prompt message goes: the chrome, or with the approvals
-  // document's flag on, the window's approvals document for what it shows,
-  // and the chrome for its badges and count.
+  // Where a prompt message goes: the window's approvals document for what it
+  // shows, and the chrome for its badges and count.
   const toChrome = (windowId, channel, payload) => {
     try {
       sendToWindow(windowId, channel, payload);
@@ -397,7 +395,6 @@ function createPageRequests({
     }
   };
   function sendPromptMessage(windowId, channel, payload) {
-    if (!approvals) return toChrome(windowId, channel, payload);
     if (channel === PROMPT_CHANNELS.PENDING) return toChrome(windowId, channel, payload);
     if (channel === PROMPT_CHANNELS.CLOSED) {
       toChrome(windowId, channel, payload);
@@ -719,10 +716,6 @@ function createPageRequests({
       openHandle: () => openHandle(record),
       markShown: () => markShown(record),
       prompt: (spec) => prompt(record, spec),
-      // Whether the window's approvals document decides (APS-2): a vault
-      // account's prompt then asks for the vault unlocked first, which the
-      // chrome's own screens did in place.
-      approvalsDocument: Boolean(approvals),
       // The identity core cancelled the prompt it asked for (design 0012,
       // APR-5): the record's open handle closes, cancelled, if its record
       // keeps that prompt id.
@@ -817,7 +810,7 @@ function createPageRequests({
    * open.
    */
   async function prompt(record, spec = {}) {
-    if (spec?.kind === 'vault.unlock' && approvals) return unlockPrompt(record, spec);
+    if (spec?.kind === 'vault.unlock') return unlockPrompt(record, spec);
     return promptOnce(record, spec);
   }
 
@@ -835,10 +828,9 @@ function createPageRequests({
     isPlainObject(raw) && Object.keys(raw).length === 1 && raw.touchId === true ? { touchId: true } : null;
 
   /**
-   * With the approvals document on (APS-2), a vault unlock takes the
-   * password in the document, and main unlocks with it: the dispatcher
-   * hears an approval only once the vault is open, with no choices, as the
-   * chrome's unlock gave it. A wrong password shows the prompt again,
+   * A vault unlock takes the password in the approvals document (APS-2),
+   * and main unlocks with it: the dispatcher hears an approval only once
+   * the vault is open, with no choices. A wrong password shows the prompt again,
    * saying so (`failed`). The password goes nowhere else.
    */
   function unlockPrompt(record, spec) {
@@ -859,10 +851,9 @@ function createPageRequests({
    * A window's own vault unlock (APS-3b): a step of the wallet's own Safe
    * board (`approvals/safe-boards.js`), which no page asked for. As a page's
    * unlock: the password in the document, main unlocking with it, and an
-   * approval only once the vault is open. Only with the approvals document on.
+   * approval only once the vault is open.
    */
   function walletUnlock(windowId, view = {}) {
-    if (!approvals) return Promise.resolve({ closed: CLOSED.CANCELLED });
     return unlockLoop(
       {
         id: null,
@@ -996,8 +987,8 @@ function createPageRequests({
    * The wallet's own prompt (design 0011, APS-3): a prompt of the window
    * itself, which no page asked for, shown in its approvals document when
    * nothing older is, whichever tab is in front. Settles with the decision,
-   * `{ approve, choices }`, or `{ closed: reason }`. Only with the
-   * approvals document on; it then decides alone.
+   * `{ approve, choices }`, or `{ closed: reason }`. The document decides
+   * it alone.
    *
    * It has no request to answer, so `released` says when what its decision
    * started is done (`wallet-approvals.js`: the token minted, or refused, or
@@ -1012,7 +1003,6 @@ function createPageRequests({
    * nothing opens.
    */
   function walletPrompt(windowId, { kind, view = {}, choices, released, holds } = {}) {
-    if (!approvals) return Promise.resolve({ closed: CLOSED.CANCELLED });
     if (!WALLET_PROMPT_KINDS.has(kind)) throw new Error(`page-requests: no wallet prompt of kind ${kind}`);
     if (!Number.isInteger(windowId) || !watch(windowId)) return Promise.resolve({ closed: CLOSED.CLOSED });
     const charge = prompts.admit(windowId, { view, holds });
@@ -1222,29 +1212,6 @@ function createPageRequests({
     if (walletOperations.get(record.key) === record) walletOperations.delete(record.key);
   }
 
-  /**
-   * `page:decide` from a chrome window: a decision for the handle that
-   * window shows at this moment, and for nothing else. Answers `{ ok: true }`
-   * once the request it decided has been answered (the dispatcher has acted
-   * on it: a grant written, or nothing), or why it was refused.
-   */
-  async function decide(event, payload) {
-    let windowId;
-    try {
-      windowId = chromeWindowOf(event?.sender);
-    } catch {
-      windowId = null;
-    }
-    if (!Number.isInteger(windowId)) return { ok: false, reason: 'not-a-window' };
-    // With the approvals document's flag on, only it decides (APS-1), the
-    // Safe boards included (APS-3b).
-    if (approvals) {
-      trace({ kind: 'decide', window: windowId, ok: false, reason: 'approvals-document' });
-      return { ok: false, reason: 'approvals-document' };
-    }
-    return decideIn(windowId, payload, 'chrome');
-  }
-
   // A decision is answered once the request it decided has been, or, for a
   // vault unlock, once its attempt is: its invocation, and the password its
   // payload carried, go no further than that.
@@ -1261,10 +1228,10 @@ function createPageRequests({
    * A decision from window `windowId`'s approvals document, which has
    * checked its sender and main's input delay
    * (`approvals/approvals-document.js`). It counts only for the handle that
-   * window shows at this moment, as the chrome's did.
+   * window shows at this moment.
    */
   function decideInWindow(windowId, payload) {
-    if (!approvals || !Number.isInteger(windowId)) return Promise.resolve({ ok: false, reason: 'not-a-window' });
+    if (!Number.isInteger(windowId)) return Promise.resolve({ ok: false, reason: 'not-a-window' });
     return decideIn(windowId, payload, 'approvals');
   }
 
@@ -1326,27 +1293,9 @@ function createPageRequests({
     return { ok: true, notice: require('../wallet/ledger/errors').ledgerCancelledNotice() };
   }
 
-  /**
-   * `page:cancel { handle }` from a chrome window, with the approvals
-   * document off: Reject while the Ledger waits, for a handle that window
-   * decided. With the document on, only the document's counts
-   * (`cancelInWindow`), as its decisions do.
-   */
-  function cancel(event, payload) {
-    let windowId;
-    try {
-      windowId = chromeWindowOf(event?.sender);
-    } catch {
-      windowId = null;
-    }
-    if (!Number.isInteger(windowId)) return { ok: false, reason: 'not-a-window' };
-    if (approvals) return { ok: false, reason: 'approvals-document' };
-    return cancelIn(windowId, payload, 'chrome');
-  }
-
   /** Reject while the Ledger waits, from window `windowId`'s approvals document. */
   function cancelInWindow(windowId, payload) {
-    if (!approvals || !Number.isInteger(windowId)) return { ok: false, reason: 'not-a-window' };
+    if (!Number.isInteger(windowId)) return { ok: false, reason: 'not-a-window' };
     return cancelIn(windowId, payload, 'approvals');
   }
 
@@ -1650,8 +1599,6 @@ function createPageRequests({
       if (typeof hooks.holdRequest === 'function') await hooks.holdRequest(payload);
       return request(event, payload);
     });
-    ipcMain.handle(CHANNELS.DECIDE, (event, payload) => decide(event, payload));
-    ipcMain.handle(CHANNELS.CANCEL, (event, payload) => cancel(event, payload));
     ipcMain.on(CHANNELS.FOREGROUND, (event, payload) => {
       foreground(event, payload);
     });
@@ -1669,9 +1616,7 @@ function createPageRequests({
     sendEvent,
     findHandle,
     onHandleClosed,
-    decide,
     decideInWindow,
-    cancel,
     cancelInWindow,
     walletPrompt,
     walletUnlock,
@@ -1702,7 +1647,7 @@ function getPageRequests() {
     const { createEthereumDispatchers } = require('./page-ethereum');
     const { createSwarmDispatchers, registerSwarmPageEvents } = require('./page-swarm');
     const { createRadicleDispatchers, registerRadiclePageEvents } = require('./page-radicle');
-    const { isApprovalsDocumentEnabled, getApprovalsDocuments } = require('../approvals/approvals-document');
+    const { getApprovalsDocuments } = require('../approvals/approvals-document');
     shared = createPageRequests({
       documents: createPageDocuments({ resolveEnsContent: resolveBoundName }),
       dispatchers: {
@@ -1713,7 +1658,7 @@ function getPageRequests() {
         ...createRadicleDispatchers(),
       },
       hooks: sharedHooks,
-      approvals: isApprovalsDocumentEnabled() ? getApprovalsDocuments() : null,
+      approvals: getApprovalsDocuments(),
       unlockVault: (password) => require('../identity-manager').unlockVault(password),
       touchIdAvailable: async () => {
         const quickUnlock = require('../quick-unlock');

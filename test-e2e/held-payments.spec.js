@@ -136,6 +136,12 @@ function stubMainIpc(electronApp, intents) {
       globalThis.__resends = [];
       globalThis.__replacements = [];
       replace('wallet:intents-list', () => ({ success: true, intents }));
+      // The journal's entries the resend panel asks from (wallet-approvals.js
+      // asks only from a matching entry, with its fee): the stubbed
+      // payments, as the journal would hold them. A harness-only map.
+      globalThis.__freedomTestHeldIntents = new Map(
+        intents.map((intent) => [intent.intentId, { ...intent, context: { kind: intent.kind ?? 'wallet-send' } }])
+      );
       replace('wallet:intent-resend', (_event, intentId, authorization) => {
         globalThis.__resends.push({ intentId, authorization });
         return { success: true, outcome: 'sent', resent: true };

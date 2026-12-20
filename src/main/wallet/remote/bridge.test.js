@@ -413,7 +413,6 @@ describe("the phone's error answers to a payment it may hold", () => {
 
 describe('the window that asked (design 0011, APS-4)', () => {
   const { runInWindow } = require('../../windows/request-window');
-  const FLAG = 'FREEDOM_APPROVALS_DOCUMENT';
   // Window 2's phone panel (id 9); its chrome is id 90.
   const otherContents = { id: 9, isDestroyed: jest.fn(() => false), send: jest.fn() };
   const otherWindow = {
@@ -422,24 +421,16 @@ describe('the window that asked (design 0011, APS-4)', () => {
     panelContents: otherContents,
     isDestroyed: jest.fn(() => false),
   };
-  let saved;
-
   beforeEach(() => {
-    saved = process.env[FLAG];
     otherContents.send.mockClear();
     otherWindow.isDestroyed.mockReturnValue(false);
     mockWindowsById.clear();
     mockWindowsById.set(2, otherWindow);
   });
-  afterEach(() => {
-    if (saved === undefined) delete process.env[FLAG];
-    else process.env[FLAG] = saved;
-  });
 
   const requestsTo = (contents) => contents.send.mock.calls.filter(([channel]) => channel === 'phone:job');
 
-  test('with the document on, the job goes to the window that asked, not the focused one', async () => {
-    process.env[FLAG] = '1';
+  test('the job goes to the window that asked, not the focused one', async () => {
     // Window 2 asks; window 1 (mockWindow) has focus.
     const pending = runInWindow(2, () => requestAccountCheck(JOB, 60_000));
     expect(requestsTo(otherContents)).toHaveLength(1);
@@ -452,7 +443,6 @@ describe('the window that asked (design 0011, APS-4)', () => {
   });
 
   test('the window is found however many awaits lie between the entry point and the job', async () => {
-    process.env[FLAG] = '1';
     const pending = runInWindow(2, async () => {
       await Promise.resolve();
       await new Promise((resolve) => setImmediate(resolve));
@@ -466,7 +456,6 @@ describe('the window that asked (design 0011, APS-4)', () => {
   });
 
   test('a window that asked and has closed gets nothing, and no other window does', async () => {
-    process.env[FLAG] = '1';
     otherWindow.isDestroyed.mockReturnValue(true);
     await expect(runInWindow(2, () => requestAccountCheck(JOB))).rejects.toMatchObject({ code: 'REMOTE_NO_UI' });
     mockWindowsById.clear();
@@ -476,21 +465,12 @@ describe('the window that asked (design 0011, APS-4)', () => {
   });
 
   test('without a window that asked (work outside every entry point), the focused window, as before', async () => {
-    process.env[FLAG] = '1';
     const pending = requestAccountCheck(JOB, 60_000);
     expect(requestsTo(mockWebContents)).toHaveLength(1);
     respond(7, { jobId: sentJobId(), result: '0xok' });
     await expect(pending).resolves.toBe('0xok');
   });
 
-  test('with the document off, the focused window, whichever window asked', async () => {
-    process.env[FLAG] = '0';
-    const pending = runInWindow(2, () => requestAccountCheck(JOB, 60_000));
-    expect(requestsTo(mockWebContents)).toHaveLength(1);
-    expect(requestsTo(otherContents)).toHaveLength(0);
-    respond(7, { jobId: sentJobId(), result: '0xok' });
-    await expect(pending).resolves.toBe('0xok');
-  });
 });
 
 

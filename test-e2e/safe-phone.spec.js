@@ -26,7 +26,7 @@ const {
   PHONE_KEY,
 } = require('./safe-phone-fixtures');
 const { phonePanelPage, shownBridgeUrl } = require('./phone-panel');
-const { approvalsPage, approvalsState, chromeWindowId, decideInPanel } = require('./approvals-fixtures');
+const { approvalsPage, approvalsState, approveActivation, chromeWindowId, decideInPanel } = require('./approvals-fixtures');
 
 test.skip(
   !bridgeE2eAvailable() || !safePhoneE2eAvailable(),
@@ -134,6 +134,8 @@ test('a phone owner co-signs a Safe send through the bridge page', async ({
   const unlock = await win.evaluate((pw) => window.identity.unlock(pw), VAULT_PASSWORD);
   expect(unlock.success).toBe(true);
   await win.click('#safe-status-activate');
+  // Asked in the panel every time (SAFE-3).
+  await approveActivation(electronApp);
   await expect(win.locator('#safe-status-card')).toBeHidden({ timeout: 90_000 });
 
   // --- Start a send: vault signs free, phone signature required -----------

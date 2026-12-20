@@ -1164,8 +1164,19 @@
   const HASH_TEXT = text(66, { pattern: HASH });
   // `replaced`, main's own: the transaction a resend of this payment was
   // approved for moments ago, before the payment was replaced (APS-4).
+  // `safe` and `fee`, main's from the journal's entry for that very hash: the
+  // multi-owner account a held activation or execution is for, and the most
+  // its signed transaction can cost (Codex round 3 on #1563).
   const walletIntentResend = Object.freeze({
-    schema: record({ account: WALLET_ACCOUNT, chain: SEND_CHAIN, nonce: NONCE, hash: HASH_TEXT, replaced: nullable(HASH_TEXT) }),
+    schema: record({
+      account: WALLET_ACCOUNT,
+      chain: SEND_CHAIN,
+      nonce: NONCE,
+      hash: HASH_TEXT,
+      replaced: nullable(HASH_TEXT),
+      safe: nullable(text(42, { pattern: ADDRESS })),
+      fee: WALLET_FEE,
+    }),
     heading: () => 'Send again',
     approve: () => 'Send again',
     render(view, ui, body) {
@@ -1183,6 +1194,8 @@
         ui.own('Nonce', String(view.nonce)),
         ui.own('Transaction', view.hash)
       );
+      if (view.safe) body.append(ui.own('Multi-owner account', view.safe));
+      if (view.fee) feeLines(ui, body, { ...view, feeCheck: null });
       if (view.replaced) body.append(ui.own('Approved before', view.replaced));
       return { choices: noChoices };
     },
@@ -1255,6 +1268,108 @@
     },
   });
 
+
+  // A Safe's activation, or its speed-up, asked every time (SAFE-3): the
+  // account that pays, the multi-owner account it activates, and the fee,
+  // the core's verdict (`feeCheck`, asked again above the threshold) or its
+  // transaction's own (`fee`).
+  const walletSafeActivate = Object.freeze({
+    schema: record({
+      account: WALLET_ACCOUNT,
+      chain: SEND_CHAIN,
+      safe: text(42, { pattern: ADDRESS }),
+      fee: WALLET_FEE,
+      feeCheck: nullable(FEE_CHECK),
+      feeAskAgain: boolean(),
+      speedUp: boolean(),
+    }),
+    heading: (view) => (view.speedUp ? 'Speed up activation' : 'Activate account'),
+    approve: (view) => (view.feeAskAgain ? 'Send anyway' : view.speedUp ? 'Speed up' : 'Activate'),
+    render(view, ui, body) {
+      body.append(
+        ui.note(
+          view.speedUp
+            ? 'The activation signed again with a higher fee. Only one of the two can go through.'
+            : 'An owner account pays the network fee to activate your multi-owner account'
+        ),
+        ui.own('Paid by', walletAccountText(view.account)),
+        ui.own('Multi-owner account', view.safe),
+        ui.own('Network', chainText(view.chain))
+      );
+      feeLines(ui, body, view);
+      return { choices: noChoices };
+    },
+  });
+
+  // An account's removal (identity-manager.js `deleteDerivedWallet`), from
+  // main's record of it: what adds it back, by its kind (a Safe's setup is
+  // only in the wallet and an exported account list), and what of it the
+  // journal still holds, which stays in Held payments.
+  const RECOVERY_COPY = Object.freeze({
+    phrase: 'You can add it again from your recovery phrase. Its name will be lost.',
+    ledger: 'You can add it again from your Ledger. Its name will be lost.',
+    phone: 'You can add it again by connecting your phone. Its name will be lost.',
+  });
+  const walletAccountRemove = Object.freeze({
+    schema: record({
+      account: WALLET_ACCOUNT,
+      recovery: oneOf('phrase', 'path', 'ledger', 'phone', 'safe'),
+      path: nullable(text(64)),
+      safe: nullable(record({ chain: SEND_CHAIN, owners: list(64, WALLET_ACCOUNT), threshold: integer({ min: 1, max: 256 }) })),
+      held: record({ payments: integer({ min: 0, max: 1000 }), activation: boolean(), executions: integer({ min: 0, max: 1000 }) }),
+    }),
+    heading: (view) => (view.recovery === 'safe' ? 'Remove multi-owner account?' : 'Remove account?'),
+    approve: () => 'Remove',
+    render(view, ui, body) {
+      if (view.recovery === 'safe' && view.safe) {
+        body.append(
+          ui.own('Multi-owner account', walletAccountText(view.account)),
+          ui.own('Network', chainText(view.safe.chain)),
+          ui.own('Signatures needed', `${view.safe.threshold} of ${view.safe.owners.length}`)
+        );
+        for (const owner of view.safe.owners) body.append(ui.own('Owner', walletAccountText(owner)));
+        body.append(
+          ui.warning(
+            "Your recovery phrase alone can't add this account back. To add it again later, export your account list first: it keeps this account's setup."
+          ),
+          ui.note('Its funds stay at its address. Removing it only takes it out of this wallet.')
+        );
+      } else {
+        body.append(ui.own('Account', walletAccountText(view.account)));
+        body.append(
+          ui.note(
+            view.recovery === 'path'
+              ? `You can add it again from your recovery phrase, at the derivation path ${view.path || ''}. Its name will be lost.`
+              : RECOVERY_COPY[view.recovery] || RECOVERY_COPY.phrase
+          )
+        );
+      }
+      const { payments, activation, executions } = view.held;
+      // Recorded, sent or not (Codex round 5 on #1563): never "was sent".
+      if (payments > 0) {
+        body.append(
+          ui.warning(
+            `${payments === 1 ? 'A payment from this account is' : `${payments} payments from this account are`} still in Payments waiting. Removing the account doesn't cancel ${payments === 1 ? 'it' : 'them'}; to replace one, add this account again first.`
+          )
+        );
+      }
+      if (activation) {
+        body.append(
+          ui.warning(
+            "This account's activation is still recorded in Payments waiting. Removing the account doesn't cancel it; to speed it up, add this account again first."
+          )
+        );
+      }
+      if (executions > 0) {
+        body.append(
+          ui.warning(
+            `${executions === 1 ? 'A transaction of this account is' : `${executions} transactions of this account are`} still recorded in Payments waiting. Removing the account doesn't cancel ${executions === 1 ? 'it' : 'them'}.`
+          )
+        );
+      }
+      return { choices: noChoices };
+    },
+  });
 
   // --- x402 (APS-5): a 402's payment, as main holds it. The seller's entry
   // (its scheme, network, asset, amount and recipient) and the paid URL are
@@ -1597,6 +1712,8 @@
     'wallet.intent_replace': walletIntentReplace,
     'wallet.intent_close': walletIntentClose,
     'wallet.executor_send': walletExecutorSend,
+    'wallet.safe_activate': walletSafeActivate,
+    'wallet.account_remove': walletAccountRemove,
     'wallet.x402_payment': walletX402Payment,
     'wallet.sign_in': walletSignIn,
     // The Safe signing boards (APS-3b), and the vault unlock a wallet board's

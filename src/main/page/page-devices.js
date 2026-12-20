@@ -167,10 +167,13 @@ function createDeviceSigning(deps = {}) {
    * A Safe's message, opened with what `safe.message_start` presents (`{
    * authorization, page }`): a session main owns, bound to the requester,
    * whose vault owners sign at once. A Safe that needs a device owner's
-   * signature shows its board (`eth.safe_message`, or main's board in the
-   * approvals document), and main completes the session on its approval.
-   * Cancelled if the request ends any other way. The session's token in
-   * the state is main's own, never the core's session ID.
+   * signature shows main's board in the approvals document (`eth.safe_message`),
+   * and main completes the session on its approval.
+   * Cancelled if the request ends any other way, and as soon as its
+   * document ends (`context.onDocumentEnded`: a navigation, an error page
+   * that replaces it, its tab or window closed), whatever wait the board is
+   * in: a phone owner's QR closes then, not when the phone answers. The
+   * session's token in the state is main's own, never the core's session ID.
    */
   async function safeMessage(context, device, authorized) {
     const { requester } = context;
@@ -191,21 +194,19 @@ function createDeviceSigning(deps = {}) {
     }
     const sessionToken = state?.token;
     let completed = false;
+    // The page's document gone: the session ends now, its phone job's relay
+    // first (core-messages.js), so its board's device wait ends with it.
+    const stopWatching = context.onDocumentEnded?.(() => {
+      cancelSafeMessage(safeIndex, sessionToken).catch(() => {
+        // A step holding the Safe: the core ended the session (SAFE_BUSY),
+        // or it stays, ended, for the next start to cancel.
+      });
+    });
     try {
-      if (!state?.complete && context.approvalsDocument) {
-        const boards = safeBoards();
-        if (!boards) return error(USER_REJECTED);
-        const board = await boards.runMessageBoard(context, { safeIndex, token: sessionToken });
+      if (!state?.complete) {
+        const board = await safeBoards().runMessageBoard(context, { safeIndex, token: sessionToken });
         if (board.error) return { error: board.error };
         if (board.outcome !== 'complete') return error(USER_REJECTED);
-      } else if (!state?.complete) {
-        const board = await context.prompt({
-          kind: 'eth.safe_message',
-          view: { safeIndex, state },
-          choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
-        });
-        if (board.error) return { error: board.error };
-        if (board.closed || board.approve !== true) return error(USER_REJECTED);
       }
       // The signature goes to the page only while the name holds and the
       // document keeps its key.
@@ -219,6 +220,7 @@ function createDeviceSigning(deps = {}) {
       completed = true;
       return { result: signature };
     } finally {
+      stopWatching?.();
       if (!completed) {
         try {
           await cancelSafeMessage(safeIndex, sessionToken);

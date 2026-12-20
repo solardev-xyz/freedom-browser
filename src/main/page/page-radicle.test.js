@@ -6,6 +6,7 @@
 // memory. Each guest's main frame records what main sends it
 // (`page:event`), so a test sees which document heard what.
 
+const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const os = require('os');
 const { useSimulatedGrantCore, testPage } = require('../../../test/helpers/simulated-grant-core');
 // The identity core's grant stores (design 0012, APB-3), fresh for each test.
@@ -212,6 +213,7 @@ function setup({ deps = {}, isPrivate = () => false } = {}) {
     },
     chromeWindowOf: (contents) => (contents?.id >= 500 ? contents.id - 500 : null),
     sendToWindow: (windowId, channel, payload) => sent.push([windowId, channel, payload]),
+    approvals: pageApprovals((windowId, channel, payload) => sent.push([windowId, channel, payload])),
     watchWindow: () => {},
   });
   const stopEvents = registerRadiclePageEvents(requests);
@@ -259,7 +261,7 @@ function setup({ deps = {}, isPrivate = () => false } = {}) {
   const prompts = (windowId = 1) => sent.filter(([w, c]) => w === windowId && c === 'page:prompt').map(([, , p]) => p);
   const pending = (windowId = 1) => sent.filter(([w, c]) => w === windowId && c === 'page:prompt-pending').map(([, , p]) => p);
   const decide = (handle, approve, choices, windowId = 1) =>
-    requests.decide({ sender: { id: 500 + windowId } }, { handle, approve, choices });
+    requests.decideInWindow(windowId, { handle, approve, choices });
   // The prompt now shown, once it has.
   async function shown(kind = 'radicle.connect') {
     await flush();

@@ -4,7 +4,8 @@
 // for main to ask (`page-connect-test:forge`, sent to that frame), reports
 // its own tab in front and approves the handle main names, and reports what
 // came back on a test channel the spec reads from the guest's own
-// `ipc-message` event. The sender policy gives a page neither channel.
+// `ipc-message` event. The sender policy gives a page neither channel, and
+// main has no page:decide at all: the panel decides.
 const { ipcRenderer } = require('electron');
 
 if (globalThis.top === globalThis) {

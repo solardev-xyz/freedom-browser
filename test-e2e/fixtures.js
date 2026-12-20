@@ -31,16 +31,12 @@ const repoRoot = path.resolve(__dirname, '..');
 // Launch options for one app instance against `userDataDir`. Which binary is
 // launched (source tree vs FREEDOM_E2E_EXECUTABLE) and whether the sandbox is
 // opted out of is decided in packaged-launch.js, shared with live-fixtures.js.
-function launchOptions(userDataDir, { approvalsPanel = true } = {}) {
+function launchOptions(userDataDir) {
   return {
     ...packagedLaunchTarget(),
     cwd: repoRoot,
     env: {
       ...process.env,
-      // The approvals panel (freedom-core design 0011) is on by default; a
-      // spec that pins the chrome's own prompt screens turns it off, the
-      // rollback (`approvalsPanel: false`). Packaged builds ignore it.
-      ...(approvalsPanel ? {} : { FREEDOM_APPROVALS_DOCUMENT: '0' }),
       FREEDOM_TEST_MODE: '1',
       FREEDOM_TEST_USER_DATA: userDataDir,
       ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
@@ -58,8 +54,8 @@ function launchOptions(userDataDir, { approvalsPanel = true } = {}) {
 // `relaunchApp` fixture rather than directly so every app a spec opens is
 // closed at teardown. A packaged run is driven over CDP rather than through
 // Playwright's Electron launcher; see packaged-launch.js.
-function launchApp(userDataDir, options) {
-  return launchTarget(launchOptions(userDataDir, options));
+function launchApp(userDataDir) {
+  return launchTarget(launchOptions(userDataDir));
 }
 
 // Teardown deadline for one instance (see close-app.js). A packaged app has
@@ -125,12 +121,8 @@ const test = base.extend({
     }
   },
 
-  // Off only for the specs that pin the chrome's own prompt screens, which
-  // the rollback (FREEDOM_APPROVALS_DOCUMENT=0) renders; see launchOptions.
-  approvalsPanel: [true, { option: true }],
-
-  electronApp: async ({ userDataDir, approvalsPanel }, use) => {
-    const app = await launchApp(userDataDir, { approvalsPanel });
+  electronApp: async ({ userDataDir }, use) => {
+    const app = await launchApp(userDataDir);
 
     await use(app);
 
@@ -142,11 +134,11 @@ const test = base.extend({
   // Close the running instance first (`await electronApp.close()`): Freedom
   // holds a per-profile lock, so a second instance on a live profile just
   // asks the first one to focus itself and exits.
-  relaunchApp: async ({ userDataDir, approvalsPanel }, use) => {
+  relaunchApp: async ({ userDataDir }, use) => {
     const started = [];
 
     await use(async () => {
-      const app = await launchApp(userDataDir, { approvalsPanel });
+      const app = await launchApp(userDataDir);
       started.push(app);
       return app;
     });

@@ -4,8 +4,7 @@
 // that can show only two hashes until this warning is on screen: in the
 // approvals document's waiting state for the approval that waits on the
 // device, and, for a request no approval waits on (a standing rule's, an
-// x402 payment's) and under FREEDOM_APPROVALS_DOCUMENT=0, as the chrome's
-// notice over the tab.
+// x402 payment's), as the chrome's notice over the tab.
 //
 // Main presents it as the relay does (wallet/ledger/hash-only-warning.js
 // `present`, with the two hashes, the parent's signal and main's own

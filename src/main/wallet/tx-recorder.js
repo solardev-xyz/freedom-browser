@@ -190,13 +190,14 @@ async function signAndRecord(
   params,
   signer,
   context,
-  { intentKey = null, walletIndex = null, onCommitted = null, guardCommit = null } = {}
+  { intentKey = null, walletIndex = null, onCommitted = null, guardCommit = null, freshOnly = false } = {}
 ) {
   const response = await signAndSendTransaction(params, signer, {
     intentKey,
     context: { kind: context.kind, origin: context.origin, walletIndex },
     onCommitted,
     guardCommit,
+    freshOnly,
   });
   return recordSend(response, {
     kind: context.kind,

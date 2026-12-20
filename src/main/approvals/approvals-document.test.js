@@ -25,9 +25,6 @@ jest.mock('../core/vault-backend', () => ({
 
 const {
   createApprovalsDocuments,
-  isApprovalsDocumentEnabled,
-  attachApprovalsDocument,
-  registerApprovalsIpc,
   ownFile,
   outgoingPrompt,
   viewParts,
@@ -267,48 +264,12 @@ function attached(env, id = 1) {
   return { window, contents, view: record.view };
 }
 
-describe('the flag', () => {
-  test('on by default; FREEDOM_APPROVALS_DOCUMENT=0 turns it off in a development build, and nothing else does', () => {
-    const dev = { packaged: false };
-    expect(isApprovalsDocumentEnabled({}, dev)).toBe(true);
-    for (const value of [undefined, '', '1']) {
-      expect(isApprovalsDocumentEnabled({ FREEDOM_APPROVALS_DOCUMENT: value }, dev)).toBe(true);
-    }
-    expect(isApprovalsDocumentEnabled({ FREEDOM_APPROVALS_DOCUMENT: '0' }, dev)).toBe(false);
-    // Any other value is a mistake: warned of, and the default runs.
-    for (const value of ['false', 'off', 'no', ' 0', '00']) {
-      expect(isApprovalsDocumentEnabled({ FREEDOM_APPROVALS_DOCUMENT: value }, dev)).toBe(true);
-    }
-  });
-
-  test('a packaged build always runs it, whatever the environment says', () => {
-    for (const value of [undefined, '', '0', '1', 'off']) {
-      expect(isApprovalsDocumentEnabled({ FREEDOM_APPROVALS_DOCUMENT: value }, { packaged: true })).toBe(true);
-    }
-  });
-
-  test('on with no variable set (a development build under jest)', () => {
-    const saved = process.env.FREEDOM_APPROVALS_DOCUMENT;
-    delete process.env.FREEDOM_APPROVALS_DOCUMENT;
-    try {
-      expect(isApprovalsDocumentEnabled()).toBe(true);
-    } finally {
-      if (saved !== undefined) process.env.FREEDOM_APPROVALS_DOCUMENT = saved;
-    }
-  });
-
-  test('turned off (=0): no document for a window, no handlers', () => {
-    const saved = process.env.FREEDOM_APPROVALS_DOCUMENT;
-    process.env.FREEDOM_APPROVALS_DOCUMENT = '0';
-    try {
-      expect(attachApprovalsDocument(new FakeWindow(9))).toBeNull();
-      const ipc = { on: jest.fn(), handle: jest.fn() };
-      expect(registerApprovalsIpc(ipc)).toBe(false);
-      expect(ipc.on).not.toHaveBeenCalled();
-      expect(ipc.handle).not.toHaveBeenCalled();
-    } finally {
-      if (saved !== undefined) process.env.FREEDOM_APPROVALS_DOCUMENT = saved;
-    }
+describe('always on', () => {
+  test('no switch turns the panel off: the module offers none, and the chrome gets no flag for it', () => {
+    const mod = require('./approvals-document');
+    expect(mod.isApprovalsDocumentEnabled).toBeUndefined();
+    expect(mod.FLAG).toBeUndefined();
+    expect(mod.APPROVALS_RENDERER_ARG).toBeUndefined();
   });
 });
 
@@ -1175,7 +1136,7 @@ class Guest extends EventEmitter {
   }
 }
 
-function withPageRequests({ flag = true, testPrompts = true, dispatch = null, unlockVault = null, promptBudgets = null, randomHex = null } = {}) {
+function withPageRequests({ testPrompts = true, dispatch = null, unlockVault = null, promptBudgets = null, randomHex = null } = {}) {
   const env = setup();
   const guests = new Map();
   const toChrome = [];
@@ -1211,7 +1172,7 @@ function withPageRequests({ flag = true, testPrompts = true, dispatch = null, un
       windowWatchers.push([windowId, fn]);
       return true;
     },
-    approvals: flag ? env.docs : null,
+    approvals: env.docs,
     ...(unlockVault ? { unlockVault } : {}),
     ...(promptBudgets ? { promptBudgets } : {}),
     ...(randomHex ? { randomHex } : {}),
@@ -1254,11 +1215,8 @@ describe('the flag on, with main\'s page prompts (page-requests.js)', () => {
     // The chrome: the badge, not the prompt.
     expect(env.chromeChannels()).toEqual(['page:prompt-pending']);
 
-    // The chrome's decision: refused, nothing decided.
-    expect(await env.requests.decide({ sender: { id: 501 } }, { handle: shown.handle, approve: true })).toEqual({
-      ok: false,
-      reason: 'approvals-document',
-    });
+    // The chrome has no decision of its own: nothing decided.
+    expect(env.requests.decide).toBeUndefined();
     expect(env.requests.promptState()[1].shown).toBe(shown.handle);
 
     // The document's, after its report and the delay.
@@ -1305,19 +1263,6 @@ describe('the flag on, with main\'s page prompts (page-requests.js)', () => {
     expect(env.contexts[0].updatePrompt(VIEW)).toBe(false);
   });
 
-  test('the flag off: the chrome gets the prompt and decides, as before', async () => {
-    const env = withPageRequests({ flag: false });
-    const page = env.tab();
-    const answer = page.ask(VIEW);
-    await flush();
-    expect(env.chromeChannels()).toEqual(['page:prompt-pending', 'page:prompt']);
-    const handle = env.toChrome[1][2].handle;
-    expect(await env.requests.decideInWindow(1, { handle, approve: true })).toEqual({ ok: false, reason: 'not-a-window' });
-    const decided = env.requests.decide({ sender: { id: 501 } }, { handle, approve: true });
-    expect(await answer).toEqual({ result: 'approved' });
-    expect(await decided).toEqual({ ok: true });
-  });
-
   test('the harness\'s test kind only while its test hooks are on', async () => {
     const env = withPageRequests({ testPrompts: false });
     attached(env);
@@ -1343,12 +1288,10 @@ describe('no room for the panel, with page-requests', () => {
 });
 
 describe('APS-3b: the Safe boards show in the document, and the chrome decides none', () => {
-  test('both board kinds go to the document; the chrome\'s decision is refused for each; the dispatcher knows the document is on', async () => {
-    const seen = [];
+  test('both board kinds go to the document; the chrome has no decision of its own for either', async () => {
     const decisions = [];
     const env = withPageRequests({
       dispatch: async (context) => {
-        seen.push(context.approvalsDocument);
         for (const kind of ['eth.safe_message', 'eth.safe_send']) {
           decisions.push([kind, await context.prompt({ kind, view: { step: 'collect' } })]);
         }
@@ -1358,17 +1301,13 @@ describe('APS-3b: the Safe boards show in the document, and the chrome decides n
     const { contents } = attached(env);
     const answer = env.tab().ask(VIEW);
     await flush();
-    expect(seen).toEqual([true]);
     const pending = [];
     for (const kind of ['eth.safe_message', 'eth.safe_send']) {
       const shown = contents.sent.filter(([channel]) => channel === CHANNELS.PROMPT).at(-1)[1];
       expect(shown.kind).toBe(kind);
       // Nothing of it reaches the chrome but its badge.
       expect(env.chromeChannels().filter((c) => c === 'page:prompt' || c === 'page:prompt-hidden')).toEqual([]);
-      expect(await env.requests.decide({ sender: { id: 501 } }, { handle: shown.handle, approve: true })).toEqual({
-        ok: false,
-        reason: 'approvals-document',
-      });
+      expect(env.requests.decide).toBeUndefined();
       env.docs.shown(eventFrom(contents), { handle: shown.handle, revision: sentRevision(contents) });
       env.advance(INPUT_DELAY_MS);
       // Answered once the request is (no `released` here).
@@ -1567,10 +1506,7 @@ describe('APS-3: the window\'s own prompts', () => {
     });
     expect(env.chromeChannels()).toEqual(['page:prompt-pending']);
     // The chrome can't decide it.
-    expect(await env.requests.decide({ sender: { id: 501 } }, { handle: shown.handle, approve: true })).toEqual({
-      ok: false,
-      reason: 'approvals-document',
-    });
+    expect(env.requests.decide).toBeUndefined();
     env.docs.shown(eventFrom(contents), { handle: shown.handle, revision: sentRevision(contents) });
     env.advance(INPUT_DELAY_MS);
     // Answered: a window's prompt has no request (Codex, #1210).
@@ -1611,9 +1547,7 @@ describe('APS-3: the window\'s own prompts', () => {
     expect(env.requests.promptState()[2]).toBeUndefined();
   });
 
-  test('not a wallet kind, or the document off: no prompt', async () => {
-    const env = withPageRequests({ flag: false });
-    expect(await env.requests.walletPrompt(1, { kind: 'wallet.send', view: {} })).toEqual({ closed: 'cancelled' });
+  test('not a wallet kind: no prompt', async () => {
     const on = withPageRequests();
     expect(() => on.requests.walletPrompt(1, { kind: 'eth.send', view: {} })).toThrow('no wallet prompt');
   });
@@ -1710,10 +1644,7 @@ describe('APS-3: the wallet\'s own approvals, through walletPrompt to the docume
     const rejected = approvals.confirm({ sender: chrome, kind, index, payload }, mint);
     let shown = await onScreen(env, contents);
     expect(shown).toMatchObject({ guest: null, kind: `wallet.${kind.replace(/-/g, '_')}` });
-    expect(await env.requests.decide({ sender: chrome }, { handle: shown.handle, approve: true })).toEqual({
-      ok: false,
-      reason: 'approvals-document',
-    });
+    expect(env.requests.decide).toBeUndefined();
     expect(await env.docs.decide(eventFrom(contents), { handle: shown.handle, approve: false })).toEqual({ ok: true });
     expect(await rejected).toMatchObject({ approved: false, code: 'USER_REJECTED' });
     expect(mint).not.toHaveBeenCalled();
@@ -2000,8 +1931,6 @@ describe('APS-3b: a window\'s own vault unlock, for the wallet\'s Safe board', (
     expect(attempts).toEqual(['wrong', 'right']);
     // Nothing of it reached the chrome but its badge.
     expect(env.chromeChannels().filter((c) => c === 'page:prompt')).toEqual([]);
-    // Off: nothing asked.
-    expect(await withPageRequests({ flag: false }).requests.walletUnlock(1, { reason: 'send' })).toEqual({ closed: 'cancelled' });
   });
 });
 

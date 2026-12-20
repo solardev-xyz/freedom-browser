@@ -27,14 +27,13 @@
 /**
  * @param {object} state
  * @param {boolean} state.panelVisible one of main's views shows at the panel's place
- * @param {boolean} state.chromePromptShown main shows this window's prompt in the chrome
  * @param {boolean} state.sidebarInView the wallet sidebar is open and laid out
  * @param {boolean} state.sidebarHeld a sidebar screen must stay in view and in reach
  * @returns {{ room: boolean, coverSidebar: boolean }} whether the page makes
  *   room for the panel, and whether the panel covers the sidebar
  */
-export function approvalsLayout({ panelVisible, chromePromptShown, sidebarInView, sidebarHeld }) {
-  if (panelVisible !== true || chromePromptShown === true) return { room: false, coverSidebar: false };
+export function approvalsLayout({ panelVisible, sidebarInView, sidebarHeld }) {
+  if (panelVisible !== true) return { room: false, coverSidebar: false };
   if (!sidebarInView || sidebarHeld === true) return { room: true, coverSidebar: false };
   return { room: false, coverSidebar: true };
 }

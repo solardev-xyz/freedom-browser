@@ -38,6 +38,15 @@ function stubMainIpc(electronApp, held) {
       ipcMain.removeHandler(channel);
       ipcMain.handle(channel, handler);
     };
+    // The journal's entry the resend panel asks from (wallet-approvals.js
+    // asks only from a matching entry, with its fee): the stubbed payment,
+    // as the journal would hold it. A harness-only map.
+    globalThis.__freedomTestHeldIntents = new Map([
+      [
+        heldIntent.intentId,
+        { ...heldIntent, context: { kind: 'wallet-send' }, fields: { gasLimit: '21000', gasPrice: '1000000000' } },
+      ],
+    ]);
     replace('wallet:parse-amount', () => ({ success: true, value: '1000000000000000' }));
     replace('wallet:estimate-gas', () => ({ success: true, gasLimit: '21000' }));
     replace('wallet:get-gas-price', () => ({

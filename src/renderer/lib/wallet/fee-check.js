@@ -1,32 +1,24 @@
 /**
- * The fee check at confirmation, on the approval screens (freedom-core
+ * The fee check at confirmation, on the chrome's screens (freedom-core
  * design 0005, A: the check at confirmation).
  *
  * Main judges a transaction's fee against today's network fee: when the
- * screen is shown (`wallet:fee-check`), and again at the user's press,
+ * screen is shown (`wallet:fee-check`), and again at the user's approval,
  * when it mints the confirmation (`wallet:confirm-signing`). The screen
  * shows the verdict:
  * - the most the payment can cost, and how its fee compares with today's
  *   network fee;
- * - above the threshold, an amber warning naming the ratio, and the
- *   confirm button asks again ("Send anyway") before anything is signed;
+ * - above the threshold, an amber warning naming the ratio;
  * - without a reference, that the fee couldn't be compared.
  *
- * A fee that was fine when shown can be above the threshold at the press
- * (today's fee fell, or the evidence was gathered again): main then mints
- * nothing and answers FEE_CHECK_ASK_AGAIN with the new verdict, and the
- * screen asks again.
+ * The screens ask nothing themselves: main asks about a fee above the
+ * threshold in the approvals panel (freedom-core design 0011, APS-4), with
+ * its own second press, and reads no acknowledgement from the chrome. A
+ * fee main answers FEE_CHECK_ASK_AGAIN for shows its new verdict.
  *
  * A Safe's execution or activation that the identity core stopped for its
- * executor's fee (FEE_CHECK_NEEDS_CONFIRMATION) is shown on the signing
- * board or the account card (describeFeeCheck), and confirmed there by the
- * ask's ID (confirmOfferedFee).
- *
- * With the approvals panel on (FREEDOM_APPROVALS_DOCUMENT=1, freedom-core
- * design 0011, APS-4), main asks about a fee above the threshold in the
- * panel, with its own second press, and reads no acknowledgement from the
- * chrome. The screens then show the verdict and ask nothing themselves
- * (`panelConfirmsFees`): the fee warning is asked once, in the panel.
+ * executor's fee is asked in the approvals panel by main, with the core's
+ * verdict.
  */
 
 /** Main's answer when a fee is newly above the threshold at the press. */
@@ -35,21 +27,8 @@ export const FEE_CHECK_ASK_AGAIN = 'FEE_CHECK_ASK_AGAIN';
 /** Main's answer when an auto-approved send's fee needs the user. */
 export const FEE_CHECK_NOT_AUTO_APPROVED = 'FEE_CHECK_NOT_AUTO_APPROVED';
 
-/** Main's answer when a transaction it sends on its own (a Safe's
- * execution or activation) needs the user to confirm its fee. */
-export const FEE_CHECK_NEEDS_CONFIRMATION = 'FEE_CHECK_NEEDS_CONFIRMATION';
-
 /** Main's answer to a send whose fee wasn't shown: nothing was signed. */
 export const FEE_NOT_SHOWN = 'FEE_NOT_SHOWN';
-
-/**
- * Whether the approvals panel confirms a fee above the threshold (design
- * 0011, APS-4): with it on, a screen's Confirm goes straight on to main,
- * which asks in the panel, twice for such a fee.
- */
-export function panelConfirmsFees() {
-  return globalThis.window?.pagePrompts?.approvalsDocument === true;
-}
 
 /** Every text the fee check shows. */
 export const FEE_CHECK = Object.freeze({
@@ -60,11 +39,6 @@ export const FEE_CHECK = Object.freeze({
       : `About ${ratio}× today's network fee`,
   notCompared: "Couldn't compare this fee with today's network fee",
   above: (ratio) => `This network fee is ${ratio}× today's network fee.`,
-  askAgain: 'Check the fee, then press Send anyway to pay it.',
-  sendAnyway: 'Send anyway',
-  confirmFee: 'Confirm the network fee',
-  confirmExecute: 'Confirm fee and execute',
-  confirmActivate: 'Confirm fee and activate',
   feeUnknown: "Couldn't get the network fee",
   retry: 'Try again',
   alwaysAllowOneSource:
@@ -85,35 +59,6 @@ export function alwaysAllowWaits(verdict) {
   if (!verdict || verdict.autoApprove || verdict.above) return null;
   if (!verdict.comparable) return FEE_CHECK.alwaysAllowNotCompared;
   return verdict.oneEndpoint ? FEE_CHECK.alwaysAllowOneSource : null;
-}
-
-/**
- * A verdict in lines of text: the most the transaction can cost, then how
- * its fee compares with today's network fee (or that it couldn't be
- * compared, or the warning above the threshold).
- */
-export function describeFeeCheck(verdict, symbol = 'ETH') {
-  if (!verdict) return [];
-  const lines = [];
-  if (verdict.maxCost) lines.push(FEE_CHECK.upTo(formatMaxCost(verdict.maxCost), symbol));
-  if (!verdict.comparable) lines.push(FEE_CHECK.notCompared);
-  else if (verdict.above) lines.push(FEE_CHECK.above(verdict.ratio).replace(/\.$/, ''));
-  else lines.push(FEE_CHECK.compared(verdict.ratio, verdict.oneEndpoint));
-  return lines;
-}
-
-/**
- * The user's confirmation of a Safe executor's fee the identity core's check
- * stopped (FEE_CHECK_NEEDS_CONFIRMATION; freedom-core design 0016, SAFE-3):
- * the offer is the core's, held by main as an ask (`feeAskId`), confirmed by
- * that ask's ID, `{ feeAskId }`, which main takes only for the ask it holds,
- * shown on this screen, and only on the second press for a fee above the
- * threshold (the first is asked again, under a new ID, with `feeAskAgain`).
- * No token is minted for it. Throws for an offer without an ask.
- */
-export async function confirmOfferedFee(offer) {
-  if (typeof offer?.feeAskId !== 'string') throw new Error('This fee was not offered for confirmation');
-  return { feeAskId: offer.feeAskId };
 }
 
 /** An amount of wei in whole units, rounded up at 9 decimals (a gwei):
@@ -176,8 +121,7 @@ export async function fetchFeeCheck(tx) {
 }
 
 /**
- * One confirmation's fee check: the verdict it shows, and whether the user
- * has confirmed a fee above the threshold again.
+ * One confirmation's fee check: the verdict it shows.
  *
  * Its state is `none` (no check asked for this transaction), `loading`
  * (main's answer pending) or `shown`. Confirm waits while it is loading
@@ -197,19 +141,15 @@ export class FeeConfirmation {
     this.symbol = 'ETH';
     this.state = 'none';
     this.verdict = null;
-    this.asking = false;
-    this.acknowledged = false;
     this.request = 0;
   }
 
-  /** Clears it for another transaction: nothing shown, nothing confirmed. */
+  /** Clears it for another transaction: nothing shown. */
   reset(symbol = 'ETH') {
     this.request += 1;
     this.symbol = symbol;
     this.state = 'none';
     this.verdict = null;
-    this.asking = false;
-    this.acknowledged = false;
     this.render();
   }
 
@@ -230,71 +170,30 @@ export class FeeConfirmation {
     return this.verdict;
   }
 
-  /**
-   * Shows the verdict main gave with its prompt (freedom-core design 0011,
-   * PRQ-5b: a page's send), with nothing asked of main. `askAgain` when main
-   * asked again at the press: the fee is newly above the threshold, and the
-   * next press confirms it.
-   */
-  show(verdict, symbol = 'ETH', { askAgain = false } = {}) {
-    this.reset(symbol);
-    if (!verdict) return;
-    this.verdict = verdict;
-    this.state = 'shown';
-    this.asking = askAgain === true && Boolean(verdict.above);
-    this.render();
-  }
-
   /** Whether main's verdict is still pending: Confirm waits for it. */
   pending() {
     return this.state === 'loading';
   }
 
   /**
-   * The user pressed confirm. True to go on; false while no verdict is
-   * shown, and when the fee is above the threshold and not yet confirmed
-   * again: the screen then asks, and the next press confirms it. With the
-   * approvals panel on, the panel asks instead: true once a verdict shows.
+   * The user pressed confirm. True to go on once a verdict shows: the
+   * approvals panel asks about a fee above the threshold, not this screen.
    */
   proceed() {
-    if (this.state !== 'shown' || !this.verdict) return false;
-    if (panelConfirmsFees()) return true;
-    if (!this.verdict.above || this.acknowledged) return true;
-    if (this.asking) {
-      this.acknowledged = true;
-      return true;
-    }
-    this.asking = true;
-    this.render();
-    return false;
+    return this.state === 'shown' && Boolean(this.verdict);
   }
 
   /**
-   * What the confirmation's request tells main of the user's answer:
-   * nothing with the approvals panel on, where main asks itself.
-   */
-  options() {
-    return this.acknowledged && !panelConfirmsFees() ? { feeAcknowledged: true } : undefined;
-  }
-
-  /**
-   * Main asked again at the press (FEE_CHECK_ASK_AGAIN): show its verdict,
-   * and ask. False for any other error.
+   * Main answered FEE_CHECK_ASK_AGAIN at the press: show its verdict. False
+   * for any other error.
    */
   askAgain(err) {
     if (err?.code !== FEE_CHECK_ASK_AGAIN || !err.feeCheck) return false;
     this.request += 1;
     this.state = 'shown';
     this.verdict = err.feeCheck;
-    this.acknowledged = false;
-    this.asking = true;
     this.render();
     return true;
-  }
-
-  /** The confirm button's label: `label`, or "Send anyway" while asking. */
-  confirmLabel(label) {
-    return this.asking && !this.acknowledged && !panelConfirmsFees() ? FEE_CHECK.sendAnyway : label;
   }
 
   render() {
@@ -317,9 +216,7 @@ export class FeeConfirmation {
     if (warningEl) {
       const above = Boolean(verdict?.above);
       if (warningTextEl) {
-        warningTextEl.textContent = above
-          ? `${FEE_CHECK.above(verdict.ratio)}${this.asking && !panelConfirmsFees() ? ` ${FEE_CHECK.askAgain}` : ''}`
-          : '';
+        warningTextEl.textContent = above ? FEE_CHECK.above(verdict.ratio) : '';
       }
       warningEl.classList.toggle('hidden', !above);
     }

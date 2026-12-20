@@ -6,11 +6,7 @@ const { loadSettings } = require('../settings-store');
 const { attachAutomationToHostWebContents } = require('../automation/runtime');
 const { TEST_HARNESS_RENDERER_ARG } = require('../test-mode');
 const { attachFullscreenChromeSync, TRAFFIC_LIGHTS } = require('../browser-fullscreen');
-const {
-  attachApprovalsDocument,
-  isApprovalsDocumentEnabled,
-  APPROVALS_RENDERER_ARG,
-} = require('../approvals/approvals-document');
+const { attachApprovalsDocument } = require('../approvals/approvals-document');
 const { attachThreeFingerSwipe } = require('../swipe-navigation');
 
 let currentWindowTitle = 'Freedom';
@@ -70,16 +66,12 @@ function createMainWindow(initialUrl = null, options = {}) {
   // suites under `xvfb-run -a` instead of setting this.
   const hideWindow = process.env.FREEDOM_TEST_HIDE_WINDOW === '1';
 
-  // Switches for the chrome's preload, decided here in main: the E2E harness
-  // bridge (from test-mode.js's verdict, rather than the preload reading
-  // FREEDOM_TEST_MODE itself: a packaged build honours that variable only
-  // under an honoured CDP debug port, docs/security-audit-electron.md,
-  // O-4/O-12, which the renderer cannot see), and the approvals document,
-  // beside which the chrome makes room (freedom-core design 0011, APS-2).
-  const rendererArgs = [
-    ...(require('../test-harness').isTestMode() ? [TEST_HARNESS_RENDERER_ARG] : []),
-    ...(isApprovalsDocumentEnabled() ? [APPROVALS_RENDERER_ARG] : []),
-  ];
+  // The switch for the chrome's preload, decided here in main: the E2E
+  // harness bridge (from test-mode.js's verdict, rather than the preload
+  // reading FREEDOM_TEST_MODE itself: a packaged build honours that variable
+  // only under an honoured CDP debug port, docs/security-audit-electron.md,
+  // O-4/O-12, which the renderer cannot see).
+  const rendererArgs = require('../test-harness').isTestMode() ? [TEST_HARNESS_RENDERER_ARG] : [];
 
   const window = new BrowserWindow({
     width: 1200,

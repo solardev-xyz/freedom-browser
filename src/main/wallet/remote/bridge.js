@@ -52,10 +52,8 @@
  * higher tier is open; starting, replacing, refusing or ending a lower
  * tier's job never hides, settles or reorders a higher one, and a new job
  * never moves an older one of its tier. Per window: one account check
- * (another is refused REMOTE_BUSY at once, nothing started), one connect job
- * (a second call ends the first), and one Safe owner's phone step that the
- * chrome started (`withChromeSafeStep`; another is refused REMOTE_BUSY at
- * once, nothing opened and no Safe held).
+ * (another is refused REMOTE_BUSY at once, nothing started) and one connect
+ * job (a second call ends the first).
  *
  * A payment that reached the phone may have been sent: the phone signs and
  * broadcasts it itself. Once its request was allowed, its lost answer
@@ -70,8 +68,8 @@
  * (`otherAttemptDelivered`), for callers that journal an irreversible send
  * (`isRemoteSendProvablyUnsent` in ./errors.js).
  *
- * The job goes to the panel of the window that asked, with the approvals
- * document on (getTargetWindow); otherwise to the focused window's.
+ * The job goes to the panel of the window that asked (getTargetWindow), or
+ * without one to the focused window's.
  *
  * **Lifecycle:** when a panel's window closes or its renderer goes, main
  * ends each of its jobs at once (`endPanelJobs`): a core job through
@@ -95,7 +93,6 @@ const { ipcMain, BrowserWindow } = require('electron');
 
 const { REMOTE_ERROR_CODES, UNREADABLE_ANSWER, createRemoteError, mapRemoteRpcError } = require('./errors');
 const { requestWindowId } = require('../../windows/request-window');
-const { isApprovalsDocumentEnabled } = require('../../approvals/approvals-document');
 const { CHANNELS, relaysFrom } = require('./phone-panel');
 
 // Scanning a QR and confirming on a phone is slow; the panel's session
@@ -130,9 +127,6 @@ const TIER = Object.freeze({ CORE: 1, CHECK: 2, CONNECT: 3 });
  */
 const pendingJobs = new Map();
 let lastSeq = 0;
-
-// Window ids with a Safe owner's phone step the chrome started.
-const chromeSafeSteps = new Set();
 
 /**
  * windowId -> { accounts, at, adding }: the phone's answer to the window's
@@ -192,20 +186,17 @@ function markDelivery(err, job) {
 }
 
 /**
- * The window whose panel gets the job. With the approvals document on
- * (freedom-core design 0011, APS-4), the window that asked
- * (`windows/request-window.js`): its panel shows beside that window's
- * approvals panel. A window that asked and has closed gets none, and the
- * job fails with REMOTE_NO_UI. Without an asking window, or with the
- * document off, the focused window, as before.
+ * The window whose panel gets the job: the window that asked
+ * (`windows/request-window.js`, freedom-core design 0011, APS-4), so its
+ * panel shows beside that window's approvals panel. A window that asked and
+ * has closed gets none, and the job fails with REMOTE_NO_UI. Without an
+ * asking window, the focused window.
  */
 function getTargetWindow() {
-  if (isApprovalsDocumentEnabled()) {
-    const asked = requestWindowId();
-    if (asked !== null) {
-      const win = BrowserWindow.fromId(asked);
-      return win && !win.isDestroyed() ? win : null;
-    }
+  const asked = requestWindowId();
+  if (asked !== null) {
+    const win = BrowserWindow.fromId(asked);
+    return win && !win.isDestroyed() ? win : null;
   }
   return BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0] || null;
 }
@@ -458,24 +449,6 @@ function chromeWindowOf(sender) {
     return win && !win.isDestroyed() && win.webContents === sender ? win : null;
   } catch {
     return null;
-  }
-}
-
-/**
- * A Safe owner's phone step the chrome started (`wallet:safe-sign`,
- * `wallet:safe-message-sign`; design 0012, tier 1's "One per window"): at
- * most one open per window, across its Safes and both calls. Another while
- * it runs is refused at once, REMOTE_BUSY, before `fn` runs, so nothing is
- * opened and no Safe held.
- */
-async function withChromeSafeStep(windowId, fn) {
-  const key = Number.isInteger(windowId) ? windowId : 'none';
-  if (chromeSafeSteps.has(key)) throw markDelivery(createRemoteError(REMOTE_ERROR_CODES.BUSY));
-  chromeSafeSteps.add(key);
-  try {
-    return await fn();
-  } finally {
-    chromeSafeSteps.delete(key);
   }
 }
 
@@ -914,5 +887,4 @@ module.exports = {
   requestAccountCheck,
   requestConnect,
   requestPhoneJob,
-  withChromeSafeStep,
 };

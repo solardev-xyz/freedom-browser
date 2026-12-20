@@ -80,7 +80,23 @@ describe('tx-recorder', () => {
       context: { kind: 'dapp-send', origin: 'https://app.example', walletIndex: 3 },
       onCommitted,
       guardCommit,
+      freshOnly: false,
     });
+  });
+
+  // A Safe's activation is a new send at the fee its user approved: a held
+  // deployment found under the key's lock is refused, never sent under it
+  // (transaction-service.js `sendUnderKey`; Codex round 3 on #1563).
+  test('passes freshOnly through for a send that must be new', async () => {
+    await signAndRecord({ to: '0xto', value: '0', chainId: 100 }, fakeSigner, { kind: 'safe-deploy' }, {
+      intentKey: 'safe-deploy:100:0xsafe',
+      freshOnly: true,
+    });
+    expect(mockSignAndSendTransaction).toHaveBeenCalledWith(
+      expect.anything(),
+      fakeSigner,
+      expect.objectContaining({ intentKey: 'safe-deploy:100:0xsafe', freshOnly: true })
+    );
   });
 
   test('records the signing account and nonce so a dropped row can resolve', async () => {

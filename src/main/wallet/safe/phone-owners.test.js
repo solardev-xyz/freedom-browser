@@ -85,10 +85,6 @@ jest.mock('../../approvals/wallet-approvals', () => ({
   ...jest.requireActual('../../approvals/wallet-approvals'),
   getWalletApprovals: () => mockPanel.approvals,
 }));
-jest.mock('../../approvals/approvals-document', () => ({
-  ...jest.requireActual('../../approvals/approvals-document'),
-  isApprovalsDocumentEnabled: () => false,
-}));
 jest.mock('../rpc-manager', () => ({
   getKeylessRpcUrls: () => ['https://rpc.gnosischain.com'],
   cachedApiKeys: () => new Map(),

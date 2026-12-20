@@ -1402,6 +1402,42 @@ function getWalletRecord(walletIndex, meta = getVaultMeta()) {
  * @param {Object} [meta] - Already-loaded vault-meta, to skip the disk read
  * @returns {Object|null}
  */
+/**
+ * As `findWalletRecordByAddress`, but a vault-meta.json that is there and
+ * can't be read throws rather than answering none: a caller that would take
+ * "none" as "removed" must not take a failed read for it.
+ */
+function findWalletRecordByAddressStrict(address) {
+  const meta = readVaultMetaStrict();
+  return meta ? findWalletRecordByAddress(address, meta) : null;
+}
+
+/**
+ * vault-meta.json as the core wrote it, read directly (Codex rounds 6 and 7
+ * on #1563): null only when there is no such file and no vault (no
+ * accounts). A file, or a directory, that can't be read throws, so "no
+ * account" is never a failed read's answer (`existsSync` answers false for
+ * both). So does a missing file while the vault exists, or beside a
+ * `.unreadable` copy: the core moves a damaged file aside and lists no
+ * accounts, which is metadata unavailable, not accounts removed.
+ */
+function readVaultMetaStrict() {
+  const metaPath = getVaultMetaPath();
+  let text;
+  try {
+    text = fs.readFileSync(metaPath, 'utf-8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+    const movedAside = fs.existsSync(`${metaPath}.unreadable`);
+    const vault = fs.existsSync(path.join(getIdentityDataDir(), VAULT_FILE));
+    if (movedAside || vault) {
+      throw Object.assign(new Error("The wallet's account list is unavailable"), { code: 'ACCOUNTS_UNAVAILABLE' });
+    }
+    return null;
+  }
+  return JSON.parse(text);
+}
+
 function findWalletRecordByAddress(address, meta = getVaultMeta()) {
   if (!meta || typeof address !== 'string' || !address) return null;
   const wanted = address.toLowerCase();
@@ -1702,6 +1738,131 @@ function removalRefusedBeforeCleanup(err) {
   return typeof err?.data?.code === 'string' && err.code === err.data.code;
 }
 
+/** The code of a removal refused while a Safe's work waits. */
+const SAFE_PENDING_WORK = 'SAFE_PENDING_WORK';
+const PENDING_SAFE_TX_TEXT =
+  'This account has a multi-owner transaction waiting for signatures. Finish or discard it first.';
+const PENDING_SAFE_MESSAGE_TEXT =
+  'This account has a multi-owner signature request waiting. Finish or reject it first.';
+const PENDING_SAFE_CLEANUP_TEXT =
+  "Freedom couldn't finish ending an earlier multi-owner signature request for this account, so nothing was removed. Try again.";
+const PENDING_SAFE_UNKNOWN_TEXT =
+  "Freedom couldn't check this account's waiting multi-owner transactions, so nothing was removed. Try again.";
+const REMOVAL_UNREADABLE_TEXT =
+  "Freedom couldn't read this account's details, so nothing was removed. Try again.";
+const REMOVAL_UNKNOWN_TEXT = "This account isn't in your wallet.";
+const REMOVAL_HELD_UNKNOWN_TEXT =
+  "Freedom couldn't check this account's payments that haven't gone through, so nothing was removed. Try again.";
+/** The code of a removal refused because main couldn't be sure which account it is. */
+const ACCOUNT_UNKNOWN = 'ACCOUNT_UNKNOWN';
+
+/**
+ * Why account `index` can't be removed now, or null: the account, or a Safe
+ * it is or owns, has work parked in main or the core, a half-signed SafeTx
+ * (the core's pending store, read authoritatively: a store it can't read is
+ * refused too, never taken as empty) or a SafeMessage session
+ * (core-messages.js). Removing it would discard that work, which only its
+ * own board may do. An activation or execution held in the intent journal
+ * doesn't block it: the panel says what stays possible (`heldWorkOf`).
+ */
+async function pendingSafeWork(index, record) {
+  if (!record) return null;
+  const meta = getVaultMeta();
+  const safes =
+    record.type === WALLET_TYPES.SAFE
+      ? [index]
+      : (meta ? getWalletList(meta) : [])
+          .filter((wallet) => wallet.type === WALLET_TYPES.SAFE && Array.isArray(wallet.owners) && wallet.owners.includes(index))
+          .map((wallet) => wallet.index);
+  const pendingStore = require('./wallet/safe/pending-store');
+  for (const safeIndex of safes) {
+    // A live request blocks the removal; an ended one whose cleanup failed
+    // before is ended again now, and blocks it only if that fails again.
+    let session;
+    try {
+      session = await require('./wallet/safe/core-messages').settleEnded(safeIndex);
+    } catch {
+      return PENDING_SAFE_CLEANUP_TEXT;
+    }
+    if (session === 'live') return PENDING_SAFE_MESSAGE_TEXT;
+    // The core's pending store, the one the removal clears, read now: an
+    // answer it can't give is no answer, and the removal waits for one.
+    let entry;
+    try {
+      entry = await pendingStore.readPending(safeIndex);
+    } catch {
+      return PENDING_SAFE_UNKNOWN_TEXT;
+    }
+    if (entry) return PENDING_SAFE_TX_TEXT;
+  }
+  return null;
+}
+
+/**
+ * Main's record of account `index`, read from vault-meta.json, which the
+ * core writes: null when the file has no such account (or there is no
+ * file). A file that is there and can't be read throws ACCOUNT_UNKNOWN: a
+ * removal never goes ahead on a guess at what the account is.
+ */
+function removalRecordOf(index) {
+  let meta;
+  try {
+    meta = readVaultMetaStrict();
+  } catch {
+    throw Object.assign(new Error(REMOVAL_UNREADABLE_TEXT), { code: ACCOUNT_UNKNOWN });
+  }
+  return meta ? getWalletRecord(index, meta) : null;
+}
+
+/** The Safe in main's records that names account `index` as an owner, or null. */
+function safeOwning(index) {
+  const meta = getVaultMeta();
+  return (
+    (meta ? getWalletList(meta) : []).find(
+      (wallet) => wallet.type === WALLET_TYPES.SAFE && Array.isArray(wallet.owners) && wallet.owners.includes(index)
+    ) ?? null
+  );
+}
+
+// Removals, one at a time (Codex round 5 on #1563): each reads its account,
+// and whether a Safe owns it, only once the one before has ended, so the
+// owner relationship it checks is still the core's when it asks.
+let removalTurn = Promise.resolve();
+
+const sameAccount = (a, b) =>
+  a?.type === b?.type && String(a?.address ?? '').toLowerCase() === String(b?.address ?? '').toLowerCase();
+
+
+/**
+ * An account's removal asked in the requesting chrome window's approvals
+ * panel (wallet-approvals.js `confirmAccountRemoval`), from main's own
+ * record of it: what adds it back (the recovery phrase, at its own path or
+ * not, the Ledger, the phone; a Safe's setup only from an exported account
+ * list), and what the journal still holds of it. The chrome's own
+ * confirmation decides nothing. Throws the panel's refusal.
+ */
+async function confirmRemoval(index, record, sender) {
+  let held;
+  try {
+    held = await require('./wallet/held-work').heldWorkOf(record);
+  } catch {
+    throw Object.assign(new Error(REMOVAL_HELD_UNKNOWN_TEXT), { code: SAFE_PENDING_WORK });
+  }
+  const { DEPLOY_CHAIN_ID } = require('./wallet/safe/core-accounts');
+  const answer = await require('./approvals/wallet-approvals').getWalletApprovals().confirmAccountRemoval({
+    sender,
+    index,
+    account: { type: record.type, address: record.address ?? null, path: record.path ?? null },
+    ...(record.type === WALLET_TYPES.SAFE
+      ? { chainId: DEPLOY_CHAIN_ID, safe: { address: record.address, owners: record.owners, threshold: record.threshold } }
+      : {}),
+    held,
+  });
+  if (answer?.approved !== true) {
+    throw Object.assign(new Error(answer?.error || 'User rejected the request'), { code: answer?.code || 'USER_REJECTED' });
+  }
+}
+
 /**
  * Delete a derived wallet, through the core (`accounts.remove`, design 0013),
  * which refuses the main wallet, a missing index, a Safe's owner and an
@@ -1711,9 +1872,17 @@ function removalRefusedBeforeCleanup(err) {
  * account's dApp grants (main's copy follows `approval.changed`) and
  * removes the record, in one request.
  *
- * A Safe's exclusion is main's: taken before the request, refused
- * (SAFE_BUSY) while one of its steps runs or a send has reserved it, and
- * released after. Its half-signed state in main, keyed by wallet index (its
+ * Removals run one at a time. A Safe's exclusion is main's: taken before
+ * the request, refused (SAFE_BUSY) while one of its steps runs, a send has
+ * reserved it or an activation is in flight, and released after. Under it,
+ * main refuses the removal (SAFE_PENDING_WORK) while the account, or a
+ * Safe it is or owns, has a half-signed SafeTx or a SafeMessage session
+ * waiting (`pendingSafeWork`): that work is its board's to finish or
+ * discard, never a deletion's. A Safe's owner is refused by main itself.
+ * Any other account the chrome asks to remove is then asked in the
+ * window's approvals panel (`confirmRemoval`), and removed only on that
+ * approval; what the journal still holds of it is said there, and blocks
+ * nothing. Its half-signed state in main, keyed by wallet index (its
  * approval record, the SafeMessage session, and main's copy of its pending
  * entry), goes once the record has: a later account that reuses the index
  * must neither inherit nor be blocked by it.
@@ -1729,17 +1898,57 @@ function removalRefusedBeforeCleanup(err) {
  *
  * @param {number} index - Wallet index (cannot be 0)
  * @param {'chrome'|null} [caller] - the chrome's request, or main's own
+ * @param {object} [options]
+ * @param {object} [options.sender] - the asking chrome's webContents: its
+ *   window's panel asks for a Safe's removal
  */
-async function deleteDerivedWallet(index, caller = null) {
+async function deleteDerivedWallet(index, caller = null, options = {}) {
+  const run = removalTurn.then(
+    () => deleteInTurn(index, caller, options),
+    () => deleteInTurn(index, caller, options)
+  );
+  removalTurn = run.catch(() => {});
+  return run;
+}
+
+async function deleteInTurn(index, caller, { sender = null } = {}) {
   // The core's feed store answers with a promise.
   const references =
     Number.isInteger(index) && index >= 0 ? await getSwarmPublisherIdentityReferences(index) : [];
-  const isSafe = getWalletRecord(index)?.type === WALLET_TYPES.SAFE;
+  // Main's record of the account, read once (Codex round 4 on #1563): the
+  // one identity the exclusion, the checks and the panel use. None in the
+  // file: the core's list says whether there is one (and an older core
+  // refuses that read as it refuses the removal); either way nothing is
+  // removed on main's guess.
+  const record = removalRecordOf(index);
+  if (!record) {
+    const listed = await getDerivedWallets(caller);
+    const there = Array.isArray(listed) && listed.some((wallet) => wallet?.index === index);
+    throw Object.assign(new Error(there ? REMOVAL_UNREADABLE_TEXT : REMOVAL_UNKNOWN_TEXT), { code: ACCOUNT_UNKNOWN });
+  }
+  const isSafe = record.type === WALLET_TYPES.SAFE;
   // Lazy requires (the Safe modules are dependency-light) keep the Safe
   // stack out of ordinary wallet operations.
   const safeApprovals = isSafe ? require('./wallet/safe/safe-approvals') : null;
-  const deletion = safeApprovals ? safeApprovals.beginDeletion(index) : null;
+  const deletion = safeApprovals ? safeApprovals.beginDeletion(index, record.address) : null;
   try {
+    // Under the exclusion, still the same account.
+    if (isSafe && !sameAccount(record, removalRecordOf(index))) {
+      throw Object.assign(new Error(REMOVAL_UNREADABLE_TEXT), { code: ACCOUNT_UNKNOWN });
+    }
+    const waiting = await pendingSafeWork(index, record);
+    if (waiting) throw Object.assign(new Error(waiting), { code: SAFE_PENDING_WORK });
+    // A Safe's owner is refused here, never sent to the core on a check it
+    // might no longer hold (Codex round 5 on #1563).
+    const owner = index === 0 ? null : safeOwning(index);
+    if (owner) {
+      throw Object.assign(new Error(`This account is an owner of "${owner.name}" — delete that Safe account first`), {
+        code: 'SAFE_OWNER',
+      });
+    }
+    // The chrome's removal of any other account is the panel's to decide;
+    // the main wallet the core refuses without asking.
+    if (caller === 'chrome' && index !== 0) await confirmRemoval(index, record, sender);
     try {
       await vaultBackend.accounts.remove(index, references, caller);
     } catch (err) {
@@ -1753,6 +1962,7 @@ async function deleteDerivedWallet(index, caller = null) {
       require('./wallet/safe/approval-records').forget(index);
       require('./wallet/safe/core-messages').discardSession(index);
       require('./wallet/safe/pending-store').forgetPending(index);
+      require('./wallet/safe/execution-holds').getExecutionHolds().forget(index);
     }
   } finally {
     deletion?.release();
@@ -2129,12 +2339,15 @@ function registerIdentityIpc() {
   });
 
   // Delete wallet
-  ipcMain.handle('wallet:delete-wallet', async (_event, index) => {
+  // A Safe's removal is asked in the asking window's approvals panel; its
+  // refusal comes back coded, for the chrome to say nothing more of.
+  const DELETE_CODES = new Set([SAFE_PENDING_WORK, 'USER_REJECTED', 'NO_WINDOW', 'LIMIT_EXCEEDED', ACCOUNT_UNKNOWN]);
+  ipcMain.handle('wallet:delete-wallet', async (event, index) => {
     try {
-      await deleteDerivedWallet(index, 'chrome');
+      await deleteDerivedWallet(index, 'chrome', { sender: event?.sender ?? null });
       return { success: true };
     } catch (err) {
-      return { success: false, error: err.message };
+      return { success: false, error: err.message, ...(DELETE_CODES.has(err?.code) ? { code: err.code } : {}) };
     }
   });
 
@@ -2184,6 +2397,8 @@ module.exports = {
   hasVaultKey,
   getWalletRecord,
   findWalletRecordByAddress,
+  findWalletRecordByAddressStrict,
+  readVaultMetaStrict,
   getDerivedWallets,
   getActiveWalletIndex,
   setActiveWalletIndex,

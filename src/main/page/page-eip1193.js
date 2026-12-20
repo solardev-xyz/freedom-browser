@@ -84,9 +84,8 @@
  *       - `eth.send` (APB-4c): the send prompt, from the core's view (the
  *         account, the chain, the transaction, the core's quote and fee
  *         check), with "Always allow" and the fee's confirmation where the
- *         core offers them. With the approvals document on, a vault
- *         account's prompt asks for the vault unlocked first, as main's own
- *         route did. A fee asked again at the approve is the core's new
+ *         core offers them. A vault account's prompt asks for the vault
+ *         unlocked first, as main's own route did. A fee asked again at the approve is the core's new
  *         prompt (`feeAskAgain`). A Safe's view (the hello's `safe3`,
  *         freedom-core design 0016, C1; SAFE-3's PR 7) also carries the
  *         SafeTx the core built before the prompt and its hash, checked
@@ -1100,8 +1099,8 @@ function createEip1193Relay(deps = {}) {
 
   /**
    * The signature's prompt (APB-4b), and main's answer for its decision.
-   * With the approvals document on, a vault account's prompt asks for the
-   * vault unlocked first, as main's own route did (APS-2): the document's
+   * A vault account's prompt asks for the vault unlocked first, as main's
+   * own route did (APS-2): the document's
    * signature screen has no unlock of its own. "Always allow" is picked
    * only where the core offers it: a device's account's never is, and its
    * ticked box is refused at the decision, with the prompt still open.
@@ -1109,7 +1108,7 @@ function createEip1193Relay(deps = {}) {
   async function signAsk(entry, prompt, shown) {
     const { context } = entry;
     const { account } = shown.view;
-    if (context.approvalsDocument && account.type === 'mnemonic' && !(await vaultOpen())) {
+    if (account.type === 'mnemonic' && !(await vaultOpen())) {
       const unlock = await unlockPrompt(entry, prompt, { account, reason: 'sign' });
       const done = unapproved(entry, prompt, unlock);
       if (done?.busy) return done;
@@ -1132,9 +1131,9 @@ function createEip1193Relay(deps = {}) {
     const done = unapproved(entry, prompt, decision);
     if (done) return done;
     const id = typeof decision.prompt === 'string' ? decision.prompt : prompt;
-    // With the approvals document on, only its decision approves, as main's
-    // own issuer minted a page's token only on it.
-    if (context.approvalsDocument && decision.from !== 'approvals') return { prompt: id, closed: 'cancelled' };
+    // Only the approvals document's decision approves, as main's own issuer
+    // minted a page's token only on it.
+    if (decision.from !== 'approvals') return { prompt: id, closed: 'cancelled' };
     // Name-revalidated: once the user has approved, the document must still
     // hold its key, or the core signs nothing and the page hears what a
     // keyless document would.
@@ -1309,9 +1308,9 @@ function createEip1193Relay(deps = {}) {
   }
 
   /**
-   * The send's prompt (APB-4c), and main's answer for its decision. With
-   * the approvals document on, a vault account's prompt asks for the vault
-   * unlocked first, as main's own route did. "Always allow" and the fee's
+   * The send's prompt (APB-4c), and main's answer for its decision. A
+   * vault account's prompt asks for the vault unlocked first, as main's own
+   * route did. "Always allow" and the fee's
    * confirmation are picked only where the core offers them. The fee the
    * prompt showed, and the tick, are kept for the `{ send }` the approve
    * leads to.
@@ -1319,7 +1318,7 @@ function createEip1193Relay(deps = {}) {
   async function sendAsk(entry, prompt, shown) {
     const { context } = entry;
     const { account } = shown.view;
-    if (context.approvalsDocument && account.type === 'mnemonic' && !(await vaultOpen())) {
+    if (account.type === 'mnemonic' && !(await vaultOpen())) {
       const unlock = await unlockPrompt(entry, prompt, { account, reason: 'send' });
       const done = unapproved(entry, prompt, unlock);
       if (done?.busy) return done;
@@ -1343,7 +1342,7 @@ function createEip1193Relay(deps = {}) {
     const done = unapproved(entry, prompt, decision);
     if (done) return done;
     const id = typeof decision.prompt === 'string' ? decision.prompt : prompt;
-    if (context.approvalsDocument && decision.from !== 'approvals') return { prompt: id, closed: 'cancelled' };
+    if (decision.from !== 'approvals') return { prompt: id, closed: 'cancelled' };
     // Name-revalidated: once the user has approved, the document must still
     // hold its key, or the core mints nothing. No keyless answer is set on
     // the record (`nameHolds`' option), as on main's own route: a refusal

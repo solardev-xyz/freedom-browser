@@ -150,10 +150,7 @@ describeIfReady('LDG-3 gates: an x402 payment from a Ledger on the core, against
         fromId: () => null,
       },
     }));
-    jest.doMock('../approvals/approvals-document', () => ({
-      isApprovalsDocumentEnabled: () => false,
-      getApprovalsDocuments: () => [],
-    }));
+    jest.doMock('../approvals/approvals-document', () => ({ getApprovalsDocuments: () => null }));
     jest.doMock('../wallet/rpc-manager', () => ({ getKeylessRpcUrls: () => [], cachedApiKeys: () => new Map(), retiredApiKeys: () => [] }));
     jest.doMock('../wallet/chains', () => ({ getChain: () => ({ name: 'Base', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 } }) }));
     jest.doMock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() }));

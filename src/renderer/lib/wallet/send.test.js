@@ -61,63 +61,6 @@ const loadSendTestApi = async () => {
   return mod.__test__;
 };
 
-// freedom-core design 0016, SAFE-3: on the core's Safe backend with the
-// approvals document off, main prepares the SafeTx after the review, and the
-// user sees its nonce ("Safe transaction #N") before its token is minted.
-describe("a Safe send's confirmation on the chrome", () => {
-  const SAFE_TX = { to: ADDRESS, value: '1000', data: '0x' };
-  const REQUEST = { tx: SAFE_TX, chainId: 100 };
-  const SHOWN = { toAddress: ADDRESS, amount: '0.5', symbol: 'xDAI' };
-  const PREPARED = { success: false, code: 'SAFE_TX_PREPARED', error: 'Confirm Safe transaction #7', prepared: { id: 'p1', nonce: 7 } };
-
-  afterEach(() => {
-    jest.dontMock('./wallet-state.js');
-    jest.dontMock('./balance-display.js');
-    jest.dontMock('../tabs.js');
-    delete global.document;
-    delete global.window;
-  });
-
-  async function load(answers) {
-    installDocument();
-    const confirmSigning = jest.fn();
-    for (const answer of answers) confirmSigning.mockResolvedValueOnce(answer);
-    global.window = { location: { href: 'file:///app/index.html' }, internalPages: { routable: {} }, wallet: { confirmSigning } };
-    const { confirmSafeSend } = await loadSendTestApi();
-    return { confirmSafeSend, confirmSigning };
-  }
-
-  test('the prepared SafeTx: the user sees "Safe transaction #7" with the recipient and amount, then its token is minted', async () => {
-    const { confirmSafeSend, confirmSigning } = await load([PREPARED, { success: true, token: 'tok' }]);
-    const seen = [];
-    const ask = jest.fn(async (text) => {
-      seen.push({ text, calls: confirmSigning.mock.calls.length });
-      return true;
-    });
-    await expect(confirmSafeSend(5, REQUEST, SHOWN, ask)).resolves.toEqual({ confirmation: 'tok' });
-    // Shown after the first request, before the one that mints.
-    expect(seen).toEqual([{ text: `Send Safe transaction #7?\n\nTo: ${ADDRESS}\nAmount: 0.5 xDAI`, calls: 1 }]);
-    expect(confirmSigning.mock.calls).toEqual([
-      ['safe-send', 5, REQUEST],
-      ['safe-send', 5, { ...REQUEST, prepared: 'p1' }],
-    ]);
-  });
-
-  test('declined: nothing more is asked of main, and the send stops', async () => {
-    const { confirmSafeSend, confirmSigning } = await load([PREPARED]);
-    await expect(confirmSafeSend(5, REQUEST, SHOWN, async () => false)).rejects.toMatchObject({ code: 'USER_REJECTED' });
-    expect(confirmSigning).toHaveBeenCalledTimes(1);
-  });
-
-  test('a token at once (the approvals document showed it, or js): nothing more to show', async () => {
-    const { confirmSafeSend, confirmSigning } = await load([{ success: true, token: 'tok' }]);
-    const ask = jest.fn();
-    await expect(confirmSafeSend(5, REQUEST, SHOWN, ask)).resolves.toEqual({ confirmation: 'tok' });
-    expect(ask).not.toHaveBeenCalled();
-    expect(confirmSigning).toHaveBeenCalledTimes(1);
-  });
-});
-
 describe('send wallet review', () => {
   afterEach(() => {
     jest.dontMock('./wallet-state.js');
@@ -1314,7 +1257,7 @@ describe('send again after a failed send (5)', () => {
     expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
   });
 
-  test('a second refusal of the fresh confirmation stops there, still offering Send again', async () => {
+  test('a refusal with the payment unchanged asks nothing more (APS-4), still offering Send again', async () => {
     const { elements } = await failedSend(refused);
     window.wallet.intentResend.mockResolvedValue({
       success: false,
@@ -1325,7 +1268,8 @@ describe('send again after a failed send (5)', () => {
     });
     elements['send-retry-btn'].dispatch('click');
     await flush();
-    expect(window.wallet.intentResend).toHaveBeenCalledTimes(2);
+    // The user decided in the panel: no second prompt they didn't cause.
+    expect(window.wallet.intentResend).toHaveBeenCalledTimes(1);
     expect(elements['send-retry-btn'].textContent).toBe('Send again');
     expect(formReachable(elements)).toBe(false);
   });
@@ -1707,47 +1651,24 @@ describe('send review: the fee check at confirmation (design 0005, A)', () => {
     expect(window.wallet.sendTransaction).toHaveBeenCalled();
   });
 
-  test('a fee far above today’s is confirmed twice before anything is signed', async () => {
+  test('a fee far above today’s goes to the approvals panel at the first press (APS-4)', async () => {
     const { elements } = await review(ABOVE);
     expect(shown(elements['send-fee-warning'])).toBe(true);
     expect(elements['send-fee-warning-text'].textContent).toBe(
       "This network fee is 20× today's network fee."
     );
     expect(elements['send-review-fee-max'].textContent).toBe('Up to 0.021 xDAI');
-    // The first press asks again.
-    await confirm(elements);
-    expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
-    expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
-    expect(elements['send-confirm-btn'].textContent).toBe('Send anyway');
-    expect(elements['send-review-view'].classList.contains('hidden')).toBe(false);
-    // The second sends, with the user's answer.
-    await confirm(elements);
-    expect(window.wallet.confirmSigning).toHaveBeenCalledWith(
-      'wallet-send',
-      null,
-      expect.objectContaining({ gasPrice: '1' }),
-      { feeAcknowledged: true }
-    );
-    expect(window.wallet.sendTransaction).toHaveBeenCalled();
-  });
-
-  test('with the approvals panel on, a fee far above today’s goes to the panel at the first press (APS-4)', async () => {
-    const { elements } = await review(ABOVE);
-    window.pagePrompts = { approvalsDocument: true };
-    expect(elements['send-fee-warning-text'].textContent).toBe(
-      "This network fee is 20× today's network fee."
-    );
     // One press: main asks in the panel, twice for such a fee, and reads no
     // acknowledgement of the chrome's.
     await confirm(elements);
     expect(window.wallet.confirmSigning).toHaveBeenCalledTimes(1);
     expect(window.wallet.confirmSigning.mock.calls[0][0]).toBe('wallet-send');
     expect(window.wallet.confirmSigning.mock.calls[0]).toHaveLength(3);
-    expect(elements['send-confirm-btn'].textContent).not.toBe('Send anyway');
+    expect(elements['send-confirm-btn'].textContent).toBe('Confirm & Send');
     expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
   });
 
-  test("a fee newly above at the press: main mints nothing, and the review asks again", async () => {
+  test("a fee newly above at the press: main mints nothing, and the review shows its verdict", async () => {
     const { elements } = await review();
     window.wallet.confirmSigning
       .mockResolvedValueOnce({
@@ -1759,21 +1680,18 @@ describe('send review: the fee check at confirmation (design 0005, A)', () => {
       .mockResolvedValue({ success: true, token: 'confirm-token' });
     await confirm(elements);
     expect(window.wallet.sendTransaction).not.toHaveBeenCalled();
-    // Back on the review, which asks.
+    // Back on the review, with main's verdict.
     expect(elements['send-review-view'].classList.contains('hidden')).toBe(false);
     expect(elements['send-error-view'].classList.contains('hidden')).toBe(true);
-    expect(elements['send-confirm-btn'].textContent).toBe('Send anyway');
+    expect(elements['send-confirm-btn'].textContent).toBe('Confirm & Send');
     expect(elements['send-confirm-btn'].disabled).toBe(false);
     expect(elements['send-fee-warning-text'].textContent).toBe(
-      "This network fee is 20× today's network fee. Check the fee, then press Send anyway to pay it."
+      "This network fee is 20× today's network fee."
     );
+    // The next press goes on to main again, which asks in the panel.
     await confirm(elements);
-    expect(window.wallet.confirmSigning).toHaveBeenLastCalledWith(
-      'wallet-send',
-      null,
-      expect.objectContaining({ gasPrice: '1' }),
-      { feeAcknowledged: true }
-    );
+    expect(window.wallet.confirmSigning).toHaveBeenCalledTimes(2);
+    expect(window.wallet.confirmSigning.mock.calls[1]).toHaveLength(3);
     expect(window.wallet.sendTransaction).toHaveBeenCalledTimes(1);
   });
 });

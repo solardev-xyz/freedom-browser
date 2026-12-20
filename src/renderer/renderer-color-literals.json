@@ -1,6 +1,6 @@
 {
   "issue": "https://github.com/solardev-xyz/freedom-browser/issues/261",
-  "total": 235,
+  "total": 233,
   "files": {
     "pages/downloads.html": [
       "background: #388bfd33",
@@ -164,7 +164,6 @@
       "background: rgba(127, 127, 127, 0.12)",
       "background: rgba(138, 180, 248, 0.1)",
       "background: rgba(138, 180, 248, 0.15)",
-      "background: rgba(229, 83, 75, 0.08)",
       "background: rgba(239, 68, 68, 0.1)",
       "background: rgba(239, 83, 80, 0.1)",
       "background: rgba(244, 67, 54, 0.08)",
@@ -220,7 +219,6 @@
       "border-top: rgba(255, 255, 255, 0.06)",
       "border: #ef4444",
       "border: rgba(138, 180, 248, 0.3)",
-      "border: rgba(229, 83, 75, 0.35)",
       "border: rgba(239, 68, 68, 0.28)",
       "border: rgba(239, 68, 68, 0.3)",
       "border: rgba(239, 83, 80, 0.3)",

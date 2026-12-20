@@ -22,6 +22,7 @@
  * - **private windows:** refused before anything is sent.
  */
 
+const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const fs = require('fs');
 const { useSimulatedGrantCore, testPage } = require('../../../test/helpers/simulated-grant-core');
 const os = require('os');
@@ -613,6 +614,7 @@ describe('private windows (R-9, #953): refused before anything is sent', () => {
       clearTimer: () => {},
       chromeWindowOf: () => 1,
       sendToWindow: () => {},
+      approvals: pageApprovals(() => {}),
       watchWindow: () => {},
     });
     const tab = (isPrivate) => {

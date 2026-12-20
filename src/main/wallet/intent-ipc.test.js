@@ -4,11 +4,12 @@
 // tx-recorder, transaction-service, intent store and Safe executor; mocked
 // chain data and signers.
 
-// These run the handlers with the chrome's confirmation (`wallet:confirm-
-// signing` minting on its own): the approvals panel off, its rollback
-// (freedom-core design 0011). The panel's path has its own tests
-// (wallet-ipc.test.js, approvals/).
-process.env.FREEDOM_APPROVALS_DOCUMENT = '0';
+// `wallet:confirm-signing` mints on the approval in the window's approvals
+// document (freedom-core design 0011, APS-3): main's own wallet-approvals.js,
+// each prompt approved at once (test/helpers/approving-wallet-approvals.js).
+jest.mock('./../approvals/wallet-approvals', () =>
+  require('../../../test/helpers/approving-wallet-approvals').approvingWalletApprovalsModule()
+);
 
 const fs = require('fs');
 const os = require('os');
@@ -84,12 +85,31 @@ jest.mock('./signers', () => ({
 }));
 // The Safe a held Safe execution calls, while it is in the wallet list.
 let mockSafeRecord = null;
+// The wallet's accounts as main's records list them (index -> record).
+let mockRecords = {};
+// The wallet list unreadable (a torn vault-meta.json): the strict lookup throws.
+let mockListUnreadable = false;
+// Only the Safe's strict lookup fails (the signer's list reads).
+let mockSafeLookupFails = false;
+const mockFindByAddress = (address) => {
+  if (typeof address !== 'string') return null;
+  // As production on a torn or moved-aside list: the ordinary lookups find nothing.
+  if (mockListUnreadable) return null;
+  const wanted = address.toLowerCase();
+  if (mockSafeRecord && wanted === mockSafeRecord.address.toLowerCase()) return mockSafeRecord;
+  return Object.values(mockRecords).find((record) => record.address.toLowerCase() === wanted) ?? null;
+};
 jest.mock('../identity-manager', () => ({
-  getWalletRecord: () => null,
-  findWalletRecordByAddress: (address) =>
-    mockSafeRecord && typeof address === 'string' && address.toLowerCase() === mockSafeRecord.address.toLowerCase()
-      ? mockSafeRecord
-      : null,
+  getWalletRecord: (index) => (mockListUnreadable ? null : (mockRecords[index] ?? null)),
+  findWalletRecordByAddress: (address) => mockFindByAddress(address),
+  findWalletRecordByAddressStrict: (address) => {
+    if (mockListUnreadable || mockSafeLookupFails) throw new Error('vault-meta.json is torn');
+    return mockFindByAddress(address);
+  },
+  readVaultMetaStrict: () => {
+    if (mockListUnreadable) throw new Error('vault-meta.json is torn');
+    return {};
+  },
   getActiveWalletIndex: () => mockActiveIndex,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
@@ -115,9 +135,15 @@ const broadcasts = () => mockBroadcast.mock.calls.map(([, raw]) => Transaction.f
 beforeEach(() => {
   mockUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'intent-ipc-'));
   mockSigners = { 0: signerFor(ALICE), 1: signerFor(BOB) };
+  mockRecords = {
+    0: { index: 0, type: 'mnemonic', address: ALICE.address },
+    1: { index: 1, type: 'mnemonic', address: BOB.address },
+  };
   mockApprovals.reset();
   mockActiveIndex = 0;
   mockSafeRecord = null;
+  mockListUnreadable = false;
+  mockSafeLookupFails = false;
   mockRequest.mockReset().mockImplementation(async (_chainId, method) => {
     if (method === 'eth_getTransactionReceipt') {
       return { result: { status: '0x1', blockNumber: '0x1', gasUsed: '0x5208' }, source: 'direct' };
@@ -334,8 +360,7 @@ describe('held payments over IPC (4b)', () => {
     return {
       ...running,
       events: sent,
-      confirm: (kind, index, payload, options) =>
-        handlers['wallet:confirm-signing']({}, kind, index, payload, options),
+      confirm: (kind, index, payload) => handlers['wallet:confirm-signing']({}, kind, index, payload),
       resend: (...args) => handlers['wallet:intent-resend']({}, ...args),
       list: () => handlers['wallet:intents-list']({}),
     };
@@ -377,6 +402,33 @@ describe('held payments over IPC (4b)', () => {
     const { token } = await running.confirm('intent-resend', null, bindingOf(intent));
     return running.resend(intent.intentId, { confirmation: token });
   }
+
+  // Main's own resend of a held payment (a held Safe activation retried,
+  // safe/core-accounts.js): the same `intent-resend` prompt and
+  // confirmation the list asks for, in the asking chrome's window.
+  test("main's own resend asks the intent-resend prompt first, and sends only on its approval", async () => {
+    const running = startIntents();
+    const { intent } = await refusedSend(running);
+    const { approvalsState } = require('./../approvals/wallet-approvals');
+    approvalsState.prompts.length = 0;
+    const { resendWithApproval } = require('./intent-ipc');
+
+    // Rejected: nothing goes, and the payment stays held.
+    approvalsState.decide = async () => ({ approve: false });
+    const broadcasts = mockBroadcast.mock.calls.length;
+    await expect(resendWithApproval(intent.intentId, { sender: { id: 41 } })).rejects.toMatchObject({ code: 'USER_REJECTED' });
+    expect(mockBroadcast.mock.calls).toHaveLength(broadcasts);
+    expect(approvalsState.prompts.map((prompt) => [prompt.kind, prompt.view.nonce, prompt.view.hash])).toEqual([
+      ['wallet.intent_resend', 7, intent.hash],
+    ]);
+
+    // Approved: the same signed bytes again, at its nonce.
+    approvalsState.decide = null;
+    const sent = await resendWithApproval(intent.intentId, { sender: { id: 41 } });
+    expect(sent).toMatchObject({ resent: true, nonce: 7, hash: intent.hash });
+    expect(mockBroadcast.mock.calls).toHaveLength(broadcasts + 1);
+    expect(approvalsState.prompts).toHaveLength(2);
+  });
 
   test('refused for funds, topped up, sent again at its nonce, mined: the next send is not stuck', async () => {
     const running = startIntents();
@@ -875,8 +927,7 @@ describe('replacement at the same nonce (9)', () => {
     const handlers = Object.fromEntries(require('electron').ipcMain.handle.mock.calls);
     return {
       ...running,
-      confirm: (kind, index, payload, options) =>
-        handlers['wallet:confirm-signing']({}, kind, index, payload, options),
+      confirm: (kind, index, payload) => handlers['wallet:confirm-signing']({}, kind, index, payload),
       list: () => handlers['wallet:intents-list']({}),
       fees: (intentId) => handlers['wallet:intent-replacement-fees']({}, intentId),
       replace: (...args) => handlers['wallet:intent-replace']({}, ...args),
@@ -919,17 +970,12 @@ describe('replacement at the same nonce (9)', () => {
     ...fees,
   });
 
-  // `options`: the fee check's answer (design 0005, A), for fees far above
-  // today's that the user confirmed again.
+  // Fees far above today's (design 0005, A) are confirmed again in the
+  // approvals panel's second prompt, which the user approves.
   // A request the core can't confirm (one whose fees can't form a
   // transaction) gets no token: its refusal is the answer.
-  async function replaceConfirmed(running, intent, fees, options) {
-    const minted = await running.confirm(
-      'intent-replace',
-      null,
-      replacementOf(intent, fees),
-      options
-    );
+  async function replaceConfirmed(running, intent, fees) {
+    const minted = await running.confirm('intent-replace', null, replacementOf(intent, fees));
     if (!minted.success) return minted;
     return running.replace(intent.intentId, fees, { confirmation: minted.token });
   }
@@ -986,10 +1032,9 @@ describe('replacement at the same nonce (9)', () => {
       { gasPrice: '1050000000' },
       { maxFeePerGas: '9000000000', maxPriorityFeePerGas: '2000000000' },
     ]) {
-      // Fees far above today's, confirmed again past the fee check: the
-      // replacement's own floor refuses them.
-      const confirmedAgain = { feeAcknowledged: true };
-      await expect(replaceConfirmed(running, intent, fees, confirmedAgain)).resolves.toMatchObject({
+      // Fees far above today's, confirmed again in the panel past the fee
+      // check: the replacement's own floor refuses them.
+      await expect(replaceConfirmed(running, intent, fees)).resolves.toMatchObject({
         success: false,
         code: 'INTENT_FEE_TOO_LOW',
       });
@@ -1075,8 +1120,13 @@ describe('replacement at the same nonce (9)', () => {
     expect(funds.replacement).toBeNull();
   });
 
-  test("an intent whose account isn't recorded can't be replaced", async () => {
+  // Codex round 4 on #1563: the account that signs a replacement is found
+  // by the payment's sender address, so a payment with no recorded index,
+  // or one whose account was removed and added again at another index, can
+  // still be replaced; with no account of that address, it can't.
+  test("an intent whose account isn't recorded is replaced by its sender's account; with none in the wallet, it can't be", async () => {
     const running = startReplacing();
+    delete mockRecords[0];
     // Committed by a caller that records no wallet index (as #706's sends did).
     const raw = await ALICE.signTransaction({
       type: 0,
@@ -1109,6 +1159,17 @@ describe('replacement at the same nonce (9)', () => {
     ).resolves.toMatchObject({
       success: false,
       code: 'INTENT_SIGNER_UNKNOWN',
+    });
+    // Nothing signed by main's signer (the original was ALICE's own).
+    expect(mockSigners[0].signTransaction).not.toHaveBeenCalled();
+
+    // Added again, at another index: found by its address, and replaced.
+    mockRecords[5] = { index: 5, type: 'mnemonic', address: ALICE.address };
+    mockSigners[5] = mockSigners[0];
+    const again = await running.confirm('intent-replace', null, replacementOf(intents[0], fees));
+    await expect(running.replace(view.intentId, fees, { confirmation: again.token })).resolves.toMatchObject({
+      success: true,
+      replaced: true,
     });
   });
 });
@@ -1162,8 +1223,7 @@ describe('replacement fees (9)', () => {
     const handlers = Object.fromEntries(require('electron').ipcMain.handle.mock.calls);
     return {
       ...running,
-      confirm: (kind, index, payload, options) =>
-        handlers['wallet:confirm-signing']({}, kind, index, payload, options),
+      confirm: (kind, index, payload) => handlers['wallet:confirm-signing']({}, kind, index, payload),
       fees: (intentId) => handlers['wallet:intent-replacement-fees']({}, intentId),
       replace: (...args) => handlers['wallet:intent-replace']({}, ...args),
     };
@@ -1192,23 +1252,18 @@ describe('replacement fees (9)', () => {
 
   // A request the core can't confirm (one whose fees can't form a
   // transaction) gets no token: its refusal is the answer.
-  async function replaceConfirmed(running, intent, fees, options) {
-    const minted = await running.confirm(
-      'intent-replace',
-      null,
-      {
-        intentId: intent.intentId,
-        chainId: intent.chainId,
-        sender: intent.sender,
-        nonce: intent.nonce,
-        to: intent.fields.to,
-        value: intent.fields.value,
-        data: intent.fields.data,
-        gasLimit: intent.fields.gasLimit,
-        ...fees,
-      },
-      options
-    );
+  async function replaceConfirmed(running, intent, fees) {
+    const minted = await running.confirm('intent-replace', null, {
+      intentId: intent.intentId,
+      chainId: intent.chainId,
+      sender: intent.sender,
+      nonce: intent.nonce,
+      to: intent.fields.to,
+      value: intent.fields.value,
+      data: intent.fields.data,
+      gasLimit: intent.fields.gasLimit,
+      ...fees,
+    });
     if (!minted.success) return minted;
     return running.replace(intent.intentId, fees, { confirmation: minted.token });
   }
@@ -1256,10 +1311,9 @@ describe('replacement fees (9)', () => {
         { error: expect.stringMatching(/priority fee/) },
       ],
     ]) {
-      // Confirmed again past the fee check: the replacement's own rules
-      // refuse them.
-      const confirmedAgain = { feeAcknowledged: true };
-      await expect(replaceConfirmed(running, intent, other, confirmedAgain)).resolves.toMatchObject(
+      // Confirmed again in the panel past the fee check: the replacement's
+      // own rules refuse them.
+      await expect(replaceConfirmed(running, intent, other)).resolves.toMatchObject(
         {
           success: false,
           ...refusal,
@@ -2020,10 +2074,12 @@ describe("Couldn't confirm, and closing by hand (#94)", () => {
   });
 });
 
-// Review of #1245, round 3: a held Safe execution sent again or replaced
-// takes its Safe's step through the broadcast, as the execution does, so its
-// Safe's deletion can't run alongside it, and nothing is sent for a Safe
-// that is being deleted or is gone.
+// Review of #1245, round 3, and Codex rounds 4 and 5 on #1563: a held Safe
+// execution sent again or replaced takes its Safe's step through the
+// broadcast, as the execution does, so its Safe's deletion can't run
+// alongside it: nothing is sent while the Safe is being deleted (by its
+// address, its record's removal included) or while the wallet list can't
+// be read; once the Safe is removed, it goes again with no step.
 describe("a held Safe execution, sent again or replaced, and its Safe's deletion", () => {
   const SAFE_INDEX = 9;
   const SAFE = '0x' + '5e'.repeat(20);
@@ -2038,8 +2094,7 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
       ...running,
       // The instance main's modules share since start() reset them.
       safeApprovals: require('./safe/safe-approvals'),
-      confirm: (kind, index, payload, options) =>
-        handlers['wallet:confirm-signing']({}, kind, index, payload, options),
+      confirm: (kind, index, payload) => handlers['wallet:confirm-signing']({}, kind, index, payload),
       resend: (...args) => handlers['wallet:intent-resend']({}, ...args),
       replace: (...args) => handlers['wallet:intent-replace']({}, ...args),
     };
@@ -2081,6 +2136,71 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
     ...FEES,
   });
 
+  // Codex round 6 on #1563: listed, then replaced in another window from 1
+  // to 1.1 gwei before "Send again" on the first copy: one prompt, with the
+  // current transaction, its fee and its Safe, and the resend sends the
+  // replacement. An unrelated hash asks nothing.
+  test('replaced in another window before Send again: one prompt with the current one; another hash, none', async () => {
+    const running = startHeld();
+    const listed = await heldExecution(running);
+    const minted = await running.confirm('intent-replace', null, replaceBindingOf(listed));
+    await expect(running.replace(listed.intentId, FEES, { confirmation: minted.token })).resolves.toMatchObject({ success: true });
+    const current = await running.store.get(listed.intentId);
+    expect(current.hash.toLowerCase()).not.toBe(listed.hash.toLowerCase());
+    const { approvalsState } = require('./../approvals/wallet-approvals');
+    approvalsState.prompts.length = 0;
+
+    const asked = await running.confirm('intent-resend', null, resendBindingOf(listed));
+    expect(asked.success).toBe(true);
+    expect(approvalsState.prompts).toHaveLength(1);
+    expect(approvalsState.prompts[0].view).toMatchObject({
+      hash: current.hash,
+      fee: expect.objectContaining({ gasPrice: '1100000000' }),
+      safe: expect.stringMatching(new RegExp(`^${SAFE}$`, 'i')),
+    });
+    await expect(running.resend(listed.intentId, { confirmation: asked.token })).resolves.toMatchObject({
+      success: true,
+      hash: current.hash,
+    });
+
+    approvalsState.prompts.length = 0;
+    const stranger = await running.confirm('intent-resend', null, { ...resendBindingOf(listed), hash: `0x${'11'.repeat(32)}` });
+    expect(stranger.success).toBe(false);
+    expect(approvalsState.prompts).toEqual([]);
+  });
+
+  // Codex round 6 on #1563: a Safe execution as production records it, no
+  // wallet index: the list offers its replacement by the executor's address
+  // (`signerIndexOf`), and the replacement goes. A torn wallet list says it
+  // can't read the accounts, for both lookups, never "add it again".
+  test('an execution with no recorded index: offered a replacement and replaced; a torn list refuses as unreadable', async () => {
+    const running = startHeld();
+    mockSafeRecord = { index: SAFE_INDEX, address: SAFE, type: 'safe' };
+    mockBroadcast.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('transaction underpriced'), { outcome: 'rejected' });
+    });
+    const params = { chainId: 100, to: SAFE, value: '0', data: '0x6a761202', gasLimit: '21000', gasPrice: '1000000000' };
+    await expect(
+      require('./tx-recorder').signAndRecord(params, mockSigners[0], { kind: 'safe-send' }, { intentKey })
+    ).rejects.toMatchObject({ outcome: 'rejected' });
+    const held = await running.store.byKey(intentKey);
+    expect(held.context.walletIndex ?? null).toBeNull();
+    const listed = (await require('./intent-ipc').waitingIntents()).find((intent) => intent.intentId === held.intentId);
+    expect(listed.replacement).toBe('replace');
+
+    mockListUnreadable = true;
+    const blocked = await running.confirm('intent-replace', null, replaceBindingOf(held));
+    await expect(running.replace(held.intentId, FEES, { confirmation: blocked.token })).resolves.toMatchObject({
+      success: false,
+      code: 'ACCOUNT_UNKNOWN',
+    });
+    mockListUnreadable = false;
+
+    const minted = await running.confirm('intent-replace', null, replaceBindingOf(held));
+    expect(minted.success).toBe(true);
+    await expect(running.replace(held.intentId, FEES, { confirmation: minted.token })).resolves.toMatchObject({ success: true });
+  });
+
   // Each action, confirmed by the user as it is asked.
   const ACTIONS = {
     resend: async (running, view) => {
@@ -2101,7 +2221,70 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
   };
 
   describe.each(Object.keys(ACTIONS))('%s', (action) => {
-    test('while its Safe is being deleted: refused (SAFE_BUSY), and once deleted (SAFE_DELETED); nothing sent', async () => {
+    // Codex round 4 on #1563: once its Safe is removed, nothing of the Safe
+    // runs to exclude, and its execution, whose bytes the journal holds,
+    // still goes again: the removal doesn't strand it.
+    // Codex rounds 6 and 7 on #1563: minted while the list read, then the
+      // list torn or moved aside (the ordinary lookups find nothing, the
+      // strict read throws): refused as unreadable, never "add it again",
+      // nothing sent. Then the Safe's lookup alone failing, the signer's
+      // list readable: refused the same way.
+    test("a list main can't read, or a deletion under way with the record already gone: refused, nothing sent", async () => {
+      const running = startHeld();
+      const view = await heldExecution(running);
+      const before = mockBroadcast.mock.calls.length;
+      const mint = async () =>
+        action === 'resend'
+          ? running.confirm('intent-resend', null, resendBindingOf(view))
+          : running.confirm('intent-replace', null, replaceBindingOf(view));
+      const act = (token) =>
+        action === 'resend'
+          ? running.resend(view.intentId, { confirmation: token })
+          : running.replace(view.intentId, FEES, { confirmation: token });
+      for (const fail of [() => (mockListUnreadable = true), () => (mockSafeLookupFails = true)]) {
+        const minted = await mint();
+        expect(minted.success).toBe(true);
+        fail();
+        await expect(act(minted.token)).resolves.toMatchObject({
+          success: false,
+          code: 'ACCOUNT_UNKNOWN',
+          error: expect.stringContaining("Freedom couldn't read the wallet's accounts right now"),
+        });
+        mockListUnreadable = false;
+        mockSafeLookupFails = false;
+      }
+      // Moved aside by the core while the prompt is up (its accounts.list
+      // answering an empty list): the approved token sends nothing.
+      const { approvalsState } = require('./../approvals/wallet-approvals');
+      approvalsState.decide = async () => {
+        mockListUnreadable = true;
+        return null;
+      };
+      const during = await mint();
+      approvalsState.decide = null;
+      expect(during.success).toBe(true);
+      await expect(act(during.token)).resolves.toMatchObject({
+        success: false,
+        error: expect.stringContaining("Freedom couldn't read the wallet's accounts right now"),
+      });
+      mockListUnreadable = false;
+      // Unavailable before the prompt: nothing is asked at all.
+      approvalsState.prompts.length = 0;
+      mockListUnreadable = true;
+      expect((await mint()).success).toBe(false);
+      expect(approvalsState.prompts).toEqual([]);
+      mockListUnreadable = false;
+      expect(mockBroadcast).toHaveBeenCalledTimes(before);
+      // The deletion holds the Safe's address: its record gone first, the
+      // exclusion still there.
+      const deletion = running.safeApprovals.beginDeletion(SAFE_INDEX, SAFE);
+      mockSafeRecord = null;
+      await expect(ACTIONS[action](running, view)).resolves.toMatchObject({ success: false, code: 'SAFE_BUSY' });
+      deletion.release();
+      expect(mockBroadcast).toHaveBeenCalledTimes(before);
+    });
+
+    test('while its Safe is being deleted: refused (SAFE_BUSY), and once removed it goes again with no step', async () => {
       const running = startHeld();
       const view = await heldExecution(running);
       const before = mockBroadcast.mock.calls.length;
@@ -2114,17 +2297,13 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
         code: 'SAFE_BUSY',
         intent: { intentId: view.intentId, state: 'held' },
       });
-      // The record goes, then the exclusion.
+      expect(mockBroadcast).toHaveBeenCalledTimes(before);
+      expect((await running.store.get(view.intentId)).hashes).toEqual(view.hashes);
+      // The record goes, then the exclusion: it goes again.
       mockSafeRecord = null;
       deletion.release();
-      await expect(ACTIONS[action](running, view)).resolves.toMatchObject({
-        success: false,
-        code: 'SAFE_DELETED',
-        intent: { intentId: view.intentId, state: 'held' },
-      });
-      expect(mockBroadcast).toHaveBeenCalledTimes(before);
-      expect(mockSigners[0].signTransaction).toHaveBeenCalledTimes(1);
-      expect((await running.store.get(view.intentId)).hashes).toEqual(view.hashes);
+      await expect(ACTIONS[action](running, view)).resolves.toMatchObject({ success: true });
+      expect(mockBroadcast.mock.calls.length).toBeGreaterThan(before);
       // Nothing of it holds the Safe's step.
       expect(running.safeApprovals.stepRunning(SAFE_INDEX)).toBe(false);
     });

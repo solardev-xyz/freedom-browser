@@ -1,3 +1,4 @@
+const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
@@ -151,6 +152,7 @@ function setup({ grantsLoaded } = {}) {
     hooks: { onTrace: (entry) => trace.push(entry) },
     setTimer: timers.setTimer,
     clearTimer: timers.clearTimer,
+    approvals: pageApprovals(),
   });
 
   function greet(guest) {

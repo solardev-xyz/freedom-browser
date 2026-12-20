@@ -1,7 +1,7 @@
 /**
- * The approval screens' fee check at confirmation (freedom-core design
- * 0005, A): what it shows of main's verdict, and how a fee above the
- * threshold is confirmed twice.
+ * The chrome's fee check at confirmation (freedom-core design 0005, A):
+ * what it shows of main's verdict. A fee above the threshold is confirmed
+ * twice in the approvals panel (design 0011, APS-4), never on these screens.
  */
 
 const { createElement } = require('../../../../test/helpers/fake-dom');
@@ -83,35 +83,6 @@ test('a fee like today’s: the most it can cost, and how it compares', async ()
   expect(shown(elements.maxEl) && shown(elements.noteEl)).toBe(true);
   expect(shown(elements.warningEl)).toBe(false);
   expect(confirmation.proceed()).toBe(true);
-  expect(confirmation.options()).toBeUndefined();
-  expect(confirmation.confirmLabel('Confirm')).toBe('Confirm');
-});
-
-// freedom-core design 0011, PRQ-5b: a page's send comes with main's own
-// verdict, shown without asking main again.
-test("main's verdict with its prompt: shown as is, and asked again when main found it newly above", () => {
-  const { elements, confirmation } = screen();
-  confirmation.show(VERDICT, 'xDAI');
-  expect(window.wallet.feeCheck).not.toHaveBeenCalled();
-  expect(elements.maxEl.textContent).toBe('Up to 0.001050001 xDAI');
-  expect(confirmation.pending()).toBe(false);
-  expect(confirmation.proceed()).toBe(true);
-  const above = { ...VERDICT, ratio: '20', above: true, autoApprove: false };
-  // Shown above the threshold: the first press asks, the second confirms.
-  confirmation.show(above, 'xDAI');
-  expect(shown(elements.warningEl)).toBe(true);
-  expect(confirmation.proceed()).toBe(false);
-  expect(confirmation.proceed()).toBe(true);
-  expect(confirmation.options()).toEqual({ feeAcknowledged: true });
-  // Asked again by main at the press: the next press confirms it.
-  confirmation.show(above, 'xDAI', { askAgain: true });
-  expect(confirmation.confirmLabel('Confirm')).toBe('Send anyway');
-  expect(elements.warningTextEl.textContent).toContain('Send anyway');
-  expect(confirmation.proceed()).toBe(true);
-  expect(confirmation.options()).toEqual({ feeAcknowledged: true });
-  // None: nothing shown.
-  confirmation.show(null, 'xDAI');
-  expect(shown(elements.maxEl)).toBe(false);
 });
 
 test("one endpoint's reference says so", async () => {
@@ -184,57 +155,25 @@ test('a pending or missing verdict never lets Confirm go on', async () => {
   expect(confirmation.proceed()).toBe(false);
 });
 
-test('above the threshold: warned, and asked again before anything is signed', async () => {
+test('above the threshold: warned, and the approvals panel asks, not this screen (APS-4)', async () => {
   window.wallet.feeCheck.mockResolvedValue({
     success: true,
     feeCheck: { ...VERDICT, ratio: '20', above: true, autoApprove: false },
   });
   const { elements, confirmation } = screen();
-  await confirmation.load({ chainId: 1, gasLimit: '21000', gasPrice: '1' });
-  expect(shown(elements.warningEl)).toBe(true);
-  expect(elements.warningTextEl.textContent).toBe("This network fee is 20× today's network fee.");
-  expect(shown(elements.noteEl)).toBe(false);
-  // The first press asks again.
-  expect(confirmation.proceed()).toBe(false);
-  expect(confirmation.confirmLabel('Confirm')).toBe('Send anyway');
-  expect(elements.warningTextEl.textContent).toBe(
-    "This network fee is 20× today's network fee. Check the fee, then press Send anyway to pay it."
-  );
-  // The second confirms it.
-  expect(confirmation.proceed()).toBe(true);
-  expect(confirmation.options()).toEqual({ feeAcknowledged: true });
-  expect(confirmation.confirmLabel('Confirm')).toBe('Confirm');
-});
-
-test('with the approvals panel on, a fee above the threshold is asked about in the panel, not here (APS-4)', async () => {
-  window.pagePrompts = { approvalsDocument: true };
-  expect(feeCheck.panelConfirmsFees()).toBe(true);
-  window.wallet.feeCheck.mockResolvedValue({
-    success: true,
-    feeCheck: { ...VERDICT, ratio: '20', above: true, autoApprove: false },
-  });
-  const { elements, confirmation } = screen();
-  // Nothing goes on before a verdict shows, as without the panel.
+  // Nothing goes on before a verdict shows.
   const loading = confirmation.load({ chainId: 1, gasLimit: '21000', gasPrice: '1' });
   expect(confirmation.proceed()).toBe(false);
   await loading;
-  // The verdict shows; the first press goes on, with no acknowledgement and
-  // no "Send anyway".
+  expect(shown(elements.warningEl)).toBe(true);
   expect(elements.warningTextEl.textContent).toBe("This network fee is 20× today's network fee.");
+  expect(shown(elements.noteEl)).toBe(false);
+  // The first press goes on to main, which asks in the panel.
   expect(confirmation.proceed()).toBe(true);
-  expect(confirmation.options()).toBeUndefined();
-  expect(confirmation.confirmLabel('Confirm')).toBe('Confirm');
-  // Main never answers the chrome's screen with an ask-again then; if one
-  // came, it would still not ask here.
-  confirmation.askAgain(Object.assign(new Error('again'), { code: feeCheck.FEE_CHECK_ASK_AGAIN, feeCheck: { ...VERDICT, ratio: '4', above: true } }));
-  expect(confirmation.confirmLabel('Confirm')).toBe('Confirm');
-  expect(elements.warningTextEl.textContent).toBe("This network fee is 4× today's network fee.");
-  expect(confirmation.options()).toBeUndefined();
-  window.pagePrompts = { approvalsDocument: false };
-  expect(feeCheck.panelConfirmsFees()).toBe(false);
+  expect(elements.warningTextEl.textContent).toBe("This network fee is 20× today's network fee.");
 });
 
-test("main's ask-again at the press shows its verdict and asks", async () => {
+test("main's ask-again at the press shows its verdict", async () => {
   const { elements, confirmation } = screen();
   await confirmation.load({ chainId: 1, gasLimit: '21000', gasPrice: '1' });
   expect(confirmation.proceed()).toBe(true);
@@ -244,12 +183,8 @@ test("main's ask-again at the press shows its verdict and asks", async () => {
     feeCheck: { ...VERDICT, ratio: '4', above: true, autoApprove: false },
   });
   expect(confirmation.askAgain(asked)).toBe(true);
-  expect(elements.warningTextEl.textContent).toBe(
-    "This network fee is 4× today's network fee. Check the fee, then press Send anyway to pay it."
-  );
-  expect(confirmation.confirmLabel('Confirm')).toBe('Send anyway');
+  expect(elements.warningTextEl.textContent).toBe("This network fee is 4× today's network fee.");
   expect(confirmation.proceed()).toBe(true);
-  expect(confirmation.options()).toEqual({ feeAcknowledged: true });
 });
 
 test('an answer for an earlier transaction is dropped, and reset clears everything', async () => {
@@ -268,54 +203,6 @@ test('an answer for an earlier transaction is dropped, and reset clears everythi
   expect(shown(elements.warningEl)).toBe(false);
   confirmation.reset();
   expect(Object.values(elements).filter(shown)).toEqual([]);
-});
-
-test('a verdict in lines: the most it can cost, then how it compares', () => {
-  expect(feeCheck.describeFeeCheck(VERDICT, 'xDAI')).toEqual([
-    'Up to 0.001050001 xDAI',
-    "About 1.2× today's network fee",
-  ]);
-  expect(feeCheck.describeFeeCheck({ ...VERDICT, comparable: false, ratio: null }, 'xDAI')).toEqual(
-    ['Up to 0.001050001 xDAI', "Couldn't compare this fee with today's network fee"]
-  );
-  expect(feeCheck.describeFeeCheck({ ...VERDICT, ratio: '20', above: true }, 'xDAI')).toEqual([
-    'Up to 0.001050001 xDAI',
-    "This network fee is 20× today's network fee",
-  ]);
-  expect(feeCheck.describeFeeCheck(null)).toEqual([]);
-});
-
-// A Safe's execution or activation that main stopped for its fee: the user
-// confirms exactly the transaction main offered, and main takes back that
-// fee with the confirmation.
-describe("confirming a Safe executor's fee the core stopped", () => {
-  const TO = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
-
-  beforeEach(() => {
-    window.wallet.confirmSigning = jest.fn(async () => ({ success: true, token: 'token-1' }));
-  });
-
-  // freedom-core design 0016, SAFE-3 (the plan's point 8): the identity
-  // core's offer is the ask main holds; each press answers that ask's ID,
-  // and main asks a fee above the threshold again before it sends
-  // `fee_ack`. Nothing is minted for it.
-  test("the core's offer is confirmed by its ask's ID, press by press: no executor-send token minted", async () => {
-    const offer = { feeAskId: 'ask-1', feeAskAgain: false, safeIndex: 5, executorIndex: 0, chainId: 100, to: TO, value: '0' };
-    const above = { ...VERDICT, above: true };
-    await expect(feeCheck.confirmOfferedFee(offer, above)).resolves.toEqual({ feeAskId: 'ask-1' });
-    // Main's second ask, under a new ID: the second press answers that one.
-    await expect(feeCheck.confirmOfferedFee({ ...offer, feeAskId: 'ask-2', feeAskAgain: true }, above)).resolves.toEqual({
-      feeAskId: 'ask-2',
-    });
-    expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
-  });
-
-  test('an offer without an ask is refused, nothing minted: the executor-send token is the core\'s alone', async () => {
-    const legacy = { executorIndex: 0, chainId: 100, to: TO, value: '0', data: '0x6a761202', gasLimit: '150000', gasPrice: '5' };
-    await expect(feeCheck.confirmOfferedFee(legacy, VERDICT)).rejects.toThrow('This fee was not offered for confirmation');
-    await expect(feeCheck.confirmOfferedFee({ ...legacy, feeAck: true }, VERDICT)).rejects.toThrow();
-    expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
-  });
 });
 
 // A site's "Always allow" sends only a fee the check lets through: the

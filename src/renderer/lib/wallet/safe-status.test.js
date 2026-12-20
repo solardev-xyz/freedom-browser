@@ -20,24 +20,8 @@ const flushMicrotasks = async () => {
 };
 
 const SAFE = { index: 7, type: 'safe', name: 'Team', deployed: {} };
-const VERDICT = {
-  maxCost: '500000000000000',
-  comparable: false,
-  ratio: null,
-  above: false,
-  oneEndpoint: false,
-  autoApprove: false,
-};
-// The core's fee, with the approvals document off: its verdict, and the ID
-// of the ask main holds for it (safe/core-accounts.js).
-const stopped = (feeCheck = VERDICT, { feeAskId = 'ask-1', feeAskAgain = false } = {}) => ({
-  success: false,
-  code: 'FEE_CHECK_NEEDS_CONFIRMATION',
-  error: "This payment's network fee needs your confirmation.",
-  feeCheck,
-  feeAskId,
-  feeAskAgain,
-});
+// The activation rejected in the approvals panel (safe/core-accounts.js).
+const rejected = () => ({ success: false, code: 'USER_REJECTED', error: 'User rejected the request' });
 const STATUS = {
   deployed: false,
   chainId: 100,
@@ -80,8 +64,6 @@ async function loadCard({ status = READY, marked = false, owners, wallets = [] }
   jest.resetModules();
   const buttons = {
     'safe-status-activate': createElement('button'),
-    'safe-status-confirm-fee': createElement('button'),
-    'safe-status-cancel-fee': createElement('button'),
     'safe-status-retry': createElement('button'),
   };
   const elementsById = {
@@ -92,7 +74,7 @@ async function loadCard({ status = READY, marked = false, owners, wallets = [] }
   global.document = createDocument({ elementsById });
   const wallet = {
     getSafeStatus: jest.fn(async () => READY),
-    activateSafe: jest.fn(async () => stopped()),
+    activateSafe: jest.fn(async () => rejected()),
     confirmSigning: jest.fn(async () => ({ success: true, token: 'token-1' })),
   };
   wallet.getSafeStatus.mockResolvedValueOnce(status);
@@ -207,17 +189,19 @@ describe('a Ledger owner no device has matched', () => {
   });
 });
 
-test('cancel goes back to the card, and Activate is judged again', async () => {
-  const { wallet, card, click } = await loadCard();
+// SAFE-3: main asks in the approvals panel every time; the card passes
+// nothing of the fee or the deployment, and mints nothing.
+test('Activate asks main with the account alone; rejected in the panel, the card again, with no error', async () => {
+  const { wallet, card, click, errorEl } = await loadCard();
   await click('safe-status-activate');
-  await click('safe-status-cancel-fee');
+  expect(wallet.activateSafe.mock.calls).toEqual([[7]]);
   expect(card.innerHTML).toContain('Receive-only until activated');
+  expect(card.innerHTML).toContain('id="safe-status-activate"');
+  expect(errorEl.textContent).toBe('');
   await click('safe-status-activate');
   // (The fake DOM keeps each render's listener on its one button.) Every
-  // activation since is a new one, with no confirmation riding along.
-  const again = wallet.activateSafe.mock.calls.slice(1);
-  expect(again.length).toBeGreaterThan(0);
-  expect(again).toEqual(again.map(() => [7]));
+  // activation is a new one, with nothing riding along.
+  expect(wallet.activateSafe.mock.calls.every((call) => call.length === 1 && call[0] === 7)).toBe(true);
   expect(wallet.confirmSigning).not.toHaveBeenCalled();
 });
 
@@ -397,87 +381,7 @@ test("another account shown during Try again: the old check's answer paints noth
   expect(card.innerHTML).not.toContain('Receive-only until activated');
 });
 
-// The core judges the activation's fee (freedom-core design 0016, SAFE-3),
-// and with the approvals document off main's
-// answer carries the ID of the ask main holds, which the card's
-// confirmation returns, with no token minted by the chrome.
 describe("the core's Safe (freedom-core design 0016, SAFE-3)", () => {
-  const coreStopped = stopped;
-
-  test("the core's fee: shown, and confirmed with the ask's ID, with no token", async () => {
-    const { wallet, card, click } = await loadCard();
-    wallet.activateSafe.mockResolvedValueOnce(coreStopped());
-    await click('safe-status-activate');
-    expect(card.innerHTML).toContain('Confirm the network fee');
-    expect(card.innerHTML).toContain('Up to 0.0005 xDAI.');
-    expect(card.innerHTML).toContain('Confirm fee and activate');
-    wallet.activateSafe.mockResolvedValueOnce({
-      success: true,
-      safeAddress: '0xsafe',
-      hash: '0xhash',
-    });
-    await click('safe-status-confirm-fee');
-    expect(wallet.activateSafe).toHaveBeenLastCalledWith(7, { feeAskId: 'ask-1' });
-    expect(wallet.confirmSigning).not.toHaveBeenCalled();
-  });
-
-  test('above the threshold: main asks again after the first press, and the second press sends its new ID', async () => {
-    const { wallet, card, click } = await loadCard();
-    const above = { ...VERDICT, comparable: true, ratio: '20', above: true };
-    wallet.activateSafe.mockResolvedValueOnce(coreStopped(above));
-    await click('safe-status-activate');
-    expect(card.innerHTML).toContain("This network fee is 20× today's network fee.");
-    expect(card.innerHTML).toContain('Confirm fee and activate');
-
-    wallet.activateSafe.mockResolvedValueOnce(
-      coreStopped(above, { feeAskId: 'ask-2', feeAskAgain: true })
-    );
-    await click('safe-status-confirm-fee');
-    expect(wallet.activateSafe).toHaveBeenLastCalledWith(7, { feeAskId: 'ask-1' });
-    expect(card.innerHTML).toContain('Check the fee, then press Send anyway to pay it.');
-    expect(card.innerHTML).toContain('>Send anyway</button>');
-
-    wallet.activateSafe.mockResolvedValueOnce({
-      success: true,
-      safeAddress: '0xsafe',
-      hash: '0xhash',
-    });
-    await click('safe-status-confirm-fee');
-    expect(wallet.activateSafe).toHaveBeenLastCalledWith(7, { feeAskId: 'ask-2' });
-    expect(wallet.confirmSigning).not.toHaveBeenCalled();
-  });
-
-  test("a confirmation main refuses (another window's offer since): the card again, with its error", async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {});
-    const { wallet, card, click, errorEl } = await loadCard();
-    wallet.activateSafe.mockResolvedValueOnce(coreStopped());
-    await click('safe-status-activate');
-    const refused =
-      "This fee confirmation isn't the one shown for this account. Nothing was sent: try again.";
-    wallet.activateSafe.mockResolvedValueOnce({
-      success: false,
-      code: 'SIGNING_NOT_CONFIRMED',
-      error: refused,
-    });
-    await click('safe-status-confirm-fee');
-    expect(card.innerHTML).toContain('Receive-only until activated');
-    expect(errorEl.textContent).toBe(refused);
-  });
-
-  test('the approvals document rejected: the card again, with its error', async () => {
-    jest.spyOn(console, 'error').mockImplementation(() => {});
-    const { wallet, card, click, errorEl } = await loadCard();
-    wallet.activateSafe.mockResolvedValueOnce({
-      success: false,
-      code: 'USER_REJECTED',
-      error: 'User rejected the request',
-    });
-    await click('safe-status-activate');
-    expect(card.innerHTML).toContain('Receive-only until activated');
-    expect(errorEl.textContent).toBe('User rejected the request');
-    expect(wallet.confirmSigning).not.toHaveBeenCalled();
-  });
-
   test('reported deployed from an unverified answer only: not marked, and the card says so, with Try again', async () => {
     const session = {
       success: true,

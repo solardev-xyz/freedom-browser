@@ -25,9 +25,8 @@
  * user's press. A Safe's held activation on the identity core's Safe
  * backend (`safeActivation`, freedom-core design 0016, C1) is sped up as
  * the activation itself (`activateSafe` with `speedUp`): the core's
- * deployment at its own quote, signed at the held nonce, its fee asked as
- * the activation's is (in the approvals panel, or here, twice above the
- * threshold, with `feeAskId`).
+ * deployment at its own quote, signed at the held nonce, asked in the
+ * approvals panel as the activation is (twice above the threshold).
  *
  * `waitingPaymentBehind(chainId, sender)` serves the send review's warning
  * (D11).
@@ -44,6 +43,7 @@ import {
 } from './wallet-utils.js';
 import { confirmSigning } from './signing-confirmation.js';
 import { resendHeldPayment } from './intent-resend.js';
+import { showVaultUnlock } from './vault-unlock.js';
 import {
   beginSignatureFlight,
   endSignatureFlight,
@@ -61,10 +61,7 @@ import {
 import {
   FEE_CHECK,
   FEE_CHECK_ASK_AGAIN,
-  FEE_CHECK_NEEDS_CONFIRMATION,
-  describeFeeCheck,
   fetchFeeCheck,
-  panelConfirmsFees,
 } from './fee-check.js';
 
 const ERC20_TRANSFER = '0xa9059cbb';
@@ -301,35 +298,14 @@ function renderPayment(payment) {
       busy
     );
   } else if (step?.step === 'activation') {
-    // A Safe's held activation on the core: the core's fee, asked here only
-    // when its check stopped it (`feeAskId`), twice above the threshold.
-    const lines = step.feeAskId ? describeFeeCheck(step.feeCheck, chain.nativeSymbol || 'xDAI') : [];
-    if (step.askAgain) lines.push(FEE_CHECK.askAgain.replace(/\.$/, ''));
-    const text = [REPLACE.activationNote, ...lines].join('. ');
-    const confirmLabel = busy
-      ? REPLACE.replacing
-      : step.askAgain
-        ? FEE_CHECK.sendAnyway
-        : step.feeAskId
-          ? FEE_CHECK.confirmFee
-          : REPLACE.speedUp;
-    stepHtml = renderStep(
-      text,
-      confirmLabel,
-      'confirm-activation',
-      busy,
-      step.feeCheck?.above ? 'warning' : 'info'
-    );
+    // A Safe's held activation on the core: a fee its check stopped is
+    // asked in the approvals panel, not here.
+    stepHtml = renderStep(REPLACE.activationNote, busy ? REPLACE.replacing : REPLACE.speedUp, 'confirm-activation', busy);
   } else if (step?.step === 'replace' && step.fees) {
     const symbol = chain.nativeSymbol || 'ETH';
     const text = `${REPLACE.newFee(maxFeeOf(payment, step.fees), symbol)}. ${REPLACE.note}`;
     const { note: feeNote, kind } = replacementFeeNote(step);
-    const asking = step.feeCheck?.above && !step.acknowledged && step.asking && !panelConfirmsFees();
-    const confirmLabel = busy
-      ? replacingLabel(payment)
-      : asking
-        ? FEE_CHECK.sendAnyway
-        : HELD.confirm;
+    const confirmLabel = busy ? replacingLabel(payment) : HELD.confirm;
     stepHtml = renderStep(
       feeNote ? `${text} ${feeNote}` : text,
       confirmLabel,
@@ -369,8 +345,9 @@ function renderPayment(payment) {
 
 /**
  * The fee check's word on a replacement's fees (design 0005, A): how they
- * compare with today's network fee, and, far above it, a warning that
- * asks again. `kind` is the note's: `warning` above the threshold.
+ * compare with today's network fee, and, far above it, a warning (the
+ * approvals panel asks again). `kind` is the note's: `warning` above the
+ * threshold.
  */
 function replacementFeeNote(step) {
   const verdict = step.feeCheck;
@@ -379,8 +356,7 @@ function replacementFeeNote(step) {
   if (!verdict.above) {
     return { note: `${FEE_CHECK.compared(verdict.ratio, verdict.oneEndpoint)}.`, kind: 'info' };
   }
-  const ask = step.asking && !step.acknowledged && !panelConfirmsFees() ? ` ${FEE_CHECK.askAgain}` : '';
-  return { note: `${FEE_CHECK.above(verdict.ratio)}${ask}`, kind: 'warning' };
+  return { note: FEE_CHECK.above(verdict.ratio), kind: 'warning' };
 }
 
 function renderStep(text, confirmLabel, confirmAction, busy, kind = 'info') {
@@ -502,47 +478,59 @@ async function sendAgain(payment) {
 
 /**
  * A Safe's held activation sped up on the identity core (freedom-core
- * design 0016, C1): `activateSafe` with `speedUp`, and, for a fee the
- * core's check stopped with the approvals panel off, the ask's ID this
- * step showed (`feeAskId`): main asks again under a new one on the first
- * press above the threshold.
+ * design 0016, C1): `activateSafe` with `speedUp`. A fee the core's check
+ * stopped is asked in the approvals panel, by main.
  */
-async function speedUpActivation(payment) {
+async function speedUpActivation(payment, { unlocked = false } = {}) {
   if (isSignatureInFlight()) return;
-  const { feeAskId = null, feeCheck = null, askAgain = false } = active ?? {};
-  active = { intentId: payment.intentId, step: 'activation', feeAskId, feeCheck, askAgain, busy: true };
+  active = { intentId: payment.intentId, step: 'activation', busy: true };
   render();
   const flight = { intentId: payment.intentId };
   beginSignatureFlight(flight);
   let note;
+  let result = null;
   try {
-    const result = await window.wallet.activateSafe(payment.safeActivation, {
-      speedUp: true,
-      ...(feeAskId ? { feeAskId } : {}),
-    });
-    if (!result.success && result.code === FEE_CHECK_NEEDS_CONFIRMATION && typeof result.feeAskId === 'string') {
-      active = {
-        intentId: payment.intentId,
-        step: 'activation',
-        feeAskId: result.feeAskId,
-        feeCheck: result.feeCheck ?? null,
-        askAgain: result.feeAskAgain === true,
-      };
-      render();
-      return;
-    }
-    note = result.success
-      ? { kind: 'info', text: REPLACE.replaced }
-      : {
-          kind: 'error',
-          text: result.code === 'INTENT_FEE_TOO_LOW' ? REPLACE.activationTooLow : result.error,
-        };
+    result = await window.wallet.activateSafe(payment.safeActivation, { speedUp: true });
   } catch (err) {
     note = { kind: 'error', text: err.message };
   } finally {
     endSignatureFlight(flight);
   }
-  active = { intentId: payment.intentId, note };
+  // A locked vault is a step, not a failure: the standard unlock, then the
+  // speed-up again (asked in the approvals panel), as the other wallet
+  // flows do.
+  if (result && !result.success && result.code === 'VAULT_LOCKED' && !unlocked) {
+    // The unlock takes the sidebar (its screen hider hides this list); once
+    // it's done, the list comes back if nothing else took the sidebar since
+    // (Codex round 4 on #1563), and shows how the speed-up went.
+    const before = openRequest;
+    const takeBack = () => {
+      if (openRequest !== before + 1 || walletState.identityView?.classList.contains('hidden')) return;
+      walletState.identityView?.classList.add('hidden');
+      screen?.classList.remove('hidden');
+    };
+    try {
+      await showVaultUnlock('Speed up your account activation');
+    } catch {
+      // Cancelled: the list again, with nothing said.
+      takeBack();
+      active = null;
+      return refreshHeldPayments();
+    }
+    takeBack();
+    return speedUpActivation(payment, { unlocked: true });
+  }
+  if (result && !note) {
+    note = result.success
+      ? { kind: 'info', text: result.alreadyDeployed === true ? REPLACE.alreadyActivated : REPLACE.replaced }
+      : result.code === 'USER_REJECTED'
+        ? null
+        : {
+            kind: 'error',
+            text: result.code === 'INTENT_FEE_TOO_LOW' ? REPLACE.activationTooLow : result.error,
+          };
+  }
+  active = note ? { intentId: payment.intentId, note } : null;
   await refreshHeldPayments();
 }
 
@@ -567,28 +555,13 @@ async function offerReplacement(payment) {
 }
 
 async function replace(payment) {
-  const { fees, feeCheck, asking, acknowledged } = active ?? {};
+  const { fees, feeCheck } = active ?? {};
   if (!fees) return;
   if (isSignatureInFlight()) return;
-  // A fee far above today's network fee is confirmed twice: the first press
-  // asks again. With the approvals panel on, the panel asks, twice for such
-  // a fee, and this press goes straight on to it (design 0011, APS-4).
-  const panel = panelConfirmsFees();
-  if (!panel && feeCheck?.above && !acknowledged && !asking) {
-    active = { ...active, asking: true };
-    render();
-    return;
-  }
-  const confirmed = !panel && (Boolean(feeCheck?.above && !acknowledged && asking) || Boolean(acknowledged));
+  // A fee far above today's network fee is confirmed twice, in the approvals
+  // panel (design 0011, APS-4): this press goes straight on to it.
   const flight = { intentId: payment.intentId };
-  active = {
-    intentId: payment.intentId,
-    step: 'replace',
-    fees,
-    feeCheck,
-    acknowledged: confirmed,
-    busy: true,
-  };
+  active = { intentId: payment.intentId, step: 'replace', fees, feeCheck, busy: true };
   render();
   beginSignatureFlight(flight);
   let note;
@@ -609,8 +582,7 @@ async function replace(payment) {
           data: payment.fields.data,
           gasLimit: payment.fields.gasLimit,
           ...fees,
-        },
-        confirmed ? { feeAcknowledged: true } : undefined
+        }
       )
     );
     note = result.success
@@ -618,15 +590,9 @@ async function replace(payment) {
       : { kind: 'error', text: outcomeText(result.outcome, result.reasonClass) || result.error };
   } catch (err) {
     // Above the threshold at the press: nothing was signed, and the step
-    // asks again with main's verdict.
+    // shows main's verdict for the next press.
     if (err?.code === FEE_CHECK_ASK_AGAIN && err.feeCheck) {
-      active = {
-        intentId: payment.intentId,
-        step: 'replace',
-        fees,
-        feeCheck: err.feeCheck,
-        asking: true,
-      };
+      active = { intentId: payment.intentId, step: 'replace', fees, feeCheck: err.feeCheck };
       render();
       return;
     }

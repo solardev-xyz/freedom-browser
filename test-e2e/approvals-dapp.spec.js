@@ -1,5 +1,5 @@
 // dApp prompts in the approvals document, in real Electron (freedom-core
-// design 0011, step APS-2), with FREEDOM_APPROVALS_DOCUMENT=1: every page
+// design 0011, step APS-2): every page
 // prompt shows in the window's panel from its kind's template, the chrome
 // shows only the badges and the count, and the page makes room for the
 // panel beside the content.
@@ -78,8 +78,8 @@ test('a background tab\'s prompt waits, switching hides and shows it in the pane
   await routeTestPrompts(electronApp);
   const windowId = await chromeWindowId(electronApp);
   const docPage = await approvalsPage(electronApp);
-  // The chrome knows the panel is on, and no room is taken yet.
-  expect(await win.evaluate(() => window.pagePrompts.approvalsDocument)).toBe(true);
+  // The chrome has no switch for the panel, and no room is taken yet.
+  expect(await win.evaluate(() => 'approvalsDocument' in window.pagePrompts)).toBe(false);
   await expect(space(win)).not.toHaveClass(/open/);
 
   const guestA = await openTab(electronApp, win, `${A}/`);
@@ -187,16 +187,13 @@ test.describe('with a vault', () => {
     // Connect: main's template, the account picked in the panel, main's grant.
     let after = await reportCount(electronApp, windowId);
     await ask('connect', 'eth_requestAccounts');
-    const connect = (await nextReport(electronApp, windowId, after)).handle;
+    await nextReport(electronApp, windowId, after);
     await expect(docPage.locator('#heading')).toHaveText('Connect');
     await expect(docPage.locator('#site')).toHaveText(A);
     await expect(docPage.locator('#body')).toContainText('Main Wallet');
     await expect(docPage.locator('#body')).toContainText(account);
     await expect(docPage.locator('#approve')).toHaveText('Connect');
-    expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, { walletIndex: 0 }), connect)).toEqual({
-      ok: false,
-      reason: 'approvals-document',
-    });
+    expect(await win.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
     await sleep(PAST_DELAY_MS);
     await docPage.click('#approve');
     await expect.poll(() => answer('connect')).toEqual({ ok: [account] });
@@ -224,15 +221,12 @@ test.describe('with a vault', () => {
     after = await reportCount(electronApp, windowId);
     await docPage.click('#approve');
     // Then the signature's own prompt, with main's message.
-    const sign = (await nextReport(electronApp, windowId, after)).handle;
+    await nextReport(electronApp, windowId, after);
     await expect(docPage.locator('#heading')).toHaveText('Sign Message');
     await expect(docPage.locator('#body')).toContainText('Hello, Freedom');
     expect((await win.evaluate(() => window.identity.getStatus())).isUnlocked).toBe(true);
     // The chrome's decision is refused here too; the panel's counts.
-    expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, { alwaysAllow: false }), sign)).toEqual({
-      ok: false,
-      reason: 'approvals-document',
-    });
+    expect(await win.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
     await docPage.screenshot({ path: test.info().outputPath('approvals-sign.png') });
     await sleep(PAST_DELAY_MS);
     await docPage.click('#approve');
@@ -317,10 +311,7 @@ test.describe('with a vault, a view over 256 KiB', () => {
     const prompt = trace.find((e) => e.kind === 'prompt' && e.handle === sign);
     expect(prompt).toBeTruthy();
     // The chrome still can't decide it; the panel's approval signs the whole message.
-    expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, { alwaysAllow: false }), sign)).toEqual({
-      ok: false,
-      reason: 'approvals-document',
-    });
+    expect(await win.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
     await docPage.screenshot({ path: test.info().outputPath('approvals-large-view.png') });
     await sleep(PAST_DELAY_MS);
     await docPage.click('#approve');

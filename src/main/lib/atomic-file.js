@@ -15,7 +15,9 @@
  *   (profile-external-candidates.js), and the caches `balance-cache.json`
  *   (wallet/balance-cache.js), `chain-catalog.json` (networks/chain-catalog.js,
  *   from chain-catalog-worker.js's thread) and `swarm-browsing-credit.json`
- *   (swarm/browsing-credit-service.js). Each store keeps its own JSON text,
+ *   (swarm/browsing-credit-service.js), and `safe-execution-holds.json`
+ *   (wallet/safe/execution-holds.js), which SafeTx waits for "Try again".
+ *   Each store keeps its own JSON text,
  *   read path and error handling, and logs a write that answers
  *   `durable: false`. A crash mid-save now leaves the old file or the new
  *   one, never a torn one that each store's read would have taken as its

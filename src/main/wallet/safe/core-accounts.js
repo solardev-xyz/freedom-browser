@@ -27,41 +27,30 @@
  *     the receipt `safe.deployed { safe, hash }`, on whose verified evidence
  *     alone the core marks the record. The token is burnt once the send
  *     ends, spent or not.
+ *   - Either way the deployment is the user's to approve first, in the
+ *     approvals panel of the asking chrome's window (wallet-approvals.js
+ *     `confirmActivation`, `wallet.safe_activate`), a fee the core's check
+ *     passed on its own included: main signs with the token only on that
+ *     approval, and burns it on a rejection.
  *   - `{ fee_check }`, the core's verdict on a fee its check didn't approve
- *     on its own (the SAFE-3 plan's point 8). The chrome's card shows it
- *     first
- *     (FEE_CHECK_NEEDS_CONFIRMATION with `feeAskId`, the ID of the ask main
- *     holds), and its confirmation returns that ID: main takes it only for
- *     the ask it holds for that Safe, from the chrome it was shown in.
- *     - With the approvals document on, the confirmed ask is then asked in
- *       the document's `wallet.executor_send` panel of that window
- *       (wallet-approvals.js `confirmCoreFee`), twice for a fee above the
- *       threshold, and on its approval `safe.deploy { fee_ack: true }`
- *       mints the token for exactly the offered transaction; a fee that
- *       changed by then is asked in the panel again. A held deployment's
- *       speed-up (below) has no card: its fee goes to the panel at once,
- *       and an ask ID counts for nothing.
- *     - With the document off (a development build's
- *       FREEDOM_APPROVALS_DOCUMENT=0), the card's confirmation is the
- *       user's, twice for a fee above the threshold (the first press is
- *       asked again under a new ID), before `safe.deploy { fee_ack: true }`.
- *     Main holds one ask per Safe, so another activation of it (another
- *     window's included) leaves an earlier ID confirming nothing, and an ID
- *     is spent once taken; it counts the asks across the round trips
- *     (MAX_FEE_ASKS). Either way the send that follows must be the offer
- *     shown: its executor, and the verdict's most it can cost.
+ *     on its own (the SAFE-3 plan's point 8): asked in that panel with the
+ *     verdict, twice for a fee above the threshold, and on its approval
+ *     `safe.deploy { fee_ack: true }` mints the token for exactly the
+ *     offered transaction, which must then be the offer shown: its
+ *     executor, and the verdict's most it can cost. A fee that changed by
+ *     then is asked again, up to MAX_FEE_ASKS times.
  *   - A deployment already journaled under the key (an activation retried
- *     after its first send) is sent again as it was, at its nonce: from a
- *     `{ send }` the held bytes go again and the new token is burnt
- *     unused; from a `{ fee_check }` nothing is asked, as no new fee would
- *     be paid.
+ *     after its first send) is sent again as it was, at its nonce, on the
+ *     approval of the same `intent-resend` prompt a held payment's resend
+ *     asks (intent-ipc.js `resendWithApproval`): nothing is signed, and no
+ *     new fee is paid.
  *
  * - **A held deployment's speed-up** (SAFE-3's PR 7; design 0016, C1):
  *   under the hello's `safe3` `sign.transaction` signs a deployment only
  *   with its `executor-send` token, so the journal's intent-replace, main's
  *   word, can't re-sign one. `activateSafe(index, { speedUp: true })`
- *   instead asks `safe.deploy` again: its fee asked as an activation's
- *   (above), its `{ send }` at the core's own quote checked as above, and
+ *   instead asks `safe.deploy` again, asked in the panel as an activation
+ *   is (above), its `{ send }` at the core's own quote checked as above, and
  *   then signed with its token at the held deployment's nonce, nothing
  *   else changed (the token leaves the nonce to main), as a replacement of
  *   the held intent: it must pay what the held one pays, and each fee must
@@ -70,13 +59,11 @@
  *   held deployment there is nothing to speed up.
  *
  * Main never mints `executor-send` here (the plan's point 2): the token is
- * the core's, from `safe.deploy`, and a chrome's confirmation of an
- * executor's fee is burnt unused. A refusal of the core's keeps its code
+ * the core's, from `safe.deploy`, used only on the panel's approval. A refusal of the core's keeps its code
  * (wallet/safe/errors.js). The
  * token is a bearer secret: never logged, and never in an error.
  */
 
-const crypto = require('crypto');
 const { getWalletRecord, WALLET_TYPES } = require('../../identity-manager');
 const { codedError, SAFE_UNVERIFIED } = require('./errors');
 
@@ -108,13 +95,8 @@ function pickDefaultExecutor(ownerIndexes) {
 /** The core's prepared executor send (cored 0.32.0, `safe::methods`). */
 const SEND_KIND = 'executor-send';
 
-/** How many fees one activation asks about, across the card's round trips, before it stops. */
+/** How many fees one activation asks about in the panel before it stops. */
 const MAX_FEE_ASKS = 3;
-
-// The fee ask main holds for each Safe, by its index: `{ id, asker, verdict,
-// executor, presses, count }` (`holdAsk`). One per Safe: a newer ask, or a
-// new activation, replaces it, and its ID then confirms nothing.
-const asks = new Map();
 
 /** `confirmDeployment`'s text, the core's own for `safe.deployed`. */
 const DEPLOYMENT_UNVERIFIED_TEXT =
@@ -130,7 +112,7 @@ function signing() {
   return require('../signing-confirmation');
 }
 
-/** The approvals document's wallet prompts, or null while it is off. */
+/** The approvals document's wallet prompts. */
 function walletApprovals() {
   return require('../../approvals/wallet-approvals').getWalletApprovals();
 }
@@ -232,143 +214,95 @@ function feeAsked(answer) {
 }
 
 /**
- * The address of the Safe's executor, its first vault owner (the core's
- * choice too): read through the vault, so a locked vault is VAULT_LOCKED
- * here.
+ * A locked vault refused before anything is asked or minted: the vault's
+ * own lock state (`vault.status`), which, unlike a key's use, leaves the
+ * auto-lock timer alone, for every kind of executor (a default path's,
+ * whose address needs the vault, or an explicit path's, whose stored
+ * address doesn't).
  */
-async function executorAddress(record) {
-  return require('../signers').getSigner(pickDefaultExecutor(record.owners)).getAddress();
+async function requireUnlocked() {
+  const status = await vault().status();
+  if (status?.unlocked !== true) {
+    const { VAULT_LOCKED_MESSAGE } = require('../vault-errors');
+    throw Object.assign(new Error(VAULT_LOCKED_MESSAGE), { code: 'vault_locked' });
+  }
 }
 
-/** A fee confirmation that isn't the ask main holds for this Safe and window. */
+/** A deployment that isn't the one the panel showed. */
 function notShown() {
   return codedError(
-    "This fee confirmation isn't the one shown for this account. Nothing was sent: try again.",
+    "This activation isn't the one shown for this account. Nothing was sent: try again.",
     signing().NOT_CONFIRMED
   );
 }
 
-/** The asking chrome's webContents id, which an ask is bound to, or null. */
-function askerOf(sender) {
-  return Number.isSafeInteger(sender?.id) ? sender.id : null;
+/** The core's transaction's fee fields, as the panel shows a send's. */
+function feeOf(tx) {
+  return tx.type === 2
+    ? { gasLimit: String(tx.gas_limit), maxFeePerGas: String(tx.max_fee_per_gas), maxPriorityFeePerGas: String(tx.max_priority_fee_per_gas) }
+    : { gasLimit: String(tx.gas_limit), gasPrice: String(tx.gas_price) };
 }
 
 /**
- * The core's fee verdict `verdict` for Safe `index`, held as the ask main
- * shows (`asks`): a new ID, the asking chrome (`sender`), the verdict and
- * the executor that pays. It replaces the Safe's earlier ask, whose ID no
- * longer confirms anything, and counts one more of the activation's asks:
- * past MAX_FEE_ASKS the activation stops, nothing sent.
+ * The activation (or its speed-up) asked in the window's approvals panel
+ * (wallet-approvals.js `confirmActivation`): the executor that pays, the
+ * Safe, and the fee, the core's verdict (`verdict`, asked again above the
+ * threshold) or its transaction's own (`fee`). `onApproved` runs on the
+ * approval, before the decision is answered. Resolves with what it
+ * answered; a rejection throws, its code kept.
  */
-function holdAsk(index, verdict, sender, record) {
-  const count = (asks.get(index)?.count ?? 0) + 1;
-  if (count > MAX_FEE_ASKS) {
-    asks.delete(index);
-    throw new Error("The activation's network fee kept changing. Nothing was sent: try again.");
-  }
-  const ask = {
-    id: crypto.randomUUID(),
-    asker: askerOf(sender),
-    verdict,
-    executor: pickDefaultExecutor(record.owners),
-    presses: 0,
-    count,
-  };
-  asks.set(index, ask);
-  return ask;
-}
-
-/** The card's ask: the verdict, the ask's ID, and whether it asks again (document off, above the threshold). */
-function cardAsk(ask) {
-  const { FEE_CHECK_NEEDS_CONFIRMATION, feeCheckError } = require('../fee-check');
-  return Object.assign(feeCheckError(FEE_CHECK_NEEDS_CONFIRMATION, ask.verdict), {
-    feeAskId: ask.id,
-    feeAskAgain: ask.presses > 0,
-  });
-}
-
-/**
- * The card's confirmation of ask `id` for Safe `index`: the ask main holds
- * for the Safe, shown in the same chrome; anything else is refused. Its ID
- * is spent. With the approvals document off (`panel` false) the card's
- * press is the user's confirmation: a fee above the threshold takes two
- * presses, the first asked again under a new ID, and the ask is then the
- * one the fee_ack confirms. With the document on (`panel`), the panel asks
- * next (`askInPanel`, twice above the threshold): the ask is held under a
- * new ID the card never sees, so a press again confirms nothing.
- */
-function confirmedAsk(index, id, sender, { panel = false } = {}) {
-  const ask = asks.get(index);
-  const asker = askerOf(sender);
-  if (!ask || typeof id !== 'string' || ask.id !== id || asker === null || ask.asker !== asker) {
-    throw notShown();
-  }
-  if (panel) {
-    ask.id = crypto.randomUUID();
-    return ask;
-  }
-  if (ask.verdict?.above === true && ask.presses === 0) {
-    ask.presses = 1;
-    ask.id = crypto.randomUUID();
-    throw cardAsk(ask);
-  }
-  ask.id = null;
-  return ask;
-}
-
-/**
- * Ask `ask`'s fee in the approvals document (once the card's confirmation
- * took it, or a fee that changed since), then `safe.deploy { fee_ack:
- * true }` on its approval, while the ask is still the one main holds for
- * the Safe (another activation meanwhile replaces it). Resolves with that
- * answer.
- */
-async function askInPanel(index, record, ask, { approvals, sender, deploy }) {
-  const id = ask.id;
-  const outcome = await approvals.confirmCoreFee(
-    {
-      sender,
-      index: ask.executor,
-      safe: record.address,
-      chainId: DEPLOY_CHAIN_ID,
-      verdict: ask.verdict,
-    },
-    async () => {
-      if (asks.get(index) !== ask || ask.id !== id) throw notShown();
-      ask.id = null;
-      return { answer: await deploy(true) };
-    }
+async function askActivation({ approvals, sender, record, executor, verdict = null, fee = null, speedUp }, onApproved) {
+  const outcome = await approvals.confirmActivation(
+    { sender, index: executor, safe: record.address, chainId: DEPLOY_CHAIN_ID, verdict, fee, speedUp },
+    async () => ({ answer: await onApproved() })
   );
-  if (!outcome?.approved)
-    throw codedError(outcome?.error ?? 'User rejected the request', outcome?.code);
+  if (!outcome?.approved) throw codedError(outcome?.error ?? 'User rejected the request', outcome?.code);
   return outcome.answer;
 }
 
 /**
+ * A deployment journaled before, sent again as it was, on the approval of
+ * the same `intent-resend` prompt the held-payments list asks
+ * (intent-ipc.js `resendWithApproval`): no signature and no token, only
+ * the user's word that it goes again.
+ */
+async function resendHeld(record, held, sender) {
+  const { resendWithApproval } = require('../intent-ipc');
+  const sent = await resendWithApproval(held.intentId, { sender });
+  return finishDeployment(record, sent.hash);
+}
+
+/**
  * Activate (deploy) the Safe through the core, as this module's header
- * says. Resolves `{ safeAddress, hash }`, or `{ safeAddress, alreadyDeployed:
+ * says. Every deployment, speed-up and resend asks in the window's
+ * approvals panel first, a fee the core's check passed on its own
+ * included: main signs with the core's token only on that approval.
+ * Resolves `{ safeAddress, hash }`, or `{ safeAddress, alreadyDeployed:
  * true }` for a Safe the core finds deployed.
  *
  * @param {number} index - Wallet index of the Safe record
  * @param {object} [options]
- * @param {string} [options.feeAskId] - The card's confirmation of the ask
- *   it showed (`confirmedAsk`): with the approvals document on, asked next
- *   in the panel; ignored for a speed-up while the document is on, whose
- *   fee the panel asks at once
  * @param {object} [options.sender] - The asking chrome's webContents: its
- *   approvals document asks about a fee, and an ask is bound to it
- * @param {object} [options.feeConfirmation] - A chrome's token for the
- *   fee, which no chrome is given any more: burnt unused
+ *   window's approvals panel asks
  * @param {boolean} [options.speedUp] - The held deployment re-signed at its
  *   nonce with `safe.deploy`'s send (`speedUpHeld`), not sent again as it
  *   was; refused when none is held
+ *
+ * The Safe's activation hold (safe-approvals.js `beginActivation`) spans
+ * it all, the panel's prompt through the broadcast: the Safe's deletion is
+ * refused meanwhile, and an activation refused while a deletion runs.
  */
-async function activateSafe(
-  index,
-  { feeAskId = null, sender = null, feeConfirmation = null, speedUp = false } = {}
-) {
+async function activateSafe(index, options = {}) {
   const record = getSafeRecord(index);
-  if (feeConfirmation?.confirmation) burn(feeConfirmation.confirmation);
+  const hold = require('./safe-approvals').beginActivation(index);
+  try {
+    return await activateHeld(index, record, options);
+  } finally {
+    hold.release();
+  }
+}
+
+async function activateHeld(index, record, { sender = null, speedUp = false } = {}) {
   const intentKey = deployIntentKey(DEPLOY_CHAIN_ID, record.address);
   const transactions = require('../transaction-service');
   // The deployment to speed up: the one journaled under its key, read
@@ -378,53 +312,65 @@ async function activateSafe(
     throw new Error('This account has no activation waiting to speed up');
   }
   const approvals = walletApprovals();
-  const deploy = (feeAck) =>
-    vault().safe.deploy(feeAck ? { safe: index, fee_ack: true } : { safe: index });
+  // Journaled already (an activation retried after its first send): its
+  // bytes go again, once the panel approves sending it again.
+  const heldNow = async () => (toSpeedUp ? null : transactions.heldIntentFor(intentKey));
+  const held = await heldNow();
+  if (held) return resendHeld(record, held, sender);
 
-  // The card shows an activation's first fee ask, with the document on as
-  // with it off; a speed-up's, with the document on, goes to the
-  // panel at once (the held-payments list has no card to show it).
-  const cardFirst = !approvals || toSpeedUp === null;
-  // The fee the user confirmed, which the send must then be.
+  const deploy = (feeAck) => vault().safe.deploy(feeAck ? { safe: index, fee_ack: true } : { safe: index });
+  const speeding = toSpeedUp !== null;
+  // A locked vault is unlocked before anything is asked or minted, not
+  // after the user approved the activation in the panel.
+  await requireUnlocked();
+  // The fee the panel showed and the user approved, which the send must then be.
   let shown = null;
-  let answer;
-  if (feeAskId !== null && cardFirst) {
-    shown = confirmedAsk(index, feeAskId, sender, { panel: Boolean(approvals) });
-    answer = approvals
-      ? await askInPanel(index, record, shown, { approvals, sender, deploy })
-      : await deploy(true);
-  } else {
-    // A new activation: its own asks, and no earlier ask confirms anything.
-    asks.delete(index);
-    answer = await deploy(false);
-  }
+  let asked = 0;
+  let answer = await deploy(false);
   while (feeAsked(answer)) {
-    // Journaled already: its bytes go again, and no fee is asked; unless
-    // it is being sped up, whose new fee is the user's to confirm.
-    const held = toSpeedUp ? null : await transactions.heldIntentFor(intentKey);
-    if (held) {
-      asks.delete(index);
-      return sendHeld(record, held);
+    const journaled = await heldNow();
+    if (journaled) return resendHeld(record, journaled, sender);
+    asked += 1;
+    if (asked > MAX_FEE_ASKS) {
+      throw new Error("The activation's network fee kept changing. Nothing was sent: try again.");
     }
-    // A locked vault is unlocked before the fee is asked, not after the
-    // user confirmed it.
-    await executorAddress(record);
-    const ask = holdAsk(index, answer.fee_check, sender, record);
-    // The card's, unless the user confirmed one there already and the
-    // panel asks from then on (a fee that changed since).
-    if (!approvals || (cardFirst && shown === null)) throw cardAsk(ask);
-    shown = ask;
-    answer = await askInPanel(index, record, ask, { approvals, sender, deploy });
+    shown = { executor: pickDefaultExecutor(record.owners), verdict: answer.fee_check };
+    answer = await askActivation(
+      { approvals, sender, record, executor: shown.executor, verdict: shown.verdict, speedUp: speeding },
+      () => deploy(true)
+    );
   }
-  asks.delete(index);
   if (answer?.deployed === true) return { safeAddress: record.address, alreadyDeployed: true };
   if (!answer?.send) {
     throw new Error("The core's activation isn't one Freedom signs: nothing was sent");
   }
   const send = checkedSend(record, answer.send, shown);
-  const sent = await signing().withConfirmation(send.token, () =>
-    toSpeedUp ? speedUpHeld(record, send, toSpeedUp) : sendDeployment(record, send, intentKey)
-  );
+  if (shown === null) {
+    // The core's check passed its fee on its own: the deployment is still
+    // the user's to approve, with that fee, before main signs it.
+    try {
+      await askActivation({ approvals, sender, record, executor: send.account, fee: feeOf(send.tx), speedUp: speeding }, () => null);
+    } catch (err) {
+      burn(send.token);
+      throw err;
+    }
+  }
+  let sent;
+  try {
+    sent = await signing().withConfirmation(send.token, () =>
+      toSpeedUp ? speedUpHeld(record, send, toSpeedUp) : sendDeployment(record, send, intentKey)
+    );
+  } catch (err) {
+    // Another window's activation of this Safe committed its deployment
+    // while this one's prompt waited: the fee approved here no longer
+    // describes what would go out. Nothing was signed; that deployment goes
+    // again only on the resend prompt, which names its Safe and its fee.
+    if (err?.code === 'INTENT_HELD') {
+      const held = await transactions.heldIntentFor(intentKey);
+      if (held) return resendHeld(record, held, sender);
+    }
+    throw err;
+  }
   return finishDeployment(record, sent.hash);
 }
 
@@ -461,15 +407,19 @@ function historyOf(record, executor) {
  * the executor's lock its nonce added and nothing else changed;
  * `sign.transaction` with `{ token, kind: "executor-send" }`; the signed
  * bytes committed to the journal under the deployment's key; the
- * broadcast. A deployment held under the key is sent again instead, and
- * nothing is signed.
+ * broadcast. A deployment already held under the key is refused under its
+ * lock (INTENT_HELD), nothing signed: it goes again only on its own resend
+ * prompt (`resendHeld`), never under this approval.
  */
 async function sendDeployment(record, { token, account, tx }, intentKey) {
   const { getSigner } = require('../signers');
   const { signAndRecord } = require('../tx-recorder');
   const executor = getSigner(account, { confirmation: { token, kind: SEND_KIND } });
   const from = await executor.getAddress();
-  return signAndRecord(sendParamsOf(tx), executor, historyOf(record, from), { intentKey });
+  // A new deployment, at the fee the user approved: a held one that another
+  // window's activation committed meanwhile is refused under the key's lock
+  // (INTENT_HELD), and goes again only on its own resend prompt.
+  return signAndRecord(sendParamsOf(tx), executor, historyOf(record, from), { intentKey, freshOnly: true });
 }
 
 /**
@@ -493,13 +443,6 @@ function sendParamsOf(tx) {
     params.gasPrice = tx.gas_price;
   }
   return params;
-}
-
-/** A deployment journaled before, sent again as it was (no signature, no token). */
-async function sendHeld(record, held) {
-  const { resendAndRecord } = require('../tx-recorder');
-  const sent = await resendAndRecord(held.intentId);
-  return finishDeployment(record, sent.hash);
 }
 
 /**

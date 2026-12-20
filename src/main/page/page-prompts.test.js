@@ -31,6 +31,7 @@ const mockStore = {
 jest.mock('../wallet/intent-store', () => ({ getIntentStore: () => mockStore, closedText: () => 'closed' }));
 jest.mock('../wallet/chains', () => ({ getTxExplorerUrl: () => null }));
 
+const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const { EventEmitter } = require('events');
 const { createPageDocuments } = require('./page-documents');
 const { createPageRequests } = require('./page-requests');
@@ -128,7 +129,7 @@ function promptingDispatchers(effects) {
   };
 }
 
-function setup({ dispatchers = {}, approvals = null } = {}) {
+function setup({ dispatchers = {}, approvals = undefined } = {}) {
   const guests = new Map();
   const documents = createPageDocuments({
     isPrivateWebContents: () => false,
@@ -147,7 +148,8 @@ function setup({ dispatchers = {}, approvals = null } = {}) {
     webContentsFromId: (id) => guests.get(id),
     dispatchers: { ...promptingDispatchers(effects), ...dispatchers },
     hooks: { onTrace: (entry) => trace.push(entry) },
-    approvals,
+    // The window's approvals document: what it shows lands in `sent` too.
+    approvals: approvals ?? pageApprovals((windowId, channel, payload) => sent.push([windowId, channel, payload])),
     setTimer: timers.setTimer,
     clearTimer: timers.clearTimer,
     chromeWindowOf: (contents) => (Number.isInteger(contents?.id) && contents.id >= 500 ? contents.id - 500 : null),
@@ -177,7 +179,7 @@ function setup({ dispatchers = {}, approvals = null } = {}) {
   const front = (windowId, guest) =>
     requests.foreground({ sender: chromeOf(windowId) }, { guest: guest === null ? null : guest.id });
   const decide = (windowId, handle, approve = true, choices = { walletIndex: 0 }) =>
-    requests.decide({ sender: chromeOf(windowId) }, { handle, approve, choices });
+    requests.decideInWindow(windowId, { handle, approve, choices });
   const messages = (channel, windowId = 1) =>
     sent.filter(([w, c]) => w === windowId && c === channel).map(([, , payload]) => payload);
   const handleOf = (guest, windowId = guest.window) =>
@@ -444,21 +446,21 @@ describe('forged decisions and reports are refused', () => {
     expect(await env.decide(2, handle)).toEqual({ ok: false, reason: 'closed' });
     expect(env.effects).toEqual([]);
     expect(env.requests.promptState()[1].shown).toBe(handle);
-    // Neither does a sender that is no window's chrome.
-    expect(await env.requests.decide({ sender: { id: 7 } }, { handle, approve: true, choices: {} })).toEqual({
+    // Neither does a decision that names no window.
+    expect(await env.requests.decideInWindow(null, { handle, approve: true, choices: {} })).toEqual({
       ok: false,
       reason: 'not-a-window',
     });
   });
 
-  test('page:decide names no site: a payload with anything but a handle, a decision and the choices is refused', async () => {
+  test('a decision names no site: a payload with anything but a handle, a decision and the choices is refused', async () => {
     const env = setup();
     const a = env.tab();
     env.front(1, a.guest);
     const answer = a.ask('eth_requestAccounts');
     await flush();
     const [handle] = env.handleOf(a.guest);
-    const decide = (payload) => env.requests.decide({ sender: chromeOf(1) }, payload);
+    const decide = (payload) => env.requests.decideInWindow(1, payload);
     for (const payload of [
       { handle, approve: true, choices: { walletIndex: 0 }, site: 'https://other.example' },
       { handle, approve: true, choices: { walletIndex: 0 }, key: 'name.eth' },
@@ -760,9 +762,9 @@ describe('Reject while a Ledger waits (LDG-3 PR 10)', () => {
     return { answer, handle, decided };
   }
 
-  const cancel = (env, windowId, payload) => env.requests.cancel({ sender: chromeOf(windowId) }, payload);
+  const cancel = (env, windowId, payload) => env.requests.cancelInWindow(windowId, payload);
 
-  test('the device step says so: the chrome hears page:prompt-waiting, and its Reject answers the page 4001 and aborts the step', async () => {
+  test('the device step says so: the document hears page:prompt-waiting, and its Reject answers the page 4001 and aborts the step', async () => {
     const step = deviceStep();
     const env = setup({ dispatchers: { 'ethereum:personal_sign': step.dispatcher } });
     const page = env.tab();
@@ -785,7 +787,7 @@ describe('Reject while a Ledger waits (LDG-3 PR 10)', () => {
     // Answered: a second Reject reaches nothing.
     expect(cancel(env, 1, { handle })).toEqual({ ok: false, reason: 'not-waiting' });
     expect(env.trace.filter((e) => e.kind === 'cancel' && e.ok)).toEqual([
-      expect.objectContaining({ window: 1, from: 'chrome', ok: true }),
+      expect.objectContaining({ window: 1, from: 'approvals', ok: true }),
     ]);
   });
 
@@ -841,7 +843,7 @@ describe('Reject while a Ledger waits (LDG-3 PR 10)', () => {
     expect(first.context.endDeviceWait()).toBe(false);
   });
 
-  test('with the approvals document on, the document hears it and decides the Reject; the chrome\'s is refused', async () => {
+  test('the document hears it and decides the Reject; the chrome has no decide or cancel of its own', async () => {
     const step = deviceStep();
     const toDocument = [];
     const approvals = { send: (windowId, channel, payload) => toDocument.push([windowId, channel, payload]) };
@@ -857,7 +859,8 @@ describe('Reject while a Ledger waits (LDG-3 PR 10)', () => {
       [1, 'page:prompt-waiting', { handle }],
     ]);
     expect(env.messages('page:prompt-waiting')).toEqual([]);
-    expect(cancel(env, 1, { handle })).toEqual({ ok: false, reason: 'approvals-document' });
+    expect(env.requests.decide).toBeUndefined();
+    expect(env.requests.cancel).toBeUndefined();
     expect(env.requests.cancelInWindow(2, { handle })).toEqual({ ok: false, reason: 'not-waiting' });
     expect(env.requests.cancelInWindow(1, { handle })).toEqual({ ok: true, notice: NOTICE });
     expect(await answer).toEqual(REJECTED);
@@ -960,7 +963,7 @@ describe('Reject and the commit of a Ledger send (LDG-3 PR 10)', () => {
     return { answer, handle, decided };
   }
 
-  const cancel = (env, windowId, payload) => env.requests.cancel({ sender: chromeOf(windowId) }, payload);
+  const cancel = (env, windowId, payload) => env.requests.cancelInWindow(windowId, payload);
 
   /** The next commit, held until the test answers it. */
   function heldCommit() {
@@ -1012,7 +1015,7 @@ describe('Reject and the commit of a Ledger send (LDG-3 PR 10)', () => {
     expect(mockChain.broadcasts).toEqual([raw]);
     expect(Transaction.from(raw).from).toBe(DEVICE.address);
     expect(env.trace.filter((e) => e.kind === 'cancel')).toEqual([
-      expect.objectContaining({ window: 1, from: 'chrome', ok: false, reason: 'not-waiting' }),
+      expect.objectContaining({ window: 1, from: 'approvals', ok: false, reason: 'not-waiting' }),
     ]);
   });
 

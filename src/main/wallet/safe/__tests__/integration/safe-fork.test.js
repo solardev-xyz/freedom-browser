@@ -54,6 +54,7 @@ process.env.FREEDOM_E2E_PROVIDER_IDENTITIES = JSON.stringify({
 
 const mockWorld = {};
 require('../../../../../../test/helpers/safe-core-world').mockSafeCoreModules(mockWorld);
+const { approvingPanel } = require('../../../../../../test/helpers/approving-wallet-approvals');
 
 const fs = require('fs');
 const { spawnSync } = require('child_process');
@@ -280,14 +281,9 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
     // Locked: no vault owner signs as it is proposed, so the Ledger signs first.
     await vaultBackend.lock();
     const request = { tx: { to: recipient, value, data: '0x' }, chainId: 100 };
-    const first = await transactions.confirmSafeSend({ sender: null, safeIndex: safe.index, request, approvals: null });
-    expect(first).toMatchObject({ code: 'SAFE_TX_PREPARED', prepared: { nonce: 0 } });
-    const { token } = await transactions.confirmSafeSend({
-      sender: null,
-      safeIndex: safe.index,
-      request: { ...request, prepared: first.prepared.id },
-      approvals: null,
-    });
+    const panel = approvingPanel();
+    const { token } = await transactions.confirmSafeSend({ sender: null, safeIndex: safe.index, request, approvals: panel });
+    expect(panel.asked.map((asked) => asked.payload.safeTx.nonce)).toEqual([0]);
     const proposed = await transactions.proposeSafeSend({
       safeIndex: safe.index,
       tx: request.tx,
@@ -380,13 +376,8 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
       const recipient = Wallet.createRandom().address;
       const value = parseEther('0.4').toString();
       const request = { tx: { to: recipient, value, data: '0x' }, chainId: 100 };
-      const first = await transactions.confirmSafeSend({ sender: null, safeIndex: phoneSafe.index, request, approvals: null });
-      const { token } = await transactions.confirmSafeSend({
-        sender: null,
-        safeIndex: phoneSafe.index,
-        request: { ...request, prepared: first.prepared.id },
-        approvals: null,
-      });
+      const panel = approvingPanel();
+      const { token } = await transactions.confirmSafeSend({ sender: null, safeIndex: phoneSafe.index, request, approvals: panel });
       // Unlocked: the vault owner signs as it is proposed.
       const proposed = await transactions.proposeSafeSend({
         safeIndex: phoneSafe.index,
@@ -425,14 +416,14 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
       const shown = await asked.prompt();
       // The approve's answer comes once main's steps for it end.
       const decided = env.decide(shown.handle, true, {});
-      // The vault owner signed as the session opened; the board waits for the phone.
+      // The vault owner signed as the session opened; the board in the panel
+      // shows the phone owner unsigned, picked there: main relays the core's
+      // job, and the phone's signature completes the SafeMessage.
       const board = await asked.prompt(2);
-      expect(board).toMatchObject({ kind: 'eth.safe_message', view: { state: { collected: 1, threshold: 2 } } });
-      const { answer: state } = await phoneAnswers(() =>
-        require('../../core-messages').sign(phoneSafe.index, PHONE_INDEX, board.view.state.token)
-      );
-      expect(state).toMatchObject({ collected: 2, complete: true });
-      expect(await env.decide(board.handle, true, {})).toEqual({ ok: true });
+      expect(board).toMatchObject({ kind: 'eth.safe_message', view: { safe: { index: phoneSafe.index }, collected: 1, threshold: 2 } });
+      expect(board.view.owners.find((owner) => owner.index === PHONE_INDEX)).toMatchObject({ signed: false });
+      const { answer: picked } = await phoneAnswers(() => env.decide(board.handle, true, { action: 'sign', owner: PHONE_INDEX }));
+      expect(picked).toEqual({ ok: true });
       expect(await decided).toEqual({ ok: true });
       const { result: signature } = await asked.answer;
       expect(signature).toMatch(/^0x[0-9a-f]{260}$/i);

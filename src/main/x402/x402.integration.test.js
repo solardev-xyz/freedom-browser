@@ -152,7 +152,9 @@ describeIfBinary('x402 with the real freedom-cored (X402-2)', () => {
         fromWebContents: () => null,
       },
     }));
-    jest.doMock('../approvals/approvals-document', () => ({ isApprovalsDocumentEnabled: () => false }));
+    // No approvals document: the hash-only warning, should one come, is the
+    // notice over the tab.
+    jest.doMock('../approvals/approvals-document', () => ({ getApprovalsDocuments: () => null }));
     jest.doMock('../wallet/rpc-manager', () => ({ getKeylessRpcUrls: () => [], cachedApiKeys: () => new Map(), retiredApiKeys: () => [] }));
     jest.doMock('../wallet/chains', () => ({ getChain: () => ({ name: 'Base', nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 } }) }));
     jest.doMock('../logger', () => ({ info() {}, warn() {}, error() {}, debug() {} }));

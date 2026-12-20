@@ -200,10 +200,6 @@ describe('sidebar concealed by browser full screen', () => {
     sidebar.setFullscreenConcealed(true);
     sidebar.open();
     expect(elements.sidebar.classList.contains('fullscreen-concealed')).toBe(false);
-
-    sidebar.setFullscreenConcealed(true);
-    sidebar.openForConsent();
-    expect(elements.sidebar.classList.contains('fullscreen-concealed')).toBe(false);
   });
 
   test('the toggle shows a hidden panel rather than closing it unseen', async () => {
@@ -249,9 +245,9 @@ describe('sidebar concealed by browser full screen', () => {
     const before = closedEvents(document);
     sidebar.setFullscreenConcealed(true);
 
-    // A consent prompt takes the panel: home view out, request screen in.
+    // A request takes the panel: home view out, request screen in.
     showHome(false);
-    sidebar.openForConsent();
+    sidebar.open();
     expect(elements.sidebar.classList.contains('fullscreen-concealed')).toBe(false);
 
     // Answered: the request puts the home view back.
@@ -317,7 +313,7 @@ describe('sidebar concealed by browser full screen', () => {
     expect(elements.sidebar.classList.contains('fullscreen-concealed')).toBe(false);
 
     showHome(false);
-    sidebar.openForConsent();
+    sidebar.open();
     showHome(true);
     expect(elements.sidebar.classList.contains('fullscreen-concealed')).toBe(false);
     expect(sidebar.isVisible()).toBe(true);
@@ -347,10 +343,7 @@ describe('sidebar concealed by browser full screen', () => {
 
   // R4-M1: entering full screen must not hide a request still waiting for
   // an answer; the panel steps aside once it is answered.
-  test.each([
-    ['a dApp connect or approval', 'open'],
-    ['a Radicle consent', 'openForConsent'],
-  ])('entering full screen leaves %s that is still unanswered in view', async (_label, opener) => {
+  test.each([['a request in the sidebar', 'open']])('entering full screen leaves %s that is still unanswered in view', async (_label, opener) => {
     const { sidebar, elements, document, showHome } = await loadSidebar();
     const before = closedEvents(document);
     showHome(false);

@@ -464,7 +464,8 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
       notices = [];
       shows = true;
       warnings = createHashOnlyWarnings({
-        documentEnabled: () => false,
+        // No approvals document waits here: the notice over the tab.
+        documents: () => null,
         chromeOf: () => chrome,
         windowShows: () => shows,
         focusedWindowId: () => 1,

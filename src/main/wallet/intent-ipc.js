@@ -45,8 +45,9 @@
  *   replaced only under its Safe's step (`safe/safe-approvals.js`), held
  *   through the broadcast as its execution's is, so a deletion of the Safe
  *   can't run alongside: refused (SAFE_BUSY) while the Safe is being deleted
- *   or another step of it runs, and (SAFE_DELETED) once it is no longer in
- *   the wallet list. Closing one needs no step: it sends nothing.
+ *   or another step of it runs. Once the Safe is no longer in the wallet
+ *   list it goes again with no step to take. Closing one needs no step: it
+ *   sends nothing.
  * - `wallet:intents-changed`: to the chrome windows whenever the records
  *   change, or what the finality tracker saw of a held intent does.
  */
@@ -69,9 +70,15 @@ const { withAccountLock } = require('./nonce-reservations');
 const { getTxExplorerUrl } = require('./chains');
 const { redactedHandler } = require('./rpc-errors');
 const { forSenderWindow } = require('../windows/request-window');
-const { findWalletRecordByAddress, WALLET_TYPES } = require('../identity-manager');
-const { beginStep, endStep } = require('./safe/safe-approvals');
-const { codedError, SAFE_DELETED } = require('./safe/errors');
+const {
+  findWalletRecordByAddress,
+  findWalletRecordByAddressStrict,
+  getWalletRecord,
+  readVaultMetaStrict,
+  WALLET_TYPES,
+} = require('../identity-manager');
+const { beginStep, endStep, refuseWhileDeleting } = require('./safe/safe-approvals');
+const { codedError } = require('./safe/errors');
 
 const OUTCOME_ATTENTION = Object.freeze({
   rejected: 'refused',
@@ -110,7 +117,9 @@ const FEE_REFUSALS = new Set([
  * with its signing account known.
  */
 function replacementOffer(view, attention) {
-  if (!Number.isSafeInteger(view.context?.walletIndex) && safeActivationOf(view) === null) return null;
+  // Its signer found by its sender's address (`signerIndexOf`), a Safe's
+  // execution with no recorded index included; a deployment by its Safe.
+  if (signerIndexOf(view) === null && safeActivationOf(view) === null) return null;
   if (attention === 'refused') {
     const reason = view.handoffs[view.handoffs.length - 1]?.outcome?.reasonClass;
     return FEE_REFUSALS.has(reason) ? 'replace' : null;
@@ -310,21 +319,59 @@ const SAFE_EXEC_KEY = /^safe-exec:/;
  * Safe is refused while it runs, and it is refused (SAFE_BUSY) while one
  * runs or another step of the Safe does. Its Safe is the account its
  * transaction calls (`execTransaction` goes to the Safe), and an address
- * names one record at most; with none, the Safe was deleted (SAFE_DELETED).
- * Taken in the same run as that lookup. Returns the step's end, or a no-op
- * for any other intent.
+ * names one record at most. With none, the Safe was removed from the wallet
+ * since: nothing of it runs to exclude, and its execution, whose bytes the
+ * journal holds and whose executor signs a replacement, still goes again
+ * (Codex round 4 on #1563). Taken in the same run as that lookup. Returns
+ * the step's end, or a no-op.
  */
 function takeSafeStep(view) {
   if (!SAFE_EXEC_KEY.test(view.context?.key ?? '')) return () => {};
-  const safe = findWalletRecordByAddress(view.fields?.to);
-  if (safe?.type !== WALLET_TYPES.SAFE) {
-    throw codedError(
-      "This payment's Safe account is no longer in your wallet, so it can't be sent again or replaced.",
-      SAFE_DELETED
-    );
+  const to = view.fields?.to;
+  // Its Safe being deleted, by address, through the record's removal too.
+  refuseWhileDeleting(to);
+  // A list main can't read is no answer (Codex round 5 on #1563): never
+  // taken as the Safe removed.
+  let safe;
+  try {
+    safe = findWalletRecordByAddressStrict(to);
+  } catch {
+    throw codedError("Freedom couldn't read the wallet's accounts right now, so nothing was sent. Try again.", 'ACCOUNT_UNKNOWN');
   }
+  if (safe?.type !== WALLET_TYPES.SAFE) return () => {};
   beginStep(safe.index);
   return () => endStep(safe.index);
+}
+
+/**
+ * The account that signs a held intent again: the one its journal entry
+ * names (`context.walletIndex`) while that is still the account that sent
+ * it, else the wallet's account with the intent's sender address, an
+ * account removed and added again at another index included (Codex round 4
+ * on #1563). Never a Safe, which has no key. Null when the wallet has none:
+ * its replacement is refused, its resend isn't.
+ */
+function signerIndexOf(view, { strict = false } = {}) {
+  // A Safe's deployment is replaced only by its speed-up (core-accounts.js),
+  // never the journal's intent-replace.
+  if (/^safe-deploy:/.test(view?.context?.key ?? '')) return null;
+  const recorded = view?.context?.walletIndex;
+  const sender = typeof view?.sender === 'string' ? view.sender.toLowerCase() : null;
+  if (!sender) return null;
+  // `strict`: a wallet list main can't read throws ACCOUNT_UNKNOWN, never
+  // answers "not in the wallet" (Codex round 6 on #1563); one read for both lookups.
+  let meta;
+  if (strict) {
+    try {
+      meta = readVaultMetaStrict() ?? undefined;
+    } catch {
+      throw codedError("Freedom couldn't read the wallet's accounts right now, so nothing was sent. Try again.", 'ACCOUNT_UNKNOWN');
+    }
+  }
+  const signs = (record) => record && record.type !== WALLET_TYPES.SAFE && String(record.address ?? '').toLowerCase() === sender;
+  if (Number.isSafeInteger(recorded) && recorded >= 0 && signs(getWalletRecord(recorded, meta))) return recorded;
+  const found = findWalletRecordByAddress(sender, meta);
+  return signs(found) ? found.index : null;
 }
 
 async function resendHeldIntent(intentId, authorization) {
@@ -345,6 +392,28 @@ async function resendHeldIntent(intentId, authorization) {
   } finally {
     endSafeStep();
   }
+}
+
+/**
+ * A held payment sent again on main's own step (a held Safe activation
+ * retried, safe/core-accounts.js): the same `intent-resend` prompt and
+ * confirmation the held-payments list asks for, in the approvals panel of
+ * the asking chrome's window (`sender`), the token minted on its approval
+ * and spent as the resend goes (`resendHeldIntent`). A rejection throws,
+ * its code kept, and nothing is sent.
+ */
+async function resendWithApproval(intentId, { sender = null } = {}) {
+  const store = getIntentStore();
+  await store.ready;
+  const payload = resendBinding(await heldView(store, intentId));
+  const { issueConfirmation } = require('./signing-confirmation');
+  const outcome = await require('../approvals/wallet-approvals')
+    .getWalletApprovals()
+    .confirm({ sender, kind: CONFIRM_KINDS.INTENT_RESEND, index: null, payload, feeChecked: false }, () =>
+      issueConfirmation(CONFIRM_KINDS.INTENT_RESEND, null, payload)
+    );
+  if (!outcome?.approved) throw codedError(outcome?.error ?? 'User rejected the request', outcome?.code);
+  return resendHeldIntent(intentId, { confirmation: outcome.token });
 }
 
 // What an intent-replace confirmation binds: the payment from main's
@@ -369,9 +438,9 @@ async function replaceHeldIntent(intentId, fees, authorization) {
   const store = getIntentStore();
   await store.ready;
   const view = await heldView(store, intentId);
-  const walletIndex = view.context?.walletIndex;
+  const walletIndex = signerIndexOf(view, { strict: true });
   if (!Number.isSafeInteger(walletIndex)) {
-    const error = new Error("This payment's account isn't known, so it can't be replaced.");
+    const error = new Error("This payment's account isn't in your wallet: add it again to replace the payment.");
     error.code = 'INTENT_SIGNER_UNKNOWN';
     throw error;
   }
@@ -544,6 +613,7 @@ function registerIntentIpc({
 
 module.exports = {
   attentionOf,
+  signerIndexOf,
   closeBinding,
   currentIntent,
   intentFailure,
@@ -552,5 +622,6 @@ module.exports = {
   replaceBinding,
   replacementOffer,
   resendBinding,
+  resendWithApproval,
   waitingIntents,
 };

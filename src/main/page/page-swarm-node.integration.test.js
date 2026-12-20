@@ -80,6 +80,7 @@
  * them missing fails the suite, never skips it.
  */
 
+const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -583,10 +584,11 @@ describeIfNode('window.swarm on the core against the bundled antd (SWARM_CORE_NO
       webContentsFromId: (id) => world.guests.get(id) || null,
       dispatchers,
       chromeWindowOf: (contents) => (contents?.id >= 500 ? contents.id - 500 : null),
+      sendToWindow: () => {},
       // No prompt is expected: the site's rules answer for it.
-      sendToWindow: (_windowId, channel, payload) => {
+      approvals: pageApprovals((_windowId, channel, payload) => {
         if (channel === 'page:prompt') world.prompts.push(payload);
-      },
+      }),
       watchWindow: () => {},
       isAgentGuest: () => false,
     });

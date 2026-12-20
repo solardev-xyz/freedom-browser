@@ -87,30 +87,17 @@ card, with the disabled-most-of-the-time button painted red and the two that
 destroy a specific user decision looking like ordinary secondary actions. A
 destructive control also says its verb ("Remove"), not a bare `✕` glyph.
 
-The _reject_ verb has not converged. The four dApp approvals and the four Swarm
-approvals say "Reject", and `renderer-copy.test.js` pins that on those eight
-screens only. Elsewhere the same decision is still worded per screen: Radicle
-Access says "Cancel" (`#radicle-consent-reject`), App permissions says "Don't
-allow" (`#swarm-manifest-reject`), the toolbar permission prompt says "Block"
-(`#permission-prompt-block`). Treat those as unpinned drift, not as a rule
-being broken — check the verb against the screen you are touching, and settle a
-screen's wording on its issue before changing it. "Cancel" is correct where
-there is no request to reject: dismissing a form, an unlock prompt.
+The _reject_ verb: every approval is decided in the approvals panel
+(`src/renderer/approvals/`), and its secondary button says "Reject"
+(`approvals.test.js` pins the pair). The toolbar permission prompt says "Block"
+(`#permission-prompt-block`). "Cancel" is correct where there is no request to
+reject: dismissing a form, an unlock prompt.
 
-**Approval callouts.** Two kinds, both in `styles/sidebar.css`: amber with the
-warning triangle (`.dapp-tx-warning`, `.swarm-connect-warning`) for the
-consequence of the action being confirmed, blue with the "i" glyph
-(`.dapp-sign-warning`, `.swarm-connect-note`) for what the access being
-granted means. The icon lives in the markup, not in the class, so changing the
-kind means changing both.
-
-`renderer-copy.test.js` pins that pairing on the four Swarm approvals only, and
-two amber callouts outside that sweep do not follow it: the Radicle Access
-callout uses `.swarm-connect-warning` with the "i" glyph, and App permissions'
-`#swarm-manifest-identity-note` is a `.swarm-connect-warning` with no glyph at
-all. Both are known drift waiting on a per-screen kind decision (#239); do not
-repaint them to the pairing without one, and do not read them as evidence the
-pairing above is wrong.
+**Callouts.** Two kinds, both in `styles/sidebar.css`: amber with the warning
+triangle (`.dapp-tx-warning`, `.swarm-connect-warning`) for the consequence of
+the action being confirmed, blue with the "i" glyph (`.dapp-sign-warning`,
+`.swarm-connect-note`) for what something means. The icon lives in the markup,
+not in the class, so changing the kind means changing both.
 
 **Sidebar sub-screens.** One header component, `lib/subscreen-header.js`:
 chevron, "Back", title (Send, Confirm Transaction, Sign Message, Connect,

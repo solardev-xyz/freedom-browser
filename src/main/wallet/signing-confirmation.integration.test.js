@@ -254,7 +254,8 @@ function coreFixtures(core, scOf, modulesOf) {
         const picked = choices(picks[kind] ?? {});
         record.prompts.push({ kind, choices: picked });
         record.view = view;
-        return picked ? { approve: true, handle, choices: picked } : { closed: 'cancelled' };
+        // The approvals panel's decision: only it approves (page-eip1193.js).
+        return picked ? { approve: true, handle, choices: picked, from: 'approvals' } : { closed: 'cancelled' };
       },
     };
     try {
@@ -1487,6 +1488,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
         }),
         chromeWindowOf: (contents) => (contents?.id === 501 ? 1 : null),
         sendToWindow: () => {},
+        approvals: require('../../../test/helpers/page-approvals').pageApprovals(),
         watchWindow: () => {},
         // A PageContext's `agent`: the custody the dispatchers read.
         isAgentGuest: inCustody,

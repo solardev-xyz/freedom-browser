@@ -1,6 +1,6 @@
 // The Safe signing boards in the approvals document, in real Electron on an
-// anvil Gnosis fork (freedom-core design 0011, step APS-3b), with
-// FREEDOM_APPROVALS_DOCUMENT=1: a page's Safe message and a page's Safe send
+// anvil Gnosis fork (freedom-core design 0011, step APS-3b): a page's Safe
+// message and a page's Safe send
 // each show their board in the window's panel, driven by main; the owner the
 // user picks there signs (here after the vault's unlock, asked in the panel
 // too); the chrome's decision is refused for both boards, and the chrome's
@@ -15,11 +15,9 @@
 
 const { Wallet, parseEther, hashMessage, Interface } = require('ethers');
 const { test, expect, safeE2eAvailable, VAULT_PASSWORD } = require('./safe-fixtures');
-const { PAST_DELAY_MS, sleep, approvalsState, chromeWindowId, approvalsPage, reportCount, nextReport } = require('./approvals-fixtures');
+const { PAST_DELAY_MS, sleep, approvalsState, chromeWindowId, approvalsPage, approveActivation, reportCount, nextReport } = require('./approvals-fixtures');
 
 test.skip(!safeE2eAvailable(), 'anvil (foundry) or the Gnosis fork RPC not available — Safe E2E needs both');
-
-test.use({ approvalsDocument: true });
 
 const DAPP_URL = `bzz://${'e'.repeat(64)}/`;
 
@@ -44,7 +42,6 @@ test('a page\'s Safe message and Safe send: their boards in the panel, driven by
   test.setTimeout(360_000);
   const windowId = await chromeWindowId(electronApp);
   const docPage = await approvalsPage(electronApp);
-  expect(await win.evaluate(() => window.pagePrompts.approvalsDocument)).toBe(true);
   const heading = docPage.locator('#heading');
   const body = docPage.locator('#body');
 
@@ -76,10 +73,7 @@ test('a page\'s Safe message and Safe send: their boards in the panel, driven by
     await expect(docPage.locator('#reject')).toHaveText(reject);
     expect(await docPage.locator('#body input[type="radio"]').count()).toBeGreaterThanOrEqual(2);
     expect((await approvalsState(electronApp))[windowId].shown).toBe(handle);
-    expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, { action: 'sign', owner: 0 }), handle)).toEqual({
-      ok: false,
-      reason: 'approvals-document',
-    });
+    expect(await win.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
     // The chrome's own board stays down.
     await expect(win.locator('#sidebar-safe-signing')).toBeHidden();
     return handle;
@@ -113,6 +107,8 @@ test('a page\'s Safe message and Safe send: their boards in the panel, driven by
   await expect(activateBtn).toBeVisible({ timeout: 60_000 });
   expect((await win.evaluate((pw) => window.identity.unlock(pw), VAULT_PASSWORD)).success).toBe(true);
   await win.click('#safe-status-activate');
+  // Asked in the panel every time (SAFE-3).
+  await approveActivation(electronApp);
   await expect(win.locator('#wallet-send-btn')).toBeEnabled({ timeout: 90_000 });
 
   // --- The dApp page, connected to the Safe in the panel -------------------

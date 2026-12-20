@@ -11,11 +11,13 @@
  * - activation is `safe.deploy`, then `sign.transaction` presenting `{
  *   token, kind: "executor-send" }` for exactly the core's transaction and
  *   a nonce, then the journal under `deployIntentKey`, then the broadcast,
- *   then the receipt and `safe.deployed`; the fee the core's check stopped
- *   shown on the card first, its confirmation (the ask's ID, bound to its
- *   chrome) then asked in the approvals document (the card's alone with it
- *   off) before `safe.deploy { fee_ack: true }`; a held deployment sent again; a failed
- *   broadcast, a failed receipt and an unverified deployment;
+ *   then the receipt and `safe.deployed`, always after the approvals
+ *   panel's `wallet.safe_activate` prompt: with the transaction's own fee
+ *   when the core's check passed it, or with the core's verdict (twice
+ *   above the threshold) before `safe.deploy { fee_ack: true }` when it
+ *   stopped it; a held deployment sent again only on the `intent-resend`
+ *   prompt; a failed broadcast, a failed receipt and an unverified
+ *   deployment;
  * - main reads no chain, computes no address and sends no
  *   `accounts.add_safe` or `accounts.mark_safe_deployed` (main's JS path is
  *   gone), and the hello always declares `safe3` (SAFE-3's PR 7: the
@@ -33,6 +35,7 @@ const SAFE_ADDRESS = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
 const FACTORY = '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67';
 const EXECUTOR = ownerWallet(0).address;
 const TOKEN = 'executor-token-' + '5e'.repeat(16);
+const TOKEN_B = 'executor-token-' + '6f'.repeat(16);
 const INTENT_KEY = `safe-deploy:100:${SAFE_ADDRESS.toLowerCase()}`;
 
 // Main's records: 0 a vault account, 2 a Ledger's, 4 a phone's; 5 a Safe of
@@ -97,8 +100,14 @@ jest.mock('../provider-manager', () => ({
 const events = [];
 const journal = [];
 const mockBroadcast = jest.fn(async () => {});
-const mockSignAndRecord = jest.fn(async (params, signer, context, { intentKey }) => {
+const mockSignAndRecord = jest.fn(async (params, signer, context, { intentKey, freshOnly = false }) => {
   const held = journal.find((entry) => entry.key === intentKey);
+  if (held && freshOnly) {
+    // transaction-service.js `sendUnderKey`: a new transaction refused under
+    // the key's lock when one is held, nothing signed.
+    events.push('held');
+    throw Object.assign(new Error('Another send of this payment is waiting.'), { code: 'INTENT_HELD', intentId: held.intentId });
+  }
   if (held) {
     events.push('resend');
     return { hash: held.hash, resent: true, intentId: held.intentId };
@@ -137,6 +146,19 @@ const mockReplaceWithAndRecord = jest.fn(async (intentId, params, signer) => {
   events.push('broadcast');
   return { hash, intentId, nonce: held.nonce ?? 7, replaced: true, outcome: 'sent' };
 });
+// A held deployment's resend (intent-ipc.js `resendWithApproval`): the same
+// `intent-resend` prompt a held payment's resend asks, in the asking
+// chrome's panel, then the held bytes sent again.
+const mockResendWithApproval = jest.fn(async (intentId, { sender } = {}) => {
+  const held = journal.find((entry) => entry.intentId === intentId);
+  const payload = { intentId, chainId: 100, sender: EXECUTOR, nonce: held.nonce ?? 7, hash: held.hash };
+  const outcome = await require('../../approvals/wallet-approvals')
+    .getWalletApprovals()
+    .confirm({ sender, kind: 'intent-resend', index: null, payload, feeChecked: false }, () => ({}));
+  if (!outcome.approved) throw Object.assign(new Error(outcome.error), { code: outcome.code });
+  return mockResendAndRecord(intentId);
+});
+jest.mock('../intent-ipc', () => ({ resendWithApproval: (...args) => mockResendWithApproval(...args) }));
 jest.mock('../tx-recorder', () => ({
   signAndRecord: (...args) => mockSignAndRecord(...args),
   resendAndRecord: (...args) => mockResendAndRecord(...args),
@@ -164,17 +186,16 @@ const prompts = [];
 const decisions = [];
 // Run while a prompt waits, before its decision (once): another window's step.
 const whilePrompted = { run: null };
-const mockDocument = { on: true };
 jest.mock('../../approvals/wallet-approvals', () => {
   const actual = jest.requireActual('../../approvals/wallet-approvals');
   let shared = null;
   return {
     ...actual,
     getWalletApprovals: () => {
-      if (!mockDocument.on) return null;
       shared ??= actual.createWalletApprovals({
         walletPrompt: async (windowId, spec) => {
           prompts.push({ windowId, ...spec });
+          events.push('prompt');
           const meanwhile = whilePrompted.run;
           whilePrompted.run = null;
           if (meanwhile) await meanwhile();
@@ -190,6 +211,26 @@ jest.mock('../../approvals/wallet-approvals', () => {
         checkAtApproval: async () => {
           throw new Error('main judges no fee of the core’s');
         },
+        // The journal's entry, as intent-store.js gives it, for a resend's view.
+        heldIntent: async (intentId) => {
+          const entry = journal.find((held) => held.intentId === intentId);
+          if (!entry) return null;
+          const tx = require('ethers').Transaction.from(entry.raw);
+          const decimal = (value) => (value === null || value === undefined ? undefined : value.toString());
+          return {
+            intentId,
+            hash: entry.hash,
+            sender: tx.from,
+            context: { ...entry.context, key: entry.key },
+            fields: {
+              to: tx.to,
+              gasLimit: decimal(tx.gasLimit),
+              maxFeePerGas: decimal(tx.maxFeePerGas),
+              maxPriorityFeePerGas: decimal(tx.maxPriorityFeePerGas),
+              gasPrice: decimal(tx.gasPrice),
+            },
+          };
+        },
       });
       return shared;
     },
@@ -199,9 +240,8 @@ jest.mock('../../approvals/wallet-approvals', () => {
 const service = require('./core-accounts');
 const kinds = require('../../../renderer/approvals/approvals-kinds.js');
 
-// Two chrome windows' webContents: an ask is bound to the one it was shown in.
+// A chrome window's webContents: its window's panel asks.
 const CHROME = { id: 41, windowId: 3 };
-const OTHER_CHROME = { id: 42, windowId: 4 };
 const DEPLOY_TX = Object.freeze({
   type: 2,
   chain_id: '100',
@@ -290,6 +330,8 @@ function script(message, core) {
       };
     case 'sign.transaction':
       return signAsCore(message.params);
+    case 'vault.status':
+      return { exists: true, unlocked: true, epoch: 1 };
     case 'approval.discard':
       return {};
     default:
@@ -309,7 +351,6 @@ let core;
 beforeEach(async () => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
-  mockDocument.on = true;
   answers = {};
   events.length = 0;
   journal.length = 0;
@@ -331,6 +372,17 @@ afterEach(async () => {
   mockCore.client = null;
   jest.restoreAllMocks();
 });
+
+/** A prompt as the panel receives it, checked against its kind's schema. */
+const fits = (prompt) =>
+  kinds.checkMessage({
+    handle: 'c'.repeat(64),
+    revision: 1,
+    guest: null,
+    kind: prompt.kind,
+    site: { key: 'freedom:wallet', label: 'Your wallet' },
+    view: prompt.view,
+  }).valid;
 
 /** What main sent of `method`: `{ context, params }` each. */
 const sent = (method) => core.sent(method).map(({ context, params }) => ({ context, params }));
@@ -464,7 +516,21 @@ describe("a held activation's speed-up, on the core (SAFE-3's PR 7)", () => {
     answers['safe.deployed'] = { deployed: true };
     const result = await service.activateSafe(5, { speedUp: true, sender: CHROME });
 
-    expect(events).toEqual(['safe.deploy', 'sign.transaction', 'replace', 'broadcast', 'receipt', 'safe.deployed']);
+    // The speed-up is asked in the panel, with the core's fee, before
+    // anything is signed.
+    expect(events).toEqual(['safe.deploy', 'prompt', 'sign.transaction', 'replace', 'broadcast', 'receipt', 'safe.deployed']);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toMatchObject({
+      windowId: 3,
+      kind: 'wallet.safe_activate',
+      view: {
+        safe: SAFE_ADDRESS,
+        fee: { gasLimit: '310000', maxFeePerGas: '3000000000', maxPriorityFeePerGas: '1500000000' },
+        feeCheck: null,
+        speedUp: true,
+      },
+    });
+    expect(fits(prompts[0])).toBe(true);
     // Exactly the core's transaction, at the held deployment's nonce, under
     // its token: never the journal's intent-replace, which the core refuses
     // for a deployment under `safe3`.
@@ -501,33 +567,28 @@ describe("a held activation's speed-up, on the core (SAFE-3's PR 7)", () => {
     expect(core.sent('approval.issue')).toEqual([]);
   });
 
-  test('its fee asked as an activation\'s when the core\'s check stops it: in the panel, then fee_ack; the held bytes are not what goes', async () => {
+  test('its fee asked in the panel when the core\'s check stops it, once, then fee_ack; the held bytes are not what goes', async () => {
     holdDeployment();
     answers['safe.deploy'] = inTurn({ fee_check: FASTER_VERDICT }, FASTER);
     answers['safe.deployed'] = { deployed: true };
     await service.activateSafe(5, { speedUp: true, sender: CHROME });
     expect(sent('safe.deploy').map(({ params }) => params)).toEqual([{ safe: 5 }, { safe: 5, fee_ack: true }]);
-    expect(prompts.map((p) => p.kind)).toEqual(['wallet.executor_send']);
+    expect(prompts.map((p) => [p.kind, p.view.speedUp, p.view.feeCheck?.maxCost])).toEqual([
+      ['wallet.safe_activate', true, FASTER_VERDICT.maxCost],
+    ]);
     expect(events).toContain('replace');
     expect(mockResendAndRecord).not.toHaveBeenCalled();
   });
 
-  test("with the document off, the card's ask: its ID back, twice above the threshold", async () => {
-    mockDocument.on = false;
+  test('rejected in the panel: nothing signed or replaced, the core\'s token burnt', async () => {
     holdDeployment();
-    const above = { ...FASTER_VERDICT, comparable: true, ratio: '20', above: true, askAgain: true };
-    answers['safe.deploy'] = inTurn({ fee_check: above }, FASTER);
-    answers['safe.deployed'] = { deployed: true };
-    const first = await service.activateSafe(5, { speedUp: true, sender: CHROME }).catch((e) => e);
-    expect(first).toMatchObject({ code: 'FEE_CHECK_NEEDS_CONFIRMATION', feeAskAgain: false });
-    const again = await service
-      .activateSafe(5, { speedUp: true, sender: CHROME, feeAskId: first.feeAskId })
-      .catch((e) => e);
-    expect(again).toMatchObject({ code: 'FEE_CHECK_NEEDS_CONFIRMATION', feeAskAgain: true });
-    expect(events).not.toContain('sign.transaction');
-    const result = await service.activateSafe(5, { speedUp: true, sender: CHROME, feeAskId: again.feeAskId });
-    expect(result.hash).toBe(journal[0].replacements[0].hash);
-    expect(sent('safe.deploy').map(({ params }) => params).at(-1)).toEqual({ safe: 5, fee_ack: true });
+    answers['safe.deploy'] = FASTER;
+    decisions.push({ approve: false, choices: {} });
+    await expect(service.activateSafe(5, { speedUp: true, sender: CHROME })).rejects.toMatchObject({ code: 'USER_REJECTED' });
+    expect(events).toEqual(['safe.deploy', 'prompt']);
+    expect(mockReplaceWithAndRecord).not.toHaveBeenCalled();
+    await new Promise(setImmediate);
+    expect(sent('approval.discard')).toEqual([{ context: SHELL, params: { token: TOKEN } }]);
   });
 
   test('with nothing held, nothing to speed up: refused before anything is asked', async () => {
@@ -559,14 +620,29 @@ describe('activate, on the core', () => {
 
     const result = await service.activateSafe(5, { sender: CHROME });
 
+    // The core's check passed the fee on its own: the activation is still
+    // asked in the panel, with that fee, before main signs.
     expect(events).toEqual([
       'safe.deploy',
+      'prompt',
       'sign.transaction',
       'journal',
       'broadcast',
       'receipt',
       'safe.deployed',
     ]);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toMatchObject({ windowId: 3, kind: 'wallet.safe_activate' });
+    expect(prompts[0].view).toEqual({
+      account: { index: 0, name: 'Main Wallet', address: EXECUTOR, type: 'mnemonic' },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
+      safe: SAFE_ADDRESS,
+      fee: { gasLimit: '300000', maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000' },
+      feeCheck: null,
+      feeAskAgain: false,
+      speedUp: false,
+    });
+    expect(fits(prompts[0])).toBe(true);
     expect(sent('safe.deploy')).toEqual([{ context: SHELL, params: { safe: 5 } }]);
     // Exactly the core's transaction, the nonce the one field main added,
     // under its token, as main's own.
@@ -599,16 +675,40 @@ describe('activate, on the core', () => {
       { context: SHELL, params: { safe: 5, hash: journal[0].hash } },
     ]);
     expect(result).toEqual({ safeAddress: SAFE_ADDRESS, hash: journal[0].hash });
-    // The token burnt once the send ended; nothing asked; main marks nothing.
+    // The token burnt once the send ended; main marks nothing.
     expect(sent('approval.discard')).toEqual([{ context: SHELL, params: { token: TOKEN } }]);
-    expect(prompts).toEqual([]);
     expect(core.refused).toEqual([]);
     expectNothingOfTodays();
   });
 
+  // Codex round 3 on #1563, finding 4: the activation holds the Safe from
+  // its prompt through its broadcast, so a deletion can't drop the record
+  // under it; and none begins while the Safe is being deleted.
+  test("the Safe's deletion is refused from the activation's prompt to its end, and an activation while one runs is refused", async () => {
+    const safeApprovals = require('./safe-approvals');
+    safeApprovals._reset();
+    answers['safe.deploy'] = SEND;
+    answers['safe.deployed'] = { deployed: true };
+    let refusedMidway = null;
+    whilePrompted.run = async () => {
+      try {
+        safeApprovals.beginDeletion(5).release();
+        refusedMidway = false;
+      } catch (err) {
+        refusedMidway = err.code;
+      }
+    };
+    await service.activateSafe(5, { sender: CHROME });
+    expect(refusedMidway).toBe('SAFE_BUSY');
+    // Ended: the deletion may begin, and then no activation does.
+    const deletion = safeApprovals.beginDeletion(5);
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toThrow(/being deleted/);
+    deletion.release();
+  });
+
   test('already deployed: nothing signed or sent', async () => {
     answers['safe.deploy'] = { deployed: true };
-    await expect(service.activateSafe(5)).resolves.toEqual({
+    await expect(service.activateSafe(5, { sender: CHROME })).resolves.toEqual({
       safeAddress: SAFE_ADDRESS,
       alreadyDeployed: true,
     });
@@ -622,25 +722,35 @@ describe('activate, on the core', () => {
       'SAFE_NEEDS_FUNDS',
       `Fund ${EXECUTOR} with at least 0.00072 xDAI to activate`
     );
-    await expect(service.activateSafe(5)).rejects.toMatchObject({ code: 'SAFE_NEEDS_FUNDS' });
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({ code: 'SAFE_NEEDS_FUNDS' });
     expect(events).toEqual(['safe.deploy']);
     expect(mockSignAndRecord).not.toHaveBeenCalled();
   });
 
-  test("the fee check: the core's verdict on the card first, as on js; its confirmation asked in the panel, then safe.deploy { fee_ack: true }, then the send", async () => {
+  test('rejected in the panel: nothing signed, the core\'s token burnt; with no window to ask, the same', async () => {
+    answers['safe.deploy'] = SEND;
+    decisions.push({ approve: false, choices: {} });
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({
+      code: 'USER_REJECTED',
+      message: 'User rejected the request',
+    });
+    expect(events).toEqual(['safe.deploy', 'prompt']);
+    // A chrome that isn't a window's: nothing asked, nothing signed.
+    await expect(service.activateSafe(5, { sender: {} })).rejects.toMatchObject({ code: 'NO_WINDOW' });
+    await new Promise(setImmediate);
+    expect(core.sent('sign.transaction')).toEqual([]);
+    expect(journal).toEqual([]);
+    expect(sent('approval.discard')).toEqual([
+      { context: SHELL, params: { token: TOKEN } },
+      { context: SHELL, params: { token: TOKEN } },
+    ]);
+  });
+
+  test("the fee check: the core's verdict asked in the panel, then safe.deploy { fee_ack: true }, then the send, with no second prompt", async () => {
     answers['safe.deploy'] = inTurn({ fee_check: VERDICT }, SEND);
     answers['safe.deployed'] = { deployed: true };
 
-    // The card shows the verdict under the ask's ID: nothing asked in the
-    // panel, nothing signed, no fee_ack yet.
-    const ask = await cardAsk(service.activateSafe(5, { sender: CHROME }));
-    expect(ask).toMatchObject({ feeCheck: VERDICT, feeAskAgain: false });
-    expect(prompts).toEqual([]);
-    expect(sent('safe.deploy').map(({ params }) => params)).toEqual([{ safe: 5 }]);
-    expect(core.sent('sign.transaction')).toEqual([]);
-
-    // The card's confirmation: the panel asks, then the fee_ack.
-    const result = await service.activateSafe(5, { sender: CHROME, feeAskId: ask.feeAskId });
+    const result = await service.activateSafe(5, { sender: CHROME });
 
     expect(sent('safe.deploy').map(({ params }) => params)).toEqual([
       { safe: 5 },
@@ -649,26 +759,20 @@ describe('activate, on the core', () => {
     expect(prompts).toHaveLength(1);
     const [prompt] = prompts;
     expect(prompt.windowId).toBe(3);
-    expect(prompt.kind).toBe('wallet.executor_send');
+    expect(prompt.kind).toBe('wallet.safe_activate');
     expect(prompt.view).toMatchObject({
       account: { index: 0, name: 'Main Wallet', address: EXECUTOR, type: 'mnemonic' },
       chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
-      tx: { to: SAFE_ADDRESS },
+      safe: SAFE_ADDRESS,
       fee: null,
       feeCheck: { maxCost: VERDICT.maxCost, comparable: false, above: false },
       feeAskAgain: false,
+      speedUp: false,
     });
-    const message = {
-      handle: 'c'.repeat(64),
-      revision: 1,
-      guest: null,
-      kind: prompt.kind,
-      site: { key: 'freedom:wallet', label: 'Your wallet' },
-      view: prompt.view,
-    };
-    expect(kinds.checkMessage(message).valid).toBe(true);
+    expect(fits(prompt)).toBe(true);
     expect(events).toEqual([
       'safe.deploy',
+      'prompt',
       'safe.deploy',
       'sign.transaction',
       'journal',
@@ -697,10 +801,7 @@ describe('activate, on the core', () => {
     };
     answers['safe.deploy'] = inTurn({ fee_check: above }, SEND);
     answers['safe.deployed'] = { deployed: true };
-    // One press on the card: the panel, not the card, asks twice.
-    const shown = await cardAsk(service.activateSafe(5, { sender: CHROME }));
-    expect(shown.feeAskAgain).toBe(false);
-    await service.activateSafe(5, { sender: CHROME, feeAskId: shown.feeAskId });
+    await service.activateSafe(5, { sender: CHROME });
     expect(prompts.map((prompt) => prompt.view.feeAskAgain)).toEqual([false, true]);
     expect(sent('safe.deploy').map(({ params }) => params)).toEqual([
       { safe: 5 },
@@ -713,39 +814,55 @@ describe('activate, on the core', () => {
     core.requests.length = 0;
     answers['safe.deploy'] = { fee_check: VERDICT };
     decisions.push({ approve: false, choices: {} });
-    const rejected = await cardAsk(service.activateSafe(5, { sender: CHROME }));
-    await expect(
-      service.activateSafe(5, { sender: CHROME, feeAskId: rejected.feeAskId })
-    ).rejects.toMatchObject({
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({
       code: 'USER_REJECTED',
       message: 'User rejected the request',
     });
     expect(sent('safe.deploy').map(({ params }) => params)).toEqual([{ safe: 5 }]);
-    expect(events).toEqual(['safe.deploy']);
+    expect(events).toEqual(['safe.deploy', 'prompt']);
     expect(journal).toEqual([]);
-    // The rejected ask's ID is spent: pressed again, it confirms nothing.
-    await expect(
-      service.activateSafe(5, { sender: CHROME, feeAskId: rejected.feeAskId })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    expect(prompts).toHaveLength(1);
   });
 
-  test('a locked vault is unlocked before the fee is asked', async () => {
-    answers['safe.deploy'] = { fee_check: VERDICT };
-    answers['keys.addresses'] = { error: { code: 'vault_locked', message: 'Vault is locked' } };
-    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({
-      code: 'vault_locked',
-    });
+  // Codex round 3 on #1563: the lock state is the vault's own, read without
+  // a key's use, so it neither extends the auto-lock nor depends on the
+  // executor's kind (a default path's address needs the vault; an explicit
+  // path's stored address doesn't).
+  test('a locked vault is refused before anything is asked or minted, for either kind of executor, and the timer is left alone', async () => {
+    answers['vault.status'] = { exists: true, unlocked: false, epoch: 1 };
+    // The default path's owner, and one with an explicit derivation path
+    // whose stored address reads while locked.
+    const saved = mockRecords[0];
+    for (const executor of [saved, { ...saved, path: "m/44'/60'/0'/0/7" }]) {
+      mockRecords[0] = executor;
+      for (const answer of [{ fee_check: VERDICT }, SEND]) {
+        answers['safe.deploy'] = answer;
+        await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({
+          code: 'vault_locked',
+          message: 'Vault is locked',
+        });
+      }
+    }
+    mockRecords[0] = saved;
     expect(prompts).toEqual([]);
-    expect(sent('safe.deploy')).toHaveLength(1);
+    expect(sent('safe.deploy')).toEqual([]);
+    expect(core.sent('keys.addresses')).toEqual([]);
+    expect(core.sent('accounts.list')).toEqual([]);
+    expect(core.sent('vault.touch')).toEqual([]);
   });
 
-  test('a fee that keeps changing is asked at most three times: the card first, then the panel', async () => {
+  test('an already deployed Safe asks nothing and leaves the auto-lock timer alone', async () => {
+    answers['safe.deploy'] = { deployed: true };
+    for (let i = 0; i < 3; i += 1) {
+      await expect(service.activateSafe(5, { sender: CHROME })).resolves.toMatchObject({ alreadyDeployed: true });
+    }
+    expect(core.sent('vault.touch')).toEqual([]);
+    expect(core.sent('keys.addresses')).toEqual([]);
+    expect(prompts).toEqual([]);
+  });
+
+  test('a fee that keeps changing is asked at most three times in the panel', async () => {
     answers['safe.deploy'] = { fee_check: VERDICT };
-    const ask = await cardAsk(service.activateSafe(5, { sender: CHROME }));
-    await expect(
-      service.activateSafe(5, { sender: CHROME, feeAskId: ask.feeAskId })
-    ).rejects.toThrow(/kept changing/);
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toThrow(/kept changing/);
     expect(prompts).toHaveLength(3);
     expect(sent('safe.deploy').map(({ params }) => params)).toEqual([
       { safe: 5 },
@@ -756,221 +873,81 @@ describe('activate, on the core', () => {
     expect(core.sent('sign.transaction')).toEqual([]);
   });
 
-  /** The card's ask (approvals document off) an activation ends with. */
-  async function cardAsk(promise) {
-    const err = await promise.catch((e) => e);
-    expect(err).toMatchObject({
-      code: 'FEE_CHECK_NEEDS_CONFIRMATION',
-      feeCheck: expect.any(Object),
-    });
-    expect(typeof err.feeAskId).toBe('string');
-    expect(err.offer).toBeUndefined();
-    return err;
-  }
-  const deploys = () => sent('safe.deploy').map(({ params }) => params);
-
-  test('with the approvals document off: the card asks under an ID, and its confirmation returns it, with no token of its own', async () => {
-    mockDocument.on = false;
-    answers['safe.deploy'] = { fee_check: VERDICT };
-    const ask = await cardAsk(service.activateSafe(5, { sender: CHROME }));
-    expect(ask).toMatchObject({ feeCheck: VERDICT, feeAskAgain: false });
-    expect(core.sent('sign.transaction')).toEqual([]);
-
-    answers['safe.deploy'] = SEND;
-    answers['safe.deployed'] = { deployed: true };
-    const result = await service.activateSafe(5, { sender: CHROME, feeAskId: ask.feeAskId });
-    expect(result).toEqual({ safeAddress: SAFE_ADDRESS, hash: journal[0].hash });
-    expect(deploys()).toEqual([{ safe: 5 }, { safe: 5, fee_ack: true }]);
-    expect(core.sent('approval.issue')).toEqual([]);
-
-    // Its ID is spent: it confirms nothing again.
-    await expect(
-      service.activateSafe(5, { sender: CHROME, feeAskId: ask.feeAskId })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    expect(deploys()).toHaveLength(2);
-  });
-
-  test("a window's stale confirmation, after another window replaced the offer, is refused", async () => {
-    mockDocument.on = false;
-    answers['safe.deploy'] = { fee_check: VERDICT };
-    const shownInA = await cardAsk(service.activateSafe(5, { sender: CHROME }));
-    // Window B activates the same Safe: the core's offer, and main's ask, are B's.
+  test("the send after the fee_ack must be the offer the panel showed: another price is refused, its token burnt", async () => {
     const pricier = { ...VERDICT, maxCost: '900000000000000' };
-    answers['safe.deploy'] = { fee_check: pricier };
-    const shownInB = await cardAsk(service.activateSafe(5, { sender: OTHER_CHROME }));
-    expect(shownInB.feeAskId).not.toBe(shownInA.feeAskId);
-
-    answers['safe.deploy'] = SEND;
-    await expect(
-      service.activateSafe(5, { sender: CHROME, feeAskId: shownInA.feeAskId })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED', message: /isn't the one shown/ });
-    // B's ID from A's window is no confirmation either; nor is one for no ask.
-    await expect(
-      service.activateSafe(5, { sender: CHROME, feeAskId: shownInB.feeAskId })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    await expect(
-      service.activateSafe(6, { sender: CHROME, feeAskId: shownInB.feeAskId })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    await expect(
-      service.activateSafe(5, { sender: {}, feeAskId: shownInB.feeAskId })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    expect(deploys()).toEqual([{ safe: 5 }, { safe: 5 }]);
-    expect(core.sent('sign.transaction')).toEqual([]);
-
-    // B's own confirmation stands; the send must be B's offer, which costs
-    // what B was shown, and so this one (A's price) is refused, its token burnt.
-    await expect(
-      service.activateSafe(5, { sender: OTHER_CHROME, feeAskId: shownInB.feeAskId })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    expect(deploys()).toEqual([{ safe: 5 }, { safe: 5 }, { safe: 5, fee_ack: true }]);
+    answers['safe.deploy'] = inTurn({ fee_check: pricier }, SEND);
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({
+      code: 'SIGNING_NOT_CONFIRMED',
+      message: /isn't the one shown/,
+    });
+    expect(prompts).toHaveLength(1);
     expect(core.sent('sign.transaction')).toEqual([]);
     await new Promise(setImmediate);
     expect(sent('approval.discard')).toEqual([{ context: SHELL, params: { token: TOKEN } }]);
   });
 
-  test('a fee above the threshold: a single press is asked again under a new ID; the second press confirms it', async () => {
-    mockDocument.on = false;
-    const above = { ...VERDICT, comparable: true, ratio: '5', above: true, basis: 'quote' };
-    answers['safe.deploy'] = { fee_check: above };
-    const first = await cardAsk(service.activateSafe(5, { sender: CHROME }));
-    expect(first.feeAskAgain).toBe(false);
-
-    const again = await cardAsk(
-      service.activateSafe(5, { sender: CHROME, feeAskId: first.feeAskId })
-    );
-    expect(again).toMatchObject({ feeCheck: above, feeAskAgain: true });
-    expect(again.feeAskId).not.toBe(first.feeAskId);
-    // One press only: no fee_ack, and the first ID confirms nothing now.
-    expect(deploys()).toEqual([{ safe: 5 }]);
-    await expect(
-      service.activateSafe(5, { sender: CHROME, feeAskId: first.feeAskId })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-
-    answers['safe.deploy'] = SEND;
+  // Codex round 3 on #1563: window A shows its deployment at one fee; while
+  // A's prompt waits, window B approves the same Safe at another and B's
+  // broadcast fails after its commit. A's approval then signs nothing: B's
+  // held deployment goes again only on its own resend prompt, by its hash.
+  test("another window's deployment committed while this one's prompt waits: nothing signed here, B's goes again only on its resend prompt", async () => {
+    const B_TX = { ...DEPLOY_TX, max_fee_per_gas: '3000000000', max_priority_fee_per_gas: '1500000000' };
+    answers['safe.deploy'] = inTurn(SEND, { send: { ...SEND.send, tx: B_TX, token: TOKEN_B } });
     answers['safe.deployed'] = { deployed: true };
-    const result = await service.activateSafe(5, { sender: CHROME, feeAskId: again.feeAskId });
-    expect(result).toEqual({ safeAddress: SAFE_ADDRESS, hash: journal[0].hash });
-    expect(deploys()).toEqual([{ safe: 5 }, { safe: 5, fee_ack: true }]);
-  });
-
-  test("the asks are counted across the card's round trips: at most three", async () => {
-    mockDocument.on = false;
-    answers['safe.deploy'] = { fee_check: VERDICT };
-    let ask = await cardAsk(service.activateSafe(5, { sender: CHROME }));
-    for (let i = 0; i < 2; i += 1) {
-      ask = await cardAsk(service.activateSafe(5, { sender: CHROME, feeAskId: ask.feeAskId }));
-    }
-    await expect(
-      service.activateSafe(5, { sender: CHROME, feeAskId: ask.feeAskId })
-    ).rejects.toThrow(/kept changing/);
-    expect(deploys()).toEqual([
-      { safe: 5 },
-      { safe: 5, fee_ack: true },
-      { safe: 5, fee_ack: true },
-      { safe: 5, fee_ack: true },
-    ]);
-    // The last ask is gone with it.
-    await expect(
-      service.activateSafe(5, { sender: CHROME, feeAskId: ask.feeAskId })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    expect(core.sent('sign.transaction')).toEqual([]);
-  });
-
-  test("in the panel: another window's activation meanwhile leaves the approval confirming nothing", async () => {
-    answers['safe.deploy'] = inTurn({ fee_check: VERDICT }, { fee_check: VERDICT }, SEND);
-    answers['safe.deployed'] = { deployed: true };
-    const shownInA = await cardAsk(service.activateSafe(5, { sender: CHROME }));
+    const OTHER = { id: 42, windowId: 4 };
     let other;
     whilePrompted.run = async () => {
-      const shownInB = await cardAsk(service.activateSafe(5, { sender: OTHER_CHROME }));
-      other = await service.activateSafe(5, { sender: OTHER_CHROME, feeAskId: shownInB.feeAskId });
+      // B's activation, asked and approved in window 4; its broadcast fails.
+      mockBroadcast.mockRejectedValueOnce(Object.assign(new Error('Transaction not sent'), { code: 'NOT_SENT' }));
+      other = await service.activateSafe(5, { sender: OTHER }).catch((err) => err);
     };
-    await expect(
-      service.activateSafe(5, { sender: CHROME, feeAskId: shownInA.feeAskId })
-    ).rejects.toMatchObject({
-      code: 'SIGNING_NOT_CONFIRMED',
-    });
-    // The other window's activation went through on its own approval; this
-    // one's sent no fee_ack of its own.
-    expect(other).toEqual({ safeAddress: SAFE_ADDRESS, hash: journal[0].hash });
-    expect(prompts.map((prompt) => prompt.windowId)).toEqual([3, 4]);
-    expect(deploys()).toEqual([{ safe: 5 }, { safe: 5 }, { safe: 5, fee_ack: true }]);
-  });
-
-  test("with the document on, an ID that isn't the ask main holds (made up, another chrome's, replaced, spent) is refused before anything is asked; a chrome's own confirmation is burnt unused", async () => {
-    answers['safe.deploy'] = { deployed: true };
-    await expect(
-      service.activateSafe(5, {
-        sender: CHROME,
-        feeAskId: 'an-id-from-the-chrome',
-        feeConfirmation: { confirmation: 'chrome-token' },
-      })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED', message: /isn't the one shown/ });
-    expect(deploys()).toEqual([]);
-    await new Promise(setImmediate);
-    expect(sent('approval.discard')).toEqual([
-      { context: SHELL, params: { token: 'chrome-token' } },
+    const result = await service.activateSafe(5, { sender: CHROME });
+    expect(other).toMatchObject({ code: 'NOT_SENT' });
+    // A's prompt (window 3) at its fee, B's (window 4) at B's, then the
+    // resend prompt in A's window for B's held deployment, by its hash.
+    expect(prompts.map((prompt) => [prompt.windowId, prompt.kind])).toEqual([
+      [3, 'wallet.safe_activate'],
+      [4, 'wallet.safe_activate'],
+      [3, 'wallet.intent_resend'],
     ]);
-
-    answers['safe.deploy'] = { fee_check: VERDICT };
-    const shownInA = await cardAsk(service.activateSafe(5, { sender: CHROME }));
-    // Another chrome's press of A's ask, or one with no chrome.
-    for (const sender of [OTHER_CHROME, {}]) {
-      await expect(
-        service.activateSafe(5, { sender, feeAskId: shownInA.feeAskId })
-      ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    }
-    // Another Safe's.
-    await expect(
-      service.activateSafe(6, { sender: CHROME, feeAskId: shownInA.feeAskId })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    // Window B activates meanwhile: A's ask is replaced, and its ID stale.
-    const shownInB = await cardAsk(service.activateSafe(5, { sender: OTHER_CHROME }));
-    await expect(
-      service.activateSafe(5, { sender: CHROME, feeAskId: shownInA.feeAskId })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    expect(prompts).toEqual([]);
-    expect(deploys()).toEqual([{ safe: 5 }, { safe: 5 }]);
-
-    // B's own: asked in B's panel; once taken, the ID confirms nothing again.
-    answers['safe.deploy'] = SEND;
-    answers['safe.deployed'] = { deployed: true };
-    await service.activateSafe(5, { sender: OTHER_CHROME, feeAskId: shownInB.feeAskId });
-    expect(prompts.map((prompt) => prompt.windowId)).toEqual([4]);
-    expect(deploys()).toEqual([{ safe: 5 }, { safe: 5 }, { safe: 5, fee_ack: true }]);
-    await expect(
-      service.activateSafe(5, { sender: OTHER_CHROME, feeAskId: shownInB.feeAskId })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    expect(deploys()).toHaveLength(3);
+    expect(prompts[0].view.fee).toMatchObject({ maxFeePerGas: '2000000000' });
+    expect(prompts[1].view.fee).toMatchObject({ maxFeePerGas: '3000000000' });
+    expect(prompts[2].view.hash).toBe(journal[0].hash);
+    // Only B's deployment was ever signed; A's token was burnt unused.
+    expect(core.sent('sign.transaction')).toHaveLength(1);
+    expect(sent('sign.transaction')[0].params.authorization.token).toBe(TOKEN_B);
+    expect(events.filter((event) => ['held', 'resend'].includes(event))).toEqual(['held', 'resend']);
+    expect(result).toEqual({ safeAddress: SAFE_ADDRESS, hash: journal[0].hash });
+    await new Promise(setImmediate);
+    expect(sent('approval.discard').map(({ params }) => params.token).sort()).toEqual([TOKEN, TOKEN_B].sort());
   });
 
-  test('a deployment journaled before is sent again as it was: nothing signed, its new token burnt, no fee asked', async () => {
+  test('a deployment journaled before goes again only on the resend prompt: nothing signed, no safe.deploy, no fee asked', async () => {
     answers['safe.deploy'] = SEND;
     answers['safe.deployed'] = { deployed: true };
     mockWaitForTransaction.mockResolvedValueOnce({ status: 'dropped' });
-    await expect(service.activateSafe(5)).rejects.toThrow(/failed on chain/);
-    const [{ hash }] = journal;
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toThrow(/failed on chain/);
+    const [{ hash, intentId }] = journal;
 
-    // Try again: the core prepares a new send; the held bytes go instead.
+    // Try again: the held bytes go again once the panel approves the resend.
     events.length = 0;
+    prompts.length = 0;
     core.requests.length = 0;
-    await expect(service.activateSafe(5)).resolves.toEqual({ safeAddress: SAFE_ADDRESS, hash });
-    expect(events).toEqual(['safe.deploy', 'resend', 'receipt', 'safe.deployed']);
+    await expect(service.activateSafe(5, { sender: CHROME })).resolves.toEqual({ safeAddress: SAFE_ADDRESS, hash });
+    expect(events).toEqual(['prompt', 'resend', 'receipt', 'safe.deployed']);
+    expect(prompts.map((prompt) => [prompt.windowId, prompt.kind, prompt.view.hash])).toEqual([[3, 'wallet.intent_resend', hash]]);
+    expect(fits(prompts[0])).toBe(true);
+    expect(mockResendAndRecord).toHaveBeenCalledWith(intentId);
+    expect(core.sent('safe.deploy')).toEqual([]);
     expect(core.sent('sign.transaction')).toEqual([]);
-    expect(sent('approval.discard')).toEqual([{ context: SHELL, params: { token: TOKEN } }]);
 
-    // A fee the core stops meanwhile isn't asked: no new fee would be paid.
+    // Rejected: nothing sent again.
     events.length = 0;
-    core.requests.length = 0;
-    answers['safe.deploy'] = { fee_check: VERDICT };
-    await expect(service.activateSafe(5, { sender: CHROME })).resolves.toEqual({
-      safeAddress: SAFE_ADDRESS,
-      hash,
-    });
-    expect(events).toEqual(['safe.deploy', 'resend', 'receipt', 'safe.deployed']);
-    expect(mockResendAndRecord).toHaveBeenCalledWith(journal[0].intentId);
-    expect(prompts).toEqual([]);
-    expect(sent('safe.deploy').map(({ params }) => params)).toEqual([{ safe: 5 }]);
+    mockResendAndRecord.mockClear();
+    decisions.push({ approve: false, choices: {} });
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({ code: 'USER_REJECTED' });
+    expect(events).toEqual(['prompt']);
+    expect(mockResendAndRecord).not.toHaveBeenCalled();
   });
 
   test('a failed broadcast: the error, no safe.deployed, the token burnt', async () => {
@@ -978,8 +955,8 @@ describe('activate, on the core', () => {
     mockBroadcast.mockRejectedValueOnce(
       Object.assign(new Error('Transaction not sent'), { code: 'NOT_SENT' })
     );
-    await expect(service.activateSafe(5)).rejects.toMatchObject({ code: 'NOT_SENT' });
-    expect(events).toEqual(['safe.deploy', 'sign.transaction', 'journal']);
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({ code: 'NOT_SENT' });
+    expect(events).toEqual(['safe.deploy', 'prompt', 'sign.transaction', 'journal']);
     expect(core.sent('safe.deployed')).toEqual([]);
     expect(mockWaitForTransaction).not.toHaveBeenCalled();
     expect(sent('approval.discard')).toEqual([{ context: SHELL, params: { token: TOKEN } }]);
@@ -988,7 +965,7 @@ describe('activate, on the core', () => {
   test('a failed receipt: no safe.deployed, nothing marked', async () => {
     answers['safe.deploy'] = SEND;
     mockWaitForTransaction.mockResolvedValueOnce({ status: 'failed' });
-    await expect(service.activateSafe(5)).rejects.toThrow(
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toThrow(
       'Safe deployment transaction failed on chain'
     );
     expect(core.sent('safe.deployed')).toEqual([]);
@@ -1008,7 +985,7 @@ describe('activate, on the core', () => {
       journal.length = 0;
       answers['safe.deploy'] = SEND;
       answers['safe.deployed'] = deployed;
-      await expect(service.activateSafe(5)).rejects.toMatchObject({
+      await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({
         code: 'SAFE_UNVERIFIED',
         message: text,
         // Sent: the card offers no second activation (#1077).
@@ -1028,10 +1005,10 @@ describe('activate, on the core', () => {
       { ...SEND.send, token: '' },
     ]) {
       answers['safe.deploy'] = { send };
-      await expect(service.activateSafe(5)).rejects.toThrow("isn't one Freedom signs");
+      await expect(service.activateSafe(5, { sender: CHROME })).rejects.toThrow("isn't one Freedom signs");
     }
     answers['safe.deploy'] = {};
-    await expect(service.activateSafe(5)).rejects.toThrow("isn't one Freedom signs");
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toThrow("isn't one Freedom signs");
     await new Promise(setImmediate);
     expect(core.sent('sign.transaction')).toEqual([]);
     expect(core.sent('approval.discard')).toHaveLength(4);

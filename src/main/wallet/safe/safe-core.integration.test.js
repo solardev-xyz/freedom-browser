@@ -65,6 +65,7 @@
 
 const mockWorld = {};
 require('../../../../test/helpers/safe-core-world').mockSafeCoreModules(mockWorld);
+const { approvingPanel } = require('../../../../test/helpers/approving-wallet-approvals');
 
 const fs = require('fs');
 const path = require('path');
@@ -287,19 +288,13 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
   const sendValue = parseEther('0.25').toString();
   let proposed;
 
-  test("the wallet's own send: the core prepares the SafeTx (Safe transaction #0), the chrome's second confirmation mints it, safe.propose writes the entry with the core's mark", async () => {
+  test("the wallet's own send: the core prepares the SafeTx (Safe transaction #0), its approval in the window's panel mints it, safe.propose writes the entry with the core's mark", async () => {
     // Locked, so no vault owner signs as it is proposed: the Ledger signs first.
     await vaultBackend.lock();
     const request = { tx: { to: recipient, value: sendValue, data: '0x' }, chainId: 100 };
-    const first = await transactions.confirmSafeSend({ sender: null, safeIndex: safeB.index, request, approvals: null });
-    expect(first).toMatchObject({ approved: false, code: 'SAFE_TX_PREPARED', prepared: { nonce: 0 } });
-    expect(first.error).toBe('Confirm Safe transaction #0');
-    const second = await transactions.confirmSafeSend({
-      sender: null,
-      safeIndex: safeB.index,
-      request: { ...request, prepared: first.prepared.id },
-      approvals: null,
-    });
+    const panel = approvingPanel();
+    const second = await transactions.confirmSafeSend({ sender: null, safeIndex: safeB.index, request, approvals: panel });
+    expect(panel.asked.map((asked) => asked.payload.safeTx.nonce)).toEqual([0]);
     expect(second).toMatchObject({ approved: true });
     expect(typeof second.token).toBe('string');
     // The user's decision, recorded for exactly that SafeTx (PR 6).
@@ -392,14 +387,9 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
 
   test('discard: a proposed SafeTx discarded leaves nothing pending and drops its record', async () => {
     const request = { tx: { to: recipient, value: '1', data: '0x' }, chainId: 100 };
-    const first = await transactions.confirmSafeSend({ sender: null, safeIndex: safeB.index, request, approvals: null });
-    expect(first.prepared.nonce).toBe(1);
-    const { token } = await transactions.confirmSafeSend({
-      sender: null,
-      safeIndex: safeB.index,
-      request: { ...request, prepared: first.prepared.id },
-      approvals: null,
-    });
+    const panel = approvingPanel();
+    const { token } = await transactions.confirmSafeSend({ sender: null, safeIndex: safeB.index, request, approvals: panel });
+    expect(panel.asked.map((asked) => asked.payload.safeTx.nonce)).toEqual([1]);
     const state = await transactions.proposeSafeSend({
       safeIndex: safeB.index,
       tx: request.tx,
@@ -474,13 +464,8 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
     async function propose(safe, value) {
       const to = Wallet.createRandom().address;
       const request = { tx: { to, value, data: '0x' }, chainId: 100 };
-      const first = await transactions.confirmSafeSend({ sender: null, safeIndex: safe.index, request, approvals: null });
-      const { token } = await transactions.confirmSafeSend({
-        sender: null,
-        safeIndex: safe.index,
-        request: { ...request, prepared: first.prepared.id },
-        approvals: null,
-      });
+      const panel = approvingPanel();
+      const { token } = await transactions.confirmSafeSend({ sender: null, safeIndex: safe.index, request, approvals: panel });
       const state = await transactions.proposeSafeSend({
         safeIndex: safe.index,
         tx: request.tx,
@@ -769,22 +754,36 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         );
 
       /**
-       * The page's personal_sign, approved: the vault owner signs, the board
-       * waits for the phone. The approve's answer (`decided`) comes once
-       * main's steps for it end.
+       * The page's personal_sign, approved: the vault owner signs, and the
+       * board in the panel shows the phone owner unsigned. The phone owner
+       * picked there (`{ action: 'sign', owner }`): main relays the core's
+       * job to the window's phone panel. The approves' answers (`decided`,
+       * `signing`) come once main's steps for them end. `viaSession`: the
+       * phone owner signed at main's session layer instead
+       * (core-messages.js `sign`, with main's token for the session), the
+       * board left open. `on`: another tab of the site.
        */
-      async function asking(text) {
-        const asked = env.asking(page, 'personal_sign', ['0x' + Buffer.from(text, 'utf8').toString('hex'), safeC.address]);
+      async function asking(text, { viaSession = false, on = page } = {}) {
+        const asked = env.asking(on, 'personal_sign', ['0x' + Buffer.from(text, 'utf8').toString('hex'), safeC.address]);
         const shown = await asked.prompt();
         expect(shown).toMatchObject({ kind: 'eth.sign' });
         const decided = env.decide(shown.handle, true, {});
         const board = await asked.prompt(2);
-        expect(board).toMatchObject({ kind: 'eth.safe_message', view: { safeIndex: safeC.index } });
-        expect(board.view.state).toMatchObject({ collected: 1, threshold: 2, hash: safeMessageHash(text), complete: false });
+        expect(board).toMatchObject({
+          kind: 'eth.safe_message',
+          view: { safe: { index: safeC.index }, collected: 1, threshold: 2, method: 'personal_sign' },
+        });
+        expect(board.view.owners.find((owner) => owner.index === PHONE_INDEX)).toMatchObject({ signed: false });
+        // Main keeps the session's token: the panel never sees it.
+        expect(JSON.stringify(board.view)).not.toMatch(/token/i);
+        const session = messages.getSession(safeC.index);
+        expect(session).toBeTruthy();
         const seen = panel.requests().length;
-        const signing = messages.sign(safeC.index, PHONE_INDEX, board.view.state.token);
+        const signing = viaSession
+          ? messages.sign(safeC.index, PHONE_INDEX, session.token)
+          : env.decide(board.handle, true, { action: 'sign', owner: PHONE_INDEX });
         signing.catch(() => {});
-        return { asked, decided, board, signing, request: await panel.request(seen) };
+        return { asked, decided, board, signing, session, request: await panel.request(seen) };
       }
 
       beforeAll(async () => {
@@ -794,7 +793,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
 
       test("signed by the vault owner and the phone: the core's job bound to the page's SafeMessage, the page's EIP-1271 signature both owners', v 27/28", async () => {
         const text = 'freedom phone owner';
-        const { asked, decided, board, signing, request } = await asking(text);
+        const { asked, decided, signing, request } = await asking(text);
         expect(callsOf('safe.message_sign').at(-1).params).toEqual({
           safe: safeC.index,
           session: expect.any(String),
@@ -810,9 +809,10 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         );
         await panel.markSent(request.jobId);
         panel.respond(request.jobId, { result: phoneSignature(PHONE, request, { v01: true }) });
-        expect(await signing).toMatchObject({ collected: 2, threshold: 2, complete: true });
+        // The phone's signature completes the SafeMessage at its threshold:
+        // the board ends, and the page gets both owners' signature.
+        expect(await signing).toEqual({ ok: true });
         expect(world.addressChecks.at(-1)).toEqual([PHONE_INDEX, true]);
-        expect(await env.decide(board.handle, true, {})).toEqual({ ok: true });
         expect(await decided).toEqual({ ok: true });
         const { result } = await asked.answer;
         expect(result).toMatch(/^0x[0-9a-f]{260}$/i);
@@ -829,7 +829,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
       // scripted core substitutes another session's or Safe's. Refused.
       test("a faulty core's answer to safe.message_sign itself, the phone signed already: refused, nothing relayed", async () => {
         const text = 'freedom phone owner, signed already';
-        const { asked, decided, board, signing, request } = await asking(text);
+        const { asked, decided, board, signing, session, request } = await asking(text, { viaSession: true });
         await panel.markSent(request.jobId);
         panel.respond(request.jobId, { result: phoneSignature(PHONE, request) });
         expect(await signing).toMatchObject({ collected: 2, complete: true });
@@ -843,7 +843,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
             return edit(reply);
           });
           const seen = panel.requests().length;
-          await expect(messages.sign(safeC.index, PHONE_INDEX, board.view.state.token)).rejects.toThrow(
+          await expect(messages.sign(safeC.index, PHONE_INDEX, session.token)).rejects.toThrow(
             "The identity core answered no state for the phone's signature"
           );
           expect(genuine).toMatchObject({ safeIndex: safeC.index, kind: 'message', hash: safeMessageHash(text) });
@@ -856,22 +856,82 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         await within(decided);
       });
 
-      test("cancelled while the phone waits: main's relay ends first (the QR closed), the page refused, the late answer kept by no one, the Safe free", async () => {
-        const { asked, decided, board, signing, request } = await asking('freedom phone owner, cancelled');
+      test("the QR closed while the phone waits: the board shows the owner unsigned again; its Reject refuses the page, the session goes, the late answer kept by no one, the Safe free", async () => {
+        const { asked, decided, signing, request } = await asking('freedom phone owner, cancelled');
         await panel.markSent(request.jobId);
-        // The board refused: the page's request ends, and its session is cancelled.
-        expect(await env.decide(board.handle, false, {})).toEqual({ ok: true });
+        // The user closes the QR in the phone panel: the owner's step ends,
+        // and the board shows again with the phone owner unsigned.
+        const shownBefore = env.prompts().length;
+        const cancelsBefore = callsOf('safe.message_cancel').length;
+        panel.respond(request.jobId, { error: { code: 'REMOTE_USER_CANCELLED' } });
+        await until(() => env.prompts().length > shownBefore, 'the board shown again');
+        const again = env.prompts()[shownBefore];
+        expect(again).toMatchObject({ kind: 'eth.safe_message', view: { collected: 1 } });
+        expect(again.view.owners.find((owner) => owner.index === PHONE_INDEX)).toMatchObject({ signed: false });
+        expect(await within(signing)).toEqual({ ok: true });
+        // Reject on the board: the page's request ends, and its session is cancelled.
+        expect(await env.decide(again.handle, false, {})).toEqual({ ok: true });
         expect((await asked.answer).error).toMatchObject({ code: 4001 });
         await within(decided);
-        await expect(within(signing)).rejects.toMatchObject({ code: 'REMOTE_USER_CANCELLED' });
-        expect(panel.aborts()).toContain(request.jobId);
-        expect(callsOf('safe.message_cancel')).not.toHaveLength(0);
+        // This case's own cancel, of its own session.
+        expect(callsOf('safe.message_cancel').slice(cancelsBefore)).toHaveLength(1);
         expect(messages.getSession(safeC.index)).toBeFalsy();
         const late = phoneSignature(PHONE, request);
         panel.respond(request.jobId, { result: late });
         expect(await panel.markSent(request.jobId)).toEqual({ allowed: false });
         await expect(vaultBackend.phone.result({ job: request.jobId, sender: panel.id, result: late })).rejects.toThrow();
         // Free: the next send proposes and the vault owner signs it.
+        const next = await propose(safeC, '3000');
+        expect(next).toMatchObject({ collected: 1, proposed: true });
+        await transactions.cancelSafeSend(safeC.index, { safeTxHash: next.safeTxHash });
+      });
+
+      // Codex round 2 on #1563: the page's tab closed while the phone
+      // waits ends that job (the QR closed) and cancels that session, and
+      // the phone's late answer is kept by no one.
+      test("the page's tab closed while the phone waits: that job aborted, that session cancelled, the late answer kept by no one, the Safe free", async () => {
+        const own = env.tab(`${PHONE_SITE}/app`);
+        const { asked, signing, session, request } = await asking('freedom phone owner, tab closed', { on: own });
+        await panel.markSent(request.jobId);
+        const cancelsBefore = callsOf('safe.message_cancel').length;
+        own.guest.destroy();
+        await until(() => panel.aborts().includes(request.jobId), "the phone's job aborted");
+        await until(() => !messages.getSession(safeC.index), 'the session dropped');
+        // This case's own cancel, of this session.
+        const cancels = callsOf('safe.message_cancel').slice(cancelsBefore);
+        expect(cancels).toHaveLength(1);
+        expect(cancels[0].params).toEqual({ safe: safeC.index, session: session.session });
+        await within(signing.catch(() => null));
+        await within(asked.answer.then(() => null, () => null));
+        const late = phoneSignature(PHONE, request);
+        panel.respond(request.jobId, { result: late });
+        expect(await panel.markSent(request.jobId)).toEqual({ allowed: false });
+        await expect(vaultBackend.phone.result({ job: request.jobId, sender: panel.id, result: late })).rejects.toThrow();
+        // Free: the next send proposes and the vault owner signs it.
+        const next = await propose(safeC, '3000');
+        expect(next).toMatchObject({ collected: 1, proposed: true });
+        await transactions.cancelSafeSend(safeC.index, { safeTxHash: next.safeTxHash });
+      });
+
+      // The page's document ended by a navigation while the phone waits: the
+      // same, from the document's end (page-devices.js), which also covers
+      // an error page that replaces it, where Electron emits no did-navigate.
+      test("the page navigated away while the phone waits: that job aborted, that session cancelled, the Safe free", async () => {
+        const own = env.tab(`${PHONE_SITE}/app`);
+        const { asked, signing, session, request } = await asking('freedom phone owner, navigated', { on: own });
+        await panel.markSent(request.jobId);
+        const cancelsBefore = callsOf('safe.message_cancel').length;
+        own.guest.commit(`${PHONE_SITE}/elsewhere`);
+        await until(() => panel.aborts().includes(request.jobId), "the phone's job aborted");
+        await until(() => !messages.getSession(safeC.index), 'the session dropped');
+        const cancels = callsOf('safe.message_cancel').slice(cancelsBefore);
+        expect(cancels.length).toBeGreaterThanOrEqual(1);
+        expect(cancels[0].params).toEqual({ safe: safeC.index, session: session.session });
+        await within(signing.catch(() => null));
+        await within(asked.answer.then(() => null, () => null));
+        const late = phoneSignature(PHONE, request);
+        panel.respond(request.jobId, { result: late });
+        expect(await panel.markSent(request.jobId)).toEqual({ allowed: false });
         const next = await propose(safeC, '3000');
         expect(next).toMatchObject({ collected: 1, proposed: true });
         await transactions.cancelSafeSend(safeC.index, { safeTxHash: next.safeTxHash });
@@ -921,23 +981,49 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
       const reads = safeReads(stub.calls.slice(before), safeA.address);
       expect(reads.get(0)).toEqual(EIGHT);
       expect(reads.get(1)).toEqual(EIGHT);
-      // The approve's answer comes once main's steps for it end: here, once
-      // the board's SafeTx has executed.
-      const decided = env.decide(shown.handle, true, {});
-      const board = await asked.prompt(2);
-      expect(board).toMatchObject({ kind: 'eth.safe_send' });
-      const state = await transactions.getSafeSendState(safeA.index);
-      expect(state).toMatchObject({ collected: 1, threshold: 1, proposed: true });
-      const safeTxHash = state.safeTxHash;
-      // The page's decision, recorded for that SafeTx.
-      expect(records.recordFor(safeA.index)).toMatchObject({ hash: safeTxHash });
-      // The board's execution, under the site.
-      await transactions.executeSafePending(safeA.index, { safeTxHash });
-      expect(await decided).toEqual({ ok: true });
+      // The approve's answer comes once main's steps for it end. The vault
+      // owner's signature meets this 1-of-2 Safe's threshold of one, so main
+      // executes the proposed SafeTx at once, under the site, with no board
+      // choice asked.
+      const executionsBefore = stub.executions.length;
+      const sentBefore = stub.sent.length;
+      // The page's decision, recorded for the SafeTx until it has executed:
+      // read as main drops it.
+      let recordAtExecution;
+      // The proposal's reply: the core's mark that it proposed the entry.
+      const proposals = [];
+      const propose = transactions.proposeSiteSafeSend;
+      const proposing = jest.spyOn(transactions, 'proposeSiteSafeSend').mockImplementation(async (options) => {
+        const state = await propose(options);
+        proposals.push(state);
+        return state;
+      });
+      const drop = records.drop;
+      const dropping = jest.spyOn(records, 'drop').mockImplementation((safeIndex, safeTxHash) => {
+        recordAtExecution ??= records.recordFor(safeIndex);
+        return drop(safeIndex, safeTxHash);
+      });
+      try {
+        expect(await env.decide(shown.handle, true, {})).toEqual({ ok: true });
+      } finally {
+        dropping.mockRestore();
+        proposing.mockRestore();
+      }
+      expect(proposals).toHaveLength(1);
+      expect(proposals[0]).toMatchObject({ collected: 1, threshold: 1, proposed: true });
       const answer = await asked.answer;
       expect(answer.result).toMatch(/^0x[0-9a-f]{64}$/);
+      // No board was shown: only the page's own prompt.
+      expect(env.prompts().filter((prompt) => prompt.kind === 'eth.safe_send')).toEqual([]);
+      // One execution, of the SafeTx the page's decision was recorded for,
+      // and one broadcast, whose hash the page got.
+      expect(stub.executions.slice(executionsBefore)).toHaveLength(1);
       const executed = stub.executions.at(-1);
-      expect(executed).toMatchObject({ safe: getAddress(safeA.address), safeTxHash, ok: true });
+      expect(executed).toMatchObject({ safe: getAddress(safeA.address), ok: true });
+      expect(recordAtExecution).toMatchObject({ hash: executed.safeTxHash });
+      expect(proposals[0].safeTxHash).toBe(executed.safeTxHash);
+      expect(records.recordFor(safeA.index)).toBeNull();
+      expect(stub.sent.slice(sentBefore)).toHaveLength(1);
       expect(stub.sent.at(-1).hash).toBe(answer.result);
       expect(stub.balanceOf(to)).toBe(value);
       expect(await transactions.getSafeSendState(safeA.index)).toBeNull();

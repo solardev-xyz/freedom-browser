@@ -19,27 +19,21 @@
  * @param {number|null} accountIndex - the signing wallet / Safe index
  *   (ignored for 'wallet-send' and 'x402-payment': main binds the active
  *   account)
- * @param {*} payload - the request exactly as it will be signed
- * @param {{ feeAcknowledged?: boolean }} [options] - for a transaction:
- *   whether the user confirmed a fee above the fee check's threshold again
- *   (fee-check.js). Without it, main may mint nothing and answer
- *   FEE_CHECK_ASK_AGAIN: the error then carries that `code` and main's
- *   verdict as `feeCheck`, and the screen asks again.
+ * @param {*} payload - the request exactly as it will be signed. Main asks
+ *   the user in the window's approvals panel, and mints the token only on
+ *   their approval there. When main answers FEE_CHECK_ASK_AGAIN, the error
+ *   carries that `code` and main's verdict as `feeCheck`.
  * @returns {Promise<{confirmation: string, cancellable?: true}>} the token,
  *   and for a 'wallet-send' whose account (main's, which signs) is a
  *   Ledger's, `cancellable`: its device step can be cancelled from the send
  *   screen. Not part of the authorization.
  */
-export async function confirmSigning(kind, accountIndex, payload, options) {
-  const result = await (options === undefined
-    ? window.wallet.confirmSigning(kind, accountIndex, payload)
-    : window.wallet.confirmSigning(kind, accountIndex, payload, options));
+export async function confirmSigning(kind, accountIndex, payload) {
+  const result = await window.wallet.confirmSigning(kind, accountIndex, payload);
   if (!result?.success || !result.token) {
     const error = new Error(result?.error || 'Could not confirm this request');
     if (result?.code) error.code = result.code;
     if (result?.feeCheck) error.feeCheck = result.feeCheck;
-    // A Safe send main prepared for this screen to confirm (SAFE_TX_PREPARED).
-    if (result?.prepared) error.prepared = result.prepared;
     throw error;
   }
   // A wallet send's: whether main's account for it is a Ledger's, whose

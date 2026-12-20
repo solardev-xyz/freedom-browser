@@ -74,14 +74,14 @@ afterwards.
   backdrop, so it works on older checkouts too.
 - Clicking the sidebar's "Get Started" opens the onboarding modal, which then
   blocks every sidebar click. `dismissOnboarding(win)` clicks "Skip for now".
-- dApp/Swarm approval prompts are `.sidebar-modal` subscreens covering the
-  whole sidebar, `#sidebar-close` included, so the sidebar cannot be closed
-  while one is pending. Use `closeSidebar(win)`: it clicks each prompt's Back
-  button (which rejects the request) and throws if the sidebar is still open,
-  rather than leaving a prompt in every later screenshot. Prompts ignore
-  clicks for 500 ms after appearing (input protection), so dismissals retry.
-  It returns immediately when the sidebar is already collapsed, so an earlier
-  failed step cannot cascade into a timeout on the hidden `#sidebar-close`.
+- dApp and Swarm prompts show in the approvals panel (a view main stacks
+  over the chrome at the right), not in the sidebar. The sidebar's own
+  `.sidebar-modal` subscreens (the x402 card, the vault unlock) cover it,
+  `#sidebar-close` included. Use `closeSidebar(win)`: it clicks each
+  subscreen's Back button and throws if the sidebar is still open, rather
+  than leaving one in every later screenshot. It returns immediately when the
+  sidebar is already collapsed, so an earlier failed step cannot cascade into
+  a timeout on the hidden `#sidebar-close`.
 - Keyboard shortcuts only work after clicking the address bar first; native
   menu accelerators never fire from synthetic keys. Use `menuItem(app, id)`
   (`zoom-in`, `zoom-reset`, `new-private-window`).

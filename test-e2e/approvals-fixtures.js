@@ -1,6 +1,5 @@
 // Fixtures for the approvals document's specs (freedom-core design 0011,
-// APS-1 and APS-2): the app with FREEDOM_APPROVALS_DOCUMENT=1, optionally a
-// vault with one account, the chrome window (the document is a page of the
+// APS-1 and APS-2): the app, optionally a vault with one account, the chrome window (the document is a page of the
 // app as well), and the helpers that read main's view of each window's
 // panel and drive its input on main's clock.
 
@@ -71,7 +70,6 @@ const test = base.extend({
       ...process.env,
       FREEDOM_TEST_MODE: '1',
       FREEDOM_TEST_USER_DATA: userDataDir,
-      FREEDOM_APPROVALS_DOCUMENT: '1',
       ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
       LANG: 'en_US.UTF-8',
     };
@@ -130,6 +128,31 @@ async function approvalsPage(electronApp) {
     })
     .toBe(true);
   return found;
+}
+
+/**
+ * A Safe's activation (or speed-up) asked in the panel (freedom-core design
+ * 0016, SAFE-3, `wallet.safe_activate`): approved, and approved again while
+ * main asks again for a fee above the threshold, until it no longer shows.
+ */
+async function approveActivation(electronApp, { heading = 'Activate account', timeout = 60_000 } = {}) {
+  const id = await chromeWindowId(electronApp);
+  const panel = await approvalsPage(electronApp);
+  await expect(panel.locator('#heading')).toHaveText(heading, { timeout });
+  for (let i = 0; i < 3; i += 1) {
+    const handle = await decideInPanel(electronApp, { panel, windowId: id });
+    // Asked again (a fee above the threshold) under a new handle; or gone.
+    const next = await expect
+      .poll(async () => {
+        const shown = (await approvalsState(electronApp))[id]?.shown ?? null;
+        return shown !== handle;
+      }, { timeout: 15_000 })
+      .toBe(true)
+      .then(() => true, () => false);
+    if (!next) return;
+    const shown = (await approvalsState(electronApp))[id]?.shown ?? null;
+    if (!shown || (await panel.locator('#heading').textContent()) !== heading) return;
+  }
 }
 
 /** Open a new tab on `url` and wait until `ready` holds in it; returns its guest id. */
@@ -355,6 +378,7 @@ module.exports = {
   pageTrace,
   chromeWindowId,
   approvalsPage,
+  approveActivation,
   openTab,
   reportCount,
   nextReport,

@@ -156,17 +156,17 @@ function signSafePending(safeIndex, ownerIndex, { safeTxHash = null, approval = 
  * is sent again as it was).
  *
  * `feeConfirmation`: `{ feeAskId }`, the user's confirmation of the fee ask
- * main holds; `safeTxHash` required; `asker`, the chrome that asks
- * (core-sends.js). A site's SafeTx runs past its request's guard
+ * main holds, asked on the board in the window's approvals panel;
+ * `safeTxHash` required. A site's SafeTx runs past its request's guard
  * (`siteGuardFor`).
  *
  * @param {number} safeIndex
- * @param {{ feeConfirmation?: Object, safeTxHash?: string, asker?: object }} [options]
+ * @param {{ feeConfirmation?: Object, safeTxHash?: string }} [options]
  * @returns {Promise<Object>} SafeSendState; on success carries
  *   `executed: {hash, explorerUrl}`
  */
-async function executeSafePending(safeIndex, { feeConfirmation = null, safeTxHash = null, asker = null } = {}) {
-  const state = await core().execute(safeIndex, { feeConfirmation, safeTxHash, asker });
+async function executeSafePending(safeIndex, { feeConfirmation = null, safeTxHash = null } = {}) {
+  const state = await core().execute(safeIndex, { feeConfirmation, safeTxHash });
   if (state?.status === 'executed') {
     settled({ safeIndex, safeTxHash: state.safeTxHash, outcome: 'executed', hash: state.executed.hash });
   }
@@ -228,35 +228,10 @@ function proposeSiteSafeSend(options) {
   return core().proposeForSite(options);
 }
 
-/**
- * The chrome's execution of the SafeTx `safeTxHash` its board shows
- * (`wallet:safe-execute`). Its fee confirmation is `{ feeAskId }`, the ask
- * main showed that chrome (core-sends.js): with the approvals document on
- * (`approvals`), asked in the window's panel, the chrome's word counting
- * for nothing; with it off, the chrome's own confirmation of the ask shown
- * to it, twice for a fee above the threshold (`confirmFeeOnChrome`).
- *
- * @param {{ sender: object, safeIndex: number, safeTxHash?: string,
- *   feeConfirmation?: object, approvals: object|null }} options
- */
-async function executeChromeSafeSend({ sender, safeIndex, safeTxHash = null, feeConfirmation = null, approvals }) {
-  let confirmed = feeConfirmation ?? null;
-  const askId = typeof confirmed?.feeAskId === 'string' ? confirmed.feeAskId : null;
-  if (askId !== null && approvals) {
-    const outcome = await core().confirmOfferedFee({ approvals, sender, safeIndex, askId });
-    if (!outcome.approved) throw codedError(outcome.error, outcome.code);
-    confirmed = outcome.feeConfirmation;
-  } else if (askId !== null) {
-    confirmed = core().confirmFeeOnChrome(safeIndex, askId, sender);
-  }
-  return executeSafePending(safeIndex, { feeConfirmation: confirmed, safeTxHash, asker: sender ?? null });
-}
-
 module.exports = {
   confirmSafeSend,
   proposeSafeSend,
   proposeSiteSafeSend,
-  executeChromeSafeSend,
   signSafePending,
   executeSafePending,
   getSafeSendState,

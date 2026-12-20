@@ -98,7 +98,6 @@ jest.mock('../../approvals/wallet-approvals', () => ({
 }));
 jest.mock('../../approvals/approvals-document', () => ({
   ...jest.requireActual('../../approvals/approvals-document'),
-  isApprovalsDocumentEnabled: () => true,
   getApprovalsDocuments: () => mockPanel.documents,
 }));
 jest.mock('../../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));

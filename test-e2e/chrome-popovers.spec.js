@@ -17,12 +17,8 @@
 const { test, expect } = require('./fixtures');
 
 // All six nodes on, so the Nodes menu renders every section — the state the
-// overflow was reported in. The approvals panel off (the rollback,
-// FREEDOM_APPROVALS_DOCUMENT=0): with it on, a window keeps the panel's
-// minimum size (480x360, freedom-core design 0011), and these tests bound
-// the popovers in windows smaller than that.
+// overflow was reported in.
 test.use({
-  approvalsPanel: false,
   seedSettings: {
     startAntAtLaunch: true,
     startIpfsAtLaunch: true,
@@ -38,7 +34,12 @@ test.use({
 const setWindowSize = async (electronApp, window, width, height) => {
   await electronApp.evaluate(
     ({ BrowserWindow }, size) => {
-      BrowserWindow.getAllWindows()[0].setContentSize(size.width, size.height);
+      const win = BrowserWindow.getAllWindows()[0];
+      // The approvals panel keeps a window at least 480x360 (freedom-core
+      // design 0011); these tests bound the popovers in smaller windows, so
+      // that floor is lifted here. Nothing here shows a prompt.
+      win.setMinimumSize(1, 1);
+      win.setContentSize(size.width, size.height);
     },
     { width, height }
   );

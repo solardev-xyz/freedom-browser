@@ -18,8 +18,6 @@ import { initBalanceDisplay, loadChainRegistry, refreshBalances, renderAssetList
 import { initNodeStatus } from './wallet/node-status.js';
 import { initRpcSettings } from './wallet/rpc-settings.js';
 import { initDappConnect, updateConnectionBanner } from './wallet/dapp-connect.js';
-import { initDappTx } from './wallet/dapp-tx.js';
-import { initDappSign } from './wallet/dapp-sign.js';
 import { initDappX402, updateX402ConnectionBanner } from './wallet/dapp-x402.js';
 import { initSiweSignin } from './wallet/siwe-signin.js';
 import { initRecentPayments, refreshRecentPayments } from './wallet/recent-payments.js';
@@ -50,7 +48,6 @@ import { initVaultUnlock } from './wallet/vault-unlock.js';
 import { initPermissionManage, showDappPermissions, showSwarmPermissions, showX402Permissions, closeDappPerms, closeSwarmPerms, closeX402Perms } from './wallet/permission-manage.js';
 import { initPublisherIdentities, closePublisherIdentities } from './wallet/publisher-identities.js';
 import { initPublisherIdentityCreate, closePublisherIdentityCreate } from './wallet/publisher-identity-create.js';
-import { initPermissionManifest } from './wallet/permission-manifest.js';
 
 // Re-export public API: the connection banners, repainted by dapp-provider.js
 // at each tab switch, and the permission screens.
@@ -102,14 +99,11 @@ export function initWalletUi() {
   initRpcSettings();
   initDappConnect();
   initSwarmConnect();
-  initPermissionManifest();
   initVaultUnlock();
   initPermissionManage();
   initRadicleConnection();
-  initDappTx();
   initDappX402();
   initRecentPayments();
-  initDappSign();
   initSiweSignin();
   initSend();
   initExportMnemonic(switchTab);

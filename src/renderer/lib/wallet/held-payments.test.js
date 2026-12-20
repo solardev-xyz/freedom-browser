@@ -78,6 +78,9 @@ async function load(intents) {
       confirmSigning: jest.fn().mockResolvedValue({ success: true, token: 'confirm-token' }),
     },
   };
+  const vaultUnlock = { showVaultUnlock: jest.fn(async () => {}) };
+  jest.doMock('./vault-unlock.js', () => vaultUnlock);
+  global.__heldVaultUnlock = vaultUnlock;
   jest.doMock('./wallet-utils.js', () => ({
     ...jest.requireActual('./wallet-utils.js'),
     escapeHtml: (text) =>
@@ -284,10 +287,9 @@ describe('payments waiting: Send again', () => {
     expect(markup(elements)).toContain('Sent, waiting for confirmation');
   });
 
-  test('with the approvals panel on, a stale confirmation is asked again only when the payment was replaced (APS-4)', async () => {
+  test('a stale confirmation is asked again only when the payment was replaced (APS-4)', async () => {
     const payment = held();
     const { mod, elements } = await load([payment]);
-    window.pagePrompts = { approvalsDocument: true };
     await mod.openHeldPayments();
     const stale = (intent) => ({
       success: false,
@@ -453,28 +455,9 @@ describe('payments waiting: the fee check on a replacement (design 0005, A)', ()
     expect(window.wallet.intentReplace).toHaveBeenCalled();
   });
 
-  test('raised fees far above today’s are confirmed twice before anything is signed', async () => {
+  test('raised fees far above today’s go to the approvals panel at the first press (APS-4)', async () => {
     const { elements, payment, mod } = await offered(ABOVE);
     expect(markup(elements)).toContain('safe-signing-row-note warning');
-    expect(markup(elements)).toContain("This network fee is 20× today's network fee.");
-    await mod.handleAction('confirm-replace', payment);
-    expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
-    expect(markup(elements)).toContain('>Send anyway<');
-    expect(markup(elements)).toContain('Check the fee, then press Send anyway to pay it.');
-    await mod.handleAction('confirm-replace', payment);
-    expect(window.wallet.confirmSigning).toHaveBeenCalledWith(
-      'intent-replace',
-      null,
-      expect.objectContaining({ gasPrice: '2000000000' }),
-      { feeAcknowledged: true }
-    );
-    expect(window.wallet.intentReplace).toHaveBeenCalled();
-  });
-
-  test('with the approvals panel on, raised fees far above today’s go to the panel at the first press (APS-4)', async () => {
-    const { elements, payment, mod } = await offered(ABOVE);
-    window.pagePrompts = { approvalsDocument: true };
-    await mod.handleAction('replace', payment);
     // The verdict still shows, and nothing here asks again.
     expect(markup(elements)).toContain("This network fee is 20× today's network fee.");
     expect(markup(elements)).not.toContain('Send anyway');
@@ -487,7 +470,7 @@ describe('payments waiting: the fee check on a replacement (design 0005, A)', ()
     expect(window.wallet.intentReplace).toHaveBeenCalledTimes(1);
   });
 
-  test('raised fees newly above at the press: nothing signed, and the step asks again', async () => {
+  test('raised fees newly above at the press: nothing signed, and the step shows main\'s verdict', async () => {
     const { elements, payment, mod } = await offered({ ...ABOVE, ratio: '1', above: false });
     window.wallet.confirmSigning.mockResolvedValueOnce({
       success: false,
@@ -497,14 +480,12 @@ describe('payments waiting: the fee check on a replacement (design 0005, A)', ()
     });
     await mod.handleAction('confirm-replace', payment);
     expect(window.wallet.intentReplace).not.toHaveBeenCalled();
-    expect(markup(elements)).toContain('>Send anyway<');
+    expect(markup(elements)).toContain("This network fee is 20× today's network fee.");
+    expect(markup(elements)).not.toContain('Send anyway');
+    // The next press goes on to main, which asks in the panel.
     await mod.handleAction('confirm-replace', payment);
-    expect(window.wallet.confirmSigning).toHaveBeenLastCalledWith(
-      'intent-replace',
-      null,
-      expect.any(Object),
-      { feeAcknowledged: true }
-    );
+    expect(window.wallet.confirmSigning).toHaveBeenCalledTimes(2);
+    expect(window.wallet.confirmSigning.mock.calls[1]).toHaveLength(3);
     expect(window.wallet.intentReplace).toHaveBeenCalledTimes(1);
   });
 });
@@ -837,27 +818,66 @@ describe("payments waiting: a Safe's held activation on the core", () => {
     expect(markup(elements)).toContain('Replaced with a higher fee');
   });
 
-  test("the core's fee asked here with the panel off: its verdict shown, its ask's ID back, Send anyway on the second ask", async () => {
+  // Codex round 3 on #1563: a locked vault offers the standard unlock, then
+  // the speed-up again, as the other wallet flows do; a cancelled unlock
+  // says nothing.
+  test('a locked vault: the unlock, then the speed-up again; cancelled, nothing is said', async () => {
     const payment = activation();
     const { mod, elements } = await load([payment]);
-    const verdict = { maxCost: '930000000000000', comparable: true, ratio: '20', above: true, oneEndpoint: false };
+    const locked = { success: false, code: 'VAULT_LOCKED', error: 'Vault is locked' };
     window.wallet.activateSafe = jest
       .fn()
-      .mockResolvedValueOnce({ success: false, code: 'FEE_CHECK_NEEDS_CONFIRMATION', feeCheck: verdict, feeAskId: 'ask-1', feeAskAgain: false })
-      .mockResolvedValueOnce({ success: false, code: 'FEE_CHECK_NEEDS_CONFIRMATION', feeCheck: verdict, feeAskId: 'ask-2', feeAskAgain: true })
-      .mockResolvedValueOnce({ success: true, hash: '0x' + 'cd'.repeat(32) });
+      .mockResolvedValueOnce(locked)
+      .mockResolvedValueOnce({ success: true, safeAddress: TOKEN, hash: '0x' + 'cd'.repeat(32) });
     await mod.openHeldPayments();
     await mod.handleAction('replace', payment);
     await mod.handleAction('confirm-activation', payment);
-    expect(markup(elements)).toContain('20× today');
-    expect(markup(elements)).toContain('Confirm the network fee');
-    await mod.handleAction('confirm-activation', payment);
-    expect(window.wallet.activateSafe).toHaveBeenLastCalledWith(9, { speedUp: true, feeAskId: 'ask-1' });
-    expect(markup(elements)).toContain('Send anyway');
-    await mod.handleAction('confirm-activation', payment);
-    expect(window.wallet.activateSafe).toHaveBeenLastCalledWith(9, { speedUp: true, feeAskId: 'ask-2' });
-    expect(window.wallet.activateSafe).toHaveBeenCalledTimes(3);
+    expect(global.__heldVaultUnlock.showVaultUnlock).toHaveBeenCalledTimes(1);
+    expect(window.wallet.activateSafe.mock.calls).toEqual([
+      [9, { speedUp: true }],
+      [9, { speedUp: true }],
+    ]);
     expect(markup(elements)).toContain('Replaced with a higher fee');
+
+    window.wallet.activateSafe = jest.fn().mockResolvedValue(locked);
+    global.__heldVaultUnlock.showVaultUnlock.mockRejectedValueOnce({ code: 4001 });
+    await mod.handleAction('replace', payment);
+    await mod.handleAction('confirm-activation', payment);
+    expect(window.wallet.activateSafe).toHaveBeenCalledTimes(1);
+    expect(markup(elements)).not.toContain('Vault is locked');
+  });
+
+  // Codex round 4 on #1563: the unlock takes the sidebar as vault-unlock.js
+  // does (the real screen hiders, then the identity view on its close): the
+  // list comes back after it, showing how the speed-up went. An account
+  // already activated says so, not "replaced".
+  test('after the unlock the list comes back with the outcome; an account already activated says so', async () => {
+    const payment = activation();
+    const { mod, elements } = await load([payment]);
+    const state = await import('./wallet-state.js');
+    global.__heldVaultUnlock.showVaultUnlock.mockImplementationOnce(async () => {
+      state.hideAllSubscreens();
+      state.walletState.identityView.classList.add('hidden');
+      // Unlocked: the unlock screen closes onto the identity view.
+      state.walletState.identityView.classList.remove('hidden');
+    });
+    window.wallet.activateSafe = jest
+      .fn()
+      .mockResolvedValueOnce({ success: false, code: 'VAULT_LOCKED', error: 'Vault is locked' })
+      .mockResolvedValueOnce({ success: false, code: 'INTENT_FEE_TOO_LOW', error: 'too low' });
+    await mod.openHeldPayments();
+    await mod.handleAction('replace', payment);
+    await mod.handleAction('confirm-activation', payment);
+    expect(window.wallet.activateSafe).toHaveBeenCalledTimes(2);
+    expect(elements['sidebar-held-payments'].classList.contains('hidden')).toBe(false);
+    expect(state.walletState.identityView.classList.contains('hidden')).toBe(true);
+    expect(markup(elements)).toContain("isn't high enough yet to speed this activation up");
+
+    window.wallet.activateSafe = jest.fn().mockResolvedValue({ success: true, safeAddress: TOKEN, alreadyDeployed: true });
+    await mod.handleAction('replace', payment);
+    await mod.handleAction('confirm-activation', payment);
+    expect(markup(elements)).toContain('This account is already activated: nothing was sent.');
+    expect(markup(elements)).not.toContain('Replaced with a higher fee');
   });
 
   test("a fee not high enough yet says so; nothing else is offered in its place", async () => {

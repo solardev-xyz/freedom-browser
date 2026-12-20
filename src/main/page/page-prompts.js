@@ -16,23 +16,22 @@
  * tells the chrome, so a decision counts only for the handle main shows at
  * that moment.
  *
- * Before APS, between main and the chrome:
+ * The messages, between main and a window (`page-requests.js` routes each
+ * to the window's approvals document or its chrome):
  *
- *   page:prompt-pending  main -> chrome  { handle, guest }
- *   page:prompt          main -> chrome  { handle, guest, kind, site, view }
- *   page:prompt-hidden   main -> chrome  { handle }
- *   page:prompt-closed   main -> chrome  { handle, reason }
- *   page:prompt-waiting  main -> chrome  { handle }: the decided prompt now waits
- *                                        on a Ledger the user can still reject
- *   page:decide          chrome -> main  { handle, approve, choices } -> { ok } | { ok: false, reason }
- *   page:cancel          chrome -> main  { handle } -> { ok, notice } | { ok: false, reason }
- *   page:foreground      chrome -> main  { guest }
+ *   page:prompt-pending  main -> chrome     { handle, guest }
+ *   page:prompt          main -> document   { handle, guest, kind, site, view }
+ *   page:prompt-hidden   main -> document   { handle }
+ *   page:prompt-closed   main -> both       { handle, reason }
+ *   page:prompt-waiting  main -> document   { handle }: the decided prompt now
+ *                                           waits on a Ledger the user can
+ *                                           still reject
+ *   page:foreground      chrome -> main     { guest }
  *
- * The last two of these, `page:prompt-waiting` and `page:cancel`, are a
- * Ledger's (freedom-core design 0016, "Deadlines, cancel
- * and unplugging", deviation `cancel`; LDG-3's PR 10): `page-requests.js`
- * sends the first once a decided request's device step can be cancelled,
- * and the second rejects that request while the device waits.
+ * The document decides through `approvals:decide` and rejects a waiting
+ * Ledger's request through `approvals:cancel` (approvals-document.js;
+ * freedom-core design 0016, "Deadlines, cancel and unplugging", deviation
+ * `cancel`; LDG-3's PR 10).
  *
  * `site` is main's, from the request's attested key. Nothing the chrome
  * sends names a site, a guest's key or a payload: a decision is an answer
@@ -65,8 +64,6 @@ const CHANNELS = Object.freeze({
   HIDDEN: 'page:prompt-hidden',
   CLOSED: 'page:prompt-closed',
   WAITING: 'page:prompt-waiting',
-  DECIDE: 'page:decide',
-  CANCEL: 'page:cancel',
   FOREGROUND: 'page:foreground',
 });
 
@@ -434,15 +431,15 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
   }
 
   /**
-   * `page:decide` from window `windowId`'s chrome. It counts only for the
-   * handle that window shows at this moment.
+   * A decision from window `windowId`'s approvals document. It counts only
+   * for the handle that window shows at this moment.
    *
-   * `from` names the surface the decision came from (`chrome` or
-   * `approvals`), which main's issuer reads (`page-requests.js` `confirm`).
+   * `from` names the surface the decision came from (`approvals`), which
+   * the decision carries.
    *
    * @returns {{ok: true, entry: object} | {ok: false, reason: string}}
    */
-  function decide(windowId, payload, from = 'chrome') {
+  function decide(windowId, payload, from = 'approvals') {
     if (!isPlainObject(payload) || !hasOnlyKeys(payload, DECIDE_KEYS)) return { ok: false, reason: 'invalid' };
     const { handle, approve } = payload;
     if (typeof handle !== 'string' || typeof approve !== 'boolean') return { ok: false, reason: 'invalid' };

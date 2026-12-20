@@ -20,7 +20,7 @@
 
 const { Wallet, parseEther } = require('ethers');
 const { test, expect, safeE2eAvailable, VAULT_PASSWORD } = require('./safe-fixtures');
-const { approvalsPage, approvalsState, chromeWindowId, decideInPanel } = require('./approvals-fixtures');
+const { approvalsPage, approvalsState, approveActivation, chromeWindowId, decideInPanel } = require('./approvals-fixtures');
 
 test.skip(
   !safeE2eAvailable(),
@@ -157,6 +157,14 @@ test('create, activate, and send from a Safe account', async ({ window: win, anv
   await expect(win.locator('#sidebar-vault-unlock')).toBeVisible({ timeout: 15_000 });
   await win.fill('#vault-unlock-password-input', VAULT_PASSWORD);
   await win.click('#vault-unlock-password-submit');
+  // The activation itself is asked in the panel, with its fee (SAFE-3):
+  // nothing is deployed before it is approved.
+  const asked = await approvalsPage(electronApp);
+  await expect(asked.locator('#heading')).toHaveText('Activate account', { timeout: 60_000 });
+  await expect(asked.locator('#body')).toContainText(safeAddress);
+  await expect(asked.locator('#body')).toContainText(/Up to [\d.]+ xDAI/);
+  expect(await anvil.rpc('eth_getCode', [safeAddress, 'latest'])).toBe('0x');
+  await approveActivation(electronApp);
 
   // The Send button enabling is the unambiguous "deployed" barrier (the
   // card is inside the identity view, which the unlock screen hides —
@@ -188,9 +196,9 @@ test('create, activate, and send from a Safe account', async ({ window: win, anv
 });
 
 // Design 0005, A: main judges the executor's fee as it signs. A fee it can't
-// let go ahead on its own stops before anything is signed; the activation
-// card and the signing board show it, and the executor signs only the fee
-// the user confirms there.
+// let go ahead on its own stops before anything is signed; the panel asks
+// the activation with the core's verdict, the signing board the execution's
+// fee, and the executor signs only the fee the user confirms there.
 test("a Safe's activation and execution wait for the user to confirm their fee", async ({
   electronApp,
   window: win,
@@ -217,18 +225,14 @@ test("a Safe's activation and execution wait for the user to confirm their fee",
   await expect(win.locator('#sidebar-vault-unlock')).toBeVisible({ timeout: 15_000 });
   await win.fill('#vault-unlock-password-input', VAULT_PASSWORD);
   await win.click('#vault-unlock-password-submit');
-  await expect(card).toContainText('Confirm the network fee', { timeout: 60_000 });
-  await expect(card).toContainText("Couldn't compare this fee with today's network fee");
-  await expect(card).toContainText(/Up to [\d.]+ xDAI/);
+  // The panel asks the activation with the core's verdict.
+  const panel = await approvalsPage(electronApp);
+  await expect(panel.locator('#heading')).toHaveText('Activate account', { timeout: 60_000 });
+  await expect(panel.locator('#body')).toContainText("Couldn't compare this fee with today's network fee");
+  await expect(panel.locator('#body')).toContainText(/Up to [\d.]+ xDAI/);
   // Nothing was deployed while it waits.
   expect(await anvil.rpc('eth_getCode', [safeAddress, 'latest'])).toBe('0x');
-  await win.click('#safe-status-confirm-fee');
-  // The card's confirmation asks in the panel, with main's verdict.
-  const panel = await approvalsPage(electronApp);
-  await expect(panel.locator('#heading')).toHaveText('Confirm the network fee', { timeout: 30_000 });
-  await expect(panel.locator('#body')).toContainText("Couldn't compare this fee with today's network fee");
-  expect(await anvil.rpc('eth_getCode', [safeAddress, 'latest'])).toBe('0x');
-  await confirmFeesInPanel(electronApp, () => win.locator('#wallet-send-btn').isEnabled());
+  await approveActivation(electronApp);
   await expect(win.locator('#wallet-send-btn')).toBeEnabled({ timeout: 90_000 });
   await expect(card).toBeHidden();
   const code = await anvil.rpc('eth_getCode', [safeAddress, 'latest']);

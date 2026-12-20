@@ -6,6 +6,7 @@
 // `{ device }` goes to main's device step. Here the core is a stand-in that asks what a
 // script tells it to; page-eip1193.integration.test.js runs the real one.
 
+const { pageApprovals, promptBoards } = require('../../../test/helpers/page-approvals');
 const { EventEmitter } = require('events');
 const os = require('os');
 const { PassThrough, Writable } = require('stream');
@@ -125,7 +126,7 @@ function standInCore() {
   return core;
 }
 
-function setup({ approvalsDocument = false, deviceDeps = {}, coreSendDeps = {}, coreClient = null, chainServing = null } = {}) {
+function setup({ deviceDeps = {}, coreSendDeps = {}, coreClient = null, chainServing = null } = {}) {
   const guests = new Map();
   const names = new Map();
   const state = {
@@ -229,9 +230,9 @@ function setup({ approvalsDocument = false, deviceDeps = {}, coreSendDeps = {}, 
     sendToWindow: (windowId, channel, payload) => sent.push([windowId, channel, payload]),
     watchWindow: () => {},
     isAgentGuest: () => state.agent,
-    // With the approvals document on: its prompts land in `sent` too, and
-    // main unlocks with the password its decision carries.
-    approvals: approvalsDocument ? { send: (windowId, channel, payload) => sent.push([windowId, channel, payload]) } : null,
+    // The approvals document: its prompts land in `sent` too, and main
+    // unlocks with the password its decision carries.
+    approvals: pageApprovals((windowId, channel, payload) => sent.push([windowId, channel, payload])),
     unlockVault: async (password) => {
       if (password !== 'right password') throw new Error('Incorrect password');
       state.unlocked = true;
@@ -264,9 +265,7 @@ function setup({ approvalsDocument = false, deviceDeps = {}, coreSendDeps = {}, 
   const prompts = (windowId = 1) => sent.filter(([w, c]) => w === windowId && c === 'page:prompt').map(([, , p]) => p);
   const closed = () => sent.filter(([, c]) => c === 'page:prompt-closed').map(([, , p]) => p);
   const decide = (handle, approve, choices, windowId = 1) =>
-    approvalsDocument
-      ? requests.decideInWindow(windowId, { handle, approve, choices })
-      : requests.decide({ sender: { id: 500 + windowId } }, { handle, approve, choices });
+    requests.decideInWindow(windowId, { handle, approve, choices });
   return { requests, relay, core, state, names, tab, prompts, closed, decide, sent };
 }
 
@@ -878,7 +877,7 @@ describe('signatures through the relay (0012 APB-4b)', () => {
     });
   });
 
-  test('vault.unlock: a rejection, a navigation and busy answer as such; an approve goes to the core as it is, which refuses the signature while the vault is still locked', async () => {
+  test('vault.unlock: a rejection, a navigation and busy answer as such; an approve with no password is refused, one with the password unlocks and goes to the core', async () => {
     const env = setup();
     const page = env.tab();
     // The core's answer after an approve: the vault's refusal while it is
@@ -895,21 +894,15 @@ describe('signatures through the relay (0012 APB-4b)', () => {
     await rejected;
     expect(answers.at(-1)).toEqual({ prompt: PROMPT, handle: shown.handle, approve: false, choices: {} });
 
-    // Approved with the vault still locked: the approve goes to the core as
-    // it is, and the page hears the core's refusal.
-    const locked = page.ask('personal_sign', [MESSAGE, ACCOUNT]);
-    await flush();
-    shown = env.prompts()[1];
-    expect(await env.decide(shown.handle, true, {})).toEqual({ ok: true });
-    expect(await locked).toEqual({ error: { code: -32603, message: 'Vault is locked' } });
-    expect(answers.at(-1)).toEqual({ prompt: PROMPT, handle: shown.handle, approve: true, choices: {}, world: expect.any(Object) });
-
-    // Open: approved, with no choices and main's world.
+    // Approved with no password: refused, the prompt still up; with the
+    // password, main unlocks first, and the approve goes to the core with no
+    // choices and main's world.
     const open = page.ask('personal_sign', [MESSAGE, ACCOUNT]);
     await flush();
-    shown = env.prompts()[2];
-    env.state.unlocked = true;
-    expect(await env.decide(shown.handle, true, {})).toEqual({ ok: true });
+    shown = env.prompts()[1];
+    expect(await env.decide(shown.handle, true, {})).toEqual({ ok: false, reason: 'invalid' });
+    expect(await env.decide(shown.handle, true, { password: 'right password' })).toEqual({ ok: true });
+    expect(env.state.unlocked).toBe(true);
     expect(await open).toEqual({ result: '0x01' });
     expect(answers.at(-1)).toEqual({ prompt: PROMPT, handle: shown.handle, approve: true, choices: {}, world: expect.any(Object) });
 
@@ -928,8 +921,8 @@ describe('signatures through the relay (0012 APB-4b)', () => {
     expect(answers.at(-1)).toEqual({ prompt: PROMPT, closed: 'navigated' });
   });
 
-  test('with the approvals document on: a vault account\'s prompt asks for the unlock first, whose cancel gives 4001 "User cancelled unlock"; a rule\'s unlock takes the password, and its approve names its own handle', async () => {
-    const env = setup({ approvalsDocument: true });
+  test('a vault account\'s prompt asks for the unlock first, whose cancel gives 4001 "User cancelled unlock"; a rule\'s unlock takes the password, and its approve names its own handle', async () => {
+    const env = setup();
     const page = env.tab();
     env.state.unlocked = false;
     const answers = asking(env, signAsk, () => ({ result: '0x01' }));
@@ -1031,7 +1024,7 @@ describe('{ device } answers (0012 APB-4b)', () => {
       },
       completeSafeMessage: async () => ({ signature: '0x5afe' }),
       cancelSafeMessage: async (index, token) => calls.cancelled.push(token),
-      safeBoards: () => null,
+      safeBoards: () => promptBoards(),
     };
     const env = setup({ deviceDeps });
     env.state.wallets = DEVICE_WALLETS;
@@ -1677,7 +1670,7 @@ describe('sends through the relay (0012 APB-4c)', () => {
   });
 
   test('with the approvals document on, a vault account\'s send asks for the unlock first; a cancel is the page\'s 4001 and the core hears closed; a rule\'s unlock (reason "send") goes to the core as it is', async () => {
-    const { env } = sendSetup({ approvalsDocument: true });
+    const { env } = sendSetup();
     env.state.unlocked = false;
     const page = env.tab();
     const answers = sending(env, sendAsk, (answer) => tokenSend(answer));
@@ -2005,7 +1998,7 @@ describe('sends through the relay (0012 APB-4c)', () => {
           };
         },
         siteWithdrawn: () => Object.assign(new Error('withdrawn'), { code: 'SAFE_SITE_WITHDRAWN' }),
-        safeBoards: () => null,
+        safeBoards: () => promptBoards(),
       });
       safe.settle = (event) => {
         for (const listener of [...safe.listeners]) listener(event);
@@ -2749,7 +2742,7 @@ describe("a Safe's send on the core (SAFE-3's PR 7, the hello's safe3)", () => {
         return () => safe.guards.delete(safeTxHash);
       },
       siteWithdrawn: () => Object.assign(new Error('withdrawn'), { code: 'SAFE_SITE_WITHDRAWN' }),
-      safeBoards: () => null,
+      safeBoards: () => promptBoards(() => ({ ...BOARD })),
     });
     safe.settle = (event) => {
       for (const listener of [...safe.listeners]) listener(event);

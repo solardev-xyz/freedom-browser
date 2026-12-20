@@ -19,9 +19,9 @@
  * - **The core's session ID never leaves main** (the SAFE-3 plan's point
  *   7). It comes once, in `safe.message_start`'s answer, and main keeps it
  *   in the session's entry beside main's own token for the session
- *   (`randomUUID`). The states main gives out
- *   (the page's prompt, the chrome's `wallet:safe-message-*`, the approvals
- *   document's board) carry main's token, never the ID; nothing logs either.
+ *   (`randomUUID`). Main's own steps for the session (the approvals
+ *   document's board, and the page's request that completes it) hold main's
+ *   token, never the ID; no view carries either, and nothing logs either.
  * - **Every board call names main's token** and is checked against the
  *   session it was issued for, before anything is sent: one Safe's session
  *   per index, so another session's token (an earlier one of the Safe's, or
@@ -263,6 +263,28 @@ function endAndDrop(safeIndex, entry) {
   return entry.dropping;
 }
 
+/**
+ * Safe `safeIndex`'s session, for a step that must tell a live request from
+ * leftovers (an account's removal, identity-manager.js): `'none'` with no
+ * session, or once an ended one's cleanup goes through now; `'live'` for
+ * one still open, its page's request waiting. A session main ended whose
+ * cleanup failed before (its cancel unacknowledged) is tried again here,
+ * and rejects when the cleanup fails again; one whose core process ended
+ * went with it.
+ */
+async function settleEnded(safeIndex) {
+  const entry = getSession(safeIndex);
+  if (!entry) return 'none';
+  const backend = vault();
+  if (typeof backend.coreProcessEnded === 'function' && backend.coreProcessEnded(entry.core)) {
+    discardSession(safeIndex);
+    return 'none';
+  }
+  if (!entry.dead) return 'live';
+  await endAndDrop(safeIndex, entry);
+  return getSession(safeIndex) ? 'live' : 'none';
+}
+
 /** Cancel the session when its page navigates or closes. */
 function attachRequesterLifecycle(safeIndex, entry) {
   const contents = requesterWebContents(entry.requester);
@@ -458,5 +480,6 @@ module.exports = {
   getSession,
   discardSession,
   // Tests: a session entry planted as `start` keeps one.
+  settleEnded,
   _setSession: setSession,
 };

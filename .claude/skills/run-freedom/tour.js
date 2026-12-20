@@ -112,25 +112,7 @@ async function tour(theme, failures) {
     await resolve({ success: true, hash: '0xfeedface', recorded: true });
     await win.waitForSelector('#send-success-view', { state: 'visible' });
     await snap(15, 'send-success');
-    await r.dappTxApproval(ctx);
-    await snap(16, 'dapp-tx');
-    await r.dappSign(ctx);
-    await snap(17, 'dapp-sign');
-    await r.dappConnect(ctx);
-    await snap(18, 'dapp-connect');
-    for (const [i, kind] of ['connect', 'publish', 'messaging', 'feed'].entries()) {
-      await r.swarmApproval(ctx, kind);
-      await snap(19 + i, `swarm-${kind}`);
-    }
-    // Numbered 22b so the shots after it keep their numbers.
-    await r.swarmApproval(ctx, 'act');
-    await snap('22b', 'swarm-act');
-    // Storage extension (#1405); 22c so later shots keep their numbers.
-    await r.swarmApproval(ctx, 'storage-add');
-    await snap('22c', 'swarm-storage');
   });
-  // The last Swarm prompt still owns the sidebar; dismissing it is what makes
-  // #sidebar-close reachable again (and keeps it out of every later shot).
   await step('close-sidebar', () => closeSidebar(win));
   await step('onchain', async () => {
     await r.onchainApp(ctx);

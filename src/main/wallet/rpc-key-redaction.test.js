@@ -10,12 +10,6 @@
  * - The handlers' redaction alone: a service that throws ethers' own
  *   error, URL, key and all.
  */
-// These run the handlers with the chrome's confirmation (`wallet:confirm-
-// signing` minting on its own): the approvals panel off, its rollback
-// (freedom-core design 0011). The panel's path has its own tests
-// (wallet-ipc.test.js, approvals/).
-process.env.FREEDOM_APPROVALS_DOCUMENT = '0';
-
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -436,6 +430,7 @@ describe("a page's chain read whose error quotes a key (0013 (e), PRF-6(e))", ()
       hooks: { dispatch },
       setTimer: () => 0,
       clearTimer: () => {},
+      approvals: require('../../../test/helpers/page-approvals').pageApprovals(),
     });
     requests.track(guest);
     guest.commit();

@@ -891,11 +891,10 @@ contextBridge.exposeInMainWorld('wallet', {
   //       are main's to confirm (freedom-core design 0011): main refuses
   //       them here, and 'x402-cap-update' (X402-2) and 'executor-send'
   //       (the core mints a Safe executor's token itself, design 0016).
-  // A transaction's confirmation is also its fee check's approval (design
-  // 0005, A): `options.feeAcknowledged` once the user confirmed a fee above
-  // the threshold again; without it, main may answer FEE_CHECK_ASK_AGAIN.
-  confirmSigning: (kind, accountIndex, payload, options) =>
-    ipcRenderer.invoke('wallet:confirm-signing', kind, accountIndex, payload, options),
+  // Main asks in the window's approvals document, which confirms a fee above
+  // the threshold itself (design 0005, A; design 0011, APS-4).
+  confirmSigning: (kind, accountIndex, payload) =>
+    ipcRenderer.invoke('wallet:confirm-signing', kind, accountIndex, payload),
   // The fee check of a transaction about to be shown for confirmation.
   feeCheck: (tx) => ipcRenderer.invoke('wallet:fee-check', tx),
   sendTransaction: (params, context, authorization) =>
@@ -929,46 +928,26 @@ contextBridge.exposeInMainWorld('wallet', {
   waitForTransaction: (txHash, chainId, confirmations) =>
     ipcRenderer.invoke('wallet:wait-for-transaction', txHash, chainId, confirmations),
 
-  // RPC proxy (renderer CSP blocks direct fetch to external endpoints)
-  proxyRpc: (rpcUrl, method, params) =>
-    ipcRenderer.invoke('wallet:proxy-rpc', { rpcUrl, method, params }),
-
   // Safe multisig accounts
   createSafe: (name, ownerIndexes, threshold) =>
     ipcRenderer.invoke('wallet:create-safe', name, ownerIndexes, threshold),
   getSafeStatus: (index) => ipcRenderer.invoke('wallet:get-safe-status', index),
-  // `options.feeAskId`: the card confirmed the core's fee main asked under
-  // that ID (freedom-core design 0016; approvals document off); no token;
-  // and `options.speedUp`: a held activation re-signed at its nonce at the
-  // core's quote (held-payments.js), instead of sent again as it was.
+  // Asked in the window's approvals panel every time (freedom-core design
+  // 0016, SAFE-3). `options.speedUp`: a held activation re-signed at its
+  // nonce at the core's quote (held-payments.js), instead of sent again as
+  // it was.
   activateSafe: (index, options) => ipcRenderer.invoke('wallet:activate-safe', index, options),
-  // Safe sends (the signing board): every call returns {success, state}
-  // where state is the board's render model (null when nothing pending).
+  // A Safe send's proposal; returns {success, state} where state is the
+  // board's render model (null when nothing pending).
   safeSend: (safeIndex, tx, display, chainId, authorization) =>
     ipcRenderer.invoke('wallet:safe-send', safeIndex, tx, display, chainId, authorization),
-  // `authorization`: none (a token is refused: the SafeTx's proposal
-  // authorized its owners). `safeTxHash` (and `options.safeTxHash`): the
-  // SafeTx the board shows, which each step names (required, SAFE-3).
-  safeSign: (safeIndex, ownerIndex, authorization, safeTxHash) =>
-    ipcRenderer.invoke('wallet:safe-sign', safeIndex, ownerIndex, authorization ?? null, safeTxHash ?? null),
-  safeExecute: (safeIndex, options) =>
-    ipcRenderer.invoke('wallet:safe-execute', safeIndex, options),
+  // Read only: the Safe's pending SafeTx, and every Safe's.
   safeState: (safeIndex) => ipcRenderer.invoke('wallet:safe-state', safeIndex),
-  safeCancelPending: (index, safeTxHash) =>
-    ipcRenderer.invoke('wallet:safe-cancel-pending', index, safeTxHash ?? null),
   safePendingList: () => ipcRenderer.invoke('wallet:safe-pending-list'),
-  // With the approvals document on (0011 APS-3b): main runs the Safe's board
-  // in the window's panel; resolves with how it ended.
+  // Main runs the Safe's board in the window's approvals panel (0011
+  // APS-3b): every owner's signature, the execution and a discard are
+  // decided there; resolves with how it ended.
   safeBoard: (safeIndex) => ipcRenderer.invoke('wallet:safe-board', safeIndex),
-  // SafeMessage sessions (dApp message signing via EIP-1271). Main opens
-  // one for a page's request and completes it (freedom-core design 0011);
-  // the board collects its owners' signatures with the session's token.
-  safeMessageSign: (safeIndex, ownerIndex, token) =>
-    ipcRenderer.invoke('wallet:safe-message-sign', safeIndex, ownerIndex, token),
-  safeMessageState: (safeIndex, token) =>
-    ipcRenderer.invoke('wallet:safe-message-state', safeIndex, token),
-  safeMessageCancel: (safeIndex, token) =>
-    ipcRenderer.invoke('wallet:safe-message-cancel', safeIndex, token),
 });
 
 contextBridge.exposeInMainWorld('ledger', {
@@ -1225,10 +1204,10 @@ contextBridge.exposeInMainWorld('externalProtocol', {
 });
 
 // Page prompts (freedom-core design 0011, "The prompt protocol"; PRQ-4).
-// Main issues every prompt a page's request needs, holds a background
-// tab's until it comes to the front, and says which one this window shows;
-// the chrome renders it and answers with a decision for that handle alone.
-// The chrome reports the tab in front at its first tab and every switch.
+// Main issues every prompt a page's request needs and shows it in the
+// window's approvals panel, which decides it; the chrome hears only which
+// prompts wait (its badges and count), and reports the tab in front at its
+// first tab and every switch.
 const onPagePrompt = (channel) => (callback) => {
   const handler = (_event, message) => callback(message);
   ipcRenderer.on(channel, handler);
@@ -1236,30 +1215,16 @@ const onPagePrompt = (channel) => (callback) => {
 };
 contextBridge.exposeInMainWorld('pagePrompts', {
   onPending: onPagePrompt('page:prompt-pending'),
-  onPrompt: onPagePrompt('page:prompt'),
-  onHidden: onPagePrompt('page:prompt-hidden'),
   onClosed: onPagePrompt('page:prompt-closed'),
-  // A decided prompt now waits on a Ledger the user can still reject from
-  // the screen (core Ledger backend; `cancel` then answers the page).
-  onWaiting: onPagePrompt('page:prompt-waiting'),
   // Main's approvals panel or phone panel shows or hides at the panel's
   // place: { panel: 'approvals' | 'phone', visible }. Layout only: the
   // chrome makes room for it, or lets it cover the sidebar (0011 APS-2).
   onPanelVisible: onPagePrompt('page:panel-visible'),
-  decide: (handle, approve, choices) => ipcRenderer.invoke('page:decide', { handle, approve, choices }),
-  // Reject while the Ledger waits: main cancels the device's request and
-  // answers the page rejected -> { ok, notice } | { ok: false, reason }.
-  cancel: (handle) => ipcRenderer.invoke('page:cancel', { handle }),
   // A send, so it reaches main in order with the tab switches around it.
   foreground: (guest) => ipcRenderer.send('page:foreground', { guest }),
   // Where the content area starts, so main places the approvals panel below
   // the toolbar (0011 APS-1).
   anchor: (top) => ipcRenderer.send('page:approvals-anchor', { top }),
-  // Whether main shows prompts in the window's approvals document, beside
-  // which the chrome makes room (APS-2). Keep the switch in sync with
-  // APPROVALS_RENDERER_ARG in approvals-document.js (a sandboxed preload
-  // cannot require it; preload.test.js pins the two together).
-  approvalsDocument: process.argv.includes('--freedom-approvals-document'),
 });
 
 // A site's grants and rules, read and narrowed by its permission screens.

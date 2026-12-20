@@ -1225,10 +1225,6 @@
 }
 
 /* ============================================
-   Asset List
-   ============================================ */
-
-/* ============================================
    Wallet Headline
    ============================================ */
 
@@ -2435,7 +2431,6 @@
   background: rgba(0, 0, 0, 0.08);
 }
 
-
 [data-theme="light"] .node-upgrade-btn {
   background: rgba(26, 115, 232, 0.08);
   border-color: rgba(26, 115, 232, 0.3);
@@ -3125,61 +3120,10 @@
   margin-top: 6px;
 }
 
-.swarm-connect-permissions,
-.swarm-connect-cannot {
-  background: var(--toolbar);
-  border-radius: 8px;
-  padding: 14px;
-  margin-bottom: 16px;
-}
-
-.swarm-connect-permissions-title,
-.swarm-connect-cannot-title {
-  font-size: 12px;
-  font-weight: 500;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--muted);
-  margin-bottom: 8px;
-}
-
-.swarm-connect-permissions-list,
-.swarm-connect-cannot-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-
-.swarm-connect-permissions-list li,
-.swarm-connect-cannot-list li {
-  font-size: 13px;
-  color: var(--foreground);
-  padding: 4px 0;
-  padding-left: 16px;
-  position: relative;
-}
-
-.swarm-connect-permissions-list li::before {
-  content: "\2713";
-  position: absolute;
-  left: 0;
-  color: #22c55e;
-  font-weight: 700;
-}
-
-.swarm-connect-cannot-list li::before {
-  content: "\2717";
-  position: absolute;
-  left: 0;
-  color: var(--muted);
-  font-weight: 700;
-}
-
-/* Callouts on the Swarm/Radicle approval screens. Two kinds, the same pair the
-   dApp screens already use (#239): amber + triangle glyph warns about the
+/* Callouts, two kinds (#239): amber + triangle glyph warns about the
    consequence of the action being confirmed (`.dapp-tx-warning`), blue + "i"
-   glyph explains what the access being granted means (`.dapp-sign-warning`).
-   The icon lives in the markup, so a callout that changes kind changes both. */
+   glyph explains what something means (`.dapp-sign-warning`). The icon lives
+   in the markup, so a callout that changes kind changes both. */
 .swarm-connect-warning,
 .swarm-connect-note {
   display: flex;
@@ -3351,69 +3295,13 @@
   margin-top: auto;
 }
 
-.auto-approve-checkbox {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-top: 16px;
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--muted);
-  line-height: 1.4;
-}
-
-.auto-approve-checkbox input[type="checkbox"] {
-  margin-top: 2px;
-  flex-shrink: 0;
-}
-
-/* A phone send's "Always allow": saved only once its payment is checked. */
-.auto-approve-note {
-  margin: 6px 0 0 24px;
-  font-size: 11px;
-  color: var(--muted);
-}
-
 .swarm-connect-actions {
   display: flex;
   gap: 12px;
   margin-top: 24px;
 }
 
-.swarm-manifest-rows {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 16px 0;
-}
-
-.swarm-manifest-row {
-  padding: 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-
-.swarm-manifest-row-title {
-  font-weight: 600;
-}
-
-.swarm-manifest-row-detail,
-.swarm-manifest-description,
-.swarm-manifest-choice-note {
-  margin-top: 4px;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.swarm-manifest-actions {
-  display: grid;
-  gap: 8px;
-  margin-top: 16px;
-}
-
-.swarm-connect-reject-btn,
-.swarm-connect-approve-btn {
+.swarm-connect-reject-btn {
   flex: 1;
   padding: 10px 16px;
   border-radius: 8px;
@@ -3422,9 +3310,6 @@
   cursor: pointer;
   border: 1px solid transparent;
   transition: background 0.15s, border-color 0.15s, opacity 0.15s;
-}
-
-.swarm-connect-reject-btn {
   background: var(--toolbar);
   color: var(--foreground);
   border-color: var(--border);
@@ -3434,74 +3319,9 @@
   background: var(--hover);
 }
 
-/* The one approval primary: filled `--accent`, like `.dapp-tx-approve-btn`,
-   `.dapp-connect-approve-btn` and the wallet's own Confirm. These screens used
-   to fill themselves `#f59e0b` (orange), which read as a different, more
-   alarming class of action than the blue Confirm/Sign/Connect sitting next to
-   them in the same sidebar (#239). */
-.swarm-connect-approve-btn {
-  background: var(--accent);
-  color: #fff;
-}
-
-.swarm-connect-approve-btn:hover:not(:disabled) {
-  opacity: 0.9;
-}
-
-.swarm-connect-approve-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-/* ============================================
-   Swarm Publish Approval Details
-   ============================================ */
-
-.swarm-publish-details {
-  background: var(--toolbar);
-  border-radius: 8px;
-  padding: 14px;
-  margin-bottom: 16px;
-}
-
-.swarm-publish-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 6px 0;
-}
-
-.swarm-publish-row + .swarm-publish-row {
-  border-top: 1px solid var(--border);
-}
-
-.swarm-publish-label {
-  font-size: 13px;
-  color: var(--muted);
-}
-
-.swarm-publish-value {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--foreground);
-  text-align: right;
-  word-break: break-all;
-}
-
 /* ============================================
    Swarm Feed Identity Choice
    ============================================ */
-
-.swarm-feed-identity-choice {
-  margin-bottom: 16px;
-}
-
-.swarm-feed-identity-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--foreground);
-  margin-bottom: 10px;
-}
 
 /* Feed Access renders its picker into `#swarm-feed-identity-selector` through
    `publisher-identity-selector.js`, which brings its own `.wallet-selector-*`
@@ -5693,55 +5513,6 @@
    dApp Connect Sub-Screen
    ============================================ */
 
-.dapp-connect-origin {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  padding: 24px 0;
-  margin-bottom: 20px;
-}
-
-.dapp-connect-icon {
-  width: 64px;
-  height: 64px;
-  border-radius: 16px;
-  background: var(--toolbar);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 16px;
-  overflow: hidden;
-}
-
-.dapp-connect-icon.hidden {
-  display: none;
-}
-
-.dapp-connect-favicon {
-  width: 48px;
-  height: 48px;
-  object-fit: contain;
-  display: none;
-}
-
-.dapp-connect-icon.has-favicon .dapp-connect-favicon {
-  display: block;
-}
-
-.dapp-connect-site {
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--foreground);
-  margin-bottom: 4px;
-  word-break: break-all;
-}
-
-.dapp-connect-wants {
-  font-size: 14px;
-  color: var(--muted);
-}
-
 .dapp-connect-field {
   margin-bottom: 20px;
 }
@@ -5880,84 +5651,7 @@
   flex-shrink: 0;
 }
 
-.dapp-connect-permissions {
-  background: var(--toolbar);
-  border-radius: 8px;
-  padding: 14px 16px;
-  margin-bottom: 24px;
-}
-
-.dapp-connect-permissions-title {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-  margin-bottom: 10px;
-}
-
-.dapp-connect-permissions-list {
-  margin: 0;
-  padding: 0 0 0 20px;
-  font-size: 13px;
-  color: var(--foreground);
-  line-height: 1.6;
-}
-
-.dapp-connect-permissions-list li {
-  margin-bottom: 4px;
-}
-
-.dapp-connect-permissions-list li:last-child {
-  margin-bottom: 0;
-}
-
-.dapp-connect-actions {
-  display: flex;
-  gap: 12px;
-}
-
-.dapp-connect-reject-btn {
-  flex: 1;
-  padding: 14px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--foreground);
-  background: var(--toolbar);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  cursor: pointer;
-  transition: background-color 0.15s;
-}
-
-.dapp-connect-reject-btn:hover {
-  background: var(--toolbar-hover);
-}
-
-.dapp-connect-approve-btn {
-  flex: 1;
-  padding: 14px;
-  font-size: 14px;
-  font-weight: 600;
-  color: white;
-  background: var(--accent);
-  border: none;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: background-color 0.15s, opacity 0.15s;
-}
-
-.dapp-connect-approve-btn:hover {
-  opacity: 0.9;
-}
-
-.dapp-connect-approve-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 /* Light theme adjustments */
-[data-theme="light"] .dapp-connect-icon {
-  background: rgba(0, 0, 0, 0.05);
-}
 
 [data-theme="light"] .dapp-connect-selector-btn {
   background: rgba(0, 0, 0, 0.03);
@@ -5974,14 +5668,6 @@
 [data-theme="light"] .dapp-connect-wallet-item:hover,
 [data-theme="light"] .dapp-connect-wallet-item.selected {
   background: rgba(0, 0, 0, 0.05);
-}
-
-[data-theme="light"] .dapp-connect-permissions {
-  background: rgba(0, 0, 0, 0.03);
-}
-
-[data-theme="light"] .dapp-connect-reject-btn:hover {
-  background: rgba(0, 0, 0, 0.06);
 }
 
 /* ============================================
@@ -6049,15 +5735,6 @@
 .dapp-tx-address {
   font-family: var(--font-mono);
   font-size: 12px;
-}
-
-.dapp-tx-data-preview {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  max-width: 180px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* --- x402 approval card locked state ----------------------------- */
@@ -6313,7 +5990,7 @@
   height: 20px;
 }
 
-/* Password link (shared between dapp-tx and dapp-sign) */
+/* Password link under a Touch ID button (SIWE sign-in, x402 approval, vault unlock) */
 .dapp-unlock-password-link {
   display: block;
   width: 100%;
@@ -6397,8 +6074,8 @@
   background: var(--toolbar-hover);
 }
 
-/* Disabled while a signature is in flight (see dapp-tx.js): the request
-   can no longer be recalled, so the way out has to read as unavailable. */
+/* Disabled while a signature is in flight: the request can no longer be
+   recalled, so the way out has to read as unavailable. */
 .dapp-tx-reject-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -6487,43 +6164,6 @@
   overflow-y: auto;
   word-break: break-all;
   white-space: pre-wrap;
-}
-
-.dapp-sign-typed-data {
-  margin-bottom: 16px;
-}
-
-.dapp-sign-typed-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--foreground-muted);
-  margin-bottom: 8px;
-}
-
-.dapp-sign-typed-content {
-  background: var(--toolbar);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 12px;
-  font-size: 12px;
-  font-family: var(--font-mono);
-  color: var(--foreground);
-  max-height: 200px;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  /* Every value whole (#88): long hex wraps instead of being cut. */
-  overflow-wrap: anywhere;
-}
-
-.dapp-sign-typed-ignored {
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--foreground-muted);
-  overflow-wrap: anywhere;
-}
-
-.dapp-sign-typed-warning-text {
-  white-space: pre-line;
 }
 
 .dapp-sign-warning {
@@ -6680,10 +6320,6 @@
 
 /* Light theme */
 [data-theme="light"] .dapp-sign-message {
-  background: rgba(0, 0, 0, 0.03);
-}
-
-[data-theme="light"] .dapp-sign-typed-content {
   background: rgba(0, 0, 0, 0.03);
 }
 
@@ -6925,31 +6561,6 @@
 }
 
 /* Safe signing board: per-owner rows with actions the user drives */
-.safe-signing-summary {
-  margin-bottom: 12px;
-}
-
-.safe-signing-what {
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.safe-signing-meta {
-  font-size: 12px;
-  color: var(--muted);
-  margin-top: 2px;
-}
-
-.safe-signing-counter {
-  font-size: 12px;
-  color: var(--muted);
-  margin-bottom: 12px;
-}
-
-.safe-signing-counter strong {
-  color: var(--text);
-}
 
 .safe-signing-rows {
   display: flex;
@@ -7009,74 +6620,8 @@
   color: var(--warning-fg);
 }
 
-.safe-signing-row-state {
-  font-size: 12px;
-  color: var(--text);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.safe-signing-row-state.signed {
-  color: var(--secure-fg);
-  font-weight: 600;
-}
-
-.safe-signing-row-state.muted {
-  color: var(--muted);
-}
-
-.safe-signing-executing {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  color: var(--text);
-  padding: 12px 0;
-}
-
-.safe-signing-note {
-  font-size: 11px;
-  color: var(--muted);
-  line-height: 1.5;
-  margin-bottom: 8px;
-}
-
-.safe-signing-banner {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px 12px;
-  margin-bottom: 12px;
-  background: rgba(229, 83, 75, 0.08);
-  border: 1px solid rgba(229, 83, 75, 0.35);
-  border-radius: 8px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--text);
-}
-
-.safe-signing-banner-hint {
-  color: var(--muted);
-}
-
 /* The executor's fee, waiting for the user (design 0005, A): neutral, and
    amber when it is far above today's network fee. */
-.safe-signing-banner.safe-signing-fee {
-  background: var(--toolbar);
-  border-color: var(--border);
-}
-
-.safe-signing-banner.safe-signing-fee.warning {
-  background: rgba(245, 158, 11, 0.1);
-  border: 1px solid rgba(245, 158, 11, 0.3);
-}
-
-.safe-signing-discard {
-  align-self: flex-start;
-  color: var(--danger);
-}
 
 [data-theme="light"] .safe-signing-row {
   background: rgba(0, 0, 0, 0.03);
@@ -7200,34 +6745,7 @@
   color: var(--muted);
 }
 
-.dapp-tx-fee-check {
-  text-align: right;
-}
-
 /* No fee yet: Confirm waits for it, and the fee can be asked for again. */
-.dapp-tx-fee-retry-row {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 8px;
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.dapp-tx-fee-retry {
-  padding: 2px 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.dapp-tx-fee-retry:hover {
-  background: var(--toolbar);
-}
 
 /* An ACT publisher key (66 hex) has no break opportunity of its own. */
 .perms-tx-addr.perms-act-key {

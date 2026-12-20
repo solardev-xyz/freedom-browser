@@ -1,9 +1,9 @@
 {
   "issue": "https://github.com/solardev-xyz/freedom-browser/issues/1198",
   "totals": {
-    "legacyClasses": 211,
+    "legacyClasses": 206,
     "oldTokens": 265,
-    "literalSizes": 264,
+    "literalSizes": 263,
     "bareOutlines": 22
   },
   "legacyClasses": {
@@ -184,8 +184,6 @@
       "create-wallet-done-btn",
       "create-wallet-input",
       "create-wallet-submit-btn",
-      "dapp-connect-approve-btn",
-      "dapp-connect-reject-btn",
       "dapp-connect-selector-btn",
       "dapp-connection-banner",
       "dapp-sign-approve-btn",
@@ -221,7 +219,6 @@
       "receive-copy-btn",
       "rpc-provider-btn",
       "safe-pending-badge",
-      "safe-signing-banner",
       "safe-status-btn",
       "safe-status-card",
       "send-confirm-btn",
@@ -248,10 +245,8 @@
       "stamp-purchase-btn",
       "stamp-retry-btn",
       "subscreen-back-btn",
-      "swarm-connect-approve-btn",
       "swarm-connect-reject-btn",
       "swarm-connection-banner",
-      "swarm-publish-details",
       "unlock-touchid-btn",
       "wallet-action-btn",
       "wallet-address-card",
@@ -919,7 +914,6 @@
     "styles/sidebar.css": [
       "border-radius: 10px",
       "border-radius: 12px",
-      "border-radius: 16px",
       "border-radius: 3px",
       "border-radius: 4px",
       "border-radius: 5px",

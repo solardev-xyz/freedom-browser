@@ -18,6 +18,7 @@
  *   under it as before.
  */
 
+const { promptBoards } = require('../../../../test/helpers/page-approvals');
 const crypto = require('crypto');
 const { startSafeCore } = require('../../../../test/helpers/fake-safe-core');
 
@@ -671,14 +672,13 @@ describe("a page's request through page-devices.js", () => {
     ...overrides,
   });
 
-  /** A request's context as page-requests.js gives the steps one; `prompt` the chrome's. */
-  function requestContext({ prompt, approvalsDocument = false } = {}) {
+  /** A request's context as page-requests.js gives the steps one; `prompt` the approvals document's. */
+  function requestContext({ prompt } = {}) {
     const shown = [];
     return {
       shown,
       requester: { key: SITE, guest: 3 },
       params: [MESSAGE, SAFE],
-      approvalsDocument,
       nameHolds: async () => true,
       holdsKey: () => true,
       pageContext: () => ({ agent: false }),
@@ -694,49 +694,11 @@ describe("a page's request through page-devices.js", () => {
     createDeviceSigning({
       walletList: async () => WALLETS,
       discardToken: (token) => signing.discardConfirmation(token),
-      safeBoards: () => null,
+      // Main's board, one prompt in the approvals document (unless a test
+      // runs the real one).
+      safeBoards: () => promptBoards(),
       ...deps,
     });
-
-  test("the chrome's board (approvals document off): main's token in its view, the owners signed with it, the joined signature the page's", async () => {
-    await setup({ unlocked: false });
-    let id = null;
-    const ipc = [];
-    // The chrome's board, as safe-signing.js drives wallet:safe-message-*.
-    const context = requestContext({
-      prompt: async ({ view }) => {
-        id = sessionId();
-        const { token } = view.state;
-        world.unlocked = true;
-        ipc.push(await messages.getSafeMessageState(view.safeIndex, token));
-        ipc.push(await messages.signSafeMessage(view.safeIndex, 0, token));
-        ipc.push(await messages.signSafeMessage(view.safeIndex, 1, token));
-        return { approve: true };
-      },
-    });
-    const answer = await steps().sign(context, device(), PAGE);
-    await arrived();
-    expect(answer).toEqual({ result: '0x' + signatureOf(0).slice(2) + signatureOf(1).slice(2) });
-    expect(context.shown).toEqual([
-      { kind: 'eth.safe_message', view: { safeIndex: 5, state: expect.objectContaining({ token: expect.stringMatching(UUID), collected: 0 }) } },
-    ]);
-    expect(sent().map((m) => m.method)).toEqual([
-      'safe.message_start',
-      'safe.message_state',
-      'safe.message_sign',
-      'safe.message_sign',
-      'safe.message_complete',
-      'approval.discard',
-    ]);
-    expect(sent('safe.message_start')[0]).toMatchObject({
-      caller: 'page',
-      params: { authorization: { token: 'tok-1', handle: HANDLE }, display: DISPLAY },
-    });
-    // The core's session ID: in nothing the renderer or the page got.
-    expect(id).toMatch(/^[0-9a-f]{32}$/);
-    for (const given of [context.shown, ipc, answer]) expect(JSON.stringify(given)).not.toContain(id);
-    expect(getSession(5)).toBeNull();
-  });
 
   test("the approvals document's board: main runs it over the core's session; no token or ID in its views", async () => {
     await setup({ unlocked: false });
@@ -758,7 +720,6 @@ describe("a page's request through page-devices.js", () => {
       { approve: true, choices: { action: 'sign', owner: 0 } },
     ];
     const context = requestContext({
-      approvalsDocument: true,
       prompt: async ({ released }) => {
         id = id ?? sessionId();
         world.unlocked = true;

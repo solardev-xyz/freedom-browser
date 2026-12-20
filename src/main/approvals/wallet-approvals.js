@@ -6,7 +6,7 @@
  * own kinds on its own either: it opens the request in the approvals
  * document, and the token is returned only when the user approves there").
  *
- * With the document on, the chrome's `wallet:confirm-signing` for one of the
+ * The chrome's `wallet:confirm-signing` for one of the
  * wallet's kinds (a send, an intent's resend, replacement or close, an x402
  * payment) opens a prompt of the window's
  * own in its approvals document (`page-requests.js` `walletPrompt`), with a
@@ -30,18 +30,26 @@
  * account and shows the message, and the document approves main's own
  * message for it (`sign-in`).
  *
- * x402's payment asks here too (APS-5), so that with the document on the
- * chrome mints no approval at all: a 402's payment (`x402-payment`), with
+ * x402's payment asks here too (APS-5), so that the chrome mints no
+ * approval at all: a 402's payment (`x402-payment`), with
  * main's record of its detection (the paid URL, the seller's entry at the
  * chosen index), the active account and the allowance granted with it. An
  * auto-pay within a cap asks nothing, as before. An auto-pay cap's edit asks
  * nothing here: the pane lowers a cap through the core's narrowing, and
  * `wallet:confirm-signing` refuses `x402-cap-update` (X402-2).
  *
- * A Safe activation's executor fee that the core's own check stopped
- * (freedom-core design 0016, SAFE-3) is asked here too, as `wallet.executor_send` (`confirmCoreFee`): the core's
- * verdict shown, and the core's `fee_ack` on the approval, nothing minted
- * by main.
+ * A Safe execution's executor fee that the core's own check stopped
+ * (freedom-core design 0016, SAFE-3) is asked here too, as
+ * `wallet.executor_send` (`confirmCoreFee`, from the board's window): the
+ * core's verdict shown, and the core's `fee_ack` on the approval, nothing
+ * minted by main. A Safe's activation, and its speed-up, are asked here
+ * every time, as `wallet.safe_activate` (`confirmActivation`): the fee the
+ * core's check passed on its own, or its verdict, asked again above the
+ * threshold; main signs the core's deployment only on the approval. An
+ * account's removal is asked here too, as `wallet.account_remove`
+ * (`confirmAccountRemoval`), from main's record of it: what adds it back,
+ * and what of it the journal still holds; the chrome's own confirmation
+ * decides nothing (identity-manager.js `deleteDerivedWallet`).
  */
 
 // The kinds `confirm` asks, each with its prompt's kind. A `safe-send` is
@@ -58,6 +66,8 @@ const PROMPT_KINDS = Object.freeze({
   'sign-in': 'wallet.sign_in',
 });
 const CORE_FEE_PROMPT_KIND = 'wallet.executor_send';
+const ACTIVATE_PROMPT_KIND = 'wallet.safe_activate';
+const REMOVE_PROMPT_KIND = 'wallet.account_remove';
 
 const REJECTED = Object.freeze({ approved: false, error: 'User rejected the request', code: 'USER_REJECTED' });
 const NO_WINDOW = Object.freeze({ approved: false, error: 'This window has no approvals document', code: 'NO_WINDOW' });
@@ -105,6 +115,19 @@ const TRANSFER = /^0xa9059cbb0{24}([0-9a-fA-F]{40})([0-9a-fA-F]{64})$/;
 const RESEND_MEMORY_MS = 2 * 60 * 1000;
 const RESEND_MEMORY_MAX = 32;
 
+// Whether the E2E test harness is on (test-mode.js), read once.
+let harness;
+const harnessOn = () => {
+  if (harness === undefined) {
+    try {
+      harness = require('../test-mode').isTestModeRequested() === true;
+    } catch {
+      harness = false;
+    }
+  }
+  return harness;
+};
+
 const isQuantity = (value) => typeof value === 'string' && /^(?:0|[1-9][0-9]*)$/.test(value);
 
 function decimal(value) {
@@ -134,6 +157,17 @@ function feeOf(payload) {
     fee.gasPrice = decimal(payload?.gasPrice);
   }
   return Object.values(fee).every(isQuantity) ? fee : null;
+}
+
+/**
+ * The Safe a held payment is for, by its journal key: a deployment's
+ * (`safe-deploy:<chain>:<address>`, safe/core-accounts.js) or an
+ * execution's (`safe-exec:…`, whose transaction calls the Safe); else null.
+ */
+function heldSafeOf(held) {
+  const key = typeof held?.context?.key === 'string' ? held.context.key : '';
+  const address = key.startsWith('safe-deploy:') ? key.split(':')[2] : key.startsWith('safe-exec:') ? held.fields?.to : null;
+  return typeof address === 'string' && /^0x[0-9a-fA-F]{40}$/.test(address) ? address : null;
 }
 
 function txOf(source) {
@@ -192,7 +226,30 @@ function createWalletApprovals({
   tokenOf = () => null,
   x402Tuple = () => null,
   x402Origin = () => null,
+  // A held payment as the journal holds it (intent-store.js), for its
+  // resend's view: the Safe it activates or executes for, and its fee.
+  heldIntent = async (intentId) => {
+    // The E2E harness's held payments, which its stubs answer for: only
+    // with the test harness on (test-mode.js decides, read once).
+    const planted = harnessOn() ? globalThis.__freedomTestHeldIntents?.get?.(intentId) : undefined;
+    if (planted) return planted;
+    const store = require('../wallet/intent-store').getIntentStore();
+    await store.ready;
+    return store.get(intentId);
+  },
   now = () => Date.now(),
+  // Whether main can read the wallet's account list now (identity-manager.js
+  // `readVaultMetaStrict`); true where nothing tells otherwise.
+  accountsReadable = () => {
+    const read = require('../identity-manager').readVaultMetaStrict;
+    if (typeof read !== 'function') return true;
+    try {
+      read();
+      return true;
+    } catch {
+      return false;
+    }
+  },
 }) {
   // A held payment's last approved resend, by intent id: the hash it bound.
   const resends = new Map();
@@ -239,7 +296,17 @@ function createWalletApprovals({
       byIndex ? candidate?.index === index : wanted !== null && String(candidate?.address).toLowerCase() === wanted
     );
     if (!wallet && byIndex) return null;
-    if (!wallet) return { index: null, name: '', address: typeof address === 'string' ? address : null, type: 'unknown' };
+    if (!wallet) {
+      // An address in no listed account: only once the list was read (Codex
+      // round 7 on #1563). An empty list the core answered for metadata it
+      // moved aside is no answer, and nothing is asked.
+      if (!accountsReadable()) {
+        throw Object.assign(new Error("Freedom couldn't read the wallet's accounts right now, so nothing was asked. Try again."), {
+          code: 'ACCOUNT_UNKNOWN',
+        });
+      }
+      return { index: null, name: '', address: typeof address === 'string' ? address : null, type: 'unknown' };
+    }
     return {
       index: wallet.index,
       name: typeof wallet.name === 'string' ? wallet.name : '',
@@ -349,14 +416,36 @@ function createWalletApprovals({
           safeTx: builtSafeTxView(safeTx),
         };
       }
-      case 'intent-resend':
+      case 'intent-resend': {
+        // The journal's entry for exactly the hash the token binds: a Safe's
+        // activation or execution names its Safe, and every entry its fee.
+        // Read now (Codex rounds 4 and 5 on #1563): a journal that can't
+        // answer, no entry of that hash, or one without its fee (or a Safe's
+        // without its Safe), is no view, and nothing is asked. A payment
+        // replaced since the list was read is asked with its current
+        // binding (wallet-ipc.js `currentResendBinding`); only an ordinary
+        // payment's Safe may be absent.
+        const unreadable = Symbol('unreadable');
+        const held = await Promise.resolve()
+          .then(() => heldIntent(payload.intentId, payload))
+          .catch(() => unreadable);
+        const bound = held !== unreadable && held && typeof held.hash === 'string' && typeof payload.hash === 'string' && held.hash.toLowerCase() === payload.hash.toLowerCase() ? held : null;
+        const fee = bound ? feeOf(bound.fields) : null;
+        const safe = bound ? heldSafeOf(bound) : null;
+        const ofSafe = /^safe-(?:deploy|exec):/.test(bound?.context?.key ?? '');
+        if (held === unreadable || !bound || fee === null || (ofSafe && safe === null)) {
+          throw Object.assign(new Error("Freedom couldn't read this payment's record, so nothing was asked. Try again."), { code: 'INTENT_UNREADABLE' });
+        }
         return {
           account: await accountOf({ address: payload.sender }),
           chain: chainOf(payload.chainId),
           nonce: payload.nonce,
           hash: payload.hash,
           replaced,
+          safe,
+          fee,
         };
+      }
       case 'intent-replace': {
         const tx = txOf(payload);
         return {
@@ -490,36 +579,29 @@ function createWalletApprovals({
   }
 
   /**
-   * A Safe's executor fee the core's own check stopped (freedom-core design
-   * 0016, SAFE-3; the SAFE-3 plan's point 8): `safe.deploy`'s `{ fee_check
-   * }`, asked as `wallet.executor_send` in the window's panel. The core
+   * A Safe execution's executor fee the core's own check stopped
+   * (freedom-core design 0016, SAFE-3; the SAFE-3 plan's point 8):
+   * `safe.execute`'s `{ fee_check }`, asked as `wallet.executor_send` in
+   * window `windowId`'s panel, the board's. The core
    * keeps the offer and mints its token itself on `fee_ack`, so nothing is
    * minted here and main runs no fee check of its own: the panel shows the
    * core's verdict (`verdict`), the Safe (`safe`, the multi-owner account
-   * the send activates) and the account that pays (`index`, the core's
+   * the execution is for) and the account that pays (`index`, the core's
    * executor), and a fee above the threshold is confirmed by a second
    * press, as `confirm` asks. `onApproved` (the core's `fee_ack`) runs on
    * the approval, before the prompt is released, told whether the user
    * confirmed a fee above the threshold again; what it returns joins the
    * answer. Refused, with nothing asked, as `confirm` refuses.
    *
-   * @param {object} request `{ sender | windowId, index, safe, chainId, verdict }`
+   * @param {object} request `{ windowId, index, safe, chainId, verdict }`
    * @param {(fee: {feeAcknowledged: boolean}) => object} [onApproved]
    */
-  async function confirmCoreFee({ sender, windowId: inWindow, index, safe, chainId, verdict: given }, onApproved = () => ({})) {
+  async function confirmCoreFee({ windowId, index, safe, chainId, verdict: given }, onApproved = () => ({})) {
     if (given === null || typeof given !== 'object' || Array.isArray(given)) {
       throw new Error('wallet-approvals: the core gave no fee verdict');
     }
     if (typeof safe !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(safe)) {
       throw new Error('wallet-approvals: no Safe address for its executor fee');
-    }
-    let windowId = Number.isInteger(inWindow) ? inWindow : null;
-    if (windowId === null) {
-      try {
-        windowId = chromeWindowOf(sender);
-      } catch {
-        windowId = null;
-      }
     }
     if (!Number.isInteger(windowId)) return NO_WINDOW;
     const account = Number.isSafeInteger(index) ? await accountOf({ index }) : null;
@@ -567,15 +649,170 @@ function createWalletApprovals({
     }
   }
 
-  return { confirm, confirmCoreFee, viewOf };
+  /**
+   * A Safe's activation, or its speed-up (`speedUp`), asked in the panel of
+   * the asking chrome's window (`sender`) as `wallet.safe_activate`, every
+   * time (freedom-core design 0016, SAFE-3): the Safe (`safe`), the account
+   * that pays (`index`, the core's executor) and the fee, the core's verdict
+   * on a fee its check stopped (`verdict`, confirmed by a second press above
+   * the threshold) or, when its check passed the fee on its own, its
+   * transaction's fee fields (`fee`). `onApproved` (the core's `fee_ack`,
+   * or nothing) runs on the approval, before the prompt is released; what
+   * it returns joins the answer. Refused, with nothing asked, as `confirm`
+   * refuses.
+   *
+   * @param {object} request `{ sender | windowId, index, safe, chainId, verdict, fee, speedUp }`
+   * @param {() => object} [onApproved]
+   */
+  async function confirmActivation(
+    { sender, windowId: inWindow, index, safe, chainId, verdict: given = null, fee = null, speedUp = false },
+    onApproved = () => ({})
+  ) {
+    const hasVerdict = given !== null && typeof given === 'object' && !Array.isArray(given);
+    const fields = hasVerdict ? null : feeOf(fee);
+    if (!hasVerdict && fields === null) throw new Error('wallet-approvals: an activation with no fee to show');
+    if (typeof safe !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(safe)) {
+      throw new Error('wallet-approvals: no Safe address for its activation');
+    }
+    let windowId = Number.isInteger(inWindow) ? inWindow : null;
+    if (windowId === null) {
+      try {
+        windowId = chromeWindowOf(sender);
+      } catch {
+        windowId = null;
+      }
+    }
+    if (!Number.isInteger(windowId)) return NO_WINDOW;
+    const account = Number.isSafeInteger(index) ? await accountOf({ index }) : null;
+    if (!account) return NO_ACCOUNT;
+    const verdict = hasVerdict
+      ? Object.fromEntries(VERDICT_FIELDS.filter((name) => Object.hasOwn(given, name)).map((name) => [name, given[name]]))
+      : null;
+    let askAgain = false;
+    for (;;) {
+      const view = {
+        account,
+        chain: chainOf(chainId),
+        safe,
+        fee: fields,
+        feeCheck: verdict,
+        feeAskAgain: askAgain,
+        speedUp: speedUp === true,
+      };
+      let release;
+      const released = new Promise((resolve) => {
+        release = resolve;
+      });
+      try {
+        const decision = await walletPrompt(windowId, {
+          kind: ACTIVATE_PROMPT_KIND,
+          view,
+          choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
+          released,
+          holds: { safe, chainId, verdict, fee: fields },
+        });
+        if (decision?.error) return LIMITED;
+        if (decision?.approve !== true) return REJECTED;
+        if (verdict?.above === true && !askAgain) {
+          askAgain = true;
+          continue;
+        }
+        const answered = await onApproved();
+        return { ...answered, approved: true };
+      } finally {
+        release();
+      }
+    }
+  }
+
+  /**
+   * An account's removal, asked in the panel of the asking chrome's window
+   * (`sender`) as `wallet.account_remove`, from main's own record of it
+   * (identity-manager.js): the account, what adds it back (`recovery`: the
+   * recovery phrase, at its own derivation path, the Ledger, the phone; a
+   * Safe's setup only from an exported account list, with its owners, chain
+   * and threshold), and what the intent journal still holds of it (`held`:
+   * payments it signed, a Safe's activation and executions), which the
+   * removal leaves in Held payments. Resolves `{ approved: true }`, or
+   * `confirm`'s refusals.
+   *
+   * @param {object} request `{ sender | windowId, index, account: { type, address, path },
+   *   chainId?, safe?: { address, owners, threshold }, held: { payments, activation, executions } }`
+   */
+  async function confirmAccountRemoval({ sender, windowId: inWindow, index, account: record, chainId = null, safe = null, held = {} }) {
+    const isSafe = record?.type === 'safe';
+    if (isSafe && (typeof safe?.address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(safe.address))) {
+      throw new Error('wallet-approvals: no Safe address for its removal');
+    }
+    let windowId = Number.isInteger(inWindow) ? inWindow : null;
+    if (windowId === null) {
+      try {
+        windowId = chromeWindowOf(sender);
+      } catch {
+        windowId = null;
+      }
+    }
+    if (!Number.isInteger(windowId)) return NO_WINDOW;
+    const account = Number.isSafeInteger(index) ? await accountOf({ index }) : null;
+    const address = isSafe ? safe.address : record?.address;
+    if (!account || (typeof address === 'string' && String(account.address).toLowerCase() !== address.toLowerCase())) return NO_ACCOUNT;
+    const recovery = isSafe
+      ? 'safe'
+      : record?.type === 'ledger'
+        ? 'ledger'
+        : record?.type === 'remote'
+          ? 'phone'
+          : typeof record?.path === 'string' && record.path
+            ? 'path'
+            : 'phrase';
+    let setup = null;
+    if (isSafe) {
+      const owners = [];
+      for (const owner of Array.isArray(safe.owners) ? safe.owners : []) {
+        const known = Number.isSafeInteger(owner) ? await accountOf({ index: owner }) : null;
+        owners.push(known ? { index: known.index, name: known.name, address: known.address, type: known.type } : { index: null, name: '', address: null, type: 'unknown' });
+      }
+      setup = {
+        chain: chainOf(chainId),
+        owners,
+        threshold: Number.isSafeInteger(safe.threshold) && safe.threshold > 0 ? safe.threshold : 1,
+      };
+    }
+    const count = (value) => (Number.isSafeInteger(value) && value > 0 ? Math.min(value, 1000) : 0);
+    const view = {
+      account,
+      recovery,
+      path: recovery === 'path' ? String(record.path).slice(0, 64) : null,
+      safe: setup,
+      held: { payments: count(held?.payments), activation: held?.activation === true, executions: count(held?.executions) },
+    };
+    let release;
+    const released = new Promise((resolve) => {
+      release = resolve;
+    });
+    try {
+      const decision = await walletPrompt(windowId, {
+        kind: REMOVE_PROMPT_KIND,
+        view,
+        choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
+        released,
+        holds: { index, address: address ?? null },
+      });
+      if (decision?.error) return LIMITED;
+      if (decision?.approve !== true) return REJECTED;
+      return { approved: true };
+    } finally {
+      release();
+    }
+  }
+
+  return { confirm, confirmCoreFee, confirmActivation, confirmAccountRemoval, viewOf };
 }
 
 let shared = null;
 
-/** The app's one instance, or null while the approvals document is off. */
+/** The app's one instance. */
 function getWalletApprovals() {
-  const { isApprovalsDocumentEnabled } = require('./approvals-document');
-  if (!isApprovalsDocumentEnabled()) return null;
   if (!shared) {
     const registry = () => require('../networks/network-registry').getAllNetworks() || {};
     const fees = require('../wallet/fee-check');

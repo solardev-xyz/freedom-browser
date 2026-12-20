@@ -1,5 +1,5 @@
 // The approvals document in real Electron (freedom-core design 0011, step
-// APS-1), with FREEDOM_APPROVALS_DOCUMENT=1: one per window, a view above
+// APS-1): one per window, a view above
 // the chrome's, hidden until main has a prompt for it, in its own in-memory
 // partition, sandboxed, with the CSP and Trusted Types on its response.
 // Main sends it the prompt the window shows and refuses the chrome's
@@ -244,10 +244,7 @@ test('the approvals document: its surface, sender checks, rendering and input ru
   // decision is refused.
   await expect(win.locator('[data-test="wallet-prompt-count"]')).toHaveText('1');
   await expect(win.locator('#sidebar')).toHaveClass(/collapsed/);
-  expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, undefined), one)).toEqual({
-    ok: false,
-    reason: 'approvals-document',
-  });
+  expect(await win.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
 
   // The forged page's decision for the shown handle, with the revision main
   // sent the document: refused.

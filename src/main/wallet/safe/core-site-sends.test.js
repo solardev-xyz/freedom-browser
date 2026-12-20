@@ -24,6 +24,7 @@
  *   proposed or recorded, the token burnt.
  */
 
+const { promptBoards } = require('../../../../test/helpers/page-approvals');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -256,7 +257,6 @@ function pageRequest({ nameHolds = true, grant = 5 } = {}) {
   const context = {
     requester: { key: SITE, window: 1, guest: null },
     signal: controller.signal,
-    approvalsDocument: false,
     nameHolds: jest.fn(async () => state.nameHolds),
     holdsKey: () => state.holdsKey,
     prompt: jest.fn((spec) => {
@@ -270,6 +270,10 @@ function pageRequest({ nameHolds = true, grant = 5 } = {}) {
     getPermission: (key) => (key === SITE && state.grant !== null ? { walletIndex: state.grant } : null),
     updateLastUsed: async () => {},
     walletList: async () => Object.values(mockRecords),
+  }, {
+    // Main's board, one prompt in the approvals document, showing the
+    // SafeTx's state as the core gave it last.
+    safeBoards: () => promptBoards((safeIndex) => require('./core-sends').cachedState(safeIndex)),
   });
   return { context, sends, prompts, decide, controller, state };
 }

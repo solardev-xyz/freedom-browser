@@ -538,9 +538,10 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
     );
     swarm.references = () => [];
 
-    // A Safe: its pending SafeTx, which the core cleared in the same
-    // request (both stores named, PRF-6(d)), goes from main's copy: main
-    // sends no clear, and drops its copy.
+    // A Safe with a pending SafeTx is not removed: main reads the core's
+    // store under the deletion's lock and refuses (Codex round 3 on #1563).
+    // Discarded on its board (the core's clear), the Safe is removed, and
+    // main sends no clear of its own.
     const pendingStore = require('./wallet/safe/pending-store');
     const hash = `0x${'11'.repeat(32)}`;
     const pendingFile = path.join(p.root, 'safe-pending.json');
@@ -554,11 +555,25 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
     );
     await pendingStore.refreshPending(HW + 3);
     expect(JSON.parse(fs.readFileSync(pendingFile, 'utf8'))).toEqual({ [HW + 3]: entry });
+    await expect(mod.deleteDerivedWallet(HW + 3)).rejects.toMatchObject({
+      code: 'SAFE_PENDING_WORK',
+      message: 'This account has a multi-owner transaction waiting for signatures. Finish or discard it first.',
+    });
+    expect(mod.getWalletRecord(HW + 3)).not.toBeNull();
+    expect(JSON.parse(fs.readFileSync(pendingFile, 'utf8'))).toEqual({ [HW + 3]: entry });
+    // Discarded on its board: the core's own clear.
+    await client.request(
+      'safe_pending.clear',
+      { index: HW + 3 },
+      { caller: 'shell' },
+      { requires: require('./core/core-client').requiresStore('safe_pending') }
+    );
+    const sentBefore = calls.length;
     await expect(mod.deleteDerivedWallet(HW + 3)).resolves.toBeUndefined();
     expect(pendingStore.getPending(HW + 3)).toBeNull();
     await expect(vaultBackend.safePending.get(HW + 3)).resolves.toBeNull();
     expect(fs.readFileSync(pendingFile, 'utf8')).toBe('{}');
-    expect(calls.map((call) => call.method)).not.toContain('safe_pending.clear');
+    expect(calls.slice(sentBefore).map((call) => call.method)).not.toContain('safe_pending.clear');
     expect(mod.getWalletRecord(HW + 3)).toBeNull();
     expect(mod.getActiveWalletIndex()).toBe(0);
 
@@ -582,7 +597,10 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
       calls
         .filter((call) => call.method === 'accounts.remove')
         .map((call) => call.params.swarm_references)
-    ).toEqual([[], [], references, [], []]);
+      // In order: the main wallet (index 0, refused), account 1's Swarm
+      // refusal, the Safe's successful removal, then account 1's. A Safe's
+      // owner is refused by main and never sent (Codex round 5 on #1563).
+    ).toEqual([[], references, [], []]);
   });
 
   test("rollback: the reference reads the core's file and sees what the core answers", async () => {

@@ -62,7 +62,18 @@ const X402_DEPS = {
   x402Origin: (url) => new URL(url).origin,
 };
 
-function setup({ verdict = BELOW, atPress = [], wallets = async () => WALLETS, now = () => 0 } = {}) {
+// The journal's entry for a resend, by default the very transaction asked
+// about, with its fee: an ordinary payment's (a resend is asked only from
+// a matching entry, Codex round 5 on #1563).
+const echoEntry = async (intentId, payload) => ({
+  intentId,
+  hash: payload?.hash,
+  sender: payload?.sender,
+  context: { kind: 'wallet-send' },
+  fields: { gasLimit: '21000', gasPrice: '1000000000' },
+});
+
+function setup({ verdict = BELOW, atPress = [], wallets = async () => WALLETS, now = () => 0, heldIntent = echoEntry } = {}) {
   const prompts = [];
   const decisions = [];
   const answers = [...atPress];
@@ -80,6 +91,7 @@ function setup({ verdict = BELOW, atPress = [], wallets = async () => WALLETS, n
     ...X402_DEPS,
     checkFees: jest.fn(async () => verdict),
     checkAtApproval,
+    heldIntent,
     now: () => now(),
   });
   return { approvals, prompts, decisions, checkAtApproval };
@@ -307,14 +319,15 @@ describe('no legacy Safe route in confirm', () => {
   });
 });
 
-// freedom-core design 0016, SAFE-3 (the plan's point 8): a Safe activation's
-// executor fee the core's own check stopped (`safe.deploy`'s `{ fee_check }`)
-// is asked as `wallet.executor_send` with the core's verdict, and the core's
-// `fee_ack` runs on the approval: main runs no fee check and mints nothing.
+// freedom-core design 0016, SAFE-3 (the plan's point 8): a Safe execution's
+// executor fee the core's own check stopped (`safe.execute`'s `{ fee_check }`)
+// is asked as `wallet.executor_send` in the board's window with the core's
+// verdict, and the core's `fee_ack` runs on the approval: main runs no fee
+// check and mints nothing.
 describe("the core's executor fee (SAFE-3)", () => {
   const SAFE_ADDRESS = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
   const CORE_VERDICT = { ...BELOW, comparable: false, ratio: null, basis: null, autoApprove: false, askAgain: false };
-  const request = (overrides = {}) => ({ sender: chrome, index: 0, safe: SAFE_ADDRESS, chainId: 100, verdict: CORE_VERDICT, ...overrides });
+  const request = (overrides = {}) => ({ windowId: 1, index: 0, safe: SAFE_ADDRESS, chainId: 100, verdict: CORE_VERDICT, ...overrides });
 
   test("the core's verdict, the Safe and its payer, fitting the template; the fee_ack on the approval", async () => {
     const env = setup();
@@ -373,12 +386,14 @@ describe("the core's executor fee (SAFE-3)", () => {
     expect(released).toHaveBeenCalled();
 
     const env = setup();
-    expect((await env.approvals.confirmCoreFee(request({ sender: { id: 7 } }), ack)).code).toBe('NO_WINDOW');
+    // The board's window only: a chrome's word names none.
+    expect((await env.approvals.confirmCoreFee(request({ windowId: undefined, sender: chrome }), ack)).code).toBe('NO_WINDOW');
     expect(await env.approvals.confirmCoreFee(request({ index: 7 }), ack)).toEqual(NO_ACCOUNT);
     expect(env.prompts).toHaveLength(0);
-    // A window id wins over a sender.
+    // Each board's own window.
     await env.approvals.confirmCoreFee(request({ windowId: 4 }), async () => ({}));
-    expect(env.prompts.map((prompt) => prompt.windowId)).toEqual([4]);
+    await env.approvals.confirmCoreFee(request({ windowId: 5 }), async () => ({}));
+    expect(env.prompts.map((prompt) => prompt.windowId)).toEqual([4, 5]);
 
     const limited = setup();
     limited.decisions.push({ error: 'limit' });
@@ -445,8 +460,7 @@ describe('a resend asked again after a replacement', () => {
 });
 
 // freedom-core design 0011, APS-5: x402's payment asks in the window's panel,
-// with main's view, so that with the document on the chrome mints no
-// approval at all.
+// with main's view, so that the chrome mints no approval at all.
 describe('x402\'s payment asks in the window\'s panel', () => {
   const PAYMENT = {
     webContentsId: 42,
@@ -525,5 +539,208 @@ describe('a sign-in asks in the window\'s panel', () => {
     expect(await env.approvals.confirm({ sender: chrome, kind: 'sign-in', index: 77, payload: REQUEST }, onApproved)).toEqual(NO_ACCOUNT);
     expect(env.prompts).toHaveLength(1);
     expect(onApproved).not.toHaveBeenCalled();
+  });
+});
+
+// freedom-core design 0016, SAFE-3: a Safe's activation, or its speed-up, is
+// asked in the asking chrome's window every time (`wallet.safe_activate`):
+// the fee the core's check passed on its own, or its verdict, asked again
+// above the threshold.
+describe('a Safe activation (SAFE-3)', () => {
+  const SAFE_ADDRESS = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
+  const FEE = { gasLimit: '300000', maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000' };
+  const CORE_VERDICT = { ...BELOW, comparable: false, ratio: null, basis: null, autoApprove: false, askAgain: false };
+  const request = (overrides = {}) => ({ sender: chrome, index: 0, safe: SAFE_ADDRESS, chainId: 100, fee: FEE, speedUp: false, ...overrides });
+
+  test("the fee the core's check passed: shown, fitting the template, and onApproved on the approval", async () => {
+    const env = setup();
+    const approved = jest.fn(async () => ({ answer: 'deploy' }));
+    expect(await env.approvals.confirmActivation(request(), approved)).toEqual({ approved: true, answer: 'deploy' });
+    expect(env.prompts).toHaveLength(1);
+    const [prompt] = env.prompts;
+    expect(prompt.windowId).toBe(1);
+    expect(prompt.kind).toBe('wallet.safe_activate');
+    expect(prompt.view).toEqual({
+      account: { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' },
+      chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
+      safe: SAFE_ADDRESS,
+      fee: FEE,
+      feeCheck: null,
+      feeAskAgain: false,
+      speedUp: false,
+    });
+    expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
+    expect(prompt.choices({})).toEqual({});
+    expect(prompt.choices({ feeAcknowledged: true })).toBeNull();
+    expect(env.checkAtApproval).not.toHaveBeenCalled();
+    expect(approved).toHaveBeenCalledTimes(1);
+  });
+
+  test("the core's verdict above the threshold: asked again; a speed-up says so; a rejection runs nothing", async () => {
+    const env = setup();
+    const approved = jest.fn(async () => ({}));
+    const above = { ...CORE_VERDICT, comparable: true, ratio: '4.5', above: true, basis: 'quote', askAgain: true };
+    await env.approvals.confirmActivation(request({ fee: null, verdict: above, speedUp: true }), approved);
+    expect(env.prompts.map((prompt) => [prompt.view.feeCheck.above, prompt.view.feeAskAgain, prompt.view.speedUp, prompt.view.fee])).toEqual([
+      [true, false, true, null],
+      [true, true, true, null],
+    ]);
+    expect(kinds.checkMessage(message('wallet.safe_activate', env.prompts[1].view)).valid).toBe(true);
+    expect(approved).toHaveBeenCalledTimes(1);
+
+    const rejected = setup();
+    rejected.decisions.push({ approve: false, choices: {} });
+    const none = jest.fn();
+    expect(await rejected.approvals.confirmActivation(request(), none)).toEqual(REJECTED);
+    expect(none).not.toHaveBeenCalled();
+  });
+
+  test('no window, no account, no fee to show, or not a Safe address: nothing asked', async () => {
+    const env = setup();
+    const none = jest.fn();
+    expect((await env.approvals.confirmActivation(request({ sender: { id: 7 } }), none)).code).toBe('NO_WINDOW');
+    expect(await env.approvals.confirmActivation(request({ index: 7 }), none)).toEqual(NO_ACCOUNT);
+    await expect(env.approvals.confirmActivation(request({ fee: null }), none)).rejects.toThrow('no fee to show');
+    await expect(env.approvals.confirmActivation(request({ fee: { gasLimit: '1' } }), none)).rejects.toThrow('no fee to show');
+    await expect(env.approvals.confirmActivation(request({ safe: 'Team Safe' }), none)).rejects.toThrow('no Safe address');
+    expect(env.prompts).toEqual([]);
+    expect(none).not.toHaveBeenCalled();
+  });
+});
+
+// Codex rounds 3 and 4 on #1563: an account's removal is asked in the
+// asking chrome's window (`wallet.account_remove`), from main's record of
+// it: what adds it back, by its kind, and what the journal still holds.
+describe("an account's removal", () => {
+  const NONE = { payments: 0, activation: false, executions: 0 };
+  const safeRequest = (overrides = {}) => ({
+    sender: chrome,
+    index: 1000,
+    account: { type: 'safe', address: SAFE, path: null },
+    chainId: 100,
+    safe: { address: SAFE, owners: [0, 1], threshold: 2 },
+    held: NONE,
+    ...overrides,
+  });
+
+  test("a Safe: shown from main's record, fitting the template; approved, it says so", async () => {
+    const env = setup();
+    expect(await env.approvals.confirmAccountRemoval(safeRequest({ held: { payments: 0, activation: true, executions: 2 } }))).toEqual({ approved: true });
+    const [prompt] = env.prompts;
+    expect(prompt.windowId).toBe(1);
+    expect(prompt.kind).toBe('wallet.account_remove');
+    expect(prompt.view).toEqual({
+      account: { index: 1000, name: 'Team Safe', address: SAFE, type: 'safe' },
+      recovery: 'safe',
+      path: null,
+      safe: {
+        chain: { id: 100, name: 'Gnosis Chain', symbol: 'xDAI' },
+        owners: [
+          { index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' },
+          { index: 1, name: 'Ledger', address: TO, type: 'ledger' },
+        ],
+        threshold: 2,
+      },
+      held: { payments: 0, activation: true, executions: 2 },
+    });
+    expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
+    expect(prompt.choices({})).toEqual({});
+    expect(prompt.choices({ force: true })).toBeNull();
+  });
+
+  test.each([
+    ['a phone account', { type: 'remote', address: TO, path: null }, 1, 'phone', null],
+    ['a phrase account', { type: 'mnemonic', address: ACTIVE, path: null }, 0, 'phrase', null],
+    ['one at its own path', { type: 'mnemonic', address: ACTIVE, path: "m/44'/60'/0'/0/9" }, 0, 'path', "m/44'/60'/0'/0/9"],
+    ['a Ledger account', { type: 'ledger', address: TO, path: "44'/60'/0'/0/0" }, 1, 'ledger', null],
+  ])('%s: what adds it back, and its held payments', async (_label, account, index, recovery, path) => {
+    const env = setup();
+    await env.approvals.confirmAccountRemoval({ sender: chrome, index, account, held: { payments: 3, activation: false, executions: 0 } });
+    expect(env.prompts[0].view).toMatchObject({ recovery, path, safe: null, held: { payments: 3 } });
+    expect(kinds.checkMessage(message('wallet.account_remove', env.prompts[0].view)).valid).toBe(true);
+  });
+
+  test("rejected: no; no window, or a record that isn't the listed account: nothing asked", async () => {
+    const rejected = setup();
+    rejected.decisions.push({ approve: false, choices: {} });
+    expect(await rejected.approvals.confirmAccountRemoval(safeRequest())).toEqual(REJECTED);
+
+    const env = setup();
+    expect((await env.approvals.confirmAccountRemoval(safeRequest({ sender: { id: 7 } }))).code).toBe('NO_WINDOW');
+    expect(await env.approvals.confirmAccountRemoval(safeRequest({ index: 7 }))).toEqual(NO_ACCOUNT);
+    expect(await env.approvals.confirmAccountRemoval(safeRequest({ safe: { address: ACTIVE, owners: [0], threshold: 1 } }))).toEqual(NO_ACCOUNT);
+    expect(await env.approvals.confirmAccountRemoval({ sender: chrome, index: 0, account: { type: 'mnemonic', address: TO }, held: NONE })).toEqual(NO_ACCOUNT);
+    await expect(env.approvals.confirmAccountRemoval(safeRequest({ safe: { address: 'Team Safe' } }))).rejects.toThrow('no Safe address');
+    expect(env.prompts).toEqual([]);
+  });
+
+  test('an owner main no longer lists shows as one not in this wallet', async () => {
+    const env = setup();
+    await env.approvals.confirmAccountRemoval(safeRequest({ safe: { address: SAFE, owners: [0, 9], threshold: 1 } }));
+    expect(env.prompts[0].view.safe.owners[1]).toEqual({ index: null, name: '', address: null, type: 'unknown' });
+    expect(kinds.checkMessage(message('wallet.account_remove', env.prompts[0].view)).valid).toBe(true);
+  });
+});
+
+// Codex round 3 on #1563: a held payment's resend names, from the journal's
+// entry for the very hash it binds, the Safe it activates or executes for
+// and the most its signed transaction can cost.
+describe("a held payment's resend view", () => {
+  const SAFE_ADDRESS = '0x41ad4887971f90bb3fe4d83eca65177281283261';
+  const HASH = `0x${'cd'.repeat(32)}`;
+  const binding = { intentId: 'deploy-1', chainId: 100, sender: ACTIVE, nonce: 7, hash: HASH };
+  const deployment = {
+    intentId: 'deploy-1',
+    hash: HASH,
+    context: { key: `safe-deploy:100:${SAFE_ADDRESS}` },
+    fields: { to: '0x' + '4e'.repeat(20), gasLimit: '300000', maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000' },
+  };
+
+  test("a held activation: its Safe and its fee, fitting the template", async () => {
+    const env = setup({ heldIntent: async (id) => (id === 'deploy-1' ? deployment : null) });
+    await env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: binding }, () => ({}));
+    const [prompt] = env.prompts;
+    expect(prompt.view).toMatchObject({
+      safe: SAFE_ADDRESS,
+      fee: { gasLimit: '300000', maxFeePerGas: '2000000000', maxPriorityFeePerGas: '1000000000' },
+      nonce: 7,
+      hash: HASH,
+    });
+    expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
+  });
+
+  // Codex round 4 on #1563: a journal that can't answer, or a Safe's entry
+  // without its Safe or fee, is no view: nothing is asked, nothing minted.
+  test("a journal that can't answer, or a Safe's entry missing its Safe or fee: nothing asked", async () => {
+    const onApproved = jest.fn(() => ({ token: 't' }));
+    const failing = setup({ heldIntent: async () => { throw new Error('the journal is not ready'); } });
+    await expect(failing.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: binding }, onApproved)).rejects.toMatchObject({
+      code: 'INTENT_UNREADABLE',
+    });
+    const partial = setup({ heldIntent: async () => ({ ...deployment, fields: { ...deployment.fields, gasLimit: undefined, maxFeePerGas: undefined, maxPriorityFeePerGas: undefined, gasPrice: undefined } }) });
+    await expect(partial.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: binding }, onApproved)).rejects.toMatchObject({
+      code: 'INTENT_UNREADABLE',
+    });
+    expect(failing.prompts).toEqual([]);
+    expect(partial.prompts).toEqual([]);
+    expect(onApproved).not.toHaveBeenCalled();
+  });
+
+  // Codex round 5 on #1563: asked only from a matching entry. Another
+  // hash, or no entry, asks nothing; an ordinary payment shows its fee,
+  // with no Safe.
+  test('another hash than the entry holds, or no entry: nothing asked; an ordinary payment: its fee, no Safe', async () => {
+    for (const held of [{ ...deployment, hash: `0x${'ef'.repeat(32)}` }, null]) {
+      const env = setup({ heldIntent: async () => held });
+      const onApproved = jest.fn();
+      await expect(env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: binding }, onApproved)).rejects.toMatchObject({
+        code: 'INTENT_UNREADABLE',
+      });
+      expect(env.prompts).toEqual([]);
+      expect(onApproved).not.toHaveBeenCalled();
+    }
+    const env = setup({ heldIntent: async () => ({ ...deployment, context: { key: 'wallet-send:1' } }) });
+    await env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: binding }, () => ({}));
+    expect(env.prompts[0].view).toMatchObject({ safe: null, fee: expect.objectContaining({ gasLimit: '300000' }) });
   });
 });

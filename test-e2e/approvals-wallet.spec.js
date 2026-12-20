@@ -1,10 +1,9 @@
 // The wallet's own approvals in the approvals document, in real Electron
-// (freedom-core design 0011, step APS-3), with FREEDOM_APPROVALS_DOCUMENT=1:
-// the chrome's `wallet:confirm-signing` for one of the wallet's own kinds
-// asks in the window's panel, with main's view of exactly the request the
-// token binds, whichever tab is in front, and gets a token only on the
-// user's approval there; a fee above the threshold is asked again in the
-// panel, whatever the chrome says it acknowledged.
+// (freedom-core design 0011, step APS-3): the chrome's `wallet:confirm-signing`
+// for one of the wallet's own kinds asks in the window's panel, with main's
+// view of exactly the request the token binds, whichever tab is in front,
+// and gets a token only on the user's approval there; a fee above the
+// threshold is asked again in the panel.
 
 const http = require('http');
 const { verifyTypedData } = require('ethers');
@@ -36,12 +35,12 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
   const windowId = await chromeWindowId(electronApp);
   const docPage = await approvalsPage(electronApp);
   const account = (await win.evaluate(() => window.wallet.getDerivedWallets())).wallets[0].address;
-  const ask = (id, kind, index, payload, options) =>
+  const ask = (id, kind, index, payload) =>
     win.evaluate(
-      ({ id: key, kind: k, index: i, payload: p, options: o }) => {
+      ({ id: key, kind: k, index: i, payload: p }) => {
         window.__asked = window.__asked || {};
         window.__asked[key] = { pending: true };
-        window.wallet.confirmSigning(k, i, p, o).then(
+        window.wallet.confirmSigning(k, i, p).then(
           (r) => {
             window.__asked[key] = r;
           },
@@ -51,7 +50,7 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
         );
         return true;
       },
-      { id, kind, index, payload, options }
+      { id, kind, index, payload }
     );
   const answer = (id) => win.evaluate((key) => (window.__asked || {})[key] || null, id);
   const requestsSeen = async () => (await approvalsTrace(electronApp)).filter((e) => e.kind === 'request' || e.kind === 'request-refused').length;
@@ -62,7 +61,7 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
   const send = { chainId: 100, to: TO, value: '1500000000000000000', data: hexOf(HOSTILE), gasLimit: '60000', gasPrice: '1000000000' };
   let after = await reportCount(electronApp, windowId);
   await ask('send', 'wallet-send', null, send);
-  const handle = await clickTooSoon(electronApp, docPage, windowId, after);
+  await clickTooSoon(electronApp, docPage, windowId, after);
   await expect(docPage.locator('#heading')).toHaveText('Confirm Send');
   await expect(docPage.locator('#site')).toHaveText('Your wallet');
   await expect(docPage.locator('#body')).toContainText(account);
@@ -169,7 +168,7 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
   await expect(win.locator('[data-test="approvals-space"]')).toHaveClass(/open/);
   await sleep(PAST_DELAY_MS);
   // The chrome can't decide it, and has no token yet.
-  expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, {}), handle)).toEqual({ ok: false, reason: 'approvals-document' });
+  expect(await win.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
   expect(await answer('send')).toEqual({ pending: true });
   await docPage.click('#approve');
   await expect.poll(() => answer('send')).toMatchObject({ success: true, token: expect.stringMatching(/^[0-9a-f]{64}$/) });
@@ -194,11 +193,11 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
   await expect.poll(() => answer('bad')).toMatchObject({ success: false });
   expect(await reportCount(electronApp, windowId)).toBe(reports);
 
-  // A fee ten times today's: asked in the panel, then asked again there,
-  // whatever the chrome says it acknowledged; the second press mints.
+  // A fee ten times today's: asked in the panel, then asked again there;
+  // the second press mints.
   const pricey = { ...send, data: '0x', gasPrice: '10000000000' };
   after = await reportCount(electronApp, windowId);
-  await ask('pricey', 'wallet-send', null, pricey, { feeAcknowledged: true });
+  await ask('pricey', 'wallet-send', null, pricey);
   await nextReport(electronApp, windowId, after);
   await expect(docPage.locator('#body')).toContainText("This network fee is 10× today's network fee.");
   await expect(docPage.locator('#approve')).toHaveText('Send');
@@ -335,10 +334,16 @@ test('a resend asked again after a replacement says why, in the panel (0011 APS-
   await stubSend(electronApp, { gasPrice: '1000000000', refuse: heldIntent });
   // The resend's first token goes stale: the payment was replaced meanwhile.
   await electronApp.evaluate(({ ipcMain }, { intent, hash }) => {
+    // The journal's entry the panel asks from (wallet-approvals.js): the
+    // payment as the stub holds it, its fee included; replaced on the first
+    // resend, as the stub then reports it.
+    const entry = (at) => ({ ...intent, hash: at, context: { kind: 'wallet-send' }, fields: { gasLimit: '21000', gasPrice: '1000000000' } });
+    globalThis.__freedomTestHeldIntents = new Map([[intent.intentId, entry(intent.hash)]]);
     ipcMain.removeHandler('wallet:intent-resend');
     ipcMain.handle('wallet:intent-resend', (_event, intentId, authorization) => {
       globalThis.__resends.push({ intentId, authorization });
       if (globalThis.__resends.length === 1) {
+        globalThis.__freedomTestHeldIntents.set(intent.intentId, entry(hash));
         return { success: false, code: 'SIGNING_NOT_CONFIRMED', error: 'Signing was not confirmed', intentId, intent: { ...intent, hash } };
       }
       return { success: true, hash, outcome: 'sent', resent: true };
@@ -486,7 +491,7 @@ test('a 402 paid from the panel: main\'s view, the chrome refused, the panel\'s 
     // Pay asks in the panel, with main's view of the payment.
     const after = await reportCount(electronApp, windowId);
     await win.click('#x402-approval-approve');
-    const { handle } = await nextReport(electronApp, windowId, after);
+    await nextReport(electronApp, windowId, after);
     await expect(docPage.locator('#heading')).toHaveText('Payment Required');
     await expect(docPage.locator('#site')).toHaveText('Your wallet');
     const body = docPage.locator('#body');
@@ -499,7 +504,7 @@ test('a 402 paid from the panel: main\'s view, the chrome refused, the panel\'s 
     await expect(docPage.locator('#approve')).toHaveText('Pay');
     await docPage.screenshot({ path: test.info().outputPath('approvals-x402-payment.png') });
     // The chrome can't decide it, and nothing is paid yet.
-    expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, {}), handle)).toEqual({ ok: false, reason: 'approvals-document' });
+    expect(await win.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
     await sleep(PAST_DELAY_MS);
     expect(paywall.paid).toHaveLength(0);
 

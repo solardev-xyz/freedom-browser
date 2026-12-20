@@ -95,31 +95,25 @@ describe('preload', () => {
 
   // freedom-core design 0011, PRQ-4: the chrome hears main's prompts and
   // answers a handle; it names no site.
-  test('the page prompt bridge listens to main and answers a handle only', async () => {
+  test('the page prompt bridge hears the badges and decides nothing', async () => {
     const { exposures, ipcRenderer } = loadPreloadModule();
-    const heard = [];
-    const stop = exposures.pagePrompts.onPrompt((message) => heard.push(message));
-    const [channel, handler] = ipcRenderer.on.mock.calls.find(([name]) => name === 'page:prompt');
-    expect(channel).toBe('page:prompt');
-    handler({}, { handle: 'h', guest: 3 });
-    expect(heard).toEqual([{ handle: 'h', guest: 3 }]);
-    stop();
-    expect(ipcRenderer.removeListener).toHaveBeenCalledWith('page:prompt', handler);
     for (const [name, expected] of [
       ['onPending', 'page:prompt-pending'],
-      ['onHidden', 'page:prompt-hidden'],
       ['onClosed', 'page:prompt-closed'],
-      // A decided prompt waits on a Ledger Reject still reaches (LDG-3).
-      ['onWaiting', 'page:prompt-waiting'],
     ]) {
-      exposures.pagePrompts[name](() => {});
-      expect(ipcRenderer.on.mock.calls.map(([name]) => name)).toContain(expected);
+      const heard = [];
+      const stop = exposures.pagePrompts[name]((message) => heard.push(message));
+      const [, handler] = ipcRenderer.on.mock.calls.find(([channel]) => channel === expected);
+      handler({}, { handle: 'h', guest: 3 });
+      expect(heard).toEqual([{ handle: 'h', guest: 3 }]);
+      stop();
+      expect(ipcRenderer.removeListener).toHaveBeenCalledWith(expected, handler);
     }
-    await exposures.pagePrompts.decide('h', true, { walletIndex: 1 });
-    expect(ipcRenderer.invoke).toHaveBeenCalledWith('page:decide', { handle: 'h', approve: true, choices: { walletIndex: 1 } });
-    // Reject while that Ledger waits: a handle, nothing else.
-    await exposures.pagePrompts.cancel('h');
-    expect(ipcRenderer.invoke).toHaveBeenCalledWith('page:cancel', { handle: 'h' });
+    // The approvals panel shows and decides every prompt: the chrome hears
+    // none, and has no decision or Reject of its own.
+    for (const name of ['onPrompt', 'onHidden', 'onWaiting', 'decide', 'cancel']) {
+      expect(exposures.pagePrompts).not.toHaveProperty(name);
+    }
     exposures.pagePrompts.foreground(7);
     expect(ipcRenderer.send).toHaveBeenCalledWith('page:foreground', { guest: 7 });
     // Where the content area starts, for the approvals panel (APS-1).
@@ -1084,6 +1078,17 @@ describe('preload', () => {
         'requestChain',
         'safeMessageStart',
         'safeMessageComplete',
+        // A Safe's steps are decided on the panel's board (APS-3b): the
+        // chrome signs, executes and discards nothing itself.
+        'safeSign',
+        'safeExecute',
+        'safeCancelPending',
+        'safeMessageSign',
+        'safeMessageState',
+        'safeMessageCancel',
+        // The legacy RPC proxy: an endpoint check alone let the chrome send
+        // any signed bytes again.
+        'proxyRpc',
       ],
       dappPermissions: ['grantPermission', 'updateLastUsed', 'isTransactionAutoApproved'],
       swarmPermissions: ['grantPermission', 'grantMessaging', 'updateLastUsed', 'getAutoApprove'],
@@ -1108,27 +1113,12 @@ describe('preload', () => {
     cleanup();
   });
 
-  // freedom-core design 0011, APS-2: the chrome makes room for the
-  // approvals panel only when main put the document's switch on its
-  // command line.
-  describe('the approvals document\'s switch', () => {
-    const { APPROVALS_RENDERER_ARG } = require('./approvals/approvals-document');
-    const originalArgv = process.argv;
-    afterEach(() => {
-      process.argv = originalArgv;
-    });
-
-    test('keys on the same renderer argument approvals-document.js names', () => {
-      const source = fs.readFileSync(path.join(__dirname, 'preload.js'), 'utf8');
-      expect(source).toContain(`process.argv.includes('${APPROVALS_RENDERER_ARG}')`);
-    });
-
-    test('on with the argument, off without it', () => {
-      process.argv = [...originalArgv, APPROVALS_RENDERER_ARG];
-      expect(loadPreloadModule().exposures.pagePrompts.approvalsDocument).toBe(true);
-      process.argv = originalArgv.filter((arg) => arg !== APPROVALS_RENDERER_ARG);
-      expect(loadPreloadModule().exposures.pagePrompts.approvalsDocument).toBe(false);
-    });
+  // freedom-core design 0011, APS-2: the approvals panel always runs, so
+  // the chrome has no switch to read for it.
+  test('the chrome has no approvals document switch', () => {
+    const source = fs.readFileSync(path.join(__dirname, 'preload.js'), 'utf8');
+    expect(source).not.toContain('freedom-approvals-document');
+    expect(loadPreloadModule().exposures.pagePrompts).not.toHaveProperty('approvalsDocument');
   });
 
   // freedom-core design 0016, LDG-3's PR 14: the core drives every Ledger,

@@ -13,9 +13,8 @@
 // and the confirmation Pay mints (`wallet:confirm-signing`) is main's real
 // one, approved in the window's approvals panel (freedom-core design 0011,
 // APS-5) from main's record of the 402 and main's active account, the
-// Ledger. The page prompts below are sent to the chrome's own screens,
-// which main uses only with the panel off (the rollback): they still must
-// not cancel a payment on the device.
+// Ledger. A page's prompts show in the approvals panel, never in the
+// sidebar, so none can take the card from the device either.
 //
 // X402-2b: a Ledger pays x402 through the identity core's device path
 // (cored 0.19.0): the core checks the payment's `x402-payment` token or
@@ -23,7 +22,7 @@
 // checks that signature. The card keeps Pay on for a Ledger and says every
 // payment is confirmed on it.
 
-const { test, expect, approvalsPage, decideInPanel } = require('./approvals-fixtures');
+const { test, expect, approvalsPage, decideInPanel, inGuest, openTab } = require('./approvals-fixtures');
 
 const LEDGER = {
   index: 1000000,
@@ -32,35 +31,6 @@ const LEDGER = {
   type: 'ledger',
   path: "44'/60'/0'/0/0",
 };
-
-const TX_PARAMS = {
-  to: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
-  value: '0',
-  data: '0x095ea7b3' + '0'.repeat(56) + 'deadbeef' + 'f'.repeat(64),
-};
-
-// Main's send prompt for a page's transaction (freedom-core design 0011),
-// as main sends it to the chrome, which renders it once the sidebar is free.
-function sendTxPrompt(electronApp, handle) {
-  return electronApp.evaluate(({ BrowserWindow }, { handle: h, ledger, tx }) => {
-    const message = {
-      handle: h,
-      guest: 1,
-      kind: 'eth.send',
-      site: { key: 'https://swap.example', label: 'https://swap.example' },
-      view: {
-        account: { index: ledger.index, name: ledger.name, address: ledger.address, type: 'ledger' },
-        chain: { id: 8453, name: 'Base', symbol: 'ETH' },
-        tx,
-        fee: { gasLimit: '21000', gasPrice: '1000000000', estimate: '21000000000000' },
-        feeCheck: { maxCost: '21000000000000', comparable: true, ratio: '1', above: false, autoApprove: true },
-        feeAskAgain: false,
-        alwaysAllow: true,
-      },
-    };
-    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('page:prompt', message);
-  }, { handle, ledger: LEDGER, tx: TX_PARAMS });
-}
 
 const USDC_ACCEPT = {
   accept: {
@@ -116,6 +86,35 @@ const DAI_ENTRY = {
   extra: { name: 'Dai Stablecoin', version: '1' },
 };
 const PAYWALL_URL = 'https://pay.example/article';
+
+// A page of another tab that asks main through its provider (a test
+// prompt, `test.prompt`, in the window's approvals panel).
+const ASKING_PAGE = `bzz://${'d'.repeat(64)}`;
+async function askingPage(electronApp, window, harness) {
+  await harness.setContentFixture(`${ASKING_PAGE}/`, {
+    contentType: 'text/html; charset=utf-8',
+    body: `<!doctype html><title>page</title><script>
+      window.__asked = {};
+      window.__ask = (tag, view) => {
+        window.__asked[tag] = { pending: true };
+        window.swarm.request({ method: 'swarm_readChunk', params: { tag, view } }).then(
+          (ok) => { window.__asked[tag] = { ok }; },
+          (e) => { window.__asked[tag] = { code: e && e.code }; }
+        );
+        return true;
+      };
+      window.__ready = true;
+    </script><h1>page</h1>`,
+  });
+  await electronApp.evaluate(() => {
+    globalThis.__FREEDOM_TEST_PAGE_REQUESTS__.setDispatch(async (context) => {
+      const { view } = context.params || {};
+      const decision = await context.prompt({ kind: 'test.prompt', view });
+      return decision.approve === true ? { result: 'approved' } : { error: { code: 4001, message: 'User rejected the request' } };
+    });
+  });
+  return openTab(electronApp, window, `${ASKING_PAGE}/`);
+}
 
 // The chooser case's two entries under the core's $1 limit on a payment
 // (X402-1), so the core binds and authorizes its token: 0.25 USDC and
@@ -266,7 +265,9 @@ test("a Ledger account's card offers Pay and says every payment is confirmed on 
 test('a dApp request mid-payment cannot cancel an in-flight Ledger payment', async ({
   electronApp,
   window,
+  harness,
 }) => {
+  test.setTimeout(120_000);
   await stubMainIpc(electronApp, LEDGER);
   await openPaymentCard(electronApp, window, LEDGER);
 
@@ -283,15 +284,29 @@ test('a dApp request mid-payment cannot cancel an in-flight Ledger payment', asy
   await expect(window.locator('#x402-approval-reject')).toBeDisabled();
   await expect(window.locator('#x402-approval-back')).toBeDisabled();
 
-  // A dApp request lands while the device is showing the payment: main's
-  // prompt for it waits rather than firing hideAllSubscreens() — which would
-  // run the card's hider and cancel the detection out from under the device.
-  await sendTxPrompt(electronApp, 'a'.repeat(64));
-  // Several of the waiting prompt's retries pass.
-  await window.waitForTimeout(1000);
+  // A page's request lands while the device shows the payment: main shows
+  // it in the approvals panel, never over the card, and its rejection there
+  // leaves the payment alone.
+  const guest = await askingPage(electronApp, window, harness);
+  await inGuest(electronApp, guest, `window.__ask('p1', ${JSON.stringify({ title: 'p1', message: 'About p1', rows: [] })})`);
+  const panel = await approvalsPage(electronApp);
+  await expect(panel.locator('#body .field-value').first()).toHaveText('p1');
+  expect(await cancelCounts(electronApp)).toEqual({ cancel: 0, reject: 0 });
+  await decideInPanel(electronApp, { approve: false, panel });
+  await expect.poll(() => inGuest(electronApp, guest, 'window.__asked.p1')).toEqual({ code: 4001 });
+
+  // Send, as an `ethereum:` tip link opens it, stays shut while the device
+  // confirmation is live: the card owns the sidebar.
+  const opened = await window.evaluate(async (address) => {
+    const { walletState } = await import('./lib/wallet/wallet-state.js');
+    walletState.fullAddresses.wallet = address;
+    const { openSend } = await import('./lib/wallet/send.js');
+    return openSend({});
+  }, LEDGER.address);
+  expect(opened).toEqual({ opened: false, reason: 'Another signature is waiting for confirmation.' });
+  await expect(window.locator('#sidebar-send')).toBeHidden();
 
   expect(await cancelCounts(electronApp)).toEqual({ cancel: 0, reject: 0 });
-  await expect(window.locator('#sidebar-dapp-tx')).toBeHidden();
   await expect(window.locator('#sidebar-x402-approval')).toBeVisible();
   await expect(window.locator('#x402-approval-url')).toHaveText('https://pay.example/article');
   await expect(window.locator('#x402-approval-approve')).toHaveText('Confirm on your Ledger…');
@@ -306,9 +321,6 @@ test('a dApp request mid-payment cannot cancel an in-flight Ledger payment', asy
   });
   await expect(window.locator('#sidebar-x402-approval')).toBeHidden();
   expect(await cancelCounts(electronApp)).toEqual({ cancel: 0, reject: 0 });
-
-  await sendTxPrompt(electronApp, 'b'.repeat(64));
-  await expect(window.locator('#sidebar-dapp-tx')).toBeVisible();
 });
 
 // A multi-accept paywall keeps the chooser radios on screen while the
@@ -565,9 +577,7 @@ test('closing the paying tab mid-payment releases the sidebar instead of brickin
   await expect(window.locator('#wallet-toggle-btn')).toBeEnabled();
   expect(await cancelCounts(electronApp)).toEqual({ cancel: 0, reject: 0 });
 
-  // Acceptance: the wallet works again — a dApp request's prompt shows
-  // rather than waiting, and the sidebar can be closed normally.
-  await sendTxPrompt(electronApp, 'c'.repeat(64));
-  await expect(window.locator('#sidebar-dapp-tx')).toBeVisible();
+  // Acceptance: the wallet works again, and the sidebar can be closed
+  // normally.
   await window.screenshot({ path: 'test-results/x402-tab-close-after.png' });
 });

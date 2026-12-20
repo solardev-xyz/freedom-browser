@@ -134,9 +134,6 @@ const agentCustodyByTabId = new Map();
 let walletPromptCounts = new Map();
 // The guest this window last reported in front (`reportForeground`).
 let frontGuest = null;
-// Whether main shows this window's prompt here rather than in the approvals
-// document: a Safe board, which the chrome still renders (page-prompts.js).
-let chromePromptShown = false;
 
 // The guest webContents id of a tab's webview, or null while it isn't
 // attached (Electron throws until then).
@@ -200,12 +197,10 @@ let sidebarFlippedAt = -Infinity;
 let followFrame = 0;
 
 const renderApprovalsSpace = () => {
-  if (window.pagePrompts?.approvalsDocument !== true) return;
   const space = document.getElementById('approvals-space');
   const sidebar = document.getElementById('sidebar');
   const { room, coverSidebar } = approvalsLayout({
     panelVisible: panelsVisible.approvals || panelsVisible.phone,
-    chromePromptShown,
     sidebarInView: sidebarInView(sidebar),
     sidebarHeld: isSidebarHeld(),
   });
@@ -217,7 +212,6 @@ const renderApprovalsSpace = () => {
   // view (a held sidebar keeps its own column beside the panel).
   const moving =
     (panelsVisible.approvals || panelsVisible.phone) &&
-    !chromePromptShown &&
     !isSidebarHeld() &&
     Boolean(sidebar) &&
     sidebar.getClientRects().length > 0 &&
@@ -246,7 +240,6 @@ const renderApprovalsSpace = () => {
 // mode and full screen by the body's, and a screen holds it in view through
 // sidebar-hold.js: follow them all.
 const watchSidebarForApprovals = () => {
-  if (window.pagePrompts?.approvalsDocument !== true) return;
   const sidebar = document.getElementById('sidebar');
   if (typeof MutationObserver === 'function') {
     const observer = new MutationObserver(renderApprovalsSpace);
@@ -257,11 +250,6 @@ const watchSidebarForApprovals = () => {
   onSidebarHoldChange(renderApprovalsSpace);
 };
 
-/** A prompt main shows in the chrome itself (a Safe board) is up, or down. */
-export const setChromePromptShown = (shown) => {
-  chromePromptShown = shown === true;
-  renderApprovalsSpace();
-};
 let onAgentTabClaim = null;
 const agentCustodyListeners = new Set();
 const tabPresentationListeners = new Set();
