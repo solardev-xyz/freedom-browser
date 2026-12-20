@@ -371,7 +371,11 @@ function signerIndexOf(view, { strict = false } = {}) {
   const signs = (record) => record && record.type !== WALLET_TYPES.SAFE && String(record.address ?? '').toLowerCase() === sender;
   if (Number.isSafeInteger(recorded) && recorded >= 0 && signs(getWalletRecord(recorded, meta))) return recorded;
   const found = findWalletRecordByAddress(sender, meta);
-  return signs(found) ? found.index : null;
+  if (!signs(found)) return null;
+  // The index signs as the account at it: one another row shares (an
+  // inconsistent list) would sign as that one, so no replacement is offered
+  // or signed (Codex on #1564).
+  return signs(getWalletRecord(found.index, meta)) ? found.index : null;
 }
 
 async function resendHeldIntent(intentId, authorization) {

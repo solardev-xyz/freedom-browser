@@ -1375,7 +1375,7 @@ function getWalletRecord(walletIndex, meta = getVaultMeta()) {
   if (!meta) {
     return null;
   }
-  const record = getWalletList(meta).find((wallet) => wallet.index === walletIndex);
+  const record = getWalletList(meta).find((wallet) => wallet?.index === walletIndex);
   return record ? normalizedRecord(record, meta) : null;
 }
 
@@ -1446,11 +1446,14 @@ function findWalletRecordByAddress(address, meta = getVaultMeta()) {
   // The very row with that address, normalized (the main wallet's address
   // from `addresses.userWallet`), never another row looked up again by its
   // index (Codex on #1564): two rows sharing an index keep their own names.
-  return (
-    getWalletList(meta)
-      .map((wallet) => normalizedRecord(wallet, meta))
-      .find((wallet) => typeof wallet.address === 'string' && wallet.address.toLowerCase() === wanted) ?? null
-  );
+  // One row at a time, the first match returned: a malformed row elsewhere
+  // in the list can't fail the lookup.
+  for (const row of getWalletList(meta)) {
+    if (!row || typeof row !== 'object') continue;
+    const wallet = normalizedRecord(row, meta);
+    if (typeof wallet.address === 'string' && wallet.address.toLowerCase() === wanted) return wallet;
+  }
+  return null;
 }
 
 /**

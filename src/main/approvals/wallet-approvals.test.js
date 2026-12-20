@@ -300,6 +300,14 @@ describe('an index-bound kind whose account main can\'t show asks nothing', () =
     expect(env.prompts[0].view.account).toEqual({ index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' });
   });
 
+  test('a malformed row after the matching one: the sender is still found', async () => {
+    const meta = { derivedWallets: [{ index: 1, name: 'Alice', address: ACTIVE }, null] };
+    const env = setup({ wallets: rejected, localAccountByAddress: realLookup(meta) });
+    const [, payload] = PAYLOADS['intent-close'];
+    await env.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
+    expect(env.prompts[0].view.account).toEqual({ index: 1, name: 'Alice', address: ACTIVE, type: 'mnemonic' });
+  });
+
   test('a local record of another address than the sender: nothing asked', async () => {
     const env = setup({ wallets: rejected, localAccountByAddress: () => ({ index: 1, name: 'Alice', address: BOB, type: 'mnemonic' }) });
     const [, payload] = PAYLOADS['intent-resend'];

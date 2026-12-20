@@ -87,6 +87,8 @@ jest.mock('./signers', () => ({
 let mockSafeRecord = null;
 // The wallet's accounts as main's records list them (index -> record).
 let mockRecords = {};
+// Rows only the address lookup finds (a second row at an index another holds).
+let mockAddressRows = [];
 // The wallet list unreadable (a torn vault-meta.json): the strict lookup throws.
 let mockListUnreadable = false;
 // Only the Safe's strict lookup fails (the signer's list reads).
@@ -101,7 +103,11 @@ const mockFindByAddress = (address) => {
   if (mockListUnreadable) return null;
   const wanted = address.toLowerCase();
   if (mockSafeRecord && wanted === mockSafeRecord.address.toLowerCase()) return mockSafeRecord;
-  return Object.values(mockRecords).find((record) => record.address.toLowerCase() === wanted) ?? null;
+  return (
+    Object.values(mockRecords).find((record) => record.address.toLowerCase() === wanted) ??
+    mockAddressRows.find((record) => record.address.toLowerCase() === wanted) ??
+    null
+  );
 };
 jest.mock('../identity-manager', () => ({
   getWalletRecord: (index) => (mockListUnreadable ? null : (mockRecords[index] ?? null)),
@@ -160,6 +166,7 @@ beforeEach(() => {
   mockSafeRecord = null;
   mockListUnreadable = false;
   mockSafeLookupFails = false;
+  mockAddressRows = [];
   mockRequest.mockReset().mockImplementation(async (_chainId, method) => {
     if (method === 'eth_getTransactionReceipt') {
       return { result: { status: '0x1', blockNumber: '0x1', gasUsed: '0x5208' }, source: 'direct' };
@@ -2256,6 +2263,24 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
       else process.env.FREEDOM_IDENTITY_DATA = before;
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  // Codex on #1564: Bob's row shares index 1 with Alice's. His payment is
+  // labelled his (by address), but index 1 signs as Alice: no replacement is
+  // offered or signed for it.
+  test("a sender whose index another row holds: no replacement offered", () => {
+    const { signerIndexOf, replacementOffer } = require('./intent-ipc');
+    mockRecords = { 1: { index: 1, type: 'mnemonic', address: ALICE.address } };
+    mockAddressRows = [{ index: 1, type: 'mnemonic', address: BOB.address }];
+    const view = {
+      sender: BOB.address.toLowerCase(),
+      context: { kind: 'wallet-send' },
+      handoffs: [{ outcome: { outcome: 'rejected', reasonClass: 'transaction underpriced' } }],
+    };
+    expect(signerIndexOf(view)).toBeNull();
+    expect(replacementOffer(view, 'refused')).toBeNull();
+    // Alice's own payment, at her index, still is.
+    expect(signerIndexOf({ ...view, sender: ALICE.address.toLowerCase() })).toBe(1);
   });
 
   // Each action, confirmed by the user as it is asked.
