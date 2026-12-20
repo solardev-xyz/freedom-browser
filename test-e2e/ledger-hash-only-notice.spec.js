@@ -204,12 +204,55 @@ const TYPED_VIEW = {
   alwaysAllow: false,
 };
 
-test('over a long typed-data request, the warning and both hashes are on screen above the action row when reported', async ({
-  electronApp,
-  window,
-  harness,
-}) => {
-  test.setTimeout(120_000);
+// Where the warning's caution and hashes are at the moment the panel
+// reports it shown: measured in the panel's document as main hears the
+// report, before anything else runs there.
+const MEASURE = `(() => {
+  const box = (el) => { const b = el.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, height: b.height }; };
+  const line = document.getElementById('ledger-send');
+  const lineBottom = line && !line.hidden ? line.getBoundingClientRect().bottom : 0;
+  const footerTop = document.getElementById('approve').parentElement.getBoundingClientRect().top;
+  const caution = document.querySelector('#hash-only .hash-only-caution');
+  const hashes = [...document.querySelectorAll('#hash-only .mono')];
+  const parts = caution ? [caution, ...hashes] : hashes;
+  const clipped = parts.some((el) => {
+    const b = el.getBoundingClientRect();
+    for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if (s.overflowY === 'visible' && s.overflowX === 'visible') continue;
+      const o = a.getBoundingClientRect();
+      if (b.top < o.top - 0.5 || b.bottom > o.bottom + 0.5) return true;
+    }
+    return false;
+  });
+  return { lineBottom, footerTop, caution: caution && box(caution), hashes: hashes.map(box), clipped, scrollTop: document.body.scrollTop };
+})()`;
+
+async function recordAtReport(electronApp) {
+  await electronApp.evaluate(({ ipcMain }, script) => {
+    globalThis.__atReport = null;
+    ipcMain.prependListener('approvals:hash-only-shown', (event) => {
+      event.sender.executeJavaScript(script).then((rects) => {
+        globalThis.__atReport = rects;
+      });
+    });
+  }, MEASURE);
+}
+
+/** The caution and both hashes, whole between the line (or the top) and the action row, nothing clipped. */
+function expectPlaced(at) {
+  expect(at).not.toBeNull();
+  expect(at.clipped).toBe(false);
+  expect(at.hashes).toHaveLength(2);
+  for (const part of [at.caution, ...at.hashes]) {
+    expect(part.height).toBeGreaterThan(0);
+    expect(part.top).toBeGreaterThanOrEqual(at.lineBottom - 0.5);
+    expect(part.bottom).toBeLessThanOrEqual(at.footerTop + 0.5);
+  }
+}
+
+/** A page's typed-data request from the Ledger, approved, its device step held. */
+async function typedDataWaiting({ electronApp, window, harness, windowId }) {
   const site = `bzz://${'c'.repeat(64)}`;
   await harness.setContentFixture(`${site}/`, SIGN_PAGE);
   await electronApp.evaluate(() => {
@@ -222,58 +265,127 @@ test('over a long typed-data request, the warning and both hashes are on screen 
       return { result: '0x' };
     });
   });
+  const doc = await approvalsPage(electronApp);
+  const guest = await openTab(electronApp, window, `${site}/`);
+  await inGuest(electronApp, guest, `window.__ask(${JSON.stringify(TYPED_VIEW)})`);
+  const handle = await decideInPanel(electronApp, { heading: 'Sign Message', windowId, panel: doc });
+  await expect(doc.locator('#waiting')).toHaveText('Confirm on your Ledger…');
+  return { doc, handle };
+}
+
+/** Main presents the warning for that approval, as the relay's hook does. */
+async function presentWarning(electronApp, windowId, handle) {
+  await electronApp.evaluate(
+    (_electron, args) => {
+      const { getApprovalsDocuments } = process.mainModule.require('./src/main/approvals/approvals-document');
+      const life = new AbortController();
+      const state = { shown: null, at: Date.now(), reportedAfterMs: null, end: () => life.abort() };
+      globalThis.__docHashOnly = state;
+      const shown = getApprovalsDocuments().presentHashOnly(
+        args.windowId,
+        { handle: args.handle },
+        { domainSeparator: args.domainSeparator, structHash: args.structHash },
+        life.signal
+      );
+      if (!shown) state.shown = 'no-surface';
+      else
+        shown.then((value) => {
+          state.shown = value;
+          state.reportedAfterMs = Date.now() - state.at;
+        });
+    },
+    { windowId, handle, domainSeparator: DOMAIN, structHash: STRUCT }
+  );
+}
+
+async function smallestPanel(electronApp, window, windowId) {
+  const minimum = await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).getMinimumSize(), windowId);
+  await window.evaluate(() => window.pagePrompts.anchor(240));
+  await electronApp.evaluate(({ BrowserWindow }, args) => BrowserWindow.fromId(args.id).setSize(args.w, args.h), {
+    id: windowId,
+    w: minimum[0],
+    h: minimum[1],
+  });
+  await expect
+    .poll(async () => (await electronApp.evaluate(() => globalThis.__FREEDOM_TEST_APPROVALS__.state()))[windowId].bounds.height)
+    .toBeLessThanOrEqual(250);
+}
+
+test('over a long typed-data request, the warning and both hashes are on screen above the action row when reported', async ({
+  electronApp,
+  window,
+  harness,
+}) => {
+  test.setTimeout(120_000);
   const windowId = await chromeWindowId(electronApp);
   // A short window: the request overflows the panel, the warning fits.
-  const fullSize = await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).getSize(), windowId);
   await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).setSize(900, 440), windowId);
-  try {
-    const doc = await approvalsPage(electronApp);
-    const guest = await openTab(electronApp, window, `${site}/`);
-    await inGuest(electronApp, guest, `window.__ask(${JSON.stringify(TYPED_VIEW)})`);
-    const handle = await decideInPanel(electronApp, { heading: 'Sign Message', windowId, panel: doc });
-    await expect(doc.locator('#waiting')).toHaveText('Confirm on your Ledger…');
-    // The request's column already overflows the panel.
-    expect(await doc.evaluate(() => document.body.scrollHeight > document.body.clientHeight + 40)).toBe(true);
+  await recordAtReport(electronApp);
+  const { doc, handle } = await typedDataWaiting({ electronApp, window, harness, windowId });
+  // The request's column already overflows the panel.
+  expect(await doc.evaluate(() => document.body.scrollHeight > document.body.clientHeight + 40)).toBe(true);
+  await presentWarning(electronApp, windowId, handle);
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__docHashOnly.shown)).toBe(true);
+  // Where things were the moment the report went: no click, no scroll by the test.
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__atReport)).not.toBeNull();
+  expectPlaced(await electronApp.evaluate(() => globalThis.__atReport));
+  await doc.screenshot({ path: test.info().outputPath('hash-only-over-long-request.png') });
+  await electronApp.evaluate(() => globalThis.__docHashOnly.end());
+  await electronApp.evaluate(() => globalThis.__releaseSigning());
+});
 
-    await electronApp.evaluate(
-      (_electron, args) => {
-        const { getApprovalsDocuments } = process.mainModule.require('./src/main/approvals/approvals-document');
-        const life = new AbortController();
-        const state = { shown: null, end: () => life.abort() };
-        globalThis.__docHashOnly = state;
-        const shown = getApprovalsDocuments().presentHashOnly(
-          args.windowId,
-          { handle: args.handle },
-          { domainSeparator: args.domainSeparator, structHash: args.structHash },
-          life.signal
-        );
-        if (!shown) state.shown = 'no-surface';
-        else
-          shown.then((value) => {
-            // Where the warning is at the very moment main hears it shown.
-            state.shown = value;
-          });
-      },
-      { windowId, handle, domainSeparator: DOMAIN, structHash: STRUCT }
-    );
-    await expect.poll(() => electronApp.evaluate(() => globalThis.__docHashOnly.shown)).toBe(true);
-    // No click, no scroll by the test: what the document did itself.
-    const placed = await doc.evaluate(() => {
-      const footer = document.getElementById('approve').parentElement.getBoundingClientRect();
-      const warning = document.getElementById('hash-only').getBoundingClientRect();
-      const hashes = [...document.querySelectorAll('#hash-only .mono')].map((node) => node.getBoundingClientRect());
-      const within = (box) => box.height > 0 && box.top >= -0.5 && box.bottom <= footer.top + 0.5;
-      return { warning: within(warning), hashes: hashes.length === 2 && hashes.every(within), footerTop: footer.top };
-    });
-    expect(placed).toMatchObject({ warning: true, hashes: true });
-    await doc.screenshot({ path: test.info().outputPath('hash-only-over-long-request.png') });
+for (const withLine of [false, true]) {
+  test(`at the smallest panel${withLine ? ', with a wallet send\'s Ledger line,' : ''} the warning is reported within the relay's 10 s, unscrolled by the user`, async ({
+    electronApp,
+    window,
+    harness,
+  }) => {
+    test.setTimeout(120_000);
+    const windowId = await chromeWindowId(electronApp);
+    await recordAtReport(electronApp);
+    // The panel at its smallest first; then the request, and the warning.
+    await smallestPanel(electronApp, window, windowId);
+    const { doc, handle } = await typedDataWaiting({ electronApp, window, harness, windowId });
+    if (withLine) {
+      await electronApp.evaluate(({ BrowserWindow }, { id }) => {
+        const { holdApprovalsForDeviceWait } = process.mainModule.require('./src/main/approvals/approvals-document');
+        globalThis.__releaseLine = holdApprovalsForDeviceWait(BrowserWindow.fromId(id).webContents, {
+          summary: 'Send 123456789.123456789123456789 xDAI to a recipient whose amount wraps the line',
+          cancel: () => {},
+        });
+      }, { id: windowId });
+      await expect(doc.locator('#ledger-send')).toBeVisible();
+    }
+    await presentWarning(electronApp, windowId, handle);
+    // The relay waits at most 10 s for this report (ledger-relay.js).
+    await expect.poll(() => electronApp.evaluate(() => globalThis.__docHashOnly.shown), { timeout: 10_000 }).toBe(true);
+    expect(await electronApp.evaluate(() => globalThis.__docHashOnly.reportedAfterMs)).toBeLessThan(10_000);
+    await expect.poll(() => electronApp.evaluate(() => globalThis.__atReport)).not.toBeNull();
+    const at = await electronApp.evaluate(() => globalThis.__atReport);
+    expectPlaced(at);
+    if (withLine) expect(at.lineBottom).toBeGreaterThan(0);
+    await doc.screenshot({ path: test.info().outputPath(`hash-only-smallest${withLine ? '-line' : ''}.png`) });
     await electronApp.evaluate(() => globalThis.__docHashOnly.end());
+    if (withLine) await electronApp.evaluate(() => globalThis.__releaseLine());
     await electronApp.evaluate(() => globalThis.__releaseSigning());
-  } finally {
-    await electronApp.evaluate(({ BrowserWindow }, args) => BrowserWindow.fromId(args.id).setSize(args.w, args.h), {
-      id: windowId,
-      w: fullSize[0],
-      h: fullSize[1],
-    });
-  }
+  });
+}
+
+test('a hash cut off on screen is never reported', async ({ electronApp, window, harness }) => {
+  test.setTimeout(120_000);
+  const windowId = await chromeWindowId(electronApp);
+  const { doc, handle } = await typedDataWaiting({ electronApp, window, harness, windowId });
+  // A stylesheet rule that clips the warning to its first line: the second
+  // hash is laid out, but cut off.
+  await doc.evaluate(() => {
+    const sheet = [...document.styleSheets].find((s) => String(s.href).endsWith('/approvals.css'));
+    sheet.insertRule('#hash-only { max-height: 24px; overflow: hidden; }', sheet.cssRules.length);
+  });
+  await presentWarning(electronApp, windowId, handle);
+  await expect(doc.locator('#hash-only')).toBeVisible();
+  await doc.waitForTimeout(2000);
+  expect(await electronApp.evaluate(() => globalThis.__docHashOnly.shown)).toBeNull();
+  await electronApp.evaluate(() => globalThis.__docHashOnly.end());
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__docHashOnly.shown)).toBe(false);
+  await electronApp.evaluate(() => globalThis.__releaseSigning());
 });

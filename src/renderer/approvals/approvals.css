@@ -312,36 +312,50 @@ body {
 /* The hash-only warning (freedom-core design 0016, Q23): a Ledger that can
    show only two hashes, before it asks. Amber, as a warning's consequence. */
 .panel-hash-only {
-  margin: 12px 16px 0;
-  padding: 8px 10px;
+  margin: 8px 16px 0;
+  padding: 6px 8px;
   border: 1px solid var(--warning-fg);
   border-radius: 6px;
-  /* Never taller than the room above the action row (its height, about
-     65 px, and a little air): scrolled to, it shows whole, and scrolls
-     inside itself in a panel too short for it. */
-  max-height: calc(100vh - 96px);
-  overflow-y: auto;
-  box-sizing: border-box;
-}
-
-/* Under the Ledger line too (two lines of text and its padding). */
-body.ledger-line .panel-hash-only {
-  max-height: calc(100vh - 152px);
 }
 
 .panel-hash-only[hidden] {
   display: none;
 }
 
-.hash-only-title {
+/* Compact: one line of caution, then both hashes in a small monospace
+   type (66 characters in two lines at the panel's narrowest), so the three
+   fit whole between the Ledger line and the action row in the smallest
+   panel. The explanation follows below them, and may run on under the
+   action row; the warning has no scroll of its own. */
+.hash-only-caution {
   margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 15px;
+}
+
+.panel-hash-only .hash-only-row {
+  margin-top: 4px;
+}
+
+.panel-hash-only .hash-only-row .field-label {
+  font-size: 11px;
+  line-height: 13px;
+  margin: 0;
+}
+
+.panel-hash-only .field-value.mono {
+  font-size: 11px;
+  line-height: 13px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.hash-only-title {
+  margin: 8px 0 0;
   font-weight: 600;
 }
 
 .hash-only-body {
-  margin: 6px 0 0;
-}
-
-.panel-hash-only .field-value.mono {
-  overflow-wrap: anywhere;
+  margin: 4px 0 0;
 }

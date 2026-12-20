@@ -1925,6 +1925,8 @@
       'and approve on the Ledger only if you trust this request.',
     domain: 'Domain hash',
     message: 'Message hash',
+    // The one line the approvals panel shows first, over the two hashes.
+    caution: 'Check both hashes on your Ledger',
   });
 
   const DEVICE_HASH = /^0x[0-9a-f]{64}$/;

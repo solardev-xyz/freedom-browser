@@ -13,11 +13,10 @@ const { test, expect, repoRoot } = require('./approvals-fixtures');
 
 const PHONE_DIR = path.join(repoRoot, 'src', 'renderer', 'phone');
 const url = (file) => pathToFileURL(file).href;
-// A white 1×1 PNG, standing in for main's drawing of the code.
-const CODE = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+const QRCode = require('qrcode');
 
-/** phone.html as served, its scripts swapped for the view module and fakes. */
-function layoutPage() {
+/** phone.html as served, its scripts swapped for the view module and fakes; `code` main's drawing. */
+function layoutPage(code) {
   const html = fs
     .readFileSync(path.join(PHONE_DIR, 'phone.html'), 'utf8')
     .replace('href="../styles/variables.css"', `href="${url(path.join(repoRoot, 'src', 'renderer', 'styles', 'variables.css'))}"`)
@@ -34,7 +33,7 @@ function layoutPage() {
           onShow: (fn) => (show = fn),
           onLedgerSend: (fn) => (line = fn),
           ledgerCancel: async () => ({ ok: true }),
-          qr: async () => ({ dataUrl: '${CODE}', bridgeUrl: 'https://bridge.example/#x' }),
+          qr: async () => ({ dataUrl: '${code}', bridgeUrl: 'https://bridge.example/#x' }),
         };
         initPhoneView({ broker, host });
         window.__phone = {
@@ -55,7 +54,8 @@ function layoutPage() {
 }
 
 test('a short panel with the Ledger line: the whole code fits under it at one scroll position', async ({ electronApp }) => {
-  const file = layoutPage();
+  // A real code, as main draws one (bridge.js `drawQr` uses the same library).
+  const file = layoutPage(await QRCode.toDataURL('openlv://job-a?relay=wss%3A%2F%2Frelay.example%2Fmqtt&key=' + 'ab'.repeat(32)));
   const opened = electronApp.waitForEvent('window', (page) => page.url().endsWith('/phone-layout.html'));
   await electronApp.evaluate(({ BrowserWindow }, target) => {
     const win = new BrowserWindow({ width: 320, height: 275, useContentSize: true, show: true, webPreferences: { sandbox: true, contextIsolation: true } });
@@ -70,6 +70,10 @@ test('a short panel with the Ledger line: the whole code fits under it at one sc
     await expect(page.locator('#phone-panel')).toBeVisible();
     await page.evaluate(() => window.__phone.line('Send 123456789.123456789 xDAI to a recipient whose summary wraps'));
     await expect(page.locator('#phone-ledger-send')).toBeVisible();
+    // The code drawn and decoded, so it's measured as it shows.
+    await expect.poll(() => page.evaluate(() => document.getElementById('phone-qr-image').src.startsWith('data:image/png'))).toBe(true);
+    await page.evaluate(() => document.getElementById('phone-qr-image').decode());
+    expect(await page.evaluate(() => document.getElementById('phone-qr-image').naturalWidth)).toBeGreaterThan(0);
     // Scroll the code into view as a user would, then read where things are.
     const layout = await page.evaluate(() => {
       const code = document.querySelector('.qr');

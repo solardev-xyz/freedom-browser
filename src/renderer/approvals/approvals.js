@@ -172,40 +172,61 @@
   };
 
   /**
-   * Scroll the column so `node` sits whole above the action row: what the
-   * prompt showed above it yields its space (the device's instructions,
-   * the hash-only warning). The warning is never taller than that space
-   * (approvals.css), and scrolls inside itself past it.
+   * Scroll the column so the run from `first` to `last` sits whole between
+   * the Ledger line and the action row: what the prompt showed above it
+   * yields its space (the device's instructions, the hash-only warning's
+   * caution and hashes). Nothing scrolls inside it: the column is the one
+   * scroller.
    */
-  function reveal(node) {
-    if (!node || node.hidden) return;
+  function revealRun(first, last = first) {
+    if (!first || !last || first.hidden || last.hidden) return;
     const box = scroller();
-    const below = node.getBoundingClientRect().bottom - (actionsTop() - MARGIN);
+    const below = last.getBoundingClientRect().bottom - (actionsTop() - MARGIN);
     if (below > 0) box.scrollTop += below;
-    const above = viewTop() + MARGIN - node.getBoundingClientRect().top;
+    const above = viewTop() + MARGIN - first.getBoundingClientRect().top;
     if (above > 0) box.scrollTop -= above;
   }
+  const reveal = (node) => revealRun(node, node);
 
-  // Inside both the panel's view above the action row and, for a row in a
-  // warning that scrolls of its own, that warning's own box.
-  const wholeInView = (node, within = null) => {
+  // Whole between the Ledger line and the action row, and inside every
+  // element around it that clips (an overflow that isn't visible): a box
+  // laid out but cut off by one of them is not on screen.
+  const wholeInView = (node) => {
     const box = node.getBoundingClientRect();
-    if (!(box.height > 0)) return false;
+    if (!(box.height > 0) || root.getComputedStyle(node).visibility === 'hidden') return false;
     let top = viewTop();
     let bottom = actionsTop();
-    if (within) {
-      const outer = within.getBoundingClientRect();
+    for (let around = node.parentElement; around && around !== doc.body; around = around.parentElement) {
+      const style = root.getComputedStyle(around);
+      if (style.overflowY === 'visible' && style.overflowX === 'visible') continue;
+      const outer = around.getBoundingClientRect();
       top = Math.max(top, outer.top);
       bottom = Math.min(bottom, outer.bottom);
     }
     return box.top >= top - 0.5 && box.bottom <= bottom + 0.5;
   };
 
-  /** The warning and both its hashes, each whole on screen above the action row. */
-  function hashOnlyInView() {
-    if (doc.visibilityState !== 'visible' || !laidOut(el.hashOnly) || !wholeInView(el.hashOnly)) return false;
+  // The warning's caution and its two hashes: what must be on screen.
+  const hashOnlyParts = () => {
+    const caution = el.hashOnly.querySelector('.hash-only-caution');
     const hashes = [...el.hashOnly.querySelectorAll('.mono')];
-    return hashes.length === 2 && hashes.every((hash) => wholeInView(hash, el.hashOnly));
+    return caution && hashes.length === 2 ? [caution, ...hashes] : null;
+  };
+  const revealHashOnly = () => {
+    const parts = hashOnlyParts();
+    if (parts) revealRun(parts[0], parts[parts.length - 1]);
+  };
+
+  /**
+   * The warning's caution and both hashes, each whole on screen between the
+   * Ledger line and the action row (the warning has no scroll of its own,
+   * so nothing inside clips them). Its explanation, below them, may run on
+   * under the action row.
+   */
+  function hashOnlyInView() {
+    if (doc.visibilityState !== 'visible' || !laidOut(el.hashOnly)) return false;
+    const parts = hashOnlyParts();
+    return Boolean(parts) && parts.every((node) => wholeInView(node));
   }
 
   // While the warning isn't yet whole on screen (the user scrolls it there,
@@ -215,7 +236,6 @@
     if (!hashOnlyWatch) return;
     const { check } = hashOnlyWatch;
     scroller().removeEventListener('scroll', check);
-    el.hashOnly.removeEventListener('scroll', check);
     root.removeEventListener('resize', check);
     hashOnlyWatch = null;
   }
@@ -251,20 +271,25 @@
     const copy = kinds.HASH_ONLY_COPY;
     const row = (label, hash) => {
       const field = ui.own(label, kinds.deviceHash(hash));
+      field.classList.add('hash-only-row');
       field.lastChild.classList.add('mono');
       return field;
     };
+    // Compact, what to check first: one line of caution and both hashes,
+    // which fit whole in the smallest panel, the Ledger line up included;
+    // the explanation follows below them.
     el.hashOnly.replaceChildren(
-      ui.note(copy.title, 'hash-only-title'),
-      ui.note(copy.body, 'hash-only-body'),
+      ui.note(copy.caution, 'hash-only-caution'),
       row(copy.domain, checked.domainSeparator),
-      row(copy.message, checked.structHash)
+      row(copy.message, checked.structHash),
+      ui.note(copy.title, 'hash-only-title'),
+      ui.note(copy.body, 'hash-only-body')
     );
     el.hashOnly.hidden = false;
     hashOnly = { handle, warning };
     // The warning comes first: the column scrolls to it, above the action
     // row, before anything is reported.
-    reveal(el.hashOnly);
+    revealHashOnly();
     const report = () => {
       if (hashOnly?.handle !== handle || hashOnly.warning !== warning || hashOnly.reported) return true;
       if (!hashOnlyInView()) return false;
@@ -277,7 +302,7 @@
       hashOnlyFrame = root.requestAnimationFrame(() => {
         hashOnlyFrame = null;
         if (hashOnly?.handle !== handle || hashOnly.warning !== warning) return;
-        reveal(el.hashOnly);
+        revealHashOnly();
         // Reported only once the warning and both hashes are whole on
         // screen; a box laid out off screen, or under the action row, is
         // not shown.
@@ -287,7 +312,6 @@
         };
         hashOnlyWatch = { check };
         scroller().addEventListener('scroll', check, { passive: true });
-        el.hashOnly.addEventListener('scroll', check, { passive: true });
         root.addEventListener('resize', check);
       });
     });

@@ -27,6 +27,8 @@ export const HASH_ONLY_COPY = Object.freeze({
     'and approve on the Ledger only if you trust this request.',
   domain: 'Domain hash',
   message: 'Message hash',
+  // The one line the approvals panel shows first, over the two hashes.
+  caution: 'Check both hashes on your Ledger',
 });
 
 const ID = /^[0-9a-f]{32}$/;
