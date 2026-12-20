@@ -263,6 +263,28 @@ function endAndDrop(safeIndex, entry) {
   return entry.dropping;
 }
 
+/**
+ * Safe `safeIndex`'s session, for a step that must tell a live request from
+ * leftovers (an account's removal, identity-manager.js): `'none'` with no
+ * session, or once an ended one's cleanup goes through now; `'live'` for
+ * one still open, its page's request waiting. A session main ended whose
+ * cleanup failed before (its cancel unacknowledged) is tried again here,
+ * and rejects when the cleanup fails again; one whose core process ended
+ * went with it.
+ */
+async function settleEnded(safeIndex) {
+  const entry = getSession(safeIndex);
+  if (!entry) return 'none';
+  const backend = vault();
+  if (typeof backend.coreProcessEnded === 'function' && backend.coreProcessEnded(entry.core)) {
+    discardSession(safeIndex);
+    return 'none';
+  }
+  if (!entry.dead) return 'live';
+  await endAndDrop(safeIndex, entry);
+  return getSession(safeIndex) ? 'live' : 'none';
+}
+
 /** Cancel the session when its page navigates or closes. */
 function attachRequesterLifecycle(safeIndex, entry) {
   const contents = requesterWebContents(entry.requester);
@@ -458,5 +480,6 @@ module.exports = {
   getSession,
   discardSession,
   // Tests: a session entry planted as `start` keeps one.
+  settleEnded,
   _setSession: setSession,
 };

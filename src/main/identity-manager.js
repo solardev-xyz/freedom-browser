@@ -1708,6 +1708,8 @@ const PENDING_SAFE_TX_TEXT =
   'This account has a multi-owner transaction waiting for signatures. Finish or discard it first.';
 const PENDING_SAFE_MESSAGE_TEXT =
   'This account has a multi-owner signature request waiting. Finish or reject it first.';
+const PENDING_SAFE_CLEANUP_TEXT =
+  "Freedom couldn't finish ending an earlier multi-owner signature request for this account, so nothing was removed. Try again.";
 const PENDING_SAFE_UNKNOWN_TEXT =
   "Freedom couldn't check this account's waiting multi-owner transactions, so nothing was removed. Try again.";
 
@@ -1731,7 +1733,15 @@ async function pendingSafeWork(index) {
           .map((wallet) => wallet.index);
   const pendingStore = require('./wallet/safe/pending-store');
   for (const safeIndex of safes) {
-    if (require('./wallet/safe/core-messages').getSession(safeIndex)) return PENDING_SAFE_MESSAGE_TEXT;
+    // A live request blocks the removal; an ended one whose cleanup failed
+    // before is ended again now, and blocks it only if that fails again.
+    let session;
+    try {
+      session = await require('./wallet/safe/core-messages').settleEnded(safeIndex);
+    } catch {
+      return PENDING_SAFE_CLEANUP_TEXT;
+    }
+    if (session === 'live') return PENDING_SAFE_MESSAGE_TEXT;
     // The core's pending store, the one the removal clears, read now: an
     // answer it can't give is no answer, and the removal waits for one.
     let entry;

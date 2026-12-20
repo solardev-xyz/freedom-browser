@@ -1934,6 +1934,49 @@ describe('identity-manager safe accounts', () => {
     expect(readVaultMeta().derivedWallets.map((w) => w.index)).not.toContain(safe.index);
   });
 
+  // Codex round 3 on #1563: a SafeMessage session main ended whose cancel
+  // the core didn't acknowledge is no live request. The removal ends it
+  // again: once that goes through, the Safe is removed; while it fails, the
+  // removal says so, not that a request waits.
+  test('an ended SafeMessage session whose cancel failed is ended again by the removal, and blocks it only while that fails', async () => {
+    await seedOwners();
+    const safe = await addSafe();
+    await require('./wallet/safe/pending-store').ready;
+    const coreMessages = require('./wallet/safe/core-messages');
+    const { vaultBackend } = require('./core/vault-backend');
+    const remove = jest.spyOn(vaultBackend.accounts, 'remove');
+    // The core's safe.message_cancel: unacknowledged once, then through.
+    const cancel = jest
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error('The identity core is restarting'), { code: 'core_unavailable' }))
+      .mockResolvedValue({});
+    const savedSafe = vaultBackend.safe;
+    const savedEnded = vaultBackend.coreProcessEnded;
+    vaultBackend.safe = { ...(savedSafe || {}), messageCancel: cancel };
+    // The session's core process still runs.
+    vaultBackend.coreProcessEnded = () => false;
+    const detach = jest.fn();
+    coreMessages._setSession(safe.index, { token: 'session-token', session: 'core-session', dead: true, detach });
+
+    await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({
+      code: 'SAFE_PENDING_WORK',
+      message:
+        "Freedom couldn't finish ending an earlier multi-owner signature request for this account, so nothing was removed. Try again.",
+    });
+    expect(remove).not.toHaveBeenCalled();
+    expect(coreMessages.getSession(safe.index)).not.toBeNull();
+
+    // Its cancel goes through this time: the session goes, and so does the Safe.
+    await identityManager.deleteDerivedWallet(safe.index);
+    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenLastCalledWith({ safe: safe.index, session: 'core-session' });
+    expect(coreMessages.getSession(safe.index)).toBeNull();
+    expect(detach).toHaveBeenCalled();
+    expect(remove).toHaveBeenCalledTimes(1);
+    vaultBackend.safe = savedSafe;
+    vaultBackend.coreProcessEnded = savedEnded;
+  });
+
   // Codex round 3 on #1563: an unreadable pending store is no empty one.
   // The removal reads the core's store now and refuses unless it answers:
   // a copy that never loaded still finds the entry, and a read that fails
