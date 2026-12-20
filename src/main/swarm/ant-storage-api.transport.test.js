@@ -727,6 +727,8 @@ describe('a write whose deadline passes before it was dialled', () => {
       restartNode: jest.fn(),
       getTransactionStatus: jest.fn(),
       getNodeStartedAt: () => null,
+      // The approvals panel approved the purchase (publish-setup-service.js).
+      askSpend: async () => ({ approved: true }),
     });
     try {
       service.arm({ kind: 'buy', planId: 'starter' });
