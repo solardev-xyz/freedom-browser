@@ -3120,11 +3120,10 @@
   margin-top: 6px;
 }
 
-/* Callouts on the Swarm/Radicle approval screens. Two kinds, the same pair the
-   dApp screens already use (#239): amber + triangle glyph warns about the
+/* Callouts, two kinds (#239): amber + triangle glyph warns about the
    consequence of the action being confirmed (`.dapp-tx-warning`), blue + "i"
-   glyph explains what the access being granted means (`.dapp-sign-warning`).
-   The icon lives in the markup, so a callout that changes kind changes both. */
+   glyph explains what something means (`.dapp-sign-warning`). The icon lives
+   in the markup, so a callout that changes kind changes both. */
 .swarm-connect-warning,
 .swarm-connect-note {
   display: flex;
@@ -5991,7 +5990,7 @@
   height: 20px;
 }
 
-/* Password link (shared between dapp-tx and dapp-sign) */
+/* Password link under a Touch ID button (SIWE sign-in, x402 approval, vault unlock) */
 .dapp-unlock-password-link {
   display: block;
   width: 100%;
@@ -6075,8 +6074,8 @@
   background: var(--toolbar-hover);
 }
 
-/* Disabled while a signature is in flight (see dapp-tx.js): the request
-   can no longer be recalled, so the way out has to read as unavailable. */
+/* Disabled while a signature is in flight: the request can no longer be
+   recalled, so the way out has to read as unavailable. */
 .dapp-tx-reject-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
