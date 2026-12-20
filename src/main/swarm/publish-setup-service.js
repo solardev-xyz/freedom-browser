@@ -144,7 +144,12 @@ const TRACKING_PHASES = new Set([...QUOTING_PHASES, APPROVING_PHASE]);
 const SETUP_SCREEN_SURFACE = 'publish-setup';
 
 // An RPC's refusal of a send, before anything went out.
-const SEND_REFUSED = /insufficient funds|nonce too low|replacement transaction underpriced|already known|intrinsic gas too low|gas required exceeds|exceeds block gas limit/i;
+// "already known" is not one: the transaction is pending already, as
+// freedom-core's broadcast.rs classifies it (ambiguous).
+const SEND_REFUSED =
+  /insufficient funds|nonce too low|replacement transaction underpriced|intrinsic gas too low|gas required exceeds|exceeds block gas limit/i;
+const DEPOSIT_AMBIGUOUS_MESSAGE =
+  "Freedom couldn't tell whether the top-up went through. Check the chequebook deposit before you top it up again.";
 const RESIZE_FAILED_AFTER_TOPUP_MESSAGE =
   "The top-up went through, but making the storage bigger failed, so its size didn't change. Check the batch in Storage before paying again.";
 const RESIZE_UNCONFIRMED_MESSAGE =
@@ -739,6 +744,9 @@ function createPublishSetupService({
   let nodeRun = node.status === 'running' ? 1 : 0;
   let probe = null;
   let account = null;
+  // When the last account read failed (a 5xx or a timeout keeps the previous
+  // snapshot): the screen then shows that snapshot as last known, not current.
+  let accountFailedAt = null;
   let operation = null;
   let restart = { inProgress: false, error: null };
   let opSeq = 0;
@@ -803,6 +811,10 @@ function createPublishSetupService({
   function publicAccount(acc) {
     const cb = acc.chequebook;
     return {
+      // When it was read, and whether a later read failed: the screens show
+      // a stale snapshot as last known.
+      readAt: acc.at ?? null,
+      stale: accountFailedAt !== null,
       storage: acc.storage,
       walletAddress: acc.walletAddress,
       xdai: formatUnits(acc.xdaiWei, 18),
@@ -1178,6 +1190,7 @@ function createPublishSetupService({
     }
     const res = await api.getSettlementDeposit();
     const at = now();
+    accountFailedAt = null;
     if (res.ok && res.data) {
       account = accountFromDeposit(res.data, at);
     } else if (antStorageApi.isStorageRouteMissing(res)) {
@@ -1192,7 +1205,9 @@ function createPublishSetupService({
         chequebook: null,
       };
     }
-    // 503 (chain init), 5xx and timeouts keep the previous snapshot.
+    // 503 (chain init), 5xx and timeouts keep the previous snapshot, marked
+    // as last known.
+    else accountFailedAt = at;
   }
 
   function probeOnce() {
@@ -1206,10 +1221,16 @@ function createPublishSetupService({
     return probeInflight;
   }
 
-  function accountOnce() {
+  // fresh: a read that starts now, not one already under way (which may
+  // have started before a payment landed).
+  function accountOnce({ fresh = false } = {}) {
+    if (fresh && accountInflight) return accountInflight.then(() => accountOnce());
     if (!accountInflight) {
       accountInflight = runAccount()
-        .catch((err) => log.warn(`[PublishSetup] account probe failed: ${err.message}`))
+        .catch((err) => {
+          accountFailedAt = now();
+          log.warn(`[PublishSetup] account probe failed: ${err.message}`);
+        })
         .finally(() => {
           accountInflight = null;
         });
@@ -1217,9 +1238,11 @@ function createPublishSetupService({
     return accountInflight;
   }
 
-  async function refresh({ withAccount = false } = {}) {
+  async function refresh({ withAccount = false, freshAccount = false } = {}) {
     await probeOnce();
-    if (withAccount && probe?.chainReady === true) await accountOnce();
+    if (withAccount && probe?.chainReady === true) await accountOnce({ fresh: freshAccount });
+    // Not read now (the chain isn't ready): what is kept is last known.
+    else if (withAccount && account) accountFailedAt = now();
     emit();
   }
 
@@ -1261,16 +1284,18 @@ function createPublishSetupService({
     );
   }
 
-  function watch(key, on) {
+  // fresh: the surface shows nothing until the account has been read again
+  // (the deposit screen); the returned promise settles after that read.
+  function watch(key, on, { fresh = false } = {}) {
     const before = watchers.size;
     if (on) watchers.add(key);
     else watchers.delete(key);
     if (!on) settleDismissal();
-    if (before === 0 && watchers.size > 0) {
-      void refresh({ withAccount: true }).then(scheduleWatch);
-      return;
+    if ((before === 0 && watchers.size > 0) || (on && fresh)) {
+      return refresh({ withAccount: true, freshAccount: on && fresh }).then(scheduleWatch);
     }
     scheduleWatch();
+    return Promise.resolve();
   }
 
   function unwatchPrefix(prefix) {
@@ -1965,7 +1990,12 @@ function createPublishSetupService({
         // The chain says whether the resize landed; the node's list may lag.
         const onChain = await api.getChainBatch(current.params.batchId, { timeoutMs: PROBE_TIMEOUT_MS });
         if (disposed || operation !== current) return;
-        if (onChain?.ok && Number.isInteger(onChain.data?.depth) && onChain.data.depth >= current.params.depth) {
+        if (
+          onChain?.ok &&
+          normalizeBatchId(onChain.data?.batchID) === current.params.batchId &&
+          Number.isInteger(onChain.data?.depth) &&
+          onChain.data.depth >= current.params.depth
+        ) {
           finishOperation(current, { batchId: current.params.batchId });
           return;
         }
@@ -1997,14 +2027,35 @@ function createPublishSetupService({
     // went out. An RPC error at a payment step, or at the deposit read that
     // follows a transfer, proves nothing failed (the payment may have mined);
     // only a mined failure or a send the RPC refused is definite.
+    const message = res.message || '';
+    const earlyRead = (STEPS_BEFORE_PAYMENT[current.kind] || []).some(
+      (step) =>
+        message.startsWith(`${step}: `) || message.startsWith(`deposit into chequebook: ${step}: `)
+    );
+    const ambiguous =
+      /(?:^|: )rpc: /.test(message) ||
+      // Incomplete answers from a read or receipt after a payment step.
+      /decode: ABI return shorter than word|storage purchase receipt had no batch/.test(message);
     if (
       chainFailure === 'failed' &&
       node.registryMode !== 'bundled' &&
-      /(?:^|: )rpc: /.test(res.message || '') &&
-      !/transaction (?:reverted|ran out of gas)\b/i.test(res.message || '') &&
-      !SEND_REFUSED.test(res.message || '')
+      ambiguous &&
+      !/transaction (?:reverted|ran out of gas)\b/i.test(message) &&
+      !SEND_REFUSED.test(message)
     ) {
-      chainFailure = 'unmined';
+      if (earlyRead) {
+        // A read before any swap or transfer: nothing was spent; a plain
+        // failure, said neutrally.
+      } else if (
+        SWAP_STEPS.some(
+          (step) => message.startsWith(`${step}: `) || message.includes(`: ${step}: `)
+        )
+      ) {
+        chainFailure = 'swap';
+      } else {
+        chainFailure = 'unmined';
+        current.ambiguousAnswer = true;
+      }
     }
     // The bridge let this purchase's batch payment out (its storage debit
     // stands, so it wasn't refused or left unsent): unless it was mined and
@@ -2077,7 +2128,9 @@ function createPublishSetupService({
         current,
         // A top-up has its own advice: check the chequebook's deposit.
         current.kind === 'deposit'
-          ? droppedAfterPaymentMessage('deposit')
+          ? current.ambiguousAnswer
+            ? DEPOSIT_AMBIGUOUS_MESSAGE
+            : droppedAfterPaymentMessage('deposit')
           : bridgeUncertain
             ? BRIDGE_UNCERTAIN_STORAGE_MESSAGE
             : chainFailure === 'uncertain'
@@ -2634,7 +2687,7 @@ function registerPublishSetupIpc() {
 
   // A surface that shows chain-backed data (balances, the deposit) says when
   // it is on screen; the service polls only while at least one is.
-  ipcMain.handle(IPC.SWARM_SETUP_WATCH, (event, surface, on) => {
+  ipcMain.handle(IPC.SWARM_SETUP_WATCH, async (event, surface, on, opts) => {
     const sender = event.sender;
     const prefix = `${sender.id}:`;
     if (on === true && !watchedSenders.has(sender.id)) {
@@ -2644,7 +2697,10 @@ function registerPublishSetupIpc() {
         svc.unwatchPrefix(prefix);
       });
     }
-    svc.watch(`${prefix}${String(surface).slice(0, 64)}`, on === true);
+    // A fresh watch answers after the account was read again.
+    await svc.watch(`${prefix}${String(surface).slice(0, 64)}`, on === true, {
+      fresh: on === true && opts?.fresh === true,
+    });
     return svc.getState();
   });
 

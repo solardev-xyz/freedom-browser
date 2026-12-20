@@ -587,8 +587,8 @@ async function wireRealServices(electronApp) {
       await setup.ensureFresh(0);
       return setup.getState();
     });
-    replace('swarm:setup-watch', (_e, surface, on) => {
-      setup.watch(`fake:${surface}`, on === true);
+    replace('swarm:setup-watch', async (_e, surface, on, opts) => {
+      await setup.watch(`fake:${surface}`, on === true, { fresh: on === true && opts?.fresh === true });
       return setup.getState();
     });
     // The window that chose it approves what it spends, in its approvals panel.

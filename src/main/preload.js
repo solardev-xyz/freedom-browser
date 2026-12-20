@@ -1028,7 +1028,10 @@ contextBridge.exposeInMainWorld('publishSetup', {
   getState: () => ipcRenderer.invoke('swarm:setup-get-state'),
   // `surface` names what is on screen; the service polls chain-backed data
   // only while at least one surface watches.
-  watch: (surface, on) => ipcRenderer.invoke('swarm:setup-watch', surface, on),
+  watch: (surface, on, opts) =>
+    opts?.fresh === true
+      ? ipcRenderer.invoke('swarm:setup-watch', surface, on, { fresh: true })
+      : ipcRenderer.invoke('swarm:setup-watch', surface, on),
   getPlans: () => ipcRenderer.invoke('swarm:setup-get-plans'),
   getExtendOptions: (batchId, depth) =>
     ipcRenderer.invoke('swarm:setup-get-extend-options', batchId, depth),

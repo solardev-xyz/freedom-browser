@@ -92,6 +92,10 @@ export function initChequebookDeposit() {
 
   window.publishSetup?.onState((state) => {
     setupState = state;
+    // A good read since the screen opened ends a failed fresh read.
+    if (readFailed && state?.account?.stale === false && state.account.readAt >= openedAt) {
+      readFailed = false;
+    }
     if (isOpen) render();
   });
 }
@@ -102,15 +106,21 @@ export async function openChequebookDeposit() {
   walletState.identityView?.classList.add('hidden');
   depositScreen?.classList.remove('hidden');
   isOpen = true;
-  void window.publishSetup?.watch('chequebook-deposit', true);
 
+  // Nothing old is shown as current: the balance waits for the node to be
+  // read again (a fresh watch answers after that read).
+  freshRead = false;
+  readFailed = false;
+  openedAt = Date.now();
   render();
   const [setup, credit] = await Promise.allSettled([
-    window.publishSetup?.getState(),
+    window.publishSetup?.watch('chequebook-deposit', true, { fresh: true }),
     window.browsingCredit?.getState(),
   ]);
-  // A failed setup read is filled in by the push subscription.
   if (setup.status === 'fulfilled' && setup.value) setupState = setup.value;
+  freshRead = true;
+  // No fresh answer: what the push subscription holds is last known.
+  readFailed = !(setup.status === 'fulfilled' && setup.value);
   amountSupported = credit.status === 'fulfilled' && credit.value?.depositAmount === true;
   if (isOpen) render();
 }
@@ -128,12 +138,38 @@ export function closeChequebookDeposit() {
   walletState.identityView?.classList.remove('hidden');
 }
 
+// The screen's own fresh read has answered (openChequebookDeposit), and
+// whether it failed.
+let freshRead = true;
+let readFailed = false;
+let openedAt = 0;
+
+/** "HH:MM" of a read time in ms, or ''. */
+function readTime(at) {
+  if (!Number.isFinite(at)) return '';
+  const date = new Date(at);
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
 function render() {
-  const account = setupState?.account;
+  const account = freshRead ? setupState?.account : null;
   const chequebook = account?.chequebook;
+  // A read that failed after this snapshot: last known, not current. It
+  // offers no top-up, which could add a second deposit on top of one that
+  // landed meanwhile.
+  const stale = Boolean(account) && (readFailed || account.stale === true);
 
   if (currentBzzEl) {
     currentBzzEl.textContent = chequebook?.deposit ? `${chequebook.deposit} xBZZ` : '--';
+  }
+  if (stale) {
+    if (depositText) {
+      const at = readTime(account.readAt);
+      depositText.textContent = `Freedom couldn't read the deposit just now, so the balance shown${at ? ` is from ${at} and` : ''} may be out of date. This screen updates when the node answers again.`;
+    }
+    amountSection?.classList.add('hidden');
+    depositBtn?.classList.add('hidden');
+    return;
   }
   if (targetBzzEl) {
     targetBzzEl.textContent = chequebook?.target ? `${chequebook.target} xBZZ` : '--';

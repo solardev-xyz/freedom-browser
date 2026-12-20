@@ -37,7 +37,7 @@ Use this skill when the user wants to inspect, price, buy, extend, or troublesho
 ## Long-running and uncertain results
 
 - `swarm_storage` returns `awaiting_approval` or `in_progress` while the user decides or the transaction is mined, and `awaiting_funds` when the node wallet needs xDAI first: tell the user. Check again with `swarm_storage` `action: "status"`; do not start another purchase.
-- If the result is `failed` with `uncertain: true`, do not repeat the purchase. Reconcile with `GET /stamps` and—when needed—bounded diagnostics.
+- If the result is `failed` with `uncertain: true`, do not repeat the purchase. Reconcile first: for a new batch, `GET /stamps`; for a resize, `GET /batches/<batchID>` (its `depth`; `GET /stamps` can show the old size for a while); for a chequebook deposit, `GET /v0/settlement/deposit`. Use bounded diagnostics only when needed.
 - A completed buy reports the new batch. Do not invent a transaction hash. Verify the batch with `GET /stamps/<batchID>` and `GET /batches/<batchID>`.
 - Ant can report `usable: true` before peers recognize a new batch; its creation-block fields can be zero placeholders. On-chain existence and local usability do not guarantee peer readiness. For deployment, continue with `swarm_publish`: Freedom checks the selected batch on-chain and waits for additional blocks before uploading. Do not make test uploads or buy another batch to test readiness. A newly purchased batch may take time to propagate. Distinguish “transaction submitted,” “batch visible locally,” and “batch usable”; do not collapse them into one claim.
 
