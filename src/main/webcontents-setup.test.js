@@ -177,9 +177,11 @@ describe('webcontents-setup', () => {
     ctx.app.emit('web-contents-created', {}, contents);
 
     contents.emit('did-navigate', {}, 'https://elsewhere.example/', 200, 'OK');
+    // With its HTTP status: a 402's own document is told from a newer one.
     expect(x402Intercept.settlePendingPaymentsOnNavigation).toHaveBeenCalledWith(
       21,
-      'https://elsewhere.example/'
+      'https://elsewhere.example/',
+      200
     );
 
     contents.emit('destroyed');

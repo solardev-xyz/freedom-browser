@@ -1,7 +1,7 @@
 {
   "issue": "https://github.com/solardev-xyz/freedom-browser/issues/1198",
   "totals": {
-    "legacyClasses": 206,
+    "legacyClasses": 205,
     "oldTokens": 265,
     "literalSizes": 263,
     "bareOutlines": 22
@@ -11,7 +11,6 @@
       "button",
       "field-full",
       "input",
-      "panel",
       "panel-actions",
       "panel-body",
       "panel-hash-only",

@@ -340,7 +340,7 @@ function waitsForLedger(opts) {
 async function waitOutLedgerSend(webContentsId, opts) {
   const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
   const detection = opts.detection ?? getDetectedPayment(webContentsId);
-  const mark = Number.isInteger(detection?.navigationMark) ? detection.navigationMark : navigationMark();
+  const mark = Number.isInteger(detection?.navigationMark) ? detection.navigationMark : navigationMark(webContentsId);
   await require('../approvals/approvals-document').whenLedgerHoldEnds(hostWindowIdOf(webContentsId));
   const stale = (why) =>
     Object.assign(new Error(`Not paid: ${why} while the payment waited for your Ledger`), { code: STALE_AUTO_PAY });
@@ -483,6 +483,12 @@ async function authorizeAndStash(webContentsId, given, held, presenting) {
   // meanwhile. Nothing awaits from here to the stash, so a signature made
   // for such a tab is dropped unsent, and its charge given back.
   if (authorizedBy === AUTHORIZED_BY.CAP) refuseUnlessUserTab(webContentsId, detected.custodyVersion);
+  // And whether the tab is still on the navigation that asked: one that
+  // moved on while the device signed gets neither the header nor a reload
+  // of the old page, and the charge goes back (withheld, by the caller).
+  if (Number.isInteger(detected.navigationMark) && navigatedAwaySince(webContentsId, detected, detected.navigationMark)) {
+    throw Object.assign(new Error('Not paid: the tab left the page while the payment was signed'), { code: STALE_AUTO_PAY });
+  }
 
   const headerValue = Buffer.from(JSON.stringify(payload)).toString('base64');
   const headerName = outgoingHeaderForVersion(detected.requirements.x402Version);

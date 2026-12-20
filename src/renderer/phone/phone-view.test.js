@@ -1,4 +1,23 @@
+const fs = require('fs');
+const path = require('path');
 const { createDocument, createElement } = require('../../../test/helpers/fake-dom.js');
+
+// Where the real document puts the Ledger line: inside the job's view
+// (`#phone-panel`) or beside it. The fixture nests it the same way, so a
+// line the job's view would hide shows hidden here too.
+const PHONE_HTML = fs.readFileSync(path.join(__dirname, 'phone.html'), 'utf8');
+const LEDGER_LINE_IN_JOB_VIEW = (() => {
+  const open = PHONE_HTML.indexOf('<main id="phone-panel"');
+  const close = PHONE_HTML.indexOf('</main>', open);
+  const line = PHONE_HTML.indexOf('id="phone-ledger-send"');
+  return open >= 0 && line > open && line < close;
+})();
+
+/** Shown: neither it nor any element around it is hidden. */
+const shownOnScreen = (element) => {
+  for (let node = element; node; node = node.parentNode) if (node.hidden) return false;
+  return true;
+};
 
 // The phone panel's view (freedom-core design 0012, "The phone panel
 // (PHN-3)") shows the one job main says (`phone:show`), with the code main
@@ -31,6 +50,9 @@ async function load({ qr } = {}) {
   );
   elements['phone-panel'].hidden = true;
   elements['phone-ledger-send'].hidden = true;
+  elements['phone-ledger-send'].appendChild(elements['phone-ledger-send-text']);
+  elements['phone-ledger-send'].appendChild(elements['phone-ledger-send-cancel']);
+  if (LEDGER_LINE_IN_JOB_VIEW) elements['phone-panel'].appendChild(elements['phone-ledger-send']);
   const doc = createDocument({ elementsById: elements });
   let emit;
   const broker = {
@@ -229,20 +251,21 @@ describe('the phone panel view', () => {
     await flush();
     show('job-a');
     ledgerSend('Send 0.01 xDAI');
-    expect(elements['phone-ledger-send'].hidden).toBe(false);
+    expect(shownOnScreen(elements['phone-ledger-send-cancel'])).toBe(true);
     expect(elements['phone-ledger-send-text'].textContent).toBe('Your Ledger is waiting for: Send 0.01 xDAI');
     // The phone sent the transaction: its job is done here while main still
     // waits for the core's answer (`phone.result`) and keeps the panel up.
     emit({ jobId: 'job-a', phase: 'done', method: 'eth_sendTransaction' });
     expect(elements['phone-panel'].hidden).toBe(true);
-    expect(elements['phone-ledger-send'].hidden).toBe(false);
+    // Still on screen, as the real document nests it: a Cancel to press.
+    expect(shownOnScreen(elements['phone-ledger-send-cancel'])).toBe(true);
     elements['phone-ledger-send-cancel'].dispatch('click');
     await flush();
     expect(host.ledgerCancel).toHaveBeenCalledTimes(1);
     // The wallet send's Cancel is its own: the phone's job is untouched.
     expect(broker.cancelJob).not.toHaveBeenCalled();
     ledgerSend(null);
-    expect(elements['phone-ledger-send'].hidden).toBe(true);
+    expect(shownOnScreen(elements['phone-ledger-send-cancel'])).toBe(false);
     expect(elements['phone-ledger-send-text'].textContent).toBe('');
   });
 });

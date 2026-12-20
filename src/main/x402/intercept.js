@@ -345,36 +345,41 @@ function expirePendingPayment(entry) {
  * attaches it. A navigation that fails, or stays within the page, commits
  * no new document and settles nothing.
  */
-// The main-frame documents each tab committed, newest last (a few each):
-// `{ seq, url }`, so a payment that waited (a device's auto-pay behind a
-// Ledger send, sign-flow.js) can tell whether its page was left meanwhile.
-const commits = new Map(); // webContentsId -> [{ seq, url }]
-let lastCommitSeq = 0;
-const KEPT_COMMITS = 8;
+// Each tab's main-frame commits: how many so far, and the last one's URL
+// and HTTP status. A payment carries the count from when its 402 came
+// (`navigationMark`), so one that waited (a device's auto-pay behind a
+// Ledger send, sign-flow.js) can tell whether its page is still the one
+// that asked (`navigatedAwaySince`).
+const commitCounts = new Map(); // webContentsId -> count
+const lastCommits = new Map(); // webContentsId -> { url, status }
 
-/** The newest main-frame commit's number so far (0 for none): a payment's mark. */
-function navigationMark() {
-  return lastCommitSeq;
+/** Tab `webContentsId`'s main-frame commits so far: a payment's mark. */
+function navigationMark(webContentsId) {
+  return commitCounts.get(webContentsId) ?? 0;
 }
 
 /**
- * Whether tab `webContentsId` left the page of `detection` after `mark`
- * (`navigationMark()` when the payment was detected): a main-frame commit
- * since, to any URL but the paywalled page's own (whose 402 page, or paid
- * retry, commits by design). A subresource's page is left by any commit.
+ * Whether tab `webContentsId` is no longer on the navigation that brought
+ * `detection`'s 402, `mark` its count of commits then (`navigationMark`).
+ * A main-frame 402 commits its own document once: that one commit, to the
+ * paywalled URL with status 402, is the page that asked. Any other commit
+ * since (elsewhere, a second 402 of the same URL from a reload, or the same
+ * URL without a 402) is a newer navigation, and the payment is no longer
+ * the page's. A subresource's page is left by any commit.
  */
 function navigatedAwaySince(webContentsId, detection, mark) {
   if (!Number.isInteger(mark)) return false;
-  const own = detection?.resourceType === 'mainFrame' && typeof detection.url === 'string' ? withoutFragment(detection.url) : null;
-  return (commits.get(webContentsId) || []).some((commit) => commit.seq > mark && commit.url !== own);
+  const since = navigationMark(webContentsId) - mark;
+  if (since <= 0) return false;
+  if (since > 1 || detection?.resourceType !== 'mainFrame' || typeof detection.url !== 'string') return true;
+  const last = lastCommits.get(webContentsId);
+  return !(last && last.url === withoutFragment(detection.url) && last.status === 402);
 }
 
-function settlePendingPaymentsOnNavigation(webContentsId, url) {
+function settlePendingPaymentsOnNavigation(webContentsId, url, httpResponseCode = null) {
   const target = withoutFragment(url);
-  lastCommitSeq += 1;
-  const kept = commits.get(webContentsId) || [];
-  kept.push({ seq: lastCommitSeq, url: target });
-  commits.set(webContentsId, kept.slice(-KEPT_COMMITS));
+  commitCounts.set(webContentsId, navigationMark(webContentsId) + 1);
+  lastCommits.set(webContentsId, { url: target, status: Number.isInteger(httpResponseCode) ? httpResponseCode : null });
   if (pendingPayments.size === 0) return;
   const prefix = `${webContentsId}|`;
   for (const [key, bucket] of [...pendingPayments]) {
@@ -872,7 +877,8 @@ function notifyApprovalCardsCancelled(webContentsId, error) {
 }
 
 function cleanupWebContents(webContentsId) {
-  commits.delete(webContentsId);
+  commitCounts.delete(webContentsId);
+  lastCommits.delete(webContentsId);
   notifyApprovalCardsCancelled(webContentsId, 'The tab that requested this payment was closed.');
   detectedPayments.delete(webContentsId);
   pendingUnlockResume.delete(webContentsId);
@@ -1299,7 +1305,7 @@ async function detectPaymentRequiredHandler(details) {
       requestShape,
       // Where the tab's navigations stood: a payment that waits learns
       // whether its page was left meanwhile (`navigatedAwaySince`).
-      navigationMark: navigationMark(),
+      navigationMark: navigationMark(id),
     };
 
     let overCap = false;

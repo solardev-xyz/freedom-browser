@@ -74,6 +74,8 @@ const {
   parsePaymentRequiredHeader,
   setPendingPayment,
   settlePendingPaymentsOnNavigation,
+  navigationMark,
+  navigatedAwaySince,
   getDetectedPayment,
   clearDetectedPayment,
   clearAllPendingPayments,
@@ -619,12 +621,53 @@ describe('detectPaymentRequiredHandler', () => {
     expect(mockSignAndQueueRetry.mock.calls.length).toBe(1);
     expect(typeof refuse).toBe('function');
     // The 402 page commits, then the user goes elsewhere in that tab.
-    settlePendingPaymentsOnNavigation(7, 'https://api.example/article');
-    settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/');
+    settlePendingPaymentsOnNavigation(7, 'https://api.example/article', 402);
+    settlePendingPaymentsOnNavigation(7, 'https://elsewhere.example/', 200);
+    mockHostSend.mockClear();
     refuse(Object.assign(new Error('cap no longer covers it'), { code: 'X402_CAP_NOT_COVERED' }));
     await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+    // Neither a reload of the old page nor a card for its charge.
     expect(loadURL).not.toHaveBeenCalled();
+    expect(mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:approval-needed')).toEqual([]);
     webContents.fromId.mockImplementation(() => ({ hostWebContents: { send: mockHostSend } }));
+  });
+
+  test("auto-pay: a stale payment's own error (the tab moved on) brings neither a reload nor a card", async () => {
+    await coverWithCap();
+    const { webContents } = require('electron');
+    const loadURL = jest.fn().mockResolvedValue();
+    mockSignAndQueueRetry
+      .mockReset()
+      .mockRejectedValueOnce(Object.assign(new Error('Not paid: the tab left the page'), { code: 'X402_STALE_AUTO_PAY' }));
+    detectPaymentRequiredHandler(detail({ id: 4244, resourceType: 'mainFrame' }));
+    webContents.fromId.mockImplementation(() => ({ hostWebContents: { send: mockHostSend }, loadURL }));
+    mockHostSend.mockClear();
+    for (let i = 0; i < 10 && mockSignAndQueueRetry.mock.calls.length === 0; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(() => setImmediate(resolve)));
+    expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
+    expect(loadURL).not.toHaveBeenCalled();
+    expect(mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:approval-needed')).toEqual([]);
+    webContents.fromId.mockImplementation(() => ({ hostWebContents: { send: mockHostSend } }));
+  });
+
+  test('a tab\'s navigation mark counts its main-frame commits: its own 402 document once, nothing else', () => {
+    const tab = 9123;
+    const mark = navigationMark(tab);
+    const page = { resourceType: 'mainFrame', url: 'https://api.example/article' };
+    expect(navigatedAwaySince(tab, page, mark)).toBe(false);
+    settlePendingPaymentsOnNavigation(tab, 'https://api.example/article#top', 402);
+    expect(navigatedAwaySince(tab, page, mark)).toBe(false);
+    // A reload's second 402 of the same URL is a newer navigation.
+    settlePendingPaymentsOnNavigation(tab, 'https://api.example/article', 402);
+    expect(navigatedAwaySince(tab, page, mark)).toBe(true);
+    expect(navigatedAwaySince(tab, page, navigationMark(tab) - 1)).toBe(false);
+    // The same URL without a 402, or a subresource's page with any commit.
+    const after = navigationMark(tab);
+    settlePendingPaymentsOnNavigation(tab, 'https://api.example/article', 200);
+    expect(navigatedAwaySince(tab, page, after)).toBe(true);
+    expect(navigatedAwaySince(tab, { resourceType: 'xhr', url: 'https://api.example/data' }, after)).toBe(true);
+    cleanupWebContents(tab);
+    expect(navigationMark(tab)).toBe(0);
   });
 
   test('consumePendingUnlockResume returns null past the TTL', async () => {
