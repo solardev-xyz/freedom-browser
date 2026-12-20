@@ -303,6 +303,8 @@ function script(message, core) {
       };
     case 'sign.transaction':
       return signAsCore(message.params);
+    case 'vault.status':
+      return { exists: true, unlocked: true, epoch: 1 };
     case 'approval.discard':
       return {};
     default:
@@ -769,16 +771,41 @@ describe('activate, on the core', () => {
     expect(journal).toEqual([]);
   });
 
-  test('a locked vault is unlocked before anything is asked or minted', async () => {
-    answers['keys.addresses'] = { error: { code: 'vault_locked', message: 'Vault is locked' } };
-    for (const answer of [{ fee_check: VERDICT }, SEND]) {
-      answers['safe.deploy'] = answer;
-      await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({
-        code: 'vault_locked',
-      });
+  // Codex round 3 on #1563: the lock state is the vault's own, read without
+  // a key's use, so it neither extends the auto-lock nor depends on the
+  // executor's kind (a default path's address needs the vault; an explicit
+  // path's stored address doesn't).
+  test('a locked vault is refused before anything is asked or minted, for either kind of executor, and the timer is left alone', async () => {
+    answers['vault.status'] = { exists: true, unlocked: false, epoch: 1 };
+    // The default path's owner, and one with an explicit derivation path
+    // whose stored address reads while locked.
+    const saved = mockRecords[0];
+    for (const executor of [saved, { ...saved, path: "m/44'/60'/0'/0/7" }]) {
+      mockRecords[0] = executor;
+      for (const answer of [{ fee_check: VERDICT }, SEND]) {
+        answers['safe.deploy'] = answer;
+        await expect(service.activateSafe(5, { sender: CHROME })).rejects.toMatchObject({
+          code: 'vault_locked',
+          message: 'Vault is locked',
+        });
+      }
     }
+    mockRecords[0] = saved;
     expect(prompts).toEqual([]);
     expect(sent('safe.deploy')).toEqual([]);
+    expect(core.sent('keys.addresses')).toEqual([]);
+    expect(core.sent('accounts.list')).toEqual([]);
+    expect(core.sent('vault.touch')).toEqual([]);
+  });
+
+  test('an already deployed Safe asks nothing and leaves the auto-lock timer alone', async () => {
+    answers['safe.deploy'] = { deployed: true };
+    for (let i = 0; i < 3; i += 1) {
+      await expect(service.activateSafe(5, { sender: CHROME })).resolves.toMatchObject({ alreadyDeployed: true });
+    }
+    expect(core.sent('vault.touch')).toEqual([]);
+    expect(core.sent('keys.addresses')).toEqual([]);
+    expect(prompts).toEqual([]);
   });
 
   test('a fee that keeps changing is asked at most three times in the panel', async () => {

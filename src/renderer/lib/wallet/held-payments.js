@@ -43,6 +43,7 @@ import {
 } from './wallet-utils.js';
 import { confirmSigning } from './signing-confirmation.js';
 import { resendHeldPayment } from './intent-resend.js';
+import { showVaultUnlock } from './vault-unlock.js';
 import {
   beginSignatureFlight,
   endSignatureFlight,
@@ -480,27 +481,45 @@ async function sendAgain(payment) {
  * design 0016, C1): `activateSafe` with `speedUp`. A fee the core's check
  * stopped is asked in the approvals panel, by main.
  */
-async function speedUpActivation(payment) {
+async function speedUpActivation(payment, { unlocked = false } = {}) {
   if (isSignatureInFlight()) return;
   active = { intentId: payment.intentId, step: 'activation', busy: true };
   render();
   const flight = { intentId: payment.intentId };
   beginSignatureFlight(flight);
   let note;
+  let result = null;
   try {
-    const result = await window.wallet.activateSafe(payment.safeActivation, { speedUp: true });
-    note = result.success
-      ? { kind: 'info', text: REPLACE.replaced }
-      : {
-          kind: 'error',
-          text: result.code === 'INTENT_FEE_TOO_LOW' ? REPLACE.activationTooLow : result.error,
-        };
+    result = await window.wallet.activateSafe(payment.safeActivation, { speedUp: true });
   } catch (err) {
     note = { kind: 'error', text: err.message };
   } finally {
     endSignatureFlight(flight);
   }
-  active = { intentId: payment.intentId, note };
+  // A locked vault is a step, not a failure: the standard unlock, then the
+  // speed-up again (asked in the approvals panel), as the other wallet
+  // flows do.
+  if (result && !result.success && result.code === 'VAULT_LOCKED' && !unlocked) {
+    try {
+      await showVaultUnlock('Speed up your account activation');
+      return speedUpActivation(payment, { unlocked: true });
+    } catch {
+      // Cancelled: the list again, with nothing said.
+      active = null;
+      return refreshHeldPayments();
+    }
+  }
+  if (result && !note) {
+    note = result.success
+      ? { kind: 'info', text: REPLACE.replaced }
+      : result.code === 'USER_REJECTED'
+        ? null
+        : {
+            kind: 'error',
+            text: result.code === 'INTENT_FEE_TOO_LOW' ? REPLACE.activationTooLow : result.error,
+          };
+  }
+  active = note ? { intentId: payment.intentId, note } : null;
   await refreshHeldPayments();
 }
 

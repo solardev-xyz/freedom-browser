@@ -214,12 +214,18 @@ function feeAsked(answer) {
 }
 
 /**
- * The address of the Safe's executor, its first vault owner (the core's
- * choice too): read through the vault, so a locked vault is VAULT_LOCKED
- * here.
+ * A locked vault refused before anything is asked or minted: the vault's
+ * own lock state (`vault.status`), which, unlike a key's use, leaves the
+ * auto-lock timer alone, for every kind of executor (a default path's,
+ * whose address needs the vault, or an explicit path's, whose stored
+ * address doesn't).
  */
-async function executorAddress(record) {
-  return require('../signers').getSigner(pickDefaultExecutor(record.owners)).getAddress();
+async function requireUnlocked() {
+  const status = await vault().status();
+  if (status?.unlocked !== true) {
+    const { VAULT_LOCKED_MESSAGE } = require('../vault-errors');
+    throw Object.assign(new Error(VAULT_LOCKED_MESSAGE), { code: 'vault_locked' });
+  }
 }
 
 /** A deployment that isn't the one the panel showed. */
@@ -303,7 +309,7 @@ async function activateSafe(index, { sender = null, speedUp = false } = {}) {
   const speeding = toSpeedUp !== null;
   // A locked vault is unlocked before anything is asked or minted, not
   // after the user approved the activation in the panel.
-  await executorAddress(record);
+  await requireUnlocked();
   // The fee the panel showed and the user approved, which the send must then be.
   let shown = null;
   let asked = 0;

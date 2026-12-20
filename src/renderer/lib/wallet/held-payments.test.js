@@ -78,6 +78,9 @@ async function load(intents) {
       confirmSigning: jest.fn().mockResolvedValue({ success: true, token: 'confirm-token' }),
     },
   };
+  const vaultUnlock = { showVaultUnlock: jest.fn(async () => {}) };
+  jest.doMock('./vault-unlock.js', () => vaultUnlock);
+  global.__heldVaultUnlock = vaultUnlock;
   jest.doMock('./wallet-utils.js', () => ({
     ...jest.requireActual('./wallet-utils.js'),
     escapeHtml: (text) =>
@@ -813,6 +816,35 @@ describe("payments waiting: a Safe's held activation on the core", () => {
     expect(window.wallet.confirmSigning).not.toHaveBeenCalled();
     expect(window.wallet.intentReplace).not.toHaveBeenCalled();
     expect(markup(elements)).toContain('Replaced with a higher fee');
+  });
+
+  // Codex round 3 on #1563: a locked vault offers the standard unlock, then
+  // the speed-up again, as the other wallet flows do; a cancelled unlock
+  // says nothing.
+  test('a locked vault: the unlock, then the speed-up again; cancelled, nothing is said', async () => {
+    const payment = activation();
+    const { mod, elements } = await load([payment]);
+    const locked = { success: false, code: 'VAULT_LOCKED', error: 'Vault is locked' };
+    window.wallet.activateSafe = jest
+      .fn()
+      .mockResolvedValueOnce(locked)
+      .mockResolvedValueOnce({ success: true, safeAddress: TOKEN, hash: '0x' + 'cd'.repeat(32) });
+    await mod.openHeldPayments();
+    await mod.handleAction('replace', payment);
+    await mod.handleAction('confirm-activation', payment);
+    expect(global.__heldVaultUnlock.showVaultUnlock).toHaveBeenCalledTimes(1);
+    expect(window.wallet.activateSafe.mock.calls).toEqual([
+      [9, { speedUp: true }],
+      [9, { speedUp: true }],
+    ]);
+    expect(markup(elements)).toContain('Replaced with a higher fee');
+
+    window.wallet.activateSafe = jest.fn().mockResolvedValue(locked);
+    global.__heldVaultUnlock.showVaultUnlock.mockRejectedValueOnce({ code: 4001 });
+    await mod.handleAction('replace', payment);
+    await mod.handleAction('confirm-activation', payment);
+    expect(window.wallet.activateSafe).toHaveBeenCalledTimes(1);
+    expect(markup(elements)).not.toContain('Vault is locked');
   });
 
   test("a fee not high enough yet says so; nothing else is offered in its place", async () => {
