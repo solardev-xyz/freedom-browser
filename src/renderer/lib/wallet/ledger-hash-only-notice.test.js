@@ -87,7 +87,7 @@ describe('the notice over a tab', () => {
     const { els, api, paint, send } = await load();
     expect(els['ledger-hash-only-title'].textContent).toBe("This Ledger can't show the request's details");
     expect(els['ledger-hash-only-body'].textContent).toBe(
-      'It will show only two hashes, not what you are signing. Check that they match the ones below, ' +
+      'It will show only two hashes, not what you are signing. Check that they match the hashes shown here, ' +
         'and approve on the Ledger only if you trust this request.'
     );
     expect(els['ledger-hash-only-domain-label'].textContent).toBe('Domain hash');

@@ -349,6 +349,10 @@ describe('one document per chrome window', () => {
     expect(panelFits(panelBounds({ width: 1200, height: 400 }, MAX_TOP))).toBe(true);
     expect(panelFits(panelBounds({ width: 300, height: 200 }, MAX_TOP))).toBe(false);
     expect(panelFits(panelBounds({ width: MIN_PANEL_WIDTH - 1, height: 800 }, 0))).toBe(false);
+    // The full panel width: the compact hash-only warning needs all of it.
+    expect(MIN_PANEL_WIDTH).toBe(approvals.PANEL_WIDTH);
+    expect(panelFits({ x: 0, y: 0, width: 319, height: 240 })).toBe(false);
+    expect(panelFits({ x: 0, y: 0, width: 320, height: 240 })).toBe(true);
     expect(panelFits(null)).toBe(false);
   });
 

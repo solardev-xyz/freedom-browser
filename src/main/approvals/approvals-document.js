@@ -240,8 +240,11 @@ const DEFAULT_TOP = 85;
 const MAX_TOP = 240;
 // The least room the panel needs to show a prompt's heading, site and both
 // buttons, with some of its body; however the chrome reports its anchor,
-// the panel keeps this height.
-const MIN_PANEL_WIDTH = 240;
+// the panel keeps this height. And its full width: the compact hash-only
+// warning (its caution and two 66-character hashes) fits whole in the
+// smallest panel only at that width, so a narrower panel has no room, as a
+// shorter one.
+const MIN_PANEL_WIDTH = 320;
 const MIN_PANEL_HEIGHT = 240;
 // The window's minimum size while the flag is on, so the panel always
 // fits beside some content (outer size: room for a frame and title bar).

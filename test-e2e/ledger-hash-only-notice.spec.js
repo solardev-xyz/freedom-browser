@@ -225,7 +225,23 @@ const MEASURE = `(() => {
     }
     return false;
   });
-  return { lineBottom, footerTop, caution: caution && box(caution), hashes: hashes.map(box), clipped, scrollTop: document.body.scrollTop };
+  const warning = document.getElementById('hash-only');
+  return {
+    lineBottom,
+    footerTop,
+    caution: caution && box(caution),
+    cautionText: caution ? caution.textContent : null,
+    hashes: hashes.map(box),
+    hashTexts: hashes.map((el) => el.textContent),
+    warning: box(warning),
+    title: box(warning.querySelector('.hash-only-title')),
+    titleText: warning.querySelector('.hash-only-title').textContent,
+    bodyText: warning.querySelector('.hash-only-body').textContent,
+    clipped,
+    scrollTop: document.body.scrollTop,
+    width: window.innerWidth,
+    height: window.innerHeight,
+  };
 })()`;
 
 async function recordAtReport(electronApp) {
@@ -239,9 +255,14 @@ async function recordAtReport(electronApp) {
   }, MEASURE);
 }
 
+const CAUTION = 'Ledger shows only hashes: check both';
+
 /** The caution and both hashes, whole between the line (or the top) and the action row, nothing clipped. */
 function expectPlaced(at) {
   expect(at).not.toBeNull();
+  // The line that says, on its own, what the device will and won't show.
+  expect(at.cautionText).toBe(CAUTION);
+  expect(at.hashTexts).toEqual([DOMAIN.slice(0, 2) + DOMAIN.slice(2).toUpperCase(), STRUCT.slice(0, 2) + STRUCT.slice(2).toUpperCase()]);
   expect(at.clipped).toBe(false);
   expect(at.hashes).toHaveLength(2);
   for (const part of [at.caution, ...at.hashes]) {
@@ -300,35 +321,74 @@ async function presentWarning(electronApp, windowId, handle) {
 
 async function smallestPanel(electronApp, window, windowId) {
   const minimum = await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).getMinimumSize(), windowId);
-  await window.evaluate(() => window.pagePrompts.anchor(240));
   await electronApp.evaluate(({ BrowserWindow }, args) => BrowserWindow.fromId(args.id).setSize(args.w, args.h), {
     id: windowId,
     w: minimum[0],
     h: minimum[1],
   });
+  // The chrome's content starting as low as it may, once the window has
+  // settled at its size (the chrome reports its anchor again on a resize).
+  await window.waitForTimeout(300);
+  await window.evaluate(() => window.pagePrompts.anchor(240));
   await expect
     .poll(async () => (await electronApp.evaluate(() => globalThis.__FREEDOM_TEST_APPROVALS__.state()))[windowId].bounds.height)
     .toBeLessThanOrEqual(250);
 }
 
-test('over a long typed-data request, the warning and both hashes are on screen above the action row when reported', async ({
+test('over a long typed-data request: no report while a hash is off screen; then the whole warning, in view, reported', async ({
   electronApp,
   window,
   harness,
 }) => {
   test.setTimeout(120_000);
   const windowId = await chromeWindowId(electronApp);
-  // A short window: the request overflows the panel, the warning fits.
-  await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).setSize(900, 440), windowId);
+  // A window where the request overflows the panel and the whole warning fits.
+  await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).setSize(900, 640), windowId);
   await recordAtReport(electronApp);
   const { doc, handle } = await typedDataWaiting({ electronApp, window, harness, windowId });
-  // The request's column already overflows the panel.
   expect(await doc.evaluate(() => document.body.scrollHeight > document.body.clientHeight + 40)).toBe(true);
+  // First, a stylesheet rule that pushes the second hash far below: the
+  // panel scrolls, but can't bring both hashes into view, and reports nothing.
+  await doc.evaluate(() => {
+    const sheet = [...document.styleSheets].find((s) => String(s.href).endsWith('/approvals.css'));
+    window.__pushRule = sheet.insertRule('#hash-only .hash-only-row + .hash-only-row { margin-top: 2000px; }', sheet.cssRules.length);
+  });
   await presentWarning(electronApp, windowId, handle);
-  await expect.poll(() => electronApp.evaluate(() => globalThis.__docHashOnly.shown)).toBe(true);
-  // Where things were the moment the report went: no click, no scroll by the test.
+  await expect(doc.locator('#hash-only')).toBeVisible();
+  await doc.waitForTimeout(1500);
+  expect(await electronApp.evaluate(() => globalThis.__docHashOnly.shown)).toBeNull();
+  expect(await electronApp.evaluate(() => globalThis.__atReport)).toBeNull();
+  // Back to the top, the rule goes, and the warning sits under the action
+  // row again; then the panel's size changes: the panel brings the warning
+  // into view again, and reports it.
+  await doc.evaluate(() => {
+    document.body.scrollTop = 0;
+    const sheet = [...document.styleSheets].find((s) => String(s.href).endsWith('/approvals.css'));
+    sheet.deleteRule(window.__pushRule);
+  });
+  expect(
+    await doc.evaluate(
+      () =>
+        document.querySelector('#hash-only .hash-only-title').getBoundingClientRect().top >
+        document.getElementById('approve').parentElement.getBoundingClientRect().top
+    )
+  ).toBe(true);
+  expect(await electronApp.evaluate(() => globalThis.__docHashOnly.shown)).toBeNull();
+  const size = await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).getSize(), windowId);
+  await electronApp.evaluate(({ BrowserWindow }, args) => BrowserWindow.fromId(args.id).setSize(args.w, args.h + 20), {
+    id: windowId,
+    w: size[0],
+    h: size[1],
+  });
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__docHashOnly.shown), { timeout: 10_000 }).toBe(true);
   await expect.poll(() => electronApp.evaluate(() => globalThis.__atReport)).not.toBeNull();
-  expectPlaced(await electronApp.evaluate(() => globalThis.__atReport));
+  const at = await electronApp.evaluate(() => globalThis.__atReport);
+  expectPlaced(at);
+  // Where it fits, the whole warning, its explanation included, is in view.
+  expect(at.warning.top).toBeGreaterThanOrEqual(at.lineBottom - 0.5);
+  expect(at.warning.bottom).toBeLessThanOrEqual(at.footerTop + 0.5);
+  expect(at.titleText).toBe("This Ledger can't show the request's details");
+  expect(at.bodyText).toContain('Check that they match the hashes shown here');
   await doc.screenshot({ path: test.info().outputPath('hash-only-over-long-request.png') });
   await electronApp.evaluate(() => globalThis.__docHashOnly.end());
   await electronApp.evaluate(() => globalThis.__releaseSigning());
@@ -343,9 +403,9 @@ for (const withLine of [false, true]) {
     test.setTimeout(120_000);
     const windowId = await chromeWindowId(electronApp);
     await recordAtReport(electronApp);
-    // The panel at its smallest first; then the request, and the warning.
-    await smallestPanel(electronApp, window, windowId);
     const { doc, handle } = await typedDataWaiting({ electronApp, window, harness, windowId });
+    // The panel at its smallest first; then the warning.
+    await smallestPanel(electronApp, window, windowId);
     if (withLine) {
       await electronApp.evaluate(({ BrowserWindow }, { id }) => {
         const { holdApprovalsForDeviceWait } = process.mainModule.require('./src/main/approvals/approvals-document');
@@ -363,6 +423,9 @@ for (const withLine of [false, true]) {
     await expect.poll(() => electronApp.evaluate(() => globalThis.__atReport)).not.toBeNull();
     const at = await electronApp.evaluate(() => globalThis.__atReport);
     expectPlaced(at);
+    // The panel's size at the moment of the report: the smallest.
+    expect(at.width).toBe(320);
+    expect(at.height).toBeLessThanOrEqual(250);
     if (withLine) expect(at.lineBottom).toBeGreaterThan(0);
     await doc.screenshot({ path: test.info().outputPath(`hash-only-smallest${withLine ? '-line' : ''}.png`) });
     await electronApp.evaluate(() => globalThis.__docHashOnly.end());
@@ -371,19 +434,29 @@ for (const withLine of [false, true]) {
   });
 }
 
-test('a hash cut off on screen is never reported', async ({ electronApp, window, harness }) => {
+test('a hash cut off by an element around it is never reported, though every box sits in view', async ({ electronApp, window, harness }) => {
   test.setTimeout(120_000);
   const windowId = await chromeWindowId(electronApp);
   const { doc, handle } = await typedDataWaiting({ electronApp, window, harness, windowId });
-  // A stylesheet rule that clips the warning to its first line: the second
-  // hash is laid out, but cut off.
+  // Only the first hash's row clips, to 20 px: its value is laid out, and
+  // cut off by that row; the second row and the explanation stay in flow.
   await doc.evaluate(() => {
     const sheet = [...document.styleSheets].find((s) => String(s.href).endsWith('/approvals.css'));
-    sheet.insertRule('#hash-only { max-height: 24px; overflow: hidden; }', sheet.cssRules.length);
+    sheet.insertRule('#hash-only div.hash-only-row:first-of-type { max-height: 20px; overflow: hidden; }', sheet.cssRules.length);
   });
   await presentWarning(electronApp, windowId, handle);
   await expect(doc.locator('#hash-only')).toBeVisible();
   await doc.waitForTimeout(2000);
+  const placed = await doc.evaluate(() => {
+    const footerTop = document.getElementById('approve').parentElement.getBoundingClientRect().top;
+    const row = document.querySelector('#hash-only div.hash-only-row').getBoundingClientRect();
+    const caution = document.querySelector('#hash-only .hash-only-caution').getBoundingClientRect();
+    const values = [...document.querySelectorAll('#hash-only .mono')].map((el) => el.getBoundingClientRect());
+    const inView = (b) => b.height > 0 && b.top >= 0 && b.bottom <= footerTop;
+    return { overflows: values[0].bottom > row.bottom + 0.5, inView: [caution, ...values].every(inView) };
+  });
+  // The first value runs past its row; every box is otherwise in view.
+  expect(placed).toEqual({ overflows: true, inView: true });
   expect(await electronApp.evaluate(() => globalThis.__docHashOnly.shown)).toBeNull();
   await electronApp.evaluate(() => globalThis.__docHashOnly.end());
   await expect.poll(() => electronApp.evaluate(() => globalThis.__docHashOnly.shown)).toBe(false);

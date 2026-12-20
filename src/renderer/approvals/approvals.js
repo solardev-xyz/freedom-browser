@@ -181,11 +181,21 @@
   function revealRun(first, last = first) {
     if (!first || !last || first.hidden || last.hidden) return;
     const box = scroller();
-    const below = last.getBoundingClientRect().bottom - (actionsTop() - MARGIN);
+    const room = actionsTop() - viewTop();
+    const height = last.getBoundingClientRect().bottom - first.getBoundingClientRect().top;
+    // Some air above and below where there's room for it; where there's
+    // just room for the run, none.
+    const air = height + MARGIN * 2 <= room ? MARGIN : Math.max(0, Math.floor((room - height) / 2));
+    const below = last.getBoundingClientRect().bottom - (actionsTop() - air);
     if (below > 0) box.scrollTop += below;
-    const above = viewTop() + MARGIN - first.getBoundingClientRect().top;
+    const above = viewTop() + air - first.getBoundingClientRect().top;
     if (above > 0) box.scrollTop -= above;
   }
+
+  // Whether the run from `first` to `last` fits between the line and the
+  // action row at all.
+  const runFits = (first, last) =>
+    last.getBoundingClientRect().bottom - first.getBoundingClientRect().top <= actionsTop() - viewTop();
   const reveal = (node) => revealRun(node, node);
 
   // Whole between the Ledger line and the action row, and inside every
@@ -212,21 +222,27 @@
     const hashes = [...el.hashOnly.querySelectorAll('.mono')];
     return caution && hashes.length === 2 ? [caution, ...hashes] : null;
   };
+  // The whole warning where it fits, explanation included; else what must
+  // show, the caution and both hashes.
   const revealHashOnly = () => {
     const parts = hashOnlyParts();
-    if (parts) revealRun(parts[0], parts[parts.length - 1]);
+    if (!parts) return;
+    if (runFits(el.hashOnly, el.hashOnly)) revealRun(el.hashOnly);
+    else revealRun(parts[0], parts[parts.length - 1]);
   };
 
   /**
    * The warning's caution and both hashes, each whole on screen between the
-   * Ledger line and the action row (the warning has no scroll of its own,
-   * so nothing inside clips them). Its explanation, below them, may run on
-   * under the action row.
+   * Ledger line and the action row, and nothing around them clipping them;
+   * where the whole warning fits there, all of it, its explanation too.
+   * Where it doesn't, the explanation may run on under the action row: the
+   * caution says on its own what the device will and won't show.
    */
   function hashOnlyInView() {
     if (doc.visibilityState !== 'visible' || !laidOut(el.hashOnly)) return false;
     const parts = hashOnlyParts();
-    return Boolean(parts) && parts.every((node) => wholeInView(node));
+    if (!parts || !parts.every((node) => wholeInView(node))) return false;
+    return !runFits(el.hashOnly, el.hashOnly) || wholeInView(el.hashOnly);
   }
 
   // While the warning isn't yet whole on screen (the user scrolls it there,
@@ -234,9 +250,9 @@
   let hashOnlyWatch = null;
   function stopWatchingHashOnly() {
     if (!hashOnlyWatch) return;
-    const { check } = hashOnlyWatch;
+    const { check, resized } = hashOnlyWatch;
     scroller().removeEventListener('scroll', check);
-    root.removeEventListener('resize', check);
+    root.removeEventListener('resize', resized);
     hashOnlyWatch = null;
   }
 
@@ -307,12 +323,18 @@
         // screen; a box laid out off screen, or under the action row, is
         // not shown.
         if (report()) return;
+        // A scroll is the user's: look again. A resize changes the room:
+        // bring the warning back into view first, then look again.
         const check = () => {
           report();
         };
-        hashOnlyWatch = { check };
+        const resized = () => {
+          if (hashOnly?.handle === handle && hashOnly.warning === warning) revealHashOnly();
+          report();
+        };
+        hashOnlyWatch = { check, resized };
         scroller().addEventListener('scroll', check, { passive: true });
-        root.addEventListener('resize', check);
+        root.addEventListener('resize', resized);
       });
     });
   }

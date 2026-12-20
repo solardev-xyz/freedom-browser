@@ -23,12 +23,13 @@
 export const HASH_ONLY_COPY = Object.freeze({
   title: "This Ledger can't show the request's details",
   body:
-    'It will show only two hashes, not what you are signing. Check that they match the ones below, ' +
+    'It will show only two hashes, not what you are signing. Check that they match the hashes shown here, ' +
     'and approve on the Ledger only if you trust this request.',
   domain: 'Domain hash',
   message: 'Message hash',
-  // The one line the approvals panel shows first, over the two hashes.
-  caution: 'Check both hashes on your Ledger',
+  // The one line the approvals panel shows first, over the two hashes:
+  // on its own, it says what the device will and won't show.
+  caution: 'Ledger shows only hashes: check both',
 });
 
 const ID = /^[0-9a-f]{32}$/;
