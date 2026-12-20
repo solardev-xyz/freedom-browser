@@ -213,6 +213,22 @@ function createSafeBoards({
 }) {
   // The Safes whose wallet board is open: one at a time each.
   const walletBoards = new Set();
+  // A SafeTx whose execution failed (`${safeIndex}:${safeTxHash}` -> the
+  // board's error), across boards: the next board for it, a page's or the
+  // wallet's, shows "Try again" instead of executing on opening, so its
+  // held bytes go again only on that choice (Codex round 2 on #1563). Its
+  // proposal's approval executes it once, at its threshold; a retry is the
+  // user's own decision. Dropped once it executes, is discarded or replaced,
+  // or the user chooses to try again.
+  const failedExecutions = new Map();
+  const MAX_FAILED_EXECUTIONS = 64;
+  const failedKey = (safeIndex, safeTxHash) => `${safeIndex}:${String(safeTxHash).toLowerCase()}`;
+  function rememberFailed(safeIndex, safeTxHash, error) {
+    const key = failedKey(safeIndex, safeTxHash);
+    failedExecutions.delete(key);
+    failedExecutions.set(key, error);
+    while (failedExecutions.size > MAX_FAILED_EXECUTIONS) failedExecutions.delete(failedExecutions.keys().next().value);
+  }
 
   async function walletsByIndex() {
     let list;
@@ -460,7 +476,10 @@ function createSafeBoards({
           safeTxHash: bound,
         });
       } catch (err) {
-        if (err?.code === SAFE_DISCARDED) return { outcome: 'gone' };
+        if (err?.code === SAFE_DISCARDED) {
+          failedExecutions.delete(failedKey(safeIndex, bound));
+          return { outcome: 'gone' };
+        }
         if (isVaultLocked(err)) {
           if (!(await unlock('send'))) error = { code: 'locked', message: null };
           return null;
@@ -478,8 +497,10 @@ function createSafeBoards({
           return null;
         }
         error = { code: err?.code === SAFE_NEEDS_FUNDS ? 'needs-funds' : 'failed', message: messageOf(err) };
+        rememberFailed(safeIndex, bound, error);
         return null;
       }
+      failedExecutions.delete(failedKey(safeIndex, bound));
       if (result?.status === 'executed' && typeof result.executed?.hash === 'string') {
         return {
           outcome: 'executed',
@@ -501,6 +522,11 @@ function createSafeBoards({
 
     try {
       let state = await readState();
+      // A SafeTx whose execution failed before, on another board: "Try
+      // again" first, never an execution on opening.
+      if (board !== 'message' && bound !== null && failedExecutions.has(failedKey(safeIndex, bound))) {
+        error = failedExecutions.get(failedKey(safeIndex, bound));
+      }
       // The sweep when a board opens: the free vault signatures.
       if (
         state &&
@@ -582,11 +608,13 @@ function createSafeBoards({
             error = { code: 'failed', message: messageOf(err) };
             continue;
           }
+          failedExecutions.delete(failedKey(safeIndex, bound));
           return { outcome: 'discarded', safeTxHash: bound };
         }
         confirming = false;
         if (choice.action === 'retry') {
           error = null;
+          failedExecutions.delete(failedKey(safeIndex, bound));
           continue;
         }
         if (choice.action === 'send') {

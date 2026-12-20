@@ -446,6 +446,44 @@ describe('a Safe send\'s board, a page\'s or the wallet\'s own', () => {
     expect(env.prompts.every(([windowId, kind]) => windowId === WINDOW && kind === 'wallet.safe_board')).toBe(true);
   });
 
+  // Codex round 2 on #1563: a SafeTx at its threshold whose broadcast
+  // failed, left with Leave, is never executed again by opening a board:
+  // the next board, the wallet's or a page's, shows "Try again" first.
+  test('a failed execution left with Leave: a new board shows "Try again" and executes only on it', async () => {
+    const env = setup();
+    env.state.executeFails.push(coded('Transaction not sent', 'NOT_SENT'));
+    const first = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
+    await flush();
+    // The owner's signature reaches the threshold: executed at once, as its
+    // proposal's approval says, and its broadcast fails.
+    await env.panel.decide(true, { action: 'sign', owner: 5 });
+    expect(env.sends.execute).toHaveBeenCalledTimes(1);
+    expect(env.panel.last().view).toMatchObject({ step: STEPS.RETRY, error: { code: 'failed', message: 'Transaction not sent' } });
+    // Leave.
+    await env.panel.decide(false);
+    expect(await first).toEqual({ outcome: 'parked' });
+
+    // Opened again: "Try again", with nothing executed.
+    const again = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
+    await flush();
+    expect(env.sends.execute).toHaveBeenCalledTimes(1);
+    expect(env.panel.last().view).toMatchObject({ step: STEPS.RETRY, error: { code: 'failed', message: 'Transaction not sent' } });
+    // Left again: still nothing executed.
+    await env.panel.decide(false);
+    expect(await again).toEqual({ outcome: 'parked' });
+    expect(env.sends.execute).toHaveBeenCalledTimes(1);
+
+    // A page's board for the same SafeTx says the same.
+    const page = env.boards.runSendBoard(env.context, { safeIndex: SAFE_INDEX, safeTxHash: HASH_A });
+    await flush();
+    expect(env.sends.execute).toHaveBeenCalledTimes(1);
+    expect(env.panel.last().view.step).toBe(STEPS.RETRY);
+    // "Try again": executed, and the memory of the failure goes with it.
+    await env.panel.decide(true, { action: 'retry' });
+    expect((await page).outcome).toBe('executed');
+    expect(env.sends.execute).toHaveBeenCalledTimes(2);
+  });
+
   test('discard is its own choice, asked again; "keep" goes back to the board; the second press discards', async () => {
     const env = setup();
     const run = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
