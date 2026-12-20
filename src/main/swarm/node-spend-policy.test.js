@@ -253,9 +253,11 @@ describe('an approved buy: each component within its own ceiling', () => {
     // An allowance to anyone but the PostageStamp; a swap paying someone else.
     expect(await policy.screen(await tx.approve(1n, other.address))).toEqual(refused('another contract'));
     expect(await policy.screen(await tx.swap(1n, other.address))).toEqual(refused('pays someone else'));
-    // A deposit to another address than the approved chequebook.
-    policy.open(8, buyBudget({ wallet: other.address }));
-    expect(policy.state()).toHaveLength(2);
+    // A deposit to another address than the approved chequebook is refused, and counts nothing.
+    policy.close(7);
+    policy.open(8, buyBudget());
+    expect(await policy.screen(await tx.transfer(10n ** 12n, other.address))).toEqual(refused('goes somewhere else'));
+    expect(policy.state().find((entry) => entry.opId === 8).spent.depositPlur).toBe(0n);
   });
 
   test('the network fees count against the approved reserve', async () => {

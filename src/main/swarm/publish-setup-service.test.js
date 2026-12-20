@@ -67,7 +67,8 @@ function quoteBody(overrides = {}) {
     walletAddress: WALLET,
     walletBzzPlur: '0',
     walletXdaiWei: '0',
-    bzzToAcquirePlur: '78866000000000',
+    // Ant v0.5.81: the plan's price plus the settlement deposit, less the wallet's xBZZ (none).
+    bzzToAcquirePlur: '78866277376000',
     swapInputWei: '432000000000000000',
     gasReserveWei: '15000000000000000',
     xdaiRequiredWei: '447000000000000000',
@@ -2248,7 +2249,10 @@ describe('extend and deposit', () => {
     const open = jest.fn();
     const { service, api } = setup({ spendPolicy: { open, close: jest.fn(), spent: jest.fn(() => null) } });
     ownBatch(api, 21);
-    api.getStorageQuote.mockResolvedValue(ok(quoteBody({ sufficientFunds: true })));
+    // Priced at the batch's depth, as Ant prices a top-up: per chunk times 2^21.
+    api.getStorageQuote.mockResolvedValue(
+      ok(quoteBody({ depth: 21, planCostPlur: (65676000n * 2n ** 21n).toString(), settlementDepositPlur: '0', bzzToAcquirePlur: (65676000n * 2n ** 21n).toString(), sufficientFunds: true }))
+    );
     service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 });
     await settle();
     expect(open).toHaveBeenCalled();
@@ -3448,9 +3452,10 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     api.getHealth.mockResolvedValue(ok({ status: 'ok', chainReady: true, version: 'antd/0.5.79' }));
     api.getNode.mockResolvedValue(ok({ beeMode: 'light', settlement: { supported: true, swapSwitch: true } }));
     api.getSettlementDeposit.mockResolvedValue(
-      ok(depositBody({ needsTopUp: false, shortfallPlur: '0', walletXdaiWei: '900000000000000000', swapInputWei: '0', xdaiRequiredWei: '15000000000000000' }))
+      // Ant v0.5.79 at its target with a full book: wallet-only funding, every pricing field zero.
+      ok(depositBody({ needsTopUp: false, shortfallPlur: '0', walletXdaiWei: '900000000000000000', bzzToAcquirePlur: '0', swapInputWei: '0', gasReserveWei: '0', xdaiRequiredWei: '0', xdaiToSendWei: '0', sufficientFunds: true }))
     );
-    service.arm({ kind: 'deposit', amountPlur: '1000000000000000', walletXdaiWei: '900000000000000000' }, { sender: CHROME });
+    service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
     await settle();
     expect(service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringContaining('Ant 0.5.80 or newer') });
     api.getStorageQuote.mockResolvedValue(ok(funded()));

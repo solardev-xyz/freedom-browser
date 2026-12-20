@@ -730,7 +730,7 @@ describe('a write whose deadline passes before it was dialled', () => {
           walletAddress: wallet,
           walletBzzPlur: '0',
           walletXdaiWei: '447000000000000000',
-          bzzToAcquirePlur: '78866000000000',
+          bzzToAcquirePlur: '78866277376000',
           swapInputWei: '432000000000000000',
           gasReserveWei: '15000000000000000',
           xdaiRequiredWei: '447000000000000000',
