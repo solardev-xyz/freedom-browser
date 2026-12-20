@@ -5,13 +5,16 @@
 // `wireRealService` replaces the harness's setup IPC handlers with the real
 // service (`globalThis.__publishSetup`) probing it. Dispose both in the
 // spec's afterEach (`__publishSetup.dispose()`, `__fakeAnt.server.close()`).
+// A buy (`POST /v0/storage/buy`) is recorded in `state.buys` and lists its
+// batch as usable; `state.funded` makes the quotes say the wallet holds
+// enough.
 
 const WALLET = '0x' + 'cd'.repeat(20);
 
 async function startFakeAnt(electronApp) {
   return electronApp.evaluate(async (_e, wallet) => {
     const http = process.mainModule.require('http');
-    const state = { stamps: [], health: { status: 'ok', chainReady: true } };
+    const state = { stamps: [], health: { status: 'ok', chainReady: true }, funded: false, buys: [] };
     const quote = (depth, days) => ({
       depth,
       days,
@@ -20,13 +23,13 @@ async function startFakeAnt(electronApp) {
       settlementDepositPlur: '0',
       walletAddress: wallet,
       walletBzzPlur: '0',
-      walletXdaiWei: '0',
+      walletXdaiWei: state.funded ? '447000000000000000' : '0',
       bzzToAcquirePlur: '68866000000000',
       swapInputWei: '432000000000000000',
       gasReserveWei: '15000000000000000',
       xdaiRequiredWei: '447000000000000000',
-      xdaiToSendWei: '447000000000000000',
-      sufficientFunds: false,
+      xdaiToSendWei: state.funded ? '0' : '447000000000000000',
+      sufficientFunds: state.funded,
     });
     const server = http.createServer((req, res) => {
       const url = new URL(req.url, 'http://127.0.0.1');
@@ -50,6 +53,12 @@ async function startFakeAnt(electronApp) {
             200,
             quote(Number(url.searchParams.get('depth')), Number(url.searchParams.get('days')))
           );
+        case 'POST /v0/storage/buy': {
+          const batchID = 'ee'.repeat(32);
+          state.buys.push(Object.fromEntries(url.searchParams));
+          state.stamps = [{ batchID, usable: true, utilization: 0, depth: 20, bucketDepth: 16, amount: '65676000', batchTTL: 2_592_000 }];
+          return send(201, { batchID });
+        }
         case 'GET /v0/settlement/deposit':
           // An Ant with the storage routes; no chequebook yet.
           return send(200, {
@@ -106,6 +115,9 @@ async function wireRealService(electronApp, { txCount = 7 } = {}) {
       return setup.getState();
     });
     replace('swarm:setup-get-plans', () => setup.getPlans());
+    // The window that chose a purchase approves it in its approvals panel.
+    replace('swarm:setup-arm', (event, request) => setup.arm(request, { sender: event.sender }));
+    replace('swarm:setup-cancel', (_e, opId) => setup.cancel(Number.isInteger(opId) ? opId : null));
     for (const win of BrowserWindow.getAllWindows()) {
       win.webContents.send('ant:statusUpdate', { status: 'running' });
     }

@@ -7,11 +7,13 @@
 // renderer. The second runs
 // the real main-process services against a fake antd serving #126's routes
 // (`GET /node`'s `settlement`, `PUT /v0/settlement/swap`,
-// `POST /v0/settlement/deposit?amount=`). Set CREDIT_SHOTS_DIR to keep a
-// screenshot of every state in both themes.
+// `POST /v0/settlement/deposit?amount=`). A top-up asks the approvals panel
+// before the node pays anything (publish-setup-service.js). Set
+// CREDIT_SHOTS_DIR to keep a screenshot of every state in both themes.
 
 const path = require('path');
 const { test, expect } = require('./fixtures');
+const { approvalsPage, approvalsState, chromeWindowId, decideInPanel } = require('./approvals-fixtures');
 
 const CHEQUEBOOK = '0x' + 'ab'.repeat(20);
 const XBZZ = 10n ** 16n;
@@ -557,7 +559,8 @@ async function wireRealServices(electronApp) {
       setup.watch(`fake:${surface}`, on === true);
       return setup.getState();
     });
-    replace('swarm:setup-arm', (_e, request) => setup.arm(request));
+    // The window that chose it approves what it spends, in its approvals panel.
+    replace('swarm:setup-arm', (event, request) => setup.arm(request, { sender: event.sender }));
     replace('swarm:setup-cancel', (_e, opId) => setup.cancel(Number.isInteger(opId) ? opId : null));
     for (const win of BrowserWindow.getAllWindows()) {
       win.webContents.send('ant:statusUpdate', { status: 'running' });
@@ -663,6 +666,17 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
 
     await window.click('#chequebook-deposit-btn');
 
+    // The approvals panel asks first, with main's record of the top-up; the
+    // node is told nothing until it is approved there.
+    const panel = await approvalsPage(electronApp);
+    await expect(panel.locator('#heading')).toHaveText('Top Up Deposit', { timeout: 15_000 });
+    await expect(panel.locator('#body')).toContainText('0.25 xBZZ');
+    await expect(panel.locator('#body')).toContainText('Up to 0.055 xDAI, plus the network fee');
+    await expect(window.locator('#publish-executing-title')).toHaveText('Approve the Purchase');
+    expect((await fakeAnt(electronApp)).deposits).toEqual([]);
+    await shoot(window, 'deposit-amount-approving');
+    await decideInPanel(electronApp, { heading: 'Top Up Deposit', panel });
+
     await expect(window.locator('#publish-pay-label')).toHaveText(
       'Add 0.25 xBZZ to the chequebook deposit'
     );
@@ -684,7 +698,28 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
       caps: ['55000000000000000', '55000000000000000'],
       depositPlur: '2510000000000000',
     });
+    // The same price as approved: not asked again.
+    const id = await chromeWindowId(electronApp);
+    expect((await approvalsState(electronApp))[id]?.shown ?? null).toBeNull();
     await shoot(window, 'deposit-amount-done');
+  });
+
+  test('rejected in the approvals panel: the node deposits nothing, and the top-up is dropped', async ({
+    electronApp,
+    window,
+  }) => {
+    await openOnFakeAnt(electronApp, window, {
+      walletXdaiWei: '90000000000000000',
+      xdai: '0.09',
+    });
+    await window.click('#swarm-credit-topup');
+    await expect(window.locator('#chequebook-deposit-btn')).toHaveText('Top Up 0.1 xBZZ');
+    await window.click('#chequebook-deposit-btn');
+    await decideInPanel(electronApp, { heading: 'Top Up Deposit', approve: false });
+    await expect
+      .poll(() => electronApp.evaluate(() => globalThis.__realServices.setup.getState().operation))
+      .toBeNull();
+    expect((await fakeAnt(electronApp)).deposits).toEqual([]);
   });
 
   test('a node wallet holding xDAI: the screen says it is spent first, and only that much is', async ({
