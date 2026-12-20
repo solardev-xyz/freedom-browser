@@ -289,11 +289,18 @@ function isAnnouncedMainProcessDial(details, method) {
   return isMainProcessAntDial(details.url, method);
 }
 
+const CHROME_READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
 function isAllowedInitiator(details) {
   const method = String(details?.method || 'GET').toUpperCase();
   if (details?.resourceType === 'mainFrame' && method === 'GET') return true;
   if (isAnnouncedMainProcessDial(details, method)) return true;
   if (!isTopFrame(details)) return false;
+  // The chrome and Freedom's internal pages only read the node: anything
+  // that changes it, or spends from its wallet, goes through main (the
+  // storage setup asks in the approvals panel). Reads only, then, as
+  // defence in depth should one of them ever run code it should not.
+  if (!CHROME_READ_METHODS.has(method)) return false;
   const frameUrl = frameUrlOf(details);
   const type = webContentsType(details);
   if (type === 'webview' && internalPageFileForUrl(frameUrl)) return true;

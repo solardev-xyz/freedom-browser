@@ -117,6 +117,11 @@ describe('what stays allowed', () => {
     ).toBeNull();
   });
 
+  test.each(['POST', 'PUT', 'PATCH', 'DELETE'])('but no %s from the chrome or an internal page: they read only', (method) => {
+    expect(guardAntApiRequest(req({ method, frame: topFrame(chromeUrl), webContents: browserWindow }))).toEqual({ cancel: true });
+    expect(guardAntApiRequest(req({ method, frame: topFrame(settingsUrl), webContents: webview }))).toEqual({ cancel: true });
+  });
+
   test('requests that are not to the node pass untouched', () => {
     expect(guardAntApiRequest(req({ url: 'https://example.com/stamps' }))).toBeNull();
     expect(guardAntApiRequest(req({ url: 'http://127.0.0.1:8080/x' }))).toBeNull();
