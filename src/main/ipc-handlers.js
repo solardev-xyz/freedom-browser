@@ -7,13 +7,13 @@ const execFileAsync = promisify(execFile);
 const {
   ipcMain,
   app,
-  dialog,
   clipboard,
   nativeImage,
   webContents,
   ClipboardItem,
   session,
 } = require('electron');
+const nativeDialogs = require('./windows/native-dialogs');
 const { URL } = require('url');
 const path = require('path');
 const { activeBzzBases } = require('./state');
@@ -1120,7 +1120,7 @@ function registerBaseIpcHandlers(callbacks = {}) {
       }
 
       const win = event.sender.getOwnerBrowserWindow();
-      const result = await dialog.showSaveDialog(win, {
+      const result = await nativeDialogs.showSaveDialog(win, {
         defaultPath: defaultName,
         filters: [
           { name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'] },

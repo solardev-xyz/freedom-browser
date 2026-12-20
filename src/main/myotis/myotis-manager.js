@@ -903,7 +903,7 @@ async function repairSyncData(event, chainId = 1) {
       instance.recoveryPromise || instance.repairPrompt) return publicStatus(chainId);
   instance.repairPrompt = true;
   try {
-    const { response } = await require('electron').dialog.showMessageBox(win, {
+    const { response } = await require('../windows/native-dialogs').showMessageBox(win, {
       type: 'question', title: 'Repair sync data',
       message: `Start ${instance.displayName} sync again with fresh local data?`,
       detail: 'Your old sync data will be kept. Wallets and settings are not affected. Checkpoint verification remains required. Repair cannot proceed if another node may still be using the data.',
@@ -931,8 +931,8 @@ async function recoveryHelp(event, chainId = 1) {
   if (!guidance) return;
   // Deliberately bounded: no paths, profile identifiers, wallet data or logs.
   const details = `Myotis ${MYOTIS_VERSION} / ABI 32\nNetwork: ${status.displayName}\nPlatform: ${process.platform}-${process.arch}\nFailure: ${reason}\nAddon found: ${status.available}\nCheckpoint verification: required`;
-  const { dialog, clipboard } = require('electron');
-  const { response } = await dialog.showMessageBox(win, {
+  const { clipboard } = require('electron');
+  const { response } = await require('../windows/native-dialogs').showMessageBox(win, {
     type: 'info', title: `${status.displayName} sync help`, message: 'Help with sync recovery',
     detail: `${guidance}\n\n${details}\n\nCopy support details and share them at github.com/solardev-xyz/freedom-browser/issues. Nothing is sent automatically.`,
     buttons: ['Close', 'Copy support details'], defaultId: 0, cancelId: 0, noLink: true,

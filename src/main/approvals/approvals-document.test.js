@@ -8,6 +8,7 @@ const { EventEmitter } = require('events');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const approvals = require('./approvals-document');
+const nativeDialogs = require('../windows/native-dialogs');
 const { createPageDocuments } = require('../page/page-documents');
 const { createPageRequests } = require('../page/page-requests');
 const { createWalletApprovals, REJECTED, LIMITED } = require('./wallet-approvals');
@@ -2076,6 +2077,77 @@ describe("the hash-only warning in a Ledger's waiting state (Q23, LDG-3's PR 11)
     expect(env.docs.state()[1].hashOnly).toBeNull();
     answer({ ok: true });
     await decided;
+  });
+
+  describe('something over the panel, which its page cannot see: the phone panel at its place, or a native dialog over its window', () => {
+    beforeEach(() => nativeDialogs.resetForTests());
+
+    test('the phone panel over it: the report is turned down; once it goes, the warning is sent again as a new one, and only that report counts', async () => {
+      const { env, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
+      const life = new AbortController();
+      const shown = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life.signal);
+      const [first] = warningsSent(contents);
+      env.docs.rearm(1, true);
+      expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toEqual({
+        ok: false,
+        reason: 'covered',
+      });
+      expect(await settled(shown)).toBe('pending');
+      expect(warningsSent(contents)).toHaveLength(1);
+      env.docs.rearm(1, false);
+      const again = warningsSent(contents).at(-1);
+      expect(again).toEqual({ handle: HANDLE, warning: first.warning + 1, domainSeparator: DOMAIN, structHash: STRUCT });
+      expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toEqual({
+        ok: false,
+        reason: 'not-shown',
+      });
+      expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: again.warning })).toEqual({ ok: true });
+      expect(await shown).toBe(true);
+      life.abort();
+      answer({ ok: true });
+      await decided;
+    });
+
+    test("a native dialog over its window: the same, sent again once the last closes; another window's changes nothing; after the wait, nothing", async () => {
+      const { env, contents, decided, answer } = waitingOn(prompt(HANDLE, ledgerView));
+      const life = new AbortController();
+      const shown = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life.signal);
+      const [first] = warningsSent(contents);
+      const other = nativeDialogs.cover(2);
+      expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: first.warning })).toEqual({ ok: true });
+      expect(await shown).toBe(true);
+      other();
+      life.abort();
+
+      const life2 = new AbortController();
+      const shown2 = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life2.signal);
+      const second = warningsSent(contents).at(-1);
+      const release = nativeDialogs.cover(1);
+      expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: second.warning })).toEqual({
+        ok: false,
+        reason: 'covered',
+      });
+      release();
+      const again = warningsSent(contents).at(-1);
+      expect(again).toEqual({ handle: HANDLE, warning: second.warning + 1, domainSeparator: DOMAIN, structHash: STRUCT });
+      expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: again.warning })).toEqual({ ok: true });
+      expect(await shown2).toBe(true);
+      life2.abort();
+
+      // Turned down, then the wait over: a dialog closing after sends nothing.
+      const life3 = new AbortController();
+      const shown3 = env.docs.presentHashOnly(1, { handle: HANDLE }, HASHES, life3.signal);
+      const third = warningsSent(contents).at(-1);
+      const late = nativeDialogs.cover(1);
+      expect(env.docs.hashOnlyShown(eventFrom(contents), { handle: HANDLE, warning: third.warning })).toMatchObject({ ok: false });
+      life3.abort();
+      expect(await shown3).toBe(false);
+      const count = warningsSent(contents).length;
+      late();
+      expect(warningsSent(contents)).toHaveLength(count);
+      answer({ ok: true });
+      await decided;
+    });
   });
 
   test("a prompt's approve is no board's: a target naming an owner never matches it", async () => {

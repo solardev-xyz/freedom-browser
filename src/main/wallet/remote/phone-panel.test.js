@@ -161,7 +161,7 @@ function setup({ relays = [...SIGNALING_RELAYS] } = {}) {
     chromeWindowOf: (contents) => (contents?.id >= 500 && contents.id < 600 ? contents.id - 500 : null),
     themeSetting: () => 'dark',
     onGone: (record, reason) => gone.push([record.windowId, reason]),
-    onCoverChange: (windowId) => covers.push(windowId),
+    onCoverChange: (windowId, covering) => covers.push([windowId, covering]),
     onTrace: (entry) => trace.push(entry),
     log: { warn: () => {} },
   });
@@ -351,10 +351,18 @@ describe("the Ledger line: a wallet send's Cancel while a code covers the sideba
     env.panels.setShown(record, 'job-1');
     env.panels.setShown(record, 'job-2');
     env.panels.setShown(record, null);
-    expect(env.covers).toEqual([1, 1]);
+    expect(env.covers).toEqual([
+      [1, true],
+      [1, false],
+    ]);
     env.panels.setShown(record, 'job-3');
     record.contents.emit('render-process-gone', {}, { reason: 'crashed' });
-    expect(env.covers).toEqual([1, 1, 1, 1]);
+    expect(env.covers).toEqual([
+      [1, true],
+      [1, false],
+      [1, true],
+      [1, false],
+    ]);
   });
 });
 

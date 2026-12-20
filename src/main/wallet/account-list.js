@@ -40,7 +40,8 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { app, dialog } = require('electron');
+const { app } = require('electron');
+const nativeDialogs = require('../windows/native-dialogs');
 const { getAddress } = require('ethers');
 
 const {
@@ -133,8 +134,8 @@ async function exportAccountList(win) {
     filters: FILE_FILTERS,
   };
   const result = win
-    ? await dialog.showSaveDialog(win, options)
-    : await dialog.showSaveDialog(options);
+    ? await nativeDialogs.showSaveDialog(win, options)
+    : await nativeDialogs.showSaveDialog(options);
   if (result.canceled || !result.filePath) {
     return { canceled: true };
   }
@@ -262,8 +263,8 @@ async function openAccountList(win) {
     filters: FILE_FILTERS,
   };
   const result = win
-    ? await dialog.showOpenDialog(win, options)
-    : await dialog.showOpenDialog(options);
+    ? await nativeDialogs.showOpenDialog(win, options)
+    : await nativeDialogs.showOpenDialog(options);
   const filePath = result.filePaths?.[0];
   if (result.canceled || !filePath) {
     return { canceled: true };

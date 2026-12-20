@@ -18,7 +18,8 @@
  * not once per request.
  */
 
-const { app, BrowserWindow, dialog } = require('electron');
+const { app, BrowserWindow } = require('electron');
+const nativeDialogs = require('./windows/native-dialogs');
 const log = require('./logger');
 const { isPrivateWebContents } = require('./private/private-windows');
 
@@ -127,7 +128,7 @@ function handleSelectClientCertificate(event, webContents, url, list, callback) 
 
   let pending;
   try {
-    pending = dialog.showMessageBox(win, {
+    pending = nativeDialogs.showMessageBox(win, {
       type: 'question',
       title: 'Select a certificate',
       message: `${host} is asking for a certificate`,

@@ -77,6 +77,7 @@ const { createDeviceSigning } = require('../../page/page-devices');
 const { createSafeBoards } = require('../../approvals/safe-boards');
 const { LedgerRelay } = require('../../core/ledger-relay');
 const { runInWindow } = require('../../windows/request-window');
+const nativeDialogs = require('../../windows/native-dialogs');
 const {
   createApprovalsDocuments,
   CHANNELS: DOC,
@@ -288,6 +289,110 @@ describe('where the warning shows', () => {
     expect(cancel).toHaveBeenCalledTimes(1);
     await expect(pending).resolves.toBe(false);
     expect(notices(sent).at(-1)).toEqual({ id, closed: true });
+  });
+
+  describe('a native dialog over the window (windows/native-dialogs.js), which the page cannot see', () => {
+    beforeEach(() => nativeDialogs.resetForTests());
+
+    test('open before: nothing is put up until it closes; then the notice, and its report counts', async () => {
+      const release = nativeDialogs.cover(1);
+      const { warnings, sent, chrome } = env();
+      const life = new AbortController();
+      const pending = warnings.present({ windowId: 1, guest: TAB, site: SITE }, { domainSeparator: DOMAIN, structHash: STRUCT, signal: life.signal });
+      await flush();
+      expect(notices(sent)).toEqual([]);
+      release();
+      await flush();
+      const [message] = notices(sent);
+      expect(message).toEqual({ id: '0'.repeat(32), site: SITE, domainSeparator: DOMAIN, structHash: STRUCT });
+      expect(warnings.noticeShown({ sender: chrome }, { id: message.id })).toBe(true);
+      await expect(pending).resolves.toBe(true);
+    });
+
+    test('opened after: its report is turned down; once it closes the notice goes up again, under a new id, and only that fresh report counts', async () => {
+      const { warnings, sent, chrome } = env();
+      const life = new AbortController();
+      let settled = null;
+      warnings
+        .present({ windowId: 1, guest: TAB, site: SITE }, { domainSeparator: DOMAIN, structHash: STRUCT, signal: life.signal })
+        .then((value) => (settled = value));
+      const [{ id: first }] = notices(sent);
+      const release = nativeDialogs.cover(1);
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      await flush();
+      expect(settled).toBeNull();
+      expect(notices(sent)).toHaveLength(1);
+      release();
+      const again = notices(sent).at(-1);
+      expect(again).toEqual({ id: '1'.padStart(32, '0'), site: SITE, domainSeparator: DOMAIN, structHash: STRUCT });
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      expect(warnings.noticeShown({ sender: chrome }, { id: again.id })).toBe(true);
+      await flush();
+      expect(settled).toBe(true);
+      // Its Cancel is the new id's.
+      life.abort();
+      expect(notices(sent).at(-1)).toEqual({ id: again.id, closed: true });
+    });
+
+    test("another window's dialog changes nothing; two over this one: put up again only once the last closes", async () => {
+      const other = nativeDialogs.cover(2);
+      const { warnings, sent, chrome } = env();
+      const life = new AbortController();
+      const pending = warnings.present({ windowId: 1, guest: TAB }, { domainSeparator: DOMAIN, structHash: STRUCT, signal: life.signal });
+      const [{ id }] = notices(sent);
+      const first = nativeDialogs.cover(1);
+      const second = nativeDialogs.cover(1);
+      expect(warnings.noticeShown({ sender: chrome }, { id })).toBe(false);
+      first();
+      other();
+      expect(notices(sent)).toHaveLength(1);
+      second();
+      const again = notices(sent).at(-1);
+      expect(again.id).not.toBe(id);
+      expect(warnings.noticeShown({ sender: chrome }, { id: again.id })).toBe(true);
+      await expect(pending).resolves.toBe(true);
+    });
+
+    test('one with no parent covers every window', async () => {
+      const release = nativeDialogs.cover(null);
+      const { warnings, sent } = env();
+      const life = new AbortController();
+      warnings.present({ windowId: 1, guest: TAB }, { domainSeparator: DOMAIN, structHash: STRUCT, signal: life.signal });
+      await flush();
+      expect(notices(sent)).toEqual([]);
+      release();
+      await flush();
+      expect(notices(sent)).toHaveLength(1);
+      life.abort();
+    });
+
+    test("the relay's wait over first: a dialog that closes after puts nothing up and releases nothing", async () => {
+      const release = nativeDialogs.cover(1);
+      const { warnings, sent } = env();
+      const life = new AbortController();
+      const pending = warnings.present({ windowId: 1, guest: TAB }, { domainSeparator: DOMAIN, structHash: STRUCT, signal: life.signal });
+      life.abort();
+      await expect(pending).resolves.toBe(false);
+      release();
+      await flush();
+      expect(notices(sent)).toEqual([]);
+
+      // Put up, its report turned down, then the wait over: the close sends nothing again.
+      const late = env();
+      const life2 = new AbortController();
+      const pending2 = late.warnings.present({ windowId: 1, guest: TAB }, { domainSeparator: DOMAIN, structHash: STRUCT, signal: life2.signal });
+      const [{ id }] = notices(late.sent);
+      const cover = nativeDialogs.cover(1);
+      expect(late.warnings.noticeShown({ sender: late.chrome }, { id })).toBe(false);
+      life2.abort();
+      await expect(pending2).resolves.toBe(false);
+      cover();
+      expect(notices(late.sent)).toEqual([
+        expect.objectContaining({ id }),
+        { id, closed: true },
+      ]);
+      expect(late.warnings.noticeShown({ sender: late.chrome }, { id })).toBe(false);
+    });
   });
 
   test('no window, no chrome, no signal or bad hashes: false, nothing shown', async () => {

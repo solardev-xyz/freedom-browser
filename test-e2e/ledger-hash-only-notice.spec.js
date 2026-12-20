@@ -267,6 +267,103 @@ test("with a live download card at the smallest window: the shelf's footer lies 
   await expect.poll(() => outcome(electronApp).then((o) => o.cancelled)).toBe(true);
 });
 
+/**
+ * Freedom's own Save Image As… picker over the chrome's window, through the
+ * real handler (`context-menu:save-image`): Electron's `dialog` replaced as
+ * wallet-account-list.spec.js does, with a picker that stays open until the
+ * test closes it. `saving` settles with the handler's answer once it does.
+ */
+async function openSavePicker(electronApp, window) {
+  await electronApp.evaluate(({ dialog }) => {
+    globalThis.__closePicker = null;
+    dialog.showSaveDialog = () =>
+      new Promise((resolve) => {
+        globalThis.__closePicker = () => resolve({ canceled: true, filePath: '' });
+      });
+  });
+  const saving = window.evaluate(() => window.electronAPI.saveImage('https://example.com/cat.png'));
+  await expect.poll(() => electronApp.evaluate(() => typeof globalThis.__closePicker)).toBe('function');
+  // Wrapped: an async function's promise would wait for this one, which
+  // settles only once the picker closes.
+  return { saving };
+}
+
+/** Every `ledger:hash-only-notice-shown` main hears, by the notice id it names. */
+function countReports(electronApp) {
+  return electronApp.evaluate(({ ipcMain }) => {
+    globalThis.__reports = [];
+    ipcMain.prependListener('ledger:hash-only-notice-shown', (_event, payload) => globalThis.__reports.push(payload?.id));
+  });
+}
+
+test("Freedom's own native picker over the window (Save Image As…): nothing put up or counted while it is open; once it closes, one fresh report, and Cancel works", async ({
+  electronApp,
+  window,
+}) => {
+  test.setTimeout(90_000);
+  await window.locator('#address-input').waitFor();
+  await recordChromeAtReport(electronApp);
+  await countReports(electronApp);
+  const { saving } = await openSavePicker(electronApp, window);
+  const started = Date.now();
+  await present(electronApp);
+  const notice = window.locator('[data-test="ledger-hash-only-notice"]');
+  await window.waitForTimeout(1500);
+  // The page can't see the picker: main doesn't put the notice up under it.
+  await expect(notice).toBeHidden();
+  expect((await outcome(electronApp)).shown).toBeNull();
+  expect(await electronApp.evaluate(() => globalThis.__reports)).toEqual([]);
+  await electronApp.evaluate(() => globalThis.__closePicker());
+  await expect(saving).resolves.toEqual({ success: false, canceled: true });
+  await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 - (Date.now() - started) }).toBe(true);
+  expect(Date.now() - started).toBeLessThan(10_000);
+  expect(await electronApp.evaluate(() => globalThis.__reports)).toHaveLength(1);
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__chromeAtReport)).not.toBeNull();
+  const at = await electronApp.evaluate(() => globalThis.__chromeAtReport);
+  expect(at.texts).toEqual([CAUTION, ...DEVICE_HASHES]);
+  expect(at.hits).toEqual([true, true, true, true]);
+  await window.locator('[data-test="ledger-hash-only-cancel"]').click();
+  await expect.poll(() => outcome(electronApp).then((o) => o.cancelled)).toBe(true);
+  await expect(notice).toBeHidden();
+});
+
+test("a report that comes while Freedom's picker is open is turned down; once it closes the notice goes up again, and only that fresh report counts", async ({
+  electronApp,
+  window,
+  harness,
+}) => {
+  test.setTimeout(90_000);
+  const site = `bzz://${'d'.repeat(64)}`;
+  await harness.setContentFixture(`${site}/`, SIGN_PAGE);
+  await openTab(electronApp, window, `${site}/`);
+  // The bookmark dialog first, so the notice, once up, can't report yet.
+  await window.locator('[data-test="add-bookmark-btn"]').click();
+  await window.waitForSelector('#add-bookmark-modal[open]');
+  await countReports(electronApp);
+  const started = Date.now();
+  await present(electronApp);
+  const notice = window.locator('[data-test="ledger-hash-only-notice"]');
+  await expect(notice).toBeVisible();
+  // Then Freedom's picker over the window, and the bookmark dialog closes:
+  // the notice reports, and main turns that report down.
+  const { saving } = await openSavePicker(electronApp, window);
+  await window.keyboard.press('Escape');
+  await expect(window.locator('#add-bookmark-modal')).not.toHaveAttribute('open', '');
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__reports.length)).toBe(1);
+  await window.waitForTimeout(1000);
+  expect((await outcome(electronApp)).shown).toBeNull();
+  // The picker closes: main puts the notice up again under a new id, and
+  // its fresh report is the one that counts.
+  await electronApp.evaluate(() => globalThis.__closePicker());
+  await expect(saving).resolves.toEqual({ success: false, canceled: true });
+  await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 - (Date.now() - started) }).toBe(true);
+  const reports = await electronApp.evaluate(() => globalThis.__reports);
+  expect(reports).toHaveLength(2);
+  expect(reports[1]).not.toBe(reports[0]);
+  await window.locator('[data-test="ledger-hash-only-cancel"]').click();
+  await expect.poll(() => outcome(electronApp).then((o) => o.cancelled)).toBe(true);
+});
+
 test("the chrome's notice with a hash cut off by its row is never reported, though every box sits in the window", async ({
   electronApp,
   window,
@@ -355,6 +452,62 @@ test("while the approvals panel shows a prompt, the chrome's notice keeps left o
   }
   await electronApp.evaluate(() => globalThis.__hashOnly.end());
   await expect(window.locator('[data-test="ledger-hash-only-notice"]')).toBeHidden();
+});
+
+test("at the smallest window with a prompt in the approvals panel: the notice keeps to the 160 px left of the panel's column, and is reported only if its caution, hashes and Cancel all fit there; else main's wait ends false", async ({
+  electronApp,
+  window,
+  harness,
+}) => {
+  test.setTimeout(120_000);
+  const site = `bzz://${'b'.repeat(64)}`;
+  await harness.setContentFixture(`${site}/`, SIGN_PAGE);
+  await electronApp.evaluate(() => {
+    globalThis.__FREEDOM_TEST_PAGE_REQUESTS__.setDispatch(async (context) => {
+      await context.prompt({ kind: 'eth.sign', view: context.params.view });
+      return { result: '0x' };
+    });
+  });
+  const windowId = await chromeWindowId(electronApp);
+  const doc = await approvalsPage(electronApp);
+  const guest = await openTab(electronApp, window, `${site}/`);
+  await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).setSize(480, 360), windowId);
+  await expect.poll(() => window.evaluate(() => window.innerWidth)).toBe(480);
+  await inGuest(electronApp, guest, `window.__ask(${JSON.stringify(LEDGER_VIEW)})`);
+  await expect(doc.locator('#heading')).toHaveText('Sign Message');
+  await expect.poll(() => window.evaluate(() => document.querySelector('.app-body').classList.contains('approvals-panel-shown'))).toBe(true);
+  await recordChromeAtReport(electronApp);
+  await present(electronApp);
+  await expect(window.locator('[data-test="ledger-hash-only-notice"]')).toBeVisible();
+  await window.waitForTimeout(2000);
+  const placed = await window.evaluate(() => {
+    const byId = (id) => document.getElementById(id).getBoundingClientRect();
+    const notice = byId('ledger-hash-only-notice');
+    const content = byId('ledger-hash-only-content');
+    const right = window.innerWidth - 320;
+    const parts = ['ledger-hash-only-caution', 'ledger-hash-only-domain', 'ledger-hash-only-message'].map(byId);
+    const cancel = byId('ledger-hash-only-cancel');
+    const fits =
+      parts.every((b) => b.top >= content.top - 0.5 && b.bottom <= content.bottom + 0.5 && b.right <= right + 0.5) &&
+      cancel.bottom <= window.innerHeight + 0.5 &&
+      cancel.right <= right + 0.5;
+    return { noticeRight: notice.right, right, fits };
+  });
+  // Never under main's panel.
+  expect(placed.noticeRight).toBeLessThanOrEqual(placed.right + 0.5);
+  const { shown } = await outcome(electronApp);
+  if (placed.fits) {
+    expect(shown).toBe(true);
+    const at = await electronApp.evaluate(() => globalThis.__chromeAtReport);
+    expect(at.hits).toEqual([true, true, true, true]);
+  } else {
+    // No room for all of it at once: nothing reported, and main's wait,
+    // the relay's, ends false, so the device never shows the hashes.
+    expect(shown).toBeNull();
+    await electronApp.evaluate(() => globalThis.__hashOnly.end());
+    await expect.poll(() => outcome(electronApp).then((o) => o.shown)).toBe(false);
+  }
+  test.info().annotations.push({ type: 'fits beside the panel at 480 px', description: String(placed.fits) });
 });
 
 test("a Ledger approval's waiting state in the approvals document: the warning, reported once on screen", async ({

@@ -30,9 +30,10 @@
  * It is reported on screen two animation frames after it shows, with the
  * window visible, and only once the caution, both hashes and Cancel are
  * each whole in view and on top: inside the window, clear of that column,
- * not cut off by anything around them that clips, and, at the centre and
- * near each corner, what the window would hit there is the notice's own
- * (`elementFromPoint`: nothing paints over it, and nothing inert). Until
+ * not cut off by anything around them that clips, at the centre and near
+ * each corner what the window would hit there the notice's own
+ * (`elementFromPoint`: nothing paints over it, and nothing inert), and no
+ * open popover or modal dialog overlapping them anywhere. Until
  * then, a resize, a scroll of the notice, the window showing, and any
  * change in the chrome (an overlay, a dialog or a popover coming or going,
  * the panel's column, a transition ending) look again. `{ id, closed: true }`
@@ -155,10 +156,33 @@ function onTop(node) {
   });
 }
 
+// What the top layer holds, over every z-index: an open popover, a modal
+// dialog. Five sample points can miss one that covers part of a hash.
+function topLayer() {
+  try {
+    return [...document.querySelectorAll(':popover-open, dialog:modal')];
+  } catch {
+    return [];
+  }
+}
+
+const overlaps = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+
+/** Nothing in the top layer overlaps it anywhere (the notice's own aside). */
+function clearOfTopLayer(node, layer) {
+  const box = node.getBoundingClientRect();
+  return layer.every(
+    (over) => over.contains(els.notice) || els.notice.contains(over) || !overlaps(over.getBoundingClientRect(), box)
+  );
+}
+
 /** The caution, both hashes and Cancel, each whole in view and on top, in a visible window. */
 function inView() {
   if (document.visibilityState !== 'visible' || !laidOut(els.notice)) return false;
-  return [els.caution, els.domain, els.message, els.cancel].every((node) => wholeInView(node) && onTop(node));
+  const layer = topLayer();
+  return [els.caution, els.domain, els.message, els.cancel].every(
+    (node) => wholeInView(node) && onTop(node) && clearOfTopLayer(node, layer)
+  );
 }
 
 function hide() {

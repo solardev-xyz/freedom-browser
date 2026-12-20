@@ -466,6 +466,8 @@ function defaultChromeWindowOf(contents) {
  * @param {(entry: object) => void} [options.onTrace]
  * @param {(window: object) => boolean} [options.windowShows] whether a
  *   window is visible and not minimized (the hash-only warning's report).
+ * @param {object} [options.dialogs] the native dialogs Freedom has open
+ *   (windows/native-dialogs.js: `covered`, `onUncovered`).
  */
 function createApprovalsDocuments({
   WebContentsView = () => require('electron').WebContentsView,
@@ -485,6 +487,7 @@ function createApprovalsDocuments({
   // `panelGone`): its prompts close, and none opens there again.
   onLost = () => {},
   windowShows = defaultWindowShows,
+  dialogs = require('../windows/native-dialogs'),
   log = console,
 } = {}) {
   const byWindow = new Map(); // window id -> record
@@ -917,12 +920,17 @@ function createApprovalsDocuments({
 
   /**
    * Another of main's views at the panel's place (the phone panel) came on
-   * top of window `windowId`'s panel or went: the prompt shown under it was
-   * out of sight, so main's input delay, and the document's, start again.
+   * top of window `windowId`'s panel (`covering` true) or went (false): the
+   * prompt shown under it was out of sight, so main's input delay, and the
+   * document's, start again. While it covers the panel, the panel's
+   * hash-only warning isn't on screen; once it goes, the panel looks again.
    */
-  function rearm(windowId) {
+  function rearm(windowId, covering = null) {
     const record = byWindow.get(windowId);
-    if (!record?.shown) return false;
+    if (!record) return false;
+    if (typeof covering === 'boolean') record.phoneCovers = covering;
+    if (!record.phoneCovers) lookAgainAtHashOnly(record);
+    if (!record.shown) return false;
     arm(record);
     trace({ kind: 'rearmed', window: windowId, handle: record.shown.handle });
     deliver(record, CHANNELS.MOVED, null);
@@ -1169,6 +1177,10 @@ function createApprovalsDocuments({
       handle: record.waiting.handle,
       target: Object.freeze({ handle: target.handle, ...owner }),
       warning: lastWarning,
+      hashes: Object.freeze({ domainSeparator, structHash }),
+      // A report main turned down because something covered the panel:
+      // asked for again, as a new warning, once nothing does.
+      refused: false,
       settle: null,
     };
     const shown = new Promise((resolve) => {
@@ -1195,6 +1207,33 @@ function createApprovalsDocuments({
     return shown;
   }
 
+  // Something over the panel: the phone panel at its place, or a native
+  // dialog over its window (windows/native-dialogs.js), which the panel's
+  // own page can't see.
+  const panelCovered = (record) =>
+    record.phoneCovers === true || safely(() => dialogs.covered(record.windowId), true);
+
+  // A warning whose report main turned down while the panel was covered:
+  // once nothing covers it, sent again as a new warning, so the panel looks
+  // again (it stops looking once it has reported).
+  function lookAgainAtHashOnly(record) {
+    const entry = record.hashOnly;
+    if (!entry?.refused || !entry.settle || panelCovered(record)) return;
+    entry.refused = false;
+    lastWarning += 1;
+    entry.warning = lastWarning;
+    trace({ kind: 'hash-only-again', window: record.windowId, handle: entry.handle, warning: entry.warning });
+    deliver(record, CHANNELS.HASH_ONLY, { handle: entry.handle, warning: entry.warning, ...entry.hashes });
+  }
+
+  safely(() =>
+    dialogs.onUncovered((windowId) => {
+      for (const record of byWindow.values()) {
+        if (windowId === null || record.windowId === windowId) lookAgainAtHashOnly(record);
+      }
+    })
+  );
+
   // The warning up, taken down: its approval stopped waiting, another took
   // over, or its operation ended.
   function endHashOnly(record) {
@@ -1210,7 +1249,8 @@ function createApprovalsDocuments({
    * `approvals:hash-only-shown { handle, warning }` from a window's own
    * document: the warning main sent last is on screen, while the approval
    * it was sent for still waits (`waitsFor`, every identity its target
-   * named) and the panel and its window show.
+   * named), the panel and its window show, and nothing covers the panel
+   * (`panelCovered`: such a report is turned down, and asked for again).
    */
   function hashOnlyShown(event, payload) {
     const { record, reason } = senderOf(event);
@@ -1230,6 +1270,11 @@ function createApprovalsDocuments({
     if (!record.visible || !safely(() => windowShows(record.window), false)) {
       trace({ kind: 'hash-only-hidden', window: record.windowId, handle: entry.handle });
       return { ok: false, reason: 'hidden' };
+    }
+    if (panelCovered(record)) {
+      entry.refused = true;
+      trace({ kind: 'hash-only-covered', window: record.windowId, handle: entry.handle });
+      return { ok: false, reason: 'covered' };
     }
     trace({ kind: 'hash-only-shown', window: record.windowId, handle: entry.handle, warning: entry.warning });
     entry.report();

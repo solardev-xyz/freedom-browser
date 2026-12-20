@@ -58,6 +58,10 @@ function element() {
     getBoundingClientRect() {
       return this.box;
     },
+    contains(other) {
+      for (let at = other; at; at = at.parentElement) if (at === this) return true;
+      return false;
+    },
   };
 }
 
@@ -101,12 +105,7 @@ async function load() {
     const part = PARTS.map((id) => els[id]).find((node) => within(node.box, x, y));
     return part ?? (within(notice.box, x, y) ? notice : body);
   };
-  for (const node of [...Object.values(els), body, appBody]) {
-    node.contains = function contains(other) {
-      for (let at = other; at; at = at.parentElement) if (at === this) return true;
-      return false;
-    };
-  }
+  const layered = [];
   const frames = [];
   let listener = null;
   const winListeners = {};
@@ -124,6 +123,8 @@ async function load() {
     body,
     visibilityState: 'visible',
     elementFromPoint,
+    // The top layer: what the test opens there (`layer`).
+    querySelectorAll: (selector) => (selector === ':popover-open, dialog:modal' ? [...layered] : []),
     addEventListener: (type, fn) => {
       docListeners[type] = fn;
     },
@@ -166,6 +167,10 @@ async function load() {
     panel: (shown) => (shown ? classes.add('approvals-panel-shown') : classes.delete('approvals-panel-shown')),
     cover: (fn) => {
       cover = fn;
+    },
+    layer: (node) => {
+      layered.length = 0;
+      if (node) layered.push(node);
     },
     winListeners,
     docListeners,
@@ -293,6 +298,22 @@ describe('the notice over a tab', () => {
     shelf.cover(null);
     shelf.docListeners.transitionend();
     expect(shelf.api.hashOnlyNoticeShown).toHaveBeenCalledWith(ID);
+  });
+
+  test('an open popover over part of a hash, missing every sample point, is not reported; once it closes, it is', async () => {
+    const { api, paint, send, layer, docListeners } = await load();
+    // Over the middle of the second hash's second line: not its centre, nor
+    // any corner.
+    const menu = element();
+    menu.box = rect(115, 8, 150, 100);
+    layer(menu);
+    send(NOTICE);
+    paint();
+    paint();
+    expect(api.hashOnlyNoticeShown).not.toHaveBeenCalled();
+    layer(null);
+    docListeners.toggle();
+    expect(api.hashOnlyNoticeShown).toHaveBeenCalledWith(ID);
   });
 
   test('Cancel out of the window is not reported', async () => {

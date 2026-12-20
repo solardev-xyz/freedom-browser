@@ -51,8 +51,9 @@
  *   before it is authorized (x402/sign-flow.js).
  * - **When the panel comes on top of the approvals panel or goes** (shown,
  *   hidden, or removed with its renderer), the approvals panel's input
- *   delay starts again (`onCoverChange`), since its prompt was out of
- *   sight.
+ *   delay starts again (`onCoverChange(windowId, covering)`), since its
+ *   prompt was out of sight; while it covers the panel, the panel's
+ *   hash-only warning doesn't count as on screen.
  * - **Lifecycle:** messages wait until the document says it is ready
  *   (`phone:ready`). When the window closes or the panel's renderer goes,
  *   the panel is dropped and `onGone` ends its jobs at once (bridge.js
@@ -363,7 +364,7 @@ function createPhonePanels({
       record.visible = true;
       safely(() => record.view.setVisible(true));
       tellChrome(record);
-      safely(() => onCoverChange(record.windowId));
+      safely(() => onCoverChange(record.windowId, true));
     }
   }
 
@@ -374,7 +375,7 @@ function createPhonePanels({
     if (safely(() => record.contents.isFocused(), false)) safely(() => record.window.webContents.focus());
     safely(() => record.view.setVisible(false));
     tellChrome(record);
-    safely(() => onCoverChange(record.windowId));
+    safely(() => onCoverChange(record.windowId, false));
   }
 
   /**
@@ -462,7 +463,7 @@ function createPhonePanels({
     if (record.visible) {
       record.visible = false;
       tellChrome(record);
-      safely(() => onCoverChange(record.windowId));
+      safely(() => onCoverChange(record.windowId, false));
     }
     safely(() => {
       if (!record.contents.isDestroyed()) record.contents.close();
@@ -643,7 +644,8 @@ function getPhonePanels() {
     shared = createPhonePanels({
       themeSetting: () => require('../../settings-store').loadSettings().theme,
       onGone: (record, reason) => require('./bridge').endPanelJobs(record, reason),
-      onCoverChange: (windowId) => require('../../approvals/approvals-document').getApprovalsDocuments().rearm(windowId),
+      onCoverChange: (windowId, covering) =>
+        require('../../approvals/approvals-document').getApprovalsDocuments().rearm(windowId, covering),
       onTrace: (entry) => sharedHooks.onTrace?.(entry),
       log: require('../../logger'),
     });

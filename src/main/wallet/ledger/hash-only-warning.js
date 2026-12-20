@@ -34,10 +34,17 @@
  *   approve the Agent's sheet gave. It stays until the operation ends.
  *
  * **"On screen"** (point 12): the surface reports after two
- * `requestAnimationFrame`s, with its document visible and the warning laid
- * out, and main counts a report only from that window's own document or
- * chrome, for the warning it sent last, while the window is visible and
- * not minimized.
+ * `requestAnimationFrame`s, with its document visible and the warning's
+ * parts whole in view and on top there, and main counts a report only from
+ * that window's own document or chrome, for the warning it sent last,
+ * while the window is visible and not minimized, and while no native
+ * dialog Freedom opened covers it (windows/native-dialogs.js), which the
+ * page can't see. A warning for a window a dialog covers waits to be put
+ * up until it closes; a report that comes while one covers it is turned
+ * down, and once the last one closes main sends the warning again, under
+ * a new id, for a fresh report: the surface stops looking once it has
+ * reported, so it would never send another. All within the relay's wait:
+ * when that ends, nothing is put up or counted.
  *
  * **The target** is read where the request starts, as `request-window.js`
  * reads the window: each entry point runs its work inside
@@ -165,6 +172,8 @@ function defaultFocusedWindowId() {
  * @param {() => number|null} [deps.focusedWindowId] the focused chrome window
  * @param {(contents: object) => number|null} [deps.windowOfSender] a chrome sender's window
  * @param {() => string} [deps.randomId] a notice's id
+ * @param {object} [deps.dialogs] the native dialogs Freedom has open
+ *   (windows/native-dialogs.js: `covered`, `whenUncovered`, `onUncovered`)
  */
 function createHashOnlyWarnings({
   documents = () => require('../../approvals/approvals-document').getApprovalsDocuments(),
@@ -173,11 +182,14 @@ function createHashOnlyWarnings({
   focusedWindowId = defaultFocusedWindowId,
   windowOfSender = chromeWindowIdOf,
   randomId = () => crypto.randomBytes(16).toString('hex'),
+  dialogs = require('../../windows/native-dialogs'),
   log = console,
 } = {}) {
   // The notices up, by id: one per operation (the core's device lane runs
   // one at a time).
   const notices = new Map();
+
+  const dialogCovers = (windowId) => safely(() => dialogs.covered(windowId), true);
 
   function send(contents, payload) {
     try {
@@ -191,14 +203,17 @@ function createHashOnlyWarnings({
   function presentNotice(windowId, target, { domainSeparator, structHash }, signal, cancel) {
     const contents = safely(() => chromeOf(windowId), null);
     if (!contents) return Promise.resolve(false);
-    const id = randomId();
     return new Promise((resolve) => {
       const notice = {
-        id,
+        id: randomId(),
         windowId,
         contents,
+        message: { site: target.site ?? null, domainSeparator, structHash },
         cancel: typeof cancel === 'function' ? cancel : null,
         reported: false,
+        // A report main turned down because a native dialog covered the
+        // window: put up again, under a new id, once none does.
+        refused: false,
         settle: resolve,
       };
       const settle = (value) => {
@@ -210,26 +225,42 @@ function createHashOnlyWarnings({
         notice.reported = true;
         settle(true);
       };
-      notices.set(id, notice);
-      send(contents, {
-        id,
-        site: target.site ?? null,
-        domainSeparator,
-        structHash,
-      });
+      notice.again = () => {
+        notices.delete(notice.id);
+        notice.id = randomId();
+        notice.refused = false;
+        notices.set(notice.id, notice);
+        send(contents, { id: notice.id, ...notice.message });
+      };
+      notices.set(notice.id, notice);
+      send(contents, { id: notice.id, ...notice.message });
       // Up until the operation ends (the relay's signal: its parent's end,
       // or main giving up on the report).
       signal.addEventListener(
         'abort',
         () => {
-          notices.delete(id);
-          send(contents, { id, closed: true });
+          notices.delete(notice.id);
+          send(contents, { id: notice.id, closed: true });
           settle(false);
         },
         { once: true }
       );
     });
   }
+
+  // The last native dialog over a window closed (`windowId`, or null for a
+  // free-standing one, over any): each notice there whose report was turned
+  // down is put up again, for a fresh report.
+  safely(() =>
+    dialogs.onUncovered((windowId) => {
+      for (const notice of [...notices.values()]) {
+        if (!notice.refused || !notice.settle) continue;
+        if (windowId !== null && notice.windowId !== windowId) continue;
+        if (dialogCovers(notice.windowId)) continue;
+        notice.again();
+      }
+    })
+  );
 
   /**
    * The relay's hook for `target`: the warning up for one request, its two
@@ -247,6 +278,13 @@ function createHashOnlyWarnings({
       return false;
     }
     const hashes = { domainSeparator, structHash };
+    // A native dialog over the window: nothing is put up until it closes
+    // (within the relay's wait).
+    if (dialogCovers(windowId)) {
+      log.info?.('[Ledger] the hash-only warning waits for a dialog over its window to close');
+      if (!(await safely(() => dialogs.whenUncovered(windowId, signal), Promise.resolve(false)))) return false;
+      if (signal.aborted) return false;
+    }
     // Only a target naming its approval's handle can be shown in that
     // approval's waiting state (an owner alone is no approval's identity).
     if (clean.handle) {
@@ -274,6 +312,10 @@ function createHashOnlyWarnings({
     const notice = noticeOf(event, payload);
     if (!notice) return false;
     if (!safely(() => windowShows(notice.windowId), false)) return false;
+    if (dialogCovers(notice.windowId)) {
+      notice.refused = true;
+      return false;
+    }
     notice.report();
     return true;
   }

@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const { app, ipcMain, BrowserWindow, dialog } = require('electron');
+const { app, ipcMain, BrowserWindow } = require('electron');
+const nativeDialogs = require('./windows/native-dialogs');
 const log = require('./logger');
 const IPC = require('../shared/ipc-channels');
 const { success, failure, validateNonEmptyString } = require('./ipc-contract');
@@ -1107,7 +1108,7 @@ async function askPrivateSeed(win, fullRid) {
     const announced = announcesSeeds();
     let answer = null;
     try {
-      answer = await dialog.showMessageBox(win, privateSeedPrompt(fullRid, { announced }));
+      answer = await nativeDialogs.showMessageBox(win, privateSeedPrompt(fullRid, { announced }));
     } catch (err) {
       log.warn('[Radicle] The private-window seed prompt failed:', err?.message || err);
     }
