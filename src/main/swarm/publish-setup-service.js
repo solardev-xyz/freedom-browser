@@ -174,7 +174,9 @@ function withEarlierAttempt(op, message) {
 const LEGACY_NODE_MESSAGE =
   "This Swarm node can't hold a purchase to the price you approve. Freedom buys storage and tops up the deposit only on Ant 0.5.80 or newer.";
 const PAYER_CHANGED_MESSAGE =
-  'The Swarm node or its wallet changed since you approved this purchase, so nothing was sent. Choose it again.';
+  'The Swarm node or its wallet changed since you approved this purchase, so Freedom stopped it.';
+const PAYER_UNREADABLE_MESSAGE =
+  "Freedom couldn't confirm which wallet would pay right before sending, so it stopped.";
 
 /** Whether a node's `/health` version holds a write to the swap cap Freedom passes (Ant v0.5.80+, freedom-hq/ant#332). */
 function supportsCappedSpends(version) {
@@ -1579,8 +1581,12 @@ function createPublishSetupService({
 
   async function askApproval(current, record, next) {
     // Which node this is before anything is asked: one that holds the cap.
+    const epoch = current.fundingEpoch;
     const version = await nodeVersion();
     if (disposed || operation !== current || current.revoked) return;
+    // A payment confirmed while the version was read: this ask's price is
+    // superseded; the read the confirmation started asks instead.
+    if (current.fundingEpoch !== epoch || !QUOTING_PHASES.has(current.phase)) return;
     if (!supportsCappedSpends(version)) {
       failOperation(current, LEGACY_NODE_MESSAGE);
       return;
@@ -1700,12 +1706,14 @@ function createPublishSetupService({
       failOperation(current, LEGACY_NODE_MESSAGE);
       return;
     }
-    if (
-      !payer?.ok ||
-      payerWallet !== current.approval.wallet ||
-      !covers(current.approval, spendRecord(current))
-    ) {
-      failOperation(current, PAYER_CHANGED_MESSAGE);
+    // A failed read is not a changed payer; either way, what an earlier
+    // attempt of this purchase may have spent is said, never "nothing".
+    if (!payer?.ok || !payerWallet) {
+      failOperation(current, withEarlierAttempt(current, PAYER_UNREADABLE_MESSAGE));
+      return;
+    }
+    if (payerWallet !== current.approval.wallet || !covers(current.approval, spendRecord(current))) {
+      failOperation(current, withEarlierAttempt(current, PAYER_CHANGED_MESSAGE));
       return;
     }
     // An extension pays only for the batch the paying node lists now, at the
@@ -1734,7 +1742,7 @@ function createPublishSetupService({
       return;
     }
     if (nodeRun !== checkedRun || (checkedUrl !== undefined && api.currentNodeUrl() !== checkedUrl)) {
-      failOperation(current, PAYER_CHANGED_MESSAGE);
+      failOperation(current, withEarlierAttempt(current, PAYER_CHANGED_MESSAGE));
       return;
     }
     spendPolicy.open(current.id, budgetOf(current, current.approval));
@@ -1750,7 +1758,7 @@ function createPublishSetupService({
       // Stopped before it reached the node: its window closed, or another
       // node answers now than the one checked.
       spendPolicy.pause(current.id);
-      failOperation(current, current.revoked ? ownerGoneMessage(current) : PAYER_CHANGED_MESSAGE);
+      failOperation(current, current.revoked ? ownerGoneMessage(current) : withEarlierAttempt(current, PAYER_CHANGED_MESSAGE));
       return;
     }
     current.dispatched = true;

@@ -3218,7 +3218,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     }
   });
 
-  test('a delayed older quote across a confirmation is never shown or asked about (round 3)', async () => {
+  test('a delayed older quote across a confirmation is never shown or asked about (rounds 3-4)', async () => {
     const panel = deferredPanel();
     const { service, api, getTransactionStatus } = setup({ askSpend: panel.askSpend });
     api.getStorageQuote.mockResolvedValueOnce(ok(quoteBody()));
@@ -3232,15 +3232,83 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     let late;
     api.getStorageQuote.mockReturnValueOnce(new Promise((resolve) => (late = resolve)));
     await jest.advanceTimersByTimeAsync(REQUOTE_MS);
-    // The payment confirms; the fresh read finds the wallet funded and buys.
+    // The payment confirms; the fresh read is held too.
     getTransactionStatus.mockResolvedValue({ status: 'confirmed' });
-    api.getStorageQuote.mockResolvedValue(ok(funded()));
-    listBoughtBatchAsUsable(api);
+    let fresh;
+    api.getStorageQuote.mockReturnValueOnce(new Promise((resolve) => (fresh = resolve)));
     await jest.advanceTimersByTimeAsync(4_000);
+    expect(fresh).toBeDefined();
+    // The older, higher read answers first: no second ask, no stored quote from it.
     late(ok(quoteBody({ swapInputWei: '500000000000000000', xdaiRequiredWei: '515000000000000000', xdaiToSendWei: '515000000000000000' })));
+    await settle();
+    expect(panel.asks).toHaveLength(1);
+    expect(service.getState().operation.quote?.xdaiToSendWei).not.toBe('515000000000000000');
+    // Then the fresh, funded one buys.
+    listBoughtBatchAsUsable(api);
+    fresh(ok(funded()));
     await jest.advanceTimersByTimeAsync(5_000);
     expect(panel.asks).toHaveLength(1);
     expect(service.getState().operation.phase).toBe('done');
+  });
+
+  test('a higher price while a payment is pending asks without "needs more" (round 4)', async () => {
+    const panel = deferredPanel();
+    const { service, api } = setup({ askSpend: panel.askSpend });
+    api.getStorageQuote.mockResolvedValueOnce(ok(quoteBody()));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    panel.asks[0].resolve({ approved: true });
+    await settle();
+    service.trackFundingTx('0x' + 'ab'.repeat(32));
+    api.getStorageQuote.mockResolvedValue(ok(quoteBody({ swapInputWei: '500000000000000000', xdaiRequiredWei: '515000000000000000', xdaiToSendWei: '515000000000000000' })));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(panel.asks).toHaveLength(2);
+    expect(panel.asks[1].request.toSend).toBeNull();
+  });
+
+  test('a version read held across a confirmation never revives the old price in the panel (round 4)', async () => {
+    const panel = deferredPanel();
+    const { service, api, getTransactionStatus } = setup({ askSpend: panel.askSpend });
+    api.getStorageQuote.mockResolvedValueOnce(ok(quoteBody()));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    panel.asks[0].resolve({ approved: true });
+    await settle();
+    service.trackFundingTx('0x' + 'ee'.repeat(32));
+    // A higher, unfunded price needs another approval; its version read is held.
+    let health;
+    api.getHealth.mockReturnValueOnce(new Promise((resolve) => (health = resolve)));
+    api.getStorageQuote.mockResolvedValueOnce(ok(quoteBody({ swapInputWei: '500000000000000000', xdaiRequiredWei: '515000000000000000', xdaiToSendWei: '515000000000000000' })));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(health).toBeDefined();
+    // The payment confirms and the fresh read is held; then the old version read answers.
+    getTransactionStatus.mockResolvedValue({ status: 'confirmed' });
+    let fresh;
+    api.getStorageQuote.mockReturnValueOnce(new Promise((resolve) => (fresh = resolve)));
+    await jest.advanceTimersByTimeAsync(4_000);
+    health(ok({ status: 'ok', chainReady: true, version: 'antd/0.5.81' }));
+    await settle();
+    expect(panel.asks).toHaveLength(1);
+    listBoughtBatchAsUsable(api);
+    fresh(ok(funded()));
+    await jest.advanceTimersByTimeAsync(5_000);
+    expect(panel.asks).toHaveLength(1);
+    expect(service.getState().operation.phase).toBe('done');
+  });
+
+  test('a payer read that fails on a retry after a possible swap says an earlier attempt may have spent (round 4)', async () => {
+    const { service, api } = setup();
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    api.buyStorage.mockResolvedValueOnce(fail(502, 'authorise payment: http: error sending request for url (http://127.0.0.1:1/x)'));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(api.buyStorage).toHaveBeenCalledTimes(1);
+    api.getAddresses.mockResolvedValue(fail(504, 'timed out'));
+    await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS);
+    expect(api.buyStorage).toHaveBeenCalledTimes(1);
+    expect(service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/couldn't confirm which wallet/) });
+    expect(service.getState().operation.error).toMatch(/may already have swapped/);
+    expect(service.getState().operation.error).not.toMatch(/nothing was sent|Nothing was spent/i);
   });
 
   test('a funded quote that runs into a 409 keeps the payment tracked, and its confirmation shows what is missing (round 3)', async () => {

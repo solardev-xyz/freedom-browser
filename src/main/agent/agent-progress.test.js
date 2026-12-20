@@ -1748,3 +1748,18 @@ describe('swarm_storage in a whole turn (round 3 on #1565)', () => {
     expect(outcome.headline).not.toMatch(/Browser actions recorded|checked in the browser/);
   });
 });
+
+describe('a storage change between browser calls (round 4 on #1565)', () => {
+  const { buildAgentOutcome } = require('./agent-progress');
+  test('typing on tab 1, a storage buy, then a snapshot of tab 2 is not a checked result', () => {
+    const outcome = buildAgentOutcome(
+      [
+        { operation: 'browser_type', status: 'succeeded', effect: 'changed', pageId: 'tab_1' },
+        { operation: 'swarm_storage', status: 'succeeded', effect: 'changed', storage: { action: 'buy', state: 'awaiting_funds' } },
+        { operation: 'browser_snapshot', status: 'succeeded', effect: 'observed', pageId: 'tab_2' },
+      ],
+      'completed'
+    );
+    expect(outcome.headline).not.toBe('Result checked in the browser');
+  });
+});

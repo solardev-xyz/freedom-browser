@@ -1408,8 +1408,13 @@ function buildAgentOutcomeFromReceipts(activity, status, error, options = {}) {
         .filter(Boolean)
     ),
   ].slice(0, 20);
+  // The last browser change: a node, storage or publication change has no
+  // page to check (Codex, round 4 on #1565).
   const lastChangeIndex = items.findLastIndex(
-    (item) => item?.status === 'succeeded' && normalizedEffect(item) === ACTIVITY_EFFECTS.CHANGED
+    (item) =>
+      item?.status === 'succeeded' &&
+      normalizedEffect(item) === ACTIVITY_EFFECTS.CHANGED &&
+      !nonBrowserObservations.has(item.operation)
   );
   const changedPageId =
     lastChangeIndex >= 0 ? items[lastChangeIndex]?.pageId || items[lastChangeIndex]?.origin : null;
