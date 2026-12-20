@@ -344,6 +344,8 @@ async function startAntChainBridge({
     active.add(controller);
     let id = null;
     let receiptHash = null;
+    // The spend policy's admission of a broadcast, given back if it fails.
+    let admitted = null;
     let receiptWait = null;
     let method;
     const fail = (code, message, data) =>
@@ -422,6 +424,8 @@ async function startAntChainBridge({
         }
         // Only what the user approved spends the node wallet: refused here,
         // it is never sent, and Ant reports the refusal as an RPC error.
+        // Admitted, it counts at once; a broadcast refused, or one that sent
+        // nothing, gives it back (`verdict.release`).
         let verdict;
         try {
           verdict = screenBroadcast ? await screenBroadcast(transaction) : null;
@@ -434,18 +438,31 @@ async function startAntChainBridge({
           fail(-32003, `Freedom refused the transaction: ${reason}`);
           return;
         }
+        admitted = verdict;
       }
       if (method === 'eth_getTransactionReceipt' && typeof request.params[0] === 'string') {
         receiptHash = request.params[0].toLowerCase();
         receiptWait = receiptAskedAt(receiptHash);
       }
+      let answer;
+      if (method === 'eth_sendRawTransaction') {
+        try {
+          controller.signal.throwIfAborted();
+          answer = await router.broadcastRawTransaction(CHAIN_ID, request.params[0], {
+            signal: controller.signal,
+          });
+        } catch (err) {
+          // Refused by the chain, or never sent: nothing of it went out.
+          try {
+            admitted?.release?.();
+          } catch {
+            // The record keeps it: counting too much never spends more.
+          }
+          throw err;
+        }
+      }
       controller.signal.throwIfAborted();
-      const answer =
-        method === 'eth_sendRawTransaction'
-          ? await router.broadcastRawTransaction(CHAIN_ID, request.params[0], {
-              signal: controller.signal,
-            })
-          : await router.request(CHAIN_ID, method, request.params, {
+      if (method !== 'eth_sendRawTransaction') answer = await router.request(CHAIN_ID, method, request.params, {
               signal: controller.signal,
               // Ant's polling must not queue ahead of wallet/app reads.
               background: true,

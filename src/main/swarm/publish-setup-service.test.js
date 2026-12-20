@@ -3192,23 +3192,30 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(service.getState().operation.error).not.toMatch(/Nothing was spent/);
   });
 
-  test('a chosen 0.001 deposit whose transfer landed, though its write was refused after a refill of the same amount, is reported done once (round 3)', async () => {
-    const spent = new Map();
-    const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null };
-    const { service, api } = setup({ spendPolicy });
-    api.getSettlementDeposit.mockResolvedValue(
-      ok(depositBody({ needsTopUp: false, walletXdaiWei: '900000000000000000', swapInputWei: '0', gasReserveWei: '15000000000000000', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }))
-    );
-    api.topUpSettlementDeposit.mockImplementationOnce(async () => {
-      // The bridge admitted one transfer of exactly the amount, then refused the write's own.
-      spent.set(service.getState().operation.id, { depositPlur: 10_000_000_000_000n });
-      return fail(502, 'deposit into chequebook: deposit transfer: Freedom refused the transaction: Not the deposit that was approved');
-    });
-    service.arm({ kind: 'deposit', amountPlur: '10000000000000' }, { sender: CHROME });
-    await settle();
-    expect(service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true } });
-    await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 2);
-    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+  test('a chosen deposit whose write failed after a transfer of its amount is done only if the deposit grew by it; otherwise unknown (rounds 3-4)', async () => {
+    for (const landed of [true, false]) {
+      const spent = new Map();
+      const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null };
+      const { service, api } = setup({ spendPolicy });
+      const priced = (depositPlur) =>
+        ok(depositBody({ needsTopUp: false, depositPlur, walletBzzPlur: '20000000000000', walletXdaiWei: '900000000000000000', swapInputWei: '0', gasReserveWei: '15000000000000000', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }));
+      api.getSettlementDeposit.mockResolvedValue(priced('0'));
+      api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+        // The bridge let one transfer of exactly the amount out, then refused the write's own.
+        spent.set(service.getState().operation.id, { depositPlur: 10_000_000_000_000n });
+        api.getSettlementDeposit.mockResolvedValue(priced(landed ? '10000000000000' : '0'));
+        return fail(502, 'deposit into chequebook: deposit transfer: Freedom refused the transaction: Not the deposit that was approved');
+      });
+      service.arm({ kind: 'deposit', amountPlur: '10000000000000' }, { sender: CHROME });
+      await settle();
+      if (landed) {
+        expect(service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true } });
+      } else {
+        expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, error: expect.stringMatching(/couldn't confirm/) });
+      }
+      await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 2);
+      expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+    }
   });
 
   test('a delayed older quote across a confirmation is never shown or asked about (round 3)', async () => {

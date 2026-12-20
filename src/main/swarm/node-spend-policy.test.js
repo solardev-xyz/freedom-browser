@@ -59,7 +59,7 @@ const buyBudget = (overrides = {}) => ({
   ...overrides,
 });
 
-const ok = { ok: true };
+const ok = expect.objectContaining({ ok: true });
 const refused = (message) => ({ ok: false, message: expect.stringContaining(message) });
 
 describe('with no approved operation', () => {

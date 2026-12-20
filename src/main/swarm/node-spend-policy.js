@@ -223,6 +223,7 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     const before = operations.get(opId);
     operations.set(opId, {
       ...budget,
+      opId,
       wallet: lower(budget.wallet),
       chequebook: lower(budget.chequebook),
       spent: before?.spent ?? { swapXdaiWei: 0n, gasWei: 0n, storagePlur: 0n, depositPlur: 0n },
@@ -329,7 +330,16 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
         return refuse('A transaction Freedom does not recognise');
     }
     for (const [name, amount] of Object.entries(spend)) op.spent[name] += amount;
-    return ALLOW;
+    // Given back if the broadcast is refused or sends nothing (the bridge
+    // calls it): only what may have gone out stays counted.
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (operations.get(op.opId) !== op) return;
+      for (const [name, amount] of Object.entries(spend)) op.spent[name] -= amount;
+    };
+    return { ok: true, release };
   }
 
   /**
@@ -360,10 +370,20 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
         if (!(await isFactoryChequebook(what.recipient))) return refuse('The refill goes somewhere else');
         // Kept with the profile before it goes out: unrecorded, it isn't sent.
         const since = now() - cap.windowSeconds * 1000;
-        const next = [...loadRefills().filter((entry) => entry.at > since), { at: now(), plur: what.bzzPlur }];
+        const entry = { at: now(), plur: what.bzzPlur };
+        const next = [...loadRefills().filter((recorded) => recorded.at > since), entry];
         if (!saveRefills(next)) return refuse("Freedom couldn't record the refill");
         refills = next;
-        return ALLOW;
+        // A refill whose broadcast is refused, or sends nothing, is taken
+        // off the record again.
+        let released = false;
+        const release = () => {
+          if (released) return;
+          released = true;
+          const kept = (loadRefills() || []).filter((recorded) => recorded !== entry);
+          if (saveRefills(kept)) refills = kept;
+        };
+        return { ok: true, release };
       }
       default:
         return refuse('No purchase was approved');

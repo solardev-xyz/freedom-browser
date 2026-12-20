@@ -159,6 +159,8 @@ const OWNER_GONE_AFTER_WRITE_MESSAGE =
 function ownerGoneMessage(op) {
   return op?.dispatched ? OWNER_GONE_AFTER_WRITE_MESSAGE : OWNER_GONE_MESSAGE;
 }
+const DEPOSIT_UNCONFIRMED_MESSAGE =
+  "Freedom couldn't confirm the top-up: a transfer of that amount may have reached your chequebook. Check its deposit before topping up again.";
 const BATCH_CHANGED_MESSAGE =
   "This storage is no longer one of your Swarm node's batches as it was, so Freedom didn't pay for it.";
 const LIST_UNREADABLE_MESSAGE =
@@ -1769,9 +1771,24 @@ function createPublishSetupService({
     // for the node's lock, took the approved budget, and the write's own
     // transfer was refused. The chequebook holds the amount either way: say
     // so, instead of a failure a retry would deposit again.
+    // Only a confirmed outcome says it was added: the deposit read again
+    // has grown by the amount since the price was read. A transfer that
+    // went out but can't be confirmed is reported as unknown, never as done
+    // and never retried blindly. (The bridge counts only a transfer that
+    // wasn't refused or left unsent.)
     if (current.kind === 'deposit' && current.params.amountPlur && spendPolicy.spent?.(current.id)?.depositPlur === BigInt(current.params.amountPlur)) {
-      log.warn(`[PublishSetup] ${label}: the write failed after a transfer of the chosen amount went out: ${res.message}`);
-      finishOperation(current, { deposit: true });
+      const amount = BigInt(current.params.amountPlur);
+      const after = await api.getSettlementDeposit({ amountPlur: current.params.amountPlur });
+      if (disposed || operation !== current) return;
+      const grown =
+        after?.ok && current.depositBefore != null ? toBigInt(after.data?.depositPlur) - current.depositBefore : null;
+      if (grown !== null && grown >= amount) {
+        log.warn(`[PublishSetup] ${label}: the write failed, but the chequebook holds the chosen amount more: ${res.message}`);
+        finishOperation(current, { deposit: true });
+        return;
+      }
+      log.warn(`[PublishSetup] ${label}: a transfer of the chosen amount went out, unconfirmed: ${res.message}`);
+      failOperation(current, DEPOSIT_UNCONFIRMED_MESSAGE, { uncertain: true });
       return;
     }
     // 409 (another node transaction runs), 503 (chain init) and a funds race
@@ -1935,6 +1952,8 @@ function createPublishSetupService({
       }
       // The deposit's destination, bound by the approval and the chain bridge.
       current.chequebook = isAddress(res.data.chequebook) ? res.data.chequebook.toLowerCase() : null;
+      // What it held when priced: a top-up is confirmed by its growth.
+      current.depositBefore = toBigInt(res.data.depositPlur);
       if (res.data.managed === false) {
         failOperation(
           current,
