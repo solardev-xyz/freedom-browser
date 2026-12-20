@@ -418,3 +418,22 @@ describe('coverage carried forward (round 8 on #1565)', () => {
     expect(await createNodeSpendPolicy({ getRefillCap: () => cap, ethCall: factory(true), refillStore: store(false) }).screen(await tx.transfer(1n))).toEqual(refused("couldn't record"));
   });
 });
+
+describe('settlement scope, carried (round 9 on #1565)', () => {
+  const factory = async () => '0x' + '0'.repeat(63) + '1';
+  const DEP = 10n ** 13n;
+  test('a second part that would pass the cumulative gas is refused; a batch call is refused; nothing passes after close', async () => {
+    const policy = createNodeSpendPolicy({ ethCall: factory });
+    const oneFee = 100_000n * 2_000_000_000n;
+    policy.openSettlement('settle:1', { wallet: node.address, chequebook: CHEQUEBOOK, depositPlur: DEP, gasWei: oneFee * 2n + oneFee / 2n });
+    // A batch payment is never a settlement's (refused on its fee or its kind).
+    expect((await policy.screen(await tx.createBatch())).ok).toBe(false);
+    expect(policy.state()[0].spent.storagePlur).toBe(0n);
+    const first = await signed({ to: CONTRACTS.BZZ, data: erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEP / 2n]), gasLimit: 100_000n, gasPrice: 2_000_000_000n });
+    expect(await policy.screen(first)).toEqual(ok);
+    const second = await signed({ to: CONTRACTS.BZZ, data: erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEP / 2n]), gasLimit: 200_000n, gasPrice: 2_000_000_000n });
+    expect(await policy.screen(second)).toEqual(refused('network fee'));
+    policy.close('settle:1');
+    expect(await policy.screen(await tx.transfer(1n))).toEqual(refused('No refill was approved'));
+  });
+});

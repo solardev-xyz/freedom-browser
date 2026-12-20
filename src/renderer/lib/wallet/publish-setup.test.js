@@ -274,6 +274,10 @@ describe('an unconfirmed top-up (round 6 on #1565)', () => {
     await flush();
     expect(ctx.visible('sidebar-publish-setup')).toBe(false);
     expect(ctx.openChequebookDeposit).toHaveBeenCalledTimes(1);
+    // Closed (its watch dropped) before the deposit opened.
+    const unwatched = window.publishSetup.watch.mock.calls.findIndex(([surface, on]) => surface === 'publish-setup' && on === false);
+    expect(unwatched).toBeGreaterThanOrEqual(0);
+    expect(window.publishSetup.watch.mock.invocationCallOrder[unwatched]).toBeLessThan(ctx.openChequebookDeposit.mock.invocationCallOrder[0]);
   });
 });
 

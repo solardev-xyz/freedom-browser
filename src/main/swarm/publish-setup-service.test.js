@@ -3274,6 +3274,38 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(service.getState().operation.error).not.toMatch(/0\.5\.80/);
   });
 
+  test('a registration 503 after a paid batch, or with no budget left, is a payment warning: no new price, no second POST (round 9)', async () => {
+    for (const [paid, message] of [
+      [true, 'buy storage: chain not ready'],
+      [false, 'node loop is no longer accepting commands'],
+      [false, 'node loop dropped the batch registration request'],
+    ]) {
+      const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: () => (paid ? { storagePlur: 1n, depositPlur: 0n, gasWei: 0n } : null) };
+      const { service, api } = setup({ spendPolicy });
+      api.getStorageQuote.mockResolvedValue(ok(funded()));
+      api.buyStorage.mockResolvedValueOnce(fail(503, message));
+      service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+      await settle();
+      await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
+      expect(api.buyStorage).toHaveBeenCalledTimes(1);
+      expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    }
+  });
+
+  test("a buy's settlement expires on its own after two minutes (round 9)", async () => {
+    const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), openSettlement: jest.fn(), spent: () => ({ storagePlur: 1n, depositPlur: 0n, gasWei: 0n }) };
+    const { service, api } = setup({ spendPolicy });
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    listBoughtBatchAsUsable(api);
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    const id = service.getState().operation.id;
+    expect(spendPolicy.openSettlement).toHaveBeenCalledWith(`settle:${id}`, expect.objectContaining({ depositPlur: 10_000_000_000_000n }));
+    expect(spendPolicy.close).not.toHaveBeenCalledWith(`settle:${id}`);
+    await jest.advanceTimersByTimeAsync(120_000);
+    expect(spendPolicy.close).toHaveBeenCalledWith(`settle:${id}`);
+  });
+
   test('a delayed older quote across a confirmation is never shown or asked about (rounds 3-4)', async () => {
     const panel = deferredPanel();
     const { service, api, getTransactionStatus } = setup({ askSpend: panel.askSpend });

@@ -772,3 +772,97 @@ test('an extension whose top-up broadcast is uncertain is reported uncertain, wi
     await w.done();
   }
 });
+
+describe('round 9 on #1565', () => {
+  const increaseDepth = new Interface(['function increaseDepth(bytes32,uint8)']);
+
+  test('Make Bigger: a paid top-up then a mined resize failure says the top-up stands and the size did not change; a reverted top-up is definite', async () => {
+    const cases = [
+      ['resize storage: transaction reverted: 0x0', { phase: 'failed', uncertain: true }, /top-up went through/],
+      ['resize storage: transaction ran out of gas: used 1000000 of 1000000', { phase: 'failed', uncertain: true }, /top-up went through/],
+      ['extend storage: transaction reverted: 0x0', { phase: 'failed', uncertain: false }, /./],
+    ];
+    for (const [message, expected, says] of cases) {
+      const w = await world();
+      try {
+        w.ant.extendStorage.mockImplementationOnce(async ({ batchId, amountPerChunk, maxXdaiWei }) => {
+          const cost = BigInt(amountPerChunk) * 2n ** 20n;
+          const paidTopUp = !message.startsWith('extend storage');
+          const sent = await w.steps([
+            ['swap xDAI for xBZZ', CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [w.wallet.address, cost]), BigInt(maxXdaiWei)],
+            ['authorise payment', CONTRACTS.BZZ, erc20.encodeFunctionData('approve', [CONTRACTS.POSTAGE, cost])],
+            ...(paidTopUp ? [['extend storage', CONTRACTS.POSTAGE, postage.encodeFunctionData('topUp', ['0x' + batchId, BigInt(amountPerChunk)])]] : []),
+          ]);
+          return sent || fail(502, message);
+        });
+        w.service.arm({ kind: 'extend', batchId: BATCH, days: 0, depth: 21 }, { sender: { once() {} } });
+        await until(() => ['done', 'failed'].includes(phase(w)));
+        expect(w.service.getState().operation).toMatchObject(expected);
+        expect(why(w)).toMatch(says);
+        void increaseDepth;
+      } finally {
+        await w.done();
+      }
+    }
+  });
+
+  test('a lost buy answer after the batch was paid keeps the payment warning and still lets the deposit settle once', async () => {
+    const w = await world({ holdSettlement: true });
+    try {
+      const buy = w.ant.buyStorage.getMockImplementation();
+      w.ant.buyStorage.mockImplementationOnce(async (args) => {
+        const answer = await buy(args);
+        // Registered, then the answer was lost; Ant lists the batch with its own figures, not the quote's.
+        w.stamps()[w.stamps().length - 1] = { batchID: 'cd'.repeat(32), usable: true, depth: 20, amount: '0' };
+        void answer;
+        return { ok: false, status: 0, data: null, message: 'error sending request for url (http://127.0.0.1:1633/v0/storage/buy): connection reset', uncertain: true };
+      });
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => ['done', 'failed'].includes(phase(w)));
+      expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+      const settled = await w.settle();
+      expect(settled.error).toBeUndefined();
+      const again = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
+      expect(again.error.code).toBe(-32003);
+    } finally {
+      await w.done();
+    }
+  });
+
+  test("from the buy's answer the write budget is gone: only the settlement is open while the batch propagates", async () => {
+    const w = await world({ holdSettlement: true, propagating: true });
+    try {
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => phase(w) === 'confirming');
+      const id = w.service.getState().operation.id;
+      const open = w.policy.state().map((entry) => entry.opId);
+      expect(open).not.toContain(id);
+      expect(open).toContain(`settle:${id}`);
+    } finally {
+      await w.done();
+    }
+  });
+
+  test('a buy answering after shutdown leaves nothing to settle', async () => {
+    const w = await world({ holdSettlement: true });
+    try {
+      let release;
+      const buy = w.ant.buyStorage.getMockImplementation();
+      w.ant.buyStorage.mockImplementationOnce(async (args) => {
+        const answer = await buy(args);
+        await new Promise((resolve) => (release = resolve));
+        return answer;
+      });
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => typeof release === 'function');
+      w.service.dispose();
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(w.policy.state()).toEqual([]);
+      const settle = await w.settle();
+      expect(settle.error.code).toBe(-32003);
+    } finally {
+      await w.done();
+    }
+  });
+});
