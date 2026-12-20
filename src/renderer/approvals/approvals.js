@@ -150,8 +150,74 @@
     hashOnly = null;
     if (hashOnlyFrame !== null) root.cancelAnimationFrame(hashOnlyFrame);
     hashOnlyFrame = null;
+    stopWatchingHashOnly();
     el.hashOnly.hidden = true;
     el.hashOnly.replaceChildren();
+  }
+
+  // The column above the action row scrolls (approvals.css): the document's
+  // body. The action row sticks at its bottom; above it is what shows.
+  const scroller = () => doc.scrollingElement && doc.scrollingElement !== doc.documentElement ? doc.scrollingElement : doc.body;
+  const actionsTop = () => {
+    const actions = el.approve?.parentElement;
+    const box = actions && !el.panel.hidden ? actions.getBoundingClientRect() : null;
+    return box && box.height > 0 ? box.top : root.innerHeight;
+  };
+  const MARGIN = 8;
+  // Where the column's view starts: under the Ledger line while it shows
+  // (it stays at the top), else at the top.
+  const viewTop = () => {
+    const line = el.ledgerSend && !el.ledgerSend.hidden ? el.ledgerSend.getBoundingClientRect() : null;
+    return line && line.height > 0 ? Math.max(0, line.bottom) : 0;
+  };
+
+  /**
+   * Scroll the column so `node` sits whole above the action row: what the
+   * prompt showed above it yields its space (the device's instructions,
+   * the hash-only warning). The warning is never taller than that space
+   * (approvals.css), and scrolls inside itself past it.
+   */
+  function reveal(node) {
+    if (!node || node.hidden) return;
+    const box = scroller();
+    const below = node.getBoundingClientRect().bottom - (actionsTop() - MARGIN);
+    if (below > 0) box.scrollTop += below;
+    const above = viewTop() + MARGIN - node.getBoundingClientRect().top;
+    if (above > 0) box.scrollTop -= above;
+  }
+
+  // Inside both the panel's view above the action row and, for a row in a
+  // warning that scrolls of its own, that warning's own box.
+  const wholeInView = (node, within = null) => {
+    const box = node.getBoundingClientRect();
+    if (!(box.height > 0)) return false;
+    let top = viewTop();
+    let bottom = actionsTop();
+    if (within) {
+      const outer = within.getBoundingClientRect();
+      top = Math.max(top, outer.top);
+      bottom = Math.min(bottom, outer.bottom);
+    }
+    return box.top >= top - 0.5 && box.bottom <= bottom + 0.5;
+  };
+
+  /** The warning and both its hashes, each whole on screen above the action row. */
+  function hashOnlyInView() {
+    if (doc.visibilityState !== 'visible' || !laidOut(el.hashOnly) || !wholeInView(el.hashOnly)) return false;
+    const hashes = [...el.hashOnly.querySelectorAll('.mono')];
+    return hashes.length === 2 && hashes.every((hash) => wholeInView(hash, el.hashOnly));
+  }
+
+  // While the warning isn't yet whole on screen (the user scrolls it there,
+  // or the panel grows), each scroll or resize looks again.
+  let hashOnlyWatch = null;
+  function stopWatchingHashOnly() {
+    if (!hashOnlyWatch) return;
+    const { check } = hashOnlyWatch;
+    scroller().removeEventListener('scroll', check);
+    el.hashOnly.removeEventListener('scroll', check);
+    root.removeEventListener('resize', check);
+    hashOnlyWatch = null;
   }
 
   function stopWaiting() {
@@ -196,12 +262,33 @@
     );
     el.hashOnly.hidden = false;
     hashOnly = { handle, warning };
+    // The warning comes first: the column scrolls to it, above the action
+    // row, before anything is reported.
+    reveal(el.hashOnly);
+    const report = () => {
+      if (hashOnly?.handle !== handle || hashOnly.warning !== warning || hashOnly.reported) return true;
+      if (!hashOnlyInView()) return false;
+      hashOnly.reported = true;
+      stopWatchingHashOnly();
+      bridge.hashOnlyShown(handle, warning);
+      return true;
+    };
     hashOnlyFrame = root.requestAnimationFrame(() => {
       hashOnlyFrame = root.requestAnimationFrame(() => {
         hashOnlyFrame = null;
         if (hashOnly?.handle !== handle || hashOnly.warning !== warning) return;
-        if (doc.visibilityState !== 'visible' || !laidOut(el.hashOnly)) return;
-        bridge.hashOnlyShown(handle, warning);
+        reveal(el.hashOnly);
+        // Reported only once the warning and both hashes are whole on
+        // screen; a box laid out off screen, or under the action row, is
+        // not shown.
+        if (report()) return;
+        const check = () => {
+          report();
+        };
+        hashOnlyWatch = { check };
+        scroller().addEventListener('scroll', check, { passive: true });
+        el.hashOnly.addEventListener('scroll', check, { passive: true });
+        root.addEventListener('resize', check);
       });
     });
   }
@@ -342,6 +429,8 @@
       waiting = { handle, closed: false };
       el.waiting.textContent = WAITING_COPY[device];
       el.waiting.hidden = false;
+      // Where to confirm, in view above the action row.
+      reveal(el.waiting);
     }
     let answer;
     try {
@@ -384,6 +473,7 @@
       const text = typeof answer.notice === 'string' ? answer.notice.slice(0, MAX_NOTICE_CHARS) : '';
       el.waiting.textContent = visible(text);
       el.waiting.hidden = false;
+      reveal(el.waiting);
       notice = {
         handle,
         timer: root.setTimeout(() => {
@@ -463,12 +553,14 @@
     if (typeof summary !== 'string') {
       el.ledgerSend.hidden = true;
       el.ledgerSendText.textContent = '';
+      doc.body.classList.remove('ledger-line');
       return;
     }
     el.ledgerSendText.textContent = visible(`Your Ledger is waiting for: ${summary || 'a payment'}`);
     el.ledgerSendCancel.disabled = false;
     el.ledgerSendCancel.textContent = 'Cancel';
     el.ledgerSend.hidden = false;
+    doc.body.classList.add('ledger-line');
   };
   bridge.onLedgerSend?.((message) => showLedgerSend(message?.summary ?? null));
   el.ledgerSendCancel?.addEventListener('click', async (event) => {

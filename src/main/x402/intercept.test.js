@@ -639,6 +639,9 @@ describe('detectPaymentRequiredHandler', () => {
     mockSignAndQueueRetry
       .mockReset()
       .mockRejectedValueOnce(Object.assign(new Error('Not paid: the tab left the page'), { code: 'X402_STALE_AUTO_PAY' }));
+    const log = require('../logger');
+    log.info.mockClear();
+    log.error.mockClear();
     detectPaymentRequiredHandler(detail({ id: 4244, resourceType: 'mainFrame' }));
     webContents.fromId.mockImplementation(() => ({ hostWebContents: { send: mockHostSend }, loadURL }));
     mockHostSend.mockClear();
@@ -647,6 +650,10 @@ describe('detectPaymentRequiredHandler', () => {
     expect(mockSignAndQueueRetry).toHaveBeenCalledTimes(1);
     expect(loadURL).not.toHaveBeenCalled();
     expect(mockHostSend.mock.calls.filter(([channel]) => channel === 'x402:approval-needed')).toEqual([]);
+    // Taken as what it is, by its own branch: a payment no longer the
+    // page's, not a failure to report.
+    expect(log.info).toHaveBeenCalledWith(expect.stringContaining('[x402:auto-pay] not paid: Not paid: the tab left the page'));
+    expect(log.error.mock.calls.filter(([line]) => String(line).includes('[x402:auto-pay] failed'))).toEqual([]);
     webContents.fromId.mockImplementation(() => ({ hostWebContents: { send: mockHostSend } }));
   });
 

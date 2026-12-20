@@ -34,6 +34,21 @@ const REQUEST_LABELS = {
 
 const CLOSING_PHASES = new Set(['done', 'cancelled', 'aborted', 'error']);
 
+// The code's size: its full 200 px where there is room, smaller in a short
+// panel so the whole code fits under the Ledger line at once, never below
+// what a phone still scans. The white frame around it adds 16 px, and a
+// few px of air keep it off the edges.
+const CODE_MAX_PX = 200;
+const CODE_MIN_PX = 120;
+const CODE_FRAME_PX = 16;
+const CODE_AIR_PX = 8;
+
+/** The code's side for a viewport `height` with `covered` px kept at its top. */
+export function codeSize(height, covered = 0) {
+  const room = Math.floor(height - covered - CODE_FRAME_PX - CODE_AIR_PX * 2);
+  return Math.max(CODE_MIN_PX, Math.min(CODE_MAX_PX, room));
+}
+
 const CANCEL_LABEL = 'Cancel';
 // A payment on the phone can't be cancelled from here, only no longer waited for.
 const STOP_WAITING_LABEL = 'Stop waiting';
@@ -61,6 +76,19 @@ export function initPhoneView({ broker, host, doc = document, applyTheme = () =>
   const ledgerText = doc.getElementById('phone-ledger-send-text');
   const ledgerCancelBtn = doc.getElementById('phone-ledger-send-cancel');
 
+  // The code fits the height the Ledger line leaves (`codeSize`).
+  const view = doc.defaultView;
+  function fitCode() {
+    if (!qrImage || !view || typeof view.innerHeight !== 'number') return;
+    const covered = ledgerLine && !ledgerLine.hidden ? ledgerLine.getBoundingClientRect?.().height || 0 : 0;
+    const side = `${codeSize(view.innerHeight, covered)}px`;
+    if (qrImage.style) {
+      qrImage.style.width = side;
+      qrImage.style.height = side;
+    }
+  }
+  view?.addEventListener?.('resize', fitCode);
+
   /** jobId → { context, method, status, dataUrl, bridgeUrl, attempt, paymentOnPhone } */
   const states = new Map();
   let shownJobId = null;
@@ -87,6 +115,7 @@ export function initPhoneView({ broker, host, doc = document, applyTheme = () =>
       else delete panel.dataset.bridgeUrl;
       panel.hidden = false;
     }
+    fitCode();
   }
 
   /** Main draws the session's code; only the latest attempt's may show. */
@@ -168,6 +197,7 @@ export function initPhoneView({ broker, host, doc = document, applyTheme = () =>
     if (typeof summary !== 'string') {
       ledgerLine.hidden = true;
       if (ledgerText) ledgerText.textContent = '';
+      fitCode();
       return;
     }
     if (ledgerText) ledgerText.textContent = `Your Ledger is waiting for: ${summary || 'a payment'}`;
@@ -176,6 +206,7 @@ export function initPhoneView({ broker, host, doc = document, applyTheme = () =>
       ledgerCancelBtn.textContent = CANCEL_LABEL;
     }
     ledgerLine.hidden = false;
+    fitCode();
   }
   host.onLedgerSend?.((message) => showLedgerSend(message?.summary ?? null));
   ledgerCancelBtn?.addEventListener('click', async () => {

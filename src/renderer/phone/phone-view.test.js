@@ -268,4 +268,13 @@ describe('the phone panel view', () => {
     expect(shownOnScreen(elements['phone-ledger-send-cancel'])).toBe(false);
     expect(elements['phone-ledger-send-text'].textContent).toBe('');
   });
+
+  test('the code fits the height the Ledger line leaves, never below a size a phone scans', async () => {
+    const { codeSize } = await import('./phone-view.js');
+    expect(codeSize(600, 0)).toBe(200);
+    // Codex's case: a 275 px panel, the line about 79 px tall.
+    expect(codeSize(275, 79)).toBe(275 - 79 - 16 - 16);
+    expect(codeSize(275, 79) + 16 + 79).toBeLessThanOrEqual(275);
+    expect(codeSize(150, 79)).toBe(120);
+  });
 });

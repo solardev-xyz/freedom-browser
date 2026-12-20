@@ -177,3 +177,103 @@ test("a Ledger approval's waiting state in the approvals document: the warning, 
   await expect(warning).toBeHidden();
   await electronApp.evaluate(() => globalThis.__releaseSigning());
 });
+
+// A long typed-data request that already fills the panel: when the device
+// falls back to the two hashes, the warning comes into view above the action
+// row first, and it is reported to main only once the warning and both
+// hashes are whole on screen (approvals.js `showHashOnly`).
+const TYPED_FIELDS = Array.from({ length: 24 }, (_, i) => ({ name: `field${i}`, type: 'string' }));
+const TYPED_VIEW = {
+  method: 'eth_signTypedData_v4',
+  account: { index: 1000000, name: 'My Nano S', address: '0x' + '12'.repeat(20), type: 'ledger' },
+  chain: { id: 1, name: 'Ethereum' },
+  typedData: {
+    hash: '0x' + 'ab'.repeat(32),
+    view: {
+      types: { Order: TYPED_FIELDS },
+      domain: { name: 'A long exchange name', version: '1', chainId: '1' },
+      primary_type: 'Order',
+      message: Object.fromEntries(TYPED_FIELDS.map((field, i) => [field.name, `value ${i} `.repeat(6)])),
+      ignored: [],
+      named_type: 'match',
+      chain: 'match',
+    },
+    warnings: [],
+  },
+  chains: {},
+  alwaysAllow: false,
+};
+
+test('over a long typed-data request, the warning and both hashes are on screen above the action row when reported', async ({
+  electronApp,
+  window,
+  harness,
+}) => {
+  test.setTimeout(120_000);
+  const site = `bzz://${'c'.repeat(64)}`;
+  await harness.setContentFixture(`${site}/`, SIGN_PAGE);
+  await electronApp.evaluate(() => {
+    globalThis.__FREEDOM_TEST_PAGE_REQUESTS__.setDispatch(async (context) => {
+      const decision = await context.prompt({ kind: 'eth.sign', view: context.params.view });
+      if (decision.approve !== true) return { error: { code: 4001, message: 'User rejected the request' } };
+      await new Promise((resolve) => {
+        globalThis.__releaseSigning = resolve;
+      });
+      return { result: '0x' };
+    });
+  });
+  const windowId = await chromeWindowId(electronApp);
+  // A short window: the request overflows the panel, the warning fits.
+  const fullSize = await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).getSize(), windowId);
+  await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).setSize(900, 440), windowId);
+  try {
+    const doc = await approvalsPage(electronApp);
+    const guest = await openTab(electronApp, window, `${site}/`);
+    await inGuest(electronApp, guest, `window.__ask(${JSON.stringify(TYPED_VIEW)})`);
+    const handle = await decideInPanel(electronApp, { heading: 'Sign Message', windowId, panel: doc });
+    await expect(doc.locator('#waiting')).toHaveText('Confirm on your Ledger…');
+    // The request's column already overflows the panel.
+    expect(await doc.evaluate(() => document.body.scrollHeight > document.body.clientHeight + 40)).toBe(true);
+
+    await electronApp.evaluate(
+      (_electron, args) => {
+        const { getApprovalsDocuments } = process.mainModule.require('./src/main/approvals/approvals-document');
+        const life = new AbortController();
+        const state = { shown: null, end: () => life.abort() };
+        globalThis.__docHashOnly = state;
+        const shown = getApprovalsDocuments().presentHashOnly(
+          args.windowId,
+          { handle: args.handle },
+          { domainSeparator: args.domainSeparator, structHash: args.structHash },
+          life.signal
+        );
+        if (!shown) state.shown = 'no-surface';
+        else
+          shown.then((value) => {
+            // Where the warning is at the very moment main hears it shown.
+            state.shown = value;
+          });
+      },
+      { windowId, handle, domainSeparator: DOMAIN, structHash: STRUCT }
+    );
+    await expect.poll(() => electronApp.evaluate(() => globalThis.__docHashOnly.shown)).toBe(true);
+    // No click, no scroll by the test: what the document did itself.
+    const placed = await doc.evaluate(() => {
+      const footer = document.getElementById('approve').parentElement.getBoundingClientRect();
+      const warning = document.getElementById('hash-only').getBoundingClientRect();
+      const hashes = [...document.querySelectorAll('#hash-only .mono')].map((node) => node.getBoundingClientRect());
+      const within = (box) => box.height > 0 && box.top >= -0.5 && box.bottom <= footer.top + 0.5;
+      return { warning: within(warning), hashes: hashes.length === 2 && hashes.every(within), footerTop: footer.top };
+    });
+    expect(placed).toMatchObject({ warning: true, hashes: true });
+    await doc.screenshot({ path: test.info().outputPath('hash-only-over-long-request.png') });
+    await electronApp.evaluate(() => globalThis.__docHashOnly.end());
+    await electronApp.evaluate(() => globalThis.__releaseSigning());
+  } finally {
+    await electronApp.evaluate(({ BrowserWindow }, args) => BrowserWindow.fromId(args.id).setSize(args.w, args.h), {
+      id: windowId,
+      w: fullSize[0],
+      h: fullSize[1],
+    });
+  }
+});
