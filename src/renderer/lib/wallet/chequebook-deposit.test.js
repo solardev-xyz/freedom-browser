@@ -260,27 +260,28 @@ test("past the cutoff, after an uncertain send and a funded read, it says Freedo
   expect(screen.topUpOffered()).toBe(true);
 });
 
-test('a swap that may still land holds back a top-up on an empty book, with the wallet check (round 14)', async () => {
+test('a swap that may still land, as main keeps it for the wallet, holds back a top-up on an empty book (rounds 14–15)', async () => {
   const screen = await load({ depositAmount: true });
   const opening = screen.mod.openChequebookDeposit();
-  screen.answers[0](
-    state({
-      operation: {
-        id: 4,
-        phase: 'failed',
-        uncertain: true,
-        check: 'wallet',
-        checkUntil: Date.now() + 15 * 60_000,
-        request: { kind: 'deposit' },
-      },
-    })
-  );
+  // No failed operation on screen (a restart, or a replaced request): main's record alone.
+  screen.answers[0](state({ operation: null, pendingSwap: { since: READ_AT, until: Date.now() + 15 * 60_000 } }));
   await opening;
   expect(screen.text()).toMatch(
     /swap of xDAI for xBZZ your node started may still be on its way, and unchanged balances can still mean it is pending/
   );
   expect(screen.topUpOffered()).toBe(false);
   expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
+});
+
+test('an open screen on a quiet node offers Top Up again when the hold ends, with no new state (round 15)', async () => {
+  const screen = await load();
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](state({ pendingSwap: { since: READ_AT, until: Date.now() + 150 } }));
+  await opening;
+  expect(screen.topUpOffered()).toBe(false);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(screen.topUpOffered()).toBe(true);
+  expect(screen.text()).toMatch(/^The deposit is used up/);
 });
 
 test("no top-up is offered until this opening's credit lookup answers", async () => {

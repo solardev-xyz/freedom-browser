@@ -78,6 +78,21 @@ describe('settings-store', () => {
     expect(persisted).toMatchObject({ enableAi: false, aiInvitationDismissed: 'connect' });
   });
 
+  test("main's pending-payment records persist through saveSettings, and through the service's stores (#1568)", () => {
+    const { mod } = loadSettingsStore({ userDataDir });
+    expect(mod.loadSettings()).toMatchObject({ antPendingTopUps: [], antPendingSwaps: [] });
+    const { createPendingTopUpSettingsStore, createPendingSwapSettingsStore } = require('./swarm/publish-setup-service');
+    const topUps = createPendingTopUpSettingsStore({ loadSettings: mod.loadSettings, saveSettings: mod.saveSettings });
+    const swaps = createPendingSwapSettingsStore({ loadSettings: mod.loadSettings, saveSettings: mod.saveSettings });
+    const record = { wallet: '0x' + '12'.repeat(20), chequebook: '0x' + 'ab'.repeat(20), at: 1, proof: 'none' };
+    expect(topUps.save([record])).toBe(true);
+    expect(swaps.save([{ wallet: record.wallet, at: 2 }])).toBe(true);
+    const persisted = JSON.parse(fs.readFileSync(path.join(userDataDir, 'settings.json'), 'utf-8'));
+    expect(persisted.antPendingTopUps).toEqual([record]);
+    expect(persisted.antPendingSwaps).toEqual([{ wallet: record.wallet, at: 2 }]);
+    expect(topUps.load()).toEqual([record]);
+  });
+
   // Strict mode (freedom-core design 0009): off unless the file holds `true`,
   // and a save takes only a boolean.
   test.each([undefined, 'true', 1, null, false])('strict mode is on only for an explicit boolean (stored %p)', value => {

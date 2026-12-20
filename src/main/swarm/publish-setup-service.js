@@ -160,6 +160,8 @@ const READ_STEP = /^(?:read|verify|check) /;
 // freedom-core's broadcast.rs classifies it (ambiguous).
 const SEND_REFUSED =
   /insufficient funds|nonce too low|replacement transaction underpriced|intrinsic gas too low|gas required exceeds|exceeds block gas limit/i;
+const SWAP_PENDING_MESSAGE =
+  "A swap of xDAI for xBZZ your node started may still be on its way, and unchanged balances can still mean it is pending. Check the node wallet's balances on the Nodes card: a purchase or top-up that needs another swap can start once the balance shows the first, or after 15 minutes.";
 const PENDING_DEPOSIT_MESSAGE =
   'Your last top-up may still be on its way. Check the chequebook deposit: another top-up is possible once the balance shows it, or after 15 minutes.';
 const DEPOSIT_AMBIGUOUS_MESSAGE =
@@ -243,6 +245,9 @@ const RECENT_REFILL_MS = 10 * 60_000;
 const PENDING_DEPOSIT_MS = 15 * 60_000;
 // How long an unsettled record is kept at all, as a caution past its hold.
 const PENDING_RECORD_KEEP_MS = 7 * 24 * 60 * 60_000;
+// A kept time this far ahead of the clock is a clock set back, or a bad
+// entry: it counts from now.
+const CLOCK_SLACK_MS = 60_000;
 const MAX_TRANSIENT_RETRIES = 2;
 
 // antd names the funding step that failed, then why: `<step>: <cause>`
@@ -787,6 +792,22 @@ function createPendingTopUpSettingsStore({
   };
 }
 
+/** Swaps that may still land, as the `antPendingSwaps` setting (as above). */
+function createPendingSwapSettingsStore({
+  loadSettings = () => require('../settings-store').loadSettings(),
+  saveSettings = (patch) => require('../settings-store').saveSettings(patch),
+} = {}) {
+  return {
+    load() {
+      const entries = loadSettings()?.antPendingSwaps;
+      return Array.isArray(entries) ? entries : [];
+    },
+    save(entries) {
+      return saveSettings({ antPendingSwaps: entries }) !== false;
+    },
+  };
+}
+
 function createPublishSetupService({
   api = antStorageApi,
   getNodeStatus,
@@ -812,6 +833,9 @@ function createPublishSetupService({
   // save(entries) -> boolean }`. The app keeps them in the profile's settings
   // (createPendingTopUpSettingsStore); by default only in memory.
   pendingStore = createMemoryPendingStore(),
+  // Where swaps that may still land are kept, the same way
+  // (createPendingSwapSettingsStore in the app).
+  pendingSwapStore = createMemoryPendingStore(),
 } = {}) {
   let node = readNode();
   let runningSince = node.status === 'running' ? now() : null;
@@ -845,6 +869,8 @@ function createPublishSetupService({
   // Top-ups whose transfer may still be pending (they failed uncertain), by
   // wallet and chequebook, until a read of that chequebook shows them.
   const pendingDeposits = loadPendingDeposits();
+  // Swaps that may still land, by node wallet.
+  const pendingSwaps = loadPendingSwaps();
   let lastPublished = null;
   let disposed = false;
   // Whether the node wallet has sent a transaction, per node run.
@@ -888,8 +914,6 @@ function createPublishSetupService({
       // What an uncertain failure asks the user to check: 'wallet' (the node
       // wallet's balances, for a swap that may be pending), else null.
       check: op.check ?? null,
-      // Until when that check holds back a new top-up (ms), or null.
-      checkUntil: op.checkUntil ?? null,
       quote: op.quote,
       notice: op.notice,
       error: op.error,
@@ -919,14 +943,28 @@ function createPublishSetupService({
     } catch {
       entries = null;
     }
+    let changed = false;
     for (const entry of Array.isArray(entries) ? entries : []) {
       const record = pendingFromStored(entry);
+      // A time ahead of the clock (a clock set back, or a bad entry) counts
+      // from now, kept so, so a restart can't renew the hold.
+      if (record && clampFuture(record)) changed = true;
       // Long past its hold and never settled: dropped, so the list stays small.
       if (record && now() - record.at <= PENDING_RECORD_KEEP_MS) {
         loaded.set(pendingKey(record.wallet, record.chequebook), record);
+      } else {
+        changed = true;
       }
     }
+    if (changed) queueMicrotask(() => savePendingDeposits());
     return loaded;
+  }
+
+  // A record's time ahead of the clock: from now instead. True if moved.
+  function clampFuture(record) {
+    if (record.at <= now() + CLOCK_SLACK_MS) return false;
+    record.at = now();
+    return true;
   }
 
   function pendingFromStored(entry) {
@@ -967,7 +1005,113 @@ function createPublishSetupService({
   }
 
   function isActive(record) {
+    if (clampFuture(record)) savePendingDeposits();
     return now() - record.at <= PENDING_DEPOSIT_MS;
+  }
+
+  // ---------------------------------------------------------------------------
+  // A swap that may still land, by node wallet (pendingSwapStore): until its
+  // xBZZ or its xDAI shows the swap, or PENDING_DEPOSIT_MS from when it was
+  // recorded, a purchase or top-up that needs a swap from that wallet waits.
+  // Independent of the operation that recorded it, which a restart, a
+  // dismissal or a new request replaces.
+  // ---------------------------------------------------------------------------
+
+  function loadPendingSwaps() {
+    const loaded = new Map();
+    let entries;
+    try {
+      entries = pendingSwapStore.load();
+    } catch {
+      entries = null;
+    }
+    let changed = false;
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      if (!entry || !isAddress(entry.wallet) || !Number.isFinite(entry.at)) {
+        changed = true;
+        continue;
+      }
+      const record = {
+        wallet: entry.wallet.toLowerCase(),
+        at: entry.at,
+        xdaiWei: entry.xdaiWei == null ? null : toBigInt(entry.xdaiWei),
+        bzzPlur: entry.bzzPlur == null ? null : toBigInt(entry.bzzPlur),
+        swapXdaiWei: entry.swapXdaiWei == null ? null : toBigInt(entry.swapXdaiWei),
+        afterSeq: 0,
+      };
+      if (clampFuture(record)) changed = true;
+      if (now() - record.at <= PENDING_DEPOSIT_MS) loaded.set(record.wallet, record);
+      else changed = true;
+    }
+    if (changed) queueMicrotask(() => savePendingSwaps());
+    return loaded;
+  }
+
+  function savePendingSwaps() {
+    const text = (value) => (value === null ? null : value.toString());
+    const entries = [...pendingSwaps.values()].map((record) => ({
+      wallet: record.wallet,
+      at: record.at,
+      xdaiWei: text(record.xdaiWei),
+      bzzPlur: text(record.bzzPlur),
+      swapXdaiWei: text(record.swapXdaiWei),
+    }));
+    try {
+      if (pendingSwapStore.save(entries) === false) log.warn('[PublishSetup] could not keep the pending swap record');
+    } catch (err) {
+      log.warn(`[PublishSetup] could not keep the pending swap record: ${err.message}`);
+    }
+  }
+
+  // Whether a swap may still land from this wallet; an expired record goes.
+  function swapHolds(wallet) {
+    if (!wallet) return false;
+    const record = pendingSwaps.get(wallet.toLowerCase());
+    if (!record) return false;
+    if (clampFuture(record)) savePendingSwaps();
+    if (now() - record.at <= PENDING_DEPOSIT_MS) return true;
+    pendingSwaps.delete(record.wallet);
+    savePendingSwaps();
+    return false;
+  }
+
+  // Recorded with the wallet's balances when the operation was priced, so a
+  // read that shows the swap (more xBZZ, or the swap's xDAI gone) ends it.
+  function notePendingSwap(current) {
+    const wallet = current.approval?.wallet ?? null;
+    if (!isAddress(wallet)) return;
+    pendingSwaps.set(wallet, {
+      wallet,
+      at: now(),
+      xdaiWei: current.walletBefore?.xdaiWei ?? null,
+      bzzPlur: current.walletBefore?.bzzPlur ?? null,
+      swapXdaiWei: toBigInt(current.quote?.swapInputWei),
+      afterSeq: accountSeq,
+    });
+    savePendingSwaps();
+  }
+
+  function settlePendingSwap(data, seq) {
+    if (pendingSwaps.size === 0 || typeof data?.walletAddress !== 'string') return;
+    const record = pendingSwaps.get(data.walletAddress.toLowerCase());
+    if (!record || seq <= record.afterSeq) return;
+    const bzz = toBigInt(data.walletBzzPlur);
+    const xdai = toBigInt(data.walletXdaiWei);
+    const moreBzz = record.bzzPlur !== null && bzz !== null && bzz > record.bzzPlur;
+    const xdaiSpent =
+      record.xdaiWei !== null && xdai !== null && record.swapXdaiWei !== null && record.swapXdaiWei > 0n &&
+      record.xdaiWei - xdai >= record.swapXdaiWei / 2n;
+    if (moreBzz || xdaiSpent) {
+      pendingSwaps.delete(record.wallet);
+      savePendingSwaps();
+    }
+  }
+
+  function publicPendingSwap() {
+    const wallet = account?.walletAddress ?? null;
+    if (!swapHolds(wallet)) return null;
+    const record = pendingSwaps.get(wallet);
+    return { since: record.at, until: record.at + PENDING_DEPOSIT_MS };
   }
 
   // The record for the node's wallet and chequebook as last read.
@@ -987,6 +1131,8 @@ function createPublishSetupService({
     return {
       amountPlur: record.amountPlur === null ? null : record.amountPlur.toString(),
       since: record.at,
+      // When the hold ends: a screen open on a quiet node looks again then.
+      until: record.at + PENDING_DEPOSIT_MS,
       expired: !isActive(record),
     };
   }
@@ -1065,6 +1211,7 @@ function createPublishSetupService({
       accountFailedAt = null;
       account = accountFromDeposit(res.data, at);
       settlePendingDeposit(res.data, seq);
+      settlePendingSwap(res.data, seq);
     }
     return res;
   }
@@ -1296,6 +1443,8 @@ function createPublishSetupService({
       // The last account read failed, with or without an older snapshot.
       accountError: accountFailedAt !== null,
       pendingDeposit: publicPendingDeposit(),
+      // A swap from the node's wallet that may still land, or null.
+      pendingSwap: publicPendingSwap(),
       canBuy: canBuy(),
       canRestart: mode !== 'reused' && mode !== 'disabled' && operation?.phase !== 'executing',
       operation: operation ? publicOperation(operation) : null,
@@ -1469,6 +1618,7 @@ function createPublishSetupService({
     if (res.ok && res.data) {
       account = accountFromDeposit(res.data, at);
       settlePendingDeposit(res.data, seq);
+      settlePendingSwap(res.data, seq);
     } else if (antStorageApi.isStorageRouteMissing(res)) {
       const legacy = await legacyAccount(at, 'missing');
       // Its own reads took a while: a newer read may have answered since.
@@ -2392,7 +2542,7 @@ function createPublishSetupService({
       // the storage or the deposit; the screens hold back a top-up for as
       // long as a pending top-up is held.
       current.check = 'wallet';
-      current.checkUntil = now() + PENDING_DEPOSIT_MS;
+      notePendingSwap(current);
       log.warn(`[PublishSetup] ${label}: the swap's outcome is unknown: ${res.message}`);
       failOperation(current, swapUnclearMessage(label), { uncertain: true, depositPending: false });
       return;
@@ -2570,6 +2720,19 @@ function createPublishSetupService({
       }
     }
 
+    // The wallet as priced: what a swap that may still land is measured by.
+    current.walletBefore = {
+      xdaiWei: toBigInt(res.data?.walletXdaiWei),
+      bzzPlur: toBigInt(res.data?.walletBzzPlur),
+    };
+    // A swap from this wallet may still land: a purchase or top-up that needs
+    // another waits, before anything is asked (Ant prices from the mined
+    // balance, so both swaps would go through). One that needs no swap goes on.
+    const needsSwap = (toBigInt(res.data?.swapInputWei) ?? 0n) > 0n || (toBigInt(res.data?.bzzToAcquirePlur) ?? 0n) > 0n;
+    if (needsSwap && swapHolds(isAddress(res.data?.walletAddress) ? res.data.walletAddress : null)) {
+      failOperation(current, SWAP_PENDING_MESSAGE, { depositPending: false });
+      return;
+    }
     const quote = normalizeQuote(
       res.data,
       current.kind,
@@ -2982,6 +3145,7 @@ function getPublishSetupService() {
       publish: broadcastState,
       spendPolicy: require('./node-spend-policy').getNodeSpendPolicy(),
       pendingStore: createPendingTopUpSettingsStore(),
+      pendingSwapStore: createPendingSwapSettingsStore(),
     });
     antManager.onStatusChange(() => service.handleNodeStatus());
   }
@@ -3057,6 +3221,7 @@ module.exports = {
   createPublishSetupService,
   createMemoryPendingStore,
   createPendingTopUpSettingsStore,
+  createPendingSwapSettingsStore,
   classifyReadiness,
   normalizeQuote,
   roundUpToCent,

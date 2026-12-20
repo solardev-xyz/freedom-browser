@@ -24,6 +24,7 @@ import { topUpXdai } from './funding-actions.js';
 import { openChequebookDeposit } from './chequebook-deposit.js';
 import { openPublisherIdentities } from './publisher-identities.js';
 import { describeBrowsingCredit } from './browsing-credit.js';
+import { swapHeld } from './swap-check.js';
 
 // Share of the Swarm card that must be on screen for it to count as shown.
 const CARD_VISIBLE_RATIO = 0.05;
@@ -38,6 +39,7 @@ let swarmCardContent;
 let swarmBalanceXdaiEl;
 let swarmBalanceXbzzEl;
 let swarmWalletGroup;
+let swapPendingEl;
 let swarmChequebookGroup;
 let swarmChequebookAddress;
 let swarmChequebookBalance;
@@ -67,6 +69,7 @@ export function initNodeStatus() {
   swarmBalanceXdaiEl = document.getElementById('swarm-balance-xdai');
   swarmBalanceXbzzEl = document.getElementById('swarm-balance-xbzz');
   swarmWalletGroup = document.getElementById('swarm-wallet-group');
+  swapPendingEl = document.getElementById('swarm-swap-pending');
   swarmChequebookGroup = document.getElementById('swarm-chequebook-group');
   swarmChequebookAddress = document.getElementById('swarm-chequebook-address');
   swarmChequebookBalance = document.getElementById('swarm-chequebook-balance');
@@ -144,6 +147,20 @@ function setupNodeCards() {
       openPublisherIdentities();
     });
   }
+}
+
+/**
+ * The Swarm card opened to the node wallet's balances: where the user checks
+ * a swap that may still land (publish-setup.js, Check Node Wallet).
+ */
+export function revealSwarmWallet() {
+  const card = document.getElementById('node-card-swarm');
+  const content = document.getElementById('swarm-card-content');
+  if (card && content && !card.classList.contains('expanded')) {
+    card.classList.add('expanded');
+    content.classList.remove('hidden');
+  }
+  swarmWalletGroup?.scrollIntoView?.({ block: 'nearest' });
 }
 
 function toggleNodeCard(nodeName) {
@@ -430,6 +447,16 @@ function updateSwarmBalances() {
   swarmWalletGroup?.classList.toggle('hidden', !hasWallet);
   if (swarmBalanceXdaiEl) swarmBalanceXdaiEl.textContent = account?.xdai ?? '--';
   if (swarmBalanceXbzzEl) swarmBalanceXbzzEl.textContent = account?.bzz ?? '--';
+  // A swap that may still land: these balances may not show it yet, and a
+  // balance whose last read failed is last known.
+  const held = swapHeld(setupState);
+  const unread = setupState?.accountError === true || account?.stale === true;
+  if (swapPendingEl) {
+    swapPendingEl.textContent = held
+      ? `A swap of xDAI for xBZZ your node started may still be on its way, so these balances may not show it yet${unread ? ", and Freedom couldn't read them just now" : ''}. Unchanged balances can still mean it is pending.`
+      : '';
+    swapPendingEl.classList.toggle('hidden', !held);
+  }
 
   const chequebook = account?.chequebook;
   swarmChequebookGroup?.classList.toggle('hidden', !chequebook);

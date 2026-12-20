@@ -18,7 +18,7 @@
 import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
-import { swapCheckPending } from './swap-check.js';
+import { swapHeld, topUpHeld, nextHoldEnd } from './swap-check.js';
 import {
   DEPOSIT_PRESETS,
   DEFAULT_DEPOSIT_XBZZ,
@@ -187,10 +187,11 @@ function render() {
   // A top-up whose transfer may still land: the balance may not show it yet.
   // Past main's cutoff it holds nothing back, but stays as a caution.
   const pendingDeposit = freshRead ? setupState?.pendingDeposit : null;
-  const pending = pendingDeposit && !pendingDeposit.expired ? pendingDeposit : null;
+  const pending = topUpHeld(pendingDeposit) ? pendingDeposit : null;
   // A swap for the last purchase or top-up may still land (its warning not
   // dismissed): unchanged balances prove nothing yet.
-  const swapPending = swapCheckPending(setupState?.operation);
+  const swapPending = freshRead && swapHeld(setupState);
+  scheduleHoldEnd(freshRead ? setupState : null);
 
   if (currentBzzEl) {
     currentBzzEl.textContent = chequebook?.deposit ? `${chequebook.deposit} xBZZ` : '--';
@@ -233,7 +234,7 @@ function render() {
   } else {
     text = 'The deposit is funded. Your node tops it up by itself when you buy storage.';
   }
-  if (pendingDeposit?.expired && chequebook) text = `${lateTopUpText(pendingDeposit, account)} ${text}`;
+  if (pendingDeposit && !pending && chequebook) text = `${lateTopUpText(pendingDeposit, account)} ${text}`;
   if (depositText) depositText.textContent = text;
 
   amountSection?.classList.toggle('hidden', !amountMode);
@@ -282,6 +283,16 @@ function render() {
     depositBtn.disabled = false;
   }
   depositBtn?.classList.toggle('hidden', !canTopUp);
+}
+
+// An open screen on a quiet node: no new state arrives when a hold ends, so
+// it looks again itself then.
+let holdTimer = null;
+function scheduleHoldEnd(state) {
+  clearTimeout(holdTimer);
+  holdTimer = null;
+  const end = isOpen ? nextHoldEnd(state) : null;
+  if (end !== null) holdTimer = setTimeout(() => isOpen && render(), end - Date.now() + 50);
 }
 
 /** Why the screen offers no top-up now, with the time of the balance shown. */

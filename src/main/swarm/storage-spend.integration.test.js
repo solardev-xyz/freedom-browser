@@ -744,11 +744,11 @@ describe('round 8 on #1565', () => {
     }
   });
 
-  test('an accepted swap whose receipt read fails is uncertain, with the wallet check; a refused swap is a definite failure (round 13)', async () => {
-    for (const accepted of [true, false]) {
+  test('an accepted swap whose receipt read fails is uncertain, with the wallet check; a refused swap, or the same error with no swap sent, is a definite failure (rounds 13–15)', async () => {
+    for (const accepted of [true, false, 'unsent']) {
       const w = await world({ holdSettlement: true });
       try {
-        if (!accepted) {
+        if (accepted === false) {
           const original = w.router.broadcastRawTransaction.getMockImplementation();
           w.router.broadcastRawTransaction.mockImplementation(async (chain, raw) => {
             const tx = require('ethers').Transaction.from(raw);
@@ -758,9 +758,13 @@ describe('round 8 on #1565', () => {
         }
         w.ant.buyStorage.mockImplementationOnce(async ({ depth, amountPerChunk, maxXdaiWei }) => {
           const cost = BigInt(amountPerChunk) * 2n ** BigInt(depth);
-          const refused = await w.steps([
-            ['swap xDAI for xBZZ', CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [w.wallet.address, cost + DEPOSIT]), BigInt(maxXdaiWei)],
-          ]);
+          // 'unsent': the same error text, but no swap went through the bridge.
+          const refused =
+            accepted === 'unsent'
+              ? null
+              : await w.steps([
+                  ['swap xDAI for xBZZ', CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [w.wallet.address, cost + DEPOSIT]), BigInt(maxXdaiWei)],
+                ]);
           // Sent through the bridge, then its receipt lookups failed past
           // the bridge's grace window (ant-chain-bridge.test.js, #614): Ant
           // stops on the JSON-RPC error.
@@ -768,7 +772,7 @@ describe('round 8 on #1565', () => {
         });
         w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
         await until(() => ['done', 'failed'].includes(phase(w)));
-        if (accepted) {
+        if (accepted === true) {
           expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, check: 'wallet' });
           expect(why(w)).toMatch(/couldn't tell whether the swap went through/);
         } else {

@@ -1,14 +1,26 @@
 /**
- * An uncertain failure whose swap may still land, within its check time
- * (publish-setup-service.js `checkUntil`): the user checks the node wallet's
- * balances before paying again, and the screens offer no top-up meanwhile.
+ * A swap of xDAI for xBZZ from the node's wallet that may still land
+ * (publish-setup-service.js `pendingSwap`, kept by wallet and across a
+ * restart): until it shows in the balances, or its hold ends, the user checks
+ * the node wallet before paying again, and no top-up is offered.
  */
-export function swapCheckPending(op, at = Date.now()) {
-  return (
-    op?.phase === 'failed' &&
-    op.uncertain === true &&
-    op.check === 'wallet' &&
-    Number.isFinite(op.checkUntil) &&
-    at < op.checkUntil
-  );
+export function swapHeld(state, at = Date.now()) {
+  const pending = state?.pendingSwap;
+  return Boolean(pending) && Number.isFinite(pending.until) && at < pending.until;
+}
+
+/**
+ * A top-up that may still land, still within its hold: main's flag, or its
+ * end time passed on a quiet node before the next state arrives.
+ */
+export function topUpHeld(pendingDeposit, at = Date.now()) {
+  if (!pendingDeposit || pendingDeposit.expired) return false;
+  return !Number.isFinite(pendingDeposit.until) || at < pendingDeposit.until;
+}
+
+/** When the screen should look again: the earliest hold end ahead, or null. */
+export function nextHoldEnd(state, at = Date.now()) {
+  const ends = [state?.pendingSwap?.until, state?.pendingDeposit?.expired ? null : state?.pendingDeposit?.until]
+    .filter((end) => Number.isFinite(end) && end > at);
+  return ends.length ? Math.min(...ends) : null;
 }

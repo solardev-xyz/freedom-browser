@@ -356,6 +356,16 @@ describe('isSenderAllowed', () => {
     expect(refusedSettingsKeys(web(), { enableAi: true })).toEqual(['enableAi']);
   });
 
+  test("no renderer, not even the chrome or Settings, may write main's pending-payment records over settings:save (#1568)", () => {
+    const { refusedSettingsKeys } = policy;
+    for (const key of ['antPendingTopUps', 'antPendingSwaps']) {
+      expect(refusedSettingsKeys(chrome(), { [key]: [] })).toEqual([key]);
+      expect(refusedSettingsKeys(page('settings.html'), { [key]: [], theme: 'dark' })).toEqual([key]);
+      expect(refusedSettingsKeys(page('home.html'), { [key]: [] })).toEqual([key]);
+    }
+    expect(refusedSettingsKeys(chrome(), { theme: 'dark' })).toEqual([]);
+  });
+
   test('only Settings or the chrome may write strict mode over settings:save', () => {
     const { refusedSettingsKeys } = policy;
     const off = { loadOnlyVerifiedContent: false };

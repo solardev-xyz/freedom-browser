@@ -20,6 +20,8 @@
  *   - the node's default 0.001 xBZZ deposit buys ≈ 1.7 MB of paid burst.
  */
 
+import { swapHeld, topUpHeld } from './swap-check.js';
+
 // Bee's minimum payment, 90 000 accounting units at the oracle's 100 000
 // PLUR each: below it the node cannot write a cheque at all.
 export const EMPTY_BELOW_PLUR = 9_000_000_000n;
@@ -223,6 +225,9 @@ export function describeBrowsingCredit(credit, setupState) {
       view.status = `${view.status ? `${view.status} ` : ''}The deposit still reads full on chain until peers cash the cheques the node wrote, so there is nothing to top up yet.`;
     }
   }
+  // A swap or a top-up that may still land: no top-up offered meanwhile
+  // (the deposit screen says why).
+  if (swapHeld(setupState) || topUpHeld(setupState?.pendingDeposit)) view.showTopUp = false;
 
   return view;
 }

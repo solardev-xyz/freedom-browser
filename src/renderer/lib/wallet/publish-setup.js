@@ -19,7 +19,7 @@ import { openSend } from './send.js';
 import { generateThemedQr } from './receive.js';
 import { openStampManager } from './stamp-manager.js';
 import { GNOSIS_CHAIN_ID, XDAI_TOKEN_KEY } from './funding-actions.js';
-import { swapCheckPending } from './swap-check.js';
+import { swapHeld } from './swap-check.js';
 import {
   buildFundUrl,
   buildPaymentUri,
@@ -226,11 +226,12 @@ export function initPublishSetup() {
   // first: retrying at once could pay for a second batch.
   failedRetryBtn?.addEventListener('click', () => {
     // A swap that may still be pending is checked on the node wallet's
-    // balances, on the Nodes card under this screen. The warning stays: it
-    // is not dismissed, so it is here again when the setup reopens, and the
-    // deposit screen keeps holding back a top-up meanwhile.
-    if (swapCheckPending(setupState?.operation)) {
+    // balances, on the Nodes card under this screen, opened to them. Main
+    // keeps the swap by wallet (pendingSwap): the deposit and Storage
+    // screens hold back a top-up meanwhile, whatever happens to this result.
+    if (walletCheck(setupState)) {
       closePublishSetup();
+      void import('./node-status.js').then((module) => module.revealSwarmWallet());
       return;
     }
     if (setupState?.operation?.uncertain) {
@@ -312,6 +313,16 @@ export async function openPublishSetup({
   if (isOpen) render();
 }
 
+/**
+ * An uncertain result whose swap main still holds for the node's wallet: it
+ * is checked on the node wallet's balances. Past the hold it is checked like
+ * any other uncertain result.
+ */
+function walletCheck(state) {
+  const op = state?.operation;
+  return op?.phase === 'failed' && op.uncertain === true && op.check === 'wallet' && swapHeld(state);
+}
+
 export function closePublishSetup() {
   if (isOpen) void window.publishSetup?.watch('publish-setup', false);
   // A result the user has seen is over once they leave it: dismiss it, or
@@ -322,10 +333,7 @@ export function closePublishSetup() {
     isOpen &&
     op &&
     op.id === shownFinishedOpId &&
-    (op.phase === 'done' || op.phase === 'failed') &&
-    // A swap that may still land stays until its check time is over, so
-    // its warning is there again, and the deposit screen holds meanwhile.
-    !swapCheckPending(op)
+    (op.phase === 'done' || op.phase === 'failed')
   ) {
     void dismissOperation();
   }
@@ -449,9 +457,10 @@ function render() {
     if (failedUncertainText) failedUncertainText.textContent = message;
     if (failedText) failedText.textContent = message;
     if (failedRetryBtn) {
+      // The label and the click go by the same test (walletCheck).
       failedRetryBtn.textContent = !uncertain
         ? 'Try Again'
-        : op.check === 'wallet'
+        : walletCheck(state)
           ? 'Check Node Wallet'
           : op.request?.kind === 'deposit'
             ? 'Check Deposit'

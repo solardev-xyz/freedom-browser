@@ -167,6 +167,14 @@ describe('describeBrowsingCredit', () => {
     expect(view.toggle.hint).toBe('Wait for the purchase to finish.');
   });
 
+  test('a swap or a top-up that may still land offers no top-up meanwhile (#1568)', () => {
+    const until = Date.now() + 60_000;
+    expect(mod.describeBrowsingCredit(withBalance(300), { ...setup(), pendingSwap: { since: 1, until } }).showTopUp).toBe(false);
+    expect(mod.describeBrowsingCredit(withBalance(300), { ...setup(), pendingDeposit: { since: 1, until, expired: false } }).showTopUp).toBe(false);
+    // Past the hold: offered again.
+    expect(mod.describeBrowsingCredit(withBalance(300), { ...setup(), pendingSwap: { since: 1, until: Date.now() - 1 } }).showTopUp).toBe(true);
+  });
+
   test('low credit says so, and offers the top-up', () => {
     const view = mod.describeBrowsingCredit(withBalance(300), setup());
     expect(view.level).toBe('low');

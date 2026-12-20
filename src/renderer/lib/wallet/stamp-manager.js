@@ -22,7 +22,7 @@
 import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
-import { swapCheckPending } from './swap-check.js';
+import { swapHeld, topUpHeld, nextHoldEnd } from './swap-check.js';
 import { formatDays, formatStorageSize } from './swarm-readiness.js';
 import { createTab } from '../tabs.js';
 
@@ -294,13 +294,19 @@ function stampsKey(state) {
   return `${state?.stamps?.usable}/${state?.stamps?.total}/${op?.id}:${op?.phase}`;
 }
 
+let holdTimer = null;
+
 function renderDepositWarning() {
   const chequebook = setupState?.account?.chequebook;
   // A top-up that may still land: the balance may not show it yet, so it
   // isn't "used up", and another top-up could pay twice.
-  const pending = Boolean(setupState?.pendingDeposit) && setupState.pendingDeposit.expired !== true;
+  const pending = topUpHeld(setupState?.pendingDeposit);
   // A swap that may still land (its warning not dismissed): no top-up yet.
-  const swapPending = swapCheckPending(setupState?.operation);
+  const swapPending = swapHeld(setupState);
+  // On a quiet node no new state arrives when a hold ends: look again then.
+  clearTimeout(holdTimer);
+  const end = isOpen ? nextHoldEnd(setupState) : null;
+  holdTimer = end === null ? null : setTimeout(() => isOpen && renderDepositWarning(), end - Date.now() + 50);
   // A balance whose last read failed is last known: it says nothing now.
   const unread = setupState?.accountError === true || setupState?.account?.stale === true;
   const dry = Boolean(chequebook?.needsTopUp) && chequebook.managed !== false && !pending && !unread;

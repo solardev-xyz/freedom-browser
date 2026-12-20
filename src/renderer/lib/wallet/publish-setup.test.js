@@ -281,34 +281,49 @@ describe('an unconfirmed top-up (round 6 on #1565)', () => {
   });
 });
 
-describe('a swap that may still land (round 14 on #1568)', () => {
-  test('Check Node Wallet shows the Nodes card and keeps the warning for when the setup reopens', async () => {
+describe('a swap that may still land (rounds 14–15 on #1568)', () => {
+  const swapFailed = (pendingSwap) => {
     const state = payState();
+    state.pendingSwap = pendingSwap;
     state.operation = {
       id: 11,
       phase: 'failed',
       uncertain: true,
       check: 'wallet',
-      checkUntil: Date.now() + 15 * 60_000,
       error: "Topping up the deposit failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through.",
       request: { kind: 'deposit', amountPlur: '1000000000000000' },
       quote: null,
     };
-    const ctx = await load({ state });
+    return state;
+  };
+
+  test('Check Node Wallet opens the Nodes card to the node wallet, and asks for nothing', async () => {
+    const revealSwarmWallet = jest.fn();
+    jest.doMock('./node-status.js', () => ({ revealSwarmWallet }));
+    try {
+      const ctx = await load({ state: swapFailed({ since: 1, until: Date.now() + 15 * 60_000 }) });
+      await ctx.mod.openPublishSetup();
+      expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
+      ctx.elements['publish-failed-retry'].dispatch('click');
+      await flush();
+      await flush();
+      expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+      expect(revealSwarmWallet).toHaveBeenCalledTimes(1);
+      expect(ctx.openChequebookDeposit).not.toHaveBeenCalled();
+      expect(window.publishSetup.arm).not.toHaveBeenCalled();
+    } finally {
+      jest.dontMock('./node-status.js');
+    }
+  });
+
+  test("past the swap's hold, the label and the click agree: Check Deposit opens the deposit screen", async () => {
+    const ctx = await load({ state: swapFailed(null) });
     await ctx.mod.openPublishSetup();
-    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
     ctx.elements['publish-failed-retry'].dispatch('click');
     await flush();
     await flush();
-    // Back on the Nodes card, where the node wallet's balances show.
-    expect(ctx.visible('sidebar-publish-setup')).toBe(false);
-    expect(ctx.openChequebookDeposit).not.toHaveBeenCalled();
-    // Not dismissed: the warning is there again when the setup reopens.
-    expect(window.publishSetup.dismiss).not.toHaveBeenCalled();
-    expect(window.publishSetup.arm).not.toHaveBeenCalled();
-    await ctx.mod.openPublishSetup();
-    expect(ctx.visible('publish-setup-failed')).toBe(true);
-    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toMatch(/couldn't tell whether the swap went through/);
+    expect(ctx.openChequebookDeposit).toHaveBeenCalledTimes(1);
   });
 });
 

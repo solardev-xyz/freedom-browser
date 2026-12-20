@@ -1,19 +1,24 @@
-import { swapCheckPending } from './swap-check.js';
+import { swapHeld, topUpHeld, nextHoldEnd } from './swap-check.js';
 
-const op = (overrides = {}) => ({
-  phase: 'failed',
-  uncertain: true,
-  check: 'wallet',
-  checkUntil: 1000,
-  ...overrides,
+test("a swap holds while main's record does, until its end", () => {
+  expect(swapHeld({ pendingSwap: { since: 0, until: 1000 } }, 999)).toBe(true);
+  expect(swapHeld({ pendingSwap: { since: 0, until: 1000 } }, 1000)).toBe(false);
+  expect(swapHeld({ pendingSwap: null }, 0)).toBe(false);
+  expect(swapHeld({ pendingSwap: { since: 0 } }, 0)).toBe(false);
+  expect(swapHeld(null, 0)).toBe(false);
 });
 
-test('a swap that may still land holds only within its check time, and only for the wallet check', () => {
-  expect(swapCheckPending(op(), 999)).toBe(true);
-  expect(swapCheckPending(op(), 1000)).toBe(false);
-  expect(swapCheckPending(op({ check: null }), 0)).toBe(false);
-  expect(swapCheckPending(op({ uncertain: false }), 0)).toBe(false);
-  expect(swapCheckPending(op({ phase: 'done' }), 0)).toBe(false);
-  expect(swapCheckPending(op({ checkUntil: null }), 0)).toBe(false);
-  expect(swapCheckPending(null, 0)).toBe(false);
+test('a top-up holds until main says it expired, or its end passes first on a quiet node', () => {
+  expect(topUpHeld({ until: 1000, expired: false }, 999)).toBe(true);
+  expect(topUpHeld({ until: 1000, expired: false }, 1000)).toBe(false);
+  expect(topUpHeld({ until: 1000, expired: true }, 0)).toBe(false);
+  expect(topUpHeld(null, 0)).toBe(false);
+});
+
+test('the next hold end ahead, for a screen to look again', () => {
+  const state = { pendingSwap: { until: 3000 }, pendingDeposit: { until: 2000, expired: false } };
+  expect(nextHoldEnd(state, 0)).toBe(2000);
+  expect(nextHoldEnd(state, 2500)).toBe(3000);
+  expect(nextHoldEnd(state, 3000)).toBeNull();
+  expect(nextHoldEnd({ pendingDeposit: { until: 2000, expired: true } }, 0)).toBeNull();
 });

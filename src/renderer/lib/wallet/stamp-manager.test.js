@@ -2168,11 +2168,20 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568)", () =>
 
   test('a swap that may still land holds back the top-up', async () => {
     const { visible } = await load({
-      state: dry({ operation: { id: 2, phase: 'failed', uncertain: true, check: 'wallet',
-      checkUntil: Date.now() + 15 * 60_000, request: { kind: 'buy' } } }),
+      state: dry({ pendingSwap: { since: 1, until: Date.now() + 15 * 60_000 } }),
       stamps: [BATCH],
     });
     expect(visible('stamp-deposit-topup')).toBe(false);
+  });
+
+  test('on a quiet node the top-up comes back when the hold ends, with no new state (round 15)', async () => {
+    const { visible } = await load({
+      state: dry({ pendingSwap: { since: 1, until: Date.now() + 150 } }),
+      stamps: [BATCH],
+    });
+    expect(visible('stamp-deposit-topup')).toBe(false);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(visible('stamp-deposit-topup')).toBe(true);
   });
 
   test("past the cutoff, the top-up goes through the deposit screen, which says Freedom couldn't confirm the first", async () => {
@@ -2184,11 +2193,12 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568)", () =>
         stamps: [BATCH],
       });
       expect(visible('stamp-deposit-topup')).toBe(true);
+      window.publishSetup.arm = jest.fn();
       for (const fn of elements['stamp-deposit-topup'].listeners.click) fn({ type: 'click' });
       await flush();
       await flush();
       expect(openChequebookDeposit).toHaveBeenCalledTimes(1);
-      expect(window.publishSetup.arm).toBeUndefined();
+      expect(window.publishSetup.arm).not.toHaveBeenCalled();
     } finally {
       jest.dontMock('./chequebook-deposit.js');
     }
