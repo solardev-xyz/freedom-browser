@@ -1,0 +1,2 @@
+- **Check Deposit** no longer shows an old chequebook balance as current ([#1568](https://github.com/solardev-xyz/freedom-browser/pull/1568))
+  - The screen reads the node again before it shows a balance; when that read fails, it says the balance shown may be out of date and offers no top-up until the node answers
