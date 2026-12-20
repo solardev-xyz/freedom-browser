@@ -155,7 +155,7 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     getStamps: jest.fn(async () => ok({ stamps })),
     getAddresses: jest.fn(async () => ok({ ethereum: wallet.address })),
     getStorageQuote: jest.fn(async ({ batchId } = {}) => ok(batchId ? quote({ settlementDepositPlur: '0', bzzToAcquirePlur: (PER_CHUNK * 2n ** 20n).toString() }) : quote())),
-    getSettlementDeposit: jest.fn(async ({ amountPlur } = {}) =>
+    getSettlementDeposit: jest.fn(async () =>
       ok({
         chequebook: CHEQUEBOOK,
         managed: true,
