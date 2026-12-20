@@ -414,7 +414,11 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     // Only the operation whose write runs now: a paused one's budget is
     // never Ant's to spend on its own.
     const candidates = [...operations.values()].filter((candidate) => candidate.active && candidate.wallet === from);
-    const op = candidates.find((candidate) => !candidate.settlement) ?? candidates.find((candidate) => candidate.settlement);
+    // A write's own budget first; then a settlement with deposit left (a
+    // spent one stays only for a live release, and blocks nothing).
+    const op =
+      candidates.find((candidate) => !candidate.settlement) ??
+      candidates.find((candidate) => candidate.settlement && candidate.spent.depositPlur < candidate.depositPlur);
     if (op) return screenInOperation(op, tx, what);
     if (feeOf(tx) > MAX_FREE_FEE_WEI) return refuse('The network fee is too high');
     switch (what.kind) {

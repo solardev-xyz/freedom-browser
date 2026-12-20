@@ -1272,7 +1272,8 @@ describe('the armed purchase', () => {
         ok({
           stamps: [
             { batchID: BATCH_A, usable: true },
-            { batchID: BATCH_B, usable: true },
+            // Linked to this payment: its depth and per-chunk balance.
+            { batchID: BATCH_B, usable: true, depth: 20, amount: '65318400' },
           ],
         })
       );
@@ -2083,7 +2084,7 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
       phase: 'failed',
       uncertain: true,
       error:
-        'Gnosis Chain did not confirm the transaction in time. It may still go through, so check your storage in a minute before you try again.',
+        "Gnosis Chain didn't confirm the payment, so it may still go through. Your Swarm node may not list it by itself, and an empty list while it is pending proves nothing: restart the node and let it finish looking for your storage before you buy again.",
     });
   });
 
@@ -2092,7 +2093,7 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
     api.getStorageQuote.mockResolvedValue(ok(funded()));
     api.getStamps
       .mockResolvedValueOnce(ok({ stamps: [] }))
-      .mockResolvedValue(ok({ stamps: [{ batchID: BATCH_B, usable: true }] }));
+      .mockResolvedValue(ok({ stamps: [{ batchID: BATCH_B, usable: true, depth: 20, amount: '65318400' }] }));
     api.buyStorage.mockResolvedValue(droppedTx('buy storage'));
 
     service.arm({ kind: 'buy', planId: 'starter' });
@@ -3229,6 +3230,11 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       { message: 'deposit into chequebook: deposit transfer: transaction reverted after using 51000 gas', after: '10000000000000', expect: { phase: 'failed', uncertain: false } },
       { refilled: 10_000_000_000_000n, after: '10000000000000', expect: { phase: 'failed', uncertain: true } },
       { wallet: '0x' + '9'.repeat(40), after: '10000000000000', expect: { phase: 'failed', uncertain: true } },
+      // Another book's balance confirms nothing.
+      { chequebook: '0x' + 'a1'.repeat(20), after: '10000000000000', expect: { phase: 'failed', uncertain: true } },
+      // A swap that reverted is not the transfer's revert: unconfirmed, not a definite failure.
+      { message: 'deposit into chequebook: swap xDAI for xBZZ: transaction reverted after using 51000 gas', after: '0', expect: { phase: 'failed', uncertain: true } },
+      { message: 'deposit into chequebook: deposit transfer: transaction ran out of gas: used 100000 of 100000', after: '10000000000000', expect: { phase: 'failed', uncertain: false } },
       { after: 'lots', expect: { phase: 'failed', uncertain: true } },
       // A refill record that can't be read is unknown, not empty.
       { refilled: null, after: '10000000000000', expect: { phase: 'failed', uncertain: true } },
@@ -3237,13 +3243,13 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       const spent = new Map();
       const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null, refilledSince: () => ('refilled' in c ? c.refilled : 0n) };
       const { service, api } = setup({ spendPolicy });
-      const priced = (depositPlur, walletAddress = WALLET) =>
+      const priced = (depositPlur, walletAddress = WALLET, chequebook = CHEQUEBOOK) =>
         // As Ant v0.5.81 answers: the book's shortfall from its target, and no xBZZ to acquire with enough in the wallet.
-        ok(depositBody({ depositPlur, walletAddress, shortfallPlur: /^\d+$/.test(depositPlur) && BigInt(depositPlur) < 10_000_000_000_000n ? (10_000_000_000_000n - BigInt(depositPlur)).toString() : '0', needsTopUp: /^\d+$/.test(depositPlur) && BigInt(depositPlur) < 10_000_000_000_000n, walletBzzPlur: '20000000000000', bzzToAcquirePlur: '0', walletXdaiWei: '900000000000000000', swapInputWei: '0', gasReserveWei: '15000000000000000', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }));
+        ok(depositBody({ depositPlur, walletAddress, chequebook, shortfallPlur: /^\d+$/.test(depositPlur) && BigInt(depositPlur) < 10_000_000_000_000n ? (10_000_000_000_000n - BigInt(depositPlur)).toString() : '0', needsTopUp: /^\d+$/.test(depositPlur) && BigInt(depositPlur) < 10_000_000_000_000n, walletBzzPlur: '20000000000000', bzzToAcquirePlur: '0', walletXdaiWei: '900000000000000000', swapInputWei: '0', gasReserveWei: '15000000000000000', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }));
       api.getSettlementDeposit.mockResolvedValue(priced('0'));
       api.topUpSettlementDeposit.mockImplementationOnce(async () => {
         spent.set(service.getState().operation.id, { depositPlur: 10_000_000_000_000n });
-        api.getSettlementDeposit.mockResolvedValue(priced(c.after, c.wallet));
+        api.getSettlementDeposit.mockResolvedValue(priced(c.after, c.wallet, c.chequebook));
         return fail(502, c.message ?? 'deposit into chequebook: deposit transfer: Freedom refused the transaction: Not the deposit that was approved');
       });
       service.arm({ kind: 'deposit', amountPlur: '10000000000000' }, { sender: CHROME });

@@ -144,7 +144,7 @@ const TRACKING_PHASES = new Set([...QUOTING_PHASES, APPROVING_PHASE]);
 const SETUP_SCREEN_SURFACE = 'publish-setup';
 
 const UNCERTAIN_MESSAGE =
-  'Gnosis Chain did not confirm the transaction in time. It may still go through, so check your storage in a minute before you try again.';
+  "Gnosis Chain didn't confirm the payment, so it may still go through. Your Swarm node may not list it by itself, and an empty list while it is pending proves nothing: restart the node and let it finish looking for your storage before you buy again.";
 
 const APPROVAL_LIMITED_MESSAGE =
   'Too many approvals are waiting in the approvals panel. Answer them, then try again.';
@@ -1276,9 +1276,13 @@ function createPublishSetupService({
   function handleNodeStatus() {
     const previous = node.status;
     node = readNode();
-    // Spending is approved for the node run that approved it: a stop or a
-    // restart ends it whatever the phase (writing, confirming, settling).
-    if (node.status !== 'running' || previous !== 'running') {
+    // Spending is approved for the node process that approved it: when that
+    // process goes (stopped, exited, replaced), its spending ends whatever the
+    // phase (writing, confirming, settling). A missed health check on the
+    // same process changes nothing: its purchase and counters carry on.
+    const spawn = currentSpawn();
+    if (spawn !== lastSpawn) {
+      lastSpawn = spawn;
       retireSettlements();
       if (operation && ['executing', 'confirming'].includes(operation.phase)) {
         operation.settled = true;
@@ -1418,6 +1422,17 @@ function createPublishSetupService({
     void refresh({ withAccount: true });
   }
 
+  // The node process the bridge serves now: its spawn time, or, with no
+  // spawn reported (an external node, a test), the node's running state.
+  function currentSpawn() {
+    const spawned = getNodeStartedAt?.() ?? null;
+    if (spawned !== null) return spawned;
+    // Up through a missed health check ('error'); gone when stopped.
+    return node.status === 'running' || node.status === 'error' ? 'up' : null;
+  }
+  // The process the node ran as when this service started.
+  let lastSpawn = currentSpawn();
+
   // Finished buys' settlement budgets, by id: retired on settlement (the
   // policy), expiry, a node stop or restart, and shutdown.
   const settlements = new Map();
@@ -1433,7 +1448,8 @@ function createPublishSetupService({
     const spentSoFar = spendPolicy.spent?.(op.id) ?? null;
     spendPolicy.close(op.id);
     if (disposed || !op.approval || op.approval.depositPlur <= 0n) return;
-    if (op.approval.nodeRun !== nodeRun) return;
+    // Only for the process that approved it.
+    if (op.approvalSpawn !== currentSpawn()) return;
     openSettlement(op, spentSoFar);
   }
 
@@ -1696,6 +1712,7 @@ function createPublishSetupService({
       // The chain bridge's budget opens only for the write itself (execute),
       // so nothing Ant does on its own while this waits can spend it.
       current.approval = record;
+      current.approvalSpawn = currentSpawn();
       log.info(
         `[PublishSetup] ${actionLabel(current.kind)} approved${priceRose ? ' at a higher price' : ''}`
       );
@@ -1830,6 +1847,8 @@ function createPublishSetupService({
       return;
     }
     spendPolicy.open(current.id, budgetOf(current, current.approval));
+    // A write reopened after a late 409 or 503 settles afresh.
+    current.settled = false;
     log.info(`[PublishSetup] ${actionLabel(current.kind)} (${JSON.stringify(current.request)})`);
     const res = await writeOperation(current, {
       signal: current.ownerStop.signal,
@@ -1932,7 +1951,18 @@ function createPublishSetupService({
       return;
     }
 
-    const chainFailure = classifyChainFailure(res, current.kind);
+    let chainFailure = classifyChainFailure(res, current.kind);
+    // The bridge let this purchase's batch payment out (its storage debit
+    // stands, so it wasn't refused or left unsent): unless it was mined and
+    // reverted, it may have been paid, whatever Ant's error says.
+    if (
+      (current.kind === 'buy' || current.kind === 'extend') &&
+      chainFailure === 'failed' &&
+      (spendPolicy.spent?.(current.id)?.storagePlur ?? 0n) > 0n &&
+      !/transaction (?:reverted|ran out of gas)\b/i.test(res.message || '')
+    ) {
+      chainFailure = 'unmined';
+    }
     // The allowance is set after the swap: on a node whose transactions the
     // chain bridge doesn't see (external), a swap that already went out
     // can't be counted, so a retry could swap again under the same cap.
@@ -1973,13 +2003,15 @@ function createPublishSetupService({
         const listed = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
         if (operation !== current) return;
         const stamps = listed?.ok && Array.isArray(listed.data?.stamps) ? listed.data.stamps : [];
+        // A new batch is this payment's only if it matches it: its depth and
+        // per-chunk balance (another one, discovered meanwhile, isn't).
         const added = stamps.find((stamp) => {
           const id = normalizeBatchId(stamp?.batchID);
           if (!id || before.has(id)) return false;
-          if (!bridgeUncertain) return true;
           return stamp.depth === current.params.depth && String(stamp.amount ?? '') === String(current.quote?.amountPerChunk ?? '');
         });
         if (added) {
+          toSettlement(current);
           confirmBatch(current, normalizeBatchId(added.batchID));
           return;
         }

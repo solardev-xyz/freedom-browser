@@ -128,6 +128,8 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
   let walletBzz = 0n;
   let heldSettlement = null;
   let status = 'running';
+  // The node process: its spawn time, a new one after a stop and start.
+  let spawn = 1;
   let depositPlur = 0n;
   const quote = (overrides = {}) => ({
     depth: 20,
@@ -222,6 +224,7 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
   const service = createPublishSetupService({
     api,
     getNodeStatus: () => ({ status, error: null }),
+    getNodeStartedAt: () => (status === 'stopped' ? null : spawn),
     getRegistryMode: () => 'bundled',
     restartNode: async () => {},
     getTransactionStatus: async () => ({ status: 'pending' }),
@@ -238,6 +241,7 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     await bridge.close();
   };
   const setStatus = (next) => {
+    if (status === 'stopped' && next === 'running') spawn += 1;
     status = next;
     service.handleNodeStatus();
   };
@@ -659,4 +663,112 @@ describe('round 7 on #1565', () => {
       await w.done();
     }
   });
+});
+
+describe('round 8 on #1565', () => {
+  const transfer = (amount = DEPOSIT) => erc20.encodeFunctionData('transfer', [CHEQUEBOOK, amount]);
+
+  test('a missed health check between the swap and the allowance on the same process: the purchase goes through once', async () => {
+    const w = await world({ holdSettlement: true });
+    try {
+      const buy = w.ant.buyStorage.getMockImplementation();
+      w.ant.buyStorage.mockImplementationOnce(async (args) => {
+        const cost = BigInt(args.amountPerChunk) * 2n ** BigInt(args.depth);
+        const swapped = await w.send(CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [w.wallet.address, cost + DEPOSIT]), BigInt(args.maxXdaiWei));
+        expect(swapped.error).toBeUndefined();
+        // One missed health check, then back, on the same process.
+        w.setStatus('error');
+        w.setStatus('running');
+        const rest = await w.steps([
+          ['authorise payment', CONTRACTS.BZZ, erc20.encodeFunctionData('approve', [CONTRACTS.POSTAGE, cost])],
+          ['buy storage', CONTRACTS.POSTAGE, postage.encodeFunctionData('createBatch', [w.wallet.address, BigInt(args.amountPerChunk), args.depth, 16, '0x' + '11'.repeat(32), args.immutable])],
+        ]);
+        if (rest) return rest;
+        w.stamps().push({ batchID: 'cd'.repeat(32), usable: true, depth: args.depth, amount: args.amountPerChunk });
+        return { ok: true, status: 201, data: { batchID: 'cd'.repeat(32) }, message: null };
+      });
+      void buy;
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => ['done', 'failed'].includes(phase(w)));
+      expect([phase(w), why(w)]).toEqual(['done', null]);
+      expect(w.broadcasts).toHaveLength(3);
+      expect(w.ant.buyStorage).toHaveBeenCalledTimes(1);
+    } finally {
+      await w.done();
+    }
+  });
+
+  test('an accepted batch payment whose receipt read fails is uncertain with the payment warning; a refused one is a definite failure', async () => {
+    for (const accepted of [true, false]) {
+      const w = await world({ holdSettlement: true });
+      try {
+        if (!accepted) {
+          const original = w.router.broadcastRawTransaction.getMockImplementation();
+          w.router.broadcastRawTransaction.mockImplementation(async (chain, raw) => {
+            const tx = require('ethers').Transaction.from(raw);
+            if (tx.data.startsWith(postage.getFunction('createBatch').selector)) throw Object.assign(new Error('nonce too low'), { code: -32000, outcome: 'rejected' });
+            return original(chain, raw);
+          });
+        }
+        const buy = w.ant.buyStorage.getMockImplementation();
+        w.ant.buyStorage.mockImplementationOnce(async (args) => {
+          const answer = await buy(args);
+          if (!answer.ok) return answer;
+          // The batch payment went out, but its receipt read failed: Ant registers nothing.
+          w.stamps().pop();
+          return fail(502, 'buy storage: rpc: Chain request failed: all sources down');
+        });
+        w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+        await until(() => ['done', 'failed'].includes(phase(w)));
+        if (accepted) {
+          expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+          expect(why(w)).toMatch(/restart the node/i);
+          expect(why(w)).not.toMatch(/in a minute/);
+        } else {
+          expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false });
+        }
+      } finally {
+        await w.done();
+      }
+    }
+  });
+
+  test('two settlements on one wallet before expiry: a spent first one blocks nothing, the second pays once, Off still refuses more', async () => {
+    const w = await world({ holdSettlement: true });
+    try {
+      // First buy, its settlement spent out (its transfer let through).
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => phase(w) === 'done');
+      const first = await w.settle();
+      expect(first.error).toBeUndefined();
+      // A second buy, finished, its own settlement.
+      w.service.dismiss(w.service.getState().operation.id);
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => phase(w) === 'done');
+      const second = await w.settle();
+      expect(second.error).toBeUndefined();
+      const more = await w.send(CONTRACTS.BZZ, transfer());
+      expect(more.error.code).toBe(-32003);
+    } finally {
+      await w.done();
+    }
+  });
+});
+
+test('an extension whose top-up broadcast is uncertain is reported uncertain, with the restart advice (round 8)', async () => {
+  const w = await world();
+  try {
+    const original = w.router.broadcastRawTransaction.getMockImplementation();
+    w.router.broadcastRawTransaction.mockImplementation(async (chain, raw) => {
+      const tx = require('ethers').Transaction.from(raw);
+      if (tx.data.startsWith(postage.getFunction('topUp').selector)) return { result: tx.hash, source: 'direct', outcome: 'uncertain' };
+      return original(chain, raw);
+    });
+    w.service.arm({ kind: 'extend', batchId: BATCH, days: 30 }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    expect(why(w)).toMatch(/restart the node/i);
+  } finally {
+    await w.done();
+  }
 });

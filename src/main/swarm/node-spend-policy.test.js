@@ -360,3 +360,61 @@ describe('a broadcast that fails gives its admission back (round 4 on #1565)', (
     expect(await refills.screen(await tx.transfer(10n ** 13n))).toEqual(ok);
   });
 });
+
+describe('coverage carried forward (round 8 on #1565)', () => {
+  const factory = (answer) => async () => '0x' + '0'.repeat(63) + (answer ? '1' : '0');
+  const DEP = 10n ** 13n;
+
+  test("a settlement pays only its book, in parts, within its gas, until it's retired", async () => {
+    const policy = createNodeSpendPolicy({ ethCall: factory(true) });
+    policy.openSettlement('settle:1', { wallet: node.address, chequebook: CHEQUEBOOK, depositPlur: DEP, gasWei: 10n ** 15n });
+    expect(await policy.screen(await tx.transfer(DEP, other.address))).toEqual(refused('goes somewhere else'));
+    expect(await policy.screen(await tx.transfer(DEP / 2n))).toEqual(ok);
+    expect(await policy.screen(await tx.transfer(DEP / 2n))).toEqual(ok);
+    expect(await policy.screen(await tx.transfer(1n))).toEqual(refused('No refill was approved'));
+    // Not a batch, not an allowance.
+    expect(await policy.screen(await tx.approve(1n))).toEqual(refused('No purchase was approved'));
+    policy.close('settle:1');
+    // An unknown book: only one the factory deployed.
+    const unknown = createNodeSpendPolicy({ ethCall: factory(false) });
+    unknown.openSettlement('settle:2', { wallet: node.address, chequebook: null, depositPlur: DEP, gasWei: 10n ** 15n });
+    expect(await unknown.screen(await tx.transfer(DEP))).toEqual(refused('goes somewhere else'));
+    // Its gas runs out first: refused.
+    const tight = createNodeSpendPolicy({ ethCall: factory(true) });
+    tight.openSettlement('settle:3', { wallet: node.address, chequebook: CHEQUEBOOK, depositPlur: DEP, gasWei: 1n });
+    expect(await tight.screen(await tx.transfer(DEP))).toEqual(refused('network fee'));
+  });
+
+  test("a write's own budget is chosen before a settlement for the same wallet", async () => {
+    const policy = createNodeSpendPolicy({ ethCall: factory(true) });
+    policy.openSettlement('settle:1', { wallet: node.address, chequebook: CHEQUEBOOK, depositPlur: DEP, gasWei: 10n ** 15n });
+    policy.open(2, buyBudget());
+    expect(await policy.screen(await tx.transfer(DEP))).toEqual(ok);
+    expect(policy.state().find((entry) => entry.opId === 2).spent.depositPlur).toBe(DEP);
+    expect(policy.state().find((entry) => entry.opId === 'settle:1').spent.depositPlur).toBe(0n);
+  });
+
+  test('a released transfer gives back its gas too; an uncertain one is marked', async () => {
+    const policy = createNodeSpendPolicy({ ethCall: factory(true) });
+    policy.open(1, buyBudget());
+    const admitted = await policy.screen(await tx.transfer(DEP));
+    expect(policy.state()[0].spent.gasWei).toBeGreaterThan(0n);
+    admitted.release();
+    expect(policy.state()[0].spent).toMatchObject({ gasWei: 0n, depositPlur: 0n });
+    const second = await policy.screen(await tx.transfer(DEP));
+    second.markUncertain();
+    expect(policy.depositUncertain(1)).toBe(true);
+  });
+
+  test('each weekly-refill guard on its own: no limit, beyond it, not a factory book, an unrecordable refill', async () => {
+    const cap = { capPlur: DEP, windowSeconds: 604800 };
+    const store = (save = true) => {
+      let log = [];
+      return { load: () => log, save: (entries) => (save ? ((log = entries), true) : false) };
+    };
+    expect(await createNodeSpendPolicy({ ethCall: factory(true), refillStore: store() }).screen(await tx.transfer(1n))).toEqual(refused('No refill was approved'));
+    expect(await createNodeSpendPolicy({ getRefillCap: () => cap, ethCall: factory(true), refillStore: store() }).screen(await tx.transfer(DEP + 1n))).toEqual(refused('refill cap'));
+    expect(await createNodeSpendPolicy({ getRefillCap: () => cap, ethCall: factory(false), refillStore: store() }).screen(await tx.transfer(1n))).toEqual(refused('goes somewhere else'));
+    expect(await createNodeSpendPolicy({ getRefillCap: () => cap, ethCall: factory(true), refillStore: store(false) }).screen(await tx.transfer(1n))).toEqual(refused("couldn't record"));
+  });
+});
