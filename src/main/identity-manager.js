@@ -1408,10 +1408,25 @@ function getWalletRecord(walletIndex, meta = getVaultMeta()) {
  * "none" as "removed" must not take a failed read for it.
  */
 function findWalletRecordByAddressStrict(address) {
-  const metaPath = getVaultMetaPath();
-  if (!fs.existsSync(metaPath)) return null;
-  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
-  return findWalletRecordByAddress(address, meta);
+  const meta = readVaultMetaStrict();
+  return meta ? findWalletRecordByAddress(address, meta) : null;
+}
+
+/**
+ * vault-meta.json as the core wrote it, read directly (Codex round 6 on
+ * #1563): null only when there is no such file (no vault, no accounts);
+ * a file, or a directory, that can't be read throws, so "no account" is
+ * never a failed read's answer (`existsSync` answers false for both).
+ */
+function readVaultMetaStrict() {
+  let text;
+  try {
+    text = fs.readFileSync(getVaultMetaPath(), 'utf-8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+  return JSON.parse(text);
 }
 
 function findWalletRecordByAddress(address, meta = getVaultMeta()) {
@@ -1781,15 +1796,13 @@ async function pendingSafeWork(index, record) {
  * removal never goes ahead on a guess at what the account is.
  */
 function removalRecordOf(index) {
-  const metaPath = getVaultMetaPath();
-  if (!fs.existsSync(metaPath)) return null;
   let meta;
   try {
-    meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
+    meta = readVaultMetaStrict();
   } catch {
     throw Object.assign(new Error(REMOVAL_UNREADABLE_TEXT), { code: ACCOUNT_UNKNOWN });
   }
-  return getWalletRecord(index, meta);
+  return meta ? getWalletRecord(index, meta) : null;
 }
 
 /** The Safe in main's records that names account `index` as an owner, or null. */
@@ -2376,6 +2389,7 @@ module.exports = {
   getWalletRecord,
   findWalletRecordByAddress,
   findWalletRecordByAddressStrict,
+  readVaultMetaStrict,
   getDerivedWallets,
   getActiveWalletIndex,
   setActiveWalletIndex,

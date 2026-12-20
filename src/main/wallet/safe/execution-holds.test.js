@@ -321,3 +321,14 @@ describe('a save not flushed is no save', () => {
     }
   });
 });
+
+// Codex round 6 on #1563: no mark is dropped to make room. The earliest
+// refusal survives a 257th Safe's, and a reload with an empty journal.
+test("the earliest refusal survives many other Safes' marks and a reload", async () => {
+  const { make } = setup();
+  const holds = make();
+  holds.mark(0, HASH_A, { code: 'fee', message: null });
+  for (let index = 1; index <= 256; index += 1) holds.mark(index, HASH_B, { code: 'failed', message: null });
+  expect(holds.attempt(300, HASH_B)).toBe(true);
+  expect(await make().needsRetry(0, HASH_A, 100)).toEqual({ code: 'fee', message: null });
+});

@@ -1041,6 +1041,22 @@ describe('identity-manager wallet deletion', () => {
     });
   });
 
+  // Codex round 6 on #1563: a metadata directory that can't be read is no
+  // answer: never "no such account", never a removal.
+  test('a metadata directory that becomes inaccessible refuses, and the address lookup throws', async () => {
+    writeVaultMeta({ derivedWallets: [{ index: 0, name: 'Main Wallet', address: '0x0' }, { index: 2, name: 'Spare', address: '0x2' }] });
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    fs.chmodSync(tmpDir, 0o000);
+    try {
+      expect(() => identityManager.findWalletRecordByAddressStrict('0x2')).toThrow();
+      await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
+    } finally {
+      fs.chmodSync(tmpDir, 0o700);
+    }
+    expect(identityManager.findWalletRecordByAddressStrict('0x2')).toMatchObject({ index: 2 });
+    expect(deletionPanel.asked).toEqual([]);
+  });
+
   // Codex round 4 on #1563: one identity, read once: metadata main can't
   // read, or an account it doesn't have, never reaches the core's removal.
   test("metadata main can't read, or an account not in it, refuses with nothing removed", async () => {
@@ -2395,7 +2411,7 @@ describe('identity-manager safe accounts', () => {
     ]);
     expect(readVaultMeta().derivedWallets.map((w) => w.index)).toContain(safe.index);
 
-    // A Safe's owner is the core's to refuse: nothing asked.
+    // A Safe's owner is refused by main itself: nothing asked, nothing sent.
     await expect(identityManager.deleteDerivedWallet(ownerIndexes[1], 'chrome', { sender })).rejects.toThrow(/owner of "Joint"/);
     expect(removals.asked).toHaveLength(1);
 

@@ -63,7 +63,10 @@ function createExecutionHolds({ store, heldExecution, log = console }) {
   // nothing is saved.
   let marks = null;
   const keyOf = (safeIndex, safeTxHash) => `${safeIndex}:${String(safeTxHash).toLowerCase()}`;
-  const MAX_MARKS = 256;
+  // Past this many marks a new automatic attempt isn't started (the user's
+  // "Try again" still is); no mark is ever dropped to make room (Codex round
+  // 6 on #1563): each is a refusal some board must still honour.
+  const MAX_MARKS = 1024;
 
   function read() {
     if (marks !== null) return marks;
@@ -138,14 +141,16 @@ function createExecutionHolds({ store, heldExecution, log = console }) {
         if (key.startsWith(`${safeIndex}:`) && key !== keyOf(safeIndex, safeTxHash)) delete current[key];
       }
     }
-    delete current[keyOf(safeIndex, safeTxHash)];
-    current[keyOf(safeIndex, safeTxHash)] = {
+    const key = keyOf(safeIndex, safeTxHash);
+    if (code === 'attempted' && !current[key] && Object.keys(current).length >= MAX_MARKS) {
+      log.warn?.(`[SafeExecutionHolds] ${MAX_MARKS} marks kept: no new automatic attempt until some clear`);
+      return false;
+    }
+    current[key] = {
       safeTxHash: String(safeTxHash).toLowerCase(),
       code,
       message: typeof message === 'string' ? message.slice(0, MAX_MESSAGE) : null,
     };
-    const keys = Object.keys(current);
-    for (const key of keys.slice(0, Math.max(0, keys.length - MAX_MARKS))) delete current[key];
     return write();
   }
 

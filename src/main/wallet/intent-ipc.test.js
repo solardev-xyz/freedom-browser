@@ -102,6 +102,10 @@ jest.mock('../identity-manager', () => ({
     if (mockListUnreadable) throw new Error('vault-meta.json is torn');
     return mockFindByAddress(address);
   },
+  readVaultMetaStrict: () => {
+    if (mockListUnreadable) throw new Error('vault-meta.json is torn');
+    return {};
+  },
   getActiveWalletIndex: () => mockActiveIndex,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
@@ -2158,6 +2162,38 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
     const stranger = await running.confirm('intent-resend', null, { ...resendBindingOf(listed), hash: `0x${'11'.repeat(32)}` });
     expect(stranger.success).toBe(false);
     expect(approvalsState.prompts).toEqual([]);
+  });
+
+  // Codex round 6 on #1563: a Safe execution as production records it, no
+  // wallet index: the list offers its replacement by the executor's address
+  // (`signerIndexOf`), and the replacement goes. A torn wallet list says it
+  // can't read the accounts, for both lookups, never "add it again".
+  test('an execution with no recorded index: offered a replacement and replaced; a torn list refuses as unreadable', async () => {
+    const running = startHeld();
+    mockSafeRecord = { index: SAFE_INDEX, address: SAFE, type: 'safe' };
+    mockBroadcast.mockImplementationOnce(async () => {
+      throw Object.assign(new Error('transaction underpriced'), { outcome: 'rejected' });
+    });
+    const params = { chainId: 100, to: SAFE, value: '0', data: '0x6a761202', gasLimit: '21000', gasPrice: '1000000000' };
+    await expect(
+      require('./tx-recorder').signAndRecord(params, mockSigners[0], { kind: 'safe-send' }, { intentKey })
+    ).rejects.toMatchObject({ outcome: 'rejected' });
+    const held = await running.store.byKey(intentKey);
+    expect(held.context.walletIndex ?? null).toBeNull();
+    const listed = (await require('./intent-ipc').waitingIntents()).find((intent) => intent.intentId === held.intentId);
+    expect(listed.replacement).toBe('replace');
+
+    mockListUnreadable = true;
+    const blocked = await running.confirm('intent-replace', null, replaceBindingOf(held));
+    await expect(running.replace(held.intentId, FEES, { confirmation: blocked.token })).resolves.toMatchObject({
+      success: false,
+      code: 'ACCOUNT_UNKNOWN',
+    });
+    mockListUnreadable = false;
+
+    const minted = await running.confirm('intent-replace', null, replaceBindingOf(held));
+    expect(minted.success).toBe(true);
+    await expect(running.replace(held.intentId, FEES, { confirmation: minted.token })).resolves.toMatchObject({ success: true });
   });
 
   // Each action, confirmed by the user as it is asked.

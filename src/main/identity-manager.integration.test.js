@@ -597,9 +597,9 @@ describeIfCurrent('vault-meta.json through the pinned freedom-cored (T1, T2, rol
       calls
         .filter((call) => call.method === 'accounts.remove')
         .map((call) => call.params.swarm_references)
-      // The main wallet's, account 1's (refused, then removed) and the
-      // Safe's (refused, then removed). A Safe's owner is refused by main
-      // and never sent (Codex round 5 on #1563).
+      // In order: the main wallet (index 0, refused), account 1's Swarm
+      // refusal, the Safe's successful removal, then account 1's. A Safe's
+      // owner is refused by main and never sent (Codex round 5 on #1563).
     ).toEqual([[], references, [], []]);
   });
 

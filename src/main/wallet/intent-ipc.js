@@ -70,7 +70,13 @@ const { withAccountLock } = require('./nonce-reservations');
 const { getTxExplorerUrl } = require('./chains');
 const { redactedHandler } = require('./rpc-errors');
 const { forSenderWindow } = require('../windows/request-window');
-const { findWalletRecordByAddress, findWalletRecordByAddressStrict, getWalletRecord, WALLET_TYPES } = require('../identity-manager');
+const {
+  findWalletRecordByAddress,
+  findWalletRecordByAddressStrict,
+  getWalletRecord,
+  readVaultMetaStrict,
+  WALLET_TYPES,
+} = require('../identity-manager');
 const { beginStep, endStep, refuseWhileDeleting } = require('./safe/safe-approvals');
 const { codedError } = require('./safe/errors');
 
@@ -345,16 +351,26 @@ function takeSafeStep(view) {
  * on #1563). Never a Safe, which has no key. Null when the wallet has none:
  * its replacement is refused, its resend isn't.
  */
-function signerIndexOf(view) {
+function signerIndexOf(view, { strict = false } = {}) {
   // A Safe's deployment is replaced only by its speed-up (core-accounts.js),
   // never the journal's intent-replace.
   if (/^safe-deploy:/.test(view?.context?.key ?? '')) return null;
   const recorded = view?.context?.walletIndex;
   const sender = typeof view?.sender === 'string' ? view.sender.toLowerCase() : null;
   if (!sender) return null;
+  // `strict`: a wallet list main can't read throws ACCOUNT_UNKNOWN, never
+  // answers "not in the wallet" (Codex round 6 on #1563); one read for both lookups.
+  let meta;
+  if (strict) {
+    try {
+      meta = readVaultMetaStrict() ?? undefined;
+    } catch {
+      throw codedError("Freedom couldn't read the wallet's accounts right now, so nothing was sent. Try again.", 'ACCOUNT_UNKNOWN');
+    }
+  }
   const signs = (record) => record && record.type !== WALLET_TYPES.SAFE && String(record.address ?? '').toLowerCase() === sender;
-  if (Number.isSafeInteger(recorded) && recorded >= 0 && signs(getWalletRecord(recorded))) return recorded;
-  const found = findWalletRecordByAddress(sender);
+  if (Number.isSafeInteger(recorded) && recorded >= 0 && signs(getWalletRecord(recorded, meta))) return recorded;
+  const found = findWalletRecordByAddress(sender, meta);
   return signs(found) ? found.index : null;
 }
 
@@ -422,7 +438,7 @@ async function replaceHeldIntent(intentId, fees, authorization) {
   const store = getIntentStore();
   await store.ready;
   const view = await heldView(store, intentId);
-  const walletIndex = signerIndexOf(view);
+  const walletIndex = signerIndexOf(view, { strict: true });
   if (!Number.isSafeInteger(walletIndex)) {
     const error = new Error("This payment's account isn't in your wallet: add it again to replace the payment.");
     error.code = 'INTENT_SIGNER_UNKNOWN';
