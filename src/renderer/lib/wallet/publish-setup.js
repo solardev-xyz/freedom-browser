@@ -76,6 +76,7 @@ let payCancelBtn;
 let executingView;
 let executingTitle;
 let executingText;
+let executingCancelBtn;
 let doneView;
 let doneText;
 let doneManageBtn;
@@ -174,6 +175,7 @@ export function initPublishSetup() {
   executingView = document.getElementById('publish-setup-executing');
   executingTitle = document.getElementById('publish-executing-title');
   executingText = document.getElementById('publish-executing-text');
+  executingCancelBtn = document.getElementById('publish-executing-cancel');
   doneView = document.getElementById('publish-setup-done');
   doneText = document.getElementById('publish-done-text');
   doneManageBtn = document.getElementById('publish-done-manage');
@@ -208,6 +210,9 @@ export function initPublishSetup() {
   payCopyBtn?.addEventListener('click', () => copyPaymentAddress());
   fundLinkBtn?.addEventListener('click', () => openFundLink());
   payCancelBtn?.addEventListener('click', () => cancelOperation());
+  // While the approvals panel asks, from any window: by the operation's id,
+  // so a newer purchase armed meanwhile is never the one cancelled.
+  executingCancelBtn?.addEventListener('click', () => cancelOperation(visibleOperation(setupState)?.id ?? null));
   doneManageBtn?.addEventListener('click', () => {
     void dismissOperation();
     openStorage();
@@ -410,6 +415,7 @@ function render() {
     if (executingTitle) executingTitle.textContent = copy.title;
     if (executingText) executingText.textContent = copy.text;
   }
+  show(executingCancelBtn, view === 'executing' && op?.phase === 'approving');
   if (view === 'done' && doneText) doneText.textContent = describeDone(op);
   if (view === 'failed') {
     const uncertain = op.uncertain === true;
@@ -732,9 +738,9 @@ async function armOperation(request) {
   render();
 }
 
-async function cancelOperation() {
+async function cancelOperation(opId = null) {
   startError = null;
-  const result = await window.publishSetup?.cancel();
+  const result = await window.publishSetup?.cancel(opId);
   if (result?.state) setupState = result.state;
   render();
 }

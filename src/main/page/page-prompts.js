@@ -473,6 +473,17 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
   }
 
   /** Forget a closed window. Its own prompts (the wallet's) close with it. */
+  /**
+   * Window `windowId`'s approvals panel is gone while the window stays:
+   * nothing can answer its prompts, the page's or main's own, so each closes
+   * as cancelled now instead of waiting for a decision that cannot come.
+   */
+  function closeWindow(windowId) {
+    for (const entry of [...open.values()]) {
+      if (entry.window === windowId) closed(entry.handle, 'cancelled');
+    }
+  }
+
   function forgetWindow(windowId) {
     for (const entry of [...open.values()]) {
       if (entry.window === windowId && entry.guest === null) closed(entry.handle, 'closed');
@@ -493,7 +504,7 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
     return out;
   }
 
-  return { admit, release, add, update, closed, foreground, decide, kindOf, walletPromptOpen, forgetWindow, state, usage };
+  return { admit, release, add, update, closed, foreground, decide, kindOf, walletPromptOpen, forgetWindow, closeWindow, state, usage };
 }
 
 module.exports = {

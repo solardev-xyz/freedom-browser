@@ -942,6 +942,10 @@ function createPageRequests({
     // Room for its view in the prompt budget (0011, "Prompt views"), taken
     // before the handle opens: past it, the page gets `-32005` and nothing
     // opens. The request itself is charged already.
+    if (panelLost.has(record.window)) {
+      trace({ kind: 'prompt-refused', id: record.id, reason: 'no-panel' });
+      return { closed: CLOSED.CANCELLED };
+    }
     const charge = prompts.admit(record.window, { view });
     if (!charge) {
       trace({ kind: 'prompt-refused', id: record.id, reason: 'budget' });
@@ -1013,6 +1017,10 @@ function createPageRequests({
     if (!WALLET_PROMPT_KINDS.has(kind)) throw new Error(`page-requests: no wallet prompt of kind ${kind}`);
     if (signal?.aborted) return Promise.resolve({ closed: CLOSED.CANCELLED });
     if (!Number.isInteger(windowId) || !watch(windowId)) return Promise.resolve({ closed: CLOSED.CLOSED });
+    if (panelLost.has(windowId)) {
+      trace({ kind: 'wallet-prompt-refused', window: windowId, prompt: kind, reason: 'no-panel' });
+      return Promise.resolve({ closed: CLOSED.CANCELLED });
+    }
     const charge = prompts.admit(windowId, { view, holds });
     if (!charge) {
       trace({ kind: 'wallet-prompt-refused', window: windowId, prompt: kind, reason: 'budget' });
@@ -1344,6 +1352,19 @@ function createPageRequests({
     return true;
   }
 
+  // Windows whose approvals panel is gone while the window stays (its view
+  // destroyed, or its document never loaded): nothing there can answer a
+  // prompt, so none opens and every open one closes as cancelled.
+  const panelLost = new Set();
+
+  /** Window `windowId`'s panel is gone (approvals-document.js `onLost`). */
+  function panelGone(windowId) {
+    if (!Number.isInteger(windowId)) return;
+    panelLost.add(windowId);
+    trace({ kind: 'panel-lost', window: windowId });
+    prompts.closeWindow(windowId);
+  }
+
   // Forget a window's prompts when it closes: its own close with it.
   // Whether the window is open and watched; one closed already is not.
   function watch(windowId) {
@@ -1353,6 +1374,7 @@ function createPageRequests({
       open =
         watchWindow(windowId, () => {
           watchedWindows.delete(windowId);
+          panelLost.delete(windowId);
           prompts.forgetWindow(windowId);
         }) !== false;
     } catch {
@@ -1632,6 +1654,7 @@ function createPageRequests({
     decideInWindow,
     cancelInWindow,
     walletPrompt,
+    panelGone,
     walletUnlock,
     foreground,
     promptState: () => prompts.state(),

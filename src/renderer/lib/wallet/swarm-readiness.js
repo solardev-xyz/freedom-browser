@@ -123,7 +123,7 @@ export function describeExecuting(operation) {
   if (operation?.phase === 'approving') {
     return {
       title: 'Approve the Purchase',
-      text: 'Approve it in the approvals panel to go ahead. Your Swarm node pays nothing until you do, and rejecting it there cancels it.',
+      text: 'Approve it in the approvals panel of the window where you chose it. Your Swarm node pays nothing until you do; rejecting it there, or Cancel here, cancels it.',
     };
   }
   if (operation?.phase === 'confirming') {

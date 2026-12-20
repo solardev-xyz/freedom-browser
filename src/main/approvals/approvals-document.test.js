@@ -193,7 +193,7 @@ function fakeSession() {
   return ses;
 }
 
-function setup({ theme = 'system', cancel = async () => ({ ok: false, reason: 'unavailable' }) } = {}) {
+function setup({ theme = 'system', cancel = async () => ({ ok: false, reason: 'unavailable' }), onLost = () => {} } = {}) {
   let clock = 0;
   // The panel's notice timers, fired by the test.
   const timers = [];
@@ -237,6 +237,7 @@ function setup({ theme = 'system', cancel = async () => ({ ok: false, reason: 'u
     themeSetting: () => theme,
     onThemeChange: (listener) => themeListeners.push(listener),
     onTrace: (entry) => trace.push(entry),
+    onLost,
     log: { warn: () => {} },
   });
   const ipc = { on: jest.fn(), handle: jest.fn() };
@@ -692,6 +693,22 @@ describe('main\'s prompts in the document', () => {
     ]);
     // Only the layout's fact: nothing of the prompt goes to the chrome.
     expect(window.webContents.sent.every(([channel]) => channel === CHANNELS.PANEL_VISIBLE)).toBe(true);
+  });
+
+  test('a view destroyed with its window open, or a document that never loads, reports the panel lost', async () => {
+    const lost = [];
+    const env = setup({ onLost: (windowId) => lost.push(windowId) });
+    const { contents } = attached(env);
+    contents.emit('destroyed');
+    expect(lost).toEqual([1]);
+
+    // The document fails to load: lost too, once the load settles.
+    const failing = jest.spyOn(FakeContents.prototype, 'loadFile').mockImplementationOnce(() => Promise.reject(new Error('no file')));
+    attached(env, 2);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(lost).toEqual([1, 2]);
+    failing.mockRestore();
   });
 
   test('a shown panel whose view is destroyed, its window still open, is reported hidden', () => {
@@ -1545,6 +1562,23 @@ describe('APS-3: the window\'s own prompts', () => {
     expect(second.contents.sent).toEqual([]);
     expect(env.requests.promptState()[1]).toBeUndefined();
     expect(env.requests.promptState()[2]).toBeUndefined();
+  });
+
+  test('its window\'s panel gone: every open prompt closes as cancelled, the page\'s too, and none opens there again', async () => {
+    const env = withPageRequests();
+    attached(env);
+    const own = env.requests.walletPrompt(1, { kind: 'wallet.swarm_storage', view: {} });
+    const page = env.tab();
+    const asked = page.ask(VIEW);
+    await flush();
+    expect(env.requests.promptState()[1].open).toHaveLength(2);
+    env.requests.panelGone(1);
+    expect(await own).toEqual({ closed: 'cancelled' });
+    await flush();
+    expect(env.requests.promptState()[1]?.open ?? []).toEqual([]);
+    // The page's request is answered as rejected, never approved.
+    expect(await asked).toMatchObject({ error: { code: 4001 } });
+    expect(await env.requests.walletPrompt(1, { kind: 'wallet.swarm_storage', view: {} })).toEqual({ closed: 'cancelled' });
   });
 
   test('not a wallet kind: no prompt', async () => {
