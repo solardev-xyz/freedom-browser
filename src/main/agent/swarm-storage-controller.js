@@ -56,7 +56,7 @@ function setupRequestFor(input) {
 }
 
 /** What the Agent may know of an operation: no window, no panel internals. */
-function summary(op, account) {
+function summary(op) {
   if (!op) return { state: 'none' };
   const base = { operationId: op.id, kind: op.kind, phase: op.phase };
   if (op.phase === 'done') return { ...base, state: 'done', result: op.result ?? null };
@@ -106,7 +106,7 @@ class SwarmStorageController {
     const svc = this.getSetupService();
     if (input.action === 'status') {
       const state = svc.getState();
-      return summary(state.operation, state.account);
+      return summary(state.operation);
     }
     const before = svc.getState();
     if (before.operation && BUSY_PHASES.has(before.operation.phase)) {
@@ -132,7 +132,7 @@ class SwarmStorageController {
     for (;;) {
       if (signal?.aborted) {
         // Stopping the Agent stops waiting; the user still decides in the panel.
-        return summary(svc.getState().operation, svc.getState().account);
+        return summary(svc.getState().operation);
       }
       const state = svc.getState();
       const op = state.operation;
@@ -145,7 +145,7 @@ class SwarmStorageController {
             'The purchase was rejected or cancelled before anything was sent; nothing was spent by it.'
           );
         }
-        if (ended) return summary(ended, state.account);
+        if (ended) return summary(ended);
         return {
           operationId: opId,
           state: 'unknown',
@@ -153,9 +153,9 @@ class SwarmStorageController {
         };
       }
       if (op.phase === 'done' || op.phase === 'failed' || op.phase === 'awaiting-funds') {
-        return summary(op, state.account);
+        return summary(op);
       }
-      if (Date.now() >= deadline) return summary(op, state.account);
+      if (Date.now() >= deadline) return summary(op);
       await new Promise((resolve) => {
         const timer = setTimeout(resolve, this.pollMs);
         timer.unref?.();
