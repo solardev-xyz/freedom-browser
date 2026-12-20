@@ -264,6 +264,10 @@ function createVaultBackend(walletIndex, authorized = {}) {
  *   caller's entry point.
  * - `signal` (main's own cancel, PR 10) goes to the relay when the caller
  *   gives it.
+ * - `aroundDevice(ask)`, when the caller gives it, runs the device's
+ *   request (`ask()`) and returns its reply: a wallet send waits its turn on
+ *   the Ledger there, and holds its window's approvals panel while the
+ *   device signs (wallet-ipc.js `ledgerTurn`).
  * - **The user's Cancel** (`signal`, LDG-3's PR 10 and its point 5): once it
  *   aborts, the core is told and the relay lets go of the device at once
  *   (vault-backend.js `deviceCall`), and the call fails LEDGER_CANCELLED,
@@ -306,9 +310,12 @@ function createCoreLedgerBackend(walletIndex, record, authorized = {}) {
     };
     // The user's Cancel: its own error, whatever came of the request after.
     const cancelled = () => authorized.signal?.aborted === true;
+    // The device's request itself, run inside the caller's `aroundDevice`
+    // when it gives one (a wallet send's turn on the Ledger, wallet-ipc.js).
+    const ask = () => sign({ ...options, ...device });
     let reply;
     try {
-      reply = await sign({ ...options, ...device });
+      reply = await (typeof authorized.aroundDevice === 'function' ? authorized.aroundDevice(ask) : ask());
     } catch (err) {
       if (refused) throw refused.err;
       if (cancelled()) throw createLedgerError(LEDGER_ERROR_CODES.CANCELLED);
@@ -466,13 +473,15 @@ function phoneJobTx({
  * @param {{confirmation?: object, page?: object, standing?: {paused?: boolean},
  *   chainId?: number, onRule?: (rule: object|null) => void,
  *   beforeSign?: () => Promise<void>,
- *   hashOnlySurface?: Function, signal?: AbortSignal}} [authorized]
+ *   hashOnlySurface?: Function, signal?: AbortSignal,
+ *   aroundDevice?: (ask: () => Promise<object>) => Promise<object>}} [authorized]
  *   the confirmation (`signing-confirmation.js`), or a page's PageContext
  *   with, for a rule's answer, `standing` and the page's chain (typed
  *   data's view); `onRule` hears a vault send's `rule` reply (and a
  *   Ledger's, and a phone job's). `hashOnlySurface`
- *   and `signal` are a Ledger's: the hash-only warning's surface
- *   (core/ledger-relay.js) and main's own cancel
+ *   `signal` and `aroundDevice` are a Ledger's: the hash-only warning's
+ *   surface (core/ledger-relay.js), main's own cancel, and what runs
+ *   around the device's request
  * @returns {Signer}
  */
 /**

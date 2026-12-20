@@ -43,6 +43,15 @@
  * - **Which job shows** is the bridge's choice (its tiers, first in, first
  *   out), told to the document with `phone:show { jobId }`; with none, the
  *   panel hides.
+ * - **While a wallet send's Ledger signs** in the window
+ *   (`holdForDeviceWait`, approvals-document.js), the panel stays hidden,
+ *   its job waiting, so it never covers the send screen's Cancel; it shows
+ *   once the Ledger is done. The job's own life is the identity core's
+ *   (`expires_in_ms`), which main can't pause: a job that outlives it
+ *   meanwhile ends with the phone's timeout, as any job left unanswered.
+ *   When the panel comes on top of the approvals panel or goes, the
+ *   approvals panel's input delay starts again (`onCoverChange`), since
+ *   its prompt was out of sight.
  * - **Lifecycle:** messages wait until the document says it is ready
  *   (`phone:ready`). When the window closes or the panel's renderer goes,
  *   the panel is dropped and `onGone` ends its jobs at once (bridge.js
@@ -227,10 +236,12 @@ function createPhonePanels({
   chromeWindowOf = defaultChromeWindowOf,
   themeSetting = () => 'system',
   onGone = () => {},
+  onCoverChange = () => {},
   onTrace = () => {},
   log = console,
 } = {}) {
   const byWindow = new Map(); // window id -> record
+  const held = new Map(); // window id -> the Ledger waits holding its panel
   const byContents = new Map(); // the view's webContents id -> record
   const tops = new Map(); // window id -> the chrome's anchor, clamped
   const preparedSessions = new WeakSet();
@@ -339,6 +350,7 @@ function createPhonePanels({
       record.visible = true;
       safely(() => record.view.setVisible(true));
       tellChrome(record);
+      safely(() => onCoverChange(record.windowId));
     }
   }
 
@@ -349,6 +361,37 @@ function createPhonePanels({
     if (safely(() => record.contents.isFocused(), false)) safely(() => record.window.webContents.focus());
     safely(() => record.view.setVisible(false));
     tellChrome(record);
+    safely(() => onCoverChange(record.windowId));
+  }
+
+  // On screen while it has a job to show and no Ledger wait holds it.
+  function apply(record) {
+    if (record.shown && !held.has(record.windowId)) show(record);
+    else hide(record);
+  }
+
+  /**
+   * A wallet send's Ledger signing in window `windowId`: the panel stays
+   * hidden until the returned release is called, its jobs waiting. The
+   * release is idempotent.
+   */
+  function holdForDeviceWait(windowId) {
+    if (!Number.isInteger(windowId)) return () => {};
+    held.set(windowId, (held.get(windowId) || 0) + 1);
+    trace({ kind: 'device-wait', window: windowId, on: true });
+    const record = byWindow.get(windowId);
+    if (record && !record.gone) apply(record);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (held.get(windowId) || 1) - 1;
+      if (left > 0) held.set(windowId, left);
+      else held.delete(windowId);
+      trace({ kind: 'device-wait', window: windowId, on: false });
+      const now = byWindow.get(windowId);
+      if (now && !now.gone) apply(now);
+    };
   }
 
   function deliver(record, channel, payload) {
@@ -378,8 +421,7 @@ function createPhonePanels({
     record.shown = typeof jobId === 'string' ? jobId : null;
     trace({ kind: 'show', window: record.windowId, job: record.shown });
     send(record, CHANNELS.SHOW, { jobId: record.shown, theme: safely(() => themeSetting(), 'system') });
-    if (record.shown) show(record);
-    else hide(record);
+    apply(record);
   }
 
   /** Drops a panel whose window closed or whose renderer went, and ends its jobs. */
@@ -536,6 +578,7 @@ function createPhonePanels({
         ready: record.ready,
         visible: record.visible,
         shown: record.shown,
+        held: held.has(windowId),
         bounds: record.bounds ? { ...record.bounds } : null,
       };
     }
@@ -555,6 +598,7 @@ function createPhonePanels({
     allowRequest,
     state,
     gone,
+    holdForDeviceWait,
   };
 }
 
@@ -567,6 +611,7 @@ function getPhonePanels() {
     shared = createPhonePanels({
       themeSetting: () => require('../../settings-store').loadSettings().theme,
       onGone: (record, reason) => require('./bridge').endPanelJobs(record, reason),
+      onCoverChange: (windowId) => require('../../approvals/approvals-document').getApprovalsDocuments().rearm(windowId),
       onTrace: (entry) => sharedHooks.onTrace?.(entry),
       log: require('../../logger'),
     });

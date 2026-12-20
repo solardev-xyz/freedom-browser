@@ -100,16 +100,24 @@
  * document last reported the prompt shown, or after main last showed or
  * moved the panel.
  *
- * A wallet send waiting on a Ledger (`wallet:send-transaction` for a
- * Ledger account, wallet/wallet-ipc.js) holds its window's panel for the
- * device wait (`holdForDeviceWait`): a prompt that comes for that window
- * meanwhile, or the one it already showed, waits off screen and shows
- * once the wait is over, the user's Ledger confirmed, cancelled or failed.
- * The send screen's "Confirm on your Ledger" and its Cancel stay in view,
- * the panel never covers them, and two things never ask at once. The
- * prompt stays open meanwhile: it counts on its tab's badge and in the
- * window's count, has no deadline (`page-requests.js` `markShown`), and
- * nothing decides it, since only a prompt on screen can be decided.
+ * A wallet send's Ledger signing (`wallet:send-transaction` for a Ledger
+ * account, wallet/wallet-ipc.js `ledgerSigning`) holds its window's panel
+ * from the moment the device is asked until it answers, the Cancel comes
+ * or the signing fails (`holdForDeviceWait`; `holdApprovalsForDeviceWait`
+ * below holds the window's phone panel and page deadlines with it). A
+ * prompt that comes for that window meanwhile, or the one it already
+ * showed, waits off screen and shows once the wait is over; a cancel's
+ * notice goes. The send screen's "Confirm on your Ledger" and its Cancel
+ * stay in view, the panel never covers them, and two things never ask at
+ * once. The prompt stays open meanwhile: it counts on its tab's badge and
+ * in the window's count, and nothing decides it, since only a prompt on
+ * screen can be decided; it and the prompts behind it in front keep their
+ * time (page-requests.js). The other way round, the send waits before
+ * asking the Ledger while an approval still signs on a device: a Ledger's
+ * in any window (the device does one request at a time), or any device's
+ * in its own window, whose waiting state the panel shows over the sidebar
+ * (`whenDeviceFree`). When the phone panel comes over this panel or goes,
+ * the input delay starts again (`rearm`).
  *
  * The panel stays whole and actionable: the chrome's anchor never pushes
  * it below its minimum height, the window keeps a minimum size, and a
@@ -625,6 +633,10 @@ function createApprovalsDocuments({
   function forget(record) {
     if (byWindow.get(record.windowId) === record) byWindow.delete(record.windowId);
     if (byContents.get(record.contentsId) === record) byContents.delete(record.contentsId);
+    if (record.deviceRequests.size > 0) {
+      record.deviceRequests.clear();
+      defer(() => deviceFreed());
+    }
     // Its view gone with its window still open: off screen, so the chrome
     // gives back the room it made, and the sidebar its input.
     if (record.visible) {
@@ -666,6 +678,9 @@ function createApprovalsDocuments({
       // The device waits holding the panel (`holdForDeviceWait`), and the
       // prompt message that waits off screen until the last ends.
       deviceWaits: new Set(),
+      // Approvals of this window still signing on a device, by handle: the
+      // device ('ledger' or 'remote'), until main answers the request.
+      deviceRequests: new Map(),
       queued: null,
       // The `page:prompt` message the shown prompt came in, to queue it again.
       shownPayload: null,
@@ -800,22 +815,25 @@ function createApprovalsDocuments({
   }
 
   /**
-   * A wallet send's device wait in the chrome window `contents` belongs to
-   * (wallet/wallet-ipc.js, for a Ledger account): until the returned
+   * A wallet send's device wait in window `windowId` (wallet/wallet-ipc.js,
+   * for a Ledger account, while the device signs): until the returned
    * release is called, that window's panel shows no prompt. The prompt it
-   * shows now, if any, goes back off screen with it; one that comes
-   * meanwhile waits there too. When the last wait is released, the prompt
-   * that waits shows, as any prompt shows (a revision of its own, main's
-   * input delay started afresh). The release is idempotent, and a no-op
-   * once the window has gone.
+   * shows now, if any, goes back off screen with it, and a cancel's notice
+   * goes; a prompt that comes meanwhile waits there too. When the last wait
+   * is released, the prompt that waits shows, as any prompt shows (a
+   * revision of its own, main's input delay started afresh). The release is
+   * idempotent, and a no-op once the window has gone.
    */
-  function holdForDeviceWait(contents) {
-    const windowId = safely(() => chromeWindowOf(contents), null);
+  function holdForDeviceWait(windowId) {
     const record = Number.isInteger(windowId) ? byWindow.get(windowId) : null;
     if (!record) return () => {};
     const token = {};
     record.deviceWaits.add(token);
     trace({ kind: 'device-wait', window: windowId, on: true });
+    if (record.notice) {
+      dropNotice(record);
+      if (!record.shown && !record.waiting) hide(record);
+    }
     if (record.shown) {
       const handle = record.shown.handle;
       record.queued = record.shownPayload;
@@ -837,6 +855,72 @@ function createApprovalsDocuments({
       record.queued = null;
       send(windowId, CHANNELS.PROMPT, queued);
     };
+  }
+
+  // Callers waiting for the device to be free (`whenDeviceFree`).
+  const deviceWaiters = new Set();
+
+  /**
+   * Whether a wallet send in window `windowId` must wait before its Ledger
+   * signs: a Ledger approval still signing in any window (the device does
+   * one request at a time), or any device approval still signing in that
+   * window, whose panel says so over the sidebar.
+   */
+  function deviceBusy(windowId) {
+    for (const record of byWindow.values()) {
+      for (const device of record.deviceRequests.values()) {
+        if (device === 'ledger' || record.windowId === windowId) return true;
+      }
+    }
+    return false;
+  }
+
+  function deviceFreed() {
+    for (const waiter of [...deviceWaiters]) waiter();
+  }
+
+  /**
+   * Resolves once nothing keeps window `windowId`'s wallet send from its
+   * Ledger (`deviceBusy`): at once when nothing does. `onWait` is called
+   * first when it must wait. Rejects with `signal`'s reason when it aborts
+   * first.
+   */
+  function whenDeviceFree(windowId, { signal = null, onWait = null } = {}) {
+    if (!deviceBusy(windowId)) return Promise.resolve();
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    trace({ kind: 'device-busy', window: windowId });
+    safely(() => onWait?.());
+    return new Promise((resolve, reject) => {
+      const done = () => {
+        deviceWaiters.delete(check);
+        signal?.removeEventListener?.('abort', aborted);
+      };
+      const check = () => {
+        if (deviceBusy(windowId)) return;
+        done();
+        resolve();
+      };
+      const aborted = () => {
+        done();
+        reject(signal.reason);
+      };
+      deviceWaiters.add(check);
+      signal?.addEventListener?.('abort', aborted, { once: true });
+    });
+  }
+
+  /**
+   * Another of main's views at the panel's place (the phone panel) came on
+   * top of window `windowId`'s panel or went: the prompt shown under it was
+   * out of sight, so main's input delay, and the document's, start again.
+   */
+  function rearm(windowId) {
+    const record = byWindow.get(windowId);
+    if (!record?.shown) return false;
+    arm(record);
+    trace({ kind: 'rearmed', window: windowId, handle: record.shown.handle });
+    deliver(record, CHANNELS.MOVED, null);
+    return true;
   }
 
   function dropNotice(record) {
@@ -966,6 +1050,7 @@ function createApprovalsDocuments({
     if (device) {
       const owner = BOARDS.has(record.shown.kind) && Number.isSafeInteger(payload.choices?.owner) ? payload.choices.owner : null;
       record.waiting = { handle: payload.handle, device, owner };
+      record.deviceRequests.set(payload.handle, device);
     }
     let result;
     try {
@@ -977,6 +1062,10 @@ function createApprovalsDocuments({
       record.waiting = null;
       endHashOnly(record);
       waitOver(record, payload.handle);
+    }
+    if (device) {
+      record.deviceRequests.delete(payload.handle);
+      deviceFreed();
     }
     return out(isPlainObject(result) ? result : { ok: false, reason: 'failed' });
   }
@@ -1218,6 +1307,7 @@ function createApprovalsDocuments({
         hashOnly: record.hashOnly ? record.hashOnly.warning : null,
         deviceWaits: record.deviceWaits.size,
         queued: record.queued ? record.queued.handle : null,
+        deviceRequests: [...record.deviceRequests.values()],
       };
     }
     return out;
@@ -1239,6 +1329,8 @@ function createApprovalsDocuments({
     presentHashOnly,
     hashOnlyShown,
     holdForDeviceWait,
+    whenDeviceFree,
+    rearm,
   };
 }
 
@@ -1278,16 +1370,39 @@ function attachApprovalsDocument(window) {
 }
 
 /**
- * A wallet send's device wait in the chrome window of `contents`: that
- * window's panel shows no prompt until the returned release is called
- * (`holdForDeviceWait`).
+ * A wallet send's Ledger signing in the chrome window of `contents`: until
+ * the returned release is called, that window's approvals panel shows no
+ * prompt (`holdForDeviceWait`), the deadlines of the page prompts waiting
+ * in front are paused (page-requests.js), and a phone job's QR waits
+ * (phone-panel.js). The release is idempotent.
  */
 function holdApprovalsForDeviceWait(contents) {
+  const windowId = safely(() => defaultChromeWindowOf(contents), null);
+  if (!Number.isInteger(windowId)) return () => {};
+  const releases = [];
   try {
-    return getApprovalsDocuments().holdForDeviceWait(contents);
+    releases.push(require('../page/page-requests').getPageRequests().holdForDeviceWait(windowId));
   } catch {
-    return () => {};
+    // No page requests yet: the panel alone.
+    releases.push(safely(() => getApprovalsDocuments().holdForDeviceWait(windowId), () => {}));
   }
+  releases.push(safely(() => require('../wallet/remote/phone-panel').getPhonePanels().holdForDeviceWait(windowId), () => {}));
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const release of releases) safely(() => release());
+  };
+}
+
+/**
+ * Resolves once the Ledger is free for a wallet send in the chrome window
+ * of `contents` (`whenDeviceFree`), calling `onWait` first when it isn't.
+ */
+function whenLedgerFreeFor(contents, options = {}) {
+  const windowId = safely(() => defaultChromeWindowOf(contents), null);
+  if (!Number.isInteger(windowId)) return Promise.resolve();
+  return getApprovalsDocuments().whenDeviceFree(windowId, options);
 }
 
 /** The `approvals:*` handlers and the chrome's anchor. */
@@ -1350,5 +1465,6 @@ module.exports = {
   attachApprovalsDocument,
   registerApprovalsIpc,
   holdApprovalsForDeviceWait,
+  whenLedgerFreeFor,
   enableApprovalsTestHooks,
 };

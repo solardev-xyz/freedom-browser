@@ -780,6 +780,13 @@ describe('preload', () => {
         [{ panel: 'Live messages are off', settings: 'Live messages are off.' }],
       ],
       [
+        exposures.wallet,
+        'onSendStatus',
+        'wallet:send-status',
+        [{ ledger: 'busy' }],
+        [{ ledger: 'busy' }],
+      ],
+      [
         exposures.swarmMessages,
         'onNotice',
         IPC.SWARM_MESSAGES_NOTICE,

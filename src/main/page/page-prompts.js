@@ -214,6 +214,22 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
     return null;
   }
 
+  /**
+   * The window's open prompts that wait their turn in front, oldest first:
+   * the guest in front's and the window's own, the ones the window would
+   * show one after the other (the first of them is the one shown). A
+   * background tab's wait behind them.
+   */
+  function eligible(windowId) {
+    const front = windowState(windowId).front;
+    const out = [];
+    for (const entry of open.values()) {
+      if (entry.window !== windowId) continue;
+      if (entry.guest === null || (front !== null && entry.guest === front)) out.push(entry);
+    }
+    return out;
+  }
+
   // Show what the window should show: changed here first, then told.
   function arrange(windowId) {
     const state = windowState(windowId);
@@ -504,7 +520,7 @@ function createPagePrompts({ send, markShown, decided, cancel, trace = () => {},
     return out;
   }
 
-  return { admit, release, add, update, closed, foreground, decide, kindOf, walletPromptOpen, forgetWindow, closeWindow, state, usage };
+  return { admit, release, add, update, closed, foreground, decide, kindOf, walletPromptOpen, forgetWindow, closeWindow, state, usage, eligible };
 }
 
 module.exports = {

@@ -143,6 +143,7 @@ function setup({ relays = [...SIGNALING_RELAYS] } = {}) {
   const views = [];
   const trace = [];
   const gone = [];
+  const covers = [];
   const panels = createPhonePanels({
     WebContentsView: () =>
       class extends FakeView {
@@ -160,12 +161,13 @@ function setup({ relays = [...SIGNALING_RELAYS] } = {}) {
     chromeWindowOf: (contents) => (contents?.id >= 500 && contents.id < 600 ? contents.id - 500 : null),
     themeSetting: () => 'dark',
     onGone: (record, reason) => gone.push([record.windowId, reason]),
+    onCoverChange: (windowId) => covers.push(windowId),
     onTrace: (entry) => trace.push(entry),
     log: { warn: () => {} },
   });
   const ipc = { on: jest.fn(), handle: jest.fn() };
   panels.register(ipc);
-  return { panels, ses, partitions, views, trace, gone, ipc };
+  return { panels, ses, partitions, views, trace, gone, covers, ipc };
 }
 
 const eventFrom = (contents, senderFrame = contents.mainFrame) => ({ sender: contents, senderFrame });
@@ -292,6 +294,67 @@ describe('the panel', () => {
     env.ses.emit('will-download', download);
     expect(download.preventDefault).toHaveBeenCalled();
     expect(env.ses.spellcheck).toBe(false);
+  });
+});
+
+// A wallet send's Ledger signing in the window holds the panel
+// (approvals-document.js `holdApprovalsForDeviceWait`): the QR never covers
+// the send screen's Cancel, and shows once the Ledger is done.
+describe("a wallet send's Ledger wait holds the panel", () => {
+  test('a job that comes during the wait stays hidden; it shows once the last wait ends', () => {
+    const env = setup();
+    const window = new FakeWindow(1);
+    const record = env.panels.panelFor(window);
+    const a = env.panels.holdForDeviceWait(1);
+    const b = env.panels.holdForDeviceWait(1);
+    env.panels.setShown(record, 'job-1');
+    expect(record.view.visible).toBe(false);
+    expect(env.panels.state()[1]).toMatchObject({ shown: 'job-1', visible: false, held: true });
+    a();
+    a();
+    expect(record.view.visible).toBe(false);
+    b();
+    expect(record.view.visible).toBe(true);
+    expect(window.children.at(-1)).toBe(record.view);
+    expect(env.panels.state()[1]).toMatchObject({ visible: true, held: false });
+  });
+
+  test('a QR already up goes off screen for the wait, its job kept; a window with no panel yet is held too', () => {
+    const env = setup();
+    const window = new FakeWindow(1);
+    const record = env.panels.panelFor(window);
+    env.panels.setShown(record, 'job-1');
+    const release = env.panels.holdForDeviceWait(1);
+    expect(record.view.visible).toBe(false);
+    expect(record.shown).toBe('job-1');
+    release();
+    expect(record.view.visible).toBe(true);
+
+    const held = env.panels.holdForDeviceWait(2);
+    const later = env.panels.panelFor(new FakeWindow(2));
+    env.panels.setShown(later, 'job-2');
+    expect(later.view.visible).toBe(false);
+    held();
+    expect(later.view.visible).toBe(true);
+    // A job that ended during the wait: nothing to show after it.
+    const again = env.panels.holdForDeviceWait(2);
+    env.panels.setShown(later, null);
+    again();
+    expect(later.view.visible).toBe(false);
+  });
+
+  test("the approvals panel hears each time the QR comes over it or goes (its input delay starts again)", () => {
+    const env = setup();
+    const record = env.panels.panelFor(new FakeWindow(1));
+    env.panels.setShown(record, 'job-1');
+    env.panels.setShown(record, 'job-2');
+    env.panels.setShown(record, null);
+    expect(env.covers).toEqual([1, 1]);
+    const release = env.panels.holdForDeviceWait(1);
+    env.panels.setShown(record, 'job-3');
+    expect(env.covers).toEqual([1, 1]);
+    release();
+    expect(env.covers).toEqual([1, 1, 1]);
   });
 });
 

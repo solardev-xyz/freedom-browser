@@ -28,10 +28,13 @@
  * nothing is committed or sent; once the signed bytes are being committed,
  * a Cancel reaches nothing and the send goes out.
  *
- * The device wait holds the window's approvals panel
- * (approvals-document.js `holdForDeviceWait`): from the send's start until
- * the device has signed, or the send has ended, so no prompt covers the
- * send screen's Cancel.
+ * The Ledger's signing holds the window's approvals panel
+ * (approvals-document.js `holdApprovalsForDeviceWait`): from the moment the
+ * device is asked until it answers, the Cancel comes or the signing fails,
+ * so no prompt covers the send screen's Cancel; a step before it (the
+ * account's lock, its nonce) holds nothing. While the Ledger is busy with
+ * another request (`whenLedgerFreeFor`), the send waits before asking it,
+ * and the screen hears so. A chrome that reloads or goes cancels its send.
  */
 
 jest.mock('electron', () => ({
@@ -74,16 +77,25 @@ jest.mock('../identity-manager', () => ({
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
 }));
 jest.mock('../vault-timer', () => ({ resetVaultAutoLockTimer: () => {} }));
-// The window's approvals panel: each hold a send takes, with its chrome and
-// whether it was released.
-const mockPanel = { holds: [] };
+// The window's approvals panel: each hold a send takes, with its chrome's
+// id and whether it was released; and the Ledger, busy with another
+// request while `busy` holds a promise.
+const mockPanel = { holds: [], busy: null };
 jest.mock('../approvals/approvals-document', () => ({
   holdApprovalsForDeviceWait: (contents) => {
-    const hold = { contents, released: 0 };
+    const hold = { chrome: contents?.id, released: 0 };
     mockPanel.holds.push(hold);
     return () => {
       hold.released += 1;
     };
+  },
+  whenLedgerFreeFor: (_contents, { signal, onWait } = {}) => {
+    if (!mockPanel.busy) return Promise.resolve();
+    onWait?.();
+    return new Promise((resolve, reject) => {
+      mockPanel.busy.then(resolve);
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
   },
 }));
 jest.mock('./remote/signer', () => ({
@@ -238,7 +250,21 @@ async function playSign(message) {
 }
 
 let handlers;
-const event = (id = 41) => ({ sender: { id } });
+// Each window's chrome: its id, what main told it, and its events.
+const { EventEmitter } = require('events');
+let chromes = new Map();
+const chrome = (id) => {
+  if (!chromes.has(id)) {
+    const contents = new EventEmitter();
+    contents.id = id;
+    contents.told = [];
+    contents.send = (channel, payload) => contents.told.push([channel, payload]);
+    contents.isDestroyed = () => false;
+    chromes.set(id, contents);
+  }
+  return chromes.get(id);
+};
+const event = (id = 41) => ({ sender: chrome(id) });
 const send = (sender = event()) => handlers.get('wallet:send-transaction')(sender, SEND, {}, CONFIRMED);
 const cancel = (sender = event()) => handlers.get('wallet:cancel-send')(sender);
 const core = () => mockRuntime.started.core();
@@ -252,6 +278,8 @@ beforeAll(() => {
 
 beforeEach(async () => {
   mockPanel.holds = [];
+  mockPanel.busy = null;
+  chromes = new Map();
   mockActive.index = LEDGER_INDEX;
   mockChain.pending = 5n;
   mockChain.reads = 0;
@@ -333,13 +361,92 @@ test('the parent cancelled, the device let go at once, the nonce released, nothi
   expect(mockStore.commit).not.toHaveBeenCalled();
 });
 
-test("the device wait holds its window's panel; the Cancel ends the send and the hold with it", async () => {
+test("the device's wait holds its window's panel; the Cancel lets it go at once", async () => {
   const pending = send(event(41));
   await until(() => devices().held.length === 1, 'the Ledger waiting for the user');
-  expect(mockPanel.holds).toEqual([{ contents: { id: 41 }, released: 0 }]);
+  expect(mockPanel.holds).toEqual([{ chrome: 41, released: 0 }]);
+  expect(await cancel(event(41))).toEqual({ success: true });
+  // At the Cancel itself, before the send has even answered.
+  expect(mockPanel.holds[0].released).toBeGreaterThan(0);
+  expect(await pending).toMatchObject({ success: false, code: 'LEDGER_CANCELLED' });
+});
+
+test("a step before the device (another window's send holding the account) holds no panel; its Cancel then asks the device nothing", async () => {
+  const first = send(event(41));
+  await until(() => devices().held.length === 1, 'the Ledger waiting for the user');
+  // Window 42's send waits for the account's lock: no hold for it.
+  const second = send(event(42));
+  await settle();
+  expect(mockPanel.holds.map((hold) => hold.chrome)).toEqual([41]);
+  expect(await cancel(event(42))).toEqual({ success: true });
+  expect(await cancel(event(41))).toEqual({ success: true });
+  expect(await first).toMatchObject({ success: false, code: 'LEDGER_CANCELLED' });
+  expect(await second).toMatchObject({ success: false, code: 'LEDGER_CANCELLED' });
+  // Window 42's send never reached the device, and never held its panel.
+  expect(signs()).toHaveLength(1);
+  expect(mockPanel.holds.map((hold) => hold.chrome)).toEqual([41]);
+});
+
+test("the device's signing failing lets the panel go with the failed send", async () => {
+  core().serve('sign.transaction', async () => {
+    throw Object.assign(new Error('Ledger device failed'), { code: 'device_failed', data: { ledger: 'LEDGER_UNKNOWN' } });
+  });
+  const answer = await send(event(41));
+  expect(answer.success).toBe(false);
+  expect(mockPanel.holds).toHaveLength(1);
+  expect(mockPanel.holds[0].released).toBeGreaterThan(0);
+  expect(mockStore.commit).not.toHaveBeenCalled();
+});
+
+test('while the Ledger is busy with another request, the send waits before asking it, and the screen hears so; then the device is asked', async () => {
+  let free;
+  mockPanel.busy = new Promise((resolve) => (free = resolve));
+  const pending = send(event(41));
+  await until(() => chrome(41).told.length === 1, 'the screen told the Ledger is busy');
+  expect(chrome(41).told).toEqual([['wallet:send-status', { ledger: 'busy' }]]);
+  await settle();
+  expect(signs()).toEqual([]);
+  expect(mockPanel.holds).toEqual([]);
+  mockPanel.busy = null;
+  free();
+  await until(() => devices().held.length === 1, 'the Ledger waiting for the user');
+  expect(chrome(41).told.at(-1)).toEqual(['wallet:send-status', { ledger: 'signing' }]);
+  expect(mockPanel.holds.map((hold) => hold.chrome)).toEqual([41]);
   expect(await cancel(event(41))).toEqual({ success: true });
   expect(await pending).toMatchObject({ success: false, code: 'LEDGER_CANCELLED' });
+});
+
+test('a Cancel while the Ledger is busy elsewhere ends the send before the device is asked', async () => {
+  mockPanel.busy = new Promise(() => {});
+  const pending = send(event(41));
+  await until(() => chrome(41).told.length === 1, 'the screen told the Ledger is busy');
+  expect(await cancel(event(41))).toEqual({ success: true });
+  expect(await pending).toEqual({ success: false, error: NOTICE, code: 'LEDGER_CANCELLED' });
+  expect(signs()).toEqual([]);
+  expect(mockPanel.holds).toEqual([]);
+});
+
+test("the chrome reloading cancels its send: its screen and Cancel went with it; an in-page navigation doesn't", async () => {
+  const pending = send(event(41));
+  await until(() => devices().held.length === 1, 'the Ledger waiting for the user');
+  chrome(41).emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+  chrome(41).emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+  await settle();
+  expect(core().cancels()).toEqual([]);
+  chrome(41).emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+  expect(await pending).toMatchObject({ success: false, code: 'LEDGER_CANCELLED' });
   expect(mockPanel.holds[0].released).toBeGreaterThan(0);
+  expect(mockStore.commit).not.toHaveBeenCalled();
+  // Its listeners went with the send.
+  expect(chrome(41).listenerCount('did-start-navigation')).toBe(0);
+  expect(chrome(41).listenerCount('render-process-gone')).toBe(0);
+});
+
+test('the chrome gone (its renderer, or the window) cancels its send', async () => {
+  const pending = send(event(41));
+  await until(() => devices().held.length === 1, 'the Ledger waiting for the user');
+  chrome(41).emit('render-process-gone', {}, { reason: 'crashed' });
+  expect(await pending).toMatchObject({ success: false, code: 'LEDGER_CANCELLED' });
 });
 
 test("one window's Cancel never reaches another window's send", async () => {
@@ -391,6 +498,8 @@ describe('the commit boundary: exactly one of the signature and the Cancel wins'
     // while the commit is still pending.
     expect(mockPanel.holds).toHaveLength(1);
     expect(mockPanel.holds[0].released).toBeGreaterThan(0);
+    // A chrome reload now reaches nothing: the send is past its commit boundary.
+    chrome(41).emit('render-process-gone', {}, { reason: 'crashed' });
     const [{ nonce, hash, raw }] = mockStore.commit.mock.calls[0];
     expect(nonce).toBe(5);
     expect(Transaction.from(raw).from).toBe(deviceWallet.address);
