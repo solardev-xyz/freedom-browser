@@ -229,7 +229,9 @@ export function initPublishSetup() {
     // balances, on the Nodes card under this screen, opened to them. Main
     // keeps the swap by wallet (pendingSwap): the deposit and Storage
     // screens hold back a top-up meanwhile, whatever happens to this result.
-    if (walletCheck(setupState)) {
+    // The click does what the button says: the action decided when it was
+    // drawn (a hold can end between the two).
+    if (failedPrimary === 'wallet') {
       closePublishSetup();
       void import('./node-status.js').then((module) => module.revealSwarmWallet());
       return;
@@ -318,6 +320,13 @@ export async function openPublishSetup({
  * is checked on the node wallet's balances. Past the hold it is checked like
  * any other uncertain result.
  */
+// What the failed view's primary button does, as last drawn: 'retry',
+// 'check' (the deposit or the storage) or 'wallet'.
+let failedPrimary = null;
+// A wallet check drawn while main holds a swap: drawn again when the hold
+// ends, so the label never outlives its action on a quiet node.
+let holdRepaint = null;
+
 function walletCheck(state) {
   const op = state?.operation;
   return op?.phase === 'failed' && op.uncertain === true && op.check === 'wallet' && swapHeld(state);
@@ -457,14 +466,21 @@ function render() {
     if (failedUncertainText) failedUncertainText.textContent = message;
     if (failedText) failedText.textContent = message;
     if (failedRetryBtn) {
-      // The label and the click go by the same test (walletCheck).
+      // The label and the click go by the same decision (failedPrimary).
+      failedPrimary = !uncertain ? 'retry' : walletCheck(state) ? 'wallet' : 'check';
       failedRetryBtn.textContent = !uncertain
         ? 'Try Again'
-        : walletCheck(state)
+        : failedPrimary === 'wallet'
           ? 'Check Node Wallet'
           : op.request?.kind === 'deposit'
             ? 'Check Deposit'
             : 'Check Storage';
+      clearTimeout(holdRepaint);
+      holdRepaint = null;
+      const until = state?.pendingSwap?.until;
+      if (failedPrimary === 'wallet' && Number.isFinite(until)) {
+        holdRepaint = setTimeout(() => isOpen && render(), Math.max(0, until - Date.now()) + 50);
+      }
     }
     if (failedCancelBtn) failedCancelBtn.textContent = uncertain ? 'Try Again' : 'Cancel';
   }

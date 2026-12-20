@@ -3610,12 +3610,113 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     await settle();
     expect(again.askSpend).toHaveBeenCalledTimes(1);
     again.service.cancel();
+    // Back on the first wallet, still unchanged: still held (B didn't drop it).
+    again.api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
+    again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
+    await settle();
+    expect(again.askSpend).toHaveBeenCalledTimes(1);
+    expect(again.service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/may still be on its way/) });
     // The swap shows (the wallet holds xBZZ now): ended, here and in the store.
     again.api.getSettlementDeposit.mockResolvedValue(ok({ ...EMPTY_BOOK().data, walletBzzPlur: '1000000000000000', bzzToAcquirePlur: '0', swapInputWei: '0' }));
     await again.service.refresh({ withAccount: true });
     expect(again.service.getState().pendingSwap).toBeNull();
     expect(pendingSwapStore.load()).toEqual([]);
     again.service.watch('deposit', false);
+  });
+
+  // The wallet after the lost swap: a small unrelated credit (0.00001 xBZZ),
+  // or xDAI gone on fees, the book still empty.
+  const PARTIAL_CREDIT = () => ok({ ...EMPTY_BOOK().data, walletBzzPlur: '100000000000' });
+  const XDAI_ONLY = () => ok({ ...EMPTY_BOOK().data, walletXdaiWei: '800000000000000000' });
+
+  test.each([
+    ['a partial xBZZ credit, read by a fresh watch', PARTIAL_CREDIT, 'watch'],
+    ['a partial xBZZ credit, read by the retry price alone', PARTIAL_CREDIT, 'price'],
+    ['xDAI gone with no xBZZ, read by a fresh watch', XDAI_ONLY, 'watch'],
+  ])('after a restart, %s proves nothing: the swap stays held, nothing is asked or sent (round 16)', async (_label, read, via) => {
+    const pendingSwapStore = createMemoryPendingStore();
+    const first = setup({ registryMode: 'external', pendingSwapStore });
+    await loseSwap(first);
+    first.service.dispose();
+    // Freedom starts again some minutes later: the hold keeps its own end.
+    await jest.advanceTimersByTimeAsync(5 * 60_000);
+    const again = setup({ registryMode: 'external', pendingSwapStore });
+    again.api.getSettlementDeposit.mockResolvedValue(read());
+    if (via === 'watch') {
+      await again.service.watch('deposit', true, { fresh: true });
+      expect(again.service.getState().pendingSwap).toMatchObject({ until: pendingSwapStore.load()[0].at + 15 * 60_000 });
+    }
+    again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
+    await settle();
+    expect(again.service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/swap of xDAI for xBZZ your node started may still be on its way/) });
+    expect(again.askSpend).not.toHaveBeenCalled();
+    expect(again.api.topUpSettlementDeposit).not.toHaveBeenCalled();
+    expect(pendingSwapStore.load()).toHaveLength(1);
+    expect(again.service.getState().pendingSwap).not.toBeNull();
+    // Its own end: ten more minutes, from the first record, not a new fifteen.
+    await jest.advanceTimersByTimeAsync(10 * 60_000 + 1000);
+    expect(again.service.getState().pendingSwap).toBeNull();
+    if (via === 'watch') again.service.watch('deposit', false);
+  });
+
+  test("the swap's own receipt ends the hold, where the bridge recorded its hash; pending keeps it (round 16)", async () => {
+    const hash = `0x${'5'.repeat(64)}`;
+    const pendingSwapStore = createMemoryPendingStore([{ wallet: WALLET, at: Date.now(), xdaiWei: '900000000000000000', bzzPlur: '0', swapXdaiWei: '85000000000000000', requiredBzzPlur: '1000000000000000', swapHash: hash }]);
+    const { service, api, getTransactionStatus } = setup({ pendingSwapStore });
+    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
+    getTransactionStatus.mockResolvedValue({ status: 'pending', hash });
+    await service.refresh({ withAccount: true });
+    await settle();
+    expect(service.getState().pendingSwap).not.toBeNull();
+    expect(getTransactionStatus).toHaveBeenCalledWith(hash, 100);
+    getTransactionStatus.mockResolvedValue({ status: 'confirmed', hash });
+    await service.refresh({ withAccount: true });
+    await settle();
+    expect(service.getState().pendingSwap).toBeNull();
+    expect(pendingSwapStore.load()).toEqual([]);
+  });
+
+  test("a lost answer after the bridge let a swap out holds the wallet's swap, across a restart; with nothing let out, none (round 16)", async () => {
+    for (const swapLetOut of [true, false]) {
+      const pendingSwapStore = createMemoryPendingStore();
+      const spent = new Map();
+      const hash = `0x${'6'.repeat(64)}`;
+      const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null, swapHashes: () => (swapLetOut ? [hash] : []) };
+      const first = setup({ spendPolicy, pendingSwapStore });
+      first.api.getStorageQuote.mockResolvedValue(ok(funded()));
+      first.api.buyStorage.mockImplementationOnce(async () => {
+        if (swapLetOut) spent.set(first.service.getState().operation.id, { swapXdaiWei: 432000000000000000n, gasWei: 1n, storagePlur: 0n, depositPlur: 0n });
+        return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
+      });
+      first.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+      await settle();
+      expect(first.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+      expect(pendingSwapStore.load()).toHaveLength(swapLetOut ? 1 : 0);
+      if (swapLetOut) expect(pendingSwapStore.load()[0]).toMatchObject({ wallet: WALLET, swapHash: hash, requiredBzzPlur: '78491306598400' });
+      first.service.dispose();
+      const again = setup({ pendingSwapStore });
+      again.api.getStorageQuote.mockResolvedValue(ok(funded()));
+      again.service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+      await settle();
+      expect(again.askSpend).toHaveBeenCalledTimes(swapLetOut ? 0 : 1);
+      again.service.cancel();
+    }
+  });
+
+  test('on an external node a lost answer holds the swap only when the write could swap (a positive cap) (round 16)', async () => {
+    for (const cap of ['85000000000000000', '0']) {
+      const ctx = setup({ registryMode: 'external' });
+      ctx.api.getSettlementDeposit.mockResolvedValue(
+        cap === '0'
+          ? ok({ ...EMPTY_BOOK().data, walletBzzPlur: '1000000000000000', bzzToAcquirePlur: '0', swapInputWei: '0', xdaiRequiredWei: '15000000000000000' })
+          : EMPTY_BOOK()
+      );
+      ctx.api.topUpSettlementDeposit.mockResolvedValueOnce({ ok: false, status: 504, data: null, message: null });
+      ctx.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
+      await settle();
+      expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+      expect(ctx.pendingSwapStore.load()).toHaveLength(cap === '0' ? 0 : 1);
+    }
   });
 
   test('a pending swap outlasts a replacement that is then rejected, and holds exactly fifteen minutes (round 15)', async () => {
@@ -3637,11 +3738,18 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     await settle();
     expect(ctx.service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/may still be on its way/) });
     expect(ctx.askSpend).toHaveBeenCalledTimes(2);
-    // Make Bigger, needing a swap: held too.
+    // Make Bigger, needing a swap: held too, for that batch, with nothing sent.
     ctx.api.getStorageQuote.mockResolvedValue(ok(resizeQuote()));
     ctx.service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
     await settle();
     expect(ctx.askSpend).toHaveBeenCalledTimes(2);
+    expect(ctx.service.getState().operation).toMatchObject({
+      kind: 'extend',
+      request: { batchId: BATCH_A, depth: 21 },
+      phase: 'failed',
+      error: expect.stringMatching(/swap of xDAI for xBZZ your node started may still be on its way/),
+    });
+    expect(ctx.api.extendStorage).not.toHaveBeenCalled();
     // Still held just before fifteen minutes, free just after.
     await jest.advanceTimersByTimeAsync(15 * 60_000 - 5_000);
     expect(ctx.service.getState().pendingSwap).not.toBeNull();
@@ -3665,10 +3773,13 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(pendingSwapStore.load()[0].at).toBeLessThan(future);
     api.getSettlementDeposit.mockResolvedValue(FUNDED_BOOK());
     await service.refresh({ withAccount: true });
-    // Growth settles nothing here ('none'); the hold still ends.
+    // Growth settles nothing here ('none'); the hold still ends. The swap,
+    // with nothing saved that proves it, survives the read and ends too.
     expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
+    expect(service.getState().pendingSwap).not.toBeNull();
     await jest.advanceTimersByTimeAsync(15 * 60_000 + 1000);
     expect(service.getState().pendingDeposit).toMatchObject({ expired: true });
+    expect(service.getState().pendingSwap).toBeNull();
     expect(service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: true });
     service.cancel();
   });

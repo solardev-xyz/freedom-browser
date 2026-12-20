@@ -65,7 +65,7 @@ async function until(check, ms = 3_000) {
 }
 
 /** A world: the node wallet, the real policy and bridge, a fake Ant and the setup service. */
-async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false } = {}) {
+async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false } = {}) {
   const wallet = Wallet.createRandom();
   let nonce = 0;
   const broadcasts = [];
@@ -85,7 +85,8 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
       // The wallet's xBZZ moves as the chain would move it: a swap adds its
       // minimum, a batch payment and a transfer take theirs.
       const selector = tx.data.slice(0, 10);
-      if (selector === helper.getFunction('swapXdaiForBzz').selector) walletBzz += helper.decodeFunctionData('swapXdaiForBzz', tx.data)[1];
+      // swapsPending: a swap sent but not mined yet, so the mined balances stay.
+      if (selector === helper.getFunction('swapXdaiForBzz').selector && !swapsPending) walletBzz += helper.decodeFunctionData('swapXdaiForBzz', tx.data)[1];
       if (selector === erc20.getFunction('transfer').selector) walletBzz -= erc20.decodeFunctionData('transfer', tx.data)[1];
       if (selector === postage.getFunction('createBatch').selector) {
         const [, perChunk, depth] = postage.decodeFunctionData('createBatch', tx.data);
@@ -782,6 +783,31 @@ describe('round 8 on #1565', () => {
       } finally {
         await w.done();
       }
+    }
+  });
+
+  test("a swap the bridge let out, then Ant's answer lost, holds that wallet's next swap (round 15)", async () => {
+    const w = await world({ holdSettlement: true, swapsPending: true });
+    try {
+      w.ant.buyStorage.mockImplementationOnce(async ({ depth, amountPerChunk, maxXdaiWei }) => {
+        const cost = BigInt(amountPerChunk) * 2n ** BigInt(depth);
+        await w.steps([
+          ['swap xDAI for xBZZ', CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [w.wallet.address, cost + DEPOSIT]), BigInt(maxXdaiWei)],
+        ]);
+        // The connection drops mid-answer (ant-storage-api.js): no step, no message.
+        return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
+      });
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => ['done', 'failed'].includes(phase(w)));
+      expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+      await until(() => w.service.getState().pendingSwap !== null);
+      // Mined balances unchanged: another buy that needs a swap is held, unasked.
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => phase(w) === 'failed' && /may still be on its way/.test(why(w) || ''));
+      expect(w.asks).toHaveLength(1);
+      expect(w.ant.buyStorage).toHaveBeenCalledTimes(1);
+    } finally {
+      await w.done();
     }
   });
 

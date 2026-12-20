@@ -316,6 +316,30 @@ describe('a swap that may still land (rounds 14–15 on #1568)', () => {
     }
   });
 
+  test('a screen left open across the hold end is drawn again: the label and the click change together (round 16)', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      for (const [kind, label] of [['deposit', 'Check Deposit'], ['buy', 'Check Storage']]) {
+        const state = swapFailed({ since: 1, until: Date.now() + 1000 });
+        state.operation.request = { kind };
+        const ctx = await load({ state });
+        // The hold's end from the clock as the test's load left it.
+        state.pendingSwap.until = Date.now() + 1000;
+        await ctx.mod.openPublishSetup();
+        expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
+        jest.advanceTimersByTime(1100);
+        expect(ctx.elements['publish-failed-retry'].textContent).toBe(label);
+        ctx.elements['publish-failed-retry'].dispatch('click');
+        await flush();
+        await flush();
+        if (kind === 'deposit') expect(ctx.openChequebookDeposit).toHaveBeenCalledTimes(1);
+        else expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+      }
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("past the swap's hold, the label and the click agree: Check Deposit opens the deposit screen", async () => {
     const ctx = await load({ state: swapFailed(null) });
     await ctx.mod.openPublishSetup();

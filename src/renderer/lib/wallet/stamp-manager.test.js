@@ -2174,14 +2174,23 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568)", () =>
     expect(visible('stamp-deposit-topup')).toBe(false);
   });
 
-  test('on a quiet node the top-up comes back when the hold ends, with no new state (round 15)', async () => {
-    const { visible } = await load({
-      state: dry({ pendingSwap: { since: 1, until: Date.now() + 150 } }),
-      stamps: [BATCH],
-    });
-    expect(visible('stamp-deposit-topup')).toBe(false);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(visible('stamp-deposit-topup')).toBe(true);
+  test('on a quiet node the top-up comes back when a swap or a top-up hold ends, with no new state (rounds 15–16)', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    try {
+      for (const hold of [
+        () => ({ pendingSwap: { since: 1, until: Date.now() + 1000 } }),
+        () => ({ pendingDeposit: { amountPlur: '1', since: 1, until: Date.now() + 1000, expired: false } }),
+      ]) {
+        const { visible } = await load({ state: dry(hold()), stamps: [BATCH] });
+        expect(visible('stamp-deposit-topup')).toBe(false);
+        jest.advanceTimersByTime(900);
+        expect(visible('stamp-deposit-topup')).toBe(false);
+        jest.advanceTimersByTime(200);
+        expect(visible('stamp-deposit-topup')).toBe(true);
+      }
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("past the cutoff, the top-up goes through the deposit screen, which says Freedom couldn't confirm the first", async () => {

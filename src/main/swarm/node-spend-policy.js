@@ -317,12 +317,16 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     if (op.spent.gasWei + fee > op.gasWei) return refuse('The network fee is above what was approved');
     const remaining = (name) => op[name] - op.spent[name];
     const spend = { gasWei: fee };
+    // A swap let out: its hash, so the setup service can look up its receipt
+    // when Ant's answer doesn't say how it ended.
+    let swapHash = null;
     const { batch } = op;
     switch (what.kind) {
       case 'swap':
         if (what.recipient !== op.wallet) return refuse('The swap pays someone else');
         if (what.xdaiWei > remaining('swapXdaiWei')) return refuse('The swap is above what was approved');
         spend.swapXdaiWei = what.xdaiWei;
+        swapHash = typeof tx.hash === 'string' ? tx.hash : null;
         break;
       case 'approve':
         if (what.spender !== CONTRACTS.POSTAGE) return refuse('An allowance to another contract');
@@ -381,6 +385,7 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       return refuse('Only the purchase\'s settlement deposit is still approved');
     }
     for (const [name, amount] of Object.entries(spend)) op.spent[name] += amount;
+    if (swapHash) (op.swapHashes ||= []).push(swapHash);
     // Settled: its deposit is spent, so nothing more passes; the caller
     // retires it.
     // Given back if the broadcast is refused or sends nothing (the bridge
@@ -393,6 +398,7 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       // node stop or restart, shutdown) stays retired.
       if (op.retired || operations.get(op.opId) !== op) return;
       for (const [name, amount] of Object.entries(spend)) op.spent[name] -= amount;
+      if (swapHash) op.swapHashes = (op.swapHashes || []).filter((hash) => hash !== swapHash);
     };
     // Sent, but its fate unknown (the bridge's uncertain reply): a balance
     // that grew can't confirm a deposit that went out like that.
@@ -472,7 +478,12 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return op ? { ...op.spent } : null;
   }
 
-  return { open, pause, close, openSettlement, depositUncertain, screen, state, spent, refilledSince };
+  /** The hashes of the swaps operation `opId` let out (not refused or unsent). */
+  function swapHashes(opId) {
+    return [...(operations.get(opId)?.swapHashes ?? [])];
+  }
+
+  return { open, pause, close, openSettlement, depositUncertain, screen, state, spent, swapHashes, refilledSince };
 }
 
 /**

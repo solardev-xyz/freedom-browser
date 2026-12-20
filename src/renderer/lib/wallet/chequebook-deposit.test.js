@@ -264,7 +264,9 @@ test('a swap that may still land, as main keeps it for the wallet, holds back a 
   const screen = await load({ depositAmount: true });
   const opening = screen.mod.openChequebookDeposit();
   // No failed operation on screen (a restart, or a replaced request): main's record alone.
-  screen.answers[0](state({ operation: null, pendingSwap: { since: READ_AT, until: Date.now() + 15 * 60_000 } }));
+  screen.answers[0](
+    state({ operation: null, pendingSwap: { since: READ_AT, until: Date.now() + 15 * 60_000 } })
+  );
   await opening;
   expect(screen.text()).toMatch(
     /swap of xDAI for xBZZ your node started may still be on its way, and unchanged balances can still mean it is pending/
@@ -273,15 +275,45 @@ test('a swap that may still land, as main keeps it for the wallet, holds back a 
   expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
 });
 
-test('an open screen on a quiet node offers Top Up again when the hold ends, with no new state (round 15)', async () => {
-  const screen = await load();
-  const opening = screen.mod.openChequebookDeposit();
-  screen.answers[0](state({ pendingSwap: { since: READ_AT, until: Date.now() + 150 } }));
-  await opening;
-  expect(screen.topUpOffered()).toBe(false);
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  expect(screen.topUpOffered()).toBe(true);
-  expect(screen.text()).toMatch(/^The deposit is used up/);
+describe('an open screen on a quiet node, through a hold end (rounds 15–16)', () => {
+  beforeEach(() =>
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] })
+  );
+  afterEach(() => jest.useRealTimers());
+
+  test('a swap hold: Top Up comes back when it ends, with no new state', async () => {
+    const screen = await load();
+    const opening = screen.mod.openChequebookDeposit();
+    screen.answers[0](state({ pendingSwap: { since: READ_AT, until: Date.now() + 1000 } }));
+    await opening;
+    expect(screen.topUpOffered()).toBe(false);
+    jest.advanceTimersByTime(900);
+    expect(screen.topUpOffered()).toBe(false);
+    jest.advanceTimersByTime(200);
+    expect(screen.topUpOffered()).toBe(true);
+    expect(screen.text()).toMatch(/^The deposit is used up/);
+  });
+
+  test("a top-up hold: Top Up comes back when it ends, with the caution that Freedom couldn't confirm the first", async () => {
+    const screen = await load();
+    const opening = screen.mod.openChequebookDeposit();
+    screen.answers[0](
+      state({
+        pendingDeposit: {
+          amountPlur: '1000000000000000',
+          since: READ_AT,
+          until: Date.now() + 1000,
+          expired: false,
+        },
+      })
+    );
+    await opening;
+    expect(screen.text()).toMatch(/may still be on its way/);
+    expect(screen.topUpOffered()).toBe(false);
+    jest.advanceTimersByTime(1100);
+    expect(screen.topUpOffered()).toBe(true);
+    expect(screen.text()).toMatch(/^Freedom couldn't confirm whether your top-up of 0\.1 xBZZ/);
+  });
 });
 
 test("no top-up is offered until this opening's credit lookup answers", async () => {

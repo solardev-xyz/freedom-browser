@@ -91,6 +91,7 @@ describe('settings-store', () => {
     expect(persisted.antPendingTopUps).toEqual([record]);
     expect(persisted.antPendingSwaps).toEqual([{ wallet: record.wallet, at: 2 }]);
     expect(topUps.load()).toEqual([record]);
+    expect(swaps.load()).toEqual([{ wallet: record.wallet, at: 2 }]);
   });
 
   // Strict mode (freedom-core design 0009): off unless the file holds `true`,

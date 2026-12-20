@@ -334,6 +334,24 @@ describe('the decoder', () => {
   });
 });
 
+describe("the swaps an operation let out, by hash (#1568)", () => {
+  test('a swap let out is recorded by hash; one refused or released is not', async () => {
+    const policy = createNodeSpendPolicy({});
+    policy.open(1, buyBudget());
+    const swap = await tx.swap(100n * 10n ** 15n);
+    const admitted = await policy.screen(swap);
+    expect(admitted).toMatchObject({ ok: true });
+    expect(policy.swapHashes(1)).toEqual([swap.hash]);
+    // A second swap past the cap is refused: not recorded.
+    expect(await policy.screen(await tx.swap(400n * 10n ** 15n))).toMatchObject({ ok: false });
+    expect(policy.swapHashes(1)).toEqual([swap.hash]);
+    // Released (the broadcast refused or unsent): gone.
+    admitted.release();
+    expect(policy.swapHashes(1)).toEqual([]);
+    expect(policy.swapHashes(2)).toEqual([]);
+  });
+});
+
 describe('a broadcast that fails gives its admission back (round 4 on #1565)', () => {
   test("an operation's transfer and a refill are uncounted when released; released twice, still once", async () => {
     const factoryCall = async () => '0x' + '0'.repeat(63) + '1';

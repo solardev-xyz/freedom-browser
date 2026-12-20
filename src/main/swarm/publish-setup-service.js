@@ -1037,6 +1037,8 @@ function createPublishSetupService({
         xdaiWei: entry.xdaiWei == null ? null : toBigInt(entry.xdaiWei),
         bzzPlur: entry.bzzPlur == null ? null : toBigInt(entry.bzzPlur),
         swapXdaiWei: entry.swapXdaiWei == null ? null : toBigInt(entry.swapXdaiWei),
+        requiredBzzPlur: entry.requiredBzzPlur == null ? null : toBigInt(entry.requiredBzzPlur),
+        swapHash: typeof entry.swapHash === 'string' && /^0x[0-9a-f]{64}$/i.test(entry.swapHash) ? entry.swapHash : null,
         afterSeq: 0,
       };
       if (clampFuture(record)) changed = true;
@@ -1055,6 +1057,8 @@ function createPublishSetupService({
       xdaiWei: text(record.xdaiWei),
       bzzPlur: text(record.bzzPlur),
       swapXdaiWei: text(record.swapXdaiWei),
+      requiredBzzPlur: text(record.requiredBzzPlur),
+      swapHash: record.swapHash,
     }));
     try {
       if (pendingSwapStore.save(entries) === false) log.warn('[PublishSetup] could not keep the pending swap record');
@@ -1075,17 +1079,28 @@ function createPublishSetupService({
     return false;
   }
 
-  // Recorded with the wallet's balances when the operation was priced, so a
-  // read that shows the swap (more xBZZ, or the swap's xDAI gone) ends it.
+  // Recorded with what ends it early: the swap's own receipt (its hash, from
+  // the chain bridge's record, on the bundled node), or the wallet's xBZZ
+  // grown by at least what the swap was to bring (its minimum output, as
+  // priced). Anything less proves nothing: a small unrelated credit, or
+  // xDAI gone on fees.
   function notePendingSwap(current) {
     const wallet = current.approval?.wallet ?? null;
     if (!isAddress(wallet)) return;
+    let swapHash;
+    try {
+      swapHash = spendPolicy.swapHashes?.(current.id)?.at(-1) ?? null;
+    } catch {
+      swapHash = null;
+    }
     pendingSwaps.set(wallet, {
       wallet,
       at: now(),
       xdaiWei: current.walletBefore?.xdaiWei ?? null,
       bzzPlur: current.walletBefore?.bzzPlur ?? null,
       swapXdaiWei: toBigInt(current.quote?.swapInputWei),
+      requiredBzzPlur: current.swapNeedPlur ?? null,
+      swapHash,
       afterSeq: accountSeq,
     });
     savePendingSwaps();
@@ -1096,15 +1111,43 @@ function createPublishSetupService({
     const record = pendingSwaps.get(data.walletAddress.toLowerCase());
     if (!record || seq <= record.afterSeq) return;
     const bzz = toBigInt(data.walletBzzPlur);
-    const xdai = toBigInt(data.walletXdaiWei);
-    const moreBzz = record.bzzPlur !== null && bzz !== null && bzz > record.bzzPlur;
-    const xdaiSpent =
-      record.xdaiWei !== null && xdai !== null && record.swapXdaiWei !== null && record.swapXdaiWei > 0n &&
-      record.xdaiWei - xdai >= record.swapXdaiWei / 2n;
-    if (moreBzz || xdaiSpent) {
+    const proved =
+      record.bzzPlur !== null &&
+      record.requiredBzzPlur !== null &&
+      record.requiredBzzPlur > 0n &&
+      bzz !== null &&
+      bzz - record.bzzPlur >= record.requiredBzzPlur;
+    if (proved) {
       pendingSwaps.delete(record.wallet);
       savePendingSwaps();
     }
+  }
+
+  // The swap's own receipt, where the bridge recorded its hash: mined (or
+  // reverted, or replaced so it can never mine) ends the hold.
+  let swapReceiptCheck = null;
+  function confirmPendingSwaps() {
+    if (swapReceiptCheck || typeof getTransactionStatus !== 'function') return swapReceiptCheck;
+    const withHash = [...pendingSwaps.values()].filter((record) => record.swapHash);
+    if (withHash.length === 0) return null;
+    swapReceiptCheck = (async () => {
+      for (const record of withHash) {
+        let status;
+        try {
+          status = await getTransactionStatus(record.swapHash, GNOSIS_CHAIN_ID);
+        } catch {
+          status = null;
+        }
+        if (['confirmed', 'failed', 'dropped'].includes(status?.status) && pendingSwaps.get(record.wallet) === record) {
+          pendingSwaps.delete(record.wallet);
+          savePendingSwaps();
+          emit();
+        }
+      }
+    })().finally(() => {
+      swapReceiptCheck = null;
+    });
+    return swapReceiptCheck;
   }
 
   function publicPendingSwap() {
@@ -1671,6 +1714,7 @@ function createPublishSetupService({
   async function refresh({ withAccount = false, freshAccount = false } = {}) {
     await probeOnce();
     if (withAccount && probe?.chainReady === true) {
+      void confirmPendingSwaps();
       await accountOnce({ fresh: freshAccount });
       // A fresh read another surface asked for since supersedes this one:
       // answer with it, not with the snapshot from before.
@@ -2577,6 +2621,14 @@ function createPublishSetupService({
           return;
         }
       }
+      // Ant's answer lost (a dropped connection, a 504): no step says how far
+      // it got. A swap the bridge let out, or on an external node one the
+      // write could have made (a positive swap cap), may still be pending,
+      // with no later step to prove it mined: the wallet's swap is held too,
+      // beside this result's own payment warning.
+      const answerLost = !message || res.status !== 502;
+      const swapCap = toBigInt(current.quote?.swapInputWei) ?? 0n;
+      if (answerLost && (swapSent || (node.registryMode !== 'bundled' && swapCap > 0n))) notePendingSwap(current);
       // A buy whose payment may have gone through keeps only its settlement,
       // for this process, so Ant can still fund the chequebook it paid for.
       if (current.kind === 'buy' && (spendPolicy.spent?.(current.id)?.storagePlur ?? 0n) > 0n) toSettlement(current);
@@ -2725,6 +2777,9 @@ function createPublishSetupService({
       xdaiWei: toBigInt(res.data?.walletXdaiWei),
       bzzPlur: toBigInt(res.data?.walletBzzPlur),
     };
+    // What a swap is to bring: its minimum output (Ant swaps for the xBZZ
+    // still missing).
+    current.swapNeedPlur = toBigInt(res.data?.bzzToAcquirePlur);
     // A swap from this wallet may still land: a purchase or top-up that needs
     // another waits, before anything is asked (Ant prices from the mined
     // balance, so both swaps would go through). One that needs no swap goes on.

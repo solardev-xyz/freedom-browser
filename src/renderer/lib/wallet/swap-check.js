@@ -6,7 +6,8 @@
  */
 export function swapHeld(state, at = Date.now()) {
   const pending = state?.pendingSwap;
-  return Boolean(pending) && Number.isFinite(pending.until) && at < pending.until;
+  // Main holds through `until` itself (its age <= the hold).
+  return Boolean(pending) && Number.isFinite(pending.until) && at <= pending.until;
 }
 
 /**
@@ -15,12 +16,12 @@ export function swapHeld(state, at = Date.now()) {
  */
 export function topUpHeld(pendingDeposit, at = Date.now()) {
   if (!pendingDeposit || pendingDeposit.expired) return false;
-  return !Number.isFinite(pendingDeposit.until) || at < pendingDeposit.until;
+  return !Number.isFinite(pendingDeposit.until) || at <= pendingDeposit.until;
 }
 
 /** When the screen should look again: the earliest hold end ahead, or null. */
 export function nextHoldEnd(state, at = Date.now()) {
   const ends = [state?.pendingSwap?.until, state?.pendingDeposit?.expired ? null : state?.pendingDeposit?.until]
-    .filter((end) => Number.isFinite(end) && end > at);
+    .filter((end) => Number.isFinite(end) && end >= at);
   return ends.length ? Math.min(...ends) : null;
 }

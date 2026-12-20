@@ -444,16 +444,20 @@ function renderCredit() {
 function updateSwarmBalances() {
   const account = setupState?.account;
   const hasWallet = Boolean(account && (account.xdai !== null || account.bzz !== null));
-  swarmWalletGroup?.classList.toggle('hidden', !hasWallet);
-  if (swarmBalanceXdaiEl) swarmBalanceXdaiEl.textContent = account?.xdai ?? '--';
-  if (swarmBalanceXbzzEl) swarmBalanceXbzzEl.textContent = account?.bzz ?? '--';
   // A swap that may still land: these balances may not show it yet, and a
-  // balance whose last read failed is last known.
+  // balance whose last read failed is last known. The group stays while
+  // it is held, even with no balance read (Ant may answer none), so the
+  // wallet check always finds the note.
   const held = swapHeld(setupState);
+  swarmWalletGroup?.classList.toggle('hidden', !hasWallet && !held);
+  const shown = (value) => value ?? (held ? 'unavailable' : '--');
+  if (swarmBalanceXdaiEl) swarmBalanceXdaiEl.textContent = shown(account?.xdai);
+  if (swarmBalanceXbzzEl) swarmBalanceXbzzEl.textContent = shown(account?.bzz);
   const unread = setupState?.accountError === true || account?.stale === true;
   if (swapPendingEl) {
+    const missing = held && account?.xdai == null && account?.bzz == null;
     swapPendingEl.textContent = held
-      ? `A swap of xDAI for xBZZ your node started may still be on its way, so these balances may not show it yet${unread ? ", and Freedom couldn't read them just now" : ''}. Unchanged balances can still mean it is pending.`
+      ? `A swap of xDAI for xBZZ your node started may still be on its way, so these balances may not show it yet${unread ? ", and Freedom couldn't read them just now" : missing ? ', and the node gave none just now' : ''}. Unchanged balances can still mean it is pending.`
       : '';
     swapPendingEl.classList.toggle('hidden', !held);
   }
