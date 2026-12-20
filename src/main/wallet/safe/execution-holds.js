@@ -19,10 +19,10 @@
  *   the automatic execution starts (`attempt`) and kept through every retry
  *   until the SafeTx executes, is discarded or is superseded: what stopped
  *   the last attempt (it failed, its fee or its unlock was declined) or
- *   just that it started. One per Safe at most, since a Safe has one pending
- *   SafeTx at a time: a mark for another SafeTx than the one pending is
- *   stale and goes when it is read. A profile moved since keeps it
- *   (`fileStore`).
+ *   just that it started. A Safe has one pending
+ *   SafeTx at a time: kept per SafeTx, a late answer on one never writes
+ *   over another's, and the others go once an attempt finds its own
+ *   pending. A profile moved since keeps it (`fileStore`).
  *
  * `needsRetry` answers the board's error to show, or null. A file that
  * can't be read, or a journal that can't answer, counts as a retry needed:
@@ -42,8 +42,6 @@ const MAX_MESSAGE = 300;
 // What a held execution with no mark of its own shows.
 const HELD = Object.freeze({ code: 'failed', message: null });
 
-const sameHash = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
-
 /** What a board shows for a mark: an earlier board's unlock, or an attempt cut short, just didn't run. */
 const shownOf = (mark) => (mark.code === 'locked' || mark.code === 'attempted' ? HELD : { code: mark.code, message: mark.message });
 
@@ -57,11 +55,15 @@ const shownOf = (mark) => (mark.code === 'locked' || mark.code === 'attempted' ?
  * @param {Console} [deps.log]
  */
 function createExecutionHolds({ store, heldExecution, log = console }) {
-  // The marks as main last read or wrote them; null until read. A file that
-  // can't be read is never cached as empty, and never written over: each
-  // read tries it again, and until one succeeds every SafeTx needs "Try
-  // again" and nothing is saved.
+  // The marks as main last read or wrote them, by `${safeIndex}:${hash}`
+  // (Codex round 5 on #1563: one per SafeTx, so a late answer on one never
+  // writes over another's); null until read. A file that can't be read is
+  // never cached as empty, and never written over: each read tries it
+  // again, and until one succeeds every SafeTx needs "Try again" and
+  // nothing is saved.
   let marks = null;
+  const keyOf = (safeIndex, safeTxHash) => `${safeIndex}:${String(safeTxHash).toLowerCase()}`;
+  const MAX_MARKS = 256;
 
   function read() {
     if (marks !== null) return marks;
@@ -74,8 +76,11 @@ function createExecutionHolds({ store, heldExecution, log = console }) {
     }
     const loaded = {};
     for (const [key, value] of Object.entries(raw && typeof raw === 'object' ? raw : {})) {
-      if (!/^(?:0|[1-9][0-9]*)$/.test(key) || typeof value?.safeTxHash !== 'string' || !CODES.has(value.code)) continue;
-      loaded[key] = {
+      if (typeof value?.safeTxHash !== 'string' || !CODES.has(value.code)) continue;
+      // `${index}:${hash}`, or an earlier version's bare index.
+      const index = /^(0|[1-9][0-9]*)(?::0x[0-9a-fA-F]{64})?$/.exec(key)?.[1];
+      if (index === undefined) continue;
+      loaded[keyOf(index, value.safeTxHash)] = {
         safeTxHash: value.safeTxHash.toLowerCase(),
         code: value.code,
         message: typeof value.message === 'string' ? value.message.slice(0, MAX_MESSAGE) : null,
@@ -85,7 +90,7 @@ function createExecutionHolds({ store, heldExecution, log = console }) {
     return marks;
   }
 
-  /** Saved: whether the file now holds the marks. */
+  /** Saved: whether the file now holds the marks, flushed (a save not flushed is no save). */
   function write() {
     try {
       store.save(marks);
@@ -96,26 +101,19 @@ function createExecutionHolds({ store, heldExecution, log = console }) {
     }
   }
 
-  const markOf = (current, safeIndex, safeTxHash) => {
-    const mark = current?.[String(safeIndex)];
-    return mark && sameHash(mark.safeTxHash, safeTxHash) ? mark : null;
-  };
+  const markOf = (current, safeIndex, safeTxHash) => current?.[keyOf(safeIndex, safeTxHash)] ?? null;
 
   /**
    * Whether the SafeTx `safeTxHash` of Safe `safeIndex` (on `chainId`) waits
    * for "Try again": the board's error, or null. Its mark is read again
-   * after the journal's answer, which another board may have marked meanwhile.
+   * after the journal's answer, which another board may have marked
+   * meanwhile. Reads only: another SafeTx's mark is never touched here.
    */
   async function needsRetry(safeIndex, safeTxHash, chainId) {
     const current = read();
     if (current === null) return HELD;
-    const mark = current[String(safeIndex)];
-    if (mark && !sameHash(mark.safeTxHash, safeTxHash)) {
-      delete current[String(safeIndex)];
-      write();
-    } else if (mark) {
-      return shownOf(mark);
-    }
+    const mark = markOf(current, safeIndex, safeTxHash);
+    if (mark) return shownOf(mark);
     let held;
     try {
       held = await heldExecution(chainId, safeTxHash);
@@ -130,25 +128,36 @@ function createExecutionHolds({ store, heldExecution, log = console }) {
     return marked ? shownOf(marked) : null;
   }
 
-  function put(safeIndex, safeTxHash, code, message) {
+  function put(safeIndex, safeTxHash, code, message, { pruneOthers = false } = {}) {
     const current = read();
     if (current === null) return false;
-    current[String(safeIndex)] = {
+    if (pruneOthers) {
+      // The SafeTx just found pending is the Safe's only one: its others
+      // are executed, discarded or superseded.
+      for (const key of Object.keys(current)) {
+        if (key.startsWith(`${safeIndex}:`) && key !== keyOf(safeIndex, safeTxHash)) delete current[key];
+      }
+    }
+    delete current[keyOf(safeIndex, safeTxHash)];
+    current[keyOf(safeIndex, safeTxHash)] = {
       safeTxHash: String(safeTxHash).toLowerCase(),
       code,
       message: typeof message === 'string' ? message.slice(0, MAX_MESSAGE) : null,
     };
+    const keys = Object.keys(current);
+    for (const key of keys.slice(0, Math.max(0, keys.length - MAX_MARKS))) delete current[key];
     return write();
   }
 
   /**
-   * The automatic execution of `safeTxHash` about to start: kept before it
-   * starts, so it is the only one, whatever happens to it (a fee or an
-   * unlock declined and the save of that failing, a crash). True only once
-   * the file holds it: otherwise the board doesn't start it.
+   * The automatic execution of `safeTxHash` about to start, the Safe's
+   * pending SafeTx as the board just read it: kept before it starts, so it
+   * is the only one, whatever happens to it (a fee or an unlock declined
+   * and the save of that failing, a crash). True only once the file holds
+   * it, flushed: otherwise the board doesn't start it.
    */
   function attempt(safeIndex, safeTxHash) {
-    return put(safeIndex, safeTxHash, 'attempted', null);
+    return put(safeIndex, safeTxHash, 'attempted', null, { pruneOthers: true });
   }
 
   /** An attempt of `safeTxHash` that didn't land, or that the user stopped: `error`, the board's. Saved: true. */
@@ -160,15 +169,17 @@ function createExecutionHolds({ store, heldExecution, log = console }) {
   function clear(safeIndex, safeTxHash) {
     const current = read();
     if (!markOf(current, safeIndex, safeTxHash)) return;
-    delete current[String(safeIndex)];
+    delete current[keyOf(safeIndex, safeTxHash)];
     write();
   }
 
   /** The Safe removed: whatever it marked goes. */
   function forget(safeIndex) {
     const current = read();
-    if (current === null || !current[String(safeIndex)]) return;
-    delete current[String(safeIndex)];
+    if (current === null) return;
+    const mine = Object.keys(current).filter((key) => key.startsWith(`${safeIndex}:`));
+    if (mine.length === 0) return;
+    for (const key of mine) delete current[key];
     write();
   }
 
@@ -212,9 +223,12 @@ function fileStore({ primary, legacy, fs = require('fs'), writeFileAtomicSync, l
     }
     return JSON.parse(text);
   };
+  // Flushed, or no save (Codex round 5 on #1563): a power loss could take
+  // back a write that answers `durable: false`, so the board doesn't start
+  // an attempt on it, and a move keeps the old copy.
   const save = (value) => {
     const { durable } = writeFileAtomicSync(primary(), JSON.stringify(value));
-    if (!durable) log.warn?.(`[SafeExecutionHolds] ${FILE} saved, but not flushed to disk (durable: false)`);
+    if (!durable) throw new Error(`${FILE} saved, but not flushed to disk (durable: false)`);
   };
   return {
     load: () => {

@@ -377,10 +377,11 @@ const WRITERS = [
       writeJson('safe-execution-holds.json', { 3: { safeTxHash: `0x${'cc'.repeat(32)}`, code: 'fee', message: null } }, 0),
     load: () => load('./wallet/safe/execution-holds'),
     write: (mod) => mod.getExecutionHolds().mark(7, `0x${'aa'.repeat(32)}`, { code: 'failed', message: 'not sent' }),
+    // Kept per SafeTx; an earlier version's mark, by its Safe's index, read and kept.
     written: (json) =>
       expect(json).toEqual({
-        3: { safeTxHash: `0x${'cc'.repeat(32)}`, code: 'fee', message: null },
-        7: { safeTxHash: `0x${'aa'.repeat(32)}`, code: 'failed', message: 'not sent' },
+        [`3:0x${'cc'.repeat(32)}`]: { safeTxHash: `0x${'cc'.repeat(32)}`, code: 'fee', message: null },
+        [`7:0x${'aa'.repeat(32)}`]: { safeTxHash: `0x${'aa'.repeat(32)}`, code: 'failed', message: 'not sent' },
       }),
     reread: async (mod) =>
       expect(await mod.getExecutionHolds().needsRetry(7, `0x${'aa'.repeat(32)}`, 100)).toEqual({

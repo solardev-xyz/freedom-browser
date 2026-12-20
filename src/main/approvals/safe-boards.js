@@ -428,10 +428,22 @@ function createSafeBoards({
     let continuing = false;
     // An attempt that didn't land, or the user stopped: shown, and kept
     // durably for the boards after this one.
+    // Written only while the board's SafeTx is still the Safe's pending one
+    // (Codex round 5 on #1563): a late answer on a discarded or replaced
+    // SafeTx writes nothing.
+    const stillPending = () => {
+      let current;
+      try {
+        current = sends.state(safeIndex)?.safeTxHash;
+      } catch {
+        current = null;
+      }
+      return bound !== null && typeof current === 'string' && current.toLowerCase() === String(bound).toLowerCase();
+    };
     const failed = (reason) => {
       error = reason;
       retryChosen = false;
-      quietly(() => holds.mark(safeIndex, bound, reason));
+      if (stillPending()) quietly(() => holds.mark(safeIndex, bound, reason));
     };
     let confirming = false; // a send's discard, asked again
     let sending = false; // an older entry's execution, chosen ("Send")
@@ -607,6 +619,9 @@ function createSafeBoards({
               } catch {
                 pending = { code: 'failed', message: null };
               }
+              // Still the Safe's pending SafeTx after the journal's answer.
+              const gone = ended();
+              if (gone) return gone;
               if (!pending && holds.marked(safeIndex, bound)) pending = { code: 'failed', message: null };
               if (!pending && !holds.attempt(safeIndex, bound)) {
                 // Not kept: nothing starts on its own. "Try again" is the user's.
