@@ -514,24 +514,25 @@ function createBrowsingCreditService({
     if (!isManaged()) {
       return { ok: false, error: 'Freedom does not manage this Swarm node.' };
     }
-    // Ask whenever paying would start again: the saved preference is off,
-    // or the running node is off (its live switch can differ from the
-    // setting: a timed-out flip, or one changed outside Freedom).
-    const liveOff = nodeStatus() === 'running' && nodeInfo?.settlement?.swapSwitch === true && nodeInfo.settlement.swapEnabled === false;
-    if (enabled && (isSwapEnabled() === false || liveOff)) {
+    // Paying starting again asks the panel first (askToPay below), decided
+    // on the same read that justifies the change.
+    const askToPay = async () => {
       let answer = null;
       try {
         answer = await confirmPayPeers({ sender });
       } catch (err) {
         log.warn(`[BrowsingCredit] could not ask to pay peers again: ${err?.message || err}`);
       }
-      if (answer?.approved !== true) {
-        return { ok: false, error: answer?.code === 'USER_REJECTED' ? null : 'Approve it in the approvals panel to pay peers again.' };
-      }
-    }
+      if (answer?.approved === true) return null;
+      return { ok: false, error: answer?.code === 'USER_REJECTED' ? null : 'Approve it in the approvals panel to pay peers again.' };
+    };
     const previous = isSwapEnabled();
     const status = nodeStatus();
     if (status === 'stopped' || status === 'error') {
+      if (enabled && previous === false) {
+        const refused = await askToPay();
+        if (refused) return refused;
+      }
       // Nothing runs to flip: the next start writes it into config.yaml.
       if (previous !== enabled && !setSwapEnabled(enabled)) {
         return { ok: false, error: 'Could not save the setting.' };
@@ -558,6 +559,13 @@ function createBrowsingCreditService({
     if (previous === enabled && nodeInfo.settlement.swapEnabled === enabled) {
       toggle = { inProgress: false, error: null };
       return { ok: true, state: await getState() };
+    }
+    // Asked when the saved preference or the node as just read is off: its
+    // live switch can differ from the setting (a timed-out flip, or one
+    // changed outside Freedom).
+    if (enabled && (previous === false || nodeInfo.settlement.swapEnabled === false)) {
+      const refused = await askToPay();
+      if (refused) return refused;
     }
     if (previous !== enabled && !setSwapEnabled(enabled)) {
       return { ok: false, error: 'Could not save the setting.' };

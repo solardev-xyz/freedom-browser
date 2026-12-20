@@ -3029,6 +3029,10 @@ class FreedomAgentService {
       ...(normalizeDiagnosticReceipt(outcome.diagnostic) && {
         diagnostic: normalizeDiagnosticReceipt(outcome.diagnostic),
       }),
+      // swarm_storage's action and state (agent-progress.js createToolReceipt).
+      ...(['buy', 'extend', 'deposit', 'status'].includes(outcome.storage?.action) && {
+        storage: { action: outcome.storage.action, state: typeof outcome.storage.state === 'string' ? outcome.storage.state.slice(0, 40) : null },
+      }),
       ...(normalizePublicationReceipt(outcome.publication) && {
         publication: normalizePublicationReceipt(outcome.publication),
       }),
@@ -3052,6 +3056,7 @@ class FreedomAgentService {
         nodeLifecycle: outcome.nodeLifecycle,
         diagnostic: outcome.diagnostic,
         publication: outcome.publication,
+        storage: outcome.storage,
         workspace: outcome.workspace,
         subagent: outcome.subagent,
         subagents: outcome.subagents,

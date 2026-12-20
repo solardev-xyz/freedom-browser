@@ -299,6 +299,16 @@ function makeService(overrides = {}) {
 }
 
 describe('createBrowsingCreditService', () => {
+  test('with nothing read yet, a fresh read that finds the node off asks before any PUT (round 2)', async () => {
+    const confirmPayPeers = jest.fn(async () => ({ approved: false, code: 'USER_REJECTED' }));
+    const { svc, api } = makeService({ swapEnable: true, confirmPayPeers });
+    api.getNode.mockResolvedValue({ ok: true, status: 200, data: { beeMode: 'light', settlement: { supported: true, swapSwitch: true, swapEnabled: false, paying: false, chequebook: CHEQUEBOOK } } });
+    const result = await svc.setSwapEnable(true);
+    expect(confirmPayPeers).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    expect(api.setSwapEnabled).not.toHaveBeenCalled();
+  });
+
   test('turning paying on asks the panel when the running node is off, even with the setting still on (Codex on #1565)', async () => {
     const confirmPayPeers = jest.fn(async () => ({ approved: false, code: 'USER_REJECTED' }));
     const { svc, api } = makeService({ swapEnable: true, confirmPayPeers });

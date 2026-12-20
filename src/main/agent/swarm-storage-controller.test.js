@@ -168,10 +168,24 @@ describe('swarm_storage', () => {
 });
 
 describe('swarm_storage hands a bought batch to publishing (Codex on #1565)', () => {
-  test('a completed buy records its batch for the conversation', async () => {
+  test('a buy is recorded for the conversation that armed it when it ends, even after the call returned; a status read records nothing', async () => {
     const recordPurchase = jest.fn();
-    const svc = fakeSetup({ phases: [{ phase: 'done', result: { batchId: 'C'.repeat(64) } }] });
-    await controllerWith(svc, { recordPurchase }).request({ action: 'buy', planId: 'starter' }, { conversationId: 'conversation_one' });
+    let ended;
+    const svc = fakeSetup({ phases: [{ phase: 'awaiting-funds', quote: null }] });
+    svc.onOperationEnd = (listener) => {
+      ended = listener;
+    };
+    const controller = controllerWith(svc, { recordPurchase });
+    await controller.request({ action: 'buy', planId: 'starter' }, { conversationId: 'conversation_one' });
+    expect(recordPurchase).not.toHaveBeenCalled();
+    // Another conversation reads status: nothing recorded for it.
+    await controller.request({ action: 'status' }, { conversationId: 'conversation_two' });
+    // Funded later, finished and dismissed with no call watching: still recorded for its own conversation.
+    ended({ id: 7, kind: 'buy', phase: 'done', result: { batchId: 'C'.repeat(64) } });
+    expect(recordPurchase).toHaveBeenCalledTimes(1);
     expect(recordPurchase).toHaveBeenCalledWith('conversation_one', 'c'.repeat(64));
+    // An operation nobody armed through the Agent (the sidebar's) is no conversation's.
+    ended({ id: 99, kind: 'buy', phase: 'done', result: { batchId: 'D'.repeat(64) } });
+    expect(recordPurchase).toHaveBeenCalledTimes(1);
   });
 });

@@ -93,6 +93,11 @@ class SwarmStorageController {
     recordPurchase = () => {},
   } = {}) {
     this.recordPurchase = recordPurchase;
+    // The operations a conversation armed, by id: a buy that completes is
+    // recorded for that conversation when it ends, whoever is polling then
+    // (a status read records nothing).
+    this.owners = new Map();
+    this.listening = null;
     this.getSetupService = getSetupService;
     this.chromeOf = chromeOf;
     this.windowIdOf = windowIdOf;
@@ -100,21 +105,30 @@ class SwarmStorageController {
     this.pollMs = pollMs;
   }
 
-  async request(input, context = {}) {
-    const answer = await this.#request(input, context);
-    const batchId = answer?.state === 'done' && answer.kind === 'buy' ? answer.result?.batchId : null;
-    if (typeof batchId === 'string' && /^[0-9a-f]{64}$/i.test(batchId)) {
+  #listen(svc) {
+    if (this.listening === svc || typeof svc.onOperationEnd !== 'function') return;
+    this.listening = svc;
+    svc.onOperationEnd((ended) => {
+      const owner = this.owners.get(ended.id);
+      if (owner === undefined) return;
+      this.owners.delete(ended.id);
+      const batchId = ended.phase === 'done' && ended.kind === 'buy' ? ended.result?.batchId : null;
+      if (typeof batchId !== 'string' || !/^[0-9a-f]{64}$/i.test(batchId)) return;
       try {
-        this.recordPurchase(typeof context.conversationId === 'string' && context.conversationId ? context.conversationId : 'local', batchId.toLowerCase());
+        this.recordPurchase(owner, batchId.toLowerCase());
       } catch {
         // Publishing falls back to its own choice of batch.
       }
-    }
+    });
+  }
+
+  async request(input, context = {}) {
+    const answer = await this.#request(input, context);
     // Each answer names its action, so a status read isn't counted as a purchase.
     return { action: input.action, ...answer };
   }
 
-  async #request(input, { signal } = {}) {
+  async #request(input, { signal, conversationId } = {}) {
     const svc = this.getSetupService();
     if (input.action === 'status') {
       const state = svc.getState();
@@ -135,11 +149,16 @@ class SwarmStorageController {
         'No Freedom window is open to ask the user in.'
       );
     }
+    this.#listen(svc);
     const armed = svc.arm(setupRequestFor(input), { sender });
     if (!armed?.ok) {
       throw new AutomationError(ERROR_CODES.INVALID_ARGUMENT, armed?.error || 'Freedom could not start this purchase.');
     }
     const opId = armed.state.operation?.id;
+    if (opId != null) {
+      this.owners.set(opId, typeof conversationId === 'string' && conversationId ? conversationId : 'local');
+      while (this.owners.size > 16) this.owners.delete(this.owners.keys().next().value);
+    }
     const deadline = Date.now() + this.waitMs;
     for (;;) {
       if (signal?.aborted) {

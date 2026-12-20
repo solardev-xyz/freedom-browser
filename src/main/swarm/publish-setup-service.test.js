@@ -2518,7 +2518,7 @@ describe('a deposit of a chosen amount (freedom-hq/ant#126)', () => {
 
 describe('the payment from the Freedom wallet', () => {
   test('a payment on its way withdraws the old figure; a failed re-read offers none, a smaller shortfall shows the new one (Codex on #1565)', async () => {
-    const { service, api } = setup();
+    const { service, api, getTransactionStatus } = setup();
     api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
     service.arm({ kind: 'buy', planId: 'starter' }, { sender: new (require('events').EventEmitter)() });
     await settle();
@@ -2528,8 +2528,14 @@ describe('the payment from the Freedom wallet', () => {
     api.getStorageQuote.mockResolvedValue(fail(504, 'timed out'));
     await jest.advanceTimersByTimeAsync(REQUOTE_MS);
     expect(service.getState().operation.phase).toBe('quoting');
-    api.getStorageQuote.mockResolvedValue(ok(quoteBody({ xdaiToSendWei: '10000000000000000' })));
+    // While the payment is pending, a read that still sees the unfunded wallet offers nothing (round 2).
+    api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
     await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(service.getState().operation.phase).toBe('quoting');
+    // Confirmed: the next read's smaller shortfall is the one offered.
+    getTransactionStatus.mockResolvedValue({ status: 'confirmed' });
+    api.getStorageQuote.mockResolvedValue(ok(quoteBody({ xdaiToSendWei: '10000000000000000' })));
+    await jest.advanceTimersByTimeAsync(5_000);
     expect(service.getState().operation).toMatchObject({ phase: 'awaiting-funds', quote: { xdaiToSendWei: '10000000000000000' } });
   });
 

@@ -1333,9 +1333,24 @@ function createPublishSetupService({
   // (agent/swarm-storage-controller.js): a result dismissed from the screen,
   // or replaced by another purchase, is not mistaken for a rejection.
   const outcomes = new Map();
+  const endListeners = new Set();
   function recordOutcome(op, phase = op.phase) {
-    outcomes.set(op.id, { ...publicOperation(op), phase });
+    const ended = { ...publicOperation(op), phase };
+    outcomes.set(op.id, ended);
     while (outcomes.size > 16) outcomes.delete(outcomes.keys().next().value);
+    for (const listener of endListeners) {
+      try {
+        listener({ ...ended });
+      } catch (err) {
+        log.warn(`[PublishSetup] an operation's end listener failed: ${err?.message || err}`);
+      }
+    }
+  }
+
+  /** Call `listener(outcome)` as each operation ends (done, failed, cancelled). */
+  function onOperationEnd(listener) {
+    endListeners.add(listener);
+    return () => endListeners.delete(listener);
   }
 
   /** How operation `opId` ended (done, failed or cancelled), or null. */
@@ -1859,6 +1874,7 @@ function createPublishSetupService({
       return;
     }
     if (!(await knowExtendedBatch(current))) return;
+    const readEpoch = current.fundingEpoch;
     const res = await fetchQuote(current);
     if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
 
@@ -1917,6 +1933,15 @@ function createPublishSetupService({
       await execute(current);
       return;
     }
+    // A payment still on its way, or a price read before it confirmed, asks
+    // for nothing: the figure may already be paid. The next read after the
+    // confirmation says what is missing.
+    if (current.fundingTx?.status === 'pending' || readEpoch !== current.fundingEpoch) {
+      current.phase = 'quoting';
+      emit();
+      scheduleQuote(current);
+      return;
+    }
     current.phase = 'awaiting-funds';
     emit();
     scheduleQuote(current);
@@ -1966,6 +1991,9 @@ function createPublishSetupService({
       // A write of it reached the node (a retry's window closing may then
       // leave a swap or fees behind).
       dispatched: false,
+      // Counts confirmed payments: a price read before the latest one asks
+      // for nothing.
+      fundingEpoch: 0,
       // An extension's batch depth now, from the node's own list (knowExtendedBatch).
       batchDepth: null,
       phase: 'quoting',
@@ -2074,6 +2102,10 @@ function createPublishSetupService({
     if (operation !== current || current.fundingTx !== tx) return;
     if (status?.status === 'confirmed') {
       tx.status = 'confirmed';
+      // The old figure is paid: withdraw it before anyone sees it again, and
+      // let no read started before this ask for it.
+      current.fundingEpoch += 1;
+      if (current.phase === 'awaiting-funds') current.phase = 'quoting';
       emit();
       if (QUOTING_PHASES.has(current.phase)) {
         clearQuoteTimer();
@@ -2218,6 +2250,7 @@ function createPublishSetupService({
   return {
     getState,
     outcomeOf,
+    onOperationEnd,
     ensureFresh,
     refresh,
     watch,
