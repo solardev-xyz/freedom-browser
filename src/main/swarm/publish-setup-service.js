@@ -151,6 +151,10 @@ const APPROVAL_LIMITED_MESSAGE =
 const APPROVAL_FAILED_MESSAGE = 'Freedom could not ask you to approve this purchase. Try again.';
 const NOT_APPROVED_MESSAGE = 'Freedom has no approval for this purchase. Try again.';
 const UNREADABLE_PRICE_MESSAGE = 'The Swarm node returned a price Freedom could not read.';
+const OWNER_GONE_MESSAGE =
+  'The window where you chose this purchase closed before Freedom sent it. Nothing was spent.';
+const BATCH_CHANGED_MESSAGE =
+  "This storage is no longer one of your Swarm node's batches as it was, so Freedom didn't pay for it. Nothing was spent.";
 const LEGACY_NODE_MESSAGE =
   "This Swarm node can't hold a purchase to the price you approve. Freedom buys storage and tops up the deposit only on Ant 0.5.80 or newer.";
 const PAYER_CHANGED_MESSAGE =
@@ -683,7 +687,7 @@ function createPublishSetupService({
     require('../approvals/wallet-approvals').getWalletApprovals().confirmStorage(request),
   // The chain bridge's budgets (node-spend-policy.js): what an approved
   // operation may broadcast from the bundled node's wallet.
-  spendPolicy = { open: () => {}, close: () => {} },
+  spendPolicy = { open: () => {}, pause: () => {}, close: () => {} },
 } = {}) {
   let node = readNode();
   let runningSince = node.status === 'running' ? now() : null;
@@ -1507,11 +1511,15 @@ function createPublishSetupService({
    * rejection drops the operation; a window that has closed, a full panel
    * or a failure to ask fail it. Nothing is spent either way.
    */
-  /** The node's `/health` version: the last probe's, or read now. */
-  async function nodeVersion() {
-    if (typeof probe?.version === 'string') return probe.version;
+  /**
+   * The node's `/health` version: the last probe's, or read now. `fresh`
+   * always reads it now (right before a write: the node may have changed
+   * release since the probe), and a failed read is no version.
+   */
+  async function nodeVersion({ fresh = false } = {}) {
+    if (!fresh && typeof probe?.version === 'string') return probe.version;
     const res = await api.getHealth({ timeoutMs: PROBE_TIMEOUT_MS });
-    return typeof res?.data?.version === 'string' ? res.data.version : null;
+    return res?.ok && typeof res?.data?.version === 'string' ? res.data.version : null;
   }
 
   async function askApproval(current, record, next) {
@@ -1546,8 +1554,9 @@ function createPublishSetupService({
     if (disposed || operation !== current || controller.signal.aborted || current.revoked) return;
     if (answer?.approved === true) {
       const priceRose = Boolean(current.approval);
+      // The chain bridge's budget opens only for the write itself (execute),
+      // so nothing Ant does on its own while this waits can spend it.
       current.approval = record;
-      spendPolicy.open(current.id, budgetOf(current, record));
       log.info(
         `[PublishSetup] ${actionLabel(current.kind)} approved${priceRose ? ' at a higher price' : ''}`
       );
@@ -1619,8 +1628,12 @@ function createPublishSetupService({
     // Right before the write: the node that will pay is the one approved,
     // and its wallet the approved payer, on a node that holds the cap.
     const payer = await api.getAddresses({ timeoutMs: PROBE_TIMEOUT_MS });
-    const version = await nodeVersion();
-    if (disposed || operation !== current || current.revoked) return;
+    const version = await nodeVersion({ fresh: true });
+    if (disposed || operation !== current) return;
+    if (current.revoked) {
+      failOperation(current, OWNER_GONE_MESSAGE);
+      return;
+    }
     const payerWallet =
       typeof payer?.data?.ethereum === 'string' ? payer.data.ethereum.toLowerCase() : null;
     if (!supportsCappedSpends(version)) {
@@ -1635,6 +1648,24 @@ function createPublishSetupService({
       failOperation(current, PAYER_CHANGED_MESSAGE);
       return;
     }
+    // An extension pays only for the batch the paying node lists now, at the
+    // depth the bridge checks it at.
+    if (current.kind === 'extend') {
+      const listed = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
+      if (disposed || operation !== current) return;
+      const batch = Array.isArray(listed?.data?.stamps)
+        ? listed.data.stamps.find((stamp) => normalizeBatchId(stamp?.batchID) === current.params.batchId)
+        : null;
+      if (!listed?.ok || !batch || batch.depth !== current.batchDepth) {
+        failOperation(current, BATCH_CHANGED_MESSAGE);
+        return;
+      }
+    }
+    if (current.revoked) {
+      failOperation(current, OWNER_GONE_MESSAGE);
+      return;
+    }
+    spendPolicy.open(current.id, budgetOf(current, current.approval));
     log.info(`[PublishSetup] ${actionLabel(current.kind)} (${JSON.stringify(current.request)})`);
     const res = await writeOperation(current);
     if (operation !== current) return;
@@ -1653,6 +1684,7 @@ function createPublishSetupService({
     // 409 (another node transaction runs), 503 (chain init) and a funds race
     // leave nothing on chain: go back to quoting and try again.
     if (res.status === 409 || res.status === 503 || isShortOfXdai(res)) {
+      spendPolicy.pause(current.id);
       current.executed = false;
       current.phase = isShortOfXdai(res) ? 'awaiting-funds' : 'quoting';
       current.notice = antStorageApi.describeAntError(res, label);
@@ -1662,6 +1694,14 @@ function createPublishSetupService({
     }
 
     const chainFailure = classifyChainFailure(res, current.kind);
+    // The allowance is set after the swap: on a node whose transactions the
+    // chain bridge doesn't see (external), a swap that already went out
+    // can't be counted, so a retry could swap again under the same cap.
+    if (chainFailure === 'retry' && node.registryMode !== 'bundled' && /(?:^|: )authorise payment: /.test(res.message)) {
+      log.warn(`[PublishSetup] ${label}: lost Gnosis Chain after a possible swap on an external node: ${res.message}`);
+      failOperation(current, swapMayLandMessage(label));
+      return;
+    }
     if (chainFailure === 'retry') {
       log.warn(`[PublishSetup] ${label}: lost Gnosis Chain before paying: ${res.message}`);
       scheduleTransientRetry(current, label);
@@ -1715,6 +1755,7 @@ function createPublishSetupService({
     // it too.
     current.transientRetries += 1;
     current.executed = false;
+    spendPolicy.pause(current.id);
     clearQuoteTimer();
     quoteTimer = setTimeout(() => {
       quoteTimer = null;
@@ -1734,7 +1775,8 @@ function createPublishSetupService({
    * operation ended or waits for the next try.
    */
   async function knowExtendedBatch(current) {
-    if (current.kind !== 'extend' || current.batchDepth != null) return true;
+    // Read again on another node run: another node's list says nothing of this one.
+    if (current.kind !== 'extend' || (current.batchDepth != null && current.batchRun === nodeRun)) return true;
     const res = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
     if (operation !== current || !QUOTING_PHASES.has(current.phase)) return false;
     if (!res.ok || !Array.isArray(res.data?.stamps)) {
@@ -1753,12 +1795,17 @@ function createPublishSetupService({
       return false;
     }
     current.batchDepth = batch.depth;
+    current.batchRun = nodeRun;
     return true;
   }
 
   async function requote(current) {
     quoteTimer = null;
     if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
+    if (current.revoked) {
+      failOperation(current, OWNER_GONE_MESSAGE);
+      return;
+    }
     if (!(await knowExtendedBatch(current))) return;
     const res = await fetchQuote(current);
     if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
@@ -1875,10 +1922,13 @@ function createPublishSetupService({
     };
     const armed = operation;
     // The window that chose it closing revokes what it has not sent yet.
+    // At every stage: what it has not sent stops (execute and its retry
+    // check it right before each write); a write already sent is still
+    // seen through.
     sender?.once?.('destroyed', () => {
-      if (operation !== armed || ['executing', 'confirming', 'done', 'failed'].includes(armed.phase)) return;
+      if (operation !== armed || ['confirming', 'done', 'failed'].includes(armed.phase)) return;
       armed.revoked = true;
-      cancel(armed.id);
+      if (armed.phase !== 'executing') cancel(armed.id);
     });
     emit();
     void requote(operation);

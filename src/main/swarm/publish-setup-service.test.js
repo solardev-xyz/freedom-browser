@@ -3031,6 +3031,76 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(api.buyStorage).not.toHaveBeenCalled();
   });
 
+  test('on an external node, a connection lost at "authorise payment", after a possible swap, is not tried again', async () => {
+    const { service, api } = setup({ registryMode: 'external' });
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    api.buyStorage.mockResolvedValue(fail(502, 'authorise payment: http: error sending request for url (http://127.0.0.1:1/x)'));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 3);
+    expect(api.buyStorage).toHaveBeenCalledTimes(1);
+    expect(service.getState().operation.phase).toBe('failed');
+  });
+
+  test('closing the window during the reads before the write, or during a retry wait, sends nothing (Codex on #1565)', async () => {
+    // Closed while the payer is read, after the approval: no write.
+    const owner = new EventEmitter();
+    const { service, api } = setup();
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    let answerPayer;
+    api.getAddresses.mockReturnValueOnce(new Promise((resolve) => (answerPayer = resolve)));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: owner });
+    await settle();
+    expect(service.getState().operation.phase).toBe('executing');
+    owner.emit('destroyed');
+    answerPayer(ok({ ethereum: WALLET }));
+    await settle();
+    expect(api.buyStorage).not.toHaveBeenCalled();
+    expect(service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/closed before Freedom sent it/) });
+
+    // Closed during the wait before a retry: the retry sends nothing.
+    const second = new EventEmitter();
+    api.getAddresses.mockResolvedValue(ok({ ethereum: WALLET }));
+    api.buyStorage.mockResolvedValueOnce(fail(502, 'read xDAI balance: http: error sending request for url (http://127.0.0.1:1/ant-chain/x)'));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: second });
+    await settle();
+    expect(api.buyStorage).toHaveBeenCalledTimes(1);
+    second.emit('destroyed');
+    await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS);
+    expect(api.buyStorage).toHaveBeenCalledTimes(1);
+    expect(service.getState().operation.phase).toBe('failed');
+  });
+
+  test("an extension is paid only on the node that lists the batch: another node's quote for it never becomes a write", async () => {
+    const { service, api } = setup();
+    // Node A lists the batch; the operation waits for funds.
+    ownBatch(api);
+    api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
+    service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(service.getState().operation.phase).toBe('awaiting-funds');
+    // Now node B answers: it quotes the batch, funded, but doesn't list it.
+    api.getStamps.mockResolvedValue(ok({ stamps: [] }));
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(api.extendStorage).not.toHaveBeenCalled();
+    expect(service.getState().operation.phase).toBe('failed');
+  });
+
+  test('the version is read again right before the write: a node rolled back to v0.5.79 gets none', async () => {
+    const panel = deferredPanel();
+    const { service, api } = setup({ askSpend: panel.askSpend });
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    // The ask saw v0.5.81; the same endpoint serves v0.5.79, same wallet, by the write.
+    api.getHealth.mockResolvedValue(ok({ status: 'ok', chainReady: true, version: 'antd/0.5.79' }));
+    panel.asks[0].resolve({ approved: true });
+    await settle();
+    expect(api.buyStorage).not.toHaveBeenCalled();
+    expect(service.getState().operation.phase).toBe('failed');
+  });
+
   test('a cancel, or another purchase chosen, withdraws the open ask; a late approval then spends nothing', async () => {
     const panel = deferredPanel();
     const { service, api } = setup({ askSpend: panel.askSpend });

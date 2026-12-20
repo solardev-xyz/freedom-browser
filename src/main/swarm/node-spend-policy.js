@@ -26,12 +26,19 @@
  *       - each transaction's network fee (gas limit times gas price) within
  *         the approved gas reserve;
  *   - or Ant's own refill of its chequebook (an xBZZ `transfer` to it with
- *     no operation running), within the standing refill cap the user set in
- *     the approvals panel; with no cap set, refused;
- *   - or, with no operation, a transaction that moves no value: deploying
- *     the swap helper or the chequebook, cashing a cheque paid to the node,
- *     a withdrawal from its own chequebook. Its fee is bounded
- *     (MAX_FREE_FEE_WEI).
+ *     no operation's write running), within the standing refill cap the
+ *     user set in the approvals panel, counted against a record kept with
+ *     the profile so a relaunch starts no fresh allowance; with no cap set,
+ *     or a record that can't be read or written, refused;
+ *   - or, with no operation's write running, a transaction that moves no
+ *     value: deploying the chequebook, cashing a cheque paid to the node, a
+ *     withdrawal from its own chequebook. Its fee is bounded
+ *     (MAX_FREE_FEE_WEI). The swap helper deploys only inside an operation.
+ *
+ * An operation's budget counts only while its write runs (`open` before
+ * the write, `pause` while it waits for funds, a new price or a retry), so
+ * nothing Ant does on its own then (a refill at its start) spends it. What
+ * a transaction is let through for counts at once, sent or not.
  *
  * Anything else that moves value is refused: another contract, another
  * method, an xDAI value on anything but the swap, an allowance to anyone
@@ -161,13 +168,45 @@ const ALLOW = Object.freeze({ ok: true });
  * @param {(call: {to: string, data: string}) => Promise<string>} [deps.ethCall]
  *   an `eth_call` on Gnosis, answering its hex result
  * @param {() => number} [deps.now]
+ * @param {{load: () => Array<{at: number, plur: string}>|null, save: (entries: Array<{at: number, plur: string}>) => boolean}} [deps.refillStore]
+ *   where Ant's refills are kept with the profile, so a relaunch doesn't
+ *   start a fresh weekly allowance; `load` answers null when it can't tell
  */
-function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now = () => Date.now() } = {}) {
+function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now = () => Date.now(), refillStore = null } = {}) {
   // The approved operations, by id: each budget's ceilings and what was
-  // broadcast against them.
+  // broadcast against them, and whether its write is the one running now.
   const operations = new Map();
-  // Ant's refills outside an operation: { at, plur }.
-  let refills = [];
+  // Ant's refills outside an operation: { at, plur }, restored from the
+  // profile before the first refill is admitted.
+  let refills = null;
+
+  /** The refills this profile recorded, or null when they can't be read. */
+  function loadRefills() {
+    if (refills) return refills;
+    if (!refillStore) {
+      refills = [];
+      return refills;
+    }
+    try {
+      const saved = refillStore.load();
+      if (saved === null) return null;
+      refills = (Array.isArray(saved) ? saved : [])
+        .filter((entry) => Number.isFinite(entry?.at) && typeof entry?.plur === 'string' && /^\d{1,40}$/.test(entry.plur))
+        .map((entry) => ({ at: entry.at, plur: BigInt(entry.plur) }));
+      return refills;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveRefills(next) {
+    if (!refillStore) return true;
+    try {
+      return refillStore.save(next.map((entry) => ({ at: entry.at, plur: entry.plur.toString() }))) !== false;
+    } catch {
+      return false;
+    }
+  }
 
   /**
    * An operation the user approved, with its ceilings: `wallet` (the node
@@ -187,7 +226,19 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       wallet: lower(budget.wallet),
       chequebook: lower(budget.chequebook),
       spent: before?.spent ?? { swapXdaiWei: 0n, gasWei: 0n, storagePlur: 0n, depositPlur: 0n },
+      active: true,
     });
+  }
+
+  /**
+   * The operation's write is not running (it waits for funds, a new price,
+   * or a retry): nothing counts against its budget meanwhile, so Ant's own
+   * transactions then (a refill at its start) never spend it. What was
+   * spent stays, for when `open` runs it again.
+   */
+  function pause(opId) {
+    const op = operations.get(opId);
+    if (op) op.active = false;
   }
 
   function close(opId) {
@@ -207,10 +258,12 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     }
   }
 
+  /** What the cap leaves this window, or null when the record can't be read. */
   function refillRoom(cap) {
+    const recorded = loadRefills();
+    if (!recorded) return null;
     const since = now() - cap.windowSeconds * 1000;
-    refills = refills.filter((entry) => entry.at > since);
-    const used = refills.reduce((sum, entry) => sum + entry.plur, 0n);
+    const used = recorded.filter((entry) => entry.at > since).reduce((sum, entry) => sum + entry.plur, 0n);
     return cap.capPlur - used;
   }
 
@@ -283,7 +336,9 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     const from = lower(tx.from);
     const what = classify(tx);
     if (what.kind === 'unknown') return refuse('A transaction Freedom does not recognise');
-    const op = [...operations.values()].find((candidate) => candidate.wallet === from);
+    // Only the operation whose write runs now: a paused one's budget is
+    // never Ant's to spend on its own.
+    const op = [...operations.values()].find((candidate) => candidate.active && candidate.wallet === from);
     if (op) return screenInOperation(op, tx, what);
     if (feeOf(tx) > MAX_FREE_FEE_WEI) return refuse('The network fee is too high');
     switch (what.kind) {
@@ -294,9 +349,15 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       case 'transfer': {
         const cap = getRefillCap();
         if (!cap) return refuse('No refill was approved for the chequebook');
-        if (what.bzzPlur > refillRoom(cap)) return refuse("The refill is above the chequebook's refill cap");
+        const room = refillRoom(cap);
+        if (room === null) return refuse("Freedom can't read this week's refills");
+        if (what.bzzPlur > room) return refuse("The refill is above the chequebook's refill cap");
         if (!(await isFactoryChequebook(what.recipient))) return refuse('The refill goes somewhere else');
-        refills.push({ at: now(), plur: what.bzzPlur });
+        // Kept with the profile before it goes out: unrecorded, it isn't sent.
+        const since = now() - cap.windowSeconds * 1000;
+        const next = [...loadRefills().filter((entry) => entry.at > since), { at: now(), plur: what.bzzPlur }];
+        if (!saveRefills(next)) return refuse("Freedom couldn't record the refill");
+        refills = next;
         return ALLOW;
       }
       default:
@@ -308,7 +369,39 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return [...operations.entries()].map(([opId, op]) => ({ opId, wallet: op.wallet, spent: { ...op.spent } }));
   }
 
-  return { open, close, screen, state };
+  return { open, pause, close, screen, state };
+}
+
+const REFILLS_FILE = 'ant-refills.json';
+
+/**
+ * The profile's record of Ant's refills (a JSON array), read and written
+ * whole. `file` is its path, or a function answering it when first used.
+ */
+function createRefillFileStore(file) {
+  const fs = require('fs');
+  const where = () => (typeof file === 'function' ? file() : file);
+  return {
+    load() {
+      try {
+        return JSON.parse(fs.readFileSync(where(), 'utf8'));
+      } catch (err) {
+        // None yet is an empty record; one that can't be read is unknown.
+        return err?.code === 'ENOENT' ? [] : null;
+      }
+    },
+    save(entries) {
+      try {
+        const target = where();
+        const temp = `${target}.tmp`;
+        fs.writeFileSync(temp, JSON.stringify(entries), { mode: 0o600 });
+        fs.renameSync(temp, target);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
 }
 
 let shared = null;
@@ -318,6 +411,7 @@ function getNodeSpendPolicy() {
   if (!shared) {
     shared = createNodeSpendPolicy({
       getRefillCap: () => require('./refill-cap').readRefillCap(),
+      refillStore: createRefillFileStore(() => require('../freedom-root').getFreedomDataPath(REFILLS_FILE)),
       ethCall: async (call) => {
         const { result } = await require('../networks/chain-data').request(100, 'eth_call', [call, 'latest']);
         return result;
@@ -327,4 +421,4 @@ function getNodeSpendPolicy() {
   return shared;
 }
 
-module.exports = { CONTRACTS, SELECTORS, MAX_FREE_FEE_WEI, classify, createNodeSpendPolicy, getNodeSpendPolicy };
+module.exports = { CONTRACTS, SELECTORS, MAX_FREE_FEE_WEI, classify, createNodeSpendPolicy, createRefillFileStore, getNodeSpendPolicy };

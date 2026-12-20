@@ -3,7 +3,7 @@
 // tx.rs), screened against the user's approvals.
 
 const { Wallet, Interface } = require('ethers');
-const { CONTRACTS, MAX_FREE_FEE_WEI, classify, createNodeSpendPolicy } = require('./node-spend-policy');
+const { CONTRACTS, MAX_FREE_FEE_WEI, classify, createNodeSpendPolicy, createRefillFileStore } = require('./node-spend-policy');
 
 const node = Wallet.createRandom();
 const other = Wallet.createRandom();
@@ -113,6 +113,74 @@ describe("Ant's own chequebook refill: the standing cap (finding 2)", () => {
     // A new week.
     expect(await policy.screen(await tx.transfer(2n * 10n ** 13n))).toEqual(ok);
     expect(await policy.screen(await tx.transfer(2n * 10n ** 13n + 1n))).toEqual(refused('refill cap'));
+  });
+});
+
+describe('the refill record kept with the profile (Codex on #1565)', () => {
+  const CAP = { capPlur: 10n ** 13n, windowSeconds: 7 * 24 * 3600 };
+  const DAY = 24 * 3600 * 1000;
+  const memoryStore = () => {
+    let saved = [];
+    return { load: () => saved, save: (entries) => ((saved = entries), true), saved: () => saved };
+  };
+  const factoryCall = async () => '0x' + '0'.repeat(63) + '1';
+
+  test('a relaunch keeps the week: a second refill on day two is refused, one after the week goes out', async () => {
+    let clock = 1_000 * DAY;
+    const store = memoryStore();
+    const make = () => createNodeSpendPolicy({ getRefillCap: () => CAP, ethCall: factoryCall, now: () => clock, refillStore: store });
+    expect(await make().screen(await tx.transfer(10n ** 13n))).toEqual(ok);
+    clock += DAY;
+    // A new policy, as after a relaunch, reads the same record.
+    expect(await make().screen(await tx.transfer(10n ** 13n))).toEqual(refused('refill cap'));
+    clock += 7 * DAY;
+    expect(await make().screen(await tx.transfer(10n ** 13n))).toEqual(ok);
+  });
+
+  test('a record that cannot be read, or a refill that cannot be recorded, sends nothing', async () => {
+    const unreadable = createNodeSpendPolicy({
+      getRefillCap: () => CAP,
+      ethCall: factoryCall,
+      refillStore: { load: () => null, save: () => true },
+    });
+    expect(await unreadable.screen(await tx.transfer(1n))).toEqual(refused("can't read"));
+    const unwritable = createNodeSpendPolicy({
+      getRefillCap: () => CAP,
+      ethCall: factoryCall,
+      refillStore: { load: () => [], save: () => false },
+    });
+    expect(await unwritable.screen(await tx.transfer(1n))).toEqual(refused("couldn't record"));
+    // Nothing recorded means nothing spent: the same refill is still within the cap later.
+    expect(await unwritable.screen(await tx.transfer(1n))).toEqual(refused("couldn't record"));
+  });
+
+  test('the file store: none yet is an empty record, a corrupt one is unknown, a save round-trips', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refills-'));
+    const file = path.join(dir, 'ant-refills.json');
+    const store = createRefillFileStore(file);
+    expect(store.load()).toEqual([]);
+    expect(store.save([{ at: 5, plur: '7' }])).toBe(true);
+    expect(store.load()).toEqual([{ at: 5, plur: '7' }]);
+    fs.writeFileSync(file, '{not json');
+    expect(store.load()).toBeNull();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("a paused operation's budget is never Ant's to spend (Codex on #1565)", () => {
+  test('waiting for funds, a refill with refills Off is refused, and the deposit budget stays whole for the write', async () => {
+    const policy = createNodeSpendPolicy({ ethCall: async () => '0x' + '0'.repeat(63) + '1' });
+    policy.open(1, buyBudget({ batch: null, storagePlur: 0n, swapXdaiWei: 0n, depositPlur: 10n ** 15n }));
+    policy.pause(1);
+    // Ant's own top-up at its start: no cap, so refused, and nothing counted.
+    expect(await policy.screen(await tx.transfer(10n ** 13n))).toEqual(refused('No refill was approved'));
+    expect(policy.state()[0].spent.depositPlur).toBe(0n);
+    // The write runs again: the whole approved deposit is there.
+    policy.open(1, buyBudget({ batch: null, storagePlur: 0n, swapXdaiWei: 0n, depositPlur: 10n ** 15n }));
+    expect(await policy.screen(await tx.transfer(10n ** 15n))).toEqual(ok);
   });
 });
 
