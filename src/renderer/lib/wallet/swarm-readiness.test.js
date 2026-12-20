@@ -218,7 +218,7 @@ describe('swarm-readiness view helpers', () => {
 
     test('shows the payment it is waiting for, and a purchase in flight', () => {
       const awaiting = stateWith({
-        operation: { phase: 'awaiting-funds', quote: { send: { display: '0.46' } } },
+        operation: { phase: 'awaiting-funds', quote: { send: { display: '0.46' }, sufficientFunds: false, xdaiToSendWei: '455000000000000000' } },
       });
       expect(mod.describePublishCta(awaiting)).toMatchObject({
         label: 'Waiting for Payment',

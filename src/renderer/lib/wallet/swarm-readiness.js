@@ -213,7 +213,9 @@ export function describePublishCta(state, credit = null) {
   if (op?.phase === 'confirming') {
     return cta('Confirming Storage…', 'The network is confirming your storage');
   }
-  if (op?.phase === 'awaiting-funds' && op.quote) {
+  // The same rule as the pay step (publish-setup.js `payableQuote`): only a
+  // current quote the wallet is short of.
+  if (op?.phase === 'awaiting-funds' && op.quote?.sufficientFunds === false && /^[1-9]\d*$/.test(String(op.quote.xdaiToSendWei ?? ''))) {
     return cta('Waiting for Payment', `Send ${op.quote.send.display} xDAI to your node`);
   }
   // Storage that works outranks an earlier attempt that did not finish.

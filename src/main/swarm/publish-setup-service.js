@@ -1703,7 +1703,9 @@ function createPublishSetupService({
     if (res.status === 409 || res.status === 503 || isShortOfXdai(res)) {
       spendPolicy.pause(current.id);
       current.executed = false;
-      current.phase = isShortOfXdai(res) ? 'awaiting-funds' : 'quoting';
+      // The next price says what is missing; the funded quote that led
+      // here offers nothing to pay.
+      current.phase = 'quoting';
       current.notice = antStorageApi.describeAntError(res, label);
       emit();
       scheduleQuote(current);
@@ -2068,6 +2070,9 @@ function createPublishSetupService({
     const tx = { hash: hash.toLowerCase(), status: 'pending' };
     operation.fundingTx = tx;
     operation.notice = null;
+    // A payment is on its way: the old figure is no longer one to pay.
+    // The next price says what, if anything, is still missing.
+    if (operation.phase === 'awaiting-funds') operation.phase = 'quoting';
     emit();
     void pollFundingTx(operation, tx, now() + FUNDING_TX_TIMEOUT_MS);
     return { ok: true };

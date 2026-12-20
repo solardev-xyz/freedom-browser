@@ -1233,7 +1233,7 @@ describe('the armed purchase', () => {
     expect(api.buyStorage).toHaveBeenCalledTimes(1);
   });
 
-  test('a funds race sends it back to waiting for payment with the node’s message', async () => {
+  test('a funds race sends it back to a new price with the node’s message, offering no payment until then', async () => {
     const { service, api } = setup();
     // Funded for the approved price and for the one right after it, which
     // buys; short once the race is lost.
@@ -1248,7 +1248,7 @@ describe('the armed purchase', () => {
     service.arm({ kind: 'buy', planId: 'starter' });
     await settle();
     expect(service.getState().operation).toMatchObject({
-      phase: 'awaiting-funds',
+      phase: 'quoting',
       notice: 'not enough xDAI: send 0.1200 more xDAI to your account, then try again',
     });
 
@@ -2467,14 +2467,14 @@ describe('a deposit of a chosen amount (freedom-hq/ant#126)', () => {
     expect(service.getState().operation.phase).toBe('quoting');
   });
 
-  test('a write refused for want of xDAI waits for funds and asks the read again', async () => {
+  test('a write refused for want of xDAI asks the read again before offering a payment', async () => {
     const { service, api } = setup();
     api.getSettlementDeposit.mockResolvedValue(priced({ wallet: '900000000000000000' }));
     api.topUpSettlementDeposit.mockResolvedValue(fail(400, SHORT));
     service.arm({ kind: 'deposit', amountPlur: AMOUNT });
     await settle();
     expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-    expect(service.getState().operation.phase).toBe('awaiting-funds');
+    expect(service.getState().operation.phase).toBe('quoting');
   });
 
   test('keeps the deposit route’s guards: no chequebook, unmanaged', async () => {
@@ -2517,6 +2517,22 @@ describe('a deposit of a chosen amount (freedom-hq/ant#126)', () => {
 });
 
 describe('the payment from the Freedom wallet', () => {
+  test('a payment on its way withdraws the old figure; a failed re-read offers none, a smaller shortfall shows the new one (Codex on #1565)', async () => {
+    const { service, api } = setup();
+    api.getStorageQuote.mockResolvedValue(ok(quoteBody()));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: new (require('events').EventEmitter)() });
+    await settle();
+    expect(service.getState().operation.phase).toBe('awaiting-funds');
+    expect(service.trackFundingTx('0x' + 'ab'.repeat(32))).toEqual({ ok: true });
+    expect(service.getState().operation.phase).toBe('quoting');
+    api.getStorageQuote.mockResolvedValue(fail(504, 'timed out'));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(service.getState().operation.phase).toBe('quoting');
+    api.getStorageQuote.mockResolvedValue(ok(quoteBody({ xdaiToSendWei: '10000000000000000' })));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(service.getState().operation).toMatchObject({ phase: 'awaiting-funds', quote: { xdaiToSendWei: '10000000000000000' } });
+  });
+
   test('a confirmed payment re-quotes at once instead of waiting for the next tick', async () => {
     const { service, api, getTransactionStatus } = setup();
     listBoughtBatchAsUsable(api);
@@ -2545,7 +2561,7 @@ describe('the payment from the Freedom wallet', () => {
     service.trackFundingTx(TX_HASH);
     await settle();
     expect(service.getState().operation).toMatchObject({
-      phase: 'awaiting-funds',
+      phase: 'quoting',
       fundingTx: { status: 'failed' },
     });
     expect(service.getState().operation.notice).toMatch(/failed on Gnosis Chain/);
