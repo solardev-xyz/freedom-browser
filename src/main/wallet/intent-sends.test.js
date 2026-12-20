@@ -773,7 +773,7 @@ describe('Safe', () => {
   }
 
   /** One activation attempt, as core-accounts.js makes one: signAndRecord under deployIntentKey. */
-  function deploy(executorIndex = 0) {
+  function deploy(executorIndex = 0, { freshOnly = false } = {}) {
     const { signAndRecord } = require('./tx-recorder');
     const { deployIntentKey } = require('./safe/core-accounts');
     const { getSigner } = require('./signers');
@@ -781,7 +781,7 @@ describe('Safe', () => {
       DEPLOY,
       getSigner(executorIndex),
       { kind: 'safe-deploy', toAddress: SAFE_ADDRESS, amount: '0', metadata: { safeAddress: SAFE_ADDRESS } },
-      { intentKey: deployIntentKey(CHAIN, SAFE_ADDRESS) }
+      { intentKey: deployIntentKey(CHAIN, SAFE_ADDRESS), freshOnly }
     );
   }
 
@@ -848,6 +848,19 @@ describe('Safe', () => {
     expect(first.resent).toBeUndefined();
     const [a, b] = broadcastRaws();
     expect(b).toBe(a);
+    expect(await store.held()).toHaveLength(1);
+  });
+
+  // Codex round 3 on #1563: a new deployment its user approved at its own
+  // fee refuses, under the key's lock, a held one committed meanwhile: its
+  // bytes go again only on their own resend decision.
+  test('a fresh deployment while another is held: refused under the lock (INTENT_HELD, naming it), nothing signed or sent', async () => {
+    const { store } = start();
+    const [first, second] = await Promise.allSettled([deploy(), deploy(0, { freshOnly: true })]);
+    expect(first).toMatchObject({ status: 'fulfilled' });
+    expect(second).toMatchObject({ status: 'rejected', reason: { code: 'INTENT_HELD', intentId: first.value.intentId } });
+    expect(mockSignatures).toEqual([{ index: 0, nonce: 7 }]);
+    expect(broadcastRaws()).toHaveLength(1);
     expect(await store.held()).toHaveLength(1);
   });
 

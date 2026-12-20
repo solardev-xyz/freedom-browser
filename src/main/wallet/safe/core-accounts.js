@@ -342,9 +342,22 @@ async function activateSafe(index, { sender = null, speedUp = false } = {}) {
       throw err;
     }
   }
-  const sent = await signing().withConfirmation(send.token, () =>
-    toSpeedUp ? speedUpHeld(record, send, toSpeedUp) : sendDeployment(record, send, intentKey)
-  );
+  let sent;
+  try {
+    sent = await signing().withConfirmation(send.token, () =>
+      toSpeedUp ? speedUpHeld(record, send, toSpeedUp) : sendDeployment(record, send, intentKey)
+    );
+  } catch (err) {
+    // Another window's activation of this Safe committed its deployment
+    // while this one's prompt waited: the fee approved here no longer
+    // describes what would go out. Nothing was signed; that deployment goes
+    // again only on the resend prompt, which names its Safe and its fee.
+    if (err?.code === 'INTENT_HELD') {
+      const held = await transactions.heldIntentFor(intentKey);
+      if (held) return resendHeld(record, held, sender);
+    }
+    throw err;
+  }
   return finishDeployment(record, sent.hash);
 }
 
@@ -389,7 +402,10 @@ async function sendDeployment(record, { token, account, tx }, intentKey) {
   const { signAndRecord } = require('../tx-recorder');
   const executor = getSigner(account, { confirmation: { token, kind: SEND_KIND } });
   const from = await executor.getAddress();
-  return signAndRecord(sendParamsOf(tx), executor, historyOf(record, from), { intentKey });
+  // A new deployment, at the fee the user approved: a held one that another
+  // window's activation committed meanwhile is refused under the key's lock
+  // (INTENT_HELD), and goes again only on its own resend prompt.
+  return signAndRecord(sendParamsOf(tx), executor, historyOf(record, from), { intentKey, freshOnly: true });
 }
 
 /**

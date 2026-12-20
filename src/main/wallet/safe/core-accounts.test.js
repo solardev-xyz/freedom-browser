@@ -35,6 +35,7 @@ const SAFE_ADDRESS = '0x41aD4887971f90BB3fE4d83eCa65177281283261';
 const FACTORY = '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67';
 const EXECUTOR = ownerWallet(0).address;
 const TOKEN = 'executor-token-' + '5e'.repeat(16);
+const TOKEN_B = 'executor-token-' + '6f'.repeat(16);
 const INTENT_KEY = `safe-deploy:100:${SAFE_ADDRESS.toLowerCase()}`;
 
 // Main's records: 0 a vault account, 2 a Ledger's, 4 a phone's; 5 a Safe of
@@ -99,8 +100,14 @@ jest.mock('../provider-manager', () => ({
 const events = [];
 const journal = [];
 const mockBroadcast = jest.fn(async () => {});
-const mockSignAndRecord = jest.fn(async (params, signer, context, { intentKey }) => {
+const mockSignAndRecord = jest.fn(async (params, signer, context, { intentKey, freshOnly = false }) => {
   const held = journal.find((entry) => entry.key === intentKey);
+  if (held && freshOnly) {
+    // transaction-service.js `sendUnderKey`: a new transaction refused under
+    // the key's lock when one is held, nothing signed.
+    events.push('held');
+    throw Object.assign(new Error('Another send of this payment is waiting.'), { code: 'INTENT_HELD', intentId: held.intentId });
+  }
   if (held) {
     events.push('resend');
     return { hash: held.hash, resent: true, intentId: held.intentId };
@@ -832,6 +839,42 @@ describe('activate, on the core', () => {
     expect(core.sent('sign.transaction')).toEqual([]);
     await new Promise(setImmediate);
     expect(sent('approval.discard')).toEqual([{ context: SHELL, params: { token: TOKEN } }]);
+  });
+
+  // Codex round 3 on #1563: window A shows its deployment at one fee; while
+  // A's prompt waits, window B approves the same Safe at another and B's
+  // broadcast fails after its commit. A's approval then signs nothing: B's
+  // held deployment goes again only on its own resend prompt, by its hash.
+  test("another window's deployment committed while this one's prompt waits: nothing signed here, B's goes again only on its resend prompt", async () => {
+    const B_TX = { ...DEPLOY_TX, max_fee_per_gas: '3000000000', max_priority_fee_per_gas: '1500000000' };
+    answers['safe.deploy'] = inTurn(SEND, { send: { ...SEND.send, tx: B_TX, token: TOKEN_B } });
+    answers['safe.deployed'] = { deployed: true };
+    const OTHER = { id: 42, windowId: 4 };
+    let other;
+    whilePrompted.run = async () => {
+      // B's activation, asked and approved in window 4; its broadcast fails.
+      mockBroadcast.mockRejectedValueOnce(Object.assign(new Error('Transaction not sent'), { code: 'NOT_SENT' }));
+      other = await service.activateSafe(5, { sender: OTHER }).catch((err) => err);
+    };
+    const result = await service.activateSafe(5, { sender: CHROME });
+    expect(other).toMatchObject({ code: 'NOT_SENT' });
+    // A's prompt (window 3) at its fee, B's (window 4) at B's, then the
+    // resend prompt in A's window for B's held deployment, by its hash.
+    expect(prompts.map((prompt) => [prompt.windowId, prompt.kind])).toEqual([
+      [3, 'wallet.safe_activate'],
+      [4, 'wallet.safe_activate'],
+      [3, 'wallet.intent_resend'],
+    ]);
+    expect(prompts[0].view.fee).toMatchObject({ maxFeePerGas: '2000000000' });
+    expect(prompts[1].view.fee).toMatchObject({ maxFeePerGas: '3000000000' });
+    expect(prompts[2].view.hash).toBe(journal[0].hash);
+    // Only B's deployment was ever signed; A's token was burnt unused.
+    expect(core.sent('sign.transaction')).toHaveLength(1);
+    expect(sent('sign.transaction')[0].params.authorization.token).toBe(TOKEN_B);
+    expect(events.filter((event) => ['held', 'resend'].includes(event))).toEqual(['held', 'resend']);
+    expect(result).toEqual({ safeAddress: SAFE_ADDRESS, hash: journal[0].hash });
+    await new Promise(setImmediate);
+    expect(sent('approval.discard').map(({ params }) => params.token).sort()).toEqual([TOKEN, TOKEN_B].sort());
   });
 
   test('a deployment journaled before goes again only on the resend prompt: nothing signed, no safe.deploy, no fee asked', async () => {

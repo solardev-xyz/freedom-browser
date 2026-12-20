@@ -953,13 +953,23 @@ async function heldIntentFor(intentKey) {
  * checked again inside it before `pending` is read or anything is signed,
  * so two first sends can't both create the intent: the second waits and
  * sends the first's bytes again. A held intent of another chain, sender or
- * kind is refused, with nothing sent.
+ * kind is refused, with nothing sent. With `freshOnly`, the caller's send
+ * is a new transaction its user approved at its own fee (a Safe's
+ * activation): a held intent found under the lock is refused instead
+ * (INTENT_HELD, naming it), so its bytes go again only on their own resend
+ * decision, never under another approval.
  */
-async function sendUnderKey(params, signer, intentKey, context, onCommitted = null, guardCommit = null) {
+async function sendUnderKey(params, signer, intentKey, context, onCommitted = null, guardCommit = null, { freshOnly = false } = {}) {
   const next = await withIntentKeyLock({ intentKey }, async () => {
     const held = await heldIntentFor(intentKey);
     if (!held) {
       return { committed: await commitNewIntent(params, signer, { context, key: intentKey, guardCommit }) };
+    }
+    if (freshOnly) {
+      const error = new Error('Another send of this payment is waiting. Nothing was sent: send that one again instead.');
+      error.code = 'INTENT_HELD';
+      error.intentId = held.intentId;
+      throw error;
     }
     const sender = String(await signer.getAddress()).toLowerCase();
     const { kind } = intentContext(context, intentKey);
@@ -1044,13 +1054,13 @@ async function sendUnderKey(params, signer, intentKey, context, onCommitted = nu
 async function signAndSendTransaction(
   params,
   signer,
-  { intentKey = null, context = {}, onCommitted = null, guardCommit = null } = {}
+  { intentKey = null, context = {}, onCommitted = null, guardCommit = null, freshOnly = false } = {}
 ) {
   if (typeof signer.sendTransaction === 'function') {
     onCommitted?.();
     return sendThroughDevice(params, signer);
   }
-  if (intentKey) return sendUnderKey(params, signer, intentKey, context, onCommitted, guardCommit);
+  if (intentKey) return sendUnderKey(params, signer, intentKey, context, onCommitted, guardCommit, { freshOnly });
   const committed = await commitNewIntent(params, signer, { context, guardCommit });
   onCommitted?.();
   return handOff(committed, { redact: Boolean(params.redactErrors) });
