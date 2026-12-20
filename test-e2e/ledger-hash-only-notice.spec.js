@@ -102,6 +102,136 @@ test("a hidden window's notice is never reported: main's wait ends false", async
   await expect(window.locator('[data-test="ledger-hash-only-notice"]')).toBeHidden();
 });
 
+// Where the chrome's notice is when it reports itself shown: measured in
+// the chrome's document as soon as main hears `ledger:hash-only-notice-shown`
+// (a later task there, as MEASURE below), before the test scrolls or
+// clicks anything.
+const MEASURE_CHROME = `(() => {
+  const box = (el) => { const b = el.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, height: b.height }; };
+  const byId = (id) => document.getElementById(id);
+  const parts = ['ledger-hash-only-caution', 'ledger-hash-only-domain', 'ledger-hash-only-message'].map(byId);
+  const sidebar = byId('sidebar');
+  return {
+    width: window.innerWidth,
+    height: window.innerHeight,
+    sidebarOpen: !sidebar.classList.contains('collapsed'),
+    sidebar: box(sidebar),
+    notice: box(byId('ledger-hash-only-notice')),
+    content: box(byId('ledger-hash-only-content')),
+    scrollTop: byId('ledger-hash-only-content').scrollTop,
+    parts: parts.map(box),
+    texts: parts.map((el) => el.textContent),
+    cancel: box(byId('ledger-hash-only-cancel')),
+  };
+})()`;
+
+/** The chrome's window at its smallest, the wallet sidebar fully open in it. */
+async function smallestWithSidebar(electronApp, window) {
+  await window.locator('#wallet-toggle-btn').click();
+  await expect(window.locator('#sidebar')).not.toHaveClass(/collapsed/);
+  await expect.poll(() => window.locator('#sidebar').evaluate((el) => el.offsetWidth)).toBe(320);
+  const windowId = await chromeWindowId(electronApp);
+  const minimum = await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).getMinimumSize(), windowId);
+  expect(minimum).toEqual([480, 360]);
+  await electronApp.evaluate(({ BrowserWindow }, args) => BrowserWindow.fromId(args.id).setSize(args.w, args.h), {
+    id: windowId,
+    w: minimum[0],
+    h: minimum[1],
+  });
+  await expect.poll(() => window.evaluate(() => window.innerWidth)).toBe(480);
+  await expect.poll(() => window.evaluate(() => window.innerHeight)).toBeLessThanOrEqual(360);
+  await expect.poll(() => window.locator('#sidebar').evaluate((el) => el.offsetWidth)).toBe(320);
+}
+
+async function recordChromeAtReport(electronApp) {
+  await electronApp.evaluate(({ ipcMain }, script) => {
+    globalThis.__chromeAtReport = null;
+    ipcMain.prependListener('ledger:hash-only-notice-shown', (event) => {
+      event.sender.executeJavaScript(script).then((at) => {
+        globalThis.__chromeAtReport = at;
+      });
+    });
+  }, MEASURE_CHROME);
+}
+
+const DEVICE_HASHES = ['0x' + '1A'.repeat(31) + 'EF', '0x' + '2B'.repeat(31) + 'CD'];
+
+test("at the smallest window with the wallet sidebar open: the notice's caution and both hashes in view when reported, within the relay's 10 s; its Cancel in reach", async ({
+  electronApp,
+  window,
+}) => {
+  test.setTimeout(90_000);
+  await window.locator('#address-input').waitFor();
+  await smallestWithSidebar(electronApp, window);
+  await recordChromeAtReport(electronApp);
+  const started = Date.now();
+  await present(electronApp);
+  // Main hears the notice shown, with no scroll or click from the user.
+  await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 }).toBe(true);
+  expect(Date.now() - started).toBeLessThan(10_000);
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__chromeAtReport)).not.toBeNull();
+  const at = await electronApp.evaluate(() => globalThis.__chromeAtReport);
+  // The smallest window, its sidebar open: the notice stands over it too.
+  expect(at.width).toBe(480);
+  expect(at.height).toBeLessThanOrEqual(360);
+  expect(at.sidebarOpen).toBe(true);
+  expect(at.sidebar.right - at.sidebar.left).toBeGreaterThanOrEqual(320);
+  expect(at.notice.right).toBeGreaterThan(at.sidebar.left);
+  // The caution and both complete values, whole in the window and in the
+  // notice's scrolling part, which is still at its top.
+  expect(at.texts).toEqual([CAUTION, ...DEVICE_HASHES]);
+  expect(at.scrollTop).toBe(0);
+  for (const part of at.parts) {
+    expect(part.height).toBeGreaterThan(0);
+    expect(part.top).toBeGreaterThanOrEqual(Math.max(0, at.content.top) - 0.5);
+    expect(part.bottom).toBeLessThanOrEqual(Math.min(at.height, at.content.bottom) + 0.5);
+    expect(part.left).toBeGreaterThanOrEqual(-0.5);
+    expect(part.right).toBeLessThanOrEqual(at.width + 0.5);
+  }
+  // Cancel, below them, in the window too.
+  expect(at.cancel.height).toBeGreaterThan(0);
+  expect(at.cancel.bottom).toBeLessThanOrEqual(at.height + 0.5);
+  expect(at.cancel.right).toBeLessThanOrEqual(at.width + 0.5);
+  await window.screenshot({ path: test.info().outputPath('hash-only-notice-smallest-with-sidebar.png') });
+  await window.locator('[data-test="ledger-hash-only-cancel"]').click();
+  await expect.poll(() => outcome(electronApp).then((o) => o.cancelled)).toBe(true);
+  await expect(window.locator('[data-test="ledger-hash-only-notice"]')).toBeHidden();
+});
+
+test("the chrome's notice with a hash cut off by its row is never reported, though every box sits in the window", async ({
+  electronApp,
+  window,
+}) => {
+  test.setTimeout(90_000);
+  await window.locator('#address-input').waitFor();
+  await smallestWithSidebar(electronApp, window);
+  // Only the second hash's row clips, to one line of its value.
+  await window.evaluate(() => {
+    const style = document.createElement('style');
+    style.textContent =
+      '#ledger-hash-only-notice .ledger-hash-only-row + .ledger-hash-only-row { max-height: 20px; overflow: hidden; }';
+    document.head.append(style);
+  });
+  await present(electronApp);
+  await expect(window.locator('[data-test="ledger-hash-only-notice"]')).toBeVisible();
+  await window.waitForTimeout(2000);
+  const placed = await window.evaluate(() => {
+    const value = document.getElementById('ledger-hash-only-message');
+    const row = value.parentElement.getBoundingClientRect();
+    const parts = ['ledger-hash-only-caution', 'ledger-hash-only-domain', 'ledger-hash-only-message'].map((id) =>
+      document.getElementById(id).getBoundingClientRect()
+    );
+    const inWindow = (b) => b.height > 0 && b.top >= 0 && b.bottom <= window.innerHeight && b.right <= window.innerWidth;
+    return { overflows: value.getBoundingClientRect().bottom > row.bottom + 0.5, inWindow: parts.every(inWindow) };
+  });
+  // The second value runs past its row; every box is otherwise in the window.
+  expect(placed).toEqual({ overflows: true, inWindow: true });
+  expect((await outcome(electronApp)).shown).toBeNull();
+  await electronApp.evaluate(() => globalThis.__hashOnly.end());
+  await expect.poll(() => outcome(electronApp).then((o) => o.shown)).toBe(false);
+  await expect(window.locator('[data-test="ledger-hash-only-notice"]')).toBeHidden();
+});
+
 // A page that asks for a signature; the harness's dispatcher shows it as a
 // Ledger account's `eth.sign`, and, once approved, holds the request as a
 // device signature would.
@@ -118,6 +248,45 @@ const LEDGER_VIEW = {
   chain: { id: 1, name: 'Ethereum' },
   message: { hex: '0x68656c6c6f', rawHash: false },
 };
+
+test("while the approvals panel shows a prompt, the chrome's notice keeps left of the panel's column, and is reported there", async ({
+  electronApp,
+  window,
+  harness,
+}) => {
+  test.setTimeout(120_000);
+  const site = `bzz://${'e'.repeat(64)}`;
+  await harness.setContentFixture(`${site}/`, SIGN_PAGE);
+  await electronApp.evaluate(() => {
+    globalThis.__FREEDOM_TEST_PAGE_REQUESTS__.setDispatch(async (context) => {
+      await context.prompt({ kind: 'eth.sign', view: context.params.view });
+      return { result: '0x' };
+    });
+  });
+  const windowId = await chromeWindowId(electronApp);
+  await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).setSize(820, 600), windowId);
+  const doc = await approvalsPage(electronApp);
+  const guest = await openTab(electronApp, window, `${site}/`);
+  await inGuest(electronApp, guest, `window.__ask(${JSON.stringify(LEDGER_VIEW)})`);
+  // A prompt in the panel, left open: main's view stands at the right edge.
+  await expect(doc.locator('#heading')).toHaveText('Sign Message');
+  await expect.poll(() => window.evaluate(() => document.querySelector('.app-body').classList.contains('approvals-panel-shown'))).toBe(true);
+  await recordChromeAtReport(electronApp);
+  await present(electronApp);
+  await expect.poll(() => outcome(electronApp).then((o) => o.shown), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__chromeAtReport)).not.toBeNull();
+  const at = await electronApp.evaluate(() => globalThis.__chromeAtReport);
+  expect(at.texts).toEqual([CAUTION, ...DEVICE_HASHES]);
+  // Clear of the panel's column: nothing of the notice is under main's view.
+  expect(at.notice.right).toBeLessThanOrEqual(at.width - 320 + 0.5);
+  for (const part of at.parts) {
+    expect(part.height).toBeGreaterThan(0);
+    expect(part.top).toBeGreaterThanOrEqual(Math.max(0, at.content.top) - 0.5);
+    expect(part.bottom).toBeLessThanOrEqual(Math.min(at.height, at.content.bottom) + 0.5);
+  }
+  await electronApp.evaluate(() => globalThis.__hashOnly.end());
+  await expect(window.locator('[data-test="ledger-hash-only-notice"]')).toBeHidden();
+});
 
 test("a Ledger approval's waiting state in the approvals document: the warning, reported once on screen", async ({
   electronApp,
@@ -204,9 +373,12 @@ const TYPED_VIEW = {
   alwaysAllow: false,
 };
 
-// Where the warning's caution and hashes are at the moment the panel
-// reports it shown: measured in the panel's document as main hears the
-// report, before anything else runs there.
+// Where the warning's caution and hashes are when the panel reports it
+// shown: measured in the panel's document as soon as main hears the report.
+// That runs as a later task there, not in the same turn as the panel's own
+// check, so it pins what was on screen only because nothing in these tests
+// changes the layout in between; the cases that must not report (a hash
+// pushed off screen, or clipped) hold for seconds, not a frame.
 const MEASURE = `(() => {
   const box = (el) => { const b = el.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, height: b.height }; };
   const line = document.getElementById('ledger-send');

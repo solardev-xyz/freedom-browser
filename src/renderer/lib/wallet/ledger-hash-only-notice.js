@@ -11,12 +11,24 @@
  * two).
  *
  * Main sends `{ id, site, domainSeparator, structHash }`: the notice shows
- * the two hashes as the device will show them, over the content area, and
- * is reported on screen after two animation frames, with the window
- * visible and the notice laid out. `{ id, closed: true }` takes it down
- * when the operation ends. Its Cancel (point 19, the recommended option of
- * a decision still open; remove the button, its handler and the preload's
- * `cancelHashOnlyNotice` to drop it) cancels the request.
+ * the two hashes as the device will show them. It leads, as the approvals
+ * panel's does, with a caution that says on its own what the device will
+ * and won't show, then both hashes, then the explanation, which scrolls
+ * inside the notice where there's no room for it; its Cancel stays below.
+ * It stands over the tab and the wallet sidebar both, so it has the
+ * window's width at its smallest (480 px), and keeps left of the column
+ * where main's approvals or phone panel shows (`approvals-panel-shown` on
+ * `.app-body`, tabs.js), a view above the chrome that would hide it.
+ *
+ * It is reported on screen two animation frames after it shows, with the
+ * window visible, and only once the caution and both hashes are each whole
+ * in view: inside the window, clear of that column, and not cut off by
+ * anything around them that clips. Until then, a resize, a scroll of the
+ * notice and the panel coming or going look again. `{ id, closed: true }`
+ * takes it down when the operation ends. Its Cancel (point 19, the
+ * recommended option of a decision still open; remove the button, its
+ * handler and the preload's `cancelHashOnlyNotice` to drop it) cancels the
+ * request.
  */
 
 /** The warning's copy: the approvals document's (approvals-kinds.js `HASH_ONLY_COPY`). */
@@ -27,8 +39,8 @@ export const HASH_ONLY_COPY = Object.freeze({
     'and approve on the Ledger only if you trust this request.',
   domain: 'Domain hash',
   message: 'Message hash',
-  // The one line the approvals panel shows first, over the two hashes:
-  // on its own, it says what the device will and won't show.
+  // The one line both warnings show first, over the two hashes: on its
+  // own, it says what the device will and won't show.
   caution: 'Ledger shows only hashes: check both',
 });
 
@@ -54,17 +66,67 @@ export function checkNotice(message) {
 const laidOut = (node) =>
   typeof node.checkVisibility === 'function' ? node.checkVisibility() : node.getClientRects().length > 0;
 
+// The approvals panel's width (main's approvals-document.js `PANEL_WIDTH`):
+// the column at the window's right edge where main's panels show.
+const PANEL_WIDTH = 320;
+// Rounding in layout: a box this close to its bound is within it.
+const SLACK = 0.5;
+
 let els = null;
 let shownId = null;
 let frame = null;
+let watch = null;
 
 function stopFrames() {
   if (frame !== null) window.cancelAnimationFrame(frame);
   frame = null;
 }
 
+function stopWatching() {
+  if (!watch) return;
+  window.removeEventListener('resize', watch.check);
+  els.content.removeEventListener('scroll', watch.check);
+  document.removeEventListener('visibilitychange', watch.check);
+  watch.observer?.disconnect();
+  watch = null;
+}
+
+/** Whether main's approvals or phone panel stands at the window's right edge (tabs.js). */
+const panelShown = () => Boolean(document.querySelector('.app-body')?.classList.contains('approvals-panel-shown'));
+
+/**
+ * Whole in view: inside the window, left of main's panel while it shows,
+ * and inside every element around it that clips (an overflow that isn't
+ * visible), the notice's own scrolling part included.
+ */
+function wholeInView(node) {
+  const box = node.getBoundingClientRect();
+  if (!(box.width > 0) || !(box.height > 0)) return false;
+  let top = 0;
+  let left = 0;
+  let bottom = window.innerHeight;
+  let right = window.innerWidth - (panelShown() ? PANEL_WIDTH : 0);
+  for (let around = node.parentElement; around && around !== document.body; around = around.parentElement) {
+    const style = window.getComputedStyle(around);
+    if (style.overflowY === 'visible' && style.overflowX === 'visible') continue;
+    const outer = around.getBoundingClientRect();
+    top = Math.max(top, outer.top);
+    left = Math.max(left, outer.left);
+    bottom = Math.min(bottom, outer.bottom);
+    right = Math.min(right, outer.right);
+  }
+  return box.top >= top - SLACK && box.bottom <= bottom + SLACK && box.left >= left - SLACK && box.right <= right + SLACK;
+}
+
+/** The caution and both hashes, each whole in view, in a visible window. */
+function inView() {
+  if (document.visibilityState !== 'visible' || !laidOut(els.notice)) return false;
+  return [els.caution, els.domain, els.message].every((node) => wholeInView(node));
+}
+
 function hide() {
   stopFrames();
+  stopWatching();
   shownId = null;
   els.notice.hidden = true;
   els.domain.textContent = '';
@@ -75,6 +137,7 @@ function hide() {
 
 function show(notice, api) {
   stopFrames();
+  stopWatching();
   shownId = notice.id;
   els.site.textContent = notice.site ? `From ${notice.site}` : '';
   els.site.hidden = !notice.site;
@@ -82,13 +145,33 @@ function show(notice, api) {
   els.message.textContent = deviceHash(notice.structHash);
   els.cancel.disabled = false;
   els.notice.hidden = false;
+  // The caution first, then both hashes: from the top.
+  els.content.scrollTop = 0;
   const { id } = notice;
+  const report = () => {
+    if (shownId !== id || !inView()) return false;
+    stopWatching();
+    api.hashOnlyNoticeShown(id);
+    return true;
+  };
   frame = window.requestAnimationFrame(() => {
     frame = window.requestAnimationFrame(() => {
       frame = null;
-      if (shownId !== id) return;
-      if (document.visibilityState !== 'visible' || !laidOut(els.notice)) return;
-      api.hashOnlyNoticeShown(id);
+      if (shownId !== id || report()) return;
+      // Not yet whole in view (a hidden window, or no room): each resize,
+      // scroll of the notice, the window showing, or the panel coming or
+      // going looks again.
+      const check = () => {
+        report();
+      };
+      const appBody = document.querySelector('.app-body');
+      const observer =
+        appBody && typeof window.MutationObserver === 'function' ? new window.MutationObserver(check) : null;
+      observer?.observe(appBody, { attributes: true, attributeFilter: ['class'] });
+      watch = { check, observer };
+      window.addEventListener('resize', check);
+      els.content.addEventListener('scroll', check, { passive: true });
+      document.addEventListener('visibilitychange', check);
     });
   });
 }
@@ -99,6 +182,8 @@ export function initLedgerHashOnlyNotice() {
   const byId = (id) => document.getElementById(id);
   els = {
     notice: byId('ledger-hash-only-notice'),
+    content: byId('ledger-hash-only-content'),
+    caution: byId('ledger-hash-only-caution'),
     title: byId('ledger-hash-only-title'),
     site: byId('ledger-hash-only-site'),
     body: byId('ledger-hash-only-body'),
@@ -109,6 +194,7 @@ export function initLedgerHashOnlyNotice() {
     cancel: byId('ledger-hash-only-cancel'),
   };
   if (Object.values(els).some((node) => !node)) return false;
+  els.caution.textContent = HASH_ONLY_COPY.caution;
   els.title.textContent = HASH_ONLY_COPY.title;
   els.body.textContent = HASH_ONLY_COPY.body;
   els.domainLabel.textContent = HASH_ONLY_COPY.domain;

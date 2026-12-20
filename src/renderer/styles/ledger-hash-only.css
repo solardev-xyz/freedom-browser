@@ -1,16 +1,24 @@
-/* The hash-only warning over a tab (freedom-core design 0016, Q23; LDG-3's
-   PR 11): a Ledger that will show only two hashes, before it asks. Over the
-   content area, at its top, until the operation ends. Amber, as an approval
-   callout's consequence (ui-consistency.md). */
+/* The hash-only warning (freedom-core design 0016, Q23; LDG-3's PR 11): a
+   Ledger that will show only two hashes, before it asks. Over the tab and
+   the wallet sidebar both, at the top of the window's body, until the
+   operation ends: at the window's smallest (480 x 360) it has its whole
+   width, so the caution, both hashes and Cancel show at once. The
+   explanation, after the hashes, scrolls inside the notice where there's
+   no room for it. Amber, as an approval callout's consequence
+   (ui-consistency.md). */
 .ledger-hash-only-notice {
   position: absolute;
-  top: 12px;
+  top: 8px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 20;
-  width: min(460px, calc(100% - 32px));
+  /* Above the sidebar's own layers (its modal screens and menus). */
+  z-index: 300;
+  display: flex;
+  flex-direction: column;
+  width: min(460px, calc(100% - 16px));
+  max-height: calc(100% - 16px);
   box-sizing: border-box;
-  padding: 12px 14px;
+  padding: 10px 12px;
   background: var(--menu-bg);
   border: 1px solid var(--warning-fg);
   border-radius: 10px;
@@ -21,17 +29,56 @@
   line-height: 1.4;
 }
 
+/* While main's approvals or phone panel shows at the window's right edge
+   (tabs.js), a view above the chrome: the notice keeps left of it. */
+.app-body.approvals-panel-shown > .ledger-hash-only-notice {
+  left: calc((100% - 320px) / 2);
+  width: min(460px, calc(100% - 336px));
+}
+
 .ledger-hash-only-notice[hidden] {
   display: none;
 }
 
-.ledger-hash-only-title {
+.ledger-hash-only-content {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.ledger-hash-only-caution {
   margin: 0;
   font-weight: 600;
 }
 
+.ledger-hash-only-row {
+  margin-top: 6px;
+}
+
+.ledger-hash-only-label {
+  color: var(--muted);
+  font-size: var(--font-size-xs);
+  line-height: 13px;
+}
+
+.ledger-hash-only-hash {
+  /* Two even lines of the 66 characters where there's room (34 and 32),
+     not one with a character left over. */
+  max-width: 34ch;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  line-height: 13px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.ledger-hash-only-title {
+  margin: 8px 0 0;
+  font-weight: 600;
+}
+
 .ledger-hash-only-site {
-  margin: 4px 0 0;
+  margin: 2px 0 0;
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -41,30 +88,14 @@
 }
 
 .ledger-hash-only-body {
-  margin: 6px 0 0;
-}
-
-.ledger-hash-only-row {
-  margin-top: 10px;
-}
-
-.ledger-hash-only-label {
-  color: var(--muted);
-  font-size: 12px;
-  margin-bottom: 2px;
-}
-
-.ledger-hash-only-hash {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  overflow-wrap: anywhere;
-  user-select: text;
+  margin: 4px 0 0;
 }
 
 .ledger-hash-only-actions {
+  flex: none;
   display: flex;
   justify-content: flex-end;
-  margin-top: 12px;
+  margin-top: 8px;
 }
 
 .ledger-hash-only-cancel {

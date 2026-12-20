@@ -230,6 +230,12 @@ const renderApprovalsSpace = () => {
   // A covered sidebar takes no input: its controls can't be reached by the
   // keyboard while the panel hides them. Its screens keep their state.
   if (sidebar) sidebar.inert = coverSidebar;
+  // What stands over the chrome's body keeps clear of the panel's column
+  // while one of main's views shows there (the hash-only notice,
+  // wallet/ledger-hash-only-notice.js).
+  document
+    .querySelector?.('.app-body')
+    ?.classList.toggle('approvals-panel-shown', Boolean(panelsVisible.approvals || panelsVisible.phone));
 };
 
 // The sidebar opens, closes and is concealed by its own class, Agent-first

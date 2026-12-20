@@ -2,8 +2,9 @@
  * The hash-only warning over a tab (ledger-hash-only-notice.js; freedom-core
  * design 0016, Q23; LDG-3's PR 11): what it shows, the hashes as the
  * Ethereum app shows them, its report after two animation frames in a
- * visible window with the notice laid out, its Cancel (the LDG-3 plan's
- * point 19), and its copy, which is the approvals document's.
+ * visible window once the caution and both hashes are whole in view, its
+ * Cancel (the LDG-3 plan's point 19), and its copy, which is the approvals
+ * document's. The layout itself is the e2e's (ledger-hash-only-notice.spec.js).
  */
 
 const kinds = require('../../approvals/approvals-kinds.js');
@@ -15,6 +16,8 @@ const NOTICE = { id: ID, site: 'https://dapp.example', domainSeparator: DOMAIN, 
 
 const IDS = [
   'ledger-hash-only-notice',
+  'ledger-hash-only-content',
+  'ledger-hash-only-caution',
   'ledger-hash-only-title',
   'ledger-hash-only-site',
   'ledger-hash-only-body',
@@ -25,6 +28,9 @@ const IDS = [
   'ledger-hash-only-cancel',
 ];
 
+// A box in the window, as layout would give it.
+const rect = (top, height, left = 10, width = 440) => ({ top, bottom: top + height, left, right: left + width, width, height });
+
 function element() {
   const listeners = {};
   return {
@@ -32,8 +38,16 @@ function element() {
     disabled: false,
     textContent: '',
     laidOut: true,
+    scrollTop: 0,
+    box: rect(20, 20),
+    overflow: 'visible',
+    parentElement: null,
+    listeners,
     addEventListener: (type, fn) => {
       listeners[type] = fn;
+    },
+    removeEventListener: (type, fn) => {
+      if (listeners[type] === fn) delete listeners[type];
     },
     click() {
       listeners.click?.();
@@ -41,14 +55,42 @@ function element() {
     checkVisibility() {
       return !this.hidden && this.laidOut;
     },
+    getBoundingClientRect() {
+      return this.box;
+    },
   };
 }
 
 async function load() {
   jest.resetModules();
   const els = Object.fromEntries(IDS.map((id) => [id, element()]));
+  // As the markup nests them: the caution and the hashes' rows in the
+  // notice's scrolling part, in the notice, in the chrome's body.
+  const body = element();
+  const appBody = element();
+  const classes = new Set();
+  appBody.classList = { contains: (name) => classes.has(name) };
+  appBody.parentElement = body;
+  const notice = els['ledger-hash-only-notice'];
+  notice.parentElement = appBody;
+  notice.box = rect(8, 230, 10, 460);
+  const content = els['ledger-hash-only-content'];
+  content.parentElement = notice;
+  content.overflow = 'auto';
+  content.box = rect(18, 180, 22, 436);
+  els['ledger-hash-only-caution'].box = rect(18, 18, 22, 436);
+  for (const id of ['ledger-hash-only-domain', 'ledger-hash-only-message']) {
+    const row = element();
+    row.parentElement = content;
+    els[id].parentElement = row;
+  }
+  els['ledger-hash-only-caution'].parentElement = content;
+  els['ledger-hash-only-domain'].box = rect(55, 26, 22, 436);
+  els['ledger-hash-only-message'].box = rect(100, 26, 22, 436);
   const frames = [];
   let listener = null;
+  const winListeners = {};
+  const docListeners = {};
   const api = {
     onHashOnlyNotice: jest.fn((fn) => {
       listener = fn;
@@ -56,9 +98,29 @@ async function load() {
     hashOnlyNoticeShown: jest.fn(),
     cancelHashOnlyNotice: jest.fn(),
   };
-  global.document = { getElementById: (id) => els[id] ?? null, visibilityState: 'visible' };
+  global.document = {
+    getElementById: (id) => els[id] ?? null,
+    querySelector: (selector) => (selector === '.app-body' ? appBody : null),
+    body,
+    visibilityState: 'visible',
+    addEventListener: (type, fn) => {
+      docListeners[type] = fn;
+    },
+    removeEventListener: (type, fn) => {
+      if (docListeners[type] === fn) delete docListeners[type];
+    },
+  };
   global.window = {
     ledger: api,
+    innerWidth: 480,
+    innerHeight: 275,
+    getComputedStyle: (node) => ({ overflowX: node.overflow, overflowY: node.overflow }),
+    addEventListener: (type, fn) => {
+      winListeners[type] = fn;
+    },
+    removeEventListener: (type, fn) => {
+      if (winListeners[type] === fn) delete winListeners[type];
+    },
     requestAnimationFrame: (fn) => {
       frames.push(fn);
       return frames.length;
@@ -74,7 +136,16 @@ async function load() {
     const due = frames.splice(0, frames.length);
     for (const fn of due) fn?.();
   };
-  return { mod, els, api, paint, send: (message) => listener(message) };
+  return {
+    mod,
+    els,
+    api,
+    paint,
+    send: (message) => listener(message),
+    panel: (shown) => (shown ? classes.add('approvals-panel-shown') : classes.delete('approvals-panel-shown')),
+    winListeners,
+    docListeners,
+  };
 }
 
 afterEach(() => {
@@ -85,6 +156,7 @@ afterEach(() => {
 describe('the notice over a tab', () => {
   test('shows the copy, the site and the two hashes as the device shows them; reported after two frames', async () => {
     const { els, api, paint, send } = await load();
+    expect(els['ledger-hash-only-caution'].textContent).toBe('Ledger shows only hashes: check both');
     expect(els['ledger-hash-only-title'].textContent).toBe("This Ledger can't show the request's details");
     expect(els['ledger-hash-only-body'].textContent).toBe(
       'It will show only two hashes, not what you are signing. Check that they match the hashes shown here, ' +
@@ -117,6 +189,75 @@ describe('the notice over a tab', () => {
     boxless.paint();
     boxless.paint();
     expect(boxless.api.hashOnlyNoticeShown).not.toHaveBeenCalled();
+  });
+
+  test('a hash below the window is not reported; a resize that brings it into view is', async () => {
+    const { els, api, paint, send, winListeners } = await load();
+    els['ledger-hash-only-message'].box = rect(260, 26, 22, 436);
+    send(NOTICE);
+    paint();
+    paint();
+    expect(api.hashOnlyNoticeShown).not.toHaveBeenCalled();
+    expect(typeof winListeners.resize).toBe('function');
+    els['ledger-hash-only-message'].box = rect(100, 26, 22, 436);
+    winListeners.resize();
+    expect(api.hashOnlyNoticeShown).toHaveBeenCalledWith(ID);
+    // Reported once: it stops looking.
+    expect(winListeners.resize).toBeUndefined();
+  });
+
+  test("a hash cut off by the notice's scrolling part is not reported, though it is in the window; scrolled into it, it is", async () => {
+    const { els, api, paint, send } = await load();
+    // The part ends at 198: the second hash runs past it.
+    els['ledger-hash-only-message'].box = rect(190, 26, 22, 436);
+    send(NOTICE);
+    paint();
+    paint();
+    expect(api.hashOnlyNoticeShown).not.toHaveBeenCalled();
+    els['ledger-hash-only-message'].box = rect(160, 26, 22, 436);
+    els['ledger-hash-only-content'].listeners.scroll();
+    expect(api.hashOnlyNoticeShown).toHaveBeenCalledWith(ID);
+  });
+
+  test("while main's panel shows at the right edge, a hash under its column is not reported", async () => {
+    const { els, api, paint, send, panel } = await load();
+    panel(true);
+    send(NOTICE);
+    paint();
+    paint();
+    // 22 + 436 runs past 480 - 320.
+    expect(api.hashOnlyNoticeShown).not.toHaveBeenCalled();
+    const narrow = await load();
+    narrow.panel(true);
+    for (const id of ['ledger-hash-only-notice', 'ledger-hash-only-content', 'ledger-hash-only-caution', 'ledger-hash-only-domain', 'ledger-hash-only-message']) {
+      const box = narrow.els[id].box;
+      narrow.els[id].box = rect(box.top, box.height, 12, 136);
+    }
+    narrow.send(NOTICE);
+    narrow.paint();
+    narrow.paint();
+    expect(narrow.api.hashOnlyNoticeShown).toHaveBeenCalledWith(ID);
+  });
+
+  test('a hidden window looks again when it shows; a notice taken down stops looking', async () => {
+    const { api, paint, send, docListeners, winListeners } = await load();
+    global.document.visibilityState = 'hidden';
+    send(NOTICE);
+    paint();
+    paint();
+    expect(api.hashOnlyNoticeShown).not.toHaveBeenCalled();
+    global.document.visibilityState = 'visible';
+    docListeners.visibilitychange();
+    expect(api.hashOnlyNoticeShown).toHaveBeenCalledWith(ID);
+    const gone = await load();
+    global.document.visibilityState = 'hidden';
+    gone.send(NOTICE);
+    gone.paint();
+    gone.paint();
+    gone.send({ id: ID, closed: true });
+    expect(gone.winListeners.resize).toBeUndefined();
+    expect(gone.docListeners.visibilitychange).toBeUndefined();
+    expect(winListeners.resize).toBeUndefined();
   });
 
   test('taken down when main says the operation ended, before it painted: no report', async () => {

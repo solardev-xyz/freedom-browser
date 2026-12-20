@@ -1925,8 +1925,8 @@
       'and approve on the Ledger only if you trust this request.',
     domain: 'Domain hash',
     message: 'Message hash',
-    // The one line the approvals panel shows first, over the two hashes:
-    // on its own, it says what the device will and won't show.
+    // The one line both warnings show first, over the two hashes: on its
+    // own, it says what the device will and won't show.
     caution: 'Ledger shows only hashes: check both',
   });
 
