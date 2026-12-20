@@ -302,6 +302,8 @@ function createBrowsingCreditService({
   // holds against the chrome; turning them off asks nothing.
   confirmPayPeers = (request) =>
     require('../approvals/wallet-approvals').getWalletApprovals().confirmCredit({ ...request, action: 'pay-peers' }),
+  // The weekly cap on the node's own chequebook refills (refill-cap.js), or null.
+  readRefillCap = () => require('./refill-cap').readRefillCap(),
 }) {
   let chequebook = null; // { at, address, totalPlur, availablePlur, availableExact } | { at, address: null }
   let settlementsAt = 0;
@@ -486,7 +488,18 @@ function createBrowsingCreditService({
       // undefined: not read yet; null: the node has no chequebook.
       chequebook: status === 'running' ? publicChequebook() : undefined,
       spend: publicSpend(),
+      refillCap: publicRefillCap(),
     };
+  }
+
+  /** The refill cap as the screen shows it: PLUR a week as a string, or null. */
+  function publicRefillCap() {
+    try {
+      const cap = readRefillCap();
+      return cap ? { capPlur: String(cap.capPlur), windowSeconds: cap.windowSeconds } : null;
+    } catch {
+      return null;
+    }
   }
 
   /**

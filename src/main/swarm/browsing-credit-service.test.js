@@ -278,6 +278,7 @@ function makeService(overrides = {}) {
     clearIntervalFn: jest.fn(),
     // The approvals panel: approves turning payments back on unless a test says otherwise.
     confirmPayPeers: overrides.confirmPayPeers ?? jest.fn(async () => ({ approved: true })),
+    readRefillCap: overrides.readRefillCap ?? (() => null),
   };
   const svc = createBrowsingCreditService(deps);
   return {
@@ -298,6 +299,15 @@ function makeService(overrides = {}) {
 }
 
 describe('createBrowsingCreditService', () => {
+  test('the state says the weekly refill cap, or none', async () => {
+    const none = makeService();
+    expect((await none.svc.getState()).refillCap).toBeNull();
+    const capped = makeService({
+      readRefillCap: () => ({ capPlur: 100000000000000n, windowSeconds: 604800 }),
+    });
+    expect((await capped.svc.getState()).refillCap).toEqual({ capPlur: '100000000000000', windowSeconds: 604800 });
+  });
+
   test('reports the chequebook, its spendable balance and the spend', async () => {
     let sent = '0';
     const ctx = makeService({ rows: () => [{ peer: 'aa', sent }] });

@@ -87,6 +87,8 @@ export function initNodeStatus() {
     toggle: document.getElementById('swarm-credit-switch'),
     toggleHint: document.getElementById('swarm-credit-toggle-hint'),
     note: document.getElementById('swarm-credit-note'),
+    refillCap: document.getElementById('swarm-credit-refill-cap'),
+    refillStatus: document.getElementById('swarm-credit-refill-status'),
   };
 
   setupNodeCards();
@@ -100,6 +102,9 @@ export function initNodeStatus() {
   });
 
   creditEls.topUp?.addEventListener('click', () => openChequebookDeposit());
+  creditEls.refillCap?.addEventListener('change', () => {
+    void handleRefillCapChange(creditEls.refillCap.value);
+  });
   creditEls.toggle?.addEventListener('change', () => {
     void handleSwapToggle(creditEls.toggle.checked);
   });
@@ -342,6 +347,40 @@ async function handleSwapToggle(enabled) {
   renderCredit();
 }
 
+// The weekly cap on the node's own chequebook refills: raising it asks the
+// approvals panel (refill-cap.js); lowering it or turning refills off asks
+// nothing. With none set, the node refills nothing by itself and Top Up
+// Credit stays the way to add credit.
+let refillInFlight = false;
+let refillError = null;
+
+async function handleRefillCapChange(value) {
+  if (!window.browsingCredit?.setRefillCap || refillInFlight) return;
+  refillInFlight = true;
+  refillError = null;
+  renderCredit();
+  let result;
+  try {
+    result = await window.browsingCredit.setRefillCap(value === '' ? null : value);
+  } catch (err) {
+    result = { ok: false, error: err?.message || null };
+  }
+  refillInFlight = false;
+  if (result?.ok && creditState) creditState = { ...creditState, refillCap: result.cap };
+  else if (result && !result.ok && result.error) refillError = result.error;
+  renderCredit();
+}
+
+function renderRefillCap() {
+  const select = creditEls.refillCap;
+  if (!select) return;
+  // A rejection in the panel puts it back where it was.
+  select.value = creditState?.refillCap?.capPlur ?? '';
+  select.disabled = refillInFlight || !window.browsingCredit?.setRefillCap;
+  setLine(creditEls.refillStatus, refillError);
+  if (creditEls.refillStatus) creditEls.refillStatus.dataset.level = refillError ? 'error' : '';
+}
+
 function setLine(el, text) {
   if (!el) return;
   el.textContent = text || '';
@@ -373,6 +412,7 @@ function renderCredit() {
   }
   if (creditEls.toggleHint) creditEls.toggleHint.textContent = view.toggle.hint;
   setLine(creditEls.note, view.costNote);
+  renderRefillCap();
 }
 
 function updateSwarmBalances() {

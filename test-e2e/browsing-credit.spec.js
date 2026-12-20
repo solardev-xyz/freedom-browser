@@ -538,6 +538,16 @@ async function wireRealServices(electronApp) {
     const running = () => ({ status: 'running', error: null });
     let setting = true;
     globalThis.__swapSetting = () => setting;
+    // The refill cap's setting, in memory (refill-cap.js reads and saves it).
+    let refillSetting = null;
+    globalThis.__refillSetting = () => refillSetting;
+    const refillCap = load('./src/main/swarm/refill-cap');
+    const refillSettings = {
+      loadSettings: () => ({ antRefillCap: refillSetting }),
+      saveSettings: (patch) => {
+        refillSetting = patch.antRefillCap;
+      },
+    };
     const credit = createBrowsingCreditService({
       getNodeStatus: running,
       isManaged: () => true,
@@ -547,6 +557,7 @@ async function wireRealServices(electronApp) {
         return true;
       },
       store: { get: () => null, set: () => {} },
+      readRefillCap: () => refillCap.readRefillCap(refillSettings),
     });
     const setup = createPublishSetupService({
       getNodeStatus: running,
@@ -565,6 +576,11 @@ async function wireRealServices(electronApp) {
       ipcMain.handle(channel, handler);
     };
     replace('swarm:credit-get-state', () => credit.getState());
+    // Raising the refill cap asks the window that chose it, in its panel.
+    replace('swarm:credit-set-refill-cap', async (event, capPlur) => {
+      const result = await refillCap.setRefillCap({ sender: event.sender, capPlur: capPlur ?? null }, refillSettings);
+      return { ...result, cap: result.cap ? { capPlur: String(result.cap.capPlur), windowSeconds: result.cap.windowSeconds } : null };
+    });
     // Turning paying back on asks the window that flipped it, in its panel.
     replace('swarm:credit-set-swap-enable', (event, enabled) => credit.setSwapEnable(enabled, { sender: event.sender }));
     replace('swarm:setup-get-state', async () => {
@@ -773,5 +789,40 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
       deposits: ['1000000000000000'],
       caps: ['55000000000000000'],
     });
+  });
+
+  test('automatic refills: a weekly cap set in the approvals panel, lowered or turned off without asking', async ({
+    electronApp,
+    window,
+  }) => {
+    await openOnFakeAnt(electronApp, window);
+    const select = window.locator('#swarm-credit-refill-cap');
+    await expect(select).toHaveValue('');
+
+    // Rejected: still off, nothing saved.
+    await select.selectOption('100000000000000');
+    await decideInPanel(electronApp, { heading: 'Automatic Refills', approve: false });
+    await expect(select).toHaveValue('');
+    expect(await electronApp.evaluate(() => globalThis.__refillSetting())).toBeNull();
+
+    // Approved: saved as 0.01 xBZZ a week.
+    await select.selectOption('100000000000000');
+    const panel = await approvalsPage(electronApp);
+    await expect(panel.locator('#body')).toContainText('0.01 xBZZ every');
+    await decideInPanel(electronApp, { heading: 'Automatic Refills', panel });
+    await expect
+      .poll(() => electronApp.evaluate(() => globalThis.__refillSetting()))
+      .toEqual({ capPlur: '100000000000000', windowSeconds: 604800 });
+    await expect(select).toHaveValue('100000000000000');
+
+    // Lowered, then off: no panel.
+    await select.selectOption('10000000000000');
+    await expect
+      .poll(() => electronApp.evaluate(() => globalThis.__refillSetting()?.capPlur ?? null))
+      .toBe('10000000000000');
+    await select.selectOption('');
+    await expect.poll(() => electronApp.evaluate(() => globalThis.__refillSetting())).toBeNull();
+    const id = await chromeWindowId(electronApp);
+    expect((await approvalsState(electronApp))[id]?.shown ?? null).toBeNull();
   });
 });

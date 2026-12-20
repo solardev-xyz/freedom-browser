@@ -3049,6 +3049,21 @@
                         </label>
                       </div>
                       <p class="swarm-credit-note" id="swarm-credit-note"></p>
+                      <div class="swarm-credit-toggle-row">
+                        <label class="swarm-credit-toggle-text" for="swarm-credit-refill-cap">
+                          <span class="swarm-credit-toggle-label">Automatic refills</span>
+                          <span class="swarm-credit-line" id="swarm-credit-refill-hint"
+                            >Lets your node move xBZZ from its wallet into the chequebook on its own, up to this much a week.</span
+                          >
+                        </label>
+                        <select class="connect-ledger-scheme-select" id="swarm-credit-refill-cap">
+                          <option value="">Off</option>
+                          <option value="10000000000000">0.001 xBZZ</option>
+                          <option value="100000000000000">0.01 xBZZ</option>
+                          <option value="1000000000000000">0.1 xBZZ</option>
+                        </select>
+                      </div>
+                      <p class="swarm-credit-status hidden" id="swarm-credit-refill-status"></p>
                     </div>
 
                     <!-- Publisher Identities CTA (visible when identities exist) -->
