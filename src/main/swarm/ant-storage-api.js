@@ -121,15 +121,6 @@ function nodeBackend(transport) {
   return require('./bzz-protocol').antBackend(transport);
 }
 
-function isLoopbackUrl(url) {
-  try {
-    const { hostname } = new URL(url);
-    return hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '[::1]' || hostname === '::1';
-  } catch {
-    return false;
-  }
-}
-
 /** The URL of the node a call would go to now, or null (a write binds to it: `expectUrl`). */
 function currentNodeUrl() {
   try {
@@ -311,8 +302,7 @@ async function antRequest(
   // closed): nothing is sent.
   if (callerSignal?.aborted) return notSent;
 
-  const timeout = AbortSignal.timeout(timeoutMs);
-  let signal = timeout;
+  const signal = AbortSignal.timeout(timeoutMs);
   let response;
   let text;
   try {
@@ -322,17 +312,16 @@ async function antRequest(
     if (!backend.url) return notSent;
     if (expectUrl !== undefined && backend.url !== expectUrl) return notSent;
     if (callerSignal?.aborted) return notSent;
-    // The caller's stop reaches the transport only for a remote node, whose
-    // write session is prepared before it dials (the transport makes no
-    // request once it's aborted). On the loopback node the request goes at
-    // once, and a request already made is never cut off midway: the node
-    // goes on with it (a buy's swap, then its batch), and its answer is
-    // still read.
-    if (callerSignal && !isLoopbackUrl(backend.url)) signal = AbortSignal.any([timeout, callerSignal]);
+    // The caller's stop reaches the transport as `beforeDial`: it stops a
+    // remote write while its session is prepared, and nothing after its
+    // request is made (bzz-protocol.js dialWrite). A request already made,
+    // on any node, runs to its answer: the node goes on with it (a buy's
+    // swap, then its batch), and its answer is still read.
     response = await backend.request({
       path: buildPath(endpoint, query),
       method,
       signal,
+      ...(callerSignal && { beforeDial: callerSignal }),
       // The call's timeout bounds it; the transport sets no deadline of its own.
       headersTimeoutMs: null,
       ...(body === undefined

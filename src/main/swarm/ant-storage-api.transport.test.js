@@ -680,6 +680,29 @@ describe('a write whose deadline passes before it was dialled', () => {
     expect(mockChromium.events.filter((e) => e.startsWith('dial'))).toEqual([]);
   });
 
+  test("a caller's stop before the remote dial sends nothing; after the request is made, the answer still comes (round 4 on #1565)", async () => {
+    // Stopped while the write session is prepared: no request at all.
+    const dials = playChromium();
+    let lookedUp = null;
+    mockDefaultSession.resolveProxy.mockImplementationOnce(() => new Promise((resolve) => (lookedUp = resolve)));
+    const before = new AbortController();
+    const stopped = api.extendStorage({ batchId: 'ab'.repeat(32), amountPerChunk: '1', maxXdaiWei: '1' }, { signal: before.signal });
+    await waitFor(() => lookedUp !== null);
+    before.abort();
+    lookedUp(SOCKS);
+    const first = await stopped;
+    expect(first.ok).toBe(false);
+    await new Promise(setImmediate);
+    expect(dials).toEqual([]);
+
+    // Stopped after the request was made: the node's answer is still read.
+    const after = new AbortController();
+    const made = playChromium({ during: async () => after.abort() });
+    const res = await api.extendStorage({ batchId: 'ab'.repeat(32), amountPerChunk: '1', maxXdaiWei: '1' }, { signal: after.signal });
+    expect(made).toHaveLength(1);
+    expect(res.ok).toBe(true);
+  });
+
   test('the publish setup fails such a buy as certain, never "may still go through"', async () => {
     const { createPublishSetupService } = require('./publish-setup-service');
     const dials = playChromium({ answer: () => null });
