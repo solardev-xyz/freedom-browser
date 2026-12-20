@@ -1413,18 +1413,27 @@ function findWalletRecordByAddressStrict(address) {
 }
 
 /**
- * vault-meta.json as the core wrote it, read directly (Codex round 6 on
- * #1563): null only when there is no such file (no vault, no accounts);
- * a file, or a directory, that can't be read throws, so "no account" is
- * never a failed read's answer (`existsSync` answers false for both).
+ * vault-meta.json as the core wrote it, read directly (Codex rounds 6 and 7
+ * on #1563): null only when there is no such file and no vault (no
+ * accounts). A file, or a directory, that can't be read throws, so "no
+ * account" is never a failed read's answer (`existsSync` answers false for
+ * both). So does a missing file while the vault exists, or beside a
+ * `.unreadable` copy: the core moves a damaged file aside and lists no
+ * accounts, which is metadata unavailable, not accounts removed.
  */
 function readVaultMetaStrict() {
+  const metaPath = getVaultMetaPath();
   let text;
   try {
-    text = fs.readFileSync(getVaultMetaPath(), 'utf-8');
+    text = fs.readFileSync(metaPath, 'utf-8');
   } catch (err) {
-    if (err?.code === 'ENOENT') return null;
-    throw err;
+    if (err?.code !== 'ENOENT') throw err;
+    const movedAside = fs.existsSync(`${metaPath}.unreadable`);
+    const vault = fs.existsSync(path.join(getIdentityDataDir(), VAULT_FILE));
+    if (movedAside || vault) {
+      throw Object.assign(new Error("The wallet's account list is unavailable"), { code: 'ACCOUNTS_UNAVAILABLE' });
+    }
+    return null;
   }
   return JSON.parse(text);
 }

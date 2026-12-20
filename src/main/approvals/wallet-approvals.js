@@ -238,6 +238,18 @@ function createWalletApprovals({
     return store.get(intentId);
   },
   now = () => Date.now(),
+  // Whether main can read the wallet's account list now (identity-manager.js
+  // `readVaultMetaStrict`); true where nothing tells otherwise.
+  accountsReadable = () => {
+    const read = require('../identity-manager').readVaultMetaStrict;
+    if (typeof read !== 'function') return true;
+    try {
+      read();
+      return true;
+    } catch {
+      return false;
+    }
+  },
 }) {
   // A held payment's last approved resend, by intent id: the hash it bound.
   const resends = new Map();
@@ -284,7 +296,17 @@ function createWalletApprovals({
       byIndex ? candidate?.index === index : wanted !== null && String(candidate?.address).toLowerCase() === wanted
     );
     if (!wallet && byIndex) return null;
-    if (!wallet) return { index: null, name: '', address: typeof address === 'string' ? address : null, type: 'unknown' };
+    if (!wallet) {
+      // An address in no listed account: only once the list was read (Codex
+      // round 7 on #1563). An empty list the core answered for metadata it
+      // moved aside is no answer, and nothing is asked.
+      if (!accountsReadable()) {
+        throw Object.assign(new Error("Freedom couldn't read the wallet's accounts right now, so nothing was asked. Try again."), {
+          code: 'ACCOUNT_UNKNOWN',
+        });
+      }
+      return { index: null, name: '', address: typeof address === 'string' ? address : null, type: 'unknown' };
+    }
     return {
       index: wallet.index,
       name: typeof wallet.name === 'string' ? wallet.name : '',

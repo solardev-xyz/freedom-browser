@@ -1057,6 +1057,45 @@ describe('identity-manager wallet deletion', () => {
     expect(deletionPanel.asked).toEqual([]);
   });
 
+  // Codex round 7 on #1563: the core moves a damaged vault-meta.json aside
+  // and lists no accounts; with the vault there, that's metadata
+  // unavailable, never accounts removed. With no vault and no file: none.
+  test('metadata moved aside beside the vault is unavailable; no vault and no file is no account', async () => {
+    writeVaultMeta({ derivedWallets: [{ index: 0, name: 'Main Wallet', address: '0x0' }, { index: 2, name: 'Spare', address: '0x2' }] });
+    const metaPath = path.join(tmpDir, 'vault-meta.json');
+    fs.renameSync(metaPath, `${metaPath}.unreadable`);
+    expect(() => identityManager.findWalletRecordByAddressStrict('0x2')).toThrow(/unavailable/);
+    expect(identityManager.findWalletRecordByAddress('0x2')).toBeNull();
+    await expect(identityManager.deleteDerivedWallet(2, 'chrome')).rejects.toMatchObject({ code: 'ACCOUNT_UNKNOWN' });
+    fs.rmSync(`${metaPath}.unreadable`);
+    fs.writeFileSync(path.join(tmpDir, 'identity-vault.json'), '{}');
+    expect(() => identityManager.readVaultMetaStrict()).toThrow(/unavailable/);
+    fs.rmSync(path.join(tmpDir, 'identity-vault.json'));
+    expect(identityManager.readVaultMetaStrict()).toBeNull();
+    expect(deletionPanel.asked).toEqual([]);
+  });
+
+  // Codex round 7 on #1563: the directory opens, but vault-meta.json alone
+  // can't be read (existsSync false, the read EACCES): the strict lookup
+  // throws where the ordinary one answers null.
+  test("vault-meta.json alone unreadable: the strict lookup throws, the ordinary one's null isn't trusted", () => {
+    writeVaultMeta({ derivedWallets: [{ index: 0, name: 'Main Wallet', address: '0x0' }, { index: 2, name: 'Spare', address: '0x2' }] });
+    const metaPath = path.join(tmpDir, 'vault-meta.json');
+    const realExists = fs.existsSync;
+    const realRead = fs.readFileSync;
+    jest.spyOn(fs, 'existsSync').mockImplementation((target, ...rest) => (target === metaPath ? false : realExists(target, ...rest)));
+    jest.spyOn(fs, 'readFileSync').mockImplementation((target, ...rest) => {
+      if (target === metaPath) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+      return realRead(target, ...rest);
+    });
+    try {
+      expect(identityManager.findWalletRecordByAddress('0x2')).toBeNull();
+      expect(() => identityManager.findWalletRecordByAddressStrict('0x2')).toThrow(/EACCES/);
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
   // Codex round 4 on #1563: one identity, read once: metadata main can't
   // read, or an account it doesn't have, never reaches the core's removal.
   test("metadata main can't read, or an account not in it, refuses with nothing removed", async () => {

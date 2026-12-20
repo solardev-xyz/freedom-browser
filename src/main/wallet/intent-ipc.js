@@ -336,7 +336,7 @@ function takeSafeStep(view) {
   try {
     safe = findWalletRecordByAddressStrict(to);
   } catch {
-    throw codedError("Freedom couldn't read the wallet's accounts, so nothing was sent. Try again.", 'ACCOUNT_UNKNOWN');
+    throw codedError("Freedom couldn't read the wallet's accounts right now, so nothing was sent. Try again.", 'ACCOUNT_UNKNOWN');
   }
   if (safe?.type !== WALLET_TYPES.SAFE) return () => {};
   beginStep(safe.index);

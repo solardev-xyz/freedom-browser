@@ -332,3 +332,19 @@ test("the earliest refusal survives many other Safes' marks and a reload", async
   expect(holds.attempt(300, HASH_B)).toBe(true);
   expect(await make().needsRetry(0, HASH_A, 100)).toEqual({ code: 'fee', message: null });
 });
+
+// Codex round 7 on #1563: at 1,024 marks a new automatic attempt is
+// declined, and nothing is evicted; a refusal is still written.
+test('at 1,024 marks a new attempt is declined, no mark evicted, and a refusal still kept', async () => {
+  const { disk, make } = setup();
+  const holds = make();
+  for (let index = 0; index < 1024; index += 1) holds.mark(index, HASH_A, { code: 'fee', message: null });
+  expect(holds.attempt(5000, HASH_B)).toBe(false);
+  expect(Object.keys(JSON.parse(disk.file))).toHaveLength(1024);
+  // An attempt of a SafeTx already marked still goes (its Safe's others go).
+  expect(holds.attempt(7, HASH_A)).toBe(true);
+  expect(holds.mark(6000, HASH_B, { code: 'failed', message: null })).toBe(true);
+  const reloaded = make();
+  expect(await reloaded.needsRetry(0, HASH_A, 100)).toEqual({ code: 'fee', message: null });
+  expect(await reloaded.needsRetry(6000, HASH_B, 100)).toEqual({ code: 'failed', message: null });
+});

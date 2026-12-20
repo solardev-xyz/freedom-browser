@@ -89,17 +89,21 @@ let mockSafeRecord = null;
 let mockRecords = {};
 // The wallet list unreadable (a torn vault-meta.json): the strict lookup throws.
 let mockListUnreadable = false;
+// Only the Safe's strict lookup fails (the signer's list reads).
+let mockSafeLookupFails = false;
 const mockFindByAddress = (address) => {
   if (typeof address !== 'string') return null;
+  // As production on a torn or moved-aside list: the ordinary lookups find nothing.
+  if (mockListUnreadable) return null;
   const wanted = address.toLowerCase();
   if (mockSafeRecord && wanted === mockSafeRecord.address.toLowerCase()) return mockSafeRecord;
   return Object.values(mockRecords).find((record) => record.address.toLowerCase() === wanted) ?? null;
 };
 jest.mock('../identity-manager', () => ({
-  getWalletRecord: (index) => mockRecords[index] ?? null,
+  getWalletRecord: (index) => (mockListUnreadable ? null : (mockRecords[index] ?? null)),
   findWalletRecordByAddress: (address) => mockFindByAddress(address),
   findWalletRecordByAddressStrict: (address) => {
-    if (mockListUnreadable) throw new Error('vault-meta.json is torn');
+    if (mockListUnreadable || mockSafeLookupFails) throw new Error('vault-meta.json is torn');
     return mockFindByAddress(address);
   },
   readVaultMetaStrict: () => {
@@ -139,6 +143,7 @@ beforeEach(() => {
   mockActiveIndex = 0;
   mockSafeRecord = null;
   mockListUnreadable = false;
+  mockSafeLookupFails = false;
   mockRequest.mockReset().mockImplementation(async (_chainId, method) => {
     if (method === 'eth_getTransactionReceipt') {
       return { result: { status: '0x1', blockNumber: '0x1', gasUsed: '0x5208' }, source: 'direct' };
@@ -2219,13 +2224,57 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
     // Codex round 4 on #1563: once its Safe is removed, nothing of the Safe
     // runs to exclude, and its execution, whose bytes the journal holds,
     // still goes again: the removal doesn't strand it.
+    // Codex rounds 6 and 7 on #1563: minted while the list read, then the
+      // list torn or moved aside (the ordinary lookups find nothing, the
+      // strict read throws): refused as unreadable, never "add it again",
+      // nothing sent. Then the Safe's lookup alone failing, the signer's
+      // list readable: refused the same way.
     test("a list main can't read, or a deletion under way with the record already gone: refused, nothing sent", async () => {
       const running = startHeld();
       const view = await heldExecution(running);
       const before = mockBroadcast.mock.calls.length;
-      mockListUnreadable = true;
-      await expect(ACTIONS[action](running, view)).resolves.toMatchObject({ success: false, code: 'ACCOUNT_UNKNOWN' });
+      const mint = async () =>
+        action === 'resend'
+          ? running.confirm('intent-resend', null, resendBindingOf(view))
+          : running.confirm('intent-replace', null, replaceBindingOf(view));
+      const act = (token) =>
+        action === 'resend'
+          ? running.resend(view.intentId, { confirmation: token })
+          : running.replace(view.intentId, FEES, { confirmation: token });
+      for (const fail of [() => (mockListUnreadable = true), () => (mockSafeLookupFails = true)]) {
+        const minted = await mint();
+        expect(minted.success).toBe(true);
+        fail();
+        await expect(act(minted.token)).resolves.toMatchObject({
+          success: false,
+          code: 'ACCOUNT_UNKNOWN',
+          error: expect.stringContaining("Freedom couldn't read the wallet's accounts right now"),
+        });
+        mockListUnreadable = false;
+        mockSafeLookupFails = false;
+      }
+      // Moved aside by the core while the prompt is up (its accounts.list
+      // answering an empty list): the approved token sends nothing.
+      const { approvalsState } = require('./../approvals/wallet-approvals');
+      approvalsState.decide = async () => {
+        mockListUnreadable = true;
+        return null;
+      };
+      const during = await mint();
+      approvalsState.decide = null;
+      expect(during.success).toBe(true);
+      await expect(act(during.token)).resolves.toMatchObject({
+        success: false,
+        error: expect.stringContaining("Freedom couldn't read the wallet's accounts right now"),
+      });
       mockListUnreadable = false;
+      // Unavailable before the prompt: nothing is asked at all.
+      approvalsState.prompts.length = 0;
+      mockListUnreadable = true;
+      expect((await mint()).success).toBe(false);
+      expect(approvalsState.prompts).toEqual([]);
+      mockListUnreadable = false;
+      expect(mockBroadcast).toHaveBeenCalledTimes(before);
       // The deletion holds the Safe's address: its record gone first, the
       // exclusion still there.
       const deletion = running.safeApprovals.beginDeletion(SAFE_INDEX, SAFE);
