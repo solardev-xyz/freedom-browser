@@ -5,7 +5,6 @@
 // Mirrors the mechanisms used by test-e2e/*.spec.js so the recipes stay in
 // step with what the harness supports.
 
-const { randomBytes } = require('crypto');
 
 const {
   launch,
@@ -301,140 +300,6 @@ async function sendForm({ app, win }) {
   void app;
 }
 
-// dApp screens: main's prompts for a page's requests (freedom-core design
-// 0011). Main sends a prompt to the chrome (`page:prompt`) and
-// page-prompts.js hands it to the screen for its kind: the screens that
-// register themselves (page-prompt-renderers.js), and dapp-connect.js's
-// showPageConnect for connecting. A recipe hands the screen a prompt the way
-// main would send it, with a handle main never issued. The screen is what is
-// being tested here, not main's queue. Main refuses a decision for that
-// handle (`page:decide` answers `closed`), and the screen comes down as it
-// would after any refusal.
-//
-// The Send, Sign and Connect screens share the sidebar, and page-prompts.js
-// shows no newcomer while one of them shows an undecided request
-// (dapp-prompt-guard.js). So each recipe first answers whichever prompt is up
-// the way a user would, with its own Reject button, and only then shows its
-// own. The click goes through the DOM rather than the mouse so the pointer
-// (and any :hover it draws) stays where the caller left it.
-const DAPP_PROMPTS = [
-  ['#sidebar-dapp-tx', '#dapp-tx-reject'],
-  ['#sidebar-dapp-sign', '#dapp-sign-reject'],
-  ['#sidebar-dapp-connect', '#dapp-connect-reject'],
-];
-
-const DAPP_SITE = { key: 'https://swap.example', label: 'https://swap.example' };
-const SWARM_SITE = { key: 'bzz://myapp.eth', label: 'bzz://myapp.eth' };
-// The account as main's views carry it.
-const LEDGER_ACCOUNT = {
-  index: LEDGER.index,
-  name: LEDGER.name,
-  address: LEDGER.address,
-  type: LEDGER.type,
-};
-
-// A prompt as main sends it (`page:prompt`), with a fresh handle.
-function pagePrompt(kind, site, view) {
-  return { handle: randomBytes(32).toString('hex'), guest: 1, kind, site, view };
-}
-
-// Show `prompt` on the screen registered for its kind, as page-prompts.js
-// does once the sidebar is free.
-function showPagePrompt(win, prompt) {
-  return win.evaluate(async (p) => {
-    const { pagePromptRenderer } = await import('./lib/page-prompt-renderers.js');
-    pagePromptRenderer(p.kind).show(p);
-  }, prompt);
-}
-
-async function dismissDappPrompts(win) {
-  await win.evaluate((prompts) => {
-    for (const [screen, reject] of prompts) {
-      const el = document.querySelector(screen);
-      if (el && !el.classList.contains('hidden')) document.querySelector(reject)?.click();
-    }
-  }, DAPP_PROMPTS);
-  for (const [screen] of DAPP_PROMPTS) {
-    await win.waitForSelector(screen, { state: 'hidden' });
-  }
-}
-
-// The screens look the Ledger up among the wallet's accounts: a device
-// account skips the vault's unlock gate.
-async function knowLedger(win) {
-  await win.evaluate(async (ledger) => {
-    const { walletState } = await import('./lib/wallet/wallet-state.js');
-    walletState.derivedWallets = [ledger];
-  }, LEDGER);
-}
-
-// A page's ERC-20 approve call: main's send prompt (`eth.send`) with the fee
-// main quoted and the fee check's verdict.
-async function dappTxApproval({ win }) {
-  await dismissDappPrompts(win);
-  await knowLedger(win);
-  await showPagePrompt(
-    win,
-    pagePrompt('eth.send', DAPP_SITE, {
-      account: LEDGER_ACCOUNT,
-      chain: { id: 8453, name: 'Base', symbol: 'ETH' },
-      tx: {
-        to: RECIPIENT,
-        value: '0',
-        data: `0x095ea7b3${'0'.repeat(56)}deadbeef${'f'.repeat(64)}`,
-      },
-      fee: { gasLimit: '21000', gasPrice: '1000000000', estimate: '21000000000000' },
-      feeCheck: {
-        maxCost: '21000000000000',
-        comparable: true,
-        ratio: '1',
-        above: false,
-        autoApprove: true,
-      },
-      feeAskAgain: false,
-      alwaysAllow: true,
-    })
-  );
-  await win.waitForSelector('#sidebar-dapp-tx', { state: 'visible' });
-  await win.waitForTimeout(500);
-}
-
-// A page's personal_sign: main's signing prompt (`eth.sign`) with the message
-// as main decoded it.
-async function dappSign({ win }) {
-  await dismissDappPrompts(win);
-  await knowLedger(win);
-  await showPagePrompt(
-    win,
-    pagePrompt('eth.sign', DAPP_SITE, {
-      account: LEDGER_ACCOUNT,
-      chain: { id: 8453, name: 'Base' },
-      method: 'personal_sign',
-      message: { hex: '0x48656c6c6f2046726565646f6d', rawHash: false },
-    })
-  );
-  await win.waitForSelector('#sidebar-dapp-sign', { state: 'visible' });
-  await win.waitForTimeout(500);
-}
-
-// A page's eth_requestAccounts: main's connect prompt (`eth.connect`) with the
-// accounts main offers.
-async function dappConnect({ win }) {
-  await dismissDappPrompts(win);
-  await win.evaluate(
-    async (prompt) => {
-      const { showPageConnect } = await import('./lib/wallet/dapp-connect.js');
-      showPageConnect(prompt);
-    },
-    pagePrompt('eth.connect', DAPP_SITE, {
-      accounts: [LEDGER_ACCOUNT],
-      defaultIndex: LEDGER.index,
-    })
-  );
-  await win.waitForSelector('#sidebar-dapp-connect', { state: 'visible' });
-  await win.waitForTimeout(500);
-}
-
 // The wallet's manage-permissions subscreen for a connected dApp — the screen
 // #249 rendered white-on-white on the light theme. Needs stubWalletIpc() first
 // (it reads the permission back over `dapp:get-permission`).
@@ -470,69 +335,13 @@ const SAFE = {
 // execution's comes as the board's offer (safe/core-sends.js), an
 // activation's on the card's answer itself (safe/core-accounts.js).
 const verdictOf = (feeCheck) => ({ maxCost: '310000000000000', oneEndpoint: false, autoApprove: false, ...feeCheck });
-const feeStop = (to, feeCheck) => ({
-  success: false,
-  code: 'FEE_CHECK_NEEDS_CONFIRMATION',
-  error: "This payment's network fee needs your confirmation.",
-  feeCheck: verdictOf(feeCheck),
-  offer: {
-    feeAskId: 'ask-1',
-    feeAskAgain: false,
-    safeIndex: SAFE.index,
-    executorIndex: SAFE_OWNER.index,
-    chainId: 100,
-    to,
-    value: '0',
-  },
-});
 const activationFeeStop = (feeCheck) => ({
   success: false,
   code: 'FEE_CHECK_NEEDS_CONFIRMATION',
   error: "This payment's network fee needs your confirmation.",
   feeCheck: verdictOf(feeCheck),
   feeAskId: 'ask-1',
-  feeAskAgain: false,
 });
-
-// The signing board, every signature in: the executor's fee is far above
-// today's network fee, its ratio shown.
-async function safeExecuteFee({ app, win }) {
-  const state = {
-    status: 'collecting',
-    collected: 2,
-    threshold: 2,
-    createdAt: new Date().toISOString(),
-    display: { toAddress: RECIPIENT, amount: '250000000000000000', symbol: 'xDAI' },
-    executorIndex: SAFE_OWNER.index,
-    owners: [
-      { index: SAFE_OWNER.index, type: 'mnemonic', signed: true },
-      { index: LEDGER.index, type: 'ledger', signed: true },
-    ],
-  };
-  const stop = feeStop(SAFE.address, { comparable: true, ratio: '12', above: true });
-  await app.evaluate(
-    ({ ipcMain }, { state, stop }) => {
-      const replace = (ch, h) => {
-        ipcMain.removeHandler(ch);
-        ipcMain.handle(ch, h);
-      };
-      replace('wallet:safe-state', () => ({ success: true, state }));
-      replace('wallet:safe-execute', () => stop);
-    },
-    { state, stop }
-  );
-  await win.evaluate(
-    async ({ wallets, safe, state }) => {
-      const { walletState } = await import('./lib/wallet/wallet-state.js');
-      const board = await import('./lib/wallet/safe-signing.js');
-      walletState.derivedWallets = wallets;
-      await board.openSafeSigningBoard(safe.index, state);
-    },
-    { wallets: [SAFE_OWNER, LEDGER, SAFE], safe: SAFE, state }
-  );
-  await win.waitForSelector('#safe-signing-confirm-fee', { state: 'visible' });
-  await win.waitForTimeout(400);
-}
 
 // The account card's activation: its fee couldn't be compared with today's
 // network fee.
@@ -585,135 +394,6 @@ async function safeActivateFee({ app, win }) {
   await win.click('#safe-status-activate');
   await win.waitForSelector('#safe-status-confirm-fee', { state: 'visible' });
   await win.waitForTimeout(400);
-}
-
-// Swarm approval screens: 'connect' | 'publish' | 'messaging' | 'feed' | 'act'
-// | 'storage' (the storage grant) | 'storage-add' | 'storage-add-unverified'
-// | 'storage-sign-in' (#1405).
-// Main's Swarm prompts (`swarm.*`, see the dApp screens above), each with the
-// view main builds for the page's request.
-const STORAGE_SITE = { key: 'https://storage.example', label: 'https://storage.example' };
-// An add's prompt view: the core's description of the batch.
-const storageAddView = (verified) => ({
-  method: 'swarm_addBatch',
-  grantMode: false,
-  batch: {
-    batchId: 'a7'.repeat(32),
-    owner: '0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0',
-    depth: 22,
-    bucketDepth: 16,
-    immutable: true,
-    capacityBytes: 7_700_000_000,
-    expiresAt: '2027-12-31T00:00:00.000Z',
-    relay: 'wss://relay.storage.example/chunks/stream',
-    relayHost: 'relay.storage.example',
-    verified,
-    addedBefore: false,
-  },
-});
-const SWARM_PUBLISH_HTML = `<!doctype html><title>My app</title>${'<p>Hello Swarm.</p>'.repeat(64)}`;
-const SWARM_MESSAGE = 'Hello from myapp.eth';
-const SWARM_PROMPTS = {
-  connect: ['#sidebar-swarm-connect', () => pagePrompt('swarm.connect', SWARM_SITE, {})],
-  // swarm_publishData: what main measured, and the page's name and content
-  // type as far as main bounds them.
-  publish: [
-    '#sidebar-swarm-publish-approve',
-    () =>
-      pagePrompt('swarm.publish', SWARM_SITE, {
-        method: 'swarm_publishData',
-        kind: 'data',
-        size: Buffer.byteLength(SWARM_PUBLISH_HTML),
-        contentType: 'text/html',
-        name: 'index.html',
-      }),
-  ],
-  // A PSS send on a site that already has messaging access: the per-send
-  // prompt, with the "always allow" it offers.
-  messaging: [
-    '#sidebar-swarm-messaging-approve',
-    () =>
-      pagePrompt('swarm.messaging', SWARM_SITE, {
-        method: 'swarm_sendPss',
-        grantMode: false,
-        topic: 'chat',
-        size: Buffer.byteLength(SWARM_MESSAGE),
-      }),
-  ],
-  // swarm_createFeed: main unlocks the vault first, so its view carries the
-  // site's publisher identities and their owners, and the new app-scoped
-  // identity it picks for a site with none.
-  feed: [
-    '#sidebar-swarm-feed-approve',
-    () =>
-      pagePrompt('swarm.feed', SWARM_SITE, {
-        method: 'swarm_createFeed',
-        mode: 'feeds',
-        name: 'blog-updates',
-        identities: [
-          {
-            id: 'bee-wallet',
-            mode: 'bee-wallet',
-            label: '',
-            owner: '0x70997970C51812dc3A010C7d01b50e0d17dc79C8',
-            shared: true,
-            stored: true,
-            unavailable: false,
-          },
-        ],
-        newIdentity: {
-          id: 'app-scoped:0',
-          mode: 'app-scoped',
-          label: '',
-          owner: '0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC',
-          shared: false,
-          stored: false,
-          unavailable: false,
-        },
-        activeIdentityId: 'app-scoped:0',
-      }),
-  ],
-  // ACT open (#648): main's own check of the request, the publisher's
-  // compressed key and its address, and no rule for it yet.
-  act: [
-    '#sidebar-swarm-act-approve',
-    () =>
-      pagePrompt('swarm.act', SWARM_SITE, {
-        method: 'swarm_openAct',
-        publisher: '034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa',
-        address: '0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A',
-        granted: false,
-        reference: 'a3'.repeat(32),
-        historyAddress: 'b4'.repeat(32),
-        path: 'letters/2026-11.txt',
-      }),
-  ],
-  // Storage extension (#1405): the grant, an add showing the core's
-  // description of the batch (`swarm.describe`), and a sign-in.
-  storage: [
-    '#sidebar-swarm-storage-approve',
-    () => pagePrompt('swarm.storage', STORAGE_SITE, { method: 'swarm_getStorageOwner', grantMode: true }),
-  ],
-  'storage-add': [
-    '#sidebar-swarm-storage-approve',
-    () => pagePrompt('swarm.storage', STORAGE_SITE, storageAddView(true)),
-  ],
-  // The core read the batch from a single RPC (no quorum): the prompt says so.
-  'storage-add-unverified': [
-    '#sidebar-swarm-storage-approve',
-    () => pagePrompt('swarm.storage', STORAGE_SITE, storageAddView(false)),
-  ],
-  'storage-sign-in': [
-    '#sidebar-swarm-storage-approve',
-    () => pagePrompt('swarm.storage', STORAGE_SITE, { method: 'swarm_signIn', grantMode: false }),
-  ],
-};
-
-async function swarmApproval({ win }, kind = 'connect') {
-  const [screen, prompt] = SWARM_PROMPTS[kind];
-  await showPagePrompt(win, prompt());
-  await win.waitForSelector(screen, { state: 'visible' });
-  await win.waitForTimeout(600);
 }
 
 // Verified onchain app with a trust header; leaves the page loaded.
@@ -824,13 +504,8 @@ module.exports = {
   shortcutConflict,
   stubWalletIpc,
   sendForm,
-  dappTxApproval,
-  dappSign,
-  dappConnect,
   dappPermissions,
-  safeExecuteFee,
   safeActivateFee,
-  swarmApproval,
   onchainApp,
   trustPopover,
   tezInterstitial,

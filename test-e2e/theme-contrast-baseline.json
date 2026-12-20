@@ -1,44 +1,12 @@
 {
   "issue": "https://github.com/solardev-xyz/freedom-browser/issues/261",
-  "total": 76,
+  "total": 70,
   "gaps": [
-    {
-      "surface": "Swarm connect approval",
-      "theme": "dark",
-      "el": "button#swarm-connect-approve.swarm-connect-approve-btn",
-      "text": "Allow",
-      "ratio": 2.11,
-      "bar": 4.5
-    },
-    {
-      "surface": "Swarm feed approval",
-      "theme": "dark",
-      "el": "button#swarm-feed-approve.swarm-connect-approve-btn",
-      "text": "Allow",
-      "ratio": 2.11,
-      "bar": 4.5
-    },
-    {
-      "surface": "Swarm messaging approval",
-      "theme": "dark",
-      "el": "button#swarm-messaging-confirm.swarm-connect-approve-btn",
-      "text": "Allow",
-      "ratio": 2.11,
-      "bar": 4.5
-    },
-    {
-      "surface": "Swarm publish approval",
-      "theme": "dark",
-      "el": "button#swarm-publish-confirm.swarm-connect-approve-btn",
-      "text": "Publish",
-      "ratio": 2.11,
-      "bar": 4.5
-    },
     {
       "surface": "conflict interstitial",
       "theme": "dark",
       "el": "button#back-btn.button-primary",
-      "text": "← Go back",
+      "text": "\u2190 Go back",
       "ratio": 4.29,
       "bar": 4.5
     },
@@ -48,30 +16,6 @@
       "el": "p.learn-more",
       "text": "If you trust one of the answers above an",
       "ratio": 2.87,
-      "bar": 4.5
-    },
-    {
-      "surface": "dApp connect",
-      "theme": "dark",
-      "el": "button#dapp-connect-approve.dapp-connect-approve-btn",
-      "text": "Connect",
-      "ratio": 2.11,
-      "bar": 4.5
-    },
-    {
-      "surface": "dApp sign",
-      "theme": "dark",
-      "el": "button#dapp-sign-approve.dapp-sign-approve-btn",
-      "text": "Sign",
-      "ratio": 2.11,
-      "bar": 4.5
-    },
-    {
-      "surface": "dApp transaction approval",
-      "theme": "dark",
-      "el": "button#dapp-tx-approve.dapp-tx-approve-btn",
-      "text": "Confirm",
-      "ratio": 2.11,
       "bar": 4.5
     },
     {
@@ -462,7 +406,7 @@
       "surface": "settings ens",
       "theme": "dark",
       "el": "span.resolver-rank",
-      "text": "–",
+      "text": "\u2013",
       "ratio": 2.61,
       "bar": 4.5
     },
@@ -518,7 +462,7 @@
       "surface": "settings ens",
       "theme": "light",
       "el": "span.resolver-rank",
-      "text": "–",
+      "text": "\u2013",
       "ratio": 2.55,
       "bar": 4.5
     },

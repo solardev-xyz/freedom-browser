@@ -242,12 +242,9 @@ test('signing through main: its prompt, its own token, the rule it reads, and th
     site: { key: KEY_A },
     view: { method: 'personal_sign', account: { index: 0, address: account }, message: { hex: MESSAGE, rawHash: false } },
   });
-  // The chrome's decision is refused; the panel's with a site is refused
-  // too, and the prompt stays.
-  expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, { alwaysAllow: false }), shown.handle)).toEqual({
-    ok: false,
-    reason: 'approvals-document',
-  });
+  // The chrome has no decision of its own; the panel's with a site is
+  // refused, and the prompt stays.
+  expect(await win.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
   await panelArmed(electronApp, windowId);
   expect(
     await panel.evaluate(

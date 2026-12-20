@@ -61,7 +61,7 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
   const send = { chainId: 100, to: TO, value: '1500000000000000000', data: hexOf(HOSTILE), gasLimit: '60000', gasPrice: '1000000000' };
   let after = await reportCount(electronApp, windowId);
   await ask('send', 'wallet-send', null, send);
-  const handle = await clickTooSoon(electronApp, docPage, windowId, after);
+  await clickTooSoon(electronApp, docPage, windowId, after);
   await expect(docPage.locator('#heading')).toHaveText('Confirm Send');
   await expect(docPage.locator('#site')).toHaveText('Your wallet');
   await expect(docPage.locator('#body')).toContainText(account);
@@ -168,7 +168,7 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
   await expect(win.locator('[data-test="approvals-space"]')).toHaveClass(/open/);
   await sleep(PAST_DELAY_MS);
   // The chrome can't decide it, and has no token yet.
-  expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, {}), handle)).toEqual({ ok: false, reason: 'approvals-document' });
+  expect(await win.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
   expect(await answer('send')).toEqual({ pending: true });
   await docPage.click('#approve');
   await expect.poll(() => answer('send')).toMatchObject({ success: true, token: expect.stringMatching(/^[0-9a-f]{64}$/) });
@@ -485,7 +485,7 @@ test('a 402 paid from the panel: main\'s view, the chrome refused, the panel\'s 
     // Pay asks in the panel, with main's view of the payment.
     const after = await reportCount(electronApp, windowId);
     await win.click('#x402-approval-approve');
-    const { handle } = await nextReport(electronApp, windowId, after);
+    await nextReport(electronApp, windowId, after);
     await expect(docPage.locator('#heading')).toHaveText('Payment Required');
     await expect(docPage.locator('#site')).toHaveText('Your wallet');
     const body = docPage.locator('#body');
@@ -498,7 +498,7 @@ test('a 402 paid from the panel: main\'s view, the chrome refused, the panel\'s 
     await expect(docPage.locator('#approve')).toHaveText('Pay');
     await docPage.screenshot({ path: test.info().outputPath('approvals-x402-payment.png') });
     // The chrome can't decide it, and nothing is paid yet.
-    expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, {}), handle)).toEqual({ ok: false, reason: 'approvals-document' });
+    expect(await win.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
     await sleep(PAST_DELAY_MS);
     expect(paywall.paid).toHaveLength(0);
 

@@ -25,17 +25,17 @@ async function chromeWindow(app, { timeout = 30_000 } = {}) {
 // modules only once it has read the settings, and the sidebar reads them a
 // second time before `sidebar.open()` does anything (initSidebar). A spec
 // that drives the chrome sooner finds the open a no-op, so the sidebar never
-// opens, and the wallet's screens not yet registered. The wallet's `eth.send`
-// screen registers in that start-up (initWalletUi); the sidebar's flag
-// matches the settings once its own read is back.
+// opens, and the wallet's screens not yet set up. The wallet's identity view
+// is found in that start-up (initWalletUi); the sidebar's flag matches the
+// settings once its own read is back.
 async function chromeStartedInPage() {
-  const [{ pagePromptRenderer }, { isFeatureEnabled }, settings] = await Promise.all([
-    import('./lib/page-prompt-renderers.js'),
+  const [{ walletState }, { isFeatureEnabled }, settings] = await Promise.all([
+    import('./lib/wallet/wallet-state.js'),
     import('./lib/sidebar.js'),
     window.electronAPI.getSettings(),
   ]);
   return (
-    pagePromptRenderer('eth.send') !== undefined &&
+    walletState.identityView !== null &&
     isFeatureEnabled() === (settings?.enableIdentityWallet === true)
   );
 }

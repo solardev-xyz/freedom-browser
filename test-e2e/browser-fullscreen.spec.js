@@ -138,20 +138,14 @@ async function enterViaToolbarButton(window) {
   await window.locator('#fullscreen-btn').click();
 }
 
-// Shows the chrome's consent screen as main shows it, for a page's
-// window.radicle connect (`page:prompt`, kind `radicle.connect`). Main has
-// no such handle, so the user's answer reaches main and is refused there,
-// after the screen is down.
-async function showConsentPrompt(window) {
+// Shows a request screen in the sidebar: the vault unlock an auto-approved
+// action asks for (vault-unlock.js), opened as a request opens the panel.
+// Its Cancel answers it. Page prompts show in the approvals panel instead
+// (freedom-core design 0011), not in the sidebar.
+async function showRequestScreen(window) {
   await window.evaluate(async () => {
-    const { pagePromptRenderer } = await import('./lib/page-prompt-renderers.js');
-    pagePromptRenderer('radicle.connect').show({
-      handle: 'f'.repeat(64),
-      guest: 0,
-      kind: 'radicle.connect',
-      site: { key: 'myapp.eth', label: 'myapp.eth' },
-      view: {},
-    });
+    const { showVaultUnlock } = await import('./lib/wallet/vault-unlock.js');
+    showVaultUnlock('myapp.eth').catch(() => {});
   });
 }
 
@@ -206,7 +200,7 @@ test.describe('with the bookmarks bar on and the sidebar open', () => {
   // R2-M2: a panel shown over the page for a request steps aside again once
   // the request is answered, instead of staying over the page until the
   // shortcut or leaving full screen.
-  test('a sidebar shown for a consent request hides again once it is answered', async ({
+  test('a sidebar shown for a request hides again once it is answered', async ({
     window,
     electronApp,
   }) => {
@@ -215,15 +209,15 @@ test.describe('with the bookmarks bar on and the sidebar open', () => {
     await clickMenuItem(electronApp, 'fullscreen');
     await expectChromeHidden(window, electronApp);
 
-    await showConsentPrompt(window);
-    await expect(window.locator('#sidebar-radicle-consent')).toBeVisible();
+    await showRequestScreen(window);
+    await expect(window.locator('#sidebar-vault-unlock')).toBeVisible();
     await expect(window.locator('#sidebar')).toBeVisible();
-    await window.screenshot({ path: test.info().outputPath('fullscreen-consent-shown.png') });
+    await window.screenshot({ path: test.info().outputPath('fullscreen-request-shown.png') });
 
-    await window.locator('#radicle-consent-reject').click();
-    await expect(window.locator('#sidebar-radicle-consent')).toBeHidden();
+    await window.locator('#vault-unlock-cancel').click();
+    await expect(window.locator('#sidebar-vault-unlock')).toBeHidden();
     await expectChromeHidden(window, electronApp);
-    await window.screenshot({ path: test.info().outputPath('fullscreen-consent-answered.png') });
+    await window.screenshot({ path: test.info().outputPath('fullscreen-request-answered.png') });
 
     // Still open underneath: leaving full screen shows it as it was.
     await clickMenuItem(electronApp, 'fullscreen');
@@ -247,10 +241,10 @@ test.describe('with the bookmarks bar on and the sidebar open', () => {
     await window.keyboard.press('ControlOrMeta+Shift+W');
     await expect(window.locator('#sidebar')).toBeVisible();
 
-    await showConsentPrompt(window);
-    await expect(window.locator('#sidebar-radicle-consent')).toBeVisible();
-    await window.locator('#radicle-consent-reject').click();
-    await expect(window.locator('#sidebar-radicle-consent')).toBeHidden();
+    await showRequestScreen(window);
+    await expect(window.locator('#sidebar-vault-unlock')).toBeVisible();
+    await window.locator('#vault-unlock-cancel').click();
+    await expect(window.locator('#sidebar-vault-unlock')).toBeHidden();
 
     await expect(window.locator('#sidebar-identity')).toBeVisible();
     await expect(window.locator('#sidebar')).toBeVisible();
@@ -267,15 +261,15 @@ test.describe('with the bookmarks bar on and the sidebar open', () => {
   }) => {
     await window.locator('#wallet-toggle-btn').click();
     await expect(window.locator('#sidebar')).not.toHaveClass(/collapsed/);
-    await showConsentPrompt(window);
-    await expect(window.locator('#sidebar-radicle-consent')).toBeVisible();
+    await showRequestScreen(window);
+    await expect(window.locator('#sidebar-vault-unlock')).toBeVisible();
 
     await clickMenuItem(electronApp, 'fullscreen');
     await expect.poll(() => windowFullScreen(electronApp)).toBe(true);
     await expect(window.locator(CHROME.toolbar)).toBeHidden();
     await expect(window.locator('#sidebar')).toBeVisible();
     await expect(window.locator('#sidebar')).not.toHaveClass(/fullscreen-concealed/);
-    await expect(window.locator('#sidebar-radicle-consent')).toBeVisible();
+    await expect(window.locator('#sidebar-vault-unlock')).toBeVisible();
     // Whole panel on screen at its full width once the window has settled.
     await expect
       .poll(() =>
@@ -287,8 +281,8 @@ test.describe('with the bookmarks bar on and the sidebar open', () => {
       .toBe(true);
     await window.screenshot({ path: test.info().outputPath('fullscreen-pending-request.png') });
 
-    await window.locator('#radicle-consent-reject').click();
-    await expect(window.locator('#sidebar-radicle-consent')).toBeHidden();
+    await window.locator('#vault-unlock-cancel').click();
+    await expect(window.locator('#sidebar-vault-unlock')).toBeHidden();
     await expectChromeHidden(window, electronApp);
     await window.screenshot({
       path: test.info().outputPath('fullscreen-pending-request-answered.png'),

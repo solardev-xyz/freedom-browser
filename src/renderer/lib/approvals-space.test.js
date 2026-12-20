@@ -2,7 +2,6 @@ import { approvalsLayout } from './approvals-space.js';
 
 const base = {
   panelVisible: false,
-  chromePromptShown: false,
   sidebarInView: false,
   sidebarHeld: false,
 };
@@ -26,14 +25,6 @@ describe('approvalsLayout', () => {
   test('a held sidebar stays in view and in reach: the panel shows beside it', () => {
     expect(layout({ panelVisible: true, sidebarInView: true, sidebarHeld: true })).toEqual({
       room: true,
-      coverSidebar: false,
-    });
-  });
-
-  test('a prompt the chrome shows itself takes no room and covers nothing', () => {
-    expect(layout({ panelVisible: true, chromePromptShown: true })).toEqual({ room: false, coverSidebar: false });
-    expect(layout({ panelVisible: true, chromePromptShown: true, sidebarInView: true })).toEqual({
-      room: false,
       coverSidebar: false,
     });
   });

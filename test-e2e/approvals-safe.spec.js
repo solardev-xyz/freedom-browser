@@ -73,10 +73,7 @@ test('a page\'s Safe message and Safe send: their boards in the panel, driven by
     await expect(docPage.locator('#reject')).toHaveText(reject);
     expect(await docPage.locator('#body input[type="radio"]').count()).toBeGreaterThanOrEqual(2);
     expect((await approvalsState(electronApp))[windowId].shown).toBe(handle);
-    expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, { action: 'sign', owner: 0 }), handle)).toEqual({
-      ok: false,
-      reason: 'approvals-document',
-    });
+    expect(await win.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
     // The chrome's own board stays down.
     await expect(win.locator('#sidebar-safe-signing')).toBeHidden();
     return handle;

@@ -13,13 +13,6 @@ const { test, expect } = require('./fixtures');
 // same chevron-only layout had spread to.
 const SUBSCREENS = [
   { id: 'sidebar-send', title: 'Send' },
-  { id: 'sidebar-dapp-tx', title: 'Confirm Transaction' },
-  { id: 'sidebar-dapp-sign', title: 'Sign Message' },
-  { id: 'sidebar-dapp-connect', title: 'Connect' },
-  { id: 'sidebar-swarm-connect', title: 'Swarm Access' },
-  { id: 'sidebar-swarm-publish-approve', title: 'Confirm Publish' },
-  { id: 'sidebar-swarm-messaging-approve', title: 'Messaging Access' },
-  { id: 'sidebar-swarm-feed-approve', title: 'Feed Access' },
   { id: 'sidebar-connect-ledger', title: 'Connect Ledger' },
   { id: 'sidebar-connect-phone', title: 'Connect Phone' },
   { id: 'sidebar-x402-approval', title: 'Payment Required' },

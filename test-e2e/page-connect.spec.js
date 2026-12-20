@@ -198,7 +198,6 @@ const count = (win) => win.locator('[data-test="wallet-prompt-count"]');
 
 // The window's approvals panel: what it shows, the handle main shows in
 // it, and its own decision for a handle. The chrome's is refused (APS-1).
-const CHROME_REFUSED = { ok: false, reason: 'approvals-document' };
 const heading = (panel) => panel.locator('#heading');
 const panelSite = (panel) => panel.locator('#site');
 const panelShows = async (electronApp, windowId) => (await approvalsState(electronApp))[windowId]?.shown ?? null;
@@ -246,7 +245,7 @@ test('connecting through main: its prompt, its grant, and the chrome\'s forged o
 
   // The chrome can't decide it. The panel's decision names no site and
   // can't move the grant to another.
-  expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, { walletIndex: 0 }), handle)).toEqual(CHROME_REFUSED);
+  expect(await win.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
   await panelArmed(electronApp, windowId);
   expect(await panelDecide(panel, handle, { walletIndex: 0, site: 'bzz://' + 'b'.repeat(64) })).toEqual({
     ok: false,
@@ -320,7 +319,7 @@ test('connecting through main: its prompt, its grant, and the chrome\'s forged o
     )
     .toBe(true);
   await win2.waitForSelector('[data-test="address-input"]', { state: 'visible' });
-  expect(await win2.evaluate((h) => window.pagePrompts.decide(h, true, { walletIndex: 0 }), handleB)).toEqual(CHROME_REFUSED);
+  expect(await win2.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
   let panel2;
   await expect
     .poll(() => {

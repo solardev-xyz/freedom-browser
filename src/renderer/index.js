@@ -99,7 +99,6 @@ import { initSidebar, setFullscreenConcealed } from './lib/sidebar.js';
 import { initBrowserFullscreen, listenForFullscreenChanges } from './lib/browser-fullscreen.js';
 import { initAgentUi } from './lib/agent-ui.js';
 import { renderSubscreenHeaders } from './lib/subscreen-header.js';
-import { initRadicleConsent } from './lib/radicle-consent.js';
 import { initRadicleAlias } from './lib/radicle-alias.js';
 import { initWalletUi, openPublishSetupFromPage, routeToPublishSetup } from './lib/wallet-ui.js';
 import { initPagePrompts } from './lib/page-prompts.js';
@@ -1005,7 +1004,6 @@ window.addEventListener('DOMContentLoaded', async () => {
   initWalletUi(); // Wallet & identity display in sidebar
   initPagePrompts(); // Main's prompts for page requests, and their badges (0011 PRQ-4)
   initLedgerHashOnlyNotice(); // A Ledger's hash-only warning over a tab (design 0016, Q23)
-  initRadicleConsent(); // Radicle provider consent subscreen (sidebar)
   initRadicleAlias(); // Radicle alias display/editing in the Nodes tab
   loadBookmarks();
   initExternalNodeCandidatesModal();

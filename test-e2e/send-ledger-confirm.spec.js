@@ -11,10 +11,9 @@
 // talks to is replaced for this app instance, and the send handler is left
 // hanging to hold the UI in the device-prompt state. The send's own
 // confirmation is decided in the window's approvals panel (freedom-core
-// design 0011), which needs the Ledger account in main's wallet list. The
-// page prompts below are sent to the chrome's own screens, which main uses
-// only with the panel off (FREEDOM_APPROVALS_DOCUMENT=0, the rollback): they
-// still must not take the sidebar from a live device confirmation.
+// design 0011), which needs the Ledger account in main's wallet list. A
+// page's prompts show in the panel too, beside a sidebar that holds a live
+// device wait.
 
 const { Wallet } = require('ethers');
 const {
@@ -74,15 +73,7 @@ function stubMainIpc(electronApp) {
   });
 }
 
-const SITE = { key: 'https://swap.example', label: 'https://swap.example' };
 const PAGE = `bzz://${'c'.repeat(64)}`;
-
-// A prompt main shows the chrome for a page's request, as main sends it.
-function sendPagePrompt(electronApp, prompt) {
-  return electronApp.evaluate(({ BrowserWindow }, message) => {
-    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('page:prompt', message);
-  }, prompt);
-}
 
 // Opens the send screen on a Ledger account with a recipient and amount
 // pre-filled, exactly as the `ethereum:` tip-link entry point does.
@@ -128,93 +119,7 @@ async function openSendOnLedger(window, recipient, ledger = LEDGER) {
 test.describe('with the Ledger account in main\'s wallet list', () => {
   test.use({ vaultWallets: { wallets: [LEDGER], activeWalletIndex: LEDGER.index } });
 
-  test('a dApp request cannot take the sidebar from an in-flight send confirmation', async ({
-    electronApp,
-    window,
-  }) => {
-    await stubMainIpc(electronApp);
-    await openSendOnLedger(window, RECIPIENT);
-
-    await window.click('#send-confirm-btn');
-    // Approved in the panel, with main's view of the send.
-    const panel = await approvalsPage(electronApp);
-    await expect(panel.locator('#heading')).toHaveText('Confirm Send');
-    await expect(panel.locator('#body')).toContainText(LEDGER.address);
-    await decideInPanel(electronApp, { panel });
-
-    // The device prompt is up: the screen says so and Back is closed off.
-    await expect(window.locator('#send-pending-view')).toBeVisible();
-    await expect(window.locator('#send-pending-view .send-pending-title'))
-      .toHaveText('Confirm on your Ledger');
-    await expect(window.locator('#send-back')).toBeDisabled();
-    // The core drives the Ledger, so its wait can be cancelled from here
-    // (LDG-3's PR 10; this spec's last test runs that Cancel end to end).
-    await expect(window.locator('#send-pending-cancel')).toBeVisible();
-    await window.screenshot({ path: 'test-results/send-ledger-in-flight.png' });
-
-    // Main now shows a page's signature, then its connect, while the device
-    // prompt for the send is still up: each waits for the sidebar.
-    await sendPagePrompt(electronApp, {
-      handle: 'a'.repeat(64),
-      guest: 1,
-      kind: 'eth.sign',
-      site: SITE,
-      view: {
-        method: 'personal_sign',
-        message: { hex: '0xdeadbeef', rawHash: false },
-        account: { index: LEDGER.index, type: 'ledger' },
-        chain: { id: 8453 },
-      },
-    });
-    await sendPagePrompt(electronApp, {
-      handle: 'b'.repeat(64),
-      guest: 1,
-      kind: 'eth.connect',
-      site: SITE,
-      view: { accounts: [LEDGER], defaultIndex: LEDGER.index },
-    });
-    // Several of the waiting prompts' retries pass.
-    await window.waitForTimeout(1000);
-
-    // Neither screen took the sidebar; the send confirmation is untouched.
-    await expect(window.locator('#sidebar-dapp-sign')).toBeHidden();
-    await expect(window.locator('#sidebar-dapp-connect')).toBeHidden();
-    await expect(window.locator('#sidebar-send')).toBeVisible();
-    await expect(window.locator('#send-pending-view')).toBeVisible();
-    await expect(window.locator('#send-back')).toBeDisabled();
-    await window.screenshot({ path: 'test-results/send-ledger-dapp-request-refused.png' });
-
-    // A stray Back click (or a tab switch / sidebar close, which both land on
-    // closeSend) must not tear the screen down either.
-    await window.evaluate(async () => {
-      document.getElementById('send-back').click();
-      const send = await import('./lib/wallet/send.js');
-      send.closeSend();
-    });
-    await expect(window.locator('#sidebar-send')).toBeVisible();
-    await expect(window.locator('#send-pending-view')).toBeVisible();
-
-    // The device approves: the send reports success on its own screen, where
-    // the user can actually see it.
-    await electronApp.evaluate(() => {
-      globalThis.__resolveLedgerSend({
-        success: true,
-        hash: '0xfeedface',
-        explorerUrl: 'https://basescan.org/tx/0xfeedface',
-        recorded: true,
-      });
-    });
-    await expect(window.locator('#send-success-view')).toBeVisible();
-    await expect(window.locator('#sidebar-send')).toBeVisible();
-    await expect(window.locator('#send-back')).toBeEnabled();
-    // The page's prompt still waits: the sidebar isn't back on the wallet.
-    await window.waitForTimeout(600);
-    await expect(window.locator('#sidebar-dapp-connect')).toBeHidden();
-    await expect(window.locator('#sidebar-send')).toBeVisible();
-    await window.screenshot({ path: 'test-results/send-ledger-success-visible.png' });
-  });
-
-  // With the panel on, a page's request goes through main to the panel, which
+  // A page's request goes through main to the panel, which
   // covers the open sidebar (0011 APS-2). While the sidebar holds a live
   // device wait, though, the panel shows beside it: covering it would hide
   // "Confirm on your Ledger" and its Cancel behind a prompt whose Reject
@@ -342,62 +247,6 @@ test.describe('with the Ledger account in main\'s wallet list', () => {
     await decideInPanel(electronApp, { approve: false, panel });
     await expect.poll(sidebarInert).toBe(false);
   });
-});
-
-// The other direction: an `ethereum:` tip link is page-reachable and routes
-// straight into the send screen, so it must not paint over a live device
-// confirmation owned by another surface either.
-test('the send screen refuses to open over another surface\'s device confirmation', async ({
-  electronApp,
-  window,
-}) => {
-  await stubMainIpc(electronApp);
-  // Main's answer to the approval never comes: this is the window where the
-  // device signs the page's send (main signs it, after the decision).
-  await electronApp.evaluate(({ ipcMain }) => {
-    ipcMain.removeHandler('page:decide');
-    ipcMain.handle('page:decide', () => new Promise(() => {}));
-  });
-
-  // A page's transaction, main's send prompt (`eth.send`) on screen.
-  await window.evaluate(async ({ ledger, site }) => {
-    const { walletState } = await import('./lib/wallet/wallet-state.js');
-    const { pagePromptRenderer } = await import('./lib/page-prompt-renderers.js');
-    walletState.viewMode = 'identity';
-    walletState.fullAddresses.wallet = ledger.address;
-    walletState.derivedWallets = [ledger];
-    walletState.activeWalletIndex = ledger.index;
-    pagePromptRenderer('eth.send').show({
-      handle: 'c'.repeat(64),
-      guest: 1,
-      kind: 'eth.send',
-      site,
-      view: {
-        account: { index: ledger.index, name: ledger.name, address: ledger.address, type: 'ledger' },
-        chain: { id: 8453, name: 'Base', symbol: 'ETH' },
-        tx: { to: '0x4200000000000000000000000000000000000006', value: '0', data: '0x' },
-        fee: { gasLimit: '21000', gasPrice: '1000000000', estimate: '21000000000000' },
-        feeCheck: { maxCost: '21000000000000', comparable: true, ratio: '1', above: false, autoApprove: true },
-        feeAskAgain: false,
-        alwaysAllow: false,
-      },
-    });
-  }, { ledger: LEDGER, site: SITE });
-
-  await expect(window.locator('#sidebar-dapp-tx')).toBeVisible();
-  await window.click('#dapp-tx-approve');
-  await expect(window.locator('#dapp-tx-approve')).toHaveText('Confirm on your Ledger…');
-
-  // The page follows a tip link into the send flow.
-  await window.evaluate(async (recipient) => {
-    const send = await import('./lib/wallet/send.js');
-    send.openSend({ recipient, chainId: 8453 });
-  }, RECIPIENT);
-
-  await expect(window.locator('#sidebar-send')).toBeHidden();
-  await expect(window.locator('#sidebar-dapp-tx')).toBeVisible();
-  await expect(window.locator('#dapp-tx-approve')).toHaveText('Confirm on your Ledger…');
-  await window.screenshot({ path: 'test-results/send-open-refused-during-dapp-confirm.png' });
 });
 
 // LDG-3's PR 10 (freedom-core design 0016, "Deadlines, cancel and

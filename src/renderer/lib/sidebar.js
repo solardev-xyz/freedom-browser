@@ -29,7 +29,7 @@ let concealed = false;
 // panel is back on its home view (see watchHomeView).
 let fullscreen = false;
 let revealedForRequest = false;
-// Whether a screen opened through open()/openForConsent() is up in the panel
+// Whether a screen opened through open() is up in the panel
 // and the panel has not yet gone back to its home view: set by every such
 // caller, cleared once the home view returns. That covers requests (an
 // approval, a consent prompt, a vault unlock) and also screens the user
@@ -181,21 +181,6 @@ function refuseSidebarClose() {
 }
 
 /**
- * Open the sidebar for a consent prompt. Unlike open(), this works when
- * any provider that hosts consent screens here is enabled — the Radicle
- * provider prompts must render without the identity-wallet flag.
- */
-export function openForConsent() {
-  requestOpened = true;
-  revealForRequest();
-  if (!isOpen) {
-    isOpen = true;
-    applyState();
-    document.dispatchEvent(new CustomEvent('sidebar-opened'));
-  }
-}
-
-/**
  * Close the sidebar
  */
 export function close() {
@@ -218,7 +203,7 @@ export function close() {
  * open underneath so leaving full screen restores it as it was (#78). A
  * sidebar holding a device confirmation stays in view: that prompt cannot be
  * recalled (see refuseSidebarClose). So does one showing a screen opened
- * through open()/openForConsent() that has not yet given way to the home view:
+ * through open() that has not yet given way to the home view:
  * an unanswered request (a dApp connect or approval, a Radicle consent, a vault
  * unlock), but also a user-opened screen such as Send or Publish setup. It is
  * marked as revealed for that screen, so it steps aside once the home view
@@ -232,7 +217,7 @@ export function setFullscreenConcealed(on) {
   conceal();
 }
 
-// A screen opened through open()/openForConsent() (a request, or a
+// A screen opened through open() (a request, or a
 // user-opened one like Send) is up in the panel and the home view has not
 // come back since. Without a home view to watch there is no way to tell
 // when the request is over, so no request counts as up.
@@ -245,7 +230,7 @@ function conceal() {
   sidebar?.classList.toggle('fullscreen-concealed', concealed);
 }
 
-// open()/openForConsent() show the panel over a full-screen page, for a request
+// open() show the panel over a full-screen page, for a request
 // (an approval, a consent) or a screen the user opened (Send, Publish setup).
 // That screen replaces the panel's home view while it is up, and each one
 // puts the home view back when it is answered or dismissed; at that

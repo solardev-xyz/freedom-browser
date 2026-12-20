@@ -244,10 +244,7 @@ test('the approvals document: its surface, sender checks, rendering and input ru
   // decision is refused.
   await expect(win.locator('[data-test="wallet-prompt-count"]')).toHaveText('1');
   await expect(win.locator('#sidebar')).toHaveClass(/collapsed/);
-  expect(await win.evaluate((h) => window.pagePrompts.decide(h, true, undefined), one)).toEqual({
-    ok: false,
-    reason: 'approvals-document',
-  });
+  expect(await win.evaluate(() => typeof window.pagePrompts.decide)).toBe('undefined');
 
   // The forged page's decision for the shown handle, with the revision main
   // sent the document: refused.

@@ -13,9 +13,8 @@
 // and the confirmation Pay mints (`wallet:confirm-signing`) is main's real
 // one, approved in the window's approvals panel (freedom-core design 0011,
 // APS-5) from main's record of the 402 and main's active account, the
-// Ledger. The page prompts below are sent to the chrome's own screens,
-// which main uses only with the panel off (the rollback): they still must
-// not cancel a payment on the device.
+// Ledger. A page's prompts show in the approvals panel, never in the
+// sidebar, so none can take the card from the device either.
 //
 // X402-2b: a Ledger pays x402 through the identity core's device path
 // (cored 0.19.0): the core checks the payment's `x402-payment` token or
@@ -32,35 +31,6 @@ const LEDGER = {
   type: 'ledger',
   path: "44'/60'/0'/0/0",
 };
-
-const TX_PARAMS = {
-  to: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
-  value: '0',
-  data: '0x095ea7b3' + '0'.repeat(56) + 'deadbeef' + 'f'.repeat(64),
-};
-
-// Main's send prompt for a page's transaction (freedom-core design 0011),
-// as main sends it to the chrome, which renders it once the sidebar is free.
-function sendTxPrompt(electronApp, handle) {
-  return electronApp.evaluate(({ BrowserWindow }, { handle: h, ledger, tx }) => {
-    const message = {
-      handle: h,
-      guest: 1,
-      kind: 'eth.send',
-      site: { key: 'https://swap.example', label: 'https://swap.example' },
-      view: {
-        account: { index: ledger.index, name: ledger.name, address: ledger.address, type: 'ledger' },
-        chain: { id: 8453, name: 'Base', symbol: 'ETH' },
-        tx,
-        fee: { gasLimit: '21000', gasPrice: '1000000000', estimate: '21000000000000' },
-        feeCheck: { maxCost: '21000000000000', comparable: true, ratio: '1', above: false, autoApprove: true },
-        feeAskAgain: false,
-        alwaysAllow: true,
-      },
-    };
-    for (const win of BrowserWindow.getAllWindows()) win.webContents.send('page:prompt', message);
-  }, { handle, ledger: LEDGER, tx: TX_PARAMS });
-}
 
 const USDC_ACCEPT = {
   accept: {
@@ -283,15 +253,7 @@ test('a dApp request mid-payment cannot cancel an in-flight Ledger payment', asy
   await expect(window.locator('#x402-approval-reject')).toBeDisabled();
   await expect(window.locator('#x402-approval-back')).toBeDisabled();
 
-  // A dApp request lands while the device is showing the payment: main's
-  // prompt for it waits rather than firing hideAllSubscreens() — which would
-  // run the card's hider and cancel the detection out from under the device.
-  await sendTxPrompt(electronApp, 'a'.repeat(64));
-  // Several of the waiting prompt's retries pass.
-  await window.waitForTimeout(1000);
-
   expect(await cancelCounts(electronApp)).toEqual({ cancel: 0, reject: 0 });
-  await expect(window.locator('#sidebar-dapp-tx')).toBeHidden();
   await expect(window.locator('#sidebar-x402-approval')).toBeVisible();
   await expect(window.locator('#x402-approval-url')).toHaveText('https://pay.example/article');
   await expect(window.locator('#x402-approval-approve')).toHaveText('Confirm on your Ledger…');
@@ -306,9 +268,6 @@ test('a dApp request mid-payment cannot cancel an in-flight Ledger payment', asy
   });
   await expect(window.locator('#sidebar-x402-approval')).toBeHidden();
   expect(await cancelCounts(electronApp)).toEqual({ cancel: 0, reject: 0 });
-
-  await sendTxPrompt(electronApp, 'b'.repeat(64));
-  await expect(window.locator('#sidebar-dapp-tx')).toBeVisible();
 });
 
 // A multi-accept paywall keeps the chooser radios on screen while the
@@ -565,9 +524,7 @@ test('closing the paying tab mid-payment releases the sidebar instead of brickin
   await expect(window.locator('#wallet-toggle-btn')).toBeEnabled();
   expect(await cancelCounts(electronApp)).toEqual({ cancel: 0, reject: 0 });
 
-  // Acceptance: the wallet works again — a dApp request's prompt shows
-  // rather than waiting, and the sidebar can be closed normally.
-  await sendTxPrompt(electronApp, 'c'.repeat(64));
-  await expect(window.locator('#sidebar-dapp-tx')).toBeVisible();
+  // Acceptance: the wallet works again, and the sidebar can be closed
+  // normally.
   await window.screenshot({ path: 'test-results/x402-tab-close-after.png' });
 });
