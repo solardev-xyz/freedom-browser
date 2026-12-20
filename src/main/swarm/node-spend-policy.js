@@ -38,11 +38,13 @@
  *
  * An operation's budget counts only while its write runs (`open` before
  * the write, `pause` while it waits for funds, a new price or a retry), so
- * nothing Ant does on its own then (a refill at its start) spends it. After
- * a buy, only a settlement budget stays (`openSettlement`): what is left of
- * its deposit and fees, for its chequebook, chosen after any write's own
- * budget, and retired by the caller on settlement, expiry, a node stop or
- * restart, and shutdown. What a transaction is let through for counts at
+ * nothing Ant does on its own then (a refill at its start) spends it. From
+ * a buy's answer, only a settlement budget stays (`openSettlement`): what is
+ * left of its deposit and fees, for its chequebook, chosen after any write's
+ * own budget, through the batch's propagation, retired by the caller on
+ * expiry, a node stop or restart (whatever the phase), and shutdown, and
+ * spent out on settlement. A retired budget stays retired (`close` marks
+ * it): a release after that restores nothing. What a transaction is let through for counts at
  * once; a broadcast refused, or one that sent nothing, gives it back
  * (`release`), and one sent only uncertainly stays counted and marked
  * (`markUncertain`).
@@ -250,6 +252,9 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
   }
 
   function close(opId) {
+    const op = operations.get(opId);
+    // Retired for good: a late release can't bring it back.
+    if (op) op.retired = true;
     operations.delete(opId);
   }
 
@@ -357,6 +362,8 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
           ? what.recipient === op.chequebook
           : await isFactoryChequebook(what.recipient);
         if (!destination) return refuse('The deposit goes somewhere else');
+        // Retired while the factory was asked: nothing of it is approved now.
+        if (op.retired || operations.get(op.opId) !== op) return refuse('No purchase was approved');
         spend.depositPlur = what.bzzPlur;
         break;
       }
@@ -374,16 +381,17 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       return refuse('Only the purchase\'s settlement deposit is still approved');
     }
     for (const [name, amount] of Object.entries(spend)) op.spent[name] += amount;
-    // Settled: nothing more is approved for it.
-    if (op.settlement && op.spent.depositPlur >= op.depositPlur) operations.delete(op.opId);
+    // Settled: its deposit is spent, so nothing more passes; the caller
+    // retires it.
     // Given back if the broadcast is refused or sends nothing (the bridge
     // calls it): only what may have gone out stays counted.
     let released = false;
     const release = () => {
       if (released) return;
       released = true;
-      if (op.settlement && !operations.has(op.opId) && op.spent.depositPlur >= op.depositPlur) operations.set(op.opId, op);
-      if (operations.get(op.opId) !== op) return;
+      // Only while that same budget is live: one retired since (expired, a
+      // node stop or restart, shutdown) stays retired.
+      if (op.retired || operations.get(op.opId) !== op) return;
       for (const [name, amount] of Object.entries(spend)) op.spent[name] -= amount;
     };
     // Sent, but its fate unknown (the bridge's uncertain reply): a balance

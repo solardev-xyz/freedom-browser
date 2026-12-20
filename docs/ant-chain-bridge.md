@@ -25,9 +25,12 @@ endpoint: there is no browse-only mode, so the node can always buy storage and
 settle. The bridge forwards a signed Gnosis transaction only when
 `src/main/swarm/node-spend-policy.js` lets it through: within a storage
 purchase the user approved in the approvals panel, each part within its own
-ceiling, while that purchase's write runs (after a buy, only what is left of
-its deposit and fees, for the node run and chequebook that bought, until it
-settles, expires, the node stops or restarts, or Freedom shuts down); Ant's own chequebook refill
+ceiling, while that purchase's write runs; from the buy's answer, only what is
+left of its deposit and fees, for the node run that approved it and its
+chequebook, through the batch's propagation until it settles, expires, the
+node stops or restarts (whatever the phase), or Freedom shuts down. A budget
+retired that way stays retired: a broadcast that fails afterwards gives
+nothing back; Ant's own chequebook refill
 within the weekly limit set in the panel (none by default), counted against a
 record kept with the profile; or a value-free chequebook deploy, cheque cash or
 withdrawal. Anything else is refused with `-32003` and never sent. An
@@ -338,8 +341,10 @@ unavailable`, so Ant does not halve its window on a throttle.
 Only `eth_getLogs` is ranked. Ant's other reads and all wallet/app reads and
 broadcasts go without the Ant profile, so for them nothing is kept or ends early: a
 quorum member's own error never replaces the aggregate "all chain sources
-failed" error, and a broadcast reports the last endpoint's error (an uncertain
-client timeout included). One change does reach every direct/quorum caller:
+failed" error, and a broadcast reports the last endpoint's error. A broadcast
+whose outcome is uncertain reaches Ant as the bridge's own reply, `-32002`
+"Broadcast outcome uncertain; reconcile the signed transaction", whatever the
+endpoint said. One change does reach every direct/quorum caller:
 an RPC client timeout now reads `RPC query timeout after Nms` instead of the
 platform's `AbortError` text (its `failureKind` is still `timeout`, so adaptive
 routing is unaffected).

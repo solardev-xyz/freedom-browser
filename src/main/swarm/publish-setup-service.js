@@ -159,6 +159,9 @@ const OWNER_GONE_AFTER_WRITE_MESSAGE =
 function ownerGoneMessage(op) {
   return op?.dispatched ? OWNER_GONE_AFTER_WRITE_MESSAGE : OWNER_GONE_MESSAGE;
 }
+const BRIDGE_UNCERTAIN = /Broadcast outcome uncertain; reconcile the signed transaction/;
+const BRIDGE_UNCERTAIN_STORAGE_MESSAGE =
+  "The payment may have gone through, but it wasn't confirmed, and your Swarm node doesn't list storage from an unconfirmed payment by itself. Restart the node and let it finish looking for your storage before you buy again.";
 const DEPOSIT_UNCONFIRMED_MESSAGE =
   "Freedom couldn't confirm the top-up: a transfer of that amount may have reached your chequebook. Check its deposit before topping up again.";
 const BATCH_CHANGED_MESSAGE =
@@ -1273,8 +1276,15 @@ function createPublishSetupService({
   function handleNodeStatus() {
     const previous = node.status;
     node = readNode();
-    // A settlement is approved for the node run that bought: not for a later one.
-    if (node.status !== 'running' || previous !== 'running') retireSettlements();
+    // Spending is approved for the node run that approved it: a stop or a
+    // restart ends it whatever the phase (writing, confirming, settling).
+    if (node.status !== 'running' || previous !== 'running') {
+      retireSettlements();
+      if (operation && ['executing', 'confirming'].includes(operation.phase)) {
+        operation.settled = true;
+        spendPolicy.close(operation.id);
+      }
+    }
     if (node.status === 'running' && previous !== 'running') {
       runningSince = now();
       nodeRun += 1;
@@ -1394,11 +1404,8 @@ function createPublishSetupService({
     // run and its chequebook, until it settles, expires, the node stops or
     // restarts, or Freedom shuts down (openSettlement); dismissing the result
     // or arming another purchase doesn't retire it.
-    const spentSoFar = spendPolicy.spent?.(current.id) ?? null;
-    spendPolicy.close(current.id);
-    if (current.kind === 'buy' && current.approval && current.approval.depositPlur > 0n) {
-      openSettlement(current, spentSoFar);
-    }
+    if (current.kind === 'buy') toSettlement(current);
+    else spendPolicy.close(current.id);
     clearQuoteTimer();
     stopTxPoll();
     stopConfirmPoll();
@@ -1415,8 +1422,23 @@ function createPublishSetupService({
   // policy), expiry, a node stop or restart, and shutdown.
   const settlements = new Map();
 
+  /**
+   * A buy's write budget ends; what is left of its deposit and fees becomes
+   * a settlement budget, once, and only for the node run that approved it
+   * and while Freedom runs.
+   */
+  function toSettlement(op) {
+    if (op.settled) return;
+    op.settled = true;
+    const spentSoFar = spendPolicy.spent?.(op.id) ?? null;
+    spendPolicy.close(op.id);
+    if (disposed || !op.approval || op.approval.depositPlur <= 0n) return;
+    if (op.approval.nodeRun !== nodeRun) return;
+    openSettlement(op, spentSoFar);
+  }
+
   function openSettlement(op, spentSoFar) {
-    if (typeof spendPolicy.openSettlement !== 'function') return;
+    if (typeof spendPolicy.openSettlement !== 'function' || !spentSoFar) return;
     const remainingDeposit = op.approval.depositPlur - (spentSoFar?.depositPlur ?? 0n);
     const remainingGas = op.approval.gasWei - (spentSoFar?.gasWei ?? 0n);
     if (remainingDeposit <= 0n || remainingGas <= 0n) return;
@@ -1830,8 +1852,15 @@ function createPublishSetupService({
       log.info(
         `[PublishSetup] ${actionLabel(current.kind)} succeeded${batchId ? `: batch ${batchId}` : ''}`
       );
-      if (current.kind === 'buy' && batchId) confirmBatch(current, batchId);
-      else finishOperation(current, current.kind === 'deposit' ? { deposit: true } : { batchId });
+      if (current.kind === 'buy' && batchId) {
+        // Answered: the full write budget goes, and only what is left of its
+        // deposit and fees stays, for this node run, while the batch
+        // propagates and Ant settles.
+        toSettlement(current);
+        confirmBatch(current, batchId);
+      } else {
+        finishOperation(current, current.kind === 'deposit' ? { deposit: true } : { batchId });
+      }
       return;
     }
 
@@ -1849,18 +1878,23 @@ function createPublishSetupService({
     if (current.kind === 'deposit' && current.params.amountPlur && spendPolicy.spent?.(current.id)?.depositPlur === BigInt(current.params.amountPlur)) {
       // Mined and reverted (or out of gas): the transfer itself failed,
       // whatever the balance says now. Its gas stays counted.
-      if (/transaction (?:reverted|ran out of gas)\b/i.test(res.message || '')) {
+      if (/deposit transfer: (?:rpc: )?transaction (?:reverted|ran out of gas)\b/i.test(res.message || '')) {
         failOperation(current, antStorageApi.describeAntError(res, label));
         return;
       }
       const amount = BigInt(current.params.amountPlur);
+      const readRun = nodeRun;
+      const readUrl = typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : undefined;
       const after = await api.getSettlementDeposit({ amountPlur: current.params.amountPlur });
       if (disposed || operation !== current) return;
+      // The read must be the same node's, as it ran.
+      const sameNode = nodeRun === readRun && (readUrl === undefined || api.currentNodeUrl() === readUrl);
       // Growth counts only from the approved wallet's approved chequebook,
       // read as a number, with no refill of Ant's own admitted since the
       // purchase was chosen (one could explain the growth instead).
       const data = after?.ok ? after.data : null;
       const matched =
+        sameNode &&
         data &&
         typeof data.walletAddress === 'string' &&
         data.walletAddress.toLowerCase() === current.approval?.wallet &&
@@ -1869,12 +1903,13 @@ function createPublishSetupService({
       const nowPlur = matched ? toBigInt(data.depositPlur) : null;
       // A refill of Ant's own still on its way when it was chosen counts too:
       // admitted up to a while before, it may have landed since.
-      const refilled = spendPolicy.refilledSince?.(current.armedAt - RECENT_REFILL_MS) ?? 0n;
+      // A record that can't be read is unknown, not empty.
+      const refilled = typeof spendPolicy.refilledSince === 'function' ? spendPolicy.refilledSince(current.armedAt - RECENT_REFILL_MS) : 0n;
       // A transfer that went out only uncertainly is never confirmed by a
       // balance: another transfer could explain it.
       const uncertainSend = spendPolicy.depositUncertain?.(current.id) === true;
       const grown = nowPlur !== null && current.depositBefore != null ? nowPlur - current.depositBefore : null;
-      if (!uncertainSend && grown !== null && grown >= amount && refilled === 0n) {
+      if (!uncertainSend && grown !== null && grown >= amount && refilled === 0n && refilled !== null) {
         log.warn(`[PublishSetup] ${label}: the write failed, but the chequebook holds the chosen amount more: ${res.message}`);
         finishOperation(current, { deposit: true });
         return;
@@ -1930,18 +1965,35 @@ function createPublishSetupService({
       log.warn(
         `[PublishSetup] ${label}: outcome unknown (status ${res.status}${res.message ? `: ${res.message}` : ''})`
       );
+      // Freedom's bridge said the payment may have gone out: Ant then
+      // registers no batch for it, so a new batch counts as this one only if
+      // it is linked to this payment (its depth and per-chunk balance).
+      const bridgeUncertain = BRIDGE_UNCERTAIN.test(res.message || '');
       if (before) {
-        const after = await stampIds();
+        const listed = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
         if (operation !== current) return;
-        const added = after ? [...after].find((id) => !before.has(id)) : null;
+        const stamps = listed?.ok && Array.isArray(listed.data?.stamps) ? listed.data.stamps : [];
+        const added = stamps.find((stamp) => {
+          const id = normalizeBatchId(stamp?.batchID);
+          if (!id || before.has(id)) return false;
+          if (!bridgeUncertain) return true;
+          return stamp.depth === current.params.depth && String(stamp.amount ?? '') === String(current.quote?.amountPerChunk ?? '');
+        });
         if (added) {
-          confirmBatch(current, added);
+          confirmBatch(current, normalizeBatchId(added.batchID));
           return;
         }
       }
       failOperation(
         current,
-        chainFailure === 'uncertain' ? droppedAfterPaymentMessage(current.kind) : UNCERTAIN_MESSAGE,
+        // A top-up has its own advice: check the chequebook's deposit.
+        current.kind === 'deposit'
+          ? droppedAfterPaymentMessage('deposit')
+          : bridgeUncertain
+            ? BRIDGE_UNCERTAIN_STORAGE_MESSAGE
+            : chainFailure === 'uncertain'
+              ? droppedAfterPaymentMessage(current.kind)
+              : UNCERTAIN_MESSAGE,
         { uncertain: true }
       );
       return;

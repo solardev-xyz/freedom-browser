@@ -127,7 +127,8 @@ function createApi() {
     extendStorage: jest.fn().mockResolvedValue(ok({ batchID: BATCH_A })),
     getSettlementDeposit: jest
       .fn()
-      .mockResolvedValue(ok(depositBody({ needsTopUp: false, shortfallPlur: '0' }))),
+      // A full book (Ant's default answer for one at its target): no shortfall.
+      .mockResolvedValue(ok(depositBody({ needsTopUp: false, depositPlur: '10000000000000', shortfallPlur: '0', bzzToAcquirePlur: '0' }))),
     topUpSettlementDeposit: jest.fn().mockResolvedValue(ok(depositBody({ needsTopUp: false }))),
   };
 }
@@ -3229,10 +3230,12 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       { refilled: 10_000_000_000_000n, after: '10000000000000', expect: { phase: 'failed', uncertain: true } },
       { wallet: '0x' + '9'.repeat(40), after: '10000000000000', expect: { phase: 'failed', uncertain: true } },
       { after: 'lots', expect: { phase: 'failed', uncertain: true } },
+      // A refill record that can't be read is unknown, not empty.
+      { refilled: null, after: '10000000000000', expect: { phase: 'failed', uncertain: true } },
     ];
     for (const c of cases) {
       const spent = new Map();
-      const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null, refilledSince: () => c.refilled ?? 0n };
+      const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null, refilledSince: () => ('refilled' in c ? c.refilled : 0n) };
       const { service, api } = setup({ spendPolicy });
       const priced = (depositPlur, walletAddress = WALLET) =>
         // As Ant v0.5.81 answers: the book's shortfall from its target, and no xBZZ to acquire with enough in the wallet.
@@ -3484,7 +3487,8 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   test('an extension and a deposit show what they buy and what they cost', async () => {
     const asked = [];
     const { service, api } = setup({ askSpend: rejectAll(asked) });
-    api.getStorageQuote.mockResolvedValue(ok(funded({ depth: 22, days: 90, settlementDepositPlur: '0' })));
+    // The extension acquires only its own price (no deposit rides along).
+    api.getStorageQuote.mockResolvedValue(ok(funded({ depth: 22, days: 90, settlementDepositPlur: '0', bzzToAcquirePlur: '68491306598400' })));
     ownBatch(api);
     service.arm({ kind: 'extend', batchId: BATCH_A, days: 90, depth: 22 }, { sender: CHROME });
     await settle();
@@ -3495,10 +3499,13 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(asked[1]).toMatchObject({ action: 'deposit', price: null, deposit: '10000000000000', cost: '700000000000000', reserve: '15000000000000000' });
     const AMOUNT = '1000000000000000';
     api.getNode.mockResolvedValue(ok({ beeMode: 'light', settlement: { supported: true, swapSwitch: true } }));
-    api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ needsTopUp: false, walletXdaiWei: '0' })));
+    // A chosen 0.1 xBZZ from an empty wallet acquires all of it, priced for it.
+    api.getSettlementDeposit.mockResolvedValue(
+      ok(depositBody({ needsTopUp: false, walletXdaiWei: '0', bzzToAcquirePlur: AMOUNT, swapInputWei: '7000000000000000', xdaiRequiredWei: '22000000000000000', xdaiToSendWei: '22000000000000000' }))
+    );
     service.arm({ kind: 'deposit', amountPlur: AMOUNT }, { sender: CHROME });
     await settle();
-    expect(asked[2]).toMatchObject({ action: 'deposit', deposit: AMOUNT, cost: '700000000000000', reserve: '15000000000000000' });
+    expect(asked[2]).toMatchObject({ action: 'deposit', deposit: AMOUNT, cost: '7000000000000000', reserve: '15000000000000000' });
     expect(api.extendStorage).not.toHaveBeenCalled();
     expect(api.topUpSettlementDeposit).not.toHaveBeenCalled();
   });
