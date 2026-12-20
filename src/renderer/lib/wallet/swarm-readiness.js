@@ -118,6 +118,14 @@ export function describeOperationTitle(operation) {
 }
 
 export function describeExecuting(operation) {
+  // Main asks the approvals panel before the node pays for anything
+  // (publish-setup-service.js): the decision is there, not here.
+  if (operation?.phase === 'approving') {
+    return {
+      title: 'Approve the Purchase',
+      text: 'Approve it in the approvals panel to go ahead. Your Swarm node pays nothing until you do, and rejecting it there cancels it.',
+    };
+  }
   if (operation?.phase === 'confirming') {
     return {
       title: 'Almost Ready',
@@ -199,6 +207,8 @@ export function describePublishCta(state, credit = null) {
     target,
   });
   const op = state.operation;
+  if (op?.phase === 'approving')
+    return cta('Approve the Purchase', 'Waiting for you in the approvals panel');
   if (op?.phase === 'executing') return cta('Buying Storage…', 'This takes about a minute');
   if (op?.phase === 'confirming') {
     return cta('Confirming Storage…', 'The network is confirming your storage');

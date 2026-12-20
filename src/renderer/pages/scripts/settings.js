@@ -2229,7 +2229,9 @@ const renderSwarmPublishingRow = (settings, setupState) => {
 
   const op = setupState.operation;
   swarmPublishingHelp.textContent =
-    op?.phase === 'awaiting-funds'
+    op?.phase === 'approving'
+      ? 'Waiting for you to approve the purchase in the approvals panel.'
+      : op?.phase === 'awaiting-funds'
       ? 'Waiting for your payment to the Swarm node.'
       : op?.phase === 'executing'
         ? 'Buying storage…'

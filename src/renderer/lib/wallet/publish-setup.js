@@ -345,7 +345,9 @@ function isRoomShortfall(state) {
 function currentView(state) {
   const op = visibleOperation(state);
   if (op) {
-    if (op.phase === 'executing' || op.phase === 'confirming') return 'executing';
+    // Asking the approvals panel (main's): nothing to pay or cancel here.
+    if (op.phase === 'approving' || op.phase === 'executing' || op.phase === 'confirming')
+      return 'executing';
     if (op.phase === 'done') return 'done';
     if (op.phase === 'failed') return 'failed';
     return 'pay';

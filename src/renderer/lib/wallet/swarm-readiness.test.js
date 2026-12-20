@@ -123,6 +123,13 @@ describe('swarm-readiness view helpers', () => {
     expect(mod.describeExecuting({ request: { kind: 'buy' } }).title).toBe(
       'Activating Your Storage'
     );
+    // Whatever the kind, the approvals panel decides before anything is paid.
+    for (const kind of ['buy', 'extend', 'deposit']) {
+      expect(mod.describeExecuting({ phase: 'approving', request: { kind } })).toEqual({
+        title: 'Approve the Purchase',
+        text: 'Approve it in the approvals panel to go ahead. Your Swarm node pays nothing until you do, and rejecting it there cancels it.',
+      });
+    }
     expect(
       mod.describeDone({ request: { kind: 'deposit', amountPlur: '1000000000000000' }, result: {} })
     ).toBe(
@@ -221,6 +228,16 @@ describe('swarm-readiness view helpers', () => {
       expect(
         mod.describePublishCta(stateWith({ operation: { phase: 'executing' } }))
       ).toMatchObject({ label: 'Buying Storage…', disabled: false });
+      // Asking the approvals panel: the decision is there.
+      expect(
+        mod.describePublishCta(
+          stateWith({ operation: { phase: 'approving', quote: { send: { display: '0.46' } } } })
+        )
+      ).toMatchObject({
+        label: 'Approve the Purchase',
+        hint: 'Waiting for you in the approvals panel',
+        target: 'setup',
+      });
     });
 
     test('an attempt that did not finish yields to storage that works', () => {

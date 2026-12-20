@@ -22,6 +22,13 @@
  *     first quote with `sufficientFunds` fires the write route exactly once.
  *     It lives here rather than in a window, so closing the screen does not
  *     drop it.
+ *   - The approval of what it spends. The sidebar only chooses the
+ *     operation: the node is told to pay only once the user approves it in
+ *     the approvals panel of the window that chose it (freedom-core design
+ *     0011; wallet-approvals.js `confirmStorage`), with main's record of
+ *     the purchase from the node's first price. A later price that would
+ *     take more xDAI or xBZZ than was approved asks again; a rejection drops
+ *     the operation, and nothing is spent.
  *   - The node restart the user can ask for to recover a failed or stuck
  *     node: one restart, from main, instead of one per chrome window.
  *
@@ -128,11 +135,28 @@ const REDISCOVERY_SLOW_MS = 2 * 60_000;
 const SCAN_STALL_MAX_MS = 30 * 60_000;
 
 const QUOTING_PHASES = new Set(['quoting', 'awaiting-funds']);
+// While the approvals panel asks the user to approve what the next write
+// spends: no quotes run, and nothing is written.
+const APPROVING_PHASE = 'approving';
+// The phases a payment from the Freedom wallet can be followed in.
+const TRACKING_PHASES = new Set([...QUOTING_PHASES, APPROVING_PHASE]);
 // The surface name the chrome's setup screen watches under (publish-setup.js).
 const SETUP_SCREEN_SURFACE = 'publish-setup';
 
 const UNCERTAIN_MESSAGE =
   'Gnosis Chain did not confirm the transaction in time. It may still go through, so check your storage in a minute before you try again.';
+
+const APPROVAL_LIMITED_MESSAGE =
+  'Too many approvals are waiting in the approvals panel. Answer them, then try again.';
+const APPROVAL_FAILED_MESSAGE = 'Freedom could not ask you to approve this purchase. Try again.';
+const NOT_APPROVED_MESSAGE = 'Freedom has no approval for this purchase. Try again.';
+const UNREADABLE_PRICE_MESSAGE = 'The Swarm node returned a price Freedom could not read.';
+
+function noWindowMessage(priceRose) {
+  return priceRose
+    ? 'The price went up, and the window you chose this purchase in has closed, so nobody can approve the new price. Choose it again.'
+    : 'The window you chose this purchase in has closed, so nobody can approve it. Choose it again.';
+}
 
 const REJECTED_BATCH_MESSAGE =
   'Your storage was bought, but the Swarm network did not accept it, so it cannot be used to publish. Restarting the node can help; otherwise pick a plan again.';
@@ -365,6 +389,10 @@ function normalizeQuote(data, kind) {
   const swapInputWei = readSwapInputWei(data);
   if (swapInputWei === undefined) return null;
   const depositPlur = kind === 'deposit' ? data.shortfallPlur : data.settlementDepositPlur;
+  const plur = (value) => {
+    const n = toBigInt(value);
+    return n !== null && n > 0n ? n.toString() : null;
+  };
   return {
     depth: Number.isInteger(data.depth) ? data.depth : null,
     days: Number.isInteger(data.days) ? data.days : null,
@@ -376,6 +404,10 @@ function normalizeQuote(data, kind) {
     send,
     price,
     depositXbzz: toBigInt(depositPlur) > 0n ? formatUnits(depositPlur, 16) : null,
+    // Raw, for the approval's record: what the storage itself costs in xBZZ
+    // (Ant's `planCostPlur`), and the chequebook deposit it adds.
+    planCostPlur: kind === 'deposit' ? null : plur(data.planCostPlur),
+    depositPlur: plur(depositPlur),
     sufficientFunds: data.sufficientFunds,
   };
 }
@@ -406,6 +438,8 @@ function amountQuote(op, shortWei) {
     send: roundUpToCent(shortWei),
     price: null,
     depositXbzz: formatUnits(op.params.amountPlur, 16),
+    planCostPlur: null,
+    depositPlur: op.params.amountPlur,
     sufficientFunds: false,
   };
 }
@@ -662,6 +696,11 @@ function createPublishSetupService({
   getNodeStartedAt = null,
   publish = () => {},
   now = () => Date.now(),
+  // Asks the approvals panel to approve what a write spends
+  // (wallet-approvals.js `confirmStorage`): `{ approved: true }` only on
+  // the user's approval there.
+  askSpend = (request) =>
+    require('../approvals/wallet-approvals').getWalletApprovals().confirmStorage(request),
 } = {}) {
   let node = readNode();
   let runningSince = node.status === 'running' ? now() : null;
@@ -1374,10 +1413,188 @@ function createPublishSetupService({
     void pollConfirm(current, now() + CONFIRM_TIMEOUT_MS);
   }
 
+  // ---------------------------------------------------------------------------
+  // The approval of what a write spends
+  // ---------------------------------------------------------------------------
+
+  /**
+   * What the operation's next write may spend from the node wallet, from
+   * main's last price: the most xDAI it may take (`xdaiWei`: Ant's swap
+   * input and gas reserve, `xdaiRequiredWei`; for a chosen-amount deposit,
+   * its capped swap or the wallet balance the screen showed), the xBZZ it
+   * pays (`bzzPlur`: the storage's price and the deposit it adds) and, for
+   * a batch, the per-chunk balance (`amountPerChunk`). Null while main has
+   * no price for it.
+   */
+  function spendRecord(op) {
+    if (op.kind === 'deposit' && op.params.amountPlur) {
+      if (!isAddress(op.walletAddress)) return null;
+      const swapCap = op.amountSwapInputWei == null ? null : toBigInt(op.amountSwapInputWei);
+      const xdaiWei = swapCap ?? op.xdaiNeededWei ?? op.params.walletSpendCapWei;
+      if (xdaiWei === null || xdaiWei === undefined) return null;
+      // A swap cap leaves the gas out; the wallet's balance bounds both.
+      return {
+        xdaiWei,
+        bzzPlur: BigInt(op.params.amountPlur),
+        amountPerChunk: null,
+        feeIncluded: swapCap === null,
+      };
+    }
+    const quote = op.quote;
+    const xdaiWei = toBigInt(quote?.price?.wei);
+    if (xdaiWei === null || !isAddress(quote?.walletAddress)) return null;
+    const bzzPlur = (toBigInt(quote.planCostPlur) ?? 0n) + (toBigInt(quote.depositPlur) ?? 0n);
+    const amountPerChunk = quote.amountPerChunk == null ? null : toBigInt(quote.amountPerChunk);
+    return { xdaiWei, bzzPlur, amountPerChunk, feeIncluded: true };
+  }
+
+  /** Whether `approval` covers `record`: nothing in it is more than was approved. */
+  function covers(approval, record) {
+    if (!approval || !record) return false;
+    if (record.xdaiWei > approval.xdaiWei) return false;
+    if (record.bzzPlur > approval.bzzPlur) return false;
+    if (record.amountPerChunk !== null) {
+      if (approval.amountPerChunk === null || record.amountPerChunk > approval.amountPerChunk)
+        return false;
+    }
+    return true;
+  }
+
+  /** A batch's usable size at `depth`, in bytes, or null. */
+  function sizeOf(depth) {
+    if (depth == null) return null;
+    const bytes = usableBytesForDepth(depth);
+    return Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null;
+  }
+
+  /** The approval's view, wallet-approvals.js `confirmStorage`'s request. */
+  function spendRequest(op, record) {
+    const { kind, params, quote } = op;
+    const amountDeposit = kind === 'deposit' && Boolean(params.amountPlur);
+    let toSend = null;
+    if (amountDeposit) {
+      if (
+        op.xdaiNeededWei != null &&
+        op.walletXdaiWei != null &&
+        op.xdaiNeededWei > op.walletXdaiWei
+      ) {
+        toSend = (op.xdaiNeededWei - op.walletXdaiWei).toString();
+      }
+    } else if (quote && !quote.sufficientFunds && toBigInt(quote.xdaiToSendWei) > 0n) {
+      toSend = toBigInt(quote.xdaiToSendWei).toString();
+    }
+    const depth = kind === 'buy' ? params.depth : kind === 'extend' ? params.depth : null;
+    return {
+      action: kind,
+      wallet: amountDeposit ? op.walletAddress : quote.walletAddress,
+      chainId: GNOSIS_CHAIN_ID,
+      cost: record.xdaiWei.toString(),
+      feeIncluded: record.feeIncluded,
+      toSend,
+      price: kind === 'deposit' ? null : (quote?.planCostPlur ?? null),
+      deposit: amountDeposit ? params.amountPlur : (quote?.depositPlur ?? null),
+      size: sizeOf(depth),
+      days: kind === 'deposit' || !params.days ? null : params.days,
+      immutable: kind === 'buy' ? params.immutable : null,
+      batch: kind === 'extend' ? params.batchId : null,
+    };
+  }
+
+  /** The panel's ask for `op`, if one is open, withdrawn. */
+  function withdrawAsk(op) {
+    if (!op?.asking) return;
+    op.asking.abort();
+    op.asking = null;
+  }
+
+  /**
+   * Ask the approvals panel of the window that chose the operation to
+   * approve `record`, what its next write may spend, and on the approval
+   * go on with `next`. Nothing is quoted or written while it asks. A
+   * rejection drops the operation; a window that has closed, a full panel
+   * or a failure to ask fail it. Nothing is spent either way.
+   */
+  async function askApproval(current, record, next) {
+    clearQuoteTimer();
+    const controller = new AbortController();
+    current.asking = controller;
+    current.phase = APPROVING_PHASE;
+    current.notice = null;
+    emit();
+    let answer = null;
+    try {
+      answer = await askSpend({
+        sender: current.sender,
+        signal: controller.signal,
+        ...spendRequest(current, record),
+      });
+    } catch (err) {
+      log.warn(
+        `[PublishSetup] could not ask to approve ${actionLabel(current.kind).toLowerCase()}: ${err?.message || err}`
+      );
+    } finally {
+      if (current.asking === controller) current.asking = null;
+    }
+    if (disposed || operation !== current || controller.signal.aborted) return;
+    if (answer?.approved === true) {
+      const priceRose = Boolean(current.approval);
+      current.approval = record;
+      log.info(
+        `[PublishSetup] ${actionLabel(current.kind)} approved${priceRose ? ' at a higher price' : ''}`
+      );
+      next();
+      return;
+    }
+    if (answer?.code === 'USER_REJECTED') {
+      log.info(`[PublishSetup] ${actionLabel(current.kind)} rejected in the approvals panel`);
+      cancel(current.id);
+      return;
+    }
+    if (answer?.code === 'NO_WINDOW') {
+      failOperation(current, noWindowMessage(Boolean(current.approval)));
+      return;
+    }
+    failOperation(
+      current,
+      answer?.code === 'LIMIT_EXCEEDED' ? APPROVAL_LIMITED_MESSAGE : APPROVAL_FAILED_MESSAGE
+    );
+  }
+
+  /** Quote again at once, after an approval: the price shown may have aged while the user read it. */
+  function quoteAgain(current) {
+    current.phase = 'quoting';
+    emit();
+    void requote(current);
+  }
+
+  /**
+   * Whether the approval covers what the next write may spend now. When it
+   * doesn't, asks (askApproval, then `next`) and answers false; so does a
+   * price main can't read, which is quoted again.
+   */
+  async function approvedNow(current, next) {
+    const record = spendRecord(current);
+    if (covers(current.approval, record)) return true;
+    if (!record) {
+      current.notice = UNREADABLE_PRICE_MESSAGE;
+      emit();
+      scheduleQuote(current);
+      return false;
+    }
+    await askApproval(current, record, next);
+    return false;
+  }
+
   async function execute(current) {
     // Exactly once per quote that said the funds are there: a second quote
     // landing while this one runs finds `executed` set and leaves.
     if (current.executed) return;
+    // Never without the panel's approval of what this write spends. The
+    // paths here ask first (approvedNow), so this only refuses a bug.
+    if (!covers(current.approval, spendRecord(current))) {
+      failOperation(current, NOT_APPROVED_MESSAGE);
+      return;
+    }
     current.executed = true;
     clearQuoteTimer();
     stopTxPoll();
@@ -1528,6 +1745,13 @@ function createPublishSetupService({
       }
       current.walletXdaiWei = wallet;
       current.amountSwapInputWei = swapInputWei;
+      // A higher price than the one approved asks again first.
+      const retry = () => {
+        current.phase = 'executing';
+        emit();
+        void retryWrite(current, label);
+      };
+      if (!(await approvedNow(current, retry))) return;
     }
     await execute(current);
   }
@@ -1577,13 +1801,15 @@ function createPublishSetupService({
 
     const quote = normalizeQuote(res.data, current.kind);
     if (!quote) {
-      current.notice = 'The Swarm node returned a price Freedom could not read.';
+      current.notice = UNREADABLE_PRICE_MESSAGE;
       emit();
       scheduleQuote(current);
       return;
     }
     current.quote = quote;
     current.notice = current.fundingTx?.status === 'failed' ? current.notice : null;
+    // Asked on the first price, and again on one above what was approved.
+    if (!(await approvedNow(current, () => quoteAgain(current)))) return;
     if (quote.sufficientFunds) {
       await execute(current);
       return;
@@ -1633,14 +1859,14 @@ function createPublishSetupService({
     }
     const wallet = toBigInt(data.walletXdaiWei);
     if (!isAddress(data.walletAddress) || wallet === null || wallet < 0n) {
-      current.notice = 'The Swarm node returned a price Freedom could not read.';
+      current.notice = UNREADABLE_PRICE_MESSAGE;
       emit();
       scheduleQuote(current);
       return;
     }
     const swapInputWei = readSwapInputWei(data);
     if (swapInputWei === undefined) {
-      current.notice = 'The Swarm node returned a price Freedom could not read.';
+      current.notice = UNREADABLE_PRICE_MESSAGE;
       emit();
       scheduleQuote(current);
       return;
@@ -1653,10 +1879,12 @@ function createPublishSetupService({
         failOperation(current, WALLET_GREW_MESSAGE);
         return;
       }
+      if (!(await approvedNow(current, () => quoteAgain(current)))) return;
       await execute(current);
       return;
     }
     if (wallet >= current.xdaiNeededWei) {
+      if (!(await approvedNow(current, () => quoteAgain(current)))) return;
       await execute(current);
       return;
     }
@@ -1667,7 +1895,11 @@ function createPublishSetupService({
     scheduleQuote(current);
   }
 
-  function arm(request) {
+  /**
+   * Start the operation `request` names, chosen in the chrome window
+   * `sender`: its approvals panel is asked to approve what it spends.
+   */
+  function arm(request, { sender = null } = {}) {
     if (disposed) return { ok: false, error: 'Freedom is shutting down.' };
     if (operation?.phase === 'executing') {
       return { ok: false, error: 'Freedom is already buying storage. Wait for it to finish.' };
@@ -1685,11 +1917,18 @@ function createPublishSetupService({
     if (parsed.error) return { ok: false, error: parsed.error };
     clearQuoteTimer();
     stopTxPoll();
+    withdrawAsk(operation);
     operation = {
       id: ++opSeq,
       kind: parsed.kind,
       request: parsed.request,
       params: parsed.params,
+      // The chrome that chose it: its window's approvals panel asks.
+      sender,
+      // What the user approved it to spend (spendRecord), and the panel's
+      // ask while one is open.
+      approval: null,
+      asking: null,
       phase: 'quoting',
       quote: null,
       notice: null,
@@ -1724,6 +1963,7 @@ function createPublishSetupService({
     if (operation.phase === 'executing') {
       return { ok: false, error: 'The purchase is already on its way and cannot be cancelled.' };
     }
+    withdrawAsk(operation);
     operation = null;
     clearQuoteTimer();
     stopTxPoll();
@@ -1814,7 +2054,7 @@ function createPublishSetupService({
    * reverted transaction sends nothing, and only its receipt says so.
    */
   function trackFundingTx(hash) {
-    if (!operation || !QUOTING_PHASES.has(operation.phase)) return { ok: false };
+    if (!operation || !TRACKING_PHASES.has(operation.phase)) return { ok: false };
     if (typeof hash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(hash)) {
       return { ok: false, error: 'Invalid transaction hash.' };
     }
@@ -1915,6 +2155,7 @@ function createPublishSetupService({
 
   function dispose() {
     disposed = true;
+    withdrawAsk(operation);
     clearTimeout(watchTimer);
     watchTimer = null;
     clearQuoteTimer();
@@ -2031,7 +2272,11 @@ function registerPublishSetupIpc() {
     svc.getExtendOptions(batchId, depth)
   );
   ipcMain.handle(IPC.SWARM_SETUP_QUOTE, (_event, request) => svc.quote(request));
-  ipcMain.handle(IPC.SWARM_SETUP_ARM, (_event, request) => svc.arm(request));
+  // The window that chose the operation approves what it spends, in its
+  // approvals panel.
+  ipcMain.handle(IPC.SWARM_SETUP_ARM, (event, request) =>
+    svc.arm(request, { sender: event.sender })
+  );
   // `{ dismiss: true }`: the screen is leaving a finished result it showed,
   // which another window may still have up (dismiss() above).
   ipcMain.handle(IPC.SWARM_SETUP_CANCEL, (event, opId, options) => {

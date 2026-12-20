@@ -138,6 +138,8 @@ function setup({
   api = createApi(),
   getWalletTxCount,
   startedAt = null,
+  // The approvals panel: approves every purchase unless a test says otherwise.
+  askSpend = jest.fn(async () => ({ approved: true })),
 } = {}) {
   const node = { status, error, registryMode, startedAt };
   const published = [];
@@ -153,8 +155,9 @@ function setup({
     getNodeStartedAt: () => node.startedAt,
     publish: (state) => published.push(state),
     now: () => Date.now(),
+    askSpend,
   });
-  return { service, api, node, published, restartNode, getTransactionStatus };
+  return { service, api, node, published, restartNode, getTransactionStatus, askSpend };
 }
 
 // Let every pending promise chain settle without moving the clock.
@@ -213,6 +216,8 @@ describe('pure helpers', () => {
       send: { wei: '450000000000000000', display: '0.45' },
       price: { wei: '450000000000000000', display: '0.45' },
       depositXbzz: '0.001',
+      planCostPlur: '68866000000000',
+      depositPlur: '10000000000000',
       sufficientFunds: false,
     });
     expect(normalizeQuote(quoteBody({ settlementDepositPlur: '0' }), 'buy').depositXbzz).toBeNull();
@@ -1055,11 +1060,15 @@ describe('publish readiness', () => {
 
 describe('the armed purchase', () => {
   test('waits for the payment, then buys exactly once with the quoted amount', async () => {
-    const { service, api } = setup();
+    const { service, api, askSpend } = setup();
     expect(service.arm({ kind: 'buy', planId: 'starter' })).toMatchObject({ ok: true });
     await settle();
 
     expect(api.getStorageQuote).toHaveBeenCalledWith({ depth: 20, days: 30 });
+    // The first price asks the approvals panel; approved, main quotes again
+    // at once, since the price may have aged while the user read it.
+    expect(askSpend).toHaveBeenCalledTimes(1);
+    expect(api.getStorageQuote).toHaveBeenCalledTimes(2);
     expect(service.getState().operation).toMatchObject({
       phase: 'awaiting-funds',
       quote: { send: { display: '0.45' }, walletAddress: WALLET },
@@ -1068,14 +1077,16 @@ describe('the armed purchase', () => {
 
     // Still short on the next quote: nothing is bought.
     await jest.advanceTimersByTimeAsync(REQUOTE_MS);
-    expect(api.getStorageQuote).toHaveBeenCalledTimes(2);
+    expect(api.getStorageQuote).toHaveBeenCalledTimes(3);
     expect(api.buyStorage).not.toHaveBeenCalled();
 
-    // The payment lands.
+    // The payment lands, at a higher per-chunk price than the one approved:
+    // asked again, then bought at it.
     api.getStorageQuote.mockResolvedValue(ok(funded({ amountPerChunk: '70000000' })));
     api.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_A, usable: true }] }));
     await jest.advanceTimersByTimeAsync(REQUOTE_MS);
 
+    expect(askSpend).toHaveBeenCalledTimes(2);
     expect(api.buyStorage).toHaveBeenCalledTimes(1);
     expect(api.buyStorage).toHaveBeenCalledWith({
       depth: 20,
@@ -1092,7 +1103,7 @@ describe('the armed purchase', () => {
     // Done means done: no more quotes, no second buy.
     await jest.advanceTimersByTimeAsync(REQUOTE_MS * 5);
     expect(api.buyStorage).toHaveBeenCalledTimes(1);
-    expect(api.getStorageQuote).toHaveBeenCalledTimes(3);
+    expect(api.getStorageQuote).toHaveBeenCalledTimes(5);
   });
 
   test('buys at once when the node already holds enough', async () => {
@@ -1125,7 +1136,8 @@ describe('the armed purchase', () => {
     expect(service.arm({ kind: 'buy', planId: 'starter' })).toMatchObject({ ok: false });
     expect(service.cancel()).toMatchObject({ ok: false });
     expect(service.getState().canRestart).toBe(false);
-    expect(api.getStorageQuote).toHaveBeenCalledTimes(1);
+    // The price the panel approved, and the one main took right after.
+    expect(api.getStorageQuote).toHaveBeenCalledTimes(2);
     expect(api.buyStorage).toHaveBeenCalledTimes(1);
 
     finishBuy(ok({ batchID: BATCH_A }, 201));
@@ -1179,7 +1191,8 @@ describe('the armed purchase', () => {
     });
 
     await jest.advanceTimersByTimeAsync(REQUOTE_MS);
-    expect(api.getStorageQuote).toHaveBeenCalledTimes(2);
+    // The approved price, the one right after it, and the one after the 409.
+    expect(api.getStorageQuote).toHaveBeenCalledTimes(3);
     expect(api.buyStorage).toHaveBeenCalledTimes(2);
     expect(service.getState().operation.phase).toBe('done');
   });
@@ -1205,7 +1218,10 @@ describe('the armed purchase', () => {
 
   test('a funds race sends it back to waiting for payment with the node’s message', async () => {
     const { service, api } = setup();
+    // Funded for the approved price and for the one right after it, which
+    // buys; short once the race is lost.
     api.getStorageQuote
+      .mockResolvedValueOnce(ok(funded()))
       .mockResolvedValueOnce(ok(funded()))
       .mockResolvedValue(ok(quoteBody({ xdaiToSendWei: '120000000000000000' })));
     api.buyStorage.mockResolvedValue(
@@ -1379,7 +1395,8 @@ describe('the armed purchase', () => {
     expect(service.cancel()).toMatchObject({ ok: true });
     expect(service.getState().operation).toBeNull();
     await jest.advanceTimersByTimeAsync(REQUOTE_MS * 5);
-    expect(api.getStorageQuote).toHaveBeenCalledTimes(1);
+    // The approved price and the one right after it, nothing since.
+    expect(api.getStorageQuote).toHaveBeenCalledTimes(2);
   });
 
   test('a cancel naming another operation leaves the current one alone', async () => {
@@ -1867,7 +1884,8 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
       phase: 'done',
       result: { batchId: BATCH_A },
     });
-    expect(api.getStorageQuote).toHaveBeenCalledTimes(1);
+    // The approved price and the one right after it: the retry writes the same.
+    expect(api.getStorageQuote).toHaveBeenCalledTimes(2);
   });
 
   test('when the connection keeps dropping before paying, it stops and says the funds are safe', async () => {
@@ -2855,5 +2873,299 @@ describe('registerPublishSetupIpc', () => {
     // Watching again after the window went away registers a new cleanup.
     await mockIpcHandlers.get('swarm:setup-watch')({ sender }, 'node-card', true);
     expect(sender.once).toHaveBeenCalledTimes(2);
+  });
+});
+
+// The sidebar only chooses a purchase: the node wallet pays once the user
+// approves it in the approvals panel of the window that chose it
+// (wallet-approvals.js `confirmStorage`), from main's own record of it.
+describe("the approvals panel approves what the node's wallet spends", () => {
+  const CHROME = { id: 501 };
+  const { usableBytesForDepth } = jest.requireActual('./batch-sizes');
+
+  // An approvals panel that answers when the test says.
+  function deferredPanel() {
+    const asks = [];
+    const askSpend = jest.fn(
+      (request) =>
+        new Promise((resolve) => {
+          asks.push({ request, resolve });
+        })
+    );
+    return { askSpend, asks };
+  }
+
+  test("nothing is quoted again or written while it asks, and its view is main's record of the purchase", async () => {
+    const panel = deferredPanel();
+    const { service, api } = setup({ askSpend: panel.askSpend });
+    listBoughtBatchAsUsable(api);
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+
+    expect(service.getState().operation.phase).toBe('approving');
+    expect(panel.asks).toHaveLength(1);
+    const { request } = panel.asks[0];
+    expect(request).toEqual({
+      sender: CHROME,
+      signal: expect.any(AbortSignal),
+      action: 'buy',
+      wallet: WALLET,
+      chainId: 100,
+      // xdaiRequiredWei (the swap and the gas reserve), up to the cent.
+      cost: '450000000000000000',
+      feeIncluded: true,
+      toSend: null,
+      price: '68866000000000',
+      deposit: '10000000000000',
+      size: usableBytesForDepth(20),
+      days: 30,
+      immutable: true,
+      batch: null,
+    });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 5);
+    expect(api.getStorageQuote).toHaveBeenCalledTimes(1);
+    expect(api.buyStorage).not.toHaveBeenCalled();
+
+    panel.asks[0].resolve({ approved: true });
+    await settle();
+    expect(api.getStorageQuote).toHaveBeenCalledTimes(2);
+    expect(api.buyStorage).toHaveBeenCalledTimes(1);
+    expect(service.getState().operation.phase).toBe('done');
+    expect(panel.asks).toHaveLength(1);
+  });
+
+  test('asked on the first price even before the funds are there, with what is still to send', async () => {
+    const panel = deferredPanel();
+    const { service, api } = setup({ askSpend: panel.askSpend });
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(panel.asks[0].request).toMatchObject({
+      toSend: '447000000000000000',
+      cost: '450000000000000000',
+    });
+    panel.asks[0].resolve({ approved: true });
+    await settle();
+    expect(service.getState().operation.phase).toBe('awaiting-funds');
+
+    // The payment lands at the price approved: no second ask, bought once.
+    listBoughtBatchAsUsable(api);
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(panel.asks).toHaveLength(1);
+    expect(api.buyStorage).toHaveBeenCalledTimes(1);
+  });
+
+  test('rejected in the panel: the operation is dropped, nothing is spent and nothing is quoted again', async () => {
+    const { service, api } = setup({
+      askSpend: jest.fn(async () => ({ approved: false, code: 'USER_REJECTED' })),
+    });
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(service.getState().operation).toBeNull();
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 5);
+    expect(api.getStorageQuote).toHaveBeenCalledTimes(1);
+    expect(api.buyStorage).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [{ approved: false, code: 'NO_WINDOW' }, 'The window you chose this purchase in has closed'],
+    [
+      { approved: false, code: 'LIMIT_EXCEEDED' },
+      'Too many approvals are waiting in the approvals panel',
+    ],
+    [new Error('panel gone'), 'Freedom could not ask you to approve this purchase'],
+  ])('no approval to be had (%p): the operation fails, nothing spent', async (answer, message) => {
+    const askSpend = jest.fn(async () => {
+      if (answer instanceof Error) throw answer;
+      return answer;
+    });
+    const { service, api } = setup({ askSpend });
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    service.arm({ kind: 'buy', planId: 'starter' });
+    await settle();
+    expect(service.getState().operation).toMatchObject({
+      phase: 'failed',
+      error: expect.stringContaining(message),
+    });
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS * 5);
+    expect(api.buyStorage).not.toHaveBeenCalled();
+  });
+
+  test('a price above the approved one asks again; rejected, nothing is bought; one at or below it buys without asking', async () => {
+    const panel = deferredPanel();
+    const { service, api } = setup({ askSpend: panel.askSpend });
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    panel.asks[0].resolve({ approved: true });
+    await settle();
+    expect(service.getState().operation.phase).toBe('awaiting-funds');
+
+    // Funded, but the xDAI it takes rose past the approval.
+    api.getStorageQuote.mockResolvedValue(ok(funded({ xdaiRequiredWei: '460000000000000000' })));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(panel.asks).toHaveLength(2);
+    expect(panel.asks[1].request.cost).toBe('460000000000000000');
+    expect(api.buyStorage).not.toHaveBeenCalled();
+    panel.asks[1].resolve({ approved: false, code: 'USER_REJECTED' });
+    await settle();
+    expect(service.getState().operation).toBeNull();
+    expect(api.buyStorage).not.toHaveBeenCalled();
+
+    // A storage price (xBZZ) above the approval asks too, even with the
+    // same xDAI; a lower price after the approval buys at once.
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    await settle();
+    panel.asks[2].resolve({ approved: true });
+    api.getStorageQuote.mockResolvedValue(ok(funded({ planCostPlur: '70000000000000' })));
+    await settle();
+    expect(panel.asks).toHaveLength(4);
+    expect(api.buyStorage).not.toHaveBeenCalled();
+    listBoughtBatchAsUsable(api);
+    api.getStorageQuote.mockResolvedValue(
+      ok(funded({ xdaiRequiredWei: '440000000000000000', planCostPlur: '60000000000000' }))
+    );
+    panel.asks[3].resolve({ approved: true });
+    await settle();
+    expect(panel.asks).toHaveLength(4);
+    expect(api.buyStorage).toHaveBeenCalledTimes(1);
+  });
+
+  test("its window closed after the approval, a higher price can't be approved: it fails, nothing bought", async () => {
+    let answers = [{ approved: true }, { approved: false, code: 'NO_WINDOW' }];
+    const { service, api } = setup({ askSpend: jest.fn(async () => answers.shift()) });
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    api.getStorageQuote.mockResolvedValue(ok(funded({ xdaiRequiredWei: '460000000000000000' })));
+    await jest.advanceTimersByTimeAsync(REQUOTE_MS);
+    expect(service.getState().operation).toMatchObject({
+      phase: 'failed',
+      error: expect.stringContaining('The price went up'),
+    });
+    expect(api.buyStorage).not.toHaveBeenCalled();
+    answers = [];
+  });
+
+  test('a cancel, or another purchase chosen, withdraws the open ask; a late approval then spends nothing', async () => {
+    const panel = deferredPanel();
+    const { service, api } = setup({ askSpend: panel.askSpend });
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    const first = panel.asks[0];
+    expect(service.cancel()).toMatchObject({ ok: true, state: { operation: null } });
+    expect(first.request.signal.aborted).toBe(true);
+    first.resolve({ approved: true });
+    await settle();
+    expect(api.buyStorage).not.toHaveBeenCalled();
+    expect(service.getState().operation).toBeNull();
+
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    const second = panel.asks[1];
+    service.arm({ kind: 'buy', planId: 'plus' }, { sender: CHROME });
+    expect(second.request.signal.aborted).toBe(true);
+    second.resolve({ approved: true });
+    await settle();
+    expect(api.buyStorage).not.toHaveBeenCalled();
+    expect(service.getState().operation).toMatchObject({
+      phase: 'approving',
+      request: { planId: 'plus' },
+    });
+
+    service.dispose();
+    expect(panel.asks[2].request.signal.aborted).toBe(true);
+  });
+
+  test('an extension and a deposit show what they buy, and what they cost', async () => {
+    const asked = [];
+    const askSpend = jest.fn(async (request) => {
+      asked.push(request);
+      return { approved: false, code: 'USER_REJECTED' };
+    });
+    const { service, api } = setup({ askSpend });
+    api.getStorageQuote.mockResolvedValue(
+      ok(funded({ depth: 22, days: 90, settlementDepositPlur: '0' }))
+    );
+    service.arm({ kind: 'extend', batchId: BATCH_A, days: 90, depth: 22 }, { sender: CHROME });
+    await settle();
+    expect(asked[0]).toMatchObject({
+      action: 'extend',
+      batch: BATCH_A,
+      days: 90,
+      size: usableBytesForDepth(22),
+      immutable: null,
+      price: '68866000000000',
+      deposit: null,
+      cost: '450000000000000000',
+    });
+
+    // Only longer: no new size.
+    service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(asked[1]).toMatchObject({ action: 'extend', days: 30, size: null });
+
+    // Topped up to the node's target: the shortfall, no storage price.
+    api.getSettlementDeposit.mockResolvedValue(ok(depositBody()));
+    service.arm({ kind: 'deposit' }, { sender: CHROME });
+    await settle();
+    expect(asked[2]).toMatchObject({
+      action: 'deposit',
+      price: null,
+      deposit: '10000000000000',
+      cost: '20000000000000000',
+      feeIncluded: true,
+      toSend: '15700000000000000',
+      size: null,
+      days: null,
+      batch: null,
+    });
+    expect(api.extendStorage).not.toHaveBeenCalled();
+    expect(api.topUpSettlementDeposit).not.toHaveBeenCalled();
+  });
+
+  test('a chosen amount: its capped swap, or on a node without the cap, the wallet balance the screen showed', async () => {
+    const AMOUNT = '1000000000000000';
+    const asked = [];
+    const askSpend = jest.fn(async (request) => {
+      asked.push(request);
+      return { approved: false, code: 'USER_REJECTED' };
+    });
+    const { service, api } = setup({ askSpend });
+    api.getNode.mockResolvedValue(
+      ok({ beeMode: 'light', settlement: { supported: true, swapSwitch: true } })
+    );
+    api.getSettlementDeposit.mockResolvedValue(
+      ok(depositBody({ needsTopUp: false, walletXdaiWei: '0' }))
+    );
+    service.arm({ kind: 'deposit', amountPlur: AMOUNT }, { sender: CHROME });
+    await settle();
+    expect(asked[0]).toMatchObject({
+      action: 'deposit',
+      deposit: AMOUNT,
+      cost: '700000000000000',
+      feeIncluded: false,
+      wallet: WALLET,
+    });
+
+    const { swapInputWei: _cap, ...uncapped } = depositBody({
+      needsTopUp: false,
+      walletXdaiWei: '90000000000000000',
+    });
+    api.getSettlementDeposit.mockResolvedValue(ok(uncapped));
+    service.arm(
+      { kind: 'deposit', amountPlur: AMOUNT, walletXdaiWei: '100000000000000000' },
+      { sender: CHROME }
+    );
+    await settle();
+    expect(asked[1]).toMatchObject({
+      action: 'deposit',
+      deposit: AMOUNT,
+      cost: '100000000000000000',
+      feeIncluded: true,
+    });
+    expect(api.topUpSettlementDeposit).not.toHaveBeenCalled();
   });
 });
