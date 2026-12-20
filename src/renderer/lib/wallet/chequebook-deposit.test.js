@@ -1,7 +1,9 @@
 /**
- * The chequebook deposit screen: it never presents an old balance as current
- * (Codex, round 12 on #1565). It waits for its own fresh read, and a balance
- * whose later read failed is shown as last known, with no top-up offered.
+ * The chequebook deposit screen never presents an old balance as current
+ * (Codex, rounds 12 and 13 on #1565 and #1568). It waits for its own fresh
+ * read; a balance whose later read failed is shown as last known, and a
+ * top-up whose transfer may still land holds back another, all with no
+ * Top Up offered.
  */
 
 class FakeClassList {
@@ -50,19 +52,40 @@ class FakeElement {
   setAttribute() {}
 }
 
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
 const BOOK = '0x' + 'ab'.repeat(20);
+const READ_AT = new Date(2026, 11, 20, 14, 5).getTime();
+const book = (deposit, needsTopUp) => ({
+  address: BOOK,
+  deposit,
+  target: '0.001',
+  needsTopUp,
+  managed: true,
+});
 const account = (overrides = {}) => ({
   storage: 'available',
   walletAddress: '0x' + '22'.repeat(20),
   xdai: '0.5',
   xdaiWei: '500000000000000000',
-  chequebook: { address: BOOK, deposit: '0', target: '0.001', needsTopUp: true, managed: true },
-  readAt: new Date(2026, 11, 20, 14, 5).getTime(),
+  chequebook: book('0', true),
+  readAt: READ_AT,
   stale: false,
   ...overrides,
 });
+const state = (overrides = {}) => ({
+  canBuy: true,
+  accountError: false,
+  pendingDeposit: null,
+  account: account(),
+  ...overrides,
+});
 
-async function load({ snapshot, fresh }) {
+/**
+ * The screen with its main-process side faked: every fresh watch waits for
+ * the test (`answers`), and the credit lookup answers `depositAmount`.
+ */
+async function load({ depositAmount = false, credit } = {}) {
   jest.resetModules();
   const elements = {};
   global.document = {
@@ -70,17 +93,19 @@ async function load({ snapshot, fresh }) {
       (elements[id] ||= new FakeElement(id === 'sidebar-chequebook-deposit' ? ['hidden'] : [])),
     createElement: () => new FakeElement(),
   };
-  let answerState;
+  const answers = [];
   global.window = {
     publishSetup: {
       onState: jest.fn(),
       watch: jest.fn((surface, on, opts) =>
-        opts?.fresh ? new Promise((resolve) => (answerState = resolve)) : Promise.resolve()
+        opts?.fresh ? new Promise((resolve) => answers.push(resolve)) : Promise.resolve()
       ),
       getState: jest.fn().mockResolvedValue(null),
       arm: jest.fn(),
     },
-    browsingCredit: { getState: jest.fn().mockResolvedValue({ depositAmount: false }) },
+    browsingCredit: {
+      getState: jest.fn(() => credit ?? Promise.resolve({ depositAmount })),
+    },
   };
   jest.doMock('./wallet-state.js', () => ({
     walletState: { identityView: new FakeElement() },
@@ -90,72 +115,110 @@ async function load({ snapshot, fresh }) {
   jest.doMock('./publish-setup.js', () => ({ openPublishSetup: jest.fn() }));
   const mod = await import('./chequebook-deposit.js');
   mod.initChequebookDeposit();
-  // The push subscription delivered an old snapshot before the screen opened.
   const push = window.publishSetup.onState.mock.calls[0][0];
-  push({ canBuy: true, account: snapshot });
-  const opening = mod.openChequebookDeposit();
-  return {
-    elements,
-    push,
-    answer: async () => {
-      answerState(fresh === undefined ? null : { canBuy: true, account: fresh });
-      await opening;
-    },
-  };
+  const text = () => elements['chequebook-deposit-text'].textContent;
+  const balance = () => elements['chequebook-current-bzz'].textContent;
+  const topUpOffered = () => !elements['chequebook-deposit-btn'].classList.contains('hidden');
+  return { mod, elements, push, answers, text, balance, topUpOffered };
 }
 
 test('the balance waits for the fresh read: an old snapshot is never shown as current', async () => {
-  const { elements, answer } = await load({
-    snapshot: account(),
-    fresh: account({
-      chequebook: {
-        address: BOOK,
-        deposit: '0.1',
-        target: '0.001',
-        needsTopUp: false,
-        managed: true,
-      },
-    }),
-  });
-  // Before the fresh read answers: no balance, no top-up.
-  expect(elements['chequebook-current-bzz'].textContent).toBe('--');
-  expect(elements['chequebook-deposit-text'].textContent).toBe('Checking the deposit…');
-  await answer();
-  expect(elements['chequebook-current-bzz'].textContent).toBe('0.1 xBZZ');
-  expect(elements['chequebook-deposit-btn'].classList.contains('hidden')).toBe(true);
+  const screen = await load();
+  // The push subscription delivered an old snapshot before the screen opened.
+  screen.push(state());
+  const opening = screen.mod.openChequebookDeposit();
+  expect(screen.balance()).toBe('--');
+  expect(screen.text()).toBe('Checking the deposit…');
+  expect(screen.topUpOffered()).toBe(false);
+  screen.answers[0](state({ account: account({ chequebook: book('0.1', false) }) }));
+  await opening;
+  expect(screen.balance()).toBe('0.1 xBZZ');
+  expect(screen.topUpOffered()).toBe(false);
 });
 
 test('a fresh read that never answered leaves the pushed balance as last known, until a good read arrives', async () => {
-  const { elements, answer, push } = await load({ snapshot: account(), fresh: undefined });
-  await answer();
-  expect(elements['chequebook-deposit-text'].textContent).toMatch(
-    /couldn't read the deposit just now/
+  const screen = await load();
+  screen.push(state());
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](null);
+  await opening;
+  expect(screen.text()).toMatch(
+    /^Freedom couldn't read the deposit just now\. The balance shown is from 14:05/
   );
-  expect(elements['chequebook-deposit-btn'].classList.contains('hidden')).toBe(true);
+  expect(screen.topUpOffered()).toBe(false);
   // The watch's next poll reads the node: the screen shows it as current.
-  push({
-    canBuy: true,
-    account: account({
-      readAt: Date.now() + 1000,
-      chequebook: {
-        address: BOOK,
-        deposit: '0.1',
-        target: '0.001',
-        needsTopUp: false,
-        managed: true,
-      },
-    }),
-  });
-  expect(elements['chequebook-current-bzz'].textContent).toBe('0.1 xBZZ');
-  expect(elements['chequebook-deposit-text'].textContent).not.toMatch(/couldn't read/);
+  screen.push(
+    state({ account: account({ readAt: Date.now() + 1000, chequebook: book('0.1', false) }) })
+  );
+  expect(screen.balance()).toBe('0.1 xBZZ');
+  expect(screen.text()).not.toMatch(/couldn't read/);
 });
 
 test('a refresh that failed shows the balance as last known, with its time, and offers no top-up', async () => {
-  const { elements, answer } = await load({ snapshot: account(), fresh: account({ stale: true }) });
-  await answer();
-  expect(elements['chequebook-current-bzz'].textContent).toBe('0 xBZZ');
-  expect(elements['chequebook-deposit-text'].textContent).toMatch(
-    /couldn't read the deposit just now, so the balance shown is from 14:05 and may be out of date/
+  const screen = await load();
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](state({ accountError: true, account: account({ stale: true }) }));
+  await opening;
+  expect(screen.balance()).toBe('0 xBZZ');
+  expect(screen.text()).toMatch(
+    /couldn't read the deposit just now\. The balance shown is from 14:05 and may be out of date/
   );
-  expect(elements['chequebook-deposit-btn'].classList.contains('hidden')).toBe(true);
+  expect(screen.topUpOffered()).toBe(false);
+});
+
+test('a first read that failed, with nothing read before, says so instead of "checking" forever', async () => {
+  const screen = await load();
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](state({ accountError: true, account: null }));
+  await opening;
+  expect(screen.text()).toMatch(/^Freedom couldn't read the deposit just now\./);
+  expect(screen.topUpOffered()).toBe(false);
+});
+
+test('a top-up that may still land holds back another, even after a fresh zero, until the balance shows it (round 13)', async () => {
+  const screen = await load({ depositAmount: true });
+  const opening = screen.mod.openChequebookDeposit();
+  // A successful read at the latest block can still show zero.
+  screen.answers[0](state({ pendingDeposit: { amount: '0.1', since: READ_AT } }));
+  await opening;
+  expect(screen.balance()).toBe('0 xBZZ');
+  expect(screen.text()).toMatch(
+    /^Your last top-up of 0\.1 xBZZ may still be on its way, so the balance shown \(read at 14:05\) may not include it yet\./
+  );
+  expect(screen.topUpOffered()).toBe(false);
+  expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
+  // It landed: main settles it on a read of the same chequebook.
+  screen.push(state({ account: account({ chequebook: book('0.1', false) }) }));
+  expect(screen.balance()).toBe('0.1 xBZZ');
+  expect(screen.text()).not.toMatch(/on its way/);
+  expect(screen.topUpOffered()).toBe(true);
+  expect(screen.elements['chequebook-deposit-btn'].textContent).toBe('Top Up 0.1 xBZZ');
+});
+
+test("an earlier opening's answer never paints a later one", async () => {
+  const screen = await load();
+  const first = screen.mod.openChequebookDeposit();
+  screen.mod.closeChequebookDeposit();
+  const second = screen.mod.openChequebookDeposit();
+  // The first opening's answer arrives while the second still waits.
+  screen.answers[0](state());
+  await first;
+  expect(screen.balance()).toBe('--');
+  expect(screen.text()).toBe('Checking the deposit…');
+  screen.answers[1](state({ account: account({ chequebook: book('0.1', false) }) }));
+  await second;
+  expect(screen.balance()).toBe('0.1 xBZZ');
+});
+
+test('a slow credit lookup lets no fresh answer overwrite a newer push', async () => {
+  let answerCredit;
+  const screen = await load({ credit: new Promise((resolve) => (answerCredit = resolve)) });
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](state({ account: account({ chequebook: book('0.1', false) }) }));
+  await flush();
+  expect(screen.balance()).toBe('0.1 xBZZ');
+  screen.push(state({ account: account({ chequebook: book('0.2', false) }) }));
+  answerCredit({ depositAmount: false });
+  await opening;
+  expect(screen.balance()).toBe('0.2 xBZZ');
 });

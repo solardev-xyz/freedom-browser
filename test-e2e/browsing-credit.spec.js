@@ -587,8 +587,11 @@ async function wireRealServices(electronApp) {
       await setup.ensureFresh(0);
       return setup.getState();
     });
+    // As main's handler: a fresh watch answers after the account was read again.
     replace('swarm:setup-watch', async (_e, surface, on, opts) => {
-      await setup.watch(`fake:${surface}`, on === true, { fresh: on === true && opts?.fresh === true });
+      const fresh = on === true && opts?.fresh === true;
+      const watched = setup.watch(`fake:${surface}`, on === true, { fresh });
+      if (fresh) await watched;
       return setup.getState();
     });
     // The window that chose it approves what it spends, in its approvals panel.

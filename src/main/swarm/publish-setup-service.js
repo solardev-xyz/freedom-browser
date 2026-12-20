@@ -223,6 +223,10 @@ const SETTLEMENT_GRACE_MS = 120_000;
 // How long before a top-up was chosen a refill of Ant's own may still be on
 // its way (its receipt wait), and so explain the deposit's growth.
 const RECENT_REFILL_MS = 10 * 60_000;
+// How long a top-up whose transfer may still be pending holds back the
+// deposit screen's Top Up: Gnosis Chain mines a sent transfer within
+// seconds, so one not seen by then most likely never went out.
+const PENDING_DEPOSIT_MS = 15 * 60_000;
 const MAX_TRANSIENT_RETRIES = 2;
 
 // antd names the funding step that failed, then why: `<step>: <cause>`
@@ -291,7 +295,10 @@ const SWAP_STEPS = Object.freeze(['prepare swap', 'swap xDAI for xBZZ']);
  *     waiting for it to be mined; it too may still go through.
  *   - `failed`: anything else, such as a revert, a refused send (`rpc: rpc:
  *     insufficient funds`, `nonce too low`) or a receipt without a batch.
- *     Its reason is shown, as before #992.
+ *     Its reason is shown, as before #992. On an external node, and for a
+ *     top-up whose transfer the bridge let out, the write's handler counts
+ *     such a failure at or after a payment step as `unmined` instead, unless
+ *     it was mined and failed or the send was refused.
  */
 // antd sent the transaction but cannot say it was mined (ant-chain's
 // TxError): it may still go through.
@@ -311,14 +318,9 @@ const SENT_NOT_CONFIRMED = Object.freeze([
   /, not the signed transaction 0x[0-9a-f]+$/i,
 ]);
 
-function classifyChainFailure(res, kind) {
-  if (res?.status !== 502 || typeof res.message !== 'string') return 'failed';
-  const { message } = res;
-  // Mined and failed: nothing it would have done happened. Since Ant v0.5.81
-  // (freedom-hq/ant#364) a receipt that used its whole gas limit reads
-  // "transaction ran out of gas: …", and one within 1/64 of it "transaction
-  // reverted after using …".
-  if (/transaction (?:reverted|ran out of gas)\b/i.test(message)) return 'failed';
+// Where a write failed: its step (the inner one, for a wrapped step), the
+// cause, and whether that step comes before anything that moves value.
+function failedStep(message, kind) {
   const split = message.indexOf(': ');
   let step = split === -1 ? message : message.slice(0, split);
   let cause = split === -1 ? '' : message.slice(split + 2);
@@ -329,8 +331,20 @@ function classifyChainFailure(res, kind) {
     step = inner === -1 ? cause : cause.slice(0, inner);
     cause = inner === -1 ? '' : cause.slice(inner + 2);
   }
+  return { step, cause, early: Boolean(beforePayment?.includes(step)) };
+}
+
+function classifyChainFailure(res, kind) {
+  if (res?.status !== 502 || typeof res.message !== 'string') return 'failed';
+  const { message } = res;
+  // Mined and failed: nothing it would have done happened. Since Ant v0.5.81
+  // (freedom-hq/ant#364) a receipt that used its whole gas limit reads
+  // "transaction ran out of gas: …", and one within 1/64 of it "transaction
+  // reverted after using …".
+  if (/transaction (?:reverted|ran out of gas)\b/i.test(message)) return 'failed';
+  const { step, cause, early } = failedStep(message, kind);
   const dropped = /^(?:rpc: )?http: /.test(cause);
-  if (beforePayment?.includes(step)) return dropped ? 'retry' : 'failed';
+  if (early) return dropped ? 'retry' : 'failed';
   const unmined = SENT_NOT_CONFIRMED.some((re) => re.test(cause));
   if (!dropped && !unmined) return 'failed';
   if (SWAP_STEPS.includes(step)) return 'swap';
@@ -343,6 +357,12 @@ function droppedBeforePaymentMessage(label) {
 
 function swapMayLandMessage(label) {
   return `${label} failed while your Swarm node was swapping xDAI for xBZZ, and the swap may still go through. Its xBZZ stays in your node wallet: wait a minute before you try again, and the node only swaps what is still missing.`;
+}
+
+// The swap failed on an external node in a way that doesn't say whether it
+// was sent: it may still land. Waiting is no proof, so the user checks.
+function swapUnclearMessage(label) {
+  return `${label} failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through. Before you try again, check whether the node wallet's xDAI went down or its xBZZ went up; any xBZZ it got stays in the node wallet.`;
 }
 
 function droppedAfterPaymentMessage(kind) {
@@ -759,6 +779,16 @@ function createPublishSetupService({
   let confirmTimer = null;
   let probeInflight = null;
   let accountInflight = null;
+  // Account reads in the order they were asked: an answer applies only if no
+  // newer read has answered, and none since a fresh read was asked
+  // (accountFloor): a slow read started before a payment landed can't show
+  // its old balance as current.
+  let accountSeq = 0;
+  let accountFloor = 0;
+  let accountApplied = 0;
+  // A top-up whose transfer may still be pending (it failed uncertain): its
+  // chequebook, wallet and amount, until a read of that chequebook shows it.
+  let pendingDeposit = null;
   let lastPublished = null;
   let disposed = false;
   // Whether the node wallet has sent a transaction, per node run.
@@ -806,6 +836,45 @@ function createPublishSetupService({
       result: op.result,
       fundingTx: op.fundingTx ? { ...op.fundingTx } : null,
     };
+  }
+
+  // A top-up whose transfer may still be pending, for the deposit screen:
+  // it offers no second top-up meanwhile. Gone once a read of the same
+  // wallet's chequebook shows it, or after PENDING_DEPOSIT_MS.
+  function publicPendingDeposit() {
+    if (pendingDeposit && now() - pendingDeposit.at > PENDING_DEPOSIT_MS) pendingDeposit = null;
+    if (!pendingDeposit) return null;
+    return {
+      amount: pendingDeposit.amountPlur === null ? null : formatUnits(pendingDeposit.amountPlur, 16),
+      since: pendingDeposit.at,
+    };
+  }
+
+  function notePendingDeposit(current) {
+    pendingDeposit = {
+      chequebook: current.chequebook ?? null,
+      wallet: current.approval?.wallet ?? null,
+      amountPlur: current.params.amountPlur ? BigInt(current.params.amountPlur) : null,
+      beforePlur: current.depositBefore ?? null,
+      at: now(),
+    };
+  }
+
+  // A read settles it only for the same wallet's same chequebook, grown by
+  // the amount (by anything, for a top-up to the target) since it was priced.
+  function settlePendingDeposit(data) {
+    if (!pendingDeposit) return;
+    const { chequebook, wallet, amountPlur, beforePlur } = pendingDeposit;
+    const sameBook =
+      chequebook !== null &&
+      wallet !== null &&
+      typeof data?.chequebook === 'string' &&
+      data.chequebook.toLowerCase() === chequebook &&
+      typeof data.walletAddress === 'string' &&
+      data.walletAddress.toLowerCase() === wallet;
+    const nowPlur = sameBook ? toBigInt(data.depositPlur) : null;
+    if (nowPlur === null || beforePlur === null) return;
+    if (nowPlur - beforePlur >= (amountPlur ?? 1n)) pendingDeposit = null;
   }
 
   function publicAccount(acc) {
@@ -1032,6 +1101,9 @@ function createPublishSetupService({
           }
         : { known: false, usable: 0, pending: 0, total: 0 },
       account: account ? publicAccount(account) : null,
+      // The last account read failed, with or without an older snapshot.
+      accountError: accountFailedAt !== null,
+      pendingDeposit: publicPendingDeposit(),
       canBuy: canBuy(),
       canRestart: mode !== 'reused' && mode !== 'disabled' && operation?.phase !== 'executing',
       operation: operation ? publicOperation(operation) : null,
@@ -1045,7 +1117,9 @@ function createPublishSetupService({
   function emit() {
     if (disposed) return;
     const state = getState();
-    const serialized = JSON.stringify(state);
+    // A read that only confirms the same account isn't news: its time rides
+    // along with the next change.
+    const serialized = JSON.stringify(state, (key, value) => (key === 'readAt' ? undefined : value));
     if (serialized === lastPublished) return;
     lastPublished = serialized;
     try {
@@ -1183,16 +1257,26 @@ function createPublishSetupService({
     };
   }
 
-  async function runAccount() {
+  // Superseded: a fresh read was asked after this one started, or a newer
+  // read has answered already.
+  function accountSuperseded(seq) {
+    return seq <= accountFloor || seq < accountApplied;
+  }
+
+  async function runAccount(seq) {
     if (node.status !== 'running') {
       account = null;
       return;
     }
-    const res = await api.getSettlementDeposit();
+    // When it was asked: the balance it answers is from then, not later.
     const at = now();
+    const res = await api.getSettlementDeposit();
+    if (accountSuperseded(seq)) return;
+    accountApplied = seq;
     accountFailedAt = null;
     if (res.ok && res.data) {
       account = accountFromDeposit(res.data, at);
+      settlePendingDeposit(res.data);
     } else if (antStorageApi.isStorageRouteMissing(res)) {
       account = await legacyAccount(at, 'missing');
     } else if (res.status === 501) {
@@ -1221,28 +1305,34 @@ function createPublishSetupService({
     return probeInflight;
   }
 
-  // fresh: a read that starts now, not one already under way (which may
-  // have started before a payment landed).
+  // fresh: a read that starts now; any read already under way (which may
+  // have started before a payment landed) no longer counts.
   function accountOnce({ fresh = false } = {}) {
-    if (fresh && accountInflight) return accountInflight.then(() => accountOnce());
-    if (!accountInflight) {
-      accountInflight = runAccount()
-        .catch((err) => {
-          accountFailedAt = now();
-          log.warn(`[PublishSetup] account probe failed: ${err.message}`);
-        })
-        .finally(() => {
-          accountInflight = null;
-        });
-    }
-    return accountInflight;
+    if (fresh) accountFloor = accountSeq;
+    else if (accountInflight) return accountInflight;
+    const seq = ++accountSeq;
+    const read = runAccount(seq)
+      .catch((err) => {
+        if (!accountSuperseded(seq)) accountFailedAt = now();
+        log.warn(`[PublishSetup] account probe failed: ${err.message}`);
+      })
+      .finally(() => {
+        if (accountInflight === read) accountInflight = null;
+      });
+    accountInflight = read;
+    return read;
   }
 
   async function refresh({ withAccount = false, freshAccount = false } = {}) {
     await probeOnce();
     if (withAccount && probe?.chainReady === true) await accountOnce({ fresh: freshAccount });
-    // Not read now (the chain isn't ready): what is kept is last known.
-    else if (withAccount && account) accountFailedAt = now();
+    else if (withAccount && (account || freshAccount)) {
+      // Not read now (the chain isn't ready): what is kept is last known,
+      // and a read already under way when a fresh one was asked no longer
+      // counts.
+      if (freshAccount) accountFloor = accountSeq;
+      accountFailedAt = now();
+    }
     emit();
   }
 
@@ -1448,6 +1538,7 @@ function createPublishSetupService({
     stopConfirmPoll();
     current.phase = 'done';
     current.result = result;
+    if (current.kind === 'deposit') pendingDeposit = null;
     current.notice = null;
     current.error = null;
     recordOutcome(current);
@@ -1512,7 +1603,7 @@ function createPublishSetupService({
     for (const id of [...settlements.keys()]) retireSettlement(id);
   }
 
-  function failOperation(current, message, { uncertain = false } = {}) {
+  function failOperation(current, message, { uncertain = false, depositPending = uncertain } = {}) {
     spendPolicy.close(current.id);
     clearQuoteTimer();
     stopTxPoll();
@@ -1521,6 +1612,7 @@ function createPublishSetupService({
     current.error = message;
     current.notice = null;
     current.uncertain = uncertain;
+    if (current.kind === 'deposit' && depositPending) notePendingDeposit(current);
     recordOutcome(current);
     emit();
     void refresh({ withAccount: true });
@@ -2023,36 +2115,21 @@ function createPublishSetupService({
     }
 
     let chainFailure = classifyChainFailure(res, current.kind);
-    // An external node's own chain errors: no bridge record here says what
-    // went out. An RPC error at a payment step, or at the deposit read that
-    // follows a transfer, proves nothing failed (the payment may have mined);
-    // only a mined failure or a send the RPC refused is definite.
+    // Placed by its step, whatever the cause: a failure at a step before
+    // anything that moves value is a plain one, said neutrally. At or after
+    // a payment, an error, an incomplete answer or a read that couldn't be
+    // decoded proves nothing failed (the payment may have mined): only a
+    // mined failure or a send the RPC refused is definite. That holds on an
+    // external node, where no bridge record says what went out, and for a
+    // top-up whose transfer the bundled node's bridge let out.
     const message = res.message || '';
-    const earlyRead = (STEPS_BEFORE_PAYMENT[current.kind] || []).some(
-      (step) =>
-        message.startsWith(`${step}: `) || message.startsWith(`deposit into chequebook: ${step}: `)
-    );
-    const ambiguous =
-      /(?:^|: )rpc: /.test(message) ||
-      // Incomplete answers from a read or receipt after a payment step.
-      /decode: ABI return shorter than word|storage purchase receipt had no batch/.test(message);
-    if (
-      chainFailure === 'failed' &&
-      node.registryMode !== 'bundled' &&
-      ambiguous &&
-      !/transaction (?:reverted|ran out of gas)\b/i.test(message) &&
-      !SEND_REFUSED.test(message)
-    ) {
-      if (earlyRead) {
-        // A read before any swap or transfer: nothing was spent; a plain
-        // failure, said neutrally.
-      } else if (
-        SWAP_STEPS.some(
-          (step) => message.startsWith(`${step}: `) || message.includes(`: ${step}: `)
-        )
-      ) {
-        chainFailure = 'swap';
-      } else {
+    const { step: failedAt, early } = failedStep(message, current.kind);
+    const definite = /transaction (?:reverted|ran out of gas)\b/i.test(message) || SEND_REFUSED.test(message);
+    const depositSent = current.kind === 'deposit' && (spendPolicy.spent?.(current.id)?.depositPlur ?? 0n) > 0n;
+    if (chainFailure === 'failed' && res.status === 502 && !early && !definite) {
+      if (SWAP_STEPS.includes(failedAt)) {
+        if (node.registryMode !== 'bundled') chainFailure = 'swap-unclear';
+      } else if (node.registryMode !== 'bundled' || depositSent) {
         chainFailure = 'unmined';
         current.ambiguousAnswer = true;
       }
@@ -2089,6 +2166,13 @@ function createPublishSetupService({
     if (chainFailure === 'swap') {
       log.warn(`[PublishSetup] ${label}: the swap may still be pending: ${res.message}`);
       failOperation(current, swapMayLandMessage(label));
+      return;
+    }
+    // Unknown, not failed: no second swap before the first is checked. No
+    // transfer came after it, so no top-up is pending.
+    if (chainFailure === 'swap-unclear') {
+      log.warn(`[PublishSetup] ${label}: the swap's outcome is unknown: ${res.message}`);
+      failOperation(current, swapUnclearMessage(label), { uncertain: true, depositPending: false });
       return;
     }
 
@@ -2688,6 +2772,7 @@ function registerPublishSetupIpc() {
   // A surface that shows chain-backed data (balances, the deposit) says when
   // it is on screen; the service polls only while at least one is.
   ipcMain.handle(IPC.SWARM_SETUP_WATCH, async (event, surface, on, opts) => {
+    const fresh = on === true && opts?.fresh === true;
     const sender = event.sender;
     const prefix = `${sender.id}:`;
     if (on === true && !watchedSenders.has(sender.id)) {
@@ -2697,10 +2782,10 @@ function registerPublishSetupIpc() {
         svc.unwatchPrefix(prefix);
       });
     }
-    // A fresh watch answers after the account was read again.
-    await svc.watch(`${prefix}${String(surface).slice(0, 64)}`, on === true, {
-      fresh: on === true && opts?.fresh === true,
-    });
+    // A fresh watch answers after the account was read again; any other
+    // answers at once.
+    const watched = svc.watch(`${prefix}${String(surface).slice(0, 64)}`, on === true, { fresh });
+    if (fresh) await watched;
     return svc.getState();
   });
 

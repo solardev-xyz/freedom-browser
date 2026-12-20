@@ -110,8 +110,11 @@ async function wireRealService(electronApp, { txCount = 7 } = {}) {
       await setup.ensureFresh(0);
       return setup.getState();
     });
-    replace('swarm:setup-watch', (_e, surface, on) => {
-      setup.watch(`fake:${surface}`, on === true);
+    // As main's handler: a fresh watch answers after the account was read again.
+    replace('swarm:setup-watch', async (_e, surface, on, opts) => {
+      const fresh = on === true && opts?.fresh === true;
+      const watched = setup.watch(`fake:${surface}`, on === true, { fresh });
+      if (fresh) await watched;
       return setup.getState();
     });
     replace('swarm:setup-get-plans', () => setup.getPlans());
