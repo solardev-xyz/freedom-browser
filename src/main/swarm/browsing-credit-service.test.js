@@ -299,6 +299,18 @@ function makeService(overrides = {}) {
 }
 
 describe('createBrowsingCreditService', () => {
+  test('turning paying on asks the panel when the running node is off, even with the setting still on (Codex on #1565)', async () => {
+    const confirmPayPeers = jest.fn(async () => ({ approved: false, code: 'USER_REJECTED' }));
+    const { svc, api } = makeService({ swapEnable: true, confirmPayPeers });
+    // The node reports its live switch off while the saved setting says on.
+    api.getNode.mockResolvedValue({ ok: true, status: 200, data: { beeMode: 'light', settlement: { supported: true, swapSwitch: true, swapEnabled: false, paying: false, chequebook: CHEQUEBOOK } } });
+    await svc.getState();
+    const result = await svc.setSwapEnable(true);
+    expect(confirmPayPeers).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    expect(api.setSwapEnabled).not.toHaveBeenCalled();
+  });
+
   test('the state says the weekly refill cap, or none', async () => {
     const none = makeService();
     expect((await none.svc.getState()).refillCap).toBeNull();

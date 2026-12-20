@@ -514,7 +514,11 @@ function createBrowsingCreditService({
     if (!isManaged()) {
       return { ok: false, error: 'Freedom does not manage this Swarm node.' };
     }
-    if (enabled && isSwapEnabled() === false) {
+    // Ask whenever paying would start again: the saved preference is off,
+    // or the running node is off (its live switch can differ from the
+    // setting: a timed-out flip, or one changed outside Freedom).
+    const liveOff = nodeStatus() === 'running' && nodeInfo?.settlement?.swapSwitch === true && nodeInfo.settlement.swapEnabled === false;
+    if (enabled && (isSwapEnabled() === false || liveOff)) {
       let answer = null;
       try {
         answer = await confirmPayPeers({ sender });
@@ -641,6 +645,11 @@ function registerBrowsingCreditIpc() {
   ipcMain.handle(IPC.SWARM_CREDIT_SET_SWAP_ENABLE, (event, enabled) => svc.setSwapEnable(enabled, { sender: event.sender }));
   // The cap on the node's own chequebook refills: raising it asks the panel.
   ipcMain.handle(IPC.SWARM_CREDIT_SET_REFILL_CAP, async (event, capPlur) => {
+    // The limit holds the bundled node at the chain bridge; an external or
+    // reused node's refills never pass it, so none is set while one runs.
+    if (!require('../ant-manager').isManagedAntNode()) {
+      return { ok: false, error: 'Automatic refills apply only to the Swarm node Freedom runs.', cap: null };
+    }
     const result = await require('./refill-cap').setRefillCap(
       { sender: event.sender, capPlur: capPlur ?? null },
       {

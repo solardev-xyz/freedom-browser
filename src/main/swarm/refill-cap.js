@@ -47,8 +47,11 @@ async function setRefillCap(
   } = {}
 ) {
   const current = readRefillCap({ loadSettings });
+  // A save that fails keeps the limit that is in force, and says so.
+  const saved = (patch) => saveSettings(patch) !== false;
+  const NOT_SAVED = { ok: false, error: "Freedom couldn't save the change. The limit you had is still in force.", cap: current };
   if (capPlur === null) {
-    saveSettings({ antRefillCap: null });
+    if (!saved({ antRefillCap: null })) return NOT_SAVED;
     return { ok: true, cap: null };
   }
   if (typeof capPlur !== 'string' || !CAP_CHOICES.includes(capPlur)) return { ok: false, error: 'Choose one of the limits offered.' };
@@ -57,7 +60,7 @@ async function setRefillCap(
     const answer = await confirm({ sender, action: 'refill-cap', capPlur, windowSeconds: WEEK_SECONDS, wallet: nodeWallet() });
     if (answer?.approved !== true) return { ok: false, error: answer?.code === 'USER_REJECTED' ? null : answer?.error || 'Not approved.' };
   }
-  saveSettings({ antRefillCap: next });
+  if (!saved({ antRefillCap: next })) return NOT_SAVED;
   return { ok: true, cap: next };
 }
 

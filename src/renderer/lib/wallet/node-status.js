@@ -88,6 +88,7 @@ export function initNodeStatus() {
     toggleHint: document.getElementById('swarm-credit-toggle-hint'),
     note: document.getElementById('swarm-credit-note'),
     refillCap: document.getElementById('swarm-credit-refill-cap'),
+    refillRow: document.getElementById('swarm-credit-refill-row'),
     refillStatus: document.getElementById('swarm-credit-refill-status'),
   };
 
@@ -374,6 +375,14 @@ async function handleRefillCapChange(value) {
 function renderRefillCap() {
   const select = creditEls.refillCap;
   if (!select) return;
+  // Only the bundled node's transactions pass Freedom's check: an external
+  // or reused node's refills are its own, so no limit is offered for it.
+  const managed = creditState?.support !== 'unmanaged';
+  creditEls.refillRow?.classList.toggle('hidden', !managed);
+  if (!managed) {
+    setLine(creditEls.refillStatus, null);
+    return;
+  }
   // A rejection in the panel puts it back where it was.
   select.value = creditState?.refillCap?.capPlur ?? '';
   select.disabled = refillInFlight || !window.browsingCredit?.setRefillCap;

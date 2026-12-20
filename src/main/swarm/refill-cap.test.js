@@ -43,3 +43,20 @@ test('setting or raising it asks the panel and saves only on its approval; lower
   expect(await setRefillCap({ sender, capPlur: '99999999999999999999' }, { ...s, confirm })).toMatchObject({ ok: false });
   expect(confirm).not.toHaveBeenCalled();
 });
+
+describe('a save that fails (Codex on #1565)', () => {
+  test('keeps the limit in force and says so, for a removal and for a new limit', async () => {
+    const { setRefillCap } = require('./refill-cap');
+    const settings = { antRefillCap: { capPlur: '100000000000000', windowSeconds: 604800 } };
+    const deps = {
+      loadSettings: () => settings,
+      saveSettings: () => false,
+      confirm: async () => ({ approved: true }),
+    };
+    const off = await setRefillCap({ sender: null, capPlur: null }, deps);
+    expect(off).toMatchObject({ ok: false, error: expect.stringContaining('still in force'), cap: { capPlur: 100000000000000n } });
+    expect(settings.antRefillCap.capPlur).toBe('100000000000000');
+    const raised = await setRefillCap({ sender: null, capPlur: '1000000000000000' }, deps);
+    expect(raised).toMatchObject({ ok: false, cap: { capPlur: 100000000000000n } });
+  });
+});
