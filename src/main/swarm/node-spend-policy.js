@@ -307,6 +307,11 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
         }
         break;
       case 'transfer': {
+        // A chosen-amount deposit is one transfer of exactly that amount; any
+        // other (Ant's own refill while the write waits for its lock) is not it.
+        if (op.exactDeposit && (what.bzzPlur !== op.depositPlur || op.spent.depositPlur > 0n)) {
+          return refuse('Not the deposit that was approved');
+        }
         if (what.bzzPlur > remaining('depositPlur')) return refuse('The deposit is above what was approved');
         const destination = op.chequebook
           ? what.recipient === op.chequebook
@@ -372,31 +377,27 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
   return { open, pause, close, screen, state };
 }
 
-const REFILLS_FILE = 'ant-refills.json';
-
 /**
- * The profile's record of Ant's refills (a JSON array), read and written
- * whole. `file` is its path, or a function answering it when first used.
+ * The refill record as the `antRefillLog` setting: in settings.json, which a
+ * profile move carries along. `load` answers null when the settings can't be
+ * read, and `save` false when they can't be written.
  */
-function createRefillFileStore(file) {
-  const fs = require('fs');
-  const where = () => (typeof file === 'function' ? file() : file);
+function createRefillSettingsStore({
+  loadSettings = () => require('../settings-store').loadSettings(),
+  saveSettings = (patch) => require('../settings-store').saveSettings(patch),
+} = {}) {
   return {
     load() {
       try {
-        return JSON.parse(fs.readFileSync(where(), 'utf8'));
-      } catch (err) {
-        // None yet is an empty record; one that can't be read is unknown.
-        return err?.code === 'ENOENT' ? [] : null;
+        const log = loadSettings()?.antRefillLog;
+        return Array.isArray(log) ? log : [];
+      } catch {
+        return null;
       }
     },
     save(entries) {
       try {
-        const target = where();
-        const temp = `${target}.tmp`;
-        fs.writeFileSync(temp, JSON.stringify(entries), { mode: 0o600 });
-        fs.renameSync(temp, target);
-        return true;
+        return saveSettings({ antRefillLog: entries }) !== false;
       } catch {
         return false;
       }
@@ -411,7 +412,9 @@ function getNodeSpendPolicy() {
   if (!shared) {
     shared = createNodeSpendPolicy({
       getRefillCap: () => require('./refill-cap').readRefillCap(),
-      refillStore: createRefillFileStore(() => require('../freedom-root').getFreedomDataPath(REFILLS_FILE)),
+      // In settings.json, which moves with the profile (a deferred move
+      // included), so the week's record goes wherever the profile does.
+      refillStore: createRefillSettingsStore(),
       ethCall: async (call) => {
         const { result } = await require('../networks/chain-data').request(100, 'eth_call', [call, 'latest']);
         return result;
@@ -421,4 +424,4 @@ function getNodeSpendPolicy() {
   return shared;
 }
 
-module.exports = { CONTRACTS, SELECTORS, MAX_FREE_FEE_WEI, classify, createNodeSpendPolicy, createRefillFileStore, getNodeSpendPolicy };
+module.exports = { CONTRACTS, SELECTORS, MAX_FREE_FEE_WEI, classify, createNodeSpendPolicy, createRefillSettingsStore, getNodeSpendPolicy };

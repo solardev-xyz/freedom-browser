@@ -3,7 +3,7 @@
 // tx.rs), screened against the user's approvals.
 
 const { Wallet, Interface } = require('ethers');
-const { CONTRACTS, MAX_FREE_FEE_WEI, classify, createNodeSpendPolicy, createRefillFileStore } = require('./node-spend-policy');
+const { CONTRACTS, MAX_FREE_FEE_WEI, classify, createNodeSpendPolicy, createRefillSettingsStore } = require('./node-spend-policy');
 
 const node = Wallet.createRandom();
 const other = Wallet.createRandom();
@@ -154,20 +154,47 @@ describe('the refill record kept with the profile (Codex on #1565)', () => {
     expect(await unwritable.screen(await tx.transfer(1n))).toEqual(refused("couldn't record"));
   });
 
-  test('the file store: none yet is an empty record, a corrupt one is unknown, a save round-trips', () => {
-    const fs = require('fs');
-    const os = require('os');
-    const path = require('path');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'refills-'));
-    const file = path.join(dir, 'ant-refills.json');
-    const store = createRefillFileStore(file);
-    expect(store.load()).toEqual([]);
-    expect(store.save([{ at: 5, plur: '7' }])).toBe(true);
+  test('the settings store: the record is the antRefillLog setting, which moves with the profile', () => {
+    let settings = { antRefillLog: [{ at: 5, plur: '7' }] };
+    const store = createRefillSettingsStore({
+      loadSettings: () => settings,
+      saveSettings: (patch) => {
+        settings = { ...settings, ...patch };
+        return true;
+      },
+    });
     expect(store.load()).toEqual([{ at: 5, plur: '7' }]);
-    fs.writeFileSync(file, '{not json');
-    expect(store.load()).toBeNull();
-    fs.rmSync(dir, { recursive: true, force: true });
+    expect(store.save([{ at: 9, plur: '1' }])).toBe(true);
+    expect(settings.antRefillLog).toEqual([{ at: 9, plur: '1' }]);
+    // Settings that can't be read are an unknown record; a save that fails says so.
+    expect(createRefillSettingsStore({ loadSettings: () => { throw new Error('unreadable'); } }).load()).toBeNull();
+    expect(createRefillSettingsStore({ loadSettings: () => ({}), saveSettings: () => false }).save([])).toBe(false);
   });
+
+  test('a profile moved between two launches keeps the week: the record travels in its settings', async () => {
+    let clock = 1_000 * DAY;
+    // The same settings object stands for settings.json before and after the move.
+    let settings = {};
+    const store = () =>
+      createRefillSettingsStore({ loadSettings: () => settings, saveSettings: (patch) => ((settings = { ...settings, ...patch }), true) });
+    const before = createNodeSpendPolicy({ getRefillCap: () => CAP, ethCall: factoryCall, now: () => clock, refillStore: store() });
+    expect(await before.screen(await tx.transfer(10n ** 13n))).toEqual(ok);
+    // The move copies settings.json as it is; the next launch reads it there.
+    settings = JSON.parse(JSON.stringify(settings));
+    clock += DAY;
+    const after = createNodeSpendPolicy({ getRefillCap: () => CAP, ethCall: factoryCall, now: () => clock, refillStore: store() });
+    expect(await after.screen(await tx.transfer(10n ** 13n))).toEqual(refused('refill cap'));
+  });
+
+  test('while a chosen-amount deposit writes, only its own transfer of exactly that amount counts: a startup refill is refused', async () => {
+    const policy = createNodeSpendPolicy({ ethCall: factoryCall });
+    policy.open(1, { ...buyBudget({ batch: null, storagePlur: 0n, swapXdaiWei: 0n, depositPlur: 10n ** 15n }), exactDeposit: true });
+    expect(await policy.screen(await tx.transfer(10n ** 13n))).toEqual(refused('Not the deposit that was approved'));
+    expect(policy.state()[0].spent.depositPlur).toBe(0n);
+    expect(await policy.screen(await tx.transfer(10n ** 15n))).toEqual(ok);
+    expect(await policy.screen(await tx.transfer(10n ** 15n))).toEqual(refused('Not the deposit that was approved'));
+  });
+
 });
 
 describe("a paused operation's budget is never Ant's to spend (Codex on #1565)", () => {

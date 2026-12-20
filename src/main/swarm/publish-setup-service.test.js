@@ -1111,7 +1111,7 @@ describe('the armed purchase', () => {
       immutable: true,
       // The quote's swap input caps the swap (freedom-hq/ant#332).
       maxXdaiWei: '432000000000000000',
-    });
+    }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(service.getState().operation).toMatchObject({
       phase: 'done',
       result: { batchId: BATCH_A },
@@ -1550,7 +1550,7 @@ describe('the armed purchase', () => {
       amountPerChunk: '70000000',
       immutable: true,
       maxXdaiWei: '432000000000000000',
-    });
+    }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 
   test('refuses a custom size or duration outside the picker (#1257)', () => {
@@ -1896,7 +1896,7 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
       amountPerChunk: '65676000',
       immutable: true,
       maxXdaiWei: '432000000000000000',
-    });
+    }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(service.getState().operation).toMatchObject({
       phase: 'done',
       result: { batchId: BATCH_A },
@@ -2276,7 +2276,7 @@ describe('extend and deposit', () => {
       depth: undefined,
       // A wallet already holding the xBZZ: a cap of 0 forbids a swap.
       maxXdaiWei: '0',
-    });
+    }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(service.getState().operation).toMatchObject({
       phase: 'done',
       result: { batchId: BATCH_A },
@@ -2291,7 +2291,7 @@ describe('extend and deposit', () => {
       amountPerChunk: '99',
       depth: 22,
       maxXdaiWei: '0',
-    });
+    }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 
   test('caps a target top-up at its quote’s swap input (freedom-hq/ant#332)', async () => {
@@ -2312,7 +2312,7 @@ describe('extend and deposit', () => {
     expect(api.topUpSettlementDeposit).toHaveBeenLastCalledWith({
       amountPlur: undefined,
       maxXdaiWei: '700000000000000',
-    });
+    }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 
   test('tops up the deposit only when it is short, once the xDAI is there', async () => {
@@ -2428,7 +2428,7 @@ describe('a deposit of a chosen amount (freedom-hq/ant#126)', () => {
     expect(api.topUpSettlementDeposit).toHaveBeenLastCalledWith({
       amountPlur: AMOUNT,
       maxXdaiWei: '85000000000000000',
-    });
+    }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true } });
   });
 
@@ -3112,6 +3112,67 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     expect(service.getState().operation.phase).toBe('failed');
   });
 
+  test('a write handed to the transport but not yet sent stops when its window closes; a retry stopped after a write says what may be spent (round 2)', async () => {
+    const owner = new (require('events').EventEmitter)();
+    const { service, api } = setup();
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    let release;
+    api.buyStorage.mockImplementationOnce((_args, opts) => new Promise((resolve) => {
+      // As the transport does: a signal aborted before the dial sends nothing.
+      release = () => resolve(opts.signal.aborted ? { ok: false, status: 0, data: null, message: null, notSent: true } : ok({ batchID: BATCH_A }));
+    }));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: owner });
+    await settle();
+    owner.emit('destroyed');
+    release();
+    await settle();
+    expect(service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/Nothing was spent/) });
+
+    // The first write went out and dropped at "authorise payment"; the window closes in the retry wait.
+    const second = new (require('events').EventEmitter)();
+    api.buyStorage.mockResolvedValueOnce(fail(502, 'authorise payment: http: error sending request for url (http://127.0.0.1:1/x)'));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: second });
+    await settle();
+    second.emit('destroyed');
+    await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS);
+    expect(service.getState().operation).toMatchObject({ phase: 'failed', error: expect.stringMatching(/may already have swapped/) });
+  });
+
+  test('a node switched during the last batch read gets no extension write (round 2)', async () => {
+    const { service, api } = setup();
+    let url = 'http://node-a';
+    api.currentNodeUrl = jest.fn(() => url);
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    const listed = ok({ stamps: [{ batchID: BATCH_A, usable: true, depth: 20 }] });
+    let answerLast = null;
+    // Node A lists the batch; the read right before the write waits.
+    api.getStamps.mockImplementation(() =>
+      service.getState().operation?.phase === 'executing' ? new Promise((resolve) => (answerLast = resolve)) : Promise.resolve(listed)
+    );
+    service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 }, { sender: CHROME });
+    await settle();
+    expect(answerLast).not.toBeNull();
+    // Another node answers now; A's list still names the batch.
+    url = 'http://node-b';
+    answerLast(listed);
+    await settle();
+    expect(api.extendStorage).not.toHaveBeenCalled();
+    expect(service.getState().operation.phase).toBe('failed');
+  });
+
+  test('on an external node, a deposit that dropped after its swap ("deposit into chequebook") is not tried again (round 2)', async () => {
+    const { service, api } = setup({ registryMode: 'external' });
+    api.getSettlementDeposit.mockResolvedValue(
+      ok(depositBody({ needsTopUp: false, walletXdaiWei: '900000000000000000', swapInputWei: '85000000000000000', gasReserveWei: '15000000000000000', xdaiRequiredWei: '100000000000000000', xdaiToSendWei: '0', sufficientFunds: true }))
+    );
+    api.topUpSettlementDeposit.mockResolvedValue(fail(502, 'deposit into chequebook: read wallet xBZZ: http: connection closed'));
+    service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
+    await settle();
+    await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 3);
+    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+    expect(service.getState().operation.phase).toBe('failed');
+  });
+
   test("an extension is paid only on the node that lists the batch: another node's quote for it never becomes a write", async () => {
     const { service, api } = setup();
     // Node A lists the batch; the operation waits for funds.
@@ -3223,6 +3284,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       storagePlur: 68866277376000n,
       depositPlur: 10000000000000n,
       batch: { action: 'buy', depth: 20, newDepth: null, perChunk: 65676000n, batchId: null, immutable: true },
+      exactDeposit: false,
     });
     expect(service.getState().operation.phase).toBe('done');
     expect(spendPolicy.close).toHaveBeenCalledWith(opId);

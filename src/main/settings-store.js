@@ -68,6 +68,10 @@ const DEFAULT_SETTINGS = {
   // swarm/node-spend-policy.js). Set or raised only through the approvals
   // panel.
   antRefillCap: null,
+  // What the bundled node refilled on its own, `[{ at, plur }]`, for the
+  // cap's window (swarm/node-spend-policy.js): kept here so a relaunch, or
+  // a profile move, doesn't start a fresh allowance.
+  antRefillLog: [],
   // The Swarm node's disk cache size in bytes (#579), one of the sizes in
   // swarm/ant-cache.js. Null until chosen: the node's first start saves the
   // default, or 10 GB for a profile whose node already has a cache from

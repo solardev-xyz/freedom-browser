@@ -121,6 +121,15 @@ function nodeBackend(transport) {
   return require('./bzz-protocol').antBackend(transport);
 }
 
+/** The URL of the node a call would go to now, or null (a write binds to it: `expectUrl`). */
+function currentNodeUrl() {
+  try {
+    return hasNodeUrl() ? nodeBackend({}).url || null : null;
+  } catch {
+    return null;
+  }
+}
+
 /** `endpoint` with `query`'s set members, the path `request()` joins to the node's root. */
 function buildPath(endpoint, query) {
   const params = new URLSearchParams();
@@ -285,18 +294,23 @@ async function antGet(endpoint, { headers, signal } = {}) {
 async function antRequest(
   method,
   endpoint,
-  { query, body, headers, timeoutMs = READ_TIMEOUT_MS, fetchImpl } = {}
+  { query, body, headers, timeoutMs = READ_TIMEOUT_MS, fetchImpl, signal: callerSignal, expectUrl } = {}
 ) {
   const notSent = { ok: false, status: 0, data: null, message: null, notSent: true };
   if (!hasNodeUrl()) return notSent;
+  // Stopped by its caller before it went (the window that chose a purchase
+  // closed): nothing is sent.
+  if (callerSignal?.aborted) return notSent;
 
-  const signal = AbortSignal.timeout(timeoutMs);
+  const signal = callerSignal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), callerSignal]) : AbortSignal.timeout(timeoutMs);
   let response;
   let text;
   try {
     const backend = nodeBackend(fetchImpl ? { fetchImpl } : {});
-    // The node went away since: nothing goes.
+    // The node went away since, or another one answers now than the caller
+    // checked (`expectUrl`): nothing goes.
     if (!backend.url) return notSent;
+    if (expectUrl !== undefined && backend.url !== expectUrl) return notSent;
     response = await backend.request({
       path: buildPath(endpoint, query),
       method,
@@ -567,6 +581,7 @@ function describeAntError(res, action = 'The request') {
 
 module.exports = {
   antRequest,
+  currentNodeUrl,
   antGet,
   readBody,
   getHealth,

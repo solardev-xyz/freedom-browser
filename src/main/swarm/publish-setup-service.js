@@ -153,6 +153,12 @@ const NOT_APPROVED_MESSAGE = 'Freedom has no approval for this purchase. Try aga
 const UNREADABLE_PRICE_MESSAGE = 'The Swarm node returned a price Freedom could not read.';
 const OWNER_GONE_MESSAGE =
   'The window where you chose this purchase closed before Freedom sent it. Nothing was spent.';
+const OWNER_GONE_AFTER_WRITE_MESSAGE =
+  'The window where you chose this purchase closed while Freedom was trying it again, so it stopped. The first attempt may already have swapped xDAI for xBZZ or paid network fees: check your Swarm node wallet before buying again.';
+/** Why a purchase stopped when its window closed: nothing sent, or a retry stopped after a write. */
+function ownerGoneMessage(op) {
+  return op?.dispatched ? OWNER_GONE_AFTER_WRITE_MESSAGE : OWNER_GONE_MESSAGE;
+}
 const BATCH_CHANGED_MESSAGE =
   "This storage is no longer one of your Swarm node's batches as it was, so Freedom didn't pay for it. Nothing was spent.";
 const LEGACY_NODE_MESSAGE =
@@ -1293,10 +1299,10 @@ function createPublishSetupService({
     return api.getStorageQuote({ depth: op.params.depth, days: op.params.days });
   }
 
-  function writeOperation(op) {
+  function writeOperation(op, opts = {}) {
     const maxXdaiWei = op.quote?.swapInputWei ?? undefined;
     if (op.kind === 'deposit') {
-      return api.topUpSettlementDeposit({ amountPlur: op.params.amountPlur, maxXdaiWei });
+      return api.topUpSettlementDeposit({ amountPlur: op.params.amountPlur, maxXdaiWei }, opts);
     }
     if (op.kind === 'extend') {
       return api.extendStorage({
@@ -1304,14 +1310,14 @@ function createPublishSetupService({
         amountPerChunk: op.quote.amountPerChunk,
         depth: op.params.depth ?? undefined,
         maxXdaiWei,
-      });
+      }, opts);
     }
     return api.buyStorage({
       depth: op.params.depth,
       amountPerChunk: op.quote.amountPerChunk,
       immutable: op.params.immutable,
       maxXdaiWei,
-    });
+    }, opts);
   }
 
   function isPermanentQuoteFailure(res) {
@@ -1480,7 +1486,11 @@ function createPublishSetupService({
             }
           : null;
     const { wallet, chequebook, swapXdaiWei, gasWei, storagePlur, depositPlur } = record;
-    return { wallet, chequebook, swapXdaiWei, gasWei, storagePlur, depositPlur, batch };
+    // A chosen amount is deposited as one transfer of exactly that amount
+    // (Ant adds it whatever the target): the bridge lets no other transfer,
+    // Ant's own refill at its start included, take that budget.
+    const exactDeposit = op.kind === 'deposit' && Boolean(op.params.amountPlur);
+    return { wallet, chequebook, swapXdaiWei, gasWei, storagePlur, depositPlur, batch, exactDeposit };
   }
 
   /** A batch's usable size at `depth`, in bytes, or null. */
@@ -1631,6 +1641,10 @@ function createPublishSetupService({
       return;
     }
     current.executed = true;
+    // The node this write is checked against, and must go to: a node
+    // switched or restarted during the reads below gets nothing.
+    const checkedRun = nodeRun;
+    const checkedUrl = typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : undefined;
     clearQuoteTimer();
     stopTxPoll();
     current.phase = 'executing';
@@ -1648,7 +1662,7 @@ function createPublishSetupService({
     const version = await nodeVersion({ fresh: true });
     if (disposed || operation !== current) return;
     if (current.revoked) {
-      failOperation(current, OWNER_GONE_MESSAGE);
+      failOperation(current, ownerGoneMessage(current));
       return;
     }
     const payerWallet =
@@ -1679,13 +1693,28 @@ function createPublishSetupService({
       }
     }
     if (current.revoked) {
-      failOperation(current, OWNER_GONE_MESSAGE);
+      failOperation(current, ownerGoneMessage(current));
+      return;
+    }
+    if (nodeRun !== checkedRun || (checkedUrl !== undefined && api.currentNodeUrl() !== checkedUrl)) {
+      failOperation(current, PAYER_CHANGED_MESSAGE);
       return;
     }
     spendPolicy.open(current.id, budgetOf(current, current.approval));
     log.info(`[PublishSetup] ${actionLabel(current.kind)} (${JSON.stringify(current.request)})`);
-    const res = await writeOperation(current);
+    const res = await writeOperation(current, {
+      signal: current.ownerStop.signal,
+      ...(checkedUrl !== undefined ? { expectUrl: checkedUrl } : {}),
+    });
     if (operation !== current) return;
+    if (res?.notSent) {
+      // Stopped before it reached the node: its window closed, or another
+      // node answers now than the one checked.
+      spendPolicy.pause(current.id);
+      failOperation(current, current.revoked ? ownerGoneMessage(current) : PAYER_CHANGED_MESSAGE);
+      return;
+    }
+    current.dispatched = true;
 
     if (res.ok) {
       const batchId = normalizeBatchId(res.data?.batchID);
@@ -1716,7 +1745,11 @@ function createPublishSetupService({
     // The allowance is set after the swap: on a node whose transactions the
     // chain bridge doesn't see (external), a swap that already went out
     // can't be counted, so a retry could swap again under the same cap.
-    if (chainFailure === 'retry' && node.registryMode !== 'bundled' && /(?:^|: )authorise payment: /.test(res.message)) {
+    if (
+      chainFailure === 'retry' &&
+      node.registryMode !== 'bundled' &&
+      (/(?:^|: )authorise payment: /.test(res.message) || /^deposit into chequebook: /.test(res.message))
+    ) {
       log.warn(`[PublishSetup] ${label}: lost Gnosis Chain after a possible swap on an external node: ${res.message}`);
       failOperation(current, swapMayLandMessage(label));
       return;
@@ -1822,7 +1855,7 @@ function createPublishSetupService({
     quoteTimer = null;
     if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
     if (current.revoked) {
-      failOperation(current, OWNER_GONE_MESSAGE);
+      failOperation(current, ownerGoneMessage(current));
       return;
     }
     if (!(await knowExtendedBatch(current))) return;
@@ -1928,6 +1961,11 @@ function createPublishSetupService({
       asking: null,
       // Its window closed before anything was sent: nothing more is asked or sent.
       revoked: false,
+      // Aborted with its window: a write still on its way to the node goes no further.
+      ownerStop: new AbortController(),
+      // A write of it reached the node (a retry's window closing may then
+      // leave a swap or fees behind).
+      dispatched: false,
       // An extension's batch depth now, from the node's own list (knowExtendedBatch).
       batchDepth: null,
       phase: 'quoting',
@@ -1949,6 +1987,7 @@ function createPublishSetupService({
     sender?.once?.('destroyed', () => {
       if (operation !== armed || ['confirming', 'done', 'failed'].includes(armed.phase)) return;
       armed.revoked = true;
+      armed.ownerStop.abort();
       if (armed.phase !== 'executing') cancel(armed.id);
     });
     emit();
