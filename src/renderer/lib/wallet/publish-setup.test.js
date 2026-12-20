@@ -75,6 +75,8 @@ function payState() {
       quote: {
         walletAddress: NODE_WALLET,
         send: { wei: '450000000000000000', display: '0.45' },
+        xdaiToSendWei: '447000000000000000',
+        sufficientFunds: false,
       },
     },
   };
@@ -216,6 +218,34 @@ describe('views', () => {
       expect(visible('publish-setup-plans')).toBe(false);
     }
   );
+});
+
+describe('the pay step offers a payment only while the wallet is short now', () => {
+  test.each([
+    ['quoting', { phase: 'quoting' }],
+    ['a quote whose wallet holds enough', { quote: { ...payState().operation.quote, sufficientFunds: true, xdaiToSendWei: '0' } }],
+    ['nothing left to send', { quote: { ...payState().operation.quote, xdaiToSendWei: '0' } }],
+  ])('%s: no amount, no QR, no way to pay', async (_name, change) => {
+    const state = payState();
+    state.operation = { ...state.operation, ...change };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.visible('publish-setup-pay')).toBe(true);
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('Getting a price…');
+    expect(ctx.elements['publish-pay-wallet'].disabled).toBe(true);
+    expect(ctx.elements['publish-pay-copy'].disabled).toBe(true);
+    expect(ctx.elements['publish-pay-fund-link'].disabled).toBe(true);
+    ctx.elements['publish-pay-wallet'].dispatch('click');
+    await flush();
+    expect(ctx.openSend).not.toHaveBeenCalled();
+  });
+
+  test('awaiting funds with a shortfall: the amount and the ways to pay', async () => {
+    const ctx = await load({ state: payState() });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-pay-amount'].textContent).toBe('0.45 xDAI');
+    expect(ctx.elements['publish-pay-wallet'].disabled).toBe(false);
+  });
 });
 
 describe('paying from the Freedom wallet', () => {

@@ -652,8 +652,24 @@ async function loadPlans() {
   render();
 }
 
+/**
+ * Whether the node wallet is waiting for xDAI now: only then is there a
+ * payment to make. While main gets a new price (`quoting`, also right after
+ * an approval), the last quote's figure may already be paid or stale, so no
+ * payment is offered for it.
+ */
+function payableQuote(op) {
+  const quote = op?.quote;
+  if (op?.phase !== 'awaiting-funds' || !quote || quote.sufficientFunds !== false) return null;
+  try {
+    return BigInt(quote.xdaiToSendWei) > 0n ? quote : null;
+  } catch {
+    return null;
+  }
+}
+
 function renderPay(state, op) {
-  const quote = op.quote;
+  const quote = payableQuote(op);
   if (payLabel) payLabel.textContent = describeOperationTarget(op, state);
   if (payAmount) payAmount.textContent = quote ? `${quote.send.display} xDAI` : 'Getting a price…';
   if (payBalance) {
@@ -693,7 +709,7 @@ function describePayStatus(op) {
   if (op.notice) return op.notice;
   if (tx?.status === 'pending') return 'Payment sent. Waiting for Gnosis Chain to confirm it…';
   if (tx?.status === 'confirmed') return 'Payment confirmed. Waiting for your node to see it…';
-  if (!op.quote) return 'Getting a price from your Swarm node…';
+  if (!payableQuote(op)) return 'Getting a price from your Swarm node…';
   return 'Waiting for payment… Your node starts as soon as it arrives.';
 }
 
@@ -753,7 +769,7 @@ async function restartNode() {
  * can each sign it.
  */
 async function payFromWallet() {
-  const quote = setupState?.operation?.quote;
+  const quote = payableQuote(setupState?.operation);
   if (!quote) return;
   show(payWalletError, false);
 
@@ -835,7 +851,7 @@ async function copyPaymentAddress() {
 }
 
 function openFundLink() {
-  const quote = setupState?.operation?.quote;
+  const quote = payableQuote(setupState?.operation);
   if (!quote) return;
   createTab(buildFundUrl(quote.walletAddress, quote.send.display));
 }
