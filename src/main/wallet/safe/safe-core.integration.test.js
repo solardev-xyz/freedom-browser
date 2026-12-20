@@ -912,6 +912,30 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         expect(next).toMatchObject({ collected: 1, proposed: true });
         await transactions.cancelSafeSend(safeC.index, { safeTxHash: next.safeTxHash });
       });
+
+      // The page's document ended by a navigation while the phone waits: the
+      // same, from the document's end (page-devices.js), which also covers
+      // an error page that replaces it, where Electron emits no did-navigate.
+      test("the page navigated away while the phone waits: that job aborted, that session cancelled, the Safe free", async () => {
+        const own = env.tab(`${PHONE_SITE}/app`);
+        const { asked, signing, session, request } = await asking('freedom phone owner, navigated', { on: own });
+        await panel.markSent(request.jobId);
+        const cancelsBefore = callsOf('safe.message_cancel').length;
+        own.guest.commit(`${PHONE_SITE}/elsewhere`);
+        await until(() => panel.aborts().includes(request.jobId), "the phone's job aborted");
+        await until(() => !messages.getSession(safeC.index), 'the session dropped');
+        const cancels = callsOf('safe.message_cancel').slice(cancelsBefore);
+        expect(cancels.length).toBeGreaterThanOrEqual(1);
+        expect(cancels[0].params).toEqual({ safe: safeC.index, session: session.session });
+        await within(signing.catch(() => null));
+        await within(asked.answer.then(() => null, () => null));
+        const late = phoneSignature(PHONE, request);
+        panel.respond(request.jobId, { result: late });
+        expect(await panel.markSent(request.jobId)).toEqual({ allowed: false });
+        const next = await propose(safeC, '3000');
+        expect(next).toMatchObject({ collected: 1, proposed: true });
+        await transactions.cancelSafeSend(safeC.index, { safeTxHash: next.safeTxHash });
+      });
     });
   });
 
