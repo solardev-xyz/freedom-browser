@@ -115,6 +115,19 @@ const TRANSFER = /^0xa9059cbb0{24}([0-9a-fA-F]{40})([0-9a-fA-F]{64})$/;
 const RESEND_MEMORY_MS = 2 * 60 * 1000;
 const RESEND_MEMORY_MAX = 32;
 
+// Whether the E2E test harness is on (test-mode.js), read once.
+let harness;
+const harnessOn = () => {
+  if (harness === undefined) {
+    try {
+      harness = require('../test-mode').isTestModeRequested() === true;
+    } catch {
+      harness = false;
+    }
+  }
+  return harness;
+};
+
 const isQuantity = (value) => typeof value === 'string' && /^(?:0|[1-9][0-9]*)$/.test(value);
 
 function decimal(value) {
@@ -217,8 +230,8 @@ function createWalletApprovals({
   // resend's view: the Safe it activates or executes for, and its fee.
   heldIntent = async (intentId) => {
     // The E2E harness's held payments, which its stubs answer for: only
-    // under FREEDOM_TEST_MODE.
-    const planted = process.env.FREEDOM_TEST_MODE === '1' ? globalThis.__freedomTestHeldIntents?.get?.(intentId) : undefined;
+    // with the test harness on (test-mode.js decides, read once).
+    const planted = harnessOn() ? globalThis.__freedomTestHeldIntents?.get?.(intentId) : undefined;
     if (planted) return planted;
     const store = require('../wallet/intent-store').getIntentStore();
     await store.ready;
