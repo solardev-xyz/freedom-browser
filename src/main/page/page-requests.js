@@ -157,7 +157,8 @@ const FOREGROUND_KEYS = new Set(['guest']);
 const PASSWORD_KEYS = new Set(['password']);
 // The wallet's own prompts (APS-3): the window's, not a page's. From
 // APS-3b, its Safe board and the vault unlock a board's step needs; from
-// APS-5, x402's payment; a Safe's activation (SAFE-3); and an account's removal.
+// APS-5, x402's payment; a Safe's activation (SAFE-3); an account's removal;
+// and what the Swarm node's wallet spends on storage (publish-setup-service.js).
 const WALLET_PROMPT_KINDS = new Set([
   'wallet.send',
   'wallet.safe_send',
@@ -171,6 +172,7 @@ const WALLET_PROMPT_KINDS = new Set([
   'wallet.vault_unlock',
   'wallet.x402_payment',
   'wallet.sign_in',
+  'wallet.swarm_storage',
 ]);
 // What a wallet prompt shows where a page's shows its site.
 const WALLET_SITE = Object.freeze({ key: 'freedom:wallet', label: 'Your wallet' });
@@ -1001,9 +1003,14 @@ function createPageRequests({
    * keeps while it waits), are charged to the prompt budget (0011, "Prompt
    * views"). Past it, it settles at once with `{ error }`, `-32005`, and
    * nothing opens.
+   *
+   * `signal`, when its caller no longer needs the answer (the Swarm
+   * purchase it asks about was cancelled or replaced): aborted, the prompt
+   * closes as cancelled, and one aborted already opens none.
    */
-  function walletPrompt(windowId, { kind, view = {}, choices, released, holds } = {}) {
+  function walletPrompt(windowId, { kind, view = {}, choices, released, holds, signal } = {}) {
     if (!WALLET_PROMPT_KINDS.has(kind)) throw new Error(`page-requests: no wallet prompt of kind ${kind}`);
+    if (signal?.aborted) return Promise.resolve({ closed: CLOSED.CANCELLED });
     if (!Number.isInteger(windowId) || !watch(windowId)) return Promise.resolve({ closed: CLOSED.CLOSED });
     const charge = prompts.admit(windowId, { view, holds });
     if (!charge) {
@@ -1034,6 +1041,11 @@ function createPageRequests({
         prompts.release(charge);
         if (handle) prompts.closed(handle, CLOSED.CANCELLED);
       }
+    }
+    if (signal) {
+      const withdraw = () => prompts.closed(handle, CLOSED.CANCELLED);
+      signal.addEventListener('abort', withdraw, { once: true });
+      entry.decision.then(() => signal.removeEventListener('abort', withdraw));
     }
     return namingHandle(kind, entry.decision, handle);
   }

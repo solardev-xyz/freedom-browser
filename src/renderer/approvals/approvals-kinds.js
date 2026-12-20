@@ -1468,6 +1468,63 @@
   });
 
 
+  // --- Swarm storage the node's own wallet pays for (publish-setup-service.js):
+  // a batch bought or extended, or the chequebook deposit topped up. Every
+  // field is main's record of the purchase; the sidebar only chose it.
+
+  const STORAGE_HEADINGS = Object.freeze({ buy: 'Buy Storage', extend: 'Extend Storage', deposit: 'Top Up Deposit' });
+  const STORAGE_APPROVE = Object.freeze({ buy: 'Buy', extend: 'Extend', deposit: 'Top up' });
+  const xdai = (wei) => `${units(wei, 18)} xDAI`;
+  const xbzz = (plur) => `${units(plur, 16)} xBZZ`;
+  const dayText = (days) => `${days} day${days === 1 ? '' : 's'}`;
+
+  const walletSwarmStorage = Object.freeze({
+    schema: record({
+      action: oneOf('buy', 'extend', 'deposit'),
+      wallet: text(42, { pattern: ADDRESS }),
+      chain: SEND_CHAIN,
+      cost: decimal(),
+      feeIncluded: boolean(),
+      toSend: nullable(decimal()),
+      price: nullable(decimal()),
+      size: nullable(integer({ min: 1 })),
+      days: nullable(integer({ min: 1 })),
+      immutable: nullable(boolean()),
+      batch: nullable(text(64, { pattern: /^[0-9a-f]{64}$/ })),
+      deposit: nullable(decimal()),
+    }),
+    heading: (view) => STORAGE_HEADINGS[view.action],
+    approve: (view) => STORAGE_APPROVE[view.action],
+    render(view, ui, body) {
+      if (view.action === 'extend') {
+        if (view.batch !== null) body.append(ui.own('Storage batch', view.batch));
+        if (view.days !== null) body.append(ui.own('Adds', dayText(view.days)));
+        if (view.size !== null) body.append(ui.own('New size', formatStorageSize(view.size)));
+      } else if (view.action === 'buy') {
+        if (view.size !== null) body.append(ui.own('Size', formatStorageSize(view.size)));
+        if (view.days !== null) body.append(ui.own('Duration', dayText(view.days)));
+      }
+      if (view.price !== null) body.append(ui.own('Price', xbzz(view.price)));
+      if (view.deposit !== null) {
+        body.append(ui.own(view.action === 'deposit' ? 'Deposit' : 'Chequebook deposit', xbzz(view.deposit)));
+      }
+      body.append(
+        ui.own('xDAI spent', view.feeIncluded ? `Up to ${xdai(view.cost)}, network fee included` : `Up to ${xdai(view.cost)}, plus the network fee`),
+        ui.own('Paid from', `Your Swarm node's wallet  ${view.wallet}`),
+        ui.own('Network', chainText(view.chain)),
+        ui.note('Your node pays in xBZZ from its wallet, and swaps xDAI for any it lacks.')
+      );
+      if (view.toSend !== null) {
+        body.append(ui.note(`Your node's wallet needs ${xdai(view.toSend)} more. The purchase goes ahead once it arrives.`));
+      }
+      if (view.action === 'buy' && view.immutable === true) {
+        body.append(ui.note("Once this storage is full, it can't take more uploads, and nothing in it is overwritten."));
+      }
+      return { choices: noChoices };
+    },
+  });
+
+
   // --- The Safe signing boards (APS-3b): main's view of a board -------------
 
   const BOARD_ACCOUNT = record({ index: integer({ min: 0 }), name: text(256), address: nullable(text(42, { pattern: ADDRESS })) });
@@ -1716,6 +1773,7 @@
     'wallet.account_remove': walletAccountRemove,
     'wallet.x402_payment': walletX402Payment,
     'wallet.sign_in': walletSignIn,
+    'wallet.swarm_storage': walletSwarmStorage,
     // The Safe signing boards (APS-3b), and the vault unlock a wallet board's
     // step asks for.
     'eth.safe_message': ethSafeMessage,

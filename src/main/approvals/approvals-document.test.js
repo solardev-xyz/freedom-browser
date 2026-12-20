@@ -1551,6 +1551,31 @@ describe('APS-3: the window\'s own prompts', () => {
     const on = withPageRequests();
     expect(() => on.requests.walletPrompt(1, { kind: 'eth.send', view: {} })).toThrow('no wallet prompt');
   });
+
+  test('its caller withdraws it: the prompt closes as cancelled, and a decision after counts for nothing', async () => {
+    const env = withPageRequests();
+    const { contents } = attached(env);
+    const controller = new AbortController();
+    const decision = env.requests.walletPrompt(1, { kind: 'wallet.swarm_storage', view: {}, signal: controller.signal });
+    await flush();
+    const handle = contents.sent.at(-1)[1].handle;
+    expect(env.requests.promptState()[1].open).toEqual([handle]);
+    controller.abort();
+    expect(await decision).toEqual({ closed: 'cancelled' });
+    expect(contents.sent.at(-1)).toEqual([CHANNELS.CLOSED, { handle, reason: 'cancelled' }]);
+    expect(env.requests.promptState()[1]?.open ?? []).toEqual([]);
+    env.advance(INPUT_DELAY_MS);
+    // The panel no longer shows it, so main refuses the decision.
+    expect(await env.docs.decide(eventFrom(contents), { handle, approve: true })).toEqual({ ok: false, reason: 'not-shown' });
+
+    // Aborted before it opens: none opens.
+    const sent = contents.sent.length;
+    expect(await env.requests.walletPrompt(1, { kind: 'wallet.swarm_storage', view: {}, signal: controller.signal })).toEqual({
+      closed: 'cancelled',
+    });
+    await flush();
+    expect(contents.sent.length).toBe(sent);
+  });
 });
 
 // The real path: wallet-approvals.js asking through page-requests.js's

@@ -364,6 +364,7 @@ describe('every view main builds fits its kind\'s schema', () => {
         'wallet.vault_unlock',
         'wallet.x402_payment',
         'wallet.sign_in',
+        'wallet.swarm_storage',
       ].sort()
     );
   });
@@ -1003,6 +1004,20 @@ describe('the wallet\'s own kinds', () => {
       safe: { chain: GNOSIS, owners: [ACCOUNT, { index: null, name: '', address: null, type: 'unknown' }], threshold: 2 },
       held: { payments: 0, activation: false, executions: 0 },
     },
+    'wallet.swarm_storage': {
+      action: 'buy',
+      wallet: OTHER,
+      chain: GNOSIS,
+      cost: '420000000000000000',
+      feeIncluded: true,
+      toSend: '120000000000000000',
+      price: '2500000000000000',
+      size: 688_000_000,
+      days: 30,
+      immutable: true,
+      batch: null,
+      deposit: '1000000000000000',
+    },
   };
 
   test.each(Object.keys(WALLET))('%s fits its schema, and its page-free fields render as text', (kind) => {
@@ -1079,6 +1094,56 @@ describe('the wallet\'s own kinds', () => {
     expect(shown.body.textContent).toContain(says);
     expect(shown.body.textContent).toContain("A payment from this account is still in Payments waiting. Removing the account doesn't cancel it");
     expect(shown.body.textContent).not.toMatch(/mnemonic/i);
+  });
+
+  // What the Swarm node's wallet spends on storage (publish-setup-service.js):
+  // every field main's record of the purchase.
+  test("storage the node's wallet pays for: what it buys, the most it costs, from which wallet, and what is still to send", () => {
+    const buy = render('wallet.swarm_storage', WALLET['wallet.swarm_storage']);
+    expect([buy.heading, buy.approve]).toEqual(['Buy Storage', 'Buy']);
+    const text = buy.body.textContent;
+    for (const expected of [
+      '688 MB',
+      '30 days',
+      '0.25 xBZZ',
+      '0.1 xBZZ',
+      'Up to 0.42 xDAI, network fee included',
+      `Your Swarm node's wallet  ${OTHER}`,
+      'Gnosis Chain (chain 100)',
+      "Your node's wallet needs 0.12 xDAI more.",
+      "Once this storage is full, it can't take more uploads",
+    ]) {
+      expect(text).toContain(expected);
+    }
+    expect(text).not.toContain('plus the network fee');
+
+    const BATCH = 'cd'.repeat(32);
+    const extend = { ...WALLET['wallet.swarm_storage'], action: 'extend', batch: BATCH, size: 2_600_000_000, days: 1, immutable: null, deposit: null, toSend: null };
+    expect(checkMessage(message('wallet.swarm_storage', extend)).valid).toBe(true);
+    const longer = render('wallet.swarm_storage', extend);
+    expect([longer.heading, longer.approve]).toEqual(['Extend Storage', 'Extend']);
+    expect(longer.body.textContent).toContain(BATCH);
+    expect(longer.body.textContent).toContain('1 day');
+    expect(longer.body.textContent).toContain('2.6 GB');
+    expect(longer.body.textContent).not.toContain('needs');
+
+    const deposit = { ...extend, action: 'deposit', batch: null, size: null, days: null, price: null, deposit: '5000000000000000', feeIncluded: false };
+    expect(checkMessage(message('wallet.swarm_storage', deposit)).valid).toBe(true);
+    const topUp = render('wallet.swarm_storage', deposit);
+    expect([topUp.heading, topUp.approve]).toEqual(['Top Up Deposit', 'Top up']);
+    expect(topUp.body.textContent).toContain('0.5 xBZZ');
+    expect(topUp.body.textContent).not.toContain('Price');
+    expect(topUp.body.textContent).toContain('Up to 0.42 xDAI, plus the network fee');
+
+    // Off its schema: another action, a batch that isn't one, a field it doesn't have.
+    for (const off of [
+      { ...extend, action: 'swap' },
+      { ...extend, batch: 'not-a-batch' },
+      { ...extend, cost: '0.42' },
+      { ...extend, url: 'https://example.com' },
+    ]) {
+      expect(checkMessage(message('wallet.swarm_storage', off)).valid).toBe(false);
+    }
   });
 
   test('a token transfer is read from the data; an account not in the wallet says so; a device says where to confirm', () => {
