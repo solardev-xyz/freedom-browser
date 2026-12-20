@@ -102,9 +102,14 @@ function mockSafeCoreModules(world) {
         removeHandler() {},
         removeAllListeners() {},
       },
-      // The focused window: phonePanel's, once a test has one (the bridge's
-      // target when no window asked).
-      BrowserWindow: { fromId: () => null, getFocusedWindow: () => world.chrome ?? null, getAllWindows: () => [] },
+      // Window 1, the one a page's request names (pageHarness's tabs), and
+      // the focused window: phonePanel's, once a test has one. The bridge
+      // sends a job to the window that asked, or with none to the focused one.
+      BrowserWindow: {
+        fromId: (id) => (world.chrome && world.chrome.id === id ? world.chrome : null),
+        getFocusedWindow: () => world.chrome ?? null,
+        getAllWindows: () => [],
+      },
       // A page's tab, by its id (pageHarness's guests): main watches the
       // requesting page of a Safe message through it.
       webContents: { fromId: (id) => world.guests?.get(id) ?? null, getAllWebContents: () => [] },

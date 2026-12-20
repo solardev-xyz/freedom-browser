@@ -254,7 +254,8 @@ function coreFixtures(core, scOf, modulesOf) {
         const picked = choices(picks[kind] ?? {});
         record.prompts.push({ kind, choices: picked });
         record.view = view;
-        return picked ? { approve: true, handle, choices: picked } : { closed: 'cancelled' };
+        // The approvals panel's decision: only it approves (page-eip1193.js).
+        return picked ? { approve: true, handle, choices: picked, from: 'approvals' } : { closed: 'cancelled' };
       },
     };
     try {

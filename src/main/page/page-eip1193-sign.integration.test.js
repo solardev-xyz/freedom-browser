@@ -153,7 +153,9 @@ describeIfBinary('page signatures through the real freedom-cored\'s eip1193.requ
   // Test seams on main's handlers for the core's requests: `before(method,
   // params)` runs first, `cross(method, params, answer)` may change main's
   // answer.
-  const seams = { before: null, cross: null };
+  // `relock`: the vault locked again right after main's unlock, before the
+  // core is answered (a lock racing the approve).
+  const seams = { before: null, cross: null, relock: false };
   // What the device stand-ins did: each spend main presented (its token
   // left out), each device signature, each Safe session started.
   const devices = { spends: [], signed: [], safes: [], alter: null };
@@ -272,6 +274,7 @@ describeIfBinary('page signatures through the real freedom-cored\'s eip1193.requ
   beforeEach(async () => {
     seams.before = null;
     seams.cross = null;
+    seams.relock = false;
     Object.assign(devices, { spends: [], signed: [], safes: [], alter: null });
     if (!(await vaultBackend.status()).unlocked) await vaultBackend.unlock('testpass1');
     const { createPageDocuments } = require('./page-documents');
@@ -312,6 +315,11 @@ describeIfBinary('page signatures through the real freedom-cored\'s eip1193.requ
       chromeWindowOf: (contents) => (contents?.id >= 500 ? contents.id - 500 : null),
       sendToWindow: (windowId, channel, payload) => sent.push([windowId, channel, payload]),
       approvals: pageApprovals((windowId, channel, payload) => sent.push([windowId, channel, payload])),
+      // Main's unlock with the panel's password: the core's vault.
+      unlockVault: async (password) => {
+        await vaultBackend.unlock(password);
+        if (seams.relock) await vaultBackend.lock();
+      },
       watchWindow: () => {},
       isAgentGuest: () => false,
     });
@@ -438,7 +446,7 @@ describeIfBinary('page signatures through the real freedom-cored\'s eip1193.requ
     }
   });
 
-  test('a rule\'s signature with the vault locked: main\'s unlock prompt, whose rejection, close and busy sign nothing; an approve with the vault still locked gets the core\'s "Vault is locked"', async () => {
+  test('a rule\'s signature with the vault locked: main\'s unlock prompt, whose rejection, close and busy sign nothing; no password, or a wrong one, unlocks nothing; a vault locked again before the core signs gets its "Vault is locked"', async () => {
     const site = key('b');
     const page = await env.connected(`${site}/app`, 0);
     const ruled = env.asking(page, 'personal_sign', [MESSAGE, VAULT_ACCOUNT]);
@@ -455,11 +463,24 @@ describeIfBinary('page signatures through the real freedom-cored\'s eip1193.requ
     expect(await env.decide(unlock.handle, false)).toEqual({ ok: true });
     expect(await rejected.answer).toEqual({ error: UNLOCK_CANCELLED });
 
-    // Approved, but the vault is still locked: main passes the approve on,
-    // and the core refuses the signature as the reference did.
+    // An approve without a password is refused, and the prompt stays up; a
+    // wrong one unlocks nothing and asks again, saying so.
     const stillLocked = env.asking(page, 'personal_sign', [MESSAGE, VAULT_ACCOUNT]);
-    expect(await env.decide((await stillLocked.prompt()).handle, true, {})).toEqual({ ok: true });
+    const asked = await stillLocked.prompt();
+    expect(await env.decide(asked.handle, true, {})).toEqual({ ok: false, reason: 'invalid' });
+    const shownBefore = env.prompts().length;
+    expect(await env.decide(asked.handle, true, { password: 'wrong-password' })).toEqual({ ok: true });
+    await until(() => env.prompts().length > shownBefore);
+    const again = env.prompts()[shownBefore];
+    expect(again).toMatchObject({ kind: 'vault.unlock', view: { failed: true } });
+    expect((await vaultBackend.status()).unlocked).toBe(false);
+    // The right password, but the vault is locked again before the core is
+    // answered: main passes the approve on, and the core refuses the
+    // signature as the reference did.
+    seams.relock = true;
+    expect(await env.decide(again.handle, true, { password: 'testpass1' })).toEqual({ ok: true });
     expect(await stillLocked.answer).toEqual({ error: { code: -32603, message: 'Vault is locked' } });
+    seams.relock = false;
 
     // Two from one document: the second's unlock is up first, and the core
     // hears busy for the first, which gets -32002.
@@ -480,9 +501,8 @@ describeIfBinary('page signatures through the real freedom-cored\'s eip1193.requ
     expect(await first).toEqual({ error: PENDING });
     expect(env.prompts()).toHaveLength(prompted + 1);
 
-    // An approve once the vault is open signs.
-    await vaultBackend.unlock('testpass1');
-    expect(await env.decide(secondUnlock.handle, true, {})).toEqual({ ok: true });
+    // The password through the second's unlock opens the vault, and it signs.
+    expect(await env.decide(secondUnlock.handle, true, { password: 'testpass1' })).toEqual({ ok: true });
     expect(verifyMessage('Hello, Freedom', (await second.answer).result)).toBe(VAULT_ACCOUNT);
 
     // A navigation closes the unlock: the page is gone, nothing signed.

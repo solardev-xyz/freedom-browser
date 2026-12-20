@@ -754,22 +754,36 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         );
 
       /**
-       * The page's personal_sign, approved: the vault owner signs, the board
-       * waits for the phone. The approve's answer (`decided`) comes once
-       * main's steps for it end.
+       * The page's personal_sign, approved: the vault owner signs, and the
+       * board in the panel shows the phone owner unsigned. The phone owner
+       * picked there (`{ action: 'sign', owner }`): main relays the core's
+       * job to the window's phone panel. The approves' answers (`decided`,
+       * `signing`) come once main's steps for them end. `viaSession`: the
+       * phone owner signed at main's session layer instead
+       * (core-messages.js `sign`, with main's token for the session), the
+       * board left open. `on`: another tab of the site.
        */
-      async function asking(text) {
-        const asked = env.asking(page, 'personal_sign', ['0x' + Buffer.from(text, 'utf8').toString('hex'), safeC.address]);
+      async function asking(text, { viaSession = false, on = page } = {}) {
+        const asked = env.asking(on, 'personal_sign', ['0x' + Buffer.from(text, 'utf8').toString('hex'), safeC.address]);
         const shown = await asked.prompt();
         expect(shown).toMatchObject({ kind: 'eth.sign' });
         const decided = env.decide(shown.handle, true, {});
         const board = await asked.prompt(2);
-        expect(board).toMatchObject({ kind: 'eth.safe_message', view: { safeIndex: safeC.index } });
-        expect(board.view.state).toMatchObject({ collected: 1, threshold: 2, hash: safeMessageHash(text), complete: false });
+        expect(board).toMatchObject({
+          kind: 'eth.safe_message',
+          view: { safe: { index: safeC.index }, collected: 1, threshold: 2, method: 'personal_sign' },
+        });
+        expect(board.view.owners.find((owner) => owner.index === PHONE_INDEX)).toMatchObject({ signed: false });
+        // Main keeps the session's token: the panel never sees it.
+        expect(JSON.stringify(board.view)).not.toMatch(/token/i);
+        const session = messages.getSession(safeC.index);
+        expect(session).toBeTruthy();
         const seen = panel.requests().length;
-        const signing = messages.sign(safeC.index, PHONE_INDEX, board.view.state.token);
+        const signing = viaSession
+          ? messages.sign(safeC.index, PHONE_INDEX, session.token)
+          : env.decide(board.handle, true, { action: 'sign', owner: PHONE_INDEX });
         signing.catch(() => {});
-        return { asked, decided, board, signing, request: await panel.request(seen) };
+        return { asked, decided, board, signing, session, request: await panel.request(seen) };
       }
 
       beforeAll(async () => {
@@ -779,7 +793,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
 
       test("signed by the vault owner and the phone: the core's job bound to the page's SafeMessage, the page's EIP-1271 signature both owners', v 27/28", async () => {
         const text = 'freedom phone owner';
-        const { asked, decided, board, signing, request } = await asking(text);
+        const { asked, decided, signing, request } = await asking(text);
         expect(callsOf('safe.message_sign').at(-1).params).toEqual({
           safe: safeC.index,
           session: expect.any(String),
@@ -795,9 +809,10 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         );
         await panel.markSent(request.jobId);
         panel.respond(request.jobId, { result: phoneSignature(PHONE, request, { v01: true }) });
-        expect(await signing).toMatchObject({ collected: 2, threshold: 2, complete: true });
+        // The phone's signature completes the SafeMessage at its threshold:
+        // the board ends, and the page gets both owners' signature.
+        expect(await signing).toEqual({ ok: true });
         expect(world.addressChecks.at(-1)).toEqual([PHONE_INDEX, true]);
-        expect(await env.decide(board.handle, true, {})).toEqual({ ok: true });
         expect(await decided).toEqual({ ok: true });
         const { result } = await asked.answer;
         expect(result).toMatch(/^0x[0-9a-f]{260}$/i);
@@ -814,7 +829,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
       // scripted core substitutes another session's or Safe's. Refused.
       test("a faulty core's answer to safe.message_sign itself, the phone signed already: refused, nothing relayed", async () => {
         const text = 'freedom phone owner, signed already';
-        const { asked, decided, board, signing, request } = await asking(text);
+        const { asked, decided, board, signing, session, request } = await asking(text, { viaSession: true });
         await panel.markSent(request.jobId);
         panel.respond(request.jobId, { result: phoneSignature(PHONE, request) });
         expect(await signing).toMatchObject({ collected: 2, complete: true });
@@ -828,7 +843,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
             return edit(reply);
           });
           const seen = panel.requests().length;
-          await expect(messages.sign(safeC.index, PHONE_INDEX, board.view.state.token)).rejects.toThrow(
+          await expect(messages.sign(safeC.index, PHONE_INDEX, session.token)).rejects.toThrow(
             "The identity core answered no state for the phone's signature"
           );
           expect(genuine).toMatchObject({ safeIndex: safeC.index, kind: 'message', hash: safeMessageHash(text) });
@@ -841,15 +856,22 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         await within(decided);
       });
 
-      test("cancelled while the phone waits: main's relay ends first (the QR closed), the page refused, the late answer kept by no one, the Safe free", async () => {
-        const { asked, decided, board, signing, request } = await asking('freedom phone owner, cancelled');
+      test("the QR closed while the phone waits: the board shows the owner unsigned again; its Reject refuses the page, the session goes, the late answer kept by no one, the Safe free", async () => {
+        const { asked, decided, signing, request } = await asking('freedom phone owner, cancelled');
         await panel.markSent(request.jobId);
-        // The board refused: the page's request ends, and its session is cancelled.
-        expect(await env.decide(board.handle, false, {})).toEqual({ ok: true });
+        // The user closes the QR in the phone panel: the owner's step ends,
+        // and the board shows again with the phone owner unsigned.
+        const shownBefore = env.prompts().length;
+        panel.respond(request.jobId, { error: { code: 'REMOTE_USER_CANCELLED' } });
+        await until(() => env.prompts().length > shownBefore, 'the board shown again');
+        const again = env.prompts()[shownBefore];
+        expect(again).toMatchObject({ kind: 'eth.safe_message', view: { collected: 1 } });
+        expect(again.view.owners.find((owner) => owner.index === PHONE_INDEX)).toMatchObject({ signed: false });
+        expect(await within(signing)).toEqual({ ok: true });
+        // Reject on the board: the page's request ends, and its session is cancelled.
+        expect(await env.decide(again.handle, false, {})).toEqual({ ok: true });
         expect((await asked.answer).error).toMatchObject({ code: 4001 });
         await within(decided);
-        await expect(within(signing)).rejects.toMatchObject({ code: 'REMOTE_USER_CANCELLED' });
-        expect(panel.aborts()).toContain(request.jobId);
         expect(callsOf('safe.message_cancel')).not.toHaveLength(0);
         expect(messages.getSession(safeC.index)).toBeFalsy();
         const late = phoneSignature(PHONE, request);
@@ -906,23 +928,36 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
       const reads = safeReads(stub.calls.slice(before), safeA.address);
       expect(reads.get(0)).toEqual(EIGHT);
       expect(reads.get(1)).toEqual(EIGHT);
-      // The approve's answer comes once main's steps for it end: here, once
-      // the board's SafeTx has executed.
-      const decided = env.decide(shown.handle, true, {});
-      const board = await asked.prompt(2);
-      expect(board).toMatchObject({ kind: 'eth.safe_send' });
-      const state = await transactions.getSafeSendState(safeA.index);
-      expect(state).toMatchObject({ collected: 1, threshold: 1, proposed: true });
-      const safeTxHash = state.safeTxHash;
-      // The page's decision, recorded for that SafeTx.
-      expect(records.recordFor(safeA.index)).toMatchObject({ hash: safeTxHash });
-      // The board's execution, under the site.
-      await transactions.executeSafePending(safeA.index, { safeTxHash });
-      expect(await decided).toEqual({ ok: true });
+      // The approve's answer comes once main's steps for it end. The vault
+      // owner's signature is the 1-of-1's threshold, so main executes the
+      // proposed SafeTx at once, under the site, with no board choice asked.
+      const executionsBefore = stub.executions.length;
+      const sentBefore = stub.sent.length;
+      // The page's decision, recorded for the SafeTx until it has executed:
+      // read as main drops it.
+      let recordAtExecution;
+      const drop = records.drop;
+      const dropping = jest.spyOn(records, 'drop').mockImplementation((safeIndex, safeTxHash) => {
+        recordAtExecution ??= records.recordFor(safeIndex);
+        return drop(safeIndex, safeTxHash);
+      });
+      try {
+        expect(await env.decide(shown.handle, true, {})).toEqual({ ok: true });
+      } finally {
+        dropping.mockRestore();
+      }
       const answer = await asked.answer;
       expect(answer.result).toMatch(/^0x[0-9a-f]{64}$/);
+      // No board was shown: only the page's own prompt.
+      expect(env.prompts().filter((prompt) => prompt.kind === 'eth.safe_send')).toEqual([]);
+      // One execution, of the SafeTx the page's decision was recorded for,
+      // and one broadcast, whose hash the page got.
+      expect(stub.executions.slice(executionsBefore)).toHaveLength(1);
       const executed = stub.executions.at(-1);
-      expect(executed).toMatchObject({ safe: getAddress(safeA.address), safeTxHash, ok: true });
+      expect(executed).toMatchObject({ safe: getAddress(safeA.address), ok: true });
+      expect(recordAtExecution).toMatchObject({ hash: executed.safeTxHash });
+      expect(records.recordFor(safeA.index)).toBeNull();
+      expect(stub.sent.slice(sentBefore)).toHaveLength(1);
       expect(stub.sent.at(-1).hash).toBe(answer.result);
       expect(stub.balanceOf(to)).toBe(value);
       expect(await transactions.getSafeSendState(safeA.index)).toBeNull();

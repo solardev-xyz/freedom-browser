@@ -416,14 +416,14 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
       const shown = await asked.prompt();
       // The approve's answer comes once main's steps for it end.
       const decided = env.decide(shown.handle, true, {});
-      // The vault owner signed as the session opened; the board waits for the phone.
+      // The vault owner signed as the session opened; the board in the panel
+      // shows the phone owner unsigned, picked there: main relays the core's
+      // job, and the phone's signature completes the SafeMessage.
       const board = await asked.prompt(2);
-      expect(board).toMatchObject({ kind: 'eth.safe_message', view: { state: { collected: 1, threshold: 2 } } });
-      const { answer: state } = await phoneAnswers(() =>
-        require('../../core-messages').sign(phoneSafe.index, PHONE_INDEX, board.view.state.token)
-      );
-      expect(state).toMatchObject({ collected: 2, complete: true });
-      expect(await env.decide(board.handle, true, {})).toEqual({ ok: true });
+      expect(board).toMatchObject({ kind: 'eth.safe_message', view: { safe: { index: phoneSafe.index }, collected: 1, threshold: 2 } });
+      expect(board.view.owners.find((owner) => owner.index === PHONE_INDEX)).toMatchObject({ signed: false });
+      const { answer: picked } = await phoneAnswers(() => env.decide(board.handle, true, { action: 'sign', owner: PHONE_INDEX }));
+      expect(picked).toEqual({ ok: true });
       expect(await decided).toEqual({ ok: true });
       const { result: signature } = await asked.answer;
       expect(signature).toMatch(/^0x[0-9a-f]{260}$/i);
