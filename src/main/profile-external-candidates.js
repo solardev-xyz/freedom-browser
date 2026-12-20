@@ -427,7 +427,7 @@ async function promptForDefaultExternalCandidates(profile, options = {}) {
     return [];
   }
 
-  const dialog = options.dialog || require('electron').dialog;
+  const dialog = options.dialog || require('./windows/native-dialogs');
   const candidates = await detectDefaultExternalCandidates(profile, options);
   if (!candidates.length) return [];
 

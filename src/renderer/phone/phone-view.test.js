@@ -1,11 +1,40 @@
+const fs = require('fs');
+const path = require('path');
 const { createDocument, createElement } = require('../../../test/helpers/fake-dom.js');
+
+// Where the real document puts the Ledger line: inside the job's view
+// (`#phone-panel`) or beside it. The fixture nests it the same way, so a
+// line the job's view would hide shows hidden here too.
+const PHONE_HTML = fs.readFileSync(path.join(__dirname, 'phone.html'), 'utf8');
+const LEDGER_LINE_IN_JOB_VIEW = (() => {
+  const open = PHONE_HTML.indexOf('<main id="phone-panel"');
+  const close = PHONE_HTML.indexOf('</main>', open);
+  const line = PHONE_HTML.indexOf('id="phone-ledger-send"');
+  return open >= 0 && line > open && line < close;
+})();
+
+/** Shown: neither it nor any element around it is hidden. */
+const shownOnScreen = (element) => {
+  for (let node = element; node; node = node.parentNode) if (node.hidden) return false;
+  return true;
+};
 
 // The phone panel's view (freedom-core design 0012, "The phone panel
 // (PHN-3)") shows the one job main says (`phone:show`), with the code main
 // drew (`phone:qr`). A payment the phone holds can't be asked for again with a
 // new code (design 0005, "Retrying an intent"), nor recalled from here.
 
-const IDS = ['phone-panel', 'phone-request-label', 'phone-qr-image', 'phone-status-text', 'phone-new-code', 'phone-cancel'];
+const IDS = [
+  'phone-panel',
+  'phone-request-label',
+  'phone-qr-image',
+  'phone-status-text',
+  'phone-new-code',
+  'phone-cancel',
+  'phone-ledger-send',
+  'phone-ledger-send-text',
+  'phone-ledger-send-cancel',
+];
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -20,6 +49,10 @@ async function load({ qr } = {}) {
     ])
   );
   elements['phone-panel'].hidden = true;
+  elements['phone-ledger-send'].hidden = true;
+  elements['phone-ledger-send'].appendChild(elements['phone-ledger-send-text']);
+  elements['phone-ledger-send'].appendChild(elements['phone-ledger-send-cancel']);
+  if (LEDGER_LINE_IN_JOB_VIEW) elements['phone-panel'].appendChild(elements['phone-ledger-send']);
   const doc = createDocument({ elementsById: elements });
   let emit;
   const broker = {
@@ -30,10 +63,15 @@ async function load({ qr } = {}) {
     cancelJob: jest.fn(),
   };
   let show;
+  let ledgerSend = () => {};
   const host = {
     onShow: jest.fn((listener) => {
       show = listener;
     }),
+    onLedgerSend: jest.fn((listener) => {
+      ledgerSend = listener;
+    }),
+    ledgerCancel: jest.fn(async () => ({ ok: true })),
     qr: jest.fn(
       qr ||
         (async (jobId, uri) => ({ dataUrl: `data:image/png;base64,${jobId}`, bridgeUrl: `https://bridge.example/#${uri}` }))
@@ -46,7 +84,17 @@ async function load({ qr } = {}) {
   };
   const qrFor = (jobId, method, attempt = 1) =>
     emit({ jobId, kind: 'signing', phase: 'qr', method, uri: `openlv://${jobId}@${attempt}`, attempt });
-  return { elements, broker, host, view, job, qrFor, emit: (event) => emit({ kind: 'signing', ...event }), show: (jobId) => show({ jobId, theme: 'system' }) };
+  return {
+    elements,
+    broker,
+    host,
+    view,
+    job,
+    qrFor,
+    emit: (event) => emit({ kind: 'signing', ...event }),
+    show: (jobId) => show({ jobId, theme: 'system' }),
+    ledgerSend: (summary) => ledgerSend({ summary }),
+  };
 }
 
 const hidden = (element) => element.classList.contains('hidden');
@@ -194,5 +242,39 @@ describe('the phone panel view', () => {
     job('job-x', method, context, context === 'connect' ? 'connect' : 'signing');
     show('job-x');
     expect(elements['phone-request-label'].textContent).toContain(text);
+  });
+
+  test("a wallet send's Ledger line stays, and its Cancel works, after the phone's job is done and its view goes", async () => {
+    const { elements, emit, job, qrFor, show, ledgerSend, host, broker } = await load();
+    job('job-a', 'eth_sendTransaction');
+    qrFor('job-a', 'eth_sendTransaction');
+    await flush();
+    show('job-a');
+    ledgerSend('Send 0.01 xDAI');
+    expect(shownOnScreen(elements['phone-ledger-send-cancel'])).toBe(true);
+    expect(elements['phone-ledger-send-text'].textContent).toBe('Your Ledger is waiting for: Send 0.01 xDAI');
+    // The phone sent the transaction: its job is done here while main still
+    // waits for the core's answer (`phone.result`) and keeps the panel up.
+    emit({ jobId: 'job-a', phase: 'done', method: 'eth_sendTransaction' });
+    expect(elements['phone-panel'].hidden).toBe(true);
+    // Still on screen, as the real document nests it: a Cancel to press.
+    expect(shownOnScreen(elements['phone-ledger-send-cancel'])).toBe(true);
+    elements['phone-ledger-send-cancel'].dispatch('click');
+    await flush();
+    expect(host.ledgerCancel).toHaveBeenCalledTimes(1);
+    // The wallet send's Cancel is its own: the phone's job is untouched.
+    expect(broker.cancelJob).not.toHaveBeenCalled();
+    ledgerSend(null);
+    expect(shownOnScreen(elements['phone-ledger-send-cancel'])).toBe(false);
+    expect(elements['phone-ledger-send-text'].textContent).toBe('');
+  });
+
+  test('the code fits the height the Ledger line leaves, never below a size a phone scans', async () => {
+    const { codeSize } = await import('./phone-view.js');
+    expect(codeSize(600, 0)).toBe(200);
+    // Codex's case: a 275 px panel, the line about 79 px tall.
+    expect(codeSize(275, 79)).toBe(275 - 79 - 16 - 16);
+    expect(codeSize(275, 79) + 16 + 79).toBeLessThanOrEqual(275);
+    expect(codeSize(150, 79)).toBe(120);
   });
 });

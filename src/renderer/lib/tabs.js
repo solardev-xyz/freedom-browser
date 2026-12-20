@@ -15,7 +15,6 @@ import {
 } from './page-urls.js';
 import { getPrivatePartition, isPrivateWindow, isTorWindow } from './private-mode.js';
 import { approvalsLayout } from './approvals-space.js';
-import { isSidebarHeld, onSidebarHoldChange } from './wallet/sidebar-hold.js';
 import { setActiveWebview } from './dapp-provider.js';
 import {
   notifyFindBarNavigated,
@@ -162,8 +161,7 @@ const reportForeground = (tab) => {
 // With the approvals document on (freedom-core design 0011, APS-2), main
 // shows its approvals panel, and the phone panel, at the right of the
 // content area: over the wallet sidebar while it is in view, and in room the
-// page makes otherwise (approvals-space.js gives the rule, and its one
-// exception, a sidebar screen that holds the sidebar in view). Main says
+// page makes otherwise (approvals-space.js gives the rule). Main says
 // when each view shows and hides (`page:panel-visible`), so the layout
 // follows what is on screen. Only the layout follows this; which prompt
 // shows, and its decision, are main's.
@@ -202,17 +200,15 @@ const renderApprovalsSpace = () => {
   const { room, coverSidebar } = approvalsLayout({
     panelVisible: panelsVisible.approvals || panelsVisible.phone,
     sidebarInView: sidebarInView(sidebar),
-    sidebarHeld: isSidebarHeld(),
   });
   const collapsed = sidebar ? sidebar.classList.contains('collapsed') : null;
   const now = typeof performance === 'object' ? performance.now() : Date.now();
   if (sidebarWasCollapsed !== null && collapsed !== sidebarWasCollapsed) sidebarFlippedAt = now;
   sidebarWasCollapsed = collapsed;
   // The sidebar moving under a panel that covers it, or will once it is in
-  // view (a held sidebar keeps its own column beside the panel).
+  // view.
   const moving =
     (panelsVisible.approvals || panelsVisible.phone) &&
-    !isSidebarHeld() &&
     Boolean(sidebar) &&
     sidebar.getClientRects().length > 0 &&
     now - sidebarFlippedAt < SIDEBAR_TRANSITION_MS + SIDEBAR_SETTLE_MS;
@@ -234,11 +230,16 @@ const renderApprovalsSpace = () => {
   // A covered sidebar takes no input: its controls can't be reached by the
   // keyboard while the panel hides them. Its screens keep their state.
   if (sidebar) sidebar.inert = coverSidebar;
+  // What stands over the chrome's body keeps clear of the panel's column
+  // while one of main's views shows there (the hash-only notice,
+  // wallet/ledger-hash-only-notice.js).
+  document
+    .querySelector?.('.app-body')
+    ?.classList.toggle('approvals-panel-shown', Boolean(panelsVisible.approvals || panelsVisible.phone));
 };
 
 // The sidebar opens, closes and is concealed by its own class, Agent-first
-// mode and full screen by the body's, and a screen holds it in view through
-// sidebar-hold.js: follow them all.
+// mode and full screen by the body's: follow them all.
 const watchSidebarForApprovals = () => {
   const sidebar = document.getElementById('sidebar');
   if (typeof MutationObserver === 'function') {
@@ -247,7 +248,6 @@ const watchSidebarForApprovals = () => {
     if (sidebar) observer.observe(sidebar, classes);
     if (document.body) observer.observe(document.body, classes);
   }
-  onSidebarHoldChange(renderApprovalsSpace);
 };
 
 let onAgentTabClaim = null;

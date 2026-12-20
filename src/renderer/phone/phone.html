@@ -14,6 +14,14 @@
     <link rel="stylesheet" href="./phone.css" />
   </head>
   <body>
+    <!-- A wallet send's Ledger signing in this window, which this panel
+         covers: its line, with that send's Cancel, kept at the top while
+         the rest scrolls. Outside the job's own view, so it stays while
+         main's panel does, a finished job's included. -->
+    <p id="phone-ledger-send" class="ledger-send" role="status" hidden>
+      <span id="phone-ledger-send-text" class="ledger-send-text"></span>
+      <button type="button" id="phone-ledger-send-cancel" class="secondary">Cancel</button>
+    </p>
     <main id="phone-panel" class="panel" aria-labelledby="phone-heading" hidden>
       <header class="panel-header">
         <h1 id="phone-heading" class="panel-heading">Confirm on Your Phone</h1>

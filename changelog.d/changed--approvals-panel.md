@@ -1,5 +1,6 @@
 - Approvals ask in a panel beside the page instead of in the wallet sidebar: site requests, the wallet's own sends, multi-owner signatures and x402 payments ([#1221](https://github.com/solardev-xyz/freedom-browser/pull/1221))
   - The panel takes the wallet sidebar's place while the sidebar is open, and the page makes room for it otherwise
+  - A site's request that arrives while your Ledger waits shows after the Ledger is done, and anything already in the panel offers a Cancel for your send
   - Approve waits half a second after a prompt appears, and Enter never approves
   - A multi-owner account's activation, its speed-up and resending it ask there too
   - Removing any account asks there, and says what can add it back

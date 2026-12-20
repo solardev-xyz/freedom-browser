@@ -530,6 +530,12 @@ function registerRemoteSignerIpc() {
       await coreBackend().phone.sent({ job: payload.jobId, sender: event.sender.id });
     } catch (err) {
       console.warn('[RemoteSigner] The identity core refused to mark the job sent:', reasonOf(err) || err?.code);
+      // The panel sends nothing now: the job ends here, rather than leave
+      // the panel up, blank, until main's own timeout.
+      if (pendingJobs.get(payload.jobId) === job) {
+        job.requestSent = false;
+        Promise.resolve(endRelay(payload.jobId, REMOTE_ERROR_CODES.UNKNOWN)).catch(() => {});
+      }
       return { allowed: false };
     }
     return { allowed: pendingJobs.get(payload.jobId) === job };

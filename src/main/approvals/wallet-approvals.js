@@ -942,7 +942,35 @@ function createWalletApprovals({
     return { approved: true };
   }
 
-  return { confirm, confirmCoreFee, confirmActivation, confirmAccountRemoval, confirmStorage, confirmCredit, viewOf };
+  /**
+   * What a wallet send pays, in words, from main's own record of the
+   * transaction (`tx`: to, value, data, chainId): "Send 0.01 xDAI", a
+   * token transfer by its symbol from main's token list, or null when main
+   * can't name it. For the line with the send's Cancel while its Ledger
+   * signs (wallet-ipc.js `ledgerTurn`).
+   */
+  function sendSummary(tx) {
+    const chainId = Number(tx?.chainId);
+    if (!Number.isSafeInteger(chainId)) return null;
+    const { formatUnits } = require('ethers');
+    const whole = (amount, decimals) => {
+      const text = formatUnits(BigInt(amount), decimals);
+      return text.includes('.') ? text.replace(/\.?0+$/, '') : text;
+    };
+    try {
+      const plain = txOf(tx);
+      const transfer = transferOf(plain);
+      if (transfer) {
+        const token = tokenView(chainId, transfer.token);
+        return token ? `Send ${whole(transfer.amount, token.decimals)} ${token.symbol}` : null;
+      }
+      return `Send ${whole(plain.value, 18)} ${chainOf(chainId).symbol}`;
+    } catch {
+      return null;
+    }
+  }
+
+  return { confirm, confirmCoreFee, confirmActivation, confirmAccountRemoval, confirmStorage, confirmCredit, viewOf, sendSummary };
 }
 
 let shared = null;

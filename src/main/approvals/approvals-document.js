@@ -100,6 +100,27 @@
  * document last reported the prompt shown, or after main last showed or
  * moved the panel.
  *
+ * A wallet send's Ledger signing (`wallet:send-transaction` for a Ledger
+ * account, wallet/wallet-ipc.js `ledgerTurn`) holds its window's panel
+ * while the device's request runs, until it answers, the Cancel comes or
+ * the request fails (`holdForDeviceWait`; `holdApprovalsForDeviceWait`
+ * below holds the window's page deadlines with it). A prompt that comes for
+ * that window meanwhile, or the one it already showed, waits off screen and
+ * shows once the wait is over; a cancel's notice goes. So no prompt covers
+ * the send screen's "Confirm on your Ledger" and its Cancel. The prompt
+ * stays open meanwhile: it counts on its tab's badge and in the window's
+ * count, and nothing decides it, since only a prompt on screen can be
+ * decided; it and the prompts behind it in front keep their time
+ * (page-requests.js). Something already over the sidebar when the hold
+ * starts (an approval still signing on a device, which the panel says, or
+ * a phone's code in the phone panel) stays: the Ledger does one request at
+ * a time, and the core queues the send behind it. Then the panel, and the
+ * phone panel, show a line with the send's own Cancel, "Your Ledger is
+ * waiting for: Send 0.01 xDAI" (`approvals:ledger-send` to the document,
+ * `approvals:ledger-cancel` back, which cancels that send through main).
+ * When the phone panel comes over this panel or goes, the input delay
+ * starts again (`rearm`).
+ *
  * The panel stays whole and actionable: the chrome's anchor never pushes
  * it below its minimum height, the window keeps a minimum size, and a
  * prompt that still has no room for the panel (a screen smaller than that
@@ -176,6 +197,11 @@ const CHANNELS = Object.freeze({
   CANCEL: 'approvals:cancel',
   HASH_ONLY: 'approvals:hash-only',
   HASH_ONLY_SHOWN: 'approvals:hash-only-shown',
+  // A wallet send's Ledger signing in the window (main -> document
+  // `{ summary }`, or `{ summary: null }` once it is over), and the
+  // document's Cancel for it.
+  LEDGER_SEND: 'approvals:ledger-send',
+  LEDGER_CANCEL: 'approvals:ledger-cancel',
   ANCHOR: 'page:approvals-anchor',
   // main -> the chrome: the panel shows or hides, for the chrome's layout.
   PANEL_VISIBLE: 'page:panel-visible',
@@ -190,11 +216,15 @@ const DOCUMENT_CHANNELS = Object.freeze([
   CHANNELS.VIEW_PART,
   CHANNELS.CANCEL,
   CHANNELS.HASH_ONLY_SHOWN,
+  CHANNELS.LEDGER_CANCEL,
 ]);
 
 // How long the panel keeps a cancel's notice (point 18) once the request
 // it cancelled is answered, unless another prompt shows first.
 const NOTICE_MS = 6000;
+// While a hash-only warning's report waits for the panel to come back in
+// front, how often main looks.
+const FRONT_POLL_MS = 250;
 
 // Clicks and keys do nothing for this long after a prompt appears, its
 // content changes, or the panel is shown again or moves; main refuses an
@@ -213,8 +243,11 @@ const DEFAULT_TOP = 85;
 const MAX_TOP = 240;
 // The least room the panel needs to show a prompt's heading, site and both
 // buttons, with some of its body; however the chrome reports its anchor,
-// the panel keeps this height.
-const MIN_PANEL_WIDTH = 240;
+// the panel keeps this height. And its full width: the compact hash-only
+// warning (its caution and two 66-character hashes) fits whole in the
+// smallest panel only at that width, so a narrower panel has no room, as a
+// shorter one.
+const MIN_PANEL_WIDTH = 320;
 const MIN_PANEL_HEIGHT = 240;
 // The window's minimum size while the flag is on, so the panel always
 // fits beside some content (outer size: room for a frame and title bar).
@@ -388,6 +421,13 @@ const waitsFor = (waiting, target) => {
 const HASH = /^0x[0-9a-f]{64}$/;
 
 // Whether a window shows: visible, not minimized.
+function defaultOnWindowFocus(listener) {
+  const { app } = require('electron');
+  const handler = (_event, win) => listener(Number.isInteger(win?.id) ? win.id : null);
+  app.on('browser-window-focus', handler);
+  return () => app.off('browser-window-focus', handler);
+}
+
 function defaultWindowShows(window) {
   return Boolean(window && !window.isDestroyed?.() && window.isVisible() && !window.isMinimized());
 }
@@ -436,6 +476,12 @@ function defaultChromeWindowOf(contents) {
  * @param {(entry: object) => void} [options.onTrace]
  * @param {(window: object) => boolean} [options.windowShows] whether a
  *   window is visible and not minimized (the hash-only warning's report).
+ * @param {object} [options.dialogs] the native dialogs Freedom has open
+ *   (windows/native-dialogs.js: `covered`, `onUncovered`).
+ * @param {(window: object) => boolean} [options.windowFocused] whether a
+ *   window has the focus.
+ * @param {(listener: (windowId: number|null) => void) => Function} [options.onWindowFocus]
+ *   each time a window gets the focus.
  */
 function createApprovalsDocuments({
   WebContentsView = () => require('electron').WebContentsView,
@@ -455,6 +501,9 @@ function createApprovalsDocuments({
   // `panelGone`): its prompts close, and none opens there again.
   onLost = () => {},
   windowShows = defaultWindowShows,
+  dialogs = require('../windows/native-dialogs'),
+  windowFocused = (window) => window.isFocused(),
+  onWindowFocus = defaultOnWindowFocus,
   log = console,
 } = {}) {
   const byWindow = new Map(); // window id -> record
@@ -614,6 +663,8 @@ function createApprovalsDocuments({
   function forget(record) {
     if (byWindow.get(record.windowId) === record) byWindow.delete(record.windowId);
     if (byContents.get(record.contentsId) === record) byContents.delete(record.contentsId);
+    // Nothing holds a window that has gone.
+    for (const waiter of [...record.unheldWaiters]) waiter();
     // Its view gone with its window still open: off screen, so the chrome
     // gives back the room it made, and the sidebar its input.
     if (record.visible) {
@@ -652,6 +703,17 @@ function createApprovalsDocuments({
       waiting: null,
       // `{ handle, timer }`: a cancel's notice the panel keeps a moment.
       notice: null,
+      // The device waits holding the panel (`holdForDeviceWait`), and the
+      // prompt message that waits off screen until the last ends.
+      deviceWaits: new Set(),
+      // The wallet send whose Ledger signs (`holdForDeviceWait`): `{ token,
+      // summary, cancel }`, its line and Cancel in the panel.
+      ledgerSend: null,
+      // Callers waiting for the holds to end (`whenUnheld`).
+      unheldWaiters: new Set(),
+      queued: null,
+      // The `page:prompt` message the shown prompt came in, to queue it again.
+      shownPayload: null,
       // The hash-only warning up in the waiting state: `{ handle, target,
       // warning, report }`, `target` the approval it is for (LDG-3's PR 11).
       hashOnly: null,
@@ -724,10 +786,22 @@ function createApprovalsDocuments({
     const record = byWindow.get(windowId);
     if (!record) return;
     const handle = payload?.handle;
+    if (channel === CHANNELS.PROMPT && record.deviceWaits.size > 0) {
+      // A device wait holds the panel: the prompt waits off screen.
+      record.queued = payload;
+      trace({ kind: 'prompt-queued', window: windowId, handle });
+      return;
+    }
+    if (record.queued?.handle === handle && (channel === CHANNELS.HIDDEN || channel === CHANNELS.CLOSED)) {
+      record.queued = null;
+      trace({ kind: 'queued-dropped', window: windowId, handle, channel });
+      if (channel === CHANNELS.HIDDEN) return;
+    }
     if (channel === CHANNELS.PROMPT) {
       lastRevision += 1;
       const { message, view, parts } = promptDelivery(payload, lastRevision);
       record.shown = message;
+      record.shownPayload = payload;
       record.shownView = view;
       record.parts = parts;
       record.revision = lastRevision;
@@ -741,6 +815,7 @@ function createApprovalsDocuments({
     } else if (channel === CHANNELS.HIDDEN) {
       if (record.shown?.handle !== handle) return;
       record.shown = null;
+      record.shownPayload = null;
       record.shownView = null;
       record.parts = null;
       record.report = null;
@@ -750,6 +825,7 @@ function createApprovalsDocuments({
     } else if (channel === CHANNELS.CLOSED) {
       if (record.shown?.handle === handle) {
         record.shown = null;
+        record.shownPayload = null;
         record.shownView = null;
         record.parts = null;
         record.report = null;
@@ -766,6 +842,115 @@ function createApprovalsDocuments({
       trace({ kind: 'waiting', window: windowId, handle });
       deliver(record, CHANNELS.WAITING, { handle });
     }
+  }
+
+  /**
+   * A wallet send's device wait in window `windowId` (wallet/wallet-ipc.js,
+   * for a Ledger account, while the device signs): until the returned
+   * release is called, that window's panel shows no prompt. The prompt it
+   * shows now, if any, goes back off screen with it, and a cancel's notice
+   * goes; a prompt that comes meanwhile waits there too. When the last wait
+   * is released, the prompt that waits shows, as any prompt shows (a
+   * revision of its own, main's input delay started afresh). The release is
+   * idempotent, and a no-op once the window has gone.
+   */
+  function holdForDeviceWait(windowId, { summary = null, cancel = null } = {}) {
+    const record = Number.isInteger(windowId) ? byWindow.get(windowId) : null;
+    if (!record) return () => {};
+    const token = {};
+    record.deviceWaits.add(token);
+    trace({ kind: 'device-wait', window: windowId, on: true });
+    if (typeof cancel === 'function') {
+      record.ledgerSend = { token, summary: typeof summary === 'string' ? summary.slice(0, 200) : null, cancel };
+      deliver(record, CHANNELS.LEDGER_SEND, { summary: record.ledgerSend.summary });
+    }
+    if (record.notice) {
+      dropNotice(record);
+      if (!record.shown && !record.waiting) hide(record);
+    }
+    if (record.shown) {
+      const handle = record.shown.handle;
+      record.queued = record.shownPayload;
+      record.shown = null;
+      record.shownPayload = null;
+      record.shownView = null;
+      record.parts = null;
+      record.report = null;
+      trace({ kind: 'prompt-queued', window: windowId, handle });
+      deliver(record, CHANNELS.HIDDEN, { handle });
+      if (!record.waiting && !record.notice) hide(record);
+    }
+    return () => {
+      if (!record.deviceWaits.delete(token)) return;
+      trace({ kind: 'device-wait', window: windowId, on: false });
+      if (record.ledgerSend?.token === token) {
+        record.ledgerSend = null;
+        deliver(record, CHANNELS.LEDGER_SEND, { summary: null });
+      }
+      if (record.deviceWaits.size > 0) return;
+      for (const waiter of [...record.unheldWaiters]) waiter();
+      if (!record.queued || byWindow.get(windowId) !== record) return;
+      const queued = record.queued;
+      record.queued = null;
+      send(windowId, CHANNELS.PROMPT, queued);
+    };
+  }
+
+  /**
+   * Resolves once no wallet send's Ledger holds window `windowId`'s panel
+   * (`holdForDeviceWait`): at once when none does, or when the window has
+   * gone. An x402 auto-payment from a device account waits here before it
+   * is authorized (x402/sign-flow.js), so its deadline starts when it can
+   * be signed.
+   */
+  function whenUnheld(windowId) {
+    const record = Number.isInteger(windowId) ? byWindow.get(windowId) : null;
+    if (!record || record.deviceWaits.size === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      const waiter = () => {
+        record.unheldWaiters.delete(waiter);
+        resolve();
+      };
+      record.unheldWaiters.add(waiter);
+    });
+  }
+
+  /**
+   * `approvals:ledger-cancel` from a window's own document: the Cancel on
+   * its line for the wallet send whose Ledger signs, through main, as the
+   * send screen's own Cancel (wallet-ipc.js `cancelSend`).
+   */
+  function ledgerCancelFrom(event) {
+    const { record, reason } = senderOf(event);
+    if (!record) return refused(CHANNELS.LEDGER_CANCEL, reason);
+    const ledgerSend = record.ledgerSend;
+    if (!ledgerSend) return { ok: false, reason: 'not-waiting' };
+    trace({ kind: 'ledger-cancel', window: record.windowId });
+    try {
+      ledgerSend.cancel();
+    } catch {
+      return { ok: false, reason: 'failed' };
+    }
+    return { ok: true };
+  }
+
+  /**
+   * Another of main's views at the panel's place (the phone panel) came on
+   * top of window `windowId`'s panel (`covering` true) or went (false): the
+   * prompt shown under it was out of sight, so main's input delay, and the
+   * document's, start again. While it covers the panel, the panel's
+   * hash-only warning isn't on screen; once it goes, the panel looks again.
+   */
+  function rearm(windowId, covering = null) {
+    const record = byWindow.get(windowId);
+    if (!record) return false;
+    if (typeof covering === 'boolean') record.phoneCovers = covering;
+    if (!record.phoneCovers) lookAgainAtHashOnly(record);
+    if (!record.shown) return false;
+    arm(record);
+    trace({ kind: 'rearmed', window: windowId, handle: record.shown.handle });
+    deliver(record, CHANNELS.MOVED, null);
+    return true;
   }
 
   function dropNotice(record) {
@@ -832,6 +1017,7 @@ function createApprovalsDocuments({
     record.report = null;
     trace({ kind: 'ready', window: record.windowId });
     deliver(record, CHANNELS.THEME, { theme: safely(() => themeSetting(), 'system') });
+    if (record.ledgerSend) deliver(record, CHANNELS.LEDGER_SEND, { summary: record.ledgerSend.summary });
     if (record.shown) {
       arm(record);
       deliver(record, CHANNELS.PROMPT, record.shown);
@@ -1007,6 +1193,9 @@ function createApprovalsDocuments({
       handle: record.waiting.handle,
       target: Object.freeze({ handle: target.handle, ...owner }),
       warning: lastWarning,
+      hashes: Object.freeze({ domainSeparator, structHash }),
+      // Main looking whether the panel is back in front (`waitForFront`).
+      poll: null,
       settle: null,
     };
     const shown = new Promise((resolve) => {
@@ -1033,12 +1222,68 @@ function createApprovalsDocuments({
     return shown;
   }
 
+  // The panel out of front, which its own page can't see: the phone panel
+  // at its place, a native dialog Freedom opened over its window
+  // (windows/native-dialogs.js), or its window without the focus (any
+  // native window over it, Freedom's own or another application's, takes it).
+  const panelCovered = (record) =>
+    record.phoneCovers === true ||
+    safely(() => dialogs.covered(record.windowId), true) ||
+    safely(() => windowFocused(record.window), false) !== true;
+  const panelInFront = (record) =>
+    record.visible && safely(() => windowShows(record.window), false) && !panelCovered(record);
+
+  // A report turned down: not every way back in front says so (a sheet over
+  // a macOS window takes its focus and gives it back with no focus event),
+  // so main also looks, every `FRONT_POLL_MS`, until the panel is back in
+  // front, then sends the warning again.
+  function waitForFront(record, entry) {
+    if (entry.poll || !entry.settle) return;
+    const tick = () => {
+      entry.poll = null;
+      if (!entry.settle || record.hashOnly !== entry) return;
+      if (panelInFront(record)) lookAgainAtHashOnly(record);
+      else entry.poll = setTimer(tick, FRONT_POLL_MS);
+    };
+    entry.poll = setTimer(tick, FRONT_POLL_MS);
+  }
+
+  // The panel back in front (the phone panel went, the last dialog over
+  // its window closed, its window got the focus): a warning still waiting
+  // for its report is sent again, as a new warning, so the panel looks
+  // again (it stops looking once it has reported) and a report measured
+  // before no longer counts.
+  function lookAgainAtHashOnly(record) {
+    const entry = record.hashOnly;
+    if (!entry?.settle || !panelInFront(record)) return;
+    if (entry.poll) {
+      clearTimer(entry.poll);
+      entry.poll = null;
+    }
+    lastWarning += 1;
+    entry.warning = lastWarning;
+    trace({ kind: 'hash-only-again', window: record.windowId, handle: entry.handle, warning: entry.warning });
+    deliver(record, CHANNELS.HASH_ONLY, { handle: entry.handle, warning: entry.warning, ...entry.hashes });
+  }
+
+  const backInFront = (windowId) => {
+    for (const record of byWindow.values()) {
+      if (windowId === null || record.windowId === windowId) lookAgainAtHashOnly(record);
+    }
+  };
+  safely(() => dialogs.onUncovered(backInFront));
+  safely(() => onWindowFocus(backInFront));
+
   // The warning up, taken down: its approval stopped waiting, another took
   // over, or its operation ended.
   function endHashOnly(record) {
     const entry = record.hashOnly;
     if (!entry) return;
     record.hashOnly = null;
+    if (entry.poll) {
+      clearTimer(entry.poll);
+      entry.poll = null;
+    }
     entry.end();
     trace({ kind: 'hash-only-ended', window: record.windowId, handle: entry.handle, warning: entry.warning });
     deliver(record, CHANNELS.HASH_ONLY, { handle: entry.handle, warning: null });
@@ -1048,7 +1293,9 @@ function createApprovalsDocuments({
    * `approvals:hash-only-shown { handle, warning }` from a window's own
    * document: the warning main sent last is on screen, while the approval
    * it was sent for still waits (`waitsFor`, every identity its target
-   * named) and the panel and its window show.
+   * named), the panel and its window show, and the panel is in front
+   * (`panelCovered`: such a report is turned down, and asked for again once
+   * it is).
    */
   function hashOnlyShown(event, payload) {
     const { record, reason } = senderOf(event);
@@ -1067,7 +1314,13 @@ function createApprovalsDocuments({
     }
     if (!record.visible || !safely(() => windowShows(record.window), false)) {
       trace({ kind: 'hash-only-hidden', window: record.windowId, handle: entry.handle });
+      waitForFront(record, entry);
       return { ok: false, reason: 'hidden' };
+    }
+    if (panelCovered(record)) {
+      trace({ kind: 'hash-only-covered', window: record.windowId, handle: entry.handle });
+      waitForFront(record, entry);
+      return { ok: false, reason: 'covered' };
     }
     trace({ kind: 'hash-only-shown', window: record.windowId, handle: entry.handle, warning: entry.warning });
     entry.report();
@@ -1104,6 +1357,7 @@ function createApprovalsDocuments({
     ipcMain.handle(CHANNELS.DECIDE, (event, payload) => decideFrom(event, payload));
     ipcMain.handle(CHANNELS.VIEW_PART, (event, payload) => viewPart(event, payload));
     ipcMain.handle(CHANNELS.CANCEL, (event, payload) => cancelFrom(event, payload));
+    ipcMain.handle(CHANNELS.LEDGER_CANCEL, (event) => ledgerCancelFrom(event));
     ipcMain.on(CHANNELS.HASH_ONLY_SHOWN, (event, payload) => {
       hashOnlyShown(event, payload);
     });
@@ -1145,6 +1399,9 @@ function createApprovalsDocuments({
         cancellable: record.waiting?.cancellable === true,
         notice: record.notice ? record.notice.handle : null,
         hashOnly: record.hashOnly ? record.hashOnly.warning : null,
+        deviceWaits: record.deviceWaits.size,
+        queued: record.queued ? record.queued.handle : null,
+        ledgerSend: record.ledgerSend ? record.ledgerSend.summary ?? '' : null,
       };
     }
     return out;
@@ -1165,6 +1422,10 @@ function createApprovalsDocuments({
     serve,
     presentHashOnly,
     hashOnlyShown,
+    holdForDeviceWait,
+    whenUnheld,
+    ledgerCancel: ledgerCancelFrom,
+    rearm,
   };
 }
 
@@ -1201,6 +1462,46 @@ function getApprovalsDocuments() {
 /** The window's approvals document (mainWindow.js). */
 function attachApprovalsDocument(window) {
   return getApprovalsDocuments().attach(window);
+}
+
+/**
+ * A wallet send's Ledger signing in the chrome window of `contents`: until
+ * the returned release is called, that window's approvals panel shows no
+ * prompt (`holdForDeviceWait`) and the deadlines of the page prompts
+ * waiting in front are paused (page-requests.js). `summary` ("Send 0.01
+ * xDAI") and `cancel` (the send's Cancel through main) make the line that
+ * the panel, and a phone panel showing a code, show meanwhile. The
+ * release is idempotent.
+ */
+function holdApprovalsForDeviceWait(contents, { summary = null, cancel = null } = {}) {
+  const windowId = safely(() => defaultChromeWindowOf(contents), null);
+  if (!Number.isInteger(windowId)) return () => {};
+  const info = { summary, cancel };
+  const releases = [];
+  try {
+    releases.push(require('../page/page-requests').getPageRequests().holdForDeviceWait(windowId, info));
+  } catch {
+    // No page requests yet: the panel alone.
+    releases.push(safely(() => getApprovalsDocuments().holdForDeviceWait(windowId, info), () => {}));
+  }
+  releases.push(safely(() => require('../wallet/remote/phone-panel').getPhonePanels().ledgerSend(windowId, info), () => {}));
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    for (const release of releases) safely(() => release());
+  };
+}
+
+/** Resolves once no wallet send's Ledger holds window `windowId` (`whenUnheld`). */
+function whenLedgerHoldEnds(windowId) {
+  // No panel made yet: no window holds one.
+  if (!shared) return Promise.resolve();
+  try {
+    return shared.whenUnheld(windowId);
+  } catch {
+    return Promise.resolve();
+  }
 }
 
 /** The `approvals:*` handlers and the chrome's anchor. */
@@ -1262,5 +1563,7 @@ module.exports = {
   getApprovalsDocuments,
   attachApprovalsDocument,
   registerApprovalsIpc,
+  holdApprovalsForDeviceWait,
+  whenLedgerHoldEnds,
   enableApprovalsTestHooks,
 };

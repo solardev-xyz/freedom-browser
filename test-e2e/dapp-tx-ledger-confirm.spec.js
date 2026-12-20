@@ -38,6 +38,8 @@ const { connectByPrompt } = require('./dapp-prompts');
 const { fakeLedgerHid, ledgerHidEvents, ledgerHidHeld } = require('./ledger-hid-fixture');
 
 const repoRoot = path.resolve(__dirname, '..');
+const APPROVALS_URL_OF = (root) =>
+  require('url').pathToFileURL(path.join(root, 'src', 'renderer', 'approvals', 'approvals.html')).href;
 const identity = require(path.join(repoRoot, 'test', 'legacy-identity'));
 
 const VAULT_PASSWORD = 'Freedom-E2E-Ledger-Cancel-2026!';
@@ -278,4 +280,201 @@ test('Reject while the Ledger waits: the page hears 4001, the device is let go, 
   expect(await panelOf(electronApp, windowId)).toMatchObject({ notice: null, visible: true });
   await decideInPanel(electronApp, { approve: false, panel, windowId });
   await expect.poll(() => outcome(win, 'again'), { timeout: 15_000 }).toEqual(REJECTED);
+});
+
+// A wallet send whose Ledger starts signing while this page's request still
+// waits on the device: the core queues the send behind it, and the panel,
+// which says where to confirm the page's request over the sidebar, shows
+// the send's line with its own Cancel (approvals-document.js
+// `holdForDeviceWait`; wallet-ipc.js `ledgerTurn` takes it, which this
+// stands in for with main's own hold).
+test("the panel over the sidebar shows a Ledger send's line, and its Cancel reaches main", async ({
+  electronApp,
+  window: win,
+  harness,
+}) => {
+  test.setTimeout(180_000);
+  await harness.setContentFixture(`${KEY}/`, page('dapp'));
+  await stubSendStep(electronApp);
+  await fakeLedgerHid(electronApp, LEDGER_KEY);
+  expect(await win.evaluate((pw) => window.identity.unlock(pw), VAULT_PASSWORD)).toMatchObject({ success: true });
+  await openIn(win, `${KEY}/`);
+  const windowId = await chromeWindowId(electronApp);
+  const panel = await approvalsPage(electronApp);
+  expect(
+    await connectByPrompt(electronApp, (js) => inTab(win, KEY, js), { account: LEDGER.name, panel, windowId })
+  ).toBe(LEDGER.address);
+  await ask(win, 'send', 'eth_sendTransaction', [{ ...TRANSFER, from: LEDGER.address }]);
+  await expect(panel.locator('#heading')).toHaveText('Confirm Transaction', { timeout: 15_000 });
+  await decideInPanel(electronApp, { panel, windowId });
+  await expectRejectWhileWaiting(electronApp, panel, windowId, 1);
+
+  // The wallet send's Ledger turn starts: the hold, with its line.
+  await electronApp.evaluate(({ BrowserWindow }, { root, id }) => {
+    const { holdApprovalsForDeviceWait } = process.mainModule.require(`${root}/src/main/approvals/approvals-document`);
+    globalThis.__ledgerLineCancels = 0;
+    globalThis.__releaseLedgerLine = holdApprovalsForDeviceWait(BrowserWindow.fromId(id).webContents, {
+      summary: 'Send 0.01 xDAI',
+      cancel: () => {
+        globalThis.__ledgerLineCancels += 1;
+      },
+    });
+  }, { root: repoRoot, id: windowId });
+  // The page's wait keeps the panel up, and the line shows on it.
+  await expect(panel.locator('#ledger-send')).toBeVisible();
+  await expect(panel.locator('#ledger-send-text')).toHaveText('Your Ledger is waiting for: Send 0.01 xDAI');
+  await expect(panel.locator('#waiting')).toHaveText('Confirm on your Ledger…');
+  await panel.screenshot({ path: test.info().outputPath('dapp-tx-ledger-line.png') });
+  // A real click, at once: a Cancel needs no input delay.
+  await panel.click('#ledger-send-cancel');
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__ledgerLineCancels)).toBe(1);
+  // The send ends: its line goes; the page's wait stays.
+  await electronApp.evaluate(() => globalThis.__releaseLedgerLine());
+  await expect(panel.locator('#ledger-send')).toBeHidden();
+  await expect(panel.locator('#waiting')).toHaveText('Confirm on your Ledger…');
+  await panel.click('#reject');
+  await expect.poll(() => outcome(win, 'send'), { timeout: 15_000 }).toEqual(REJECTED);
+});
+
+/** The page's transaction waiting on the Ledger, and a wallet send's line over it. */
+async function lineOverPageWait({ electronApp, win, harness }) {
+  await harness.setContentFixture(`${KEY}/`, page('dapp'));
+  await stubSendStep(electronApp);
+  await fakeLedgerHid(electronApp, LEDGER_KEY);
+  expect(await win.evaluate((pw) => window.identity.unlock(pw), VAULT_PASSWORD)).toMatchObject({ success: true });
+  await openIn(win, `${KEY}/`);
+  const windowId = await chromeWindowId(electronApp);
+  const panel = await approvalsPage(electronApp);
+  expect(
+    await connectByPrompt(electronApp, (js) => inTab(win, KEY, js), { account: LEDGER.name, panel, windowId })
+  ).toBe(LEDGER.address);
+  await ask(win, 'send', 'eth_sendTransaction', [{ ...TRANSFER, from: LEDGER.address }]);
+  await expect(panel.locator('#heading')).toHaveText('Confirm Transaction', { timeout: 15_000 });
+  const handle = await decideInPanel(electronApp, { panel, windowId });
+  await expectRejectWhileWaiting(electronApp, panel, windowId, 1);
+  await electronApp.evaluate(({ BrowserWindow }, { root, id }) => {
+    const { holdApprovalsForDeviceWait } = process.mainModule.require(`${root}/src/main/approvals/approvals-document`);
+    globalThis.__ledgerLineCancels = 0;
+    globalThis.__releaseLedgerLine = holdApprovalsForDeviceWait(BrowserWindow.fromId(id).webContents, {
+      // A long amount, wrapping: the line takes more height.
+      summary: 'Send 123456789.123456789123456789 xDAI to a recipient whose amount wraps the line',
+      cancel: () => {
+        globalThis.__ledgerLineCancels += 1;
+      },
+    });
+  }, { root: repoRoot, id: windowId });
+  await expect(panel.locator('#ledger-send')).toBeVisible();
+  return { windowId, panel, handle };
+}
+
+/** Where `selector` sits in the panel's viewport, read without scrolling. */
+const inViewNow = (panel, selector) =>
+  panel.evaluate((sel) => {
+    const box = document.querySelector(sel).getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight;
+  }, selector);
+
+test("with the Ledger line on the panel, the page's Reject stays in view and rejects the page alone", async ({
+  electronApp,
+  window: win,
+  harness,
+}) => {
+  test.setTimeout(180_000);
+  const { panel } = await lineOverPageWait({ electronApp, win, harness });
+  // Read before anything could scroll it into view: the action row is on
+  // screen, whatever height the line takes.
+  const bounds = await panel.evaluate(() => {
+    const box = document.getElementById('reject').getBoundingClientRect();
+    return { top: box.top, bottom: box.bottom, height: window.innerHeight };
+  });
+  expect(bounds.top).toBeGreaterThanOrEqual(0);
+  expect(bounds.bottom).toBeLessThanOrEqual(bounds.height);
+  await panel.screenshot({ path: test.info().outputPath('dapp-tx-ledger-line-long.png') });
+  await panel.click('#reject');
+  await expect.poll(() => outcome(win, 'send'), { timeout: 15_000 }).toEqual(REJECTED);
+  // The page's request alone: the wallet send's Cancel was never pressed.
+  expect(await electronApp.evaluate(() => globalThis.__ledgerLineCancels)).toBe(0);
+  await electronApp.evaluate(() => globalThis.__releaseLedgerLine());
+});
+
+test('after the panel reloads during the wait, Tab and Space reach the Ledger line\'s Cancel', async ({
+  electronApp,
+  window: win,
+  harness,
+}) => {
+  test.setTimeout(180_000);
+  const { panel, windowId } = await lineOverPageWait({ electronApp, win, harness });
+  // The panel's renderer reloads (as main reloads it after a crash): the
+  // new document hears the line again once ready, with no prompt to arm
+  // its input gate.
+  const readies = () =>
+    electronApp.evaluate((_electron, id) => globalThis.__FREEDOM_TEST_APPROVALS__.trace.filter((e) => e.kind === 'ready' && e.window === id).length, windowId);
+  const before = await readies();
+  const reloaded = await electronApp.evaluate(({ webContents }, url) => {
+    const view = webContents.getAllWebContents().find((c) => c.getURL() === url);
+    if (!view) return false;
+    view.reload();
+    return true;
+  }, APPROVALS_URL_OF(repoRoot));
+  expect(reloaded).toBe(true);
+  // The new document said it is ready, and main sent it the line again.
+  await expect.poll(readies, { timeout: 15_000 }).toBeGreaterThan(before);
+  await expect(panel.locator('#ledger-send')).toBeVisible({ timeout: 15_000 });
+  await panel.keyboard.press('Tab');
+  await expect(panel.locator('#ledger-send-cancel')).toBeFocused();
+  await panel.keyboard.press(' ');
+  await expect.poll(() => electronApp.evaluate(() => globalThis.__ledgerLineCancels)).toBe(1);
+  await electronApp.evaluate(() => globalThis.__releaseLedgerLine());
+  await expect(panel.locator('#ledger-send')).toBeHidden();
+});
+
+test("at the panel's minimum size, with the Ledger line and the hash-only warning, Reject and the line's Cancel are both in view", async ({
+  electronApp,
+  window: win,
+  harness,
+}) => {
+  test.setTimeout(180_000);
+  const { panel, windowId, handle } = await lineOverPageWait({ electronApp, win, harness });
+  // The hash-only warning in the page's waiting state, as the relay's hook
+  // presents it (ledger-hash-only-notice.spec.js).
+  await electronApp.evaluate(
+    (_electron, args) => {
+      const { getApprovalsDocuments } = process.mainModule.require(`${args.root}/src/main/approvals/approvals-document`);
+      const life = new AbortController();
+      globalThis.__endHashOnly = () => life.abort();
+      getApprovalsDocuments().presentHashOnly(
+        args.id,
+        { handle: args.handle },
+        { domainSeparator: '0x' + '1a'.repeat(31) + 'ef', structHash: '0x' + '2b'.repeat(31) + 'cd' },
+        life.signal
+      );
+    },
+    { root: repoRoot, id: windowId, handle }
+  );
+  await expect(panel.locator('#hash-only')).toBeVisible();
+  // The smallest panel main allows: the window at its minimum size, the
+  // chrome's content starting as low as it may.
+  const minimum = await electronApp.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).getMinimumSize(), windowId);
+  await win.evaluate(() => window.pagePrompts.anchor(240));
+  await electronApp.evaluate(({ BrowserWindow }, args) => BrowserWindow.fromId(args.id).setSize(args.w, args.h), {
+    id: windowId,
+    w: minimum[0],
+    h: minimum[1],
+  });
+  await expect.poll(async () => (await approvalsState(electronApp))[windowId].bounds.height).toBeLessThanOrEqual(250);
+  await expect.poll(() => panel.evaluate(() => window.innerHeight)).toBeLessThanOrEqual(250);
+  await panel.screenshot({ path: test.info().outputPath('dapp-tx-ledger-line-minimum.png') });
+  // Both controls, before anything scrolls.
+  expect(await inViewNow(panel, '#ledger-send-cancel')).toBe(true);
+  expect(await inViewNow(panel, '#reject')).toBe(true);
+  // And the page's Reject still rejects the page alone, once the panel's
+  // input delay (started again as the panel moved) has passed.
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  await panel.click('#reject');
+  await expect.poll(() => outcome(win, 'send'), { timeout: 15_000 }).toEqual(REJECTED);
+  expect(await electronApp.evaluate(() => globalThis.__ledgerLineCancels)).toBe(0);
+  await electronApp.evaluate(() => {
+    globalThis.__endHashOnly();
+    globalThis.__releaseLedgerLine();
+  });
 });

@@ -37,16 +37,18 @@
  *     chrome, which has no page to speak for. Main then attests the sender
  *     itself (src/main/page/page-documents.js).
  *   - The approvals document's channels (`approvals:ready`, `approvals:shown`,
- *     `approvals:decide`, from APS-4 `approvals:view-part`, and from LDG-3
- *     `approvals:cancel` and `approvals:hash-only-shown`; design 0011, "The
- *     approvals document", APS-1) take
+ *     `approvals:decide`, from APS-4 `approvals:view-part`, from LDG-3
+ *     `approvals:cancel` and `approvals:hash-only-shown`, and the Cancel on
+ *     the line for a wallet send whose Ledger signs, `approvals:ledger-cancel`;
+ *     design 0011, "The approvals document", APS-1) take
  *     only the top frame of `renderer/approvals/approvals.html`, and never
  *     the chrome: a decision there is the user's, and the chrome must not
  *     be able to make one. Main then checks the sender is that window's own
  *     view (src/main/approvals/approvals-document.js).
  *   - The phone panel's channels (`phone:ready`, `phone:request-sent`,
- *     `phone:response`, `phone:qr`; freedom-core design 0012, "The phone
- *     panel (PHN-3)") take only the top frame of
+ *     `phone:response`, `phone:qr`, and the same line's Cancel,
+ *     `phone:ledger-cancel`; freedom-core design 0012, "The phone panel
+ *     (PHN-3)") take only the top frame of
  *     `renderer/phone/phone.html`, and never the chrome: the panel holds
  *     the phone's sessions, and the chrome must not answer or see a job.
  *     Main then checks the sender is that window's own panel, and a job's
@@ -253,6 +255,8 @@ const APPROVALS_CHANNELS = [
   'approvals:cancel',
   // The hash-only warning's report (freedom-core design 0016, Q23; LDG-3's PR 11).
   'approvals:hash-only-shown',
+  // The Cancel on the line for a wallet send whose Ledger signs.
+  'approvals:ledger-cancel',
 ];
 const APPROVALS_CHANNEL_SET = new Set(APPROVALS_CHANNELS);
 
@@ -263,6 +267,8 @@ const PHONE_CHANNELS = [
   'phone:request-sent',
   'phone:response',
   'phone:qr',
+  // The Cancel on the line for a wallet send whose Ledger signs.
+  'phone:ledger-cancel',
 ];
 const PHONE_CHANNEL_SET = new Set(PHONE_CHANNELS);
 

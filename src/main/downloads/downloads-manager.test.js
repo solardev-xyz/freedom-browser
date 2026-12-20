@@ -480,6 +480,29 @@ describe('downloads-manager', () => {
     });
   });
 
+  test("ask-where-to-save: Electron's picker covers the download's window until a path is chosen, or the download ends", () => {
+    fs.mkdirSync(userDataDir, { recursive: true });
+    fs.writeFileSync(path.join(userDataDir, 'settings.json'), JSON.stringify({ askWhereToSave: true }), 'utf-8');
+    loadManager();
+    ownerWindow.id = 9;
+    // The manager's own instance: loaded after the reset, as it was.
+    const nativeDialogs = require('../windows/native-dialogs');
+
+    const chosen = startDownload({ url: 'https://example.com/a.bin', filename: 'a.bin' });
+    expect(nativeDialogs.covered(9)).toBe(true);
+    expect(nativeDialogs.covered(10)).toBe(false);
+    chosen.emit('updated', {}, 'progressing');
+    expect(nativeDialogs.covered(9)).toBe(true);
+    chosen.savePath = path.join(downloadsDir, 'a.bin');
+    chosen.emit('updated', {}, 'progressing');
+    expect(nativeDialogs.covered(9)).toBe(false);
+
+    const dismissed = startDownload({ url: 'https://example.com/b.bin', filename: 'b.bin' });
+    expect(nativeDialogs.covered(9)).toBe(true);
+    dismissed.emit('done', {}, 'cancelled');
+    expect(nativeDialogs.covered(9)).toBe(false);
+  });
+
   test('open-file refuses incomplete downloads and missing files, never auto-opens', async () => {
     loadManager();
 

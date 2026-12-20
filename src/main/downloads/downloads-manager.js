@@ -35,6 +35,7 @@ const IPC = require('../../shared/ipc-channels');
 const store = require('./downloads-store');
 const privateStore = require('./private-downloads-store');
 const { getPartitionForWebContents } = require('../private/private-windows');
+const nativeDialogs = require('../windows/native-dialogs');
 const { loadSettings } = require('../settings-store');
 const { broadcastToAllWebContents } = require('../lib/broadcast-to-all-webcontents');
 const { AutomationError, ERROR_CODES } = require('../automation/contract/errors');
@@ -316,6 +317,21 @@ function handleWillDownload(item, webContents, { privatePartition = null } = {})
     // No savePath set → Electron shows its native save dialog; we only seed
     // the suggested location. Cancelling the dialog cancels the item.
     item.setSaveDialogOptions({ defaultPath: path.join(downloadsDir, filename) });
+    // That picker is a native dialog over the window the download came
+    // from (every one, when main can't tell which): it covers it until a
+    // path is chosen or the download ends (windows/native-dialogs.js).
+    let ownerId = null;
+    try {
+      const owner = ownerWindowOf(webContents);
+      if (owner && !owner.isDestroyed()) ownerId = owner.id;
+    } catch {
+      // No window to name: it covers them all.
+    }
+    const releaseDialog = nativeDialogs.cover(ownerId);
+    item.on?.('updated', () => {
+      if (item.getSavePath?.()) releaseDialog();
+    });
+    item.once?.('done', releaseDialog);
   } else {
     try {
       fs.mkdirSync(downloadsDir, { recursive: true });

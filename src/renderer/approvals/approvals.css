@@ -10,7 +10,6 @@ html,
 body {
   height: 100%;
   margin: 0;
-  overflow: hidden;
   font-family:
     'Inter',
     -apple-system,
@@ -22,12 +21,28 @@ body {
   color: var(--text);
 }
 
+html {
+  overflow: hidden;
+}
+
+/* Everything above the panel's action row scrolls, as one column: the
+   Ledger line, the header, the site, the prompt's body and the hash-only
+   warning. The action row (Reject, Approve) stays fixed at the bottom
+   (`position: sticky`), so it is always in view, at any panel height. */
+body {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-left: 1px solid var(--border);
+}
+
 .panel {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  flex: 1 0 auto;
   box-sizing: border-box;
-  border-left: 1px solid var(--border);
 }
 
 .panel[hidden] {
@@ -52,9 +67,7 @@ body {
 }
 
 .panel-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+  flex: 1 0 auto;
   padding: 0 16px 12px;
 }
 
@@ -106,6 +119,9 @@ body {
   padding: 12px 16px;
   border-top: 1px solid var(--border);
   flex-shrink: 0;
+  position: sticky;
+  bottom: 0;
+  background-color: var(--toolbar);
 }
 
 .panel-actions button {
@@ -261,11 +277,43 @@ body {
   display: none;
 }
 
+/* A wallet send whose Ledger signs while this panel covers the sidebar:
+   its line, with the send's own Cancel, kept at the top while the column
+   scrolls under it (as the action row is kept at the bottom). Two lines of
+   text at most, so it never takes much of a short panel. */
+.ledger-send {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--accent);
+  background-color: var(--toolbar);
+}
+
+.ledger-send[hidden] {
+  display: none;
+}
+
+.ledger-send-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
 /* The hash-only warning (freedom-core design 0016, Q23): a Ledger that can
    show only two hashes, before it asks. Amber, as a warning's consequence. */
 .panel-hash-only {
-  margin: 12px 16px 0;
-  padding: 8px 10px;
+  margin: 8px 16px 0;
+  padding: 6px 8px;
   border: 1px solid var(--warning-fg);
   border-radius: 6px;
 }
@@ -274,15 +322,40 @@ body {
   display: none;
 }
 
-.hash-only-title {
+/* Compact: one line of caution, then both hashes in a small monospace
+   type (66 characters in two lines at the panel's narrowest), so the three
+   fit whole between the Ledger line and the action row in the smallest
+   panel. The explanation follows below them, and may run on under the
+   action row; the warning has no scroll of its own. */
+.hash-only-caution {
   margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 15px;
+}
+
+.panel-hash-only .hash-only-row {
+  margin-top: 4px;
+}
+
+.panel-hash-only .hash-only-row .field-label {
+  font-size: 11px;
+  line-height: 13px;
+  margin: 0;
+}
+
+.panel-hash-only .field-value.mono {
+  font-size: 11px;
+  line-height: 13px;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.hash-only-title {
+  margin: 8px 0 0;
   font-weight: 600;
 }
 
 .hash-only-body {
-  margin: 6px 0 0;
-}
-
-.panel-hash-only .field-value.mono {
-  overflow-wrap: anywhere;
+  margin: 4px 0 0;
 }

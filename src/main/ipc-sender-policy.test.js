@@ -168,7 +168,7 @@ describe('isSenderAllowed', () => {
   // Main then checks the exact view, and the job's own panel (phone-panel.js,
   // bridge.js).
   test("the phone channels take the phone panel's top frame and refuse the chrome", () => {
-    expect(PHONE_CHANNELS).toEqual(['phone:ready', 'phone:request-sent', 'phone:response', 'phone:qr']);
+    expect(PHONE_CHANNELS).toEqual(['phone:ready', 'phone:request-sent', 'phone:response', 'phone:qr', 'phone:ledger-cancel']);
     expect(PHONE_HTML).toBe(path.join(path.dirname(CHROME_INDEX), 'phone', 'phone.html'));
     // The same list the panel's module names for its document.
     expect(PHONE_CHANNELS).toEqual([...require('./wallet/remote/phone-panel').DOCUMENT_CHANNELS]);
@@ -225,6 +225,7 @@ describe('isSenderAllowed', () => {
       'approvals:view-part',
       'approvals:cancel',
       'approvals:hash-only-shown',
+      'approvals:ledger-cancel',
     ]);
     expect(APPROVALS_HTML).toBe(path.join(path.dirname(CHROME_INDEX), 'approvals', 'approvals.html'));
     const approvalsDoc = (extra = {}) => makeEvent({ type: 'window', url: fileUrl(APPROVALS_HTML), ...extra });

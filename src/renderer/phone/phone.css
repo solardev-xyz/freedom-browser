@@ -9,12 +9,25 @@ body {
   font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
+/* One column scrolls: the Ledger line stays at its top (sticky), and the
+   job's view, heading included, scrolls under it. The code is sized to fit
+   the height left (phone-view.js `fitCode`), so the whole code can always
+   be scrolled into view at once. */
+html {
+  overflow: hidden;
+}
+
+body {
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-left: 1px solid var(--border);
+}
+
 .panel {
   box-sizing: border-box;
-  height: 100%;
   display: flex;
   flex-direction: column;
-  border-left: 1px solid var(--border);
   background: var(--bg);
 }
 
@@ -39,7 +52,6 @@ body {
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  overflow-y: auto;
 }
 
 .label {
@@ -104,4 +116,29 @@ button.primary {
 
 .hidden {
   display: none;
+}
+
+/* A wallet send whose Ledger signs while this code covers the sidebar: its
+   line, with the send's own Cancel. */
+.ledger-send {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--accent);
+  background: var(--bg);
+}
+
+.ledger-send[hidden] {
+  display: none;
+}
+
+.ledger-send-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

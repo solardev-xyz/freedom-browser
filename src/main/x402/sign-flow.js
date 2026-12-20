@@ -44,6 +44,9 @@ const {
   setPendingPayment,
   sendToHost,
   hostWindowIdOf,
+  navigationMark,
+  navigatedAwaySince,
+  STALE_AUTO_PAY,
 } = require('./intercept');
 const { runInWindow } = require('../windows/request-window');
 const { withHashOnlyTarget } = require('../wallet/ledger/hash-only-warning');
@@ -311,7 +314,45 @@ async function signAndStash(webContentsId, opts, held) {
   }
 }
 
-async function authorizeAndStash(webContentsId, opts, held, presenting) {
+/**
+ * An auto-payment within a cap, which asks nothing, from a device account
+ * (a Ledger's or a phone's) waits while a wallet send's Ledger signs in the
+ * tab's window (approvals-document.js `whenLedgerHoldEnds`), before it is
+ * authorized: the payment's deadline starts at its authorization, from
+ * the seller's timeout, so it starts when the payment can be signed, and a
+ * phone's code never covers the send's Cancel. The account it is for is
+ * the one active as it waits, pinned: if another is active after, or the
+ * tab left the page meanwhile (intercept.js `navigatedAwaySince`), nothing
+ * is paid (STALE_AUTO_PAY), never from another account unasked. Returns the
+ * options to go on with.
+ */
+function waitsForLedger(opts) {
+  if ((opts.authorizedBy ?? AUTHORIZED_BY.MANUAL) !== AUTHORIZED_BY.CAP) return false;
+  const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
+  try {
+    return Boolean(paymentDevice(walletIndex, getWalletRecord(walletIndex)));
+  } catch {
+    // Not one that can pay: refused below, as ever.
+    return false;
+  }
+}
+
+async function waitOutLedgerSend(webContentsId, opts) {
+  const walletIndex = opts.walletIndex ?? getActiveWalletIndex();
+  const detection = opts.detection ?? getDetectedPayment(webContentsId);
+  const mark = Number.isInteger(detection?.navigationMark) ? detection.navigationMark : navigationMark(webContentsId);
+  await require('../approvals/approvals-document').whenLedgerHoldEnds(hostWindowIdOf(webContentsId));
+  const stale = (why) =>
+    Object.assign(new Error(`Not paid: ${why} while the payment waited for your Ledger`), { code: STALE_AUTO_PAY });
+  if (navigatedAwaySince(webContentsId, detection, mark)) throw stale('the tab left the page');
+  if ((opts.walletIndex ?? getActiveWalletIndex()) !== walletIndex) throw stale('the active account changed');
+  return { ...opts, walletIndex };
+}
+
+async function authorizeAndStash(webContentsId, given, held, presenting) {
+  // Only a device's auto-pay yields here: anything else reads its detection
+  // in this same turn, as ever (x402/ipc.js relies on it).
+  const opts = waitsForLedger(given) ? await waitOutLedgerSend(webContentsId, given) : given;
   const detected = opts.detection ?? getDetectedPayment(webContentsId);
   if (!detected) throw new Error('No pending x402 payment for this tab');
   // A slot for its history record, reserved in this turn, before the core
@@ -442,6 +483,12 @@ async function authorizeAndStash(webContentsId, opts, held, presenting) {
   // meanwhile. Nothing awaits from here to the stash, so a signature made
   // for such a tab is dropped unsent, and its charge given back.
   if (authorizedBy === AUTHORIZED_BY.CAP) refuseUnlessUserTab(webContentsId, detected.custodyVersion);
+  // And whether the tab is still on the navigation that asked: one that
+  // moved on while the device signed gets neither the header nor a reload
+  // of the old page, and the charge goes back (withheld, by the caller).
+  if (Number.isInteger(detected.navigationMark) && navigatedAwaySince(webContentsId, detected, detected.navigationMark)) {
+    throw Object.assign(new Error('Not paid: the tab left the page while the payment was signed'), { code: STALE_AUTO_PAY });
+  }
 
   const headerValue = Buffer.from(JSON.stringify(payload)).toString('base64');
   const headerName = outgoingHeaderForVersion(detected.requirements.x402Version);

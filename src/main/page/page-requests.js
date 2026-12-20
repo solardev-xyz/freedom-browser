@@ -29,7 +29,11 @@
  * method, counted from its arrival in main, until its prompt shows
  * (`markShown`). At the deadline main answers "Request timed out", closes
  * the record's handle (`expired`) and drops any late result. A shown prompt
- * has no deadline.
+ * has no deadline. While a wallet send's Ledger signs in a window
+ * (`holdForDeviceWait`), nobody can take the next prompt in turn there, so
+ * the deadlines of every prompt waiting in front (the guest in front's) are
+ * paused, and run on with what was left once the Ledger is done; a
+ * background tab's keep running.
  *
  * Main checks the document again before it answers, and answers nothing to a
  * document that has gone (`GONE`, which reaches no page: Electron delivers an
@@ -351,6 +355,7 @@ function createPageRequests({
   randomHex = (bytes) => crypto.randomBytes(bytes).toString('hex'),
   setTimer = setTimeout,
   clearTimer = clearTimeout,
+  now = () => Date.now(),
   chromeWindowOf = defaultChromeWindowOf,
   sendToWindow = defaultSendToWindow,
   watchWindow = defaultWatchWindow,
@@ -462,6 +467,75 @@ function createPageRequests({
     record.timer = null;
   }
 
+  // window id -> the wallet send Ledger waits holding it (`holdForDeviceWait`).
+  const deviceHolds = new Map();
+
+  // A deadline paused: what was left of it kept, to run on from.
+  function pauseDeadline(record) {
+    if (record.timer === null || record.shown || record.answered) return;
+    record.pausedMs = Math.max(0, record.deadlineAt - now());
+    stopDeadline(record);
+    trace({ kind: 'deadline-paused', id: record.id, left: record.pausedMs });
+  }
+
+  function resumeDeadline(record) {
+    if (record.pausedMs == null) return;
+    const left = record.pausedMs;
+    record.pausedMs = null;
+    if (record.shown || record.answered) return;
+    record.deadlineAt = now() + left;
+    record.timer = setTimer(() => expire(record), left);
+    record.timer?.unref?.();
+    trace({ kind: 'deadline-resumed', id: record.id, left });
+  }
+
+  /**
+   * The deadlines of window `windowId`'s records as its Ledger hold says:
+   * paused for the prompts waiting in front while it holds, running for
+   * every other.
+   */
+  function syncDeadlines(windowId) {
+    const held = (deviceHolds.get(windowId) || 0) > 0;
+    const inFront = held ? new Set(prompts.eligible(windowId).map((entry) => entry.record).filter(Boolean)) : new Set();
+    for (const record of records.values()) {
+      if (record.window !== windowId) continue;
+      if (inFront.has(record)) pauseDeadline(record);
+      else resumeDeadline(record);
+    }
+  }
+
+  /**
+   * A wallet send's Ledger signing in window `windowId` (wallet-ipc.js):
+   * the window's approvals panel shows nothing meanwhile but the send's
+   * line, `info` (approvals-document.js `holdForDeviceWait`), and the
+   * prompts waiting in front keep their time. The release is idempotent.
+   */
+  function holdForDeviceWait(windowId, info = {}) {
+    if (!Number.isInteger(windowId)) return () => {};
+    deviceHolds.set(windowId, (deviceHolds.get(windowId) || 0) + 1);
+    let releasePanel = () => {};
+    try {
+      releasePanel = approvals.holdForDeviceWait?.(windowId, info) || releasePanel;
+    } catch {
+      // The panel's own hold failed: the deadlines still wait.
+    }
+    syncDeadlines(windowId);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (deviceHolds.get(windowId) || 1) - 1;
+      if (left > 0) deviceHolds.set(windowId, left);
+      else deviceHolds.delete(windowId);
+      try {
+        releasePanel();
+      } catch {
+        // The panel shows what waits; the deadlines run on either way.
+      }
+      syncDeadlines(windowId);
+    };
+  }
+
   function open(requester, provider, method, row, charge, chargeBytes) {
     const record = {
       id: ++lastId,
@@ -509,6 +583,8 @@ function createPageRequests({
     records.set(record.id, record);
     if (!byDocument.has(record.key)) byDocument.set(record.key, new Set());
     byDocument.get(record.key).add(record);
+    record.deadlineAt = now() + row.timeoutMs;
+    record.pausedMs = null;
     record.timer = setTimer(() => expire(record), row.timeoutMs);
     record.timer?.unref?.();
     trace({
@@ -983,6 +1059,8 @@ function createPageRequests({
         if (handle) closeHandle(record, CLOSED.CANCELLED);
       }
     }
+    // Behind a Ledger send's wait in front: its deadline waits too.
+    if (deviceHolds.has(record.window)) syncDeadlines(record.window);
     if (record.corePrompt === null) return namingHandle(kind, entry.decision, handle);
     // A core's prompt: the decision names the handle it was made on and the
     // prompt id that handle's record kept, for main's answer to the core.
@@ -1349,6 +1427,9 @@ function createPageRequests({
     }
     watch(windowId);
     prompts.foreground(windowId, guest);
+    // A Ledger send waits here: the prompts now in front keep their time,
+    // and those now behind run on.
+    if (deviceHolds.has(windowId)) syncDeadlines(windowId);
     return true;
   }
 
@@ -1657,6 +1738,7 @@ function createPageRequests({
     panelGone,
     walletUnlock,
     foreground,
+    holdForDeviceWait,
     promptState: () => prompts.state(),
     promptUsage: () => prompts.usage(),
     stats,

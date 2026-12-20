@@ -143,6 +143,7 @@ function setup({ relays = [...SIGNALING_RELAYS] } = {}) {
   const views = [];
   const trace = [];
   const gone = [];
+  const covers = [];
   const panels = createPhonePanels({
     WebContentsView: () =>
       class extends FakeView {
@@ -160,12 +161,13 @@ function setup({ relays = [...SIGNALING_RELAYS] } = {}) {
     chromeWindowOf: (contents) => (contents?.id >= 500 && contents.id < 600 ? contents.id - 500 : null),
     themeSetting: () => 'dark',
     onGone: (record, reason) => gone.push([record.windowId, reason]),
+    onCoverChange: (windowId, covering) => covers.push([windowId, covering]),
     onTrace: (entry) => trace.push(entry),
     log: { warn: () => {} },
   });
   const ipc = { on: jest.fn(), handle: jest.fn() };
   panels.register(ipc);
-  return { panels, ses, partitions, views, trace, gone, ipc };
+  return { panels, ses, partitions, views, trace, gone, covers, ipc };
 }
 
 const eventFrom = (contents, senderFrame = contents.mainFrame) => ({ sender: contents, senderFrame });
@@ -292,6 +294,75 @@ describe('the panel', () => {
     env.ses.emit('will-download', download);
     expect(download.preventDefault).toHaveBeenCalled();
     expect(env.ses.spellcheck).toBe(false);
+  });
+});
+
+// A wallet send's Ledger signing in the window (wallet-ipc.js `ledgerTurn`):
+// a code already up stays up, usable, with the send's own Cancel on a line.
+describe("the Ledger line: a wallet send's Cancel while a code covers the sidebar", () => {
+  const lines = (record) => record.contents.sent.filter(([channel]) => channel === CHANNELS.LEDGER_SEND).map(([, m]) => m);
+
+  test('a code up stays up; the panel hears the summary, and nothing once the Ledger is done', () => {
+    const env = setup();
+    const record = env.panels.panelFor(new FakeWindow(1));
+    env.panels.ready(eventFrom(record.contents));
+    env.panels.setShown(record, 'job-1');
+    const cancel = jest.fn();
+    const release = env.panels.ledgerSend(1, { summary: 'Send 0.01 xDAI', cancel });
+    expect(record.view.visible).toBe(true);
+    expect(lines(record)).toEqual([{ summary: 'Send 0.01 xDAI' }]);
+    expect(env.panels.state()[1].ledgerSend).toBe(true);
+    release();
+    release();
+    expect(lines(record)).toEqual([{ summary: 'Send 0.01 xDAI' }, { summary: null }]);
+    expect(record.view.visible).toBe(true);
+    expect(cancel).not.toHaveBeenCalled();
+  });
+
+  test("its Cancel, from the window's own panel only, cancels the send through main", async () => {
+    const env = setup();
+    const record = env.panels.panelFor(new FakeWindow(1));
+    const other = env.panels.panelFor(new FakeWindow(2));
+    const cancel = jest.fn();
+    const release = env.panels.ledgerSend(1, { summary: 'Send 1 xDAI', cancel });
+    expect(env.panels.ledgerCancel(eventFrom(other.contents))).toEqual({ ok: false, reason: 'not-waiting' });
+    expect(env.panels.ledgerCancel({ sender: { id: 501 } })).toEqual({ ok: false, reason: 'not-the-panel' });
+    expect(cancel).not.toHaveBeenCalled();
+    expect(env.panels.ledgerCancel(eventFrom(record.contents))).toEqual({ ok: true });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    release();
+    expect(env.panels.ledgerCancel(eventFrom(record.contents))).toEqual({ ok: false, reason: 'not-waiting' });
+    // Registered for the document.
+    expect(env.ipc.handle).toHaveBeenCalledWith(CHANNELS.LEDGER_CANCEL, expect.any(Function));
+  });
+
+  test('a panel made during the Ledger wait hears its line once ready', () => {
+    const env = setup();
+    env.panels.ledgerSend(1, { summary: 'Send 2 xDAI', cancel: () => {} });
+    const record = env.panels.panelFor(new FakeWindow(1));
+    expect(lines(record)).toEqual([]);
+    env.panels.ready(eventFrom(record.contents));
+    expect(lines(record)).toEqual([{ summary: 'Send 2 xDAI' }]);
+  });
+
+  test('the approvals panel hears each time the code comes over it or goes, a crash included', () => {
+    const env = setup();
+    const record = env.panels.panelFor(new FakeWindow(1));
+    env.panels.setShown(record, 'job-1');
+    env.panels.setShown(record, 'job-2');
+    env.panels.setShown(record, null);
+    expect(env.covers).toEqual([
+      [1, true],
+      [1, false],
+    ]);
+    env.panels.setShown(record, 'job-3');
+    record.contents.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(env.covers).toEqual([
+      [1, true],
+      [1, false],
+      [1, true],
+      [1, false],
+    ]);
   });
 });
 

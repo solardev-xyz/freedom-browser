@@ -63,6 +63,9 @@
     hashOnly: doc.getElementById('hash-only'),
     reject: doc.getElementById('reject'),
     approve: doc.getElementById('approve'),
+    ledgerSend: doc.getElementById('ledger-send'),
+    ledgerSendText: doc.getElementById('ledger-send-text'),
+    ledgerSendCancel: doc.getElementById('ledger-send-cancel'),
   };
 
   const ui = createBuilders(doc);
@@ -147,8 +150,110 @@
     hashOnly = null;
     if (hashOnlyFrame !== null) root.cancelAnimationFrame(hashOnlyFrame);
     hashOnlyFrame = null;
+    stopWatchingHashOnly();
     el.hashOnly.hidden = true;
     el.hashOnly.replaceChildren();
+  }
+
+  // The column above the action row scrolls (approvals.css): the document's
+  // body. The action row sticks at its bottom; above it is what shows.
+  const scroller = () => doc.scrollingElement && doc.scrollingElement !== doc.documentElement ? doc.scrollingElement : doc.body;
+  const actionsTop = () => {
+    const actions = el.approve?.parentElement;
+    const box = actions && !el.panel.hidden ? actions.getBoundingClientRect() : null;
+    return box && box.height > 0 ? box.top : root.innerHeight;
+  };
+  const MARGIN = 8;
+  // Where the column's view starts: under the Ledger line while it shows
+  // (it stays at the top), else at the top.
+  const viewTop = () => {
+    const line = el.ledgerSend && !el.ledgerSend.hidden ? el.ledgerSend.getBoundingClientRect() : null;
+    return line && line.height > 0 ? Math.max(0, line.bottom) : 0;
+  };
+
+  /**
+   * Scroll the column so the run from `first` to `last` sits whole between
+   * the Ledger line and the action row: what the prompt showed above it
+   * yields its space (the device's instructions, the hash-only warning's
+   * caution and hashes). Nothing scrolls inside it: the column is the one
+   * scroller.
+   */
+  function revealRun(first, last = first) {
+    if (!first || !last || first.hidden || last.hidden) return;
+    const box = scroller();
+    const room = actionsTop() - viewTop();
+    const height = last.getBoundingClientRect().bottom - first.getBoundingClientRect().top;
+    // Some air above and below where there's room for it; where there's
+    // just room for the run, none.
+    const air = height + MARGIN * 2 <= room ? MARGIN : Math.max(0, Math.floor((room - height) / 2));
+    const below = last.getBoundingClientRect().bottom - (actionsTop() - air);
+    if (below > 0) box.scrollTop += below;
+    const above = viewTop() + air - first.getBoundingClientRect().top;
+    if (above > 0) box.scrollTop -= above;
+  }
+
+  // Whether the run from `first` to `last` fits between the line and the
+  // action row at all.
+  const runFits = (first, last) =>
+    last.getBoundingClientRect().bottom - first.getBoundingClientRect().top <= actionsTop() - viewTop();
+  const reveal = (node) => revealRun(node, node);
+
+  // Whole between the Ledger line and the action row, and inside every
+  // element around it that clips (an overflow that isn't visible): a box
+  // laid out but cut off by one of them is not on screen.
+  const wholeInView = (node) => {
+    const box = node.getBoundingClientRect();
+    if (!(box.height > 0) || root.getComputedStyle(node).visibility === 'hidden') return false;
+    let top = viewTop();
+    let bottom = actionsTop();
+    for (let around = node.parentElement; around && around !== doc.body; around = around.parentElement) {
+      const style = root.getComputedStyle(around);
+      if (style.overflowY === 'visible' && style.overflowX === 'visible') continue;
+      const outer = around.getBoundingClientRect();
+      top = Math.max(top, outer.top);
+      bottom = Math.min(bottom, outer.bottom);
+    }
+    return box.top >= top - 0.5 && box.bottom <= bottom + 0.5;
+  };
+
+  // The warning's caution and its two hashes: what must be on screen.
+  const hashOnlyParts = () => {
+    const caution = el.hashOnly.querySelector('.hash-only-caution');
+    const hashes = [...el.hashOnly.querySelectorAll('.mono')];
+    return caution && hashes.length === 2 ? [caution, ...hashes] : null;
+  };
+  // The whole warning where it fits, explanation included; else what must
+  // show, the caution and both hashes.
+  const revealHashOnly = () => {
+    const parts = hashOnlyParts();
+    if (!parts) return;
+    if (runFits(el.hashOnly, el.hashOnly)) revealRun(el.hashOnly);
+    else revealRun(parts[0], parts[parts.length - 1]);
+  };
+
+  /**
+   * The warning's caution and both hashes, each whole on screen between the
+   * Ledger line and the action row, and nothing around them clipping them;
+   * where the whole warning fits there, all of it, its explanation too.
+   * Where it doesn't, the explanation may run on under the action row: the
+   * caution says on its own what the device will and won't show.
+   */
+  function hashOnlyInView() {
+    if (doc.visibilityState !== 'visible' || !laidOut(el.hashOnly)) return false;
+    const parts = hashOnlyParts();
+    if (!parts || !parts.every((node) => wholeInView(node))) return false;
+    return !runFits(el.hashOnly, el.hashOnly) || wholeInView(el.hashOnly);
+  }
+
+  // While the warning isn't yet whole on screen (the user scrolls it there,
+  // or the panel grows), each scroll or resize looks again.
+  let hashOnlyWatch = null;
+  function stopWatchingHashOnly() {
+    if (!hashOnlyWatch) return;
+    const { check, resized } = hashOnlyWatch;
+    scroller().removeEventListener('scroll', check);
+    root.removeEventListener('resize', resized);
+    hashOnlyWatch = null;
   }
 
   function stopWaiting() {
@@ -182,23 +287,54 @@
     const copy = kinds.HASH_ONLY_COPY;
     const row = (label, hash) => {
       const field = ui.own(label, kinds.deviceHash(hash));
+      field.classList.add('hash-only-row');
       field.lastChild.classList.add('mono');
       return field;
     };
+    // Compact, what to check first: one line of caution and both hashes,
+    // which fit whole in the smallest panel, the Ledger line up included;
+    // the explanation follows below them.
     el.hashOnly.replaceChildren(
-      ui.note(copy.title, 'hash-only-title'),
-      ui.note(copy.body, 'hash-only-body'),
+      ui.note(copy.caution, 'hash-only-caution'),
       row(copy.domain, checked.domainSeparator),
-      row(copy.message, checked.structHash)
+      row(copy.message, checked.structHash),
+      ui.note(copy.title, 'hash-only-title'),
+      ui.note(copy.body, 'hash-only-body')
     );
     el.hashOnly.hidden = false;
     hashOnly = { handle, warning };
+    // The warning comes first: the column scrolls to it, above the action
+    // row, before anything is reported.
+    revealHashOnly();
+    const report = () => {
+      if (hashOnly?.handle !== handle || hashOnly.warning !== warning || hashOnly.reported) return true;
+      if (!hashOnlyInView()) return false;
+      hashOnly.reported = true;
+      stopWatchingHashOnly();
+      bridge.hashOnlyShown(handle, warning);
+      return true;
+    };
     hashOnlyFrame = root.requestAnimationFrame(() => {
       hashOnlyFrame = root.requestAnimationFrame(() => {
         hashOnlyFrame = null;
         if (hashOnly?.handle !== handle || hashOnly.warning !== warning) return;
-        if (doc.visibilityState !== 'visible' || !laidOut(el.hashOnly)) return;
-        bridge.hashOnlyShown(handle, warning);
+        revealHashOnly();
+        // Reported only once the warning and both hashes are whole on
+        // screen; a box laid out off screen, or under the action row, is
+        // not shown.
+        if (report()) return;
+        // A scroll is the user's: look again. A resize changes the room:
+        // bring the warning back into view first, then look again.
+        const check = () => {
+          report();
+        };
+        const resized = () => {
+          if (hashOnly?.handle === handle && hashOnly.warning === warning) revealHashOnly();
+          report();
+        };
+        hashOnlyWatch = { check, resized };
+        scroller().addEventListener('scroll', check, { passive: true });
+        root.addEventListener('resize', resized);
       });
     });
   }
@@ -339,6 +475,8 @@
       waiting = { handle, closed: false };
       el.waiting.textContent = WAITING_COPY[device];
       el.waiting.hidden = false;
+      // Where to confirm, in view above the action row.
+      reveal(el.waiting);
     }
     let answer;
     try {
@@ -381,6 +519,7 @@
       const text = typeof answer.notice === 'string' ? answer.notice.slice(0, MAX_NOTICE_CHARS) : '';
       el.waiting.textContent = visible(text);
       el.waiting.hidden = false;
+      reveal(el.waiting);
       notice = {
         handle,
         timer: root.setTimeout(() => {
@@ -405,6 +544,13 @@
     root.addEventListener(
       type,
       (event) => {
+        // The Ledger line's Cancel only ever cancels a wallet send: the
+        // prompt's input gate isn't its guard. Focus may always move to it
+        // (Tab, which activates nothing), and a pointer or Space on it acts,
+        // whether or not a prompt has armed the gate (after the document
+        // reloaded during a device wait, none has).
+        if (el.ledgerSendCancel && event.target === el.ledgerSendCancel) return;
+        if ((type === 'keydown' || type === 'keyup') && event.key === 'Tab') return;
         const admitted = gate.admit(type, {
           key: event.key,
           code: event.code,
@@ -444,6 +590,39 @@
     if (!waiting || typeof handle !== 'string' || waiting.handle !== handle) return;
     waiting.cancellable = true;
     setButtons();
+  });
+  // A wallet send's Ledger signing in this window, while this panel covers
+  // the sidebar and its Cancel: the send's line, with a Cancel of its own,
+  // which main takes as the send screen's (`approvals:ledger-cancel`).
+  const showLedgerSend = (summary) => {
+    if (!el.ledgerSend) return;
+    if (typeof summary !== 'string') {
+      el.ledgerSend.hidden = true;
+      el.ledgerSendText.textContent = '';
+      doc.body.classList.remove('ledger-line');
+      return;
+    }
+    el.ledgerSendText.textContent = visible(`Your Ledger is waiting for: ${summary || 'a payment'}`);
+    el.ledgerSendCancel.disabled = false;
+    el.ledgerSendCancel.textContent = 'Cancel';
+    el.ledgerSend.hidden = false;
+    doc.body.classList.add('ledger-line');
+  };
+  bridge.onLedgerSend?.((message) => showLedgerSend(message?.summary ?? null));
+  el.ledgerSendCancel?.addEventListener('click', async (event) => {
+    if (!event.isTrusted || el.ledgerSendCancel.disabled || typeof bridge.ledgerCancel !== 'function') return;
+    el.ledgerSendCancel.disabled = true;
+    el.ledgerSendCancel.textContent = 'Cancelling…';
+    let result;
+    try {
+      result = await bridge.ledgerCancel();
+    } catch {
+      result = null;
+    }
+    if (!result?.ok) {
+      el.ledgerSendCancel.disabled = false;
+      el.ledgerSendCancel.textContent = 'Cancel';
+    }
   });
   bridge.onHidden((message) => clear(message?.handle));
   bridge.onClosed((message) => clear(message?.handle));

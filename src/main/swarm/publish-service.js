@@ -32,7 +32,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { ipcMain, dialog, BrowserWindow } = require('electron');
+const { ipcMain, BrowserWindow } = require('electron');
+const nativeDialogs = require('../windows/native-dialogs');
 const { isNoUsableBatchError } = require('./batch-errors');
 const publishHistory = require('./publish-history');
 const { isPrivateWebContents } = require('../private/private-windows');
@@ -346,7 +347,7 @@ function registerPublishIpc() {
         return { success: false, error: 'Unknown sender' };
       }
       const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];
-      const result = await dialog.showOpenDialog(win, {
+      const result = await nativeDialogs.showOpenDialog(win, {
         properties: [kind === 'file' ? 'openFile' : 'openDirectory'],
         title: kind === 'file' ? 'Select a file to publish' : 'Select a folder to publish',
       });

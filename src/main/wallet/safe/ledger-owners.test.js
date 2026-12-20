@@ -45,7 +45,15 @@ jest.mock(
   'electron',
   () => ({
     app: { isPackaged: false, getPath: () => require('os').tmpdir() },
-    BrowserWindow: { fromId: () => null, getFocusedWindow: () => null },
+    // Window 1, the board's, in front (the hash-only warning's condition);
+    // it has no chrome of its own here.
+    BrowserWindow: {
+      fromId: (id) =>
+        id === 1
+          ? { id: 1, isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, isFocused: () => true }
+          : null,
+      getFocusedWindow: () => null,
+    },
     webContents: { fromId: () => null },
   }),
   { virtual: true }

@@ -30,5 +30,9 @@ contextBridge.exposeInMainWorld(
     // 0016, Q23; LDG-3's PR 11), and its report once it is on screen.
     onHashOnly: listen('approvals:hash-only'),
     hashOnlyShown: (handle, warning) => ipcRenderer.send('approvals:hash-only-shown', { handle, warning }),
+    // A wallet send's Ledger signing in this window (`{ summary }`, or
+    // `{ summary: null }` once over), and the Cancel for it, through main.
+    onLedgerSend: listen('approvals:ledger-send'),
+    ledgerCancel: () => ipcRenderer.invoke('approvals:ledger-cancel'),
   })
 );

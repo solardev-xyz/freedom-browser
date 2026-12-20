@@ -3,7 +3,7 @@
 require('./uv-threadpool').applyThreadpoolSize();
 
 // Set app name early, before electron-log initializes (it uses app name for log path)
-const { app, dialog, ipcMain } = require('electron');
+const { app, ipcMain } = require('electron');
 
 // Sender checks for every IPC handler (docs/security-audit-electron.md, E-1).
 // Installed before anything below can register a handler, so none escapes it.
@@ -102,7 +102,7 @@ function exitProfileOpenFailed(error) {
       `Freedom runtime could not initialize its profile: ${error?.message || error}`
     );
   } else {
-    dialog.showErrorBox(
+    require('./windows/native-dialogs').showErrorBox(
       'Freedom profile could not open',
       `Freedom could not initialize the selected profile.\n\n${error?.message || error}`
     );
@@ -187,7 +187,7 @@ function exitProfileLocked() {
       launchUrls,
       probe: () => requestInstanceLockProbeSync(activeProfile),
       requestFocus: requestProfileFocusSync,
-      showError: (title, message) => dialog.showErrorBox(title, message),
+      showError: (title, message) => require('./windows/native-dialogs').showErrorBox(title, message),
       logger: console,
     });
   }
@@ -809,7 +809,7 @@ async function bootstrap() {
   });
   automationController.setUploadController(
     createAgentFileUploadController({
-      dialog,
+      dialog: require('./windows/native-dialogs'),
       getOwnerWindow: (webContents) =>
         webContents.getOwnerBrowserWindow?.() || BrowserWindow.fromWebContents(webContents),
     })
@@ -933,7 +933,7 @@ async function bootstrap() {
       desktopBindingForAutomationTab,
       subscribeTabLifecycle: subscribeAutomationTabLifecycle,
       cancelAgentDownloads,
-      dialog,
+      dialog: require('./windows/native-dialogs'),
       getOwnerWindow: (webContents) => BrowserWindow.fromWebContents(webContents) || webContents.getOwnerBrowserWindow?.(),
       isTrustedSender: (sender) =>
         !isPrivateWebContents(sender) &&

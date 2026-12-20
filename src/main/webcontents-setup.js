@@ -248,8 +248,8 @@ function registerWebContentsHandlers({ isManagedPage, openAgentPopup } = {}) {
     // A committed main-frame navigation leaves the page an unsent x402
     // signature was waiting on: it is settled `withheld` unless this is its
     // paid retry (x402/intercept.js).
-    contents.on('did-navigate', (_event, url) => {
-      settleX402PaymentsOnNavigation(contents.id, url);
+    contents.on('did-navigate', (_event, url, httpResponseCode) => {
+      settleX402PaymentsOnNavigation(contents.id, url, httpResponseCode);
     });
     contents.once('destroyed', () => {
       activeBzzBases.delete(contents.id);

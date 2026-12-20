@@ -43,6 +43,17 @@
  * - **Which job shows** is the bridge's choice (its tiers, first in, first
  *   out), told to the document with `phone:show { jobId }`; with none, the
  *   panel hides.
+ * - **While a wallet send's Ledger signs** in the window (wallet-ipc.js
+ *   `ledgerTurn`), a code already up stays up, usable, and the panel shows
+ *   a line with that send's own Cancel (`ledgerSend`, `phone:ledger-send`
+ *   to the document, `phone:ledger-cancel` back), since it covers the send
+ *   screen. A new x402 auto-payment from a phone waits for the Ledger
+ *   before it is authorized (x402/sign-flow.js).
+ * - **When the panel comes on top of the approvals panel or goes** (shown,
+ *   hidden, or removed with its renderer), the approvals panel's input
+ *   delay starts again (`onCoverChange(windowId, covering)`), since its
+ *   prompt was out of sight; while it covers the panel, the panel's
+ *   hash-only warning doesn't count as on screen.
  * - **Lifecycle:** messages wait until the document says it is ready
  *   (`phone:ready`). When the window closes or the panel's renderer goes,
  *   the panel is dropped and `onGone` ends its jobs at once (bridge.js
@@ -93,11 +104,21 @@ const CHANNELS = Object.freeze({
   REQUEST_SENT: 'phone:request-sent',
   RESPONSE: 'phone:response',
   QR: 'phone:qr',
+  // A wallet send's Ledger signing in the window: main -> document
+  // `{ summary }` (or `{ summary: null }`), and the document's Cancel for it.
+  LEDGER_SEND: 'phone:ledger-send',
+  LEDGER_CANCEL: 'phone:ledger-cancel',
 });
 
 // What the document sends main. The sender policy gives these to the phone
 // panel's document alone (`ipc-sender-policy.js`).
-const DOCUMENT_CHANNELS = Object.freeze([CHANNELS.READY, CHANNELS.REQUEST_SENT, CHANNELS.RESPONSE, CHANNELS.QR]);
+const DOCUMENT_CHANNELS = Object.freeze([
+  CHANNELS.READY,
+  CHANNELS.REQUEST_SENT,
+  CHANNELS.RESPONSE,
+  CHANNELS.QR,
+  CHANNELS.LEDGER_CANCEL,
+]);
 
 // The chrome's report of where its content area starts, shared with the
 // approvals document (approvals-document.js), which clamps it the same way.
@@ -227,10 +248,14 @@ function createPhonePanels({
   chromeWindowOf = defaultChromeWindowOf,
   themeSetting = () => 'system',
   onGone = () => {},
+  onCoverChange = () => {},
   onTrace = () => {},
   log = console,
 } = {}) {
   const byWindow = new Map(); // window id -> record
+  // window id -> the wallet send whose Ledger signs there: `{ token,
+  // summary, cancel }` (`ledgerSend`).
+  const ledgerSends = new Map();
   const byContents = new Map(); // the view's webContents id -> record
   const tops = new Map(); // window id -> the chrome's anchor, clamped
   const preparedSessions = new WeakSet();
@@ -339,6 +364,7 @@ function createPhonePanels({
       record.visible = true;
       safely(() => record.view.setVisible(true));
       tellChrome(record);
+      safely(() => onCoverChange(record.windowId, true));
     }
   }
 
@@ -349,6 +375,48 @@ function createPhonePanels({
     if (safely(() => record.contents.isFocused(), false)) safely(() => record.window.webContents.focus());
     safely(() => record.view.setVisible(false));
     tellChrome(record);
+    safely(() => onCoverChange(record.windowId, false));
+  }
+
+  /**
+   * A wallet send's Ledger signing in window `windowId` (`info`: its
+   * `summary` and `cancel`): the window's panel shows a line with its
+   * Cancel until the returned release is called. The release is idempotent.
+   */
+  function ledgerSend(windowId, { summary = null, cancel = null } = {}) {
+    if (!Number.isInteger(windowId) || typeof cancel !== 'function') return () => {};
+    const token = {};
+    const entry = { token, summary: typeof summary === 'string' ? summary.slice(0, 200) : null, cancel };
+    ledgerSends.set(windowId, entry);
+    const record = byWindow.get(windowId);
+    if (record) send(record, CHANNELS.LEDGER_SEND, { summary: entry.summary });
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (ledgerSends.get(windowId)?.token !== token) return;
+      ledgerSends.delete(windowId);
+      const now = byWindow.get(windowId);
+      if (now) send(now, CHANNELS.LEDGER_SEND, { summary: null });
+    };
+  }
+
+  /** `phone:ledger-cancel` from a window's own panel: that send's Cancel, through main. */
+  function ledgerCancel(event) {
+    const { record, reason } = senderOf(event);
+    if (!record) {
+      trace({ kind: 'sender-refused', channel: CHANNELS.LEDGER_CANCEL, reason });
+      return { ok: false, reason };
+    }
+    const entry = ledgerSends.get(record.windowId);
+    if (!entry) return { ok: false, reason: 'not-waiting' };
+    trace({ kind: 'ledger-cancel', window: record.windowId });
+    try {
+      entry.cancel();
+    } catch {
+      return { ok: false, reason: 'failed' };
+    }
+    return { ok: true };
   }
 
   function deliver(record, channel, payload) {
@@ -390,10 +458,12 @@ function createPhonePanels({
     if (byWindow.get(record.windowId) === record) byWindow.delete(record.windowId);
     if (byContents.get(record.contentsId) === record) byContents.delete(record.contentsId);
     safely(() => record.window.contentView.removeChildView(record.view));
-    // Off screen now: the chrome gives back the room it made for it.
+    // Off screen now: the chrome gives back the room it made for it, and
+    // the approvals panel under it, out of sight till now, starts its delay.
     if (record.visible) {
       record.visible = false;
       tellChrome(record);
+      safely(() => onCoverChange(record.windowId, false));
     }
     safely(() => {
       if (!record.contents.isDestroyed()) record.contents.close();
@@ -431,6 +501,9 @@ function createPhonePanels({
     };
     byWindow.set(windowId, record);
     byContents.set(record.contentsId, record);
+    // A Ledger already signing for this window: its line, once ready.
+    const signing = ledgerSends.get(windowId);
+    if (signing) send(record, CHANNELS.LEDGER_SEND, { summary: signing.summary });
     lock(contents);
     safely(() => view.setVisible(false));
     window.contentView.addChildView(view);
@@ -520,6 +593,7 @@ function createPhonePanels({
     ipcMain.on(ANCHOR, (event, payload) => {
       anchor(event, payload);
     });
+    ipcMain.handle(CHANNELS.LEDGER_CANCEL, (event) => ledgerCancel(event));
   }
 
   /** The panel of window `windowId`, or null. */
@@ -536,6 +610,7 @@ function createPhonePanels({
         ready: record.ready,
         visible: record.visible,
         shown: record.shown,
+        ledgerSend: ledgerSends.has(windowId),
         bounds: record.bounds ? { ...record.bounds } : null,
       };
     }
@@ -555,6 +630,8 @@ function createPhonePanels({
     allowRequest,
     state,
     gone,
+    ledgerSend,
+    ledgerCancel,
   };
 }
 
@@ -567,6 +644,8 @@ function getPhonePanels() {
     shared = createPhonePanels({
       themeSetting: () => require('../../settings-store').loadSettings().theme,
       onGone: (record, reason) => require('./bridge').endPanelJobs(record, reason),
+      onCoverChange: (windowId, covering) =>
+        require('../../approvals/approvals-document').getApprovalsDocuments().rearm(windowId, covering),
       onTrace: (entry) => sharedHooks.onTrace?.(entry),
       log: require('../../logger'),
     });

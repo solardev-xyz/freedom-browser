@@ -468,6 +468,9 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
         documents: () => null,
         chromeOf: () => chrome,
         windowShows: () => shows,
+        // In front: focused, no native dialog over it.
+        windowFocused: () => shows,
+        onWindowFocus: () => () => {},
         focusedWindowId: () => 1,
         windowOfSender: (sender) => (sender === chrome ? 1 : null),
         log,
@@ -511,12 +514,13 @@ describeIfReady('LDG-3 gates: the Ledger on the core, against the real freedom-c
       expect(notices.map((n) => n.payload)).toContainEqual({ id: payload.id, closed: true });
     });
 
-    test('a notice in a hidden window is never on screen: at the end of main\'s wait, the bare 6D00, LEDGER_UNKNOWN, and no E0 0C 00 00 reaches the device', async () => {
+    test('a window hidden in transit, once the notice is up: its report counts for nothing; at the end of main\'s wait, the bare 6D00, LEDGER_UNKNOWN, and no E0 0C 00 00 reaches the device', async () => {
       const c = world.device.play(id);
-      shows = false;
       const signing = signWithWarning(c).catch((err) => err);
 
+      // Up in a window in front; hidden before the chrome's report reaches main.
       await until(() => notices.length === 1, 'the hash-only notice');
+      shows = false;
       // The chrome's report doesn't count while its window isn't shown.
       expect(warnings.noticeShown({ sender: chrome }, { id: notices[0].payload.id })).toBe(false);
       // Main's wait for the report (10 s after the 6D00), fired now.
