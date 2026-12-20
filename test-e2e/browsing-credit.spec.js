@@ -318,7 +318,7 @@ test.describe('Nodes tab: browsing credit (#488)', () => {
     await expect(window.locator('#chequebook-target-row')).toBeHidden();
     await expect(window.locator('#chequebook-wallet-xdai')).toHaveText('0.42 xDAI');
     await expect(window.locator('#chequebook-amount-spend')).toHaveText(
-      'Your node pays for this from its wallet first: it swaps up to the 0.42 xDAI it holds for xBZZ, and asks you for xDAI only if that is not enough.'
+      'Your node pays for this from the 0.42 xDAI in its wallet first, and asks you for xDAI only if that is not enough.'
     );
     await shoot(window, 'deposit-amount-wallet');
   });
@@ -389,17 +389,20 @@ test.describe('Nodes tab: browsing credit (#488)', () => {
 // -----------------------------------------------------------------------------
 
 // Starts the fake node in the main process and points the registry at it.
-// Every deposit amount costs a flat 0.06 xDAI here; the fake wallet starts
-// empty, so the first deposit attempt is refused the way antd refuses it.
+// Every deposit amount costs a flat 0.06 xDAI here (a 0.055 xDAI swap and a
+// 0.005 xDAI gas reserve), which its `?amount=` read prices the way Ant
+// v0.5.80+ does; the fake wallet starts empty.
 async function startFakeAnt(electronApp) {
   return electronApp.evaluate(async () => {
     const http = process.mainModule.require('http');
     const CB = '0x' + 'ab'.repeat(20);
     const WALLET = '0x' + 'cd'.repeat(20);
     const PRICE_WEI = 60_000_000_000_000_000n;
-    // What `GET /v0/settlement/deposit?amount=` quotes as the swap's input for
-    // an amount (Ant v0.5.80, freedom-hq/ant#332); the write must carry it.
-    const AMOUNT_SWAP_INPUT_WEI = '55000000000000000';
+    // What `GET /v0/settlement/deposit?amount=` quotes for an amount (Ant
+    // v0.5.80, freedom-hq/ant#332): the swap's input, which the write must
+    // carry as its cap, and the gas reserve; they make PRICE_WEI.
+    const AMOUNT_SWAP_INPUT_WEI = 55_000_000_000_000_000n;
+    const AMOUNT_GAS_RESERVE_WEI = PRICE_WEI - AMOUNT_SWAP_INPUT_WEI;
     const state = {
       swapEnabled: true,
       walletXdaiWei: 0n,
@@ -432,6 +435,16 @@ async function startFakeAnt(electronApp) {
       xdaiToSendWei: '0',
       sufficientFunds: true,
     });
+    const amountPrice = () => {
+      const short = state.walletXdaiWei >= PRICE_WEI ? 0n : PRICE_WEI - state.walletXdaiWei;
+      return {
+        swapInputWei: AMOUNT_SWAP_INPUT_WEI.toString(),
+        gasReserveWei: AMOUNT_GAS_RESERVE_WEI.toString(),
+        xdaiRequiredWei: PRICE_WEI.toString(),
+        xdaiToSendWei: short.toString(),
+        sufficientFunds: short === 0n,
+      };
+    };
     const server = http.createServer((req, res) => {
       let body = '';
       req.on('data', (chunk) => (body += chunk));
@@ -443,7 +456,9 @@ async function startFakeAnt(electronApp) {
         };
         switch (`${req.method} ${url.pathname}`) {
           case 'GET /health':
-            return send(200, { status: 'ok', chainReady: true });
+            return send(200, { status: 'ok', version: 'antd/v0.5.81', chainReady: true });
+          case 'GET /addresses':
+            return send(200, { ethereum: WALLET });
           case 'GET /node':
             return send(200, {
               beeMode: 'light',
@@ -470,7 +485,7 @@ async function startFakeAnt(electronApp) {
           case 'GET /v0/settlement/deposit':
             return send(200, {
               ...depositBody(),
-              ...(url.searchParams.has('amount') ? { swapInputWei: AMOUNT_SWAP_INPUT_WEI } : {}),
+              ...(url.searchParams.has('amount') ? amountPrice() : {}),
             });
           case 'PUT /v0/settlement/swap': {
             state.puts.push({
@@ -550,7 +565,8 @@ async function wireRealServices(electronApp) {
       ipcMain.handle(channel, handler);
     };
     replace('swarm:credit-get-state', () => credit.getState());
-    replace('swarm:credit-set-swap-enable', (_e, enabled) => credit.setSwapEnable(enabled));
+    // Turning paying back on asks the window that flipped it, in its panel.
+    replace('swarm:credit-set-swap-enable', (event, enabled) => credit.setSwapEnable(enabled, { sender: event.sender }));
     replace('swarm:setup-get-state', async () => {
       await setup.ensureFresh(0);
       return setup.getState();
@@ -632,12 +648,14 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     ]);
     await shoot(window, 'live-off');
 
+    // Turning it back on lets the node spend again: the approvals panel asks.
     await window.locator('.swarm-credit-toggle-row .toggle-switch').click();
+    await decideInPanel(electronApp, { heading: 'Pay Peers' });
     await expect(window.locator('#swarm-credit-tier')).toHaveText('Paying peers');
     expect(await fakeAnt(electronApp)).toMatchObject({ swapEnabled: true, setting: true });
   });
 
-  test('top up a chosen amount: the node prices it, the pay step asks, it deposits once paid', async ({
+  test('top up a chosen amount: priced for that amount, approved in the panel, deposited once paid', async ({
     electronApp,
     window,
   }) => {
@@ -671,7 +689,10 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     const panel = await approvalsPage(electronApp);
     await expect(panel.locator('#heading')).toHaveText('Top Up Deposit', { timeout: 15_000 });
     await expect(panel.locator('#body')).toContainText('0.25 xBZZ');
-    await expect(panel.locator('#body')).toContainText('Up to 0.055 xDAI, plus the network fee');
+    await expect(panel.locator('#body')).toContainText('Up to 0.055 xDAI');
+    await expect(panel.locator('#body')).toContainText('Set aside for network fees');
+    await expect(panel.locator('#body')).toContainText('0.005 xDAI');
+    await expect(panel.locator('#body')).toContainText("Your node's wallet needs 0.06 xDAI more.");
     await expect(window.locator('#publish-executing-title')).toHaveText('Approve the Purchase');
     expect((await fakeAnt(electronApp)).deposits).toEqual([]);
     await shoot(window, 'deposit-amount-approving');
@@ -681,7 +702,8 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
       'Add 0.25 xBZZ to the chequebook deposit'
     );
     await expect(window.locator('#publish-pay-amount')).toHaveText('0.06 xDAI');
-    expect((await fakeAnt(electronApp)).deposits).toEqual(['2500000000000000']);
+    // Priced by the read: nothing is written while the wallet is short.
+    expect((await fakeAnt(electronApp)).deposits).toEqual([]);
     await shoot(window, 'deposit-amount-pay');
 
     // The xDAI arrives; the next quote (every 6 s) deposits it, once.
@@ -693,9 +715,9 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
       { timeout: 15_000 }
     );
     expect(await fakeAnt(electronApp)).toMatchObject({
-      deposits: ['2500000000000000', '2500000000000000'],
-      // Each write capped at the swap input the node quoted for the amount.
-      caps: ['55000000000000000', '55000000000000000'],
+      deposits: ['2500000000000000'],
+      // The write capped at the swap input the node quoted for the amount.
+      caps: ['55000000000000000'],
       depositPlur: '2510000000000000',
     });
     // The same price as approved: not asked again.
@@ -722,7 +744,7 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     expect((await fakeAnt(electronApp)).deposits).toEqual([]);
   });
 
-  test('a node wallet holding xDAI: the screen says it is spent first, and only that much is', async ({
+  test('a node wallet holding xDAI: the screen says it pays from it first, and the write is capped at the approved swap', async ({
     electronApp,
     window,
   }) => {
@@ -733,17 +755,23 @@ test.describe('Nodes tab: browsing credit on an Ant with freedom-hq/ant#126', ()
     await window.click('#swarm-credit-topup');
     await expect(window.locator('#chequebook-wallet-xdai')).toHaveText('0.09 xDAI');
     await expect(window.locator('#chequebook-amount-spend')).toContainText(
-      'it swaps up to the 0.09 xDAI it holds'
+      'from the 0.09 xDAI in its wallet first'
     );
-    // xDAI lands after the screen showed 0.09: main refuses to let the node
-    // swap more than the user saw, and sends nothing.
+    // xDAI lands after the screen showed 0.09: the panel shows the read's own
+    // price, and the node may swap no more than that.
     await electronApp.evaluate(() => {
       globalThis.__fakeAnt.state.walletXdaiWei = 500_000_000_000_000_000n;
     });
     await window.click('#chequebook-deposit-btn');
-    await expect(window.locator('#publish-failed-text')).toContainText(
-      'more xDAI than when you chose this top-up'
-    );
+    const panel = await approvalsPage(electronApp);
+    await expect(panel.locator('#body')).toContainText('Up to 0.055 xDAI', { timeout: 15_000 });
+    await expect(panel.locator('#body')).not.toContainText('more. The purchase goes ahead');
     expect((await fakeAnt(electronApp)).deposits).toEqual([]);
+    await decideInPanel(electronApp, { heading: 'Top Up Deposit', panel });
+    await expect(window.locator('#publish-done-text')).toBeVisible({ timeout: 15_000 });
+    expect(await fakeAnt(electronApp)).toMatchObject({
+      deposits: ['1000000000000000'],
+      caps: ['55000000000000000'],
+    });
   });
 });

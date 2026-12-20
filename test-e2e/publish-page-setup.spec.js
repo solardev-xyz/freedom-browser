@@ -165,7 +165,11 @@ test.describe('freedom://publish Set Up Publishing (#719)', () => {
     const panel = await approvalsPage(electronApp);
     await expect(panel.locator('#heading')).toHaveText('Buy Storage', { timeout: 15_000 });
     await expect(panel.locator('#body')).toContainText('30 days');
-    await expect(panel.locator('#body')).toContainText('Up to 0.45 xDAI, network fee included');
+    await expect(panel.locator('#body')).toContainText('Price');
+    await expect(panel.locator('#body')).toContainText('0.0068866 xBZZ');
+    await expect(panel.locator('#body')).toContainText('Up to 0.432 xDAI');
+    await expect(panel.locator('#body')).toContainText('Set aside for network fees');
+    await expect(panel.locator('#body')).toContainText('0.015 xDAI');
     await expect(panel.locator('#body')).toContainText(WALLET);
     await expect(window.locator('#publish-executing-title')).toHaveText('Approve the Purchase');
     await decideInPanel(electronApp, { heading: 'Buy Storage', approve: false, panel });

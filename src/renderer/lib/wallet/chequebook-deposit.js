@@ -174,7 +174,7 @@ function render() {
   const walletHolds = amountMode && walletXdaiWei(account) > 0n;
   if (amountSpend) {
     amountSpend.textContent = walletHolds
-      ? `Your node pays for this from its wallet first: it swaps up to the ${account.xdai} xDAI it holds for xBZZ, and asks you for xDAI only if that is not enough.`
+      ? `Your node pays for this from the ${account.xdai} xDAI in its wallet first, and asks you for xDAI only if that is not enough.`
       : '';
     amountSpend.classList.toggle('hidden', !walletHolds);
   }
@@ -223,13 +223,9 @@ async function handleTopUp() {
   if (amountSection && !amountSection.classList.contains('hidden')) {
     const amount = chosenAmount();
     if (!amount.plur) return;
-    // The wallet xDAI shown above: the node may swap up to that before
-    // Freedom has a price (publish-setup-service.js refuses past it).
-    request = {
-      kind: 'deposit',
-      amountPlur: amount.plur,
-      walletXdaiWei: walletXdaiWei(setupState?.account).toString(),
-    };
+    // Main prices it for this amount and the approvals panel asks with the
+    // most the node may swap (publish-setup-service.js).
+    request = { kind: 'deposit', amountPlur: amount.plur };
   }
   if (depositBtn) depositBtn.disabled = true;
   let error = null;

@@ -24,7 +24,6 @@ const {
   normalizeQuote,
   roundUpToCent,
   formatUnits,
-  parseXdaiShortfall,
   parseDepositAmount,
   classifyChainFailure,
   PLANS,
@@ -2170,59 +2169,42 @@ describe('a dropped connection on a deposit of a chosen amount (#992)', () => {
   const AMOUNT = '1000000000000000'; // 0.1 xBZZ
   const URL_TEXT = 'error sending request for url (http://127.0.0.1:53211/ant-chain/[redacted])';
   const droppedRead = (step) => fail(502, `${step}: http: ${URL_TEXT}`);
-  const withSettlement = (api) =>
-    api.getNode.mockResolvedValue(
-      ok({ beeMode: 'light', settlement: { supported: true, swapSwitch: true } })
+  const funded = () =>
+    ok(
+      depositBody({
+        needsTopUp: false,
+        walletXdaiWei: '100000000000000000',
+        swapInputWei: '85000000000000000',
+        xdaiRequiredWei: '100000000000000000',
+        xdaiToSendWei: '0',
+        sufficientFunds: true,
+      })
     );
-  const wallet = (wei) => ok(depositBody({ needsTopUp: false, walletXdaiWei: wei }));
 
-  test('a wallet that grew during the wait is not swapped on the retry', async () => {
+  test('is tried again within the approved cap, and deposits', async () => {
     const { service, api } = setup();
-    withSettlement(api);
-    api.getSettlementDeposit.mockResolvedValue(wallet('100000000000000000'));
-    api.topUpSettlementDeposit.mockResolvedValue(droppedRead('read xDAI balance'));
-    service.arm({ kind: 'deposit', amountPlur: AMOUNT, walletXdaiWei: '100000000000000000' });
-    await settle();
-    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-    expect(service.getState().operation.phase).toBe('executing');
-
-    api.getSettlementDeposit.mockResolvedValue(wallet('900000000000000000'));
-    await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS);
-    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-    expect(service.getState().operation).toMatchObject({
-      phase: 'failed',
-      error: expect.stringMatching(/more xDAI than when you chose/),
-    });
-  });
-
-  test('a wallet still within what the screen showed is retried and deposits', async () => {
-    const { service, api } = setup();
-    withSettlement(api);
-    api.getSettlementDeposit.mockResolvedValue(wallet('100000000000000000'));
+    api.getSettlementDeposit.mockResolvedValue(funded());
     api.topUpSettlementDeposit
       .mockResolvedValueOnce(droppedRead('read xDAI balance'))
       .mockResolvedValueOnce(ok(depositBody({ needsTopUp: false })));
-    service.arm({ kind: 'deposit', amountPlur: AMOUNT, walletXdaiWei: '100000000000000000' });
+    service.arm({ kind: 'deposit', amountPlur: AMOUNT });
     await settle();
     await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS);
     expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(2);
-    expect(service.getState().operation).toMatchObject({
-      phase: 'done',
-      result: { deposit: true },
-    });
+    for (const [args] of api.topUpSettlementDeposit.mock.calls) {
+      expect(args).toEqual({ amountPlur: AMOUNT, maxXdaiWei: '85000000000000000' });
+    }
+    expect(service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true } });
   });
 
-  test('a wallet that cannot be read before the retry spends a retry, never the write', async () => {
+  test('a connection that keeps dropping stops it, the write never sent past its retries', async () => {
     const { service, api } = setup();
-    withSettlement(api);
-    api.getSettlementDeposit.mockResolvedValue(wallet('100000000000000000'));
+    api.getSettlementDeposit.mockResolvedValue(funded());
     api.topUpSettlementDeposit.mockResolvedValue(droppedRead('read xDAI balance'));
-    service.arm({ kind: 'deposit', amountPlur: AMOUNT, walletXdaiWei: '100000000000000000' });
+    service.arm({ kind: 'deposit', amountPlur: AMOUNT });
     await settle();
-
-    api.getSettlementDeposit.mockResolvedValue(fail(502, `read xDAI balance: http: ${URL_TEXT}`));
-    await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * MAX_TRANSIENT_RETRIES);
-    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+    await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * (MAX_TRANSIENT_RETRIES + 1));
+    expect(api.topUpSettlementDeposit.mock.calls.length).toBeLessThanOrEqual(MAX_TRANSIENT_RETRIES + 1);
     expect(service.getState().operation).toMatchObject({ phase: 'failed' });
     expect(service.getState().operation.error).toMatch(/the connection to Gnosis Chain dropped/);
   });
@@ -2337,145 +2319,120 @@ describe('extend and deposit', () => {
 describe('a deposit of a chosen amount (freedom-hq/ant#126)', () => {
   const AMOUNT = '1000000000000000'; // 0.1 xBZZ
   const SHORT = 'not enough xDAI: send 0.1201 more xDAI to your account, then try again';
-  const withSettlement = (api) =>
-    api.getNode.mockResolvedValue(
-      ok({ beeMode: 'light', settlement: { supported: true, swapSwitch: true } })
+  // Ant v0.5.80+'s `?amount=` read prices the amount itself: the swap's cap,
+  // the gas reserve, what the wallet holds and what it still needs.
+  const priced = ({ wallet, required = '120000000000000000', swap = '105000000000000000', ...rest } = {}) =>
+    ok(
+      depositBody({
+        needsTopUp: false,
+        shortfallPlur: '0',
+        walletXdaiWei: wallet,
+        swapInputWei: swap,
+        gasReserveWei: (BigInt(required) - BigInt(swap)).toString(),
+        xdaiRequiredWei: required,
+        xdaiToSendWei: BigInt(wallet) >= BigInt(required) ? '0' : (BigInt(required) - BigInt(wallet)).toString(),
+        sufficientFunds: BigInt(wallet) >= BigInt(required),
+        ...rest,
+      })
     );
 
-  test('the node prices it by refusing, the pay step asks for that, and it deposits once paid', async () => {
-    const { service, api } = setup();
-    withSettlement(api);
+  test('priced by the amount read: the pay step asks for what is missing, and it deposits once there', async () => {
+    const { service, api, askSpend } = setup();
     // A full deposit is no reason to skip an amount the user asked for.
-    api.getSettlementDeposit.mockResolvedValue(
-      ok(depositBody({ needsTopUp: false, shortfallPlur: '0', walletXdaiWei: '0' }))
-    );
-    api.topUpSettlementDeposit.mockResolvedValue(fail(400, SHORT));
-
+    api.getSettlementDeposit.mockResolvedValue(priced({ wallet: '0' }));
     service.arm({ kind: 'deposit', amountPlur: AMOUNT });
     await settle();
-    // Priced for the amount (freedom-hq/ant#332), and capped at that price.
     expect(api.getSettlementDeposit).toHaveBeenLastCalledWith({ amountPlur: AMOUNT });
-    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-    expect(api.topUpSettlementDeposit).toHaveBeenLastCalledWith({
-      amountPlur: AMOUNT,
-      maxXdaiWei: '700000000000000',
-    });
+    // Nothing is written while the wallet is short.
+    expect(api.topUpSettlementDeposit).not.toHaveBeenCalled();
     expect(service.getState().operation).toMatchObject({
       phase: 'awaiting-funds',
-      request: { kind: 'deposit', amountPlur: AMOUNT, walletXdaiWei: '0' },
-      notice: null,
+      request: { kind: 'deposit', amountPlur: AMOUNT },
       quote: {
         walletAddress: WALLET,
-        send: { display: '0.13', wei: '130000000000000000' },
+        send: { display: '0.12', wei: '120000000000000000' },
         depositXbzz: '0.1',
         sufficientFunds: false,
       },
     });
+    // The panel asked for the amount, with the swap and the reserve apart.
+    expect(askSpend).toHaveBeenCalledTimes(1);
+    expect(askSpend.mock.calls[0][0]).toMatchObject({
+      action: 'deposit',
+      deposit: AMOUNT,
+      cost: '105000000000000000',
+      reserve: '15000000000000000',
+      toSend: '120000000000000000',
+    });
 
-    // Not enough arrived yet: no second write.
-    api.getSettlementDeposit.mockResolvedValue(
-      ok(depositBody({ needsTopUp: false, walletXdaiWei: '120000000000000000' }))
-    );
+    // Some arrived; the read's own figure for what is missing shows.
+    api.getSettlementDeposit.mockResolvedValue(priced({ wallet: '110000000000000000' }));
     await jest.advanceTimersByTimeAsync(REQUOTE_MS);
-    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+    expect(api.topUpSettlementDeposit).not.toHaveBeenCalled();
     expect(service.getState().operation.quote.send.display).toBe('0.01');
 
+    // A lower requirement the wallet already meets goes ahead at once, at
+    // that read's cap, without waiting for more than it needs.
     api.getSettlementDeposit.mockResolvedValue(
-      ok(
-        depositBody({
-          needsTopUp: false,
-          walletXdaiWei: '130000000000000000',
-          swapInputWei: '114000000000000000',
-        })
-      )
+      priced({ wallet: '110000000000000000', required: '100000000000000000', swap: '85000000000000000' })
     );
     api.topUpSettlementDeposit.mockResolvedValue(ok(depositBody({ needsTopUp: false })));
     await jest.advanceTimersByTimeAsync(REQUOTE_MS);
-    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(2);
-    // The cap of the read that let it go ahead, not the first one's.
+    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
     expect(api.topUpSettlementDeposit).toHaveBeenLastCalledWith({
       amountPlur: AMOUNT,
-      maxXdaiWei: '114000000000000000',
+      maxXdaiWei: '85000000000000000',
     });
-    expect(service.getState().operation).toMatchObject({
-      phase: 'done',
-      result: { deposit: true },
-    });
+    expect(service.getState().operation).toMatchObject({ phase: 'done', result: { deposit: true } });
   });
 
-  test('a node that already holds the xDAI deposits at once, once the user saw that balance', async () => {
-    const { service, api } = setup();
-    withSettlement(api);
-    api.getSettlementDeposit.mockResolvedValue(
-      ok(depositBody({ needsTopUp: false, walletXdaiWei: '900000000000000000' }))
-    );
-    service.arm({ kind: 'deposit', amountPlur: AMOUNT, walletXdaiWei: '900000000000000000' });
+  test('a node that already holds the xDAI deposits once approved', async () => {
+    const { service, api, askSpend } = setup();
+    api.getSettlementDeposit.mockResolvedValue(priced({ wallet: '900000000000000000' }));
+    service.arm({ kind: 'deposit', amountPlur: AMOUNT });
     await settle();
+    expect(askSpend).toHaveBeenCalledTimes(1);
+    expect(askSpend.mock.calls[0][0].toSend).toBeNull();
     expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
     expect(service.getState().operation.phase).toBe('done');
   });
 
-  test('never lets the node swap wallet xDAI the deposit screen did not show', async () => {
-    const { service, api } = setup();
-    withSettlement(api);
-    api.getSettlementDeposit.mockResolvedValue(
-      ok(depositBody({ needsTopUp: false, walletXdaiWei: '900000000000000000' }))
-    );
-    // No balance shown (an older screen, or a wallet read as empty)…
+  test('a higher price than approved asks again before anything is written', async () => {
+    const { service, api, askSpend } = setup();
+    api.getSettlementDeposit.mockResolvedValue(priced({ wallet: '0' }));
     service.arm({ kind: 'deposit', amountPlur: AMOUNT });
     await settle();
-    expect(service.getState().operation).toMatchObject({
-      phase: 'failed',
-      error: expect.stringMatching(/more xDAI than when you chose/),
-    });
-    // …or a smaller one than the wallet holds now: nothing is sent either.
-    service.arm({ kind: 'deposit', amountPlur: AMOUNT, walletXdaiWei: '100000000000000000' });
-    await settle();
-    expect(service.getState().operation.phase).toBe('failed');
-    expect(api.topUpSettlementDeposit).not.toHaveBeenCalled();
-  });
-
-  test('a wallet that grew after the price was known pays without asking again', async () => {
-    const { service, api } = setup();
-    withSettlement(api);
+    expect(askSpend).toHaveBeenCalledTimes(1);
     api.getSettlementDeposit.mockResolvedValue(
-      ok(depositBody({ needsTopUp: false, walletXdaiWei: '0' }))
+      priced({ wallet: '200000000000000000', required: '130000000000000000', swap: '115000000000000000' })
     );
-    api.topUpSettlementDeposit.mockResolvedValue(fail(400, SHORT));
-    service.arm({ kind: 'deposit', amountPlur: AMOUNT, walletXdaiWei: '0' });
-    await settle();
-    expect(service.getState().operation.phase).toBe('awaiting-funds');
-    // The user paid the figure the pay step showed (and a little more).
-    api.getSettlementDeposit.mockResolvedValue(
-      ok(depositBody({ needsTopUp: false, walletXdaiWei: '200000000000000000' }))
-    );
-    api.topUpSettlementDeposit.mockResolvedValue(ok(depositBody({ needsTopUp: false })));
     await jest.advanceTimersByTimeAsync(REQUOTE_MS);
-    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(2);
-    expect(service.getState().operation.phase).toBe('done');
+    expect(askSpend).toHaveBeenCalledTimes(2);
   });
 
-  test('the wallet balance the screen showed must be a wei integer', () => {
-    const { service } = setup();
-    for (const walletXdaiWei of ['-1', '1.5', 'abc', '01', 5]) {
-      expect(service.arm({ kind: 'deposit', amountPlur: AMOUNT, walletXdaiWei }).ok).toBe(false);
-    }
-    expect(service.arm({ kind: 'deposit', amountPlur: AMOUNT, walletXdaiWei: '0' }).ok).toBe(true);
-  });
-
-  test('an Ant from before #126 would ignore the amount, so nothing is sent', async () => {
+  test('a read whose swap and reserve do not make its total is not a price', async () => {
     const { service, api } = setup();
-    // createApi's /node has no `settlement` object: v0.5.56 and older.
+    api.getSettlementDeposit.mockResolvedValue(
+      priced({ wallet: '900000000000000000', xdaiRequiredWei: '1', swap: '105000000000000000' })
+    );
     service.arm({ kind: 'deposit', amountPlur: AMOUNT });
     await settle();
-    expect(service.getState().operation).toMatchObject({ phase: 'failed' });
-    expect(service.getState().operation.error).toMatch(/default target/);
     expect(api.topUpSettlementDeposit).not.toHaveBeenCalled();
+    expect(service.getState().operation.phase).toBe('quoting');
+  });
+
+  test('a write refused for want of xDAI waits for funds and asks the read again', async () => {
+    const { service, api } = setup();
+    api.getSettlementDeposit.mockResolvedValue(priced({ wallet: '900000000000000000' }));
+    api.topUpSettlementDeposit.mockResolvedValue(fail(400, SHORT));
+    service.arm({ kind: 'deposit', amountPlur: AMOUNT });
+    await settle();
+    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+    expect(service.getState().operation.phase).toBe('awaiting-funds');
   });
 
   test('keeps the deposit route’s guards: no chequebook, unmanaged', async () => {
     const { service, api } = setup();
-    withSettlement(api);
     api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ chequebook: null })));
     service.arm({ kind: 'deposit', amountPlur: AMOUNT });
     await settle();
@@ -2486,18 +2443,6 @@ describe('a deposit of a chosen amount (freedom-hq/ant#126)', () => {
     await settle();
     expect(service.getState().operation.error).toMatch(/its own configuration/);
     expect(api.topUpSettlementDeposit).not.toHaveBeenCalled();
-  });
-
-  test('a refusal without a figure fails rather than guessing', async () => {
-    const { service, api } = setup();
-    withSettlement(api);
-    api.topUpSettlementDeposit.mockResolvedValue(fail(400, 'not enough xDAI'));
-    service.arm({ kind: 'deposit', amountPlur: AMOUNT });
-    await settle();
-    expect(service.getState().operation).toMatchObject({
-      phase: 'failed',
-      error: 'not enough xDAI',
-    });
   });
 
   test('an amount out of range or not a PLUR integer is refused before anything runs', () => {
@@ -2522,13 +2467,7 @@ describe('a deposit of a chosen amount (freedom-hq/ant#126)', () => {
     expect(api.getSettlementDeposit).not.toHaveBeenCalled();
   });
 
-  test('reads the shortfall antd names', () => {
-    expect(parseXdaiShortfall(SHORT)).toBe(120_100_000_000_000_000n);
-    expect(parseXdaiShortfall('not enough xDAI: send 2 more xDAI')).toBe(2n * 10n ** 18n);
-    expect(parseXdaiShortfall('not enough xDAI')).toBeNull();
-    expect(parseXdaiShortfall('send 0.0000 more xDAI')).toBeNull();
-    expect(parseXdaiShortfall(null)).toBeNull();
-  });
+
 });
 
 describe('the payment from the Freedom wallet', () => {

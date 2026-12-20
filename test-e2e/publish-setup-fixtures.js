@@ -14,7 +14,7 @@ const WALLET = '0x' + 'cd'.repeat(20);
 async function startFakeAnt(electronApp) {
   return electronApp.evaluate(async (_e, wallet) => {
     const http = process.mainModule.require('http');
-    const state = { stamps: [], health: { status: 'ok', chainReady: true }, funded: false, buys: [] };
+    const state = { stamps: [], health: { status: 'ok', version: 'antd/v0.5.81', chainReady: true }, funded: false, buys: [] };
     const quote = (depth, days) => ({
       depth,
       days,

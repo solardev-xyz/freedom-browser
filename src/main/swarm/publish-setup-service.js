@@ -311,11 +311,7 @@ const PLUR_PER_BZZ = 10n ** 16n;
 const MIN_DEPOSIT_AMOUNT_PLUR = PLUR_PER_BZZ / 1000n;
 const MAX_DEPOSIT_AMOUNT_PLUR = 10n * PLUR_PER_BZZ;
 
-const WALLET_GREW_MESSAGE =
-  'Your node wallet now holds more xDAI than when you chose this top-up, and the node pays from it first. Choose the amount again to go ahead.';
 
-const OLD_NODE_DEPOSIT_AMOUNT_MESSAGE =
-  'This Swarm node can only top its deposit up to its default target. A newer Ant adds any amount.';
 
 function toBigInt(value) {
   if (typeof value !== 'string' && typeof value !== 'number' && typeof value !== 'bigint') {
@@ -383,7 +379,7 @@ function normalizeSwarmMode(mode) {
  * user is asked to pay, `price` the all-in cost at the node's current
  * balances; both rounded up to the cent. Returns null for a malformed body.
  */
-function normalizeQuote(data, kind) {
+function normalizeQuote(data, kind, { depositPlur: chosenDepositPlur = null } = {}) {
   if (!data || typeof data !== 'object' || typeof data.sufficientFunds !== 'boolean') return null;
   if (!isAddress(data.walletAddress)) return null;
   const send = roundUpToCent(data.xdaiToSendWei);
@@ -407,7 +403,11 @@ function normalizeQuote(data, kind) {
   const xdaiRequiredWei = amount(data.xdaiRequiredWei);
   if (gasReserveWei === null || xdaiRequiredWei === null) return null;
   if (BigInt(swapInputWei) + BigInt(gasReserveWei) !== BigInt(xdaiRequiredWei)) return null;
-  const depositPlur = amount(kind === 'deposit' ? data.shortfallPlur : data.settlementDepositPlur);
+  // A chosen-amount deposit (freedom-hq/ant#126, priced for that amount by
+  // Ant v0.5.80+'s `?amount=` read) deposits the amount chosen; a target
+  // top-up deposits the node's shortfall.
+  const depositPlur =
+    chosenDepositPlur ?? amount(kind === 'deposit' ? data.shortfallPlur : data.settlementDepositPlur);
   if (depositPlur === null) return null;
   const planCostPlur = kind === 'deposit' ? null : amount(data.planCostPlur);
   if (kind !== 'deposit' && (planCostPlur === null || BigInt(planCostPlur) === 0n)) return null;
@@ -442,30 +442,6 @@ function readSwapInputWei(data) {
   if (data?.swapInputWei === undefined) return null;
   const value = data.swapInputWei;
   return typeof value === 'string' && /^\d{1,78}$/.test(value) ? value : undefined;
-}
-
-/**
- * The pay step's quote for an amount deposit, from the shortfall the node
- * reported (parseXdaiShortfall) and the wallet the last deposit read saw.
- */
-function amountQuote(op, shortWei) {
-  return {
-    depth: null,
-    days: null,
-    amountPerChunk: null,
-    walletAddress: op.walletAddress,
-    walletXdai: formatUnits(op.walletXdaiWei ?? 0n, 18),
-    xdaiToSendWei: shortWei.toString(),
-    swapInputWei: null,
-    send: roundUpToCent(shortWei),
-    price: null,
-    depositXbzz: formatUnits(op.params.amountPlur, 16),
-    planCostPlur: null,
-    depositPlur: op.params.amountPlur,
-    gasReserveWei: null,
-    xdaiRequiredWei: null,
-    sufficientFunds: false,
-  };
 }
 
 /**
@@ -628,18 +604,6 @@ function isShortOfXdai(res) {
   return res?.status === 400 && /(not enough|insufficient) xDAI/i.test(res.message || '');
 }
 
-/**
- * The xDAI (wei) a refused write says the node wallet is short of: antd's
- * `not enough xDAI: send 0.1201 more xDAI to your account, then try again`,
- * rounded up to 4 places by the node. Null when the message has no figure.
- */
-function parseXdaiShortfall(message) {
-  const match = /send (\d+)(?:\.(\d{1,18}))? more xDAI/i.exec(message || '');
-  if (!match) return null;
-  const wei = BigInt(match[1]) * 10n ** 18n + BigInt((match[2] || '').padEnd(18, '0') || '0');
-  return wei > 0n ? wei : null;
-}
-
 /** A deposit amount from the renderer: a PLUR integer string within range. */
 function parseDepositAmount(value) {
   if (typeof value !== 'string' || !/^[1-9]\d{0,30}$/.test(value)) return null;
@@ -678,17 +642,7 @@ function parseRequest(request) {
     if (request.amountPlur == null) return { kind, request: { kind }, params: {} };
     const amountPlur = parseDepositAmount(request.amountPlur);
     if (!amountPlur) return { error: 'Choose an amount between 0.001 and 10 xBZZ.' };
-    // The node wallet's xDAI the deposit screen showed when the user chose
-    // this: the most the node may swap before Freedom has a price for it.
-    const spend = request.walletXdaiWei == null ? '0' : request.walletXdaiWei;
-    if (typeof spend !== 'string' || !/^(0|[1-9]\d{0,40})$/.test(spend)) {
-      return { error: 'Invalid wallet balance.' };
-    }
-    return {
-      kind,
-      request: { kind, amountPlur, walletXdaiWei: spend },
-      params: { amountPlur, walletSpendCapWei: BigInt(spend) },
-    };
+    return { kind, request: { kind, amountPlur }, params: { amountPlur } };
   }
   return { error: 'Unknown operation.' };
 }
@@ -1334,10 +1288,7 @@ function createPublishSetupService({
   }
 
   function writeOperation(op) {
-    // An amount deposit is priced by its own deposit read (amountSwapInputWei,
-    // requoteAmountDeposit), not by the pay step's quote.
-    const maxXdaiWei =
-      (op.params.amountPlur ? op.amountSwapInputWei : op.quote?.swapInputWei) ?? undefined;
+    const maxXdaiWei = op.quote?.swapInputWei ?? undefined;
     if (op.kind === 'deposit') {
       return api.topUpSettlementDeposit({ amountPlur: op.params.amountPlur, maxXdaiWei });
     }
@@ -1458,22 +1409,6 @@ function createPublishSetupService({
    */
   function spendRecord(op) {
     const identity = { chainId: GNOSIS_CHAIN_ID, nodeRun, registryMode: node.registryMode };
-    if (op.kind === 'deposit' && op.params.amountPlur) {
-      if (!isAddress(op.walletAddress) || op.amountSwapInputWei == null || op.amountGasReserveWei == null) return null;
-      const swapXdaiWei = BigInt(op.amountSwapInputWei);
-      const gasWei = BigInt(op.amountGasReserveWei);
-      return {
-        ...identity,
-        wallet: op.walletAddress.toLowerCase(),
-        chequebook: op.chequebook ?? null,
-        xdaiWei: swapXdaiWei + gasWei,
-        swapXdaiWei,
-        gasWei,
-        storagePlur: 0n,
-        depositPlur: BigInt(op.params.amountPlur),
-        amountPerChunk: null,
-      };
-    }
     const quote = op.quote;
     if (!quote || quote.xdaiRequiredWei == null || quote.gasReserveWei == null || !isAddress(quote.walletAddress)) return null;
     return {
@@ -1535,23 +1470,14 @@ function createPublishSetupService({
   /** The approval's view, wallet-approvals.js `confirmStorage`'s request. */
   function spendRequest(op, record) {
     const { kind, params, quote } = op;
-    const amountDeposit = kind === 'deposit' && Boolean(params.amountPlur);
     let toSend = null;
-    if (amountDeposit) {
-      if (
-        op.xdaiNeededWei != null &&
-        op.walletXdaiWei != null &&
-        op.xdaiNeededWei > op.walletXdaiWei
-      ) {
-        toSend = (op.xdaiNeededWei - op.walletXdaiWei).toString();
-      }
-    } else if (quote && !quote.sufficientFunds && toBigInt(quote.xdaiToSendWei) > 0n) {
+    if (quote && !quote.sufficientFunds && toBigInt(quote.xdaiToSendWei) > 0n) {
       toSend = toBigInt(quote.xdaiToSendWei).toString();
     }
     const depth = kind === 'buy' ? params.depth : kind === 'extend' ? params.depth : null;
     return {
       action: kind,
-      wallet: amountDeposit ? op.walletAddress : quote.walletAddress,
+      wallet: quote.walletAddress,
       chainId: GNOSIS_CHAIN_ID,
       cost: record.swapXdaiWei.toString(),
       reserve: record.gasWei.toString(),
@@ -1722,25 +1648,6 @@ function createPublishSetupService({
     }
 
     const label = actionLabel(current.kind);
-    // An amount deposit's pay figure comes from the node's refusal when asked
-    // to pay: it refuses before sending anything when its wallet is short,
-    // naming what it lacks (see requoteAmountDeposit).
-    if (current.params.amountPlur && isShortOfXdai(res)) {
-      const short = parseXdaiShortfall(res.message);
-      if (short === null) {
-        failOperation(current, antStorageApi.describeAntError(res, label));
-        return;
-      }
-      current.executed = false;
-      current.xdaiNeededWei = (current.walletXdaiWei ?? 0n) + short;
-      current.quote = amountQuote(current, short);
-      current.phase = 'awaiting-funds';
-      current.notice = null;
-      emit();
-      scheduleQuote(current);
-      return;
-    }
-
     // 409 (another node transaction runs), 503 (chain init) and a funds race
     // leave nothing on chain: go back to quoting and try again.
     if (res.status === 409 || res.status === 503 || isShortOfXdai(res)) {
@@ -1810,50 +1717,11 @@ function createPublishSetupService({
     quoteTimer = setTimeout(() => {
       quoteTimer = null;
       if (!disposed && operation === current && current.phase === 'executing') {
-        void retryWrite(current, label);
+        // Within what was approved: the chain bridge counts what the first
+        // write already spent against the same budget (node-spend-policy.js).
+        void execute(current);
       }
     }, TRANSIENT_RETRY_MS);
-  }
-
-  /**
-   * The write again, after a dropped connection stopped it before paying. A
-   * chosen-amount deposit with no xDAI figure yet is still on its first write,
-   * the one that may spend only the xDAI the deposit screen showed
-   * (requoteAmountDeposit): read the wallet again and hold it to that cap, so
-   * xDAI that arrived during the wait is not swapped unseen.
-   */
-  async function retryWrite(current, label) {
-    if (current.params.amountPlur && current.xdaiNeededWei == null) {
-      const res = await fetchQuote(current);
-      if (disposed || operation !== current || current.phase !== 'executing') return;
-      const wallet = res.ok ? toBigInt(res.data?.walletXdaiWei) : null;
-      if (wallet === null || wallet < 0n) {
-        log.warn(
-          `[PublishSetup] ${label}: could not read the node wallet before trying again: ${res.status ?? ''} ${res.message || ''}`
-        );
-        scheduleTransientRetry(current, label);
-        return;
-      }
-      if (wallet > current.params.walletSpendCapWei) {
-        failOperation(current, WALLET_GREW_MESSAGE);
-        return;
-      }
-      const swapInputWei = readSwapInputWei(res.data);
-      if (swapInputWei === undefined) {
-        scheduleTransientRetry(current, label);
-        return;
-      }
-      current.walletXdaiWei = wallet;
-      current.amountSwapInputWei = swapInputWei;
-      // A higher price than the one approved asks again first.
-      const retry = () => {
-        current.phase = 'executing';
-        emit();
-        void retryWrite(current, label);
-      };
-      if (!(await approvedNow(current, retry))) return;
-    }
-    await execute(current);
   }
 
   async function requote(current) {
@@ -1891,17 +1759,18 @@ function createPublishSetupService({
         );
         return;
       }
-      if (current.params.amountPlur) {
-        await requoteAmountDeposit(current, res.data);
-        return;
-      }
-      if (res.data.needsTopUp !== true) {
+      // A full deposit is no reason to skip an amount the user asked for.
+      if (!current.params.amountPlur && res.data.needsTopUp !== true) {
         finishOperation(current, { deposit: true, alreadyFull: true });
         return;
       }
     }
 
-    const quote = normalizeQuote(res.data, current.kind);
+    const quote = normalizeQuote(
+      res.data,
+      current.kind,
+      current.params.amountPlur ? { depositPlur: current.params.amountPlur } : {}
+    );
     if (!quote) {
       current.notice = UNREADABLE_PRICE_MESSAGE;
       emit();
@@ -1916,89 +1785,6 @@ function createPublishSetupService({
       await execute(current);
       return;
     }
-    current.phase = 'awaiting-funds';
-    emit();
-    scheduleQuote(current);
-  }
-
-  /**
-   * A deposit of an amount the user picked (freedom-hq/ant#126). Its pay
-   * step's figure comes from asking the node to pay it: the first quote goes
-   * straight to the write, which either deposits (the wallet had the xDAI, as
-   * a target top-up with `sufficientFunds` does) or is refused before
-   * anything is sent, naming the xDAI the wallet lacks. That becomes the pay
-   * step's figure, and the write is tried again once the wallet holds that
-   * much more.
-   *
-   * Each deposit read asks for the amount (`?amount=`): Ant v0.5.80+
-   * (freedom-hq/ant#332) prices it there, and its `swapInputWei` caps the
-   * next write's swap (`amountSwapInputWei`, the write's `maxXdaiWei`). An
-   * older release ignores `amount` and prices the target top-up; it ignores
-   * the cap too. That first write may also spend only the xDAI the deposit
-   * screen showed the user as at stake (`walletSpendCapWei`, from the
-   * request). A wallet that has grown since fails the operation instead of
-   * spending xDAI nobody agreed to.
-   *
-   * An Ant release from before #126 ignores `?amount=` and would top up to its
-   * target instead, so the node must report `/node`'s `settlement` first.
-   */
-  async function requoteAmountDeposit(current, data) {
-    if (!current.amountChecked) {
-      const info = await api.getNode({ timeoutMs: PROBE_TIMEOUT_MS });
-      if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
-      if (!info.ok) {
-        current.notice = antStorageApi.describeAntError(info, 'Getting a price');
-        emit();
-        scheduleQuote(current);
-        return;
-      }
-      const settlement = info.data?.settlement;
-      if (!settlement || typeof settlement !== 'object') {
-        failOperation(current, OLD_NODE_DEPOSIT_AMOUNT_MESSAGE);
-        return;
-      }
-      current.amountChecked = true;
-    }
-    const wallet = toBigInt(data.walletXdaiWei);
-    if (!isAddress(data.walletAddress) || wallet === null || wallet < 0n) {
-      current.notice = UNREADABLE_PRICE_MESSAGE;
-      emit();
-      scheduleQuote(current);
-      return;
-    }
-    const swapInputWei = readSwapInputWei(data);
-    if (swapInputWei === undefined) {
-      current.notice = UNREADABLE_PRICE_MESSAGE;
-      emit();
-      scheduleQuote(current);
-      return;
-    }
-    const gasReserve =
-      typeof data.gasReserveWei === 'string' && /^\d{1,78}$/.test(data.gasReserveWei) ? data.gasReserveWei : null;
-    if (swapInputWei === null || gasReserve === null) {
-      failOperation(current, LEGACY_NODE_MESSAGE);
-      return;
-    }
-    current.walletAddress = data.walletAddress.toLowerCase();
-    current.walletXdaiWei = wallet;
-    current.amountSwapInputWei = swapInputWei;
-    current.amountGasReserveWei = gasReserve;
-    if (current.xdaiNeededWei == null) {
-      if (wallet > current.params.walletSpendCapWei) {
-        failOperation(current, WALLET_GREW_MESSAGE);
-        return;
-      }
-      if (!(await approvedNow(current, () => quoteAgain(current)))) return;
-      await execute(current);
-      return;
-    }
-    if (wallet >= current.xdaiNeededWei) {
-      if (!(await approvedNow(current, () => quoteAgain(current)))) return;
-      await execute(current);
-      return;
-    }
-    current.quote = amountQuote(current, current.xdaiNeededWei - wallet);
-    current.notice = current.fundingTx?.status === 'failed' ? current.notice : null;
     current.phase = 'awaiting-funds';
     emit();
     scheduleQuote(current);
@@ -2051,12 +1837,6 @@ function createPublishSetupService({
       executed: false,
       // Writes tried again after a dropped connection (classifyChainFailure).
       transientRetries: 0,
-      // An amount deposit's pricing (requoteAmountDeposit).
-      amountChecked: false,
-      walletAddress: null,
-      walletXdaiWei: null,
-      xdaiNeededWei: null,
-      amountSwapInputWei: null,
     };
     const armed = operation;
     // The window that chose it closing revokes what it has not sent yet.
@@ -2427,7 +2207,6 @@ module.exports = {
   roundUpToCent,
   formatUnits,
   normalizeSwarmMode,
-  parseXdaiShortfall,
   parseDepositAmount,
   classifyChainFailure,
   getPublishSetupService,
