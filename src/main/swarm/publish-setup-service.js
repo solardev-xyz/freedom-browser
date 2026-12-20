@@ -145,6 +145,10 @@ const SETUP_SCREEN_SURFACE = 'publish-setup';
 
 const RESIZE_FAILED_AFTER_TOPUP_MESSAGE =
   "The top-up went through, but making the storage bigger failed, so its size didn't change. Check the batch in Storage before paying again.";
+const RESIZE_UNCONFIRMED_MESSAGE =
+  "The top-up went through. Making the storage bigger may still go through, but it wasn't confirmed: restart the node, let it finish looking for your storage, and check the batch before paying again.";
+const REGISTRATION_FAILED_MESSAGE =
+  "The payment went through, but your Swarm node couldn't save the new storage. Restart the node and let it find your storage before you buy again.";
 const UNCERTAIN_MESSAGE =
   "Gnosis Chain didn't confirm the payment, so it may still go through. Your Swarm node may not list it by itself, and an empty list while it is pending proves nothing: restart the node and let it finish looking for your storage before you buy again.";
 
@@ -1944,16 +1948,23 @@ function createPublishSetupService({
     // a batch it paid for (its node loop stopped or dropped the request).
     // Never a new price or another POST: the payment warning.
     const storagePaid = (spendPolicy.spent?.(current.id)?.storagePlur ?? 0n) > 0n;
-    const registrationLost = /node loop (?:is no longer accepting commands|dropped the batch registration request)/.test(res.message || '');
-    // Make Bigger: the top-up was paid, then the resize failed. Two
-    // outcomes: the top-up stands, the size didn't change.
-    if (current.kind === 'extend' && /(?:^|: )resize storage: /.test(res.message || '') && storagePaid) {
-      failOperation(current, RESIZE_FAILED_AFTER_TOPUP_MESSAGE, { uncertain: true });
+    // Ant failed to save a batch it paid for: its node loop stopped or
+    // dropped the request, or writing the batch failed (an external node's
+    // full disk, say). The payment stands either way.
+    const registrationLost = /node loop (?:is no longer accepting commands|dropped the batch registration request)|batch registration failed/.test(res.message || '');
+    // Make Bigger: Ant resizes only after the top-up is confirmed, so a
+    // failure at "resize storage" means the top-up was paid, on any node,
+    // with or without a debit here. Mined and reverted (or out of gas): the
+    // size didn't change. Otherwise (no receipt, an uncertain send) the new
+    // size is unconfirmed and may still come.
+    if (current.kind === 'extend' && current.params.depth != null && /(?:^|: )resize storage: /.test(res.message || '')) {
+      const resizeFailed = /resize storage: (?:rpc: )?transaction (?:reverted|ran out of gas)\b/i.test(res.message || '');
+      failOperation(current, resizeFailed ? RESIZE_FAILED_AFTER_TOPUP_MESSAGE : RESIZE_UNCONFIRMED_MESSAGE, { uncertain: true });
       return;
     }
     if ((current.kind === 'buy' || current.kind === 'extend') && (registrationLost || (storagePaid && (res.status === 409 || res.status === 503)))) {
       if (current.kind === 'buy') toSettlement(current);
-      failOperation(current, UNCERTAIN_MESSAGE, { uncertain: true });
+      failOperation(current, registrationLost ? REGISTRATION_FAILED_MESSAGE : UNCERTAIN_MESSAGE, { uncertain: true });
       return;
     }
     // 409 (another node transaction runs), 503 (chain init) and a funds race

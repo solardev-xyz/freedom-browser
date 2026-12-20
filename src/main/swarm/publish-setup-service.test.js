@@ -2025,11 +2025,14 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
 
       service.arm({ kind: 'buy', planId: 'starter' });
       await settle();
+      // A drop during registration comes after the payment: the payment went through, saving it didn't.
       expect(service.getState().operation).toMatchObject({
         phase: 'failed',
         uncertain: true,
         error:
-          'The connection to Gnosis Chain dropped after your Swarm node sent the payment, so it may still go through. Restart the node so it sees the result, then check your storage before you try again.',
+          step === 'batch registration failed'
+            ? "The payment went through, but your Swarm node couldn't save the new storage. Restart the node and let it find your storage before you buy again."
+            : 'The connection to Gnosis Chain dropped after your Swarm node sent the payment, so it may still go through. Restart the node so it sees the result, then check your storage before you try again.',
       });
 
       await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 5);
@@ -2112,7 +2115,8 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
     service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 22 });
     await settle();
     expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
-    expect(service.getState().operation.error).toMatch(/check your storage before you try again/);
+    // The top-up was paid before the resize; the new size is unconfirmed.
+    expect(service.getState().operation.error).toMatch(/top-up went through.*may still go through/s);
 
     // A deposit reads its chequebook again after the transfer: a dropped
     // read there may follow a deposit that went through.
@@ -3289,6 +3293,28 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       await jest.advanceTimersByTimeAsync(REQUOTE_MS * 2);
       expect(api.buyStorage).toHaveBeenCalledTimes(1);
       expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    }
+  });
+
+  test('on an external node with no debit here: a reverted resize after the top-up, an unconfirmed one, a reverted top-up, and a failed registration (round 10)', async () => {
+    const cases = [
+      ['extend', 'resize storage: transaction reverted: 0x0', { uncertain: true }, /top-up went through.*size didn't change/s],
+      ['extend', 'resize storage: rpc: Chain request failed: all sources down', { uncertain: true }, /may still go through/],
+      ['extend', 'extend storage: transaction reverted: 0x0', { uncertain: false }, /./],
+      ['buy', 'batch registration failed: register batch: No space left on device (os error 28)', { uncertain: true }, /couldn't save the new storage/],
+    ];
+    for (const [kind, message, expected, says] of cases) {
+      const { service, api } = setup({ registryMode: 'external' });
+      api.getStorageQuote.mockResolvedValue(ok(funded()));
+      ownBatch(api);
+      api.extendStorage.mockResolvedValueOnce(fail(502, message));
+      api.buyStorage.mockResolvedValueOnce(fail(502, message));
+      service.arm(kind === 'extend' ? { kind, batchId: BATCH_A, days: 0, depth: 21 } : { kind, planId: 'starter' }, { sender: CHROME });
+      await settle();
+      await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 2);
+      expect(service.getState().operation).toMatchObject({ phase: 'failed', ...expected });
+      expect(service.getState().operation.error).toMatch(says);
+      expect(kind === 'extend' ? api.extendStorage : api.buyStorage).toHaveBeenCalledTimes(1);
     }
   });
 
