@@ -1376,9 +1376,11 @@ function getWalletRecord(walletIndex, meta = getVaultMeta()) {
     return null;
   }
   const record = getWalletList(meta).find((wallet) => wallet.index === walletIndex);
-  if (!record) {
-    return null;
-  }
+  return record ? normalizedRecord(record, meta) : null;
+}
+
+/** A wallet-list row as getWalletRecord gives it: the main wallet's address from `addresses.userWallet` when its row has none. */
+function normalizedRecord(record, meta) {
   let address = record.address || null;
   if (!address && record.index === 0) {
     address = meta.addresses?.userWallet || null;
@@ -1441,10 +1443,14 @@ function readVaultMetaStrict() {
 function findWalletRecordByAddress(address, meta = getVaultMeta()) {
   if (!meta || typeof address !== 'string' || !address) return null;
   const wanted = address.toLowerCase();
-  const found = getWalletList(meta).find(
-    (wallet) => typeof wallet.address === 'string' && wallet.address.toLowerCase() === wanted
+  // The very row with that address, normalized (the main wallet's address
+  // from `addresses.userWallet`), never another row looked up again by its
+  // index (Codex on #1564): two rows sharing an index keep their own names.
+  return (
+    getWalletList(meta)
+      .map((wallet) => normalizedRecord(wallet, meta))
+      .find((wallet) => typeof wallet.address === 'string' && wallet.address.toLowerCase() === wanted) ?? null
   );
-  return found ? getWalletRecord(found.index, meta) : null;
 }
 
 /**

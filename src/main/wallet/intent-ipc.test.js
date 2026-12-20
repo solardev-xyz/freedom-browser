@@ -2237,8 +2237,11 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
         ['intent-resend', resendBindingOf(view)],
         ['intent-replace', replaceBindingOf(view)],
       ]) {
+        fs.rmSync(path.join(dir, 'vault-meta.json.unreadable'), { force: true });
         fs.writeFileSync(path.join(dir, 'vault-meta.json'), '{ torn');
         const minted = await running.confirm(kind, null, payload);
+        // Moved aside on this very confirmation.
+        expect(fs.existsSync(path.join(dir, 'vault-meta.json'))).toBe(false);
         expect(minted).toMatchObject({
           success: false,
           error: expect.stringContaining("Freedom couldn't read the wallet's accounts right now"),

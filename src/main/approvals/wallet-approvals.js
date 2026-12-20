@@ -310,7 +310,16 @@ function createWalletApprovals({
         code: 'ACCOUNT_UNKNOWN',
       });
     }
-    if (local && Number.isSafeInteger(local.index)) return labelOf(local);
+    if (local) {
+      // Only that very account: a record of another address (an
+      // inconsistent list) is no answer, and nothing is asked (Codex on #1564).
+      if (!Number.isSafeInteger(local.index) || String(local.address ?? '').toLowerCase() !== wanted) {
+        throw Object.assign(new Error("Freedom couldn't read the wallet's accounts right now, so nothing was asked. Try again."), {
+          code: 'ACCOUNT_UNKNOWN',
+        });
+      }
+      return labelOf(local);
+    }
     return { index: null, name: '', address: typeof address === 'string' ? address : null, type: 'unknown' };
   }
 

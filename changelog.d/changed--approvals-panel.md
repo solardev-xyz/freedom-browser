@@ -4,5 +4,5 @@
   - A multi-owner account's activation, its speed-up and resending it ask there too
   - Removing any account asks there, and says what can add it back
   - An account isn't removed while Freedom can't read the wallet's accounts
-  - A multi-owner payment that failed waits for Try again, even after a restart
+  - After a failed send, pending multi-owner payments wait for Try again, even across restarts
   - The send form, the payment card and waiting payments stay in the sidebar

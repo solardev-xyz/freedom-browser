@@ -273,6 +273,42 @@ describe('an index-bound kind whose account main can\'t show asks nothing', () =
     expect(env.prompts[0].view.account).toEqual(MAIN_RECORD);
   });
 
+  // Codex on #1564: the real lookup over main's metadata. Two rows sharing
+  // an index keep their own names; the main wallet's address comes from
+  // `addresses.userWallet`; a record of another address asks nothing.
+  const realLookup = (meta) => (address) => jest.requireActual('../identity-manager').findWalletRecordByAddress(address, meta);
+  const BOB = '0x4444444444444444444444444444444444444444';
+
+  test("two rows at one index: Bob's payment shows Bob, never Alice", async () => {
+    const meta = {
+      derivedWallets: [
+        { index: 1, name: 'Alice', address: ACTIVE },
+        { index: 1, name: 'Bob', address: BOB },
+      ],
+    };
+    const env = setup({ wallets: rejected, localAccountByAddress: realLookup(meta) });
+    const [, payload] = PAYLOADS['intent-resend'];
+    await env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: { ...payload, sender: BOB } }, () => ({}));
+    expect(env.prompts[0].view.account).toEqual({ index: 1, name: 'Bob', address: BOB, type: 'mnemonic' });
+  });
+
+  test("the main wallet's address kept in addresses.userWallet: Close payment names it", async () => {
+    const meta = { addresses: { userWallet: ACTIVE }, derivedWallets: [{ index: 0, name: 'Main Wallet' }] };
+    const env = setup({ wallets: rejected, localAccountByAddress: realLookup(meta) });
+    const [, payload] = PAYLOADS['intent-close'];
+    await env.approvals.confirm({ sender: chrome, kind: 'intent-close', index: null, payload });
+    expect(env.prompts[0].view.account).toEqual({ index: 0, name: 'Main Wallet', address: ACTIVE, type: 'mnemonic' });
+  });
+
+  test('a local record of another address than the sender: nothing asked', async () => {
+    const env = setup({ wallets: rejected, localAccountByAddress: () => ({ index: 1, name: 'Alice', address: BOB, type: 'mnemonic' }) });
+    const [, payload] = PAYLOADS['intent-resend'];
+    await expect(env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload }, () => ({}))).rejects.toThrow(
+      "Freedom couldn't read the wallet's accounts right now"
+    );
+    expect(env.prompts).toEqual([]);
+  });
+
   test.each([
     ['Send again', 'intent-resend'],
     ['Raise the fee', 'intent-replace'],
