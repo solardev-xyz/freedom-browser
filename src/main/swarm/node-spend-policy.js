@@ -385,7 +385,12 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       return refuse('Only the purchase\'s settlement deposit is still approved');
     }
     for (const [name, amount] of Object.entries(spend)) op.spent[name] += amount;
-    if (swapHash) (op.swapHashes ||= []).push(swapHash);
+    if (swapHash) {
+      (op.swapHashes ||= []).push(swapHash);
+      // Told at once, before Ant's answer (which a quit or a node stop can
+      // lose): the setup service keeps the wallet's swap from here.
+      notifySwap({ type: 'admitted', opId: op.opId, wallet: op.wallet, hash: swapHash, xdaiWei: what.xdaiWei });
+    }
     // Settled: its deposit is spent, so nothing more passes; the caller
     // retires it.
     // Given back if the broadcast is refused or sends nothing (the bridge
@@ -398,7 +403,10 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       // node stop or restart, shutdown) stays retired.
       if (op.retired || operations.get(op.opId) !== op) return;
       for (const [name, amount] of Object.entries(spend)) op.spent[name] -= amount;
-      if (swapHash) op.swapHashes = (op.swapHashes || []).filter((hash) => hash !== swapHash);
+      if (swapHash) {
+        op.swapHashes = (op.swapHashes || []).filter((hash) => hash !== swapHash);
+        notifySwap({ type: 'released', opId: op.opId, wallet: op.wallet, hash: swapHash });
+      }
     };
     // Sent, but its fate unknown (the bridge's uncertain reply): a balance
     // that grew can't confirm a deposit that went out like that.
@@ -478,12 +486,29 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return op ? { ...op.spent } : null;
   }
 
+  // Who hears of each swap let out (and given back): the setup service.
+  const swapListeners = new Set();
+  function notifySwap(event) {
+    for (const listener of swapListeners) {
+      try {
+        listener(event);
+      } catch {
+        // A listener's failure is its own.
+      }
+    }
+  }
+  /** Hear of each swap let out, `{ type: 'admitted' | 'released', ... }`. */
+  function subscribeSwaps(listener) {
+    swapListeners.add(listener);
+    return () => swapListeners.delete(listener);
+  }
+
   /** The hashes of the swaps operation `opId` let out (not refused or unsent). */
   function swapHashes(opId) {
     return [...(operations.get(opId)?.swapHashes ?? [])];
   }
 
-  return { open, pause, close, openSettlement, depositUncertain, screen, state, spent, swapHashes, refilledSince };
+  return { open, pause, close, openSettlement, depositUncertain, screen, state, spent, swapHashes, subscribeSwaps, refilledSince };
 }
 
 /**

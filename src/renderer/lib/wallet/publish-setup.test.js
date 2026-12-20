@@ -115,7 +115,8 @@ async function load({ state, openSendResult = { opened: true } }) {
   const openChequebookDeposit = jest.fn();
   jest.doMock('./chequebook-deposit.js', () => ({ openChequebookDeposit }));
   jest.doMock('./receive.js', () => ({ generateThemedQr: jest.fn().mockResolvedValue(null) }));
-  jest.doMock('./stamp-manager.js', () => ({ openStampManager: jest.fn() }));
+  const openStampManager = jest.fn();
+  jest.doMock('./stamp-manager.js', () => ({ openStampManager }));
   jest.doMock('./funding-actions.js', () => ({
     GNOSIS_CHAIN_ID: 100,
     XDAI_TOKEN_KEY: '100:native',
@@ -127,7 +128,7 @@ async function load({ state, openSendResult = { opened: true } }) {
   mod.initPublishSetup();
   const visible = (id) => !elements[id].classList.contains('hidden');
   const emit = (type, detail) => (windowListeners[type] || []).forEach((fn) => fn({ detail }));
-  return { mod, elements, identityView, openSend, openChequebookDeposit, visible, emit };
+  return { mod, elements, identityView, openSend, openChequebookDeposit, openStampManager, visible, emit };
 }
 
 afterEach(() => {
@@ -333,9 +334,33 @@ describe('a swap that may still land (rounds 14–15 on #1568)', () => {
         await flush();
         await flush();
         if (kind === 'deposit') expect(ctx.openChequebookDeposit).toHaveBeenCalledTimes(1);
-        else expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+        else expect(ctx.openStampManager).toHaveBeenCalledTimes(1);
       }
     } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test('a click just past the end, before the screen is drawn again, does what the button still says (round 17)', async () => {
+    jest.useFakeTimers({ doNotFake: ['setImmediate', 'nextTick', 'queueMicrotask'] });
+    const revealSwarmWallet = jest.fn();
+    jest.doMock('./node-status.js', () => ({ revealSwarmWallet }));
+    try {
+      const state = swapFailed({ since: 1, until: 0 });
+      const ctx = await load({ state });
+      state.pendingSwap.until = Date.now() + 1000;
+      await ctx.mod.openPublishSetup();
+      expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
+      // One millisecond past the end; the redraw comes 50 ms later.
+      jest.advanceTimersByTime(1001);
+      expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
+      ctx.elements['publish-failed-retry'].dispatch('click');
+      await flush();
+      await flush();
+      expect(revealSwarmWallet).toHaveBeenCalledTimes(1);
+      expect(ctx.openChequebookDeposit).not.toHaveBeenCalled();
+    } finally {
+      jest.dontMock('./node-status.js');
       jest.useRealTimers();
     }
   });

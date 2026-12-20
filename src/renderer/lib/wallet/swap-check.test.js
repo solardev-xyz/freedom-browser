@@ -19,6 +19,7 @@ test('the next hold end ahead, for a screen to look again', () => {
   const state = { pendingSwap: { until: 3000 }, pendingDeposit: { until: 2000, expired: false } };
   expect(nextHoldEnd(state, 0)).toBe(2000);
   expect(nextHoldEnd(state, 2500)).toBe(3000);
+  expect(nextHoldEnd(state, 3000)).toBe(3000);
   expect(nextHoldEnd(state, 3001)).toBeNull();
   expect(nextHoldEnd({ pendingDeposit: { until: 2000, expired: true } }, 0)).toBeNull();
 });

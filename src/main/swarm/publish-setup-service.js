@@ -298,6 +298,34 @@ const WRAPPED_STEPS_BEFORE_PAYMENT = Object.freeze({
 // still be pending, and antd reads only the mined balance, so trying again
 // at once could swap twice. Its xBZZ stays in the node wallet.
 const SWAP_STEPS = Object.freeze(['prepare swap', 'swap xDAI for xBZZ']);
+// Where a swap stands by the step Ant names (funding.rs): the steps before
+// it (reads, the capped swap's dry run), and those after it, which antd
+// reaches only once the swap's receipt said it was mined. A step it doesn't
+// name, or names none (a gateway's own 502, a lost answer), places nothing.
+const BEFORE_SWAP_STEPS = Object.freeze([
+  'read xBZZ balance',
+  'read xDAI balance',
+  'read swap price',
+  'check the capped swap',
+  'read batch',
+  'verify the chequebook before depositing into it',
+]);
+const AFTER_SWAP_STEPS = Object.freeze([
+  'authorise payment',
+  'buy storage',
+  'create batch',
+  'extend storage',
+  'resize storage',
+  'deposit into chequebook',
+  'deposit transfer',
+  'read chequebook deposit',
+  'read wallet xBZZ',
+  'read settlement deposit',
+  'batch registration failed',
+  'storage purchase receipt had no batch',
+]);
+// The swap helper the bridge's swaps go to (node-spend-policy.js).
+const SWAP_HELPER = require('./node-spend-policy').CONTRACTS.SWAP_HELPER;
 
 /**
  * What a write's `502` (a chain step failed) says about the money (#992):
@@ -387,7 +415,7 @@ function droppedAfterSwapMessage(label) {
 // The swap failed on an external node in a way that doesn't say whether it
 // was sent: it may still land. Waiting is no proof, so the user checks.
 function swapUnclearMessage(label) {
-  return `${label} failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through. Before you try again, check whether the node wallet's xDAI went down or its xBZZ went up. Unchanged balances can still mean the swap is pending, so give it a few minutes; any xBZZ it got stays in the node wallet.`;
+  return `${label} failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through. Unchanged balances can still mean it is pending, and a change alone may be unrelated. A purchase or top-up that needs another swap can start once Freedom sees this swap land, or after 15 minutes; any xBZZ it got stays in the node wallet.`;
 }
 
 function droppedAfterPaymentMessage(kind) {
@@ -836,6 +864,9 @@ function createPublishSetupService({
   // Where swaps that may still land are kept, the same way
   // (createPendingSwapSettingsStore in the app).
   pendingSwapStore = createMemoryPendingStore(),
+  // A swap's receipt, raw, `{ receipt, verified }` (the app reads it through
+  // the core's chain data); null: no lookups.
+  getSwapReceipt = null,
 } = {}) {
   let node = readNode();
   let runningSince = node.status === 'running' ? now() : null;
@@ -871,6 +902,8 @@ function createPublishSetupService({
   const pendingDeposits = loadPendingDeposits();
   // Swaps that may still land, by node wallet.
   const pendingSwaps = loadPendingSwaps();
+  // The bridge tells of each swap it lets out, before Ant answers.
+  const stopSwapEvents = typeof spendPolicy.subscribeSwaps === 'function' ? spendPolicy.subscribeSwaps((event) => handleSwapEvent(event)) : null;
   let lastPublished = null;
   let disposed = false;
   // Whether the node wallet has sent a transaction, per node run.
@@ -1010,10 +1043,11 @@ function createPublishSetupService({
   }
 
   // ---------------------------------------------------------------------------
-  // A swap that may still land, by node wallet (pendingSwapStore): until its
-  // xBZZ or its xDAI shows the swap, or PENDING_DEPOSIT_MS from when it was
-  // recorded, a purchase or top-up that needs a swap from that wallet waits.
-  // Independent of the operation that recorded it, which a restart, a
+  // A swap that may still land, by node wallet (pendingSwapStore), kept from
+  // the moment the chain bridge lets it out: until evidence shows it ended
+  // (notePendingSwap), or PENDING_DEPOSIT_MS from when it was recorded, a
+  // purchase or top-up that needs a swap from that wallet waits. Independent
+  // of the operation that recorded it, which a restart, a node stop, a
   // dismissal or a new request replaces.
   // ---------------------------------------------------------------------------
 
@@ -1079,20 +1113,31 @@ function createPublishSetupService({
     return false;
   }
 
-  // Recorded with what ends it early: the swap's own receipt (its hash, from
-  // the chain bridge's record, on the bundled node), or the wallet's xBZZ
-  // grown by at least what the swap was to bring (its minimum output, as
-  // priced). Anything less proves nothing: a small unrelated credit, or
-  // xDAI gone on fees.
-  function notePendingSwap(current) {
-    const wallet = current.approval?.wallet ?? null;
+  // Recorded with what can end it early, as the evidence allows:
+  //   - a swap whose hash the chain bridge recorded (the bundled node): only
+  //     its own receipt, verified, for that hash, mined, with its status, from
+  //     the node wallet to the swap helper. No balance ends it: a credit from
+  //     elsewhere can't be told from the swap.
+  //   - without a hash (an external node): the wallet's xBZZ grown since the
+  //     price by at least what the swap was to bring (its minimum output),
+  //     with no refill of Ant's own recorded since. An unrelated credit of
+  //     that size still can't be told from the swap.
+  // Otherwise it holds its 15 minutes.
+  function notePendingSwap(current, swapHash = null) {
+    const wallet = current?.approval?.wallet ?? null;
     if (!isAddress(wallet)) return;
-    let swapHash;
-    try {
-      swapHash = spendPolicy.swapHashes?.(current.id)?.at(-1) ?? null;
-    } catch {
-      swapHash = null;
+    let hash = swapHash;
+    if (!hash) {
+      try {
+        hash = spendPolicy.swapHashes?.(current.id)?.at(-1) ?? [...(current.swapHashesSeen ?? [])].at(-1) ?? null;
+      } catch {
+        hash = [...(current.swapHashesSeen ?? [])].at(-1) ?? null;
+      }
     }
+    const existing = pendingSwaps.get(wallet);
+    // The same swap again (its admission first, then Ant's answer): its
+    // original time and evidence stay.
+    if (existing && existing.swapHash && existing.swapHash === hash) return;
     pendingSwaps.set(wallet, {
       wallet,
       at: now(),
@@ -1100,16 +1145,63 @@ function createPublishSetupService({
       bzzPlur: current.walletBefore?.bzzPlur ?? null,
       swapXdaiWei: toBigInt(current.quote?.swapInputWei),
       requiredBzzPlur: current.swapNeedPlur ?? null,
-      swapHash,
+      swapHash: hash,
       afterSeq: accountSeq,
     });
     savePendingSwaps();
+  }
+
+  // The bridge let a swap out (or gave one back): kept from that moment, so
+  // a quit or a node stop before Ant answers can't lose it.
+  function handleSwapEvent(event) {
+    // Also while shutting down: still kept, so the next start holds it.
+    const wallet = typeof event?.wallet === 'string' ? event.wallet.toLowerCase() : null;
+    if (!isAddress(wallet) || typeof event.hash !== 'string') return;
+    if (event.type === 'admitted') {
+      const current = operation && operation.id === event.opId ? operation : null;
+      if (current) (current.swapHashesSeen ||= new Set()).add(event.hash);
+      notePendingSwap(
+        current ?? { approval: { wallet }, quote: { swapInputWei: String(event.xdaiWei ?? '') } },
+        event.hash
+      );
+      emit();
+    } else if (event.type === 'released') {
+      const record = pendingSwaps.get(wallet);
+      if (record?.swapHash === event.hash) {
+        pendingSwaps.delete(wallet);
+        savePendingSwaps();
+        emit();
+      }
+    }
+  }
+
+  // This operation's swap is known to have ended (it mined and Ant went on,
+  // or it reverted): its hold goes.
+  function clearSwapHold(current) {
+    const hashes = new Set(current?.swapHashesSeen ?? []);
+    let changed = false;
+    for (const [wallet, record] of pendingSwaps) {
+      if (record.swapHash && hashes.has(record.swapHash)) {
+        pendingSwaps.delete(wallet);
+        changed = true;
+      }
+    }
+    if (changed) savePendingSwaps();
   }
 
   function settlePendingSwap(data, seq) {
     if (pendingSwaps.size === 0 || typeof data?.walletAddress !== 'string') return;
     const record = pendingSwaps.get(data.walletAddress.toLowerCase());
     if (!record || seq <= record.afterSeq) return;
+    // A recorded hash waits for its own receipt.
+    if (record.swapHash) return;
+    let refilled;
+    try {
+      refilled = typeof spendPolicy.refilledSince === 'function' ? spendPolicy.refilledSince(record.at) : 0n;
+    } catch {
+      refilled = null;
+    }
+    if (refilled !== 0n) return;
     const bzz = toBigInt(data.walletBzzPlur);
     const proved =
       record.bzzPlur !== null &&
@@ -1123,22 +1215,38 @@ function createPublishSetupService({
     }
   }
 
-  // The swap's own receipt, where the bridge recorded its hash: mined (or
-  // reverted, or replaced so it can never mine) ends the hold.
+  // The swap's own receipt, read raw: it ends the hold only if it is this
+  // swap's (its hash), complete (mined in a block, with a status of 0x1 or
+  // 0x0), from the node wallet to the swap helper, and verified (Colibri or
+  // the RPC quorum, transaction-service.js). Anything else is unknown.
+  function receiptEndsSwap(record, answer) {
+    const receipt = answer?.receipt;
+    if (!answer?.verified || !receipt || typeof receipt !== 'object') return false;
+    const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
+    return (
+      same(receipt.transactionHash, record.swapHash) &&
+      typeof receipt.blockNumber === 'string' &&
+      /^0x[0-9a-f]+$/i.test(receipt.blockNumber) &&
+      (receipt.status === '0x1' || receipt.status === '0x0') &&
+      same(receipt.from, record.wallet) &&
+      same(receipt.to, SWAP_HELPER)
+    );
+  }
+
   let swapReceiptCheck = null;
   function confirmPendingSwaps() {
-    if (swapReceiptCheck || typeof getTransactionStatus !== 'function') return swapReceiptCheck;
+    if (swapReceiptCheck || typeof getSwapReceipt !== 'function') return swapReceiptCheck;
     const withHash = [...pendingSwaps.values()].filter((record) => record.swapHash);
     if (withHash.length === 0) return null;
     swapReceiptCheck = (async () => {
       for (const record of withHash) {
-        let status;
+        let answer;
         try {
-          status = await getTransactionStatus(record.swapHash, GNOSIS_CHAIN_ID);
+          answer = await getSwapReceipt(record.swapHash);
         } catch {
-          status = null;
+          answer = null;
         }
-        if (['confirmed', 'failed', 'dropped'].includes(status?.status) && pendingSwaps.get(record.wallet) === record) {
+        if (receiptEndsSwap(record, answer) && pendingSwaps.get(record.wallet) === record) {
           pendingSwaps.delete(record.wallet);
           savePendingSwaps();
           emit();
@@ -2389,6 +2497,8 @@ function createPublishSetupService({
       log.info(
         `[PublishSetup] ${actionLabel(current.kind)} succeeded${batchId ? `: batch ${batchId}` : ''}`
       );
+      // Done: any swap it made was mined before Ant went on.
+      clearSwapHold(current);
       if (current.kind === 'buy' && batchId) {
         // Answered: the full write budget goes, and only what is left of its
         // deposit and fees stays, for this node run, while the batch
@@ -2402,6 +2512,18 @@ function createPublishSetupService({
     }
 
     const label = actionLabel(current.kind);
+    // A step after the swap: the swap was mined (antd waits for its receipt);
+    // the swap's own step with a receipt of status 0x0: it reverted. Either
+    // way it can't land later: its hold goes.
+    {
+      const failedMessage = res.message || '';
+      const { step } = failedStep(failedMessage, current.kind);
+      const afterSwap =
+        res.status === 502 &&
+        (AFTER_SWAP_STEPS.includes(step) || /node loop (?:is no longer accepting commands|dropped the batch registration request)/.test(failedMessage));
+      const swapReverted = res.status === 502 && SWAP_STEPS.includes(step) && MINED_FAILED.test(failedMessage);
+      if (afterSwap || swapReverted) clearSwapHold(current);
+    }
     // A chosen amount whose one transfer landed though the write failed: Ant's
     // own refill of the same amount, admitted first while this write waited
     // for the node's lock, took the approved budget, and the write's own
@@ -2615,7 +2737,12 @@ function createPublishSetupService({
           if (!id || before.has(id)) return false;
           return stamp.depth === current.params.depth && String(stamp.amount ?? '') === String(current.quote?.amountPerChunk ?? '');
         });
-        if (added) {
+        // On the bundled node the bridge knows whether the batch payment went
+        // out: with none let out, a matching batch is someone else's (found
+        // meanwhile), whatever its depth and per-chunk amount.
+        const spentNow = spendPolicy.spent?.(current.id) ?? null;
+        const paidHere = node.registryMode !== 'bundled' || spentNow === null || (spentNow.storagePlur ?? 0n) > 0n;
+        if (added && paidHere) {
           toSettlement(current);
           confirmBatch(current, normalizeBatchId(added.batchID));
           return;
@@ -2626,9 +2753,14 @@ function createPublishSetupService({
       // write could have made (a positive swap cap), may still be pending,
       // with no later step to prove it mined: the wallet's swap is held too,
       // beside this result's own payment warning.
-      const answerLost = !message || res.status !== 502;
+      const knownStep =
+        BEFORE_SWAP_STEPS.includes(failedAt) || SWAP_STEPS.includes(failedAt) || AFTER_SWAP_STEPS.includes(failedAt) || registrationLost;
+      const stepUnknown = !message || res.status !== 502 || !knownStep;
       const swapCap = toBigInt(current.quote?.swapInputWei) ?? 0n;
-      if (answerLost && (swapSent || (node.registryMode !== 'bundled' && swapCap > 0n))) notePendingSwap(current);
+      // The bridge's evidence as it stands now, not as it was before the list
+      // was read (a swap admitted meanwhile counts).
+      const swapLetOut = swapSent || (spendPolicy.spent?.(current.id)?.swapXdaiWei ?? 0n) > 0n;
+      if (stepUnknown && (swapLetOut || (node.registryMode !== 'bundled' && swapCap > 0n))) notePendingSwap(current);
       // A buy whose payment may have gone through keeps only its settlement,
       // for this process, so Ant can still fund the chequebook it paid for.
       if (current.kind === 'buy' && (spendPolicy.spent?.(current.id)?.storagePlur ?? 0n) > 0n) toSettlement(current);
@@ -3118,6 +3250,7 @@ function createPublishSetupService({
 
   function dispose() {
     disposed = true;
+    stopSwapEvents?.();
     retireSettlements();
     withdrawAsk(operation);
     if (operation) spendPolicy.close(operation.id);
@@ -3201,6 +3334,12 @@ function getPublishSetupService() {
       spendPolicy: require('./node-spend-policy').getNodeSpendPolicy(),
       pendingStore: createPendingTopUpSettingsStore(),
       pendingSwapStore: createPendingSwapSettingsStore(),
+      // The swap's receipt, raw, with whether the core verified it.
+      getSwapReceipt: async (hash) => {
+        const chainData = require('../networks/chain-data');
+        const { result, verified } = await chainData.request(GNOSIS_CHAIN_ID, 'eth_getTransactionReceipt', [hash]);
+        return { receipt: result ?? null, verified: verified === true };
+      },
     });
     antManager.onStatusChange(() => service.handleNodeStatus());
   }

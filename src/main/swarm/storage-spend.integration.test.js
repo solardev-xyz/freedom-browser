@@ -15,7 +15,7 @@ jest.mock('../logger', () => ({ info: jest.fn(), warn: jest.fn(), error: jest.fn
 
 const { startAntChainBridge } = require('./ant-chain-bridge');
 const { createNodeSpendPolicy, CONTRACTS } = require('./node-spend-policy');
-const { createPublishSetupService } = require('./publish-setup-service');
+const { createPublishSetupService, createMemoryPendingStore } = require('./publish-setup-service');
 
 const erc20 = new Interface(['function approve(address,uint256)', 'function transfer(address,uint256)']);
 const postage = new Interface([
@@ -65,7 +65,7 @@ async function until(check, ms = 3_000) {
 }
 
 /** A world: the node wallet, the real policy and bridge, a fake Ant and the setup service. */
-async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false } = {}) {
+async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false, propagating = false, swapsPending = false, pendingSwapStore = createMemoryPendingStore() } = {}) {
   const wallet = Wallet.createRandom();
   let nonce = 0;
   const broadcasts = [];
@@ -222,7 +222,9 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
   };
   const api = new Proxy(ant, { get: (target, name) => target[name] ?? fallback });
   const asks = [];
-  const service = createPublishSetupService({
+  // Freedom's service; a restart of Freedom makes another over the same stores.
+  const makeService = () => createPublishSetupService({
+    pendingSwapStore,
     api,
     getNodeStatus: () => ({ status, error: null }),
     getNodeStartedAt: () => (status === 'stopped' ? null : spawn),
@@ -237,6 +239,14 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     },
     spendPolicy: policy,
   });
+  let service = makeService();
+  // Freedom quits (the service disposed, as main does before stopping Ant)
+  // and starts again: a new service over the same stores and node.
+  const restartFreedom = () => {
+    service.dispose();
+    service = makeService();
+    return service;
+  };
   const done = async () => {
     service.dispose();
     await bridge.close();
@@ -247,7 +257,10 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     service.handleNodeStatus();
   };
   return {
-    wallet, policy, bridge, router, broadcasts, service, ant, asks, send, steps, done, setStatus,
+    wallet, policy, bridge, router, broadcasts, ant, asks, send, steps, done, setStatus, restartFreedom, pendingSwapStore,
+    get service() {
+      return service;
+    },
     stamps: () => stamps, refillLog: () => refillLog, deposit: () => depositPlur,
     setDeposit: (plur) => (depositPlur = plur),
     setWalletBzz: (plur) => (walletBzz = plur),
@@ -805,6 +818,46 @@ describe('round 8 on #1565', () => {
       w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
       await until(() => phase(w) === 'failed' && /may still be on its way/.test(why(w) || ''));
       expect(w.asks).toHaveLength(1);
+      expect(w.ant.buyStorage).toHaveBeenCalledTimes(1);
+    } finally {
+      await w.done();
+    }
+  });
+
+  test.each([
+    ['the node stops', 'stop'],
+    ['Freedom quits and starts again', 'quit'],
+  ])("a swap the bridge let out is kept from that moment: %s during the receipt wait, and the swap still holds (round 17)", async (_label, how) => {
+    const w = await world({ holdSettlement: true, swapsPending: true });
+    try {
+      let swapHash = null;
+      w.ant.buyStorage.mockImplementationOnce(async ({ depth, amountPerChunk, maxXdaiWei }) => {
+        const cost = BigInt(amountPerChunk) * 2n ** BigInt(depth);
+        await w.steps([
+          ['swap xDAI for xBZZ', CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [w.wallet.address, cost + DEPOSIT]), BigInt(maxXdaiWei)],
+        ]);
+        swapHash = w.broadcasts.at(-1).hash;
+        // Ant waits for the receipt; meanwhile the node stops, or Freedom quits.
+        if (how === 'stop') w.setStatus('stopped');
+        else w.restartFreedom();
+        return { ok: false, status: 0, unreachable: true, refused: false, data: null, message: null };
+      });
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => swapHash !== null);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      if (how === 'stop') w.setStatus('running');
+      // The record has the swap's own hash and its first time.
+      expect(w.pendingSwapStore.load()).toEqual([expect.objectContaining({ swapHash, at: expect.any(Number) })]);
+      const at = w.pendingSwapStore.load()[0].at;
+      // No budget left that could spend.
+      expect(w.policy.state().filter((budget) => budget.spent.swapXdaiWei > 0n)).toEqual([]);
+      // The same wallet, its balances unchanged: another buy needing a swap is held, unasked and unsent.
+      await w.service.refresh({ withAccount: true, freshAccount: true });
+      expect(w.service.getState().pendingSwap).toMatchObject({ since: at });
+      const asked = w.asks.length;
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => phase(w) === 'failed' && /may still be on its way/.test(why(w) || ''));
+      expect(w.asks).toHaveLength(asked);
       expect(w.ant.buyStorage).toHaveBeenCalledTimes(1);
     } finally {
       await w.done();
