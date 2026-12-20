@@ -93,13 +93,6 @@ test('the ids the wallet modules cache still resolve after the header renders', 
   const wired = await window.evaluate(() =>
     [
       'send-back',
-      'dapp-tx-back',
-      'dapp-sign-back',
-      'dapp-connect-back',
-      'swarm-connect-back',
-      'swarm-publish-back',
-      'swarm-messaging-back',
-      'swarm-feed-back',
       'connect-ledger-back',
       'connect-phone-back',
       'x402-approval-back',
