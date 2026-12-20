@@ -61,14 +61,14 @@ function quoteBody(overrides = {}) {
   return {
     depth: 20,
     days: 30,
-    amountPerChunk: '65676000',
-    planCostPlur: '68866277376000',
+    amountPerChunk: '65318400',
+    planCostPlur: '68491306598400',
     settlementDepositPlur: '10000000000000',
     walletAddress: WALLET,
     walletBzzPlur: '0',
     walletXdaiWei: '0',
     // Ant v0.5.81: the plan's price plus the settlement deposit, less the wallet's xBZZ (none).
-    bzzToAcquirePlur: '78866277376000',
+    bzzToAcquirePlur: '78491306598400',
     swapInputWei: '432000000000000000',
     gasReserveWei: '15000000000000000',
     xdaiRequiredWei: '447000000000000000',
@@ -216,7 +216,7 @@ describe('pure helpers', () => {
     expect(normalizeQuote(quoteBody(), 'buy')).toEqual({
       depth: 20,
       days: 30,
-      amountPerChunk: '65676000',
+      amountPerChunk: '65318400',
       walletAddress: WALLET,
       walletXdai: '0',
       xdaiToSendWei: '447000000000000000',
@@ -224,7 +224,7 @@ describe('pure helpers', () => {
       send: { wei: '450000000000000000', display: '0.45' },
       price: { wei: '450000000000000000', display: '0.45' },
       depositXbzz: '0.001',
-      planCostPlur: '68866277376000',
+      planCostPlur: '68491306598400',
       depositPlur: '10000000000000',
       gasReserveWei: '15000000000000000',
       xdaiRequiredWei: '447000000000000000',
@@ -1894,7 +1894,7 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
     expect(api.buyStorage).toHaveBeenCalledTimes(2);
     expect(api.buyStorage).toHaveBeenLastCalledWith({
       depth: 20,
-      amountPerChunk: '65676000',
+      amountPerChunk: '65318400',
       immutable: true,
       maxXdaiWei: '432000000000000000',
     }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
@@ -2251,7 +2251,7 @@ describe('extend and deposit', () => {
     ownBatch(api, 21);
     // Priced at the batch's depth, as Ant prices a top-up: per chunk times 2^21.
     api.getStorageQuote.mockResolvedValue(
-      ok(quoteBody({ depth: 21, planCostPlur: (65676000n * 2n ** 21n).toString(), settlementDepositPlur: '0', bzzToAcquirePlur: (65676000n * 2n ** 21n).toString(), sufficientFunds: true }))
+      ok(quoteBody({ depth: 21, planCostPlur: (65318400n * 2n ** 21n).toString(), settlementDepositPlur: '0', bzzToAcquirePlur: (65318400n * 2n ** 21n).toString(), walletXdaiWei: '447000000000000000', xdaiToSendWei: '0', sufficientFunds: true }))
     );
     service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 });
     await settle();
@@ -2939,7 +2939,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       cost: '432000000000000000',
       reserve: '15000000000000000',
       toSend: null,
-      price: '68866277376000',
+      price: '68491306598400',
       deposit: '10000000000000',
       size: usableBytesForDepth(20),
       days: 30,
@@ -3202,7 +3202,8 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null };
       const { service, api } = setup({ spendPolicy });
       const priced = (depositPlur) =>
-        ok(depositBody({ needsTopUp: false, depositPlur, walletBzzPlur: '20000000000000', walletXdaiWei: '900000000000000000', swapInputWei: '0', gasReserveWei: '15000000000000000', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }));
+        // As Ant v0.5.81 answers: the book's shortfall from its target, and no xBZZ to acquire with enough in the wallet.
+        ok(depositBody({ depositPlur, shortfallPlur: (BigInt(depositPlur) >= 10_000_000_000_000n ? 0n : 10_000_000_000_000n - BigInt(depositPlur)).toString(), needsTopUp: BigInt(depositPlur) < 10_000_000_000_000n, walletBzzPlur: '20000000000000', bzzToAcquirePlur: '0', walletXdaiWei: '900000000000000000', swapInputWei: '0', gasReserveWei: '15000000000000000', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }));
       api.getSettlementDeposit.mockResolvedValue(priced('0'));
       api.topUpSettlementDeposit.mockImplementationOnce(async () => {
         // The bridge let one transfer of exactly the amount out, then refused the write's own.
@@ -3234,7 +3235,8 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null, refilledSince: () => c.refilled ?? 0n };
       const { service, api } = setup({ spendPolicy });
       const priced = (depositPlur, walletAddress = WALLET) =>
-        ok(depositBody({ needsTopUp: false, depositPlur, walletAddress, walletBzzPlur: '20000000000000', walletXdaiWei: '900000000000000000', swapInputWei: '0', gasReserveWei: '15000000000000000', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }));
+        // As Ant v0.5.81 answers: the book's shortfall from its target, and no xBZZ to acquire with enough in the wallet.
+        ok(depositBody({ depositPlur, walletAddress, shortfallPlur: /^\d+$/.test(depositPlur) && BigInt(depositPlur) < 10_000_000_000_000n ? (10_000_000_000_000n - BigInt(depositPlur)).toString() : '0', needsTopUp: /^\d+$/.test(depositPlur) && BigInt(depositPlur) < 10_000_000_000_000n, walletBzzPlur: '20000000000000', bzzToAcquirePlur: '0', walletXdaiWei: '900000000000000000', swapInputWei: '0', gasReserveWei: '15000000000000000', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }));
       api.getSettlementDeposit.mockResolvedValue(priced('0'));
       api.topUpSettlementDeposit.mockImplementationOnce(async () => {
         spent.set(service.getState().operation.id, { depositPlur: 10_000_000_000_000n });
@@ -3486,7 +3488,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ownBatch(api);
     service.arm({ kind: 'extend', batchId: BATCH_A, days: 90, depth: 22 }, { sender: CHROME });
     await settle();
-    expect(asked[0]).toMatchObject({ action: 'extend', batch: BATCH_A, days: 90, size: usableBytesForDepth(22), price: '68866277376000', deposit: null });
+    expect(asked[0]).toMatchObject({ action: 'extend', batch: BATCH_A, days: 90, size: usableBytesForDepth(22), price: '68491306598400', deposit: null });
     api.getSettlementDeposit.mockResolvedValue(ok(depositBody()));
     service.arm({ kind: 'deposit' }, { sender: CHROME });
     await settle();
@@ -3510,7 +3512,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     api.getNode.mockResolvedValue(ok({ beeMode: 'light', settlement: { supported: true, swapSwitch: true } }));
     api.getSettlementDeposit.mockResolvedValue(
       // Ant v0.5.79 at its target with a full book: wallet-only funding, every pricing field zero.
-      ok(depositBody({ needsTopUp: false, shortfallPlur: '0', walletXdaiWei: '900000000000000000', bzzToAcquirePlur: '0', swapInputWei: '0', gasReserveWei: '0', xdaiRequiredWei: '0', xdaiToSendWei: '0', sufficientFunds: true }))
+      ok(depositBody({ needsTopUp: false, depositPlur: '10000000000000', shortfallPlur: '0', walletXdaiWei: '900000000000000000', bzzToAcquirePlur: '0', swapInputWei: '0', gasReserveWei: '0', xdaiRequiredWei: '0', xdaiToSendWei: '0', sufficientFunds: false }))
     );
     service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
     await settle();
@@ -3537,9 +3539,9 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       chequebook: null,
       swapXdaiWei: 432000000000000000n,
       gasWei: 15000000000000000n,
-      storagePlur: 68866277376000n,
+      storagePlur: 68491306598400n,
       depositPlur: 10000000000000n,
-      batch: { action: 'buy', depth: 20, newDepth: null, perChunk: 65676000n, batchId: null, immutable: true },
+      batch: { action: 'buy', depth: 20, newDepth: null, perChunk: 65318400n, batchId: null, immutable: true },
       exactDeposit: false,
     });
     expect(service.getState().operation.phase).toBe('done');

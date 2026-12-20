@@ -1,6 +1,6 @@
 # Ant chain transport through Freedom
 
-Freedom runs Ant v0.5.80 as a separate `antd` process. The host callback added
+Freedom runs Ant v0.5.81 as a separate `antd` process. The host callback added
 in ant#77 is for embedded FFI consumers; the daemon can already use an HTTP
 JSON-RPC endpoint. The main-process Swarm service therefore owns a private
 loopback bridge to Freedom's chain data. No native patch, dependency
@@ -25,10 +25,17 @@ endpoint: there is no browse-only mode, so the node can always buy storage and
 settle. The bridge forwards a signed Gnosis transaction only when
 `src/main/swarm/node-spend-policy.js` lets it through: within a storage
 purchase the user approved in the approvals panel, each part within its own
-ceiling and only while that purchase's write runs; Ant's own chequebook refill
+ceiling, while that purchase's write runs (after a buy, only what is left of
+its deposit and fees, for the node run and chequebook that bought, until it
+settles, expires, the node stops or restarts, or Freedom shuts down); Ant's own chequebook refill
 within the weekly limit set in the panel (none by default), counted against a
 record kept with the profile; or a value-free chequebook deploy, cheque cash or
-withdrawal. Anything else is refused with `-32003` and never sent. Freedom
+withdrawal. Anything else is refused with `-32003` and never sent. An
+admitted transaction counts at once; if its broadcast is refused or sends
+nothing, the admission is given back, while an uncertain one stays counted
+(and Ant v0.5.81, which takes the bridge's uncertain reply `-32002` as an RPC
+error without polling for a receipt, answers the write with a 502 that the
+setup service reads as sent but unconfirmed). Freedom
 writes no chain RPC URL into the YAML config at all; the capability is never
 persisted. External, disabled and reused nodes are not reconfigured.
 

@@ -166,7 +166,7 @@ test.describe('freedom://publish Set Up Publishing (#719)', () => {
     await expect(panel.locator('#heading')).toHaveText('Buy Storage', { timeout: 15_000 });
     await expect(panel.locator('#body')).toContainText('30 days');
     await expect(panel.locator('#body')).toContainText('Price');
-    await expect(panel.locator('#body')).toContainText('0.0068866277376 xBZZ');
+    await expect(panel.locator('#body')).toContainText('0.00684913065984 xBZZ');
     await expect(panel.locator('#body')).toContainText('Up to 0.432 xDAI');
     await expect(panel.locator('#body')).toContainText('Set aside for network fees');
     await expect(panel.locator('#body')).toContainText('0.015 xDAI');
@@ -184,7 +184,7 @@ test.describe('freedom://publish Set Up Publishing (#719)', () => {
       { timeout: 15_000 }
     );
     expect(await electronApp.evaluate(() => globalThis.__fakeAnt.state.buys)).toEqual([
-      { depth: '20', amountPerChunk: '65676000', maxXdaiWei: '432000000000000000', immutable: 'true' },
+      { depth: '20', amountPerChunk: '65318400', maxXdaiWei: '432000000000000000', immutable: 'true' },
     ]);
   });
 });

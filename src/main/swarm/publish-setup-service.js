@@ -1570,8 +1570,10 @@ function createPublishSetupService({
           : null;
     const { wallet, chequebook, swapXdaiWei, gasWei, storagePlur, depositPlur } = record;
     // A chosen amount is deposited as one transfer of exactly that amount
-    // (Ant adds it whatever the target): the bridge lets no other transfer,
-    // Ant's own refill at its start included, take that budget.
+    // (Ant adds it whatever the target): the bridge lets no other transfer
+    // take that budget, Ant's own refill of a different amount included. A
+    // refill of the same amount can't be told apart; the outcome then needs
+    // the deposit's own growth to count as added.
     const exactDeposit = op.kind === 'deposit' && Boolean(op.params.amountPlur);
     return { wallet, chequebook, swapXdaiWei, gasWei, storagePlur, depositPlur, batch, exactDeposit };
   }

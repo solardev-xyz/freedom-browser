@@ -9,10 +9,11 @@
  * against the contracts Ant v0.5.81 uses (ant-chain's tx.rs and
  * funding.rs) and let through only when it fits:
  *
- *   - an active operation the user approved in the approvals panel
- *     (publish-setup-service.js `open`), each component within that
- *     approval's own ceiling, counted when the bridge admits it (before it is routed), so a retry can't
- *     spend the same budget twice:
+ *   - an active operation the user approved in the approvals panel (`open`
+ *     here, called by publish-setup-service.js right before its write),
+ *     each component within that approval's own ceiling, counted when the
+ *     bridge admits it (before it is routed), so a retry can't spend the
+ *     same budget twice:
  *       - the swap (`BzzSwapHelper.swapXdaiForBzz`, its xDAI value) within
  *         the approved swap input, to the node wallet itself;
  *       - the storage's xBZZ: the PostageStamp allowance (`approve`) and
@@ -37,8 +38,14 @@
  *
  * An operation's budget counts only while its write runs (`open` before
  * the write, `pause` while it waits for funds, a new price or a retry), so
- * nothing Ant does on its own then (a refill at its start) spends it. What
- * a transaction is let through for counts at once, sent or not.
+ * nothing Ant does on its own then (a refill at its start) spends it. After
+ * a buy, only a settlement budget stays (`openSettlement`): what is left of
+ * its deposit and fees, for its chequebook, chosen after any write's own
+ * budget, and retired by the caller on settlement, expiry, a node stop or
+ * restart, and shutdown. What a transaction is let through for counts at
+ * once; a broadcast refused, or one that sent nothing, gives it back
+ * (`release`), and one sent only uncertainly stays counted and marked
+ * (`markUncertain`).
  *
  * Anything else that moves value is refused: another contract, another
  * method, an xDAI value on anything but the swap, an allowance to anyone

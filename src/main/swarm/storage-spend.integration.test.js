@@ -26,9 +26,17 @@ const helper = new Interface(['function swapXdaiForBzz(address,uint256)']);
 
 const CHEQUEBOOK = '0x' + 'cb'.repeat(20);
 const BATCH = 'ab'.repeat(32);
-const PER_CHUNK = 65_676_000n;
-const GAS_PRICE = 1_000_000_000n;
-const GAS_LIMIT = 300_000n;
+// 30 days at 126 PLUR a block: a multiple of 518,400 blocks, as Ant prices it (funding.rs).
+const PER_CHUNK = 126n * 518_400n;
+// Ant v0.5.81's fixed gas price and per-method limits (tx.rs).
+const GAS_PRICE = 2_000_000_000n;
+const GAS = {
+  [erc20.getFunction('approve').selector]: 100_000n,
+  [erc20.getFunction('transfer').selector]: 100_000n,
+  [postage.getFunction('createBatch').selector]: 1_000_000n,
+  [postage.getFunction('topUp').selector]: 1_000_000n,
+  [helper.getFunction('swapXdaiForBzz').selector]: 400_000n,
+};
 const SWAP = 432_000_000_000_000_000n;
 const RESERVE = 15_000_000_000_000_000n;
 const DEPOSIT = 10_000_000_000_000n; // 0.001 xBZZ
@@ -93,7 +101,7 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
 
   /** One signed transaction through the bridge: its RPC reply. */
   async function send(to, data, value = 0n) {
-    const raw = await wallet.signTransaction({ to, data, value, nonce: nonce++, chainId: 100, gasLimit: GAS_LIMIT, gasPrice: GAS_PRICE });
+    const raw = await wallet.signTransaction({ to, data, value, nonce: nonce++, chainId: 100, gasLimit: GAS[data.slice(0, 10)] ?? 100_000n, gasPrice: GAS_PRICE });
     return post(bridge.url, { jsonrpc: '2.0', id: 1, method: 'eth_sendRawTransaction', params: [raw] });
   }
   /** Ant's steps in order; the first refused one fails the write as Ant reports it. */
@@ -141,8 +149,9 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
         managed: true,
         depositPlur: depositPlur.toString(),
         targetPlur: DEPOSIT.toString(),
-        shortfallPlur: '0',
-        needsTopUp: false,
+        // As Ant computes it (funding.rs): what the book lacks of its target.
+        shortfallPlur: (depositPlur >= DEPOSIT ? 0n : DEPOSIT - depositPlur).toString(),
+        needsTopUp: depositPlur < DEPOSIT,
         walletAddress: wallet.address,
         walletBzzPlur: amountPlur ?? '0',
         walletXdaiWei: RESERVE.toString(),
@@ -177,7 +186,7 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
       else setTimeout(settle, 20);
       return { ok: true, status: 201, data: { batchID: 'cd'.repeat(32) }, message: null };
     }),
-    // An extension: no swap needed here, the allowance, then the top-up at the batch's depth.
+    // An extension as Ant runs it: the swap for its xBZZ, the allowance, then the top-up at the batch's depth.
     extendStorage: jest.fn(async ({ batchId, amountPerChunk, maxXdaiWei }) => {
       const cost = BigInt(amountPerChunk) * 2n ** 20n;
       const failed = await steps([

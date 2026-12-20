@@ -18,13 +18,13 @@ async function startFakeAnt(electronApp) {
     const quote = (depth, days) => ({
       depth,
       days,
-      amountPerChunk: '65676000',
-      planCostPlur: '68866277376000',
+      amountPerChunk: '65318400',
+      planCostPlur: '68491306598400',
       settlementDepositPlur: '0',
       walletAddress: wallet,
       walletBzzPlur: '0',
       walletXdaiWei: state.funded ? '447000000000000000' : '0',
-      bzzToAcquirePlur: '68866277376000',
+      bzzToAcquirePlur: '68491306598400',
       swapInputWei: '432000000000000000',
       gasReserveWei: '15000000000000000',
       xdaiRequiredWei: '447000000000000000',
@@ -56,7 +56,7 @@ async function startFakeAnt(electronApp) {
         case 'POST /v0/storage/buy': {
           const batchID = 'ee'.repeat(32);
           state.buys.push(Object.fromEntries(url.searchParams));
-          state.stamps = [{ batchID, usable: true, utilization: 0, depth: 20, bucketDepth: 16, amount: '65676000', batchTTL: 2_592_000 }];
+          state.stamps = [{ batchID, usable: true, utilization: 0, depth: 20, bucketDepth: 16, amount: '65318400', batchTTL: 2_592_000 }];
           return send(201, { batchID });
         }
         case 'GET /v0/settlement/deposit':
