@@ -17,8 +17,9 @@
  * panel up with no prompt open.
  *
  * One exception keeps the sidebar in view beside the panel: a screen that
- * holds it (wallet/sidebar-hold.js), a Ledger send waiting on the device
- * with its Cancel. Whatever the panel shows meanwhile then goes beside it.
+ * holds it (wallet/sidebar-hold.js), a Ledger send waiting on the device, or
+ * a storage purchase the panel asks about, each with its Cancel. Whatever the
+ * panel shows meanwhile then goes beside it.
  *
  * Only the layout follows this; which prompt shows, and its decision, are
  * main's.

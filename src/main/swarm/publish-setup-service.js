@@ -193,8 +193,10 @@ const MAX_TRANSIENT_RETRIES = 2;
 // (freedom-hq/ant crates/ant-chain/src/funding.rs, and ant-gateway's
 // chainreader.rs for `read batch`). These are the steps each operation runs
 // before anything that moves value is sent, as of Ant v0.5.80: reads, and
-// the approval, which only sets an allowance, so sending it again is
-// harmless. A read can also come after the payment: a deposit reads its
+// the approval, which only sets an allowance. The approval comes after the
+// swap, though: on the bundled node the chain bridge counts a swap already
+// sent against the same budget, so a retry can't swap twice; an external
+// node isn't seen, so a drop at the approval there is not retried. A read can also come after the payment: a deposit reads its
 // chequebook and the swap price again once it has transferred, so neither
 // is listed for it. `check the capped swap` (freedom-hq/ant#332, v0.5.80) is
 // the dry run of a swap capped at the quote, after the swap helper's deploy
