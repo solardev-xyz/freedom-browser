@@ -179,7 +179,9 @@ test('a top-up that may still land holds back another, even after a fresh zero, 
   const screen = await load({ depositAmount: true });
   const opening = screen.mod.openChequebookDeposit();
   // A successful read at the latest block can still show zero.
-  screen.answers[0](state({ pendingDeposit: { amount: '0.1', since: READ_AT } }));
+  screen.answers[0](
+    state({ pendingDeposit: { amountPlur: '1000000000000000', since: READ_AT, expired: false } })
+  );
   await opening;
   expect(screen.balance()).toBe('0 xBZZ');
   expect(screen.text()).toMatch(
@@ -221,4 +223,42 @@ test('a slow credit lookup lets no fresh answer overwrite a newer push', async (
   answerCredit({ depositAmount: false });
   await opening;
   expect(screen.balance()).toBe('0.2 xBZZ');
+});
+
+test('a custom amount shows in full, not cut to four decimals', async () => {
+  const screen = await load({ depositAmount: true });
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](
+    state({ pendingDeposit: { amountPlur: '1234567890123456', since: READ_AT, expired: false } })
+  );
+  await opening;
+  expect(screen.text()).toMatch(
+    /^Your last top-up of 0\.1234567890123456 xBZZ may still be on its way/
+  );
+});
+
+test('past the cutoff, Top Up is back with a caution that a late top-up adds up', async () => {
+  const screen = await load();
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](
+    state({ pendingDeposit: { amountPlur: '1000000000000000', since: READ_AT, expired: true } })
+  );
+  await opening;
+  expect(screen.text()).toMatch(
+    /^Your top-up of 0\.1 xBZZ from 14:05 hasn't shown up\. If it still lands, another top-up adds to it\. The deposit is used up/
+  );
+  expect(screen.topUpOffered()).toBe(true);
+});
+
+test("no top-up is offered until this opening's credit lookup answers", async () => {
+  let answerCredit;
+  const screen = await load({ credit: new Promise((resolve) => (answerCredit = resolve)) });
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](state());
+  await flush();
+  expect(screen.text()).toMatch(/^The deposit is used up/);
+  expect(screen.topUpOffered()).toBe(false);
+  answerCredit({ depositAmount: false });
+  await opening;
+  expect(screen.topUpOffered()).toBe(true);
 });

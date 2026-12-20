@@ -2122,3 +2122,44 @@ describe('moving uploads to another batch (#1406)', () => {
     }
   });
 });
+
+describe("the storage screen's empty-deposit warning (round 13 on #1568)", () => {
+  const dry = (extra = {}) => ({
+    ...ready(),
+    accountError: false,
+    pendingDeposit: null,
+    account: {
+      walletAddress: '0x' + '22'.repeat(20),
+      stale: false,
+      chequebook: { address: '0x' + 'ab'.repeat(20), deposit: '0', needsTopUp: true, managed: true },
+    },
+    ...extra,
+  });
+
+  test('an empty deposit read now offers a top-up', async () => {
+    const { visible } = await load({ state: dry(), stamps: [BATCH] });
+    expect(visible('stamp-deposit-warning')).toBe(true);
+    expect(visible('stamp-deposit-topup')).toBe(true);
+  });
+
+  test('a top-up that may still land: no "used up" warning and no second top-up', async () => {
+    const { visible, emit } = await load({
+      state: dry({ pendingDeposit: { amountPlur: '1000000000000000', since: 1, expired: false } }),
+      stamps: [BATCH],
+    });
+    expect(visible('stamp-deposit-warning')).toBe(false);
+    expect(visible('stamp-deposit-topup')).toBe(false);
+    // Past the cutoff it no longer holds the top-up back.
+    await emit(dry({ pendingDeposit: { amountPlur: '1000000000000000', since: 1, expired: true } }));
+    expect(visible('stamp-deposit-topup')).toBe(true);
+  });
+
+  test('a balance whose last read failed offers no top-up', async () => {
+    const { visible } = await load({
+      state: dry({ accountError: true, account: { ...dry().account, stale: true } }),
+      stamps: [BATCH],
+    });
+    expect(visible('stamp-deposit-warning')).toBe(true);
+    expect(visible('stamp-deposit-topup')).toBe(false);
+  });
+});

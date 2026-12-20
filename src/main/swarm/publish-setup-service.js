@@ -144,10 +144,24 @@ const TRACKING_PHASES = new Set([...QUOTING_PHASES, APPROVING_PHASE]);
 const SETUP_SCREEN_SURFACE = 'publish-setup';
 
 // An RPC's refusal of a send, before anything went out.
+// A receipt that says the transaction failed: status 0x0, in any of Ant
+// v0.5.81's reverted_message forms (tx.rs). Ant counts any status but 0x1
+// as reverted, and writes one the RPC left out as "" ("transaction
+// reverted: "), which proves nothing.
+const MINED_FAILED_BODY = String.raw`(?:rpc: )?transaction (?:reverted: 0x0+\b|(?:ran out of gas|reverted after using)\b[^(]*\(receipt status 0x0+\))`;
+const MINED_FAILED = new RegExp(`(?:^|: )${MINED_FAILED_BODY}`, 'i');
+/** Mined and failed at that step itself. */
+function minedFailureAt(message, step) {
+  return new RegExp(`(?:^|: )${step}: ${MINED_FAILED_BODY}`, 'i').test(message);
+}
+// A step that only reads: a refusal phrase in its error is no send refused.
+const READ_STEP = /^(?:read|verify|check) /;
 // "already known" is not one: the transaction is pending already, as
 // freedom-core's broadcast.rs classifies it (ambiguous).
 const SEND_REFUSED =
   /insufficient funds|nonce too low|replacement transaction underpriced|intrinsic gas too low|gas required exceeds|exceeds block gas limit/i;
+const PENDING_DEPOSIT_MESSAGE =
+  'Your last top-up may still be on its way. Check the chequebook deposit: another top-up is possible once the balance shows it, or after 15 minutes.';
 const DEPOSIT_AMBIGUOUS_MESSAGE =
   "Freedom couldn't tell whether the top-up went through. Check the chequebook deposit before you top it up again.";
 const RESIZE_FAILED_AFTER_TOPUP_MESSAGE =
@@ -341,7 +355,7 @@ function classifyChainFailure(res, kind) {
   // (freedom-hq/ant#364) a receipt that used its whole gas limit reads
   // "transaction ran out of gas: …", and one within 1/64 of it "transaction
   // reverted after using …".
-  if (/transaction (?:reverted|ran out of gas)\b/i.test(message)) return 'failed';
+  if (MINED_FAILED.test(message)) return 'failed';
   const { step, cause, early } = failedStep(message, kind);
   const dropped = /^(?:rpc: )?http: /.test(cause);
   if (early) return dropped ? 'retry' : 'failed';
@@ -841,30 +855,59 @@ function createPublishSetupService({
   // A top-up whose transfer may still be pending, for the deposit screen:
   // it offers no second top-up meanwhile. Gone once a read of the same
   // wallet's chequebook shows it, or after PENDING_DEPOSIT_MS.
+  // After PENDING_DEPOSIT_MS it holds nothing back but stays, expired, as a
+  // caution: a new top-up adds to the first one if that still lands.
   function publicPendingDeposit() {
-    if (pendingDeposit && now() - pendingDeposit.at > PENDING_DEPOSIT_MS) pendingDeposit = null;
     if (!pendingDeposit) return null;
     return {
-      amount: pendingDeposit.amountPlur === null ? null : formatUnits(pendingDeposit.amountPlur, 16),
+      amountPlur: pendingDeposit.amountPlur === null ? null : pendingDeposit.amountPlur.toString(),
       since: pendingDeposit.at,
+      expired: pendingActive() === false,
     };
   }
 
+  // The pending top-up is for the node's chequebook as last read (or none
+  // has been read): a node with another wallet or chequebook is not held.
+  function pendingMatchesAccount() {
+    const book = account?.chequebook?.address?.toLowerCase?.() ?? null;
+    const wallet = account?.walletAddress ?? null;
+    return (
+      (book === null || pendingDeposit.chequebook === null || book === pendingDeposit.chequebook) &&
+      (wallet === null || pendingDeposit.wallet === null || wallet === pendingDeposit.wallet)
+    );
+  }
+
+  function pendingActive() {
+    return pendingDeposit !== null && now() - pendingDeposit.at <= PENDING_DEPOSIT_MS;
+  }
+
+  // `proof` says what a balance can still prove: 'growth' (by the amount),
+  // 'growth-past-refill' (by the amount and Ant's own refill, which could
+  // explain the growth seen), or 'none' (another transfer could explain any
+  // growth: an uncertain send, or a refill record that can't be read).
   function notePendingDeposit(current) {
+    const amountPlur = current.params.amountPlur ? BigInt(current.params.amountPlur) : null;
+    const proof = current.pendingProof ?? { kind: 'growth' };
     pendingDeposit = {
       chequebook: current.chequebook ?? null,
       wallet: current.approval?.wallet ?? null,
-      amountPlur: current.params.amountPlur ? BigInt(current.params.amountPlur) : null,
+      amountPlur,
       beforePlur: current.depositBefore ?? null,
+      // Only a read started after this one was recorded can settle it.
+      afterSeq: accountSeq,
+      requiredPlur: proof.kind === 'none' ? null : (amountPlur ?? 1n) + (proof.refilledPlur ?? 0n),
       at: now(),
     };
   }
 
-  // A read settles it only for the same wallet's same chequebook, grown by
-  // the amount (by anything, for a top-up to the target) since it was priced.
-  function settlePendingDeposit(data) {
-    if (!pendingDeposit) return;
-    const { chequebook, wallet, amountPlur, beforePlur } = pendingDeposit;
+  // A read settles it only if it started after the record, for the same
+  // wallet's same chequebook, grown since it was priced by what is
+  // required: the amount (anything, for a top-up to the target), plus a
+  // refill that could explain it. Some outcomes no balance can settle.
+  function settlePendingDeposit(data, seq) {
+    if (!pendingDeposit || seq <= pendingDeposit.afterSeq) return;
+    const { chequebook, wallet, requiredPlur, beforePlur } = pendingDeposit;
+    if (requiredPlur === null) return;
     const sameBook =
       chequebook !== null &&
       wallet !== null &&
@@ -874,7 +917,23 @@ function createPublishSetupService({
       data.walletAddress.toLowerCase() === wallet;
     const nowPlur = sameBook ? toBigInt(data.depositPlur) : null;
     if (nowPlur === null || beforePlur === null) return;
-    if (nowPlur - beforePlur >= (amountPlur ?? 1n)) pendingDeposit = null;
+    if (nowPlur - beforePlur >= requiredPlur) pendingDeposit = null;
+  }
+
+  // A read that isn't one of runAccount's (a price, the check after a failed
+  // top-up) still takes its place in the order: a read started before it
+  // can't answer over it, and its own answer shows if nothing newer has.
+  async function orderedDepositRead(args) {
+    const seq = ++accountSeq;
+    const at = now();
+    const res = await api.getSettlementDeposit(args);
+    if (res?.ok && res.data && !accountSuperseded(seq)) {
+      accountApplied = seq;
+      accountFailedAt = null;
+      account = accountFromDeposit(res.data, at);
+      settlePendingDeposit(res.data, seq);
+    }
+    return res;
   }
 
   function publicAccount(acc) {
@@ -1276,9 +1335,12 @@ function createPublishSetupService({
     accountFailedAt = null;
     if (res.ok && res.data) {
       account = accountFromDeposit(res.data, at);
-      settlePendingDeposit(res.data);
+      settlePendingDeposit(res.data, seq);
     } else if (antStorageApi.isStorageRouteMissing(res)) {
-      account = await legacyAccount(at, 'missing');
+      const legacy = await legacyAccount(at, 'missing');
+      // Its own reads took a while: a newer read may have answered since.
+      if (accountSuperseded(seq)) return;
+      account = legacy;
     } else if (res.status === 501) {
       account = {
         at,
@@ -1325,8 +1387,12 @@ function createPublishSetupService({
 
   async function refresh({ withAccount = false, freshAccount = false } = {}) {
     await probeOnce();
-    if (withAccount && probe?.chainReady === true) await accountOnce({ fresh: freshAccount });
-    else if (withAccount && (account || freshAccount)) {
+    if (withAccount && probe?.chainReady === true) {
+      await accountOnce({ fresh: freshAccount });
+      // A fresh read another surface asked for since supersedes this one:
+      // answer with it, not with the snapshot from before.
+      while (freshAccount && accountInflight) await accountInflight;
+    } else if (withAccount && (account || freshAccount)) {
       // Not read now (the chain isn't ready): what is kept is last known,
       // and a read already under way when a fresh one was asked no longer
       // counts.
@@ -1455,8 +1521,7 @@ function createPublishSetupService({
   }
 
   function fetchQuote(op) {
-    if (op.kind === 'deposit')
-      return api.getSettlementDeposit({ amountPlur: op.params.amountPlur });
+    if (op.kind === 'deposit') return orderedDepositRead({ amountPlur: op.params.amountPlur });
     if (op.kind === 'extend') {
       const { batchId, days, depth } = op.params;
       return api.getStorageQuote({ batchId, days, depth: depth ?? undefined });
@@ -1538,7 +1603,6 @@ function createPublishSetupService({
     stopConfirmPoll();
     current.phase = 'done';
     current.result = result;
-    if (current.kind === 'deposit') pendingDeposit = null;
     current.notice = null;
     current.error = null;
     recordOutcome(current);
@@ -1615,7 +1679,7 @@ function createPublishSetupService({
     if (current.kind === 'deposit' && depositPending) notePendingDeposit(current);
     recordOutcome(current);
     emit();
-    void refresh({ withAccount: true });
+    void refresh({ withAccount: true, freshAccount: current.kind === 'deposit' });
   }
 
   async function stampIds() {
@@ -2022,14 +2086,14 @@ function createPublishSetupService({
     if (current.kind === 'deposit' && current.params.amountPlur && spendPolicy.spent?.(current.id)?.depositPlur === BigInt(current.params.amountPlur)) {
       // Mined and reverted (or out of gas): the transfer itself failed,
       // whatever the balance says now. Its gas stays counted.
-      if (/deposit transfer: (?:rpc: )?transaction (?:reverted|ran out of gas)\b/i.test(res.message || '')) {
+      if (minedFailureAt(res.message || '', 'deposit transfer')) {
         failOperation(current, antStorageApi.describeAntError(res, label));
         return;
       }
       const amount = BigInt(current.params.amountPlur);
       const readRun = nodeRun;
       const readUrl = typeof api.currentNodeUrl === 'function' ? api.currentNodeUrl() : undefined;
-      const after = await api.getSettlementDeposit({ amountPlur: current.params.amountPlur });
+      const after = await orderedDepositRead({ amountPlur: current.params.amountPlur });
       if (disposed || operation !== current) return;
       // The read must be the same node's, as it ran.
       const sameNode = nodeRun === readRun && (readUrl === undefined || api.currentNodeUrl() === readUrl);
@@ -2059,6 +2123,14 @@ function createPublishSetupService({
         return;
       }
       log.warn(`[PublishSetup] ${label}: a transfer of the chosen amount went out, unconfirmed: ${res.message}`);
+      // Why the growth seen proved nothing stays with the pending record, so
+      // the next read of that same balance can't settle it either.
+      current.pendingProof =
+        uncertainSend || refilled === null
+          ? { kind: 'none' }
+          : refilled > 0n
+            ? { kind: 'growth-past-refill', refilledPlur: refilled }
+            : { kind: 'growth' };
       failOperation(current, DEPOSIT_UNCONFIRMED_MESSAGE, { uncertain: true });
       return;
     }
@@ -2077,7 +2149,7 @@ function createPublishSetupService({
     // size didn't change. Otherwise (no receipt, an uncertain send) the new
     // size is unconfirmed and may still come.
     if (current.kind === 'extend' && current.params.depth != null && /(?:^|: )resize storage: /.test(res.message || '')) {
-      const resizeFailed = /resize storage: (?:rpc: )?transaction (?:reverted|ran out of gas)\b/i.test(res.message || '');
+      const resizeFailed = minedFailureAt(res.message || '', 'resize storage');
       if (!resizeFailed && typeof api.getChainBatch === 'function') {
         // The chain says whether the resize landed; the node's list may lag.
         const onChain = await api.getChainBatch(current.params.batchId, { timeoutMs: PROBE_TIMEOUT_MS });
@@ -2123,8 +2195,10 @@ function createPublishSetupService({
     // external node, where no bridge record says what went out, and for a
     // top-up whose transfer the bundled node's bridge let out.
     const message = res.message || '';
-    const { step: failedAt, early } = failedStep(message, current.kind);
-    const definite = /transaction (?:reverted|ran out of gas)\b/i.test(message) || SEND_REFUSED.test(message);
+    const { step: failedAt, cause, early } = failedStep(message, current.kind);
+    // Definite only with evidence: a receipt with status 0x0, or a send the
+    // RPC refused at a step that sends (not a read that happens to say so).
+    const definite = MINED_FAILED.test(message) || (!READ_STEP.test(failedAt) && SEND_REFUSED.test(cause || message));
     const depositSent = current.kind === 'deposit' && (spendPolicy.spent?.(current.id)?.depositPlur ?? 0n) > 0n;
     if (chainFailure === 'failed' && res.status === 502 && !early && !definite) {
       if (SWAP_STEPS.includes(failedAt)) {
@@ -2141,7 +2215,7 @@ function createPublishSetupService({
       (current.kind === 'buy' || current.kind === 'extend') &&
       chainFailure === 'failed' &&
       (spendPolicy.spent?.(current.id)?.storagePlur ?? 0n) > 0n &&
-      !(/transaction (?:reverted|ran out of gas)\b/i.test(res.message || '') && !/(?:^|: )resize storage: /.test(res.message || ''))
+      !(MINED_FAILED.test(res.message || '') && !/(?:^|: )resize storage: /.test(res.message || ''))
     ) {
       chainFailure = 'unmined';
     }
@@ -2163,14 +2237,11 @@ function createPublishSetupService({
       return;
     }
 
-    if (chainFailure === 'swap') {
-      log.warn(`[PublishSetup] ${label}: the swap may still be pending: ${res.message}`);
-      failOperation(current, swapMayLandMessage(label));
-      return;
-    }
-    // Unknown, not failed: no second swap before the first is checked. No
-    // transfer came after it, so no top-up is pending.
-    if (chainFailure === 'swap-unclear') {
+    // The swap may still be pending: unknown, not failed, so no second swap
+    // before the first is checked (Ant prices from the mined balance, so one
+    // still pending would be paid again; its xBZZ would stay in the wallet).
+    // No transfer came after it, so no top-up is pending.
+    if (chainFailure === 'swap' || chainFailure === 'swap-unclear') {
       log.warn(`[PublishSetup] ${label}: the swap's outcome is unknown: ${res.message}`);
       failOperation(current, swapUnclearMessage(label), { uncertain: true, depositPending: false });
       return;
@@ -2391,6 +2462,11 @@ function createPublishSetupService({
     }
     const parsed = parseRequest(request);
     if (parsed.error) return { ok: false, error: parsed.error };
+    // A top-up that may still land holds back another into the same
+    // chequebook: Ant adds a chosen amount to whatever is there by then.
+    if (parsed.kind === 'deposit' && pendingActive() && pendingMatchesAccount()) {
+      return { ok: false, error: PENDING_DEPOSIT_MESSAGE };
+    }
     clearQuoteTimer();
     stopTxPoll();
     withdrawAsk(operation);

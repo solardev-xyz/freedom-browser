@@ -45,6 +45,9 @@ let isOpen = false;
 let setupState = null;
 // Whether the node takes a deposit amount (browsingCredit.getState()).
 let amountSupported = false;
+// This opening's credit lookup has answered: until then no top-up is offered,
+// since the last opening's answer may not hold for this node.
+let amountKnown = true;
 let selectedPreset = DEFAULT_DEPOSIT_XBZZ;
 
 export function initChequebookDeposit() {
@@ -115,6 +118,7 @@ export async function openChequebookDeposit() {
   // Nothing old is shown as current: the balance waits for the node to be
   // read again (a fresh watch answers after that read).
   const visit = ++openVisit;
+  amountKnown = false;
   freshRead = false;
   readFailed = false;
   openedAt = Date.now();
@@ -140,6 +144,7 @@ export async function openChequebookDeposit() {
   const supported = await credit;
   if (visit !== openVisit || !isOpen) return;
   amountSupported = supported;
+  amountKnown = true;
   render();
 }
 
@@ -179,7 +184,9 @@ function render() {
   const failedNow = freshRead && (readFailed || setupState?.accountError === true);
   const stale = Boolean(account) && (failedNow || account.stale === true);
   // A top-up whose transfer may still land: the balance may not show it yet.
-  const pending = freshRead ? setupState?.pendingDeposit : null;
+  // Past main's cutoff it holds nothing back, but stays as a caution.
+  const pendingDeposit = freshRead ? setupState?.pendingDeposit : null;
+  const pending = pendingDeposit && !pendingDeposit.expired ? pendingDeposit : null;
 
   if (currentBzzEl) {
     currentBzzEl.textContent = chequebook?.deposit ? `${chequebook.deposit} xBZZ` : '--';
@@ -199,6 +206,7 @@ function render() {
   }
 
   const amountMode =
+    amountKnown &&
     amountSupported &&
     Boolean(chequebook) &&
     chequebook.managed !== false &&
@@ -221,6 +229,7 @@ function render() {
   } else {
     text = 'The deposit is funded. Your node tops it up by itself when you buy storage.';
   }
+  if (pendingDeposit?.expired && chequebook) text = `${lateTopUpText(pendingDeposit)} ${text}`;
   if (depositText) depositText.textContent = text;
 
   amountSection?.classList.toggle('hidden', !amountMode);
@@ -260,7 +269,10 @@ function render() {
   }
 
   const canTopUp =
-    Boolean(chequebook?.needsTopUp) && chequebook.managed !== false && setupState?.canBuy;
+    amountKnown &&
+    Boolean(chequebook?.needsTopUp) &&
+    chequebook.managed !== false &&
+    setupState?.canBuy;
   if (depositBtn) {
     depositBtn.textContent = 'Top Up Deposit';
     depositBtn.disabled = false;
@@ -273,12 +285,19 @@ function holdBackText({ account, stale, failedNow, pending }) {
   const at = account ? readTime(account.readAt) : '';
   const unread = stale || failedNow ? "Freedom couldn't read the deposit just now. " : '';
   if (pending) {
-    const amount = pending.amount ? ` of ${pending.amount} xBZZ` : '';
+    const amount = pending.amountPlur ? ` of ${formatXbzz(pending.amountPlur)} xBZZ` : '';
     const shown = account ? `, so the balance shown${at ? ` (read at ${at})` : ''} may not include it yet` : '';
     return `${unread}Your last top-up${amount} may still be on its way${shown}. Top Up comes back once the balance shows it, or after 15 minutes if it never arrives.`;
   }
   if (!account) return `${unread}This screen updates when the node answers again.`;
   return `${unread}The balance shown${at ? ` is from ${at} and` : ''} may be out of date. This screen updates when the node answers again.`;
+}
+
+/** A pending top-up past the cutoff: a new one adds to it if it still lands. */
+function lateTopUpText(pendingDeposit) {
+  const amount = pendingDeposit.amountPlur ? ` of ${formatXbzz(pendingDeposit.amountPlur)} xBZZ` : '';
+  const at = readTime(pendingDeposit.since);
+  return `Your top-up${amount}${at ? ` from ${at}` : ''} hasn't shown up. If it still lands, another top-up adds to it.`;
 }
 
 /** The node wallet's xDAI in wei, 0n when unknown. */

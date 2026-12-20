@@ -384,7 +384,7 @@ test('an equal 0.001 xBZZ refill admitted under the weekly limit before the top-
       const own = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(amountPlur)]));
       expect(own.error).toBeUndefined();
       // ...the refill lands, the manual transfer reverts on chain.
-      return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted after using 51000 gas');
+      return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted: 0x0');
     });
     const refill = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
     expect(refill.error).toBeUndefined();
@@ -636,7 +636,7 @@ describe('round 7 on #1565', () => {
         await r.send(CONTRACTS.BZZ, transfer(BigInt(amountPlur)));
         // The book grows anyway (something else landed), but the transfer itself reverted.
         r.setDeposit(BigInt(amountPlur) * 2n);
-        return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted after using 51000 gas');
+        return fail(502, 'deposit into chequebook: deposit transfer: transaction reverted: 0x0');
       });
       r.service.arm({ kind: 'deposit', amountPlur: '100000000000000' }, { sender: { once() {} } });
       await until(() => ['done', 'failed'].includes(phase(r)));
@@ -779,7 +779,7 @@ describe('round 9 on #1565', () => {
   test('Make Bigger: a paid top-up then a mined resize failure says the top-up stands and the size did not change; a reverted top-up is definite', async () => {
     const cases = [
       ['resize storage: transaction reverted: 0x0', { phase: 'failed', uncertain: true }, /top-up went through/],
-      ['resize storage: transaction ran out of gas: used 1000000 of 1000000', { phase: 'failed', uncertain: true }, /top-up went through/],
+      ['resize storage: transaction ran out of gas: used all of its 1000000 gas limit (receipt status 0x0)', { phase: 'failed', uncertain: true }, /top-up went through/],
       ['extend storage: transaction reverted: 0x0', { phase: 'failed', uncertain: false }, /./],
     ];
     for (const [message, expected, says] of cases) {

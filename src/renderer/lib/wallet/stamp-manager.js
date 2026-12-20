@@ -286,9 +286,14 @@ function stampsKey(state) {
 
 function renderDepositWarning() {
   const chequebook = setupState?.account?.chequebook;
-  const dry = Boolean(chequebook?.needsTopUp) && chequebook.managed !== false;
+  // A top-up that may still land: the balance may not show it yet, so it
+  // isn't "used up", and another top-up could pay twice.
+  const pending = Boolean(setupState?.pendingDeposit) && setupState.pendingDeposit.expired !== true;
+  // A balance whose last read failed is last known: no top-up from it.
+  const unread = setupState?.accountError === true || setupState?.account?.stale === true;
+  const dry = Boolean(chequebook?.needsTopUp) && chequebook.managed !== false && !pending;
   depositWarning?.classList.toggle('hidden', !dry);
-  depositTopUpBtn?.classList.toggle('hidden', !dry || !setupState?.canBuy);
+  depositTopUpBtn?.classList.toggle('hidden', !dry || unread || !setupState?.canBuy);
 }
 
 // Ant's search for storage this wallet bought before (#510,
