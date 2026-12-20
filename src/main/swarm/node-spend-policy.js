@@ -246,6 +246,38 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     operations.delete(opId);
   }
 
+  /**
+   * What a finished buy may still spend: Ant settles its chequebook deposit
+   * after the buy has answered. Only that: the remaining deposit, to
+   * `chequebook` (or, unknown, one the factory deployed), and the remaining
+   * fees; nothing else. The caller retires it (`close`) on settlement,
+   * expiry, the node stopping or restarting, and shutdown; it closes itself
+   * once the deposit is spent. A write's own budget for the same wallet is
+   * always chosen first.
+   */
+  function openSettlement(id, { wallet, chequebook = null, depositPlur, gasWei }) {
+    if (!(depositPlur > 0n)) return;
+    operations.set(id, {
+      opId: id,
+      settlement: true,
+      active: true,
+      wallet: lower(wallet),
+      chequebook: lower(chequebook),
+      swapXdaiWei: 0n,
+      storagePlur: 0n,
+      depositPlur,
+      gasWei,
+      batch: null,
+      exactDeposit: false,
+      spent: { swapXdaiWei: 0n, gasWei: 0n, storagePlur: 0n, depositPlur: 0n },
+    });
+  }
+
+  /** Whether operation `opId`'s deposit transfer went out only uncertainly. */
+  function depositUncertain(opId) {
+    return operations.get(opId)?.depositUncertain === true;
+  }
+
   async function isFactoryChequebook(address) {
     if (!ethCall) return false;
     try {
@@ -325,21 +357,34 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
       case 'chequebook-deploy':
       case 'cash-cheque':
       case 'withdraw':
+        // A settlement budget pays its deposit and nothing else.
+        if (op.settlement && what.kind !== 'chequebook-deploy') return refuse('Only the purchase\'s settlement deposit is still approved');
         break;
       default:
         return refuse('A transaction Freedom does not recognise');
     }
+    if (op.settlement && !['transfer', 'chequebook-deploy'].includes(what.kind)) {
+      return refuse('Only the purchase\'s settlement deposit is still approved');
+    }
     for (const [name, amount] of Object.entries(spend)) op.spent[name] += amount;
+    // Settled: nothing more is approved for it.
+    if (op.settlement && op.spent.depositPlur >= op.depositPlur) operations.delete(op.opId);
     // Given back if the broadcast is refused or sends nothing (the bridge
     // calls it): only what may have gone out stays counted.
     let released = false;
     const release = () => {
       if (released) return;
       released = true;
+      if (op.settlement && !operations.has(op.opId) && op.spent.depositPlur >= op.depositPlur) operations.set(op.opId, op);
       if (operations.get(op.opId) !== op) return;
       for (const [name, amount] of Object.entries(spend)) op.spent[name] -= amount;
     };
-    return { ok: true, release };
+    // Sent, but its fate unknown (the bridge's uncertain reply): a balance
+    // that grew can't confirm a deposit that went out like that.
+    const markUncertain = () => {
+      if (what.kind === 'transfer') op.depositUncertain = true;
+    };
+    return { ok: true, release, markUncertain };
   }
 
   /**
@@ -353,7 +398,8 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     if (what.kind === 'unknown') return refuse('A transaction Freedom does not recognise');
     // Only the operation whose write runs now: a paused one's budget is
     // never Ant's to spend on its own.
-    const op = [...operations.values()].find((candidate) => candidate.active && candidate.wallet === from);
+    const candidates = [...operations.values()].filter((candidate) => candidate.active && candidate.wallet === from);
+    const op = candidates.find((candidate) => !candidate.settlement) ?? candidates.find((candidate) => candidate.settlement);
     if (op) return screenInOperation(op, tx, what);
     if (feeOf(tx) > MAX_FREE_FEE_WEI) return refuse('The network fee is too high');
     switch (what.kind) {
@@ -407,7 +453,7 @@ function createNodeSpendPolicy({ getRefillCap = () => null, ethCall = null, now 
     return op ? { ...op.spent } : null;
   }
 
-  return { open, pause, close, screen, state, spent, refilledSince };
+  return { open, pause, close, openSettlement, depositUncertain, screen, state, spent, refilledSince };
 }
 
 /**

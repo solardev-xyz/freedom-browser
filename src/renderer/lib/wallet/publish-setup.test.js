@@ -112,6 +112,8 @@ async function load({ state, openSendResult = { opened: true } }) {
   jest.doMock('./wallet-state.js', () => ({ walletState, registerScreenHider: jest.fn() }));
   jest.doMock('./signature-flight.js', () => ({ refuseSubscreenWhileInFlight: () => false }));
   jest.doMock('./send.js', () => ({ openSend }));
+  const openChequebookDeposit = jest.fn();
+  jest.doMock('./chequebook-deposit.js', () => ({ openChequebookDeposit }));
   jest.doMock('./receive.js', () => ({ generateThemedQr: jest.fn().mockResolvedValue(null) }));
   jest.doMock('./stamp-manager.js', () => ({ openStampManager: jest.fn() }));
   jest.doMock('./funding-actions.js', () => ({
@@ -125,7 +127,7 @@ async function load({ state, openSendResult = { opened: true } }) {
   mod.initPublishSetup();
   const visible = (id) => !elements[id].classList.contains('hidden');
   const emit = (type, detail) => (windowListeners[type] || []).forEach((fn) => fn({ detail }));
-  return { mod, elements, identityView, openSend, visible, emit };
+  return { mod, elements, identityView, openSend, openChequebookDeposit, visible, emit };
 }
 
 afterEach(() => {
@@ -257,6 +259,21 @@ describe('while the approvals panel asks (#1561, one sidebar)', () => {
     await ctx.mod.openPublishSetup();
     expect(ctx.visible('publish-executing-cancel')).toBe(true);
     expect(held.isSidebarHeld()).toBe(false);
+  });
+});
+
+describe('an unconfirmed top-up (round 6 on #1565)', () => {
+  test('Check Deposit closes this screen, then opens the chequebook deposit: one screen at a time', async () => {
+    const state = payState();
+    state.operation = { id: 9, phase: 'failed', uncertain: true, error: "Freedom couldn't confirm the top-up", request: { kind: 'deposit', amountPlur: '1000000000000000' }, quote: null };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Deposit');
+    ctx.elements['publish-failed-retry'].dispatch('click');
+    await flush();
+    await flush();
+    expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+    expect(ctx.openChequebookDeposit).toHaveBeenCalledTimes(1);
   });
 });
 

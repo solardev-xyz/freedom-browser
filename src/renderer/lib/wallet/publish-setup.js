@@ -229,8 +229,13 @@ export function initPublishSetup() {
       // extension on the batch list.
       const deposit = setupState.operation.request?.kind === 'deposit';
       void dismissOperation();
-      if (deposit) void import('./chequebook-deposit.js').then((module) => module.openChequebookDeposit());
-      else openStorage();
+      if (deposit) {
+        // One screen at a time: this one closes before the deposit opens.
+        closePublishSetup();
+        void import('./chequebook-deposit.js').then((module) => module.openChequebookDeposit());
+      } else {
+        openStorage();
+      }
     } else {
       retryOperation();
     }

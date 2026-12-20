@@ -3543,9 +3543,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       exactDeposit: false,
     });
     expect(service.getState().operation.phase).toBe('done');
-    // A buy's deposit stays open to Ant's settlement, which follows its answer, then closes.
-    expect(spendPolicy.close).not.toHaveBeenCalledWith(opId);
-    await jest.advanceTimersByTimeAsync(120_000);
+    // The operation's budget closes at its end; only a settlement budget may follow (openSettlement).
     expect(spendPolicy.close).toHaveBeenCalledWith(opId);
   });
 });

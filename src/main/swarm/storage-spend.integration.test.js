@@ -57,7 +57,7 @@ async function until(check, ms = 3_000) {
 }
 
 /** A world: the node wallet, the real policy and bridge, a fake Ant and the setup service. */
-async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, onSettle = null } = {}) {
+async function world({ refillCap = null, rejectTransfers = false, uncertainTransfers = false, uncertainBatches = false, onSettle = null, holdSettlement = false } = {}) {
   const wallet = Wallet.createRandom();
   let nonce = 0;
   const broadcasts = [];
@@ -71,6 +71,8 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
         throw Object.assign(new Error('nonce too low'), { code: -32000, outcome: 'rejected' });
       }
       if (uncertainTransfers && isTransfer) return { result: tx.hash, source: 'direct', outcome: 'uncertain' };
+      const isBatch = tx.to?.toLowerCase() === CONTRACTS.POSTAGE && tx.data.startsWith(postage.getFunction('createBatch').selector);
+      if (uncertainBatches && isBatch) return { result: tx.hash, source: 'direct', outcome: 'uncertain' };
       broadcasts.push(tx);
       return { result: tx.hash, source: 'direct' };
     }),
@@ -104,6 +106,8 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
   }
 
   let stamps = [{ batchID: BATCH, usable: true, depth: 20 }];
+  let heldSettlement = null;
+  let status = 'running';
   let depositPlur = 0n;
   const quote = (overrides = {}) => ({
     depth: 20,
@@ -163,11 +167,14 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
       ]);
       if (failed) return failed;
       stamps = [...stamps, { batchID: 'cd'.repeat(32), usable: true, depth }];
-      setTimeout(async () => {
+      const settle = async () => {
         const settled = await send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
         if (!settled.error) depositPlur += DEPOSIT;
         onSettle?.(settled);
-      }, 20);
+        return settled;
+      };
+      if (holdSettlement) heldSettlement = settle;
+      else setTimeout(settle, 20);
       return { ok: true, status: 201, data: { batchID: 'cd'.repeat(32) }, message: null };
     }),
     // An extension: no swap needed here, the allowance, then the top-up at the batch's depth.
@@ -192,7 +199,7 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
   const asks = [];
   const service = createPublishSetupService({
     api,
-    getNodeStatus: () => ({ status: 'running', error: null }),
+    getNodeStatus: () => ({ status, error: null }),
     getRegistryMode: () => 'bundled',
     restartNode: async () => {},
     getTransactionStatus: async () => ({ status: 'pending' }),
@@ -208,7 +215,16 @@ async function world({ refillCap = null, rejectTransfers = false, uncertainTrans
     service.dispose();
     await bridge.close();
   };
-  return { wallet, policy, bridge, router, broadcasts, service, ant, asks, send, steps, done, stamps: () => stamps, refillLog: () => refillLog, deposit: () => depositPlur };
+  const setStatus = (next) => {
+    status = next;
+    service.handleNodeStatus();
+  };
+  return {
+    wallet, policy, bridge, router, broadcasts, service, ant, asks, send, steps, done, setStatus,
+    stamps: () => stamps, refillLog: () => refillLog, deposit: () => depositPlur,
+    setDeposit: (plur) => (depositPlur = plur),
+    settle: () => heldSettlement(),
+  };
 }
 
 const phase = (w) => w.service.getState().operation?.phase;
@@ -361,6 +377,84 @@ test("Ant's own refill with no purchase open: within the weekly limit it goes ou
     const second = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, 1n]));
     expect(second.error.message).toMatch(/refill cap/);
     expect(w.refillLog()).toHaveLength(1);
+  } finally {
+    await w.done();
+  }
+});
+
+describe('a finished buy\'s settlement (round 6 on #1565)', () => {
+  const buyAndFinish = async (w) => {
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => phase(w) === 'done');
+  };
+
+  test('after a node stop and start, the startup transfer can\'t use the finished buy\'s approval (refills off)', async () => {
+    const w = await world({ holdSettlement: true });
+    try {
+      await buyAndFinish(w);
+      w.setStatus('stopped');
+      w.setStatus('running');
+      // The new run's startup refill of the same amount: refused, refills are off.
+      const startup = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
+      expect(startup.error.code).toBe(-32003);
+      expect(startup.error.message).toMatch(/No refill was approved/);
+    } finally {
+      await w.done();
+    }
+  });
+
+  test('the uninterrupted run settles, even after the result is dismissed and another purchase is armed', async () => {
+    const w = await world({ holdSettlement: true });
+    try {
+      await buyAndFinish(w);
+      const id = w.service.getState().operation.id;
+      w.service.dismiss(id);
+      expect(w.service.getState().operation).toBeNull();
+      // Another purchase waits in the panel meanwhile.
+      const unfunded = { ...(await w.ant.getStorageQuote()).data, walletXdaiWei: '0', xdaiToSendWei: (SWAP + RESERVE).toString(), sufficientFunds: false };
+      w.ant.getStorageQuote.mockResolvedValue(ok(unfunded));
+      w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+      await until(() => phase(w) === 'awaiting-funds');
+      const settled = await w.settle();
+      expect(settled.error).toBeUndefined();
+      // Settled once: nothing more is approved for it.
+      const again = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
+      expect(again.error.code).toBe(-32003);
+    } finally {
+      await w.done();
+    }
+  });
+});
+
+test('a batch payment whose broadcast is uncertain is reported uncertain, never a definite failure (round 6)', async () => {
+  const w = await world({ uncertainBatches: true });
+  try {
+    w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+  } finally {
+    await w.done();
+  }
+});
+
+test('a refill on its way when a top-up was chosen, then the top-up\'s own send uncertain: the grown book is not taken as added (round 6)', async () => {
+  const w = await world({ refillCap: { capPlur: DEPOSIT, windowSeconds: 7 * 24 * 3600 }, uncertainTransfers: false });
+  try {
+    // Ant's refill is admitted under the limit, then a moment passes before the top-up is chosen.
+    const refill = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, DEPOSIT]));
+    expect(refill.error).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    w.ant.topUpSettlementDeposit.mockImplementationOnce(async ({ amountPlur }) => {
+      // The refill lands (the empty book grows by it); the top-up's own transfer goes out uncertainly.
+      w.setDeposit(DEPOSIT);
+      w.router.broadcastRawTransaction.mockImplementationOnce(async (_chain, raw) => ({ result: require('ethers').Transaction.from(raw).hash, source: 'direct', outcome: 'uncertain' }));
+      const own = await w.send(CONTRACTS.BZZ, erc20.encodeFunctionData('transfer', [CHEQUEBOOK, BigInt(amountPlur)]));
+      return fail(502, `deposit into chequebook: deposit transfer: ${own.error.message}`);
+    });
+    w.service.arm({ kind: 'deposit', amountPlur: DEPOSIT.toString() }, { sender: { once() {} } });
+    await until(() => ['done', 'failed'].includes(phase(w)));
+    expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+    expect(why(w)).not.toMatch(/Added/);
   } finally {
     await w.done();
   }

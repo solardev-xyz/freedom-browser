@@ -204,6 +204,9 @@ const TRANSIENT_RETRY_MS = 15_000;
 // How long a finished buy's approved deposit stays open to Ant's settlement,
 // which it schedules apart from the buy's answer.
 const SETTLEMENT_GRACE_MS = 120_000;
+// How long before a top-up was chosen a refill of Ant's own may still be on
+// its way (its receipt wait), and so explain the deposit's growth.
+const RECENT_REFILL_MS = 10 * 60_000;
 const MAX_TRANSIENT_RETRIES = 2;
 
 // antd names the funding step that failed, then why: `<step>: <cause>`
@@ -277,6 +280,10 @@ const SWAP_STEPS = Object.freeze(['prepare swap', 'swap xDAI for xBZZ']);
 // antd sent the transaction but cannot say it was mined (ant-chain's
 // TxError): it may still go through.
 const SENT_NOT_CONFIRMED = Object.freeze([
+  // Freedom's chain bridge: a broadcast that may have been sent
+  // (ant-chain-bridge.js BROADCAST_UNCERTAIN), which Ant v0.5.81 passes on
+  // in a 502 without polling for its receipt.
+  /Broadcast outcome uncertain; reconcile the signed transaction/,
   // TxError::Timeout up to Ant v0.5.79.
   /^(?:rpc: )?transaction never mined\b/,
   // TxError::Timeout since v0.5.80 (freedom-hq/ant#343), which also counts a
@@ -1266,6 +1273,8 @@ function createPublishSetupService({
   function handleNodeStatus() {
     const previous = node.status;
     node = readNode();
+    // A settlement is approved for the node run that bought: not for a later one.
+    if (node.status !== 'running' || previous !== 'running') retireSettlements();
     if (node.status === 'running' && previous !== 'running') {
       runningSince = now();
       nodeRun += 1;
@@ -1379,15 +1388,16 @@ function createPublishSetupService({
   }
 
   function finishOperation(current, result) {
-    // A buy's chequebook deposit is settled by Ant after it answers
-    // (antd schedules settlement apart from the buy): its approved deposit
-    // stays open to that settlement for a while, then closes.
+    // The operation's budget ends here. A buy's chequebook deposit is settled
+    // by Ant apart from its answer (antd schedules settlement), so only what
+    // is left of the approved deposit and fees stays approved, for this node
+    // run and its chequebook, until it settles, expires, the node stops or
+    // restarts, or Freedom shuts down (openSettlement); dismissing the result
+    // or arming another purchase doesn't retire it.
+    const spentSoFar = spendPolicy.spent?.(current.id) ?? null;
+    spendPolicy.close(current.id);
     if (current.kind === 'buy' && current.approval && current.approval.depositPlur > 0n) {
-      const id = current.id;
-      const timer = setTimeout(() => spendPolicy.close(id), SETTLEMENT_GRACE_MS);
-      timer.unref?.();
-    } else {
-      spendPolicy.close(current.id);
+      openSettlement(current, spentSoFar);
     }
     clearQuoteTimer();
     stopTxPoll();
@@ -1399,6 +1409,36 @@ function createPublishSetupService({
     recordOutcome(current);
     emit();
     void refresh({ withAccount: true });
+  }
+
+  // Finished buys' settlement budgets, by id: retired on settlement (the
+  // policy), expiry, a node stop or restart, and shutdown.
+  const settlements = new Map();
+
+  function openSettlement(op, spentSoFar) {
+    if (typeof spendPolicy.openSettlement !== 'function') return;
+    const remainingDeposit = op.approval.depositPlur - (spentSoFar?.depositPlur ?? 0n);
+    const remainingGas = op.approval.gasWei - (spentSoFar?.gasWei ?? 0n);
+    if (remainingDeposit <= 0n || remainingGas <= 0n) return;
+    const id = `settle:${op.id}`;
+    const chequebook = account?.chequebook?.address && isAddress(account.chequebook.address) ? account.chequebook.address : null;
+    spendPolicy.openSettlement(id, { wallet: op.approval.wallet, chequebook, depositPlur: remainingDeposit, gasWei: remainingGas });
+    const timer = setTimeout(() => retireSettlement(id), SETTLEMENT_GRACE_MS);
+    timer.unref?.();
+    settlements.set(id, { timer, run: nodeRun });
+  }
+
+  function retireSettlement(id) {
+    const entry = settlements.get(id);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    settlements.delete(id);
+    spendPolicy.close(id);
+  }
+
+  /** The node stopped or restarted, or Freedom is shutting down: no settlement is approved any more. */
+  function retireSettlements() {
+    for (const id of [...settlements.keys()]) retireSettlement(id);
   }
 
   function failOperation(current, message, { uncertain = false } = {}) {
@@ -1825,9 +1865,14 @@ function createPublishSetupService({
         typeof data.chequebook === 'string' &&
         data.chequebook.toLowerCase() === current.chequebook;
       const nowPlur = matched ? toBigInt(data.depositPlur) : null;
-      const refilled = spendPolicy.refilledSince?.(current.armedAt) ?? 0n;
+      // A refill of Ant's own still on its way when it was chosen counts too:
+      // admitted up to a while before, it may have landed since.
+      const refilled = spendPolicy.refilledSince?.(current.armedAt - RECENT_REFILL_MS) ?? 0n;
+      // A transfer that went out only uncertainly is never confirmed by a
+      // balance: another transfer could explain it.
+      const uncertainSend = spendPolicy.depositUncertain?.(current.id) === true;
       const grown = nowPlur !== null && current.depositBefore != null ? nowPlur - current.depositBefore : null;
-      if (grown !== null && grown >= amount && refilled === 0n) {
+      if (!uncertainSend && grown !== null && grown >= amount && refilled === 0n) {
         log.warn(`[PublishSetup] ${label}: the write failed, but the chequebook holds the chosen amount more: ${res.message}`);
         finishOperation(current, { deposit: true });
         return;
@@ -2338,6 +2383,7 @@ function createPublishSetupService({
 
   function dispose() {
     disposed = true;
+    retireSettlements();
     withdrawAsk(operation);
     if (operation) spendPolicy.close(operation.id);
     clearTimeout(watchTimer);

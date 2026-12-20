@@ -17,8 +17,11 @@ const MAX_RESPONSE = 16 * 1024 * 1024;
 const MAX_ACTIVE = 8;
 const MAX_LOG_LINE = 64 * 1024;
 const MAX_ERROR_MESSAGE = 500;
-// Ant's reply to a broadcast that may have been sent: it reconciles the signed
-// transaction itself, and nothing is sent again here.
+// The reply to a broadcast that may have been sent. Ant v0.5.81 takes this
+// JSON-RPC error as `RpcError::Rpc` and skips its receipt polling (tx.rs), so
+// its gateway answers the write with a 502 carrying this text; the publish
+// setup service reads that as sent but unconfirmed, never as a definite
+// failure. Nothing is sent again here.
 const BROADCAST_UNCERTAIN = 'Broadcast outcome uncertain; reconcile the signed transaction';
 
 // Ant v0.5.80 `is_range_limit_error` (crates/ant-chain/src/discover.rs): its
@@ -469,10 +472,16 @@ async function startAntChainBridge({
               ...(method === 'eth_getLogs' ? { profile: LOG_SCAN_PROFILE } : {}),
             });
       controller.signal.throwIfAborted();
-      // Sent, but unconfirmed (a lost reply, an ambiguous node error): Ant
-      // reconciles the signed transaction, as after Myotis's uncertain
-      // outcome. A refusal or a broadcast that sent nothing throws below.
+      // Sent, but unconfirmed (a lost reply, an ambiguous node error): its
+      // admission stays counted and is marked uncertain; Ant reports the
+      // write as failed with this reply's text, which the setup service
+      // takes as uncertain. A refusal or a broadcast that sent nothing throws below.
       if (method === 'eth_sendRawTransaction' && answer.outcome === 'uncertain') {
+        try {
+          admitted?.markUncertain?.();
+        } catch {
+          // Unmarked, it's still counted; only its confirmation is affected.
+        }
         fail(-32002, BROADCAST_UNCERTAIN);
         log.warn('[Ant chain] eth_sendRawTransaction outcome uncertain');
         return;
