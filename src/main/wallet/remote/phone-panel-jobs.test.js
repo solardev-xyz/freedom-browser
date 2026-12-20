@@ -33,10 +33,6 @@ jest.mock('electron', () => ({
 
 const mockPhone = { job: jest.fn(), sent: jest.fn(), result: jest.fn() };
 jest.mock('../../core/vault-backend', () => ({ vaultBackend: { phone: mockPhone } }));
-jest.mock('../../approvals/approvals-document', () => ({
-  ...jest.requireActual('../../approvals/approvals-document'),
-  isApprovalsDocumentEnabled: () => false,
-}));
 
 const { installFakePhonePanels } = require('../../../../test/helpers/fake-phone-panels');
 

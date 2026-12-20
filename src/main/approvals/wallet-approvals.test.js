@@ -445,8 +445,7 @@ describe('a resend asked again after a replacement', () => {
 });
 
 // freedom-core design 0011, APS-5: x402's payment asks in the window's panel,
-// with main's view, so that with the document on the chrome mints no
-// approval at all.
+// with main's view, so that the chrome mints no approval at all.
 describe('x402\'s payment asks in the window\'s panel', () => {
   const PAYMENT = {
     webContentsId: 42,

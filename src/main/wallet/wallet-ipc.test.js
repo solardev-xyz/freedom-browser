@@ -57,9 +57,13 @@ jest.mock('./fee-check', () => {
     checkAtApproval: jest.fn(async () => passing),
   };
 });
-// The approvals document (freedom-core design 0011, APS-3): off, unless a
-// test turns it on with its own panel.
-let mockWalletApprovals = null;
+// The approvals document (freedom-core design 0011, APS-3): it approves each
+// prompt at once, minting on the approval as wallet-approvals.js does, unless
+// a test gives its own panel.
+const mockApprovingPanel = () => ({
+  confirm: jest.fn(async (request, onApproved) => ({ ...(await onApproved({ feeAcknowledged: false })), approved: true })),
+});
+let mockWalletApprovals = mockApprovingPanel();
 jest.mock('../approvals/wallet-approvals', () => {
   const actual = jest.requireActual('../approvals/wallet-approvals');
   return { ...actual, getWalletApprovals: () => mockWalletApprovals };
@@ -84,7 +88,8 @@ jest.mock('../core/vault-backend', () => {
 // x402's payment as main's record of its detection holds it (APS-5),
 // replaced per test: the panel's prompt and its token bind this, not the
 // chrome's copy.
-const mockX402Record = { build: null };
+// Main's record of the payment: what the chrome sent, unless a test says.
+const mockX402Record = { build: (_sender, payload) => payload };
 jest.mock('../x402/ipc', () => ({
   paymentApprovalRequest: (sender, payload) => mockX402Record.build(sender, payload),
   CAP_EDIT_REFUSED: "An auto-pay cap can only be lowered here: to raise one, set a new cap when you approve a payment",
@@ -183,6 +188,7 @@ describe('signing handlers require a main-side confirmation', () => {
     jest.spyOn(console, 'log').mockImplementation(() => {});
     confirmations._reset();
     mockApprovals.reset();
+    mockWalletApprovals = mockApprovingPanel();
     signedTxs = [];
     ipcMain.handle.mockClear();
     registerWalletIpc();
@@ -419,41 +425,18 @@ describe('signing handlers require a main-side confirmation', () => {
       expect(feeCheck.checkFees).toHaveBeenCalledWith(TX);
     });
 
-    test('a fee above the threshold gets no confirmation until the user confirms it again', async () => {
-      const above = verdict({ ratio: '20', above: true, autoApprove: false });
-      feeCheck.checkAtApproval.mockImplementation(async (_tx, { acknowledged }) => ({
-        ...above,
-        askAgain: !acknowledged,
-      }));
-      // A dApp's send is judged by main's own prompt (page/page-sends.js).
-      for (const [kind, index, payload] of [['wallet-send', null, TX]]) {
-        const tokensBefore = outstanding();
-        const asked = await handlers['wallet:confirm-signing']({}, kind, index, payload);
-        expect(asked).toEqual({
-          success: false,
-          code: 'FEE_CHECK_ASK_AGAIN',
-          error: "The network fee is 20× today's network fee. Confirm it again to send.",
-          feeCheck: { ...above, askAgain: true },
-        });
-        // Nothing was minted.
-        expect(outstanding()).toBe(tokensBefore);
-        const confirmed = await handlers['wallet:confirm-signing']({}, kind, index, payload, {
-          feeAcknowledged: true,
-        });
-        expect(confirmed).toMatchObject({ success: true, token: expect.any(String) });
-        expect(feeCheck.checkAtApproval).toHaveBeenLastCalledWith(payload, { acknowledged: true });
-      }
-      // Anything but a strict true is no answer.
-      await handlers['wallet:confirm-signing']({}, 'wallet-send', null, TX, { feeAcknowledged: 'yes' });
-      expect(feeCheck.checkAtApproval).toHaveBeenLastCalledWith(TX, { acknowledged: false });
-    });
-
     test("Safe payments and a phone's own payments have no fee to check", async () => {
       // A Safe send's confirmation is the core's (prepared, approved, minted).
       await mint('safe-send', 7, { tx: { to: TX.to, value: '0', data: '0x' }, chainId: 100 });
-      // A phone picks and pays its own fee: main signs nothing.
+      // A phone picks and pays its own fee: main signs nothing, and the
+      // panel checks no fee for it.
       getSigner.mockReturnValue({ sendTransaction: jest.fn() });
       await mint('wallet-send', null, TX);
+      expect(mockWalletApprovals.confirm.mock.calls.map(([request]) => request.feeChecked)).toEqual([false]);
+      // An account main signs for: the panel checks the fee.
+      getSigner.mockReset().mockReturnValue({ signTransaction: jest.fn() });
+      await mint('wallet-send', null, TX);
+      expect(mockWalletApprovals.confirm.mock.calls.map(([request]) => request.feeChecked)).toEqual([false, true]);
       expect(feeCheck.checkAtApproval).not.toHaveBeenCalled();
     });
 
@@ -481,12 +464,11 @@ describe('signing handlers require a main-side confirmation', () => {
     });
   });
 
-  // freedom-core design 0011, APS-3: with the approvals document on, the
-  // wallet's own kinds are minted only on the user's approval in the
+  // freedom-core design 0011, APS-3: the wallet's own kinds are minted only on the user's approval in the
   // window's panel, of main's view of exactly the request bound.
-  describe('the wallet\'s own kinds, with the approvals document on', () => {
+  describe('the wallet\'s own kinds, in the approvals document', () => {
     afterEach(() => {
-      mockWalletApprovals = null;
+      mockWalletApprovals = mockApprovingPanel();
     });
 
     test('a token only once the panel approves; none when it doesn\'t; a bad request asks nothing', async () => {
@@ -509,7 +491,7 @@ describe('signing handlers require a main-side confirmation', () => {
       };
       const chromeEvent = { sender: { id: 501 } };
       const tokensBefore = outstanding();
-      const approved = await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, TX, { feeAcknowledged: true });
+      const approved = await handlers['wallet:confirm-signing'](chromeEvent, 'wallet-send', null, TX);
       expect(approved).toMatchObject({ success: true, token: expect.any(String), expiresAt: expect.any(Number) });
       expect(mintedBeforeAnswer).toBe(true);
       expect(asked).toEqual([{ sender: chromeEvent.sender, kind: 'wallet-send', index: 0, payload: TX, feeChecked: true }]);
@@ -789,9 +771,9 @@ describe('signing handlers require a main-side confirmation', () => {
     expect(outstanding()).toBe(0);
   });
 
-  // freedom-core design 0011, APS-5: with the approvals document on, the
-  // chrome mints no x402 token on its own word either.
-  describe('x402\'s kinds, with the approvals document on', () => {
+  // freedom-core design 0011, APS-5: the chrome mints no x402 token on its
+  // own word either.
+  describe('x402\'s kinds, in the approvals document', () => {
     const MAIN_ACCEPT = { ...X402_PAYMENT.accept, amount: '25000' };
     let asked;
     let answer;
@@ -811,8 +793,8 @@ describe('signing handlers require a main-side confirmation', () => {
       getActiveWalletIndex.mockReturnValue(0);
     });
     afterEach(() => {
-      mockWalletApprovals = null;
-      mockX402Record.build = null;
+      mockWalletApprovals = mockApprovingPanel();
+      mockX402Record.build = (_sender, payload) => payload;
     });
 
     test('a payment asks the panel with main\'s record, and only its approval mints', async () => {

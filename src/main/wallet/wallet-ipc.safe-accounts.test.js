@@ -118,7 +118,6 @@ describe('wallet:activate-safe', () => {
     service.activateSafe.mockRejectedValueOnce(
       Object.assign(feeCheckError(FEE_CHECK_NEEDS_CONFIRMATION, VERDICT), {
         feeAskId: 'ask-2',
-        feeAskAgain: true,
       })
     );
     await expect(handlers['wallet:activate-safe']({ sender: CHROME }, 7)).resolves.toEqual({
@@ -127,7 +126,6 @@ describe('wallet:activate-safe', () => {
       error: "This payment's network fee needs your confirmation.",
       feeCheck: VERDICT,
       feeAskId: 'ask-2',
-      feeAskAgain: true,
     });
     // The core's codes pass through; a locked vault is VAULT_LOCKED.
     service.activateSafe.mockRejectedValueOnce(

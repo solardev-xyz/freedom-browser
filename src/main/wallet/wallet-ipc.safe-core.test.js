@@ -58,7 +58,8 @@ jest.mock('./safe/safe-transactions', () => ({
   getPendingSetAside: jest.fn(() => null),
   executeChromeSafeSend: jest.fn(async () => ({ status: 'executed' })),
 }));
-let mockWalletApprovals = null;
+// The window's approvals document (wallet-approvals.js): each test's own.
+let mockWalletApprovals = { confirm: jest.fn() };
 jest.mock('../approvals/wallet-approvals', () => ({
   ...jest.requireActual('../approvals/wallet-approvals'),
   getWalletApprovals: () => mockWalletApprovals,
@@ -84,7 +85,7 @@ beforeEach(() => {
   jest.spyOn(console, 'log').mockImplementation(() => {});
   confirmations._reset();
   mockApprovals.reset();
-  mockWalletApprovals = null;
+  mockWalletApprovals = { confirm: jest.fn() };
   for (const fn of Object.values(transactions)) fn.mockClear();
   ipcMain.handle.mockClear();
   registerWalletIpc();
@@ -109,24 +110,6 @@ describe('on the core', () => {
     });
     // Main minted nothing of its own: the legacy form never.
     expect(mockApprovals.calls.filter((call) => call.method === 'approval.issue')).toEqual([]);
-  });
-
-  test("with the approvals document off, the prepared SafeTx goes back to the chrome to confirm: nothing minted", async () => {
-    const prepared = { id: 'a'.repeat(32), nonce: 7 };
-    transactions.confirmSafeSend.mockResolvedValueOnce({ approved: false, code: 'SAFE_TX_PREPARED', error: 'Confirm Safe transaction #7', prepared });
-    expect(await handlers['wallet:confirm-signing']({}, 'safe-send', 7, PAYLOAD)).toEqual({
-      success: false,
-      error: 'Confirm Safe transaction #7',
-      code: 'SAFE_TX_PREPARED',
-      prepared,
-    });
-    // Confirmed with its id, which main reads (`request.prepared`).
-    transactions.confirmSafeSend.mockResolvedValueOnce({ approved: true, token: 'tok', expiresAt: 9 });
-    const again = await handlers['wallet:confirm-signing']({}, 'safe-send', 7, { ...PAYLOAD, prepared: prepared.id });
-    expect(again).toEqual({ success: true, token: 'tok', expiresAt: 9 });
-    expect(transactions.confirmSafeSend).toHaveBeenLastCalledWith(
-      expect.objectContaining({ request: { ...PAYLOAD, prepared: prepared.id }, approvals: null })
-    );
   });
 
   test('a refusal keeps its code: the panel\'s, the core\'s, and a locked vault as VAULT_LOCKED', async () => {
@@ -196,7 +179,7 @@ describe('on the core', () => {
       safeIndex: 7,
       safeTxHash: SHOWN,
       feeConfirmation: null,
-      approvals: null,
+      approvals: mockWalletApprovals,
     });
     expect(transactions.cancelSafeSend).toHaveBeenCalledWith(7, { safeTxHash: SHOWN });
     for (const fn of Object.values(transactions)) fn.mockClear();

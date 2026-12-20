@@ -294,19 +294,11 @@ function abandonMessageSession() {
 }
 
 /**
- * Open (or re-open) the board for a safe's pending transaction.
- * `initialState` seeds the board when the caller just created the
- * pending item (its start call already swept the free signatures).
+ * Open (or re-open) the board for a safe's pending transaction: main's
+ * board, in the approvals panel; the caller goes on at once.
  */
-export async function openSafeSigningBoard(safeIndex, initialState = null) {
-  if (window.pagePrompts?.approvalsDocument === true) {
-    // Main's board, in the panel; the caller goes on at once.
-    openPanelBoard(safeIndex);
-    return;
-  }
-  abandonMessageSession();
-  boardKind = 'send';
-  await openBoard(safeIndex, initialState);
+export async function openSafeSigningBoard(safeIndex) {
+  openPanelBoard(safeIndex);
 }
 
 /**

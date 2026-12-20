@@ -70,8 +70,8 @@
  * (`otherAttemptDelivered`), for callers that journal an irreversible send
  * (`isRemoteSendProvablyUnsent` in ./errors.js).
  *
- * The job goes to the panel of the window that asked, with the approvals
- * document on (getTargetWindow); otherwise to the focused window's.
+ * The job goes to the panel of the window that asked (getTargetWindow), or
+ * without one to the focused window's.
  *
  * **Lifecycle:** when a panel's window closes or its renderer goes, main
  * ends each of its jobs at once (`endPanelJobs`): a core job through
@@ -95,7 +95,6 @@ const { ipcMain, BrowserWindow } = require('electron');
 
 const { REMOTE_ERROR_CODES, UNREADABLE_ANSWER, createRemoteError, mapRemoteRpcError } = require('./errors');
 const { requestWindowId } = require('../../windows/request-window');
-const { isApprovalsDocumentEnabled } = require('../../approvals/approvals-document');
 const { CHANNELS, relaysFrom } = require('./phone-panel');
 
 // Scanning a QR and confirming on a phone is slow; the panel's session
@@ -192,20 +191,17 @@ function markDelivery(err, job) {
 }
 
 /**
- * The window whose panel gets the job. With the approvals document on
- * (freedom-core design 0011, APS-4), the window that asked
- * (`windows/request-window.js`): its panel shows beside that window's
- * approvals panel. A window that asked and has closed gets none, and the
- * job fails with REMOTE_NO_UI. Without an asking window, or with the
- * document off, the focused window, as before.
+ * The window whose panel gets the job: the window that asked
+ * (`windows/request-window.js`, freedom-core design 0011, APS-4), so its
+ * panel shows beside that window's approvals panel. A window that asked and
+ * has closed gets none, and the job fails with REMOTE_NO_UI. Without an
+ * asking window, the focused window.
  */
 function getTargetWindow() {
-  if (isApprovalsDocumentEnabled()) {
-    const asked = requestWindowId();
-    if (asked !== null) {
-      const win = BrowserWindow.fromId(asked);
-      return win && !win.isDestroyed() ? win : null;
-    }
+  const asked = requestWindowId();
+  if (asked !== null) {
+    const win = BrowserWindow.fromId(asked);
+    return win && !win.isDestroyed() ? win : null;
   }
   return BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0] || null;
 }

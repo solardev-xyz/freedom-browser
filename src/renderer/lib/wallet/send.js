@@ -1509,9 +1509,7 @@ function setSendLocked(locked) {
 }
 
 function renderSendConfirmLabel() {
-  if (sendConfirmBtn && sendFeeCheck) {
-    sendConfirmBtn.textContent = sendFeeCheck.confirmLabel(SEND_CONFIRM_LABEL);
-  }
+  if (sendConfirmBtn) sendConfirmBtn.textContent = SEND_CONFIRM_LABEL;
 }
 
 // Each review asks afresh; an answer for an earlier one is dropped.
@@ -1707,37 +1705,12 @@ async function handleSendPasswordUnlock() {
   }
 }
 
-/**
- * The confirmation of a Safe send. With the approvals document off (freedom-core design 0016, SAFE-3), main answers
- * the first request SAFE_TX_PREPARED with the SafeTx the core built after
- * this screen's review (`prepared`: `{ id, nonce }`): the user confirms it,
- * shown as "Safe transaction #N" beside the recipient and the amount, and
- * only then is its token minted, for exactly that SafeTx. Elsewhere (the
- * approvals document shows it) the first request's token is the
- * answer. `ask` shows the text and resolves the user's yes or no.
- */
-async function confirmSafeSend(safeIndex, request, shown, ask = (text) => window.confirm(text)) {
-  try {
-    return await confirmSigning('safe-send', safeIndex, request);
-  } catch (err) {
-    if (err?.code !== 'SAFE_TX_PREPARED' || !err.prepared) throw err;
-    if (!(await ask(safeTxConfirmText(err.prepared, shown)))) {
-      throw Object.assign(new Error('Transaction cancelled'), { code: 'USER_REJECTED' });
-    }
-    return confirmSigning('safe-send', safeIndex, { ...request, prepared: err.prepared.id });
-  }
-}
-
-/** What the chrome's own confirmation of a prepared SafeTx shows (`confirmSafeSend`). */
-function safeTxConfirmText(prepared, { toAddress, amount, symbol }) {
-  return `Send Safe transaction #${prepared.nonce}?\n\nTo: ${toAddress}\nAmount: ${amount} ${symbol}`;
-}
 
 async function handleSendConfirm() {
   const safe = activeSafeWallet();
-  // Nothing is confirmed before the fee check's verdict is shown, and a
-  // fee far above today's network fee is confirmed twice (design 0005, A):
-  // the first press asks again.
+  // Nothing is confirmed before the fee check's verdict is shown; a fee far
+  // above today's network fee is confirmed twice in the approvals panel
+  // (design 0005, A; design 0011, APS-4).
   if (!safe && !sendPaysOwnFee() && sendFeeCheck && !sendFeeCheck.proceed()) {
     renderSendConfirmLabel();
     return;
@@ -1822,22 +1795,18 @@ async function handleSendConfirm() {
         // The chain the user actually composed on — main refuses anything
         // the Safe does not live on rather than rebasing the calldata.
         sendTxState.chainId,
-        await confirmSafeSend(safe.index, { tx: safeTx, chainId: sendTxState.chainId }, {
-          toAddress: display.toAddress,
-          amount: sendTxState.amount,
-          symbol: token.symbol,
-        })
+        await confirmSigning('safe-send', safe.index, { tx: safeTx, chainId: sendTxState.chainId })
       );
       if (!created.success) {
         throw new Error(created.error || 'Failed to create the transaction');
       }
       closeSend({ handedOff: true });
-      await openSafeSigningBoard(safe.index, created.state);
+      await openSafeSigningBoard(safe.index);
       return;
     }
 
     // The user pressed Confirm on the review of exactly these fields.
-    const { confirmation, cancellable } = await confirmSigning('wallet-send', null, txParams, sendFeeCheck?.options());
+    const { confirmation, cancellable } = await confirmSigning('wallet-send', null, txParams);
     // Approved: a Ledger's device step comes next, on this screen, with its
     // Cancel. Main says whether this send's account is a Ledger's, as it
     // signs with it, whatever this window last heard of the active account
@@ -1875,7 +1844,7 @@ async function handleSendConfirm() {
     setTimeout(() => refreshBalances(), 3000);
   } catch (err) {
     // The fee is above the threshold at the press: nothing was signed, and
-    // the review asks again with main's verdict.
+    // the review shows main's verdict for the next press.
     if (sendFeeCheck?.askAgain(err)) {
       showSendReviewView();
       renderSendConfirmLabel();
@@ -1897,7 +1866,6 @@ async function handleSendConfirm() {
 }
 
 export const __test__ = {
-  confirmSafeSend,
   recordNote,
   reverseRecordNote,
   lookupPrimaryNameForAddress,

@@ -15,8 +15,9 @@
  * own backend (a Safe's phone owner goes through main's bridge to
  * phonePanel instead), core/chain.js
  * (`world.driver`), and the approvals document's wallet prompts
- * (`world.approvals`, none: the chrome's own screens, a development build's
- * FREEDOM_APPROVALS_DOCUMENT=0). Call it first, then require main's modules.
+ * (`world.approvals`, by default one that approves each at once,
+ * approving-wallet-approvals.js `approvingPanel`). Call it first, then
+ * require main's modules.
  *
  * `startSafeCoreWorld(world, options)` starts the core on a fresh identity
  * directory: chain 100 read in the order `quorum`, `direct` from the two
@@ -102,7 +103,7 @@ function mockSafeCoreModules(world) {
         removeAllListeners() {},
       },
       // The focused window: phonePanel's, once a test has one (the bridge's
-      // target with the approvals document off).
+      // target when no window asked).
       BrowserWindow: { fromId: () => null, getFocusedWindow: () => world.chrome ?? null, getAllWindows: () => [] },
       // A page's tab, by its id (pageHarness's guests): main watches the
       // requesting page of a Safe message through it.
@@ -159,7 +160,7 @@ function mockSafeCoreModules(world) {
   }));
   jest.doMock(main('approvals/wallet-approvals.js'), () => ({
     ...jest.requireActual(main('approvals/wallet-approvals.js')),
-    getWalletApprovals: () => world.approvals ?? null,
+    getWalletApprovals: () => (world.approvals ??= require('./approving-wallet-approvals').approvingPanel()),
   }));
 }
 
@@ -355,8 +356,8 @@ const until = async (check, what = 'a condition', ms = 15_000) => {
  * The phone panel a Safe's phone owner's job goes to (freedom-core design
  * 0016, "Phone owners", and 0012, "The phone panel (PHN-3)"; the
  * phone-owners plan's P2), in place of the panel's openlv session and the
- * phone: the focused window's panel (the approvals document off; its
- * webContents' id the job's `target`), recording what main sends it, and
+ * phone: the focused window's panel (no window asked; its webContents' id
+ * the job's `target`), recording what main sends it, and
  * main's own `phone:*` handlers (bridge.js `registerRemoteSignerIpc`) to
  * answer through, each from the panel's webContents unless `sender` names
  * another. The window's chrome is another webContents (`chromeId`), which

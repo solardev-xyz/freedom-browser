@@ -6,7 +6,7 @@
  * own kinds on its own either: it opens the request in the approvals
  * document, and the token is returned only when the user approves there").
  *
- * With the document on, the chrome's `wallet:confirm-signing` for one of the
+ * The chrome's `wallet:confirm-signing` for one of the
  * wallet's kinds (a send, an intent's resend, replacement or close, an x402
  * payment) opens a prompt of the window's
  * own in its approvals document (`page-requests.js` `walletPrompt`), with a
@@ -30,8 +30,8 @@
  * account and shows the message, and the document approves main's own
  * message for it (`sign-in`).
  *
- * x402's payment asks here too (APS-5), so that with the document on the
- * chrome mints no approval at all: a 402's payment (`x402-payment`), with
+ * x402's payment asks here too (APS-5), so that the chrome mints no
+ * approval at all: a 402's payment (`x402-payment`), with
  * main's record of its detection (the paid URL, the seller's entry at the
  * chosen index), the active account and the allowance granted with it. An
  * auto-pay within a cap asks nothing, as before. An auto-pay cap's edit asks
@@ -572,10 +572,8 @@ function createWalletApprovals({
 
 let shared = null;
 
-/** The app's one instance, or null while the approvals document is off. */
+/** The app's one instance. */
 function getWalletApprovals() {
-  const { isApprovalsDocumentEnabled } = require('./approvals-document');
-  if (!isApprovalsDocumentEnabled()) return null;
   if (!shared) {
     const registry = () => require('../networks/network-registry').getAllNetworks() || {};
     const fees = require('../wallet/fee-check');

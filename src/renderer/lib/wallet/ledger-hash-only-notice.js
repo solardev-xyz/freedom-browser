@@ -6,8 +6,7 @@
  * hashes, and main holds the device until this warning is on screen
  * (main/wallet/ledger/hash-only-warning.js). Main shows it here for a
  * request no approval surface waits on (a standing rule's, an x402
- * payment's, one the Agent's sheet approved) and, under
- * FREEDOM_APPROVALS_DOCUMENT=0, for every one; otherwise the approvals
+ * payment's, one the Agent's sheet approved); otherwise the approvals
  * document's waiting state shows it, with the same copy (a test pins the
  * two).
  *

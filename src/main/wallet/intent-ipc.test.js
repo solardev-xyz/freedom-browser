@@ -4,11 +4,12 @@
 // tx-recorder, transaction-service, intent store and Safe executor; mocked
 // chain data and signers.
 
-// These run the handlers with the chrome's confirmation (`wallet:confirm-
-// signing` minting on its own): the approvals panel off, its rollback
-// (freedom-core design 0011). The panel's path has its own tests
-// (wallet-ipc.test.js, approvals/).
-process.env.FREEDOM_APPROVALS_DOCUMENT = '0';
+// `wallet:confirm-signing` mints on the approval in the window's approvals
+// document (freedom-core design 0011, APS-3): main's own wallet-approvals.js,
+// each prompt approved at once (test/helpers/approving-wallet-approvals.js).
+jest.mock('./../approvals/wallet-approvals', () =>
+  require('../../../test/helpers/approving-wallet-approvals').approvingWalletApprovalsModule()
+);
 
 const fs = require('fs');
 const os = require('os');
@@ -334,8 +335,7 @@ describe('held payments over IPC (4b)', () => {
     return {
       ...running,
       events: sent,
-      confirm: (kind, index, payload, options) =>
-        handlers['wallet:confirm-signing']({}, kind, index, payload, options),
+      confirm: (kind, index, payload) => handlers['wallet:confirm-signing']({}, kind, index, payload),
       resend: (...args) => handlers['wallet:intent-resend']({}, ...args),
       list: () => handlers['wallet:intents-list']({}),
     };
@@ -875,8 +875,7 @@ describe('replacement at the same nonce (9)', () => {
     const handlers = Object.fromEntries(require('electron').ipcMain.handle.mock.calls);
     return {
       ...running,
-      confirm: (kind, index, payload, options) =>
-        handlers['wallet:confirm-signing']({}, kind, index, payload, options),
+      confirm: (kind, index, payload) => handlers['wallet:confirm-signing']({}, kind, index, payload),
       list: () => handlers['wallet:intents-list']({}),
       fees: (intentId) => handlers['wallet:intent-replacement-fees']({}, intentId),
       replace: (...args) => handlers['wallet:intent-replace']({}, ...args),
@@ -919,17 +918,12 @@ describe('replacement at the same nonce (9)', () => {
     ...fees,
   });
 
-  // `options`: the fee check's answer (design 0005, A), for fees far above
-  // today's that the user confirmed again.
+  // Fees far above today's (design 0005, A) are confirmed again in the
+  // approvals panel's second prompt, which the user approves.
   // A request the core can't confirm (one whose fees can't form a
   // transaction) gets no token: its refusal is the answer.
-  async function replaceConfirmed(running, intent, fees, options) {
-    const minted = await running.confirm(
-      'intent-replace',
-      null,
-      replacementOf(intent, fees),
-      options
-    );
+  async function replaceConfirmed(running, intent, fees) {
+    const minted = await running.confirm('intent-replace', null, replacementOf(intent, fees));
     if (!minted.success) return minted;
     return running.replace(intent.intentId, fees, { confirmation: minted.token });
   }
@@ -986,10 +980,9 @@ describe('replacement at the same nonce (9)', () => {
       { gasPrice: '1050000000' },
       { maxFeePerGas: '9000000000', maxPriorityFeePerGas: '2000000000' },
     ]) {
-      // Fees far above today's, confirmed again past the fee check: the
-      // replacement's own floor refuses them.
-      const confirmedAgain = { feeAcknowledged: true };
-      await expect(replaceConfirmed(running, intent, fees, confirmedAgain)).resolves.toMatchObject({
+      // Fees far above today's, confirmed again in the panel past the fee
+      // check: the replacement's own floor refuses them.
+      await expect(replaceConfirmed(running, intent, fees)).resolves.toMatchObject({
         success: false,
         code: 'INTENT_FEE_TOO_LOW',
       });
@@ -1162,8 +1155,7 @@ describe('replacement fees (9)', () => {
     const handlers = Object.fromEntries(require('electron').ipcMain.handle.mock.calls);
     return {
       ...running,
-      confirm: (kind, index, payload, options) =>
-        handlers['wallet:confirm-signing']({}, kind, index, payload, options),
+      confirm: (kind, index, payload) => handlers['wallet:confirm-signing']({}, kind, index, payload),
       fees: (intentId) => handlers['wallet:intent-replacement-fees']({}, intentId),
       replace: (...args) => handlers['wallet:intent-replace']({}, ...args),
     };
@@ -1192,23 +1184,18 @@ describe('replacement fees (9)', () => {
 
   // A request the core can't confirm (one whose fees can't form a
   // transaction) gets no token: its refusal is the answer.
-  async function replaceConfirmed(running, intent, fees, options) {
-    const minted = await running.confirm(
-      'intent-replace',
-      null,
-      {
-        intentId: intent.intentId,
-        chainId: intent.chainId,
-        sender: intent.sender,
-        nonce: intent.nonce,
-        to: intent.fields.to,
-        value: intent.fields.value,
-        data: intent.fields.data,
-        gasLimit: intent.fields.gasLimit,
-        ...fees,
-      },
-      options
-    );
+  async function replaceConfirmed(running, intent, fees) {
+    const minted = await running.confirm('intent-replace', null, {
+      intentId: intent.intentId,
+      chainId: intent.chainId,
+      sender: intent.sender,
+      nonce: intent.nonce,
+      to: intent.fields.to,
+      value: intent.fields.value,
+      data: intent.fields.data,
+      gasLimit: intent.fields.gasLimit,
+      ...fees,
+    });
     if (!minted.success) return minted;
     return running.replace(intent.intentId, fees, { confirmation: minted.token });
   }
@@ -1256,10 +1243,9 @@ describe('replacement fees (9)', () => {
         { error: expect.stringMatching(/priority fee/) },
       ],
     ]) {
-      // Confirmed again past the fee check: the replacement's own rules
-      // refuse them.
-      const confirmedAgain = { feeAcknowledged: true };
-      await expect(replaceConfirmed(running, intent, other, confirmedAgain)).resolves.toMatchObject(
+      // Confirmed again in the panel past the fee check: the replacement's
+      // own rules refuse them.
+      await expect(replaceConfirmed(running, intent, other)).resolves.toMatchObject(
         {
           success: false,
           ...refusal,
@@ -2038,8 +2024,7 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
       ...running,
       // The instance main's modules share since start() reset them.
       safeApprovals: require('./safe/safe-approvals'),
-      confirm: (kind, index, payload, options) =>
-        handlers['wallet:confirm-signing']({}, kind, index, payload, options),
+      confirm: (kind, index, payload) => handlers['wallet:confirm-signing']({}, kind, index, payload),
       resend: (...args) => handlers['wallet:intent-resend']({}, ...args),
       replace: (...args) => handlers['wallet:intent-replace']({}, ...args),
     };

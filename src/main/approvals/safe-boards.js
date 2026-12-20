@@ -2,8 +2,7 @@
 
 /**
  * The Safe signing boards in the approvals document (freedom-core design
- * 0011, "The approvals document"; step APS-3b), with the approvals
- * document on (the default; FREEDOM_APPROVALS_DOCUMENT=0 turns it off).
+ * 0011, "The approvals document"; step APS-3b).
  *
  * Three boards collect a Safe's owner signatures:
  *
@@ -14,7 +13,7 @@
  *   wallet.safe_board  the wallet's own SafeTx: after its `wallet.safe_send`
  *                      approval, or a parked one taken up again.
  *
- * With the document on, main runs each board as a loop and the chrome
+ * Main runs each board as a loop and the chrome
  * renders none of them. Each turn main reads its own state of the session
  * or the SafeTx and shows the board in the window's panel with main's view
  * of it: the Safe, the threshold, the signatures collected, the owners
@@ -691,7 +690,7 @@ function createSafeBoards({
  */
 async function confirmExecutorFee(windowId, offer) {
   const approvals = require('./wallet-approvals').getWalletApprovals();
-  if (!approvals || !Number.isInteger(windowId) || !isPlainObject(offer)) return null;
+  if (!Number.isInteger(windowId) || !isPlainObject(offer)) return null;
   if (typeof offer.feeAskId !== 'string' || !Number.isSafeInteger(offer.safeIndex)) return null;
   const { confirmOfferedFee } = require('../wallet/safe/core-sends');
   const outcome = await confirmOfferedFee({ approvals, windowId, safeIndex: offer.safeIndex, askId: offer.feeAskId });
@@ -708,7 +707,7 @@ async function confirmExecutorFee(windowId, offer) {
  */
 async function confirmLedgerOwnerAgain(windowId, safeIndex, call) {
   const approvals = require('./wallet-approvals').getWalletApprovals();
-  if (!approvals || !Number.isInteger(windowId) || typeof call?.safeTxHash !== 'string') return null;
+  if (!Number.isInteger(windowId) || typeof call?.safeTxHash !== 'string') return null;
   const { confirmAgain } = require('../wallet/safe/core-sends');
   const approved = await confirmAgain({ approvals, windowId, safeIndex, safeTxHash: call.safeTxHash });
   return approved ? { recorded: call.safeTxHash } : null;
@@ -752,10 +751,8 @@ function coreSends(transactions) {
 }
 
 let shared = null;
-/** The app's one instance, or null while the approvals document is off. */
+/** The app's one instance. */
 function getSafeBoards() {
-  const { isApprovalsDocumentEnabled } = require('./approvals-document');
-  if (!isApprovalsDocumentEnabled()) return null;
   if (!shared) {
     const registry = () => require('../networks/network-registry').getAllNetworks() || {};
     const transactions = () => require('../wallet/safe/safe-transactions');

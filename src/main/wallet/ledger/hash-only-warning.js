@@ -19,8 +19,8 @@
  * **Where it shows** (0016: "in the surface that waits on the device, where
  * one is open"):
  * - **The approvals document's waiting state** (approvals-document.js
- *   `presentHashOnly`), when the document runs and waits, in the target's
- *   window, on that very approval: a page prompt's approve (`handle`, the
+ *   `presentHashOnly`), when the document waits, in the target's window, on
+ *   that very approval: a page prompt's approve (`handle`, the
  *   handle the core's `{ device }` names) or a Safe board's owner row
  *   (`handle`, the board prompt's the decision was made on, and `owner`,
  *   the owner it picked). Every identity the target names must match the
@@ -30,10 +30,8 @@
  *   approval, and gets the notice.
  * - **Otherwise the chrome's notice over the tab** (`guest`, the tab's
  *   webContents id, and `site`, both what the chrome shows): a request no
- *   surface waits on, one a standing rule approved, an x402 payment, an
- *   approve the Agent's sheet gave, and, under FREEDOM_APPROVALS_DOCUMENT=0
- *   (the development rollback), every one. It stays until the operation
- *   ends.
+ *   surface waits on, one a standing rule approved, an x402 payment, and an
+ *   approve the Agent's sheet gave. It stays until the operation ends.
  *
  * **"On screen"** (point 12): the surface reports after two
  * `requestAnimationFrame`s, with its document visible and the warning laid
@@ -161,7 +159,6 @@ function defaultFocusedWindowId() {
 
 /**
  * @param {object} [deps] injected for tests; each defaults to main's own.
- * @param {() => boolean} [deps.documentEnabled] whether the approvals document runs
  * @param {() => object|null} [deps.documents] the approvals documents (`presentHashOnly`)
  * @param {(windowId: number) => object|null} [deps.chromeOf] the window's chrome webContents
  * @param {(windowId: number) => boolean} [deps.windowShows] visible, not minimized
@@ -170,7 +167,6 @@ function defaultFocusedWindowId() {
  * @param {() => string} [deps.randomId] a notice's id
  */
 function createHashOnlyWarnings({
-  documentEnabled = () => require('../../approvals/approvals-document').isApprovalsDocumentEnabled(),
   documents = () => require('../../approvals/approvals-document').getApprovalsDocuments(),
   chromeOf = defaultChromeOf,
   windowShows = defaultWindowShows,
@@ -253,7 +249,7 @@ function createHashOnlyWarnings({
     const hashes = { domainSeparator, structHash };
     // Only a target naming its approval's handle can be shown in that
     // approval's waiting state (an owner alone is no approval's identity).
-    if (clean.handle && safely(documentEnabled, false)) {
+    if (clean.handle) {
       const waiting = safely(() => documents()?.presentHashOnly?.(windowId, clean, hashes, signal), null);
       if (waiting) return waiting;
     }

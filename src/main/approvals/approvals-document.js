@@ -107,24 +107,15 @@
  * minimum) is closed as rejected rather than left pending, since the
  * chrome's decision is refused.
  *
- * The flag: on by default (0011's step after APS-5, with the page and
- * wallet specs driving the panel). A development build turns it off with
- * `FREEDOM_APPROVALS_DOCUMENT=0`, the rollback to the chrome's own prompt
- * screens, as the other backend switches are development only; any other
- * value is warned of, once, and runs the default. Packaged builds always
- * run it. The Safe signing boards show here from APS-3b, and views over
- * 256 KiB in parts from APS-4.
+ * It always runs (0011's step after APS-5): every window has its panel,
+ * and the chrome's own prompt screens no longer decide. The Safe signing
+ * boards show here from APS-3b, and views over 256 KiB in parts from APS-4.
  */
 
 const fs = require('fs');
 const path = require('path');
 const { performance } = require('perf_hooks');
 const { pathToFileURL, fileURLToPath } = require('url');
-
-const FLAG = 'FREEDOM_APPROVALS_DOCUMENT';
-// On the chrome's command line while the flag is on, so it makes room for
-// the panel beside the content (preload.js; keep the two in sync).
-const APPROVALS_RENDERER_ARG = '--freedom-approvals-document';
 
 const RENDERER_DIR = path.resolve(__dirname, '..', '..', 'renderer');
 const APPROVALS_DIR = path.join(RENDERER_DIR, 'approvals');
@@ -261,36 +252,6 @@ const WEB_PREFERENCES = Object.freeze({
   safeDialogs: true,
   transparent: false,
 });
-
-let warnedFlag = null;
-
-function isPackagedBuild() {
-  try {
-    return Boolean(require('electron').app?.isPackaged);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Whether the approvals document runs: always in a packaged build; in a
- * development build unless `FREEDOM_APPROVALS_DOCUMENT=0`.
- */
-function isApprovalsDocumentEnabled(env = process.env, { packaged = isPackagedBuild() } = {}) {
-  if (packaged) return true;
-  const value = env?.[FLAG];
-  if (value === undefined || value === '' || value === '1') return true;
-  if (value === '0') return false;
-  if (warnedFlag !== value) {
-    warnedFlag = value;
-    try {
-      require('../logger').warn(`[Approvals] Unknown ${FLAG}=${String(value).slice(0, 40)}; the approvals panel stays on`);
-    } catch {
-      // No logger (a unit test's environment): the default still holds.
-    }
-  }
-  return true;
-}
 
 function isPlainObject(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -1229,15 +1190,13 @@ function getApprovalsDocuments() {
   return shared;
 }
 
-/** With the flag on: the window's approvals document (mainWindow.js). */
+/** The window's approvals document (mainWindow.js). */
 function attachApprovalsDocument(window) {
-  if (!isApprovalsDocumentEnabled()) return null;
   return getApprovalsDocuments().attach(window);
 }
 
-/** With the flag on: the `approvals:*` handlers and the chrome's anchor. */
+/** The `approvals:*` handlers and the chrome's anchor. */
 function registerApprovalsIpc(ipcMain = require('electron').ipcMain) {
-  if (!isApprovalsDocumentEnabled()) return false;
   getApprovalsDocuments().register(ipcMain);
   return true;
 }
@@ -1256,7 +1215,6 @@ function enableApprovalsTestHooks() {
       sharedHooks.holdDecisions = on === true;
     },
     reshow: (windowId) => getApprovalsDocuments().reshow(windowId),
-    enabled: () => isApprovalsDocumentEnabled(),
     state: () => getApprovalsDocuments().state(),
     partition: PARTITION,
     url: APPROVALS_URL,
@@ -1265,8 +1223,6 @@ function enableApprovalsTestHooks() {
 }
 
 module.exports = {
-  FLAG,
-  APPROVALS_RENDERER_ARG,
   CHANNELS,
   DOCUMENT_CHANNELS,
   CSP,
@@ -1287,7 +1243,6 @@ module.exports = {
   VIEW_PART_UNITS,
   NOTICE_MS,
   WEB_PREFERENCES,
-  isApprovalsDocumentEnabled,
   ownFile,
   outgoingPrompt,
   promptDelivery,

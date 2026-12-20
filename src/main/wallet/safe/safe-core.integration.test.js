@@ -65,6 +65,7 @@
 
 const mockWorld = {};
 require('../../../../test/helpers/safe-core-world').mockSafeCoreModules(mockWorld);
+const { approvingPanel } = require('../../../../test/helpers/approving-wallet-approvals');
 
 const fs = require('fs');
 const path = require('path');
@@ -287,19 +288,13 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
   const sendValue = parseEther('0.25').toString();
   let proposed;
 
-  test("the wallet's own send: the core prepares the SafeTx (Safe transaction #0), the chrome's second confirmation mints it, safe.propose writes the entry with the core's mark", async () => {
+  test("the wallet's own send: the core prepares the SafeTx (Safe transaction #0), its approval in the window's panel mints it, safe.propose writes the entry with the core's mark", async () => {
     // Locked, so no vault owner signs as it is proposed: the Ledger signs first.
     await vaultBackend.lock();
     const request = { tx: { to: recipient, value: sendValue, data: '0x' }, chainId: 100 };
-    const first = await transactions.confirmSafeSend({ sender: null, safeIndex: safeB.index, request, approvals: null });
-    expect(first).toMatchObject({ approved: false, code: 'SAFE_TX_PREPARED', prepared: { nonce: 0 } });
-    expect(first.error).toBe('Confirm Safe transaction #0');
-    const second = await transactions.confirmSafeSend({
-      sender: null,
-      safeIndex: safeB.index,
-      request: { ...request, prepared: first.prepared.id },
-      approvals: null,
-    });
+    const panel = approvingPanel();
+    const second = await transactions.confirmSafeSend({ sender: null, safeIndex: safeB.index, request, approvals: panel });
+    expect(panel.asked.map((asked) => asked.payload.safeTx.nonce)).toEqual([0]);
     expect(second).toMatchObject({ approved: true });
     expect(typeof second.token).toBe('string');
     // The user's decision, recorded for exactly that SafeTx (PR 6).
@@ -392,14 +387,9 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
 
   test('discard: a proposed SafeTx discarded leaves nothing pending and drops its record', async () => {
     const request = { tx: { to: recipient, value: '1', data: '0x' }, chainId: 100 };
-    const first = await transactions.confirmSafeSend({ sender: null, safeIndex: safeB.index, request, approvals: null });
-    expect(first.prepared.nonce).toBe(1);
-    const { token } = await transactions.confirmSafeSend({
-      sender: null,
-      safeIndex: safeB.index,
-      request: { ...request, prepared: first.prepared.id },
-      approvals: null,
-    });
+    const panel = approvingPanel();
+    const { token } = await transactions.confirmSafeSend({ sender: null, safeIndex: safeB.index, request, approvals: panel });
+    expect(panel.asked.map((asked) => asked.payload.safeTx.nonce)).toEqual([1]);
     const state = await transactions.proposeSafeSend({
       safeIndex: safeB.index,
       tx: request.tx,
@@ -474,13 +464,8 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
     async function propose(safe, value) {
       const to = Wallet.createRandom().address;
       const request = { tx: { to, value, data: '0x' }, chainId: 100 };
-      const first = await transactions.confirmSafeSend({ sender: null, safeIndex: safe.index, request, approvals: null });
-      const { token } = await transactions.confirmSafeSend({
-        sender: null,
-        safeIndex: safe.index,
-        request: { ...request, prepared: first.prepared.id },
-        approvals: null,
-      });
+      const panel = approvingPanel();
+      const { token } = await transactions.confirmSafeSend({ sender: null, safeIndex: safe.index, request, approvals: panel });
       const state = await transactions.proposeSafeSend({
         safeIndex: safe.index,
         tx: request.tx,

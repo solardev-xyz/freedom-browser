@@ -891,11 +891,10 @@ contextBridge.exposeInMainWorld('wallet', {
   //       are main's to confirm (freedom-core design 0011): main refuses
   //       them here, and 'x402-cap-update' (X402-2) and 'executor-send'
   //       (the core mints a Safe executor's token itself, design 0016).
-  // A transaction's confirmation is also its fee check's approval (design
-  // 0005, A): `options.feeAcknowledged` once the user confirmed a fee above
-  // the threshold again; without it, main may answer FEE_CHECK_ASK_AGAIN.
-  confirmSigning: (kind, accountIndex, payload, options) =>
-    ipcRenderer.invoke('wallet:confirm-signing', kind, accountIndex, payload, options),
+  // Main asks in the window's approvals document, which confirms a fee above
+  // the threshold itself (design 0005, A; design 0011, APS-4).
+  confirmSigning: (kind, accountIndex, payload) =>
+    ipcRenderer.invoke('wallet:confirm-signing', kind, accountIndex, payload),
   // The fee check of a transaction about to be shown for confirmation.
   feeCheck: (tx) => ipcRenderer.invoke('wallet:fee-check', tx),
   sendTransaction: (params, context, authorization) =>
@@ -938,7 +937,8 @@ contextBridge.exposeInMainWorld('wallet', {
     ipcRenderer.invoke('wallet:create-safe', name, ownerIndexes, threshold),
   getSafeStatus: (index) => ipcRenderer.invoke('wallet:get-safe-status', index),
   // `options.feeAskId`: the card confirmed the core's fee main asked under
-  // that ID (freedom-core design 0016; approvals document off); no token;
+  // that ID (freedom-core design 0016), which the approvals document then
+  // asks; no token;
   // and `options.speedUp`: a held activation re-signed at its nonce at the
   // core's quote (held-payments.js), instead of sent again as it was.
   activateSafe: (index, options) => ipcRenderer.invoke('wallet:activate-safe', index, options),
@@ -1255,11 +1255,6 @@ contextBridge.exposeInMainWorld('pagePrompts', {
   // Where the content area starts, so main places the approvals panel below
   // the toolbar (0011 APS-1).
   anchor: (top) => ipcRenderer.send('page:approvals-anchor', { top }),
-  // Whether main shows prompts in the window's approvals document, beside
-  // which the chrome makes room (APS-2). Keep the switch in sync with
-  // APPROVALS_RENDERER_ARG in approvals-document.js (a sandboxed preload
-  // cannot require it; preload.test.js pins the two together).
-  approvalsDocument: process.argv.includes('--freedom-approvals-document'),
 });
 
 // A site's grants and rules, read and narrowed by its permission screens.

@@ -1,10 +1,9 @@
 // The wallet's own approvals in the approvals document, in real Electron
-// (freedom-core design 0011, step APS-3), with FREEDOM_APPROVALS_DOCUMENT=1:
-// the chrome's `wallet:confirm-signing` for one of the wallet's own kinds
-// asks in the window's panel, with main's view of exactly the request the
-// token binds, whichever tab is in front, and gets a token only on the
-// user's approval there; a fee above the threshold is asked again in the
-// panel, whatever the chrome says it acknowledged.
+// (freedom-core design 0011, step APS-3): the chrome's `wallet:confirm-signing`
+// for one of the wallet's own kinds asks in the window's panel, with main's
+// view of exactly the request the token binds, whichever tab is in front,
+// and gets a token only on the user's approval there; a fee above the
+// threshold is asked again in the panel.
 
 const http = require('http');
 const { verifyTypedData } = require('ethers');
@@ -36,12 +35,12 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
   const windowId = await chromeWindowId(electronApp);
   const docPage = await approvalsPage(electronApp);
   const account = (await win.evaluate(() => window.wallet.getDerivedWallets())).wallets[0].address;
-  const ask = (id, kind, index, payload, options) =>
+  const ask = (id, kind, index, payload) =>
     win.evaluate(
-      ({ id: key, kind: k, index: i, payload: p, options: o }) => {
+      ({ id: key, kind: k, index: i, payload: p }) => {
         window.__asked = window.__asked || {};
         window.__asked[key] = { pending: true };
-        window.wallet.confirmSigning(k, i, p, o).then(
+        window.wallet.confirmSigning(k, i, p).then(
           (r) => {
             window.__asked[key] = r;
           },
@@ -51,7 +50,7 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
         );
         return true;
       },
-      { id, kind, index, payload, options }
+      { id, kind, index, payload }
     );
   const answer = (id) => win.evaluate((key) => (window.__asked || {})[key] || null, id);
   const requestsSeen = async () => (await approvalsTrace(electronApp)).filter((e) => e.kind === 'request' || e.kind === 'request-refused').length;
@@ -194,11 +193,11 @@ test('the wallet\'s own approvals ask in the panel, and only its approval mints 
   await expect.poll(() => answer('bad')).toMatchObject({ success: false });
   expect(await reportCount(electronApp, windowId)).toBe(reports);
 
-  // A fee ten times today's: asked in the panel, then asked again there,
-  // whatever the chrome says it acknowledged; the second press mints.
+  // A fee ten times today's: asked in the panel, then asked again there;
+  // the second press mints.
   const pricey = { ...send, data: '0x', gasPrice: '10000000000' };
   after = await reportCount(electronApp, windowId);
-  await ask('pricey', 'wallet-send', null, pricey, { feeAcknowledged: true });
+  await ask('pricey', 'wallet-send', null, pricey);
   await nextReport(electronApp, windowId, after);
   await expect(docPage.locator('#body')).toContainText("This network fee is 10× today's network fee.");
   await expect(docPage.locator('#approve')).toHaveText('Send');

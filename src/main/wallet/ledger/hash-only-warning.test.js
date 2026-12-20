@@ -5,8 +5,8 @@
  *
  * - **Where it shows:** the approvals document's waiting state for the
  *   approval a request names (a prompt's handle, a board prompt's handle and
- *   owner, every one matching), else the chrome's notice over the tab;
- *   under FREEDOM_APPROVALS_DOCUMENT=0 the notice always. A notice's report counts only from its window's own
+ *   owner, every one matching), else the chrome's notice over the tab. A
+ *   notice's report counts only from its window's own
  *   chrome, for that notice, while the window shows; its Cancel is main's
  *   own cancel (point 19); it goes when the operation ends.
  * - **The hash-only warning comes first** (LDG-3's row), end to end through
@@ -61,10 +61,9 @@ jest.mock('../remote/signer', () => ({
     throw new Error('No phone here');
   },
 }));
-const mockApprovals = { enabled: true, docs: null };
+const mockApprovals = { docs: null };
 jest.mock('../../approvals/approvals-document', () => ({
   ...jest.requireActual('../../approvals/approvals-document'),
-  isApprovalsDocumentEnabled: () => mockApprovals.enabled,
   getApprovalsDocuments: () => mockApprovals.docs,
 }));
 
@@ -196,13 +195,12 @@ const hashesOf = (data) => ({
 // Unit: where the warning shows, and the notice's reports
 
 describe('where the warning shows', () => {
-  function env({ enabled = true, waiting = null, visible = true } = {}) {
+  function env({ waiting = null, visible = true } = {}) {
     const sent = [];
     const chrome = { isDestroyed: () => false, send: (channel, message) => sent.push([channel, message]) };
     const documents = { presentHashOnly: jest.fn(() => waiting) };
     let next = 0;
     const warnings = createHashOnlyWarnings({
-      documentEnabled: () => enabled,
       documents: () => documents,
       chromeOf: (windowId) => (windowId === 1 ? chrome : null),
       windowShows: () => visible,
@@ -229,19 +227,18 @@ describe('where the warning shows', () => {
     expect(notices(sent)).toEqual([]);
   });
 
-  test('no approval waiting there, no handle (an owner alone, or an x402 payment\'s tab), or FREEDOM_APPROVALS_DOCUMENT=0: the notice over the tab', async () => {
+  test('no approval waiting there, or no handle (an owner alone, or an x402 payment\'s tab): the notice over the tab', async () => {
     for (const [options, target] of [
       [{ waiting: null }, { windowId: 1, handle: 'h', guest: TAB, site: SITE }],
       [{ waiting: Promise.resolve(true) }, { windowId: 1, guest: TAB, site: SITE }],
       [{ waiting: Promise.resolve(true) }, { windowId: 1, owner: 4, guest: TAB, site: SITE }],
-      [{ enabled: false, waiting: Promise.resolve(true) }, { windowId: 1, handle: 'h', guest: TAB, site: SITE }],
     ]) {
       const { warnings, sent, documents } = env(options);
       const life = new AbortController();
       const pending = warnings.present(target, { domainSeparator: DOMAIN, structHash: STRUCT, signal: life.signal });
       const [message] = notices(sent);
       expect(message).toEqual({ id: '0'.repeat(32), site: SITE, domainSeparator: DOMAIN, structHash: STRUCT });
-      if (options.enabled === false || !target.handle) expect(documents.presentHashOnly).not.toHaveBeenCalled();
+      if (!target.handle) expect(documents.presentHashOnly).not.toHaveBeenCalled();
       life.abort();
       await expect(pending).resolves.toBe(false);
     }
@@ -578,7 +575,6 @@ beforeEach(() => {
   mockRecords.clear();
   mockRecords.set(LEDGER_INDEX, RECORD);
   mockWindows.clear();
-  mockApprovals.enabled = true;
   mockApprovals.docs = null;
   lane = {};
   decisions = [];
@@ -663,20 +659,6 @@ describe('the hash-only warning comes first', () => {
     expect(chromeNotices(win).at(-1)).toEqual({ id: shown.id, closed: true });
     const [request] = mockRuntime.started.core().requests('sign.typed_data');
     expect(request.params.authorization).toEqual({ standing: { paused: false } });
-  });
-
-  test('under FREEDOM_APPROVALS_DOCUMENT=0 a prompt\'s warning is the notice over the tab', async () => {
-    mockApprovals.enabled = false;
-    await startCore();
-    const win = openWindow();
-    const signed = asPageRequest(() => signing().sign(pageContext, typedDevice(nextHandle()), PAGE));
-    const shown = await heldThenReported(
-      () => chromeNotices(win).find((m) => !m.closed),
-      (message) => reportNotice(win, message)
-    );
-    expect(verifyTypedData(MAIL.domain, MAIL.types, MAIL.message, (await signed).result)).toBe(deviceWallet.address);
-    expectHashesOfApdu(shown, MAIL);
-    expect(docWarnings(win)).toEqual([]);
   });
 
   /**

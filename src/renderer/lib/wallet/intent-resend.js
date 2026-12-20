@@ -12,9 +12,6 @@
 
 import { confirmSigning } from './signing-confirmation.js';
 
-// The approvals panel decides each confirmation (design 0011, APS-4).
-const panelDecides = () => globalThis.window?.pagePrompts?.approvalsDocument === true;
-
 /** What an `intent-resend` confirmation binds, from a held summary. */
 export function resendBinding(intent) {
   return {
@@ -33,8 +30,8 @@ export function resendBinding(intent) {
  * payment's latest transaction), the payment is confirmed again as main
  * reports it, once.
  *
- * With the approvals panel on (freedom-core design 0011, APS-4), each
- * confirmation is the user's decision in the panel, so it is asked again
+ * Each confirmation is the user's decision in the approvals panel
+ * (freedom-core design 0011, APS-4), so it is asked again
  * only when the payment was replaced: main's prompt then says so, and
  * names the transaction approved before. A lapse with nothing changed asks
  * nothing more: the reply goes back, and the payment is offered again.
@@ -64,7 +61,7 @@ export async function resendHeldPayment(intent) {
       result?.code === 'SIGNING_NOT_CONFIRMED' &&
       reported &&
       attempt === 0 &&
-      (!panelDecides() || String(reported.hash).toLowerCase() !== String(current.hash).toLowerCase())
+      String(reported.hash).toLowerCase() !== String(current.hash).toLowerCase()
     ) {
       current = reported;
       continue;

@@ -16,9 +16,8 @@
  *
  * The tab in front is reported to main by tabs.js (`page:foreground`).
  *
- * With the approvals document's flag on (APS-1, `FREEDOM_APPROVALS_DOCUMENT`),
- * main sends `page:prompt` and `page:prompt-hidden` to the window's
- * approvals document instead, and refuses this window's decisions; the
+ * Main sends `page:prompt` and `page:prompt-hidden` to the window's
+ * approvals document instead (APS-1), and refuses this window's decisions; the
  * badges and the count work as before. This module also tells main where
  * the content area starts (`anchor`), so the approvals panel sits beside
  * the content below the toolbar, where the sidebar shows prompts.
@@ -189,7 +188,7 @@ export function initPagePrompts() {
     paintCounts();
     // A decision in the approvals document may have connected a site: the
     // sidebar's connection banners read the grants again (APS-2).
-    if (api.approvalsDocument === true) refreshBanners();
+    refreshBanners();
   });
   api.onHidden?.((message) => {
     if (typeof message?.handle === 'string') takeDown(message.handle);

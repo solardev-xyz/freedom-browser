@@ -28,15 +28,14 @@ const VERDICT = {
   oneEndpoint: false,
   autoApprove: false,
 };
-// The core's fee, with the approvals document off: its verdict, and the ID
-// of the ask main holds for it (safe/core-accounts.js).
-const stopped = (feeCheck = VERDICT, { feeAskId = 'ask-1', feeAskAgain = false } = {}) => ({
+// The core's fee: its verdict, and the ID of the ask main holds for it
+// (safe/core-accounts.js), which the approvals panel then asks.
+const stopped = (feeCheck = VERDICT, { feeAskId = 'ask-1' } = {}) => ({
   success: false,
   code: 'FEE_CHECK_NEEDS_CONFIRMATION',
   error: "This payment's network fee needs your confirmation.",
   feeCheck,
   feeAskId,
-  feeAskAgain,
 });
 const STATUS = {
   deployed: false,
@@ -421,29 +420,20 @@ describe("the core's Safe (freedom-core design 0016, SAFE-3)", () => {
     expect(wallet.confirmSigning).not.toHaveBeenCalled();
   });
 
-  test('above the threshold: main asks again after the first press, and the second press sends its new ID', async () => {
+  test('above the threshold: one press on the card, and the approvals panel asks the rest', async () => {
     const { wallet, card, click } = await loadCard();
     const above = { ...VERDICT, comparable: true, ratio: '20', above: true };
     wallet.activateSafe.mockResolvedValueOnce(coreStopped(above));
     await click('safe-status-activate');
     expect(card.innerHTML).toContain("This network fee is 20× today's network fee.");
     expect(card.innerHTML).toContain('Confirm fee and activate');
+    expect(card.innerHTML).not.toContain('Send anyway');
 
-    wallet.activateSafe.mockResolvedValueOnce(
-      coreStopped(above, { feeAskId: 'ask-2', feeAskAgain: true })
-    );
+    // Main asks in the panel, twice for such a fee, then activates.
+    wallet.activateSafe.mockResolvedValueOnce({ success: true, safeAddress: '0xsafe', hash: '0xhash' });
     await click('safe-status-confirm-fee');
     expect(wallet.activateSafe).toHaveBeenLastCalledWith(7, { feeAskId: 'ask-1' });
-    expect(card.innerHTML).toContain('Check the fee, then press Send anyway to pay it.');
-    expect(card.innerHTML).toContain('>Send anyway</button>');
-
-    wallet.activateSafe.mockResolvedValueOnce({
-      success: true,
-      safeAddress: '0xsafe',
-      hash: '0xhash',
-    });
-    await click('safe-status-confirm-fee');
-    expect(wallet.activateSafe).toHaveBeenLastCalledWith(7, { feeAskId: 'ask-2' });
+    expect(wallet.activateSafe).toHaveBeenCalledTimes(2);
     expect(wallet.confirmSigning).not.toHaveBeenCalled();
   });
 

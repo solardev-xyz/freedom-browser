@@ -114,7 +114,6 @@ const test = base.extend({
         FREEDOM_TEST_MODE: '1',
         FREEDOM_TEST_USER_DATA: userDataDir,
         FREEDOM_IDENTITY_DATA: identityDir,
-        FREEDOM_APPROVALS_DOCUMENT: '1',
         ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
         LANG: 'en_US.UTF-8',
         // Test-only seam (src/main/networks/e2e-provider-identities.js):

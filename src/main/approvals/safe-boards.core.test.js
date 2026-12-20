@@ -13,7 +13,6 @@ jest.mock('electron', () => ({
     fromWebContents: () => null,
   },
 }));
-jest.mock('./approvals-document', () => ({ isApprovalsDocumentEnabled: () => true }));
 jest.mock('../networks/network-registry', () => ({
   getAllNetworks: () => ({ 100: { name: 'Gnosis Chain', nativeSymbol: 'xDAI' } }),
 }));

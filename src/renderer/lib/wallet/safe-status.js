@@ -25,11 +25,9 @@
  * away and Send available; anything else (a failed check too) shows why,
  * with Try again, and blocks Send (wallet-utils.js `setSafeSetupUnsettled`)
  * until a check finds it unchanged. The core judges the activation's fee
- * itself:
- * the approvals document asks it, or, with the document off, main's answer
- * carries the ID of the ask main holds (`feeAskId`), which the card's
- * confirmation returns, with no token; a fee above the threshold is
- * pressed twice (`feeAskAgain`).
+ * itself: main's answer carries the ID of the ask main holds (`feeAskId`),
+ * which the card's confirmation returns, with no token, and the approvals
+ * document then asks it, twice for a fee above the threshold.
  */
 
 import { walletState } from './wallet-state.js';
@@ -319,13 +317,12 @@ function renderStatus(status, index) {
 
 /**
  * The executor's activation fee, stopped by the fee check (design 0005,
- * A): shown, and signed only once the user confirms it.
+ * A): shown, and signed only once the user confirms it here and in the
+ * approvals panel.
  */
 function renderFeeAsk(walletIndex, ask) {
   const lines = describeFeeCheck(ask.feeCheck, 'xDAI');
-  // The core's fee above the threshold, pressed once: asked again.
-  if (ask.askAgain) lines.push(FEE_CHECK.askAgain.replace(/\.$/, ''));
-  const confirm = ask.askAgain ? FEE_CHECK.sendAnyway : FEE_CHECK.confirmActivate;
+  const confirm = FEE_CHECK.confirmActivate;
   render(`
     <div class="safe-status-text">
       <strong>${escapeHtml(FEE_CHECK.confirmFee)}.</strong>
@@ -382,18 +379,14 @@ async function handleActivate(options) {
     ? window.wallet.activateSafe(wallet.index, options)
     : window.wallet.activateSafe(wallet.index));
 
-  // The core's fee, with the approvals document off: the card confirms it,
-  // nothing signed yet.
+  // The core's fee: the card shows it, and its confirmation goes on to the
+  // approvals panel. Nothing signed yet.
   if (
     !result.success &&
     result.code === FEE_CHECK_NEEDS_CONFIRMATION &&
     typeof result.feeAskId === 'string'
   ) {
-    renderFeeAsk(wallet.index, {
-      feeCheck: result.feeCheck,
-      feeAskId: result.feeAskId,
-      askAgain: result.feeAskAgain === true,
-    });
+    renderFeeAsk(wallet.index, { feeCheck: result.feeCheck, feeAskId: result.feeAskId });
     return;
   }
 

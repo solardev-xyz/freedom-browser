@@ -40,8 +40,6 @@ const {
 const {
   FEE_CHECK_ASK_AGAIN,
   checkFees,
-  checkAtApproval,
-  feeCheckError,
   feeNotShownError,
 } = require('./fee-check');
 const { guestHostedBy } = require('./agent-tab-custody');
@@ -94,14 +92,11 @@ function feeAsk(err) {
   return err?.feeCheck && err?.offer ? { feeCheck: err.feeCheck, offer: err.offer } : {};
 }
 
-/** The same for a Safe's activation with the approvals document off
- * (safe/core-accounts.js): the core's verdict, and the ID of the ask main
- * holds for it, which the card's confirmation returns (`feeAskAgain`: a
- * fee above the threshold, pressed once), never a token. */
+/** The same for a Safe's activation (safe/core-accounts.js): the core's
+ * verdict, and the ID of the ask main holds for it, which the card's
+ * confirmation returns for the approvals document to ask, never a token. */
 function coreFeeAsk(err) {
-  return err?.feeCheck && typeof err?.feeAskId === 'string'
-    ? { feeCheck: err.feeCheck, feeAskId: err.feeAskId, feeAskAgain: err.feeAskAgain === true }
-    : {};
+  return err?.feeCheck && typeof err?.feeAskId === 'string' ? { feeCheck: err.feeCheck, feeAskId: err.feeAskId } : {};
 }
 
 // The page kinds, whose methods main serves (freedom-core design 0011,
@@ -178,10 +173,7 @@ const FEE_CHECKED_KINDS = new Set([
  * `wallet:confirm-signing` for the wallet's own Safe send (freedom-core
  * design 0016, SAFE-3; safe/core-sends.js): the
  * SafeTx prepared by the core, approved in the approvals document, then its
- * token minted. With the document off, the chrome confirms that SafeTx's
- * nonce first: the answer is SAFE_TX_PREPARED with `prepared` (`{ id,
- * nonce }`), and the token comes for the request again with `prepared:
- * id`. A refusal keeps its code: the core's (SAFE_*, VAULT_LOCKED's
+ * token minted. A refusal keeps its code: the core's (SAFE_*, VAULT_LOCKED's
  * `vault_locked`), the document's, or SIGNING_NOT_CONFIRMED.
  */
 async function confirmCoreSafeSend(sender, safeIndex, payload) {
@@ -193,14 +185,7 @@ async function confirmCoreSafeSend(sender, safeIndex, payload) {
       request: payload,
       approvals: require('../approvals/wallet-approvals').getWalletApprovals(),
     });
-    if (!outcome.approved) {
-      return {
-        success: false,
-        error: outcome.error,
-        code: outcome.code,
-        ...(outcome.prepared ? { prepared: outcome.prepared } : {}),
-      };
-    }
+    if (!outcome.approved) return { success: false, error: outcome.error, code: outcome.code };
     return { success: true, token: outcome.token, expiresAt: outcome.expiresAt };
   } catch (err) {
     const code = isVaultLockedError(err) ? 'VAULT_LOCKED' : err?.code;
@@ -574,9 +559,9 @@ function registerWalletIpc() {
     }
   });
 
-  // Issue a confirmation token for a request the user just confirmed on an
-  // approval screen (O-7). The signing handler below it will sign exactly
-  // this request, once. A wallet send binds the account active right now,
+  // Issue a confirmation token for a request the user approves in the
+  // window's approvals document (O-7). The signing handler below it will
+  // sign exactly this request, once. A wallet send binds the account active right now,
   // and so does an x402 payment, which `x402:approve` signs with the active
   // account (x402/ipc.js). An x402 payment is confirmed only by the chrome
   // window that hosts its tab, the one window `x402:approve` takes it from.
@@ -584,9 +569,8 @@ function registerWalletIpc() {
   // A transaction's confirmation is also the moment of its approval for the
   // fee check (design 0005, A): judged against evidence at most 60 s old, a
   // send above the threshold gets no token unless the user confirmed it
-  // again (`options.feeAcknowledged`), and the screen asks again with the
-  // verdict it gets back.
-  handle('wallet:confirm-signing', async (event, kind, accountIndex, payload, options) => {
+  // again, which the approvals document asks (wallet-approvals.js).
+  handle('wallet:confirm-signing', async (event, kind, accountIndex, payload) => {
     try {
       // A page's signature or send is confirmed by the identity core, on the
       // decision of its own prompt (`eip1193.request`, design 0012), never
@@ -635,52 +619,36 @@ function registerWalletIpc() {
       // can be out of date when another window switched it.
       const sendCancels = kind === CONFIRM_KINDS.WALLET_SEND && getWalletRecord(index)?.type === WALLET_TYPES.LEDGER;
       const confirmed = (token, expiresAt) => ({ success: true, token, expiresAt, ...(sendCancels ? { cancellable: true } : {}) });
-      // With the approvals document on (design 0011, APS-3), the wallet's own
-      // kinds are minted only on the user's approval in the window's
-      // approvals document, which shows main's view of exactly the request
-      // the token binds, checked first, and asks again for a fee above the
-      // threshold itself: the chrome's acknowledgement counts for nothing.
-      // An x402 payment too (APS-5), as main's record of its detection has
-      // it, not as the chrome's card says.
+      // The wallet's own kinds are minted only on the user's approval in the
+      // window's approvals document (design 0011, APS-3), which shows main's
+      // view of exactly the request the token binds, checked first, and asks
+      // again for a fee above the threshold itself: the chrome's
+      // acknowledgement counts for nothing. An x402 payment too (APS-5), as
+      // main's record of its detection has it, not as the chrome's card says.
+      // A kind the document has no prompt for gets no token.
       const walletApprovals = require('../approvals/wallet-approvals');
-      const approvals = walletApprovals.PROMPT_KINDS[kind] ? walletApprovals.getWalletApprovals() : null;
-      if (approvals) {
-        if (kind === CONFIRM_KINDS.X402_PAYMENT) {
-          payload = require('../x402/ipc').paymentApprovalRequest(event?.sender, payload);
-        }
-        bindingFor(kind, index, payload);
-        // Minted on the approval, before the panel's decision is answered.
-        const outcome = await approvals.confirm(
-          {
-            sender: event?.sender,
-            kind,
-            index,
-            payload,
-            feeChecked: FEE_CHECKED_KINDS.has(kind) && !phoneSigner(index),
-          },
-          ({ feeAcknowledged } = {}) => issueConfirmation(kind, index, payload, { feeAcknowledged, phone })
-        );
-        if (!outcome.approved) return { success: false, error: outcome.error, code: outcome.code };
-        return confirmed(outcome.token, outcome.expiresAt);
+      if (!walletApprovals.PROMPT_KINDS[kind]) {
+        return { success: false, error: `Unknown confirmation kind: ${String(kind).slice(0, 40)}`, code: NOT_CONFIRMED };
       }
-      if (FEE_CHECKED_KINDS.has(kind) && !phoneSigner(index)) {
-        const verdict = await checkAtApproval(payload, {
-          acknowledged: options?.feeAcknowledged === true,
-        });
-        if (verdict.askAgain) {
-          const error = feeCheckError(FEE_CHECK_ASK_AGAIN, verdict);
-          return { success: false, error: error.message, code: error.code, feeCheck: verdict };
-        }
+      if (kind === CONFIRM_KINDS.X402_PAYMENT) {
+        payload = require('../x402/ipc').paymentApprovalRequest(event?.sender, payload);
       }
-      // Typed data, whose token binds the core's digest, is a page kind,
-      // refused above: the core mints it on its own prompt's approval
-      // (`eip1193.request`). The core runs its own fee check at minting, on
-      // the evidence main's check read.
-      const { token, expiresAt } = await issueConfirmation(kind, index, payload, {
-        feeAcknowledged: options?.feeAcknowledged === true,
-        phone,
-      });
-      return confirmed(token, expiresAt);
+      bindingFor(kind, index, payload);
+      // Minted on the approval, before the panel's decision is answered. The
+      // core runs its own fee check at minting, on the evidence main's check
+      // read.
+      const outcome = await walletApprovals.getWalletApprovals().confirm(
+        {
+          sender: event?.sender,
+          kind,
+          index,
+          payload,
+          feeChecked: FEE_CHECKED_KINDS.has(kind) && !phoneSigner(index),
+        },
+        ({ feeAcknowledged } = {}) => issueConfirmation(kind, index, payload, { feeAcknowledged, phone })
+      );
+      if (!outcome.approved) return { success: false, error: outcome.error, code: outcome.code };
+      return confirmed(outcome.token, outcome.expiresAt);
     } catch (err) {
       if (err?.code === FEE_CHECK_ASK_AGAIN) {
         return { success: false, error: err.message, code: err.code, feeCheck: err.feeCheck };
@@ -889,7 +857,7 @@ function registerWalletIpc() {
   // The SafeTx the board shows (required, before anything is asked),
   // executed by the core's prepared send; the executor's fee confirmed by
   // the ask main showed this chrome, asked in the window's approvals
-  // document when it is on (safe/core-sends.js).
+  // document (safe/core-sends.js).
   handle('wallet:safe-execute', (event, safeIndex, options) =>
     safeStateHandler((index, given) => {
       const { executeChromeSafeSend } = require('./safe/safe-transactions');
@@ -922,11 +890,10 @@ function registerWalletIpc() {
   // The wallet's own Safe board in the window's approvals document (design
   // 0011, APS-3b): main runs it, for the Safe's pending SafeTx, and answers
   // with how it ended (executed, parked, discarded…), for the chrome's
-  // summary. Only with the document on; the chrome's own board otherwise.
+  // summary.
   handle('wallet:safe-board', async (event, safeIndex) => {
     try {
       const boards = require('../approvals/safe-boards').getSafeBoards();
-      if (!boards) return { success: false, error: 'The approvals document is off' };
       const { BrowserWindow } = require('electron');
       const win = BrowserWindow.fromWebContents(event?.sender);
       const windowId = win && !win.isDestroyed() && win.webContents === event?.sender ? win.id : null;

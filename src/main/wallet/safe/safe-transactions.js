@@ -231,23 +231,19 @@ function proposeSiteSafeSend(options) {
 /**
  * The chrome's execution of the SafeTx `safeTxHash` its board shows
  * (`wallet:safe-execute`). Its fee confirmation is `{ feeAskId }`, the ask
- * main showed that chrome (core-sends.js): with the approvals document on
- * (`approvals`), asked in the window's panel, the chrome's word counting
- * for nothing; with it off, the chrome's own confirmation of the ask shown
- * to it, twice for a fee above the threshold (`confirmFeeOnChrome`).
+ * main showed that chrome (core-sends.js), asked in the window's approvals
+ * document (`approvals`): the chrome's word counts for nothing.
  *
  * @param {{ sender: object, safeIndex: number, safeTxHash?: string,
- *   feeConfirmation?: object, approvals: object|null }} options
+ *   feeConfirmation?: object, approvals: object }} options
  */
 async function executeChromeSafeSend({ sender, safeIndex, safeTxHash = null, feeConfirmation = null, approvals }) {
   let confirmed = feeConfirmation ?? null;
   const askId = typeof confirmed?.feeAskId === 'string' ? confirmed.feeAskId : null;
-  if (askId !== null && approvals) {
+  if (askId !== null) {
     const outcome = await core().confirmOfferedFee({ approvals, sender, safeIndex, askId });
     if (!outcome.approved) throw codedError(outcome.error, outcome.code);
     confirmed = outcome.feeConfirmation;
-  } else if (askId !== null) {
-    confirmed = core().confirmFeeOnChrome(safeIndex, askId, sender);
   }
   return executeSafePending(safeIndex, { feeConfirmation: confirmed, safeTxHash, asker: sender ?? null });
 }

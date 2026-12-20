@@ -200,7 +200,6 @@ let sidebarFlippedAt = -Infinity;
 let followFrame = 0;
 
 const renderApprovalsSpace = () => {
-  if (window.pagePrompts?.approvalsDocument !== true) return;
   const space = document.getElementById('approvals-space');
   const sidebar = document.getElementById('sidebar');
   const { room, coverSidebar } = approvalsLayout({
@@ -246,7 +245,6 @@ const renderApprovalsSpace = () => {
 // mode and full screen by the body's, and a screen holds it in view through
 // sidebar-hold.js: follow them all.
 const watchSidebarForApprovals = () => {
-  if (window.pagePrompts?.approvalsDocument !== true) return;
   const sidebar = document.getElementById('sidebar');
   if (typeof MutationObserver === 'function') {
     const observer = new MutationObserver(renderApprovalsSpace);

@@ -1,6 +1,5 @@
 // Fixtures for the approvals document's specs (freedom-core design 0011,
-// APS-1 and APS-2): the app with FREEDOM_APPROVALS_DOCUMENT=1, optionally a
-// vault with one account, the chrome window (the document is a page of the
+// APS-1 and APS-2): the app, optionally a vault with one account, the chrome window (the document is a page of the
 // app as well), and the helpers that read main's view of each window's
 // panel and drive its input on main's clock.
 
@@ -71,7 +70,6 @@ const test = base.extend({
       ...process.env,
       FREEDOM_TEST_MODE: '1',
       FREEDOM_TEST_USER_DATA: userDataDir,
-      FREEDOM_APPROVALS_DOCUMENT: '1',
       ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
       LANG: 'en_US.UTF-8',
     };

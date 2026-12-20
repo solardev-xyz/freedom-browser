@@ -1,5 +1,5 @@
 // The approvals document in real Electron (freedom-core design 0011, step
-// APS-1), with FREEDOM_APPROVALS_DOCUMENT=1: one per window, a view above
+// APS-1): one per window, a view above
 // the chrome's, hidden until main has a prompt for it, in its own in-memory
 // partition, sandboxed, with the CSP and Trusted Types on its response.
 // Main sends it the prompt the window shows and refuses the chrome's

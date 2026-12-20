@@ -6,8 +6,7 @@
  *
  * - **Recorded at the decision, and only there** (core-sends.js
  *   `approvalRecords.decided`, before the token is minted): the approvals
- *   document's approval of `wallet.safe_send`, or, with the document off,
- *   the chrome's confirmation of the prepared SafeTx's nonce. And only once
+ *   document's approval of `wallet.safe_send`. And only once
  *   ethers' EIP-712 hash of the ten fields `safe.prepare` answered, for the
  *   Safe's address on Gnosis, is the core's `safe_tx_hash`: otherwise the
  *   decision is refused (`record` throws) and nothing is minted. Or, for a

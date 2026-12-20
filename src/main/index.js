@@ -891,9 +891,8 @@ async function bootstrap() {
   // Ethereum reads, and the chain each window's switcher selected, which
   // those reads answer.
   registerPageRequestsIpc();
-  // With the approvals document on (the default; FREEDOM_APPROVALS_DOCUMENT=0
-  // turns it off in a development build), each window's approvals document
-  // shows main's prompts and takes the decisions (0011 APS-1).
+  // Each window's approvals document shows main's prompts and takes the
+  // decisions (0011 APS-1).
   registerApprovalsIpc();
   // The identity core's prompt for a page's connect, signature or send in a
   // tab the agent holds goes to the Agent's sheet (0012 APB-5).

@@ -160,7 +160,6 @@ describeIfBinary('phone jobs with the real freedom-cored (PHN-2)', () => {
         getAllWindows: () => [],
       },
     }));
-    jest.doMock('../../approvals/approvals-document', () => ({ isApprovalsDocumentEnabled: () => false }));
     jest.doMock('../../windows/request-window', () => ({ requestWindowId: () => null }));
     jest.doMock('../rpc-manager', () => ({ getKeylessRpcUrls: () => [], cachedApiKeys: () => new Map(), retiredApiKeys: () => [] }));
     jest.doMock('../chains', () => ({ getChain: () => ({ name: 'Gnosis', nativeCurrency: { name: 'xDAI', symbol: 'xDAI', decimals: 18 } }) }));

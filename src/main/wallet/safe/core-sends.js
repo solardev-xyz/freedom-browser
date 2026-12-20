@@ -7,9 +7,7 @@
  *   Safe's eight verified reads and the SafeTx at its nonce. The approval
  *   then shows the SafeTx its token will bind: the approvals document's
  *   `wallet.safe_send` with main's view of the core's SafeTx
- *   (wallet-approvals.js), or, with the document off, a second confirmation
- *   of the chrome's showing that SafeTx's nonce (SAFE_TX_PREPARED, below).
- *   On the approval main mints design 0016's `safe-send`
+ *   (wallet-approvals.js). On the approval main mints design 0016's `safe-send`
  *   (D6) under `shell`, `{ safe, chain_id, safe_tx, safe_tx_hash }`
  *   (signing-confirmation.js), and keeps the SafeTx it minted each token
  *   for (`prepared`), never the chrome's copy. Nothing mints the legacy
@@ -45,8 +43,8 @@
  *   `executor-send` token it minted itself, or `{ fee_check }`, or `{
  *   superseded }`. A fee the core's check
  *   stops is the user's to confirm, as the plan's point 8 has it: the
- *   approvals document's `wallet.executor_send` panel (or, with it off, the
- *   chrome's board) shows the core's verdict, twice above the threshold,
+ *   approvals document's `wallet.executor_send` panel shows the core's
+ *   verdict, twice above the threshold,
  *   and the user's confirmation of the ask main holds for it (a single-use
  *   ID bound to that verdict, the SafeTx and the window that asked, as
  *   core-accounts.js holds an activation's) is `safe.execute` again with
@@ -141,15 +139,6 @@ const execIntentKey = (chainId, safeTxHash) => `safe-exec:${chainId}:${safeTxHas
 const MAX_PREPARED = 32;
 const prepared = new Map();
 
-// The SafeTxs prepared for the chrome's own confirmation (the approvals
-// document off), by the id the chrome confirms them with: { safeIndex,
-// payload, expiresAt }, for a token's life at most, bounded likewise.
-const PREPARED_TTL_MS = 2 * 60 * 1000;
-const awaiting = new Map();
-// The chrome's answer to a send prepared for its own confirmation: the
-// SafeTx's nonce shown, then confirmed again with its id.
-const SAFE_TX_PREPARED = 'SAFE_TX_PREPARED';
-
 // The board's last state of each Safe, by its index, as the core gave it.
 const boards = new Map();
 
@@ -170,7 +159,7 @@ const MAX_FEE_ASKS = 3;
 
 // The executor's fee ask main holds for each Safe (`safe.execute`'s `{
 // fee_check }`), by its index (`holdAsk`): { id, asker, safeTxHash, verdict,
-// executorIndex, safeAddress, chainId, presses, count, approved }. As
+// executorIndex, safeAddress, chainId, count, approved }. As
 // core-accounts.js holds an activation's: one per Safe, so a newer ask, or
 // a fresh execution of the Safe from any window, replaces it, and its ID
 // then confirms nothing. `fee_ack` goes to the core only for the ask's own
@@ -439,15 +428,14 @@ async function prepare(safeIndex, request) {
 /**
  * The chrome's `wallet:confirm-signing` for its own Safe send, on the core:
  * prepared (`prepare`), approved in window `sender`'s approvals document
- * (`approvals`, wallet-approvals.js) or, with none, on the chrome's word,
- * then minted under `shell`. Resolves `{ approved: true, token, expiresAt }`,
- * or `{ approved: false, error, code }` as the document answers a refusal.
+ * (`approvals`, wallet-approvals.js), then minted under `shell`. Resolves
+ * `{ approved: true, token, expiresAt }`, or `{ approved: false, error, code }`
+ * as the document answers a refusal.
  *
  * @param {{ sender: object, safeIndex: number, request: { tx: object, chainId: number },
- *   approvals: object|null }} options
+ *   approvals: object }} options
  */
 async function confirmWalletSend({ sender, safeIndex, request, approvals }) {
-  if (!approvals) return confirmOnChrome(safeIndex, request);
   const payload = await prepare(safeIndex, request);
   const outcome = await approvals.confirm(
     { sender, kind: signing().KINDS.SAFE_SEND, index: safeIndex, payload, feeChecked: false },
@@ -475,44 +463,6 @@ async function mint(safeIndex, payload) {
   const { token, expiresAt } = minted;
   hold(prepared, token, safeIndex, payload, expiresAt);
   return { token, expiresAt };
-}
-
-/**
- * The chrome's own confirmation, with the approvals document off: its
- * review showed the call, not the SafeTx the core builds after it. So the
- * first request (`{ tx, chainId }`) is prepared and answered
- * `{ approved: false, code: SAFE_TX_PREPARED, prepared: { id, nonce } }`,
- * nothing minted, for the chrome to show "Safe transaction #N"; the token
- * is minted only for its second (`{ tx, chainId, prepared: id }`), for
- * exactly the SafeTx it showed, with no new prepare. An id is taken once,
- * and refused for another Safe or another call.
- */
-async function confirmOnChrome(safeIndex, request) {
-  if (request?.prepared === undefined) {
-    const payload = await prepare(safeIndex, request);
-    const id = crypto.randomBytes(16).toString('hex');
-    hold(awaiting, id, safeIndex, payload, Date.now() + PREPARED_TTL_MS);
-    const nonce = payload.safeTx.nonce;
-    return {
-      approved: false,
-      code: SAFE_TX_PREPARED,
-      error: `Confirm Safe transaction #${nonce}`,
-      prepared: { id, nonce },
-    };
-  }
-  const held = take(request.prepared, awaiting);
-  if (!held || held.safeIndex !== safeIndex) throw notConfirmed('unknown or already used confirmation');
-  const facts = signing().bindingFor(signing().KINDS.SAFE_SEND, safeIndex, held.payload);
-  let call;
-  try {
-    call = callOf(request.tx);
-  } catch (err) {
-    throw notConfirmed(err.message);
-  }
-  if (!sameCall(call, callOf(facts.safeTx)) || Number(request.chainId) !== facts.chainId) {
-    throw notConfirmed('request differs from what was confirmed');
-  }
-  return { approved: true, ...(await mint(safeIndex, held.payload)) };
 }
 
 /**
@@ -921,7 +871,6 @@ function holdAsk(safeIndex, { safeTxHash, verdict, asker, executorIndex, safeAdd
     executorIndex,
     safeAddress,
     chainId,
-    presses: 0,
     count,
     approved: false,
   };
@@ -932,15 +881,13 @@ function holdAsk(safeIndex, { safeTxHash, verdict, asker, executorIndex, safeAdd
 /**
  * The executor's fee the core's check stopped (FEE_CHECK_NEEDS_CONFIRMATION,
  * with the core's verdict), offered for the user to confirm by the ask's
- * ID (`feeAskId`; `feeAskAgain` once a fee above the threshold was pressed
- * once), never with a token.
+ * ID (`feeAskId`) in the approvals document, never with a token.
  */
 function feeAsk(ask) {
   const { FEE_CHECK_NEEDS_CONFIRMATION, feeCheckError } = require('../fee-check');
   const error = feeCheckError(FEE_CHECK_NEEDS_CONFIRMATION, { ...ask.verdict });
   error.offer = {
     feeAskId: ask.id,
-    feeAskAgain: ask.presses > 0,
     safeIndex: ask.safeIndex,
     executorIndex: ask.executorIndex,
     chainId: ask.chainId,
@@ -948,29 +895,6 @@ function feeAsk(ask) {
     value: '0',
   };
   return error;
-}
-
-/**
- * The chrome's confirmation of ask `id` for Safe `safeIndex`, with the
- * approvals document off: the ask main holds for the Safe, shown in that
- * chrome (`sender`); anything else is refused. A fee above the threshold
- * takes two presses: the first is asked again, under a new ID
- * (FEE_CHECK_NEEDS_CONFIRMATION, `feeAskAgain`), and sends nothing.
- * Resolves the fee confirmation `execute` takes, `{ feeAskId }`.
- */
-function confirmFeeOnChrome(safeIndex, id, sender) {
-  const ask = asks.get(safeIndex);
-  const asker = askerOf(sender);
-  if (!ask || typeof id !== 'string' || ask.id !== id || asker === null || ask.asker !== asker) {
-    throw notShown();
-  }
-  if (ask.verdict?.above === true && ask.presses === 0) {
-    ask.presses = 1;
-    ask.id = crypto.randomUUID();
-    throw feeAsk(ask);
-  }
-  ask.approved = true;
-  return { feeAskId: ask.id };
 }
 
 /**
@@ -1067,8 +991,7 @@ async function finishExecuted(safeIndex, done) {
  * the board showed (required): another pending, or none named, is
  * SAFE_DISCARDED, with nothing sent. `feeConfirmation`: `{ feeAskId }`,
  * the user's confirmation of the ask main holds for that SafeTx
- * (`confirmOfferedFee` in the approvals document, `confirmFeeOnChrome` with
- * it off), taken as `safe.execute { fee_ack: true }` is sent (`takeAsk`);
+ * (`confirmOfferedFee` in the approvals document), taken as `safe.execute { fee_ack: true }` is sent (`takeAsk`);
  * any other is refused, nothing sent, and a token burnt. Without one, the
  * execution is a fresh one: the Safe's ask is dropped. `asker`: the
  * chrome that asks (its webContents), which a new ask is bound to; none
@@ -1335,7 +1258,6 @@ async function confirmAgain({ approvals, windowId, safeIndex, safeTxHash }) {
 /** Tests: nothing held. */
 function _reset() {
   prepared.clear();
-  awaiting.clear();
   boards.clear();
   asks.clear();
   unfinished.clear();
@@ -1345,13 +1267,11 @@ function _reset() {
 }
 
 module.exports = {
-  SAFE_TX_PREPARED,
   execIntentKey,
   approvalRecords,
   cachedState,
   MAX_FEE_ASKS,
   confirmOfferedFee,
-  confirmFeeOnChrome,
   confirmWalletSend,
   confirmAgain,
   discard,

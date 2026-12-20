@@ -1,6 +1,6 @@
 // The Safe signing boards in the approvals document, in real Electron on an
-// anvil Gnosis fork (freedom-core design 0011, step APS-3b), with
-// FREEDOM_APPROVALS_DOCUMENT=1: a page's Safe message and a page's Safe send
+// anvil Gnosis fork (freedom-core design 0011, step APS-3b): a page's Safe
+// message and a page's Safe send
 // each show their board in the window's panel, driven by main; the owner the
 // user picks there signs (here after the vault's unlock, asked in the panel
 // too); the chrome's decision is refused for both boards, and the chrome's
@@ -18,8 +18,6 @@ const { test, expect, safeE2eAvailable, VAULT_PASSWORD } = require('./safe-fixtu
 const { PAST_DELAY_MS, sleep, approvalsState, chromeWindowId, approvalsPage, reportCount, nextReport } = require('./approvals-fixtures');
 
 test.skip(!safeE2eAvailable(), 'anvil (foundry) or the Gnosis fork RPC not available — Safe E2E needs both');
-
-test.use({ approvalsDocument: true });
 
 const DAPP_URL = `bzz://${'e'.repeat(64)}/`;
 
@@ -44,7 +42,6 @@ test('a page\'s Safe message and Safe send: their boards in the panel, driven by
   test.setTimeout(360_000);
   const windowId = await chromeWindowId(electronApp);
   const docPage = await approvalsPage(electronApp);
-  expect(await win.evaluate(() => window.pagePrompts.approvalsDocument)).toBe(true);
   const heading = docPage.locator('#heading');
   const body = docPage.locator('#body');
 

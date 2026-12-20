@@ -54,6 +54,7 @@ process.env.FREEDOM_E2E_PROVIDER_IDENTITIES = JSON.stringify({
 
 const mockWorld = {};
 require('../../../../../../test/helpers/safe-core-world').mockSafeCoreModules(mockWorld);
+const { approvingPanel } = require('../../../../../../test/helpers/approving-wallet-approvals');
 
 const fs = require('fs');
 const { spawnSync } = require('child_process');
@@ -280,14 +281,9 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
     // Locked: no vault owner signs as it is proposed, so the Ledger signs first.
     await vaultBackend.lock();
     const request = { tx: { to: recipient, value, data: '0x' }, chainId: 100 };
-    const first = await transactions.confirmSafeSend({ sender: null, safeIndex: safe.index, request, approvals: null });
-    expect(first).toMatchObject({ code: 'SAFE_TX_PREPARED', prepared: { nonce: 0 } });
-    const { token } = await transactions.confirmSafeSend({
-      sender: null,
-      safeIndex: safe.index,
-      request: { ...request, prepared: first.prepared.id },
-      approvals: null,
-    });
+    const panel = approvingPanel();
+    const { token } = await transactions.confirmSafeSend({ sender: null, safeIndex: safe.index, request, approvals: panel });
+    expect(panel.asked.map((asked) => asked.payload.safeTx.nonce)).toEqual([0]);
     const proposed = await transactions.proposeSafeSend({
       safeIndex: safe.index,
       tx: request.tx,
@@ -380,13 +376,8 @@ describeFork('a Safe on forked Gnosis through the real freedom-cored', () => {
       const recipient = Wallet.createRandom().address;
       const value = parseEther('0.4').toString();
       const request = { tx: { to: recipient, value, data: '0x' }, chainId: 100 };
-      const first = await transactions.confirmSafeSend({ sender: null, safeIndex: phoneSafe.index, request, approvals: null });
-      const { token } = await transactions.confirmSafeSend({
-        sender: null,
-        safeIndex: phoneSafe.index,
-        request: { ...request, prepared: first.prepared.id },
-        approvals: null,
-      });
+      const panel = approvingPanel();
+      const { token } = await transactions.confirmSafeSend({ sender: null, safeIndex: phoneSafe.index, request, approvals: panel });
       // Unlocked: the vault owner signs as it is proposed.
       const proposed = await transactions.proposeSafeSend({
         safeIndex: phoneSafe.index,

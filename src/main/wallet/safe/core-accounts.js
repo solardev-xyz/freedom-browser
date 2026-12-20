@@ -33,18 +33,14 @@
  *     (FEE_CHECK_NEEDS_CONFIRMATION with `feeAskId`, the ID of the ask main
  *     holds), and its confirmation returns that ID: main takes it only for
  *     the ask it holds for that Safe, from the chrome it was shown in.
- *     - With the approvals document on, the confirmed ask is then asked in
- *       the document's `wallet.executor_send` panel of that window
+ *     - The confirmed ask is then asked in the approvals document's
+ *       `wallet.executor_send` panel of that window
  *       (wallet-approvals.js `confirmCoreFee`), twice for a fee above the
  *       threshold, and on its approval `safe.deploy { fee_ack: true }`
  *       mints the token for exactly the offered transaction; a fee that
  *       changed by then is asked in the panel again. A held deployment's
  *       speed-up (below) has no card: its fee goes to the panel at once,
  *       and an ask ID counts for nothing.
- *     - With the document off (a development build's
- *       FREEDOM_APPROVALS_DOCUMENT=0), the card's confirmation is the
- *       user's, twice for a fee above the threshold (the first press is
- *       asked again under a new ID), before `safe.deploy { fee_ack: true }`.
  *     Main holds one ask per Safe, so another activation of it (another
  *     window's included) leaves an earlier ID confirming nothing, and an ID
  *     is spent once taken; it counts the asks across the round trips
@@ -112,7 +108,7 @@ const SEND_KIND = 'executor-send';
 const MAX_FEE_ASKS = 3;
 
 // The fee ask main holds for each Safe, by its index: `{ id, asker, verdict,
-// executor, presses, count }` (`holdAsk`). One per Safe: a newer ask, or a
+// executor, count }` (`holdAsk`). One per Safe: a newer ask, or a
 // new activation, replaces it, and its ID then confirms nothing.
 const asks = new Map();
 
@@ -130,7 +126,7 @@ function signing() {
   return require('../signing-confirmation');
 }
 
-/** The approvals document's wallet prompts, or null while it is off. */
+/** The approvals document's wallet prompts. */
 function walletApprovals() {
   return require('../../approvals/wallet-approvals').getWalletApprovals();
 }
@@ -271,48 +267,32 @@ function holdAsk(index, verdict, sender, record) {
     asker: askerOf(sender),
     verdict,
     executor: pickDefaultExecutor(record.owners),
-    presses: 0,
     count,
   };
   asks.set(index, ask);
   return ask;
 }
 
-/** The card's ask: the verdict, the ask's ID, and whether it asks again (document off, above the threshold). */
+/** The card's ask: the verdict and the ask's ID. */
 function cardAsk(ask) {
   const { FEE_CHECK_NEEDS_CONFIRMATION, feeCheckError } = require('../fee-check');
-  return Object.assign(feeCheckError(FEE_CHECK_NEEDS_CONFIRMATION, ask.verdict), {
-    feeAskId: ask.id,
-    feeAskAgain: ask.presses > 0,
-  });
+  return Object.assign(feeCheckError(FEE_CHECK_NEEDS_CONFIRMATION, ask.verdict), { feeAskId: ask.id });
 }
 
 /**
  * The card's confirmation of ask `id` for Safe `index`: the ask main holds
- * for the Safe, shown in the same chrome; anything else is refused. Its ID
- * is spent. With the approvals document off (`panel` false) the card's
- * press is the user's confirmation: a fee above the threshold takes two
- * presses, the first asked again under a new ID, and the ask is then the
- * one the fee_ack confirms. With the document on (`panel`), the panel asks
- * next (`askInPanel`, twice above the threshold): the ask is held under a
- * new ID the card never sees, so a press again confirms nothing.
+ * for the Safe, shown in the same chrome; anything else is refused. The
+ * panel asks next (`askInPanel`, twice above the threshold): the ask is
+ * held under a new ID the card never sees, so a press again confirms
+ * nothing.
  */
-function confirmedAsk(index, id, sender, { panel = false } = {}) {
+function confirmedAsk(index, id, sender) {
   const ask = asks.get(index);
   const asker = askerOf(sender);
   if (!ask || typeof id !== 'string' || ask.id !== id || asker === null || ask.asker !== asker) {
     throw notShown();
   }
-  if (panel) {
-    ask.id = crypto.randomUUID();
-    return ask;
-  }
-  if (ask.verdict?.above === true && ask.presses === 0) {
-    ask.presses = 1;
-    ask.id = crypto.randomUUID();
-    throw cardAsk(ask);
-  }
-  ask.id = null;
+  ask.id = crypto.randomUUID();
   return ask;
 }
 
@@ -352,9 +332,8 @@ async function askInPanel(index, record, ask, { approvals, sender, deploy }) {
  * @param {number} index - Wallet index of the Safe record
  * @param {object} [options]
  * @param {string} [options.feeAskId] - The card's confirmation of the ask
- *   it showed (`confirmedAsk`): with the approvals document on, asked next
- *   in the panel; ignored for a speed-up while the document is on, whose
- *   fee the panel asks at once
+ *   it showed (`confirmedAsk`), asked next in the panel; ignored for a
+ *   speed-up, whose fee the panel asks at once
  * @param {object} [options.sender] - The asking chrome's webContents: its
  *   approvals document asks about a fee, and an ask is bound to it
  * @param {object} [options.feeConfirmation] - A chrome's token for the
@@ -381,18 +360,15 @@ async function activateSafe(
   const deploy = (feeAck) =>
     vault().safe.deploy(feeAck ? { safe: index, fee_ack: true } : { safe: index });
 
-  // The card shows an activation's first fee ask, with the document on as
-  // with it off; a speed-up's, with the document on, goes to the
+  // The card shows an activation's first fee ask; a speed-up's goes to the
   // panel at once (the held-payments list has no card to show it).
-  const cardFirst = !approvals || toSpeedUp === null;
+  const cardFirst = toSpeedUp === null;
   // The fee the user confirmed, which the send must then be.
   let shown = null;
   let answer;
   if (feeAskId !== null && cardFirst) {
-    shown = confirmedAsk(index, feeAskId, sender, { panel: Boolean(approvals) });
-    answer = approvals
-      ? await askInPanel(index, record, shown, { approvals, sender, deploy })
-      : await deploy(true);
+    shown = confirmedAsk(index, feeAskId, sender);
+    answer = await askInPanel(index, record, shown, { approvals, sender, deploy });
   } else {
     // A new activation: its own asks, and no earlier ask confirms anything.
     asks.delete(index);
@@ -412,7 +388,7 @@ async function activateSafe(
     const ask = holdAsk(index, answer.fee_check, sender, record);
     // The card's, unless the user confirmed one there already and the
     // panel asks from then on (a fee that changed since).
-    if (!approvals || (cardFirst && shown === null)) throw cardAsk(ask);
+    if (cardFirst && shown === null) throw cardAsk(ask);
     shown = ask;
     answer = await askInPanel(index, record, ask, { approvals, sender, deploy });
   }

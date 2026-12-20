@@ -257,12 +257,7 @@ const test = base.extend({
     }
   },
 
-  // The approvals document (freedom-core design 0011): on by default, so
-  // the Safe boards and every approval show in the window's panel; false
-  // runs the rollback, the chrome's own screens (FREEDOM_APPROVALS_DOCUMENT=0).
-  approvalsDocument: [true, { option: true }],
-
-  electronApp: async ({ anvil, diagnostics, approvalsDocument }, use) => {
+  electronApp: async ({ anvil, diagnostics }, use) => {
     // /tmp, not os.tmpdir() — see remote-signing-fixtures for why.
     const tmpRoot = fs.mkdtempSync('/tmp/f-safe-');
     const userDataDir = path.join(tmpRoot, 'userData');
@@ -378,7 +373,6 @@ const test = base.extend({
         FREEDOM_TEST_HIDE_WINDOW: '0',
         ELECTRON_DISABLE_SECURITY_WARNINGS: 'true',
         LANG: 'en_US.UTF-8',
-        FREEDOM_APPROVALS_DOCUMENT: approvalsDocument ? '1' : '0',
       },
       timeout: 20_000,
     });

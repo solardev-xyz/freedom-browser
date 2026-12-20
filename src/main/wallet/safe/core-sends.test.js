@@ -18,15 +18,13 @@
  *   core's `executor-send` token, journaled under `execIntentKey` (the real
  *   transaction service, over a simulated intent journal) and broadcast,
  *   then `safe.executed`; the executor's fee the core's check stops is
- *   shown in the approvals document with the core's verdict (or on the
- *   chrome's board with it off, twice above the threshold) and confirmed
+ *   shown in the approvals document with the core's verdict and confirmed
  *   by the single-use ask main holds for it, bound to the SafeTx and the
  *   window that asked (`fee_ack`), never minted; a superseded SafeTx is told,
  *   nothing signed; a failed signature or broadcast leaves it for "Try
  *   again", which sends the held execution's bytes again;
  * - the approval records (PR 6, approval-records.js): recorded at the
- *   decision only (the approvals document's, or the chrome's confirmation
- *   with it off), before the mint, and only when ethers' hash of the
+ *   decision only (the approvals document's), before the mint, and only when ethers' hash of the
  *   prepared fields is the core's `safe_tx_hash` (refused otherwise,
  *   nothing asked or minted); dropped on a failed mint or propose, before
  *   `safe.discard`, on a superseded SafeTx and before `safe.executed`;
@@ -331,11 +329,8 @@ function panel(decisions = []) {
 const CHROME = { id: 501 };
 const confirm = (approvals, request = REQUEST) =>
   transactions.confirmSafeSend({ sender: CHROME, safeIndex: 5, request, approvals });
-/** With the approvals document off: prepared, its nonce confirmed on the chrome, minted. */
-async function confirmOnChrome(request = REQUEST) {
-  const asked = await confirm(null, request);
-  return confirm(null, { ...request, prepared: asked.prepared.id });
-}
+/** Prepared, approved in the window's panel, minted. */
+const confirmInPanel = (request = REQUEST) => confirm(panel().approvals, request);
 const propose = (token, overrides = {}) =>
   transactions.proposeSafeSend({ safeIndex: 5, tx: REQUEST.tx, chainId: 100, display: DISPLAY, authorization: { confirmation: token }, ...overrides });
 
@@ -431,44 +426,6 @@ describe("the wallet's own send: prepared, approved, minted, proposed", () => {
     safeApprovals.reserveSend(5).release();
   });
 
-  test("the approvals document off: the prepared SafeTx's nonce goes to the chrome first, and only its confirmation mints", async () => {
-    await setup();
-    // What the chrome is given to show: "Safe transaction #7", nothing minted.
-    const asked = await confirm(null);
-    expect(asked).toEqual({
-      approved: false,
-      code: 'SAFE_TX_PREPARED',
-      error: 'Confirm Safe transaction #7',
-      prepared: { id: expect.stringMatching(/^[0-9a-f]{32}$/), nonce: 7 },
-    });
-    expect(methods()).toEqual(['safe.prepare']);
-    // Confirmed with its id: minted for exactly that SafeTx, not prepared again.
-    const confirmed = await confirm(null, { ...REQUEST, prepared: asked.prepared.id });
-    expect(confirmed).toMatchObject({ approved: true, token: 'token-1' });
-    expect(methods()).toEqual(['safe.prepare', 'approval.issue']);
-    expect(fake.sent('approval.issue')[0].params.payload.safe_tx.nonce).toBe(7);
-    await propose(confirmed.token);
-    expect(methods()).toEqual(['safe.prepare', 'approval.issue', 'safe.propose']);
-    // An id is confirmed once.
-    await expect(confirm(null, { ...REQUEST, prepared: asked.prepared.id })).rejects.toMatchObject({
-      code: 'SIGNING_NOT_CONFIRMED',
-    });
-  });
-
-  test("the approvals document off: an id for another call, another Safe or none known mints nothing", async () => {
-    await setup();
-    const first = await confirm(null);
-    await expect(
-      confirm(null, { tx: { ...REQUEST.tx, value: '1001' }, chainId: 100, prepared: first.prepared.id })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED', message: 'Signing was not confirmed: request differs from what was confirmed' });
-    const second = await confirm(null);
-    await expect(
-      transactions.confirmSafeSend({ sender: CHROME, safeIndex: 6, request: { ...REQUEST, prepared: second.prepared.id }, approvals: null })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    await expect(confirm(null, { ...REQUEST, prepared: 'f'.repeat(32) })).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    expect(methods()).toEqual(['safe.prepare', 'safe.prepare']);
-  });
-
   test('a rejection mints nothing, and holds no SafeTx', async () => {
     await setup();
     const { approvals } = panel([{ approve: false, choices: {} }]);
@@ -517,7 +474,7 @@ describe("the wallet's own send: prepared, approved, minted, proposed", () => {
       ['the chrome\'s auto-approve claim', (t) => propose(t, { authorization: { confirmation: t, autoApprove: true } }), "main reads a page's rules itself"],
     ])('%s', async (name, run, reason) => {
       await setup();
-      const { token } = await confirmOnChrome();
+      const { token } = await confirmInPanel();
       await expect(run(token)).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED', message: `Signing was not confirmed: ${reason}` });
       expect(methods()).not.toContain('safe.propose');
       if (reason === 'no confirmation token') return;
@@ -534,7 +491,7 @@ describe("the wallet's own send: prepared, approved, minted, proposed", () => {
     await setup({ 'safe.propose': refusal('SAFE_PENDING_EXISTS', 'A transaction is already waiting for signatures') });
     const dropped = jest.spyOn(coreSends.approvalRecords, 'dropped');
     const decided = jest.spyOn(coreSends.approvalRecords, 'decided');
-    const { token } = await confirmOnChrome();
+    const { token } = await confirmInPanel();
     expect(decided).toHaveBeenCalledWith(5, { chainId: 100, safeTx: SAFE_TX, safeTxHash: SAFE_TX_HASH });
     await expect(propose(token)).rejects.toMatchObject({ code: 'SAFE_PENDING_EXISTS' });
     expect(dropped).toHaveBeenCalledWith(5, SAFE_TX_HASH, 'propose_failed');
@@ -546,7 +503,7 @@ describe("the wallet's own send: prepared, approved, minted, proposed", () => {
 
   test("a Safe being deleted: refused before the core is asked, the token burnt", async () => {
     await setup();
-    const { token } = await confirmOnChrome();
+    const { token } = await confirmInPanel();
     const deletion = safeApprovals.beginDeletion(5);
     await expect(propose(token)).rejects.toMatchObject({ code: 'SAFE_BUSY' });
     deletion.release();
@@ -916,11 +873,12 @@ describe('the execution: safe.execute (PR 4b)', () => {
     dropped.mockRestore();
   });
 
-  // The approvals document's panel (`panel`), and the chrome's board with
-  // the document off: its execution through wallet:safe-execute's route.
+  // The approvals document's panel (`panel`), approving unless a test gives
+  // its own, and the chrome's board: its execution through
+  // wallet:safe-execute's route.
   const WINDOW_A = { id: 501 };
   const WINDOW_B = { id: 502 };
-  const chromeExecute = (sender, feeConfirmation = null, approvals = null) =>
+  const chromeExecute = (sender, feeConfirmation = null, approvals = panel().approvals) =>
     transactions.executeChromeSafeSend({ sender, safeIndex: 5, safeTxHash: SAFE_TX_HASH, feeConfirmation, approvals });
   // A fee the core's check stops without being above the threshold: one press.
   const ONE_SOURCE = Object.freeze({ ...VERDICT, ratio: '1', above: false, oneEndpoint: true, askAgain: false });
@@ -935,7 +893,6 @@ describe('the execution: safe.execute (PR 4b)', () => {
     expect(error).toMatchObject({ code: 'FEE_CHECK_NEEDS_CONFIRMATION', feeCheck: VERDICT });
     expect(error.offer).toEqual({
       feeAskId: expect.any(String),
-      feeAskAgain: false,
       safeIndex: 5,
       executorIndex: 0,
       chainId: 100,
@@ -991,7 +948,7 @@ describe('the execution: safe.execute (PR 4b)', () => {
       code: 'USER_REJECTED',
     });
     expect(steps()).toEqual(['safe.pending', 'safe.execute']);
-    // The chrome's confirmation with the document on is asked there: declined, nothing sent.
+    // The chrome's confirmation is asked in the panel: declined, nothing sent.
     const chromeAsk = await failure(() => chromeExecute(WINDOW_A, null, panel().approvals));
     await expect(
       chromeExecute(WINDOW_A, { feeAskId: chromeAsk.offer.feeAskId }, panel([{ approve: false, choices: {} }]).approvals)
@@ -1008,7 +965,7 @@ describe('the execution: safe.execute (PR 4b)', () => {
     expect(fake.sent('sign.transaction')).toEqual([]);
   });
 
-  test('with the document off, another window can\'t confirm the fee one window was shown', async () => {
+  test('another window can\'t confirm the fee one window was shown', async () => {
     await setup({
       'safe.pending': { states: [READY] },
       'safe.execute': (message) => (message.params.fee_ack === true ? prepared() : { fee_check: ONE_SOURCE }),
@@ -1019,7 +976,8 @@ describe('the execution: safe.execute (PR 4b)', () => {
     await expect(chromeExecute(WINDOW_B, { feeAck: true })).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
     expect(acked()).toBe(0);
     expect(fake.sent('safe.execute')).toHaveLength(1);
-    // A's own confirmation of what A was shown: one press, fee_ack, executed.
+    // A's own confirmation of what A was shown: asked once in A's panel,
+    // fee_ack, executed.
     expect((await chromeExecute(WINDOW_A, { feeAskId: offer.feeAskId })).status).toBe('executed');
     expect(acked()).toBe(1);
   });
@@ -1035,7 +993,7 @@ describe('the execution: safe.execute (PR 4b)', () => {
     const first = await failure(execute);
     const approvedO1 = await coreSends.confirmOfferedFee({ approvals: panel().approvals, windowId: 1, safeIndex: 5, askId: first.offer.feeAskId });
     expect(approvedO1.approved).toBe(true);
-    // Before A's execution, B's (another window, the document on) replaces the core's offer with O2.
+    // Before A's execution, B's (another window) replaces the core's offer with O2.
     next = O2;
     const second = await failure(() => chromeExecute(WINDOW_B, null, panel().approvals));
     expect(second.feeCheck).toEqual(O2);
@@ -1060,24 +1018,6 @@ describe('the execution: safe.execute (PR 4b)', () => {
       code: 'SIGNING_NOT_CONFIRMED',
     });
     expect(acked()).toBe(0);
-  });
-
-  test('with the document off, a fee above the threshold takes two presses: the first is asked again under a new ID, sending nothing', async () => {
-    await setup({
-      'safe.pending': { states: [READY] },
-      'safe.execute': (message) => (message.params.fee_ack === true ? prepared() : { fee_check: VERDICT }),
-    });
-    const { offer } = await failure(() => chromeExecute(WINDOW_A));
-    const again = await failure(() => chromeExecute(WINDOW_A, { feeAskId: offer.feeAskId }));
-    expect(again).toMatchObject({ code: 'FEE_CHECK_NEEDS_CONFIRMATION', feeCheck: VERDICT });
-    expect(again.offer).toMatchObject({ feeAskAgain: true, safeIndex: 5 });
-    expect(again.offer.feeAskId).not.toBe(offer.feeAskId);
-    expect(fake.sent('safe.execute')).toHaveLength(1);
-    // The first press's ID confirms nothing now; the second press's does.
-    await expect(chromeExecute(WINDOW_A, { feeAskId: offer.feeAskId })).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    expect(acked()).toBe(0);
-    expect((await chromeExecute(WINDOW_A, { feeAskId: again.offer.feeAskId })).status).toBe('executed');
-    expect(acked()).toBe(1);
   });
 
   test("the SafeTx's asks are counted across round trips: past three, the execution stops and the last ID is dead", async () => {
@@ -1434,7 +1374,7 @@ describe('an entry from an older version, and a changed setup (PR 9)', () => {
     ['nonce_behind', 'SAFE_NONCE_BEHIND'],
   ])("a proposal the core refuses %s: the wallet's text", async (named, code) => {
     await setup({ 'safe.propose': refusal(named, "the core's own text") });
-    const { token } = await confirmOnChrome();
+    const { token } = await confirmInPanel();
     await expect(propose(token)).rejects.toMatchObject({ code, message: PLAIN_TEXTS[code] });
   });
 });
@@ -1490,23 +1430,6 @@ describe('the approval records (PR 6): recorded at the decision, dropped at each
     expect(records.recordFor(5)).toBeNull();
   });
 
-  test("the approvals document off: nothing at the chrome's first answer (the nonce shown), the record at its confirmation", async () => {
-    await setup();
-    const asked = await confirm(null);
-    expect(asked.code).toBe('SAFE_TX_PREPARED');
-    expect(records.recordFor(5)).toBeNull();
-    await confirm(null, { ...REQUEST, prepared: asked.prepared.id });
-    boundToItsSafeTxOnly();
-
-    // A confirmation main refuses records nothing.
-    records._reset();
-    const again = await confirm(null);
-    await expect(
-      confirm(null, { tx: { ...REQUEST.tx, value: '1001' }, chainId: 100, prepared: again.prepared.id })
-    ).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
-    expect(records.recordFor(5)).toBeNull();
-  });
-
   test.each([
     ['another hash', OTHER_HASH],
     ["the SafeTx's at another nonce", hashOf({ ...SAFE_TX, nonce: 8 })],
@@ -1557,7 +1480,7 @@ describe('the approval records (PR 6): recorded at the decision, dropped at each
     await setup({
       'safe.propose': () => (refuse ? refusal('SAFE_PENDING_EXISTS', 'A transaction is already waiting for signatures') : BOARD),
     });
-    const first = await confirmOnChrome();
+    const first = await confirmInPanel();
     expect(records.recordFor(5)).toEqual(RECORD);
     await expect(propose(first.token)).rejects.toMatchObject({ code: 'SAFE_PENDING_EXISTS' });
     expect(records.recordFor(5)).toBeNull();
@@ -1565,19 +1488,19 @@ describe('the approval records (PR 6): recorded at the decision, dropped at each
 
     // Main's own refusals, before the core is asked: another call, the Safe
     // being deleted.
-    const second = await confirmOnChrome();
+    const second = await confirmInPanel();
     await expect(propose(second.token, { tx: { ...REQUEST.tx, value: '1001' } })).rejects.toMatchObject({
       code: 'SIGNING_NOT_CONFIRMED',
     });
     expect(records.recordFor(5)).toBeNull();
-    const third = await confirmOnChrome();
+    const third = await confirmInPanel();
     const deletion = safeApprovals.beginDeletion(5);
     await expect(propose(third.token)).rejects.toMatchObject({ code: 'SAFE_BUSY' });
     deletion.release();
     expect(records.recordFor(5)).toBeNull();
 
     // A token main holds no SafeTx for names none: the decided one's record stays.
-    const fourth = await confirmOnChrome();
+    const fourth = await confirmInPanel();
     await expect(propose('token-unknown')).rejects.toMatchObject({ code: 'SIGNING_NOT_CONFIRMED' });
     expect(records.recordFor(5)).toEqual(RECORD);
     await propose(fourth.token);
@@ -1661,7 +1584,7 @@ describe('the approval records (PR 6): recorded at the decision, dropped at each
       await proposed();
       await transactions.signSafePending(5, undefined, { safeTxHash: SAFE_TX_HASH });
       await transactions.cancelSafeSend(5, { safeTxHash: SAFE_TX_HASH });
-      await confirmOnChrome();
+      await confirmInPanel();
       expect(watch.writes()).toEqual([]);
 
       await proposed();
@@ -1760,14 +1683,6 @@ describe('the approval records (PR 6): recorded at the decision, dropped at each
       for (const other of OTHERS) expect(binds(other)).toBe(false);
     });
 
-    test("the core killed between the chrome's two answers (the document off): nothing recorded", async () => {
-      await setup();
-      const asked = await confirm(null);
-      expect(asked.code).toBe('SAFE_TX_PREPARED');
-      fake.kill('SIGKILL');
-      await arrived();
-      expect(records.recordFor(5)).toBeNull();
-    });
   });
 
   describe('a downgrade (the scripted core)', () => {

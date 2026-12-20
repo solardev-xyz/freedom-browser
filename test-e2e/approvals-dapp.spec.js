@@ -1,5 +1,5 @@
 // dApp prompts in the approvals document, in real Electron (freedom-core
-// design 0011, step APS-2), with FREEDOM_APPROVALS_DOCUMENT=1: every page
+// design 0011, step APS-2): every page
 // prompt shows in the window's panel from its kind's template, the chrome
 // shows only the badges and the count, and the page makes room for the
 // panel beside the content.
@@ -78,8 +78,8 @@ test('a background tab\'s prompt waits, switching hides and shows it in the pane
   await routeTestPrompts(electronApp);
   const windowId = await chromeWindowId(electronApp);
   const docPage = await approvalsPage(electronApp);
-  // The chrome knows the panel is on, and no room is taken yet.
-  expect(await win.evaluate(() => window.pagePrompts.approvalsDocument)).toBe(true);
+  // The chrome has no switch for the panel, and no room is taken yet.
+  expect(await win.evaluate(() => 'approvalsDocument' in window.pagePrompts)).toBe(false);
   await expect(space(win)).not.toHaveClass(/open/);
 
   const guestA = await openTab(electronApp, win, `${A}/`);
