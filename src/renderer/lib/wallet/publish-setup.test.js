@@ -248,6 +248,20 @@ describe('the pay step offers a payment only while the wallet is short now', () 
   });
 });
 
+describe('while the approvals panel asks (Codex on #1565)', () => {
+  test('the sidebar is held beside the panel, so Cancel stays in reach; released after', async () => {
+    const state = payState();
+    state.operation = { ...state.operation, id: 3, phase: 'approving' };
+    const ctx = await load({ state });
+    const held = await import('./sidebar-hold.js');
+    await ctx.mod.openPublishSetup();
+    expect(ctx.visible('publish-executing-cancel')).toBe(true);
+    expect(held.isSidebarHeld()).toBe(true);
+    ctx.mod.closePublishSetup();
+    expect(held.isSidebarHeld()).toBe(false);
+  });
+});
+
 describe('paying from the Freedom wallet', () => {
   async function openPay(options) {
     const ctx = await load({ state: payState(), ...options });

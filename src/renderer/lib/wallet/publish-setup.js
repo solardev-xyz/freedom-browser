@@ -16,6 +16,7 @@
 import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openSend } from './send.js';
+import { holdSidebar, releaseSidebar } from './sidebar-hold.js';
 import { generateThemedQr } from './receive.js';
 import { openStampManager } from './stamp-manager.js';
 import { GNOSIS_CHAIN_ID, XDAI_TOKEN_KEY } from './funding-actions.js';
@@ -77,6 +78,8 @@ let executingView;
 let executingTitle;
 let executingText;
 let executingCancelBtn;
+// The sidebar hold this screen takes while the approvals panel asks.
+const APPROVING_HOLD = Object.freeze({ screen: 'publish-setup' });
 let doneView;
 let doneText;
 let doneManageBtn;
@@ -296,6 +299,8 @@ export async function openPublishSetup({
 
 export function closePublishSetup() {
   if (isOpen) void window.publishSetup?.watch('publish-setup', false);
+  // Leaving the screen gives the sidebar back to the panel's layout.
+  releaseSidebar(APPROVING_HOLD);
   // A result the user has seen is over once they leave it: dismiss it, or
   // the next visit (Buy More Storage, a site's request) opens on it. Only for
   // this window: main keeps it while another window's screen shows it.
@@ -415,7 +420,12 @@ function render() {
     if (executingTitle) executingTitle.textContent = copy.title;
     if (executingText) executingText.textContent = copy.text;
   }
-  show(executingCancelBtn, view === 'executing' && op?.phase === 'approving');
+  const asking = view === 'executing' && op?.phase === 'approving';
+  show(executingCancelBtn, asking);
+  // While the panel asks, it shows beside the sidebar rather than over it,
+  // so Cancel stays in reach even when another prompt is in front there.
+  if (asking) holdSidebar(APPROVING_HOLD);
+  else releaseSidebar(APPROVING_HOLD);
   if (view === 'done' && doneText) doneText.textContent = describeDone(op);
   if (view === 'failed') {
     const uncertain = op.uncertain === true;
