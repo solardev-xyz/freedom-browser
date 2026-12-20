@@ -1525,6 +1525,34 @@
   });
 
 
+  // --- A standing permission for the Swarm node's chequebook: a cap on Ant's
+  // own refills (refill-cap.js), or paying peers from it again
+  // (browsing-credit-service.js). Main's values.
+
+  const walletSwarmCredit = Object.freeze({
+    schema: record({
+      action: oneOf('refill-cap', 'pay-peers'),
+      capPlur: nullable(decimal()),
+      windowSeconds: nullable(integer({ min: 1 })),
+      wallet: nullable(text(42, { pattern: ADDRESS })),
+    }),
+    heading: (view) => (view.action === 'refill-cap' ? 'Automatic Refills' : 'Pay Peers'),
+    approve: (view) => (view.action === 'refill-cap' ? 'Allow' : 'Turn on'),
+    render(view, ui, body) {
+      if (view.action === 'refill-cap' && view.capPlur !== null && view.windowSeconds !== null) {
+        body.append(
+          ui.note("Your Swarm node may move xBZZ from its wallet into its chequebook on its own when the chequebook runs low."),
+          ui.own('Up to', `${xbzz(view.capPlur)} every ${durationText(view.windowSeconds)}`)
+        );
+      } else {
+        body.append(ui.note("Your Swarm node pays other nodes for faster downloads and for uploads from its chequebook's deposit."));
+      }
+      if (view.wallet !== null) body.append(ui.own('Paid from', `Your Swarm node's wallet  ${view.wallet}`));
+      return { choices: noChoices };
+    },
+  });
+
+
   // --- The Safe signing boards (APS-3b): main's view of a board -------------
 
   const BOARD_ACCOUNT = record({ index: integer({ min: 0 }), name: text(256), address: nullable(text(42, { pattern: ADDRESS })) });
@@ -1774,6 +1802,7 @@
     'wallet.x402_payment': walletX402Payment,
     'wallet.sign_in': walletSignIn,
     'wallet.swarm_storage': walletSwarmStorage,
+    'wallet.swarm_credit': walletSwarmCredit,
     // The Safe signing boards (APS-3b), and the vault unlock a wallet board's
     // step asks for.
     'eth.safe_message': ethSafeMessage,

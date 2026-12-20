@@ -173,6 +173,7 @@ const WALLET_PROMPT_KINDS = new Set([
   'wallet.x402_payment',
   'wallet.sign_in',
   'wallet.swarm_storage',
+  'wallet.swarm_credit',
 ]);
 // What a wallet prompt shows where a page's shows its site.
 const WALLET_SITE = Object.freeze({ key: 'freedom:wallet', label: 'Your wallet' });

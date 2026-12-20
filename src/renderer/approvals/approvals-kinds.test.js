@@ -365,6 +365,7 @@ describe('every view main builds fits its kind\'s schema', () => {
         'wallet.x402_payment',
         'wallet.sign_in',
         'wallet.swarm_storage',
+        'wallet.swarm_credit',
       ].sort()
     );
   });
@@ -1144,6 +1145,18 @@ describe('the wallet\'s own kinds', () => {
     ]) {
       expect(checkMessage(message('wallet.swarm_storage', off)).valid).toBe(false);
     }
+  });
+
+  test("a standing permission for the node's chequebook: a refill cap, or paying peers again", () => {
+    const capView = { action: 'refill-cap', capPlur: '100000000000000', windowSeconds: 604800, wallet: OTHER };
+    expect(checkMessage(message('wallet.swarm_credit', capView)).valid).toBe(true);
+    const cap = render('wallet.swarm_credit', capView);
+    expect([cap.heading, cap.approve]).toEqual(['Automatic Refills', 'Allow']);
+    expect(cap.body.textContent).toContain('0.01 xBZZ every 7 days');
+    expect(cap.body.textContent).toContain(OTHER);
+    const peers = render('wallet.swarm_credit', { action: 'pay-peers', capPlur: null, windowSeconds: null, wallet: null });
+    expect([peers.heading, peers.approve]).toEqual(['Pay Peers', 'Turn on']);
+    expect(checkMessage(message('wallet.swarm_credit', { ...capView, action: 'spend' })).valid).toBe(false);
   });
 
   test('a token transfer is read from the data; an account not in the wallet says so; a device says where to confirm', () => {

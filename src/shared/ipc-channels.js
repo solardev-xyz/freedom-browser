@@ -549,6 +549,7 @@ module.exports = {
   SWARM_SETUP_CANCEL: 'swarm:setup-cancel',
   SWARM_SETUP_TRACK_FUNDING_TX: 'swarm:setup-track-funding-tx',
   SWARM_SETUP_RESTART_NODE: 'swarm:setup-restart-node',
+  SWARM_CREDIT_SET_REFILL_CAP: 'swarm:credit-set-refill-cap',
 
   // The node's chequebook as browsing credit, and its swap-enable switch
   // (src/main/swarm/browsing-credit-service.js, #488). Chrome only.

@@ -276,6 +276,8 @@ function makeService(overrides = {}) {
       return intervals.length;
     }),
     clearIntervalFn: jest.fn(),
+    // The approvals panel: approves turning payments back on unless a test says otherwise.
+    confirmPayPeers: overrides.confirmPayPeers ?? jest.fn(async () => ({ approved: true })),
   };
   const svc = createBrowsingCreditService(deps);
   return {
@@ -458,6 +460,23 @@ describe('createBrowsingCreditService', () => {
       });
 
       expect((await ctx.svc.setSwapEnable(true)).state).toMatchObject({ swapEnable: true, paying: true });
+      expect(ctx.swap()).toBe(true);
+    });
+
+    test('turning it back on asks the approvals panel of the window that asked; rejected, nothing changes', async () => {
+      const confirmPayPeers = jest.fn(async () => ({ approved: false, code: 'USER_REJECTED' }));
+      const ctx = makeService({ confirmPayPeers });
+      await ctx.svc.setSwapEnable(false);
+      // Turning it off asked nothing.
+      expect(confirmPayPeers).not.toHaveBeenCalled();
+      ctx.api.setSwapEnabled.mockClear();
+      const sender = { id: 501 };
+      expect(await ctx.svc.setSwapEnable(true, { sender })).toEqual({ ok: false, error: null });
+      expect(confirmPayPeers).toHaveBeenCalledWith({ sender });
+      expect(ctx.api.setSwapEnabled).not.toHaveBeenCalled();
+      expect(ctx.swap()).toBe(false);
+      confirmPayPeers.mockResolvedValue({ approved: true });
+      expect((await ctx.svc.setSwapEnable(true, { sender })).ok).toBe(true);
       expect(ctx.swap()).toBe(true);
     });
 

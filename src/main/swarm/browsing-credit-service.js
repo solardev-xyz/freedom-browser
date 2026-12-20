@@ -297,6 +297,11 @@ function createBrowsingCreditService({
   now = () => Date.now(),
   setIntervalFn = setInterval,
   clearIntervalFn = clearInterval,
+  // Turning payments to peers back on asks the approvals panel of the
+  // window that asked (wallet-approvals.js `confirmCredit`), so an opt-out
+  // holds against the chrome; turning them off asks nothing.
+  confirmPayPeers = (request) =>
+    require('../approvals/wallet-approvals').getWalletApprovals().confirmCredit({ ...request, action: 'pay-peers' }),
 }) {
   let chequebook = null; // { at, address, totalPlur, availablePlur, availableExact } | { at, address: null }
   let settlementsAt = 0;
@@ -487,13 +492,25 @@ function createBrowsingCreditService({
   /**
    * Flip `swap-enable`: live on the running node, and in the setting that
    * ant-manager writes into config.yaml, so the next start matches. With the
-   * node stopped only the setting changes.
+   * node stopped only the setting changes. Turning it on from off asks the
+   * approvals panel of chrome `sender`'s window first.
    */
-  async function setSwapEnable(enabled) {
+  async function setSwapEnable(enabled, { sender = null } = {}) {
     if (typeof enabled !== 'boolean') return { ok: false, error: 'Invalid setting.' };
     if (toggle.inProgress) return { ok: false, error: 'The switch is already changing.' };
     if (!isManaged()) {
       return { ok: false, error: 'Freedom does not manage this Swarm node.' };
+    }
+    if (enabled && isSwapEnabled() === false) {
+      let answer = null;
+      try {
+        answer = await confirmPayPeers({ sender });
+      } catch (err) {
+        log.warn(`[BrowsingCredit] could not ask to pay peers again: ${err?.message || err}`);
+      }
+      if (answer?.approved !== true) {
+        return { ok: false, error: answer?.code === 'USER_REJECTED' ? null : 'Approve it in the approvals panel to pay peers again.' };
+      }
     }
     const previous = isSwapEnabled();
     const status = nodeStatus();
@@ -608,7 +625,20 @@ function getBrowsingCreditService() {
 function registerBrowsingCreditIpc() {
   const svc = getBrowsingCreditService();
   ipcMain.handle(IPC.SWARM_CREDIT_GET_STATE, () => svc.getState());
-  ipcMain.handle(IPC.SWARM_CREDIT_SET_SWAP_ENABLE, (_event, enabled) => svc.setSwapEnable(enabled));
+  ipcMain.handle(IPC.SWARM_CREDIT_SET_SWAP_ENABLE, (event, enabled) => svc.setSwapEnable(enabled, { sender: event.sender }));
+  // The cap on the node's own chequebook refills: raising it asks the panel.
+  ipcMain.handle(IPC.SWARM_CREDIT_SET_REFILL_CAP, async (event, capPlur) => {
+    const result = await require('./refill-cap').setRefillCap(
+      { sender: event.sender, capPlur: capPlur ?? null },
+      {
+        nodeWallet: () => {
+          const address = require('./publish-setup-service').getPublishSetupService().getState()?.account?.walletAddress;
+          return typeof address === 'string' && /^0x[0-9a-fA-F]{40}$/.test(address) ? address : null;
+        },
+      }
+    );
+    return { ...result, cap: result.cap ? { capPlur: String(result.cap.capPlur), windowSeconds: result.cap.windowSeconds } : null };
+  });
   log.info('[BrowsingCredit] IPC handlers registered');
 }
 

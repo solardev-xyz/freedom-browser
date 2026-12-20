@@ -1053,6 +1053,9 @@ contextBridge.exposeInMainWorld('publishSetup', {
 contextBridge.exposeInMainWorld('browsingCredit', {
   getState: () => ipcRenderer.invoke('swarm:credit-get-state'),
   setSwapEnable: (enabled) => ipcRenderer.invoke('swarm:credit-set-swap-enable', enabled),
+  // The cap on the node's own chequebook refills (PLUR a week, or null);
+  // raising it asks the approvals panel.
+  setRefillCap: (capPlur) => ipcRenderer.invoke('swarm:credit-set-refill-cap', capPlur),
 });
 
 contextBridge.exposeInMainWorld('networks', {

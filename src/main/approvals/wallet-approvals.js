@@ -75,6 +75,7 @@ const CORE_FEE_PROMPT_KIND = 'wallet.executor_send';
 const ACTIVATE_PROMPT_KIND = 'wallet.safe_activate';
 const REMOVE_PROMPT_KIND = 'wallet.account_remove';
 const STORAGE_PROMPT_KIND = 'wallet.swarm_storage';
+const CREDIT_PROMPT_KIND = 'wallet.swarm_credit';
 const STORAGE_ACTIONS = new Set(['buy', 'extend', 'deposit']);
 
 const REJECTED = Object.freeze({ approved: false, error: 'User rejected the request', code: 'USER_REJECTED' });
@@ -895,7 +896,43 @@ function createWalletApprovals({
     return { approved: true };
   }
 
-  return { confirm, confirmCoreFee, confirmActivation, confirmAccountRemoval, confirmStorage, viewOf };
+  /**
+   * A standing permission for the Swarm node's chequebook, asked in the
+   * panel of the asking chrome's window as `wallet.swarm_credit`: a cap on
+   * Ant's own refills of its chequebook (`refill-cap`, `capPlur` PLUR per
+   * `windowSeconds`, swarm/refill-cap.js), or paying peers from it again
+   * (`pay-peers`, browsing-credit-service.js). `wallet` is the node wallet,
+   * or null when main doesn't know it yet.
+   */
+  async function confirmCredit({ sender, windowId: inWindow, action, capPlur = null, windowSeconds = null, wallet = null }) {
+    if (action !== 'refill-cap' && action !== 'pay-peers') throw new Error(`wallet-approvals: not a credit action: ${action}`);
+    const cap = action === 'refill-cap' ? decimal(capPlur) : null;
+    if (action === 'refill-cap' && (cap === null || cap === '0' || !Number.isSafeInteger(windowSeconds) || windowSeconds <= 0)) {
+      throw new Error('wallet-approvals: a refill cap needs an amount and a window');
+    }
+    if (wallet !== null && (typeof wallet !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(wallet))) {
+      throw new Error('wallet-approvals: not a node wallet');
+    }
+    let windowId = Number.isInteger(inWindow) ? inWindow : null;
+    if (windowId === null) {
+      try {
+        windowId = chromeWindowOf(sender);
+      } catch {
+        windowId = null;
+      }
+    }
+    if (!Number.isInteger(windowId)) return NO_WINDOW;
+    const decision = await walletPrompt(windowId, {
+      kind: CREDIT_PROMPT_KIND,
+      view: { action, capPlur: cap, windowSeconds: action === 'refill-cap' ? windowSeconds : null, wallet },
+      choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
+    });
+    if (decision?.error) return LIMITED;
+    if (decision?.approve !== true) return REJECTED;
+    return { approved: true };
+  }
+
+  return { confirm, confirmCoreFee, confirmActivation, confirmAccountRemoval, confirmStorage, confirmCredit, viewOf };
 }
 
 let shared = null;
