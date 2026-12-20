@@ -407,8 +407,9 @@ function historyOf(record, executor) {
  * the executor's lock its nonce added and nothing else changed;
  * `sign.transaction` with `{ token, kind: "executor-send" }`; the signed
  * bytes committed to the journal under the deployment's key; the
- * broadcast. A deployment held under the key is sent again instead, and
- * nothing is signed.
+ * broadcast. A deployment already held under the key is refused under its
+ * lock (INTENT_HELD), nothing signed: it goes again only on its own resend
+ * prompt (`resendHeld`), never under this approval.
  */
 async function sendDeployment(record, { token, account, tx }, intentKey) {
   const { getSigner } = require('../signers');

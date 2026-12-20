@@ -697,6 +697,23 @@ describe("a held payment's resend view", () => {
     expect(kinds.checkMessage(message(prompt.kind, prompt.view)).valid).toBe(true);
   });
 
+  // Codex round 4 on #1563: a journal that can't answer, or a Safe's entry
+  // without its Safe or fee, is no view: nothing is asked, nothing minted.
+  test("a journal that can't answer, or a Safe's entry missing its Safe or fee: nothing asked", async () => {
+    const onApproved = jest.fn(() => ({ token: 't' }));
+    const failing = setup({ heldIntent: async () => { throw new Error('the journal is not ready'); } });
+    await expect(failing.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: binding }, onApproved)).rejects.toMatchObject({
+      code: 'INTENT_UNREADABLE',
+    });
+    const partial = setup({ heldIntent: async () => ({ ...deployment, fields: { ...deployment.fields, gasLimit: undefined, maxFeePerGas: undefined, maxPriorityFeePerGas: undefined, gasPrice: undefined } }) });
+    await expect(partial.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: binding }, onApproved)).rejects.toMatchObject({
+      code: 'INTENT_UNREADABLE',
+    });
+    expect(failing.prompts).toEqual([]);
+    expect(partial.prompts).toEqual([]);
+    expect(onApproved).not.toHaveBeenCalled();
+  });
+
   test('another hash than the entry holds, an ordinary payment, or no entry: no Safe, and no fee for another hash', async () => {
     for (const [held, safe, fee] of [
       [{ ...deployment, hash: `0x${'ef'.repeat(32)}` }, null, null],

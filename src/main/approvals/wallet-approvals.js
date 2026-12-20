@@ -380,18 +380,29 @@ function createWalletApprovals({
       case 'intent-resend': {
         // The journal's entry for exactly the hash the token binds: a Safe's
         // activation or execution names its Safe, and every entry its fee.
+        // Read now (Codex round 4 on #1563): a journal that can't answer,
+        // or the entry of that hash without its fee (or a Safe's without its
+        // Safe), is no view, and nothing is asked. No entry of that hash:
+        // nothing of it to show, and its resend is refused anyway.
+        const unreadable = Symbol('unreadable');
         const held = await Promise.resolve()
           .then(() => heldIntent(payload.intentId))
-          .catch(() => null);
-        const bound = held && typeof held.hash === 'string' && typeof payload.hash === 'string' && held.hash.toLowerCase() === payload.hash.toLowerCase() ? held : null;
+          .catch(() => unreadable);
+        const bound = held !== unreadable && held && typeof held.hash === 'string' && typeof payload.hash === 'string' && held.hash.toLowerCase() === payload.hash.toLowerCase() ? held : null;
+        const fee = bound ? feeOf(bound.fields) : null;
+        const safe = bound ? heldSafeOf(bound) : null;
+        const ofSafe = /^safe-(?:deploy|exec):/.test(bound?.context?.key ?? '');
+        if (held === unreadable || (bound && (fee === null || (ofSafe && safe === null)))) {
+          throw Object.assign(new Error("Freedom couldn't read this payment's record, so nothing was asked. Try again."), { code: 'INTENT_UNREADABLE' });
+        }
         return {
           account: await accountOf({ address: payload.sender }),
           chain: chainOf(payload.chainId),
           nonce: payload.nonce,
           hash: payload.hash,
           replaced,
-          safe: bound ? heldSafeOf(bound) : null,
-          fee: bound ? feeOf(bound.fields) : null,
+          safe,
+          fee,
         };
       }
       case 'intent-replace': {

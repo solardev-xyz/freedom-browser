@@ -350,4 +350,3 @@ describe('error page matches the interstitials (#606)', () => {
     expect(errorHtml).not.toMatch(/Try Again/);
   });
 });
-
