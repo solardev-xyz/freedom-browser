@@ -55,9 +55,11 @@ jest.mock('../wallet/safe/execution-holds', () => {
     ...actual,
     getExecutionHolds: () => ({
       needsRetry: forward('needsRetry'),
+      attempt: forward('attempt'),
       mark: forward('mark'),
       clear: forward('clear'),
       forget: forward('forget'),
+      marked: forward('marked'),
     }),
   };
 });

@@ -230,6 +230,26 @@ function createSafeBoards({
   // journal, or main's mark of the attempt. Checked right before every
   // execution a board would run on its own.
   const holds = executionHolds;
+  // One automatic execution at a time per SafeTx, across a page's boards and
+  // the wallet's (Codex round 4 on #1563): from the check of its record
+  // through its fee and unlock prompts to its end. Another board waits its
+  // turn, then reads the record again, and finds that attempt's mark.
+  const autoTurns = new Map(); // `${safeIndex}:${hash}` -> the turn's end
+  async function autoTurn(safeIndex, safeTxHash) {
+    const key = `${safeIndex}:${String(safeTxHash).toLowerCase()}`;
+    let done;
+    const mine = new Promise((resolve) => {
+      done = resolve;
+    });
+    const before = autoTurns.get(key) ?? Promise.resolve();
+    const chain = before.then(() => mine);
+    autoTurns.set(key, chain);
+    await before;
+    return () => {
+      done();
+      if (autoTurns.get(key) === chain) autoTurns.delete(key);
+    };
+  }
   const quietly = (step) => {
     try {
       step();
@@ -404,6 +424,8 @@ function createSafeBoards({
     // The user chose "Try again" on this board since its last attempt: the
     // next execution is that decision's, whatever the durable record says.
     let retryChosen = false;
+    // The attempt goes on: its fee confirmed, or the vault unlocked, in it.
+    let continuing = false;
     // An attempt that didn't land, or the user stopped: shown, and kept
     // durably for the boards after this one.
     const failed = (reason) => {
@@ -500,6 +522,7 @@ function createSafeBoards({
         }
         if (isVaultLocked(err)) {
           if (!(await unlock('send'))) failed({ code: 'locked', message: null });
+          else continuing = true;
           return null;
         }
         if (err?.code === FEE_CHECK_NEEDS_CONFIRMATION && isPlainObject(err.offer)) {
@@ -510,8 +533,10 @@ function createSafeBoards({
           } catch {
             confirmed = null;
           }
-          if (confirmed) feeConfirmation = confirmed;
-          else failed({ code: 'fee', message: null });
+          if (confirmed) {
+            feeConfirmation = confirmed;
+            continuing = true;
+          } else failed({ code: 'fee', message: null });
           return null;
         }
         failed({ code: err?.code === SAFE_NEEDS_FUNDS ? 'needs-funds' : 'failed', message: messageOf(err) });
@@ -565,20 +590,42 @@ function createSafeBoards({
         const older = olderOf(state) && !sending;
         if (!superseded && !changed && !older && !confirming && !error && state.collected >= state.threshold) {
           if (board === 'message') return { outcome: 'complete' };
-          // An execution the board would run on its own: never one of a
-          // SafeTx whose last attempt didn't land, unless the user chose
-          // "Try again" here (or "Send", an older entry's). Read with the
-          // hash the board is bound to, however late it bound.
+          // An execution the board would run on its own: the one the
+          // proposal's approval allows, once. Never one of a SafeTx whose
+          // attempt was started before, on this board or another, unless the
+          // user chose "Try again" here (or "Send", an older entry's). Read
+          // with the hash the board is bound to, however late it bound, in
+          // the SafeTx's turn, and kept before it starts.
           if (!retryChosen && !sending) {
-            let pending;
+            const leave = await autoTurn(safeIndex, bound);
             try {
-              pending = await holds.needsRetry(safeIndex, bound, state.chainId);
-            } catch {
-              pending = { code: 'failed', message: null };
-            }
-            if (pending) {
-              error = pending;
+              const stale = ended();
+              if (stale) return stale;
+              let pending;
+              try {
+                pending = await holds.needsRetry(safeIndex, bound, state.chainId);
+              } catch {
+                pending = { code: 'failed', message: null };
+              }
+              if (!pending && holds.marked(safeIndex, bound)) pending = { code: 'failed', message: null };
+              if (!pending && !holds.attempt(safeIndex, bound)) {
+                // Not kept: nothing starts on its own. "Try again" is the user's.
+                pending = { code: 'failed', message: null };
+              }
+              if (pending) {
+                error = pending;
+                continue;
+              }
+              let done = await execute();
+              while (!done && continuing) {
+                continuing = false;
+                done = await execute();
+              }
+              if (done) return done;
               continue;
+            } finally {
+              continuing = false;
+              leave();
             }
           }
           const done = await execute();
@@ -641,9 +688,10 @@ function createSafeBoards({
         }
         confirming = false;
         if (choice.action === 'retry') {
+          // The user's decision: this board executes once more. The mark
+          // stays until the SafeTx executes, is discarded or is superseded.
           error = null;
           retryChosen = true;
-          quietly(() => holds.clear(safeIndex, bound));
           continue;
         }
         if (choice.action === 'send') {

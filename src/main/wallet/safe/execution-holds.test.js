@@ -104,3 +104,146 @@ test('a file with anything but marks keeps only the marks', async () => {
   expect(await holds.needsRetry(7, HASH_A, 100)).toBeNull();
   expect(await holds.needsRetry(9, HASH_B, 100)).toEqual({ code: 'fee', message: null });
 });
+
+// Codex round 4 on #1563: the automatic attempt is kept before it starts,
+// an unreadable file is never written over, and a profile moved since keeps
+// its marks.
+describe('kept before the attempt, and never over an unreadable file', () => {
+  test('an attempt is kept before it starts: a restart, or a refusal whose save failed, still says "Try again"', async () => {
+    const { disk, make } = setup();
+    const holds = make();
+    expect(holds.attempt(7, HASH_A)).toBe(true);
+    disk.saveFails = true;
+    expect(holds.mark(7, HASH_A, { code: 'fee', message: null })).toBe(false);
+    // Restarted: the refusal wasn't saved, the attempt was.
+    disk.saveFails = false;
+    expect(await make().needsRetry(7, HASH_A, 100)).toEqual({ code: 'failed', message: null });
+  });
+
+  test("an attempt that can't be saved says so: the board starts nothing", () => {
+    const { disk, make } = setup();
+    disk.saveFails = true;
+    expect(make().attempt(7, HASH_A)).toBe(false);
+  });
+
+  test('an unreadable file is never written over; once readable, its marks are all there', async () => {
+    const { disk, make } = setup();
+    make().mark(7, HASH_A, { code: 'fee', message: null });
+    const before = disk.file;
+    disk.loadFails = true;
+    const holds = make();
+    expect(await holds.needsRetry(8, HASH_B, 100)).toEqual({ code: 'failed', message: null });
+    expect(holds.attempt(8, HASH_B)).toBe(false);
+    expect(holds.mark(8, HASH_B, { code: 'failed', message: null })).toBe(false);
+    holds.clear(7, HASH_A);
+    holds.forget(7);
+    expect(holds.marked(8, HASH_B)).toBe(true);
+    expect(disk.file).toBe(before);
+    disk.loadFails = false;
+    expect(await holds.needsRetry(7, HASH_A, 100)).toEqual({ code: 'fee', message: null });
+    expect(await holds.needsRetry(8, HASH_B, 100)).toBeNull();
+  });
+
+  test("the mark is read again after the journal's answer: another board's mark meanwhile counts", async () => {
+    const { make } = setup();
+    let answer;
+    const holds = createExecutionHolds({
+      store: { load: () => null, save: () => {} },
+      heldExecution: () => new Promise((resolve) => {
+        answer = resolve;
+      }),
+      log: { warn: () => {} },
+    });
+    const asked = holds.needsRetry(7, HASH_A, 100);
+    await Promise.resolve();
+    holds.mark(7, HASH_A, { code: 'fee', message: null });
+    answer(null);
+    expect(await asked).toEqual({ code: 'fee', message: null });
+    expect(make).toBeDefined();
+  });
+});
+
+describe('a profile moved since keeps its marks', () => {
+  const { fileStore } = require('./execution-holds');
+  const fs = require('fs');
+  const os = require('os');
+  const path = require('path');
+
+  function roots() {
+    const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'execution-holds-'));
+    fs.mkdirSync(path.join(userData, 'freedom'));
+    const primary = path.join(userData, 'freedom', 'safe-execution-holds.json');
+    const legacy = path.join(userData, 'safe-execution-holds.json');
+    // As lib/atomic-file.js: the text, replaced whole.
+    const write = (target, text) => {
+      fs.writeFileSync(target, text);
+      return { durable: true };
+    };
+    return { userData, primary, legacy, write };
+  }
+
+  test('a mark left at the old root by a deferred move is read, moved into freedom/, and removed there', async () => {
+    const { userData, primary, legacy, write } = roots();
+    try {
+      // Declined in the root layout, before the move could finish.
+      fs.writeFileSync(legacy, JSON.stringify({ 7: { safeTxHash: HASH_A, code: 'locked', message: null } }));
+      const holds = createExecutionHolds({
+        store: fileStore({ primary: () => primary, legacy: () => legacy, writeFileAtomicSync: write, log: { warn: () => {} } }),
+        heldExecution: async () => null,
+        log: { warn: () => {} },
+      });
+      expect(await holds.needsRetry(7, HASH_A, 100)).toEqual({ code: 'failed', message: null });
+      expect(JSON.parse(fs.readFileSync(primary, 'utf-8'))[7].safeTxHash).toBe(HASH_A);
+      expect(fs.existsSync(legacy)).toBe(false);
+    } finally {
+      fs.rmSync(userData, { recursive: true, force: true });
+    }
+  });
+
+  test("an old root's file that can't be read is unreadable; one that can't be moved stays, and still counts", async () => {
+    const { userData, primary, legacy } = roots();
+    try {
+      fs.writeFileSync(legacy, '{ not json');
+      const unreadable = createExecutionHolds({
+        store: fileStore({ primary: () => primary, legacy: () => legacy, writeFileAtomicSync: () => ({ durable: true }), log: { warn: () => {} } }),
+        heldExecution: async () => null,
+        log: { warn: () => {} },
+      });
+      expect(await unreadable.needsRetry(7, HASH_A, 100)).toEqual({ code: 'failed', message: null });
+
+      fs.writeFileSync(legacy, JSON.stringify({ 7: { safeTxHash: HASH_A, code: 'fee', message: null } }));
+      const stuck = createExecutionHolds({
+        store: fileStore({
+          primary: () => primary,
+          legacy: () => legacy,
+          writeFileAtomicSync: () => {
+            throw new Error('EIO');
+          },
+          log: { warn: () => {} },
+        }),
+        heldExecution: async () => null,
+        log: { warn: () => {} },
+      });
+      expect(await stuck.needsRetry(7, HASH_A, 100)).toEqual({ code: 'fee', message: null });
+      expect(fs.existsSync(legacy)).toBe(true);
+    } finally {
+      fs.rmSync(userData, { recursive: true, force: true });
+    }
+  });
+
+  test('in the root layout the two are one file: nothing moves', async () => {
+    const { userData, legacy, write } = roots();
+    try {
+      fs.writeFileSync(legacy, JSON.stringify({ 7: { safeTxHash: HASH_A, code: 'fee', message: null } }));
+      const holds = createExecutionHolds({
+        store: fileStore({ primary: () => legacy, legacy: () => legacy, writeFileAtomicSync: write, log: { warn: () => {} } }),
+        heldExecution: async () => null,
+        log: { warn: () => {} },
+      });
+      expect(await holds.needsRetry(7, HASH_A, 100)).toEqual({ code: 'fee', message: null });
+      expect(fs.existsSync(legacy)).toBe(true);
+    } finally {
+      fs.rmSync(userData, { recursive: true, force: true });
+    }
+  });
+});

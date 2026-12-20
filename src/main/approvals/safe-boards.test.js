@@ -204,7 +204,7 @@ function setup(options = {}) {
   };
   // The durable "Try again" record (execution-holds.js): its file and the
   // intent journal, which outlive the board service (`restart`).
-  const disk = { file: null, unreadable: false, journal: new Set(), journalFails: false };
+  const disk = { file: null, unreadable: false, saveFails: false, journal: new Set(), journalFails: false };
   const holdsOn = () =>
     createExecutionHolds({
       store: {
@@ -213,6 +213,7 @@ function setup(options = {}) {
           return disk.file === null ? null : JSON.parse(disk.file);
         },
         save: (value) => {
+          if (disk.saveFails) throw new Error('ENOSPC');
           disk.file = JSON.stringify(value);
         },
       },
@@ -659,6 +660,111 @@ describe('a Safe send\'s board, a page\'s or the wallet\'s own', () => {
     await env.panel.decide(true, { action: 'retry' });
     expect((await run).outcome).toBe('executed');
     expect(env.sends.execute).toHaveBeenCalledTimes(2);
+  });
+
+  // Codex round 4 on #1563: a second board opened while the first one's
+  // automatic attempt waits on its fee or its unlock waits its turn, then
+  // finds that attempt's mark: it never executes on its own.
+  test.each([
+    ['the fee, a page board first', 'fee'],
+    ['the unlock, the wallet board first', 'unlock'],
+  ])('%s: a second board waits, then shows "Try again"', async (_label, kind) => {
+    const env = setup();
+    env.state.signed.add(5);
+    const offer = { executorIndex: 0, chainId: 100, to: SAFE, value: '0', data: '0x', gasLimit: '90000', gasPrice: '1' };
+    let first;
+    let second;
+    if (kind === 'fee') {
+      env.state.executeFails.push(Object.assign(coded('needs confirmation', 'FEE_CHECK_NEEDS_CONFIRMATION'), { offer }));
+      env.state.feeAnswer = false;
+      env.state.feeHold = deferred();
+      first = env.boards.runSendBoard(env.context, { safeIndex: SAFE_INDEX, safeTxHash: HASH_A });
+      await flush();
+      expect(env.fees).toHaveLength(1);
+      second = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
+      await flush();
+      env.state.feeHold.resolve();
+    } else {
+      env.state.executeFails.push(coded('The vault is locked', 'VAULT_LOCKED'));
+      env.state.unlockAnswer = false;
+      env.state.unlockHold = deferred();
+      first = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
+      await flush();
+      expect(env.unlocks).toHaveLength(1);
+      second = env.boards.runSendBoard(env.context, { safeIndex: SAFE_INDEX, safeTxHash: HASH_A });
+      await flush();
+      env.state.unlockHold.resolve();
+    }
+    await flush();
+    // The first board: its attempt stopped, "Try again"; Leave.
+    expect(env.panel.last().view.step).toBe(STEPS.RETRY);
+    await env.panel.decide(false);
+    expect(await first).toEqual({ outcome: 'parked' });
+    await flush();
+    // The second, in its turn: the mark, so "Try again", nothing executed.
+    expect(env.sends.execute).toHaveBeenCalledTimes(1);
+    expect(env.panel.last().view.step).toBe(STEPS.RETRY);
+    await env.panel.decide(true, { action: 'retry' });
+    expect((await second).outcome).toBe('executed');
+    expect(env.sends.execute).toHaveBeenCalledTimes(2);
+  });
+
+  test("an attempt main can't keep doesn't start on its own; \"Try again\" is the user's", async () => {
+    const env = setup();
+    env.state.signed.add(5);
+    env.disk.saveFails = true;
+    const run = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
+    await flush();
+    expect(env.sends.execute).not.toHaveBeenCalled();
+    expect(env.panel.last().view).toMatchObject({ step: STEPS.RETRY, error: { code: 'failed', message: null } });
+    await env.panel.decide(true, { action: 'retry' });
+    expect((await run).outcome).toBe('executed');
+  });
+
+  test('the attempt kept, its refusal not: after a restart, still "Try again"', async () => {
+    const env = setup();
+    const offer = { executorIndex: 0, chainId: 100, to: SAFE, value: '0', data: '0x', gasLimit: '90000', gasPrice: '1' };
+    env.state.executeFails.push(Object.assign(coded('needs confirmation', 'FEE_CHECK_NEEDS_CONFIRMATION'), { offer }));
+    env.state.feeAnswer = false;
+    env.state.feeHold = deferred();
+    const first = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
+    await flush();
+    await env.panel.decide(true, { action: 'sign', owner: 5 });
+    // The attempt was kept before it started; the fee's refusal can't be.
+    env.disk.saveFails = true;
+    env.state.feeHold.resolve();
+    await flush();
+    await env.panel.decide(false);
+    expect(await first).toEqual({ outcome: 'parked' });
+    env.disk.saveFails = false;
+    env.state.feeAnswer = true;
+    env.restart();
+    const again = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
+    await flush();
+    expect(env.sends.execute).toHaveBeenCalledTimes(1);
+    expect(env.panel.last().view.step).toBe(STEPS.RETRY);
+    await env.panel.decide(false);
+    await again;
+  });
+
+  test('"Try again" keeps the mark until the SafeTx executes: a retry that fails, then a restart, still asks', async () => {
+    const env = setup();
+    env.state.executeFails.push(coded('Transaction not sent', 'NOT_SENT'), coded('Transaction not sent', 'NOT_SENT'));
+    const first = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
+    await flush();
+    await env.panel.decide(true, { action: 'sign', owner: 5 });
+    await env.panel.decide(true, { action: 'retry' });
+    expect(env.sends.execute).toHaveBeenCalledTimes(2);
+    await env.panel.decide(false);
+    await first;
+    env.restart();
+    const again = env.boards.openWalletBoard(WINDOW, SAFE_INDEX);
+    await flush();
+    expect(env.sends.execute).toHaveBeenCalledTimes(2);
+    expect(env.panel.last().view.step).toBe(STEPS.RETRY);
+    await env.panel.decide(true, { action: 'retry' });
+    expect((await again).outcome).toBe('executed');
+    expect(JSON.parse(env.disk.file)).toEqual({});
   });
 
   test('a discard, or another SafeTx pending, leaves no mark behind for the next one', async () => {
