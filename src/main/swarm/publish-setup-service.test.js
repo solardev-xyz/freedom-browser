@@ -3318,6 +3318,53 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     }
   });
 
+  test('on an external node, an RPC error at a payment step or the deposit read is ambiguous: one write, uncertain, the right check (round 11)', async () => {
+    const cases = [
+      ['buy', 'buy storage: rpc: rpc: {"code":-32005,"message":"limit exceeded"}', /storage/i],
+      ['deposit', 'read settlement deposit: rpc: limit exceeded', /chequebook deposit/],
+    ];
+    for (const [kind, message, check] of cases) {
+      const { service, api } = setup({ registryMode: 'external' });
+      api.getStorageQuote.mockResolvedValue(ok(funded()));
+      api.getSettlementDeposit.mockResolvedValue(
+        ok(depositBody({ needsTopUp: false, depositPlur: '0', walletBzzPlur: '0', bzzToAcquirePlur: '1000000000000000', swapInputWei: '85000000000000000', gasReserveWei: '15000000000000000', xdaiRequiredWei: '100000000000000000', walletXdaiWei: '900000000000000000', xdaiToSendWei: '0', sufficientFunds: true }))
+      );
+      api.buyStorage.mockResolvedValueOnce(fail(502, message));
+      api.topUpSettlementDeposit.mockResolvedValueOnce(fail(502, message));
+      service.arm(kind === 'buy' ? { kind, planId: 'starter' } : { kind, amountPlur: '1000000000000000' }, { sender: CHROME });
+      await settle();
+      await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 2);
+      expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+      expect(service.getState().operation.error).toMatch(check);
+      expect(kind === 'buy' ? api.buyStorage : api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
+    }
+    // A send the RPC refused stays definite.
+    const { service, api } = setup({ registryMode: 'external' });
+    api.getStorageQuote.mockResolvedValue(ok(funded()));
+    api.buyStorage.mockResolvedValueOnce(fail(502, 'buy storage: rpc: insufficient funds for gas * price + value'));
+    service.arm({ kind: 'buy', planId: 'starter' }, { sender: CHROME });
+    await settle();
+    expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false });
+  });
+
+  test('an unconfirmed resize: the chain depth decides when it already landed; otherwise the warning says Storage may lag (round 11)', async () => {
+    for (const chainDepth of [21, 20]) {
+      const { service, api } = setup({ registryMode: 'external' });
+      api.getStorageQuote.mockResolvedValue(ok(funded()));
+      ownBatch(api);
+      api.getChainBatch = jest.fn(async () => ok({ batchID: BATCH_A, depth: chainDepth }));
+      api.extendStorage.mockResolvedValueOnce(fail(502, 'resize storage: rpc: Chain request failed: all sources down'));
+      service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 }, { sender: CHROME });
+      await settle();
+      if (chainDepth === 21) {
+        expect(service.getState().operation).toMatchObject({ phase: 'done' });
+      } else {
+        expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
+        expect(service.getState().operation.error).toMatch(/even after a restart/);
+      }
+    }
+  });
+
   test("a buy's settlement expires on its own after two minutes (round 9)", async () => {
     const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), openSettlement: jest.fn(), spent: () => ({ storagePlur: 1n, depositPlur: 0n, gasWei: 0n }) };
     const { service, api } = setup({ spendPolicy });

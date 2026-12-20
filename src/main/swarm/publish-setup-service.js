@@ -143,10 +143,12 @@ const TRACKING_PHASES = new Set([...QUOTING_PHASES, APPROVING_PHASE]);
 // The surface name the chrome's setup screen watches under (publish-setup.js).
 const SETUP_SCREEN_SURFACE = 'publish-setup';
 
+// An RPC's refusal of a send, before anything went out.
+const SEND_REFUSED = /insufficient funds|nonce too low|replacement transaction underpriced|already known|intrinsic gas too low|gas required exceeds|exceeds block gas limit/i;
 const RESIZE_FAILED_AFTER_TOPUP_MESSAGE =
   "The top-up went through, but making the storage bigger failed, so its size didn't change. Check the batch in Storage before paying again.";
 const RESIZE_UNCONFIRMED_MESSAGE =
-  "The top-up went through. Making the storage bigger may still go through, but it wasn't confirmed: restart the node, let it finish looking for your storage, and check the batch before paying again.";
+  "The top-up went through. Making the storage bigger may still go through, but it wasn't confirmed. Storage may show the old size for a while, even after a restart: check the batch again later before paying again.";
 const REGISTRATION_FAILED_MESSAGE =
   "The payment went through, but your Swarm node couldn't save the new storage. Restart the node and let it find your storage before you buy again.";
 const UNCERTAIN_MESSAGE =
@@ -1959,6 +1961,15 @@ function createPublishSetupService({
     // size is unconfirmed and may still come.
     if (current.kind === 'extend' && current.params.depth != null && /(?:^|: )resize storage: /.test(res.message || '')) {
       const resizeFailed = /resize storage: (?:rpc: )?transaction (?:reverted|ran out of gas)\b/i.test(res.message || '');
+      if (!resizeFailed && typeof api.getChainBatch === 'function') {
+        // The chain says whether the resize landed; the node's list may lag.
+        const onChain = await api.getChainBatch(current.params.batchId, { timeoutMs: PROBE_TIMEOUT_MS });
+        if (disposed || operation !== current) return;
+        if (onChain?.ok && Number.isInteger(onChain.data?.depth) && onChain.data.depth >= current.params.depth) {
+          finishOperation(current, { batchId: current.params.batchId });
+          return;
+        }
+      }
       failOperation(current, resizeFailed ? RESIZE_FAILED_AFTER_TOPUP_MESSAGE : RESIZE_UNCONFIRMED_MESSAGE, { uncertain: true });
       return;
     }
@@ -1982,6 +1993,19 @@ function createPublishSetupService({
     }
 
     let chainFailure = classifyChainFailure(res, current.kind);
+    // An external node's own chain errors: no bridge record here says what
+    // went out. An RPC error at a payment step, or at the deposit read that
+    // follows a transfer, proves nothing failed (the payment may have mined);
+    // only a mined failure or a send the RPC refused is definite.
+    if (
+      chainFailure === 'failed' &&
+      node.registryMode !== 'bundled' &&
+      /(?:^|: )rpc: /.test(res.message || '') &&
+      !/transaction (?:reverted|ran out of gas)\b/i.test(res.message || '') &&
+      !SEND_REFUSED.test(res.message || '')
+    ) {
+      chainFailure = 'unmined';
+    }
     // The bridge let this purchase's batch payment out (its storage debit
     // stands, so it wasn't refused or left unsent): unless it was mined and
     // reverted, it may have been paid, whatever Ant's error says.

@@ -369,6 +369,9 @@ const getHealth = (opts) => antRequest('GET', '/health', opts);
 const getNode = (opts) => antRequest('GET', '/node', opts);
 const getReadiness = (opts) => antRequest('GET', '/readiness', opts);
 const getStamps = (opts) => antRequest('GET', '/stamps', opts);
+// A batch as the chain has it (Bee's `/batches/{id}`): its depth there, which
+// the node's own list may not show yet after an unconfirmed resize.
+const getChainBatch = (batchId, opts) => antRequest('GET', `/batches/${batchId}`, opts);
 const getAddresses = (opts) => antRequest('GET', '/addresses', opts);
 const getWallet = (opts) => antRequest('GET', '/wallet', opts);
 const getChequebookAddress = (opts) => antRequest('GET', '/chequebook/address', opts);
@@ -595,6 +598,7 @@ module.exports = {
   getNode,
   getReadiness,
   getStamps,
+  getChainBatch,
   getAddresses,
   getWallet,
   getChequebookAddress,
