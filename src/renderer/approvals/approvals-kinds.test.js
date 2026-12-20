@@ -468,6 +468,102 @@ describe('what each template shows and sends', () => {
     expect(text).toContain('This data names no chain.');
   });
 
+  // The panel turns main's hex back into what it shows (freedom-core #88):
+  // text only when the bytes are well-formed UTF-8, hex otherwise; hex that
+  // isn't whole bytes is off the schema.
+  test('eth.sign: a message is text only when its bytes are well-formed UTF-8; its hex must be whole bytes', () => {
+    const personal = (hex) => ({ ...VIEWS['eth.sign:personal'], message: { hex, rawHash: false } });
+    expect(render('eth.sign', personal('0x68c3a9')).body.textContent).toContain('hé');
+    for (const hex of ['0xfffefd00', '0xc3']) {
+      const shown = render('eth.sign', personal(hex)).body.textContent;
+      expect(shown).toContain(hex);
+      expect(shown).toContain('Bytes');
+    }
+    for (const bad of ['0x0', '0x41zz42', 'ab']) {
+      expect(checkMessage(message('eth.sign', personal(bad))).valid).toBe(false);
+    }
+    expect(checkMessage(message('eth.sign', personal('0xABcd'))).valid).toBe(true);
+  });
+
+  // Every value of the core's view whole: structs and arrays nested, empty
+  // ones said so, the domain first and its chainId in decimal.
+  test('eth.sign: typed data nests arrays and structs, says what is empty, and shows a chainId past 2^53 exactly', () => {
+    const typedOf = (view, warnings = []) => ({
+      ...VIEWS['eth.sign:typed'],
+      typedData: { ...VIEWS['eth.sign:typed'].typedData, view, warnings },
+    });
+    const nested = {
+      types: {
+        EIP712Domain: [
+          { name: 'name', type: 'string' },
+          { name: 'chainId', type: 'uint256' },
+          { name: 'salt', type: 'bytes32' },
+        ],
+        Item: [{ name: 'id', type: 'uint32' }, { name: 'tags', type: 'string[]' }],
+        E: [],
+        M: [
+          { name: 'items', type: 'Item[]' },
+          { name: 'nested', type: 'uint256[][]' },
+          { name: 'none', type: 'address[]' },
+          { name: 'empty', type: 'E' },
+          { name: 'flag', type: 'bool' },
+          { name: 'raw', type: 'bytes' },
+        ],
+      },
+      domain: { name: 'Arr', chainId: '0x20000000000000', salt: '0x' + '11'.repeat(32) },
+      primary_type: 'M',
+      message: {
+        items: [{ id: '1', tags: ['a', 'b'] }, { id: '2', tags: [] }],
+        nested: [['1'], [], ['2', '3']],
+        none: [],
+        empty: {},
+        flag: false,
+        raw: '0xabcd',
+      },
+      ignored: [],
+      named_type: 'match',
+      chain: 'match',
+    };
+    expect(render('eth.sign', typedOf(nested)).body.textContent).toContain(
+      [
+        'Domain:',
+        '  name: Arr',
+        '  chainId: 9007199254740992',
+        `  salt: 0x${'11'.repeat(32)}`,
+        '',
+        'M:',
+        '  items (Item[]):',
+        '    [0]:',
+        '      id: 1',
+        '      tags (string[]):',
+        '        [0]: a',
+        '        [1]: b',
+        '    [1]:',
+        '      id: 2',
+        '      tags (string[]): (empty)',
+        '  nested (uint256[][]):',
+        '    [0]:',
+        '      [0]: 1',
+        '    [1]: (empty)',
+        '    [2]:',
+        '      [0]: 2',
+        '      [1]: 3',
+        '  none (address[]): (empty)',
+        '  empty (E):',
+        '    (no fields)',
+        '  flag: false',
+        '  raw: 0xabcd',
+      ].join('\n')
+    );
+    // An empty domain and a struct with no fields.
+    const bare = { ...nested, types: { EIP712Domain: [], M: [] }, domain: {}, message: {} };
+    expect(render('eth.sign', typedOf(bare)).body.textContent).toContain('Domain:\n  (empty)\n\nM:\n  (no fields)');
+    // A warning the panel doesn't know shows nothing; a chain with no name is its id.
+    const unnamed = render('eth.sign', { ...typedOf({ ...nested, domain: { chainId: '0x9' } }, ['chain-mismatch', 'unknown']), chains: {} });
+    expect(unnamed.body.textContent).toContain(`This data is for chain 9, but the site is on`);
+    expect(unnamed.body.textContent).not.toContain('unknown');
+  });
+
   // A named primaryType is the type signed, or refused (cored 0.40.0,
   // deviation `named-primary`): the core's view never says `mismatch`, and
   // its prompt never warns 'named-type'. A view that does is off its schema.
