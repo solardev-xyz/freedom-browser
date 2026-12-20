@@ -70,8 +70,8 @@ const { withAccountLock } = require('./nonce-reservations');
 const { getTxExplorerUrl } = require('./chains');
 const { redactedHandler } = require('./rpc-errors');
 const { forSenderWindow } = require('../windows/request-window');
-const { findWalletRecordByAddress, getWalletRecord, WALLET_TYPES } = require('../identity-manager');
-const { beginStep, endStep } = require('./safe/safe-approvals');
+const { findWalletRecordByAddress, findWalletRecordByAddressStrict, getWalletRecord, WALLET_TYPES } = require('../identity-manager');
+const { beginStep, endStep, refuseWhileDeleting } = require('./safe/safe-approvals');
 const { codedError } = require('./safe/errors');
 
 const OUTCOME_ATTENTION = Object.freeze({
@@ -111,7 +111,9 @@ const FEE_REFUSALS = new Set([
  * with its signing account known.
  */
 function replacementOffer(view, attention) {
-  if (!Number.isSafeInteger(view.context?.walletIndex) && safeActivationOf(view) === null) return null;
+  // Its signer found by its sender's address (`signerIndexOf`), a Safe's
+  // execution with no recorded index included; a deployment by its Safe.
+  if (signerIndexOf(view) === null && safeActivationOf(view) === null) return null;
   if (attention === 'refused') {
     const reason = view.handoffs[view.handoffs.length - 1]?.outcome?.reasonClass;
     return FEE_REFUSALS.has(reason) ? 'replace' : null;
@@ -319,7 +321,17 @@ const SAFE_EXEC_KEY = /^safe-exec:/;
  */
 function takeSafeStep(view) {
   if (!SAFE_EXEC_KEY.test(view.context?.key ?? '')) return () => {};
-  const safe = findWalletRecordByAddress(view.fields?.to);
+  const to = view.fields?.to;
+  // Its Safe being deleted, by address, through the record's removal too.
+  refuseWhileDeleting(to);
+  // A list main can't read is no answer (Codex round 5 on #1563): never
+  // taken as the Safe removed.
+  let safe;
+  try {
+    safe = findWalletRecordByAddressStrict(to);
+  } catch {
+    throw codedError("Freedom couldn't read the wallet's accounts, so nothing was sent. Try again.", 'ACCOUNT_UNKNOWN');
+  }
   if (safe?.type !== WALLET_TYPES.SAFE) return () => {};
   beginStep(safe.index);
   return () => endStep(safe.index);

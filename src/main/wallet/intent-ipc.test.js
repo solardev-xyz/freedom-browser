@@ -87,13 +87,20 @@ jest.mock('./signers', () => ({
 let mockSafeRecord = null;
 // The wallet's accounts as main's records list them (index -> record).
 let mockRecords = {};
+// The wallet list unreadable (a torn vault-meta.json): the strict lookup throws.
+let mockListUnreadable = false;
+const mockFindByAddress = (address) => {
+  if (typeof address !== 'string') return null;
+  const wanted = address.toLowerCase();
+  if (mockSafeRecord && wanted === mockSafeRecord.address.toLowerCase()) return mockSafeRecord;
+  return Object.values(mockRecords).find((record) => record.address.toLowerCase() === wanted) ?? null;
+};
 jest.mock('../identity-manager', () => ({
   getWalletRecord: (index) => mockRecords[index] ?? null,
-  findWalletRecordByAddress: (address) => {
-    if (typeof address !== 'string') return null;
-    const wanted = address.toLowerCase();
-    if (mockSafeRecord && wanted === mockSafeRecord.address.toLowerCase()) return mockSafeRecord;
-    return Object.values(mockRecords).find((record) => record.address.toLowerCase() === wanted) ?? null;
+  findWalletRecordByAddress: (address) => mockFindByAddress(address),
+  findWalletRecordByAddressStrict: (address) => {
+    if (mockListUnreadable) throw new Error('vault-meta.json is torn');
+    return mockFindByAddress(address);
   },
   getActiveWalletIndex: () => mockActiveIndex,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
@@ -127,6 +134,7 @@ beforeEach(() => {
   mockApprovals.reset();
   mockActiveIndex = 0;
   mockSafeRecord = null;
+  mockListUnreadable = false;
   mockRequest.mockReset().mockImplementation(async (_chainId, method) => {
     if (method === 'eth_getTransactionReceipt') {
       return { result: { status: '0x1', blockNumber: '0x1', gasUsed: '0x5208' }, source: 'direct' };
@@ -2057,10 +2065,12 @@ describe("Couldn't confirm, and closing by hand (#94)", () => {
   });
 });
 
-// Review of #1245, round 3: a held Safe execution sent again or replaced
-// takes its Safe's step through the broadcast, as the execution does, so its
-// Safe's deletion can't run alongside it, and nothing is sent for a Safe
-// that is being deleted or is gone.
+// Review of #1245, round 3, and Codex rounds 4 and 5 on #1563: a held Safe
+// execution sent again or replaced takes its Safe's step through the
+// broadcast, as the execution does, so its Safe's deletion can't run
+// alongside it: nothing is sent while the Safe is being deleted (by its
+// address, its record's removal included) or while the wallet list can't
+// be read; once the Safe is removed, it goes again with no step.
 describe("a held Safe execution, sent again or replaced, and its Safe's deletion", () => {
   const SAFE_INDEX = 9;
   const SAFE = '0x' + '5e'.repeat(20);
@@ -2140,6 +2150,22 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
     // Codex round 4 on #1563: once its Safe is removed, nothing of the Safe
     // runs to exclude, and its execution, whose bytes the journal holds,
     // still goes again: the removal doesn't strand it.
+    test("a list main can't read, or a deletion under way with the record already gone: refused, nothing sent", async () => {
+      const running = startHeld();
+      const view = await heldExecution(running);
+      const before = mockBroadcast.mock.calls.length;
+      mockListUnreadable = true;
+      await expect(ACTIONS[action](running, view)).resolves.toMatchObject({ success: false, code: 'ACCOUNT_UNKNOWN' });
+      mockListUnreadable = false;
+      // The deletion holds the Safe's address: its record gone first, the
+      // exclusion still there.
+      const deletion = running.safeApprovals.beginDeletion(SAFE_INDEX, SAFE);
+      mockSafeRecord = null;
+      await expect(ACTIONS[action](running, view)).resolves.toMatchObject({ success: false, code: 'SAFE_BUSY' });
+      deletion.release();
+      expect(mockBroadcast).toHaveBeenCalledTimes(before);
+    });
+
     test('while its Safe is being deleted: refused (SAFE_BUSY), and once removed it goes again with no step', async () => {
       const running = startHeld();
       const view = await heldExecution(running);

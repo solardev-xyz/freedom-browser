@@ -1058,8 +1058,10 @@ describe('the wallet\'s own kinds', () => {
     expect(text).toContain('export your account list first');
     expect(text).not.toContain('Held payments');
     const held = render('wallet.account_remove', { ...WALLET['wallet.account_remove'], held: { payments: 0, activation: true, executions: 2 } }).body.textContent;
-    expect(held).toContain("This account's activation was sent and may still go through");
-    expect(held).toContain('2 transactions of this account were sent and may still go through');
+    // Recorded, sent or not: never "was sent" (Codex round 5 on #1563).
+    expect(held).toContain("This account's activation is still recorded in Payments waiting. Removing the account doesn't cancel it");
+    expect(held).toContain('2 transactions of this account are still recorded in Payments waiting');
+    expect(held).not.toMatch(/was sent|were sent/);
     expect(checkMessage(message('wallet.account_remove', { ...WALLET['wallet.account_remove'], safe: { ...WALLET['wallet.account_remove'].safe, threshold: 0 } })).valid).toBe(false);
     expect(checkMessage(message('wallet.account_remove', { ...WALLET['wallet.account_remove'], salt: '1' })).valid).toBe(false);
   });
@@ -1075,7 +1077,7 @@ describe('the wallet\'s own kinds', () => {
     const shown = render('wallet.account_remove', view);
     expect(shown.heading).toBe('Remove account?');
     expect(shown.body.textContent).toContain(says);
-    expect(shown.body.textContent).toContain("A payment from this account hasn't gone through yet");
+    expect(shown.body.textContent).toContain("A payment from this account is still in Payments waiting. Removing the account doesn't cancel it");
     expect(shown.body.textContent).not.toMatch(/mnemonic/i);
   });
 

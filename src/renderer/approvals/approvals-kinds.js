@@ -1345,24 +1345,25 @@
         );
       }
       const { payments, activation, executions } = view.held;
+      // Recorded, sent or not (Codex round 5 on #1563): never "was sent".
       if (payments > 0) {
         body.append(
           ui.warning(
-            `${payments === 1 ? "A payment from this account hasn't" : `${payments} payments from this account haven't`} gone through yet. Held payments can still send ${payments === 1 ? 'it' : 'them'} again; to replace one, add this account again first.`
+            `${payments === 1 ? 'A payment from this account is' : `${payments} payments from this account are`} still in Payments waiting. Removing the account doesn't cancel ${payments === 1 ? 'it' : 'them'}; to replace one, add this account again first.`
           )
         );
       }
       if (activation) {
         body.append(
           ui.warning(
-            "This account's activation was sent and may still go through. Held payments can still send it again; to speed it up, add this account again first."
+            "This account's activation is still recorded in Payments waiting. Removing the account doesn't cancel it; to speed it up, add this account again first."
           )
         );
       }
       if (executions > 0) {
         body.append(
           ui.warning(
-            `${executions === 1 ? 'A transaction' : `${executions} transactions`} of this account ${executions === 1 ? 'was' : 'were'} sent and may still go through. Held payments can still send ${executions === 1 ? 'it' : 'them'} again.`
+            `${executions === 1 ? 'A transaction of this account is' : `${executions} transactions of this account are`} still recorded in Payments waiting. Removing the account doesn't cancel ${executions === 1 ? 'it' : 'them'}.`
           )
         );
       }

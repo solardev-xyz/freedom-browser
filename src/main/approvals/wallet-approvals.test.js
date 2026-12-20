@@ -62,7 +62,18 @@ const X402_DEPS = {
   x402Origin: (url) => new URL(url).origin,
 };
 
-function setup({ verdict = BELOW, atPress = [], wallets = async () => WALLETS, now = () => 0, heldIntent = async () => null } = {}) {
+// The journal's entry for a resend, by default the very transaction asked
+// about, with its fee: an ordinary payment's (a resend is asked only from
+// a matching entry, Codex round 5 on #1563).
+const echoEntry = async (intentId, payload) => ({
+  intentId,
+  hash: payload?.hash,
+  sender: payload?.sender,
+  context: { kind: 'wallet-send' },
+  fields: { gasLimit: '21000', gasPrice: '1000000000' },
+});
+
+function setup({ verdict = BELOW, atPress = [], wallets = async () => WALLETS, now = () => 0, heldIntent = echoEntry } = {}) {
   const prompts = [];
   const decisions = [];
   const answers = [...atPress];
@@ -638,6 +649,7 @@ describe("an account's removal", () => {
   });
 
   test.each([
+    ['a phone account', { type: 'remote', address: TO, path: null }, 1, 'phone', null],
     ['a phrase account', { type: 'mnemonic', address: ACTIVE, path: null }, 0, 'phrase', null],
     ['one at its own path', { type: 'mnemonic', address: ACTIVE, path: "m/44'/60'/0'/0/9" }, 0, 'path', "m/44'/60'/0'/0/9"],
     ['a Ledger account', { type: 'ledger', address: TO, path: "44'/60'/0'/0/0" }, 1, 'ledger', null],
@@ -714,15 +726,21 @@ describe("a held payment's resend view", () => {
     expect(onApproved).not.toHaveBeenCalled();
   });
 
-  test('another hash than the entry holds, an ordinary payment, or no entry: no Safe, and no fee for another hash', async () => {
-    for (const [held, safe, fee] of [
-      [{ ...deployment, hash: `0x${'ef'.repeat(32)}` }, null, null],
-      [{ ...deployment, context: { key: 'wallet-send:1' } }, null, expect.objectContaining({ gasLimit: '300000' })],
-      [null, null, null],
-    ]) {
+  // Codex round 5 on #1563: asked only from a matching entry. Another
+  // hash, or no entry, asks nothing; an ordinary payment shows its fee,
+  // with no Safe.
+  test('another hash than the entry holds, or no entry: nothing asked; an ordinary payment: its fee, no Safe', async () => {
+    for (const held of [{ ...deployment, hash: `0x${'ef'.repeat(32)}` }, null]) {
       const env = setup({ heldIntent: async () => held });
-      await env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: binding }, () => ({}));
-      expect(env.prompts[0].view).toMatchObject({ safe, fee });
+      const onApproved = jest.fn();
+      await expect(env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: binding }, onApproved)).rejects.toMatchObject({
+        code: 'INTENT_UNREADABLE',
+      });
+      expect(env.prompts).toEqual([]);
+      expect(onApproved).not.toHaveBeenCalled();
     }
+    const env = setup({ heldIntent: async () => ({ ...deployment, context: { key: 'wallet-send:1' } }) });
+    await env.approvals.confirm({ sender: chrome, kind: 'intent-resend', index: null, payload: binding }, () => ({}));
+    expect(env.prompts[0].view).toMatchObject({ safe: null, fee: expect.objectContaining({ gasLimit: '300000' }) });
   });
 });

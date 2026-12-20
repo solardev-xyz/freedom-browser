@@ -26,8 +26,11 @@ const steps = new Set();
 const sendReservations = new Map();
 // The activations in flight of each Safe (`beginActivation`), counted.
 const activations = new Map();
-// The Safes being deleted (`beginDeletion`).
+// The Safes being deleted (`beginDeletion`), and their addresses: a held
+// execution, found by the address it calls, is excluded through the whole
+// deletion, its record's removal included.
 const deleting = new Set();
+const deletingAddresses = new Set();
 
 function deletionUnderWay() {
   return codedError('This account is being deleted', SAFE_BUSY);
@@ -114,18 +117,28 @@ function beginActivation(safeIndex) {
  *
  * @returns {{ release: () => void }}
  */
-function beginDeletion(safeIndex) {
+function beginDeletion(safeIndex, address = null) {
   if (deleting.has(safeIndex) || steps.has(safeIndex) || sendReservations.has(safeIndex) || activations.has(safeIndex)) {
     throw codedError('Wait for the current step of this account to finish first', SAFE_BUSY);
   }
   deleting.add(safeIndex);
+  const at = typeof address === 'string' ? address.toLowerCase() : null;
+  if (at) deletingAddresses.add(at);
   let open = true;
   return {
     release: () => {
-      if (open) deleting.delete(safeIndex);
+      if (open) {
+        deleting.delete(safeIndex);
+        if (at) deletingAddresses.delete(at);
+      }
       open = false;
     },
   };
+}
+
+/** Refused (SAFE_BUSY) while the Safe at `address` is being deleted. */
+function refuseWhileDeleting(address) {
+  if (typeof address === 'string' && deletingAddresses.has(address.toLowerCase())) throw deletionUnderWay();
 }
 
 function _reset() {
@@ -133,6 +146,7 @@ function _reset() {
   sendReservations.clear();
   activations.clear();
   deleting.clear();
+  deletingAddresses.clear();
 }
 
 module.exports = {
@@ -142,5 +156,6 @@ module.exports = {
   reserveSend,
   beginActivation,
   beginDeletion,
+  refuseWhileDeleting,
   _reset,
 };

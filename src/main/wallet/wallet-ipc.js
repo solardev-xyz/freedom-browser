@@ -167,6 +167,28 @@ function phoneSigner(walletIndex) {
  * an intent-replace token binds (freedom-core design 0012, "Replacing an
  * intent"). Null when unknown: its replacement is refused when signed.
  */
+/**
+ * A resend's binding as the journal holds the payment now (Codex round 5 on
+ * #1563): replaced since the chrome's list was read, its current
+ * transaction, so the panel asks once with that one's fee and Safe. The
+ * chrome's own binding otherwise, which the panel refuses without an entry.
+ */
+async function currentResendBinding(payload) {
+  try {
+    const view = typeof payload?.intentId === 'string' ? await require('./intent-store').getIntentStore().get(payload.intentId) : null;
+    const asked = String(payload?.hash).toLowerCase();
+    // Replaced: the hash asked about is one this payment was signed as
+    // before, and the journal now holds another. Any other hash isn't.
+    const earlier = Array.isArray(view?.hashes) && view.hashes.some((hash) => String(hash).toLowerCase() === asked);
+    if (view && view.state === 'held' && typeof view.hash === 'string' && String(view.hash).toLowerCase() !== asked && earlier) {
+      return require('./intent-ipc').resendBinding(view);
+    }
+  } catch {
+    // The panel reads the journal again, and refuses if it can't.
+  }
+  return payload;
+}
+
 async function intentAccount(intentId) {
   try {
     const view = typeof intentId === 'string' ? await require('./intent-store').getIntentStore().get(intentId) : null;
@@ -551,6 +573,7 @@ function registerWalletIpc() {
       }
       // An auto-pay cap's edit is the identity core's decision (X402-2),
       // never a token of main's: refused, with nothing asked or minted.
+      if (kind === CONFIRM_KINDS.INTENT_RESEND) payload = await currentResendBinding(payload);
       if (kind === CONFIRM_KINDS.X402_CAP_UPDATE) {
         return { success: false, error: require('../x402/ipc').CAP_EDIT_REFUSED, code: NOT_CONFIRMED };
       }

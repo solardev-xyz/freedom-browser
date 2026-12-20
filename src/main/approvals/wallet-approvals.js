@@ -380,19 +380,21 @@ function createWalletApprovals({
       case 'intent-resend': {
         // The journal's entry for exactly the hash the token binds: a Safe's
         // activation or execution names its Safe, and every entry its fee.
-        // Read now (Codex round 4 on #1563): a journal that can't answer,
-        // or the entry of that hash without its fee (or a Safe's without its
-        // Safe), is no view, and nothing is asked. No entry of that hash:
-        // nothing of it to show, and its resend is refused anyway.
+        // Read now (Codex rounds 4 and 5 on #1563): a journal that can't
+        // answer, no entry of that hash, or one without its fee (or a Safe's
+        // without its Safe), is no view, and nothing is asked. A payment
+        // replaced since the list was read is asked with its current
+        // binding (wallet-ipc.js `currentResendBinding`); only an ordinary
+        // payment's Safe may be absent.
         const unreadable = Symbol('unreadable');
         const held = await Promise.resolve()
-          .then(() => heldIntent(payload.intentId))
+          .then(() => heldIntent(payload.intentId, payload))
           .catch(() => unreadable);
         const bound = held !== unreadable && held && typeof held.hash === 'string' && typeof payload.hash === 'string' && held.hash.toLowerCase() === payload.hash.toLowerCase() ? held : null;
         const fee = bound ? feeOf(bound.fields) : null;
         const safe = bound ? heldSafeOf(bound) : null;
         const ofSafe = /^safe-(?:deploy|exec):/.test(bound?.context?.key ?? '');
-        if (held === unreadable || (bound && (fee === null || (ofSafe && safe === null)))) {
+        if (held === unreadable || !bound || fee === null || (ofSafe && safe === null)) {
           throw Object.assign(new Error("Freedom couldn't read this payment's record, so nothing was asked. Try again."), { code: 'INTENT_UNREADABLE' });
         }
         return {
