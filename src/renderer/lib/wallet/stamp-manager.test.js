@@ -2154,12 +2154,43 @@ describe("the storage screen's empty-deposit warning (round 13 on #1568)", () =>
     expect(visible('stamp-deposit-topup')).toBe(true);
   });
 
-  test('a balance whose last read failed offers no top-up', async () => {
+  test.each([
+    ['the last read failed', { accountError: true }],
+    ['the snapshot is stale', { account: { stale: true } }],
+  ])('when %s: no "used up" claim and no top-up', async (_label, extra) => {
+    const state = dry();
+    if (extra.accountError) state.accountError = true;
+    if (extra.account) state.account = { ...state.account, ...extra.account };
+    const { visible } = await load({ state, stamps: [BATCH] });
+    expect(visible('stamp-deposit-warning')).toBe(false);
+    expect(visible('stamp-deposit-topup')).toBe(false);
+  });
+
+  test('a swap that may still land holds back the top-up', async () => {
     const { visible } = await load({
-      state: dry({ accountError: true, account: { ...dry().account, stale: true } }),
+      state: dry({ operation: { id: 2, phase: 'failed', uncertain: true, check: 'wallet',
+      checkUntil: Date.now() + 15 * 60_000, request: { kind: 'buy' } } }),
       stamps: [BATCH],
     });
-    expect(visible('stamp-deposit-warning')).toBe(true);
     expect(visible('stamp-deposit-topup')).toBe(false);
+  });
+
+  test("past the cutoff, the top-up goes through the deposit screen, which says Freedom couldn't confirm the first", async () => {
+    const openChequebookDeposit = jest.fn();
+    jest.doMock('./chequebook-deposit.js', () => ({ openChequebookDeposit }));
+    try {
+      const { elements, visible } = await load({
+        state: dry({ pendingDeposit: { amountPlur: '1000000000000000', since: 1, expired: true } }),
+        stamps: [BATCH],
+      });
+      expect(visible('stamp-deposit-topup')).toBe(true);
+      for (const fn of elements['stamp-deposit-topup'].listeners.click) fn({ type: 'click' });
+      await flush();
+      await flush();
+      expect(openChequebookDeposit).toHaveBeenCalledTimes(1);
+      expect(window.publishSetup.arm).toBeUndefined();
+    } finally {
+      jest.dontMock('./chequebook-deposit.js');
+    }
   });
 });

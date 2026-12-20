@@ -281,6 +281,37 @@ describe('an unconfirmed top-up (round 6 on #1565)', () => {
   });
 });
 
+describe('a swap that may still land (round 14 on #1568)', () => {
+  test('Check Node Wallet shows the Nodes card and keeps the warning for when the setup reopens', async () => {
+    const state = payState();
+    state.operation = {
+      id: 11,
+      phase: 'failed',
+      uncertain: true,
+      check: 'wallet',
+      checkUntil: Date.now() + 15 * 60_000,
+      error: "Topping up the deposit failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through.",
+      request: { kind: 'deposit', amountPlur: '1000000000000000' },
+      quote: null,
+    };
+    const ctx = await load({ state });
+    await ctx.mod.openPublishSetup();
+    expect(ctx.elements['publish-failed-retry'].textContent).toBe('Check Node Wallet');
+    ctx.elements['publish-failed-retry'].dispatch('click');
+    await flush();
+    await flush();
+    // Back on the Nodes card, where the node wallet's balances show.
+    expect(ctx.visible('sidebar-publish-setup')).toBe(false);
+    expect(ctx.openChequebookDeposit).not.toHaveBeenCalled();
+    // Not dismissed: the warning is there again when the setup reopens.
+    expect(window.publishSetup.dismiss).not.toHaveBeenCalled();
+    expect(window.publishSetup.arm).not.toHaveBeenCalled();
+    await ctx.mod.openPublishSetup();
+    expect(ctx.visible('publish-setup-failed')).toBe(true);
+    expect(ctx.elements['publish-failed-uncertain-text'].textContent).toMatch(/couldn't tell whether the swap went through/);
+  });
+});
+
 describe('paying from the Freedom wallet', () => {
   async function openPay(options) {
     const ctx = await load({ state: payState(), ...options });

@@ -18,6 +18,7 @@
 import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
+import { swapCheckPending } from './swap-check.js';
 import {
   DEPOSIT_PRESETS,
   DEFAULT_DEPOSIT_XBZZ,
@@ -187,6 +188,9 @@ function render() {
   // Past main's cutoff it holds nothing back, but stays as a caution.
   const pendingDeposit = freshRead ? setupState?.pendingDeposit : null;
   const pending = pendingDeposit && !pendingDeposit.expired ? pendingDeposit : null;
+  // A swap for the last purchase or top-up may still land (its warning not
+  // dismissed): unchanged balances prove nothing yet.
+  const swapPending = swapCheckPending(setupState?.operation);
 
   if (currentBzzEl) {
     currentBzzEl.textContent = chequebook?.deposit ? `${chequebook.deposit} xBZZ` : '--';
@@ -196,8 +200,8 @@ function render() {
   }
   // Neither offers a top-up: one could add a second deposit on top of one
   // that landed, or is landing, meanwhile.
-  if (pending || stale || (!account && failedNow)) {
-    if (depositText) depositText.textContent = holdBackText({ account, stale, failedNow, pending });
+  if (pending || swapPending || stale || (!account && failedNow)) {
+    if (depositText) depositText.textContent = holdBackText({ account, stale, failedNow, pending, swapPending });
     amountSection?.classList.add('hidden');
     targetRow?.classList.remove('hidden');
     walletRow?.classList.add('hidden');
@@ -229,7 +233,7 @@ function render() {
   } else {
     text = 'The deposit is funded. Your node tops it up by itself when you buy storage.';
   }
-  if (pendingDeposit?.expired && chequebook) text = `${lateTopUpText(pendingDeposit)} ${text}`;
+  if (pendingDeposit?.expired && chequebook) text = `${lateTopUpText(pendingDeposit, account)} ${text}`;
   if (depositText) depositText.textContent = text;
 
   amountSection?.classList.toggle('hidden', !amountMode);
@@ -281,9 +285,12 @@ function render() {
 }
 
 /** Why the screen offers no top-up now, with the time of the balance shown. */
-function holdBackText({ account, stale, failedNow, pending }) {
+function holdBackText({ account, stale, failedNow, pending, swapPending }) {
   const at = account ? readTime(account.readAt) : '';
   const unread = stale || failedNow ? "Freedom couldn't read the deposit just now. " : '';
+  if (swapPending && !pending) {
+    return `${unread}A swap of xDAI for xBZZ your node started may still be on its way, and unchanged balances can still mean it is pending. Check the node wallet's balances on the Nodes card before you top up again.`;
+  }
   if (pending) {
     const amount = pending.amountPlur ? ` of ${formatXbzz(pending.amountPlur)} xBZZ` : '';
     const shown = account ? `, so the balance shown${at ? ` (read at ${at})` : ''} may not include it yet` : '';
@@ -293,11 +300,15 @@ function holdBackText({ account, stale, failedNow, pending }) {
   return `${unread}The balance shown${at ? ` is from ${at} and` : ''} may be out of date. This screen updates when the node answers again.`;
 }
 
-/** A pending top-up past the cutoff: a new one adds to it if it still lands. */
-function lateTopUpText(pendingDeposit) {
+/**
+ * A pending top-up past the cutoff: Freedom couldn't confirm it, which is not
+ * the same as it never arriving (no balance can confirm some outcomes).
+ */
+function lateTopUpText(pendingDeposit, account) {
   const amount = pendingDeposit.amountPlur ? ` of ${formatXbzz(pendingDeposit.amountPlur)} xBZZ` : '';
-  const at = readTime(pendingDeposit.since);
-  return `Your top-up${amount}${at ? ` from ${at}` : ''} hasn't shown up. If it still lands, another top-up adds to it.`;
+  const since = readTime(pendingDeposit.since);
+  const readAt = readTime(account?.readAt);
+  return `Freedom couldn't confirm whether your top-up${amount}${since ? ` from ${since}` : ''} arrived. Check the balance${readAt ? ` (read at ${readAt})` : ''} before you top up again: if it still lands, a new top-up adds to it.`;
 }
 
 /** The node wallet's xDAI in wei, 0n when unknown. */

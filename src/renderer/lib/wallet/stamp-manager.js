@@ -22,6 +22,7 @@
 import { walletState, registerScreenHider } from './wallet-state.js';
 import { refuseSubscreenWhileInFlight } from './signature-flight.js';
 import { openPublishSetup } from './publish-setup.js';
+import { swapCheckPending } from './swap-check.js';
 import { formatDays, formatStorageSize } from './swarm-readiness.js';
 import { createTab } from '../tabs.js';
 
@@ -159,7 +160,16 @@ export function initStampManager() {
     closeStampManager();
     openPublishSetup({ plans: true });
   });
-  depositTopUpBtn?.addEventListener('click', () => startOperation({ kind: 'deposit' }));
+  // A top-up Freedom couldn't confirm earlier: the deposit screen, which says
+  // so with the balance and its read time, before anything is asked.
+  depositTopUpBtn?.addEventListener('click', () => {
+    if (setupState?.pendingDeposit) {
+      closeStampManager();
+      void import('./chequebook-deposit.js').then((module) => module.openChequebookDeposit());
+      return;
+    }
+    startOperation({ kind: 'deposit' });
+  });
 
   window.publishSetup?.onState((state) => {
     const walletChanged = adoptState(state);
@@ -289,11 +299,13 @@ function renderDepositWarning() {
   // A top-up that may still land: the balance may not show it yet, so it
   // isn't "used up", and another top-up could pay twice.
   const pending = Boolean(setupState?.pendingDeposit) && setupState.pendingDeposit.expired !== true;
-  // A balance whose last read failed is last known: no top-up from it.
+  // A swap that may still land (its warning not dismissed): no top-up yet.
+  const swapPending = swapCheckPending(setupState?.operation);
+  // A balance whose last read failed is last known: it says nothing now.
   const unread = setupState?.accountError === true || setupState?.account?.stale === true;
-  const dry = Boolean(chequebook?.needsTopUp) && chequebook.managed !== false && !pending;
+  const dry = Boolean(chequebook?.needsTopUp) && chequebook.managed !== false && !pending && !unread;
   depositWarning?.classList.toggle('hidden', !dry);
-  depositTopUpBtn?.classList.toggle('hidden', !dry || unread || !setupState?.canBuy);
+  depositTopUpBtn?.classList.toggle('hidden', !dry || swapPending || !setupState?.canBuy);
 }
 
 // Ant's search for storage this wallet bought before (#510,

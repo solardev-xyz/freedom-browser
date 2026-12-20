@@ -601,6 +601,17 @@ describe('round 7 on #1565', () => {
       expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
       expect(why(w)).toMatch(/chequebook deposit/);
       expect(why(w)).not.toMatch(/check your storage/);
+      // The send went out only uncertainly: another transfer could explain
+      // any growth, so neither a small unrelated credit nor the full
+      // shortfall settles the pending top-up; only its time limit ends the
+      // hold (round 14).
+      const book = (depositPlur) =>
+        ok({ chequebook: CHEQUEBOOK, managed: true, depositPlur, targetPlur: DEPOSIT.toString(), shortfallPlur: (DEPOSIT - BigInt(depositPlur)).toString(), needsTopUp: BigInt(depositPlur) < DEPOSIT, walletAddress: w.wallet.address, walletBzzPlur: DEPOSIT.toString(), walletXdaiWei: RESERVE.toString(), bzzToAcquirePlur: '0', swapInputWei: '0', gasReserveWei: RESERVE.toString(), xdaiRequiredWei: RESERVE.toString(), xdaiToSendWei: '0', sufficientFunds: true });
+      for (const credited of ['100', DEPOSIT.toString()]) {
+        w.ant.getSettlementDeposit.mockImplementation(async () => book(credited));
+        await w.service.refresh({ withAccount: true, freshAccount: true });
+        expect(w.service.getState().pendingDeposit).toMatchObject({ expired: false });
+      }
     } finally {
       await w.done();
     }
@@ -727,6 +738,43 @@ describe('round 8 on #1565', () => {
         } else {
           expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false });
         }
+      } finally {
+        await w.done();
+      }
+    }
+  });
+
+  test('an accepted swap whose receipt read fails is uncertain, with the wallet check; a refused swap is a definite failure (round 13)', async () => {
+    for (const accepted of [true, false]) {
+      const w = await world({ holdSettlement: true });
+      try {
+        if (!accepted) {
+          const original = w.router.broadcastRawTransaction.getMockImplementation();
+          w.router.broadcastRawTransaction.mockImplementation(async (chain, raw) => {
+            const tx = require('ethers').Transaction.from(raw);
+            if (tx.data.startsWith(helper.getFunction('swapXdaiForBzz').selector)) throw Object.assign(new Error('nonce too low'), { code: -32000, outcome: 'rejected' });
+            return original(chain, raw);
+          });
+        }
+        w.ant.buyStorage.mockImplementationOnce(async ({ depth, amountPerChunk, maxXdaiWei }) => {
+          const cost = BigInt(amountPerChunk) * 2n ** BigInt(depth);
+          const refused = await w.steps([
+            ['swap xDAI for xBZZ', CONTRACTS.SWAP_HELPER, helper.encodeFunctionData('swapXdaiForBzz', [w.wallet.address, cost + DEPOSIT]), BigInt(maxXdaiWei)],
+          ]);
+          // Sent through the bridge, then its receipt lookups failed past
+          // the bridge's grace window (ant-chain-bridge.test.js, #614): Ant
+          // stops on the JSON-RPC error.
+          return refused || fail(502, 'swap xDAI for xBZZ: rpc: rpc: {"code":-32000,"message":"Chain request failed: all sources down"}');
+        });
+        w.service.arm({ kind: 'buy', planId: 'starter' }, { sender: { once() {} } });
+        await until(() => ['done', 'failed'].includes(phase(w)));
+        if (accepted) {
+          expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true, check: 'wallet' });
+          expect(why(w)).toMatch(/couldn't tell whether the swap went through/);
+        } else {
+          expect(w.service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false, check: null });
+        }
+        expect(w.ant.buyStorage).toHaveBeenCalledTimes(1);
       } finally {
         await w.done();
       }

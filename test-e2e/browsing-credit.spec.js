@@ -618,9 +618,9 @@ const fakeAnt = (electronApp) =>
 
 // The fake node with the real services behind the Nodes tab. Showing the
 // card starts the node's account read (wallet balances, deposit); opening the
-// deposit screen reuses that read and the next one is up to 15 s away. So the
-// node wallet is seeded before anything reads it, and the tab counts as loaded
-// once the card shows what the read found (#1346).
+// deposit screen reads the node again and waits for that read (#1568). The
+// node wallet is seeded before anything reads it, and the tab counts as
+// loaded once the card shows what the read found (#1346).
 async function openOnFakeAnt(electronApp, window, { walletXdaiWei = '0', xdai = '0' } = {}) {
   await startFakeAnt(electronApp);
   await electronApp.evaluate((_electron, wei) => {

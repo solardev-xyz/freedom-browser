@@ -241,6 +241,8 @@ const RECENT_REFILL_MS = 10 * 60_000;
 // deposit screen's Top Up: Gnosis Chain mines a sent transfer within
 // seconds, so one not seen by then most likely never went out.
 const PENDING_DEPOSIT_MS = 15 * 60_000;
+// How long an unsettled record is kept at all, as a caution past its hold.
+const PENDING_RECORD_KEEP_MS = 7 * 24 * 60 * 60_000;
 const MAX_TRANSIENT_RETRIES = 2;
 
 // antd names the funding step that failed, then why: `<step>: <cause>`
@@ -369,14 +371,18 @@ function droppedBeforePaymentMessage(label) {
   return `${label} failed: the connection to Gnosis Chain dropped. Your funds are still in your node wallet, and trying again only pays for what is still missing.`;
 }
 
-function swapMayLandMessage(label) {
-  return `${label} failed while your Swarm node was swapping xDAI for xBZZ, and the swap may still go through. Its xBZZ stays in your node wallet: wait a minute before you try again, and the node only swaps what is still missing.`;
+// A drop after the swap step (the payment's approval, or a top-up's own
+// reads): any swap it needed had already been mined, since antd waits for
+// its receipt before going on, so its xBZZ is in the wallet and a new price
+// counts it.
+function droppedAfterSwapMessage(label) {
+  return `${label} failed: the connection to Gnosis Chain dropped after your Swarm node swapped any xDAI it needed for xBZZ. That xBZZ is in your node wallet, and trying again only swaps what is still missing.`;
 }
 
 // The swap failed on an external node in a way that doesn't say whether it
 // was sent: it may still land. Waiting is no proof, so the user checks.
 function swapUnclearMessage(label) {
-  return `${label} failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through. Before you try again, check whether the node wallet's xDAI went down or its xBZZ went up; any xBZZ it got stays in the node wallet.`;
+  return `${label} failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through. Before you try again, check whether the node wallet's xDAI went down or its xBZZ went up. Unchanged balances can still mean the swap is pending, so give it a few minutes; any xBZZ it got stays in the node wallet.`;
 }
 
 function droppedAfterPaymentMessage(kind) {
@@ -749,6 +755,38 @@ function parseCustomBuy(request) {
   };
 }
 
+/** Pending top-ups kept only for this process (tests, and the default). */
+function createMemoryPendingStore(initial = []) {
+  let entries = initial;
+  return {
+    load: () => entries,
+    save(next) {
+      entries = next;
+      return true;
+    },
+  };
+}
+
+/**
+ * Pending top-ups as the `antPendingTopUps` setting: in settings.json, which
+ * moves with the profile, so a restart of Freedom still holds back a second
+ * top-up into a chequebook whose first one may still land.
+ */
+function createPendingTopUpSettingsStore({
+  loadSettings = () => require('../settings-store').loadSettings(),
+  saveSettings = (patch) => require('../settings-store').saveSettings(patch),
+} = {}) {
+  return {
+    load() {
+      const entries = loadSettings()?.antPendingTopUps;
+      return Array.isArray(entries) ? entries : [];
+    },
+    save(entries) {
+      return saveSettings({ antPendingTopUps: entries }) !== false;
+    },
+  };
+}
+
 function createPublishSetupService({
   api = antStorageApi,
   getNodeStatus,
@@ -770,6 +808,10 @@ function createPublishSetupService({
   // The chain bridge's budgets (node-spend-policy.js): what an approved
   // operation may broadcast from the bundled node's wallet.
   spendPolicy = { open: () => {}, pause: () => {}, close: () => {} },
+  // Where top-ups that may still land are kept: `{ load() -> entries,
+  // save(entries) -> boolean }`. The app keeps them in the profile's settings
+  // (createPendingTopUpSettingsStore); by default only in memory.
+  pendingStore = createMemoryPendingStore(),
 } = {}) {
   let node = readNode();
   let runningSince = node.status === 'running' ? now() : null;
@@ -800,9 +842,9 @@ function createPublishSetupService({
   let accountSeq = 0;
   let accountFloor = 0;
   let accountApplied = 0;
-  // A top-up whose transfer may still be pending (it failed uncertain): its
-  // chequebook, wallet and amount, until a read of that chequebook shows it.
-  let pendingDeposit = null;
+  // Top-ups whose transfer may still be pending (they failed uncertain), by
+  // wallet and chequebook, until a read of that chequebook shows them.
+  const pendingDeposits = loadPendingDeposits();
   let lastPublished = null;
   let disposed = false;
   // Whether the node wallet has sent a transaction, per node run.
@@ -843,6 +885,11 @@ function createPublishSetupService({
       kind: op.kind,
       request: { ...op.request },
       phase: op.phase,
+      // What an uncertain failure asks the user to check: 'wallet' (the node
+      // wallet's balances, for a swap that may be pending), else null.
+      check: op.check ?? null,
+      // Until when that check holds back a new top-up (ms), or null.
+      checkUntil: op.checkUntil ?? null,
       quote: op.quote,
       notice: op.notice,
       error: op.error,
@@ -855,69 +902,155 @@ function createPublishSetupService({
   // A top-up whose transfer may still be pending, for the deposit screen:
   // it offers no second top-up meanwhile. Gone once a read of the same
   // wallet's chequebook shows it, or after PENDING_DEPOSIT_MS.
-  // After PENDING_DEPOSIT_MS it holds nothing back but stays, expired, as a
-  // caution: a new top-up adds to the first one if that still lands.
-  function publicPendingDeposit() {
-    if (!pendingDeposit) return null;
+  // ---------------------------------------------------------------------------
+  // Top-ups that may still land: one record per wallet and chequebook, kept
+  // with the profile (pendingStore) so a restart of Freedom keeps them.
+  // ---------------------------------------------------------------------------
+
+  function pendingKey(wallet, chequebook) {
+    return `${wallet}|${chequebook}`;
+  }
+
+  function loadPendingDeposits() {
+    const loaded = new Map();
+    let entries;
+    try {
+      entries = pendingStore.load();
+    } catch {
+      entries = null;
+    }
+    for (const entry of Array.isArray(entries) ? entries : []) {
+      const record = pendingFromStored(entry);
+      // Long past its hold and never settled: dropped, so the list stays small.
+      if (record && now() - record.at <= PENDING_RECORD_KEEP_MS) {
+        loaded.set(pendingKey(record.wallet, record.chequebook), record);
+      }
+    }
+    return loaded;
+  }
+
+  function pendingFromStored(entry) {
+    if (!entry || typeof entry !== 'object') return null;
+    if (!isAddress(entry.wallet) || !isAddress(entry.chequebook) || !Number.isFinite(entry.at)) return null;
+    const plur = (value) => (value === null || value === undefined ? null : toBigInt(value));
+    const proof = ['growth', 'none'].includes(entry.proof) ? entry.proof : 'none';
+    const requiredPlur = proof === 'none' ? null : plur(entry.requiredPlur);
     return {
-      amountPlur: pendingDeposit.amountPlur === null ? null : pendingDeposit.amountPlur.toString(),
-      since: pendingDeposit.at,
-      expired: pendingActive() === false,
+      wallet: entry.wallet.toLowerCase(),
+      chequebook: entry.chequebook.toLowerCase(),
+      amountPlur: plur(entry.amountPlur),
+      beforePlur: plur(entry.beforePlur),
+      requiredPlur,
+      proof: requiredPlur === null ? 'none' : proof,
+      at: entry.at,
+      // Every read of this process starts after it.
+      afterSeq: 0,
     };
   }
 
-  // The pending top-up is for the node's chequebook as last read (or none
-  // has been read): a node with another wallet or chequebook is not held.
-  function pendingMatchesAccount() {
-    const book = account?.chequebook?.address?.toLowerCase?.() ?? null;
+  function savePendingDeposits() {
+    const text = (value) => (value === null ? null : value.toString());
+    const entries = [...pendingDeposits.values()].map((record) => ({
+      wallet: record.wallet,
+      chequebook: record.chequebook,
+      amountPlur: text(record.amountPlur),
+      beforePlur: text(record.beforePlur),
+      requiredPlur: text(record.requiredPlur),
+      proof: record.proof,
+      at: record.at,
+    }));
+    try {
+      if (pendingStore.save(entries) === false) log.warn('[PublishSetup] could not keep the pending top-up record');
+    } catch (err) {
+      log.warn(`[PublishSetup] could not keep the pending top-up record: ${err.message}`);
+    }
+  }
+
+  function isActive(record) {
+    return now() - record.at <= PENDING_DEPOSIT_MS;
+  }
+
+  // The record for the node's wallet and chequebook as last read.
+  function currentPending() {
     const wallet = account?.walletAddress ?? null;
-    return (
-      (book === null || pendingDeposit.chequebook === null || book === pendingDeposit.chequebook) &&
-      (wallet === null || pendingDeposit.wallet === null || wallet === pendingDeposit.wallet)
-    );
+    const book = account?.chequebook?.address ?? null;
+    if (!wallet || !book) return null;
+    return pendingDeposits.get(pendingKey(wallet, book.toLowerCase())) ?? null;
   }
 
-  function pendingActive() {
-    return pendingDeposit !== null && now() - pendingDeposit.at <= PENDING_DEPOSIT_MS;
+  // After PENDING_DEPOSIT_MS it holds nothing back but stays, expired, as a
+  // caution: Freedom couldn't confirm it, and a new top-up adds to it if it
+  // still lands.
+  function publicPendingDeposit() {
+    const record = currentPending();
+    if (!record) return null;
+    return {
+      amountPlur: record.amountPlur === null ? null : record.amountPlur.toString(),
+      since: record.at,
+      expired: !isActive(record),
+    };
   }
 
-  // `proof` says what a balance can still prove: 'growth' (by the amount),
-  // 'growth-past-refill' (by the amount and Ant's own refill, which could
-  // explain the growth seen), or 'none' (another transfer could explain any
-  // growth: an uncertain send, or a refill record that can't be read).
+  // Held back: a top-up into a chequebook with an active record. With no
+  // account read yet, any active record holds (it may be this node's).
+  function pendingHolds(wallet = account?.walletAddress ?? null, book = account?.chequebook?.address ?? null) {
+    if (wallet && book) {
+      const record = pendingDeposits.get(pendingKey(wallet.toLowerCase(), book.toLowerCase()));
+      return Boolean(record && isActive(record));
+    }
+    return [...pendingDeposits.values()].some(isActive);
+  }
+
+  // The evidence is read here, before the operation's budget closes:
+  //   - 'growth': the book must grow by the amount (the shortfall, for a top-up
+  //     to the target), plus any refill of Ant's own that could explain it;
+  //   - 'none': another transfer could explain any growth (an uncertain send,
+  //     or a refill record that can't be read), so no balance settles it.
   function notePendingDeposit(current) {
+    const wallet = current.approval?.wallet ?? null;
+    const chequebook = current.chequebook ?? null;
+    if (!isAddress(wallet) || !isAddress(chequebook)) return;
     const amountPlur = current.params.amountPlur ? BigInt(current.params.amountPlur) : null;
-    const proof = current.pendingProof ?? { kind: 'growth' };
-    pendingDeposit = {
-      chequebook: current.chequebook ?? null,
-      wallet: current.approval?.wallet ?? null,
+    let refilled;
+    let uncertainSend = false;
+    try {
+      uncertainSend = spendPolicy.depositUncertain?.(current.id) === true;
+      refilled = typeof spendPolicy.refilledSince === 'function' ? spendPolicy.refilledSince(current.armedAt - RECENT_REFILL_MS) : 0n;
+    } catch {
+      refilled = null;
+    }
+    const proof = current.pendingProof ?? (uncertainSend || refilled === null ? { kind: 'none' } : { kind: 'growth', refilledPlur: refilled });
+    const base = amountPlur ?? (current.shortfallBefore > 0n ? current.shortfallBefore : 1n);
+    const requiredPlur = proof.kind === 'none' ? null : base + (proof.refilledPlur ?? 0n);
+    pendingDeposits.set(pendingKey(wallet, chequebook), {
+      wallet,
+      chequebook,
       amountPlur,
       beforePlur: current.depositBefore ?? null,
+      requiredPlur,
+      proof: requiredPlur === null ? 'none' : 'growth',
+      at: now(),
       // Only a read started after this one was recorded can settle it.
       afterSeq: accountSeq,
-      requiredPlur: proof.kind === 'none' ? null : (amountPlur ?? 1n) + (proof.refilledPlur ?? 0n),
-      at: now(),
-    };
+    });
+    savePendingDeposits();
   }
 
-  // A read settles it only if it started after the record, for the same
-  // wallet's same chequebook, grown since it was priced by what is
-  // required: the amount (anything, for a top-up to the target), plus a
-  // refill that could explain it. Some outcomes no balance can settle.
+  // A read settles a record only if it started after the record, for the
+  // same wallet's same chequebook, grown since it was priced by what is
+  // required. Some outcomes no balance can settle.
   function settlePendingDeposit(data, seq) {
-    if (!pendingDeposit || seq <= pendingDeposit.afterSeq) return;
-    const { chequebook, wallet, requiredPlur, beforePlur } = pendingDeposit;
-    if (requiredPlur === null) return;
-    const sameBook =
-      chequebook !== null &&
-      wallet !== null &&
-      typeof data?.chequebook === 'string' &&
-      data.chequebook.toLowerCase() === chequebook &&
-      typeof data.walletAddress === 'string' &&
-      data.walletAddress.toLowerCase() === wallet;
-    const nowPlur = sameBook ? toBigInt(data.depositPlur) : null;
-    if (nowPlur === null || beforePlur === null) return;
-    if (nowPlur - beforePlur >= requiredPlur) pendingDeposit = null;
+    if (pendingDeposits.size === 0) return;
+    if (typeof data?.chequebook !== 'string' || typeof data.walletAddress !== 'string') return;
+    const key = pendingKey(data.walletAddress.toLowerCase(), data.chequebook.toLowerCase());
+    const record = pendingDeposits.get(key);
+    if (!record || seq <= record.afterSeq || record.requiredPlur === null) return;
+    const nowPlur = toBigInt(data.depositPlur);
+    if (nowPlur === null || record.beforePlur === null) return;
+    if (nowPlur - record.beforePlur >= record.requiredPlur) {
+      pendingDeposits.delete(key);
+      savePendingDeposits();
+    }
   }
 
   // A read that isn't one of runAccount's (a price, the check after a failed
@@ -1668,6 +1801,9 @@ function createPublishSetupService({
   }
 
   function failOperation(current, message, { uncertain = false, depositPending = uncertain } = {}) {
+    // Recorded before the budget closes: its evidence (an uncertain send, a
+    // refill) is read from it.
+    if (current.kind === 'deposit' && depositPending) notePendingDeposit(current);
     spendPolicy.close(current.id);
     clearQuoteTimer();
     stopTxPoll();
@@ -1676,7 +1812,6 @@ function createPublishSetupService({
     current.error = message;
     current.notice = null;
     current.uncertain = uncertain;
-    if (current.kind === 'deposit' && depositPending) notePendingDeposit(current);
     recordOutcome(current);
     emit();
     void refresh({ withAccount: true, freshAccount: current.kind === 'deposit' });
@@ -2195,14 +2330,25 @@ function createPublishSetupService({
     // external node, where no bridge record says what went out, and for a
     // top-up whose transfer the bundled node's bridge let out.
     const message = res.message || '';
-    const { step: failedAt, cause, early } = failedStep(message, current.kind);
-    // Definite only with evidence: a receipt with status 0x0, or a send the
-    // RPC refused at a step that sends (not a read that happens to say so).
-    const definite = MINED_FAILED.test(message) || (!READ_STEP.test(failedAt) && SEND_REFUSED.test(cause || message));
-    const depositSent = current.kind === 'deposit' && (spendPolicy.spent?.(current.id)?.depositPlur ?? 0n) > 0n;
+    const placed = failedStep(message, current.kind);
+    // A bare transaction error names no step: it is its own cause.
+    const bareTx = /^(?:rpc: )?transaction /.test(message);
+    const failedAt = bareTx ? '' : placed.step;
+    const ownCause = bareTx ? message : placed.cause;
+    const { early } = placed;
+    // Definite only with evidence at the step that sent the transaction: its
+    // receipt with status 0x0, or the RPC refusing the send. A read whose
+    // error happens to say either proves nothing about a transfer.
+    const sendingStep = !READ_STEP.test(failedAt);
+    const minedFailed = sendingStep && MINED_FAILED.test(ownCause);
+    const definite = minedFailed || (sendingStep && SEND_REFUSED.test(ownCause || message));
+    const spentHere = spendPolicy.spent?.(current.id) ?? null;
+    const depositSent = current.kind === 'deposit' && (spentHere?.depositPlur ?? 0n) > 0n;
+    // The bridge let the swap out: its receipt not read is no failure.
+    const swapSent = (spentHere?.swapXdaiWei ?? 0n) > 0n;
     if (chainFailure === 'failed' && res.status === 502 && !early && !definite) {
       if (SWAP_STEPS.includes(failedAt)) {
-        if (node.registryMode !== 'bundled') chainFailure = 'swap-unclear';
+        if (node.registryMode !== 'bundled' || swapSent) chainFailure = 'swap-unclear';
       } else if (node.registryMode !== 'bundled' || depositSent) {
         chainFailure = 'unmined';
         current.ambiguousAnswer = true;
@@ -2215,7 +2361,7 @@ function createPublishSetupService({
       (current.kind === 'buy' || current.kind === 'extend') &&
       chainFailure === 'failed' &&
       (spendPolicy.spent?.(current.id)?.storagePlur ?? 0n) > 0n &&
-      !(MINED_FAILED.test(res.message || '') && !/(?:^|: )resize storage: /.test(res.message || ''))
+      !(minedFailed && !/(?:^|: )resize storage: /.test(res.message || ''))
     ) {
       chainFailure = 'unmined';
     }
@@ -2228,7 +2374,7 @@ function createPublishSetupService({
       (/(?:^|: )authorise payment: /.test(res.message) || /^deposit into chequebook: /.test(res.message))
     ) {
       log.warn(`[PublishSetup] ${label}: lost Gnosis Chain after a possible swap on an external node: ${res.message}`);
-      failOperation(current, swapMayLandMessage(label));
+      failOperation(current, droppedAfterSwapMessage(label));
       return;
     }
     if (chainFailure === 'retry') {
@@ -2242,6 +2388,11 @@ function createPublishSetupService({
     // still pending would be paid again; its xBZZ would stay in the wallet).
     // No transfer came after it, so no top-up is pending.
     if (chainFailure === 'swap' || chainFailure === 'swap-unclear') {
+      // What to check is the node wallet's balances (the Nodes card), not
+      // the storage or the deposit; the screens hold back a top-up for as
+      // long as a pending top-up is held.
+      current.check = 'wallet';
+      current.checkUntil = now() + PENDING_DEPOSIT_MS;
       log.warn(`[PublishSetup] ${label}: the swap's outcome is unknown: ${res.message}`);
       failOperation(current, swapUnclearMessage(label), { uncertain: true, depositPending: false });
       return;
@@ -2393,8 +2544,18 @@ function createPublishSetupService({
       }
       // The deposit's destination, bound by the approval and the chain bridge.
       current.chequebook = isAddress(res.data.chequebook) ? res.data.chequebook.toLowerCase() : null;
-      // What it held when priced: a top-up is confirmed by its growth.
+      // What it held when priced: a top-up is confirmed by its growth (by the
+      // shortfall, for a top-up to the target).
       current.depositBefore = toBigInt(res.data.depositPlur);
+      current.shortfallBefore = toBigInt(res.data.shortfallPlur);
+      // The priced chequebook may not be the one the arm checked (the
+      // account read since, or none was read): a top-up into one with a
+      // pending record waits, before anything is asked.
+      const pricedWallet = isAddress(res.data.walletAddress) ? res.data.walletAddress : null;
+      if (pricedWallet && current.chequebook && pendingHolds(pricedWallet, current.chequebook)) {
+        failOperation(current, PENDING_DEPOSIT_MESSAGE, { depositPending: false });
+        return;
+      }
       if (res.data.managed === false) {
         failOperation(
           current,
@@ -2464,7 +2625,7 @@ function createPublishSetupService({
     if (parsed.error) return { ok: false, error: parsed.error };
     // A top-up that may still land holds back another into the same
     // chequebook: Ant adds a chosen amount to whatever is there by then.
-    if (parsed.kind === 'deposit' && pendingActive() && pendingMatchesAccount()) {
+    if (parsed.kind === 'deposit' && pendingHolds()) {
       return { ok: false, error: PENDING_DEPOSIT_MESSAGE };
     }
     clearQuoteTimer();
@@ -2820,6 +2981,7 @@ function getPublishSetupService() {
       },
       publish: broadcastState,
       spendPolicy: require('./node-spend-policy').getNodeSpendPolicy(),
+      pendingStore: createPendingTopUpSettingsStore(),
     });
     antManager.onStatusChange(() => service.handleNodeStatus());
   }
@@ -2893,6 +3055,8 @@ function registerPublishSetupIpc() {
 
 module.exports = {
   createPublishSetupService,
+  createMemoryPendingStore,
+  createPendingTopUpSettingsStore,
   classifyReadiness,
   normalizeQuote,
   roundUpToCent,

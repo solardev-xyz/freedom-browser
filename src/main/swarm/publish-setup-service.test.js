@@ -41,6 +41,8 @@ const {
   REDISCOVERY_MAX_WAIT_MS,
   REDISCOVERY_SLOW_MS,
   SCAN_STALL_MAX_MS,
+  createMemoryPendingStore,
+  createPendingTopUpSettingsStore,
 } = require('./publish-setup-service');
 
 const WALLET = '0x1234567890abcdef1234567890abcdef12345678';
@@ -157,6 +159,8 @@ function setup({
   askSpend = jest.fn(async () => ({ approved: true })),
   // The chain bridge's budgets (node-spend-policy.js), when a test watches them.
   spendPolicy = undefined,
+  // Where pending top-ups are kept: a test that restarts Freedom passes one.
+  pendingStore = createMemoryPendingStore(),
 } = {}) {
   const node = { status, error, registryMode, startedAt };
   const published = [];
@@ -174,8 +178,11 @@ function setup({
     now: () => Date.now(),
     askSpend,
     ...(spendPolicy ? { spendPolicy } : {}),
+    pendingStore,
   });
-  return { service, api, node, published, restartNode, getTransactionStatus, askSpend };
+  // The kept records' chequebooks, whichever node is read now.
+  const pendingBooks = () => (pendingStore.load() || []).map((entry) => entry.chequebook);
+  return { service, api, node, published, restartNode, getTransactionStatus, askSpend, pendingStore, pendingBooks };
 }
 
 // Let every pending promise chain settle without moving the clock.
@@ -1951,8 +1958,10 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
     expect(service.getState().operation).toMatchObject({
       phase: 'failed',
       uncertain: true,
+      check: 'wallet',
+      checkUntil: expect.any(Number),
       error:
-        "Buying storage failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through. Before you try again, check whether the node wallet's xDAI went down or its xBZZ went up; any xBZZ it got stays in the node wallet.",
+        "Buying storage failed while your Swarm node was swapping xDAI for xBZZ, and Freedom couldn't tell whether the swap went through. Before you try again, check whether the node wallet's xDAI went down or its xBZZ went up. Unchanged balances can still mean the swap is pending, so give it a few minutes; any xBZZ it got stays in the node wallet.",
     });
 
     await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 5);
@@ -3113,7 +3122,11 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     await settle();
     await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 3);
     expect(api.buyStorage).toHaveBeenCalledTimes(1);
-    expect(service.getState().operation.phase).toBe('failed');
+    expect(service.getState().operation).toMatchObject({
+      phase: 'failed',
+      uncertain: false,
+      error: expect.stringMatching(/^Buying storage failed: the connection to Gnosis Chain dropped after your Swarm node swapped any xDAI it needed/),
+    });
   });
 
   test('closing the window during the reads before the write, or during a retry wait, sends nothing (Codex on #1565)', async () => {
@@ -3269,7 +3282,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     for (const c of cases) {
       const spent = new Map();
       const spendPolicy = { open: jest.fn(), pause: jest.fn(), close: jest.fn(), spent: (id) => spent.get(id) ?? null, refilledSince: () => ('refilled' in c ? c.refilled : 0n) };
-      const { service, api } = setup({ spendPolicy });
+      const { service, api, pendingBooks } = setup({ spendPolicy });
       const priced = (depositPlur, walletAddress = WALLET, chequebook = CHEQUEBOOK) =>
         // As Ant v0.5.81 answers: the book's shortfall from its target, and no xBZZ to acquire with enough in the wallet.
         ok(depositBody({ depositPlur, walletAddress, chequebook, shortfallPlur: /^\d+$/.test(depositPlur) && BigInt(depositPlur) < 10_000_000_000_000n ? (10_000_000_000_000n - BigInt(depositPlur)).toString() : '0', needsTopUp: /^\d+$/.test(depositPlur) && BigInt(depositPlur) < 10_000_000_000_000n, walletBzzPlur: '20000000000000', bzzToAcquirePlur: '0', walletXdaiWei: '900000000000000000', swapInputWei: '0', gasReserveWei: '15000000000000000', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }));
@@ -3285,7 +3298,10 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       expect(service.getState().operation.error ?? '').not.toMatch(/Added/);
       if (c.holds) {
         await service.refresh({ withAccount: true, freshAccount: true });
-        expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
+        // Kept for the approved chequebook, whatever the read showed; shown
+        // only while the node's own wallet and chequebook are read.
+        expect(pendingBooks()).toEqual([CHEQUEBOOK]);
+        if (!c.wallet && !c.chequebook) expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
       }
     }
   });
@@ -3435,9 +3451,11 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ['deposit', 'deposit into chequebook: deposit transfer: transaction reverted: ', true, DEPOSIT_AMBIGUOUS],
     ['deposit', 'deposit into chequebook: deposit transfer: transaction reverted: 0x0', false, /transaction reverted: 0x0/],
     // A refusal phrase in a read after the transfer proves no send was refused.
-    ['deposit', 'read settlement deposit: rpc: rpc: {"code":-32000,"message":"insufficient funds for gas * price + value"}', true, DEPOSIT_AMBIGUOUS],
+    ['deposit', 'read settlement deposit: rpc: insufficient funds for gas * price + value', true, DEPOSIT_AMBIGUOUS],
+    // Nor does a mined failure's wording inside a read: there is no transfer receipt there.
+    ['deposit', 'read settlement deposit: rpc: transaction reverted: 0x0', true, DEPOSIT_AMBIGUOUS],
     ['deposit', 'deposit into chequebook: deposit transfer: rpc: rpc: {"code":-32000,"message":"insufficient funds for gas * price + value"}', false, /insufficient funds/],
-    ['deposit', 'deposit into chequebook: deposit transfer: rpc: already known', true, DEPOSIT_AMBIGUOUS],
+    ['deposit', 'deposit into chequebook: deposit transfer: rpc: rpc: {"code":-32000,"message":"already known"}', true, DEPOSIT_AMBIGUOUS],
     ['deposit', 'read settlement deposit: rpc: limit exceeded', true, DEPOSIT_AMBIGUOUS],
     ['deposit', 'read settlement deposit: decode: ABI return shorter than word', true, DEPOSIT_AMBIGUOUS],
     ['deposit', 'read settlement deposit: decode: Odd number of digits', true, DEPOSIT_AMBIGUOUS],
@@ -3447,7 +3465,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ['deposit', 'read xBZZ balance: decode: Odd number of digits', false, /Odd number of digits/],
     ['deposit', 'deposit into chequebook: read chequebook deposit: rpc: limit exceeded', false, /limit exceeded/],
     // The swap: unknown, so it is checked before trying again.
-    ['buy', 'swap xDAI for xBZZ: rpc: limit exceeded', true, /couldn't tell whether the swap went through\. Before you try again, check whether the node wallet's xDAI went down/],
+    ['buy', 'swap xDAI for xBZZ: rpc: rpc: {"code":-32005,"message":"limit exceeded"}', true, /couldn't tell whether the swap went through\. Before you try again, check whether the node wallet's xDAI went down or its xBZZ went up\. Unchanged balances can still mean the swap is pending/],
   ])('on an external node, %s failing with "%s": uncertain %s (rounds 12–13)', async (kind, message, uncertain, says) => {
     const { service, api } = setup({ registryMode: 'external' });
     api.getStorageQuote.mockResolvedValue(ok(funded()));
@@ -3486,7 +3504,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
   });
 
   test('a top-up that may still be pending holds back another until a read of its own chequebook shows it (round 13)', async () => {
-    const { service, api } = setup({ registryMode: 'external' });
+    const { service, api, askSpend, pendingBooks } = setup({ registryMode: 'external' });
     api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
     api.topUpSettlementDeposit.mockResolvedValueOnce(fail(502, 'deposit into chequebook: deposit transfer: rpc: receipt unavailable'));
     service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
@@ -3498,22 +3516,37 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     // A fresh read of the same book, still empty: it may be on its way.
     await service.refresh({ withAccount: true });
     expect(service.getState().pendingDeposit).not.toBeNull();
-    // The same chequebook under another wallet settles nothing.
+    // The same chequebook under another wallet settles nothing; its warning
+    // isn't shown on that wallet's screen, and the record is kept.
     api.getSettlementDeposit.mockResolvedValue(
       ok(depositBody({ walletAddress: '0x' + '9'.repeat(40), depositPlur: '1000000000000000', needsTopUp: false, shortfallPlur: '0' }))
     );
     await service.refresh({ withAccount: true });
-    expect(service.getState().pendingDeposit).not.toBeNull();
-    // Another chequebook holding the amount settles nothing.
+    expect(service.getState().pendingDeposit).toBeNull();
+    expect(pendingBooks()).toEqual([CHEQUEBOOK]);
+    // Another chequebook (B) holding the amount settles nothing either, and
+    // B isn't held: its own top-up may be armed.
+    const BOOK_B = '0x' + 'cd'.repeat(20);
     api.getSettlementDeposit.mockResolvedValue(
-      ok(depositBody({ chequebook: '0x' + 'cd'.repeat(20), depositPlur: '1000000000000000', needsTopUp: false, shortfallPlur: '0' }))
+      ok(depositBody({ chequebook: BOOK_B, depositPlur: '1000000000000000', needsTopUp: false, shortfallPlur: '0' }))
     );
     await service.refresh({ withAccount: true });
-    expect(service.getState().pendingDeposit).not.toBeNull();
+    expect(service.getState().pendingDeposit).toBeNull();
+    expect(pendingBooks()).toEqual([CHEQUEBOOK]);
+    // With B cached, a top-up arms; its price names the first chequebook,
+    // still empty: held there, before anything is asked.
+    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
+    askSpend.mockClear();
+    expect(service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: true });
+    await settle();
+    expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: false, error: expect.stringMatching(/may still be on its way/) });
+    expect(askSpend).not.toHaveBeenCalled();
+    expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
     // The same book with the amount: it landed.
     api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ depositPlur: '1000000000000000', needsTopUp: false, shortfallPlur: '0' })));
     await service.refresh({ withAccount: true });
     expect(service.getState().pendingDeposit).toBeNull();
+    expect(pendingBooks()).toEqual([]);
   });
 
   test('after fifteen minutes a pending top-up holds back nothing, but stays as a caution until the balance shows it (round 13)', async () => {
@@ -3632,6 +3665,163 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     api.getSettlementDeposit.mockResolvedValue(FUNDED_BOOK());
     await service.refresh({ withAccount: true, freshAccount: true });
     expect(service.getState().pendingDeposit).toBeNull();
+  });
+
+  test('a restart of Freedom keeps a pending top-up: its warning and its hold survive, until the credit shows (round 14)', async () => {
+    const pendingStore = createMemoryPendingStore();
+    const first = setup({ registryMode: 'external', pendingStore });
+    first.api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
+    first.api.topUpSettlementDeposit.mockResolvedValueOnce(fail(502, 'deposit into chequebook: deposit transfer: rpc: rpc: {"code":-32000,"message":"Chain request failed: all sources down"}'));
+    first.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
+    await settle();
+    expect(first.service.getState().pendingDeposit).toMatchObject({ expired: false });
+    expect(pendingStore.load()).toEqual([
+      expect.objectContaining({ wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1000000000000000', beforePlur: '0', requiredPlur: '1000000000000000', proof: 'growth', at: expect.any(Number) }),
+    ]);
+    first.service.dispose();
+
+    // Freedom starts again against the same node, which still reads zero.
+    const again = setup({ registryMode: 'external', pendingStore });
+    again.api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
+    await again.service.watch('deposit', true, { fresh: true });
+    expect(again.service.getState().pendingDeposit).toEqual({ amountPlur: '1000000000000000', since: expect.any(Number), expired: false });
+    expect(again.service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME })).toMatchObject({ ok: false, error: expect.stringMatching(/may still be on its way/) });
+    expect(again.askSpend).not.toHaveBeenCalled();
+    // The credit shows: settled, and the kept record goes too.
+    again.api.getSettlementDeposit.mockResolvedValue(FUNDED_BOOK());
+    await again.service.refresh({ withAccount: true });
+    expect(again.service.getState().pendingDeposit).toBeNull();
+    expect(pendingStore.load()).toEqual([]);
+    again.service.watch('deposit', false);
+  });
+
+  test("the app keeps pending top-ups in the profile's settings, as antPendingTopUps", () => {
+    const saved = [];
+    let settings = { antPendingTopUps: [{ wallet: WALLET }] };
+    const store = createPendingTopUpSettingsStore({
+      loadSettings: () => settings,
+      saveSettings: (patch) => {
+        saved.push(patch);
+        settings = { ...settings, ...patch };
+        return true;
+      },
+    });
+    expect(store.load()).toEqual([{ wallet: WALLET }]);
+    expect(store.save([])).toBe(true);
+    expect(saved).toEqual([{ antPendingTopUps: [] }]);
+    settings = { antPendingTopUps: 'junk' };
+    expect(store.load()).toEqual([]);
+  });
+
+  test('a kept record that is unreadable, or long past its hold, is dropped on start', () => {
+    const pendingStore = createMemoryPendingStore([
+      { wallet: 'nope', chequebook: CHEQUEBOOK, at: Date.now() },
+      { wallet: WALLET, chequebook: CHEQUEBOOK, amountPlur: '1', beforePlur: '0', requiredPlur: '1', proof: 'growth', at: Date.now() - 8 * 24 * 60 * 60_000 },
+    ]);
+    const { service } = setup({ pendingStore });
+    expect(service.arm({ kind: 'deposit' }, { sender: CHROME })).toMatchObject({ ok: true });
+  });
+
+  test('a refill of Ant\'s own raises what settles the record: the amount plus the refill; an uncertain send leaves only the time limit (round 14)', async () => {
+    for (const evidence of ['refill', 'uncertain']) {
+      const spent = new Map();
+      const spendPolicy = {
+        open: jest.fn(),
+        pause: jest.fn(),
+        close: jest.fn(),
+        spent: (id) => spent.get(id) ?? null,
+        refilledSince: () => (evidence === 'refill' ? 10_000_000_000_000n : 0n),
+        depositUncertain: () => evidence === 'uncertain',
+      };
+      const { service, api } = setup({ spendPolicy });
+      const book = (depositPlur) => ok(depositBody({ depositPlur, shortfallPlur: '0', needsTopUp: depositPlur === '0', walletBzzPlur: '20000000000000', bzzToAcquirePlur: '0', walletXdaiWei: '900000000000000000', swapInputWei: '0', xdaiRequiredWei: '15000000000000000', xdaiToSendWei: '0', sufficientFunds: true }));
+      api.getSettlementDeposit.mockResolvedValue(book('0'));
+      api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+        spent.set(service.getState().operation.id, { depositPlur: 10_000_000_000_000n });
+        api.getSettlementDeposit.mockResolvedValue(book('10000000000000'));
+        return fail(502, 'deposit into chequebook: deposit transfer: Freedom refused the transaction: Not the deposit that was approved');
+      });
+      service.arm({ kind: 'deposit', amountPlur: '10000000000000' }, { sender: CHROME });
+      await settle();
+      expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
+      // Grown by the amount plus the refill.
+      api.getSettlementDeposit.mockResolvedValue(book('20000000000000'));
+      await service.refresh({ withAccount: true, freshAccount: true });
+      if (evidence === 'refill') expect(service.getState().pendingDeposit).toBeNull();
+      else expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
+    }
+  });
+
+  test('a later completed top-up, here an already-full one, does not clear a pending record (round 14)', async () => {
+    const { service, api, pendingBooks } = setup({ registryMode: 'external' });
+    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
+    api.topUpSettlementDeposit.mockResolvedValueOnce(fail(502, 'read settlement deposit: rpc: limit exceeded'));
+    service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
+    await settle();
+    await jest.advanceTimersByTimeAsync(15 * 60_000 + 1000);
+    // A target top-up on a full book, after the hold: done at once.
+    api.getSettlementDeposit.mockResolvedValue(ok(depositBody({ depositPlur: '20000000000000', shortfallPlur: '0', needsTopUp: false })));
+    service.arm({ kind: 'deposit' }, { sender: CHROME });
+    await settle();
+    expect(service.getState().operation).toMatchObject({ phase: 'done', result: { alreadyFull: true } });
+    // Not grown by the pending amount since it was priced (0 → 0.002): kept.
+    expect(pendingBooks()).toEqual([CHEQUEBOOK]);
+  });
+
+  test('a read answers with the balance as of when it was asked, not when it answered (round 14)', async () => {
+    const { service, api } = setup();
+    const release = holdAccountRead(api);
+    const asked = Date.now();
+    const reading = service.refresh({ withAccount: true });
+    await jest.advanceTimersByTimeAsync(5_000);
+    release(FUNDED_BOOK());
+    await reading;
+    expect(service.getState().account.readAt).toBeLessThan(asked + 1_000);
+  });
+
+  test("an older read released after the price, while the approval is open, doesn't show over it (round 14)", async () => {
+    let approve;
+    const { service, api } = setup({ askSpend: jest.fn(() => new Promise((resolve) => (approve = resolve))) });
+    // Started before the price: it saw a funded book.
+    const releaseOld = holdAccountRead(api);
+    void service.refresh({ withAccount: true });
+    await settle();
+    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
+    service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
+    await settle();
+    expect(service.getState().operation.phase).toBe('approving');
+    releaseOld(FUNDED_BOOK());
+    await settle();
+    expect(service.getState().account.chequebook).toMatchObject({ deposit: '0' });
+    approve({ approved: false, code: 'USER_REJECTED' });
+    await settle();
+  });
+
+  test('the record notes the read sequence: a read that entered before the failure cannot settle it, even with the fresh read held (round 14)', async () => {
+    const { service, api } = setup({ registryMode: 'external' });
+    api.getSettlementDeposit.mockResolvedValue(EMPTY_BOOK());
+    let releaseDuring;
+    let releaseHealth;
+    api.topUpSettlementDeposit.mockImplementationOnce(async () => {
+      // A background deposit read enters while the write runs.
+      const before = api.getSettlementDeposit.mock.calls.length;
+      releaseDuring = holdAccountRead(api);
+      void service.refresh({ withAccount: true });
+      for (let i = 0; i < 50 && api.getSettlementDeposit.mock.calls.length === before; i += 1) await Promise.resolve();
+      expect(api.getSettlementDeposit.mock.calls.length).toBe(before + 1);
+      // The failure's own fresh read waits at its health check.
+      api.getHealth.mockImplementationOnce(() => new Promise((resolve) => (releaseHealth = resolve)));
+      return fail(502, 'deposit into chequebook: deposit transfer: rpc: rpc: {"code":-32000,"message":"Chain request failed: all sources down"}');
+    });
+    service.arm({ kind: 'deposit', amountPlur: '1000000000000000' }, { sender: CHROME });
+    await settle();
+    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
+    // The read that entered before the failure answers with the credit.
+    releaseDuring(FUNDED_BOOK());
+    await settle();
+    expect(service.getState().pendingDeposit).toMatchObject({ expired: false });
+    releaseHealth(ok({ status: 'ok', chainReady: true, version: 'antd/0.5.81' }));
+    await settle();
   });
 
   test('a resize the chain reports for another batch is not this one (round 12)', async () => {
@@ -3874,7 +4064,13 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     await settle();
     await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * 3);
     expect(api.topUpSettlementDeposit).toHaveBeenCalledTimes(1);
-    expect(service.getState().operation.phase).toBe('failed');
+    // Any swap it needed was mined before this read: its xBZZ is in the
+    // wallet, and a new price counts it (round 13).
+    expect(service.getState().operation).toMatchObject({
+      phase: 'failed',
+      uncertain: false,
+      error: expect.stringMatching(/dropped after your Swarm node swapped any xDAI it needed for xBZZ\. That xBZZ is in your node wallet, and trying again only swaps what is still missing\.$/),
+    });
   });
 
   test("an extension is paid only on the node that lists the batch: another node's quote for it never becomes a write", async () => {

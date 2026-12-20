@@ -237,17 +237,50 @@ test('a custom amount shows in full, not cut to four decimals', async () => {
   );
 });
 
-test('past the cutoff, Top Up is back with a caution that a late top-up adds up', async () => {
-  const screen = await load();
+test("past the cutoff, after an uncertain send and a funded read, it says Freedom couldn't confirm the top-up, not that it never came (round 14)", async () => {
+  // In amount mode: a funded book, the earlier top-up's record expired.
+  const screen = await load({ depositAmount: true });
   const opening = screen.mod.openChequebookDeposit();
   screen.answers[0](
-    state({ pendingDeposit: { amountPlur: '1000000000000000', since: READ_AT, expired: true } })
+    state({
+      account: account({ chequebook: book('0.1', false) }),
+      pendingDeposit: {
+        amountPlur: '1000000000000000',
+        since: READ_AT - 20 * 60_000,
+        expired: true,
+      },
+    })
+  );
+  await opening;
+  expect(screen.balance()).toBe('0.1 xBZZ');
+  expect(screen.text()).toMatch(
+    /^Freedom couldn't confirm whether your top-up of 0\.1 xBZZ from 13:45 arrived\. Check the balance \(read at 14:05\) before you top up again: if it still lands, a new top-up adds to it\./
+  );
+  expect(screen.text()).not.toMatch(/hasn't shown up|never/);
+  expect(screen.topUpOffered()).toBe(true);
+});
+
+test('a swap that may still land holds back a top-up on an empty book, with the wallet check (round 14)', async () => {
+  const screen = await load({ depositAmount: true });
+  const opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](
+    state({
+      operation: {
+        id: 4,
+        phase: 'failed',
+        uncertain: true,
+        check: 'wallet',
+        checkUntil: Date.now() + 15 * 60_000,
+        request: { kind: 'deposit' },
+      },
+    })
   );
   await opening;
   expect(screen.text()).toMatch(
-    /^Your top-up of 0\.1 xBZZ from 14:05 hasn't shown up\. If it still lands, another top-up adds to it\. The deposit is used up/
+    /swap of xDAI for xBZZ your node started may still be on its way, and unchanged balances can still mean it is pending/
   );
-  expect(screen.topUpOffered()).toBe(true);
+  expect(screen.topUpOffered()).toBe(false);
+  expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
 });
 
 test("no top-up is offered until this opening's credit lookup answers", async () => {
@@ -261,4 +294,26 @@ test("no top-up is offered until this opening's credit lookup answers", async ()
   answerCredit({ depositAmount: false });
   await opening;
   expect(screen.topUpOffered()).toBe(true);
+});
+
+test("reopening after amount support was known still waits for this opening's answer", async () => {
+  let answerCredit;
+  const screen = await load({ depositAmount: true });
+  let opening = screen.mod.openChequebookDeposit();
+  screen.answers[0](state());
+  await opening;
+  expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(false);
+  screen.mod.closeChequebookDeposit();
+  window.browsingCredit.getState.mockImplementation(
+    () => new Promise((resolve) => (answerCredit = resolve))
+  );
+  opening = screen.mod.openChequebookDeposit();
+  screen.answers[1](state());
+  await flush();
+  // The last opening's support isn't this one's: no picker, no button yet.
+  expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(true);
+  expect(screen.topUpOffered()).toBe(false);
+  answerCredit({ depositAmount: true });
+  await opening;
+  expect(screen.elements['chequebook-amount'].classList.contains('hidden')).toBe(false);
 });

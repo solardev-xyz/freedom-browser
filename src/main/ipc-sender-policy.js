@@ -434,6 +434,9 @@ const SETTINGS_KEY_WRITERS = new Map([
   ['secureDnsProvider', new Set([SETTINGS_FILE])],
   ['secureDnsCustomTemplate', new Set([SETTINGS_FILE])],
   ['blockThirdPartyCookies', new Set([SETTINGS_FILE])],
+  // Main's record of top-ups that may still land (publish-setup-service.js):
+  // no page writes it, so none can clear the hold on a second top-up.
+  ['antPendingTopUps', new Set()],
 ]);
 
 /**

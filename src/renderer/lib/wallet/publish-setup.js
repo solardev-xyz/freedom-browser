@@ -19,6 +19,7 @@ import { openSend } from './send.js';
 import { generateThemedQr } from './receive.js';
 import { openStampManager } from './stamp-manager.js';
 import { GNOSIS_CHAIN_ID, XDAI_TOKEN_KEY } from './funding-actions.js';
+import { swapCheckPending } from './swap-check.js';
 import {
   buildFundUrl,
   buildPaymentUri,
@@ -224,6 +225,14 @@ export function initPublishSetup() {
   // A failure that may still have landed on chain puts checking the storage
   // first: retrying at once could pay for a second batch.
   failedRetryBtn?.addEventListener('click', () => {
+    // A swap that may still be pending is checked on the node wallet's
+    // balances, on the Nodes card under this screen. The warning stays: it
+    // is not dismissed, so it is here again when the setup reopens, and the
+    // deposit screen keeps holding back a top-up meanwhile.
+    if (swapCheckPending(setupState?.operation)) {
+      closePublishSetup();
+      return;
+    }
     if (setupState?.operation?.uncertain) {
       // A top-up is checked on the chequebook's deposit; a purchase or an
       // extension on the batch list.
@@ -313,7 +322,10 @@ export function closePublishSetup() {
     isOpen &&
     op &&
     op.id === shownFinishedOpId &&
-    (op.phase === 'done' || op.phase === 'failed')
+    (op.phase === 'done' || op.phase === 'failed') &&
+    // A swap that may still land stays until its check time is over, so
+    // its warning is there again, and the deposit screen holds meanwhile.
+    !swapCheckPending(op)
   ) {
     void dismissOperation();
   }
@@ -437,7 +449,13 @@ function render() {
     if (failedUncertainText) failedUncertainText.textContent = message;
     if (failedText) failedText.textContent = message;
     if (failedRetryBtn) {
-      failedRetryBtn.textContent = uncertain ? (op.request?.kind === 'deposit' ? 'Check Deposit' : 'Check Storage') : 'Try Again';
+      failedRetryBtn.textContent = !uncertain
+        ? 'Try Again'
+        : op.check === 'wallet'
+          ? 'Check Node Wallet'
+          : op.request?.kind === 'deposit'
+            ? 'Check Deposit'
+            : 'Check Storage';
     }
     if (failedCancelBtn) failedCancelBtn.textContent = uncertain ? 'Try Again' : 'Cancel';
   }
