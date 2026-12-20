@@ -87,28 +87,50 @@ jest.mock('./signers', () => ({
 let mockSafeRecord = null;
 // The wallet's accounts as main's records list them (index -> record).
 let mockRecords = {};
+// Rows only the address lookup finds (a second row at an index another holds).
+let mockAddressRows = [];
 // The wallet list unreadable (a torn vault-meta.json): the strict lookup throws.
 let mockListUnreadable = false;
 // Only the Safe's strict lookup fails (the signer's list reads).
 let mockSafeLookupFails = false;
+// The strict reads go to the real reader over a real vault-meta.json, and
+// the core's list moves a torn file aside and answers [] (Codex round 8 on
+// #1563): `{ moveAsideOnList }`.
+let mockRealMeta = null;
 const mockFindByAddress = (address) => {
   if (typeof address !== 'string') return null;
   // As production on a torn or moved-aside list: the ordinary lookups find nothing.
   if (mockListUnreadable) return null;
   const wanted = address.toLowerCase();
   if (mockSafeRecord && wanted === mockSafeRecord.address.toLowerCase()) return mockSafeRecord;
-  return Object.values(mockRecords).find((record) => record.address.toLowerCase() === wanted) ?? null;
+  return (
+    Object.values(mockRecords).find((record) => record.address.toLowerCase() === wanted) ??
+    mockAddressRows.find((record) => record.address.toLowerCase() === wanted) ??
+    null
+  );
 };
 jest.mock('../identity-manager', () => ({
   getWalletRecord: (index) => (mockListUnreadable ? null : (mockRecords[index] ?? null)),
   findWalletRecordByAddress: (address) => mockFindByAddress(address),
   findWalletRecordByAddressStrict: (address) => {
+    if (mockRealMeta) return jest.requireActual('../identity-manager').findWalletRecordByAddressStrict(address);
     if (mockListUnreadable || mockSafeLookupFails) throw new Error('vault-meta.json is torn');
     return mockFindByAddress(address);
   },
   readVaultMetaStrict: () => {
+    if (mockRealMeta) return jest.requireActual('../identity-manager').readVaultMetaStrict();
     if (mockListUnreadable) throw new Error('vault-meta.json is torn');
     return {};
+  },
+  // The core's account list (`accounts.list`), as the approvals panel reads it.
+  getDerivedWallets: async () => {
+    if (mockRealMeta?.moveAsideOnList) {
+      const fs = require('fs');
+      const meta = require('path').join(process.env.FREEDOM_IDENTITY_DATA, 'vault-meta.json');
+      if (fs.existsSync(meta)) fs.renameSync(meta, `${meta}.unreadable`);
+      return [];
+    }
+    return Array.from({ length: 32 }, (_, index) => ({ index, name: `Account ${index}`, type: 'mnemonic' }));
   },
   getActiveWalletIndex: () => mockActiveIndex,
   WALLET_TYPES: { MNEMONIC: 'mnemonic', LEDGER: 'ledger', REMOTE: 'remote', SAFE: 'safe' },
@@ -144,6 +166,7 @@ beforeEach(() => {
   mockSafeRecord = null;
   mockListUnreadable = false;
   mockSafeLookupFails = false;
+  mockAddressRows = [];
   mockRequest.mockReset().mockImplementation(async (_chainId, method) => {
     if (method === 'eth_getTransactionReceipt') {
       return { result: { status: '0x1', blockNumber: '0x1', gasUsed: '0x5208' }, source: 'direct' };
@@ -2199,6 +2222,65 @@ describe("a held Safe execution, sent again or replaced, and its Safe's deletion
     const minted = await running.confirm('intent-replace', null, replaceBindingOf(held));
     expect(minted.success).toBe(true);
     await expect(running.replace(held.intentId, FEES, { confirmation: minted.token })).resolves.toMatchObject({ success: true });
+  });
+
+  // Codex round 8 on #1563: the core moves a torn vault-meta.json aside as
+  // it lists the accounts, and answers an empty list. The panel's strict
+  // read of main's own metadata (the real reader) finds it unavailable:
+  // both confirmations refuse with the unreadable message, nothing asked.
+  test('the core moves torn metadata aside as it lists: Send again and Raise the fee refuse, nothing asked', async () => {
+    const running = startHeld();
+    const view = await heldExecution(running);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'intent-meta-'));
+    const before = process.env.FREEDOM_IDENTITY_DATA;
+    process.env.FREEDOM_IDENTITY_DATA = dir;
+    const broadcasts = mockBroadcast.mock.calls.length;
+    const { approvalsState } = require('./../approvals/wallet-approvals');
+    approvalsState.prompts.length = 0;
+    try {
+      fs.writeFileSync(path.join(dir, 'identity-vault.json'), '{}');
+      mockRealMeta = { moveAsideOnList: true };
+      for (const [kind, payload] of [
+        ['intent-resend', resendBindingOf(view)],
+        ['intent-replace', replaceBindingOf(view)],
+      ]) {
+        fs.rmSync(path.join(dir, 'vault-meta.json.unreadable'), { force: true });
+        fs.writeFileSync(path.join(dir, 'vault-meta.json'), '{ torn');
+        const minted = await running.confirm(kind, null, payload);
+        // Moved aside on this very confirmation.
+        expect(fs.existsSync(path.join(dir, 'vault-meta.json'))).toBe(false);
+        expect(minted).toMatchObject({
+          success: false,
+          error: expect.stringContaining("Freedom couldn't read the wallet's accounts right now"),
+        });
+        expect(fs.existsSync(path.join(dir, 'vault-meta.json.unreadable'))).toBe(true);
+      }
+      expect(approvalsState.prompts).toEqual([]);
+      expect(mockBroadcast).toHaveBeenCalledTimes(broadcasts);
+    } finally {
+      mockRealMeta = null;
+      if (before === undefined) delete process.env.FREEDOM_IDENTITY_DATA;
+      else process.env.FREEDOM_IDENTITY_DATA = before;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // Codex on #1564: Bob's row shares index 1 with Alice's. His payment is
+  // labelled his (by address), but index 1 signs as Alice: no replacement is
+  // offered or signed for it.
+  test("a sender whose index another row holds: no replacement offered", () => {
+    const { signerIndexOf, replacementOffer } = require('./intent-ipc');
+    mockRecords = { 1: { index: 1, type: 'mnemonic', address: ALICE.address } };
+    mockAddressRows = [{ index: 1, type: 'mnemonic', address: BOB.address }];
+    const view = {
+      sender: BOB.address.toLowerCase(),
+      context: { kind: 'wallet-send' },
+      handoffs: [{ outcome: { outcome: 'rejected', reasonClass: 'transaction underpriced' } }],
+    };
+    expect(signerIndexOf(view)).toBeNull();
+    expect(replacementOffer(view, 'refused')).toBeNull();
+    // Alice's own payment, at her index, still is.
+    expect(signerIndexOf({ ...view, sender: ALICE.address.toLowerCase() })).toBe(1);
   });
 
   // Each action, confirmed by the user as it is asked.
