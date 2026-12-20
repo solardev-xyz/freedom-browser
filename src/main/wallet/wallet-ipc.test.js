@@ -439,6 +439,43 @@ describe('signing handlers require a main-side confirmation', () => {
       expect(feeCheck.checkAtApproval).not.toHaveBeenCalled();
     });
 
+    // The chrome's own word on the fee counts for nothing (design 0005, A;
+    // 0011, APS-3): main's handler takes no acknowledgement, so a fee above
+    // the threshold is asked again in the panel whatever the caller passes,
+    // and a rejection there mints nothing.
+    test("a caller's fee acknowledgement is ignored: the panel asks again, and its rejection mints nothing", async () => {
+      const { createWalletApprovals } = jest.requireActual('../approvals/wallet-approvals');
+      const above = verdict({ ratio: '20', above: true, autoApprove: false });
+      feeCheck.checkFees.mockResolvedValue(above);
+      // Above the threshold at the press, until confirmed again.
+      feeCheck.checkAtApproval.mockImplementation(async (_tx, { acknowledged }) =>
+        acknowledged ? verdict({ ratio: '20', above: true }) : { ...above, askAgain: true }
+      );
+      const prompts = [];
+      mockWalletApprovals = createWalletApprovals({
+        // The panel: the first prompt approved, the one shown again rejected.
+        walletPrompt: async (windowId, spec) => {
+          prompts.push({ windowId, view: spec.view });
+          return prompts.length === 1 ? { approve: true, choices: {} } : { approve: false };
+        },
+        chromeWindowOf: () => 1,
+        getDerivedWallets: async () => [{ index: 0, name: 'Main', address: '0x' + 'aa'.repeat(20), type: 'mnemonic' }],
+        checkFees: (tx) => feeCheck.checkFees(tx),
+        checkAtApproval: (tx, options) => feeCheck.checkAtApproval(tx, options),
+      });
+      getSigner.mockReset().mockReturnValue({ signTransaction: jest.fn() });
+      const tokensBefore = outstanding();
+      const answer = await handlers['wallet:confirm-signing']({ sender: { id: 501 } }, 'wallet-send', null, TX, {
+        feeAcknowledged: true,
+      });
+      expect(answer).toEqual({ success: false, error: 'User rejected the request', code: 'USER_REJECTED' });
+      // Asked, then asked again saying so; nothing minted.
+      expect(prompts.map((prompt) => prompt.view.feeAskAgain)).toEqual([false, true]);
+      expect(feeCheck.checkAtApproval.mock.calls.map(([, options]) => options)).toEqual([{ acknowledged: false }]);
+      expect(outstanding()).toBe(tokensBefore);
+      expect(mockApprovals.calls.filter((call) => call.method === 'approval.issue')).toEqual([]);
+    });
+
     // Main never signs a fee the user didn't see: a confirmed send without
     // its own fees would be given today's after its confirmation.
     test("a send whose fee wasn't shown is refused, with nothing signed", async () => {

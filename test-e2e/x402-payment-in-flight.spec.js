@@ -22,7 +22,7 @@
 // checks that signature. The card keeps Pay on for a Ledger and says every
 // payment is confirmed on it.
 
-const { test, expect, approvalsPage, decideInPanel } = require('./approvals-fixtures');
+const { test, expect, approvalsPage, decideInPanel, inGuest, openTab } = require('./approvals-fixtures');
 
 const LEDGER = {
   index: 1000000,
@@ -86,6 +86,35 @@ const DAI_ENTRY = {
   extra: { name: 'Dai Stablecoin', version: '1' },
 };
 const PAYWALL_URL = 'https://pay.example/article';
+
+// A page of another tab that asks main through its provider (a test
+// prompt, `test.prompt`, in the window's approvals panel).
+const ASKING_PAGE = `bzz://${'d'.repeat(64)}`;
+async function askingPage(electronApp, window, harness) {
+  await harness.setContentFixture(`${ASKING_PAGE}/`, {
+    contentType: 'text/html; charset=utf-8',
+    body: `<!doctype html><title>page</title><script>
+      window.__asked = {};
+      window.__ask = (tag, view) => {
+        window.__asked[tag] = { pending: true };
+        window.swarm.request({ method: 'swarm_readChunk', params: { tag, view } }).then(
+          (ok) => { window.__asked[tag] = { ok }; },
+          (e) => { window.__asked[tag] = { code: e && e.code }; }
+        );
+        return true;
+      };
+      window.__ready = true;
+    </script><h1>page</h1>`,
+  });
+  await electronApp.evaluate(() => {
+    globalThis.__FREEDOM_TEST_PAGE_REQUESTS__.setDispatch(async (context) => {
+      const { view } = context.params || {};
+      const decision = await context.prompt({ kind: 'test.prompt', view });
+      return decision.approve === true ? { result: 'approved' } : { error: { code: 4001, message: 'User rejected the request' } };
+    });
+  });
+  return openTab(electronApp, window, `${ASKING_PAGE}/`);
+}
 
 // The chooser case's two entries under the core's $1 limit on a payment
 // (X402-1), so the core binds and authorizes its token: 0.25 USDC and
@@ -236,7 +265,9 @@ test("a Ledger account's card offers Pay and says every payment is confirmed on 
 test('a dApp request mid-payment cannot cancel an in-flight Ledger payment', async ({
   electronApp,
   window,
+  harness,
 }) => {
+  test.setTimeout(120_000);
   await stubMainIpc(electronApp, LEDGER);
   await openPaymentCard(electronApp, window, LEDGER);
 
@@ -252,6 +283,28 @@ test('a dApp request mid-payment cannot cancel an in-flight Ledger payment', asy
   await expect(window.locator('#x402-approval-approve')).toHaveText('Confirm on your Ledger…');
   await expect(window.locator('#x402-approval-reject')).toBeDisabled();
   await expect(window.locator('#x402-approval-back')).toBeDisabled();
+
+  // A page's request lands while the device shows the payment: main shows
+  // it in the approvals panel, never over the card, and its rejection there
+  // leaves the payment alone.
+  const guest = await askingPage(electronApp, window, harness);
+  await inGuest(electronApp, guest, `window.__ask('p1', ${JSON.stringify({ title: 'p1', message: 'About p1', rows: [] })})`);
+  const panel = await approvalsPage(electronApp);
+  await expect(panel.locator('#body .field-value').first()).toHaveText('p1');
+  expect(await cancelCounts(electronApp)).toEqual({ cancel: 0, reject: 0 });
+  await decideInPanel(electronApp, { approve: false, panel });
+  await expect.poll(() => inGuest(electronApp, guest, 'window.__asked.p1')).toEqual({ code: 4001 });
+
+  // Send, as an `ethereum:` tip link opens it, stays shut while the device
+  // confirmation is live: the card owns the sidebar.
+  const opened = await window.evaluate(async (address) => {
+    const { walletState } = await import('./lib/wallet/wallet-state.js');
+    walletState.fullAddresses.wallet = address;
+    const { openSend } = await import('./lib/wallet/send.js');
+    return openSend({});
+  }, LEDGER.address);
+  expect(opened).toEqual({ opened: false, reason: 'Another signature is waiting for confirmation.' });
+  await expect(window.locator('#sidebar-send')).toBeHidden();
 
   expect(await cancelCounts(electronApp)).toEqual({ cancel: 0, reject: 0 });
   await expect(window.locator('#sidebar-x402-approval')).toBeVisible();
