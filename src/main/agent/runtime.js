@@ -125,12 +125,24 @@ function createFreedomAgentRuntime(options = {}) {
     nodeStatusController: nodeController,
     ...options.nodeDiagnosticsControllerOptions,
   });
-  const storageController = new SwarmStorageController(options.swarmStorageControllerOptions);
+  // Batches bought through swarm_storage, by conversation, for an hour:
+  // publishing uses the one just bought while it propagates.
+  const storagePurchases = new Map();
+  const storageController = new SwarmStorageController({
+    recordPurchase: (ownerId, batchId) => storagePurchases.set(ownerId, { batchId, at: Date.now() }),
+    ...options.swarmStorageControllerOptions,
+  });
   const publicationController = new SwarmPublicationController({
     attachmentStore,
     workspaceSourceReader,
     store: publicationStore,
-    postageReadiness: new SwarmPostageReadiness({ operationStore: nodeOperationStore }),
+    postageReadiness: new SwarmPostageReadiness({
+      operationStore: nodeOperationStore,
+      recentPurchase: (ownerId) => {
+        const bought = storagePurchases.get(ownerId);
+        return bought && Date.now() - bought.at < 60 * 60 * 1000 ? bought.batchId : null;
+      },
+    }),
     ...options.swarmPublicationControllerOptions,
   });
   let domainService;

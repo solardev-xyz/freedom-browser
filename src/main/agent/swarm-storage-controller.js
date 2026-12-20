@@ -88,7 +88,11 @@ class SwarmStorageController {
     windowIdOf = requestWindowId,
     waitMs = DEFAULT_WAIT_MS,
     pollMs = DEFAULT_POLL_MS,
+    // A batch this conversation bought, for publishing to use it while it
+    // propagates (swarm-postage-readiness.js `recentPurchase`).
+    recordPurchase = () => {},
   } = {}) {
+    this.recordPurchase = recordPurchase;
     this.getSetupService = getSetupService;
     this.chromeOf = chromeOf;
     this.windowIdOf = windowIdOf;
@@ -98,6 +102,14 @@ class SwarmStorageController {
 
   async request(input, context = {}) {
     const answer = await this.#request(input, context);
+    const batchId = answer?.state === 'done' && answer.kind === 'buy' ? answer.result?.batchId : null;
+    if (typeof batchId === 'string' && /^[0-9a-f]{64}$/i.test(batchId)) {
+      try {
+        this.recordPurchase(typeof context.conversationId === 'string' && context.conversationId ? context.conversationId : 'local', batchId.toLowerCase());
+      } catch {
+        // Publishing falls back to its own choice of batch.
+      }
+    }
     // Each answer names its action, so a status read isn't counted as a purchase.
     return { action: input.action, ...answer };
   }

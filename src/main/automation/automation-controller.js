@@ -519,7 +519,10 @@ class AutomationController {
           conversationId: execution?.conversationId,
         });
       case OPERATIONS.SWARM_STORAGE:
-        return this.#requireStorageController().request(input, { signal: execution?.signal });
+        return this.#requireStorageController().request(input, {
+          signal: execution?.signal,
+          conversationId: execution?.conversationId,
+        });
       case OPERATIONS.LIST_DOWNLOADS:
         return { artifacts: this.#requireDownloadController().list(execution?.conversationId) };
       case OPERATIONS.SCREENSHOT:

@@ -29,8 +29,9 @@ function fakeSetup({ phases = [], armResult, account = { walletAddress: '0x' + '
   return svc;
 }
 
-function controllerWith(svc, { chrome = { id: 'chrome-1' }, windowId = 3 } = {}) {
+function controllerWith(svc, { chrome = { id: 'chrome-1' }, windowId = 3, recordPurchase } = {}) {
   return new SwarmStorageController({
+    recordPurchase,
     getSetupService: () => svc,
     chromeOf: (id) => (id === 3 ? chrome : null),
     windowIdOf: () => windowId,
@@ -163,5 +164,14 @@ describe('swarm_storage', () => {
     expect(() => validateOperationInput(OPERATIONS.SWARM_STORAGE, { action: 'spend' })).toThrow(/action must be one of/);
     expect(() => validateOperationInput(OPERATIONS.SWARM_STORAGE, { action: 'deposit', amountPlur: '-1' })).toThrow(/amountPlur/);
     expect(() => validateOperationInput(OPERATIONS.SWARM_STORAGE, { action: 'extend', days: 30 })).toThrow(/batchId/);
+  });
+});
+
+describe('swarm_storage hands a bought batch to publishing (Codex on #1565)', () => {
+  test('a completed buy records its batch for the conversation', async () => {
+    const recordPurchase = jest.fn();
+    const svc = fakeSetup({ phases: [{ phase: 'done', result: { batchId: 'C'.repeat(64) } }] });
+    await controllerWith(svc, { recordPurchase }).request({ action: 'buy', planId: 'starter' }, { conversationId: 'conversation_one' });
+    expect(recordPurchase).toHaveBeenCalledWith('conversation_one', 'c'.repeat(64));
   });
 });

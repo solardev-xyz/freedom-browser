@@ -81,3 +81,16 @@ describe('approval card preview (#741 G)', () => {
     expect(estimateChunks(4096, { files: 5 })).toBe(1 + 5);
   });
 });
+
+describe('a batch bought through swarm_storage (Codex on #1565)', () => {
+  test('publishing uses the batch this conversation just bought, over the general choice', async () => {
+    const { SwarmPostageReadiness } = require('./swarm-postage-readiness');
+    const bought = 'b'.repeat(64);
+    const readiness = new SwarmPostageReadiness({
+      postage: { selectBestBatch: jest.fn(async () => 'a'.repeat(64)) },
+      recentPurchase: (ownerId) => (ownerId === 'conversation_one' ? bought : null),
+    });
+    await expect(readiness.select('conversation_one', 1000)).resolves.toBe(bought);
+    await expect(readiness.select('conversation_two', 1000)).resolves.toBe('a'.repeat(64));
+  });
+});

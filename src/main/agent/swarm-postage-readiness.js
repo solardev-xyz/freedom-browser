@@ -77,9 +77,14 @@ class SwarmPostageReadiness {
     this.postage = options.postage || corePostage();
     this.backendKey = options.backendKey || backendKey;
     this.operationStore = options.operationStore;
+    // The batch this conversation bought through swarm_storage, if any
+    // (swarm-storage-controller.js): `(ownerId) => batchId | null`.
+    this.recentPurchase = options.recentPurchase || (() => null);
   }
 
   async select(ownerId, bytes) {
+    const bought = this.recentPurchase(ownerId);
+    if (typeof bought === 'string' && /^[a-f0-9]{64}$/.test(bought)) return bought;
     // A just-purchased batch may not yet pass local usability. Keep its exact
     // identity instead of silently selecting another batch during propagation.
     const purchase = this.operationStore?.listRecent(ownerId, 20).find(record =>
