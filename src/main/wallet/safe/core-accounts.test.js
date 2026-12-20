@@ -211,6 +211,26 @@ jest.mock('../../approvals/wallet-approvals', () => {
         checkAtApproval: async () => {
           throw new Error('main judges no fee of the core’s');
         },
+        // The journal's entry, as intent-store.js gives it, for a resend's view.
+        heldIntent: async (intentId) => {
+          const entry = journal.find((held) => held.intentId === intentId);
+          if (!entry) return null;
+          const tx = require('ethers').Transaction.from(entry.raw);
+          const decimal = (value) => (value === null || value === undefined ? undefined : value.toString());
+          return {
+            intentId,
+            hash: entry.hash,
+            sender: tx.from,
+            context: { ...entry.context, key: entry.key },
+            fields: {
+              to: tx.to,
+              gasLimit: decimal(tx.gasLimit),
+              maxFeePerGas: decimal(tx.maxFeePerGas),
+              maxPriorityFeePerGas: decimal(tx.maxPriorityFeePerGas),
+              gasPrice: decimal(tx.gasPrice),
+            },
+          };
+        },
       });
       return shared;
     },
