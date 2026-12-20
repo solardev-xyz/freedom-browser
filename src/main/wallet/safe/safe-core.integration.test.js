@@ -958,13 +958,22 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
       expect(reads.get(0)).toEqual(EIGHT);
       expect(reads.get(1)).toEqual(EIGHT);
       // The approve's answer comes once main's steps for it end. The vault
-      // owner's signature is the 1-of-1's threshold, so main executes the
-      // proposed SafeTx at once, under the site, with no board choice asked.
+      // owner's signature meets this 1-of-2 Safe's threshold of one, so main
+      // executes the proposed SafeTx at once, under the site, with no board
+      // choice asked.
       const executionsBefore = stub.executions.length;
       const sentBefore = stub.sent.length;
       // The page's decision, recorded for the SafeTx until it has executed:
       // read as main drops it.
       let recordAtExecution;
+      // The proposal's reply: the core's mark that it proposed the entry.
+      const proposals = [];
+      const propose = transactions.proposeSiteSafeSend;
+      const proposing = jest.spyOn(transactions, 'proposeSiteSafeSend').mockImplementation(async (options) => {
+        const state = await propose(options);
+        proposals.push(state);
+        return state;
+      });
       const drop = records.drop;
       const dropping = jest.spyOn(records, 'drop').mockImplementation((safeIndex, safeTxHash) => {
         recordAtExecution ??= records.recordFor(safeIndex);
@@ -974,7 +983,10 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
         expect(await env.decide(shown.handle, true, {})).toEqual({ ok: true });
       } finally {
         dropping.mockRestore();
+        proposing.mockRestore();
       }
+      expect(proposals).toHaveLength(1);
+      expect(proposals[0]).toMatchObject({ collected: 1, threshold: 1, proposed: true });
       const answer = await asked.answer;
       expect(answer.result).toMatch(/^0x[0-9a-f]{64}$/);
       // No board was shown: only the page's own prompt.
@@ -985,6 +997,7 @@ describeIfReady('SAFE-3 gates: Safes on the real freedom-cored over two endpoint
       const executed = stub.executions.at(-1);
       expect(executed).toMatchObject({ safe: getAddress(safeA.address), ok: true });
       expect(recordAtExecution).toMatchObject({ hash: executed.safeTxHash });
+      expect(proposals[0].safeTxHash).toBe(executed.safeTxHash);
       expect(records.recordFor(safeA.index)).toBeNull();
       expect(stub.sent.slice(sentBefore)).toHaveLength(1);
       expect(stub.sent.at(-1).hash).toBe(answer.result);

@@ -46,9 +46,12 @@
  *   approvals document's `wallet.executor_send` panel shows the core's
  *   verdict, twice above the threshold,
  *   and the user's confirmation of the ask main holds for it (a single-use
- *   ID bound to that verdict, the SafeTx and the window that asked, as
- *   core-accounts.js holds an activation's) is `safe.execute` again with
- *   `fee_ack: true`; main mints no `executor-send` token. Main checks the send (the executor, the Safe,
+ *   ID bound to that verdict and the SafeTx; another execution of the Safe
+ *   replaces it) is `safe.execute` again with `fee_ack: true`; main mints
+ *   no `executor-send` token. Which window's panel asks is the board's to
+ *   route (approvals/safe-boards.js `confirmExecutorFee`, from the board's
+ *   own window): the ask names no window, and `confirmOfferedFee` only
+ *   requires one. Main checks the send (the executor, the Safe,
  *   the SafeTx's call, the fee the user confirmed), the executor signs it
  *   with the core's token (`sign.transaction` with `{ token, kind:
  *   "executor-send" }`), main journals it under `execIntentKey`
@@ -892,8 +895,10 @@ function feeAsk(ask) {
 
 /**
  * The user's confirmation of ask `askId` for Safe `safeIndex` in the
- * approvals document of window `windowId`, whose board the ask was shown
- * on (`approvals`, wallet-approvals.js `confirmCoreFee`). `wallet.executor_send` with
+ * approvals document of window `windowId` (`approvals`, wallet-approvals.js
+ * `confirmCoreFee`). The window is the board's to route: its own, where it
+ * showed the SafeTx (safe-boards.js `confirmExecutorFee`); the ask binds no
+ * window, and an integer is all this requires. `wallet.executor_send` with
  * the core's verdict, asked again above the threshold, nothing minted. On
  * the approval, while that ask is still the one main holds (another
  * window's execution meanwhile replaces it), it is approved. Resolves `{

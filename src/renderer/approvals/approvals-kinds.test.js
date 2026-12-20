@@ -475,6 +475,11 @@ describe('what each template shows and sends', () => {
   test('eth.sign: a message is text only when its bytes are well-formed UTF-8; its hex must be whole bytes', () => {
     const personal = (hex) => ({ ...VIEWS['eth.sign:personal'], message: { hex, rawHash: false } });
     expect(render('eth.sign', personal('0x68c3a9')).body.textContent).toContain('hé');
+    // An empty message: valid, shown as (empty) text, not as bytes.
+    expect(checkMessage(message('eth.sign', personal('0x'))).valid).toBe(true);
+    const empty = render('eth.sign', personal('0x')).body.textContent;
+    expect(empty).toContain('Text');
+    expect(empty).not.toContain('Bytes');
     for (const hex of ['0xfffefd00', '0xc3']) {
       const shown = render('eth.sign', personal(hex)).body.textContent;
       expect(shown).toContain(hex);
@@ -556,6 +561,10 @@ describe('what each template shows and sends', () => {
         '  raw: 0xabcd',
       ].join('\n')
     );
+    // 2^53 + 1, which a Number can't hold: its exact digits, never 2^53.
+    const past = render('eth.sign', typedOf({ ...nested, domain: { ...nested.domain, chainId: '0x20000000000001' } })).body.textContent;
+    expect(past).toContain('  chainId: 9007199254740993\n');
+    expect(past).not.toContain('9007199254740992');
     // An empty domain and a struct with no fields.
     const bare = { ...nested, types: { EIP712Domain: [], M: [] }, domain: {}, message: {} };
     expect(render('eth.sign', typedOf(bare)).body.textContent).toContain('Domain:\n  (empty)\n\nM:\n  (no fields)');

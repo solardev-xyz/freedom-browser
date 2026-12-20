@@ -874,12 +874,12 @@ describe('the execution: safe.execute (PR 4b)', () => {
   });
 
   // The board's execution (approvals/safe-boards.js `confirmExecutorFee`):
-  // a fee ask confirmed in window 1's panel (`panel`, approving unless a
-  // test gives its own), then executed with that confirmation; with no ask,
-  // a fresh execution.
-  const boardExecute = async (askId = null, approvals = panel().approvals) => {
+  // a fee ask confirmed in the board's window's panel (`panel`, approving
+  // unless a test gives its own; window 1 unless a test names another), then
+  // executed with that confirmation; with no ask, a fresh execution.
+  const boardExecute = async (askId = null, approvals = panel().approvals, windowId = 1) => {
     if (askId === null) return execute();
-    const outcome = await coreSends.confirmOfferedFee({ approvals, windowId: 1, safeIndex: 5, askId });
+    const outcome = await coreSends.confirmOfferedFee({ approvals, windowId, safeIndex: 5, askId });
     if (!outcome.approved) throw Object.assign(new Error(outcome.error), { code: outcome.code });
     return execute({ feeConfirmation: outcome.feeConfirmation });
   };
@@ -987,6 +987,24 @@ describe('the execution: safe.execute (PR 4b)', () => {
     // The board's own confirmation of what it was shown: asked once in its
     // panel, fee_ack, executed.
     expect((await boardExecute(offer.feeAskId)).status).toBe('executed');
+    expect(acked()).toBe(1);
+  });
+
+  // The window is the board's to route: each board's ask goes to the window
+  // it names, and the ask itself binds none (Codex round 2 on #1563).
+  test("each board's ask is asked in the window the board names: window 2's in window 2, then window 7's in window 7", async () => {
+    await setup({
+      'safe.pending': { states: [READY] },
+      'safe.execute': (message) => (message.params.fee_ack === true ? prepared() : { fee_check: ONE_SOURCE }),
+    });
+    const first = await failure(() => boardExecute());
+    const inTwo = panel([{ approve: false, choices: {} }]);
+    await expect(boardExecute(first.offer.feeAskId, inTwo.approvals, 2)).rejects.toMatchObject({ code: 'USER_REJECTED' });
+    expect(inTwo.prompts.map((prompt) => [prompt.windowId, prompt.kind])).toEqual([[2, 'wallet.executor_send']]);
+    const second = await failure(() => boardExecute());
+    const inSeven = panel();
+    expect((await boardExecute(second.offer.feeAskId, inSeven.approvals, 7)).status).toBe('executed');
+    expect(inSeven.prompts.map((prompt) => [prompt.windowId, prompt.kind])).toEqual([[7, 'wallet.executor_send']]);
     expect(acked()).toBe(1);
   });
 

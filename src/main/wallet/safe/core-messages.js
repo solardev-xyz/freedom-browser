@@ -19,9 +19,9 @@
  * - **The core's session ID never leaves main** (the SAFE-3 plan's point
  *   7). It comes once, in `safe.message_start`'s answer, and main keeps it
  *   in the session's entry beside main's own token for the session
- *   (`randomUUID`). The states main gives out
- *   (the page's prompt, the chrome's `wallet:safe-message-*`, the approvals
- *   document's board) carry main's token, never the ID; nothing logs either.
+ *   (`randomUUID`). Main's own steps for the session (the approvals
+ *   document's board, and the page's request that completes it) hold main's
+ *   token, never the ID; no view carries either, and nothing logs either.
  * - **Every board call names main's token** and is checked against the
  *   session it was issued for, before anything is sent: one Safe's session
  *   per index, so another session's token (an earlier one of the Safe's, or

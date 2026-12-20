@@ -18,8 +18,8 @@
  * or the SafeTx and shows the board in the window's panel with main's view
  * of it: the Safe, the threshold, the signatures collected, the owners
  * (with main's names for them), the SafeTx main holds (a send's) or the
- * method (a message's), and the executor. The message session's token, a
- * capability for the `wallet:safe-message-*` IPC, never goes into a view.
+ * method (a message's), and the executor. The message session's token,
+ * main's own capability for the session, never goes into a view.
  *
  * The user picks one choice and presses Approve: an owner to sign with, or
  * (a send) discarding the SafeTx, which asks again before it discards.
