@@ -171,6 +171,10 @@ const settle = () => jest.advanceTimersByTimeAsync(0);
 const listBoughtBatchAsUsable = (api) =>
   api.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_A, usable: true }] }));
 
+// An extension pays only for one of the node's own batches (BATCH_A, depth 20).
+const ownBatch = (api, depth = 20) =>
+  api.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: BATCH_A, usable: true, depth }] }));
+
 beforeEach(() => {
   jest.useFakeTimers();
 });
@@ -2101,6 +2105,7 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
     const { service, api } = setup();
     api.getStorageQuote.mockResolvedValue(ok(funded({ settlementDepositPlur: '0' })));
     api.extendStorage.mockResolvedValue(droppedTx('resize storage'));
+    ownBatch(api);
     service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 22 });
     await settle();
     expect(service.getState().operation).toMatchObject({ phase: 'failed', uncertain: true });
@@ -2157,6 +2162,7 @@ describe('a dropped Gnosis Chain connection (#992)', () => {
     const { service, api } = setup();
     api.getStorageQuote.mockResolvedValue(ok(funded({ settlementDepositPlur: '0' })));
     api.extendStorage.mockResolvedValue(droppedRead('read batch'));
+    ownBatch(api);
     service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 });
     await settle();
     await jest.advanceTimersByTimeAsync(TRANSIENT_RETRY_MS * MAX_TRANSIENT_RETRIES);
@@ -2211,6 +2217,44 @@ describe('a dropped connection on a deposit of a chosen amount (#992)', () => {
 });
 
 describe('extend and deposit', () => {
+  test('pays only for one of the node\'s own batches, and asks nothing for another', async () => {
+    const { service, api, askSpend } = setup();
+    api.getStamps.mockResolvedValue(ok({ stamps: [{ batchID: 'bb'.repeat(32), usable: true, depth: 20 }] }));
+    service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 });
+    await settle();
+    expect(service.getState().operation).toMatchObject({
+      phase: 'failed',
+      error: expect.stringMatching(/isn't one of your Swarm node's batches/),
+    });
+    expect(api.getStorageQuote).not.toHaveBeenCalled();
+    expect(askSpend).not.toHaveBeenCalled();
+    expect(api.extendStorage).not.toHaveBeenCalled();
+  });
+
+  test('a resize must make the batch bigger, to a size Freedom offers', async () => {
+    const { service, api, askSpend } = setup();
+    ownBatch(api, 22);
+    service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 21 });
+    await settle();
+    expect(service.getState().operation.error).toMatch(/larger size/);
+    expect(askSpend).not.toHaveBeenCalled();
+    expect(service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 40 })).toMatchObject({
+      ok: false,
+      error: 'Choose a size from the list.',
+    });
+  });
+
+  test('the chain bridge checks a top-up at the batch\'s depth now', async () => {
+    const open = jest.fn();
+    const { service, api } = setup({ spendPolicy: { open, close: jest.fn(), spent: jest.fn(() => null) } });
+    ownBatch(api, 21);
+    api.getStorageQuote.mockResolvedValue(ok(quoteBody({ sufficientFunds: true })));
+    service.arm({ kind: 'extend', batchId: BATCH_A, days: 30 });
+    await settle();
+    expect(open).toHaveBeenCalled();
+    expect(open.mock.calls[0][1].batch).toMatchObject({ action: 'extend', depth: 21, newDepth: null, batchId: BATCH_A });
+  });
+
   test('extends by days, and resizes with a depth, passing the quoted amount', async () => {
     const { service, api } = setup();
     api.getStorageQuote.mockResolvedValue(
@@ -2218,6 +2262,7 @@ describe('extend and deposit', () => {
       ok(funded({ amountPerChunk: '99', settlementDepositPlur: '0', swapInputWei: '0', xdaiRequiredWei: '15000000000000000' }))
     );
 
+    ownBatch(api);
     service.arm({ kind: 'extend', batchId: `0x${BATCH_A.toUpperCase()}`, days: 90 });
     await settle();
     expect(api.getStorageQuote).toHaveBeenLastCalledWith({
@@ -2237,6 +2282,7 @@ describe('extend and deposit', () => {
       result: { batchId: BATCH_A },
     });
 
+    ownBatch(api);
     service.arm({ kind: 'extend', batchId: BATCH_A, days: 0, depth: 22 });
     await settle();
     expect(api.getStorageQuote).toHaveBeenLastCalledWith({ batchId: BATCH_A, days: 0, depth: 22 });
@@ -3010,6 +3056,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     const asked = [];
     const { service, api } = setup({ askSpend: rejectAll(asked) });
     api.getStorageQuote.mockResolvedValue(ok(funded({ depth: 22, days: 90, settlementDepositPlur: '0' })));
+    ownBatch(api);
     service.arm({ kind: 'extend', batchId: BATCH_A, days: 90, depth: 22 }, { sender: CHROME });
     await settle();
     expect(asked[0]).toMatchObject({ action: 'extend', batch: BATCH_A, days: 90, size: usableBytesForDepth(22), price: '68866000000000', deposit: null });

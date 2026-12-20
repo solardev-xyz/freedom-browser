@@ -632,8 +632,10 @@ function parseRequest(request) {
       return { error: 'Invalid duration.' };
     }
     const depth = request.depth == null ? null : request.depth;
-    if (depth !== null && (!Number.isInteger(depth) || depth < 17 || depth > 255)) {
-      return { error: 'Invalid size.' };
+    // A resize only to a size Freedom offers (SIZES), so the panel can say
+    // what it becomes.
+    if (depth !== null && !SIZES.some((size) => size.depth === depth)) {
+      return { error: 'Choose a size from the list.' };
     }
     if (days === 0 && depth === null) return { error: 'Choose how long or how big to make it.' };
     return { kind, request: { kind, batchId, days, depth }, params: { batchId, days, depth } };
@@ -1449,7 +1451,7 @@ function createPublishSetupService({
         : op.kind === 'extend'
           ? {
               action: 'extend',
-              depth: op.batchDepth ?? op.params.depth,
+              depth: op.batchDepth,
               newDepth: op.params.depth ?? null,
               perChunk: record.amountPerChunk,
               batchId: op.params.batchId,
@@ -1724,9 +1726,40 @@ function createPublishSetupService({
     }, TRANSIENT_RETRY_MS);
   }
 
+  /**
+   * An extension pays only for one of the node's own batches: anyone can top
+   * up any batch on chain, so a batch id alone could pay for someone else's
+   * storage. Its current depth is what the chain bridge checks the top-up
+   * against (budgetOf), and a resize must make it bigger. False when the
+   * operation ended or waits for the next try.
+   */
+  async function knowExtendedBatch(current) {
+    if (current.kind !== 'extend' || current.batchDepth != null) return true;
+    const res = await api.getStamps({ timeoutMs: PROBE_TIMEOUT_MS });
+    if (operation !== current || !QUOTING_PHASES.has(current.phase)) return false;
+    if (!res.ok || !Array.isArray(res.data?.stamps)) {
+      current.notice = antStorageApi.describeAntError(res, 'Reading your storage');
+      emit();
+      scheduleQuote(current);
+      return false;
+    }
+    const batch = res.data.stamps.find((s) => normalizeBatchId(s?.batchID) === current.params.batchId);
+    if (!batch || !Number.isInteger(batch.depth)) {
+      failOperation(current, "This storage isn't one of your Swarm node's batches, so Freedom won't pay for it.");
+      return false;
+    }
+    if (current.params.depth != null && current.params.depth <= batch.depth) {
+      failOperation(current, 'Choose a larger size than this storage has now.');
+      return false;
+    }
+    current.batchDepth = batch.depth;
+    return true;
+  }
+
   async function requote(current) {
     quoteTimer = null;
     if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
+    if (!(await knowExtendedBatch(current))) return;
     const res = await fetchQuote(current);
     if (operation !== current || !QUOTING_PHASES.has(current.phase)) return;
 
@@ -1827,6 +1860,8 @@ function createPublishSetupService({
       asking: null,
       // Its window closed before anything was sent: nothing more is asked or sent.
       revoked: false,
+      // An extension's batch depth now, from the node's own list (knowExtendedBatch).
+      batchDepth: null,
       phase: 'quoting',
       quote: null,
       notice: null,
