@@ -3,3 +3,4 @@
   - Approve waits half a second after a prompt appears, and Enter never approves
   - A multi-owner account's activation and its speed-up ask there too, and so does removing any account, which says what adds it back
   - The send form, the payment card and waiting payments stay in the sidebar
+  - Buying, extending or growing Swarm storage and topping up the chequebook deposit ask there too, before the node's wallet pays anything
