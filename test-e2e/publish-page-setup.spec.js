@@ -166,7 +166,7 @@ test.describe('freedom://publish Set Up Publishing (#719)', () => {
     await expect(panel.locator('#heading')).toHaveText('Buy Storage', { timeout: 15_000 });
     await expect(panel.locator('#body')).toContainText('30 days');
     await expect(panel.locator('#body')).toContainText('Price');
-    await expect(panel.locator('#body')).toContainText('0.0068866 xBZZ');
+    await expect(panel.locator('#body')).toContainText('0.0068866277376 xBZZ');
     await expect(panel.locator('#body')).toContainText('Up to 0.432 xDAI');
     await expect(panel.locator('#body')).toContainText('Set aside for network fees');
     await expect(panel.locator('#body')).toContainText('0.015 xDAI');

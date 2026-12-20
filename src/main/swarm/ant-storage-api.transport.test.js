@@ -702,7 +702,7 @@ describe('a write whose deadline passes before it was dialled', () => {
           depth: 20,
           days: 30,
           amountPerChunk: '65676000',
-          planCostPlur: '68866000000000',
+          planCostPlur: '68866277376000',
           settlementDepositPlur: '10000000000000',
           walletAddress: wallet,
           walletBzzPlur: '0',

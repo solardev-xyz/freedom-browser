@@ -411,9 +411,9 @@ function getSettlementDeposit({ amountPlur, ...opts } = {}) {
 
 /**
  * Top the chequebook deposit up to the node's target, or, with `amountPlur`
- * (a PLUR integer string), deposit that much more whatever the target. Only
- * Ant releases with freedom-hq/ant#126 read `amount`; an older one ignores it
- * and tops up to its target, so callers check `/node`'s `settlement` first.
+ * (a PLUR integer string), deposit that much more whatever the target,
+ * swapping no more than `maxXdaiWei`. The publish setup service sends it only
+ * to Ant v0.5.80 or newer (freedom-hq/ant#332), which reads both.
  */
 function topUpSettlementDeposit({ amountPlur, maxXdaiWei } = {}, opts = {}) {
   return antRequest('POST', '/v0/settlement/deposit', {

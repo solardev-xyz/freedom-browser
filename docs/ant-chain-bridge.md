@@ -22,7 +22,13 @@ Every bundled daemon start receives a fresh `127.0.0.1` ephemeral port and a
 256-bit random URL capability. Both `--gnosis-logs-rpc-url` (startup discovery)
 and `--gnosis-rpc-url` (normal reads and transaction broadcasts) point at that
 endpoint: there is no browse-only mode, so the node can always buy storage and
-settle, and the bridge always forwards its signed Gnosis transactions. Freedom
+settle. The bridge forwards a signed Gnosis transaction only when
+`src/main/swarm/node-spend-policy.js` lets it through: within a storage
+purchase the user approved in the approvals panel, each part within its own
+ceiling and only while that purchase's write runs; Ant's own chequebook refill
+within the weekly limit set in the panel (none by default), counted against a
+record kept with the profile; or a value-free chequebook deploy, cheque cash or
+withdrawal. Anything else is refused with `-32003` and never sent. Freedom
 writes no chain RPC URL into the YAML config at all; the capability is never
 persisted. External, disabled and reused nodes are not reconfigured.
 

@@ -820,8 +820,8 @@ function createWalletApprovals({
    * of the window that chose it (`sender`, or `windowId`) as
    * `wallet.swarm_storage` (publish-setup-service.js). Everything shown is
    * main's: the action (`buy`, `extend` or `deposit`), the node wallet that
-   * pays (`wallet`), the chain, the most xDAI it may take (`cost`, wei;
-   * `feeIncluded` when that counts the network fee), the xDAI still to send
+   * pays (`wallet`), the chain, the most xDAI it may swap for xBZZ (`cost`,
+   * wei), what it sets aside for network fees (`reserve`, wei), the xDAI still to send
    * to it (`toSend`), and what it buys: the storage's price in xBZZ
    * (`price`, PLUR), a size in bytes (`size`), days (`days`), whether the
    * batch is immutable (`immutable`), the batch extended (`batch`), and the

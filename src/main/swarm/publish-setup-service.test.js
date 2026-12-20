@@ -62,7 +62,7 @@ function quoteBody(overrides = {}) {
     depth: 20,
     days: 30,
     amountPerChunk: '65676000',
-    planCostPlur: '68866000000000',
+    planCostPlur: '68866277376000',
     settlementDepositPlur: '10000000000000',
     walletAddress: WALLET,
     walletBzzPlur: '0',
@@ -223,7 +223,7 @@ describe('pure helpers', () => {
       send: { wei: '450000000000000000', display: '0.45' },
       price: { wei: '450000000000000000', display: '0.45' },
       depositXbzz: '0.001',
-      planCostPlur: '68866000000000',
+      planCostPlur: '68866277376000',
       depositPlur: '10000000000000',
       gasReserveWei: '15000000000000000',
       xdaiRequiredWei: '447000000000000000',
@@ -2929,7 +2929,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       cost: '432000000000000000',
       reserve: '15000000000000000',
       toSend: null,
-      price: '68866000000000',
+      price: '68866277376000',
       deposit: '10000000000000',
       size: usableBytesForDepth(20),
       days: 30,
@@ -3170,7 +3170,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
     ownBatch(api);
     service.arm({ kind: 'extend', batchId: BATCH_A, days: 90, depth: 22 }, { sender: CHROME });
     await settle();
-    expect(asked[0]).toMatchObject({ action: 'extend', batch: BATCH_A, days: 90, size: usableBytesForDepth(22), price: '68866000000000', deposit: null });
+    expect(asked[0]).toMatchObject({ action: 'extend', batch: BATCH_A, days: 90, size: usableBytesForDepth(22), price: '68866277376000', deposit: null });
     api.getSettlementDeposit.mockResolvedValue(ok(depositBody()));
     service.arm({ kind: 'deposit' }, { sender: CHROME });
     await settle();
@@ -3220,7 +3220,7 @@ describe("the approvals panel approves what the node's wallet spends", () => {
       chequebook: null,
       swapXdaiWei: 432000000000000000n,
       gasWei: 15000000000000000n,
-      storagePlur: 68866000000000n,
+      storagePlur: 68866277376000n,
       depositPlur: 10000000000000n,
       batch: { action: 'buy', depth: 20, newDepth: null, perChunk: 65676000n, batchId: null, immutable: true },
     });
