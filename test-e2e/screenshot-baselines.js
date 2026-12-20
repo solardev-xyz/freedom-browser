@@ -60,17 +60,9 @@ const SURFACES = {
     '13-send-review',
     '14-send-pending',
     '15-send-success',
-    '16-dapp-tx',
-    '17-dapp-sign',
-    '18-dapp-connect',
-    '19-swarm-connect',
-    '20-swarm-publish',
-    '21-swarm-messaging',
-    '22-swarm-feed',
     '23-dapp-permissions',
-    // A Safe's execution and activation, stopped for the executor's fee
-    // (design 0005, A): above today's fee, then couldn't compare.
-    '28-safe-execute-fee',
+    // A Safe's activation, stopped for the executor's fee (design 0005, A):
+    // couldn't compare.
     '29-safe-activate-fee',
   ],
   'internal pages and interstitials': [

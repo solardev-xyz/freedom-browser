@@ -250,6 +250,9 @@ async function stubWalletIpc({ app }) {
       walletIndex: 1000000,
       chainId: 8453,
     }));
+    // The confirmation the approvals panel would mint on the user's approval
+    // (freedom-core design 0011), so no panel prompt covers the sidebar.
+    replace('wallet:confirm-signing', () => ({ success: true, token: 'stub-confirmation' }));
     globalThis.__resolveLedgerSend = null;
     replace(
       'wallet:send-transaction',
