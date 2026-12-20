@@ -15,6 +15,7 @@
 // core does. The relay and the core themselves are tested in
 // page-eip1193.test.js and the page-eip1193 integration tests.
 
+const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const fs = require('fs');
 const path = require('path');
 const { EventEmitter } = require('events');
@@ -388,6 +389,7 @@ function setup({ resolveEnsContent, agentContext = false, wallets } = {}) {
     },
     chromeWindowOf: (contents) => (contents?.id >= 500 ? contents.id - 500 : null),
     sendToWindow: (windowId, channel, payload) => sent.push([windowId, channel, payload]),
+    approvals: pageApprovals((windowId, channel, payload) => sent.push([windowId, channel, payload])),
     watchWindow: () => {},
     // A PageContext's `agent`: the same custody the dispatchers read, for
     // the Agent's own requests (`agentContext`); otherwise false.
@@ -422,7 +424,7 @@ function setup({ resolveEnsContent, agentContext = false, wallets } = {}) {
 
   const prompts = (windowId = 1) => sent.filter(([w, c]) => w === windowId && c === 'page:prompt').map(([, , p]) => p);
   const decide = (handle, approve, choices, windowId = 1) =>
-    requests.decide({ sender: { id: 500 + windowId } }, { handle, approve, choices });
+    requests.decideInWindow(windowId, { handle, approve, choices });
   const connect = (key = KEY_A, walletIndex = 0, extra = {}) =>
     state.permissions.set(key, { origin: key, walletIndex, chainId: 100, ...extra });
   // Main's deadline for every request still running.

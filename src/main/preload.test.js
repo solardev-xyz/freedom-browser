@@ -95,31 +95,25 @@ describe('preload', () => {
 
   // freedom-core design 0011, PRQ-4: the chrome hears main's prompts and
   // answers a handle; it names no site.
-  test('the page prompt bridge listens to main and answers a handle only', async () => {
+  test('the page prompt bridge hears the badges and decides nothing', async () => {
     const { exposures, ipcRenderer } = loadPreloadModule();
-    const heard = [];
-    const stop = exposures.pagePrompts.onPrompt((message) => heard.push(message));
-    const [channel, handler] = ipcRenderer.on.mock.calls.find(([name]) => name === 'page:prompt');
-    expect(channel).toBe('page:prompt');
-    handler({}, { handle: 'h', guest: 3 });
-    expect(heard).toEqual([{ handle: 'h', guest: 3 }]);
-    stop();
-    expect(ipcRenderer.removeListener).toHaveBeenCalledWith('page:prompt', handler);
     for (const [name, expected] of [
       ['onPending', 'page:prompt-pending'],
-      ['onHidden', 'page:prompt-hidden'],
       ['onClosed', 'page:prompt-closed'],
-      // A decided prompt waits on a Ledger Reject still reaches (LDG-3).
-      ['onWaiting', 'page:prompt-waiting'],
     ]) {
-      exposures.pagePrompts[name](() => {});
-      expect(ipcRenderer.on.mock.calls.map(([name]) => name)).toContain(expected);
+      const heard = [];
+      const stop = exposures.pagePrompts[name]((message) => heard.push(message));
+      const [, handler] = ipcRenderer.on.mock.calls.find(([channel]) => channel === expected);
+      handler({}, { handle: 'h', guest: 3 });
+      expect(heard).toEqual([{ handle: 'h', guest: 3 }]);
+      stop();
+      expect(ipcRenderer.removeListener).toHaveBeenCalledWith(expected, handler);
     }
-    await exposures.pagePrompts.decide('h', true, { walletIndex: 1 });
-    expect(ipcRenderer.invoke).toHaveBeenCalledWith('page:decide', { handle: 'h', approve: true, choices: { walletIndex: 1 } });
-    // Reject while that Ledger waits: a handle, nothing else.
-    await exposures.pagePrompts.cancel('h');
-    expect(ipcRenderer.invoke).toHaveBeenCalledWith('page:cancel', { handle: 'h' });
+    // The approvals panel shows and decides every prompt: the chrome hears
+    // none, and has no decision or Reject of its own.
+    for (const name of ['onPrompt', 'onHidden', 'onWaiting', 'decide', 'cancel']) {
+      expect(exposures.pagePrompts).not.toHaveProperty(name);
+    }
     exposures.pagePrompts.foreground(7);
     expect(ipcRenderer.send).toHaveBeenCalledWith('page:foreground', { guest: 7 });
     // Where the content area starts, for the approvals panel (APS-1).

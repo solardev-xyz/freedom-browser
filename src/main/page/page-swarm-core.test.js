@@ -38,6 +38,7 @@ jest.mock('../core/naming', () => ({ namingDriver: () => null }));
 // The page's errors leave with no stored API key in them: none here.
 jest.mock('../networks/network-registry', () => ({ withoutApiKeys: (text) => String(text) }));
 
+const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const { EventEmitter } = require('events');
 const { SigningKey } = require('ethers');
 const { KIND_ABORT } = require('../core/frame');
@@ -321,6 +322,7 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     clearTimer: () => {},
     chromeWindowOf: (contents) => (contents?.id >= 500 ? contents.id - 500 : null),
     sendToWindow: (windowId, channel, payload) => sent.push([windowId, channel, payload]),
+    approvals: pageApprovals((windowId, channel, payload) => sent.push([windowId, channel, payload])),
     watchWindow: () => {},
     isAgentGuest: () => state.agent,
   });
@@ -365,7 +367,7 @@ async function setup({ poolBytes, rules = RULES, custody = false } = {}) {
     return core().reply(id);
   }
   const prompts = () => sent.filter(([, c]) => c === 'page:prompt').map(([, , p]) => p);
-  const decide = (handle, approve, choices = {}) => requests.decide({ sender: { id: 501 } }, { handle, approve, choices });
+  const decide = (handle, approve, choices = {}) => requests.decideInWindow(1, { handle, approve, choices });
   return {
     client,
     shell,

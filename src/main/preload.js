@@ -1225,10 +1225,10 @@ contextBridge.exposeInMainWorld('externalProtocol', {
 });
 
 // Page prompts (freedom-core design 0011, "The prompt protocol"; PRQ-4).
-// Main issues every prompt a page's request needs, holds a background
-// tab's until it comes to the front, and says which one this window shows;
-// the chrome renders it and answers with a decision for that handle alone.
-// The chrome reports the tab in front at its first tab and every switch.
+// Main issues every prompt a page's request needs and shows it in the
+// window's approvals panel, which decides it; the chrome hears only which
+// prompts wait (its badges and count), and reports the tab in front at its
+// first tab and every switch.
 const onPagePrompt = (channel) => (callback) => {
   const handler = (_event, message) => callback(message);
   ipcRenderer.on(channel, handler);
@@ -1236,20 +1236,11 @@ const onPagePrompt = (channel) => (callback) => {
 };
 contextBridge.exposeInMainWorld('pagePrompts', {
   onPending: onPagePrompt('page:prompt-pending'),
-  onPrompt: onPagePrompt('page:prompt'),
-  onHidden: onPagePrompt('page:prompt-hidden'),
   onClosed: onPagePrompt('page:prompt-closed'),
-  // A decided prompt now waits on a Ledger the user can still reject from
-  // the screen (core Ledger backend; `cancel` then answers the page).
-  onWaiting: onPagePrompt('page:prompt-waiting'),
   // Main's approvals panel or phone panel shows or hides at the panel's
   // place: { panel: 'approvals' | 'phone', visible }. Layout only: the
   // chrome makes room for it, or lets it cover the sidebar (0011 APS-2).
   onPanelVisible: onPagePrompt('page:panel-visible'),
-  decide: (handle, approve, choices) => ipcRenderer.invoke('page:decide', { handle, approve, choices }),
-  // Reject while the Ledger waits: main cancels the device's request and
-  // answers the page rejected -> { ok, notice } | { ok: false, reason }.
-  cancel: (handle) => ipcRenderer.invoke('page:cancel', { handle }),
   // A send, so it reaches main in order with the tab switches around it.
   foreground: (guest) => ipcRenderer.send('page:foreground', { guest }),
   // Where the content area starts, so main places the approvals panel below

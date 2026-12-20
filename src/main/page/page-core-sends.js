@@ -747,14 +747,10 @@ function createCoreSends(shared, deps = {}) {
       }
       return execute();
     });
-    const boards = context.approvalsDocument ? d.safeBoards() : null;
-    const shown = boards
-      ? boards.runSendBoard(context, { safeIndex, safeTxHash }).catch(() => ({ outcome: 'failed' }))
-      : context.prompt({
-          kind: 'eth.safe_send',
-          view: { safeIndex, state: started },
-          choices: (raw) => (Object.keys(raw).length === 0 ? {} : null),
-        });
+    const shown = d
+      .safeBoards()
+      .runSendBoard(context, { safeIndex, safeTxHash })
+      .catch(() => ({ outcome: 'failed' }));
     const board = shown.then((decision) => {
       context.leaveWalletSlot();
       return { board: decision };

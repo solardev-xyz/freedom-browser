@@ -1487,6 +1487,7 @@ describeIfBinary('approval tokens with the real freedom-cored (APB-1)', () => {
         }),
         chromeWindowOf: (contents) => (contents?.id === 501 ? 1 : null),
         sendToWindow: () => {},
+        approvals: require('../../../test/helpers/page-approvals').pageApprovals(),
         watchWindow: () => {},
         // A PageContext's `agent`: the custody the dispatchers read.
         isAgentGuest: inCustody,

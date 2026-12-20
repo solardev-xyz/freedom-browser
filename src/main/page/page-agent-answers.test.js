@@ -16,6 +16,7 @@
 // handler, and answers from main's decision as the core does. The agent
 // service's route (`agentPrompt`) is a stub each test drives.
 
+const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const { EventEmitter } = require('events');
 const { createPageDocuments } = require('./page-documents');
 const { createPageRequests } = require('./page-requests');
@@ -463,6 +464,10 @@ function setup() {
     },
     chromeWindowOf: (contents) => (contents?.id >= 500 ? contents.id - 500 : null),
     sendToWindow: (windowId, channel, payload) => sent.push([windowId, channel, payload]),
+    approvals: pageApprovals((windowId, channel, payload) => sent.push([windowId, channel, payload])),
+    // Main's own unlock, with the password the approvals document's
+    // decision carries (APS-2).
+    unlockVault: async () => {},
     watchWindow: () => {},
     // A PageContext's `agent`: the Agent's custody of the tab, read live.
     isAgentGuest: (guestId) => state.custody.has(guestId),
@@ -494,7 +499,7 @@ function setup() {
 
   // The user's prompts main showed in the chrome window.
   const prompts = () => sent.filter(([w, c]) => w === 1 && c === 'page:prompt').map(([, , p]) => p);
-  const decide = (handle, approve, choices = {}) => requests.decide({ sender: { id: 501 } }, { handle, approve, choices });
+  const decide = (handle, approve, choices = {}) => requests.decideInWindow(1, { handle, approve, choices });
   const connect = (key = KEY_A, walletIndex = 0) => state.permissions.set(key, { origin: key, walletIndex, chainId: 100 });
   // Main's deadline for every request still running.
   const expire = () => {
@@ -902,8 +907,9 @@ describe("a tab the Agent holds: its sheet answers the core's connect and signat
       const [unlock] = env.core.asked;
       expect(unlock).toMatchObject({ kind: 'vault.unlock', page: expect.objectContaining({ agent: true }) });
       expect(env.agentPrompt).not.toHaveBeenCalled();
-      // A decision is answered once the request it decided is.
-      const decided = env.decide(shown.handle, true);
+      // A decision is answered once the request it decided is; the
+      // document's unlock carries the password, which main unlocks with.
+      const decided = env.decide(shown.handle, true, { password: 'vault password' });
       await until(() => asks.length === 1);
       expect(unlock.answer).toMatchObject({ prompt: unlock.prompt, handle: shown.handle, approve: true, choices: {} });
       expect(asks[0].prompt.kind).toBe('eth.sign');

@@ -1,3 +1,4 @@
+const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const { EventEmitter } = require('events');
 const { createPageDocuments } = require('./page-documents');
 const { createPageRequests, CHANNELS, CLOSED, GONE } = require('./page-requests');
@@ -127,6 +128,7 @@ function setup({ dispatch, dispatchers, budgets, tickets, resolveEnsContent } = 
     tickets,
     setTimer: timers.setTimer,
     clearTimer: timers.clearTimer,
+    approvals: pageApprovals(),
   });
 
   /** A tracked guest on `url` whose document has said hello. */
@@ -849,7 +851,8 @@ describe('register', () => {
     const handle = new Map();
     requests.register({ on: (channel, fn) => on.set(channel, fn), handle: (channel, fn) => handle.set(channel, fn) });
     expect([...on.keys()]).toEqual(['page:hello', 'page:bind-name', 'page:foreground']);
-    expect([...handle.keys()]).toEqual(['page:reserve', 'page:request', 'page:decide', 'page:cancel']);
+    // The chrome decides nothing: no page:decide or page:cancel.
+    expect([...handle.keys()]).toEqual(['page:reserve', 'page:request']);
 
     const guest = new Guest();
     guests.set(guest.id, guest);

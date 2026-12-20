@@ -91,8 +91,7 @@
  * be rejected.
  *
  * The chrome keeps `page:prompt-pending` and `page:prompt-closed` for the
- * badges and the count, and its `page:decide` is refused
- * (`page-requests.js`). It reports where its content area starts
+ * badges and the count, and decides nothing. It reports where its content area starts
  * (`page:approvals-anchor { top }`), which main clamps.
  *
  * The `approvals:*` handlers accept only the window's own view: the exact

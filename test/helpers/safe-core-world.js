@@ -530,6 +530,7 @@ function pageHarness(world) {
     clearTimer: () => {},
     chromeWindowOf: (contents) => (contents?.id >= 500 ? contents.id - 500 : null),
     sendToWindow: (windowId, channel, payload) => sent.push([windowId, channel, payload]),
+    approvals: require('./page-approvals').pageApprovals((windowId, channel, payload) => sent.push([windowId, channel, payload])),
     watchWindow: () => {},
     isAgentGuest: () => false,
   });
@@ -549,7 +550,7 @@ function pageHarness(world) {
     };
   };
   const prompts = () => sent.filter(([w, c]) => w === 1 && c === 'page:prompt').map(([, , p]) => p);
-  const decide = (handle, approve, choices) => requests.decide({ sender: { id: 501 } }, { handle, approve, choices });
+  const decide = (handle, approve, choices) => requests.decideInWindow(1, { handle, approve, choices });
   const asking = (page, method, params) => {
     const seen = prompts().length;
     const answer = page.ask(method, params);

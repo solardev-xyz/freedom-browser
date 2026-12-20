@@ -12,6 +12,7 @@
  * or FREEDOM_CORED_APPROVALS_TEST=1 asks for the binary `npm run core:download`
  * fetched, which must then be there (CI's e2e-desktop job, on each OS).
  */
+const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -195,6 +196,7 @@ describeIfBinary('page requests through the real freedom-cored\'s eip1193.reques
       clearTimer: () => {},
       chromeWindowOf: (contents) => (contents?.id >= 500 ? contents.id - 500 : null),
       sendToWindow: (windowId, channel, payload) => sent.push([windowId, channel, payload]),
+      approvals: pageApprovals((windowId, channel, payload) => sent.push([windowId, channel, payload])),
       watchWindow: () => {},
       isAgentGuest: () => false,
     });
@@ -213,7 +215,7 @@ describeIfBinary('page requests through the real freedom-cored\'s eip1193.reques
     };
     const prompts = (windowId = 1) => sent.filter(([w, c]) => w === windowId && c === 'page:prompt').map(([, , p]) => p);
     const decide = (handle, approve, choices, windowId = 1) =>
-      requests.decide({ sender: { id: 500 + windowId } }, { handle, approve, choices });
+      requests.decideInWindow(windowId, { handle, approve, choices });
     Object.assign(env, { requests, tab, prompts, decide, sent });
   });
 

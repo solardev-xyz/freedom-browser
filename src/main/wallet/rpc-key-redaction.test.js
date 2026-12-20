@@ -430,6 +430,7 @@ describe("a page's chain read whose error quotes a key (0013 (e), PRF-6(e))", ()
       hooks: { dispatch },
       setTimer: () => 0,
       clearTimer: () => {},
+      approvals: require('../../../test/helpers/page-approvals').pageApprovals(),
     });
     requests.track(guest);
     guest.commit();

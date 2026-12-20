@@ -49,6 +49,7 @@
  * run core:download), as FREEDOM_CORED_PATH names one.
  */
 
+const { pageApprovals } = require('../../../test/helpers/page-approvals');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -678,6 +679,7 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
       hooks: { onTrace: (entry) => trace.push(entry) },
       chromeWindowOf: (contents) => (contents?.id === CHROME ? 1 : null),
       sendToWindow: (windowId, channel, payload) => sent.push([windowId, channel, payload]),
+      approvals: pageApprovals((windowId, channel, payload) => sent.push([windowId, channel, payload])),
       watchWindow: () => {},
       isAgentGuest: () => false,
     });
@@ -690,7 +692,7 @@ describeIfCore("window.swarm on the core's backend, as the build runs it (real f
     return {
       trace,
       prompts: () => sent.filter(([, channel]) => channel === 'page:prompt').map(([, , payload]) => payload),
-      decide: (handle, choices) => requests.decide({ sender: { id: CHROME } }, { handle, approve: true, choices }),
+      decide: (handle, choices) => requests.decideInWindow(1, { handle, approve: true, choices }),
       size: (method, params) => measurePageRequest({ nonce, provider: 'swarm', method, params }, Infinity).size,
       reserve: (method, bytes) => requests.reserve(event, { nonce, method, bytes }),
       request: (method, params, ticket) =>
