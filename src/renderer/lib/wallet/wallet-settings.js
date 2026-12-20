@@ -155,6 +155,25 @@ export function closeWalletSettings() {
 const PENDING_SAFE_TX =
   'This account has a multi-owner transaction waiting for signatures. Finish or discard it first.';
 
+/**
+ * What deleting the account loses, by its kind: each can be added again
+ * from what made it, and only its name is lost. A Safe isn't asked here:
+ * main asks in the approvals panel, which says what its recovery needs.
+ */
+export function deleteConfirmText(wallet) {
+  const name = `Delete "${wallet.name}"?`;
+  if (wallet.type === 'ledger') return `${name}\n\nYou can add it again from your Ledger, but its name will be lost.`;
+  if (wallet.type === 'remote') return `${name}\n\nYou can add it again by connecting your phone, but its name will be lost.`;
+  if (wallet.path) {
+    return `${name}\n\nYou can add it again from your recovery phrase at the same derivation path (${wallet.path}), but its name will be lost.`;
+  }
+  return `${name}\n\nYou can add it again from your recovery phrase, but its name will be lost.`;
+}
+
+// Main's codes for a deletion the user stopped, or the panel couldn't ask:
+// nothing more to say.
+const QUIET_DELETE_CODES = new Set(['USER_REJECTED']);
+
 async function handleWalletSettingsDelete() {
   const activeWallet = walletState.derivedWallets.find(w => w.index === walletState.activeWalletIndex);
   if (!activeWallet || activeWallet.index === 0) {
@@ -172,13 +191,15 @@ async function handleWalletSettingsDelete() {
     }
   }
 
-  if (!confirm(`Delete "${activeWallet.name}"?\n\nThe wallet can be recovered from your mnemonic phrase, but any custom name will be lost.`)) {
+  // A Safe's removal is asked in the approvals panel, by main.
+  if (activeWallet.type !== 'safe' && !confirm(deleteConfirmText(activeWallet))) {
     return;
   }
 
   try {
     const result = await window.wallet.deleteWallet(activeWallet.index);
-    if (!result.success && result.code === 'SAFE_PENDING_WORK') {
+    if (!result.success && QUIET_DELETE_CODES.has(result.code)) return;
+    if (!result.success && result.code) {
       alert(result.error);
       return;
     }

@@ -354,6 +354,7 @@ describe('every view main builds fits its kind\'s schema', () => {
         'vault.unlock',
         'wallet.executor_send',
         'wallet.safe_activate',
+        'wallet.safe_remove',
         'wallet.intent_close',
         'wallet.intent_replace',
         'wallet.intent_resend',
@@ -995,6 +996,12 @@ describe('the wallet\'s own kinds', () => {
     'wallet.intent_close': { account: { index: null, name: '', address: TO, type: 'unknown' }, chain: GNOSIS, nonce: 7, hashes: [HASH, HASH] },
     'wallet.executor_send': { account: ACCOUNT, chain: GNOSIS, tx: { to: SAFE, value: '0', data: '0x6a761202' }, fee: { gasLimit: '90000', gasPrice: '2000000000' }, feeCheck: VERDICT, feeAskAgain: true },
     'wallet.safe_activate': { account: ACCOUNT, chain: GNOSIS, safe: SAFE, fee: { gasLimit: '300000', gasPrice: '2000000000' }, feeCheck: null, feeAskAgain: false, speedUp: false },
+    'wallet.safe_remove': {
+      safe: { index: 1000, name: 'Team Safe', address: SAFE, type: 'safe' },
+      chain: GNOSIS,
+      owners: [ACCOUNT, { index: null, name: '', address: null, type: 'unknown' }],
+      threshold: 2,
+    },
   };
 
   test.each(Object.keys(WALLET))('%s fits its schema, and its page-free fields render as text', (kind) => {
@@ -1035,6 +1042,21 @@ describe('the wallet\'s own kinds', () => {
     // Not an address, or a field it doesn't have: off its schema.
     expect(checkMessage(message('wallet.safe_activate', { ...WALLET['wallet.safe_activate'], safe: 'Team Safe' })).valid).toBe(false);
     expect(checkMessage(message('wallet.safe_activate', { ...WALLET['wallet.safe_activate'], tx: { to: SAFE } })).valid).toBe(false);
+  });
+
+  // Codex round 3 on #1563: a Safe's removal says the recovery phrase alone
+  // doesn't bring it back, from main's record of it.
+  test("a Safe's removal shows the account, its owners and how many sign, and says what the phrase can't restore", () => {
+    const shown = render('wallet.safe_remove', WALLET['wallet.safe_remove']);
+    expect([shown.heading, shown.approve]).toEqual(['Remove multi-owner account?', 'Remove']);
+    const text = shown.body.textContent;
+    expect(text).toContain(SAFE);
+    expect(text).toContain('2 of 2');
+    expect(text).toContain('An account not in this wallet');
+    expect(text).toContain("Your recovery phrase alone can't add this account back");
+    expect(text).toContain('export your account list first');
+    expect(checkMessage(message('wallet.safe_remove', { ...WALLET['wallet.safe_remove'], threshold: 0 })).valid).toBe(false);
+    expect(checkMessage(message('wallet.safe_remove', { ...WALLET['wallet.safe_remove'], salt: '1' })).valid).toBe(false);
   });
 
   test('a token transfer is read from the data; an account not in the wallet says so; a device says where to confirm', () => {

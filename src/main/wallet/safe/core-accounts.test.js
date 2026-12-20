@@ -661,6 +661,31 @@ describe('activate, on the core', () => {
     expectNothingOfTodays();
   });
 
+  // Codex round 3 on #1563, finding 4: the activation holds the Safe from
+  // its prompt through its broadcast, so a deletion can't drop the record
+  // under it; and none begins while the Safe is being deleted.
+  test("the Safe's deletion is refused from the activation's prompt to its end, and an activation while one runs is refused", async () => {
+    const safeApprovals = require('./safe-approvals');
+    safeApprovals._reset();
+    answers['safe.deploy'] = SEND;
+    answers['safe.deployed'] = { deployed: true };
+    let refusedMidway = null;
+    whilePrompted.run = async () => {
+      try {
+        safeApprovals.beginDeletion(5).release();
+        refusedMidway = false;
+      } catch (err) {
+        refusedMidway = err.code;
+      }
+    };
+    await service.activateSafe(5, { sender: CHROME });
+    expect(refusedMidway).toBe('SAFE_BUSY');
+    // Ended: the deletion may begin, and then no activation does.
+    const deletion = safeApprovals.beginDeletion(5);
+    await expect(service.activateSafe(5, { sender: CHROME })).rejects.toThrow(/being deleted/);
+    deletion.release();
+  });
+
   test('already deployed: nothing signed or sent', async () => {
     answers['safe.deploy'] = { deployed: true };
     await expect(service.activateSafe(5, { sender: CHROME })).resolves.toEqual({

@@ -1301,6 +1301,36 @@
     },
   });
 
+  // A Safe account's removal (identity-manager.js `deleteDerivedWallet`),
+  // from main's record of the Safe: the recovery phrase alone doesn't bring
+  // it back, since its setup (owners, threshold and salt) is only in the
+  // wallet and an exported account list.
+  const walletSafeRemove = Object.freeze({
+    schema: record({
+      safe: WALLET_ACCOUNT,
+      chain: SEND_CHAIN,
+      owners: list(64, WALLET_ACCOUNT),
+      threshold: integer({ min: 1, max: 256 }),
+    }),
+    heading: () => 'Remove multi-owner account?',
+    approve: () => 'Remove',
+    render(view, ui, body) {
+      body.append(
+        ui.own('Multi-owner account', walletAccountText(view.safe)),
+        ui.own('Network', chainText(view.chain)),
+        ui.own('Signatures needed', `${view.threshold} of ${view.owners.length}`)
+      );
+      for (const owner of view.owners) body.append(ui.own('Owner', walletAccountText(owner)));
+      body.append(
+        ui.warning(
+          "Your recovery phrase alone can't add this account back. To add it again later, export your account list first: it keeps this account's setup."
+        ),
+        ui.note('Its funds stay at its address. Removing it only takes it out of this wallet.')
+      );
+      return { choices: noChoices };
+    },
+  });
+
   // --- x402 (APS-5): a 402's payment, as main holds it. The seller's entry
   // (its scheme, network, asset, amount and recipient) and the paid URL are
   // the server's choice, shown as a page's; the site key, the chain and the
@@ -1643,6 +1673,7 @@
     'wallet.intent_close': walletIntentClose,
     'wallet.executor_send': walletExecutorSend,
     'wallet.safe_activate': walletSafeActivate,
+    'wallet.safe_remove': walletSafeRemove,
     'wallet.x402_payment': walletX402Payment,
     'wallet.sign_in': walletSignIn,
     // The Safe signing boards (APS-3b), and the vault unlock a wallet board's

@@ -1716,18 +1716,38 @@ describe('identity-manager safe accounts', () => {
   const LEDGER_ADDRESS = '0x209693Bc6afc0C5328bA36FaF03C514EF312287C';
   const SALT = '20260710';
   const PHONE_WINDOW = 1;
+  // The intent journal's held intents, by key (transaction-service.js), and
+  // the panel's answers to a Safe's removal (wallet-approvals.js).
+  let journal;
+  let removals;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'identity-manager-safe-'));
     envSnapshot = snapshotEnv();
     process.env.FREEDOM_IDENTITY_DATA = tmpDir;
     phone = makePhone();
+    journal = { held: new Set(), fails: false };
+    removals = { asked: [], answer: { approved: true } };
     // Vault locked — safe ops must not need it.
     backend = makeVaultBackendMock({ unlocked: false });
     identityManager = loadMainModule(require.resolve('./identity-manager'), {
       userDataDir: tmpDir,
       extraMocks: {
         ...vaultBackendMocks(backend),
+        [require.resolve('./wallet/transaction-service')]: () => ({
+          heldIntentFor: async (key) => {
+            if (journal.fails) throw new Error('the journal is not ready');
+            return journal.held.has(key) ? { intentId: 'held-deploy', key } : null;
+          },
+        }),
+        [require.resolve('./approvals/wallet-approvals')]: () => ({
+          getWalletApprovals: () => ({
+            confirmSafeRemoval: async (request) => {
+              removals.asked.push(request);
+              return removals.answer;
+            },
+          }),
+        }),
         [require.resolve('./wallet/remote/bridge')]: () => ({
           requestAccountCheck: phone.requestAccountCheck,
           // The phone answered every address to window 1's connect job (the
@@ -2137,6 +2157,93 @@ describe('identity-manager safe accounts', () => {
     // Released once done: an account that reuses the index isn't blocked.
     safeApprovals.beginStep(safe.index);
     safeApprovals.endStep(safe.index);
+  });
+
+  // Codex round 3 on #1563, finding 4: a Safe whose activation is held in
+  // the journal (sent, or tried, and not yet through) keeps its record, so
+  // its speed-up isn't lost; one in flight, from its prompt to its
+  // broadcast, holds the deletion off; a journal that can't answer refuses.
+  test("a Safe's held or in-flight activation: not removed; once it is through, it is", async () => {
+    await seedOwners();
+    const safe = await addSafe();
+    const safeApprovals = require('./wallet/safe/safe-approvals');
+    safeApprovals._reset();
+    const key = `safe-deploy:100:${SAFE_ADDRESS.toLowerCase()}`;
+
+    journal.held.add(key);
+    await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({
+      code: 'SAFE_PENDING_WORK',
+      message: "This account's activation hasn't gone through yet. Speed it up or wait for it first.",
+    });
+    journal.held.delete(key);
+    journal.fails = true;
+    await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({
+      code: 'SAFE_PENDING_WORK',
+      message: expect.stringContaining("couldn't check"),
+    });
+    journal.fails = false;
+
+    const activation = safeApprovals.beginActivation(safe.index);
+    await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({ code: 'SAFE_BUSY' });
+    activation.release();
+    activation.release();
+    expect(readVaultMeta().derivedWallets.map((w) => w.index)).toContain(safe.index);
+
+    await identityManager.deleteDerivedWallet(safe.index);
+    expect(readVaultMeta().derivedWallets.map((w) => w.index)).not.toContain(safe.index);
+  });
+
+  test('no activation begins while a Safe is being deleted', async () => {
+    await seedOwners();
+    const safe = await addSafe();
+    const safeApprovals = require('./wallet/safe/safe-approvals');
+    safeApprovals._reset();
+    const deletion = safeApprovals.beginDeletion(safe.index);
+    expect(() => safeApprovals.beginActivation(safe.index)).toThrow(/being deleted/);
+    deletion.release();
+    safeApprovals.beginActivation(safe.index).release();
+  });
+
+  // A Safe the chrome asks to remove is asked in the window's approvals
+  // panel, from main's record of it: the recovery phrase alone doesn't bring
+  // it back. Rejected there, nothing is removed. Main's own removal, and
+  // any other account's, asks nothing there.
+  test("the chrome's removal of a Safe asks the panel with main's record; rejected, nothing goes", async () => {
+    await seedOwners();
+    const safe = await addSafe();
+    require('./wallet/safe/safe-approvals')._reset();
+    const sender = { id: 'chrome' };
+
+    removals.answer = { approved: false, error: 'User rejected the request', code: 'USER_REJECTED' };
+    await expect(identityManager.deleteDerivedWallet(safe.index, 'chrome', { sender })).rejects.toMatchObject({
+      code: 'USER_REJECTED',
+    });
+    expect(removals.asked).toEqual([
+      {
+        sender,
+        index: safe.index,
+        chainId: 100,
+        safe: { address: SAFE_ADDRESS, owners: ownerIndexes, threshold: 1 },
+      },
+    ]);
+    expect(readVaultMeta().derivedWallets.map((w) => w.index)).toContain(safe.index);
+
+    // Refused work is said before anything is asked.
+    journal.held.add(`safe-deploy:100:${SAFE_ADDRESS.toLowerCase()}`);
+    await expect(identityManager.deleteDerivedWallet(safe.index, 'chrome', { sender })).rejects.toMatchObject({
+      code: 'SAFE_PENDING_WORK',
+    });
+    expect(removals.asked).toHaveLength(1);
+    journal.held.clear();
+
+    removals.answer = { approved: true };
+    await identityManager.deleteDerivedWallet(safe.index, 'chrome', { sender });
+    expect(removals.asked).toHaveLength(2);
+    expect(readVaultMeta().derivedWallets.map((w) => w.index)).not.toContain(safe.index);
+
+    // An owner, no longer one: the chrome's removal of it asks no panel.
+    await identityManager.deleteDerivedWallet(ownerIndexes[1], 'chrome', { sender });
+    expect(removals.asked).toHaveLength(2);
   });
 
   test("a Safe's failed deletion releases its exclusion", async () => {

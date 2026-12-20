@@ -287,9 +287,22 @@ async function resendHeld(record, held, sender) {
  * @param {boolean} [options.speedUp] - The held deployment re-signed at its
  *   nonce with `safe.deploy`'s send (`speedUpHeld`), not sent again as it
  *   was; refused when none is held
+ *
+ * The Safe's activation hold (safe-approvals.js `beginActivation`) spans
+ * it all, the panel's prompt through the broadcast: the Safe's deletion is
+ * refused meanwhile, and an activation refused while a deletion runs.
  */
-async function activateSafe(index, { sender = null, speedUp = false } = {}) {
+async function activateSafe(index, options = {}) {
   const record = getSafeRecord(index);
+  const hold = require('./safe-approvals').beginActivation(index);
+  try {
+    return await activateHeld(index, record, options);
+  } finally {
+    hold.release();
+  }
+}
+
+async function activateHeld(index, record, { sender = null, speedUp = false } = {}) {
   const intentKey = deployIntentKey(DEPLOY_CHAIN_ID, record.address);
   const transactions = require('../transaction-service');
   // The deployment to speed up: the one journaled under its key, read
