@@ -333,3 +333,30 @@ describe('the decoder', () => {
     }
   });
 });
+
+describe('a broadcast that fails gives its admission back (round 4 on #1565)', () => {
+  test("an operation's transfer and a refill are uncounted when released; released twice, still once", async () => {
+    const factoryCall = async () => '0x' + '0'.repeat(63) + '1';
+    const policy = createNodeSpendPolicy({ ethCall: factoryCall });
+    policy.open(1, { ...buyBudget({ batch: null, storagePlur: 0n, swapXdaiWei: 0n, depositPlur: 10n ** 15n }), exactDeposit: true });
+    const admitted = await policy.screen(await tx.transfer(10n ** 15n));
+    expect(policy.state()[0].spent.depositPlur).toBe(10n ** 15n);
+    admitted.release();
+    admitted.release();
+    expect(policy.state()[0].spent.depositPlur).toBe(0n);
+    policy.close(1);
+
+    let log = [];
+    const refills = createNodeSpendPolicy({
+      getRefillCap: () => ({ capPlur: 10n ** 13n, windowSeconds: 604800 }),
+      ethCall: factoryCall,
+      refillStore: { load: () => log, save: (entries) => ((log = entries), true) },
+    });
+    const refill = await refills.screen(await tx.transfer(10n ** 13n));
+    expect(log).toHaveLength(1);
+    refill.release();
+    expect(log).toHaveLength(0);
+    // The week's allowance is whole again.
+    expect(await refills.screen(await tx.transfer(10n ** 13n))).toEqual(ok);
+  });
+});
