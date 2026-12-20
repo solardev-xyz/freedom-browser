@@ -50,7 +50,14 @@ jest.mock(
     BrowserWindow: {
       fromId: (id) =>
         id === 1
-          ? { id: 1, isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, isFocused: () => true }
+          ? {
+              id: 1,
+              isDestroyed: () => false,
+              isVisible: () => true,
+              isMinimized: () => false,
+              isFocused: () => true,
+              isEnabled: () => true,
+            }
           : null,
       getFocusedWindow: () => null,
     },

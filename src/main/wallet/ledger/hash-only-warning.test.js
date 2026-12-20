@@ -201,17 +201,19 @@ describe('where the warning shows', () => {
     const chrome = { isDestroyed: () => false, send: (channel, message) => sent.push([channel, message]) };
     const documents = { presentHashOnly: jest.fn(() => waiting) };
     let next = 0;
-    // The window's focus, and `focus(windowId)`: it gets it, as Electron's
-    // `browser-window-focus` says.
-    const focus = { on: focused, listeners: [] };
-    const view = { visible };
+    // Window 1's focus and input, and Electron's `browser-window-focus` /
+    // `-blur` for any window (`emitFocus`, `emitBlur`).
+    const focus = { on: focused, listeners: [], blurListeners: [] };
+    const view = { visible, enabled: true };
     const timers = [];
     const warnings = createHashOnlyWarnings({
       documents: () => documents,
       chromeOf: (windowId) => (windowId === 1 ? chrome : null),
       windowShows: () => view.visible,
       windowFocused: () => focus.on,
+      windowEnabled: () => view.enabled,
       onWindowFocus: (listener) => focus.listeners.push(listener),
+      onWindowBlur: (listener) => focus.blurListeners.push(listener),
       // Main's look every 250 ms while something waits on the window, run by the test (`look`).
       every: (fn, ms) => {
         const timer = { fn, ms, stopped: false };
@@ -226,19 +228,28 @@ describe('where the warning shows', () => {
       randomId: () => (next++).toString(16).padStart(32, '0'),
       log: { warn: () => {} },
     });
-    // `quiet`: the focus back with no event.
+    const emitFocus = (windowId) => {
+      for (const listener of focus.listeners) listener(windowId);
+    };
+    const emitBlur = (windowId) => {
+      for (const listener of focus.blurListeners) listener(windowId);
+    };
+    // Window 1's focus; `quiet`: with no event.
     const setFocus = (on, windowId = 1, { quiet = false } = {}) => {
       focus.on = on;
-      if (on && !quiet) for (const listener of focus.listeners) listener(windowId);
+      if (!quiet) (on ? emitFocus : emitBlur)(windowId);
     };
     const setVisible = (on) => {
       view.visible = on;
+    };
+    const setEnabled = (on) => {
+      view.enabled = on;
     };
     const look = () => {
       for (const timer of timers.filter((t) => !t.stopped)) timer.fn();
     };
     const looking = () => timers.filter((t) => !t.stopped && t.ms === 250).length;
-    return { warnings, sent, chrome, documents, setFocus, setVisible, look, looking };
+    return { warnings, sent, chrome, documents, setFocus, setVisible, setEnabled, emitFocus, emitBlur, look, looking };
   }
   const notices = (sent) => sent.filter(([channel]) => channel === CHANNELS.NOTICE).map(([, m]) => m);
 
@@ -437,16 +448,18 @@ describe('where the warning shows', () => {
     const args = (life) => ({ domainSeparator: DOMAIN, structHash: STRUCT, signal: life.signal });
 
     test('without the focus: nothing is put up until it gets it; then the notice, and its report counts', async () => {
-      const { warnings, sent, chrome, setFocus } = env({ focused: false });
+      const { warnings, sent, chrome, setFocus, emitFocus } = env({ focused: false });
       const life = new AbortController();
       const pending = warnings.present({ windowId: 1, guest: TAB, site: SITE }, args(life));
       await flush();
       expect(notices(sent)).toEqual([]);
-      // Another window getting it changes nothing.
-      setFocus(false, 2);
+      // Window 1 focused again silently: another window's focus event
+      // changes nothing; its own, before any look, puts the notice up.
+      setFocus(true, 1, { quiet: true });
+      emitFocus(2);
       await flush();
       expect(notices(sent)).toEqual([]);
-      setFocus(true);
+      emitFocus(1);
       await flush();
       const [message] = notices(sent);
       expect(message).toEqual({ id: '0'.repeat(32), site: SITE, domainSeparator: DOMAIN, structHash: STRUCT });
@@ -503,7 +516,7 @@ describe('where the warning shows', () => {
       await expect(pending).resolves.toBe(true);
     });
 
-    test('the focus back with no event (a sheet over a macOS window gives none): main looks every 250 ms while something waits, and goes on', async () => {
+    test('the focus back with no event (a sheet over a macOS window gives none): main looks every 250 ms while anything waits, and goes on', async () => {
       const { warnings, sent, chrome, setFocus, look, looking } = env({ focused: false });
       const life = new AbortController();
       const pending = warnings.present({ windowId: 1, guest: TAB }, args(life));
@@ -517,18 +530,94 @@ describe('where the warning shows', () => {
       look();
       await flush();
       const [{ id: first }] = notices(sent);
-      expect(looking()).toBe(0);
-      // Its report turned down as the focus goes again, silently; back, silently: put up again.
-      setFocus(false, 1, { quiet: true });
-      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      // Still looking while the notice waits for its report.
       expect(looking()).toBe(1);
+      // The focus gone and back, silently, both seen by a look: put up again.
+      setFocus(false, 1, { quiet: true });
+      look();
       setFocus(true, 1, { quiet: true });
       look();
       const again = notices(sent).at(-1);
       expect(again.id).not.toBe(first);
-      expect(looking()).toBe(0);
       expect(warnings.noticeShown({ sender: chrome }, { id: again.id })).toBe(true);
       await expect(pending).resolves.toBe(true);
+      // Nothing waits any more: the look stops.
+      look();
+      expect(looking()).toBe(0);
+    });
+
+    test('a report measured while the window was out of front, which a look saw, arriving once it is back: turned down, and the next look puts the notice up again', async () => {
+      const { warnings, sent, chrome, setFocus, look } = env();
+      const life = new AbortController();
+      const pending = warnings.present({ windowId: 1, guest: TAB }, args(life));
+      const [{ id: first }] = notices(sent);
+      // A sheet opens and closes with no event; a look in between sees it.
+      setFocus(false, 1, { quiet: true });
+      look();
+      setFocus(true, 1, { quiet: true });
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      look();
+      const again = notices(sent).at(-1);
+      expect(again.id).not.toBe(first);
+      expect(warnings.noticeShown({ sender: chrome }, { id: again.id })).toBe(true);
+      await expect(pending).resolves.toBe(true);
+    });
+
+    test("a blur marks it stale at once: the report that follows the focus's silent return is turned down", async () => {
+      const { warnings, sent, chrome, setFocus, look } = env();
+      const life = new AbortController();
+      const pending = warnings.present({ windowId: 1, guest: TAB }, args(life));
+      const [{ id: first }] = notices(sent);
+      setFocus(false);
+      setFocus(true, 1, { quiet: true });
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      look();
+      const again = notices(sent).at(-1);
+      expect(warnings.noticeShown({ sender: chrome }, { id: again.id })).toBe(true);
+      await expect(pending).resolves.toBe(true);
+    });
+
+    test('focused but not taking input (a platform modal that disables it and leaves it the focus): nothing put up, no report counts; enabled again with no event, the look goes on', async () => {
+      const { warnings, sent, chrome, setEnabled, look } = env();
+      setEnabled(false);
+      const life = new AbortController();
+      const pending = warnings.present({ windowId: 1, guest: TAB }, args(life));
+      await flush();
+      expect(notices(sent)).toEqual([]);
+      setEnabled(true);
+      look();
+      await flush();
+      const [{ id: first }] = notices(sent);
+      setEnabled(false);
+      expect(warnings.noticeShown({ sender: chrome }, { id: first })).toBe(false);
+      setEnabled(true);
+      look();
+      const again = notices(sent).at(-1);
+      expect(again.id).not.toBe(first);
+      expect(warnings.noticeShown({ sender: chrome }, { id: again.id })).toBe(true);
+      await expect(pending).resolves.toBe(true);
+    });
+
+    test("a handle through `present` while the window is out of front: the approvals panel gets nothing; the focus back, exactly one delivery to it", async () => {
+      let report = null;
+      const waiting = new Promise((resolve) => {
+        report = resolve;
+      });
+      const { warnings, documents, setFocus, emitFocus } = env({ waiting, focused: false });
+      const life = new AbortController();
+      const pending = warnings.present({ windowId: 1, handle: 'h' }, args(life));
+      await flush();
+      expect(documents.presentHashOnly).not.toHaveBeenCalled();
+      emitFocus(2);
+      await flush();
+      expect(documents.presentHashOnly).not.toHaveBeenCalled();
+      setFocus(true);
+      await flush();
+      expect(documents.presentHashOnly).toHaveBeenCalledTimes(1);
+      expect(documents.presentHashOnly.mock.calls[0][0]).toBe(1);
+      report(true);
+      await expect(pending).resolves.toBe(true);
+      expect(documents.presentHashOnly).toHaveBeenCalledTimes(1);
     });
 
     test("the relay's wait over before it gets the focus: false, and the focus after puts nothing up", async () => {
@@ -720,12 +809,16 @@ class FakeWindow extends EventEmitter {
     this.shows = true;
     this.minimized = false;
     this.focused = true;
+    this.enabled = true;
   }
   isDestroyed() {
     return false;
   }
   isFocused() {
     return this.focused;
+  }
+  isEnabled() {
+    return this.enabled;
   }
   isVisible() {
     return this.shows;

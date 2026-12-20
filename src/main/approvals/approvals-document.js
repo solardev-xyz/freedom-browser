@@ -421,12 +421,17 @@ const waitsFor = (waiting, target) => {
 const HASH = /^0x[0-9a-f]{64}$/;
 
 // Whether a window shows: visible, not minimized.
-function defaultOnWindowFocus(listener) {
-  const { app } = require('electron');
-  const handler = (_event, win) => listener(Number.isInteger(win?.id) ? win.id : null);
-  app.on('browser-window-focus', handler);
-  return () => app.off('browser-window-focus', handler);
+// Electron's `browser-window-focus` / `-blur`, as `listener(windowId)`.
+function onWindowEvent(name) {
+  return (listener) => {
+    const { app } = require('electron');
+    const handler = (_event, win) => listener(Number.isInteger(win?.id) ? win.id : null);
+    app.on(name, handler);
+    return () => app.off(name, handler);
+  };
 }
+const defaultOnWindowFocus = onWindowEvent('browser-window-focus');
+const defaultOnWindowBlur = onWindowEvent('browser-window-blur');
 
 function defaultWindowShows(window) {
   return Boolean(window && !window.isDestroyed?.() && window.isVisible() && !window.isMinimized());
@@ -480,6 +485,10 @@ function defaultChromeWindowOf(contents) {
  *   (windows/native-dialogs.js: `covered`, `onUncovered`).
  * @param {(window: object) => boolean} [options.windowFocused] whether a
  *   window has the focus.
+ * @param {(window: object) => boolean} [options.windowEnabled] whether a
+ *   window takes input.
+ * @param {(listener: (windowId: number|null) => void) => Function} [options.onWindowBlur]
+ *   each time a window loses the focus.
  * @param {(listener: (windowId: number|null) => void) => Function} [options.onWindowFocus]
  *   each time a window gets the focus.
  */
@@ -503,7 +512,9 @@ function createApprovalsDocuments({
   windowShows = defaultWindowShows,
   dialogs = require('../windows/native-dialogs'),
   windowFocused = (window) => window.isFocused(),
+  windowEnabled = (window) => window.isEnabled(),
   onWindowFocus = defaultOnWindowFocus,
+  onWindowBlur = defaultOnWindowBlur,
   log = console,
 } = {}) {
   const byWindow = new Map(); // window id -> record
@@ -945,6 +956,7 @@ function createApprovalsDocuments({
     const record = byWindow.get(windowId);
     if (!record) return false;
     if (typeof covering === 'boolean') record.phoneCovers = covering;
+    if (record.phoneCovers && record.hashOnly?.settle) record.hashOnly.stale = true;
     if (!record.phoneCovers) lookAgainAtHashOnly(record);
     if (!record.shown) return false;
     arm(record);
@@ -1194,8 +1206,10 @@ function createApprovalsDocuments({
       target: Object.freeze({ handle: target.handle, ...owner }),
       warning: lastWarning,
       hashes: Object.freeze({ domainSeparator, structHash }),
-      // Main looking whether the panel is back in front (`waitForFront`).
+      // Main's look at the panel while the warning waits (`watchFront`), and
+      // whether the panel went out of front since it was sent.
       poll: null,
+      stale: false,
       settle: null,
     };
     const shown = new Promise((resolve) => {
@@ -1211,6 +1225,7 @@ function createApprovalsDocuments({
     record.hashOnly = entry;
     trace({ kind: 'hash-only', window: windowId, handle: entry.handle, warning: entry.warning });
     deliver(record, CHANNELS.HASH_ONLY, { handle: entry.handle, warning: entry.warning, domainSeparator, structHash });
+    watchFront(record, entry);
     signal.addEventListener(
       'abort',
       () => {
@@ -1224,26 +1239,29 @@ function createApprovalsDocuments({
 
   // The panel out of front, which its own page can't see: the phone panel
   // at its place, a native dialog Freedom opened over its window
-  // (windows/native-dialogs.js), or its window without the focus (any
-  // native window over it, Freedom's own or another application's, takes it).
+  // (windows/native-dialogs.js), or its window without the focus (a native
+  // window over it, Freedom's own or another application's, normally takes
+  // it) or not taking input (a platform modal may disable it instead).
   const panelCovered = (record) =>
     record.phoneCovers === true ||
     safely(() => dialogs.covered(record.windowId), true) ||
-    safely(() => windowFocused(record.window), false) !== true;
+    safely(() => windowFocused(record.window), false) !== true ||
+    safely(() => windowEnabled(record.window), false) !== true;
   const panelInFront = (record) =>
     record.visible && safely(() => windowShows(record.window), false) && !panelCovered(record);
 
-  // A report turned down: not every way back in front says so (a sheet over
-  // a macOS window takes its focus and gives it back with no focus event),
-  // so main also looks, every `FRONT_POLL_MS`, until the panel is back in
-  // front, then sends the warning again.
-  function waitForFront(record, entry) {
+  // While a warning waits for its report, main looks at the panel every
+  // `FRONT_POLL_MS`: not every way out of front or back says so (a sheet
+  // over a macOS window takes its focus and gives it back with no event).
+  // Out of front, the warning is stale; back, it is sent again.
+  function watchFront(record, entry) {
     if (entry.poll || !entry.settle) return;
     const tick = () => {
       entry.poll = null;
       if (!entry.settle || record.hashOnly !== entry) return;
-      if (panelInFront(record)) lookAgainAtHashOnly(record);
-      else entry.poll = setTimer(tick, FRONT_POLL_MS);
+      if (!panelInFront(record)) entry.stale = true;
+      else if (entry.stale) lookAgainAtHashOnly(record);
+      entry.poll = setTimer(tick, FRONT_POLL_MS);
     };
     entry.poll = setTimer(tick, FRONT_POLL_MS);
   }
@@ -1256,10 +1274,7 @@ function createApprovalsDocuments({
   function lookAgainAtHashOnly(record) {
     const entry = record.hashOnly;
     if (!entry?.settle || !panelInFront(record)) return;
-    if (entry.poll) {
-      clearTimer(entry.poll);
-      entry.poll = null;
-    }
+    entry.stale = false;
     lastWarning += 1;
     entry.warning = lastWarning;
     trace({ kind: 'hash-only-again', window: record.windowId, handle: entry.handle, warning: entry.warning });
@@ -1273,6 +1288,16 @@ function createApprovalsDocuments({
   };
   safely(() => dialogs.onUncovered(backInFront));
   safely(() => onWindowFocus(backInFront));
+
+  // Out of front by an event (its window lost the focus, a dialog opened
+  // over it): the warning there is stale.
+  const outOfFront = (windowId) => {
+    for (const record of byWindow.values()) {
+      if (record.hashOnly?.settle && (windowId === null || record.windowId === windowId)) record.hashOnly.stale = true;
+    }
+  };
+  safely(() => dialogs.onCovered(outOfFront));
+  safely(() => onWindowBlur(outOfFront));
 
   // The warning up, taken down: its approval stopped waiting, another took
   // over, or its operation ended.
@@ -1293,9 +1318,9 @@ function createApprovalsDocuments({
    * `approvals:hash-only-shown { handle, warning }` from a window's own
    * document: the warning main sent last is on screen, while the approval
    * it was sent for still waits (`waitsFor`, every identity its target
-   * named), the panel and its window show, and the panel is in front
-   * (`panelCovered`: such a report is turned down, and asked for again once
-   * it is).
+   * named), the panel and its window show, and the panel is in front and
+   * has been since the warning was sent (`panelCovered`, `stale`: such a
+   * report is turned down, and asked for again once it is).
    */
   function hashOnlyShown(event, payload) {
     const { record, reason } = senderOf(event);
@@ -1314,12 +1339,14 @@ function createApprovalsDocuments({
     }
     if (!record.visible || !safely(() => windowShows(record.window), false)) {
       trace({ kind: 'hash-only-hidden', window: record.windowId, handle: entry.handle });
-      waitForFront(record, entry);
+      entry.stale = true;
       return { ok: false, reason: 'hidden' };
     }
-    if (panelCovered(record)) {
+    // Out of front now, or since it was sent: what the panel measured is
+    // not what counts. Sent again once the panel is back in front.
+    if (panelCovered(record) || entry.stale) {
       trace({ kind: 'hash-only-covered', window: record.windowId, handle: entry.handle });
-      waitForFront(record, entry);
+      entry.stale = true;
       return { ok: false, reason: 'covered' };
     }
     trace({ kind: 'hash-only-shown', window: record.windowId, handle: entry.handle, warning: entry.warning });
