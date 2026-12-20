@@ -216,6 +216,10 @@ function createWalletApprovals({
   // A held payment as the journal holds it (intent-store.js), for its
   // resend's view: the Safe it activates or executes for, and its fee.
   heldIntent = async (intentId) => {
+    // The E2E harness's held payments, which its stubs answer for: only
+    // under FREEDOM_TEST_MODE.
+    const planted = process.env.FREEDOM_TEST_MODE === '1' ? globalThis.__freedomTestHeldIntents?.get?.(intentId) : undefined;
+    if (planted) return planted;
     const store = require('../wallet/intent-store').getIntentStore();
     await store.ready;
     return store.get(intentId);

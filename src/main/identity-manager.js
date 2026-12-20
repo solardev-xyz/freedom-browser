@@ -1918,7 +1918,7 @@ async function deleteInTurn(index, caller, { sender = null } = {}) {
     if (waiting) throw Object.assign(new Error(waiting), { code: SAFE_PENDING_WORK });
     // A Safe's owner is refused here, never sent to the core on a check it
     // might no longer hold (Codex round 5 on #1563).
-    const owner = safeOwning(index);
+    const owner = index === 0 ? null : safeOwning(index);
     if (owner) {
       throw Object.assign(new Error(`This account is an owner of "${owner.name}" — delete that Safe account first`), {
         code: 'SAFE_OWNER',

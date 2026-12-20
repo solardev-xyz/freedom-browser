@@ -334,10 +334,16 @@ test('a resend asked again after a replacement says why, in the panel (0011 APS-
   await stubSend(electronApp, { gasPrice: '1000000000', refuse: heldIntent });
   // The resend's first token goes stale: the payment was replaced meanwhile.
   await electronApp.evaluate(({ ipcMain }, { intent, hash }) => {
+    // The journal's entry the panel asks from (wallet-approvals.js): the
+    // payment as the stub holds it, its fee included; replaced on the first
+    // resend, as the stub then reports it.
+    const entry = (at) => ({ ...intent, hash: at, context: { kind: 'wallet-send' }, fields: { gasLimit: '21000', gasPrice: '1000000000' } });
+    globalThis.__freedomTestHeldIntents = new Map([[intent.intentId, entry(intent.hash)]]);
     ipcMain.removeHandler('wallet:intent-resend');
     ipcMain.handle('wallet:intent-resend', (_event, intentId, authorization) => {
       globalThis.__resends.push({ intentId, authorization });
       if (globalThis.__resends.length === 1) {
+        globalThis.__freedomTestHeldIntents.set(intent.intentId, entry(hash));
         return { success: false, code: 'SIGNING_NOT_CONFIRMED', error: 'Signing was not confirmed', intentId, intent: { ...intent, hash } };
       }
       return { success: true, hash, outcome: 'sent', resent: true };
