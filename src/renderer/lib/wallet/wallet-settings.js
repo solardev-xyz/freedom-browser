@@ -151,27 +151,37 @@ export function closeWalletSettings() {
   walletState.identityView?.classList.remove('hidden');
 }
 
+/** Main's reason for refusing a Safe's deletion while its transaction waits (identity-manager.js). */
+const PENDING_SAFE_TX =
+  'This account has a multi-owner transaction waiting for signatures. Finish or discard it first.';
+
 async function handleWalletSettingsDelete() {
   const activeWallet = walletState.derivedWallets.find(w => w.index === walletState.activeWalletIndex);
   if (!activeWallet || activeWallet.index === 0) {
     return;
   }
 
-  // Deleting a Safe discards its half-signed state with it — say so.
-  let pendingNote = '';
+  // Main refuses to delete an account whose Safe work is waiting (a
+  // half-signed transaction, a signature request): it is finished or
+  // discarded on its own board first. Said before asking, when it's known.
   if (activeWallet.type === 'safe') {
     const pending = await window.wallet.safeState(activeWallet.index).catch(() => null);
     if (pending?.state) {
-      pendingNote = '\n\nIts waiting transaction and all collected signatures will be discarded.';
+      alert(PENDING_SAFE_TX);
+      return;
     }
   }
 
-  if (!confirm(`Delete "${activeWallet.name}"?\n\nThe wallet can be recovered from your mnemonic phrase, but any custom name will be lost.${pendingNote}`)) {
+  if (!confirm(`Delete "${activeWallet.name}"?\n\nThe wallet can be recovered from your mnemonic phrase, but any custom name will be lost.`)) {
     return;
   }
 
   try {
     const result = await window.wallet.deleteWallet(activeWallet.index);
+    if (!result.success && result.code === 'SAFE_PENDING_WORK') {
+      alert(result.error);
+      return;
+    }
     if (!result.success) {
       throw new Error(result.error);
     }

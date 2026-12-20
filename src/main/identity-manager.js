@@ -1702,6 +1702,40 @@ function removalRefusedBeforeCleanup(err) {
   return typeof err?.data?.code === 'string' && err.code === err.data.code;
 }
 
+/** The code of a removal refused while a Safe's work waits. */
+const SAFE_PENDING_WORK = 'SAFE_PENDING_WORK';
+const PENDING_SAFE_TX_TEXT =
+  'This account has a multi-owner transaction waiting for signatures. Finish or discard it first.';
+const PENDING_SAFE_MESSAGE_TEXT =
+  'This account has a multi-owner signature request waiting. Finish or reject it first.';
+
+/**
+ * Why account `index` can't be removed now, or null: the account, or a Safe
+ * it is or owns, has work parked in main or the core, a half-signed SafeTx
+ * (the core's pending store, read again) or a SafeMessage session
+ * (core-messages.js).
+ * Removing it would discard that work, which only its own board may do.
+ */
+async function pendingSafeWork(index) {
+  const record = getWalletRecord(index);
+  if (!record) return null;
+  const meta = getVaultMeta();
+  const safes =
+    record.type === WALLET_TYPES.SAFE
+      ? [index]
+      : (meta ? getWalletList(meta) : [])
+          .filter((wallet) => wallet.type === WALLET_TYPES.SAFE && Array.isArray(wallet.owners) && wallet.owners.includes(index))
+          .map((wallet) => wallet.index);
+  const pendingStore = require('./wallet/safe/pending-store');
+  for (const safeIndex of safes) {
+    if (require('./wallet/safe/core-messages').getSession(safeIndex)) return PENDING_SAFE_MESSAGE_TEXT;
+    // Read again from the core's pending store, the one the removal clears.
+    await pendingStore.refreshPending(safeIndex);
+    if (pendingStore.getPending(safeIndex)) return PENDING_SAFE_TX_TEXT;
+  }
+  return null;
+}
+
 /**
  * Delete a derived wallet, through the core (`accounts.remove`, design 0013),
  * which refuses the main wallet, a missing index, a Safe's owner and an
@@ -1713,7 +1747,10 @@ function removalRefusedBeforeCleanup(err) {
  *
  * A Safe's exclusion is main's: taken before the request, refused
  * (SAFE_BUSY) while one of its steps runs or a send has reserved it, and
- * released after. Its half-signed state in main, keyed by wallet index (its
+ * released after. Under it, main refuses the removal (SAFE_PENDING_WORK)
+ * while the account, or a Safe it is or owns, has a half-signed SafeTx or a
+ * SafeMessage session waiting (`pendingSafeWork`): that work is its board's
+ * to finish or discard, never a deletion's. Its half-signed state in main, keyed by wallet index (its
  * approval record, the SafeMessage session, and main's copy of its pending
  * entry), goes once the record has: a later account that reuses the index
  * must neither inherit nor be blocked by it.
@@ -1740,6 +1777,8 @@ async function deleteDerivedWallet(index, caller = null) {
   const safeApprovals = isSafe ? require('./wallet/safe/safe-approvals') : null;
   const deletion = safeApprovals ? safeApprovals.beginDeletion(index) : null;
   try {
+    const waiting = await pendingSafeWork(index);
+    if (waiting) throw Object.assign(new Error(waiting), { code: SAFE_PENDING_WORK });
     try {
       await vaultBackend.accounts.remove(index, references, caller);
     } catch (err) {
@@ -2134,7 +2173,7 @@ function registerIdentityIpc() {
       await deleteDerivedWallet(index, 'chrome');
       return { success: true };
     } catch (err) {
-      return { success: false, error: err.message };
+      return { success: false, error: err.message, ...(err?.code === SAFE_PENDING_WORK ? { code: SAFE_PENDING_WORK } : {}) };
     }
   });
 

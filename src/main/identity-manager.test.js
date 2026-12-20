@@ -1785,6 +1785,10 @@ describe('identity-manager safe accounts', () => {
     fs.writeFileSync(path.join(tmpDir, 'safe-pending.json'), JSON.stringify({ [index]: entry }, null, 2), 'utf-8');
     await require('./wallet/safe/pending-store').ready;
   }
+  // The pending SafeTx finished or discarded on its board: the core's store empty.
+  function clearPending() {
+    fs.writeFileSync(path.join(tmpDir, 'safe-pending.json'), JSON.stringify({}, null, 2), 'utf-8');
+  }
 
   test('a new phone owner is refused until its phone answers for it: Check on Phone, or a verified signature', async () => {
     await seedOwners();
@@ -1878,35 +1882,56 @@ describe('identity-manager safe accounts', () => {
     await expect(identityManager.deleteDerivedWallet(ownerIndexes[1])).resolves.toBeUndefined();
   });
 
-  test('deleting a Safe discards its pending SafeTx and live message session', async () => {
+  // Codex round 2 on #1563: a deletion never discards a Safe's parked work.
+  // Main refuses it while the Safe, or a Safe the account owns, has a
+  // half-signed SafeTx or a SafeMessage session; that work is its board's
+  // to finish or discard.
+  test('a Safe with a half-signed SafeTx or a SafeMessage session waiting is not deleted, nor its owner; once they end, it is', async () => {
     await seedOwners();
     const safe = await addSafe();
-
-    // Half-signed leftovers are keyed by the Safe's WALLET INDEX — they
-    // must go with the record, or a later account reusing the index
-    // would inherit (or be blocked by) them.
     const { getPending } = require('./wallet/safe/pending-store');
     const coreMessages = require('./wallet/safe/core-messages');
+    const { vaultBackend } = require('./core/vault-backend');
+    const remove = jest.spyOn(vaultBackend.accounts, 'remove');
     await seedPending(safe.index, { safeTxHash: '0xdead', threshold: 1, signatures: [] });
+
+    for (const index of [safe.index, ownerIndexes[1]]) {
+      await expect(identityManager.deleteDerivedWallet(index)).rejects.toMatchObject({
+        code: 'SAFE_PENDING_WORK',
+        message: 'This account has a multi-owner transaction waiting for signatures. Finish or discard it first.',
+      });
+    }
+    expect(remove).not.toHaveBeenCalled();
     expect(getPending(safe.index)).not.toBeNull();
+    expect(readVaultMeta().derivedWallets.map((w) => w.index)).toContain(safe.index);
+
+    // The chrome's delete hears the reason and the code.
+    const { ipcMain } = require('electron');
+    identityManager.registerIdentityIpc();
+    await expect(ipcMain.handlers.get('wallet:delete-wallet')({}, safe.index)).resolves.toEqual({
+      success: false,
+      code: 'SAFE_PENDING_WORK',
+      error: 'This account has a multi-owner transaction waiting for signatures. Finish or discard it first.',
+    });
+
+    // The SafeTx discarded on its board; a page's SafeMessage session waits.
+    clearPending();
     const detach = jest.fn();
     coreMessages._setSession(safe.index, { token: 'session-token', detach });
+    await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({
+      code: 'SAFE_PENDING_WORK',
+      message: 'This account has a multi-owner signature request waiting. Finish or reject it first.',
+    });
+    expect(remove).not.toHaveBeenCalled();
+    expect(detach).not.toHaveBeenCalled();
 
+    // Both ended: the deletion goes, and nothing of the Safe stays in main.
+    coreMessages.discardSession(safe.index);
     await identityManager.deleteDerivedWallet(safe.index);
-
+    expect(remove).toHaveBeenCalledTimes(1);
     expect(getPending(safe.index)).toBeNull();
     expect(coreMessages.getSession(safe.index)).toBeNull();
-    expect(detach).toHaveBeenCalled(); // webContents lifecycle listeners unhooked
-    // the on-disk store no longer carries the entry either: the core cleared
-    // it in accounts.remove (design 0013, PRF-6(d)), and main sent no clear
-    const pendingFile = path.join(tmpDir, 'safe-pending.json');
-    expect(JSON.parse(fs.readFileSync(pendingFile, 'utf-8'))).toEqual({});
-    const { vaultBackend } = require('./core/vault-backend');
-    // Main's copy loading, and nothing written by main.
-    expect(vaultBackend.pendingSim.calls.map(([method]) => method)).toEqual([
-      'safe_pending.list',
-      'safe_pending.get',
-    ]);
+    expect(readVaultMeta().derivedWallets.map((w) => w.index)).not.toContain(safe.index);
   });
 
   // SAFE-3's PR 6: main's approval record of a Safe's SafeTx (in memory, by
@@ -1954,35 +1979,34 @@ describe('identity-manager safe accounts', () => {
   // that fails after the core's cleanup (a forget that failed) keeps the
   // account, and main reads the pending entry again, which the core cleared
   // before the forget. A request never sent (requirement_unmet) keeps it.
-  test("a Safe's pending entry is cleared by the core's removal; a failed removal reads it again, one never sent keeps it", async () => {
+  test("a failed removal reads the Safe's pending entry again, one never sent keeps everything; then it goes", async () => {
     await seedOwners();
     const safe = await addSafe();
     const { getPending } = require('./wallet/safe/pending-store');
     const { vaultBackend } = require('./core/vault-backend');
-    await seedPending(safe.index, { safeTxHash: '0xdead', threshold: 1, signatures: [] });
+    await require('./wallet/safe/pending-store').ready;
 
     vaultBackend.sim.forget = () => {
       throw Object.assign(new Error('Storage error'), { code: 'storage' });
     };
-    // Never sent: the core cleared nothing, and main keeps its copy.
+    // Never sent: the core ended nothing, and the account stays.
     vaultBackend.sim.moved = false;
     await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({
       code: 'requirement_unmet',
     });
     vaultBackend.sim.moved = true;
-    expect(getPending(safe.index)).not.toBeNull();
+    expect(vaultBackend.sim.endedSafes ?? []).toEqual([]);
+    const reads = () => vaultBackend.pendingSim.calls.filter(([method]) => method === 'safe_pending.get').length;
+    const readsBefore = reads();
 
     await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({
       code: 'storage',
     });
     expect(vaultBackend.sim.endedSafes).toEqual([safe.index]);
-    // Cleared by the core before its forget failed, and read again by main.
+    // Read before the removal (nothing waiting), and again after its
+    // forget failed, which may have reached the core's cleanup.
+    expect(reads()).toBe(readsBefore + 2);
     expect(getPending(safe.index)).toBeNull();
-    expect(vaultBackend.pendingSim.calls.map(([method]) => method)).toEqual([
-      'safe_pending.list',
-      'safe_pending.get',
-      'safe_pending.get',
-    ]);
     expect(readVaultMeta().derivedWallets.map((w) => w.index)).toContain(safe.index);
 
     vaultBackend.sim.forget = null;
@@ -2002,7 +2026,7 @@ describe('identity-manager safe accounts', () => {
     const safeApprovals = require('./wallet/safe/safe-approvals');
     const { vaultBackend } = require('./core/vault-backend');
     safeApprovals._reset();
-    await seedPending(safe.index, { safeTxHash: '0xdead', threshold: 1, signatures: [] });
+    await require('./wallet/safe/pending-store').ready;
     const remove = vaultBackend.accounts.remove;
     let answer;
     vaultBackend.accounts.remove = jest.fn(async (...args) => {
@@ -2021,7 +2045,7 @@ describe('identity-manager safe accounts', () => {
       code: 'SAFE_BUSY',
     });
     reservation.release();
-    expect(getPending(safe.index)).not.toBeNull();
+    expect(readVaultMeta().derivedWallets.map((w) => w.index)).toContain(safe.index);
     expect(vaultBackend.accounts.remove).not.toHaveBeenCalled();
 
     // Deleting (the core's answer awaited): no step or send of the Safe starts.
@@ -2059,7 +2083,9 @@ describe('identity-manager safe accounts', () => {
 
     const { getPending } = require('./wallet/safe/pending-store');
     await seedPending(safe.index, { safeTxHash: '0xdead', threshold: 1, signatures: [] });
-
+    // Refused while it waits; discarded on its board, then deleted.
+    await expect(identityManager.deleteDerivedWallet(safe.index)).rejects.toMatchObject({ code: 'SAFE_PENDING_WORK' });
+    clearPending();
     await identityManager.deleteDerivedWallet(safe.index);
 
     // Device-account indexes are monotonic and never reused, even after a
